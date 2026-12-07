@@ -1,4 +1,5 @@
 import { deflateSync, inflateSync } from 'node:zlib';
+import { isLargeImageWidth } from './large-images-scope.mjs';
 
 const SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 const KEPT = new Set(['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND']);
@@ -81,19 +82,23 @@ function unfilter(row, previous, filter, pixelBytes) {
   }
 }
 
+function readSample(row, column, depth) {
+  const bit = column * depth;
+  return (row[Math.floor(bit / 8)] >>> (8 - depth - (bit & 7))) & ((1 << depth) - 1);
+}
+
 function copyPixel(from, x, to, targetX, bits) {
   if (bits >= 8) {
     const bytes = bits / 8;
     from.copy(to, targetX * bytes, x * bytes, (x + 1) * bytes);
     return;
   }
-  const sourceBit = x * bits;
   const targetBit = targetX * bits;
-  const sample = (from[sourceBit >>> 3] >>> (8 - bits - (sourceBit & 7))) & ((1 << bits) - 1);
-  to[targetBit >>> 3] |= sample << (8 - bits - (targetBit & 7));
+  to[Math.floor(targetBit / 8)] |= readSample(from, x, bits) << (8 - bits - (targetBit & 7));
 }
 
 export function sanitizePng(bytes, maxWidth) {
+  if (!isLargeImageWidth(maxWidth)) throw new Error('Invalid PNG width cap');
   const { chunks, compressed } = readChunks(bytes);
   const header = Buffer.from(chunks.get('IHDR'));
   const width = header.readUInt32BE(0);
@@ -114,7 +119,10 @@ export function sanitizePng(bytes, maxWidth) {
   const bits = depth * CHANNELS[color];
   const rowBytes = (pixels) => Math.ceil(pixels * bits / 8);
   const passes = (interlace ? ADAM7 : [[0, 0, 1, 1]]).filter(([x, y]) => x < width && y < height)
-    .map(([x, y, dx, dy]) => ({ x, y, dx, dy, rows: Math.ceil((height - y) / dy), bytes: rowBytes(Math.ceil((width - x) / dx)) }));
+    .map(([x, y, dx, dy]) => {
+      const pixels = Math.ceil((width - x) / dx);
+      return { x, y, dx, dy, pixels, rows: Math.ceil((height - y) / dy), bytes: rowBytes(pixels) };
+    });
   const size = passes.reduce((total, { rows, bytes }) => total + rows * (bytes + 1), 0);
   if (size > MAX_RASTER_BYTES) invalid();
   let raw;
@@ -129,18 +137,35 @@ export function sanitizePng(bytes, maxWidth) {
   const targetWidth = resize ? maxWidth : width;
   const targetHeight = resize ? Math.max(1, Math.round(height * targetWidth / width)) : height;
   const stride = rowBytes(targetWidth) + 1;
-  const raster = resize ? Buffer.alloc(stride * targetHeight) : raw;
+  const packed = bits < 8;
+  const paletteSize = color === 3 ? palette.length / 3 : 0;
+  const decode = resize || packed || color === 3;
+  const pixelBytes = Math.ceil(bits / 8);
+  const raster = resize ? Buffer.alloc(stride * targetHeight) : packed ? Buffer.alloc(size) : raw;
   let offset = 0;
-  for (const { x, y, dx, dy, rows, bytes } of passes) {
-    let previous = resize ? Buffer.alloc(bytes) : null;
+  for (const { x, y, dx, dy, pixels, rows, bytes } of passes) {
+    let previous = decode ? Buffer.alloc(bytes) : null;
     for (let index = 0; index < rows; index++) {
-      const filter = raw[offset];
+      const start = offset;
+      const filter = raw[start];
       if (filter > 4) invalid();
-      const row = raw.subarray(offset + 1, offset + 1 + bytes);
       offset += bytes + 1;
       if (previous === null) continue;
-      unfilter(row, previous, filter, Math.ceil(bits / 8));
+      const row = raw.subarray(start + 1, offset);
+      unfilter(row, previous, filter, pixelBytes);
       previous = row;
+      if (paletteSize) {
+        for (let column = 0; column < pixels; column++)
+          if (readSample(row, column, depth) >= paletteSize) invalid();
+      }
+      if (!resize) {
+        raster[start] = 0;
+        if (packed) {
+          const target = raster.subarray(start + 1, offset);
+          for (let column = 0; column < pixels; column++) copyPixel(row, column, target, column, bits);
+        }
+        continue;
+      }
       const sourceY = y + index * dy;
       const targetY = Math.ceil(sourceY * targetHeight / height);
       if (targetY >= targetHeight || Math.floor(targetY * height / targetHeight) !== sourceY) continue;

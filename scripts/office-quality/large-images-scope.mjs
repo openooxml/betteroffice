@@ -2,11 +2,13 @@ import { exactFields, FORMATS, isImageToken } from './numbered-data.mjs';
 
 /** @typedef {{mode: 'none' | 'all' | 'allow-list', allow: Partial<Record<import('./numbered-data.mjs').NumberedFormat, string[]>>, max_width_px: number | null}} LargeImagesScope */
 
+export const isLargeImageWidth = (value) => value === null || (Number.isSafeInteger(value) && value >= 1);
+
 /** @returns {LargeImagesScope} */
 export function validateLargeImagesScope(value) {
   if (!exactFields(value, ['mode', 'allow', 'max_width_px']) ||
       !['none', 'all', 'allow-list'].includes(value.mode) ||
-      !(value.max_width_px === null || (Number.isSafeInteger(value.max_width_px) && value.max_width_px > 0)) ||
+      !isLargeImageWidth(value.max_width_px) ||
       !value.allow || Object.getPrototypeOf(value.allow) !== Object.prototype ||
       !exactFields(value.allow, Object.keys(value.allow)) ||
       !Object.entries(value.allow).every(([format, tokens]) =>

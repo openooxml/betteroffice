@@ -1,4 +1,4 @@
-import { parseCompactNumbered, type CompactNumbered, type NumberedColumns, type NumberedFormat } from '../../../scripts/office-quality/numbered-data.mjs';
+import { numberedRunKey, parseCompactNumbered, type CompactNumbered, type NumberedColumns, type NumberedFormat } from '../../../scripts/office-quality/numbered-data.mjs';
 import { parseLargeSetSummary } from '../../../shared/large-set';
 import { h } from './charts';
 import { renderLargeSet } from './large-set';
@@ -49,8 +49,9 @@ function displayValue(row: NumberedRow, key: keyof NumberedRow): string {
 
 export function largeImagePair(numbered: CompactNumbered, format: NumberedFormat, n: number, page: number) {
   const image = numbered.images?.[format]?.[n];
-  if (!image || !Number.isSafeInteger(page) || page < 1 || page > image.pages) return null;
-  const stem = `/large/${numbered.commit}/${format}/${image.token}/page_${String(page).padStart(4, '0')}`;
+  const run = numberedRunKey(numbered.run_url);
+  if (!run || !image || !Number.isSafeInteger(page) || page < 1 || page > image.pages) return null;
+  const stem = `/large/${numbered.commit}/${run}/${format}/${image.token}/page_${String(page).padStart(4, '0')}`;
   return { ours: `${stem}.ours.png`, ref: `${stem}.ref.png` };
 }
 

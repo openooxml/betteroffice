@@ -4,13 +4,15 @@ import { pathToFileURL } from 'node:url';
 import { sanitizePng } from './large-image-png.mjs';
 import { validateLargeImagesScope } from './large-images-scope.mjs';
 import { measureShards } from './measure-shards.mjs';
-import { FORMATS, parseCompactNumbered, validateCompactNumbered } from './numbered-data.mjs';
+import { FORMATS, numberedRunKey, parseCompactNumbered, validateCompactNumbered } from './numbered-data.mjs';
 import { numberingKey, numberedToken, orderedNumberedSamples } from './numbered.mjs';
 import { validatePlan } from './plan.mjs';
 import { r2Options } from './r2.mjs';
 import { reportComparison } from './readme.mjs';
 
 export { sanitizePng };
+
+const validRun = (run) => typeof run === 'string' && /^[1-9]\d*-[1-9]\d*$/.exec(run)?.[0] === run;
 
 function selectDocuments(samples, key, scope) {
   const allTokens = new Set();
@@ -32,8 +34,9 @@ function selectDocuments(samples, key, scope) {
   return selected;
 }
 
-export async function publishLargeImages({ plan, report, key, scope, readPage, put }) {
+export async function publishLargeImages({ plan, report, key, scope, run, readPage, put }) {
   if (scope.mode === 'none') return {};
+  if (!validRun(run)) throw new Error('Invalid large-image run');
   const sha = plan.commit;
   if (typeof sha !== 'string' || sha.length !== 40 || !/^[a-f0-9]{40}$/.test(sha) || report.commit !== sha)
     throw new Error('Invalid large-image report commit');
@@ -52,7 +55,7 @@ export async function publishLargeImages({ plan, report, key, scope, readPage, p
       const stem = `page_${String(page).padStart(4, '0')}`;
       const ours = sanitizePng(await readPage(sample.id, 'commit', `${stem}.png`), scope.max_width_px);
       const ref = sanitizePng(await readPage(sample.id, 'reference', `${stem}.png`), scope.max_width_px);
-      const prefix = `large/${sha}/${format}/${token}/${stem}`;
+      const prefix = `large/${sha}/${run}/${format}/${token}/${stem}`;
       await put(`${prefix}.ours.png`, ours, 'image/png');
       await put(`${prefix}.ref.png`, ref, 'image/png');
     }
@@ -86,19 +89,24 @@ async function replaceJson(path, data) {
   await rename(staging, path);
 }
 
-export async function runLargeImages(environment) {
+export async function runLargeImages(environment, { scopeFile = new URL('large-images-scope.json', import.meta.url), put } = {}) {
   if (environment.PUBLISH_LARGE_IMAGES !== 'true' || environment.BENCHMARK_LARGE_IMAGES !== 'true' ||
       environment.QUALITY_PRIVATE !== 'true') return 0;
-  const scope = validateLargeImagesScope(await load(new URL('large-images-scope.json', import.meta.url)));
+  const scope = validateLargeImagesScope(await load(scopeFile));
   if (scope.mode === 'none') return 0;
+  const run = `${environment.GITHUB_RUN_ID}-${environment.GITHUB_RUN_ATTEMPT}`;
+  if (!validRun(run)) throw new Error('Large-image publishing requires GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT');
   const plan = validatePlan(await load(environment.QUALITY_PLAN));
   if (environment.QUALITY_IMAGE_PHASE === 'attach') {
     const path = environment.QUALITY_LARGE_SET_NUMBERED;
     const numbered = parseCompactNumbered(await readFile(path, 'utf8'));
     if (numbered.commit !== plan.commit) throw new Error('Large-image manifest does not match the numbered commit');
+    if (numberedRunKey(numbered.run_url) !== run) throw new Error('Large-image manifest does not match the numbered run');
     const receipts = [];
     for (const { format, shard } of measureShards(plan)) {
       const report = await load(join(environment.QUALITY_PARTS, `visual-fidelity-report-${format}-${shard}`, 'report.json'));
+      if (report.commit !== plan.commit || report.large_images_run !== run)
+        throw new Error('Large-image manifest does not match the shard run');
       receipts.push(report.large_images);
     }
     const images = mergeLargeImageManifests(receipts);
@@ -111,18 +119,18 @@ export async function runLargeImages(environment) {
   const path = join(root, 'report.json');
   const report = await load(path);
   let client;
-  const put = async (objectKey, bytes, type) => {
+  const upload = put ?? (async (objectKey, bytes, type) => {
     if (!client) {
       const { S3Client } = await import('bun');
       client = new S3Client(await r2Options({ ...environment, QUALITY_RENDER_BUCKET: 'betteroffice-fidelity' }));
     }
     await client.file(objectKey).write(bytes, { type });
-  };
+  });
   const images = await publishLargeImages({
-    plan, report, key, scope, put,
+    plan, report, key, scope, run, put: upload,
     readPage: (id, side, page) => readFile(join(root, id, side, page)),
   });
-  await replaceJson(path, { ...report, large_images: images });
+  await replaceJson(path, { ...report, large_images_run: run, large_images: images });
   return 0;
 }
 

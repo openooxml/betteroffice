@@ -71,8 +71,10 @@ test('only manifest-listed ranks and paired pages get compare URLs', () => {
   };
   const withImages = { ...numbered, images: { docx: { 3: { token, pages: 2 } } } };
   const parsed = validateCompactNumbered(withImages);
-  const prefix = `/large/${commit}/docx/${token}/page_0002`;
+  const prefix = `/large/${commit}/10-1/docx/${token}/page_0002`;
   expect(largeImagePair(parsed, 'docx', 3, 2)).toEqual({ ours: `${prefix}.ours.png`, ref: `${prefix}.ref.png` });
+  const rerun = validateCompactNumbered({ ...withImages, run_url: numbered.run_url.replace('/attempts/1', '/attempts/2') });
+  expect(largeImagePair(rerun, 'docx', 3, 2)?.ours).toBe(`${prefix.replace('/10-1/', '/10-2/')}.ours.png`);
   expect(largeImagePair(parsed, 'docx', 1, 1)).toBeNull();
   expect(largeImagePair(parsed, 'docx', 3, 3)).toBeNull();
   expect(largeImagePair(parsed, 'pptx', 3, 1)).toBeNull();
@@ -83,4 +85,10 @@ test('only manifest-listed ranks and paired pages get compare URLs', () => {
     { docx: { 9: { token, pages: 1 } } },
     { docx: { 3: { token: 'CANARY.docx', pages: 1 } } },
   ]) expect(() => validateCompactNumbered({ ...numbered, images })).toThrow('Invalid large-set-numbered.json');
+});
+
+test('single-image comparison modes remove the other image from layout regardless of page aspect', async () => {
+  const styles = await readFile(new URL('./styles.css', import.meta.url), 'utf8');
+  expect(styles).toMatch(/\.large-compare-sheet\[data-mode='BetterOffice'\] img:first-child,\s*\.large-compare-sheet\[data-mode='Office'\] img \+ img\s*\{\s*display: none;/);
+  expect(styles).not.toContain(".large-compare-sheet[data-mode='Office']:hover");
 });

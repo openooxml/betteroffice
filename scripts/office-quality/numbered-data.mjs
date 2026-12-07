@@ -8,7 +8,7 @@ import { isFailureClass } from './failures.mjs';
 
 export const FORMATS = /** @type {const} */ (['docx', 'pptx', 'xlsx']);
 export const NUMBERED_COLUMNS = ['similarity', 'pages', 'reference_pages', 'timing_ms', 'status'];
-const RUN_URL = /^(https:\/\/github\.com\/(?!\.+\/)[\w.-]+\/(?!\.+\/)[\w.-]+\/actions\/runs\/[1-9]\d*)(?:\/attempts\/([1-9]\d*))?$/;
+const RUN_URL = /^(https:\/\/github\.com\/(?!\.+\/)[\w.-]+\/(?!\.+\/)[\w.-]+\/actions\/runs\/([1-9]\d*))(?:\/attempts\/([1-9]\d*))?$/;
 const validAttempt = (value) => typeof value === 'string' && value[0] !== '0' && value.length > 0 && !/\D/.test(value);
 
 export const roundSimilarity = (value) => Math.round(value * 1e4) / 1e4 + 0;
@@ -26,10 +26,21 @@ export function exactFields(value, fields) {
     });
 }
 
-function normalizedRun(value, attempt) {
+function matchRun(value) {
   const match = typeof value === 'string' && RUN_URL.exec(value);
-  if (!match || match[0] !== value) return null;
-  const [, run, suffix] = match;
+  return match && match[0] === value ? match : null;
+}
+
+/** @param {unknown} value */
+export function numberedRunKey(value) {
+  const match = matchRun(value);
+  return match?.[3] ? `${match[2]}-${match[3]}` : null;
+}
+
+function normalizedRun(value, attempt) {
+  const match = matchRun(value);
+  if (!match) return null;
+  const [, run, , suffix] = match;
   if (attempt !== undefined && (!validAttempt(attempt) || (suffix !== undefined && suffix !== attempt))) return null;
   const resolved = suffix ?? attempt;
   return resolved === undefined ? null : `${run}/attempts/${resolved}`;

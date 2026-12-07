@@ -59,6 +59,8 @@ test('only safe methods are served', async () => {
 
 test('anything outside the prefix is handed to the assets binding', async () => {
   expect(await (await get('/')).text()).toBe('asset');
+  expect(await (await get('/large')).text()).toBe('asset');
+  expect(await (await get('/large/')).text()).toBe('asset');
   expect(await (await get('/app.js')).text()).toBe('asset');
   expect(await (await get('/rendersneak')).text()).toBe('asset');
   expect(await (await get('/renders/%2e%2e/secret')).text()).toBe('asset');
@@ -90,6 +92,11 @@ test('the old host redirects permanently and keeps viewer links on the viewer', 
   expect(root.headers.get('location')).toBe(`https://${HOST}/compare?report=/r.json`);
   const pointer = await get('/renders/latest.json', environment(), undefined, 'fidelity.betteroffice.dev');
   expect(pointer.headers.get('location')).toBe(`https://${HOST}/renders/latest.json`);
+  for (const path of ['/large/', `/large/${sha}/123-2/docx/${'b'.repeat(32)}/page_0001.ours.png`]) {
+    const response = await get(path, environment(), undefined, 'fidelity.betteroffice.dev');
+    expect(response.status).toBe(301);
+    expect(response.headers.get('location')).toBe(`https://${HOST}${path}`);
+  }
 });
 
 test('the redirect never leaves the new host', async () => {
@@ -111,20 +118,26 @@ test('end-to-end timings share the bucket guards', async () => {
 test('large image requests are gated by the deployed manifest before contacting storage', async () => {
   const token = 'b'.repeat(32);
   const withdrawn = 'c'.repeat(32);
-  const current = `large/${sha}/docx/${token}/page_0001.ours.png`;
+  const current = `large/${sha}/123-2/docx/${token}/page_0001.ours.png`;
   const reference = current.replace('.ours.', '.ref.');
+  const previous = current.replace('/123-2/', '/123-1/');
+  const otherRun = current.replace('/123-2/', '/124-2/');
   const refused = [
+    previous,
+    otherRun,
+    current.replace('/123-2/', '/'),
     current.replace(sha, 'd'.repeat(40)),
     current.replace(token, withdrawn),
     current.replace('0001', '0002'),
     current.replace('docx', 'pptx'),
     current.replace('.ours.', '.diff.'),
     current.replace('0001', '00001'),
-    `large/${sha}/docx/${token}/`,
-    'large/?list-type=2',
+    `large/${sha}/123-2/docx/${token}/`,
     `${current}?list-type=2`,
   ];
-  let manifest: unknown = { commit: sha, images: { docx: { 3: { token, pages: 1 } } } };
+  const published = { commit: sha, run_url: 'https://github.com/openooxml/betteroffice/actions/runs/123/attempts/2',
+    images: { docx: { 3: { token, pages: 1 } } } };
+  let manifest: unknown = published;
   const reads: string[] = [];
   const store = Object.fromEntries([...refused, current, reference].map((key) => [key, object('png')]));
   const env = {
@@ -147,9 +160,16 @@ test('large image requests are gated by the deployed manifest before contacting 
   }
   expect(reads).toEqual([current, reference]);
   expect(await (await get(`/${current}`, env, { method: 'HEAD' })).text()).toBe('');
+  manifest = { ...published, run_url: published.run_url.replace('/attempts/2', '/attempts/1') };
+  expect((await get(`/${current}`, env)).status).toBe(404);
+  expect((await get(`/${previous}`, env)).status).toBe(200);
+  for (const run_url of [undefined, published.run_url.replace('/attempts/2', ''), `${published.run_url}?x=1`]) {
+    manifest = { ...published, run_url };
+    expect((await get(`/${current}`, env)).status).toBe(404);
+  }
   manifest = { commit: sha };
   expect((await get(`/${current}`, env)).status).toBe(404);
-  expect(reads).toEqual([current, reference, current]);
+  expect(reads).toEqual([current, reference, current, previous]);
 });
 
 test('the entry module exports only its handler, which workerd requires', () => {

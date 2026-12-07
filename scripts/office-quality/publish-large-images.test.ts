@@ -1,8 +1,11 @@
 import { expect, test } from 'bun:test';
 import { createHmac } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
-import { numberedToken } from './numbered.mjs';
+import { compactNumbered, numberedToken } from './numbered.mjs';
+import { createPlan } from './plan.mjs';
 import { mergeLargeImageManifests, publishLargeImages, runLargeImages, sanitizePng } from './publish-large-images.mjs';
 import { validateLargeImagesScope } from './large-images-scope.mjs';
 
@@ -37,6 +40,16 @@ function png() {
     chunk('IDAT', deflateSync(Buffer.from([...row, ...row]))), chunk('IEND')]);
 }
 
+function samplePng(width: number, height: number, depth: number, raster: number[], palette?: Buffer) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = depth;
+  header[9] = palette ? 3 : 0;
+  return Buffer.concat([signature, chunk('IHDR', header), ...(palette ? [chunk('PLTE', palette)] : []),
+    chunk('IDAT', deflateSync(Buffer.from(raster))), chunk('IEND')]);
+}
+
 function chunks(bytes: Buffer) {
   const result = new Map<string, Buffer>();
   for (let offset = 8; offset < bytes.length;) {
@@ -58,22 +71,99 @@ const scope = (mode: string, allow = {}, max_width_px: number | null = null) =>
 function publisher(samples = [first], reportSamples = samples, image = png()) {
   const uploads: { objectKey: string; bytes: Buffer; type: string }[] = [];
   const reads: string[] = [];
-  const publish = (selection: ReturnType<typeof scope>) => publishLargeImages({
+  const publish = (selection: ReturnType<typeof scope>, run: string | null = '123-1') => publishLargeImages({
     plan: { commit: sha, samples },
     report: { commit: sha, samples: reportSamples },
     key,
     scope: selection,
+    run,
     readPage: async (id: string) => { reads.push(id); return image; },
     put: async (objectKey: string, bytes: Buffer, type: string) => { uploads.push({ objectKey, bytes, type }); },
   });
   return { publish, uploads, reads };
 }
 
-test('the script exits successfully and does no work unless both flags and private mode are true', async () => {
-  const enabled = { PUBLISH_LARGE_IMAGES: 'true', BENCHMARK_LARGE_IMAGES: 'true', QUALITY_PRIVATE: 'true' };
-  for (const flag of Object.keys(enabled))
-    for (const value of [undefined, 'false', 'TRUE'])
-      expect(await runLargeImages({ ...enabled, [flag]: value })).toBe(0);
+const flags = { PUBLISH_LARGE_IMAGES: 'true', BENCHMARK_LARGE_IMAGES: 'true', QUALITY_PRIVATE: 'true' };
+
+async function withPublishingInput(check: (environment: Record<string, string>, scopeFile: string) => Promise<void>) {
+  const dir = await mkdtemp(join(tmpdir(), 'publish-large-images-'));
+  try {
+    const scopeFile = join(dir, 'scope.json');
+    const planFile = join(dir, 'plan.json');
+    const hash = 'b'.repeat(64);
+    const plan = createPlan({
+      source_sha: sha, commit: sha, versions: { docx: '1.0.0', pptx: '1.0.0', xlsx: '1.0.0' }, react_version: '1.0.0',
+      samples: [{
+        id: first.id, format: first.format, metadata: {
+          format: first.format, source: { sha256: hash },
+          reference: { status: 'ok', dpi: 150, sha256: hash, pages: 1 }, reference_pages: [{}],
+        },
+      }],
+    });
+    await writeFile(scopeFile, JSON.stringify(scope('all')));
+    await writeFile(planFile, JSON.stringify(plan));
+    await writeFile(join(dir, 'report.json'), JSON.stringify({ commit: sha, samples: [first] }));
+    for (const side of ['commit', 'reference']) {
+      const pages = join(dir, first.id, side);
+      await mkdir(pages, { recursive: true });
+      await writeFile(join(pages, 'page_0001.png'), png());
+    }
+    await check({ ...flags, QUALITY_PLAN: planFile, QUALITY_OUTPUT: dir, BENCHMARK_NUMBERING_KEY: key,
+      GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2' }, scopeFile);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test('all three opt-ins are required to reach the uploader with scope all', async () => {
+  await withPublishingInput(async (environment, scopeFile) => {
+    const uploads: string[] = [];
+    const dependencies = { scopeFile, put: async (objectKey: string) => { uploads.push(objectKey); } };
+    expect(await runLargeImages(environment, dependencies)).toBe(0);
+    expect(uploads).toHaveLength(2);
+    for (const flag of Object.keys(flags)) {
+      for (const value of [undefined, 'false', 'TRUE']) {
+        uploads.length = 0;
+        expect(await runLargeImages({ ...environment, [flag]: value }, dependencies)).toBe(0);
+        expect(uploads).toEqual([]);
+      }
+    }
+  });
+});
+
+test('publishing refuses missing run metadata and attaches only receipts from the numbered run attempt', async () => {
+  await withPublishingInput(async (environment, scopeFile) => {
+    const uploads: string[] = [];
+    const dependencies = { scopeFile, put: async (objectKey: string) => { uploads.push(objectKey); } };
+    for (const field of ['GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT']) {
+      await expect(runLargeImages({ ...environment, [field]: undefined }, dependencies)).rejects.toThrow('GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT');
+    }
+    expect(uploads).toEqual([]);
+    await runLargeImages(environment, dependencies);
+    const token = numberedToken(key, 'docx', first.id);
+    expect(uploads).toEqual(['ours', 'ref'].map((side) => `large/${sha}/123-2/docx/${token}/page_0001.${side}.png`));
+
+    const root = environment.QUALITY_OUTPUT!;
+    const report = await readFile(join(root, 'report.json'), 'utf8');
+    const shard = join(root, 'visual-fidelity-report-docx-0');
+    await mkdir(shard);
+    await writeFile(join(shard, 'report.json'), report);
+    const numberedFile = join(root, 'large-set-numbered.json');
+    const numbered = (attempt: number) => compactNumbered({
+      schema: 1, commit: sha, run_url: `https://github.com/openooxml/betteroffice/actions/runs/123/attempts/${attempt}`,
+      formats: { docx: [{ n: 1, similarity: 1, status: 'scored', pages: 2, reference_pages: 1, timing_ms: null }], pptx: [], xlsx: [] },
+    });
+    const attach = (attempt: number) => runLargeImages({ ...environment, GITHUB_RUN_ATTEMPT: String(attempt),
+      QUALITY_IMAGE_PHASE: 'attach', QUALITY_PARTS: root, QUALITY_LARGE_SET_NUMBERED: numberedFile }, dependencies);
+    await writeFile(numberedFile, JSON.stringify(numbered(2)));
+    await expect(attach(3)).rejects.toThrow('does not match the numbered run');
+    await writeFile(numberedFile, JSON.stringify(numbered(3)));
+    await expect(attach(3)).rejects.toThrow('does not match the shard run');
+    expect(JSON.parse(await readFile(numberedFile, 'utf8'))).toEqual(numbered(3));
+    await writeFile(numberedFile, JSON.stringify(numbered(2)));
+    expect(await attach(2)).toBe(0);
+    expect(JSON.parse(await readFile(numberedFile, 'utf8'))).toEqual({ ...numbered(2), images: { docx: { 1: { token, pages: 1 } } } });
+  });
 });
 
 test('the checked-in scope defaults to numbers only and rejects malformed scope files', async () => {
@@ -81,7 +171,7 @@ test('the checked-in scope defaults to numbers only and rejects malformed scope 
   expect(validateLargeImagesScope(checkedIn)).toEqual({ mode: 'none', allow: {}, max_width_px: null });
   for (const invalid of [
     { ...checkedIn, extra: true }, { ...checkedIn, mode: 'some' }, { ...checkedIn, max_width_px: 0 },
-    { ...checkedIn, max_width_px: 5.5 }, { ...checkedIn, max_width_px: '800' },
+    { ...checkedIn, max_width_px: -1 }, { ...checkedIn, max_width_px: 5.5 }, { ...checkedIn, max_width_px: '800' },
     { ...checkedIn, allow: [] }, { ...checkedIn, allow: { pdf: [] } }, { ...checkedIn, allow: { docx: {} } },
     { ...checkedIn, allow: { docx: ['a'.repeat(31)] } }, { ...checkedIn, allow: { docx: ['A'.repeat(32)] } },
     { ...checkedIn, allow: { docx: ['a'.repeat(32) + '\n'] } },
@@ -95,7 +185,7 @@ test('none leaves numbers only, all uploads paired PNGs under opaque keys and ap
   expect(reads).toEqual([]);
   const token = numberedToken(key, 'docx', first.id);
   expect(token).toBe(createHmac('sha256', key).update(`docx\0${first.id}`).digest('hex').slice(0, 32));
-  const prefix = `large/${sha}/docx/${token}/page_0001`;
+  const prefix = `large/${sha}/123-1/docx/${token}/page_0001`;
   expect(await publish(scope('all', {}, 2))).toEqual({ docx: { 1: { token, pages: 1 } } });
   expect(uploads.map(({ objectKey, type }) => [objectKey, type])).toEqual([
     [`${prefix}.ours.png`, 'image/png'], [`${prefix}.ref.png`, 'image/png'],
@@ -107,6 +197,47 @@ test('none leaves numbers only, all uploads paired PNGs under opaque keys and ap
     expect(parts.get('IHDR')!.readUInt32BE(4)).toBe(1);
     expect([...inflateSync(parts.get('IDAT')!)]).toEqual([0, 20, 0, 0, 60, 0, 0]);
   }
+});
+
+test('the same commit in another attempt or run writes a separate pair', async () => {
+  const { publish, uploads } = publisher();
+  const selection = scope('all');
+  const images = await publish(selection, '123-1');
+  expect(await publish(selection, '123-2')).toEqual(images);
+  expect(await publish(selection, '124-1')).toEqual(images);
+  expect(new Set(uploads.map(({ objectKey }) => objectKey)).size).toBe(6);
+  await expect(publish(selection, null)).rejects.toThrow('Invalid large-image run');
+  expect(uploads).toHaveLength(6);
+});
+
+test('packed scanlines discard padding bits without resizing while preserving their samples', () => {
+  for (const depth of [1, 2, 4]) {
+    const image = samplePng(1, 2, depth, [0, 0xff, 2, 0x80]);
+    const mask = ((1 << depth) - 1) << (8 - depth);
+    for (const maxWidth of [null, 1, 2]) {
+      const output = chunks(sanitizePng(image, maxWidth));
+      expect([...inflateSync(output.get('IDAT')!)]).toEqual([0, 0xff & mask, 0, 0x7f & mask]);
+    }
+  }
+});
+
+test('an out-of-range palette index is rejected even when resizing skips that sample', () => {
+  const palette = Buffer.from([8, 24, 49]);
+  for (const [depth, raster] of [[2, [0, 0b00010000]], [8, [0, 0, 1, 0, 0]]] as const) {
+    const image = samplePng(4, 1, depth, [...raster], palette);
+    for (const maxWidth of [null, 2]) expect(() => sanitizePng(image, maxWidth)).toThrow('Invalid PNG');
+  }
+  const padded = samplePng(1, 1, 1, [0, 0x7f], palette);
+  expect([...inflateSync(chunks(sanitizePng(padded, null)).get('IDAT')!)]).toEqual([0, 0]);
+});
+
+test('PNG width caps reject anything except null or a positive integer', () => {
+  const image = png();
+  for (const cap of [0, -1, 1.5, Infinity, NaN, undefined]) {
+    expect(() => sanitizePng(image, cap)).toThrow('Invalid PNG width cap');
+    expect(() => validateLargeImagesScope({ mode: 'all', allow: {}, max_width_px: cap })).toThrow('Invalid large-images scope');
+  }
+  expect(chunks(sanitizePng(image, 1)).get('IHDR')!.readUInt32BE(0)).toBe(1);
 });
 
 test('metadata is stripped even without resizing and non-PNG bytes never reach storage', async () => {

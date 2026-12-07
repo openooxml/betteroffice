@@ -150,13 +150,16 @@ shows those renders next to the public Office references using a swipe divider o
 Private runs can publish paired BetterOffice and Office PNGs when `publish_large_images=true`
 and the repository variable `BENCHMARK_LARGE_IMAGES` is `true`. The checked-in
 `large-images-scope.json` defaults to `none`. Use `all` or `allow-list` to opt in,
-and list stable tokens by format for an allow-list. Set `max_width_px` to cap image width.
-A redeploy applies scope withdrawals
-to the current manifest. The benchmarks site serves only the manifest's current commit SHA.
+and list stable tokens by format for an allow-list. Set `max_width_px` to a positive integer
+to cap image width or leave it `null` for the original width. A redeploy applies scope
+withdrawals to the current manifest. The benchmarks site serves images for the commit,
+run ID, and attempt in the deployed manifest. Each upload uses keys under
+`large/<sha>/<run-id>-<attempt>/`. Reruns must complete all measurement shards in the
+same attempt before attaching their images to the manifest.
 
 Set an object lifecycle rule in the `betteroffice-fidelity` R2 bucket to expire objects
-under `large/` after N days, with N at least the interval between private runs (for example,
-30 days). The action never deletes objects. A full upload can add about 15 GB per commit.
+under `large/` after N days. Allow enough time for the next private run and site deploy
+(for example, 30 days). The action never deletes objects. Each full attempt can add about 15 GB.
 
 ## Office references
 

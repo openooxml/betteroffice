@@ -259,19 +259,15 @@
     display: block;
     width: 100%;
   }
-  .large-compare-sheet img + img {
+  .large-compare-sheet[data-mode='BetterOffice'] img:first-child,
+  .large-compare-sheet[data-mode='Office'] img + img {
+    display: none;
+  }
+  .large-compare-sheet[data-mode='Difference'] img + img {
     position: absolute;
     inset: 0;
     height: 100%;
     object-fit: contain;
-    visibility: hidden;
-  }
-  .large-compare-sheet[data-mode='BetterOffice'] img + img,
-  .large-compare-sheet[data-mode='Office']:hover img + img,
-  .large-compare-sheet[data-mode='Difference'] img + img {
-    visibility: visible;
-  }
-  .large-compare-sheet[data-mode='Difference'] img + img {
     mix-blend-mode: difference;
   }
 }
