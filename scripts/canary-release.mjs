@@ -650,18 +650,6 @@ function checkPackedNative(destination, root, platforms, sha) {
   checkNativePins(manifests.get(root.name), platforms.map(({ name }) => manifests.get(name)), root.version);
 }
 
-export function nativeCanaryDependencies(manifest, set, manifestOf) {
-  const planned = new Map(set.filter(({ name }) => name.startsWith('@betteroffice/')).map((entry) => [entry.name, entry]));
-  const dependencies = [];
-  const pending = new Set(internalDependencies(manifest, planned));
-  for (const name of pending) {
-    const entry = planned.get(name);
-    dependencies.push(entry);
-    for (const dependency of internalDependencies(manifestOf(entry), planned)) pending.add(dependency);
-  }
-  return { manifest: pinToCanaries(manifest, set), dependencies };
-}
-
 function packNative(destination, sha, binding, version) {
   const { root, platforms } = nativeEntries(binding, version);
   const parent = checkNativeContext(sha) ?? null;
@@ -675,17 +663,12 @@ function packNative(destination, sha, binding, version) {
     }
     const set = parent ? plan(artifact) : [];
     checkNativeVersion(manifest, version, parent, set);
-    const { manifest: pinned, dependencies } = nativeCanaryDependencies(manifest, set, (entry) => {
-      const dependency = packedManifest(tarball(artifact, entry));
-      checkPublishable([entry], sha, () => dependency, set);
-      return dependency;
-    });
     const optionalDependencies = Object.fromEntries(platforms.map(({ name }) => [name, version]));
     for (const platform of platforms) {
       const path = join(platform.directory, 'package.json');
       writeJson(path, { ...readJson(path), version, gitHead: sha });
     }
-    writeJson(manifestPath, { ...pinned, version, optionalDependencies, gitHead: sha });
+    writeJson(manifestPath, { ...manifest, version, optionalDependencies, gitHead: sha });
     const loader = join(root.directory, 'index.js');
     const source = readFileSync(loader, 'utf8');
     writeFileSync(loader, source.replaceAll(`'${manifest.version}'`, `'${version}'`)
@@ -694,8 +677,7 @@ function packNative(destination, sha, binding, version) {
     checkPackedNative(destination, root, platforms, sha);
     const host = platforms.find(({ name }) => name === `${root.name}-linux-x64-gnu`);
     if (!host) throw new Error(`${root.name} is missing the Linux x64 GNU package`);
-    const localDependencies = dependencies.map((entry) => tarball(artifact, entry));
-    installTarballs(project, [tarball(destination, root), tarball(destination, host), ...localDependencies]);
+    installTarballs(project, [tarball(destination, root), tarball(destination, host)]);
     execFileSync(process.execPath, ['-e', 'require(process.argv[1]); require(process.argv[2])', root.name, host.name], {
       cwd: project,
       env: { ...process.env, NAPI_RS_ENFORCE_VERSION_CHECK: '1' },

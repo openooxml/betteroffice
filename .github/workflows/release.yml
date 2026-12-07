@@ -782,7 +782,7 @@ jobs:
           CANARY_VERSIONS=$(node scripts/canary-release.mjs native-versions "$RUNNER_TEMP/canary")
           export CANARY_VERSIONS
           for binding in docx xlsx pptx; do
-            bash scripts/dispatch-publishers.sh publish-native.yml 115 '@betteroffice/%s-native' "$binding"
+            bash scripts/dispatch-publishers.sh publish-native.yml 125 '@betteroffice/%s-native' "$binding"
           done
 
       - name: Check again after the native canaries

@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { busyReleaseRuns, canaryChangesetCounter, canaryDecision, canarySet, checkAgentPins, checkNativeContext, checkNativePins, checkNativeVersion, checkPublish, checkPublishable, commitBlocker, keepDependencyRanges, nativeCanaryDependencies, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
+import { busyReleaseRuns, canaryChangesetCounter, canaryDecision, canarySet, checkAgentPins, checkNativeContext, checkNativePins, checkNativeVersion, checkPublish, checkPublishable, commitBlocker, keepDependencyRanges, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
 import { NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
 
@@ -100,7 +100,7 @@ describe('canary workflow', () => {
     expect(publisher.steps[2].with.name).toBe('npm-canary');
     const dispatch = publisher.steps.find((candidate: any) => candidate.id === 'native');
     expect(dispatch.run).toContain('for binding in docx xlsx pptx; do');
-    expect(dispatch.run).toContain("bash scripts/dispatch-publishers.sh publish-native.yml 115 '@betteroffice/%s-native' \"$binding\"");
+    expect(dispatch.run).toContain("bash scripts/dispatch-publishers.sh publish-native.yml 125 '@betteroffice/%s-native' \"$binding\"");
     expect(dispatch.run).toContain('canary-release.mjs native-versions');
     expect(dispatch.run).toContain('export CANARY_VERSIONS');
     expect(dispatch.env.SHA).toBe('${{ github.sha }}');
@@ -495,23 +495,6 @@ describe('native canary packages', () => {
     }
   });
 
-  test('pins the native root to planned fonts and selects their tarballs for the install check', () => {
-    const fonts = { name: '@betteroffice/fonts', version: '0.5.0-canary.20261205031700' };
-    const latin = { name: '@betteroffice/fonts-latin', version: '0.3.0-canary.20261205031700' };
-    const unrelated = { name: '@betteroffice/agents', version };
-    const manifest = { ...root, dependencies: { [fonts.name]: '^0.5.0', '@betteroffice/unplanned': '^1' } };
-    const readManifest = ({ name }: { name: string }) => {
-      if (name === fonts.name) return { ...fonts, dependencies: { [latin.name]: latin.version } };
-      expect(name).toBe(latin.name);
-      return latin;
-    };
-    expect(nativeCanaryDependencies(manifest, [fonts, latin, unrelated], readManifest)).toEqual({
-      manifest: { ...root, dependencies: { [fonts.name]: fonts.version, '@betteroffice/unplanned': '^1' } },
-      dependencies: [fonts, latin]
-    });
-    expect(nativeCanaryDependencies(manifest, [], readManifest)).toEqual({ manifest, dependencies: [] });
-  });
-
   test('requires stable latest on every package before upload', () => {
     const uploads: string[][] = [];
     expect(() => publishTarballs('/artifact', nativePublishOrder(root, platforms), {
@@ -540,14 +523,13 @@ describe('native canary packages', () => {
     expect(reads.get(root.name)).toBeGreaterThanOrEqual(2);
   });
 
-  test('leaves the native root and agents canary tags untouched if a platform upload fails', () => {
+  test('leaves the native root canary tag untouched if a platform upload fails', () => {
     const uploads: string[] = [];
     const failed = platforms[2];
-    const agents = '@betteroffice/agents';
     const oldCanary = '0.6.1-canary.20261204031700';
     const order = nativePublishOrder(root, platforms);
     const paths = new Map(order.map(({ name }) => [`/artifact/tarballs/${name.slice(1).replace('/', '-')}-${version}.tgz`, name]));
-    const tags = new Map([[root.name, oldCanary], [agents, oldCanary]]);
+    const tags = new Map([[root.name, oldCanary]]);
     let time = 0;
     expect(() => publishTarballs('/artifact', order, {
       view: (name: string, field: string) => field === 'dist-tags' ? { latest, canary: tags.get(name) } : undefined,
@@ -562,7 +544,7 @@ describe('native canary packages', () => {
     }, true)).toThrow(failed.name);
     expect(uploads).toEqual(platforms.slice(0, 3).map(({ name }) =>
       `/artifact/tarballs/${name.slice(1).replace('/', '-')}-${version}.tgz`));
-    expect([...tags]).toEqual([[root.name, oldCanary], [agents, oldCanary], ...platforms.slice(0, 2).map(({ name }) => [name, version])]);
+    expect([...tags]).toEqual([[root.name, oldCanary], ...platforms.slice(0, 2).map(({ name }) => [name, version])]);
   });
 });
 
