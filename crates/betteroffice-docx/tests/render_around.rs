@@ -364,7 +364,10 @@ fn run_fixture(runs: &str) -> Document {
 fn a_sub_run_range_has_only_the_selected_character_bounds() {
     let document = run_fixture(r#"<w:r><w:t>abcWdef</w:t></w:r>"#);
     let whole = document.locate(&paragraph(0)).unwrap()[0].bounds;
-    assert_eq!(whole, document.locate(&range((0, 0), (0, 7))).unwrap()[0].bounds);
+    assert_eq!(
+        whole,
+        document.locate(&range((0, 0), (0, 7))).unwrap()[0].bounds
+    );
     let left = document.locate(&range((0, 0), (0, 3))).unwrap()[0].bounds;
     let located_middle = document.locate(&range((0, 3), (0, 4))).unwrap();
     let middle = located_middle[0].bounds;
@@ -444,8 +447,10 @@ fn ranges_touching_a_deleted_paragraph_mark_are_explicitly_rejected() {
         range((1, 0), (1, 2)),
         range((1, 2), (1, 3)),
     ] {
-        assert!(matches!(document.locate(&anchor), Err(Error::Render(message))
-            if message.contains("tracked paragraph-mark revision")));
+        assert!(
+            matches!(document.locate(&anchor), Err(Error::Render(message))
+            if message.contains("tracked paragraph-mark revision"))
+        );
     }
     assert!(document.locate(&range((2, 0), (2, 3))).is_ok());
 }

@@ -357,7 +357,9 @@ fn find(
                     let (story, para_id) = paragraph_of(fragment).expect("selected paragraph");
                     let occurrence = occurrences
                         .get(fragment.occurrence_id.as_str())
-                        .ok_or_else(|| Error::Render("fragment names an unknown occurrence".into()))?;
+                        .ok_or_else(|| {
+                            Error::Render("fragment names an unknown occurrence".into())
+                        })?;
                     block.insert((
                         geometry.rects(
                             &mut indexes,
@@ -472,7 +474,12 @@ impl<'a> LineRangeIndex<'a> {
                     _ => return None,
                 };
                 let start = attrs.doc_start?;
-                Some((index, attrs, start, attrs.doc_end?.max(start.saturating_add(1))))
+                Some((
+                    index,
+                    attrs,
+                    start,
+                    attrs.doc_end?.max(start.saturating_add(1)),
+                ))
             })
             .peekable();
         let mut lines = Vec::new();
