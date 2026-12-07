@@ -1906,12 +1906,12 @@ struct KeptRangePage {
     /// Text hits in primitive order.
     hits: Vec<KeptHit>,
     /// `hits` by start position, ties in primitive order.
-    hits_by_start: Vec<u32>,
+    hits_by_start: Vec<usize>,
     widest: i64,
     /// Atoms in primitive order.
     atoms: Vec<KeptAtom>,
     /// `atoms` by start position, ties in primitive order.
-    atoms_by_start: Vec<u32>,
+    atoms_by_start: Vec<usize>,
     widest_atom: i64,
     /// Earliest start and latest end.
     reach: (i64, i64),
@@ -2021,16 +2021,16 @@ impl KeptRangePage {
                 });
             }
         }
-        let mut hits_by_start: Vec<u32> = (0..hits.len() as u32).collect();
-        hits_by_start.sort_by_key(|&hit| hits[hit as usize].doc_start);
+        let mut hits_by_start: Vec<usize> = (0..hits.len()).collect();
+        hits_by_start.sort_by_key(|&hit| hits[hit].doc_start);
         let widest = hits
             .iter()
             .map(|hit| hit.doc_end - hit.doc_start)
             .max()
             .unwrap_or(0)
             .max(0);
-        let mut atoms_by_start: Vec<u32> = (0..atoms.len() as u32).collect();
-        atoms_by_start.sort_by_key(|&atom| atoms[atom as usize].start);
+        let mut atoms_by_start: Vec<usize> = (0..atoms.len()).collect();
+        atoms_by_start.sort_by_key(|&atom| atoms[atom].start);
         let widest_atom = atoms
             .iter()
             .map(|atom| atom.end - atom.start)
@@ -2142,22 +2142,22 @@ impl KeptRangePage {
             return out;
         }
         let first = self.hits_by_start.partition_point(|&hit| {
-            self.hits[hit as usize].doc_start + self.shift < from.saturating_sub(self.widest)
+            self.hits[hit].doc_start + self.shift < from.saturating_sub(self.widest)
         });
         let pending: Vec<_> = self.hits_by_start[first..]
             .iter()
-            .map(|&hit| &self.hits[hit as usize])
+            .map(|&hit| &self.hits[hit])
             .take_while(|hit| hit.doc_start + self.shift < to)
             .filter_map(|hit| hit_rect(&hit.view(prims.get(hit.primitive)?)?, page_index, from, to))
             .collect();
         merge_line_rects(pending, &mut out);
         let first = self.atoms_by_start.partition_point(|&atom| {
-            self.atoms[atom as usize].start + self.shift < from.saturating_sub(self.widest_atom)
+            self.atoms[atom].start + self.shift < from.saturating_sub(self.widest_atom)
         });
         out.extend(
             self.atoms_by_start[first..]
                 .iter()
-                .map(|&atom| &self.atoms[atom as usize])
+                .map(|&atom| &self.atoms[atom])
                 .take_while(|atom| atom.start + self.shift < to)
                 .filter(|atom| atom.end + self.shift > from)
                 .map(|atom| RangeRect {
