@@ -171,6 +171,13 @@ insertions and deletions in body paragraphs are written. Edits it cannot write y
 as formatting revisions, tracked move ranges, comments, tables, headers, notes and sections,
 return `SessionSaveError::Unsupported`; the JavaScript `saveYrsDocx` saves those.
 
+`Document` takes the same edits. `version`, `validate_edits` and `apply_edits` run
+version-checked `EditRequest` batches, `accept_change` and `reject_change` resolve
+tracked changes by `ChangeTarget`, and a suggesting `EditCtx` on
+`replace_paragraph_text_with` records tracked changes. A batch the native save cannot
+write is refused with `Error::SessionSave` and changes nothing; once `model_mut` is
+borrowed, these edits return `Error::SessionConflict`.
+
 Comparing two DOCX files into tracked changes is available from the
 JavaScript package's `compareDocx`. The native Rust and Python APIs do not
 offer it; it is planned for when edited sessions save natively.
