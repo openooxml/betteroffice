@@ -15,7 +15,7 @@ pub struct WriteOptions {
     pub max_bytes: Option<u64>,
     /// The optional budget in bytes for the PDF output buffer so far, the current page's
     /// uncompressed streams (including nested groups), their compressed copies, and metadata
-    /// strings. Transient compressor buffers of a few tens of KiB are not counted.
+    /// strings. The compressor's own workspace (a few hundred KiB) is not counted.
     pub max_memory: Option<u64>,
 }
 
