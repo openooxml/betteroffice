@@ -1115,20 +1115,23 @@ Layout steps use the same version and history rules, report the changed sheet an
 return an empty `changedCells` list. All take a `target`. An `expect` guard
 returns `invalid-step`. A stale version, missing sheet, read-only editor, two steps
 writing the same layout property, or an engine limit can also refuse the batch.
+Dimension and visibility edits to the same row or column conflict. Merges and
+unmerges also conflict with content edits to the same cells.
 
 - `setColumnWidth` applies `width` in character units to every target column. Pass `null` to reset. Values outside 0–255 or non-finite values return `invalid-step`. Protected sheets require permission to format columns.
 - `setRowHeight` applies `height` in points to every target row. Pass `null` to reset. Values outside 0–409.5 or non-finite values return `invalid-step`. Protected sheets require permission to format rows.
 - `setColumnsHidden` applies the boolean `hidden` to every target column. Protected sheets require permission to format columns.
 - `setRowsHidden` applies the boolean `hidden` to every target row. Protected sheets require permission to format rows.
-- `setFreezePanes` freezes `rows` and `columns` on the target sheet. Use any valid range on that sheet and pass two zeroes to unfreeze. Counts must be whole numbers below the corresponding grid size, or the step returns `invalid-step`.
-- `mergeCells` merges the target, or merges each row separately with `across: true`. A merge needs at least two cells. Protected sheets return `locked-target`.
+- `setFreezePanes` freezes `rows` and `columns` on the target sheet, including protected sheets. Use any valid range on that sheet and pass two zeroes to unfreeze. Counts must be whole numbers below the corresponding grid size, or the step returns `invalid-step`.
+- `mergeCells` merges the target, or merges each row separately with `across: true`. A merge needs at least two cells. A partial overlap with an existing merge or any overlap with a table returns `invalid-step`. Protected sheets return `locked-target`.
 - `unmergeCells` removes every merge fully contained in the target. A partial overlap returns `invalid-step`. Protected sheets return `locked-target`.
-- `setAutoFilter` sets the filter to the target range with `enabled: true`. Pass `false` and any valid range on the sheet to remove it. A range that overlaps a table or cannot preserve the current filter settings returns `invalid-step`.
+- `setAutoFilter` sets the filter to the target range with `enabled: true`. Pass `false` and any valid range on the sheet to remove it. A range that overlaps a table or cannot preserve the current filter settings returns `invalid-step`. Protected sheets require permission to use AutoFilter.
 - `setHyperlink` assigns `link` to the target range. Supply exactly one nonempty `url` or `location`, with an optional `tooltip`. Invalid fields return `invalid-step`. Protected sheets require permission to insert hyperlinks.
 - `removeHyperlink` removes a link whose range exactly matches the target. Protected sheets require permission to insert hyperlinks.
 
 Missing sheet permissions return `locked-target`. Layout edits the workbook
-cannot represent, including unsupported changes in collaboration, return `unsupported`.
+cannot represent, including unsupported changes in collaboration and hyperlink
+edits on sheets with anchored imported hyperlink refs, return `unsupported`.
 
 `WorkbookHandle.isProposalStale(id)` checks a pending proposal with the engine's
 acceptance guards, including cell styles and dependent previews. It leaves the

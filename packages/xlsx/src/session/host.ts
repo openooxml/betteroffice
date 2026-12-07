@@ -147,9 +147,9 @@ export function createWorkbookSessionHost(
     }
   }
 
-  function orderedRequest<T, R>(request: T, read: (request: T) => R, edits = false): R | XlsxEditRefusal {
+  function orderedRequest<T, R>(request: T, read: (request: T) => R): R | XlsxEditRefusal {
     const opened = workbook();
-    if (!commands || !edits && !commands.throughSeq) return read(request);
+    if (!commands?.throughSeq) return read(request);
     const positional = opened.sheetInfo().sheetIds;
     let resolved: T;
     try { resolved = translateWorkbookSheetIds(request, commands.sheetIds, positional, true); }
@@ -530,8 +530,17 @@ export function createWorkbookSessionHost(
     listDefinedNames: (_, request) => workbook().listDefinedNames(request),
     readCells: (_, request) => orderedRequest(request, (resolved) => workbook().readCells(resolved)),
     findText: (_, request) => orderedRequest(request, (resolved) => workbook().findText(resolved)),
-    validateEdits: (_, request) => request.expectVersion !== workbook().version()
-      ? workbook().validateEdits(request) : orderedRequest(request, (resolved) => workbook().validateEdits(resolved), true),
+    validateEdits(_, request) {
+      const opened = workbook();
+      if (request.expectVersion !== opened.version()) return opened.validateEdits(request);
+      if (commands?.throughSeq && Array.isArray(request.steps) && request.steps.some((step) =>
+        ['setColumnWidth', 'setRowHeight', 'setColumnsHidden', 'setRowsHidden', 'setFreezePanes',
+          'mergeCells', 'unmergeCells', 'setAutoFilter', 'setHyperlink', 'removeHyperlink'].includes(step?.op))) {
+        return translateWorkbookSheetIds(request, commands.sheetIds, opened.sheetInfo().sheetIds,
+          (resolved) => opened.validateEdits(resolved));
+      }
+      return orderedRequest(request, (resolved) => opened.validateEdits(resolved));
+    },
     applyEdits(_, request) {
       if (commands?.throughSeq) throw new Error('Workbook command sessions require command batches');
       commandHost?.validateDirectEdits();

@@ -689,6 +689,7 @@ dependencies = [
  "betteroffice-xlsx-render",
  "png",
  "proptest",
+ "quick-xml",
  "serde",
  "serde_json",
  "sha2",

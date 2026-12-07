@@ -205,26 +205,31 @@ function batchValue(value: unknown): boolean {
   let remaining = 1_000_000;
   let textRemaining = 16_777_216;
   const parents = new Set<unknown>();
-  const visit = (field: unknown, depth: number): boolean => {
+  const steps = Array.isArray(value) && record(value[0]) ? value[0].steps : undefined;
+  const visit = (field: unknown, depth: number, layoutStep = false): boolean => {
     if (--remaining < 0 || depth > 64) return false;
     if (typeof field === 'string') {
       textRemaining -= field.length;
       return textRemaining >= 0;
     }
     if (field === null || field === undefined || typeof field === 'boolean') return true;
-    if (typeof field === 'number') return true;
+    if (typeof field === 'number') return finite(field);
     if ((!Array.isArray(field) && !record(field)) || parents.has(field)) return false;
     parents.add(field);
     let valid = true;
     if (Array.isArray(field)) {
       if (field.length > remaining) valid = false;
       else for (let index = 0; index < field.length; index++) {
-        if (!Object.prototype.hasOwnProperty.call(field, index) || !visit(field[index], depth + 1)) { valid = false; break; }
+        if (!Object.prototype.hasOwnProperty.call(field, index) ||
+          !visit(field[index], depth + 1, depth === 2 && field === steps)) { valid = false; break; }
       }
     } else {
       for (const key in field) {
         textRemaining -= key.length;
-        if (textRemaining < 0 || !visit(field[key], depth + 1)) { valid = false; break; }
+        const layoutNumber = layoutStep && typeof field[key] === 'number' && (
+          field.op === 'setColumnWidth' && key === 'width' || field.op === 'setRowHeight' && key === 'height' ||
+          field.op === 'setFreezePanes' && (key === 'rows' || key === 'columns'));
+        if (textRemaining < 0 || !visit(layoutNumber ? 0 : field[key], depth + 1)) { valid = false; break; }
       }
     }
     parents.delete(field);

@@ -526,7 +526,10 @@ impl Workbook {
             EditOperation::SetHyperlink { .. } | EditOperation::RemoveHyperlink { .. } => {
                 self.layout_protection_refusal(target.sheet, "insertHyperlinks")
             }
-            EditOperation::SetFreezePanes { .. } | EditOperation::SetAutoFilter { .. } => None,
+            EditOperation::SetAutoFilter { .. } => {
+                self.layout_protection_refusal(target.sheet, "autoFilter")
+            }
+            EditOperation::SetFreezePanes { .. } => None,
         }
     }
 

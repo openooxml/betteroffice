@@ -8,7 +8,7 @@ use betteroffice_xlsx::{
     SheetId, UpdateOrigin, UpdateSubscription, Workbook, WorkbookModel,
 };
 use serde_json::{Value, json};
-use xlsx_model::{ColStyle, Protection, Xf};
+use xlsx_model::{AutoFilter, ColStyle, DefinedName, Hyperlink, Protection, Table, Xf};
 
 fn cell(address: &str) -> CellRef {
     CellRef::parse_a1(address).unwrap()
@@ -1129,6 +1129,168 @@ fn assert_layout_refusal(workbook: &mut Workbook, batch: &EditRequest, code: Edi
     assert_eq!(workbook.apply_edits(batch).unwrap().unwrap_err(), validation);
     assert_eq!(workbook.version(), version);
     assert_eq!(workbook.history_state(), history);
+}
+
+#[test]
+fn protected_filter_requires_permission_but_freeze_panes_do_not() {
+    let mut workbook = standalone();
+    let mut filter = layout_steps("sheet:2")[7].clone();
+    let batch = steps(&workbook, json!([filter]));
+    assert_layout_refusal(&mut workbook, &batch, EditFailureCode::LockedTarget);
+    assert!(applied(&mut workbook, json!([layout_steps("sheet:2")[4]])).applied);
+
+    let bytes = protected_fixture(r#"sheet="1" autoFilter="0""#);
+    let mut workbook = Workbook::open(&bytes).unwrap();
+    filter["target"]["sheetId"] = json!("sheet:0");
+    assert!(applied(&mut workbook, json!([filter])).applied);
+}
+
+#[test]
+fn merge_steps_refuse_partial_merges_and_tables() {
+    let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
+    let mut model = WorkbookModel::default();
+    let mut sheet = Sheet::new("Data");
+    sheet.merges.push(range("F1:G1"));
+    model.sheets.push(sheet);
+    model.tables.push(Table {
+        name: "Inventory".to_owned(),
+        sheet: SheetId(0),
+        range: range("J1:K3"),
+        header_rows: 1,
+        totals_rows: 0,
+        columns: vec!["Item".to_owned(), "Count".to_owned()],
+        style: Vec::new(),
+    });
+    let mut workbook = Workbook::from_model(model).unwrap();
+    for (a1, across) in [("G1:H1", false), ("G1:H2", true), ("K2:L2", false)] {
+        let batch = steps(&workbook, json!([
+            { "op": "mergeCells", "target": target("sheet:0", a1), "across": across },
+        ]));
+        assert_layout_refusal(&mut workbook, &batch, EditFailureCode::InvalidStep);
+    }
+    assert!(applied(&mut workbook, json!([
+        { "op": "mergeCells", "target": target("sheet:0", "F1:H1") },
+    ])).applied);
+}
+
+#[test]
+fn track_visibility_and_dimensions_claim_the_same_tracks() {
+    let mut workbook = standalone();
+    for (visibility, dimension) in [
+        (
+            json!({ "op": "setColumnsHidden", "target": target("sheet:0", "B2:C2"), "hidden": true }),
+            json!({ "op": "setColumnWidth", "target": target("sheet:0", "C4"), "width": 20 }),
+        ),
+        (
+            json!({ "op": "setRowsHidden", "target": target("sheet:0", "B2:B3"), "hidden": true }),
+            json!({ "op": "setRowHeight", "target": target("sheet:0", "E3"), "height": 20 }),
+        ),
+    ] {
+        let batch = steps(&workbook, json!([visibility, dimension]));
+        assert_layout_refusal(&mut workbook, &batch, EditFailureCode::OverlappingSteps);
+    }
+}
+
+#[test]
+fn content_writes_conflict_with_merge_and_unmerge_in_both_orders() {
+    let mut workbook = standalone();
+    for (op, range, cell) in [
+        ("mergeCells", "A1:B1", "B1"),
+        ("unmergeCells", "F1:G1", "F1"),
+    ] {
+        let layout = json!({ "op": op, "target": target("sheet:0", range) });
+        let content = inputs("sheet:0", cell, json!([["changed"]]));
+        for batch in [json!([content, layout]), json!([layout, content])] {
+            let batch = steps(&workbook, batch);
+            assert_layout_refusal(&mut workbook, &batch, EditFailureCode::OverlappingSteps);
+        }
+    }
+}
+
+#[test]
+fn hyperlink_batch_refuses_a_result_over_the_sheet_state_limit() {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let tooltip = "x".repeat(32_767);
+    let mut sheet = Sheet::new("Data");
+    let mut size = 2;
+    for row in 0.. {
+        let at = CellRef::new(row, 0);
+        let link = Hyperlink {
+            range: CellRange { start: at, end: at },
+            location: Some("A1".to_owned()),
+            tooltip: Some(tooltip.clone()),
+            external_target: None,
+            display: None,
+        };
+        let added = serde_json::to_string(&link).unwrap().len() + usize::from(row > 0);
+        if size + added > LIMIT {
+            break;
+        }
+        size += added;
+        sheet.hyperlinks.push(link);
+    }
+    let mut model = WorkbookModel::default();
+    model.sheets.push(sheet);
+    let mut workbook = Workbook::from_model(model).unwrap();
+    let batch = steps(&workbook, json!([
+        { "op": "setHyperlink", "target": target("sheet:0", "A1048576"), "link": { "location": "A1", "tooltip": tooltip } },
+    ]));
+    assert_layout_refusal(&mut workbook, &batch, EditFailureCode::LimitExceeded);
+}
+
+#[test]
+fn hyperlink_batches_refuse_anchored_source_refs() {
+    let mut parts = ooxml_opc::unzip_parts(&fixture()).unwrap();
+    let sheet = parts
+        .iter_mut()
+        .find(|(name, _)| name == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    sheet.1 = String::from_utf8(std::mem::take(&mut sheet.1))
+        .unwrap()
+        .replace("</worksheet>", r#"<hyperlinks><hyperlink ref="$A$1" location="Data!B1"/></hyperlinks></worksheet>"#)
+        .into_bytes();
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    for mut workbook in [
+        Workbook::open(&bytes).unwrap(),
+        Workbook::open_collaborative(&bytes, 220).unwrap(),
+    ] {
+        for step in [
+            json!({ "op": "setHyperlink", "target": target("sheet:0", "B1"), "link": { "location": "C1" } }),
+            json!({ "op": "removeHyperlink", "target": target("sheet:0", "A1") }),
+        ] {
+            let batch = steps(&workbook, json!([step]));
+            assert_layout_refusal(&mut workbook, &batch, EditFailureCode::Unsupported);
+        }
+    }
+}
+
+#[test]
+fn filter_changes_recalculate_the_filter_database_name() {
+    let range = CellRange::parse_a1("A1:B3").unwrap();
+    let mut sheet = Sheet::new("Data");
+    sheet.auto_filter = Some(AutoFilter {
+        range,
+        raw_xml: None,
+        source_count: 1,
+        filter_columns: Vec::new(),
+        has_sort_state: false,
+    });
+    put(&mut sheet, "D1", number(3.0), Some("ROWS(_xlnm._FilterDatabase)"), None);
+    let mut model = WorkbookModel::default();
+    model.sheets.push(sheet);
+    model.defined_names.push(DefinedName {
+        name: "_xlnm._FilterDatabase".to_owned(),
+        formula: "Data!$A$1:$B$3".to_owned(),
+        local_sheet: Some(SheetId(0)),
+        hidden: true,
+    });
+    let mut workbook = Workbook::from_model(model).unwrap();
+    workbook.recalculate_all(CalculationOptions::default());
+    assert_eq!(value(&workbook, 0, "D1"), number(3.0));
+    applied(&mut workbook, json!([
+        { "op": "setAutoFilter", "target": target("sheet:0", "A1:B7"), "enabled": true },
+    ]));
+    assert_eq!(value(&workbook, 0, "D1"), number(7.0));
 }
 
 #[test]

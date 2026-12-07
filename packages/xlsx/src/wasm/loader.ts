@@ -1654,10 +1654,13 @@ function validateCalculationContext(context: unknown): void {
 }
 
 function editRequestJson(request: XlsxEditRequest): string {
-  // JSON encodes non-finite numbers as null, which would reset a dimension.
-  return JSON.stringify(request, (key, value: unknown) =>
-    (key === 'width' || key === 'height' || key === 'rows' || key === 'columns') &&
-    typeof value === 'number' && !Number.isFinite(value) ? -1 : value);
+  const steps = new Set(Array.isArray(request?.steps) ? request.steps : []);
+  return JSON.stringify(request, function (this: XlsxEditRequest['steps'][number], key, value: unknown) {
+    const layoutNumber = steps.has(this) && (
+      this.op === 'setColumnWidth' && key === 'width' || this.op === 'setRowHeight' && key === 'height' ||
+      this.op === 'setFreezePanes' && (key === 'rows' || key === 'columns'));
+    return layoutNumber && typeof value === 'number' && !Number.isFinite(value) ? -1 : value;
+  });
 }
 
 function validateCalculationOverride(calculation: unknown): void {

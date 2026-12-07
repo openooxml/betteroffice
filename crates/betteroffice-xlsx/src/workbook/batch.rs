@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
+use quick_xml::{Reader, XmlVersion, events::Event};
 use serde::de::{DeserializeOwned, Error as _};
 use serde::ser::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -33,6 +34,7 @@ use super::{
     validate_cell_input_state, validate_model_sheets, validate_op, written_cell_style,
 };
 use crate::authority::{SyncOrigin, cell_format_fits};
+use crate::sheet_json::{check_hyperlink_state_size, encode_hyperlinks};
 use crate::{CalculationOptions, Error, Result};
 
 const MAX_STEPS: usize = 128;
@@ -590,10 +592,8 @@ fn style_claims(patch: &StylePatch) -> Vec<StyleProperty> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LayoutClaim {
-    ColumnWidth,
-    RowHeight,
-    ColumnVisibility,
-    RowVisibility,
+    Columns,
+    Rows,
     FreezePane,
     Merge,
     AutoFilter,
@@ -603,10 +603,10 @@ enum LayoutClaim {
 impl LayoutClaim {
     fn of(operation: &EditOperation) -> Option<Self> {
         Some(match operation {
-            EditOperation::SetColumnWidth { .. } => Self::ColumnWidth,
-            EditOperation::SetRowHeight { .. } => Self::RowHeight,
-            EditOperation::SetColumnsHidden { .. } => Self::ColumnVisibility,
-            EditOperation::SetRowsHidden { .. } => Self::RowVisibility,
+            EditOperation::SetColumnWidth { .. } | EditOperation::SetColumnsHidden { .. } => {
+                Self::Columns
+            }
+            EditOperation::SetRowHeight { .. } | EditOperation::SetRowsHidden { .. } => Self::Rows,
             EditOperation::SetFreezePanes { .. } => Self::FreezePane,
             EditOperation::MergeCells { .. } | EditOperation::UnmergeCells { .. } => Self::Merge,
             EditOperation::SetAutoFilter { .. } => Self::AutoFilter,
@@ -619,10 +619,10 @@ impl LayoutClaim {
 
     fn overlaps(self, left: CellRange, right: CellRange) -> bool {
         match self {
-            Self::ColumnWidth | Self::ColumnVisibility => {
+            Self::Columns => {
                 left.start.col <= right.end.col && right.start.col <= left.end.col
             }
-            Self::RowHeight | Self::RowVisibility => {
+            Self::Rows => {
                 left.start.row <= right.end.row && right.start.row <= left.end.row
             }
             Self::FreezePane | Self::AutoFilter => true,
@@ -665,11 +665,15 @@ impl Claims {
     }
 
     fn conflicts(&self, other: &Self, left: CellRange, right: CellRange) -> bool {
-        if let Some(layout) = self.layout {
-            return other.layout == Some(layout) && layout.overlaps(left, right);
+        if let Some(layout) = self.layout
+            && other.layout == Some(layout)
+        {
+            return layout.overlaps(left, right);
         }
         left.overlaps(&right)
             && ((self.content && other.content)
+                || (self.content && other.layout == Some(LayoutClaim::Merge))
+                || (other.content && self.layout == Some(LayoutClaim::Merge))
                 || (self.number_format && other.number_format)
                 || self
                     .style
@@ -890,6 +894,7 @@ fn layout_failure(error: &Error) -> Option<EditFailureCode> {
                 "too many sheet merge edits"
                     | "too many sheet hyperlink edits"
                     | "sheet hyperlink value exceeds its size limit"
+                    | "sheet hyperlink state exceeds its size limit"
             ) =>
         {
             EditFailureCode::LimitExceeded
@@ -897,8 +902,12 @@ fn layout_failure(error: &Error) -> Option<EditFailureCode> {
         Error::CollaborativeStructureOperation
         | Error::CollaborativeSheetPosition
         | Error::CollaborativeStructureChanged => EditFailureCode::Unsupported,
-        Error::CollaborativeState(message)
-            if message == "cannot edit overlapping imported hyperlinks" =>
+        Error::InvalidOperation(message) | Error::CollaborativeState(message)
+            if matches!(
+                message.as_str(),
+                "cannot edit anchored imported hyperlinks"
+                    | "cannot edit overlapping imported hyperlinks"
+            ) =>
         {
             EditFailureCode::Unsupported
         }
@@ -1073,6 +1082,41 @@ fn write_lock(sheet: &Sheet, range: CellRange) -> Option<(CellRef, &'static str)
 const EMPTY: CellValue = CellValue::Empty;
 
 impl Workbook {
+    fn source_has_anchored_hyperlinks(&self, sheet: SheetId) -> bool {
+        let Some(bytes) = self
+            .preserved
+            .origins
+            .get(sheet.0 as usize)
+            .copied()
+            .flatten()
+            .and_then(|origin| {
+                let package = self.source_package.as_ref()?;
+                let facts = package.facts();
+                package.part_bytes(facts.source_sheet_part(origin)?)
+            })
+        else {
+            return false;
+        };
+        let mut reader = Reader::from_reader(bytes.as_slice());
+        loop {
+            match reader.read_event() {
+                Ok(Event::Start(element) | Event::Empty(element))
+                    if element.local_name().as_ref() == b"hyperlink" =>
+                {
+                    if element.attributes().flatten().any(|attribute| {
+                        attribute.key.local_name().as_ref() == b"ref"
+                            && attribute
+                                .normalized_value(XmlVersion::Implicit1_0)
+                                .is_ok_and(|value| value.contains('$'))
+                    }) {
+                        return true;
+                    }
+                }
+                Ok(Event::Eof) | Err(_) => return false,
+                _ => {}
+            }
+        }
+    }
     fn guard_mismatch(
         &self,
         sheet: SheetId,
@@ -1590,6 +1634,45 @@ impl Workbook {
                         format!("a batch addresses at most {MAX_CELL_VISITS} cells and layout writes"),
                     ));
                 }
+                if claims.layout == Some(LayoutClaim::Hyperlink)
+                    && !planned.iter().any(|earlier| {
+                        earlier.resolved.sheet == resolved.sheet
+                            && earlier.claims.layout == Some(LayoutClaim::Hyperlink)
+                    })
+                    && self.source_has_anchored_hyperlinks(resolved.sheet)
+                {
+                    return Err(at(
+                        EditFailureCode::Unsupported,
+                        "cannot edit anchored imported hyperlinks".to_owned(),
+                    ));
+                }
+                for op in &ops {
+                    validate_op(&self.model, op).map_err(|error| {
+                        at(
+                            layout_failure(&error).unwrap_or(EditFailureCode::InvalidStep),
+                            error.to_string(),
+                        )
+                    })?;
+                    if let Op::MergeCells { range, .. } = op {
+                        if let Some(merged) = sheet.merges.iter().find(|merged| {
+                            merged.overlaps(range)
+                                && !(range.contains(merged.start) && range.contains(merged.end))
+                        }) {
+                            return Err(at(
+                                EditFailureCode::InvalidStep,
+                                format!("the target partly overlaps merge {}", merged.to_a1()),
+                            ));
+                        }
+                        if self.model.tables.iter().any(|table| {
+                            table.sheet == resolved.sheet && range.overlaps(&table.range)
+                        }) {
+                            return Err(at(
+                                EditFailureCode::InvalidStep,
+                                "the merge range overlaps a table".to_owned(),
+                            ));
+                        }
+                    }
+                }
                 Effect::Layout(ops)
             }
         };
@@ -1734,7 +1817,9 @@ impl Workbook {
                 if layout && self.is_collaborative() {
                     refuse_collaborative_structure(std::slice::from_ref(&op), preview.sheets.len())?;
                 }
-                validate_op(&preview, &op)?;
+                if !layout {
+                    validate_op(&preview, &op)?;
+                }
                 if let Op::SetCell { sheet, at, cell } = &op
                     && table_header_at(&preview.tables, *sheet, *at).is_some()
                 {
@@ -1785,6 +1870,20 @@ impl Workbook {
             if layout {
                 if !layout_changed(&preview, planned.resolved.sheet, &inverse) {
                     continue;
+                }
+                if let Op::SetHyperlink { sheet, .. } = &op {
+                    let links = &preview.sheets[sheet.0 as usize].hyperlinks;
+                    let json = encode_hyperlinks(links).map_err(Error::CollaborativeState)?;
+                    if let Err(message) = check_hyperlink_state_size(&json) {
+                        return refuse(
+                            failure(
+                                EditFailureCode::LimitExceeded,
+                                message,
+                                Some(planned.target.clone()),
+                            )
+                            .at(step),
+                        );
+                    }
                 }
                 change.layout = true;
             } else if let Op::SetCell { at, .. } = &op {
@@ -2069,6 +2168,8 @@ impl Workbook {
         }
         let tables_changed =
             prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
+        let filter_names_changed = self.model.defined_names != prepared.model.defined_names
+            && prepared.ops.iter().any(|op| matches!(op, Op::SetAutoFilter { .. }));
         let tracks_changed = prepared.ops.iter().any(|op| {
             matches!(
                 op,
@@ -2087,7 +2188,7 @@ impl Workbook {
             Some(previous) => graph.adopt_unevaluated(previous),
             None => super::assume_unevaluated(&graph, &self.last_calculation),
         }
-        let recalculated = if tables_changed || tracks_changed {
+        let recalculated = if tables_changed || tracks_changed || filter_names_changed {
             xlsx_calc::engine::recalc_all_kept(model, &mut graph, now_serial, self.rand_seed)
         } else {
             recalc_after_with_seed(model, &mut graph, seeds, now_serial, self.rand_seed)
