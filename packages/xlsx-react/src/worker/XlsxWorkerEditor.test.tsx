@@ -33,6 +33,7 @@ import { defaultFontPainterModule } from '../useDefaultFonts';
 import { XlsxWorkerEditorCollaborationError, type XlsxWorkerEditorApi } from './createWorkerEditorApi';
 import { XlsxWorkerEditor, xlsxPeerlessEditorLoader } from './XlsxWorkerEditor';
 import { editableWorkbookSessionBackend } from './useEditableSessionWorkbook';
+import { MOUNTED } from '../__fixtures__/mounted';
 import { selectionWindow } from '../../../../e2e/browser/plugin-host/selection-clock';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -9424,6 +9425,83 @@ for (const event of ['session failure', 'workbook replacement', 'unmount'] as co
     }
   });
 }
+
+it('peerless shows no tab for a sheet the edit state marks hidden', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[] }).sheets = [
+    { id: 'sheet:0', index: 0, name: 'First' }, { id: 'sheet:1', index: 1, name: 'Second', hidden: true },
+  ];
+  const view = await host.mount();
+  expect(view.queryByRole('tab', { name: 'Second' })).toBeNull();
+  expect(view.getByRole('tab', { name: 'First' })).not.toBeNull();
+});
+
+const hiddenBetween = [
+  { id: 'sheet:0', index: 0, name: 'First' }, { id: 'sheet:1', index: 1, name: 'Second', hidden: true },
+  { id: 'sheet:2', index: 2, name: 'Third' },
+];
+
+it('peerless announces the position among shown tabs', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[] }).sheets = hiddenBetween;
+  const view = await host.mount();
+  const scroll = view.getByTestId('xlsx-scroll');
+  const region = view.getByTestId('xlsx-live-region');
+  await act(async () => { scroll.focus(); });
+  await waitFor(async () => {
+    await advance();
+    expect(region.textContent).toContain('A1');
+  }, MOUNTED);
+  await act(async () => { fireEvent.keyDown(scroll, { key: 'PageDown', ctrlKey: true }); });
+  await waitFor(() => expect(host.sent.some((entry) => entry.kind === 'setActiveSheet')).toBe(true), MOUNTED);
+  const command = host.sent.find((entry) => entry.kind === 'setActiveSheet');
+  if (!command || command.kind !== 'setActiveSheet') throw new Error('Expected a sheet command');
+  await act(async () => host.ack(command, { selection: command.payload.selection, paint: true }));
+  await waitFor(async () => {
+    await advance();
+    expect(region.textContent).toContain('Third, sheet 2 of 2');
+  }, MOUNTED);
+});
+
+it('peerless prefetches the next shown sheet across a hidden sheet', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[] }).sheets = hiddenBetween;
+  await host.mount();
+  await waitFor(async () => {
+    await advance();
+    expect(host.frame.mock.calls.some(([, options]) => options?.sheet === 2)).toBe(true);
+  }, MOUNTED);
+  expect(host.sheetView).not.toHaveBeenCalledWith(1);
+});
+
+it('peerless keeps the active hidden tab until navigating to a visible sheet', async () => {
+  const host = peerlessHarness();
+  Object.assign(host.session.editState, { sheets: hiddenBetween, activeSheet: 1 });
+  const view = await host.mount();
+  expect(view.getByRole('tab', { name: 'Second' }).getAttribute('aria-selected')).toBe('true');
+  await act(async () => { fireEvent.click(view.getByRole('tab', { name: 'Third' })); });
+  expect(view.getByRole('tab', { name: 'Third' }).getAttribute('aria-selected')).toBe('true');
+  expect(view.queryByRole('tab', { name: 'Second' })).toBeNull();
+});
+
+it('peerless Ctrl+PageDown steps over a hidden sheet', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[] }).sheets = hiddenBetween;
+  const view = await host.mount();
+  await act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'PageDown', ctrlKey: true }); });
+  await waitFor(() => expect(host.sent.filter((command) => command.kind === 'setActiveSheet')).toHaveLength(1));
+  const switched = host.sent.find((command) => command.kind === 'setActiveSheet')!;
+  if (switched.kind !== 'setActiveSheet') throw new Error('Expected a sheet command');
+  expect(switched.payload.args).toEqual([2]);
+});
+
+it('peerless names the grid for the active sheet when a hidden sheet comes before it', async () => {
+  const host = peerlessHarness();
+  (host.session.editState as { sheets?: unknown[]; activeSheet?: number }).sheets = hiddenBetween;
+  (host.session.editState as { activeSheet?: number }).activeSheet = 2;
+  const view = await host.mount(undefined, false, { i18n: { a11y: { gridLabel: 'Grid of {sheet}' } } });
+  await waitFor(() => expect(view.getByRole('grid', { name: 'Grid of Third' })).not.toBeNull());
+});
 
 for (const [callback, downloadOnSave, downloads] of [
   [true, undefined, 0], [false, undefined, 1], [true, true, 1], [false, false, 0],

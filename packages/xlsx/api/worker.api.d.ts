@@ -1667,6 +1667,8 @@ export interface WorkbookSheetSummary {
     id: string;
     index: number;
     name: string;
+    /** In a command session's edit state: the sheet is hidden or very hidden, and Excel shows no tab for it. */
+    hidden?: true;
 }
 /**
  * Workbook projection; version counts applied batches.
