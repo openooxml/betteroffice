@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
@@ -527,7 +527,7 @@ function assertFreshLargeSet(readme: string, stored: string) {
 test('the repository README is reproduced byte for byte from the committed aggregate', async () => {
   const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
   const stored = JSON.parse(await readFile(new URL('large-set.json', import.meta.url), 'utf8'));
-  const section = renderLargeSection(stored, { readme });
+  const section = renderLargeSection(stored);
   expect(updateReadme(readme, section)).toBe(readme);
   expect(readme).not.toContain(LARGE_BEGIN);
   expect(readme).not.toContain(LARGE_END);
@@ -774,6 +774,22 @@ test('the large set summary rejects document rows, file names, sample IDs and pa
   }
 });
 
+test('the large set summary accepts any non-empty recalculation method and match rule', () => {
+  const aggregate = { ...merged(xlsxReport()), run_date: DATE };
+  const section = renderLargeSection(aggregate);
+  const { recalc } = aggregate.formats.xlsx;
+  Object.assign(recalc, { method: 'xlsx-uncached-recalculation-v1', match_rule: 'absolute and relative numeric tolerances' });
+  expect(renderLargeSection(aggregate)).toBe(section);
+  for (const field of ['method', 'match_rule']) {
+    const original = recalc[field];
+    for (const invalid of ['', 1]) {
+      recalc[field] = invalid;
+      expect(() => renderLargeSection(aggregate)).toThrow(`Invalid large-set.json.formats.xlsx.recalc.${field}`);
+    }
+    recalc[field] = original;
+  }
+});
+
 test('the large set writer saves the commit and run attempt in a reproducible summary', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'readme-summary-'));
   try {
@@ -799,6 +815,48 @@ test('the large set writer saves the commit and run attempt in a reproducible su
     }
     expect(readme).toContain(`\n${GENERATED_BY}, run [123](${runUrl}).*\n`);
     expect(aggregate.formats.xlsx.recalc.published).toBeDefined();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test.each(['carried', 'replaced'])('the committed recalculation summary is %s in the README and saved aggregate', async (mode) => {
+  const dir = await mkdtemp(join(tmpdir(), 'readme-carry-recalc-'));
+  try {
+    const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
+    const committed = await readFile(new URL('large-set.json', import.meta.url), 'utf8');
+    const checkedOut = join(dir, 'scripts', 'office-quality');
+    await mkdir(checkedOut, { recursive: true });
+    await writeFile(join(checkedOut, 'large-set.json'), committed);
+    await writeFile(join(dir, 'README.md'), readme);
+    const date = '2026-12-08';
+    const replace = mode === 'replaced';
+    const aggregate = merged(replace ? xlsxReport() : later());
+    const oldRecalc = JSON.parse(committed).formats.xlsx.recalc;
+    if (replace) Object.assign(aggregate.formats.xlsx.recalc, { measured: date, source_commit: aggregate.commit });
+    else expect(aggregate.formats.xlsx.recalc).toBeUndefined();
+    const expected = replace ? aggregate.formats.xlsx.recalc : oldRecalc;
+    await writeFile(join(dir, 'aggregate.json'), JSON.stringify(aggregate));
+
+    ok(cli(['--as', 'large', 'aggregate.json', '--date', date, 'README.md'], dir, true, {
+      QUALITY_LARGE_SET_SUMMARY: 'large-set.json',
+    }));
+
+    const updated = await readFile(join(dir, 'README.md'), 'utf8');
+    const saved = JSON.parse(await readFile(join(dir, 'large-set.json'), 'utf8'));
+    expect(saved.commit).toBe(aggregate.commit);
+    expect(saved.run_date).toBe(date);
+    expect(saved.formats.xlsx.recalc).toEqual(expected);
+    expect(saved.formats.xlsx.recalc.source_commit).toBe(replace ? aggregate.commit : oldRecalc.source_commit);
+    expect(saved.formats.xlsx.recalc.measured).toBe(replace ? date : oldRecalc.measured);
+    const accuracy = ({ correct, total }: { correct: number; total: number }) =>
+      total ? `${(100 * correct / total).toFixed(2)}%` : '—';
+    const [betterOffice, libreOffice] = replace ? ['100.00%', '87.50%'] : [accuracy(oldRecalc.commit), accuracy(oldRecalc.libreoffice)];
+    expect(updated).toContain(row('Recalc accuracy', betterOffice, libreOffice));
+    expect(updated).toContain(`XLSX Recalc accuracy ${betterOffice} vs ${libreOffice}`);
+    expect(updated.includes('Recalc time')).toBe([expected.commit, expected.libreoffice].some(({ mean_ms }) => mean_ms != null));
+    expect(updated).not.toContain('Recalc accuracy (public set)');
+    expect(updateReadme(updated, renderLargeSection(saved))).toBe(updated);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -1393,6 +1451,20 @@ test('the README uses aggregate render and recalculation means when sequential t
   expect(docx).toContain(row('Render time (avg)', '380 ms', '900 ms'));
   expect(pptx).toContain(row('Render time (avg)', '500 ms', '1300 ms'));
   expect(xlsx).toContain(row('Recalc time (avg)', '55 ms', '400 ms'));
+});
+
+test.each(['omitted', 'null'])('the README shows recalculation accuracy when both means are %s', (means) => {
+  const aggregate = { ...merged(xlsxReport()), run_date: DATE };
+  const { recalc } = aggregate.formats.xlsx;
+  delete recalc.published;
+  if (means === 'omitted') {
+    delete recalc.commit.mean_ms;
+    delete recalc.libreoffice.mean_ms;
+  }
+  const section = renderLargeSection(aggregate);
+  expect(section).toContain(row('Recalc accuracy', '100.00%', '87.50%'));
+  expect(section).toContain('XLSX Recalc accuracy 100.00% vs 87.50%');
+  expect(section).not.toContain('Recalc time');
 });
 
 test('the methodology documents the preferred README timing source and both fallbacks', async () => {

@@ -124,7 +124,7 @@ function formatSummary(format: Format, value: unknown) {
   if (sides.published !== undefined) readFidelity(sides.published);
   const scores = readSides(sides, readFidelity, true);
   const calculations = entry.recalc === undefined ? undefined : record(entry.recalc);
-  if (calculations) recalcEngine(calculations.published);
+  if (calculations?.published !== undefined) recalcEngine(calculations.published);
   const recalc = calculations ? readSides(calculations, recalcEngine, false) : undefined;
   const meanMs = entry.timing === undefined ? undefined : timingChannels(entry.timing);
   const visible = <T>(metrics: { commit: T; libreoffice: T | null }) => ({

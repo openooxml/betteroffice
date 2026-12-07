@@ -124,7 +124,6 @@ describe("chart SVGs", () => {
 
   test("every quality and timing row of the README tables has a bar pair, with both values; only scored/total and parse success stay in the tables", () => {
     const bench = benchmarksChartSvg(FORMATS, "light");
-    let seen = 0;
     for (const format of FORMATS) {
       for (const row of format.rows) {
         const marker = `data-row="${format.format}:${row.label}"`;
@@ -138,11 +137,11 @@ describe("chart SVGs", () => {
         expect(group).toContain(`>${row.theirs}<`);
         expect(group.match(/<rect /g)).toHaveLength(4);
         expect(group.match(/fill-opacity="0\.065"/g)).toHaveLength(2);
-        seen += 1;
       }
       expect(bench).toContain(`>${format.format.toUpperCase()}<`);
     }
-    expect(seen).toBe(9);
+    const chartRows = FORMATS.flatMap(({ rows }) => rows.filter(({ label }) => !TABLE_ONLY.test(label)));
+    expect(bench.match(/<g data-row="/g)).toHaveLength(chartRows.length);
   });
 
   test("within a format the quality rows come before the timing rows", () => {
@@ -151,7 +150,13 @@ describe("chart SVGs", () => {
       const at = (label) => bench.indexOf(`data-row="${format.format}:${label}"`);
       const time = format.rows.filter((row) => /time/i.test(row.label)).map((row) => at(row.label));
       const quality = format.rows.filter((row) => !/time/i.test(row.label) && !TABLE_ONLY.test(row.label)).map((row) => at(row.label));
-      expect(Math.max(...quality)).toBeLessThan(Math.min(...time));
+      expect(quality.length).toBeGreaterThan(0);
+      expect(quality.every((index) => index >= 0)).toBe(true);
+      if (time.length > 0) {
+        expect(Math.max(...quality)).toBeLessThan(Math.min(...time));
+      } else {
+        expect(bench).not.toMatch(new RegExp(`data-row="${format.format}:[^"]*time`, "i"));
+      }
     }
   });
 
@@ -164,9 +169,12 @@ describe("chart SVGs", () => {
   });
 
   const publicSetQualifier = / \(public set\)$|, public set(?=\)$)/;
-  const unqualifiedReadme = README.replace(/<td>(Recalc [^<]+)<\/td>/g, (_, label) => `<td>${label.replace(publicSetQualifier, "")}</td>`);
+  const qualifiedReadme = README.replace(/(<tr><td>Recalc accuracy)(<\/td>.*<\/tr>)/,
+    '$1 (public set)$2\n<tr><td>Recalc time (avg, public set)</td><td align="right">64 ms</td><td align="right">405 ms</td></tr>');
+  const unqualifiedReadme = qualifiedReadme.replace(/<td>(Recalc [^<]+)<\/td>/g, (_, label) => `<td>${label.replace(publicSetQualifier, "")}</td>`);
   test.each([
     ["README", FORMATS],
+    ["public set recalc rows", parseFidelity(qualifiedReadme)],
     ["unqualified recalc rows", parseFidelity(unqualifiedReadme)],
   ])("lower-is-better rows are marked and sized against the larger value (%s)", (_, formats) => {
     const rows = tableRows(formats);
@@ -180,8 +188,10 @@ describe("chart SVGs", () => {
     for (const label of ["Absolute page error", "Render time"]) expect(bench).toContain(`>${label} <tspan fill="#6b6b6b">↓</tspan></text>`);
     if (hasPublicSet("Recalc time")) {
       expect(bench).toMatch(/>Recalc time <tspan fill="#6b6b6b">↓<\/tspan> <tspan [^>]+>· public set<\/tspan><\/text>/);
-    } else {
+    } else if (xlsxRows.some(({ label }) => label === "Recalc time (avg)")) {
       expect(bench).toContain('>Recalc time <tspan fill="#6b6b6b">↓</tspan></text>');
+    } else {
+      expect(bench).not.toContain(">Recalc time");
     }
     expect(bench.match(/>↓<\/tspan>/g)).toHaveLength(tableRows(formats).filter((row) => row.better === "lower").length);
     expect(bench).not.toMatch(/>(SSIM|Exact page counts|Recalc accuracy) <tspan [^>]+>↓/);
