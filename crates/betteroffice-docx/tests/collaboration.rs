@@ -687,9 +687,7 @@ fn named_xml_hooks_obey_collaboration_client_limits() {
         update.extend_from_slice(client);
         update.extend_from_slice(&[0, 7, 1, 5]);
         update.extend_from_slice(b"hooks");
-        update.extend_from_slice(&[5, 4]);
-        update.extend_from_slice(b"hook");
-        update.push(0);
+        update.extend_from_slice(&[5, 0]);
         update
     };
     let peer = raw_peer(&source, 7);
