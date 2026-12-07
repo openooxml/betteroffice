@@ -97,7 +97,7 @@ export interface XlsxPendingCommand<K extends XlsxCommandId> {
 export interface XlsxCommandBinding {
   requestSave?(save: () => Promise<XlsxPluginCommandResult>): Promise<XlsxPluginCommandResult>;
   /** Gate inputs; `executing` reads them live, after preceding input was written. */
-  environment(executing: boolean): XlsxCommandEnvironment;
+  environment(executing: boolean, id?: XlsxCommandId): XlsxCommandEnvironment;
   /** Whether `id` must wait behind accepted input. */
   ordered(id: XlsxCommandId): boolean;
   /** Runs `operation` after input accepted before this call. */
@@ -334,10 +334,10 @@ export function createXlsxCommandController(): XlsxCommandController {
     return descriptor;
   };
 
-  const environment = (executing: boolean): XlsxCommandEnvironment | null => {
+  const environment = (executing: boolean, id?: XlsxCommandId): XlsxCommandEnvironment | null => {
     if (!binding) return null;
     try {
-      return binding.environment(executing);
+      return binding.environment(executing, id);
     } catch (error) {
       console.error('[xlsx commands] reading editor state failed', error);
       return null;
@@ -476,7 +476,7 @@ export function createXlsxCommandController(): XlsxCommandController {
       }
       const denied = scope?.deny(id) ?? null;
       if (denied) return failure(denied, environment(true));
-      const live = environment(true);
+      const live = environment(true, builtIn ?? undefined);
       const env = live && readOnly !== undefined ? { ...live, readOnly } : live;
       const state = compute(id, args, env);
       if (!state.enabled) return { ok: false, failure: state.disabledReason };
