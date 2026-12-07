@@ -91,12 +91,10 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     fenced(() => run.client.access?.(method, ...args) ?? Promise.reject(new PptxWorkerUnsupportedError(method)));
   const register = async (face: PptxFontFace, fallback: boolean): Promise<number> => {
     admitMutation();
-    const bytes = face.bytes.slice().buffer;
-    const dispatched = run.store.dispatch({ kind: 'registerFont', payload: { font: { ...face, bytes },
+    const operation = run.store.dispatch({ kind: 'registerFont', payload: { font: { ...face, bytes: face.bytes.slice().buffer },
       fallback, inputTime: performance.now(), undoGroup: 'font' } }, caller);
-    const installation = typeof face.family === 'string' && /[^\s\u0085]/u.test(face.family) && bytes?.byteLength
-      ? Promise.allSettled([run.installFont(face)]) : undefined;
-    const ack = await dispatched;
+    await run.installFont(face);
+    const ack = await operation;
     run.require();
     if (ack.fontId === undefined) {
       const reason = ack.outcomes[0]?.reason;
@@ -105,8 +103,6 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
       }
       throw new Error(reason ?? 'Font registration refused');
     }
-    const [browserFont] = await installation ?? [];
-    if (browserFont?.status === 'rejected') throw browserFont.reason;
     await run.client.flush();
     await installed();
     return ack.fontId;

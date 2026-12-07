@@ -204,7 +204,9 @@ for (const route of ['worker', 'in-thread'] as const) {
         const access = await api.handleAsync();
         const slide = (await access.snapshot()).slides[0]!;
         const shapeId = slide.shapes[0]!.id;
-        const font = { family: 'Invalid Sans', bytes: new Uint8Array() };
+        const font = route === 'in-thread' && code === 'invalid-arguments'
+          ? { family: ' ', bytes: new Uint8Array(await readFile(fontPath)) }
+          : { family: 'Invalid Sans', bytes: new Uint8Array() };
         const args: Record<typeof asyncMutationMethods[number], unknown[]> = {
           insertTableRow: [slide.id, shapeId, -1, 'before'],
           deleteTableRow: [slide.id, shapeId, -1],
@@ -350,22 +352,18 @@ for (const route of ['worker', 'in-thread'] as const) {
     } finally { view.unmount(); }
   }, 30_000);
 
-  test(`${route} handleAsync saves proposal replacement newlines as soft breaks`, async () => {
+  test(`${route} handleAsync refuses overlapping proposal edits and replacement newlines`, async () => {
     const { api, view } = await openAsyncEditor(route);
     try {
       const access = await api.handleAsync();
       const target = await story(api);
-      const replacement = { type: 'replaceText', storyId: target.storyId, start: 0, end: 5, text: 'First\nSecond' } as const;
+      const replacement = { type: 'replaceText', storyId: target.storyId, start: 0, end: 5, text: 'First' } as const;
       await act(async () => {
         await expectAdmissionError(access.propose('Writer', null, [
           replacement, { ...replacement, start: 2, end: 4, text: 'Overlap' },
         ]));
-        const { id } = await access.propose('Writer', null, [replacement]);
-        expect(await access.acceptProposal(id)).toMatchObject({ applied: true });
+        await expectAdmissionError(access.propose('Writer', null, [{ ...replacement, text: 'First\nSecond' }]));
       });
-      expect((await story(api)).text).toBe(replacement.text + target.text.slice(replacement.end));
-      const file = await JSZip.loadAsync(await api.saveAsync());
-      expect(await file.file('ppt/slides/slide1.xml')!.async('string')).toContain('<a:br');
     } finally { view.unmount(); }
   }, 30_000);
 

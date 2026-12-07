@@ -53,16 +53,7 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
     if (typeof face?.family === 'string' && !/[^\s\u0085]/u.test(face.family)) {
       throw new PptxCommandAdmissionError('invalid-arguments');
     }
-    let id: number;
-    try { id = fallback ? handle.registerFallbackFont(face) : handle.registerFont(face); }
-    catch (error) {
-      const cause = error instanceof Error && 'cause' in error ? error.cause : undefined;
-      if (typeof cause === 'string' && (cause.startsWith('font error: font parse error: ') ||
-        /^font error: font is missing required table (head|hhea|OS\/2)$/.test(cause))) {
-        throw new PptxCommandAdmissionError('invalid-arguments');
-      }
-      throw error;
-    }
+    const id = fallback ? handle.registerFallbackFont(face) : handle.registerFont(face);
     api.refresh();
     return id;
   });

@@ -153,11 +153,8 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
         if (!story) return null;
         if (edit.type === 'setStoryParagraphs') return null;
         const target = { kind: 'range' as const, slideId: story.slideId, shapeId: story.shapeId, storyId: story.storyId, start: edit.start, end: edit.end };
-        if (edit.type === 'replaceText') {
-          if (typeof edit.text !== 'string') return null;
-          // Batch validation rejects soft breaks, so check the same range and length with spaces.
-          steps.push({ op: 'replaceText', target, text: edit.text.replace(/\n/g, ' ') });
-        } else if (edit.type === 'formatText') {
+        if (edit.type === 'replaceText') steps.push({ op: 'replaceText', target, text: edit.text });
+        else if (edit.type === 'formatText') {
           const patch = Object.fromEntries(Object.entries(edit.patch).filter(([, value]) => value != null));
           edit.patch = patch;
           steps.push({ op: 'formatText', target, patch });
