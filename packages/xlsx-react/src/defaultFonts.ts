@@ -35,6 +35,8 @@ let remoteFontSet: FontFaceSet | undefined;
 /** Last resort faces the editor registered, with their registration key: never a host's or the machine's own font. */
 const substituteFaces = new WeakMap<FontFace, SubstituteFace>();
 const substituteFamilies = new Set<string>();
+/** The live painters drawing with each substitute registration, by its key. */
+const substituteHolders = new Map<string, Set<symbol>>();
 
 function installedLocally(family: string): boolean {
   let context: CanvasRenderingContext2D | null = null;
@@ -101,6 +103,8 @@ async function loadRemoteFace(
         for (const face of facesOf(fontSet, fontFamily.trim())) {
           const substitute = substituteFaces.get(face);
           if (!substitute || substitute.weight !== weight || substitute.style !== style) continue;
+          // an editor with remote fonts off still draws with it, and its painter counts it as loaded.
+          if (substituteHolders.get(substitute.key)?.size) continue;
           fontSet.delete(face);
           registeredFaces.delete(substitute.key);
         }
@@ -172,6 +176,7 @@ function adoptFontSet(fontSet: FontFaceSet): void {
   registeredFaces.clear();
   pendingFaces.clear();
   substituteFamilies.clear();
+  substituteHolders.clear();
   activeFontSet = fontSet;
 }
 
@@ -228,6 +233,7 @@ export function createDefaultFontPainter(
   const attempted = new Map<string, Set<string>>();
   const scriptFamilies = new Map<string, string>();
   const hostMisses = new Set<string>();
+  const heldSubstitutes = new Set<string>();
   let disposed = false;
   let changed = false;
   let unsettledPaint = false;
@@ -347,6 +353,12 @@ export function createDefaultFontPainter(
         return await loadFace(request, text, onRemote, onPartial, false, maxBytes);
       }
       if (success && script && !disposed) scriptFamilies.set(cellScriptFontKey({ script, fontFamily, bold, italic }), family);
+      if (success && substitute && !disposed) {
+        let holders = substituteHolders.get(key);
+        if (!holders) substituteHolders.set(key, holders = new Set());
+        holders.add(owner);
+        heldSubstitutes.add(key);
+      }
       return success;
     } catch { return false; }
     finally {
@@ -505,6 +517,8 @@ export function createDefaultFontPainter(
       remoteHeld.clear();
       for (const owners of interests) owners.delete(owner);
       interests.clear();
+      for (const key of heldSubstitutes) substituteHolders.get(key)?.delete(owner);
+      heldSubstitutes.clear();
       pending.clear();
       scriptFamilies.clear();
       lastPainted = undefined;

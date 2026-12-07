@@ -1029,6 +1029,16 @@ test('a look-alike without the requested style replaces that style\'s last resor
   expect(faces()).toEqual(['remote 400', 'last resort 700']);
 });
 
+test('a last resort face stays while a live painter with remote fonts off draws with it', async () => {
+  const { added } = browser();
+  const { remoteLoads, remoteServes } = provider();
+  remoteServes.faces = 'regular';
+  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family: 'Tahoma', bold: true }));
+  await createDefaultFontPainter(decoder(), mock(() => {})).load(display({ family: 'Tahoma', bold: true }));
+  expect(remoteLoads).toHaveBeenCalledTimes(1);
+  expect(added.map((face) => 'remote' in face)).toEqual([false, true]);
+});
+
 test('a remote load that brings no face keeps the last resort face', async () => {
   const { added } = browser();
   const { remoteLoads, remoteServes } = provider();
