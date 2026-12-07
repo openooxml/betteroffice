@@ -5,7 +5,9 @@
     feature = "fonts-cjk"
 ))]
 
-use betteroffice_docx::structured::{Anchor, BlockKind, ExportOptions, RevisionView, StorySelection};
+use betteroffice_docx::structured::{
+    Anchor, BlockKind, ExportOptions, RevisionView, StorySelection,
+};
 use betteroffice_docx::{
     Document, Error, Margin, PageRect, ParseLimits, PngTarget, Rect, RenderAround, RenderOptions,
 };

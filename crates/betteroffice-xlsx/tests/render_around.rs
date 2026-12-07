@@ -208,7 +208,9 @@ fn frozen_panes_paint_the_requested_cells_in_sheet_coordinates() {
         };
         let pinned = workbook.render_sheet(SheetId(0), &options).unwrap();
         let area = workbook.render_around(&request).unwrap();
-        let expected = expected_workbook.render_sheet(SheetId(0), &options).unwrap();
+        let expected = expected_workbook
+            .render_sheet(SheetId(0), &options)
+            .unwrap();
         assert_eq!(area.png, expected.bytes, "{a1}");
         assert_eq!(workbook.render_sheet(SheetId(0), &options).unwrap(), pinned);
         assert_contains_anchor(&area, range);

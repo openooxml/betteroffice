@@ -129,7 +129,9 @@ impl Document {
             Margin::Lines(lines) => (lines, line),
         };
         if !margin.is_finite() || margin < 0.0 {
-            return Err(Error::Render("margin must be finite and nonnegative".into()));
+            return Err(Error::Render(
+                "margin must be finite and nonnegative".into(),
+            ));
         }
         let bounds = hit.bounds;
         let surface = list
@@ -218,7 +220,10 @@ impl Document {
                     &package,
                     FontPolicy::default(),
                     |request, chains| {
-                        if engine.layout_document_with_regions_retained(request).is_err() {
+                        if engine
+                            .layout_document_with_regions_retained(request)
+                            .is_err()
+                        {
                             return Ok(None);
                         }
                         find(&engine, chains, request, anchor, with_lists, None)
@@ -444,9 +449,7 @@ fn union(rects: &[Rect]) -> Rect {
 }
 
 fn rect_order(left: &Rect, right: &Rect) -> std::cmp::Ordering {
-    left.y
-        .total_cmp(&right.y)
-        .then(left.x.total_cmp(&right.x))
+    left.y.total_cmp(&right.y).then(left.x.total_cmp(&right.x))
 }
 
 fn merge_lines(mut rects: Vec<Rect>) -> Vec<Rect> {
@@ -525,7 +528,10 @@ impl RangeGeometry<'_> {
                         } else {
                             let start = range.start.max(span.raw_start) - span.raw_start;
                             let end = range.end.min(span.raw_end) - span.raw_start;
-                            (span.pm_start + u64::from(start), span.pm_start + u64::from(end))
+                            (
+                                span.pm_start + u64::from(start),
+                                span.pm_start + u64::from(end),
+                            )
                         };
                         let ranges = positions.entry(id.clone()).or_default();
                         if let Some((_, previous_end)) = ranges.last_mut()
@@ -644,9 +650,15 @@ fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<Stor
             continue;
         }
         let mut from = if at == first { range.start.offset } else { 0 };
-        let mut to = if at == last { range.end.offset } else { projected };
+        let mut to = if at == last {
+            range.end.offset
+        } else {
+            projected
+        };
         if from > projected || to > projected {
-            return Err(Error::Render("range offset exceeds paragraph length".into()));
+            return Err(Error::Render(
+                "range offset exceeds paragraph length".into(),
+            ));
         }
         if range.start == range.end && projected > 0 {
             from = from.min(projected - 1);
@@ -675,7 +687,11 @@ fn select<'a>(
     let (story, para_id) = match anchor {
         Anchor::Paragraph { story, para_id } => (story, para_id),
         Anchor::Range(range) => (&range.story, &range.start.para_id),
-        _ => return Err(Error::Render("anchor must be a paragraph or a range".into())),
+        _ => {
+            return Err(Error::Render(
+                "anchor must be a paragraph or a range".into(),
+            ));
+        }
     };
     let found: Vec<_> = map
         .fragments
@@ -684,8 +700,9 @@ fn select<'a>(
         .filter(|fragment| {
             paragraph_of(fragment).is_some_and(|(fragment_story, id)| {
                 fragment_story == story.as_str()
-                    && selection
-                        .map_or(id == para_id.as_str(), |selection| selection.contains_key(id))
+                    && selection.map_or(id == para_id.as_str(), |selection| {
+                        selection.contains_key(id)
+                    })
             })
         })
         .collect();

@@ -203,9 +203,8 @@ mod tests {
         ] {
             let plan = plan_around(anchor, 0.0, page, 8.0, Some(cap), None).unwrap();
             assert!(plan.scale < 8.0 && plan.width <= cap);
-            let surface_area = |scale| {
-                (page.0 * f64::from(scale)).ceil() * (page.1 * f64::from(scale)).ceil()
-            };
+            let surface_area =
+                |scale| (page.0 * f64::from(scale)).ceil() * (page.1 * f64::from(scale)).ceil();
             assert!(surface_area(plan.scale) <= 16_777_216.0);
             assert!(surface_area(plan.scale.next_up()) > 16_777_216.0);
             let [x, y, width, height] = plan.bounds;
@@ -219,24 +218,20 @@ mod tests {
     fn negative_and_non_finite_margins_are_rejected() {
         for margin in [-0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(
-                plan_around([2.0, 2.0, 4.0, 4.0], margin, (10.0, 10.0), 1.0, None, None)
-                    .is_err()
+                plan_around([2.0, 2.0, 4.0, 4.0], margin, (10.0, 10.0), 1.0, None, None).is_err()
             );
         }
     }
 
     #[test]
     fn a_cap_that_cannot_hold_the_anchor_after_scaling_is_rejected() {
-        assert!(
-            plan_around([8.5, 2.0, 1.5, 2.0], 0.0, (10.0, 10.0), 1.0, Some(1), None)
-                .is_err()
-        );
+        assert!(plan_around([8.5, 2.0, 1.5, 2.0], 0.0, (10.0, 10.0), 1.0, Some(1), None).is_err());
     }
 
     #[test]
     fn a_cap_trims_only_margin_at_the_page_edge() {
-        let plan = plan_around([7.5, 2.0, 2.5, 2.0], 2.0, (10.0, 10.0), 1.0, Some(4), None)
-            .unwrap();
+        let plan =
+            plan_around([7.5, 2.0, 2.5, 2.0], 2.0, (10.0, 10.0), 1.0, Some(4), None).unwrap();
         assert_eq!(plan.width, 4);
         assert!(plan.scale > 0.88 && plan.scale < 1.0);
         let [x, y, width, height] = plan.bounds;
@@ -246,22 +241,13 @@ mod tests {
 
     #[test]
     fn an_anchor_partly_outside_the_page_is_rejected() {
-        assert!(
-            plan_around([9.0, 2.0, 2.0, 4.0], 0.0, (10.0, 10.0), 1.0, None, None).is_err()
-        );
+        assert!(plan_around([9.0, 2.0, 2.0, 4.0], 0.0, (10.0, 10.0), 1.0, None, None).is_err());
     }
 
     #[test]
     fn margin_is_clamped_and_snapped_outward() {
-        let plan = plan_around(
-            [0.0, 12.5, 38.0, 16.2],
-            2.0,
-            (100.0, 40.0),
-            2.0,
-            None,
-            None,
-        )
-        .unwrap();
+        let plan =
+            plan_around([0.0, 12.5, 38.0, 16.2], 2.0, (100.0, 40.0), 2.0, None, None).unwrap();
         assert_eq!((plan.x, plan.y, plan.width, plan.height), (0, 21, 80, 41));
         assert_eq!(plan.bounds, [0.0, 10.5, 40.0, 20.5]);
     }

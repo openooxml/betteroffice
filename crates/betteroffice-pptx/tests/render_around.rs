@@ -332,8 +332,7 @@ fn text_line(presentation: &Presentation) -> PositionedTextLine {
 
 #[test]
 fn the_first_rtl_character_is_located_at_its_visual_edge() {
-    let text = textbox(2, "", 600_000, &["אבג ABC"])
-        .replace("<a:p>", r#"<a:p><a:pPr rtl="1"/>"#);
+    let text = textbox(2, "", 600_000, &["אבג ABC"]).replace("<a:p>", r#"<a:p><a:pPr rtl="1"/>"#);
     let presentation = deck_with(&text);
     let line = text_line(&presentation);
     let start = line.caret_stops[0].x;
@@ -342,27 +341,31 @@ fn the_first_rtl_character_is_located_at_its_visual_edge() {
     let range = Anchor::Text(text_range(&presentation, 0, 1));
     let hit = presentation.locate(&range).unwrap()[0].bounds;
     assert!((hit.x - f64::from(next)).abs() < 0.01, "{hit:?}");
-    assert!((hit.x + hit.width - f64::from(start)).abs() < 0.01, "{hit:?}");
+    assert!(
+        (hit.x + hit.width - f64::from(start)).abs() < 0.01,
+        "{hit:?}"
+    );
 }
 
 #[test]
 fn a_range_ending_at_a_bidi_run_boundary_uses_its_own_run_edge() {
-    let text = textbox(2, "", 600_000, &["אבגABC"])
-        .replace("<a:p>", r#"<a:p><a:pPr rtl="1"/>"#);
+    let text = textbox(2, "", 600_000, &["אבגABC"]).replace("<a:p>", r#"<a:p><a:pPr rtl="1"/>"#);
     let presentation = deck_with(&text);
     let line = text_line(&presentation);
     let hebrew = line.runs.iter().find(|run| run.start == 0).unwrap();
     let range = Anchor::Text(text_range(&presentation, 0, 3));
     let hit = presentation.locate(&range).unwrap()[0].bounds;
     assert!((hit.x - f64::from(hebrew.x)).abs() < 0.01, "{hit:?}");
-    assert!((hit.width - f64::from(hebrew.width)).abs() < 0.01, "{hit:?}");
+    assert!(
+        (hit.width - f64::from(hebrew.width)).abs() < 0.01,
+        "{hit:?}"
+    );
 }
 
 #[test]
 fn a_rotated_text_range_and_its_carets_follow_the_visual_line() {
     let rtl = |transform| {
-        textbox(2, transform, 600_000, &["אבג"])
-            .replace("<a:p>", r#"<a:p><a:pPr rtl="1"/>"#)
+        textbox(2, transform, 600_000, &["אבג"]).replace("<a:p>", r#"<a:p><a:pPr rtl="1"/>"#)
     };
     let flat = deck_with(&rtl(""));
     let rotated = deck_with(&rtl(r#" rot="5400000""#));

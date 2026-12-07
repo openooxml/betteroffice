@@ -1369,15 +1369,16 @@ fn union_extent(known: [f32; 4], frame: [f32; 4]) -> [f32; 4] {
 
 fn line_range(line: &PositionedTextLine, start: u32, end: u32) -> Option<(f32, f32)> {
     let stops = &line.caret_stops;
-    let stop_at_or_after = |position| {
-        stops.get(stops.partition_point(|stop| stop.position < position))
-    };
+    let stop_at_or_after =
+        |position| stops.get(stops.partition_point(|stop| stop.position < position));
     let caret = |position| {
         let x = stop_at_or_after(position).map_or(line.x, |stop| stop.x);
         (x, x)
     };
     if start == end {
-        return (line.start..=line.end).contains(&start).then(|| caret(start));
+        return (line.start..=line.end)
+            .contains(&start)
+            .then(|| caret(start));
     }
     if start >= line.end || end <= line.start {
         return None;
