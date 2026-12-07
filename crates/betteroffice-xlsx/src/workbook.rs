@@ -4066,21 +4066,27 @@ impl Workbook {
             .find(|chart| chart.frame_id() == frame)
             .ok_or_else(|| chart_frame_not_found(frame))?;
         let (geometry, band) = self.whole_grid(sheet)?;
-        // a chart at or past the screen's frozen band stops at its start: the
-        // screen shows nothing before it.
-        let held = |edge: f64, start: f32, delta: f32| {
+        // a chart at or past the screen's frozen band stops at its start, and one
+        // across it, pinned there on screen, does not move up: the screen shows
+        // nothing before the band.
+        let held = |near: f64, far: f64, start: f32, delta: f32| {
             let (start, delta) = (f64::from(start), f64::from(delta));
-            if edge >= start {
-                delta.max(start - edge)
+            if near >= start {
+                delta.max(start - near)
+            } else if far > start {
+                delta.max(0.0)
             } else {
                 delta
             }
         };
         let (dx, dy) = match resolve_chart_anchor(chart.anchor, &geometry, 0, 0) {
-            Ok(resolved) => (
-                held(resolved.rect.x, geometry.col_x(band.col), dx),
-                held(resolved.rect.y, geometry.row_y(band.row), dy),
-            ),
+            Ok(resolved) => {
+                let rect = resolved.rect;
+                (
+                    held(rect.x, rect.x + rect.w, geometry.col_x(band.col), dx),
+                    held(rect.y, rect.y + rect.h, geometry.row_y(band.row), dy),
+                )
+            }
             Err(_) => (f64::from(dx), f64::from(dy)),
         };
         let to = moved_chart_anchor(chart.anchor, &geometry, dx, dy).ok_or_else(|| {
