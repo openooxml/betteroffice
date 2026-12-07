@@ -16,15 +16,39 @@ const columns = [
   ['status', 'Status'],
 ] as const;
 
-export function selectNumberedRows(data: NumberedColumns, { key, direction, status, min, max }: Sort & Filters): NumberedRow[] {
-  const rows = data.status.map((status, index) => ({
+function numberedRow(data: NumberedColumns, index: number, status: string): NumberedRow {
+  return {
     n: index + 1,
     similarity: data.similarity[index] ?? null,
     pages: data.pages[index] ?? null,
     reference_pages: data.reference_pages[index] ?? null,
     timing_ms: data.timing_ms[index] ?? null,
     status,
-  })).filter((row) =>
+  };
+}
+
+export function numberedDocumentIdentity(format: string, count: number, n: number) {
+  const number = String(n).padStart(Math.max(4, String(count).length), '0');
+  return { name: `${format.toUpperCase()} ${number}`, id: `${format.toLowerCase()}-${number}` };
+}
+
+export function selectNumberedDocument(format: string, data: NumberedColumns, hash: string) {
+  const prefix = `#${format.toLowerCase()}-`;
+  if (!hash.startsWith(prefix)) return null;
+  const n = Number(hash.slice(prefix.length));
+  if (!Number.isInteger(n) || n < 1 || n > data.status.length) return null;
+  const identity = numberedDocumentIdentity(format, data.status.length, n);
+  const status = data.status[n - 1];
+  if (hash !== `#${identity.id}` || status === undefined) return null;
+  return { ...identity, row: numberedRow(data, n - 1, status) };
+}
+
+function displayValue(row: NumberedRow, key: keyof NumberedRow): string {
+  return String((key === 'similarity' ? row.similarity?.toFixed(4) : row[key]) ?? '—');
+}
+
+export function selectNumberedRows(data: NumberedColumns, { key, direction, status, min, max }: Sort & Filters): NumberedRow[] {
+  const rows = data.status.map((status, index) => numberedRow(data, index, status)).filter((row) =>
     (!status || row.status === status) &&
     (min === undefined || (row.similarity !== null && row.similarity >= min)) &&
     (max === undefined || (row.similarity !== null && row.similarity <= max)));
@@ -49,8 +73,10 @@ function documentTable(format: string, data: NumberedColumns): HTMLElement {
   const max = range();
   const label = (name: string, input: HTMLElement) => h('label', { class: 'grid gap-1 text-ink' }, name, input);
   const count = h('p', { class: 'my-2 text-sm text-ink', role: 'status' });
+  const detail = h('div');
   const body = h('tbody');
   let sort: Sort = { key: 'n', direction: 'ascending' };
+  let selectedId: string | undefined;
   const headers = columns.map(([key, name]) => {
     const indicator = h('span', { class: 'ml-1', 'aria-hidden': 'true' });
     const button = h('button', { type: 'button', class: 'cursor-pointer whitespace-nowrap font-semibold hover:underline' }, name, indicator);
@@ -73,18 +99,36 @@ function documentTable(format: string, data: NumberedColumns): HTMLElement {
     count.textContent = `${rows.length.toLocaleString('en-US')} of ${data.status.length.toLocaleString('en-US')} documents`;
     const fragment = document.createDocumentFragment();
     for (const row of rows) {
-      fragment.append(h('tr', { class: 'border-t border-line-soft' }, ...columns.map(([key]) => {
-        const value = row[key];
-        const text = key === 'similarity' ? row.similarity?.toFixed(4) : value;
-        return h('td', { class: 'whitespace-nowrap px-3 py-2' }, String(text ?? '—'));
-      })));
+      const { id, name } = numberedDocumentIdentity(format, data.status.length, row.n);
+      const className = id === selectedId ? 'border-t border-line-soft bg-acc-soft' : 'border-t border-line-soft';
+      const cells = columns.map(([key]) =>
+        h('td', { class: 'whitespace-nowrap px-3 py-2' }, key === 'n' ? name : displayValue(row, key)));
+      fragment.append(h('tr', { id, class: className }, ...cells));
     }
     body.replaceChildren(fragment);
+  }
+
+  function updateDetail() {
+    if (selectedId) document.getElementById(selectedId)?.classList.remove('bg-acc-soft');
+    const selected = selectNumberedDocument(format, data, window.location.hash);
+    selectedId = selected?.id;
+    if (!selected) {
+      detail.replaceChildren();
+      return;
+    }
+    document.getElementById(selected.id)?.classList.add('bg-acc-soft');
+    const metrics = columns.slice(1).map(([key, name]) =>
+      h('div', {}, h('dt', { class: 'text-ink' }, name), h('dd', {}, displayValue(selected.row, key))));
+    detail.replaceChildren(h('article', { class: 'mb-4 border border-line-soft bg-surface p-4' },
+      h('h3', { class: 'mb-2 font-semibold' }, selected.name),
+      h('dl', { class: 'flex flex-wrap gap-x-6 gap-y-2 text-sm tabular-nums' }, ...metrics)));
   }
 
   status.addEventListener('change', update);
   min.addEventListener('input', update);
   max.addEventListener('input', update);
+  window.addEventListener('hashchange', updateDetail);
+  updateDetail();
   update();
   const table = h('table', {
     class: 'w-full text-right text-sm tabular-nums',
@@ -92,7 +136,7 @@ function documentTable(format: string, data: NumberedColumns): HTMLElement {
   }, h('thead', { class: 'bg-surface' }, h('tr', {}, ...headers.map(({ cell }) => cell))), body);
   return h('section', { class: 'wrap rule py-8' }, heading,
     h('div', { class: 'flex flex-wrap gap-3 text-sm' }, label('Status', status), label('Min similarity', min), label('Max similarity', max)),
-    count, h('div', { class: 'overflow-x-auto border border-line-soft' }, table));
+    count, detail, h('div', { class: 'overflow-x-auto border border-line-soft' }, table));
 }
 
 async function load(url: string): Promise<Response> {
