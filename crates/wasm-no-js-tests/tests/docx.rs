@@ -1,4 +1,6 @@
-use betteroffice_docx::{Document, EditCtx, EditingDoc, SaveOptions, StoryRange, get_paragraph_text};
+use betteroffice_docx::{
+    Document, EditCtx, EditingDoc, SaveOptions, StoryRange, get_paragraph_text,
+};
 use docx_edit::seed_from_docx;
 
 const DATE: &str = "2026-01-02T03:04:05.000Z";
