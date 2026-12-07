@@ -4,7 +4,7 @@
 //! and the strike all take that author's color.
 
 use docx_layout::display_list::{
-    DecoKind, DisplayList, Primitive, RevisionKind, build_display_list_json,
+    DecoKind, DisplayBorderStyle, DisplayList, Primitive, RevisionKind, build_display_list_json,
     build_display_list_json_with_fonts,
 };
 use ooxml_text::FontStore;
@@ -125,6 +125,22 @@ fn rule(dl: &DisplayList, deco: DecoKind, kind: RevisionKind) -> (String, bool) 
         .unwrap_or_else(|| panic!("no {deco:?} decoration for the {kind:?} change"))
 }
 
+/// The underlines drawn from document position `at`: each one's color and style.
+fn underlines_at(dl: &DisplayList, at: i64) -> Vec<(String, Option<DisplayBorderStyle>)> {
+    dl.pages[0]
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::Decoration(d)
+                if d.deco == DecoKind::Underline && d.attrs.doc_start == Some(at) =>
+            {
+                Some((d.color.clone(), d.attrs.style))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn an_insertion_is_marked_as_strongly_as_a_deletion() {
     let dl = line(deleted_then_inserted(), json!([]), false);
@@ -160,6 +176,25 @@ fn a_known_author_colors_each_change_words_rule_and_strike() {
     assert_eq!(rule(&dl, DecoKind::Underline, RevisionKind::Ins).0, ADA);
     assert_eq!(words_color(&dl, DELETED), ADA);
     assert_eq!(rule(&dl, DecoKind::Strike, RevisionKind::Del).0, ADA);
+}
+
+#[test]
+fn an_inserted_runs_own_underline_keeps_its_style_and_named_color() {
+    let named = json!({ "underline": { "style": "double", "color": "#ff0000" } });
+    let runs = json!([
+        changed("text", "Named", "isInsertion", named),
+        changed("text", "Auto", "isInsertion", json!({ "underline": true }))
+    ]);
+    let dl = line(runs, json!([]), false);
+    // one rule under each run: its own underline, and no insertion rule beside it.
+    assert_eq!(
+        underlines_at(&dl, 1),
+        [("#ff0000".to_owned(), Some(DisplayBorderStyle::Double))]
+    );
+    assert_eq!(
+        underlines_at(&dl, 6),
+        [(words_color(&dl, "Auto"), Some(DisplayBorderStyle::Solid))]
+    );
 }
 
 #[test]
