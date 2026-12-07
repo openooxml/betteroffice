@@ -34,10 +34,13 @@ export function evalsModel(section: string): string | null {
 }
 
 function counts(value: string): [number, number] | null {
-  const parts = value.split("/");
-  if (parts.length !== 2 || parts.some((part) => !part.trim())) return null;
-  const [pass, runs] = parts.map(Number);
-  return Number.isFinite(pass) && Number.isFinite(runs) && runs > 0 ? [pass, runs] : null;
+  const match = value.match(/^\s*(\d+)\s*\/\s*(\d+)\s*$/);
+  if (!match) return null;
+  const [, passText, runsText] = match;
+  const pass = Number(passText);
+  const runs = Number(runsText);
+  if (!Number.isFinite(pass) || !Number.isFinite(runs) || BigInt(passText) > BigInt(runsText)) return null;
+  return [pass, runs];
 }
 
 function evalCounts(evals: AgentEvals | null, format: string | null = null) {
@@ -47,11 +50,14 @@ function evalCounts(evals: AgentEvals | null, format: string | null = null) {
     if (format !== null && row.format !== format) continue;
     const oursCount = counts(row.ours);
     const theirsCount = counts(row.theirs);
-    if (!oursCount || !theirsCount) continue;
-    ours[0] += oursCount[0];
-    ours[1] += oursCount[1];
-    theirs[0] += theirsCount[0];
-    theirs[1] += theirsCount[1];
+    if (oursCount) {
+      ours[0] += oursCount[0];
+      ours[1] += oursCount[1];
+    }
+    if (theirsCount) {
+      theirs[0] += theirsCount[0];
+      theirs[1] += theirsCount[1];
+    }
   }
   return ours[1] > 0 && theirs[1] > 0 && [...ours, ...theirs].every(Number.isFinite) ? { ours, theirs } : null;
 }

@@ -168,8 +168,11 @@ describe("chart SVGs", () => {
   });
 
   test("evals and benchmarks start bars at x = 190 and right-align values at x = 560", () => {
-    for (const [, svg] of SVGS()) {
-      for (const [, pair] of svg.matchAll(/<g data-row="[^"]+">(.*?)<\/g>/g)) {
+    for (const [name, svg] of SVGS()) {
+      const groups = [...svg.matchAll(/<g data-row="[^"]+">(.*?)<\/g>/g)];
+      expect(groups.length).toBeGreaterThan(0);
+      if (name === "evals") expect(groups).toHaveLength(8);
+      for (const [, pair] of groups) {
         const bars = [...pair.matchAll(/<rect x="([\d.]+)"/g)].map(([, x]) => x);
         expect(bars).toEqual(["190", "190", "190", "190"]);
         const values = [...pair.matchAll(/<text x="([\d.]+)" y="[\d.]+" font-size="10\.5"([^>]*)>/g)];
@@ -203,21 +206,42 @@ describe("chart SVGs", () => {
     ]);
   });
 
-  test("malformed counts drop the entire row from pairs, totals and alt text", () => {
-    const invalid = [
+  test("valid counts contribute to totals independently of malformed counts on the other side", () => {
+    const rows = [
       { format: "docx", ours: "—/3", theirs: "1/3" },
       { format: "vsdx", ours: "2/3", theirs: "1/0" },
       { format: "pptx", ours: "2/3/4", theirs: "1/3" },
       { format: "odt", ours: "/3", theirs: "1/3" },
       { format: "csv", ours: "2/3", theirs: "Infinity/3" },
     ];
-    const valid = { ...BASIC, rows: BASIC.rows.filter(({ format }) => format === "xlsx") };
-    const basic = { ...BASIC, rows: [...invalid, ...valid.rows] };
+    const basic = { ...BASIC, rows };
     const svg = evalsChartSvg(basic, null, "light");
-    expect(svg).toBe(evalsChartSvg(valid, null, "light"));
-    expect(svg).not.toContain("NaN");
-    expect(evalsHeadline(basic, null)).toBe(evalsHeadline(valid, null));
-    expect(evalsChartSvg({ ...BASIC, rows: invalid }, null, "light")).toBeNull();
+    expect(headingsAndRows(svg)).toEqual(["ALL FORMATS", "all:basic"]);
+    expect(evalValues(svg, "all:basic")).toEqual(["4/6", "3/9"]);
+    expect(evalsHeadline(basic, null)).toContain("67% with BetterOffice MCP vs 33% with generic file tools");
+  });
+
+  test("zero runs on one side preserve the other side's counts in All Formats", () => {
+    const basic = { ...BASIC, rows: [
+      { format: "docx", ours: "2/4", theirs: "2/4" },
+      { format: "xlsx", ours: "0/0", theirs: "0/4" },
+    ] };
+    expect(evalsHeadline(basic, null)).toContain("25% with generic file tools");
+    expect(evalValues(evalsChartSvg(basic, null, "light"), "all:basic")).toEqual(["2/4", "2/8"]);
+  });
+
+  test("invalid numeric counts produce safe bar widths and stay out of value labels", () => {
+    const basic = { ...BASIC, rows: [
+      { format: "docx", ours: "1e308/0.1", theirs: "1/4" },
+      { format: "pptx", ours: "-1/3", theirs: "1/4" },
+      { format: "odt", ours: "1.5/3", theirs: "1/4" },
+      { format: "csv", ours: "4/3", theirs: "1/4" },
+      { format: "xlsx", ours: "2/4", theirs: "2/4" },
+    ] };
+    const svg = evalsChartSvg(basic, null, "light");
+    expect(svg).not.toMatch(/Infinity|NaN|width="-/);
+    const values = [...svg.matchAll(/text-anchor="end"[^>]*>([^<]+)<\/text>/g)].map(([, value]) => value);
+    expect(values).toEqual(["2/4", "6/20", "2/4", "2/4"]);
   });
 
   test("other formats have sections in first-seen order and count toward All Formats", () => {
