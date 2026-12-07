@@ -1,8 +1,8 @@
 import { PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
 import type { PptxFontFace } from '@betteroffice/pptx';
 import type { PptxAsyncCollaborationOptions, PptxContentCollaborationOptions, PptxEditorApi } from './PptxEditor';
+import { checkProposalPictureMedia } from './worker/peerlessObjectCommands';
 import { PptxCommandAdmissionError } from './commands/createPptxCommandStore';
-import { validateAsyncFontFace } from './fontFaces';
 import type { PptxAsyncEditorApi, PptxAsyncEditorAccess } from './worker/createPeerlessEditorApi';
 
 /** Without a clientId, each opened handle generates its own. */
@@ -30,6 +30,7 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
   }
   const mutate = (mutation: PresentationCommandMutation) => read(() => {
     requireWritable();
+    checkProposalPictureMedia(mutation);
     const operation = prepareCommandOperation(handle, mutation);
     if (!operation) throw new PptxCommandAdmissionError('invalid-arguments');
     handle.addUndoBoundary();
@@ -49,8 +50,19 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
   ]));
   const register = (face: PptxFontFace, fallback: boolean) => read(() => {
     requireWritable();
-    validateAsyncFontFace(face);
-    const id = fallback ? handle.registerFallbackFont(face) : handle.registerFont(face);
+    if (typeof face?.family === 'string' && !/[^\s\u0085]/u.test(face.family)) {
+      throw new PptxCommandAdmissionError('invalid-arguments');
+    }
+    let id: number;
+    try { id = fallback ? handle.registerFallbackFont(face) : handle.registerFont(face); }
+    catch (error) {
+      const cause = error instanceof Error && 'cause' in error ? error.cause : undefined;
+      if (typeof cause === 'string' && (cause.startsWith('font error: font parse error: ') ||
+        /^font error: font is missing required table (head|hhea|OS\/2)$/.test(cause))) {
+        throw new PptxCommandAdmissionError('invalid-arguments');
+      }
+      throw error;
+    }
     api.refresh();
     return id;
   });

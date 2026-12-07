@@ -1072,6 +1072,7 @@ export interface PresentationCommandOutcome {
     seq: number;
     status: 'applied' | 'noop' | 'refused' | 'cancelled';
     reason?: PresentationCommandRefusalReason;
+    staleProposalTargets?: string[];
     committed: boolean;
 }
 export interface PresentationCommandToolbarContext {

@@ -3,4 +3,4 @@
 "@betteroffice/pptx-react": patch
 ---
 
-`handleAsync()` uses the same argument validation, read-only errors, and undo grouping in both editor modes. Font registration reports typed errors for invalid arguments and read-only editors.
+`handleAsync()` now enforces the worker’s proposal overlap, proposal count, and notes length limits in-thread. Both routes accept six-digit hex with or without `#`, legacy replies, single-axis comment positions, proposal soft breaks, and signed or custom-tagged font bytes. Rejecting missing proposals returns `false`.
