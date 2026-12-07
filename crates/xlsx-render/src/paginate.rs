@@ -1,3 +1,5 @@
+use std::fmt;
+
 use xlsx_model::CellRange;
 
 const PT_PER_IN: f64 = 72.0;
@@ -25,7 +27,7 @@ impl PaperSize {
     }
 }
 
-/// Looks up SpreadsheetML paper dimensions as listed, before applying page orientation.
+/// Looks up Windows DMPAPER dimensions before applying page orientation.
 pub fn paper_size_for_code(code: u32) -> Option<PaperSize> {
     Some(match code {
         1 | 2 | 18 => PaperSize::LETTER,
@@ -37,7 +39,7 @@ pub fn paper_size_for_code(code: u32) -> Option<PaperSize> {
         8 | 67 => PaperSize::millimeters(297.0, 420.0),
         9 | 10 | 55 => PaperSize::millimeters(210.0, 297.0),
         11 | 61 => PaperSize::millimeters(148.0, 210.0),
-        12 | 33 | 42 => PaperSize::millimeters(250.0, 353.0),
+        12 => PaperSize::millimeters(250.0, 354.0),
         13 | 62 => PaperSize::millimeters(182.0, 257.0),
         14 | 41 => PaperSize::inches(8.5, 13.0),
         15 => PaperSize::millimeters(215.0, 275.0),
@@ -56,6 +58,7 @@ pub fn paper_size_for_code(code: u32) -> Option<PaperSize> {
         30 => PaperSize::millimeters(229.0, 324.0),
         31 => PaperSize::millimeters(114.0, 162.0),
         32 => PaperSize::millimeters(114.0, 229.0),
+        33 | 42 => PaperSize::millimeters(250.0, 353.0),
         34 => PaperSize::millimeters(176.0, 250.0),
         35 => PaperSize::millimeters(176.0, 125.0),
         36 => PaperSize::millimeters(110.0, 230.0),
@@ -63,16 +66,16 @@ pub fn paper_size_for_code(code: u32) -> Option<PaperSize> {
         38 => PaperSize::inches(3.625, 6.5),
         39 => PaperSize::inches(14.875, 11.0),
         40 => PaperSize::inches(8.5, 12.0),
-        43 => PaperSize::millimeters(200.0, 148.0),
+        43 => PaperSize::millimeters(100.0, 148.0),
         44 => PaperSize::inches(9.0, 11.0),
         45 => PaperSize::inches(10.0, 11.0),
         46 => PaperSize::inches(15.0, 11.0),
         47 => PaperSize::millimeters(220.0, 220.0),
-        50 | 56 => PaperSize::inches(9.275, 12.0),
-        51 => PaperSize::inches(9.275, 15.0),
+        50 | 56 => PaperSize::inches(9.5, 12.0),
+        51 => PaperSize::inches(9.5, 15.0),
         52 => PaperSize::inches(11.69, 18.0),
-        53 => PaperSize::millimeters(236.0, 322.0),
-        54 => PaperSize::inches(8.275, 11.0),
+        53 => PaperSize::inches(9.27, 12.69),
+        54 => PaperSize::LETTER,
         57 => PaperSize::millimeters(227.0, 356.0),
         58 => PaperSize::millimeters(305.0, 487.0),
         59 => PaperSize::inches(8.5, 12.69),
@@ -125,12 +128,27 @@ impl Margins {
         footer: 0.3 * PT_PER_IN,
     };
 
-    /// Subtracts the four page margins, with headers and footers already inside the top and bottom margins.
-    fn printable_size(self, paper: PaperSize) -> (f64, f64) {
-        (
-            paper.width_pt - self.left - self.right,
-            paper.height_pt - self.top - self.bottom,
-        )
+    /// Subtracts the page margins. Headers and footers lie inside the vertical margins.
+    fn printable_size(self, paper: PaperSize) -> Result<(f64, f64), PaginateError> {
+        let width = paper.width_pt - self.left - self.right;
+        let height = paper.height_pt - self.top - self.bottom;
+        if [paper.width_pt, paper.height_pt, width, height]
+            .into_iter()
+            .any(|size| !size.is_finite() || size <= 0.0)
+            || [
+                self.left,
+                self.right,
+                self.top,
+                self.bottom,
+                self.header,
+                self.footer,
+            ]
+            .into_iter()
+            .any(|margin| !margin.is_finite())
+        {
+            return Err(PaginateError::InvalidPaper);
+        }
+        Ok((width, height))
     }
 }
 
@@ -138,7 +156,10 @@ impl Margins {
 pub enum PrintScaling {
     Percent(u32),
     /// A page limit of zero leaves that axis unconstrained.
-    FitTo { width_pages: u32, height_pages: u32 },
+    FitTo {
+        width_pages: u32,
+        height_pages: u32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -154,7 +175,7 @@ pub struct PrintLayoutInput<'a> {
     pub orientation_landscape: bool,
     pub margins: Margins,
     pub scaling: PrintScaling,
-    /// Track sizes cover all area and title indices. Hidden tracks have size zero.
+    /// Track sizes cover all area and title indices. Non-finite or non-positive sizes count as zero.
     pub row_heights_pt: &'a [f64],
     pub col_widths_pt: &'a [f64],
     pub areas: &'a [CellRange],
@@ -171,6 +192,8 @@ pub struct PrintLayoutInput<'a> {
     pub center_vertically: bool,
     /// Row heading width and column heading height in sheet points.
     pub headings: Option<(f64, f64)>,
+    /// Maximum total number of pages across all print areas.
+    pub max_pages: usize,
 }
 
 /// A page with inclusive zero-based row and column ranges.
@@ -188,30 +211,62 @@ pub struct PrintPage {
     pub repeated_cols: Option<(u32, u32)>,
 }
 
-/// Starts each area on a new page and emits its Cartesian product of row and column bands in page order.
-pub fn paginate(input: &PrintLayoutInput<'_>) -> Vec<PrintPage> {
-    if input.areas.is_empty() {
-        return Vec::new();
-    }
+#[derive(Debug, Clone, PartialEq)]
+pub enum PaginateError {
+    TracksTooShort,
+    InvalidTitles,
+    InvalidPaper,
+    TooManyPages { pages: u64, limit: u64 },
+}
 
+impl fmt::Display for PaginateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TracksTooShort => f.write_str("print area or title exceeds the supplied tracks"),
+            Self::InvalidTitles => f.write_str("print title range starts after it ends"),
+            Self::InvalidPaper => f.write_str("invalid paper dimensions, margins, or headings"),
+            Self::TooManyPages { pages, limit } => {
+                write!(f, "print layout requires {pages} pages (limit {limit})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PaginateError {}
+
+/// Starts each print area on a new page and emits its row and column bands in page order.
+/// Bands repeat only the titles before their first track and count them toward capacity.
+/// We chose this rule for overlapping titles. Excel's behavior is unverified.
+pub fn paginate(input: &PrintLayoutInput<'_>) -> Result<Vec<PrintPage>, PaginateError> {
     let mut paper = input.paper;
     if input.orientation_landscape {
         std::mem::swap(&mut paper.width_pt, &mut paper.height_pt);
     }
-    let (printable_width, printable_height) = input.margins.printable_size(paper);
+    let (printable_width, printable_height) = input.margins.printable_size(paper)?;
     let (heading_width, heading_height) = input.headings.unwrap_or((0.0, 0.0));
+    if !heading_width.is_finite() || !heading_height.is_finite() {
+        return Err(PaginateError::InvalidPaper);
+    }
+    if input.areas.iter().any(|area| {
+        area.start.row as usize >= input.row_heights_pt.len()
+            || area.end.row as usize >= input.row_heights_pt.len()
+            || area.start.col as usize >= input.col_widths_pt.len()
+            || area.end.col as usize >= input.col_widths_pt.len()
+    }) {
+        return Err(PaginateError::TracksTooShort);
+    }
     let rows = Axis::new(
         input.row_heights_pt,
         input.title_rows,
         heading_height,
         printable_height,
-    );
+    )?;
     let cols = Axis::new(
         input.col_widths_pt,
         input.title_cols,
         heading_width,
         printable_width,
-    );
+    )?;
     let scale = effective_scale(input, &rows, &cols);
     let (row_breaks, col_breaks) = match input.scaling {
         PrintScaling::Percent(_) => (
@@ -220,6 +275,23 @@ pub fn paginate(input: &PrintLayoutInput<'_>) -> Vec<PrintPage> {
         ),
         PrintScaling::FitTo { .. } => (Vec::new(), Vec::new()),
     };
+
+    let page_count = input.areas.iter().fold(0_u64, |total, area| {
+        let row_count = rows
+            .bands((area.start.row, area.end.row), scale, &row_breaks)
+            .count() as u64;
+        let col_count = cols
+            .bands((area.start.col, area.end.col), scale, &col_breaks)
+            .count() as u64;
+        total.saturating_add(row_count.saturating_mul(col_count))
+    });
+    let limit = input.max_pages as u64;
+    if page_count > limit {
+        return Err(PaginateError::TooManyPages {
+            pages: page_count,
+            limit,
+        });
+    }
 
     let mut pages = Vec::new();
     for (area_index, area) in input.areas.iter().enumerate() {
@@ -274,31 +346,26 @@ pub fn paginate(input: &PrintLayoutInput<'_>) -> Vec<PrintPage> {
             }
         }
     }
-    pages
+    Ok(pages)
 }
 
-/// Clamps Percent to 10–400 or takes the minimum of each area's largest whole 10–100 fit, ignoring manual breaks.
+/// Clamps Percent to 10–400 or finds the largest whole 10–100 fit across all areas.
 fn effective_scale(input: &PrintLayoutInput<'_>, rows: &Axis<'_>, cols: &Axis<'_>) -> f64 {
     let percent = match input.scaling {
         PrintScaling::Percent(percent) => percent.clamp(10, 400),
         PrintScaling::FitTo {
             width_pages,
             height_pages,
-        } => input
-            .areas
-            .iter()
-            .map(|area| {
-                (10..=100)
-                    .rev()
-                    .find(|&percent| {
-                        let scale = f64::from(percent) / 100.0;
-                        cols.fits((area.start.col, area.end.col), scale, width_pages)
-                            && rows.fits((area.start.row, area.end.row), scale, height_pages)
-                    })
-                    .unwrap_or(10)
+        } => (10..=100)
+            .rev()
+            .find(|&percent| {
+                let scale = f64::from(percent) / 100.0;
+                input.areas.iter().all(|area| {
+                    cols.fits((area.start.col, area.end.col), scale, width_pages)
+                        && rows.fits((area.start.row, area.end.row), scale, height_pages)
+                })
             })
-            .min()
-            .unwrap_or(100),
+            .unwrap_or(10),
     };
     f64::from(percent) / 100.0
 }
@@ -306,7 +373,7 @@ fn effective_scale(input: &PrintLayoutInput<'_>, rows: &Axis<'_>, cols: &Axis<'_
 /// Centers the scaled band, titles, and headings in the printable extent when requested, or starts at the margin.
 fn content_origin(margin: f64, printable: f64, content: f64, centered: bool) -> f64 {
     if centered {
-        margin + (printable - content) / 2.0
+        margin + (printable - content).max(0.0) / 2.0
     } else {
         margin
     }
@@ -319,11 +386,23 @@ fn sorted_breaks(breaks: &[u32]) -> Vec<u32> {
     breaks
 }
 
+fn track_size(size: f64) -> f64 {
+    if size.is_finite() && size > 0.0 {
+        size
+    } else {
+        0.0
+    }
+}
+
+fn fits_capacity(size: f64, capacity: f64) -> bool {
+    size.is_finite() && size <= capacity * (1.0 + 1e-9)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Axis<'a> {
     tracks: &'a [f64],
     titles: Option<(u32, u32)>,
-    title_pt: f64,
+    title_prefix_pt: Vec<f64>,
     heading_pt: f64,
     printable_pt: f64,
 }
@@ -342,26 +421,41 @@ impl<'a> Axis<'a> {
         titles: Option<(u32, u32)>,
         heading_pt: f64,
         printable_pt: f64,
-    ) -> Self {
-        let title_pt = titles.map_or(0.0, |(first, last)| {
-            tracks[first as usize..=last as usize].iter().sum()
-        });
-        Self {
+    ) -> Result<Self, PaginateError> {
+        let title_prefix_pt = if let Some((first, last)) = titles {
+            if first > last {
+                return Err(PaginateError::InvalidTitles);
+            }
+            tracks
+                .get(first as usize..=last as usize)
+                .ok_or(PaginateError::TracksTooShort)?
+                .iter()
+                .copied()
+                .map(track_size)
+                .scan(0.0, |total, size| {
+                    *total += size;
+                    Some(*total)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
             tracks,
             titles,
-            title_pt,
+            title_prefix_pt,
             heading_pt,
             printable_pt,
-        }
+        })
     }
 
-    /// Repeats title tracks only when this band begins after the last title track.
     fn repeated_titles(&self, start: u32) -> Option<(u32, u32)> {
-        self.titles.filter(|&(_, last)| start > last)
+        self.titles
+            .filter(|&(first, _)| start > first)
+            .map(|(first, last)| (first, last.min(start - 1)))
     }
 
-    /// Track space is the printable extent divided by scale, less repeated titles and headings.
-    /// Breaks at overflow or manual breaks, leaving oversized tracks whole and ignoring zero-size tracks for overflow.
+    /// Breaks at overflow or manual breaks while keeping oversized and hidden tracks whole.
     fn bands<'b>(
         &'b self,
         (first, last): (u32, u32),
@@ -370,33 +464,37 @@ impl<'a> Axis<'a> {
     ) -> impl Iterator<Item = Band> + 'b {
         let mut indices = (first..=last).peekable();
         let mut breaks = &breaks[breaks.partition_point(|&index| index < first)..];
-        let sheet_space = self.printable_pt / scale;
+        let capacity = self.printable_pt / scale;
         std::iter::from_fn(move || {
             let start = indices.next()?;
             if breaks.first() == Some(&start) {
                 breaks = &breaks[1..];
             }
             let repeated_titles = self.repeated_titles(start);
-            let title_pt = repeated_titles.map_or(0.0, |_| self.title_pt);
-            let available = sheet_space - title_pt - self.heading_pt;
+            let title_pt = repeated_titles.map_or(0.0, |(first, last)| {
+                self.title_prefix_pt[(last - first) as usize]
+            });
+            let overhead = title_pt + self.heading_pt;
             let mut end = start;
-            let mut size = self.tracks[start as usize];
+            let mut size = track_size(self.tracks[start as usize]);
             while let Some(&next) = indices.peek() {
-                let track = self.tracks[next as usize];
+                let track = track_size(self.tracks[next as usize]);
+                let next_size = size + track;
                 if breaks.first() == Some(&next)
-                    || (track > 0.0 && size > 0.0 && size + track > available)
+                    || (track > 0.0 && size > 0.0 && !fits_capacity(next_size + overhead, capacity))
                 {
                     break;
                 }
-                size += track;
+                size = next_size;
                 end = next;
                 let _ = indices.next();
             }
+            let content_pt = size + overhead;
             Some(Band {
                 range: (start, end),
                 repeated_titles,
-                content_pt: size + title_pt + self.heading_pt,
-                fits: size <= available,
+                content_pt,
+                fits: fits_capacity(content_pt, capacity),
             })
         })
     }
@@ -435,6 +533,7 @@ mod tests {
             center_horizontally: false,
             center_vertically: false,
             headings: None,
+            max_pages: usize::MAX,
         }
     }
 
@@ -462,7 +561,7 @@ mod tests {
         let rows_per_page = (available / 15.0_f64).floor() as u32;
         assert_eq!(rows_per_page, 45);
 
-        let pages = paginate(&input);
+        let pages = paginate(&input).unwrap();
         assert_eq!(
             bands(&pages),
             [
@@ -486,7 +585,7 @@ mod tests {
         let available = 8.5 * 72.0 - 2.0 * 0.75 * 72.0;
         let rows_per_page = (available / 15.0_f64).floor() as u32;
 
-        let pages = paginate(&input);
+        let pages = paginate(&input).unwrap();
         assert_eq!(
             bands(&pages),
             [
@@ -507,7 +606,16 @@ mod tests {
             (8, 297.0 / 25.4, 420.0 / 25.4),
             (9, 210.0 / 25.4, 297.0 / 25.4),
             (11, 148.0 / 25.4, 210.0 / 25.4),
+            (12, 250.0 / 25.4, 354.0 / 25.4),
             (13, 182.0 / 25.4, 257.0 / 25.4),
+            (33, 250.0 / 25.4, 353.0 / 25.4),
+            (42, 250.0 / 25.4, 353.0 / 25.4),
+            (43, 100.0 / 25.4, 148.0 / 25.4),
+            (50, 9.5, 12.0),
+            (51, 9.5, 15.0),
+            (53, 9.27, 12.69),
+            (54, 8.5, 11.0),
+            (56, 9.5, 12.0),
             (68, 322.0 / 25.4, 445.0 / 25.4),
         ] {
             let paper = paper_size_for_code(code).unwrap();
@@ -539,7 +647,7 @@ mod tests {
         let mut input = letter(&[15.0], &[50.0], &areas);
         for (percent, scale) in [(0, 10.0 / 100.0), (500, 400.0 / 100.0)] {
             input.scaling = PrintScaling::Percent(percent);
-            let pages = paginate(&input);
+            let pages = paginate(&input).unwrap();
             assert_eq!(pages[0].scale, scale);
             assert_eq!(pages[0].content_size_pt, (50.0 * scale, 15.0 * scale));
         }
@@ -558,7 +666,7 @@ mod tests {
         assert_pt(3.0 * 240.0 * scale, available);
         assert!(3.0 * 240.0 * (72.0 / 100.0) > available);
 
-        let pages = paginate(&input);
+        let pages = paginate(&input).unwrap();
         assert_eq!(bands(&pages), [((0, 1), (0, 2))]);
         assert_eq!(pages[0].scale, scale);
         assert_pt(pages[0].content_size_pt.0, available);
@@ -576,7 +684,7 @@ mod tests {
         let scale = 73.0 / 100.0;
         let rows_per_page = ((11.0 * 72.0 - 2.0 * 0.75 * 72.0) / scale / 15.0_f64).floor() as u32;
 
-        let pages = paginate(&input);
+        let pages = paginate(&input).unwrap();
         assert_eq!(
             bands(&pages),
             [
@@ -597,13 +705,13 @@ mod tests {
         };
         let available = 11.0 * 72.0 - 2.0 * 0.75 * 72.0;
         let scale = (available / (2.0 * 400.0) * 100.0_f64).floor() / 100.0;
-        let pages = paginate(&input);
+        let pages = paginate(&input).unwrap();
         assert_eq!(bands(&pages), [((0, 1), (0, 0)), ((2, 2), (0, 0))]);
         assert!(pages.iter().all(|page| page.scale == scale));
     }
 
     #[test]
-    fn fit_checks_single_track_clipping_and_uses_the_lowest_area_scale() {
+    fn fit_checks_single_track_clipping_in_each_area() {
         let areas = [area("A1"), area("B1")];
         let mut input = letter(&[15.0], &[600.0, 1000.0], &areas);
         input.scaling = PrintScaling::FitTo {
@@ -612,7 +720,7 @@ mod tests {
         };
         let available = 8.5 * 72.0 - 2.0 * 0.7 * 72.0;
         let scale = (available / 1000.0_f64 * 100.0).floor() / 100.0;
-        let pages = paginate(&input);
+        let pages = paginate(&input).unwrap();
         assert_eq!(bands(&pages), [((0, 0), (0, 0)), ((0, 0), (1, 1))]);
         assert!(pages.iter().all(|page| page.scale == scale));
     }
@@ -625,7 +733,7 @@ mod tests {
             width_pages: 1,
             height_pages: 1,
         };
-        let pages = paginate(&input);
+        let pages = paginate(&input).unwrap();
         assert_eq!(bands(&pages), [((0, 0), (0, 0)), ((0, 0), (1, 1))]);
         assert!(pages.iter().all(|page| page.scale == 10.0 / 100.0));
     }
@@ -637,7 +745,7 @@ mod tests {
         input.row_breaks = &[4, 2, 0, 2];
         input.col_breaks = &[3, 0, 3];
         assert_eq!(
-            bands(&paginate(&input)),
+            bands(&paginate(&input).unwrap()),
             [
                 ((0, 1), (0, 2)),
                 ((2, 3), (0, 2)),
@@ -647,7 +755,7 @@ mod tests {
         );
         input.page_order = PageOrder::OverThenDown;
         assert_eq!(
-            bands(&paginate(&input)),
+            bands(&paginate(&input).unwrap()),
             [
                 ((0, 1), (0, 2)),
                 ((0, 1), (3, 3)),
@@ -667,7 +775,7 @@ mod tests {
             width_pages: 1,
             height_pages: 1,
         };
-        let pages = paginate(&input);
+        let pages = paginate(&input).unwrap();
         assert_eq!(bands(&pages), [((0, 2), (0, 2))]);
         assert_eq!(pages[0].scale, 100.0 / 100.0);
         assert_eq!(pages[0].content_size_pt, (3.0 * 50.0, 3.0 * 15.0));
@@ -676,11 +784,7 @@ mod tests {
     #[test]
     fn oversized_rows_get_a_band_to_themselves() {
         let oversized = 11.0 * 72.0 - 2.0 * 0.75 * 72.0 + 1.0;
-        let pages = paginate(&letter(
-            &[15.0, oversized, 15.0],
-            &[50.0],
-            &[area("A1:A3")],
-        ));
+        let pages = paginate(&letter(&[15.0, oversized, 15.0], &[50.0], &[area("A1:A3")])).unwrap();
         assert_eq!(
             bands(&pages),
             [((0, 0), (0, 0)), ((1, 1), (0, 0)), ((2, 2), (0, 0))]
@@ -705,7 +809,8 @@ mod tests {
             ],
             &[50.0],
             &[area("A1:A9")],
-        ));
+        ))
+        .unwrap();
         assert_eq!(
             bands(&pages),
             [((0, 2), (0, 0)), ((3, 6), (0, 0)), ((7, 8), (0, 0))]
@@ -719,18 +824,19 @@ mod tests {
             &[15.0; 4],
             &[50.0],
             &[area("A3:A4"), area("A1:A2")],
-        ));
+        ))
+        .unwrap();
         assert_eq!(bands(&pages), [((2, 3), (0, 0)), ((0, 1), (0, 0))]);
         assert_eq!(pages[0].area_index, 0);
         assert_eq!(pages[1].area_index, 1);
     }
 
     #[test]
-    fn title_rows_repeat_only_below_the_title_range_and_reduce_each_band() {
+    fn title_rows_repeat_in_full_below_the_title_range() {
         let areas = [area("A1:A5"), area("A5")];
         let mut input = letter(&[100.0, 200.0, 200.0, 200.0, 200.0], &[50.0], &areas);
         input.title_rows = Some((0, 1));
-        let pages = paginate(&input);
+        let pages = paginate(&input).unwrap();
         assert_eq!(
             bands(&pages),
             [
@@ -753,7 +859,7 @@ mod tests {
         let areas = [area("A1:D1")];
         let mut input = letter(&[15.0], &[100.0, 400.0, 210.0, 210.0], &areas);
         input.title_cols = Some((0, 0));
-        let pages = paginate(&input);
+        let pages = paginate(&input).unwrap();
         assert_eq!(
             bands(&pages),
             [((0, 0), (0, 1)), ((0, 0), (2, 2)), ((0, 0), (3, 3))]
@@ -779,7 +885,7 @@ mod tests {
         let available = 8.5 * 72.0 - 2.0 * 0.7 * 72.0;
         let content = 3.0 * 200.0 + 20.0;
         let scale = (available / content * 100.0_f64).floor() / 100.0;
-        let pages = paginate(&input);
+        let pages = paginate(&input).unwrap();
         assert_eq!(bands(&pages), [((0, 0), (1, 2))]);
         assert_eq!(pages[0].scale, scale);
         assert_eq!(pages[0].content_size_pt.0, content * scale);
@@ -807,7 +913,7 @@ mod tests {
         input.center_horizontally = true;
         input.center_vertically = true;
 
-        let pages = paginate(&input);
+        let pages = paginate(&input).unwrap();
         let width = (20.0 + 25.0 + 75.0) * 0.5;
         let height = (16.0 + 20.0 + 80.0) * 0.5;
         assert_eq!(pages[0].content_size_pt, (width, height));
@@ -824,9 +930,9 @@ mod tests {
     fn headings_reduce_the_available_width_and_height() {
         let areas = [area("A1:B2")];
         let mut input = letter(&[340.0; 2], &[250.0; 2], &areas);
-        assert_eq!(bands(&paginate(&input)), [((0, 1), (0, 1))]);
+        assert_eq!(bands(&paginate(&input).unwrap()), [((0, 1), (0, 1))]);
         input.headings = Some((12.0, 5.0));
-        let pages = paginate(&input);
+        let pages = paginate(&input).unwrap();
         assert_eq!(
             bands(&pages),
             [
@@ -841,6 +947,195 @@ mod tests {
 
     #[test]
     fn no_print_areas_yield_no_pages() {
-        assert!(paginate(&letter(&[], &[], &[])).is_empty());
+        let mut input = letter(&[], &[], &[]);
+        input.max_pages = 0;
+        assert!(paginate(&input).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_area_and_title_indices_outside_tracks() {
+        for areas in [[area("A1:A3")], [area("A1:C1")]] {
+            let input = letter(&[15.0; 2], &[50.0; 2], &areas);
+            assert_eq!(paginate(&input), Err(PaginateError::TracksTooShort));
+        }
+
+        let areas = [area("A1")];
+        let mut input = letter(&[15.0; 2], &[50.0; 2], &areas);
+        input.title_rows = Some((1, 2));
+        assert_eq!(paginate(&input), Err(PaginateError::TracksTooShort));
+        input.title_rows = None;
+        input.title_cols = Some((2, 2));
+        assert_eq!(paginate(&input), Err(PaginateError::TracksTooShort));
+    }
+
+    #[test]
+    fn rejects_reversed_titles_on_both_axes() {
+        let areas = [area("A1")];
+        let mut input = letter(&[15.0; 2], &[50.0; 2], &areas);
+        input.title_rows = Some((1, 0));
+        assert_eq!(paginate(&input), Err(PaginateError::InvalidTitles));
+        input.title_rows = None;
+        input.title_cols = Some((1, 0));
+        assert_eq!(paginate(&input), Err(PaginateError::InvalidTitles));
+    }
+
+    #[test]
+    fn rejects_invalid_paper_margins_and_headings() {
+        let areas = [area("A1")];
+        let mut input = letter(&[15.0], &[50.0], &areas);
+        for width_pt in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+            input.paper.width_pt = width_pt;
+            assert_eq!(paginate(&input), Err(PaginateError::InvalidPaper));
+        }
+        input.paper = PaperSize::LETTER;
+        input.orientation_landscape = true;
+        input.margins.top = input.paper.width_pt;
+        assert_eq!(paginate(&input), Err(PaginateError::InvalidPaper));
+        input.margins = Margins::EXCEL_NORMAL;
+        input.margins.footer = f64::NAN;
+        assert_eq!(paginate(&input), Err(PaginateError::InvalidPaper));
+        input.margins = Margins::EXCEL_NORMAL;
+        input.headings = Some((0.0, f64::NEG_INFINITY));
+        assert_eq!(paginate(&input), Err(PaginateError::InvalidPaper));
+    }
+
+    #[test]
+    fn page_limit_counts_the_products_for_all_areas() {
+        let areas = [area("A1:B2"), area("A1")];
+        let mut input = letter(&[400.0; 2], &[300.0; 2], &areas);
+        input.max_pages = 3;
+        assert_eq!(
+            paginate(&input),
+            Err(PaginateError::TooManyPages { pages: 5, limit: 3 })
+        );
+        input.max_pages = 5;
+        assert_eq!(paginate(&input).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn non_finite_and_negative_tracks_are_hidden_in_bands_and_titles() {
+        let rows = [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -50.0,
+            15.0,
+            20.0,
+        ];
+        let cols = [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -50.0,
+            30.0,
+            40.0,
+        ];
+        let areas = [area("A1:F6"), area("F6")];
+        let mut input = letter(&rows, &cols, &areas);
+        input.title_rows = Some((0, 4));
+        input.title_cols = Some((0, 4));
+
+        let pages = paginate(&input).unwrap();
+        assert_eq!(bands(&pages), [((0, 5), (0, 5)), ((5, 5), (5, 5))]);
+        assert_eq!(pages[1].repeated_rows, Some((0, 4)));
+        assert_eq!(pages[1].repeated_cols, Some((0, 4)));
+        assert!(
+            pages
+                .iter()
+                .all(|page| page.content_size_pt == (70.0, 35.0))
+        );
+    }
+
+    #[test]
+    fn fit_chooses_a_percentage_that_fits_every_area_with_titles() {
+        let areas = [area("A1:D1"), area("E1")];
+        let mut input = letter(&[15.0], &[30.0, 60.0, 35.0, 40.0, 30.0], &areas);
+        input.paper.width_pt = 100.0;
+        input.margins.left = 0.0;
+        input.margins.right = 0.0;
+        input.title_cols = Some((1, 2));
+        input.scaling = PrintScaling::FitTo {
+            width_pages: 2,
+            height_pages: 0,
+        };
+
+        let pages = paginate(&input).unwrap();
+        assert_eq!(
+            bands(&pages),
+            [((0, 0), (0, 2)), ((0, 0), (3, 3)), ((0, 0), (4, 4))]
+        );
+        assert!(pages.iter().all(|page| page.scale == 0.74));
+        assert!(pages.iter().all(|page| page.content_size_pt.0 <= 100.0));
+    }
+
+    #[test]
+    fn percent_scaling_keeps_an_exact_fit_on_one_page() {
+        let areas = [area("A1:B1")];
+        let mut input = letter(&[15.0], &[450.0; 2], &areas);
+        input.paper.width_pt = 504.0;
+        input.margins.left = 0.0;
+        input.margins.right = 0.0;
+        input.scaling = PrintScaling::Percent(56);
+
+        let pages = paginate(&input).unwrap();
+        assert_eq!(bands(&pages), [((0, 0), (0, 1))]);
+        assert_pt(pages[0].content_size_pt.0, 504.0);
+    }
+
+    #[test]
+    fn fit_accepts_the_largest_percentage_at_an_exact_fit() {
+        let areas = [area("A1:B1")];
+        let mut input = letter(&[15.0], &[50.0; 2], &areas);
+        input.paper.width_pt = 14.0;
+        input.margins.left = 0.0;
+        input.margins.right = 0.0;
+        input.scaling = PrintScaling::FitTo {
+            width_pages: 1,
+            height_pages: 0,
+        };
+
+        let pages = paginate(&input).unwrap();
+        assert_eq!(bands(&pages), [((0, 0), (0, 1))]);
+        assert_eq!(pages[0].scale, 0.14);
+        assert_pt(pages[0].content_size_pt.0, 14.0);
+    }
+
+    #[test]
+    fn bands_repeat_only_title_tracks_before_their_start() {
+        let areas = [area("A1"), area("B1"), area("C1:F1")];
+        let mut input = letter(&[15.0], &[10.0, 180.0, 120.0, 70.0, 130.0, 130.0], &areas);
+        input.title_cols = Some((1, 3));
+
+        let pages = paginate(&input).unwrap();
+        assert_eq!(
+            bands(&pages),
+            [
+                ((0, 0), (0, 0)),
+                ((0, 0), (1, 1)),
+                ((0, 0), (2, 4)),
+                ((0, 0), (5, 5))
+            ]
+        );
+        assert_eq!(pages[0].repeated_cols, None);
+        assert_eq!(pages[1].repeated_cols, None);
+        assert_eq!(pages[2].repeated_cols, Some((1, 1)));
+        assert_eq!(pages[3].repeated_cols, Some((1, 3)));
+        assert_eq!(pages[2].content_size_pt.0, 500.0);
+        assert_eq!(pages[3].content_size_pt.0, 500.0);
+    }
+
+    #[test]
+    fn oversized_centered_content_starts_at_the_margins() {
+        let areas = [area("A1")];
+        let mut input = letter(&[900.0], &[700.0], &areas);
+        input.center_horizontally = true;
+        input.center_vertically = true;
+
+        let pages = paginate(&input).unwrap();
+        assert_eq!(
+            pages[0].content_origin_pt,
+            (input.margins.left, input.margins.top)
+        );
+        assert_eq!(pages[0].content_size_pt, (700.0, 900.0));
     }
 }

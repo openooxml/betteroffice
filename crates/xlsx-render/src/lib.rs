@@ -49,8 +49,8 @@ pub use geometry::{GridGeometry, PrintMetrics, autofit_relevant};
 pub use hit::chart_at_point;
 pub use number_format::{NumberFormatLayout, paint_number_format};
 pub use paginate::{
-    Margins, PageOrder, PaperSize, PrintLayoutInput, PrintPage, PrintScaling, paginate,
-    paper_size_for_code, parse_paper_dimension,
+    Margins, PageOrder, PaginateError, PaperSize, PrintLayoutInput, PrintPage, PrintScaling,
+    paginate, paper_size_for_code, parse_paper_dimension,
 };
 pub use region::{viewport_for_range, viewport_for_used_range, viewport_for_used_range_within};
 pub use text_runs::{TextPiece, has_right_to_left, run_pieces, wrap_run_lines};
