@@ -23,7 +23,7 @@ const MAX_NESTING: u8 = 64;
 const MAX_CLIENT_ID: u64 = (1 << 53) - 1;
 
 pub(crate) fn validate_peer_state_vector(bytes: &[u8]) -> crate::EditResult<()> {
-    let malformed = |_| crate::EditError::InvalidUpdate("malformed v1 state vector".to_owned());
+    let malformed = |_| crate::EditError::InvalidStateVector("malformed v1 state vector".to_owned());
     let mut scanner = Scanner::for_peer(bytes);
     for _ in 0..scanner.count().map_err(malformed)? {
         scanner.id().map_err(malformed)?;

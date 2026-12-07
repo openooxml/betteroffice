@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -200,7 +200,7 @@ impl EditingDoc {
             });
             self.join_source(seeded.client_id, &source, &limits, entropy)?;
         } else {
-            self.check_join_client(seeded)?;
+            let seed_clients = self.checked_seed_clients(seeded)?;
             let state = seeded.encode_state_as_update_v1();
             let metadata = seeded.encode_peer_metadata()?;
             let bootstrap = self.prepare_peer_bootstrap(&state, &metadata, Some(source))?;
@@ -212,27 +212,26 @@ impl EditingDoc {
             self.load_state_v1(&state)
                 .map_err(|error| PeerMetadataError::InvalidState(error.to_string()))?;
             self.rebase_comment_writes(written);
+            self.joined_seed_clients.get_or_init(|| seed_clients);
         }
-        self.joined_seed_clients.get_or_init(|| {
-            self.yrs_doc()
-                .transact()
-                .state_vector()
-                .iter()
-                .map(|(client, _)| client.get())
-                .filter(|&client| client >= crate::SEED_CLIENT_START)
-                .collect()
-        });
         Ok(())
     }
 
-    fn check_join_client(&self, seed: &EditingDoc) -> Result<(), PeerMetadataError> {
-        let vector = seed.yrs_doc().transact().state_vector();
-        if vector.get(&self.yrs_doc().client_id()) != 0 {
+    fn checked_seed_clients(&self, seed: &EditingDoc) -> Result<BTreeSet<u64>, PeerMetadataError> {
+        let clients: BTreeSet<_> = seed
+            .yrs_doc()
+            .transact()
+            .state_vector()
+            .iter()
+            .filter(|(_, clock)| **clock != 0)
+            .map(|(client, _)| client.get())
+            .collect();
+        if clients.contains(&self.yrs_doc().client_id().get()) {
             return Err(PeerMetadataError::InvalidState(
                 "the replica's client ID is already in the seed".to_owned(),
             ));
         }
-        Ok(())
+        Ok(clients)
     }
 
     fn join_source(
@@ -249,7 +248,7 @@ impl EditingDoc {
             .source_index()
             .ok_or(PeerMetadataError::MissingSource)?;
         seeded.begin_opening(Some(&index.package_digest()[..32]));
-        self.check_join_client(&seeded)?;
+        let seed_clients = self.checked_seed_clients(&seeded)?;
         seeded.capture_comparison_save_seed();
         let mut metadata = seeded
             .metadata
@@ -269,6 +268,7 @@ impl EditingDoc {
         self.install_source(metadata, entropy);
         self.rebase_comment_writes(written);
         self.mark_seeded();
+        self.joined_seed_clients.get_or_init(|| seed_clients);
         Ok(())
     }
 }

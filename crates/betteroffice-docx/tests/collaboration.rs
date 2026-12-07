@@ -191,12 +191,15 @@ fn assert_untouched_kept(source: &[u8], saved: &[u8], resolved: &[&str]) {
     assert_eq!(lost, vec![]);
 }
 
+fn source_seed_client(generation: &str) -> u64 {
+    let hash = u64::from_str_radix(&generation[..16], 16).unwrap();
+    ((1 << 53) - (1 << 49)) | (hash & ((1 << 49) - 1))
+}
+
 /// A bare editing session that joins `source` as a peer would, outside `Document`.
 fn raw_peer(source: &[u8], client_id: u64) -> EditingDoc {
     let generation = format!("{:x}", Sha256::digest(source));
-    let hash = u64::from_str_radix(&generation[..16], 16).unwrap();
-    let seed_client = ((1 << 53) - (1 << 49)) | (hash & ((1 << 49) - 1));
-    let seeded = EditingDoc::new(seed_client);
+    let seeded = EditingDoc::new(source_seed_client(&generation));
     seed_from_docx_with_generation(&seeded, source, &generation[..32]).unwrap();
     let peer = EditingDoc::new(client_id);
     peer.join_seeded(&seeded, source.to_vec().into(), client_id)
@@ -259,20 +262,34 @@ fn reserved_client_ids_and_standalone_documents_are_refused() {
 }
 
 #[test]
-fn sequence_metadata_client_is_refused_at_collaborative_open() {
+fn collaborative_open_refuses_actual_seed_clients() {
+    let sequence_client = 0x1_0000_05e9;
+    assert!(Document::open_collaborative(&package(), sequence_client).is_ok());
     let source = with_body_xml(|xml| {
         xml.replace(
             "<w:sectPr>",
             r#"<w:p><w:fldSimple w:instr="SEQ Figure"><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p><w:sectPr>"#,
         )
     });
-    assert!(matches!(
-        Document::open_collaborative(&source, 0x1_0000_05e9),
-        Err(Error::InvalidClientId {
-            client_id: 0x1_0000_05e9,
-            ..
-        })
-    ));
+    let generation = format!("{:x}", Sha256::digest(&source));
+    let seed_client = source_seed_client(&generation);
+    let document = Document::open_collaborative(&source, 7).unwrap();
+    let seeded = EditingDoc::new(seed_client);
+    seed_from_docx_with_generation(&seeded, &source, &generation[..32]).unwrap();
+    let vector = document.encode_state_vector_v1().unwrap();
+    assert_eq!(vector[0], 2);
+    assert_eq!(
+        seeded.encode_diff_v1(&vector).unwrap(),
+        seeded
+            .encode_diff_v1(&seeded.encode_state_vector_v1())
+            .unwrap()
+    );
+    for client_id in [1, seed_client, sequence_client] {
+        assert!(matches!(
+            Document::open_collaborative(&source, client_id),
+            Err(Error::InvalidClientId { client_id: refused, .. }) if refused == client_id
+        ));
+    }
 }
 
 #[test]
@@ -499,6 +516,69 @@ fn a_raw_peer_and_a_document_exchange_edits() {
 }
 
 #[test]
+fn joined_replicas_accept_editor_full_state_and_diff() {
+    let source = with_body_xml(|xml| {
+        xml.replace(
+            "<w:sectPr>",
+            concat!(
+                r#"<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>"#,
+                r#"<w:p w14:paraId="1A000040"><w:r><w:t>Cell text</w:t></w:r></w:p>"#,
+                "</w:tc></w:tr></w:tbl>",
+                r#"<w:p w14:paraId="1A000041"><w:r><w:t>Page </w:t></w:r>"#,
+                r#"<w:fldSimple w:instr="PAGE">"#,
+                "<w:r><w:t>1</w:t></w:r></w:fldSimple></w:p><w:sectPr>",
+            ),
+        )
+    });
+    let editor = raw_peer(&source, 7);
+    let full_peer = raw_peer(&source, 8);
+    let diff_peer = raw_peer(&source, 9);
+    let batch = request(
+        editor.version().as_str(),
+        json!([
+            insert_text("1A000005", " edited"),
+            {
+                "op": "insertParagraphs",
+                "target": { "story": "body", "paraId": "1A000001" },
+                "at": "end",
+                "paragraphs": [{ "text": "Inserted paragraph" }],
+            },
+            {
+                "op": "insertText",
+                "target": { "kind": "paragraph", "story": "body:t0:r0c0", "paraId": "1A000040" },
+                "at": "end",
+                "text": " edited",
+            },
+            {
+                "op": "insertText",
+                "target": { "kind": "paragraph", "story": "body", "paraId": "1A000041" },
+                "at": "start",
+                "text": "Current ",
+            },
+        ]),
+    );
+    let applied = editor
+        .apply_edits(&batch, &UndoSession::new())
+        .unwrap()
+        .unwrap();
+    assert!(applied.applied);
+    let state = editor.encode_state_as_update_v1();
+    full_peer.apply_update_v1(&state).unwrap();
+    let diff = editor
+        .encode_diff_v1(&diff_peer.encode_state_vector_v1())
+        .unwrap();
+    diff_peer.apply_update_v1(&diff).unwrap();
+    for peer in [&full_peer, &diff_peer] {
+        assert!(!peer.holds_pending_update());
+        assert_eq!(peer.encode_state_as_update_v1(), state);
+        assert_eq!(
+            peer.paragraphs("body:t0:r0c0").unwrap()[0].text,
+            "Cell text edited"
+        );
+    }
+}
+
+#[test]
 fn a_model_change_ends_collaboration() {
     let mut document = Document::open_collaborative(&package(), 7).unwrap();
     document
@@ -640,7 +720,7 @@ fn named_xml_hooks_obey_collaboration_client_limits() {
     vector.push(0);
     assert!(matches!(
         peer.encode_diff_v1(&vector),
-        Err(EditError::InvalidUpdate(_))
+        Err(EditError::InvalidStateVector(_))
     ));
 }
 
@@ -743,12 +823,14 @@ fn sync_rejects_malformed_and_oversized_vectors_and_updates() {
             &[0, 0][..],
             &[1, 7],
             &[1, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10, 0],
+            &[1, 9, 0x80, 0x80, 0x80, 0x80, 0x10],
+            &[2, 9, 1, 9, 1],
             &[0x81, 0x80, 0x04],
             &oversized,
         ] {
             assert!(matches!(
                 document.encode_diff_v1(vector),
-                Err(Error::Edit(EditError::InvalidUpdate(_)))
+                Err(Error::Edit(EditError::InvalidStateVector(_)))
             ));
         }
         for update in [
@@ -903,6 +985,61 @@ fn each_header_comment_marker_is_refused_without_a_comments_part() {
                 Unsupported::Comments
             )))
         ));
+    }
+}
+
+#[test]
+fn comment_markers_in_related_note_parts_are_refused() {
+    for (part, note) in [("footnotes", "footnote"), ("endnotes", "endnote")] {
+        let mut parts = parts(&package());
+        edit_part(&mut parts, "[Content_Types].xml", |xml| {
+            xml.replace(
+                "</Types>",
+                &format!(r#"<Override PartName="/word/notes1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{part}+xml"/></Types>"#),
+            )
+        });
+        edit_part(&mut parts, "word/_rels/document.xml.rels", |xml| {
+            xml.replace(
+                "</Relationships>",
+                &format!(r#"<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{part}" Target="notes1.xml"/></Relationships>"#),
+            )
+        });
+        parts.insert(
+            "word/notes1.xml".to_owned(),
+            format!(
+                r#"<w:{part} {NS}><w:{note} w:id="1"><w:p><w:r><w:commentReference w:id="7"/></w:r></w:p></w:{note}></w:{part}>"#,
+            )
+            .into_bytes(),
+        );
+        assert!(matches!(
+            Document::open_collaborative(&rezip(parts), 7),
+            Err(Error::SessionSave(SessionSaveError::Unsupported(
+                Unsupported::Comments
+            )))
+        ));
+    }
+}
+
+#[test]
+fn a_foreign_drawing_extension_may_contain_unprefixed_comment_references() {
+    for extension in [
+        r#"<extension xmlns="urn:foreign"><commentReference/></extension>"#,
+        r#"<ext:extension xmlns:ext="urn:foreign"><commentReference/></ext:extension>"#,
+    ] {
+        let source = with_body_xml(|xml| {
+            let drawing = format!(
+                concat!(
+                    r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">"#,
+                    r#"<wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="Drawing"/>"#,
+                    r#"<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">"#,
+                    r#"<a:graphicData uri="urn:foreign">{}</a:graphicData>"#,
+                    "</a:graphic></wp:inline></w:drawing></w:r></w:p>",
+                ),
+                extension
+            );
+            xml.replace("<w:sectPr>", &format!("{drawing}<w:sectPr>"))
+        });
+        assert!(Document::open_collaborative(&source, 7).is_ok());
     }
 }
 

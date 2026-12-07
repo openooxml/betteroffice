@@ -11,8 +11,8 @@ use docx_edit::{
     ChangeTarget, DocumentVersion, EditApplication, EditCtx, EditError, EditFailure,
     EditFailureCode, EditOperation, EditRefusal, EditRequest, EditTarget, EditValidation,
     EditingDoc, MAX_UPDATE_BYTES, ParagraphIdentities, ParagraphIdentity, ParagraphRef,
-    ParagraphTarget, Receipt, ResolvedControl, SearchScope, TextRange, TextTarget, UndoSession,
-    seed_from_docx_with_generation_and_limits,
+    ParagraphTarget, PeerMetadataError, Receipt, ResolvedControl, SearchScope, TextRange,
+    TextTarget, UndoSession, seed_from_docx_with_generation_and_limits,
 };
 use docx_parse::block::BlockContent;
 use docx_parse::document::DocumentBody;
@@ -62,6 +62,10 @@ fn invalid_sync(message: impl Into<String>) -> Error {
     Error::Edit(EditError::InvalidUpdate(message.into()))
 }
 
+fn invalid_state_vector(message: impl Into<String>) -> Error {
+    Error::Edit(EditError::InvalidStateVector(message.into()))
+}
+
 fn check_sync_size(bytes: &[u8], kind: &str) -> Result<()> {
     if bytes.len() > MAX_UPDATE_BYTES {
         return Err(invalid_sync(format!(
@@ -76,7 +80,7 @@ fn read_vector_var(bytes: &mut &[u8], bits: u32) -> Result<u64> {
     for shift in (0..bits).step_by(7) {
         let (&byte, rest) = bytes
             .split_first()
-            .ok_or_else(|| invalid_sync("truncated state vector"))?;
+            .ok_or_else(|| invalid_state_vector("truncated state vector"))?;
         *bytes = rest;
         let payload = u64::from(byte & 0x7f);
         if payload >= 1 << (bits - shift).min(7) {
@@ -87,17 +91,21 @@ fn read_vector_var(bytes: &mut &[u8], bits: u32) -> Result<u64> {
             return Ok(value);
         }
     }
-    Err(invalid_sync("state-vector integer out of range"))
+    Err(invalid_state_vector("state-vector integer out of range"))
 }
 
 fn visit_state_vector(
     mut bytes: &[u8],
     mut visit: impl FnMut(u64, u32) -> Result<()>,
 ) -> Result<()> {
-    check_sync_size(bytes, "state vector")?;
+    if bytes.len() > MAX_UPDATE_BYTES {
+        return Err(invalid_state_vector(format!(
+            "state vector exceeds {MAX_UPDATE_BYTES} bytes"
+        )));
+    }
     let count = read_vector_var(&mut bytes, 32)?;
     if count as usize > bytes.len() / 2 {
-        return Err(invalid_sync("invalid state-vector entry count"));
+        return Err(invalid_state_vector("invalid state-vector entry count"));
     }
     for _ in 0..count {
         let client = read_vector_var(&mut bytes, 53)?;
@@ -105,7 +113,7 @@ fn visit_state_vector(
         visit(client, clock)?;
     }
     if !bytes.is_empty() {
-        return Err(invalid_sync("trailing bytes in state vector"));
+        return Err(invalid_state_vector("trailing bytes in state vector"));
     }
     Ok(())
 }
@@ -123,7 +131,7 @@ fn contains_comment_marker<'a>(element: &'a XmlElement, parents: &mut Vec<&'a Xm
             .iter()
             .rev()
             .find_map(|scope| scope.attributes.get(&declaration))
-            .map_or(matches!(prefix, None | Some("w")), |uri| {
+            .map_or(prefix == Some("w"), |uri| {
                 matches!(
                     uri.as_str(),
                     namespaces::W | "http://purl.oclc.org/ooxml/wordprocessingml/main"
@@ -495,7 +503,10 @@ impl Document {
             for (_, relationship) in &self.model.relationships {
                 if matches!(
                     relationship.relationship_type.as_str(),
-                    relationship_types::HEADER | relationship_types::FOOTER
+                    relationship_types::HEADER
+                        | relationship_types::FOOTER
+                        | relationship_types::FOOTNOTES
+                        | relationship_types::ENDNOTES
                 ) && let RelationshipTarget::Internal(target) =
                     resolve_relationship_target(&path, relationship)?
                 {
@@ -524,24 +535,14 @@ impl Document {
                     return Err(Error::SessionSave(Unsupported::Comments.into()));
                 }
             }
-            let seeded = EditingDoc::new(STANDALONE_CLIENT_ID);
-            self.seed_replica(&seeded)?;
-            visit_state_vector(&seeded.encode_state_vector_v1(), |client_id, _| {
-                if Some(client_id) == self.client_id {
-                    return Err(Error::InvalidClientId {
-                        client_id,
-                        max: MAX_CLIENT_ID,
-                    });
-                }
-                Ok(())
-            })?;
+            let peer = self.joined_replica(self.client_id())?;
             if self
                 .model
                 .body
                 .comments
                 .as_ref()
                 .is_some_and(|comments| !comments.is_empty())
-                && !seeded.list_comments()?.is_empty()
+                && !peer.list_comments()?.is_empty()
             {
                 return Err(Error::SessionSave(Unsupported::Comments.into()));
             }
@@ -567,9 +568,9 @@ impl Document {
         let mut clients = BTreeSet::new();
         let mut reserved = BTreeSet::new();
         let mut remote_own_clock = 0;
-        visit_state_vector(remote_state_vector, |client, clock| {
+        let parsed = visit_state_vector(remote_state_vector, |client, clock| {
             if !clients.insert(client) {
-                return Err(invalid_sync("duplicate state-vector client"));
+                return Err(invalid_state_vector("duplicate state-vector client"));
             }
             if let Some(own_client) = self.client_id {
                 if client == STANDALONE_CLIENT_ID {
@@ -588,6 +589,12 @@ impl Document {
                 }
             }
             Ok(())
+        });
+        parsed.map_err(|error| match error {
+            Error::Edit(EditError::InvalidStateVector(message)) if !self.is_collaborative() => {
+                invalid_sync(message)
+            }
+            error => error,
         })?;
         self.read_session(|replica| {
             if !reserved.is_empty() {
@@ -913,16 +920,7 @@ impl Document {
                     .prime_save_seed_states(SAVE_SEED_MAX_PARAGRAPHS, SAVE_SEED_MAX_INFLATED_BYTES);
                 seeded
             }
-            Some(client_id) => {
-                let seeded = EditingDoc::new(self.seed_client_id());
-                if !self.default_limits {
-                    self.seed_replica(&seeded)?;
-                }
-                let peer = EditingDoc::new(client_id);
-                peer.join_seeded(&seeded, self.source.clone().into(), client_id)
-                    .map_err(|error| Error::Edit(EditError::InvalidUpdate(error.to_string())))?;
-                peer
-            }
+            Some(client_id) => self.joined_replica(client_id)?,
         };
         let base = match &self.session_checkpoint {
             Some((checkpoint, base)) => {
@@ -949,6 +947,27 @@ impl Document {
             aliases,
             model_ids,
         })
+    }
+
+    fn joined_replica(&self, client_id: u64) -> Result<EditingDoc> {
+        let seeded = EditingDoc::new(self.seed_client_id());
+        if !self.default_limits {
+            self.seed_replica(&seeded)?;
+        }
+        let peer = EditingDoc::new(client_id);
+        peer.join_seeded(&seeded, self.source.clone().into(), client_id)
+            .map_err(|error| match error {
+                PeerMetadataError::InvalidState(ref message)
+                    if message == "the replica's client ID is already in the seed" =>
+                {
+                    Error::InvalidClientId {
+                        client_id,
+                        max: MAX_CLIENT_ID,
+                    }
+                }
+                error => invalid_sync(error.to_string()),
+            })?;
+        Ok(peer)
     }
 
     fn seed_replica(&self, seeded: &EditingDoc) -> Result<()> {
