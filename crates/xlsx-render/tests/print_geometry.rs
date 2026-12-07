@@ -322,6 +322,38 @@ fn print_row_heights_land_on_whole_device_pixels() {
     assert_pt(row_pt(&grid, 1), 20.0);
 }
 
+#[test]
+fn print_rescales_stored_heights_unless_the_default_is_pinned() {
+    let styles = styles("Calibri", &[11.0]);
+    let metrics = metrics("Calibri", 11.0, 15.0);
+    let mut sheet = sheet(15.0);
+    sheet.row_heights.insert(0, 15.0);
+    let grid = GridGeometry::for_print(&sheet, &styles, &metrics);
+    assert_pt(row_pt(&grid, 0), 14.0);
+    sheet.format.custom_height = true;
+    let grid = GridGeometry::for_print(&sheet, &styles, &metrics);
+    assert_pt(row_pt(&grid, 0), 15.0);
+}
+
+#[test]
+fn print_keeps_stored_heights_under_a_non_finite_declared_default() {
+    let styles = styles("Calibri", &[11.0]);
+    let mut sheet = sheet(f64::INFINITY);
+    sheet.row_heights.insert(0, 15.0);
+    let grid = GridGeometry::for_print(&sheet, &styles, &metrics("Calibri", 11.0, 15.0));
+    assert_pt(row_pt(&grid, 0), 15.0);
+}
+
+#[test]
+fn print_keeps_a_rescaled_height_that_lands_on_a_whole_point() {
+    // 90 x 14/20 evaluates just under 63.
+    let styles = styles("Calibri", &[11.0]);
+    let mut sheet = sheet(20.0);
+    sheet.row_heights.insert(0, 90.0);
+    let grid = GridGeometry::for_print(&sheet, &styles, &metrics("Calibri", 11.0, 20.0));
+    assert_pt(row_pt(&grid, 0), 63.0);
+}
+
 fn print_workbook_from_source(workbook: &Workbook, sheet_xml: &str) -> xlsx_parse::ParsedWorkbook {
     let mut parts = xlsx_parse::serialize_workbook(workbook).unwrap();
     let (_, styles_xml) = parts
