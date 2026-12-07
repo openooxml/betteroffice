@@ -136,10 +136,11 @@ test('an in-thread preview paints first and onReady exposes the committed full d
   holdFullOpen = new Promise((done) => (releaseFullOpen = done));
   const ref = createRef<Editor>();
   let painted = 0;
-  const ready = mock((api: Editor) => ({
+  const readNow = (api: Editor) => ({
     document: api.getDocument(),
     paragraphs: api.readParagraphs({ view: 'accepted' }).then((result) => result, (error: unknown) => error),
-  }));
+  });
+  const ready = mock(readNow);
   const view = render(
     <DocxEditor
       ref={ref}
@@ -178,7 +179,7 @@ test('an in-thread preview paints first and onReady exposes the committed full d
   }
   expect(painted).toBe(1);
   await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
-  const result = ready.mock.results[0]!.value!;
+  const result = ready.mock.results[0]!.value as ReturnType<typeof readNow>;
   expect(result.document).not.toBeNull();
   expect(await result.paragraphs).toMatchObject({
     ok: true, paragraphs: [{ text: 'Page 1' }, { text: 'Page 2' }],
