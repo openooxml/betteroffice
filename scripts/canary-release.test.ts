@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { canaryChangesetCounter, canaryDecision, canarySet, checkAgentPins, checkNativePins, checkPublishable, keepDependencyRanges, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
+import { busyReleaseRuns, canaryChangesetCounter, canaryDecision, canarySet, checkAgentPins, checkNativeContext, checkNativePins, checkNativeVersion, checkPublish, checkPublishable, commitBlocker, keepDependencyRanges, nativeCanaryDependencies, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
 import { NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
 
@@ -98,8 +99,10 @@ describe('canary workflow', () => {
     expect(publisher.steps[1].uses).toBe('actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1');
     expect(publisher.steps[2].with.name).toBe('npm-canary');
     const dispatch = publisher.steps.find((candidate: any) => candidate.id === 'native');
-    expect(dispatch.run).toContain("bash scripts/dispatch-publishers.sh publish-native.yml 125 '@betteroffice/%s-native' docx xlsx pptx");
+    expect(dispatch.run).toContain('for binding in docx xlsx pptx; do');
+    expect(dispatch.run).toContain("bash scripts/dispatch-publishers.sh publish-native.yml 115 '@betteroffice/%s-native' \"$binding\"");
     expect(dispatch.run).toContain('canary-release.mjs native-versions');
+    expect(dispatch.run).toContain('export CANARY_VERSIONS');
     expect(dispatch.env.SHA).toBe('${{ github.sha }}');
     expect(dispatch.env.DRY_RUN).toBe('${{ needs.canary.outputs.dry_run }}');
     const dispatcher = readFileSync(new URL('./dispatch-publishers.sh', import.meta.url), 'utf8');
@@ -113,6 +116,31 @@ describe('canary workflow', () => {
     expect(upload.env.SHA).toBe('${{ github.sha }}');
     expect(upload.run).toContain('node scripts/canary-release.mjs publish "$RUNNER_TEMP/canary" "$SHA"');
     expect(canary.outputs.publish).toBe('${{ steps.still-idle.outputs.idle }}');
+  });
+
+  test('validates canary dispatch inputs and forwards the dry run without an npm upload', () => {
+    const dispatcher = readFileSync(new URL('./dispatch-publishers.sh', import.meta.url), 'utf8');
+    expect(dispatcher).toContain('if [ -n "${CANARY_VERSIONS:-}" ]; then');
+    expect(dispatcher).toContain('jq -er --arg binding "$binding"');
+    expect(dispatcher).toContain('-canary\\\\.[0-9]{14}$');
+    expect(dispatcher).toContain('<<< "$CANARY_VERSIONS"); then\n      echo "::error::Missing or invalid canary version for $label."\n      status=1\n      break');
+    expect(dispatcher).toContain('if [ "${DRY_RUN:-}" != true ] && [ "${DRY_RUN:-}" != false ]; then\n      echo "::error::DRY_RUN must be true or false for a canary."\n      status=1\n      break');
+    expect(dispatcher).toContain('inputs=(-F "inputs[dry_run]=$DRY_RUN" -f "inputs[canary_version]=$version")');
+    expect(dispatcher).toContain('"${inputs[@]}" --jq');
+    expect(canary.outputs.dry_run).toBe('${{ steps.still-idle.outputs.dry_run }}');
+    expect(step('Check again that no release is running').run).toContain('echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"');
+    expect(publisher.steps.find((candidate: any) => candidate.id === 'native').env.DRY_RUN).toBe('${{ needs.canary.outputs.dry_run }}');
+    for (const candidate of publisher.steps.filter((candidate: any) => candidate.run?.includes('canary-release.mjs publish '))) {
+      expect(candidate.if).toContain("needs.canary.outputs.dry_run != 'true'");
+    }
+  });
+
+  test('passes the native plan to the final gate so a refusal fails the job', () => {
+    const gate = publisher.steps.find((candidate: any) => candidate.id === 'final-gate');
+    expect(gate.if).toBe("steps.native.outcome == 'success' && needs.canary.outputs.dry_run != 'true'");
+    expect(gate.run).toBe('node scripts/canary-release.mjs check-publish "$SHA" "$RUN_ID" "$RUNNER_TEMP/canary"');
+    expect(gate['continue-on-error']).toBeUndefined();
+    expect(publisher.steps.find((candidate: any) => candidate.name === 'Publish the canary').env.GH_TOKEN).toBe('${{ github.token }}');
   });
 
   test('writes nothing to the repository and never runs Changesets publishing', () => {
@@ -176,6 +204,135 @@ describe('native canary workflow', () => {
     expect(added[0].run).toContain('canary-release.mjs pack-native');
     expect(added[1].if).toBe(`${canaryOnly} && !inputs.dry_run`);
     expect(added[1].run).toContain('canary-release.mjs publish-native');
+    for (const candidate of added) {
+      expect(candidate.env.NODE_AUTH_TOKEN).toBe('');
+      expect(JSON.stringify(candidate.env)).not.toContain('secrets.');
+    }
+  });
+});
+
+describe('canary release gates', () => {
+  const sha = 'a'.repeat(40);
+  const moved = 'b'.repeat(40);
+  const env = { GITHUB_REF: 'refs/heads/main', GITHUB_SHA: sha, GITHUB_RUN_ID: '99' };
+  const parent = { id: 98, head_sha: sha, head_branch: 'main', event: 'schedule' };
+  const ownRun = { id: 99 };
+  const nativeRun = { id: 100 };
+  const dispatchJob = { name: 'Publish the canary', status: 'in_progress', steps: [{ name: 'Dispatch native canaries', status: 'in_progress' }] };
+
+  function github({ head = sha, ci = 'success', releaseRuns = [parent], nativeRuns = [ownRun], jobs = [dispatchJob], newer = [] }: {
+    head?: string;
+    ci?: string | null;
+    releaseRuns?: typeof parent[];
+    nativeRuns?: { id: number }[];
+    jobs?: typeof dispatchJob[];
+    newer?: { id: number }[];
+  } = {}) {
+    return (path: string, paginated = false) => {
+      if (path === 'commits/main') return { sha: head };
+      if (path === `actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=1`) {
+        return { workflow_runs: [{ conclusion: ci }] };
+      }
+      if (path === 'actions/runs/98/jobs?per_page=100') return { jobs };
+      if (path === 'actions/workflows/release.yml/runs?per_page=100') return { workflow_runs: newer };
+      expect(paginated).toBe(true);
+      if (path === 'actions/workflows/release.yml/runs?status=in_progress&per_page=100') return [{ workflow_runs: releaseRuns }];
+      if (path === 'actions/workflows/publish-native.yml/runs?status=queued&per_page=100') return [{ workflow_runs: nativeRuns }];
+      expect(path).toMatch(/^actions\/workflows\/(release|publish-native)\.yml\/runs\?status=(queued|in_progress|waiting|pending|requested)&per_page=100$/);
+      return [{ workflow_runs: [] }];
+    };
+  }
+
+  const runGit = (args: string[]) => {
+    expect(args).toEqual(['rev-parse', 'HEAD']);
+    return `${sha}\n`;
+  };
+
+  test('checks the full SHA, main head and the latest push CI on that commit', () => {
+    expect(() => commitBlocker('abc', github())).toThrow('A full commit SHA is required');
+    expect(commitBlocker(sha, github({ head: moved }))).toContain('main has moved on');
+    expect(commitBlocker(sha, github({ ci: 'failure' }))).toContain('failure');
+    expect(commitBlocker(sha, github({ ci: null }))).toContain('not finished');
+    expect(commitBlocker(sha, github())).toBeUndefined();
+  });
+
+  test('counts both workflows across statuses and pages, deduplicating by run ID', () => {
+    const calls: string[] = [];
+    const api = github({ nativeRuns: [ownRun, nativeRun] });
+    expect(busyReleaseRuns((path: string, paginated: boolean) => {
+      calls.push(path);
+      if (path.includes('publish-native.yml') && path.includes('status=waiting')) {
+        expect(paginated).toBe(true);
+        return [{ workflow_runs: [nativeRun] }, { workflow_runs: [{ id: 101 }] }];
+      }
+      return api(path, paginated);
+    }).map(({ id }) => id).sort()).toEqual([98, 99, 100, 101].sort());
+    expect(calls).toHaveLength(10);
+  });
+
+  test('permits only this native run and a parent dispatch waiting on the same main commit', () => {
+    expect(checkNativeContext(sha, env, runGit, github())).toBe(parent.id);
+    expect(checkNativeContext(sha, env, runGit, github({ releaseRuns: [] }))).toBeUndefined();
+    expect(() => checkNativeContext(sha, env, runGit, github({ nativeRuns: [ownRun, nativeRun] }))).toThrow('native publish');
+    expect(() => checkNativeContext(sha, env, runGit, github({ jobs: [] }))).toThrow('A release run is in progress');
+    expect(() => checkNativeContext(sha, env, runGit, github({ releaseRuns: [{ ...parent, event: 'push' }] }))).toThrow('A release run is in progress');
+    expect(() => checkNativeContext(sha, env, runGit, github({ releaseRuns: [parent, { ...parent, id: 97 }] }))).toThrow('A release run is in progress');
+    expect(() => checkNativeContext(sha, { ...env, GITHUB_REF: 'refs/heads/other' }, runGit, github())).toThrow('on main');
+    expect(() => checkNativeContext(sha, { ...env, GITHUB_SHA: moved }, runGit, github())).toThrow('on main');
+    expect(() => checkNativeContext(sha, env, () => moved, github())).toThrow('on main');
+    expect(() => checkNativeContext(sha, env, runGit, github({ ci: 'failure' }))).toThrow('failure');
+  });
+
+  test('requires either the checked-out base version or an exact unique parent plan entry', () => {
+    const root = { name: '@betteroffice/docx-native', version: '0.6.1' };
+    const version = '0.7.0-canary.20261205031700';
+    const snapshot = { ...root, version };
+    expect(() => checkNativeVersion(root, '0.6.1-canary.20261205031700', null)).not.toThrow();
+    expect(() => checkNativeVersion(root, '0.6.1-canary.1', null)).toThrow('invalid native canary version');
+    expect(() => checkNativeVersion(root, version, null)).toThrow('checked-out base version');
+    expect(() => checkNativeVersion(root, version, parent.id, [snapshot])).not.toThrow();
+    for (const set of [[], [snapshot, snapshot], [root]]) {
+      expect(() => checkNativeVersion(root, version, parent.id, set)).toThrow('does not match the snapshot');
+    }
+  });
+
+  test('fails a blocked final gate and identifies the published native versions', () => {
+    const version = '0.7.0-canary.20261205031700';
+    const nativePlan = ['docx', 'pptx', 'xlsx'].map((binding) => ({ name: `@betteroffice/${binding}-native`, version }));
+    const run = () => checkPublish(sha, '98', nativePlan, github({ newer: [{ id: 101 }] }));
+    expect(run).toThrow('A later release run exists');
+    expect(run).toThrow(nativePlan.map(({ name }) => `${name}@${version}`).join(', '));
+    expect(() => checkPublish(sha, '98', nativePlan, github({ nativeRuns: [nativeRun] }))).toThrow('A release run is in progress');
+    expect(checkPublish(sha, '98', undefined, github({ nativeRuns: [nativeRun] }))).toBe('A release run is in progress');
+    expect(checkPublish(sha, '98', nativePlan, github({ nativeRuns: [] }))).toBeUndefined();
+  });
+
+  const uploadBlockers: [string, NonNullable<Parameters<typeof github>[0]>, string][] = [
+    ['main moved', { head: moved }, 'main has moved on'],
+    ['CI failed', { ci: 'failure' }, 'CI on'],
+    ['a native publish started', { nativeRuns: [ownRun, nativeRun] }, 'A native publish run is in progress']
+  ];
+  test.each(uploadBlockers)('rechecks before the root upload when %s', (_label, blocked, reason) => {
+    const version = '0.7.0-canary.20261205031700';
+    const root = { name: '@betteroffice/docx-native', version };
+    const platform = { name: `${root.name}-linux-x64-gnu`, version };
+    const uploads: string[] = [];
+    const checks: number[] = [];
+    let time = 0;
+    expect(() => publishTarballs('/artifact', nativePublishOrder(root, [platform]), {
+      view: (spec: string, field: string) => field === 'dist-tags'
+        ? { latest: '0.6.1', canary: spec === platform.name && uploads.length ? version : undefined }
+        : undefined,
+      beforeUpload: () => {
+        checks.push(uploads.length);
+        checkNativeContext(sha, env, runGit, github(uploads.length ? blocked : {}));
+      },
+      upload: (args: string[]) => uploads.push(args[1]),
+      sleep: (ms: number) => { time += ms; },
+      now: () => time
+    }, true)).toThrow(`Failed to publish ${root.name}@${version}: ${reason}`);
+    expect(checks).toEqual([0, 1]);
+    expect(uploads).toEqual([`/artifact/tarballs/betteroffice-docx-native-linux-x64-gnu-${version}.tgz`]);
   });
 });
 
@@ -229,6 +386,19 @@ describe('canary set', () => {
       peerDependencies: { '@x/fonts-cjk': '0.5.1-canary.20261127031700', react: '^19' }
     });
     expect(manifest.peerDependencies['@x/fonts-cjk']).toBe('^0');
+  });
+
+  test('pins agents to the planned core, fonts and native versions', () => {
+    const workspaces = workspaceEntries();
+    const agents = workspaces.find(({ manifest }) => manifest.name === '@betteroffice/agents')!.manifest;
+    const dependencies = Object.keys(agents.dependencies).filter((name) => name.startsWith('@betteroffice/'));
+    const set = workspaces.filter(({ manifest }) => dependencies.includes(manifest.name)).map(({ manifest }) => ({
+      name: manifest.name, version: `${manifest.version}-canary.20261205031700`
+    }));
+    const pinned = pinToCanaries(agents, set);
+    expect(set.map(({ name }) => name).sort()).toEqual(dependencies.sort());
+    for (const { name, version } of set) expect(pinned.dependencies[name]).toBe(version);
+    expect(() => checkAgentPins(pinned, set)).not.toThrow();
   });
 
   test('publishes only tarballs that hold the canary the plan names', () => {
@@ -298,6 +468,16 @@ describe('native canary packages', () => {
       .toThrow(platforms[0].name);
   });
 
+  test('refuses incomplete or duplicate platform packages, unexpected optional dependencies and a mismatched root version', () => {
+    const manifest = { ...root, optionalDependencies: pins };
+    expect(() => checkNativePins(manifest, platforms.slice(1), version)).toThrow('eight distinct platform packages');
+    expect(() => checkNativePins(manifest, [...platforms.slice(1), platforms[1]], version)).toThrow('eight distinct platform packages');
+    expect(() => checkNativePins({ ...manifest, optionalDependencies: { ...pins, '@betteroffice/extra': version } }, platforms, version))
+      .toThrow('unexpected optional dependency @betteroffice/extra');
+    expect(() => checkNativePins({ ...manifest, version: latest }, platforms, version)).toThrow('must use the native canary version');
+    expect(() => checkNativePins({ ...manifest, version: latest }, platforms, latest)).toThrow('must use the native canary version');
+  });
+
   test('requires agents to pin all three native roots to their individual snapshot versions', () => {
     const deps = Object.fromEntries(roots.map(({ name, version }) => [name, version]));
     const manifest = { name: '@betteroffice/agents', dependencies: deps };
@@ -306,6 +486,30 @@ describe('native canary packages', () => {
       .toThrow(roots[2].name);
     expect(() => checkAgentPins({ ...manifest, dependencies: {} }, roots)).toThrow(root.name);
     expect(() => checkAgentPins(manifest, roots.slice(1))).toThrow(root.name);
+    expect(() => checkAgentPins({ ...manifest, dependencies: { ...deps, [root.name]: latest } }, [
+      { ...root, version: latest }, ...roots.slice(1)
+    ])).toThrow(root.name);
+    for (const field of ['devDependencies', 'peerDependencies', 'optionalDependencies']) {
+      expect(() => checkAgentPins({ ...manifest, [field]: { [root.name]: latest } }, roots)).toThrow(root.name);
+      expect(() => checkAgentPins({ ...manifest, [field]: { [root.name]: version } }, roots)).not.toThrow();
+    }
+  });
+
+  test('pins the native root to planned fonts and selects their tarballs for the install check', () => {
+    const fonts = { name: '@betteroffice/fonts', version: '0.5.0-canary.20261205031700' };
+    const latin = { name: '@betteroffice/fonts-latin', version: '0.3.0-canary.20261205031700' };
+    const unrelated = { name: '@betteroffice/agents', version };
+    const manifest = { ...root, dependencies: { [fonts.name]: '^0.5.0', '@betteroffice/unplanned': '^1' } };
+    const readManifest = ({ name }: { name: string }) => {
+      if (name === fonts.name) return { ...fonts, dependencies: { [latin.name]: latin.version } };
+      expect(name).toBe(latin.name);
+      return latin;
+    };
+    expect(nativeCanaryDependencies(manifest, [fonts, latin, unrelated], readManifest)).toEqual({
+      manifest: { ...root, dependencies: { [fonts.name]: fonts.version, '@betteroffice/unplanned': '^1' } },
+      dependencies: [fonts, latin]
+    });
+    expect(nativeCanaryDependencies(manifest, [], readManifest)).toEqual({ manifest, dependencies: [] });
   });
 
   test('requires stable latest on every package before upload', () => {
@@ -336,20 +540,29 @@ describe('native canary packages', () => {
     expect(reads.get(root.name)).toBeGreaterThanOrEqual(2);
   });
 
-  test('leaves the root unpublished if a platform upload fails', () => {
+  test('leaves the native root and agents canary tags untouched if a platform upload fails', () => {
     const uploads: string[] = [];
     const failed = platforms[2];
-    expect(() => publishTarballs('/artifact', nativePublishOrder(root, platforms), {
-      view: (_name: string, field: string) => field === 'dist-tags' ? { latest, canary: version } : undefined,
+    const agents = '@betteroffice/agents';
+    const oldCanary = '0.6.1-canary.20261204031700';
+    const order = nativePublishOrder(root, platforms);
+    const paths = new Map(order.map(({ name }) => [`/artifact/tarballs/${name.slice(1).replace('/', '-')}-${version}.tgz`, name]));
+    const tags = new Map([[root.name, oldCanary], [agents, oldCanary]]);
+    let time = 0;
+    expect(() => publishTarballs('/artifact', order, {
+      view: (name: string, field: string) => field === 'dist-tags' ? { latest, canary: tags.get(name) } : undefined,
       upload: (args: string[]) => {
         uploads.push(args[1]);
-        if (args[1].includes(failed.name.slice(1).replace('/', '-'))) throw new Error('npm rejected the upload');
+        const name = paths.get(args[1])!;
+        if (name === failed.name) throw new Error('npm rejected the upload');
+        tags.set(name, version);
       },
-      sleep: () => {},
-      now: () => 0
+      sleep: (ms: number) => { time += ms; },
+      now: () => time
     }, true)).toThrow(failed.name);
     expect(uploads).toEqual(platforms.slice(0, 3).map(({ name }) =>
       `/artifact/tarballs/${name.slice(1).replace('/', '-')}-${version}.tgz`));
+    expect([...tags]).toEqual([[root.name, oldCanary], [agents, oldCanary], ...platforms.slice(0, 2).map(({ name }) => [name, version])]);
   });
 });
 
@@ -401,11 +614,16 @@ describe('canary build decision', () => {
     });
   });
 
-  test('publishes when a package has no canary yet', () => {
-    expect(decide({ heads: [['@x/a', base], ['@x/b', undefined]] })).toEqual({
-      fresh: true, build: true,
-      message: '::notice::The changeset threshold was not applied because @x/b@canary has no published canary or is missing gitHead.'
+  test('uses the existing canaries as the scheduled baseline when a package has no tag yet', () => {
+    const heads: [string, string | undefined][] = [['@x/a', base], ['@betteroffice/agents', undefined]];
+    expect(decide({ heads })).toEqual(decide());
+    expect(decide({ heads, countAdded: () => 10 })).toMatchObject({ fresh: true, build: true });
+    expect(decide({ heads, event: 'workflow_dispatch' })).toMatchObject({ fresh: true, build: true });
+    expect(decide({ heads: [['@x/a', sha], ['@betteroffice/agents', undefined]] })).toEqual({
+      fresh: false, build: false,
+      message: '::notice::0 changeset(s) added since the published canary (aaaaaaa); the scheduled canary needs 10, so none is built.'
     });
+    expect(decide({ heads: [['@betteroffice/agents', undefined]] })).toMatchObject({ fresh: true, build: true });
   });
 
   test('publishes when a gitHead is not an ancestor', () => {
@@ -503,26 +721,34 @@ describe('canary publishing', () => {
   const xlsx = { name: '@betteroffice/xlsx', version };
   const fonts = { name: '@betteroffice/fonts', version };
   const packPath = (name: string) => `/artifact/tarballs/${name.slice(1).replace('/', '-')}-${version}.tgz`;
+  const contents = Buffer.from('local tarball bytes');
+  const integrity = `sha512-${createHash('sha512').update(contents).digest('base64')}`;
+  const shasum = createHash('sha1').update(contents).digest('hex');
 
   function publishing(set = [docx, xlsx], {
     tags = (_name, read) => read === 1 ? { latest } : { latest, canary: version },
     gitHead = () => sha,
     failUpload,
-    existing = []
+    existing = [],
+    dist = { integrity },
+    dependencies
   }: {
     tags?: (name: string, read: number) => { latest?: string; canary?: string } | undefined;
     gitHead?: (name: string) => string;
     failUpload?: string;
     existing?: string[];
+    dist?: { integrity?: string; shasum?: string };
+    dependencies?: Record<string, string>;
   } = {}) {
     const uploads: string[][] = [];
     const reads = new Map<string, number>();
     const sleeps: number[] = [];
-    const manifests = new Map(set.map((entry) => [packPath(entry.name), { ...entry, gitHead: gitHead(entry.name) }]));
+    const manifests = new Map(set.map((entry) => [packPath(entry.name), { ...entry, gitHead: gitHead(entry.name), dependencies }]));
     let time = 0;
     const run = (commit = sha) => publishCanaries('/artifact', set, commit, {
       view: (spec: string, field: string) => {
         if (field === 'version') return existing.includes(spec) ? version : undefined;
+        if (field === 'dist') return dist;
         const read = (reads.get(spec) ?? 0) + 1;
         reads.set(spec, read);
         return tags(spec, read);
@@ -532,6 +758,10 @@ describe('canary publishing', () => {
         if (args[1] === failUpload) throw new Error('npm rejected the upload');
       },
       readManifest: (path: string) => manifests.get(path),
+      readTarball: (path: string) => {
+        expect(path).toBe(packPath(docx.name));
+        return contents;
+      },
       sleep: (ms: number) => {
         sleeps.push(ms);
         time += ms;
@@ -558,6 +788,20 @@ describe('canary publishing', () => {
     expect(uploads.map((args) => args[1])).toEqual([packPath(xlsx.name)]);
   });
 
+  test('only skips an existing version when its registry digest matches the local tarball', () => {
+    const existing = [`${docx.name}@${version}`];
+    for (const dist of [{ integrity }, { shasum }]) {
+      const { run, uploads } = publishing([docx], { existing, dist });
+      expect(run).not.toThrow();
+      expect(uploads).toEqual([]);
+    }
+    for (const dist of [{ integrity: 'sha512-wrong', shasum }, { shasum: 'wrong' }, {}]) {
+      const { run, uploads } = publishing([xlsx, docx], { existing, dist });
+      expect(run).toThrow(`${docx.name}@${version} does not match the local tarball`);
+      expect(uploads).toEqual([]);
+    }
+  });
+
   test('refuses the whole plan when a package has no latest tag', () => {
     const { run, uploads } = publishing([docx, xlsx], {
       tags: (name) => name === xlsx.name ? undefined : { latest }
@@ -578,6 +822,16 @@ describe('canary publishing', () => {
     const name = '@betteroffice/agents';
     const { run, uploads } = publishing([docx, { name, version }]);
     expect(run).toThrow('@betteroffice/docx-native');
+    expect(uploads).toEqual([]);
+  });
+
+  test('refuses agents when a native version from a complete, correctly pinned plan is absent on npm', () => {
+    const name = '@betteroffice/agents';
+    const roots = ['docx', 'pptx', 'xlsx'].map((binding) => ({ name: `@betteroffice/${binding}-native`, version }));
+    const dependencies = Object.fromEntries(roots.map(({ name }) => [name, version]));
+    const existing = roots.slice(0, 2).map(({ name }) => `${name}@${version}`);
+    const { run, uploads } = publishing([docx, ...roots, { name, version }], { dependencies, existing });
+    expect(run).toThrow(`${name} requires ${roots[2].name}@${version} to be published first`);
     expect(uploads).toEqual([]);
   });
 

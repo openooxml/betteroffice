@@ -141,6 +141,7 @@ jobs:
         if: inputs.canary_version != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ''
           SHA: ${{ inputs.sha }}
           BINDING: ${{ inputs.binding }}
           CANARY_VERSION: ${{ inputs.canary_version }}
@@ -150,6 +151,7 @@ jobs:
         if: inputs.canary_version != '' && !inputs.dry_run
         env:
           GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ''
           NPM_CONFIG_PROVENANCE: "true"
           SHA: ${{ inputs.sha }}
           BINDING: ${{ inputs.binding }}

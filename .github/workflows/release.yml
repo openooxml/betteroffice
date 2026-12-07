@@ -723,15 +723,6 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-      - name: Upload the native version plan
-        if: steps.published.outputs.build == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: npm-canary-plan
-          path: ${{ runner.temp }}/canary/plan.json
-          if-no-files-found: error
-          overwrite: true
-
       - name: Check again that no release is running
         id: still-idle
         if: steps.published.outputs.build == 'true'
@@ -747,7 +738,7 @@ jobs:
     needs: canary
     if: needs.canary.outputs.publish == 'true' && (github.event_name != 'schedule' || vars.CANARY_RELEASE == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 170
+    timeout-minutes: 360
     permissions:
       contents: read
       actions: write
@@ -790,7 +781,9 @@ jobs:
         run: |
           CANARY_VERSIONS=$(node scripts/canary-release.mjs native-versions "$RUNNER_TEMP/canary")
           export CANARY_VERSIONS
-          bash scripts/dispatch-publishers.sh publish-native.yml 125 '@betteroffice/%s-native' docx xlsx pptx
+          for binding in docx xlsx pptx; do
+            bash scripts/dispatch-publishers.sh publish-native.yml 115 '@betteroffice/%s-native' "$binding"
+          done
 
       - name: Check again after the native canaries
         id: final-gate
@@ -799,11 +792,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
-        run: node scripts/canary-release.mjs check-publish "$SHA" "$RUN_ID"
+        run: node scripts/canary-release.mjs check-publish "$SHA" "$RUN_ID" "$RUNNER_TEMP/canary"
 
       - name: Publish the canary
         if: steps.native.outcome == 'success' && steps.final-gate.outputs.go == 'true' && needs.canary.outputs.dry_run != 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           NPM_CONFIG_PROVENANCE: "true"
           SHA: ${{ github.sha }}
         run: node scripts/canary-release.mjs publish "$RUNNER_TEMP/canary" "$SHA"
