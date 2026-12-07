@@ -448,7 +448,14 @@ struct CachedStory {
     markers_revision: u64,
     native_save: bool,
     projection: StoryProjection,
+    save_revision_ids: Option<Arc<SaveRevisionIds>>,
 }
+
+type PackageProjection = (
+    ProjectionOutput,
+    Arc<S9WireEnvelope>,
+    Option<Arc<SaveRevisionIds>>,
+);
 
 impl ProjectionCache {
     fn resolve_source(
@@ -885,21 +892,24 @@ impl EditingDoc {
         &self,
         input: &ProjectionInput,
     ) -> Result<ProjectionOutput, ProjectionError> {
-        self.project_package(input, false).map(|(output, _)| output)
+        self.project_package(input, false)
+            .map(|(output, _, _)| output)
     }
 
     pub(crate) fn project_document_for_native_save(
         &self,
         input: &ProjectionInput,
-    ) -> Result<(ProjectionOutput, Arc<S9WireEnvelope>), ProjectionError> {
-        self.project_package(input, true)
+    ) -> Result<(ProjectionOutput, Arc<S9WireEnvelope>, Arc<SaveRevisionIds>), ProjectionError>
+    {
+        let (output, source, ids) = self.project_package(input, true)?;
+        Ok((output, source, ids.unwrap_or_default()))
     }
 
     fn project_package(
         &self,
         input: &ProjectionInput,
         native_save: bool,
-    ) -> Result<(ProjectionOutput, Arc<S9WireEnvelope>), ProjectionError> {
+    ) -> Result<PackageProjection, ProjectionError> {
         validate_input(input)?;
         for id in input.root_stories.iter().flatten() {
             validate_root(id)?;
@@ -915,6 +925,7 @@ impl EditingDoc {
         };
         apply_host_metadata(&mut document, &input.host);
         let mut projections = BTreeMap::new();
+        let mut save_revision_ids = None;
         {
             let mut roots = BTreeMap::new();
             for (id, kind, blocks) in auxiliary_roots(&document.package) {
@@ -945,8 +956,11 @@ impl EditingDoc {
                 cache.stories.remove(aliases.get(id).unwrap_or(id));
             }
             for (id, (_, blocks)) in roots {
-                let projection =
+                let (projection, ids) =
                     self.project_root(&mut cache, &txn, &id, input, blocks, native_save)?;
+                if id == "body" {
+                    save_revision_ids = ids;
+                }
                 projections.insert(id, projection);
             }
         }
@@ -969,6 +983,7 @@ impl EditingDoc {
                 deferred: side_tables.deferred,
             },
             envelope,
+            save_revision_ids,
         ))
     }
 
@@ -1023,7 +1038,7 @@ impl EditingDoc {
         }
         let override_blocks =
             override_blocks.or_else(|| alternate.as_ref().map(|story| story.blocks.as_slice()));
-        let mut projection =
+        let (mut projection, _) =
             self.project_root(&mut cache, &txn, id, input, override_blocks, false)?;
         projection.story_id = story_id.to_owned();
         Ok(projection)
@@ -1037,9 +1052,9 @@ impl EditingDoc {
         input: &ProjectionInput,
         override_blocks: Option<&[BlockContent]>,
         native_save: bool,
-    ) -> Result<StoryProjection, ProjectionError> {
+    ) -> Result<(StoryProjection, Option<Arc<SaveRevisionIds>>), ProjectionError> {
         if let Some(blocks) = override_blocks {
-            return Ok(stories_aux_dispatch::project_root(id, blocks));
+            return Ok((stories_aux_dispatch::project_root(id, blocks), None));
         }
         let body = id == "body";
         let envelope = Arc::clone(&cache.source()?.envelope);
@@ -1093,10 +1108,11 @@ impl EditingDoc {
             && cached.markers_revision == markers_revision
             && (!body || cached.native_save == native_save)
         {
-            return Ok(cached.projection.clone());
+            return Ok((cached.projection.clone(), cached.save_revision_ids.clone()));
         }
 
         let source = cache.source()?.story(self, id)?;
+        let mut save_revision_ids = (body && native_save).then(SaveRevisionIds::default);
         let projection = if body {
             cache.stories.remove(id);
             let source_metadata = self.source_metadata();
@@ -1127,7 +1143,6 @@ impl EditingDoc {
                 .as_ref()
                 .map_or(Some(&package.theme), Option::as_ref)
                 .unwrap_or(&default_theme);
-            let mut save_revision_ids = native_save.then(SaveRevisionIds::default);
             let mut context = ProjectionContext {
                 doc: self,
                 txn,
@@ -1147,6 +1162,7 @@ impl EditingDoc {
         } else {
             stories_aux_dispatch::project_root(id, &source.blocks)
         };
+        let save_revision_ids = save_revision_ids.map(Arc::new);
         if cacheable {
             cache.stories.insert(
                 id.to_owned(),
@@ -1155,10 +1171,11 @@ impl EditingDoc {
                     markers_revision,
                     native_save,
                     projection: projection.clone(),
+                    save_revision_ids: save_revision_ids.clone(),
                 },
             );
         }
-        Ok(projection)
+        Ok((projection, save_revision_ids))
     }
 
     #[cfg(debug_assertions)]
@@ -1190,7 +1207,7 @@ impl EditingDoc {
         }
 
         let input = projection_input_json(input_json)?;
-        let (output, source) = self.project_package(&input, false)?;
+        let (output, source, _) = self.project_package(&input, false)?;
         Ok(serde_json::to_string(&WireOutput {
             envelope: S9WireEnvelope {
                 wire_version: source.wire_version,

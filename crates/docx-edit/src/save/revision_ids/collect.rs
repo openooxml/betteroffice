@@ -1569,6 +1569,8 @@ record!(ooxml_drawingml::GradientStop {
     color,
 } skip { position });
 
+record!(ooxml_drawingml::PatternFill { preset, fg, bg });
+
 record!(docx_parse::vml::HorizontalRule {
     alignment,
     color,
@@ -1955,7 +1957,7 @@ record!(docx_parse::shape::ShapeEffect {
     kind, color, raw_name => "rawName",
 } skip { opacity, blur_radius, distance, direction, size });
 
-record!(ooxml_drawingml::ShapeFill { fill_type => "type", color, gradient });
+record!(ooxml_drawingml::ShapeFill { fill_type => "type", color, gradient, pattern });
 
 record!(docx_parse::shape::ShapeFillPaint {
     kind,

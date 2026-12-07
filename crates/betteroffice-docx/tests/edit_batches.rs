@@ -304,15 +304,43 @@ fn tracked_text(xml: &str) -> String {
 
 #[test]
 fn accepts_and_rejects_source_revisions() {
-    for (accept, id, expected, kept) in [
-        (true, "11", "Zeta added tail", "<w:del "),
-        (false, "11", "Zeta  tail", "<w:del "),
-        (true, "12", "Zeta added tail", "<w:ins "),
-        (false, "12", "Zeta addedremoved tail", "<w:ins "),
+    for (accept, id, tag, text_tag, marked, expected) in [
+        (true, "11", "ins", "t", "added", "Zeta added tail"),
+        (false, "11", "ins", "t", "added", "Zeta  tail"),
+        (true, "12", "del", "delText", "removed", "Zeta  tail"),
+        (
+            false,
+            "12",
+            "del",
+            "delText",
+            "removed",
+            "Zeta removed tail",
+        ),
     ] {
         let source = package();
         let mut document = Document::open(&source).unwrap();
         let target = ChangeTarget::Revision(id.to_owned());
+        let version = document.version();
+        let result = if accept {
+            document.accept_change(&target)
+        } else {
+            document.reject_change(&target)
+        };
+        assert!(
+            matches!(
+                result,
+                Err(Error::SessionSave(SessionSaveError::Unsupported(_)))
+            ),
+            "{accept} {id}: {result:?}"
+        );
+        assert_eq!(document.version(), version);
+        assert_eq!(document.save().unwrap(), source);
+
+        let revision = format!(
+            r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:{tag} w:id="{id}" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:{text_tag}>{marked}</w:{text_tag}></w:r></w:{tag}><w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#
+        );
+        let source = package_with(&body().replace(TRACKED, &revision));
+        let mut document = Document::open(&source).unwrap();
         let receipt = if accept {
             document.accept_change(&target).unwrap()
         } else {
@@ -323,10 +351,37 @@ fn accepts_and_rejects_source_revisions() {
 
         let xml = document_xml(&saved);
         assert_eq!(tracked_text(&xml), expected, "{accept} {id}: {xml}");
-        assert!(xml.contains(kept), "{accept} {id}: {xml}");
+        assert!(revision_ids(&xml).is_empty(), "{accept} {id}: {xml}");
         assert!(xml.contains(UNTOUCHED));
         assert_save_losing(&source, &saved, &["ins", "del", "r", "t", "delText"]);
     }
+}
+
+#[test]
+fn pinned_empty_source_deletion_document_save() {
+    let tracked = concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r>"#,
+        r#"<w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins>"#,
+        r#"<w:del w:id="12" w:author="Source"/>"#,
+        r#"<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#,
+    );
+    let source = package_with(&body().replace(TRACKED, tracked));
+    assert_eq!(
+        revision_ids(&document_xml(&source)),
+        [("<w:ins ", 11), ("<w:del ", 12)]
+    );
+    let mut document = Document::open(&source).unwrap();
+    let receipt = document
+        .accept_change(&ChangeTarget::Revision("11".to_owned()))
+        .unwrap();
+    assert_eq!(receipt.revision_ids, ["11"]);
+
+    let saved = document.save().unwrap();
+    let xml = document_xml(&saved);
+    assert!(revision_ids(&xml).is_empty(), "{xml}");
+    assert_eq!(tracked_text(&xml), "Zeta added tail");
+    assert!(xml.contains(UNTOUCHED), "{xml}");
+    assert_save_losing(&source, &saved, &["ins", "del", "r", "t"]);
 }
 
 #[test]

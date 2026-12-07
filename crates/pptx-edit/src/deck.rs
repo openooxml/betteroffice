@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -85,8 +86,9 @@ pub(crate) struct DeckMetadata {
 }
 
 pub(crate) fn seed_doc(doc: &Doc, package: &PptxPackage, fingerprint: &str) -> EditResult<()> {
+    let package = package_for_seed(package);
     let package_json =
-        serde_json::to_vec(package).map_err(|error| EditError::Json(error.to_string()))?;
+        serde_json::to_vec(package.as_ref()).map_err(|error| EditError::Json(error.to_string()))?;
     let mut txn = doc.transact_mut_with("pptx:bootstrap");
     let meta = txn.get_or_insert_map(META);
     meta.insert(&mut txn, "schemaVersion", SCHEMA_VERSION);
@@ -114,7 +116,7 @@ pub(crate) fn seed_doc(doc: &Doc, package: &PptxPackage, fingerprint: &str) -> E
     let mut slide_id_by_part: HashMap<String, String> = HashMap::new();
 
     for (slide_index, slide) in package.slides.iter().enumerate() {
-        let theme = pptx_parse::slide_theme(package, Some(&slide.part_path), None);
+        let theme = pptx_parse::slide_theme(&package, Some(&slide.part_path), None);
         let slide_id = seeded_slide_id(slide_index, package.presentation.slides[slide_index].id);
         order.push_back(&mut txn, slide_id.as_str());
         let slide_map = slides.insert(&mut txn, slide_id.as_str(), MapPrelim::default());
@@ -144,10 +146,96 @@ pub(crate) fn seed_doc(doc: &Doc, package: &PptxPackage, fingerprint: &str) -> E
         }
         slide_id_by_part.insert(slide.part_path.clone(), slide_id);
     }
-    seed_comments(&mut txn, package, &|part| {
+    seed_comments(&mut txn, &package, &|part| {
         slide_id_by_part.get(part).cloned()
     })?;
     Ok(())
+}
+
+fn is_pattern(fill: &Option<ShapeFill>) -> bool {
+    fill.as_ref().is_some_and(|fill| fill.pattern.is_some())
+}
+
+fn source_fill(fill: &Option<ShapeFill>) -> Option<&ShapeFill> {
+    fill.as_ref().filter(|fill| fill.pattern.is_none())
+}
+
+fn has_shape_pattern(shapes: &[ShapeNode]) -> bool {
+    shapes.iter().any(|node| match node {
+        ShapeNode::Shape(shape) => is_pattern(&shape.fill),
+        ShapeNode::Group(group) => has_shape_pattern(&group.children),
+        _ => false,
+    })
+}
+
+fn omit_shape_patterns(shapes: &mut [ShapeNode]) {
+    for node in shapes {
+        match node {
+            ShapeNode::Shape(shape) if is_pattern(&shape.fill) => {
+                shape.fill = None;
+                shape
+                    .style
+                    .get_or_insert_with(Default::default)
+                    .fill_disabled = true;
+            }
+            ShapeNode::Group(group) => omit_shape_patterns(&mut group.children),
+            _ => {}
+        }
+    }
+}
+
+fn package_for_seed(package: &PptxPackage) -> Cow<'_, PptxPackage> {
+    let mut parts = package
+        .slides
+        .iter()
+        .map(|part| (&part.background, &part.shapes))
+        .chain(
+            package
+                .layouts
+                .iter()
+                .map(|part| (&part.background, &part.shapes)),
+        )
+        .chain(
+            package
+                .masters
+                .iter()
+                .map(|part| (&part.background, &part.shapes)),
+        );
+    if !parts.any(|(fill, shapes)| is_pattern(fill) || has_shape_pattern(shapes))
+        && !package
+            .diagram_drawings
+            .iter()
+            .any(|drawing| has_shape_pattern(&drawing.shapes))
+    {
+        return Cow::Borrowed(package);
+    }
+    let mut package = package.clone();
+    let parts = package
+        .slides
+        .iter_mut()
+        .map(|part| (&mut part.background, &mut part.shapes))
+        .chain(
+            package
+                .layouts
+                .iter_mut()
+                .map(|part| (&mut part.background, &mut part.shapes)),
+        )
+        .chain(
+            package
+                .masters
+                .iter_mut()
+                .map(|part| (&mut part.background, &mut part.shapes)),
+        );
+    for (fill, shapes) in parts {
+        if is_pattern(fill) {
+            *fill = None;
+        }
+        omit_shape_patterns(shapes);
+    }
+    for drawing in &mut package.diagram_drawings {
+        omit_shape_patterns(&mut drawing.shapes);
+    }
+    Cow::Owned(package)
 }
 
 fn seed_shape(
@@ -1712,7 +1800,8 @@ impl<'a> SourceImport<'a> {
         if &self.package == baseline {
             return Ok(());
         }
-        let bytes = serde_json::to_vec(&self.package)
+        let package = package_for_seed(&self.package);
+        let bytes = serde_json::to_vec(package.as_ref())
             .map_err(|error| EditError::Json(error.to_string()))?;
         let mut txn = doc.transact_mut_with(MIGRATE_ORIGIN);
         let meta = required_map(&txn, META)?;
@@ -1844,8 +1933,9 @@ pub(crate) fn import_source_render_data(
             slide.notes.clone_from(&source.notes);
             changed = true;
         }
-        if slide.background != source.background {
-            slide.background.clone_from(&source.background);
+        let background = source_fill(&source.background);
+        if slide.background.as_ref() != background {
+            slide.background = background.cloned();
             changed = true;
         }
         if slide.declares_background != source.declares_background {
@@ -2815,7 +2905,7 @@ pub(crate) fn slide_background<T: ReadTxn>(
 ) -> (Option<ShapeFill>, bool) {
     let source_part_path = map_string(slide, txn, "sourcePartPath");
     let source = source_slide(package, source_part_path.as_deref());
-    let declared = source.and_then(|source| source.background.clone());
+    let declared = source.and_then(|source| source_fill(&source.background).cloned());
     let stored = map_string(slide, txn, "backgroundJson")
         .and_then(|json| serde_json::from_str::<ShapeFill>(&json).ok())
         .filter(|fill| validate_background(fill).is_ok())
@@ -2852,7 +2942,11 @@ pub(crate) fn normalized_background(fill: &ShapeFill) -> ShapeFill {
         .gradient
         .iter_mut()
         .flat_map(|gradient| gradient.stops.iter_mut().map(|stop| &mut stop.color));
-    for color in fill.color.iter_mut().chain(stops) {
+    let pattern_colors = fill
+        .pattern
+        .iter_mut()
+        .flat_map(|pattern| [&mut pattern.fg, &mut pattern.bg]);
+    for color in fill.color.iter_mut().chain(stops).chain(pattern_colors) {
         if let Some(rgb) = &mut color.rgb {
             rgb.make_ascii_uppercase();
         }
@@ -2871,6 +2965,21 @@ pub(crate) fn normalized_background(fill: &ShapeFill) -> ShapeFill {
 /// Rejects backgrounds the writer cannot serialize; `theme` fills only come
 /// from parsed sources and are not settable.
 pub(crate) fn validate_background(fill: &ShapeFill) -> EditResult<()> {
+    if let Some(pattern) = &fill.pattern {
+        if fill.fill_type != "pattern" || fill.color.is_some() || fill.gradient.is_some() {
+            return Err(EditError::InvalidFill(
+                "the background pattern must be the only fill".to_owned(),
+            ));
+        }
+        if !PRESET_PATTERN_VALUES.contains(&pattern.preset.as_str()) {
+            return Err(EditError::InvalidFill(format!(
+                "unsupported pattern preset {:?}",
+                pattern.preset
+            )));
+        }
+        validate_background_color(&pattern.fg)?;
+        return validate_background_color(&pattern.bg);
+    }
     match fill.fill_type.as_str() {
         "none" => Ok(()),
         "solid" => {
@@ -2913,6 +3022,63 @@ pub(crate) fn validate_background(fill: &ShapeFill) -> EditResult<()> {
         ))),
     }
 }
+
+const PRESET_PATTERN_VALUES: [&str; 54] = [
+    "pct5",
+    "pct10",
+    "pct20",
+    "pct25",
+    "pct30",
+    "pct40",
+    "pct50",
+    "pct60",
+    "pct70",
+    "pct75",
+    "pct80",
+    "pct90",
+    "horz",
+    "vert",
+    "ltHorz",
+    "ltVert",
+    "dkHorz",
+    "dkVert",
+    "narHorz",
+    "narVert",
+    "dashHorz",
+    "dashVert",
+    "cross",
+    "dnDiag",
+    "upDiag",
+    "ltDnDiag",
+    "ltUpDiag",
+    "dkDnDiag",
+    "dkUpDiag",
+    "wdDnDiag",
+    "wdUpDiag",
+    "dashDnDiag",
+    "dashUpDiag",
+    "diagCross",
+    "smCheck",
+    "lgCheck",
+    "smGrid",
+    "lgGrid",
+    "dotGrid",
+    "smConfetti",
+    "lgConfetti",
+    "horzBrick",
+    "diagBrick",
+    "solidDmnd",
+    "openDmnd",
+    "dotDmnd",
+    "plaid",
+    "sphere",
+    "weave",
+    "divot",
+    "shingle",
+    "wave",
+    "trellis",
+    "zigZag",
+];
 
 fn validate_background_color(color: &ColorValue) -> EditResult<()> {
     if let Some(rgb) = &color.rgb {
@@ -3021,8 +3187,8 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
         story_ids,
         child_ids,
     } = shape_parts(shapes, txn, shape_id, theme)?;
-    let (autofit, text_insets) =
-        shape_body_properties(source_nodes.get(&snapshot.source_id).copied());
+    let source_node = source_nodes.get(&snapshot.source_id).copied();
+    let (autofit, text_insets) = shape_body_properties(source_node);
     snapshot.autofit = snapshot.autofit.or(autofit);
     snapshot.text_insets = snapshot.text_insets.or(text_insets);
     for story_id in story_ids {
@@ -3103,7 +3269,8 @@ pub(crate) fn shape_parts<T: ReadTxn>(
         .ok_or_else(|| EditError::InvalidState(format!("missing shape {shape_id}")))?;
     let story_ids = map_string_array(&shape, txn, "textStories")?;
     let child_ids = map_string_array(&shape, txn, "children")?;
-    let fill: Option<ShapeFill> = optional_json(&shape, txn, "fillJson")?;
+    let fill: Option<ShapeFill> = optional_json::<ShapeFill, _>(&shape, txn, "fillJson")?
+        .filter(|fill| fill.pattern.is_none());
     let outline: Option<ShapeOutline> = optional_json(&shape, txn, "outlineJson")?;
     let resolved_fill_color = fill
         .as_ref()
@@ -3245,7 +3412,7 @@ fn baseline_slide(
         layout_part_path: slide.layout_part_path.clone(),
         name: slide.name.clone(),
         notes: slide.notes.clone(),
-        background: slide.background.clone(),
+        background: source_fill(&slide.background).cloned(),
         background_edited: false,
         shapes,
     })
@@ -3284,7 +3451,9 @@ fn baseline_shape(
             if let Some(body) = &shape.text {
                 text_stories.push(baseline_story(&format!("story:{shape_id}:0"), body, theme)?);
             }
-            fill = baseline_json_option(&shape.fill)?;
+            if !is_pattern(&shape.fill) {
+                fill = baseline_json_option(&shape.fill)?;
+            }
             outline = baseline_json_option(&shape.outline)?;
         }
         ShapeNode::Picture(picture) => {
@@ -3763,6 +3932,7 @@ pub(crate) fn shape_fill(color: Option<&str>) -> EditResult<ShapeFill> {
             fill_type: "solid".to_owned(),
             color: Some(color_value(color)?),
             gradient: None,
+            pattern: None,
         },
         None => ShapeFill::named("none"),
     })
