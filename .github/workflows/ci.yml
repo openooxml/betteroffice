@@ -496,7 +496,7 @@ jobs:
         run: |
           cargo deny --log-level warn --all-features check bans licenses advisories sources
           for manifest in Cargo.toml fuzz/Cargo.toml bindings/Cargo.toml apps/native-viewer/Cargo.toml; do
-            features=$(cargo tree --locked --manifest-path "$manifest" --workspace --all-features --target all -e features,normal,build,dev -i serde_json)
+            features=$(cargo tree --quiet --locked --manifest-path "$manifest" --workspace --all-features --target all -e features,normal,build,dev -i serde_json)
             case "$features" in
               *'serde_json feature "raw_value"'*)
                 echo "::error::serde_json raw_value is enabled in $manifest; remove the RUSTSEC-2026-0649 and RUSTSEC-2026-0650 ignores from deny.toml and update serde_json"
