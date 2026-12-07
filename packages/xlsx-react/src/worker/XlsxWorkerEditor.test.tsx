@@ -9366,7 +9366,10 @@ function peerlessPictureHarness() {
     return { ...result, displayList: { ...result.displayList,
       commands: [{ op: 'image', assetId, x: 10, y: 20, w: 30, h: 40 }] } };
   });
-  const mediaBytes = mock(async (_assetId: string) => new Uint8Array([137, 80, 78, 71]).buffer);
+  const mediaBytes = mock(async (_assetId: string) => new Uint8Array([
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 73, 68, 65, 84, 0, 0, 0, 0,
+  ]).buffer);
   Object.assign(host.session.call, { mediaBytes });
   const bitmap = { width: 2, height: 2, close: mock(() => {}) };
   const decoded = deferred<ImageBitmap>();
