@@ -295,7 +295,11 @@ fn visit_nested_attributes(
     match reader.read_event().map_err(xml_err)? {
         Event::Start(_) => {}
         Event::Empty(_) => return Ok(()),
-        _ => return Err(ParseError::Malformed("missing print setup container".into())),
+        _ => {
+            return Err(ParseError::Malformed(
+                "missing print setup container".into(),
+            ));
+        }
     }
     loop {
         let (namespace, event) = reader.read_resolved_event().map_err(xml_err)?;
@@ -500,7 +504,10 @@ fn strip_outer_parentheses(mut formula: &str) -> &str {
     let closing_start = formula
         .trim_end_matches(|ch: char| ch == ')' || ch.is_whitespace())
         .len();
-    let mut depth = formula[..opening_end].bytes().filter(|&b| b == b'(').count();
+    let mut depth = formula[..opening_end]
+        .bytes()
+        .filter(|&b| b == b'(')
+        .count();
     let mut outer_depth = depth;
     for (index, byte) in unquoted_bytes(after_openings) {
         depth = group_depth(depth, byte);
