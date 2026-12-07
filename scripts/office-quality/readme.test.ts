@@ -970,15 +970,20 @@ test.each(['carried', 'replaced'])('the committed recalculation summary is %s in
     await writeFile(join(dir, 'README.md'), readme);
     const date = '2026-12-08';
     const replace = mode === 'replaced';
-    const aggregate = merged(replace ? xlsxReport() : later());
+    const input = replace ? xlsxReport() : later();
+    const run = { runUrl: RUN, runAttempt: '1' };
+    const aggregate = { ...merged(input), run_url: run.runUrl, run_attempt: run.runAttempt };
     const oldRecalc = JSON.parse(committed).formats.xlsx.recalc;
     if (replace) Object.assign(aggregate.formats.xlsx.recalc, { measured: date, source_commit: aggregate.commit });
     else expect(aggregate.formats.xlsx.recalc).toBeUndefined();
     const expected = replace ? aggregate.formats.xlsx.recalc : oldRecalc;
     await writeFile(join(dir, 'aggregate.json'), JSON.stringify(aggregate));
+    const numbered = compactNumbered(numberReport(input, 'synthetic-key', run));
+    await writeFile(join(dir, 'large-set-numbered.json'), JSON.stringify(numbered));
 
     ok(cli(['--as', 'large', 'aggregate.json', '--date', date, 'README.md'], dir, true, {
       QUALITY_LARGE_SET_SUMMARY: 'large-set.json',
+      QUALITY_LARGE_SET_NUMBERED: 'large-set-numbered.json',
     }));
 
     const updated = await readFile(join(dir, 'README.md'), 'utf8');
@@ -1026,7 +1031,12 @@ test('the large set summary writer rejects timing and missing reference override
     const path = join(dir, 'README.md');
     const readme = shell(renderSection(report()));
     await writeFile(path, readme);
-    await writeFile(join(dir, 'aggregate.json'), JSON.stringify(merged(fullReport())));
+    const input = fullReport();
+    const run = { runUrl: RUN, runAttempt: '1' };
+    const aggregate = { ...merged(input), run_url: run.runUrl, run_attempt: run.runAttempt };
+    await writeFile(join(dir, 'aggregate.json'), JSON.stringify(aggregate));
+    const numbered = compactNumbered(numberReport({ ...input, timing_benchmark: undefined }, 'synthetic-key', run));
+    await writeFile(join(dir, 'large-set-numbered.json'), JSON.stringify(numbered));
     for (const flag of ['--timing-sample-size=200', '--missing-reference=1']) {
       refused(cli(['--as', 'large', 'aggregate.json', '--date', DATE, flag, 'README.md'], dir, true, {
         QUALITY_LARGE_SET_SUMMARY: 'large-set.json',
