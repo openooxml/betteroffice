@@ -6,7 +6,7 @@ use xlsx_render::Viewport;
 use xlsx_render::region::viewport_for_range_with_geometry;
 
 use crate::workbook::capped_extent;
-use crate::{Error, RenderOptions, Result, Workbook};
+use crate::{Error, Result, Workbook};
 
 /// A cell range of one sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +70,15 @@ fn scale_to_fit(scale: f32, extent: f32, cap: Option<u32>) -> f32 {
     }
 }
 
+fn round_up(value: f64) -> f32 {
+    let rounded = value as f32;
+    if f64::from(rounded) < value {
+        rounded.next_up()
+    } else {
+        rounded
+    }
+}
+
 fn first_index(mut start: u32, mut end: u32, mut matches: impl FnMut(u32) -> bool) -> u32 {
     while start < end {
         let mid = start + (end - start) / 2;
@@ -85,23 +94,35 @@ fn first_index(mut start: u32, mut end: u32, mut matches: impl FnMut(u32) -> boo
 fn crop_axis(
     widened: (u32, u32),
     anchor: (u32, u32),
+    anchor_extent: f32,
     limit: f32,
     offset: impl Fn(u32) -> f32,
-) -> (u32, u32, f32) {
-    let anchor_edge = offset(anchor.1 + 1);
-    let start = first_index(widened.0, anchor.0, |index| {
-        anchor_edge - offset(index) <= limit
-    });
-    let origin = offset(start);
-    let extent = offset(widened.1 + 1) - origin;
-    let end = if extent <= limit {
+) -> Result<(u32, u32, f32, f32)> {
+    let widened_start = offset(widened.0);
+    let widened_end = offset(widened.1 + 1);
+    let anchor_start = offset(anchor.0);
+    let anchor_edge = f64::from(offset(anchor.1 + 1))
+        .max(f64::from(anchor_start) + f64::from(anchor_extent));
+    let origin = round_up((anchor_edge - f64::from(limit)).max(f64::from(widened_start)));
+    let full_extent = widened_end - origin;
+    let required_extent = round_up(anchor_edge - f64::from(origin));
+    let extent = full_extent.min(limit).max(required_extent);
+    if origin > anchor_start || extent > limit {
+        return Err(Error::InvalidViewport);
+    }
+    let start = if origin == widened_start {
+        widened.0
+    } else {
+        first_index(widened.0, anchor.0, |index| offset(index + 1) > origin)
+    };
+    let end = if full_extent <= extent {
         widened.1
     } else {
         first_index(anchor.1 + 1, widened.1 + 1, |index| {
-            offset(index) - origin >= limit
+            f64::from(offset(index)) >= f64::from(origin) + f64::from(extent)
         }) - 1
     };
-    (start, end, extent.min(limit))
+    Ok((start, end, origin, extent))
 }
 
 impl Workbook {
@@ -144,48 +165,43 @@ impl Workbook {
         };
         let geometry = self.sheet_geometry(sheet)?;
         let anchor_bounds = viewport_for_range_with_geometry(&geometry, range);
-        let scale = scale_to_fit(request.scale, anchor_bounds.width, request.max_width);
-        let scale = scale_to_fit(scale, anchor_bounds.height, request.max_height);
+        let anchor_width = round_up(
+            f64::from(geometry.col_x(range.end.col + 1)) - f64::from(anchor_bounds.x),
+        );
+        let anchor_height = round_up(
+            f64::from(geometry.row_y(range.end.row + 1)) - f64::from(anchor_bounds.y),
+        );
+        let scale = scale_to_fit(request.scale, anchor_width, request.max_width);
+        let scale = scale_to_fit(scale, anchor_height, request.max_height);
         if !scale.is_finite() || scale <= 0.0 {
             return Err(Error::InvalidScale(scale));
         }
-        let (top, bottom, height) = crop_axis(
+        let (top, bottom, y, height) = crop_axis(
             (widened.start.row, widened.end.row),
             (range.start.row, range.end.row),
+            anchor_bounds.height,
             capped_extent(f32::INFINITY, request.max_height, scale),
             |row| geometry.row_y(row),
-        );
-        let (left, right, width) = crop_axis(
+        )?;
+        let (left, right, x, width) = crop_axis(
             (widened.start.col, widened.end.col),
             (range.start.col, range.end.col),
+            anchor_bounds.width,
             capped_extent(f32::INFINITY, request.max_width, scale),
             |col| geometry.col_x(col),
-        );
+        )?;
         let bounds = Viewport {
-            x: geometry.col_x(left),
-            y: geometry.row_y(top),
+            x,
+            y,
             width,
             height,
         };
-        let start = cell(top, left);
-        let rendered = self.render_unpinned_sheet(
-            sheet,
-            &RenderOptions {
-                range: Some(CellRange {
-                    start,
-                    end: widened.end,
-                }),
-                scale,
-                max_width: request.max_width,
-                max_height: request.max_height,
-                ..Default::default()
-            },
-        )?;
+        let rendered = self.render_unpinned_sheet(sheet, &bounds, &geometry, scale)?;
         Ok(RenderedArea {
             png: rendered.bytes,
             page: Some(sheet.0),
             range: CellRange {
-                start,
+                start: cell(top, left),
                 end: cell(bottom, right),
             },
             bounds,

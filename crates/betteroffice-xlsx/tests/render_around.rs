@@ -1,5 +1,8 @@
 #![cfg(feature = "raster")]
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell as Counter;
+
 use betteroffice_xlsx::{
     Anchor, Cell, CellRange, CellRef, CellValue, Error, FreezePane, Margin, RenderAround,
     RenderOptions, RenderedArea, Sheet, SheetId, Workbook, WorkbookModel,
@@ -7,6 +10,26 @@ use betteroffice_xlsx::{
 use xlsx_render::geometry::{geometry_prefix_counters, reset_geometry_counters};
 
 const SHOWCASE: &[u8] = include_bytes!("../../../apps/demo/public/showcase.xlsx");
+
+thread_local! {
+    static ALLOCATED_BYTES: Counter<usize> = const { Counter::new(0) };
+}
+
+struct CountAllocatedBytes;
+
+unsafe impl GlobalAlloc for CountAllocatedBytes {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = ALLOCATED_BYTES.try_with(|bytes| bytes.set(bytes.get() + layout.size()));
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) };
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountAllocatedBytes = CountAllocatedBytes;
 
 fn at(row: u32, col: u32) -> CellRef {
     CellRef {
@@ -154,6 +177,31 @@ fn a_width_cap_scales_down_a_cell_wider_than_the_crop() {
 }
 
 #[test]
+fn a_width_cap_keeps_partial_leading_margin_at_the_last_column() {
+    let workbook = workbook_with_sheet(Sheet::new("Data"));
+    let range = CellRange::parse_a1("XFD1").unwrap();
+    let mut request = request(range, Margin { rows: 0, cols: 1 });
+    request.scale = 1.0;
+    request.max_width = Some(80);
+    let area = workbook.render_around(&request).unwrap();
+    assert_eq!(area.width, 80);
+    assert_eq!(area.bounds.width, 80.0);
+    assert_eq!(area.anchor_bounds[0].x - area.bounds.x, 16.0);
+    assert_eq!(area.range, CellRange::parse_a1("XFC1:XFD1").unwrap());
+    assert_contains_anchor(&area, range);
+    let expected = workbook
+        .render_png(
+            betteroffice_xlsx::PngTarget::Viewport {
+                sheet: SheetId(0),
+                viewport: area.bounds,
+            },
+            &RenderOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(area.png, expected.bytes);
+}
+
+#[test]
 fn width_and_height_caps_trim_margin_around_a_range() {
     let mut sheet = Sheet::new("Data");
     sheet.col_widths.extend([(9, 4.0), (10, 4.0)]);
@@ -215,6 +263,47 @@ fn frozen_panes_paint_the_requested_cells_in_sheet_coordinates() {
         assert_eq!(workbook.render_sheet(SheetId(0), &options).unwrap(), pinned);
         assert_contains_anchor(&area, range);
     }
+}
+
+#[test]
+fn a_frozen_pane_crop_does_not_copy_offscreen_cell_values() {
+    let mut sheet = Sheet::new("Data");
+    sheet.format.default_row_height_pt = Some(15.0);
+    sheet.format.custom_height = true;
+    sheet.format.zero_height = true;
+    sheet.row_heights.insert(2, 15.0);
+    sheet.set_cell(
+        at(1, 10),
+        Cell {
+            value: CellValue::Number { value: 1.0 },
+            ..Default::default()
+        },
+    );
+    for row in 100..356 {
+        sheet.set_cell(
+            at(row, 1),
+            Cell {
+                value: CellValue::Text {
+                    value: "x".repeat(16_384),
+                },
+                ..Default::default()
+            },
+        );
+    }
+    let range = CellRange::parse_a1("B2").unwrap();
+    let request = request(range, Margin::default());
+    let expected = workbook_with_sheet(sheet.clone())
+        .render_around(&request)
+        .unwrap();
+    sheet.freeze_pane = Some(FreezePane::new(1, 1, at(1, 1)));
+    let workbook = workbook_with_sheet(sheet);
+    workbook.render_around(&request).unwrap();
+
+    ALLOCATED_BYTES.set(0);
+    let area = workbook.render_around(&request).unwrap();
+    let allocated = ALLOCATED_BYTES.get();
+    assert_eq!(area.png, expected.png);
+    assert!(allocated < 1_048_576, "{allocated} bytes allocated");
 }
 
 #[test]
