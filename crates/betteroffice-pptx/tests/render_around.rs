@@ -477,19 +477,13 @@ fn a_reversed_text_range_is_refused() {
 }
 
 #[test]
-fn a_deeply_nested_group_includes_its_painted_descendant() {
-    let mut content = textbox(67, "", 600_000, &["Grouped"]);
-    for id in (2..67).rev() {
-        content = group(id, &content);
-    }
+fn a_nested_group_includes_its_painted_descendant() {
+    let content = group(2, &group(3, &textbox(4, "", 600_000, &["Grouped"])));
     let presentation = deck_with(&content);
     let snapshot = presentation.snapshot().unwrap();
     let slide = &snapshot.slides[0];
     let root = &slide.shapes[0];
-    let mut leaf = root;
-    while let Some(child) = leaf.children.first() {
-        leaf = child;
-    }
+    let leaf = &root.children[0].children[0];
     let rendered = presentation.render_slide(0).unwrap();
     let expected = rendered.shape_bounds(&leaf.id).unwrap();
     assert_eq!(rendered.shape_bounds(&root.id), Some(expected));

@@ -12662,6 +12662,44 @@ mod tests {
     }
 
     #[test]
+    fn a_deeply_nested_group_includes_its_painted_descendant() {
+        let depth = 65;
+        let rect = PxRect {
+            x: 10.0,
+            y: 20.0,
+            w: 30.0,
+            h: 40.0,
+        };
+        let slide = RenderedSlide {
+            display_list: SurfaceDisplayList {
+                contract_version: CONTRACT_VERSION,
+                width: 400.0,
+                height: 400.0,
+                background: None,
+                primitives: Vec::new(),
+                alt_text: BTreeMap::new(),
+                title_shape: None,
+            },
+            font_substitutions: Vec::new(),
+            hit_regions: vec![HitRegion {
+                shape_id: depth.to_string(),
+                rect,
+                hit_rect: rect,
+                transform: Transform::default(),
+                bent_connector: None,
+                text: None,
+            }],
+            hit_index: OnceLock::new(),
+            table_text: HashMap::new(),
+            groups: (0..depth)
+                .map(|id| (id.to_string(), vec![(id + 1).to_string()]))
+                .collect(),
+            autofit: HashMap::new(),
+        };
+        assert_eq!(slide.shape_bounds("0"), Some([10.0, 20.0, 30.0, 40.0]));
+    }
+
+    #[test]
     fn hit_testing_a_rotated_shape_follows_its_painted_frame() {
         let slide = |transform| RenderedSlide {
             display_list: SurfaceDisplayList {
