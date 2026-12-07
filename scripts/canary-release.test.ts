@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { canaryChangesetCounter, canaryDecision, canarySet, checkPublishable, keepDependencyRanges, nativeDependents, pinToCanaries, publishCanaries } from './canary-release.mjs';
+import { canaryChangesetCounter, canaryDecision, canarySet, checkAgentPins, checkNativePins, checkPublishable, keepDependencyRanges, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
 import { NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
 
@@ -13,6 +13,9 @@ const release = Bun.YAML.parse(
 ) as any;
 const canary = release.jobs.canary;
 const publisher = release.jobs['canary-publish'];
+const nativePublisher = Bun.YAML.parse(
+  readFileSync(new URL('../.github/workflows/publish-native.yml', import.meta.url), 'utf8')
+) as any;
 const step = (name: string) => canary.steps.find((candidate: any) => candidate.name === name);
 const runs = () => canary.steps.map((candidate: any) => candidate.run ?? '').join('\n');
 
@@ -53,15 +56,13 @@ describe('canary workflow', () => {
     }
   });
 
-  test('all three release gates count other unfinished runs', () => {
-    const checks = [...canary.steps, ...publisher.steps].filter((candidate: any) =>
-      candidate.run?.includes('actions/workflows/release.yml/runs?'));
-    expect(checks.map((candidate: any) => candidate.id)).toEqual(['idle', 'still-idle', 'gate']);
-    for (const check of checks) {
-      expect(check.run).toContain('for status in queued in_progress waiting pending requested; do');
-      expect(check.run).toContain(String.raw`runs?status=$status&per_page=100" --jq "[.workflow_runs[] | select(.id != $RUN_ID)] | length"`);
-      expect(check.run).toContain('running=$((running + count))');
-    }
+  test('uses the shared main, CI and release gates before starting or publishing a canary', () => {
+    expect(step("Check that this commit is main's head and its CI passed").run).toContain('canary-release.mjs check-commit');
+    expect(step('Check that no release is running').run).toContain('canary-release.mjs check-idle');
+    expect(step('Check again that no release is running').run).toContain('canary-release.mjs check-idle');
+    const gates = publisher.steps.filter((candidate: any) => candidate.run?.includes('canary-release.mjs check-publish'));
+    expect(gates.map((candidate: any) => candidate.id)).toEqual(['gate', 'final-gate']);
+    expect(gates[1].if).toContain("steps.native.outcome == 'success'");
   });
 
   test('builds with the repository Rust toolchain and saves the cache on main', () => {
@@ -79,7 +80,7 @@ describe('canary workflow', () => {
 
   test('builds with read access only and publishes from a job that holds the OIDC token and no secret', () => {
     expect(canary.permissions).toEqual({ contents: 'read', actions: 'read' });
-    expect(publisher.permissions).toEqual({ contents: 'read', actions: 'read', 'id-token': 'write' });
+    expect(publisher.permissions).toEqual({ contents: 'read', actions: 'write', 'id-token': 'write' });
     expect(publisher.needs).toBe('canary');
     expect(publisher.if).toBe("needs.canary.outputs.publish == 'true' && (github.event_name != 'schedule' || vars.CANARY_RELEASE == 'true')");
     for (const job of [canary, publisher]) {
@@ -92,20 +93,25 @@ describe('canary workflow', () => {
     }
   });
 
-  test('the OIDC job installs and builds nothing: it uploads the verified tarballs', () => {
-    expect(publisher.steps.map((candidate: any) => candidate.name ?? candidate.uses.split('@')[0])).toEqual([
-      'actions/checkout', 'actions/setup-node', 'actions/download-artifact',
-      "Check that this commit is still main's head and no release is running", 'Publish the canary'
-    ]);
+  test('dispatches and waits for all three native publishers before publishing the other tarballs', () => {
     expect(publisher.steps[0].uses).toBe('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1');
     expect(publisher.steps[1].uses).toBe('actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1');
     expect(publisher.steps[2].with.name).toBe('npm-canary');
-    expect(publisher.steps[3].env.SHA).toBe('${{ github.sha }}');
-    expect(publisher.steps[3].run).toContain('repos/$REPO/commits/main');
-    expect(publisher.steps[3].run).toContain('select(.id > $RUN_ID)');
-    expect(publisher.steps[4].if).toBe("steps.gate.outputs.go == 'true'");
-    expect(publisher.steps[4].env.SHA).toBe('${{ github.sha }}');
-    expect(publisher.steps[4].run).toBe('node scripts/canary-release.mjs publish "$RUNNER_TEMP/canary" "$SHA"');
+    const dispatch = publisher.steps.find((candidate: any) => candidate.id === 'native');
+    expect(dispatch.run).toContain("bash scripts/dispatch-publishers.sh publish-native.yml 125 '@betteroffice/%s-native' docx xlsx pptx");
+    expect(dispatch.run).toContain('canary-release.mjs native-versions');
+    expect(dispatch.env.SHA).toBe('${{ github.sha }}');
+    expect(dispatch.env.DRY_RUN).toBe('${{ needs.canary.outputs.dry_run }}');
+    const dispatcher = readFileSync(new URL('./dispatch-publishers.sh', import.meta.url), 'utf8');
+    expect(dispatcher).toContain('inputs[canary_version]');
+    expect(dispatcher).toContain('gh run watch "$run" --exit-status');
+    const upload = publisher.steps.find((candidate: any) => candidate.name === 'Publish the canary');
+    expect(publisher.steps.indexOf(dispatch)).toBeLessThan(publisher.steps.indexOf(upload));
+    expect(upload.if).toContain("steps.native.outcome == 'success'");
+    expect(upload.if).toContain("steps.final-gate.outputs.go == 'true'");
+    expect(upload.if).toContain("needs.canary.outputs.dry_run != 'true'");
+    expect(upload.env.SHA).toBe('${{ github.sha }}');
+    expect(upload.run).toContain('node scripts/canary-release.mjs publish "$RUNNER_TEMP/canary" "$SHA"');
     expect(canary.outputs.publish).toBe('${{ steps.still-idle.outputs.idle }}');
   });
 
@@ -121,14 +127,55 @@ describe('canary workflow', () => {
   test('builds this run\'s commit only once its CI passed, and publishes only outside a dry run', () => {
     const check = step("Check that this commit is main's head and its CI passed");
     expect(check.env.SHA).toBe('${{ github.sha }}');
-    expect(check.run).toContain('repos/$REPO/commits/main');
-    expect(check.run).toContain('actions/workflows/ci.yml/runs?head_sha=$SHA&branch=main&event=push&per_page=1');
     expect(step('Check that no release is running').if).toBe("steps.commit.outputs.green == 'true'");
     expect(step('Check again that no release is running').if).toBe(
-      "steps.published.outputs.fresh == 'true' && env.DRY_RUN != 'true'"
+      "steps.published.outputs.build == 'true'"
     );
     expect(step('Install the canary tarballs in an empty project').if).toBe("steps.published.outputs.build == 'true'");
     expect(step('Upload the canary tarballs').if).toBe("steps.published.outputs.build == 'true'");
+  });
+});
+
+describe('native canary workflow', () => {
+  const steps = nativePublisher.jobs.publish.steps;
+  const stableOnly = "inputs.canary_version == '' && ";
+  const canaryOnly = "inputs.canary_version != ''";
+
+  test('preserves the stable steps, commands and effective conditions with an empty version', () => {
+    expect(nativePublisher.on.workflow_dispatch.inputs.canary_version).toMatchObject({ type: 'string', default: '' });
+    expect(steps.filter((candidate: any) => !candidate.if?.startsWith(canaryOnly)).map((candidate: any) => [
+      candidate.name ?? candidate.uses.split('@')[0],
+      candidate.run,
+      candidate.if?.replace(stableOnly, '')
+    ])).toEqual([
+      ['actions/checkout', undefined, undefined],
+      ['oven-sh/setup-bun', undefined, undefined],
+      ['actions/setup-node', undefined, undefined],
+      ['Install dependencies', 'bun install --frozen-lockfile', undefined],
+      ['actions/download-artifact', undefined, undefined],
+      ['actions/download-artifact', undefined, undefined],
+      ['Assemble packages', 'bunx napi artifacts --cwd bindings/${{ inputs.binding }}-native', undefined],
+      ['Build the font packages', "bun run --filter '@betteroffice/fonts-latin' --filter '@betteroffice/fonts-intl' --filter '@betteroffice/fonts-cjk' build\n(cd packages/fonts && bunx tsup)\n", undefined],
+      ['Build the JS entries', 'bun run --cwd bindings/${{ inputs.binding }}-native --if-present build:js', undefined],
+      ['Refuse an npm token', 'if [ -n "$TOKEN" ]; then\n  echo "::error::NPM_TOKEN is set. This workflow publishes through Trusted Publishing only."\n  exit 1\nfi\n', undefined],
+      ['Pin workspace dependencies', 'bun scripts/rewrite-workspace-deps.ts', undefined],
+      ['Make the root publishable', 'npm pkg delete private', undefined],
+      ['Check root contents', 'npm pack --dry-run --json | jq -e --slurpfile manifest package.json \'(["index.js", "index.d.ts"] + [$manifest[0].exports // {} | .. | strings | ltrimstr("./")]) - [.[0].files[].path] == []\'', undefined],
+      ['Check the license in every tarball', 'node scripts/check-packed-license.mjs bindings/${{ inputs.binding }}-native', undefined],
+      ['Validate packages', 'bunx napi pre-publish --cwd bindings/${{ inputs.binding }}-native --tag-style npm --dry-run --no-gh-release', 'inputs.dry_run'],
+      ['Note the npm fallback token', 'if [ "$FALLBACK" = true ]; then echo "npm fallback token present: publishing may use it"; fi\n', '${{ !inputs.dry_run }}'],
+      ['Publish packages', 'npm publish --access public', '${{ !inputs.dry_run }}']
+    ]);
+  });
+
+  test('guards every added step and uploads only outside a dry run', () => {
+    const added = steps.filter((candidate: any) => candidate.if?.startsWith(canaryOnly));
+    expect(added.map((candidate: any) => candidate.name)).toEqual([
+      'Pack and install-check the native canary', 'Publish the native canary'
+    ]);
+    expect(added[0].run).toContain('canary-release.mjs pack-native');
+    expect(added[1].if).toBe(`${canaryOnly} && !inputs.dry_run`);
+    expect(added[1].run).toContain('canary-release.mjs publish-native');
   });
 });
 
@@ -145,18 +192,22 @@ describe('canary set', () => {
     entry('@x/tool', '1.1.0-canary.1', { optionalDependencies: { '@x/agents': 'workspace:^' } })
   ];
 
-  test('leaves out native packages and everything that reaches one', () => {
-    expect([...nativeDependents(workspaces, natives)].sort()).toEqual(['@x/agents', '@x/tool']);
-    expect(canarySet(workspaces, natives).map(({ name }) => name)).toEqual(['@x/a', '@x/a-i18n', '@x/a-react']);
+  test('includes native roots and dependents while excluding other private workspaces', () => {
+    expect(canarySet(workspaces, natives).map(({ name }) => name)).toEqual([
+      '@x/a', '@x/a-i18n', '@x/a-native', '@x/a-react', '@x/agents', '@x/tool'
+    ]);
   });
 
-  test('finds a native dependency through a dependency cycle', () => {
-    const cycle = [
-      entry('@x/a-native', '1.1.0-canary.1', { private: true }),
-      entry('@x/p', '1.1.0-canary.1', { dependencies: { '@x/q': 'workspace:^', '@x/a-native': 'workspace:^' } }),
-      entry('@x/q', '1.1.0-canary.1', { dependencies: { '@x/p': 'workspace:^' } })
+  test('uses the same snapshot timestamp for packages that Changesets did not bump', () => {
+    const snapshot = [
+      entry('@x/a-native', '1.1.0-canary.20261205031700', { private: true }),
+      entry('@x/agents', '0.4.0'),
+      entry('@x/hidden', '0.1.0', { private: true })
     ];
-    expect([...nativeDependents(cycle, natives)].sort()).toEqual(['@x/p', '@x/q']);
+    expect(snapshotCanarySet(snapshot, natives).map(({ name, version }) => [name, version])).toEqual([
+      ['@x/a-native', '1.1.0-canary.20261205031700'], ['@x/agents', '0.4.0-canary.20261205031700']
+    ]);
+    expect(snapshotCanarySet(workspaces.filter(({ manifest }) => manifest.version === '1.0.0'), natives)).toEqual([]);
   });
 
   test('orders dependencies before their dependents', () => {
@@ -204,19 +255,101 @@ describe('canary set', () => {
     expect(keepDependencyRanges(before, after)).toEqual({ ...after, dependencies: { '@x/b': 'workspace:^0' } });
   });
 
-  test('in this repository: the format, React, i18n and font packages, without native roots or agents', () => {
+  test('in this repository: the format, React, i18n, font and native packages and agents', () => {
     const roots = new Set(NATIVE_PACKAGES.map((path) =>
       JSON.parse(readFileSync(fileURLToPath(new URL(`../${path}/package.json`, import.meta.url)), 'utf8')).name));
     const everyVersionACanary = workspaceEntries().map(({ directory, manifest }) => ({
       directory,
       manifest: { ...manifest, version: `${manifest.version}-canary.1` }
     }));
-    expect(canarySet(everyVersionACanary, roots).map(({ name }) => name).sort()).toEqual([
-      '@betteroffice/docx', '@betteroffice/docx-i18n', '@betteroffice/docx-react',
+    const names = canarySet(everyVersionACanary, roots).map(({ name }) => name);
+    for (const root of roots) expect(names.indexOf(root)).toBeLessThan(names.indexOf('@betteroffice/agents'));
+    expect(names.sort()).toEqual([
+      '@betteroffice/agents', '@betteroffice/docx', '@betteroffice/docx-i18n', '@betteroffice/docx-native', '@betteroffice/docx-react',
       '@betteroffice/fonts', '@betteroffice/fonts-cjk', '@betteroffice/fonts-intl', '@betteroffice/fonts-latin',
-      '@betteroffice/pptx', '@betteroffice/pptx-i18n', '@betteroffice/pptx-react',
-      '@betteroffice/xlsx', '@betteroffice/xlsx-i18n', '@betteroffice/xlsx-react'
+      '@betteroffice/pptx', '@betteroffice/pptx-i18n', '@betteroffice/pptx-native', '@betteroffice/pptx-react',
+      '@betteroffice/xlsx', '@betteroffice/xlsx-i18n', '@betteroffice/xlsx-native', '@betteroffice/xlsx-react'
     ]);
+  });
+});
+
+describe('native canary packages', () => {
+  const version = '0.7.0-canary.20261205031700';
+  const latest = '0.6.1';
+  const root = { name: '@betteroffice/docx-native', version };
+  const platforms = ['darwin-arm64', 'darwin-x64', 'linux-arm64-gnu', 'linux-arm64-musl',
+    'linux-x64-gnu', 'linux-x64-musl', 'win32-arm64-msvc', 'win32-x64-msvc']
+    .map((platform) => ({ name: `${root.name}-${platform}`, version }));
+  const pins = Object.fromEntries(platforms.map(({ name }) => [name, version]));
+  const roots = [root, { name: '@betteroffice/xlsx-native', version }, {
+    name: '@betteroffice/pptx-native', version: '0.7.1-canary.20261205031700'
+  }];
+
+  test('orders all platform packages before their root', () => {
+    expect(nativePublishOrder(root, platforms)).toEqual([...platforms, root]);
+  });
+
+  test('requires every optional dependency and platform package to carry the exact native version', () => {
+    expect(() => checkNativePins({ ...root, optionalDependencies: pins }, platforms, version)).not.toThrow();
+    expect(() => checkNativePins({ ...root, optionalDependencies: { ...pins, [platforms[0].name]: latest } }, platforms, version))
+      .toThrow(platforms[0].name);
+    expect(() => checkNativePins(root, platforms, version)).toThrow(platforms[0].name);
+    expect(() => checkNativePins({ ...root, optionalDependencies: pins }, [{ ...platforms[0], version: latest }, ...platforms.slice(1)], version))
+      .toThrow(platforms[0].name);
+  });
+
+  test('requires agents to pin all three native roots to their individual snapshot versions', () => {
+    const deps = Object.fromEntries(roots.map(({ name, version }) => [name, version]));
+    const manifest = { name: '@betteroffice/agents', dependencies: deps };
+    expect(() => checkAgentPins(manifest, roots)).not.toThrow();
+    expect(() => checkAgentPins({ ...manifest, dependencies: { ...deps, [roots[2].name]: version } }, roots))
+      .toThrow(roots[2].name);
+    expect(() => checkAgentPins({ ...manifest, dependencies: {} }, roots)).toThrow(root.name);
+    expect(() => checkAgentPins(manifest, roots.slice(1))).toThrow(root.name);
+  });
+
+  test('requires stable latest on every package before upload', () => {
+    const uploads: string[][] = [];
+    expect(() => publishTarballs('/artifact', nativePublishOrder(root, platforms), {
+      view: (name: string) => name === platforms[7].name ? undefined : { latest },
+      upload: (args: string[]) => uploads.push(args),
+      sleep: () => {},
+      now: () => 0
+    }, true)).toThrow(`${platforms[7].name} latest is undefined`);
+    expect(uploads).toEqual([]);
+  });
+
+  test('fails if a platform latest moves to another stable version', () => {
+    const reads = new Map<string, number>();
+    let time = 0;
+    expect(() => publishTarballs('/artifact', nativePublishOrder(root, platforms), {
+      view: (name: string, field: string) => {
+        if (field === 'version') return undefined;
+        const read = reads.get(name) ?? 0;
+        reads.set(name, read + 1);
+        return { latest: read && name === platforms[0].name ? '0.6.2' : latest, canary: version };
+      },
+      upload: () => {},
+      sleep: (ms: number) => { time += ms; },
+      now: () => time
+    }, true)).toThrow(`${platforms[0].name} latest is 0.6.2, was ${latest}`);
+    expect(reads.get(root.name)).toBeGreaterThanOrEqual(2);
+  });
+
+  test('leaves the root unpublished if a platform upload fails', () => {
+    const uploads: string[] = [];
+    const failed = platforms[2];
+    expect(() => publishTarballs('/artifact', nativePublishOrder(root, platforms), {
+      view: (_name: string, field: string) => field === 'dist-tags' ? { latest, canary: version } : undefined,
+      upload: (args: string[]) => {
+        uploads.push(args[1]);
+        if (args[1].includes(failed.name.slice(1).replace('/', '-'))) throw new Error('npm rejected the upload');
+      },
+      sleep: () => {},
+      now: () => 0
+    }, true)).toThrow(failed.name);
+    expect(uploads).toEqual(platforms.slice(0, 3).map(({ name }) =>
+      `/artifact/tarballs/${name.slice(1).replace('/', '-')}-${version}.tgz`));
   });
 });
 
@@ -441,10 +574,10 @@ describe('canary publishing', () => {
     expect(uploads).toEqual([]);
   });
 
-  test('refuses a package whose checkout manifest depends on native packages', () => {
+  test('refuses agents when its required native roots are missing from the plan', () => {
     const name = '@betteroffice/agents';
     const { run, uploads } = publishing([docx, { name, version }]);
-    expect(run).toThrow(`${name} is not in the allowed canary set`);
+    expect(run).toThrow('@betteroffice/docx-native');
     expect(uploads).toEqual([]);
   });
 

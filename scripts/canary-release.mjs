@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NATIVE_PACKAGES } from './native-bindings.mjs';
+import { tarballFolders } from './check-packed-license.mjs';
+import { NATIVE_FORMATS, NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
 
 export const CANARY_TAG = 'canary';
@@ -13,6 +14,12 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
 const RUNTIME_FIELDS = ['dependencies', 'peerDependencies', 'optionalDependencies'];
 const PLAN = 'plan.json';
+const AGENTS = '@betteroffice/agents';
+const NATIVE_ROOTS = new Map(NATIVE_FORMATS.map((binding, index) => [
+  binding, { name: `@betteroffice/${binding}-native`, directory: NATIVE_PACKAGES[index] }
+]));
+const NATIVE_NAMES = new Set([...NATIVE_ROOTS.values()].map(({ name }) => name));
+const SNAPSHOT_VERSION = /^\d+\.\d+\.\d+(-canary\.\d{14})$/;
 
 export function isCanaryVersion(version) {
   return typeof version === 'string' && new RegExp(`^\\d+\\.\\d+\\.\\d+-${CANARY_TAG}\\.\\d+$`).test(version);
@@ -23,7 +30,7 @@ function internalDependencies(manifest, names) {
 }
 
 /** Packages that need a native package to resolve, directly or through another workspace package. */
-export function nativeDependents(workspaces, nativeNames) {
+function nativeDependents(workspaces, nativeNames) {
   const byName = new Map(workspaces.map(({ manifest }) => [manifest.name, manifest]));
   const names = new Set(byName.keys());
   const needs = new Set([...names].filter((name) => nativeNames.has(name)));
@@ -40,13 +47,10 @@ export function nativeDependents(workspaces, nativeNames) {
 }
 
 function eligibleWorkspaces(workspaces, nativeNames) {
-  const dependents = nativeDependents(workspaces, nativeNames);
   return workspaces.filter(({ manifest }) =>
-    manifest.name && !manifest.private &&
-    !nativeNames.has(manifest.name) && !dependents.has(manifest.name));
+    manifest.name && (!manifest.private || nativeNames.has(manifest.name)));
 }
 
-/** The canary set, dependencies before dependents: public, versioned as a canary, and installable without a native package. */
 export function canarySet(workspaces, nativeNames) {
   const chosen = eligibleWorkspaces(workspaces, nativeNames).filter(({ manifest }) => isCanaryVersion(manifest.version));
   const names = new Set(chosen.map(({ manifest }) => manifest.name));
@@ -61,6 +65,50 @@ export function canarySet(workspaces, nativeNames) {
   };
   for (const name of [...names].sort()) place(name);
   return ordered.map(({ directory, manifest }) => ({ name: manifest.name, version: manifest.version, directory }));
+}
+
+export function snapshotCanarySet(workspaces, nativeNames) {
+  const eligible = eligibleWorkspaces(workspaces, nativeNames);
+  const suffix = eligible.map(({ manifest }) => SNAPSHOT_VERSION.exec(manifest.version)?.[1]).find(Boolean);
+  if (!suffix) return [];
+  return canarySet(eligible.map(({ directory, manifest }) => ({
+    directory,
+    manifest: { ...manifest, version: isCanaryVersion(manifest.version) ? manifest.version : manifest.version + suffix }
+  })), nativeNames);
+}
+
+export function nativePublishOrder(root, platforms) {
+  return [...platforms, root];
+}
+
+export function checkNativePins(root, platforms, version) {
+  if (!SNAPSHOT_VERSION.test(version) || root.version !== version) {
+    throw new Error(`${root.name} must use the native canary version ${version}`);
+  }
+  if (platforms.length !== 8 || new Set(platforms.map(({ name }) => name)).size !== 8) {
+    throw new Error(`${root.name} must have eight distinct platform packages`);
+  }
+  const problems = [];
+  for (const platform of platforms) {
+    if (platform.version !== version) problems.push(`${platform.name} must have version ${version}`);
+    if (root.optionalDependencies?.[platform.name] !== version) {
+      problems.push(`${root.name} must pin ${platform.name} to ${version}`);
+    }
+  }
+  for (const name of Object.keys(root.optionalDependencies ?? {})) {
+    if (!platforms.some((platform) => platform.name === name)) problems.push(`${root.name} has an unexpected optional dependency ${name}`);
+  }
+  if (problems.length) throw new Error(problems.join('\n'));
+}
+
+export function checkAgentPins(manifest, set) {
+  for (const name of NATIVE_NAMES) {
+    const version = set.find((entry) => entry.name === name)?.version;
+    if (!SNAPSHOT_VERSION.test(version) || manifest.dependencies?.[name] !== version ||
+        FIELDS.some((field) => Object.hasOwn(manifest[field] ?? {}, name) && manifest[field][name] !== version)) {
+      throw new Error(`${manifest.name} must pin ${name} to its planned native canary version (${version ?? 'missing from the plan'})`);
+    }
+  }
 }
 
 /** Every dependency on a canary set member points at that member's exact canary version. */
@@ -93,17 +141,13 @@ function writeJson(path, value) {
   writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
 }
 
-function nativeNames() {
-  return new Set(NATIVE_PACKAGES.map((path) => readJson(join(ROOT, path, 'package.json')).name));
-}
-
 function npm(args, options = {}) {
   return execFileSync('npm', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...options });
 }
 
 function npmView(spec, field, timeout = 60_000) {
   try {
-    const out = npm(['view', spec, field, '--json'], { stdio: ['ignore', 'pipe', 'pipe'], timeout }).trim();
+    const out = npm(['view', spec, field, '--json', '--prefer-online'], { stdio: ['ignore', 'pipe', 'pipe'], timeout }).trim();
     return out ? JSON.parse(out) : undefined;
   } catch (error) {
     if (/\bE404\b/.test(`${error.stdout ?? ''}${error.stderr ?? ''}`)) return undefined;
@@ -124,7 +168,11 @@ function prepare(destination) {
     const path = join(directory, 'package.json');
     writeJson(path, keepDependencyRanges(manifest, readJson(path)));
   }
-  const set = canarySet(workspaceEntries(), nativeNames());
+  const set = snapshotCanarySet(workspaceEntries(), NATIVE_NAMES);
+  for (const { directory, version } of set) {
+    const path = join(directory, 'package.json');
+    writeJson(path, { ...readJson(path), version });
+  }
   mkdirSync(destination, { recursive: true });
   writeJson(join(destination, PLAN), set.map(({ name, version, directory }) => ({ name, version, directory })));
   if (set.length) {
@@ -140,11 +188,113 @@ function plan(destination) {
   return readJson(join(destination, PLAN));
 }
 
+function nativeVersions(destination) {
+  const set = plan(destination);
+  const versions = {};
+  for (const [binding, { name }] of NATIVE_ROOTS) {
+    const matches = set.filter((entry) => entry.name === name);
+    if (matches.length !== 1 || !SNAPSHOT_VERSION.test(matches[0].version)) {
+      throw new Error(`The plan must name one snapshot version for ${name}`);
+    }
+    versions[binding] = matches[0].version;
+  }
+  console.log(JSON.stringify(versions));
+}
+
 function git(args) {
   return execFileSync('git', args, {
     cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000,
     env: { ...process.env, GIT_NO_LAZY_FETCH: '1' }
   });
+}
+
+function gh(args) {
+  return execFileSync('gh', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 60_000 });
+}
+
+function githubApi(path, paginated = false) {
+  const repo = process.env.GITHUB_REPOSITORY;
+  if (!repo) throw new Error('GITHUB_REPOSITORY is required');
+  return JSON.parse(gh(['api', ...(paginated ? ['--paginate', '--slurp'] : []), `repos/${repo}/${path}`]));
+}
+
+function commitBlocker(sha) {
+  if (!COMMIT_SHA.test(sha)) throw new Error('A full commit SHA is required');
+  const head = githubApi('commits/main').sha;
+  if (head !== sha) return `main has moved on from ${sha} to ${head}`;
+  const ci = githubApi(`actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=1`);
+  const conclusion = ci.workflow_runs[0]?.conclusion;
+  if (conclusion !== 'success') return `CI on ${sha} is ${conclusion ?? 'not finished'}`;
+}
+
+function busyReleaseRuns() {
+  return [...new Map(['queued', 'in_progress', 'waiting', 'pending', 'requested'].flatMap((status) =>
+    githubApi(`actions/workflows/release.yml/runs?status=${status}&per_page=100`, true)
+      .flatMap(({ workflow_runs }) => workflow_runs)
+      .map((run) => [run.id, run])
+  )).values()];
+}
+
+function checkCommit(sha) {
+  const blocker = commitBlocker(sha);
+  if (blocker) console.log(`::notice::${blocker}; no canary is built.`);
+  writeOutput({ green: !blocker });
+}
+
+function checkIdle(runId) {
+  const idle = busyReleaseRuns().every(({ id }) => String(id) === runId);
+  if (!idle) console.log('::notice::A release run is in progress, so no canary is built now.');
+  writeOutput({ idle });
+}
+
+function checkPublish(sha, runId) {
+  const blocker = commitBlocker(sha);
+  const later = githubApi('actions/workflows/release.yml/runs?per_page=100').workflow_runs.some(({ id }) => id > Number(runId));
+  const busy = busyReleaseRuns().some(({ id }) => String(id) !== runId);
+  const reason = blocker || (later && 'A later release run exists') || (busy && 'A release run is in progress');
+  if (reason) console.log(`::notice::${reason}; this canary is not published.`);
+  writeOutput({ go: !reason });
+}
+
+function checkNativeContext(sha) {
+  if (process.env.GITHUB_REF !== 'refs/heads/main' || process.env.GITHUB_SHA !== sha ||
+      git(['rev-parse', 'HEAD']).trim() !== sha) {
+    throw new Error('The native canary must build the commit that dispatched this workflow on main');
+  }
+  const blocker = commitBlocker(sha);
+  if (blocker) throw new Error(blocker);
+  const running = busyReleaseRuns();
+  if (!running.length) return;
+  if (running.length === 1) {
+    const [{ id, head_sha: head, head_branch: branch, event }] = running;
+    if (head === sha && branch === 'main' && ['schedule', 'workflow_dispatch'].includes(event)) {
+      const { jobs } = githubApi(`actions/runs/${id}/jobs?per_page=100`);
+      if (jobs.some((job) => job.name === 'Publish the canary' && job.status === 'in_progress' &&
+          job.steps?.some((step) => step.name === 'Dispatch native canaries' && step.status === 'in_progress'))) return id;
+    }
+  }
+  throw new Error('A release run is in progress, so the native canary cannot publish');
+}
+
+function checkNativeVersion(root, version, parent) {
+  const match = SNAPSHOT_VERSION.exec(version);
+  if (!match) throw new Error(`${root.name}: invalid native canary version ${version}`);
+  if (!parent) {
+    if (version.slice(0, -match[1].length) !== root.version) {
+      throw new Error(`${root.name}: ${version} must use the checked-out base version ${root.version}`);
+    }
+    return;
+  }
+  const directory = mkdtempSync(join(tmpdir(), 'native-canary-plan-'));
+  try {
+    gh(['run', 'download', String(parent), '--repo', process.env.GITHUB_REPOSITORY, '--name', 'npm-canary-plan', '--dir', directory]);
+    const matches = plan(directory).filter(({ name }) => name === root.name);
+    if (matches.length !== 1 || matches[0].version !== version) {
+      throw new Error(`${root.name}: ${version} does not match the snapshot from release run ${parent}`);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 function changesetsAt(sha, runGit) {
@@ -232,6 +382,26 @@ function tarball(destination, { name, version }) {
   return join(destination, 'tarballs', `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`);
 }
 
+function packTarballs(destination, set, flags = []) {
+  const directory = join(destination, 'tarballs');
+  mkdirSync(directory, { recursive: true });
+  for (const entry of set) {
+    const [packed] = JSON.parse(npm(['pack', '--json', '--pack-destination', directory, ...flags], { cwd: entry.directory }));
+    if (packed?.name !== entry.name || packed.version !== entry.version) {
+      throw new Error(`npm pack did not produce ${entry.name}@${entry.version}`);
+    }
+    if (entry.binary && !packed.files.some(({ path }) => path === entry.binary)) {
+      throw new Error(`The ${entry.name} tarball is missing ${entry.binary}`);
+    }
+    renameSync(join(directory, packed.filename), tarball(destination, entry));
+    console.log(`Packed ${entry.name}@${entry.version} (${packed.entryCount} files, ${packed.size} bytes)`);
+  }
+}
+
+function isNative({ name }) {
+  return NATIVE_NAMES.has(name);
+}
+
 function pack(destination, sha) {
   const set = plan(destination);
   const members = new Set(set.map(({ name }) => name));
@@ -240,17 +410,17 @@ function pack(destination, sha) {
     const path = join(directory, 'package.json');
     const pinned = pinToCanaries(readJson(path), set);
     if (sha && members.has(pinned.name)) pinned.gitHead = sha;
+    if (pinned.name === AGENTS && members.has(AGENTS)) checkAgentPins(pinned, set);
     writeJson(path, pinned);
   }
-  mkdirSync(join(destination, 'tarballs'), { recursive: true });
-  for (const entry of set) {
-    const [packed] = JSON.parse(npm(['pack', '--json', '--pack-destination', join(destination, 'tarballs')], { cwd: entry.directory }));
-    if (packed?.name !== entry.name || packed.version !== entry.version) {
-      throw new Error(`npm pack did not produce ${entry.name}@${entry.version}`);
-    }
-    renameSync(join(destination, 'tarballs', packed.filename), tarball(destination, entry));
-    console.log(`Packed ${entry.name}@${entry.version} (${packed.entryCount} files, ${packed.size} bytes)`);
-  }
+  packTarballs(destination, set.filter((entry) => !isNative(entry)));
+}
+
+function installTarballs(project, specs) {
+  writeJson(join(project, 'package.json'), { name: 'canary-install-check', private: true, version: '0.0.0' });
+  npm(['install', '--no-audit', '--no-fund', '--ignore-scripts', ...specs], {
+    cwd: project, stdio: ['ignore', 'inherit', 'inherit']
+  });
 }
 
 function installedVersions(directory) {
@@ -270,30 +440,36 @@ function installedVersions(directory) {
   return found;
 }
 
-/** Installs the packed set alone in an empty project and checks what resolved. */
 function verify(destination, sha) {
-  const set = plan(destination);
+  const full = plan(destination);
+  const local = full.filter((entry) => !isNative(entry));
+  checkPublishable(local, sha, (entry) => packedManifest(tarball(destination, entry)), full);
+  const needsNative = nativeDependents(workspaceEntries(), NATIVE_NAMES);
+  const set = local.filter(({ name }) => !needsNative.has(name));
+  if (!set.length) return;
   const project = mkdtempSync(join(tmpdir(), 'canary-install-'));
-  writeJson(join(project, 'package.json'), { name: 'canary-install-check', private: true, version: '0.0.0' });
-  npm(['install', '--no-audit', '--no-fund', '--ignore-scripts', ...set.map((entry) => tarball(destination, entry))], {
-    cwd: project, stdio: ['ignore', 'inherit', 'inherit']
-  });
-  npm(['ls', '--all'], { cwd: project, stdio: ['ignore', 'ignore', 'inherit'] });
-  const versions = new Map(set.map(({ name, version }) => [name, version]));
-  const problems = [];
-  for (const installed of installedVersions(project)) {
-    const expected = versions.get(installed.name);
-    if (installed.nested && expected) problems.push(`${installed.name}@${installed.version} is installed twice`);
-    if (expected && installed.version !== expected) problems.push(`${installed.name} resolved to ${installed.version}, not ${expected}`);
-    if (!expected && installed.version.includes('-')) problems.push(`${installed.name} resolved to the prerelease ${installed.version}`);
-    if (expected && sha && installed.gitHead !== sha) problems.push(`${installed.name} records gitHead ${installed.gitHead}, not ${sha}`);
-    console.log(`  ${installed.name}@${installed.version}${expected ? ' (canary)' : ' (published)'}${installed.nested ? ' nested' : ''}`);
+  try {
+    installTarballs(project, set.map((entry) => tarball(destination, entry)));
+    npm(['ls', '--all'], { cwd: project, stdio: ['ignore', 'ignore', 'inherit'] });
+    const versions = new Map(set.map(({ name, version }) => [name, version]));
+    const installedPackages = installedVersions(project);
+    const problems = [];
+    for (const installed of installedPackages) {
+      const expected = versions.get(installed.name);
+      if (installed.nested && expected) problems.push(`${installed.name}@${installed.version} is installed twice`);
+      if (expected && installed.version !== expected) problems.push(`${installed.name} resolved to ${installed.version}, not ${expected}`);
+      if (!expected && installed.version.includes('-')) problems.push(`${installed.name} resolved to the prerelease ${installed.version}`);
+      if (expected && sha && installed.gitHead !== sha) problems.push(`${installed.name} records gitHead ${installed.gitHead}, not ${sha}`);
+      console.log(`  ${installed.name}@${installed.version}${expected ? ' (canary)' : ' (published)'}${installed.nested ? ' nested' : ''}`);
+    }
+    for (const name of versions.keys()) {
+      if (!installedPackages.some((installed) => installed.name === name && !installed.nested)) problems.push(`${name} is not installed`);
+    }
+    if (problems.length) throw new Error(`The canary set does not install cleanly:\n${problems.join('\n')}`);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
   }
-  for (const name of versions.keys()) {
-    if (!installedVersions(project).some((installed) => installed.name === name)) problems.push(`${name} is not installed`);
-  }
-  if (problems.length) throw new Error(`The canary set does not install cleanly:\n${problems.join('\n')}`);
-  console.log(`The ${set.length} canary tarballs install cleanly on their own.`);
+  console.log(`The ${set.length} canary packages install cleanly.`);
 }
 
 function isStableVersion(version) {
@@ -305,7 +481,7 @@ function packedManifest(path) {
 }
 
 /** Checks that each tarball matches the plan and commit. */
-export function checkPublishable(set, sha, manifestOf) {
+export function checkPublishable(set, sha, manifestOf, full = set) {
   if (!sha) throw new Error('A commit SHA is required to publish a canary');
   const problems = [];
   for (const entry of set) {
@@ -318,6 +494,7 @@ export function checkPublishable(set, sha, manifestOf) {
       problems.push(`the ${entry.name} tarball holds ${manifest.name}@${manifest.version}, not ${entry.name}@${entry.version}`);
     }
     if (manifest.gitHead !== sha) problems.push(`${entry.name} records gitHead ${manifest.gitHead}, not ${sha}`);
+    if (entry.name === AGENTS) checkAgentPins(manifest, full);
   }
   if (problems.length) throw new Error(problems.join('\n'));
 }
@@ -326,12 +503,7 @@ function pause(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-export function publishCanaries(destination, set, sha, { view, upload, readManifest, sleep, now }) {
-  const allowed = new Set(eligibleWorkspaces(workspaceEntries(), nativeNames()).map(({ manifest }) => manifest.name));
-  for (const { name } of set) {
-    if (!allowed.has(name)) throw new Error(`${name} is not in the allowed canary set`);
-  }
-  checkPublishable(set, sha, (entry) => readManifest(tarball(destination, entry)));
+export function publishTarballs(destination, set, { view, upload, sleep, now, beforeUpload }, strictLatest = false) {
   const latest = new Map();
   for (const { name } of set) {
     const version = view(name, 'dist-tags')?.latest;
@@ -339,6 +511,7 @@ export function publishCanaries(destination, set, sha, { view, upload, readManif
     latest.set(name, version);
   }
   const present = new Set(set.filter(({ name, version }) => view(`${name}@${version}`, 'version') === version));
+  beforeUpload?.();
   let uploadProblem;
   for (const entry of set) {
     if (present.has(entry)) {
@@ -354,6 +527,7 @@ export function publishCanaries(destination, set, sha, { view, upload, readManif
     }
   }
   let problems = [];
+  const moved = new Map();
   const deadline = now() + 5 * 60_000;
   for (let attempt = 0; attempt === 0 || now() < deadline; attempt += 1) {
     problems = [];
@@ -372,7 +546,9 @@ export function publishCanaries(destination, set, sha, { view, upload, readManif
         continue;
       }
       const before = latest.get(name);
-      if (!isStableVersion(tags.latest)) {
+      if (strictLatest && tags.latest !== before) {
+        moved.set(name, `${name} latest is ${tags.latest}, was ${before}`);
+      } else if (!isStableVersion(tags.latest)) {
         problems.push(`${name} latest is ${tags.latest}, was ${before}`);
       } else if (tags.latest !== before && attempt === 0) {
         console.log(`${name} latest moved from ${before} to ${tags.latest}, a stable release published meanwhile.`);
@@ -384,28 +560,125 @@ export function publishCanaries(destination, set, sha, { view, upload, readManif
     if (left <= 0) break;
     sleep(Math.min(10_000, left));
   }
+  problems.push(...moved.values());
   if (uploadProblem) problems.unshift(uploadProblem);
   if (problems.length) throw new Error(problems.join('\n'));
   console.log(`Published ${set.length} canaries; latest points at no canary.`);
 }
 
-function publish(destination, sha) {
-  publishCanaries(destination, plan(destination), sha, {
-    view: npmView,
-    upload: (args) => npm(args, { cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'] }),
-    readManifest: packedManifest,
-    sleep: pause,
-    now: Date.now
-  });
+export function publishCanaries(destination, set, sha, options) {
+  const allowed = new Set(eligibleWorkspaces(workspaceEntries(), NATIVE_NAMES).map(({ manifest }) => manifest.name));
+  for (const { name } of set) {
+    if (!allowed.has(name)) throw new Error(`${name} is not in the allowed canary set`);
+  }
+  const local = set.filter((entry) => !isNative(entry));
+  checkPublishable(local, sha, (entry) => options.readManifest(tarball(destination, entry)), set);
+  if (local.some(({ name }) => name === AGENTS)) {
+    for (const { name, version } of set.filter(isNative)) {
+      if (options.view(`${name}@${version}`, 'version') !== version) {
+        throw new Error(`${AGENTS} requires ${name}@${version} to be published first`);
+      }
+    }
+  }
+  publishTarballs(destination, local, options);
 }
 
-const COMMANDS = { prepare, published, pack, verify, publish };
+const registry = {
+  view: npmView,
+  upload: (args) => npm(args, { cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'] }),
+  readManifest: packedManifest,
+  sleep: pause,
+  now: Date.now
+};
+
+function publish(destination, sha) {
+  publishCanaries(destination, plan(destination), sha, registry);
+}
+
+function nativeEntries(binding, version) {
+  const root = NATIVE_ROOTS.get(binding);
+  if (!root) throw new Error(`Unknown native binding: ${binding}`);
+  const directory = join(ROOT, root.directory);
+  const platforms = tarballFolders(directory).slice(1).map((folder) => {
+    const identity = basename(folder);
+    return {
+      name: `${root.name}-${identity}`,
+      directory: folder,
+      version,
+      binary: `betteroffice-${binding}-native.${identity}.node`
+    };
+  });
+  return { root: { ...root, directory, version }, platforms };
+}
+
+function checkPackedNative(destination, root, platforms, sha) {
+  const set = nativePublishOrder(root, platforms);
+  const manifests = new Map(set.map((entry) => [entry.name, packedManifest(tarball(destination, entry))]));
+  checkPublishable(set, sha, ({ name }) => manifests.get(name));
+  checkNativePins(manifests.get(root.name), platforms.map(({ name }) => manifests.get(name)), root.version);
+}
+
+function packNative(destination, sha, binding, version) {
+  const { root, platforms } = nativeEntries(binding, version);
+  const parent = checkNativeContext(sha) ?? null;
+  const manifestPath = join(root.directory, 'package.json');
+  const manifest = readJson(manifestPath);
+  checkNativeVersion(manifest, version, parent);
+  const optionalDependencies = Object.fromEntries(platforms.map(({ name }) => [name, version]));
+  for (const platform of platforms) {
+    const path = join(platform.directory, 'package.json');
+    writeJson(path, { ...readJson(path), version, gitHead: sha });
+  }
+  writeJson(manifestPath, { ...manifest, version, optionalDependencies, gitHead: sha });
+  const loader = join(root.directory, 'index.js');
+  const source = readFileSync(loader, 'utf8');
+  writeFileSync(loader, source.replaceAll(`'${manifest.version}'`, `'${version}'`)
+    .replaceAll(`"${manifest.version}"`, `"${version}"`));
+  packTarballs(destination, nativePublishOrder(root, platforms), ['--ignore-scripts']);
+  checkPackedNative(destination, root, platforms, sha);
+  const host = platforms.find(({ name }) => name === `${root.name}-linux-x64-gnu`);
+  if (!host) throw new Error(`${root.name} is missing the Linux x64 GNU package`);
+  const project = mkdtempSync(join(tmpdir(), 'native-canary-install-'));
+  try {
+    installTarballs(project, [tarball(destination, root), tarball(destination, host)]);
+    execFileSync(process.execPath, ['-e', 'require(process.argv[1]); require(process.argv[2])', root.name, host.name], {
+      cwd: project,
+      env: { ...process.env, NAPI_RS_ENFORCE_VERSION_CHECK: '1' },
+      stdio: 'inherit'
+    });
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+  writeJson(join(destination, PLAN), { parent });
+}
+
+function publishNative(destination, sha, binding, version) {
+  const { root, platforms } = nativeEntries(binding, version);
+  checkPackedNative(destination, root, platforms, sha);
+  publishTarballs(destination, nativePublishOrder(root, platforms), {
+    ...registry,
+    beforeUpload: () => {
+      if ((checkNativeContext(sha) ?? null) !== plan(destination).parent) {
+        throw new Error('The canary release that requested these tarballs is no longer waiting for them');
+      }
+    }
+  }, true);
+}
+
+const COMMANDS = {
+  prepare, published, pack, verify, publish, 'native-versions': nativeVersions,
+  'pack-native': packNative, 'publish-native': publishNative
+};
+const GATES = { 'check-commit': checkCommit, 'check-idle': checkIdle, 'check-publish': checkPublish };
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [command, destination, sha] = process.argv.slice(2);
-  if (!COMMANDS[command] || !destination) {
-    console.error(`usage: node scripts/canary-release.mjs <${Object.keys(COMMANDS).join('|')}> <directory> [sha]`);
+  const [command, first, ...args] = process.argv.slice(2);
+  if (first && Object.hasOwn(GATES, command)) {
+    GATES[command](first, ...args);
+  } else if (first && Object.hasOwn(COMMANDS, command)) {
+    COMMANDS[command](resolve(first), ...args);
+  } else {
+    console.error(`usage: node scripts/canary-release.mjs <${[...Object.keys(COMMANDS), ...Object.keys(GATES)].join('|')}> <arguments>`);
     process.exit(2);
   }
-  COMMANDS[command](resolve(destination), sha);
 }

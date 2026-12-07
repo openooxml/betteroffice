@@ -2,7 +2,7 @@ name: Release
 
 # Pending changesets → open/update a "chore: release" PR (version bumps +
 # CHANGELOGs). No pending changesets → run the gate and publish packages.
-# The schedule and a canary dispatch run only the canary job.
+# The schedule and a canary dispatch run only the canary jobs.
 on:
   push:
     branches: [main]
@@ -616,11 +616,6 @@ jobs:
             "repos/$GH_REPO/actions/workflows/wopi-image.yml/dispatches" \
             -f ref=main -F "inputs[publish]=true" -f "inputs[sha]=$SHA"
 
-  # A daily npm canary of the packages that install without a native package,
-  # built in this job's own checkout of this run's main commit once its CI passed.
-  # Nothing is committed, pushed or tagged, and this job has no OIDC token: only
-  # canary-publish can publish, and it runs nothing but the upload of the tarballs
-  # this job verified. The schedule runs only with CANARY_RELEASE=true.
   canary:
     name: Canary
     if: >-
@@ -631,67 +626,42 @@ jobs:
     timeout-minutes: 120
     outputs:
       publish: ${{ steps.still-idle.outputs.idle }}
+      dry_run: ${{ steps.still-idle.outputs.dry_run }}
     permissions:
       contents: read
       actions: read # read this commit's CI result and any running release
     env:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run != false || inputs.rehearse == true) }}
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+
       # Provenance names this run's commit, so the canary is built from no other,
       # and only while it is main's head: a rerun of an older run builds nothing.
       - name: Check that this commit is main's head and its CI passed
         id: commit
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
-        run: |
-          head=$(gh api "repos/$REPO/commits/main" --jq .sha)
-          conclusion=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&branch=main&event=push&per_page=1" --jq '.workflow_runs[0].conclusion // empty')
-          if [ "$head" != "$SHA" ]; then
-            echo "::notice::main has moved on from $SHA to $head, so no canary is built from it."
-            echo "green=false" >> "$GITHUB_OUTPUT"
-          elif [ "$conclusion" = success ]; then
-            echo "green=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::CI on $SHA is ${conclusion:-not finished}, so no canary is built from it."
-            echo "green=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: node scripts/canary-release.mjs check-commit "$SHA"
 
       - name: Check that no release is running
         id: idle
         if: steps.commit.outputs.green == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
-        run: |
-          running=0
-          for status in queued in_progress waiting pending requested; do
-            count=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?status=$status&per_page=100" --jq "[.workflow_runs[] | select(.id != $RUN_ID)] | length")
-            running=$((running + count))
-          done
-          if [ "$running" != 0 ]; then
-            echo "::notice::A release run is in progress, so no canary is built now."
-            echo "idle=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "idle=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - uses: actions/checkout@v7.0.1
-        if: steps.idle.outputs.idle == 'true'
-        with:
-          persist-credentials: false
+        run: node scripts/canary-release.mjs check-idle "$RUN_ID"
 
       - uses: oven-sh/setup-bun@v2
         if: steps.idle.outputs.idle == 'true'
         with:
           bun-version: "1.4.3"
-
-      - uses: actions/setup-node@v7.1.0
-        if: steps.idle.outputs.idle == 'true'
-        with:
-          node-version: "24"
 
       - name: Install dependencies
         if: steps.idle.outputs.idle == 'true'
@@ -753,35 +723,34 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+      - name: Upload the native version plan
+        if: steps.published.outputs.build == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: npm-canary-plan
+          path: ${{ runner.temp }}/canary/plan.json
+          if-no-files-found: error
+          overwrite: true
+
       - name: Check again that no release is running
         id: still-idle
-        if: steps.published.outputs.fresh == 'true' && env.DRY_RUN != 'true'
+        if: steps.published.outputs.build == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          running=0
-          for status in queued in_progress waiting pending requested; do
-            count=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?status=$status&per_page=100" --jq "[.workflow_runs[] | select(.id != $RUN_ID)] | length")
-            running=$((running + count))
-          done
-          if [ "$running" != 0 ]; then
-            echo "::notice::A release run started meanwhile, so this canary is not published."
-            echo "idle=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "idle=true" >> "$GITHUB_OUTPUT"
-          fi
+          node scripts/canary-release.mjs check-idle "$RUN_ID"
+          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
 
   canary-publish:
     name: Publish the canary
     needs: canary
     if: needs.canary.outputs.publish == 'true' && (github.event_name != 'schedule' || vars.CANARY_RELEASE == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 170
     permissions:
       contents: read
-      actions: read # check again that no release is running
+      actions: write
       id-token: write # OIDC Trusted Publishing and provenance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -805,32 +774,35 @@ jobs:
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
+        run: node scripts/canary-release.mjs check-publish "$SHA" "$RUN_ID"
+
+      - name: Dispatch native canaries
+        id: native
+        if: steps.gate.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          DRY_RUN: ${{ needs.canary.outputs.dry_run }}
+          CHECK_PUBLISHER_FILES: scripts/check-publisher-files.sh
         run: |
-          head=$(gh api "repos/$REPO/commits/main" --jq .sha)
-          running=0
-          for status in queued in_progress waiting pending requested; do
-            count=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?status=$status&per_page=100" --jq "[.workflow_runs[] | select(.id != $RUN_ID)] | length")
-            running=$((running + count))
-          done
-          later=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?per_page=100" --jq "[.workflow_runs[] | select(.id > $RUN_ID)] | length")
-          if [ "$head" != "$SHA" ]; then
-            echo "::notice::main has moved on from $SHA to $head, so this canary is not published."
-            echo "go=false" >> "$GITHUB_OUTPUT"
-          elif [ "$later" != 0 ]; then
-            echo "::notice::A later release run exists, so this canary is not published."
-            echo "go=false" >> "$GITHUB_OUTPUT"
-          elif [ "$running" != 0 ]; then
-            echo "::notice::A release run is in progress, so this canary is not published."
-            echo "go=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "go=true" >> "$GITHUB_OUTPUT"
-          fi
+          CANARY_VERSIONS=$(node scripts/canary-release.mjs native-versions "$RUNNER_TEMP/canary")
+          export CANARY_VERSIONS
+          bash scripts/dispatch-publishers.sh publish-native.yml 125 '@betteroffice/%s-native' docx xlsx pptx
+
+      - name: Check again after the native canaries
+        id: final-gate
+        if: steps.native.outcome == 'success' && needs.canary.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: node scripts/canary-release.mjs check-publish "$SHA" "$RUN_ID"
 
       - name: Publish the canary
-        if: steps.gate.outputs.go == 'true'
+        if: steps.native.outcome == 'success' && steps.final-gate.outputs.go == 'true' && needs.canary.outputs.dry_run != 'true'
         env:
           NPM_CONFIG_PROVENANCE: "true"
           SHA: ${{ github.sha }}
