@@ -300,7 +300,7 @@ test('publishes only validated aggregate and compact data and clears stale outpu
       expect(output).not.toMatch(/CANARY-SECRET|"documents"|"extra"|"published"/);
     expect(renderLargeSet(JSON.parse(deployed))).toContain(`DOCX · ${aggregate.formats.docx.samples.toLocaleString('en-US')} documents`);
 
-    for (const invalid of ['{', JSON.stringify({ ...aggregate, formats: { docx: aggregate.formats.docx } } })]) {
+    for (const invalid of ['{', JSON.stringify({ ...aggregate, formats: { docx: aggregate.formats.docx } })]) {
       await writeFile(target, deployed);
       await writeFile(numberedTarget, deployedNumbered);
       await writeFile(source, invalid);
