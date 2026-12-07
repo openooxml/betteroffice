@@ -1293,11 +1293,29 @@ impl EditingDoc {
 
     /// Invalidates every version handed out so far. `entropy` is mixed into the new nonce.
     pub(crate) fn rotate_version(&self, entropy: u64) {
+        #[cfg(all(
+            target_family = "wasm",
+            target_os = "unknown",
+            not(all(feature = "wasm", target_arch = "wasm32"))
+        ))]
+        let entropy = self.bare_wasm_version_entropy(entropy);
         self.save_story_states.lock().unwrap().clear();
         self.version_nonce.store(
             batch::mint_nonce(self.client_id, entropy),
             Ordering::Relaxed,
         );
+    }
+
+    #[cfg(any(
+        test,
+        all(
+            target_family = "wasm",
+            target_os = "unknown",
+            not(all(feature = "wasm", target_arch = "wasm32"))
+        )
+    ))]
+    fn bare_wasm_version_entropy(&self, entropy: u64) -> u64 {
+        batch::splitmix64(entropy ^ batch::splitmix64(self.opening_package_hash()))
     }
 
     /// Retains the opened package's style and structure context and rotates the version.

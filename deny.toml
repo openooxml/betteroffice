@@ -29,8 +29,6 @@ ignore = [
   { id = "RUSTSEC-2026-0192", reason = "unmaintained ttf-parser, transitive via rustybuzz; migration tracked to fontations" },
   { id = "RUSTSEC-2026-0206", reason = "rustybuzz declared unmaintained; migration to harfrust tracked with the fontations move" },
   { id = "RUSTSEC-2026-0215", reason = "unmaintained smallstr, transitive via yrs" },
-  { id = "RUSTSEC-2026-0649", reason = "serde_json RawValue: the raw_value feature is not enabled in any workspace; CI fails if it is" },
-  { id = "RUSTSEC-2026-0650", reason = "serde_json RawValue: the raw_value feature is not enabled in any workspace; CI fails if it is" },
 ]
 
 [bans]
