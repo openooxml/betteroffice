@@ -21,6 +21,15 @@ use ooxml_drawingml::GeometryPathCommand;
 use ooxml_text::PathCmd;
 use tiny_skia::{Color, ColorU8, Path, PathBuilder, Pixmap};
 
+const MAX_SURFACE_DIM: u32 = 16_384;
+const MAX_SURFACE_PIXELS: u64 = 16_777_216;
+
+fn surface_fits(width: u32, height: u32) -> bool {
+    width <= MAX_SURFACE_DIM
+        && height <= MAX_SURFACE_DIM
+        && u64::from(width) * u64::from(height) <= MAX_SURFACE_PIXELS
+}
+
 /// Encodes a premultiplied pixmap as RGBA PNG.
 pub fn encode_png(pixmap: Pixmap, width: u32, height: u32) -> Result<Vec<u8>, String> {
     let pixels = pixmap.take_demultiplied();
@@ -39,23 +48,21 @@ pub fn encode_png(pixmap: Pixmap, width: u32, height: u32) -> Result<Vec<u8>, St
 }
 
 /// The pixel extent of a PNG, read from its header.
-pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    let header = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?.get(8..16)?;
-    let word = |at: usize| {
-        u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
-    };
-    Some((word(0), word(4)))
+pub(crate) fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let header = bytes
+        .strip_prefix(PNG_SIGNATURE)?
+        .strip_prefix(b"\0\0\0\x0dIHDR")?
+        .get(..17)?;
+    let width = u32::from_be_bytes(header[..4].try_into().ok()?);
+    let height = u32::from_be_bytes(header[4..8].try_into().ok()?);
+    (width > 0 && height > 0).then_some((width, height))
 }
 
 /// The `width` x `height` pixels of an RGBA PNG at (`x`, `y`), re-encoded as [`encode_png`] does.
 pub fn crop_png(bytes: &[u8], x: u32, y: u32, width: u32, height: u32) -> Result<Vec<u8>, String> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
-        .read_info()
-        .map_err(|error| error.to_string())?;
-    let (full_width, full_height) = (reader.info().width, reader.info().height);
-    let (color, depth) = reader.output_color_type();
-    if color != png::ColorType::Rgba || depth != png::BitDepth::Eight {
-        return Err("crop needs an 8-bit RGBA PNG".to_owned());
+    let (full_width, full_height) = png_size(bytes).ok_or("invalid PNG header")?;
+    if !surface_fits(full_width, full_height) {
+        return Err("source image exceeds the crop size limits".to_owned());
     }
     let fits = |origin: u32, extent: u32, limit: u32| {
         extent > 0 && origin.checked_add(extent).is_some_and(|end| end <= limit)
@@ -63,11 +70,21 @@ pub fn crop_png(bytes: &[u8], x: u32, y: u32, width: u32, height: u32) -> Result
     if !fits(x, width, full_width) || !fits(y, height, full_height) {
         return Err("crop rectangle lies outside the image".to_owned());
     }
-    let mut pixels = vec![0; reader.output_buffer_size().ok_or("image is too large")?];
+    let limits = png::Limits {
+        bytes: MAX_SURFACE_PIXELS as usize * 4,
+    };
+    let mut reader = png::Decoder::new_with_limits(std::io::Cursor::new(bytes), limits)
+        .read_info()
+        .map_err(|error| error.to_string())?;
+    let (color, depth) = reader.output_color_type();
+    if color != png::ColorType::Rgba || depth != png::BitDepth::Eight {
+        return Err("crop needs an 8-bit RGBA PNG".to_owned());
+    }
+    let row = full_width as usize * 4;
+    let mut pixels = vec![0; row * full_height as usize];
     reader
         .next_frame(&mut pixels)
         .map_err(|error| error.to_string())?;
-    let row = full_width as usize * 4;
     let mut cropped = Vec::with_capacity(width as usize * height as usize * 4);
     for line in y..y + height {
         let start = line as usize * row + x as usize * 4;

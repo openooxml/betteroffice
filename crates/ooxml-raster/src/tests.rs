@@ -21,6 +21,72 @@ fn png_rejects_invalid_dimensions() {
 }
 
 #[test]
+fn png_size_requires_a_complete_ihdr() {
+    let png = encode_png(Pixmap::new(2, 1).unwrap(), 2, 1).unwrap();
+    assert_eq!(png_size(&png), Some((2, 1)));
+    assert_eq!(png_size(&png[..24]), None);
+    let mut header = png[..33].to_vec();
+    header[12..16].copy_from_slice(b"IDAT");
+    assert_eq!(png_size(&header), None);
+    header[12..16].copy_from_slice(b"IHDR");
+    header[11] = 12;
+    assert_eq!(png_size(&header), None);
+}
+
+#[test]
+fn crop_rejects_rectangles_outside_the_image() {
+    let png = encode_png(Pixmap::new(2, 1).unwrap(), 2, 1).unwrap();
+    for (x, y, width, height) in [
+        (1, 0, 2, 1),
+        (0, 1, 1, 1),
+        (u32::MAX, 0, 1, 1),
+        (0, 0, 0, 1),
+    ] {
+        assert!(crop_png(&png, x, y, width, height).is_err());
+    }
+}
+
+#[test]
+fn crop_rejects_non_rgba_pngs() {
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, 1, 1);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&[0; 3])
+        .unwrap();
+    assert!(crop_png(&png, 0, 0, 1, 1).is_err());
+}
+
+#[test]
+fn crop_rejects_malformed_and_oversized_headers_before_decoding() {
+    let png = encode_png(Pixmap::new(1, 1).unwrap(), 1, 1).unwrap();
+    let mut malformed = png[..33].to_vec();
+    malformed[12..16].copy_from_slice(b"IDAT");
+    assert_eq!(
+        crop_png(&malformed, 0, 0, 1, 1),
+        Err("invalid PNG header".to_owned())
+    );
+
+    let width = 16_385;
+    let png = encode_png(Pixmap::new(width, 1).unwrap(), width, 1).unwrap();
+    assert_eq!(
+        crop_png(&png, 0, 0, 1, 1),
+        Err("source image exceeds the crop size limits".to_owned())
+    );
+
+    let mut oversized = Vec::new();
+    let mut encoder = png::Encoder::new(&mut oversized, 4097, 4096);
+    encoder.set_color(png::ColorType::Rgba);
+    drop(encoder.write_header().unwrap());
+    assert_eq!(
+        crop_png(&oversized, 0, 0, 1, 1),
+        Err("source image exceeds the crop size limits".to_owned())
+    );
+}
+
+#[test]
 fn hex_preserves_short_and_alpha_forms() {
     for (hex, rgba) in [
         ("abc", [170, 187, 204, 255]),
