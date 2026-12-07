@@ -5539,7 +5539,11 @@ fn range_png_rejects_stored_row_heights_over_the_dimension_limit() {
             <sheetFormatPr defaultRowHeight="20"/><sheetData>"#,
     );
     for row in 1..=800 {
-        write!(xml, r#"<row r="{row}" ht="20"><c r="A{row}"><v>1</v></c></row>"#).unwrap();
+        write!(
+            xml,
+            r#"<row r="{row}" ht="20"><c r="A{row}"><v>1</v></c></row>"#
+        )
+        .unwrap();
     }
     xml.push_str("</sheetData></worksheet>");
     set_test_part(&mut parts, "xl/worksheets/sheet1.xml", xml.into_bytes());
