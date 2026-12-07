@@ -129,7 +129,11 @@ impl Workbook {
     /// Renders the anchor and as much of the requested margin as fits.
     pub fn render_around(&self, request: &RenderAround) -> Result<RenderedArea> {
         let Anchor { sheet, range } = request.anchor;
-        self.sheet(sheet)?;
+        if self.sheet(sheet)?.freeze_pane.is_some() {
+            return Err(Error::InvalidOperation(
+                "render_around does not support sheets with frozen panes".to_owned(),
+            ));
+        }
         if !request.scale.is_finite() || request.scale <= 0.0 {
             return Err(Error::InvalidScale(request.scale));
         }
@@ -194,7 +198,7 @@ impl Workbook {
             width,
             height,
         };
-        let rendered = self.render_unpinned_sheet(sheet, &bounds, &geometry, scale)?;
+        let rendered = self.render_crop_viewport(sheet, &bounds, &geometry, scale)?;
         Ok(RenderedArea {
             png: rendered.bytes,
             page: Some(sheet.0),

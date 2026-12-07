@@ -4325,7 +4325,7 @@ impl Workbook {
     }
 
     #[cfg(feature = "raster")]
-    pub(crate) fn render_unpinned_sheet(
+    pub(crate) fn render_crop_viewport(
         &self,
         sheet: SheetId,
         viewport: &Viewport,
@@ -4337,112 +4337,28 @@ impl Workbook {
         let width = ((viewport.width * scale).ceil() as u32).max(1);
         let height = ((viewport.height * scale).ceil() as u32).max(1);
         validate_render_size(width, height)?;
-        validate_display_region_with_pane(sheet_ref, geometry, viewport, None)?;
-        let crop_model = sheet_ref.freeze_pane.map(|_| {
-            let (rows, cols) = geometry.viewport_range(viewport);
-            self.unpinned_crop_model(sheet, sheet_ref, rows, cols)
-        });
-        let display_list = self.range_display_list(
+        validate_display_region(sheet_ref, geometry, viewport)?;
+        let display_list = build_display_list_with_geometry_and_formats(
+            &self.model,
             sheet,
             viewport,
+            &[],
             geometry,
-            scale,
-            crop_model.as_ref().unwrap_or(&self.model),
+            None,
+            &self.sheet_pictures(sheet),
+            self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
+            |chart| self.resolve_chart_space(&sheet_ref.name, chart),
+            |rows, cols| {
+                self.conditional_effects(sheet, rows, cols, Budget::Complete)
+                    .0
+            },
         )?;
+        let display_list = if scale == 1.0 {
+            display_list
+        } else {
+            scaled(display_list, scale)
+        };
         self.rasterize_display_list(&display_list, width, height, None, Default::default())
-    }
-
-    #[cfg(feature = "raster")]
-    fn unpinned_crop_model(
-        &self,
-        sheet: SheetId,
-        source: &Sheet,
-        rows: Range<u32>,
-        cols: Range<u32>,
-    ) -> WorkbookModel {
-        let mut unpinned = Sheet::new(source.name.clone());
-        unpinned.format = source.format;
-        unpinned.col_widths = source.col_widths.clone();
-        unpinned.col_styles = source.col_styles.clone();
-        unpinned.charts = source.charts.clone();
-        if !rows.is_empty() && !cols.is_empty() {
-            let top = rows.start.saturating_sub(1);
-            let left = cols.start.saturating_sub(1);
-            let cells = CellRange::new(
-                CellRef::new(top, left),
-                CellRef::new(rows.end - 1, cols.end - 1),
-            );
-            unpinned.row_heights.extend(
-                source
-                    .row_heights
-                    .range(top..rows.end)
-                    .map(|(&row, &height)| (row, height)),
-            );
-            unpinned.row_styles.extend(
-                source
-                    .row_styles
-                    .range(top..rows.end)
-                    .map(|(&row, &style)| (row, style)),
-            );
-            unpinned.hyperlinks = source
-                .hyperlinks
-                .iter()
-                .filter(|link| link.range.overlaps(&cells))
-                .cloned()
-                .collect();
-            for (at, cell) in source.cells_in_range(cells) {
-                unpinned.set_cell(at, cell.clone());
-            }
-            for merge in source.merges.iter().filter(|merge| merge.overlaps(&cells)) {
-                let at = merge.start;
-                if !cells.contains(at) {
-                    if let Some(cell) = source.cell(at) {
-                        unpinned.set_cell(at, cell.clone());
-                    }
-                    if let Some(&height) = source.row_heights.get(&at.row) {
-                        unpinned.row_heights.insert(at.row, height);
-                    }
-                    if let Some(&style) = source.row_styles.get(&at.row) {
-                        unpinned.row_styles.insert(at.row, style);
-                    }
-                    if unpinned.row_hidden(at.row) && !source.row_hidden(at.row) {
-                        unpinned.row_heights.insert(at.row, 1.0);
-                    }
-                }
-                unpinned.merges.push(*merge);
-            }
-            if source.format.zero_height {
-                let mut next = rows.start;
-                for (first, last) in source
-                    .hidden_row_spans(rows.start..=rows.end - 1)
-                    .chain(std::iter::once((rows.end, rows.end)))
-                {
-                    for row in next..first {
-                        if unpinned.row_hidden(row) {
-                            // The borrowed geometry has the height of rows populated offscreen.
-                            unpinned.row_heights.insert(row, 1.0);
-                        }
-                    }
-                    next = last + 1;
-                }
-            }
-        }
-        let mut sheets = Vec::new();
-        sheets.resize_with(sheet.0 as usize, || Sheet::new(""));
-        sheets.push(unpinned);
-        WorkbookModel {
-            sheets,
-            date_system: self.model.date_system,
-            styles: self.model.styles.clone(),
-            tables: self
-                .model
-                .tables
-                .iter()
-                .filter(|table| table.sheet == sheet)
-                .cloned()
-                .collect(),
-            ..Default::default()
-        }
     }
 
     /// [`Self::render_sheet`], with `faces` as in [`Self::render_png_with_faces`].
@@ -4472,40 +4388,28 @@ impl Workbook {
         }
         let geometry = self.sheet_geometry(sheet)?;
         let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options)?;
-        let display_list =
-            self.range_display_list(sheet, &viewport, &geometry, options.scale, &self.model)?;
-        Ok((display_list, width, height))
-    }
-
-    fn range_display_list(
-        &self,
-        sheet: SheetId,
-        viewport: &Viewport,
-        geometry: &GridGeometry,
-        scale: f32,
-        model: &WorkbookModel,
-    ) -> Result<DisplayList> {
-        let owner = &self.sheet(sheet)?.name;
+        let owner = sheet_ref.name.clone();
         let display_list = build_display_list_with_geometry_and_formats(
-            model,
+            &self.model,
             sheet,
-            viewport,
+            &viewport,
             &[],
-            geometry,
+            &geometry,
             None,
             &self.sheet_pictures(sheet),
             self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
-            |chart| self.resolve_chart_space(owner, chart),
+            |chart| self.resolve_chart_space(&owner, chart),
             |rows, cols| {
                 self.conditional_effects(sheet, rows, cols, Budget::Complete)
                     .0
             },
         )?;
-        Ok(if scale == 1.0 {
+        let display_list = if options.scale == 1.0 {
             display_list
         } else {
-            scaled(display_list, scale)
-        })
+            scaled(display_list, options.scale)
+        };
+        Ok((display_list, width, height))
     }
 
     pub fn format_address(&self, address: CellAddress) -> String {
@@ -8285,18 +8189,11 @@ fn validate_display_region(
     geometry: &GridGeometry,
     viewport: &Viewport,
 ) -> Result<()> {
-    validate_display_region_with_pane(sheet, geometry, viewport, sheet.freeze_pane)
-}
-
-fn validate_display_region_with_pane(
-    sheet: &Sheet,
-    geometry: &GridGeometry,
-    viewport: &Viewport,
-    freeze_pane: Option<FreezePane>,
-) -> Result<()> {
     validate_viewport(viewport)?;
     let (rows, columns) = geometry.viewport_range(viewport);
-    let (frozen_rows, frozen_cols) = freeze_pane.map_or((0, 0), |pane| (pane.rows, pane.cols));
+    let (frozen_rows, frozen_cols) = sheet
+        .freeze_pane
+        .map_or((0, 0), |pane| (pane.rows, pane.cols));
     let row_count =
         visible_count(rows, |rows| sheet.hidden_row_spans(rows))
             .saturating_add(visible_count(0..frozen_rows, |rows| {

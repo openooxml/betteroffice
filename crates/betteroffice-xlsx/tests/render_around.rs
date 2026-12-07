@@ -1,35 +1,12 @@
 #![cfg(feature = "raster")]
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell as Counter;
-
 use betteroffice_xlsx::{
-    Anchor, Cell, CellRange, CellRef, CellValue, Error, FreezePane, Margin, RenderAround,
-    RenderOptions, RenderedArea, Sheet, SheetId, Workbook, WorkbookModel,
+    Anchor, CellRange, CellRef, Error, FreezePane, Margin, RenderAround, RenderOptions, RenderedArea,
+    Sheet, SheetId, Workbook, WorkbookModel,
 };
 use xlsx_render::geometry::{geometry_prefix_counters, reset_geometry_counters};
 
 const SHOWCASE: &[u8] = include_bytes!("../../../apps/demo/public/showcase.xlsx");
-
-thread_local! {
-    static ALLOCATED_BYTES: Counter<usize> = const { Counter::new(0) };
-}
-
-struct CountAllocatedBytes;
-
-unsafe impl GlobalAlloc for CountAllocatedBytes {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = ALLOCATED_BYTES.try_with(|bytes| bytes.set(bytes.get() + layout.size()));
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) };
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: CountAllocatedBytes = CountAllocatedBytes;
 
 fn at(row: u32, col: u32) -> CellRef {
     CellRef {
@@ -230,80 +207,16 @@ fn a_height_cap_scales_down_an_anchor_taller_than_the_crop() {
 }
 
 #[test]
-fn frozen_panes_paint_the_requested_cells_in_sheet_coordinates() {
+fn render_around_refuses_sheets_with_frozen_panes() {
     let mut sheet = Sheet::new("Data");
-    sheet.format.default_row_height_pt = Some(15.0);
-    sheet.format.custom_height = true;
-    for (at, value) in [(at(0, 0), 11.0), (at(1, 1), 22.0)] {
-        sheet.set_cell(
-            at,
-            Cell {
-                value: CellValue::Number { value },
-                ..Default::default()
-            },
-        );
-    }
-    let expected_workbook = workbook_with_sheet(sheet.clone());
     sheet.freeze_pane = Some(FreezePane::new(1, 1, at(1, 1)));
     let workbook = workbook_with_sheet(sheet);
-    for a1 in ["B2", "A2:B2", "A1:B2"] {
-        let range = CellRange::parse_a1(a1).unwrap();
-        let request = request(range, Margin::default());
-        let options = RenderOptions {
-            range: Some(range),
-            scale: request.scale,
-            ..Default::default()
-        };
-        let pinned = workbook.render_sheet(SheetId(0), &options).unwrap();
-        let area = workbook.render_around(&request).unwrap();
-        let expected = expected_workbook
-            .render_sheet(SheetId(0), &options)
-            .unwrap();
-        assert_eq!(area.png, expected.bytes, "{a1}");
-        assert_eq!(workbook.render_sheet(SheetId(0), &options).unwrap(), pinned);
-        assert_contains_anchor(&area, range);
-    }
-}
-
-#[test]
-fn a_frozen_pane_crop_does_not_copy_offscreen_cell_values() {
-    let mut sheet = Sheet::new("Data");
-    sheet.format.default_row_height_pt = Some(15.0);
-    sheet.format.custom_height = true;
-    sheet.format.zero_height = true;
-    sheet.row_heights.insert(2, 15.0);
-    sheet.set_cell(
-        at(1, 10),
-        Cell {
-            value: CellValue::Number { value: 1.0 },
-            ..Default::default()
-        },
-    );
-    for row in 100..356 {
-        sheet.set_cell(
-            at(row, 1),
-            Cell {
-                value: CellValue::Text {
-                    value: "x".repeat(16_384),
-                },
-                ..Default::default()
-            },
-        );
-    }
     let range = CellRange::parse_a1("B2").unwrap();
-    let request = request(range, Margin::default());
-    let expected = workbook_with_sheet(sheet.clone())
-        .render_around(&request)
-        .unwrap();
-    sheet.freeze_pane = Some(FreezePane::new(1, 1, at(1, 1)));
-    let workbook = workbook_with_sheet(sheet);
-    workbook.render_around(&request).unwrap();
-
-    ALLOCATED_BYTES.set(0);
-    let area = workbook.render_around(&request).unwrap();
-    let allocated = ALLOCATED_BYTES.get();
-    assert_eq!(area.png, expected.png);
-    assert!(allocated < 1_048_576, "{allocated} bytes allocated");
+    assert!(matches!(
+        workbook.render_around(&request(range, Margin::default())),
+        Err(Error::InvalidOperation(message))
+            if message == "render_around does not support sheets with frozen panes"
+    ));
 }
 
 #[test]
