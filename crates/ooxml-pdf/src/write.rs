@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fmt;
 
 use crate::page::{Document, Font, FontId, ImageId};
@@ -12,7 +13,9 @@ mod validate;
 pub struct WriteOptions {
     /// The optional maximum PDF output size in bytes.
     pub max_bytes: Option<u64>,
-    /// The optional maximum writer memory use in bytes.
+    /// The optional budget in bytes for the PDF output buffer so far, the current page's
+    /// uncompressed streams (including nested groups), their compressed copies, and metadata
+    /// strings.
     pub max_memory: Option<u64>,
 }
 
@@ -32,8 +35,51 @@ impl WriteOptions {
 
 /// Serializes a document to PDF.
 pub fn write(doc: &Document, opts: &WriteOptions) -> Result<PdfOutput, PdfError> {
-    validate::document(doc)?;
-    document::serialize(doc, opts)
+    let creation_date = validate::document(doc)?;
+    document::serialize(doc, opts, creation_date)
+}
+
+fn canonical_number(value: f32) -> f32 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
+struct MemoryBudget {
+    retained: Cell<u64>,
+    limit: Option<u64>,
+}
+
+impl MemoryBudget {
+    fn new(limit: Option<u64>) -> Self {
+        Self {
+            retained: Cell::new(0),
+            limit,
+        }
+    }
+
+    fn check(&self, additional: u64) -> Result<u64, PdfError> {
+        let total = self.retained.get().saturating_add(additional);
+        if let Some(limit) = self.limit
+            && total > limit
+        {
+            return Err(PdfError::MemoryBudgetExceeded { limit });
+        }
+        Ok(total)
+    }
+
+    fn charge(&self, additional: u64) -> Result<(), PdfError> {
+        self.retained.set(self.check(additional)?);
+        Ok(())
+    }
+
+    fn release(&self, bytes: u64) {
+        self.retained.set(self.retained.get() - bytes);
+    }
+
+    fn exceeded(&self) -> PdfError {
+        PdfError::MemoryBudgetExceeded {
+            limit: self.limit.expect("the memory budget rejected a write"),
+        }
+    }
 }
 
 /// The bytes and warnings from a successful PDF write.
@@ -46,7 +92,7 @@ pub struct PdfOutput {
 }
 
 /// A recoverable issue encountered while writing a PDF.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Warning {
     /// The affected page index, when the issue is page-specific.
     pub page: Option<u32>,
@@ -56,7 +102,7 @@ pub struct Warning {
 
 /// A recoverable condition reported by the writer.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WarningKind {
     /// The font collection index was ignored.
     FontCollectionIndexIgnored {
@@ -93,7 +139,7 @@ pub enum WarningKind {
 
 /// An error that prevents writing a PDF.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PdfError {
     /// The PDF exceeded the configured output size limit.
     MaxBytesExceeded {

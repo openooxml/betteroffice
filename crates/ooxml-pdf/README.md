@@ -7,4 +7,6 @@ Coordinates are in PDF points, with the origin at the top left and y increasing 
 Documents register shared fonts and images once and reference them by ID.
 Pages carry paths, glyph runs, images, and links.
 
-The writer is a stub, and no BetterOffice engine depends on this crate yet.
+The writer produces deterministic PDFs with filled and stroked paths, clipping, transforms,
+solid colors with alpha, and transparency groups. It supports budgets for output size and
+writer memory. Text, images, links, and gradients will follow.

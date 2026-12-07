@@ -1,17 +1,44 @@
-use std::io::Write;
+use std::io::{self, Write};
 
 use flate2::{Compression, write::ZlibEncoder};
-use pdf_writer::{Dict, Filter, Finish, Name, Pdf, Rect, Ref, TextStr};
+use pdf_writer::{Date, Dict, Filter, Finish, Name, Pdf, Rect, Ref, TextStr};
 
 use crate::hash::DocumentId;
 use crate::page::{Document, Metadata};
 
 use super::content::{self, Resource, Stream};
-use super::{PdfError, PdfOutput, Warning, WarningKind, WriteOptions};
+use super::{
+    MemoryBudget, PdfError, PdfOutput, Warning, WarningKind, WriteOptions, canonical_number,
+};
+
+const XREF_ENTRY_BYTES: u64 = 20;
 
 /// Writes the validated pages, metadata, and trailer.
-pub(super) fn serialize(doc: &Document, opts: &WriteOptions) -> Result<PdfOutput, PdfError> {
+pub(super) fn serialize(
+    doc: &Document,
+    opts: &WriteOptions,
+    creation_date: Option<Date>,
+) -> Result<PdfOutput, PdfError> {
+    let budget = MemoryBudget::new(opts.max_memory);
+    if let Some(metadata) = &doc.metadata {
+        for value in info_strings(metadata)
+            .into_iter()
+            .map(|(_, value)| value)
+            .chain([metadata.creation_date.as_deref()])
+            .flatten()
+        {
+            budget.charge(value.len() as u64)?;
+        }
+    }
+
     let mut pdf = Pdf::new();
+    let mut accounted_output = 0;
+    let mut check_output = |size: usize| -> Result<(), PdfError> {
+        check_size(size, opts.max_bytes)?;
+        budget.charge((size - accounted_output) as u64)?;
+        accounted_output = size;
+        Ok(())
+    };
     let catalog = Ref::new(1);
     let tree = Ref::new(2);
     let mut next = 3i32;
@@ -22,9 +49,12 @@ pub(super) fn serialize(doc: &Document, opts: &WriteOptions) -> Result<PdfOutput
         warnings.push(unsupported(None));
     }
     pdf.catalog(catalog).pages(tree);
+    check_output(pdf.as_bytes().len())?;
 
     for (index, page) in doc.pages.iter().enumerate() {
-        let content = content::render(page, opts.max_memory)?;
+        let before_page = budget.retained.get();
+        let content = content::render(page, &budget)?;
+        let uncompressed_size = budget.retained.get() - before_page;
         let id = Ref::new(next);
         let stream_id = Ref::new(next.checked_add(1).ok_or_else(too_many_objects)?);
         let first_resource = next.checked_add(2).ok_or_else(too_many_objects)?;
@@ -38,7 +68,8 @@ pub(super) fn serialize(doc: &Document, opts: &WriteOptions) -> Result<PdfOutput
             warnings.push(unsupported(Some(index as u32)));
         }
 
-        let bounds = Rect::new(0.0, 0.0, page.width, page.height);
+        let [width, height] = [page.width, page.height].map(canonical_number);
+        let bounds = Rect::new(0.0, 0.0, width, height);
         let mut writer = pdf.page(id);
         writer.parent(tree).media_box(bounds).contents(stream_id);
         if !content.resources.is_empty() {
@@ -51,52 +82,70 @@ pub(super) fn serialize(doc: &Document, opts: &WriteOptions) -> Result<PdfOutput
             first_resource,
         );
         writer.finish();
+        check_output(pdf.as_bytes().len())?;
 
-        digest.update(&page.width.to_le_bytes());
-        digest.update(&page.height.to_le_bytes());
+        digest.update(&width.to_le_bytes());
+        digest.update(&height.to_le_bytes());
         digest.update(content.stream.text.as_bytes());
-        let compressed = deflate(content.stream.text.as_bytes());
-        pdf.stream(stream_id, &compressed)
+        let compressed = deflate(content.stream.text.as_bytes(), &budget)?;
+        budget.check(compressed.bytes.len() as u64)?;
+        pdf.stream(stream_id, &compressed.bytes)
             .filter(Filter::FlateDecode);
+        check_output(pdf.as_bytes().len())?;
+        drop(compressed);
 
         for (index, resource) in content.resources.iter().enumerate() {
             let id = resource_id(first_resource, index);
             match resource {
-                Resource::Alpha { stroke, value } => {
+                Resource::Alpha { fill, stroke } => {
                     let start = pdf.as_bytes().len();
                     let mut state = pdf.ext_graphics(id);
-                    if *stroke {
-                        state.stroking_alpha(*value);
-                    } else {
-                        state.non_stroking_alpha(*value);
+                    if let Some(value) = fill {
+                        state.non_stroking_alpha(canonical_number(*value));
+                    }
+                    if let Some(value) = stroke {
+                        state.stroking_alpha(canonical_number(*value));
                     }
                     state.finish();
+                    check_output(pdf.as_bytes().len())?;
                     digest.update(&pdf.as_bytes()[start..]);
                 }
-                Resource::Form(stream) => {
+                Resource::Form { stream, bbox } => {
                     digest.update(stream.text.as_bytes());
-                    let compressed = deflate(stream.text.as_bytes());
-                    let mut form = pdf.stream(id, &compressed);
+                    let compressed = deflate(stream.text.as_bytes(), &budget)?;
+                    budget.check(compressed.bytes.len() as u64)?;
+                    let mut form = pdf.stream(id, &compressed.bytes);
                     form.filter(Filter::FlateDecode);
                     form.pair(Name(b"Type"), Name(b"XObject"));
                     form.pair(Name(b"Subtype"), Name(b"Form"));
-                    form.pair(Name(b"BBox"), bounds);
+                    let [left, bottom, right, top] = bbox.map(canonical_number);
+                    form.pair(Name(b"BBox"), Rect::new(left, bottom, right, top));
                     transparency_group(&mut form, true);
                     write_resources(&mut form, stream, &content.resources, first_resource);
+                    drop(form);
+                    check_output(pdf.as_bytes().len())?;
                 }
             }
         }
-        check_size(pdf.as_bytes().len(), opts.max_bytes)?;
+        drop(content);
+        budget.release(uncompressed_size);
     }
 
     pdf.pages(tree).count(kids.len() as i32).kids(kids);
+    check_output(pdf.as_bytes().len())?;
     if let Some(metadata) = &doc.metadata {
-        write_info(&mut pdf, Ref::new(next), metadata);
+        let info_id = next;
+        next = next.checked_add(1).ok_or_else(too_many_objects)?;
+        let start = pdf.as_bytes().len();
+        write_info(&mut pdf, Ref::new(info_id), metadata, creation_date);
+        check_output(pdf.as_bytes().len())?;
+        digest.update(&pdf.as_bytes()[start..]);
     }
     let id = digest.finish();
     pdf.set_file_id((id.to_vec(), id.to_vec()));
+    budget.check(next as u64 * XREF_ENTRY_BYTES)?;
     let bytes = pdf.finish();
-    check_size(bytes.len(), opts.max_bytes)?;
+    check_output(bytes.len())?;
     Ok(PdfOutput { bytes, warnings })
 }
 
@@ -139,7 +188,7 @@ fn write_resources(dict: &mut Dict<'_>, stream: &Stream, resources: &[Resource],
             .resources
             .iter()
             .copied()
-            .filter(|&index| matches!(resources[index], Resource::Form(_)) == forms)
+            .filter(|&index| matches!(resources[index], Resource::Form { .. }) == forms)
             .peekable();
         if entries.peek().is_some() {
             let mut category = dictionary.insert(key).dict();
@@ -151,10 +200,41 @@ fn write_resources(dict: &mut Dict<'_>, stream: &Stream, resources: &[Resource],
     }
 }
 
-fn deflate(bytes: &[u8]) -> Vec<u8> {
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(6));
-    encoder.write_all(bytes).expect("in-memory deflate");
-    encoder.finish().expect("in-memory deflate")
+struct Compressed<'a> {
+    bytes: Vec<u8>,
+    budget: &'a MemoryBudget,
+}
+
+impl Write for Compressed<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.budget
+            .charge(bytes.len() as u64)
+            .map_err(|_| io::ErrorKind::OutOfMemory)?;
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Compressed<'_> {
+    fn drop(&mut self) {
+        self.budget.release(self.bytes.len() as u64);
+    }
+}
+
+fn deflate<'a>(bytes: &[u8], budget: &'a MemoryBudget) -> Result<Compressed<'a>, PdfError> {
+    let sink = Compressed {
+        bytes: Vec::new(),
+        budget,
+    };
+    let mut encoder = ZlibEncoder::new(sink, Compression::new(6));
+    encoder
+        .write_all(bytes)
+        .and_then(|()| encoder.finish())
+        .map_err(|_| budget.exceeded())
 }
 
 fn check_size(size: usize, limit: Option<u64>) -> Result<(), PdfError> {
@@ -166,44 +246,24 @@ fn check_size(size: usize, limit: Option<u64>) -> Result<(), PdfError> {
     Ok(())
 }
 
-fn write_info(pdf: &mut Pdf, id: Ref, metadata: &Metadata) {
+fn info_strings(metadata: &Metadata) -> [(Name<'static>, Option<&str>); 5] {
+    [
+        (Name(b"Title"), metadata.title.as_deref()),
+        (Name(b"Author"), metadata.author.as_deref()),
+        (Name(b"Subject"), metadata.subject.as_deref()),
+        (Name(b"Keywords"), metadata.keywords.as_deref()),
+        (Name(b"Creator"), metadata.creator.as_deref()),
+    ]
+}
+
+fn write_info(pdf: &mut Pdf, id: Ref, metadata: &Metadata, creation_date: Option<Date>) {
     let mut info = pdf.document_info(id);
-    for (key, value) in [
-        (Name(b"Title"), &metadata.title),
-        (Name(b"Author"), &metadata.author),
-        (Name(b"Subject"), &metadata.subject),
-        (Name(b"Keywords"), &metadata.keywords),
-        (Name(b"Creator"), &metadata.creator),
-    ] {
+    for (key, value) in info_strings(metadata) {
         if let Some(value) = value {
             info.pair(key, TextStr(value));
         }
     }
-    if let Some(value) = &metadata.creation_date {
-        info.pair(Name(b"CreationDate"), TextStr(&pdf_date(value)));
+    if let Some(date) = creation_date {
+        info.creation_date(date);
     }
-}
-
-/// Converts an ISO 8601 calendar date and optional time to PDF date syntax.
-fn pdf_date(iso: &str) -> String {
-    if iso.starts_with("D:") {
-        return iso.to_owned();
-    }
-    let (date, time) = iso.split_once('T').unwrap_or((iso, ""));
-    let (time, zone) = time.split_at(time.find(['Z', '+', '-']).unwrap_or(time.len()));
-    let time = time.split(['.', ',']).next().unwrap_or_default();
-    let mut result = String::from("D:");
-    result.extend(date.chars().filter(|&ch| ch != '-'));
-    result.extend(time.chars().filter(|&ch| ch != ':'));
-    let offset: Vec<_> = zone.bytes().filter(|&byte| byte != b':').collect();
-    match offset.as_slice() {
-        [sign @ (b'+' | b'-'), h1, h2, m1, m2] => {
-            result.extend([*sign, *h1, *h2, b'\'', *m1, *m2, b'\''].map(char::from))
-        }
-        [sign @ (b'+' | b'-'), h1, h2] => {
-            result.extend([*sign, *h1, *h2, b'\'', b'0', b'0', b'\''].map(char::from))
-        }
-        _ => result.push_str(zone),
-    }
-    result
 }

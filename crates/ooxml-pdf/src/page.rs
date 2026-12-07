@@ -1,7 +1,7 @@
 use std::{ops::Range, sync::Arc};
 
 /// A document with ordered pages and shared resources.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Document {
     /// Pages in document order.
     pub pages: Vec<Page>,
@@ -228,7 +228,7 @@ pub enum PathSeg {
 }
 
 /// The rule for determining a path's interior.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FillRule {
     /// Fills points with a nonzero winding number.
     NonZero,
@@ -261,7 +261,7 @@ pub struct Dash {
 }
 
 /// The shape of an open stroke endpoint.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LineCap {
     /// Ends the stroke at the path endpoint.
     Butt,
@@ -272,7 +272,7 @@ pub enum LineCap {
 }
 
 /// The shape of a corner between stroke segments.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LineJoin {
     /// Extends the outer edges to form a point within the miter limit.
     Miter,
@@ -283,7 +283,7 @@ pub enum LineJoin {
 }
 
 /// An eight-bit sRGB color with straight alpha.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Color {
     /// The red channel.
     pub r: u8,
@@ -425,7 +425,7 @@ pub struct OutlineItem {
 }
 
 /// Metadata supplied by the caller.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Metadata {
     /// The document title.
     pub title: Option<String>,

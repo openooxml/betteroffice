@@ -1,10 +1,9 @@
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
 
 use crate::page::{Color, FillRule, LineCap, LineJoin, Op, Page, Paint, Path, PathSeg, Stroke};
 
-use super::PdfError;
+use super::{MemoryBudget, PdfError, canonical_number};
 
 /// The uncompressed content and resources for one page.
 pub(super) struct PageContent {
@@ -22,8 +21,14 @@ pub(super) struct Stream {
 
 /// A numbered resource in order of first use on the page.
 pub(super) enum Resource {
-    Alpha { stroke: bool, value: f32 },
-    Form(Stream),
+    Alpha {
+        fill: Option<f32>,
+        stroke: Option<f32>,
+    },
+    Form {
+        stream: Stream,
+        bbox: [f32; 4],
+    },
 }
 
 impl Resource {
@@ -31,7 +36,7 @@ impl Resource {
     pub(super) fn name(&self, index: usize) -> String {
         let prefix = match self {
             Self::Alpha { .. } => "GS",
-            Self::Form(_) => "Fm",
+            Self::Form { .. } => "Fm",
         };
         format!("{prefix}{}", index + 1)
     }
@@ -41,29 +46,22 @@ impl Resource {
 #[derive(Default)]
 struct Renderer {
     resources: Vec<Resource>,
-    alpha_indices: BTreeMap<(bool, u32), usize>,
+    alpha_indices: BTreeMap<(Option<u32>, Option<u32>), usize>,
+    page_size: [f64; 2],
     unsupported: bool,
 }
 
-/// Charges all uncompressed streams retained for one page.
-struct Scratch {
-    used: Cell<u64>,
-    limit: Option<u64>,
-}
-
-/// A stream sink that enforces the shared scratch budget as operators are written.
+/// A stream sink that charges the memory budget as operators are written.
 struct Operators<'a> {
     text: &'a mut String,
-    scratch: &'a Scratch,
+    budget: &'a MemoryBudget,
 }
 
 impl Write for Operators<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        let used = self.scratch.used.get().saturating_add(text.len() as u64);
-        if self.scratch.limit.is_some_and(|limit| used > limit) {
-            return Err(fmt::Error);
-        }
-        self.scratch.used.set(used);
+        self.budget
+            .charge(text.len() as u64)
+            .map_err(|_| fmt::Error)?;
         self.text.push_str(text);
         Ok(())
     }
@@ -72,22 +70,30 @@ impl Write for Operators<'_> {
 impl Operators<'_> {
     fn emit(&mut self, args: fmt::Arguments<'_>) -> Result<(), PdfError> {
         self.write_fmt(args)
-            .map_err(|_| PdfError::MemoryBudgetExceeded {
-                limit: self
-                    .scratch
-                    .limit
-                    .expect("only the scratch budget can reject an operator"),
-            })
+            .map_err(|_| self.budget.exceeded())
     }
 
     fn path(&mut self, path: &Path) -> Result<(), PdfError> {
         for segment in &path.0 {
             match *segment {
-                PathSeg::MoveTo(p) => self.emit(format_args!("{} {} m\n", p.x, p.y))?,
-                PathSeg::LineTo(p) => self.emit(format_args!("{} {} l\n", p.x, p.y))?,
+                PathSeg::MoveTo(p) => self.emit(format_args!(
+                    "{} {} m\n",
+                    canonical_number(p.x),
+                    canonical_number(p.y)
+                ))?,
+                PathSeg::LineTo(p) => self.emit(format_args!(
+                    "{} {} l\n",
+                    canonical_number(p.x),
+                    canonical_number(p.y)
+                ))?,
                 PathSeg::CubicTo(a, b, p) => self.emit(format_args!(
                     "{} {} {} {} {} {} c\n",
-                    a.x, a.y, b.x, b.y, p.x, p.y
+                    canonical_number(a.x),
+                    canonical_number(a.y),
+                    canonical_number(b.x),
+                    canonical_number(b.y),
+                    canonical_number(p.x),
+                    canonical_number(p.y)
                 ))?,
                 PathSeg::Close => self.emit(format_args!("h\n"))?,
             }
@@ -108,15 +114,16 @@ impl Operators<'_> {
         };
         self.emit(format_args!(
             "{} w\n{cap} J\n{join} j\n{} M\n[",
-            stroke.width, stroke.miter_limit
+            canonical_number(stroke.width),
+            canonical_number(stroke.miter_limit)
         ))?;
         if let Some(dash) = &stroke.dash {
             let mut separator = "";
-            for length in &dash.array {
-                self.emit(format_args!("{separator}{length}"))?;
+            for &length in &dash.array {
+                self.emit(format_args!("{separator}{}", canonical_number(length)))?;
                 separator = " ";
             }
-            self.emit(format_args!("] {} d\n", dash.offset))
+            self.emit(format_args!("] {} d\n", canonical_number(dash.offset)))
         } else {
             self.emit(format_args!("] 0 d\n"))
         }
@@ -124,19 +131,21 @@ impl Operators<'_> {
 }
 
 /// Encodes one page in model coordinates and collects its resources.
-pub(super) fn render(page: &Page, limit: Option<u64>) -> Result<PageContent, PdfError> {
-    let scratch = Scratch {
-        used: Cell::new(0),
-        limit,
-    };
+pub(super) fn render(page: &Page, budget: &MemoryBudget) -> Result<PageContent, PdfError> {
     let mut stream = Stream::default();
     Operators {
         text: &mut stream.text,
-        scratch: &scratch,
+        budget,
     }
-    .emit(format_args!("1 0 0 -1 0 {} cm\n", page.height))?;
-    let mut renderer = Renderer::default();
-    renderer.ops(&page.ops, &mut stream, &scratch)?;
+    .emit(format_args!(
+        "1 0 0 -1 0 {} cm\n",
+        canonical_number(page.height)
+    ))?;
+    let mut renderer = Renderer {
+        page_size: [f64::from(page.width), f64::from(page.height)],
+        ..Renderer::default()
+    };
+    renderer.ops(&page.ops, &mut stream, budget, Some(PageToLocal::IDENTITY))?;
     Ok(PageContent {
         stream,
         resources: renderer.resources,
@@ -144,25 +153,101 @@ pub(super) fn render(page: &Page, limit: Option<u64>) -> Result<PageContent, Pdf
     })
 }
 
+/// Maps top-left page coordinates back into the current drawing space.
+#[derive(Clone, Copy)]
+struct PageToLocal([f64; 6]);
+
+impl PageToLocal {
+    const IDENTITY: Self = Self([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+
+    fn after_transform(self, transform: [f32; 6]) -> Option<Self> {
+        let [a, b, c, d, e, f] = transform.map(f64::from);
+        let det = a * d - b * c;
+        if det == 0.0 {
+            return None;
+        }
+        let [a, b, c, d, e, f] = [d, -b, -c, a, c * f - d * e, b * e - a * f]
+            .map(|value| value / det);
+        let [g, h, i, j, k, l] = self.0;
+        Some(Self([
+            a * g + c * h,
+            b * g + d * h,
+            a * i + c * j,
+            b * i + d * j,
+            a * k + c * l + e,
+            b * k + d * l + f,
+        ]))
+    }
+
+    fn bounds(self, [width, height]: [f64; 2]) -> Result<[f32; 4], PdfError> {
+        let [a, b, c, d, e, f] = self.0;
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for (x, y) in [(0.0, 0.0), (width, 0.0), (0.0, height), (width, height)] {
+            let local_x = a * x + c * y + e;
+            let local_y = b * x + d * y + f;
+            if !local_x.is_finite() || !local_y.is_finite() {
+                return Err(invalid_group_bounds());
+            }
+            min_x = min_x.min(local_x);
+            min_y = min_y.min(local_y);
+            max_x = max_x.max(local_x);
+            max_y = max_y.max(local_y);
+        }
+        let [left, right] = round_bounds(min_x, max_x);
+        let [bottom, top] = round_bounds(min_y, max_y);
+        let bbox = [left, bottom, right, top];
+        if !bbox.into_iter().all(f32::is_finite) {
+            return Err(invalid_group_bounds());
+        }
+        Ok(bbox)
+    }
+}
+
+fn round_bounds(min: f64, max: f64) -> [f32; 2] {
+    let mut lower = min as f32;
+    let mut upper = max as f32;
+    if f64::from(lower) > min {
+        lower = lower.next_down();
+    }
+    if f64::from(upper) < max {
+        upper = upper.next_up();
+    }
+    [lower, upper]
+}
+
+fn invalid_group_bounds() -> PdfError {
+    PdfError::InvalidDocument("group bounds exceed the representable range".into())
+}
+
 impl Renderer {
-    fn ops(&mut self, ops: &[Op], stream: &mut Stream, scratch: &Scratch) -> Result<(), PdfError> {
-        let mut depth = 0usize;
+    fn ops(
+        &mut self,
+        ops: &[Op],
+        stream: &mut Stream,
+        budget: &MemoryBudget,
+        mut page_to_local: Option<PageToLocal>,
+    ) -> Result<(), PdfError> {
+        let mut saved = Vec::new();
         for op in ops {
             let mut out = Operators {
                 text: &mut stream.text,
-                scratch,
+                budget,
             };
             match op {
                 Op::PushState => {
-                    depth += 1;
+                    saved.push(page_to_local);
                     out.emit(format_args!("q\n"))?;
                 }
                 Op::PopState => {
-                    depth -= 1;
+                    page_to_local = saved.pop().expect("validated PushState/PopState pairing");
                     out.emit(format_args!("Q\n"))?;
                 }
                 Op::Transform(affine) => {
-                    let [a, b, c, d, e, f] = affine.0;
+                    page_to_local = page_to_local.and_then(|local| local.after_transform(affine.0));
+                    let [a, b, c, d, e, f] = affine.0.map(canonical_number);
                     out.emit(format_args!("{a} {b} {c} {d} {e} {f} cm\n"))?;
                 }
                 Op::Clip { path, rule } => {
@@ -203,16 +288,34 @@ impl Renderer {
                     }
                 }
                 Op::Group { opacity, ops } => {
-                    let alpha = self.alpha(false, opacity.clamp(0.0, 1.0));
+                    let Some(local) = page_to_local else {
+                        continue;
+                    };
+                    let bbox = local.bounds(self.page_size)?;
+                    let alpha = self.alpha(Some(opacity.clamp(0.0, 1.0)), None);
                     let form = self.resources.len();
-                    self.resources.push(Resource::Form(Stream::default()));
+                    self.resources.push(Resource::Form {
+                        stream: Stream::default(),
+                        bbox,
+                    });
                     stream.resources.extend([alpha, form]);
                     let alpha_name = self.resources[alpha].name(alpha);
                     let form_name = self.resources[form].name(form);
                     out.emit(format_args!("q\n/{alpha_name} gs\n/{form_name} Do\nQ\n"))?;
                     let mut child = Stream::default();
-                    self.ops(ops, &mut child, scratch)?;
-                    self.resources[form] = Resource::Form(child);
+                    let reset = self.alpha(Some(1.0), Some(1.0));
+                    child.resources.insert(reset);
+                    let reset_name = self.resources[reset].name(reset);
+                    Operators {
+                        text: &mut child.text,
+                        budget,
+                    }
+                    .emit(format_args!("/{reset_name} gs\n"))?;
+                    self.ops(ops, &mut child, budget, page_to_local)?;
+                    self.resources[form] = Resource::Form {
+                        stream: child,
+                        bbox,
+                    };
                 }
                 Op::GlyphRun(_) | Op::Image { .. } | Op::Link { .. } | Op::Dest { .. } => {
                     self.unsupported = true;
@@ -221,9 +324,9 @@ impl Renderer {
         }
         let mut out = Operators {
             text: &mut stream.text,
-            scratch,
+            budget,
         };
-        for _ in 0..depth {
+        for _ in saved {
             out.emit(format_args!("Q\n"))?;
         }
         Ok(())
@@ -247,23 +350,31 @@ impl Renderer {
         stroke: bool,
     ) -> Result<(), PdfError> {
         if color.a < 255 {
-            let index = self.alpha(stroke, f32::from(color.a) / 255.0);
+            let value = Some(f32::from(color.a) / 255.0);
+            let index = if stroke {
+                self.alpha(None, value)
+            } else {
+                self.alpha(value, None)
+            };
             let name = self.resources[index].name(index);
             resources.insert(index);
             out.emit(format_args!("q\n/{name} gs\n"))?;
         }
-        let [r, g, b] = [color.r, color.g, color.b].map(|channel| f32::from(channel) / 255.0);
+        let [r, g, b] = [color.r, color.g, color.b]
+            .map(|channel| canonical_number(f32::from(channel) / 255.0));
         let operator = if stroke { "RG" } else { "rg" };
         out.emit(format_args!("{r} {g} {b} {operator}\n"))
     }
 
-    fn alpha(&mut self, stroke: bool, value: f32) -> usize {
+    fn alpha(&mut self, fill: Option<f32>, stroke: Option<f32>) -> usize {
+        let fill = fill.map(canonical_number);
+        let stroke = stroke.map(canonical_number);
         *self
             .alpha_indices
-            .entry((stroke, value.to_bits()))
+            .entry((fill.map(f32::to_bits), stroke.map(f32::to_bits)))
             .or_insert_with(|| {
                 let index = self.resources.len();
-                self.resources.push(Resource::Alpha { stroke, value });
+                self.resources.push(Resource::Alpha { fill, stroke });
                 index
             })
     }
