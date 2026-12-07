@@ -63,15 +63,19 @@ test('rejects invalid compact metadata, extra fields, and malformed or misaligne
   expect(() => parseCompactNumbered('{')).toThrow('Invalid large-set-numbered.json');
 });
 
-test('matches both run URL spellings and rejects conflicting attempts', () => {
+test('matches both run URL spellings and rejects conflicting attempts and format counts', () => {
   const compact = compactNumbered(numberedInput);
-  const aggregate = { commit, formats: { docx: { samples: 2 }, pptx: { samples: 1 }, xlsx: { samples: 0 } } };
+  const entry = (samples: number, scored: number) => ({ samples, fidelity: { commit: { scored } } });
+  const formats = { docx: entry(2, 1), pptx: entry(1, 1), xlsx: entry(0, 0) };
+  const aggregate = { commit, formats, run_url: compact.run_url };
   expect(() => assertNumberedMatchesAggregate(compact, { ...aggregate, run_url: run.runUrl, run_attempt: '2' })).not.toThrow();
-  expect(() => assertNumberedMatchesAggregate(compact, { ...aggregate, run_url: compact.run_url })).not.toThrow();
-  expect(() => assertNumberedMatchesAggregate(compact, { ...aggregate, run_url: compact.run_url, run_attempt: '1' })).toThrow('run or attempt');
+  expect(() => assertNumberedMatchesAggregate(compact, aggregate)).not.toThrow();
+  expect(() => assertNumberedMatchesAggregate(compact, { ...aggregate, run_attempt: '1' })).toThrow('run or attempt');
+  expect(() => assertNumberedMatchesAggregate(compact, { ...aggregate, formats: { ...formats, docx: entry(3, 1) } })).toThrow('docx sample count');
+  expect(() => assertNumberedMatchesAggregate(compact, { ...aggregate, formats: { ...formats, docx: entry(2, 2) } })).toThrow('docx scored count');
 });
 
-test('the committed compact data matches the aggregate commit, run attempt and format sample counts', async () => {
+test('the committed compact data matches the aggregate commit, run attempt and format sample and scored counts', async () => {
   const [stored, source] = await Promise.all([
     readFile(new URL('./large-set-numbered.json', import.meta.url), 'utf8'),
     readFile(new URL('./large-set.json', import.meta.url), 'utf8'),
@@ -80,9 +84,12 @@ test('the committed compact data matches the aggregate commit, run attempt and f
   const aggregate = JSON.parse(source);
   expect(stored.replace(/\n$/, '')).toBe(JSON.stringify(compact));
   expect(() => assertNumberedMatchesAggregate(compact, aggregate)).not.toThrow();
-  for (const format of FORMATS)
-    for (const column of Object.values(compact.formats[format as keyof typeof compact.formats]))
+  for (const format of FORMATS) {
+    const columns = compact.formats[format];
+    for (const column of Object.values(columns))
       expect(column).toHaveLength(aggregate.formats[format].samples);
+    expect(columns.status.filter((status) => status === 'scored')).toHaveLength(aggregate.formats[format].fidelity.commit.scored);
+  }
 });
 
 function fixture() {
@@ -197,6 +204,7 @@ test('the numbered and README writers expose no private inputs or key material, 
   const root = await mkdtemp(join(tmpdir(), 'benchmarks-numbered-'));
   try {
     const report = fixture();
+    Object.assign(report.samples.find((sample) => sample.format === 'pptx')!.comparisons[0], { penalized_ssim: -0.03125 });
     const aggregate = { ...aggregateReport(report), run_kind: 'private' };
     const reportPath = join(root, 'report.json');
     const aggregatePath = join(root, 'aggregate.json');
@@ -241,12 +249,19 @@ test('the numbered and README writers expose no private inputs or key material, 
       const compact = await readFile(join(result.output, 'large-set-numbered.json'), 'utf8');
       safe(json);
       safe(compact);
-      expect(compact).toBe(JSON.stringify(compactNumbered(JSON.parse(json))) + '\n');
-      outputs.push(JSON.parse(json));
+      const ranked = JSON.parse(json);
+      expect(ranked.formats.pptx[0].similarity).toBe(-0.0313);
+      const compactData = parseCompactNumbered(compact);
+      expect(compactData.formats.pptx.similarity).toEqual([-0.0312]);
+      const rounded = compactNumbered(ranked);
+      rounded.formats.pptx.similarity = [-0.0312];
+      expect(compact).toBe(JSON.stringify(rounded) + '\n');
+      outputs.push(ranked);
       for (const format of FORMATS) {
         const fragment = await readFile(join(result.output, `${format}.md`), 'utf8');
         safe(fragment);
         expect(fragment).toContain('| # | similarity | status | pages / reference | timing ms |');
+        if (format === 'pptx') expect(fragment).toContain('| 1 | -0.0313 | scored | — / — | — |');
       }
     }
     const [derived, explicit, other, onlyDedicated, both, blank] = outputs;

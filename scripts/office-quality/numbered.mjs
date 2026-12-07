@@ -14,6 +14,7 @@ const MAX_SUMMARY_BYTES = 900 * 1024;
 const MAX_SUMMARY_ROWS = 5_000;
 const ARTIFACT_POINTER = '\nSee the `visual-fidelity-numbered` artifact for all rows.\n';
 const hmac = (key, text) => createHmac('sha256', key).update(text).digest('hex');
+const rounded = (value, digits = 4) => Number(value.toFixed(digits)) + 0;
 const columns = ['n', ...NUMBERED_COLUMNS];
 
 function validateRow(row, validSimilarity) {
@@ -29,7 +30,7 @@ function validateRow(row, validSimilarity) {
 }
 
 export function validateNumberedRow(row) {
-  return validateRow(row, (value) => similarityValue(value) && roundSimilarity(value) === value);
+  return validateRow(row, (value) => similarityValue(value) && rounded(value) === value);
 }
 
 export function compactNumbered(numbered) {
@@ -61,7 +62,7 @@ function statusOf(sample, comparison) {
   return isFailureClass(status) ? status : 'other';
 }
 
-export function numberReport(report, key, { runUrl, runAttempt }, detail = DETAIL) {
+function rankNumbered(report, key, { runUrl, runAttempt }, detail) {
   const coarse = detail === 'coarse';
   const commit = checked('commit', report.commit, 'commit');
   const run_url = runAttemptUrl(runUrl, runAttempt);
@@ -77,18 +78,28 @@ export function numberReport(report, key, { runUrl, runAttempt }, detail = DETAI
       const comparison = reportComparison(sample, 'commit', commit);
       const status = statusOf(sample, comparison);
       if (status === 'scored') validateComparison(comparison);
-      return validateNumberedRow({
+      return {
         n: index + 1,
-        similarity: status === 'scored' ? (coarse ? Number(comparison.penalized_ssim.toFixed(2)) + 0 : roundSimilarity(comparison.penalized_ssim)) : null,
+        similarity: status === 'scored' ? (coarse ? rounded(comparison.penalized_ssim, 2) : comparison.penalized_ssim) : null,
         status,
         pages: !coarse && countValue(comparison?.actual_pages) ? comparison.actual_pages : null,
         reference_pages: !coarse && countValue(comparison?.reference_pages) ? comparison.reference_pages : null,
         timing_ms: timings.get(sample.id) ?? null,
-      });
+      };
     });
     return [format, rows];
   }));
   return { schema: 1, commit, run_url, formats };
+}
+
+function formatNumbered(numbered) {
+  const formats = Object.fromEntries(FORMATS.map((format) => [format, numbered.formats[format].map((row) =>
+    validateNumberedRow({ ...row, similarity: row.similarity === null ? null : rounded(row.similarity) }))]));
+  return { ...numbered, formats };
+}
+
+export function numberReport(report, key, run, detail = DETAIL) {
+  return formatNumbered(rankNumbered(report, key, run, detail));
 }
 
 export function numberedSummary(format, rows, aggregate, maxBytes = MAX_SUMMARY_BYTES) {
@@ -132,10 +143,11 @@ export async function writeNumbered(environment, { stdout, stderr }) {
     }
     const load = async (path) => JSON.parse(await readFile(path, 'utf8'));
     const [report, aggregate] = await Promise.all([load(QUALITY_REPORT), load(QUALITY_AGGREGATE)]);
-    const numbered = numberReport(report, key, workflowRun(environment));
+    const ranked = rankNumbered(report, key, workflowRun(environment), DETAIL);
+    const numbered = formatNumbered(ranked);
     if (aggregate.commit !== numbered.commit) throw new Error('Mismatched numbered aggregate');
     const files = [['numbered.json', JSON.stringify(numbered, null, 2) + '\n'],
-      ['large-set-numbered.json', JSON.stringify(compactNumbered(numbered)) + '\n'], ...FORMATS.map((format) =>
+      ['large-set-numbered.json', JSON.stringify(compactNumbered(ranked)) + '\n'], ...FORMATS.map((format) =>
       [`${format}.md`, numberedSummary(format, numbered.formats[format], aggregate.formats[format])])];
     const output = resolve(QUALITY_OUTPUT);
     await mkdir(dirname(output), { recursive: true });

@@ -963,6 +963,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   if (values.as !== 'large' || !positionals.length || positionals.length > 2) throw new Error(USAGE);
   const counts = ['timing-sample-size', 'missing-reference'].filter((name) => values[name] !== undefined);
   const { QUALITY_LARGE_SET_SUMMARY, QUALITY_LARGE_SET_NUMBERED } = process.env;
+  if (Boolean(QUALITY_LARGE_SET_SUMMARY) !== Boolean(QUALITY_LARGE_SET_NUMBERED))
+    throw new Error('QUALITY_LARGE_SET_SUMMARY and QUALITY_LARGE_SET_NUMBERED must be set together');
   if (QUALITY_LARGE_SET_SUMMARY && counts.length)
     throw new Error(`--${counts.join(' and --')} cannot be used with QUALITY_LARGE_SET_SUMMARY. The summary must render without these flags.`);
   const argument = (name) => {
@@ -996,8 +998,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     summary = { ...aggregate, run_date: date };
     if (runUrl !== undefined) summary.run_url = runUrl;
     if (runAttempt !== undefined) summary.run_attempt = runAttempt;
-    if (QUALITY_LARGE_SET_NUMBERED)
-      assertNumberedMatchesAggregate(parseCompactNumbered(await readText(QUALITY_LARGE_SET_NUMBERED)), summary);
+    assertNumberedMatchesAggregate(parseCompactNumbered(await readText(QUALITY_LARGE_SET_NUMBERED)), summary);
   }
   const section = renderLargeSection(summary ?? aggregate, { date, runUrl, runAttempt, timingSampleSize, missingReference, readme });
   const updated = updateReadme(readme, section);

@@ -75,7 +75,12 @@ export function assertNumberedMatchesAggregate(numbered, aggregate) {
     throw new Error('large-set-numbered.json commit does not match large-set.json');
   if (numbered.run_url !== normalizedRun(aggregate.run_url, aggregate.run_attempt))
     throw new Error('large-set-numbered.json run or attempt does not match large-set.json');
-  for (const format of FORMATS)
-    if (numbered.formats[format].status.length !== aggregate.formats?.[format]?.samples)
+  for (const format of FORMATS) {
+    const { status } = numbered.formats[format];
+    const entry = aggregate.formats?.[format];
+    if (status.length !== entry?.samples)
       throw new Error(`large-set-numbered.json ${format} sample count does not match large-set.json`);
+    if (status.filter((value) => value === 'scored').length !== entry.fidelity?.commit?.scored)
+      throw new Error(`large-set-numbered.json ${format} scored count does not match large-set.json`);
+  }
 }

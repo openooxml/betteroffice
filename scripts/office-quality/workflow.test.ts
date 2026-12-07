@@ -320,7 +320,7 @@ test('all artifact uploads keep private plans, raw reports, renders and diagnost
   }
   expect(privateUploads.sort((a, b) => a.name.localeCompare(b.name))).toEqual([
     { job: 'publish', if: 'inputs.private_corpus', name: 'visual-fidelity', path: AGGREGATE_ONLY, 'if-no-files-found': 'error', 'retention-days': 30 },
-    { job: 'publish', if: NUMBERED_OK, name: 'visual-fidelity-numbered', path: '${{ runner.temp }}/fidelity-numbered/numbered.json', 'if-no-files-found': 'ignore', 'retention-days': 30 },
+    { job: 'publish', if: NUMBERED_OK, name: 'visual-fidelity-numbered', path: '${{ runner.temp }}/fidelity-numbered/numbered.json\n${{ runner.temp }}/fidelity-numbered/large-set-numbered.json\n', 'if-no-files-found': 'ignore', 'retention-days': 30 },
   ]);
   const mint = publish.steps.find((step: any) => step.name === 'Mint the bot token');
   const mintPr = publish.steps.find((step: any) => step.name === 'Mint the bot token for a pull request');
