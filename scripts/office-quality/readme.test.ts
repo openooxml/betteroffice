@@ -534,13 +534,25 @@ function assertFreshLargeSet(readme: string, stored?: string) {
   if (updated !== readme) throw new Error(STALE_LARGE_SET);
 }
 
-test('the repository README large set block matches its committed aggregate', async () => {
+test('the repository README shows the committed large set results and run in the visual fidelity block', async () => {
   const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
-  const stored = await readFile(new URL('large-set.json', import.meta.url), 'utf8').catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error;
-    return undefined;
-  });
-  assertFreshLargeSet(readme, stored);
+  const stored = JSON.parse(await readFile(new URL('large-set.json', import.meta.url), 'utf8'));
+  expect(readme).not.toContain(LARGE_BEGIN);
+  expect(readme).not.toContain(LARGE_END);
+
+  const visual = span(readme, VISUAL_BEGIN, VISUAL_END);
+  expect(visual.startsWith(VISUAL_BEGIN)).toBe(true);
+  expect(visual.endsWith(VISUAL_END)).toBe(true);
+  expect(visual).toContain(`<a href="https://github.com/openooxml/betteroffice/commit/${stored.commit}">${stored.commit.slice(0, 8)}</a>`);
+  expect(visual).toContain(`<a href="${stored.run_url}"><img src="https://betteroffice.dev/api/badge?label=benchmark%20run&amp;`);
+
+  const sections = visual.split('\n### ');
+  for (const format of Object.keys(stored.formats)) {
+    const { fidelity } = stored.formats[format];
+    const section = sections.find((part) => part.startsWith(`${format.toUpperCase()}\n`));
+    const table = section?.match(/<table>[\s\S]*?<\/table>/)?.[0];
+    expect(table).toContain(row('SSIM', fidelity.commit.ssim.toFixed(4), fidelity.libreoffice.ssim.toFixed(4)));
+  }
 });
 
 test('the large chart instructions explain when to redeploy', async () => {

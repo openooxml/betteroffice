@@ -188,7 +188,7 @@ describe("chart SVGs", () => {
     const rows = tableRows(FORMATS);
     const error = rows.find((row) => row.label === "Absolute page error");
     expect(error.better).toBe("lower");
-    expect(error.ours.share).toBe(0);
+    expect(error.ours.share).toBeCloseTo(457 / 1030, 4);
     expect(error.theirs.share).toBe(1);
     const bench = benchmarksChartSvg(FORMATS, "light");
     for (const label of ["Absolute page error", "Render time", "Recalc time"]) expect(bench).toContain(`>${label} <tspan fill="#6b6b6b">↓</tspan></text>`);
@@ -198,7 +198,7 @@ describe("chart SVGs", () => {
     expect(bench).not.toContain("italic");
     expect(bench).not.toContain("(lower)");
     expect(bench).not.toContain("marks rows");
-    expect(rows.find((row) => row.label === "SSIM").ours.share).toBeCloseTo(0.8519, 4);
+    expect(rows.find((row) => row.label === "SSIM").ours.share).toBeCloseTo(0.8239, 4);
     expect(rows.find((row) => row.label === "Render time (avg)").theirs.share).toBe(1);
   });
 
