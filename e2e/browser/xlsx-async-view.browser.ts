@@ -261,7 +261,9 @@ for (const modifier of [false, true]) {
     await page.mouse.move(link.x, link.y);
     await expect(page.getByTestId('xlsx-scroll')).toHaveCSS('cursor', 'pointer');
     await expect(page.getByTestId('xlsx-scroll')).toHaveAttribute('title', 'Jump to Sheet2');
-    expect((await pixels(page, { x: origin.x + 2, y: origin.y + rowHeight + 2, width: columnWidth - 4, height: rowHeight - 4 })).blue).toBeGreaterThan(20);
+    const painted = await pixels(page, { x: origin.x + 2, y: origin.y + rowHeight + 2, width: columnWidth - 4, height: rowHeight - 4 });
+    expect(painted.dark).toBeGreaterThan(20);
+    expect(painted.blue).toBe(0);
     if (modifier) await page.keyboard.down('Control');
     await page.mouse.click(link.x, link.y);
     if (modifier) await page.keyboard.up('Control');
@@ -302,7 +304,9 @@ test('xlsx view: external hyperlink opens a separate window on click and Ctrl-cl
   await page.mouse.move(origin.x + 25, origin.y + 20);
   await expect(page.getByTestId('xlsx-scroll')).toHaveCSS('cursor', 'pointer');
   await expect(page.getByTestId('xlsx-scroll')).toHaveAttribute('title', 'Open external report');
-  expect((await pixels(page, { x: origin.x + 2, y: origin.y + 2, width: columnWidth - 4, height: rowHeight - 4 })).blue).toBeGreaterThan(20);
+  const painted = await pixels(page, { x: origin.x + 2, y: origin.y + 2, width: columnWidth - 4, height: rowHeight - 4 });
+  expect(painted.dark).toBeGreaterThan(20);
+  expect(painted.blue).toBe(0);
   for (const modifier of [false, true]) {
     if (modifier) await page.keyboard.down('Control');
     await page.mouse.click(origin.x + 25, origin.y + 20);
