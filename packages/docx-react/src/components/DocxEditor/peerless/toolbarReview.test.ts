@@ -100,7 +100,7 @@ test.each(['read', 'later'])('a projection at the %s version retires a resolved 
   version = projectionVersion;
   if (version === 'later') {
     const view = viewStore.getSnapshot();
-    viewStore.acceptWorkerState(view.identity, { ...view, epoch: view.identity.epoch, version: view.version + 1 });
+    viewStore.acceptWorkerState(view.identity, { ...view, epoch: view.identity.epoch, version: view.version + 1, selection: null });
   }
   controller.revisions(await controller.query({ kind: 'reviewSnapshot' }), null);
   expect(commands.getState('reviewAccept', args)).toMatchObject({ enabled: false, disabledReason: { code: 'revision-not-found' } });
