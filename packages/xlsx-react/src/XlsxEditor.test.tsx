@@ -4895,7 +4895,7 @@ describe('async editor host props', () => {
         const refuse = async (request: XlsxEditRequest, code: XlsxEditFailureCode) => {
           const validation = await api.validateEdits(request);
           expect(validation).toMatchObject({ ok: false, failure: { code } });
-          expect(await api.applyEdits(request)).toEqual(validation);
+          expect(await api.applyEdits(request) as unknown).toEqual(validation);
         };
         await refuse(request, 'stale-version');
         for (const step of steps) {
@@ -5058,7 +5058,7 @@ describe('async editor host props', () => {
           const request = { expectVersion, steps };
           const validation = await api.validateEdits(request);
           expect(validation).toMatchObject({ ok: false, version: expectVersion, failure: { code } });
-          await act(async () => { expect(await api.applyEdits(request)).toEqual(validation); });
+          await act(async () => { expect(await api.applyEdits(request) as unknown).toEqual(validation); });
           if (validation.ok) throw new Error('Expected a refusal');
           return validation.failure;
         };
