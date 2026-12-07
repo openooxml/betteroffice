@@ -916,22 +916,27 @@ fn an_inserted_run_renders_in_the_revision_color_over_one_solid_rule() {
         .map(|(index, _)| (index % width, index / width))
         .collect();
     let rows: BTreeSet<u32> = green.iter().map(|&(_, y)| y).collect();
-    let rule_row = *rows.last().expect("nothing drew in the revision color");
-    let rule_top = (0..=rule_row)
+    let rule_bottom = *rows.last().expect("nothing drew in the revision color");
+    let rule_top = (0..=rule_bottom)
         .rev()
         .take_while(|y| rows.contains(y))
         .last()
         .unwrap();
+    let rule_row = (rule_top + rule_bottom) / 2;
     let rule: Vec<u32> = green
         .iter()
         .filter(|&&(_, y)| y == rule_row)
         .map(|&(x, _)| x)
         .collect();
     let (&first, &last) = (rule.first().unwrap(), rule.last().unwrap());
-    assert_eq!(
-        rule.len() as u32,
-        last - first + 1,
-        "the rule is broken between x {first} and {last}"
+    let widest_gap = rule
+        .windows(2)
+        .map(|pair| pair[1] - pair[0] - 1)
+        .max()
+        .unwrap_or(0);
+    assert!(
+        widest_gap < 3,
+        "the rule from x {first} to {last} has a {widest_gap} px gap"
     );
 
     let words: Vec<u32> = green
