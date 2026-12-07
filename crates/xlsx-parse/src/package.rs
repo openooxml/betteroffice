@@ -731,7 +731,10 @@ impl PreservedPackage {
 
     /// Reads print setup from the source worksheet at `index`.
     pub fn source_sheet_page_setup(&self, index: usize) -> Option<crate::SheetPageSetup> {
-        let sheet = self.sheets.get(index).filter(|sheet| sheet.is_worksheet())?;
+        let sheet = self
+            .sheets
+            .get(index)
+            .filter(|sheet| sheet.is_worksheet())?;
         crate::page_setup::from_template(&sheet.template).ok()
     }
 

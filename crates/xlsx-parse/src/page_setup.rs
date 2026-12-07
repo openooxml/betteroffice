@@ -115,7 +115,10 @@ impl Default for SheetPageSetup {
 impl SheetPageSetup {
     /// Returns fit width and height in pages, defaulting each to one.
     pub fn fit_dimensions(&self) -> (u32, u32) {
-        (self.fit_to_width.unwrap_or(1), self.fit_to_height.unwrap_or(1))
+        (
+            self.fit_to_width.unwrap_or(1),
+            self.fit_to_height.unwrap_or(1),
+        )
     }
 }
 
@@ -248,7 +251,9 @@ pub fn parse_print_ranges(
         let references =
             union_parts(&name.formula).filter_map(|part| print_reference(part, sheet_name));
         if is_area {
-            ranges.print_area.extend(references.map(PrintReference::area));
+            ranges
+                .print_area
+                .extend(references.map(PrintReference::area));
         } else {
             for reference in references {
                 match reference {

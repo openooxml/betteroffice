@@ -12,7 +12,10 @@ fn reading_page_setup_and_ranges_preserves_the_worksheet_bytes() {
     workbook.sheets.push(Sheet::new("Other"));
     for (name, formula) in [
         ("_xlnm.Print_Area", "'My Sheet''s Data'!$A$1:$H$40"),
-        ("_xlnm.Print_Titles", "'My Sheet''s Data'!$1:$2,'My Sheet''s Data'!$A:$B"),
+        (
+            "_xlnm.Print_Titles",
+            "'My Sheet''s Data'!$1:$2,'My Sheet''s Data'!$A:$B",
+        ),
     ] {
         workbook.defined_names.push(DefinedName {
             name: name.into(),
