@@ -494,6 +494,7 @@ export function XlsxEditorContent({
   usePluginGestures(rootRef);
   const editorInputRef = useRef<HTMLInputElement>(null);
   const formulaInputRef = useRef<HTMLInputElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
   const clickStartRef = useRef<CellAddr | null>(null);
   // an in-flight chart drag: which chart, and where the pointer went down.
@@ -556,6 +557,7 @@ export function XlsxEditorContent({
   allowHostProposalsRef.current = allowHostProposals;
 
   const [sheetInfo, setSheetInfo, sheetInfoRef] = useSyncedState<SheetInfo | null>(null);
+  const [renaming, setRenaming, renamingRef] = useSyncedState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<{ code: XlsxCommandFailureCode } | { message: string } | null>(null);
   /** Shows a failed edit: a sheet protection refusal as a notice, anything else as a failure. */
@@ -964,6 +966,7 @@ export function XlsxEditorContent({
     generationRef.current += 1;
     beginPluginLoad();
     setOpenedHandle(null);
+    setRenaming(null);
     dropDrafts();
     setSelectedChart(null);
     cancelChartResize();
@@ -1184,6 +1187,7 @@ export function XlsxEditorContent({
     notifyDocumentChange,
     refreshProposals,
     selectCells,
+    setRenaming,
   ]);
 
   useEffect(() => {
@@ -1427,16 +1431,35 @@ export function XlsxEditorContent({
     if (editing) editorInputRef.current?.focus({ preventScroll: true });
   }, [editing]);
 
+  const resetSheetView = useCallback(() => {
+    pendingSheetViewRef.current = true;
+    setSelection(selectionAt({ row: 0, col: 0 }));
+    setSelectedChart(null);
+    cancelChartResize();
+    setChartPreview(null);
+    dropDrafts();
+    setCapturedFormat(null);
+    paintSourceRef.current = null;
+    setRenaming(null);
+  }, [setSelection, setSelectedChart, cancelChartResize, dropDrafts, setCapturedFormat, setRenaming]);
+
   // fold a mutation result back into state and queue a repaint. re-reads the
   // pending proposals because structural ops and undo/redo can drop them.
   const applyResult = useCallback(
-    (result: EditResult) => {
+    (result: EditResult, resetView = false) => {
       if (result.applied) {
         cellClipboard.changed();
         setRefusal(null);
       }
       mutationRef.current += 1;
+      const tab = renamingRef.current;
+      if (tab !== null && (tab !== result.sheetInfo.activeSheet ||
+        sheetInfoRef.current?.sheetNames[tab] !== result.sheetInfo.sheetNames[tab])) setRenaming(null);
       setSheetInfo(result.sheetInfo);
+      if (resetView) {
+        resetSheetView();
+        showRejected(result.sheetInfo.activeSheet);
+      }
       setRevision((r) => r + 1);
       refreshProposals();
       if (result.applied) {
@@ -1444,7 +1467,7 @@ export function XlsxEditorContent({
         onChangeRef.current?.();
       }
     },
-    [refreshProposals, cellClipboard, notifyDocumentChange]
+    [refreshProposals, cellClipboard, notifyDocumentChange, resetSheetView, showRejected, setRenaming]
   );
 
   const applyReplaceResult = useCallback(
@@ -2431,8 +2454,6 @@ export function XlsxEditorContent({
       selectHeaderTrack(axis, index, 'replace');
       const sheet = activeSheetRef.current;
       const disabled = !handleRef.current || readOnlyRef.current || editing !== null;
-      // the command store has no insert/delete row or column commands, so the
-      // entries go straight to the header op helper.
       const structural = (op: Record<string, unknown>) => () => { applyHeaderOps([op]); };
       const entries: OverflowMenuEntry[] = axis === 'col' ? [
         { kind: 'item', id: 'insertColumnsLeft', label: t('commands.insertColumnsLeft'), disabled,
@@ -2774,19 +2795,24 @@ export function XlsxEditorContent({
     }
     try {
       handle.setActiveSheet(index);
-      pendingSheetViewRef.current = true;
-      setSelection(selectionAt({ row: 0, col: 0 }));
-      setSelectedChart(null);
-      cancelChartResize();
-      setChartPreview(null);
-      dropDrafts();
-      setCapturedFormat(null);
-      paintSourceRef.current = null;
+      resetSheetView();
       setSheetInfo(handle.sheetInfo());
       showRejected(index);
       commandController.refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const finishRename = (input: HTMLInputElement, commit: boolean) => {
+    if (renamingRef.current === null) return;
+    setRenaming(null);
+    requestAnimationFrame(() => tabsRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
+    if (commit) {
+      const generation = generationRef.current;
+      void commandController.store.execute('renameSheet', { name: input.value }).then((result) => {
+        if (!result.ok && generationRef.current === generation) setRefusal({ code: result.failure.code });
+      });
     }
   };
 
@@ -2847,6 +2873,7 @@ export function XlsxEditorContent({
     translate: t,
     fontFamilies,
     apply: applyResult,
+    beginSheetRename: () => setRenaming(activeSheetRef.current),
     fail: (cause) => setError(cause instanceof Error ? cause.message : String(cause)),
     refuse: (code) => setRefusal({ code }),
     setZoom,
@@ -3330,6 +3357,7 @@ export function XlsxEditorContent({
 
       {sheetInfo && sheetInfo.sheetNames.length > 0 && (
         <div
+          ref={tabsRef}
           data-testid="xlsx-sheet-tabs"
           role="tablist"
           aria-label={t('editor.sheetTabsLabel')}
@@ -3344,12 +3372,28 @@ export function XlsxEditorContent({
         >
           {sheetInfo.sheetNames.map((name, i) => {
             const active = i === sheetInfo.activeSheet;
-            return (
+            return renaming === i && active ? (
+              <input key={i} data-testid="xlsx-sheet-rename" aria-label={t('editor.renameSheetLabel')}
+                defaultValue={name} maxLength={31} autoFocus onFocus={(event) => event.currentTarget.select()}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    finishRename(event.currentTarget, event.key === 'Enter');
+                  }
+                }}
+                onBlur={(event) => finishRename(event.currentTarget, true)}
+                style={{ border: `1px solid ${BRAND}`, padding: '3px 8px', font: 'inherit', width: Math.max(80, name.length * 9) }}
+              />
+            ) : (
               <button
                 key={i}
                 role="tab"
                 aria-selected={active}
                 onClick={() => switchSheet(i)}
+                onDoubleClick={() => {
+                  if (commandController.store.getState('renameSheet').enabled) void commandController.store.execute('renameSheet', null);
+                }}
                 style={{
                   border: 'none',
                   padding: '4px 12px',

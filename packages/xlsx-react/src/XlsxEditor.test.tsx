@@ -52,6 +52,9 @@ import {
   type XlsxInThreadEditorProps,
 } from './XlsxEditor';
 import { editableWorkbookSessionBackend } from './worker/useEditableSessionWorkbook';
+import { createTestWorkbookSession } from '../../xlsx/src/session/testHelpers';
+import { XlsxWorkerEditor } from './worker/XlsxWorkerEditor';
+import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { MOUNTED } from './__fixtures__/mounted';
 
 const WASM = resolve(import.meta.dir, '../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm');
@@ -2648,6 +2651,128 @@ describe('XlsxEditor pending host edits', () => {
     fireEvent.change(editor, { target: { value: 'Second draft' } });
     fireEvent.blur(editor);
     expect(api!.handle.cell(0, target.row, target.col).input).toBe('Second draft');
+  });
+});
+
+describe('async XLSX structure commands', () => {
+  const sheets = [
+    { name: 'Review' }, { name: 'Hidden', visibility: 'veryHidden' },
+    { name: 'Other' }, { name: 'Trailing', visibility: 'hidden' },
+  ] as const;
+  const initial = { names: sheets.map((sheet) => sheet.name), active: 'Review', cells: ['Review!B3=100', 'Review!A100=1'] };
+
+  async function mountStructure(file: Uint8Array, worker = false) {
+    const session = worker ? await createTestWorkbookSession(file, undefined, { includeEditState: true }) : null;
+    const open = session && spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
+    let api: XlsxAsyncEditorApi | undefined;
+    const onReady = (ready: XlsxAsyncEditorApi) => { api = ready; };
+    try {
+      const view = render(worker
+        ? <XlsxWorkerEditor backend="peerless" file={file} onReady={onReady} />
+        : <XlsxEditor experimentalWorkerOpen={false} file={file} onReady={onReady} />);
+      await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+      return {
+        view: within(view.container),
+        async execute<K extends XlsxCommandId>(id: K, args: XlsxCommandArgs[K]) {
+          let result!: XlsxCommandResult;
+          await act(async () => { result = await api!.commands.execute(id, args); });
+          return result;
+        },
+        async active(name: string) {
+          await waitFor(() => {
+            expect(view.container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(name);
+            if (session) {
+              const { activeSheet, sheets } = session.editState;
+              expect(sheets?.find((sheet) => sheet.index === activeSheet)?.name).toBe(name);
+            }
+          }, MOUNTED);
+        },
+        async snapshot() {
+          const catalog = await api!.readCells({ ranges: [] });
+          if (!catalog.ok) throw new Error(catalog.failure.message);
+          const data = await api!.readCells({ ranges: catalog.sheets.map(({ sheetId }) => ({
+            sheetId, range: { kind: 'a1', a1: 'A1:C101' },
+          })) });
+          if (!data.ok) throw new Error(data.failure.message);
+          return {
+            names: catalog.sheets.map((sheet) => sheet.name),
+            active: view.container.querySelector('[role="tab"][aria-selected="true"]')?.textContent,
+            cells: data.ranges.flatMap(({ target, cells }) => cells.flat()
+              .filter((cell) => cell.value.kind !== 'empty')
+              .map((cell) => `${catalog.sheets.find((sheet) => sheet.sheetId === target.sheetId)?.name}!${cell.a1}=${cell.displayText}`)),
+          };
+        },
+      };
+    } finally { open?.mockRestore(); }
+  }
+
+  it.each([
+    ['insertRows', { position: 'below' }, { cells: ['Review!B4=100', 'Review!A101=1'] }],
+    ['insertColumns', { position: 'right' }, { cells: ['Review!C3=100', 'Review!A100=1'] }],
+    ['deleteRows', null, { cells: ['Review!B2=100', 'Review!A99=1'] }],
+    ['deleteColumns', null, { cells: ['Review!A3=100'] }],
+    ['insertSheet', null, { names: ['Sheet5', ...initial.names], active: 'Sheet5' }],
+    ['deleteSheet', null, { names: ['Hidden', 'Other', 'Trailing'], active: 'Other', cells: [] }],
+    ['renameSheet', { name: 'Renamed' }, { names: ['Renamed', 'Hidden', 'Other', 'Trailing'], active: 'Renamed', cells: ['Renamed!B3=100', 'Renamed!A100=1'] }],
+    ['moveSheet', { direction: 'right' }, { names: ['Hidden', 'Other', 'Review', 'Trailing'] }],
+  ] as const)('executes and undoes %s on both routes', async (id, args, change) => {
+    const file = await hostProposalWorkbook(sheets);
+    const inThread = await mountStructure(file);
+    const worker = await mountStructure(file, true);
+    const expected = { ...initial, ...change };
+    for (const editor of [worker, inThread]) {
+      expect(await editor.snapshot()).toEqual(initial);
+      expect(await editor.execute(id, args)).toEqual({ ok: true, status: 'executed' });
+      await editor.active(expected.active);
+      expect(await editor.snapshot()).toEqual(expected);
+      expect(await editor.execute('undo', null)).toEqual({ ok: true, status: 'executed' });
+      await editor.active(initial.active);
+      expect(await editor.snapshot()).toEqual(initial);
+      expect(await editor.execute('undo', null)).toMatchObject({ ok: false, failure: { code: 'nothing-to-undo' } });
+    }
+  });
+
+  it.each([
+    ['deleteSheet', null, 'last-sheet', [sheets[0], sheets[1]], 'Review'],
+    ['moveSheet', { direction: 'left' }, 'sheet-at-edge', sheets, 'Review'],
+    ['moveSheet', { direction: 'right' }, 'sheet-at-edge', sheets, 'Other'],
+    ['renameSheet', { name: '' }, 'sheet-name-invalid', sheets, 'Review'],
+    ['renameSheet', { name: 'other' }, 'sheet-name-invalid', sheets, 'Review'],
+    ['renameSheet', { name: 'hidden' }, 'sheet-name-invalid', sheets, 'Review'],
+    ['insertRows', { position: 'above' }, 'host-disabled', [{ name: 'Review', protected: true }], 'Review'],
+  ] as const)('refuses %s (%j) with %s on both routes', async (id, args, code, tabs, active) => {
+    const file = await hostProposalWorkbook(tabs);
+    const inThread = await mountStructure(file);
+    const worker = await mountStructure(file, true);
+    for (const editor of [worker, inThread]) {
+      fireEvent.click(editor.view.getByRole('tab', { name: active }));
+      await editor.active(active);
+      const before = await editor.snapshot();
+      expect(await editor.execute(id, args)).toMatchObject({ ok: false, failure: { code } });
+      expect(await editor.snapshot()).toEqual(before);
+      expect(await editor.execute('undo', null)).toMatchObject({ ok: false, failure: { code: 'nothing-to-undo' } });
+    }
+  });
+
+  it('keeps clipboard and clear commands unavailable in-thread', async () => {
+    const editor = await mountStructure(await hostProposalWorkbook(sheets));
+    for (const id of ['cut', 'copy', 'paste', 'pastePlainText', 'clearContents'] as const) {
+      expect(await editor.execute(id, null)).toMatchObject({ ok: false, failure: { code: 'unsupported-command' } });
+    }
+    expect(await editor.snapshot()).toEqual(initial);
+  });
+
+  it('opens the in-thread tab rename input and commits with Enter', async () => {
+    const editor = await mountStructure(await hostProposalWorkbook(sheets));
+    expect(await editor.execute('renameSheet', null)).toEqual({ ok: true, status: 'opened' });
+    const input = editor.view.getByTestId('xlsx-sheet-rename') as HTMLInputElement;
+    expect(input.value).toBe('Review');
+    fireEvent.change(input, { target: { value: 'Inline' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await editor.active('Inline');
+    expect(editor.view.queryByTestId('xlsx-sheet-rename')).toBeNull();
+    expect(await editor.execute('undo', null)).toEqual({ ok: true, status: 'executed' });
+    expect(await editor.snapshot()).toEqual(initial);
   });
 });
 

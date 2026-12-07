@@ -8,6 +8,7 @@ import type {
   Selection,
   SelectionFormatting,
   WorkbookHandle,
+  XlsxSheetEntry,
 } from '@betteroffice/xlsx';
 import type { TFunction, Translations } from '@betteroffice/xlsx-i18n';
 import type { BorderStyle, MergeAction } from '../components/Toolbar';
@@ -21,6 +22,7 @@ import {
   type XlsxSelectionEnvironment,
 } from './evaluate';
 import type { InputCoordinator } from './inputCoordinator';
+import { engineStructuralRefusal, REFUSAL_CAUSE_KEYS } from './refusalCause';
 import { isSheetProtectedError } from './workerInputErrors';
 import type {
   XlsxCommandArgs,
@@ -61,7 +63,8 @@ export interface XlsxEditorBridge {
   translate: TFunction;
   /** The font menu's families; the defaults when absent. */
   fontFamilies?: readonly string[];
-  apply(result: EditResult): void;
+  apply(result: EditResult, resetSheetView?: boolean): void;
+  beginSheetRename?(): void;
   fail(error: unknown): void;
   /** Shows why the engine refused an edit, such as a write to a protected sheet. */
   refuse(code: XlsxCommandFailureCode): void;
@@ -84,6 +87,7 @@ interface EngineRead {
   key: string;
   formatting: SelectionFormatting | null;
   merged: readonly MergedRange[];
+  sheets: readonly XlsxSheetEntry[] | null;
   canUndo: boolean;
   canRedo: boolean;
 }
@@ -94,6 +98,9 @@ const IMMEDIATE: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>([
   'searchMenus',
   'proposalsPanel',
 ]);
+
+const UNSUPPORTED_COMMANDS = new Set<XlsxCommandId>(['cut', 'copy', 'paste', 'pastePlainText', 'clearContents']);
+const TRACK_COMMANDS = new Set<XlsxCommandId>(['insertRows', 'deleteRows', 'insertColumns', 'deleteColumns']);
 
 function rangeA1(handle: WorkbookHandle, range: XlsxSelectionEnvironment): string {
   const from = handle.cell(range.sheet, range.top, range.left).a1;
@@ -107,7 +114,7 @@ function readEngine(
   range: ReturnType<typeof normalizeRange>,
   key: string
 ): EngineRead {
-  const read: EngineRead = { key, formatting: null, merged: [], canUndo: false, canRedo: false };
+  const read: EngineRead = { key, formatting: null, merged: [], sheets: null, canUndo: false, canRedo: false };
   try {
     const a1 = rangeA1(handle, { sheet, ...range, merged: [], formatting: null });
     read.formatting = handle.selectionFormatting(sheet, a1);
@@ -117,6 +124,10 @@ function readEngine(
     const history = handle.historyState();
     read.canUndo = history.canUndo;
     read.canRedo = history.canRedo;
+  } catch {}
+  try {
+    const catalog = handle.readCells({ ranges: [] });
+    if (catalog.ok) read.sheets = catalog.sheets;
   } catch {}
   return read;
 }
@@ -176,6 +187,9 @@ export function useXlsxCommandBinding(
   const cache = useRef<EngineRead | null>(null);
 
   useLayoutEffect(() => {
+    const sheetHistory = new Map<number, { before: readonly string[]; after: readonly string[]; active: number }>();
+    let historyGeneration: number | undefined;
+
     const engine = (executing: boolean): EngineRead | null => {
       const current = bridgeRef.current;
       const handle = current.handle();
@@ -202,6 +216,17 @@ export function useXlsxCommandBinding(
       const current = bridgeRef.current;
       const view = current.view();
       const read = engine(executing);
+      const sheets = read?.sheets;
+      let left: number | undefined;
+      let right: number | undefined;
+      for (const [index, { visibility }] of (sheets ?? []).entries()) {
+        if (visibility === 'hidden' || visibility === 'veryHidden' || index === view.sheet) continue;
+        if (index > view.sheet) {
+          right = index;
+          break;
+        }
+        left = index;
+      }
       let selection: XlsxCommandEnvironment['selection'] = null;
       if (view.chartSelected) selection = 'chart';
       else if (view.selection && read) {
@@ -232,6 +257,12 @@ export function useXlsxCommandBinding(
         proposalsPanelOpen: view.proposalsPanelOpen,
         fontFamilies: current.fontFamilies ?? DEFAULT_FONT_FAMILIES,
         fontSizes: DEFAULT_FONT_SIZES,
+        workbook: sheets ? {
+          sheets: sheets.map((sheet) => sheet.name), active: view.sheet,
+          visibleNeighbors: { left, right }, clipboardRead: false,
+        } : undefined,
+        unsupportedCommands: UNSUPPORTED_COMMANDS,
+        hostDisabled: sheets?.[view.sheet]?.editable === false ? TRACK_COMMANDS : undefined,
         translate: current.translate,
       };
     };
@@ -248,6 +279,11 @@ export function useXlsxCommandBinding(
         failure: commandReason(code, env),
       });
       if (!handle) return fail('editor-unavailable');
+      const generation = current.generation();
+      if (historyGeneration !== generation) {
+        sheetHistory.clear();
+        historyGeneration = generation;
+      }
       const done = (changed = true): XlsxCommandResult => ({
         ok: true,
         status: changed ? 'executed' : 'noop',
@@ -271,8 +307,37 @@ export function useXlsxCommandBinding(
           current.apply(result);
           return done(result.applied);
         });
+      const structure = (op: unknown, apply = current.apply) => attempt(() => {
+        let result: EditResult;
+        try {
+          result = handle.applyOps([op]);
+        } catch (error) {
+          const refusal = engineStructuralRefusal(error, 'applyOps');
+          if (!refusal) throw error;
+          current.refuse('edit-unsupported');
+          return { ok: false, failure: { code: 'edit-unsupported', message: env.translate(REFUSAL_CAUSE_KEYS[refusal.cause]) } };
+        }
+        if (result.applied) apply(result);
+        return done(result.applied);
+      });
       const bound = args as unknown as Record<string, never>;
       const selection = typeof env.selection === 'object' ? env.selection : null;
+      const workbook = env.workbook;
+      const activate = (result: EditResult, sheet: number): EditResult => {
+        if (result.sheetInfo.activeSheet === sheet) return result;
+        handle.setActiveSheet(sheet);
+        return { ...result, sheetInfo: handle.sheetInfo() };
+      };
+      const editSheetOrder = (op: unknown, next: number, resetView: boolean) => structure(op, (result) => {
+        const depth = handle.historyState().undoDepth;
+        for (const step of sheetHistory.keys()) {
+          if (step > depth) sheetHistory.delete(step);
+        }
+        sheetHistory.set(depth, {
+          before: workbook!.sheets, after: result.sheetInfo.sheetNames, active: workbook!.active,
+        });
+        current.apply(activate(result, next), resetView);
+      });
       const cells = () => {
         if (!selection) throw new Error('no cell selection');
         return { sheet: selection.sheet, range: rangeA1(handle, selection) };
@@ -365,8 +430,58 @@ export function useXlsxCommandBinding(
           if (!sheetEditable(handle, selection.sheet)) return protectedSheet();
           return edit(() => handle.applyOps(ops));
         }
+        case 'insertRows': case 'deleteRows': case 'insertColumns': case 'deleteColumns': {
+          if (!selection) return fail('cell-selection-required');
+          const rows = id === 'insertRows' || id === 'deleteRows';
+          const after = bound.position === 'below' || bound.position === 'right';
+          const start = rows ? selection.top : selection.left;
+          const end = rows ? selection.bottom : selection.right;
+          const type = id === 'insertRows' ? 'insertRows' : id === 'deleteRows' ? 'deleteRows'
+            : id === 'insertColumns' ? 'insertCols' : 'deleteCols';
+          return structure({ type, sheet: selection.sheet, at: after ? end + 1 : start, count: end - start + 1 });
+        }
+        case 'insertSheet': {
+          const { active, sheets } = workbook!;
+          const prefix = env.translate('editor.sheetNamePrefix');
+          const names = new Set(sheets.map((name) => name.toLowerCase()));
+          let number = sheets.length + 1;
+          while (names.has(`${prefix}${number}`.toLowerCase())) number += 1;
+          return editSheetOrder({ type: 'addSheet', index: active, name: `${prefix}${number}` }, active, true);
+        }
+        case 'deleteSheet': {
+          const { active, visibleNeighbors } = workbook!;
+          const next = visibleNeighbors?.right ?? visibleNeighbors?.left;
+          if (next === undefined) return fail('last-sheet');
+          return editSheetOrder({ type: 'removeSheet', index: active }, next > active ? next - 1 : next, true);
+        }
+        case 'renameSheet': {
+          if (args === null) {
+            current.beginSheetRename?.();
+            return { ok: true, status: 'opened' };
+          }
+          const { active, sheets } = workbook!;
+          if (bound.name === sheets[active]) return done(false);
+          return structure({ type: 'renameSheet', sheet: active, name: bound.name });
+        }
+        case 'moveSheet': {
+          const { active, visibleNeighbors } = workbook!;
+          const next = visibleNeighbors?.[bound.direction === 'left' ? 'left' : 'right'];
+          if (next === undefined) return fail('sheet-at-edge');
+          return editSheetOrder({ type: 'moveSheet', from: active, to: next }, next, false);
+        }
         case 'undo':
-          return edit(() => handle.undo());
+          return attempt(() => {
+            const step = sheetHistory.size ? sheetHistory.get(handle.historyState().undoDepth) : undefined;
+            const result = handle.undo();
+            if (result.applied && step && workbook &&
+              JSON.stringify(workbook.sheets) === JSON.stringify(step.after) &&
+              JSON.stringify(result.sheetInfo.sheetNames) === JSON.stringify(step.before)) {
+              current.apply(activate(result, step.active), workbook.sheets[workbook.active] !== step.before[step.active]);
+            } else {
+              current.apply(result);
+            }
+            return done(result.applied);
+          });
         case 'redo':
           return edit(() => handle.redo());
         case 'save':
