@@ -33,6 +33,24 @@ function cellValue(handle: WorkbookHandle, a1: string): unknown {
 describe('xlsx edit batches', () => {
   beforeAll(() => initWasm(new Uint8Array(readFileSync(WASM))));
 
+  it('accepts a dimension reset and leaves layout receipts free of cell addresses', () => {
+    const handle = openWorkbook(sampleBytes());
+    try {
+      const area = target('B1:C2');
+      const sizing = [{ op: 'setColumnWidth', target: area, width: 23 }] satisfies XlsxEditStep[];
+      const resizing = batch(handle, sizing);
+      expect(handle.applyEdits(resizing)).toMatchObject({
+        ok: true, receipts: [{ stepIndex: 0, target: area, changed: true, changedCells: [] }],
+      });
+      const reset = [{ op: 'setColumnWidth', target: area, width: null }] satisfies XlsxEditStep[];
+      const resetting = batch(handle, reset);
+      expect(handle.validateEdits(resetting)).toMatchObject({
+        ok: true, previews: [{ stepIndex: 0, target: area, wouldChange: true, changedCellCount: 0 }],
+      });
+      expect(handle.applyEdits(resetting)).toMatchObject({ ok: true, applied: true });
+    } finally { handle.dispose(); }
+  });
+
   it('reads and finds with the version they were read at', () => {
     const handle = openWorkbook(sampleBytes());
     try {

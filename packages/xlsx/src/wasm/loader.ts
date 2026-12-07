@@ -1527,13 +1527,13 @@ function wrapWorkbookDocument(
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
-      return parseJson(() => doc.validateEditsJson(JSON.stringify(request)));
+      return parseJson(() => doc.validateEditsJson(editRequestJson(request)));
     },
     applyEdits(request: XlsxEditRequest): XlsxEditResult {
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
-      return parseJson(() => doc.applyEditsJson(JSON.stringify(request)), true);
+      return parseJson(() => doc.applyEditsJson(editRequestJson(request)), true);
     },
     exportStructured(options: XlsxExportOptions = {}): XlsxExportResult<XlsxStructuredContent> {
       return parseJson(() => doc.exportStructuredJson(JSON.stringify(options)));
@@ -1651,6 +1651,13 @@ function validateCalculationContext(context: unknown): void {
   ) {
     throw new TypeError('randSeed must be an integer from 0 to 4294967295');
   }
+}
+
+function editRequestJson(request: XlsxEditRequest): string {
+  // JSON encodes non-finite numbers as null, which would reset a dimension.
+  return JSON.stringify(request, (key, value: unknown) =>
+    (key === 'width' || key === 'height' || key === 'rows' || key === 'columns') &&
+    typeof value === 'number' && !Number.isFinite(value) ? -1 : value);
 }
 
 function validateCalculationOverride(calculation: unknown): void {

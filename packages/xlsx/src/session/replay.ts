@@ -206,6 +206,16 @@ function editRequest(value: unknown): boolean {
       case 'setFormulas': return matrix(step.formulas);
       case 'setNumberFormat': return numberFormat(step.format);
       case 'patchStyle': return style(step.patch);
+      case 'setColumnWidth': return step.width === null || typeof step.width === 'number';
+      case 'setRowHeight': return step.height === null || typeof step.height === 'number';
+      case 'setColumnsHidden':
+      case 'setRowsHidden': return typeof step.hidden === 'boolean';
+      case 'setFreezePanes': return typeof step.rows === 'number' && typeof step.columns === 'number';
+      case 'mergeCells': return step.across === undefined || typeof step.across === 'boolean';
+      case 'unmergeCells':
+      case 'setHyperlink':
+      case 'removeHyperlink': return true;
+      case 'setAutoFilter': return typeof step.enabled === 'boolean';
       case 'replaceText': return typeof step.query === 'string' && step.query.length > 0 &&
         typeof step.replacement === 'string' &&
         optionalFields(step, {

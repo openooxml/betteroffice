@@ -15,7 +15,9 @@ use xlsx_calc::graph::DepGraph;
 use xlsx_calc::parser::parse_formula_for_cell;
 use xlsx_calc::{RecalcResult, recalc_after_with_seed};
 use xlsx_model::numfmt::format_renders_date;
-use xlsx_model::{CellRange, CellRef, CellValue, Sheet, SheetId};
+use xlsx_model::{
+    CellRange, CellRef, CellValue, FreezePane, Hyperlink, MAX_COLS, MAX_ROWS, Sheet, SheetId,
+};
 use xlsx_ops::{
     CellState, NumberFormatMutation, Op, OpError, StylePatch, StyleProperty, table_header_at,
 };
@@ -27,15 +29,16 @@ use super::target::{CellTarget, FindRequest, RangeTarget, ReadRequest, Resolved,
 use super::{
     StagedApply, Workbook, authority_error, calculation_result, cell_states_semantically_equal,
     cell_write_is_unchanged, committed_formula, current_cell_state, edit_cell_state,
-    entered_formula, entered_text, typed_formula_fails, validate_cell_input_state,
-    validate_model_sheets, validate_op, written_cell_style,
+    entered_formula, entered_text, refuse_collaborative_structure, typed_formula_fails,
+    validate_cell_input_state, validate_model_sheets, validate_op, written_cell_style,
 };
 use crate::authority::{SyncOrigin, cell_format_fits};
 use crate::{CalculationOptions, Error, Result};
 
 const MAX_STEPS: usize = 128;
-/// Most target and guard cells one batch may address.
+/// Most target cells, guards and layout writes per batch.
 const MAX_CELL_VISITS: u64 = 100_000;
+const MAX_MERGE_WRITES: usize = 4096;
 /// Most UTF-16 units of inputs, formulas and guard text one batch may carry.
 const MAX_TEXT_UNITS: u64 = 1_048_576;
 /// Largest encoded authority a batch stages a copy of.
@@ -198,6 +201,60 @@ pub enum EditOperation {
         target: RangeTarget,
         patch: StylePatch,
     },
+    #[serde(rename = "setColumnWidth")]
+    SetColumnWidth {
+        target: RangeTarget,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        width: Option<f64>,
+    },
+    #[serde(rename = "setRowHeight")]
+    SetRowHeight {
+        target: RangeTarget,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        height: Option<f64>,
+    },
+    #[serde(rename = "setColumnsHidden")]
+    SetColumnsHidden {
+        target: RangeTarget,
+        hidden: bool,
+    },
+    #[serde(rename = "setRowsHidden")]
+    SetRowsHidden {
+        target: RangeTarget,
+        hidden: bool,
+    },
+    /// The range only identifies the sheet.
+    #[serde(rename = "setFreezePanes")]
+    SetFreezePanes {
+        target: RangeTarget,
+        rows: f64,
+        columns: f64,
+    },
+    #[serde(rename = "mergeCells")]
+    MergeCells {
+        target: RangeTarget,
+        #[serde(default)]
+        across: bool,
+    },
+    #[serde(rename = "unmergeCells")]
+    UnmergeCells {
+        target: RangeTarget,
+    },
+    #[serde(rename = "setAutoFilter")]
+    SetAutoFilter {
+        target: RangeTarget,
+        enabled: bool,
+    },
+    #[serde(rename = "setHyperlink")]
+    SetHyperlink {
+        target: RangeTarget,
+        #[serde(default)]
+        link: Value,
+    },
+    #[serde(rename = "removeHyperlink")]
+    RemoveHyperlink {
+        target: RangeTarget,
+    },
     /// Literal replacement in each cell's entered text inside `target`, case-insensitive
     /// unless `match_case`; the result is entered as if typed, as `setCellInputs` does.
     ///
@@ -230,6 +287,16 @@ impl EditOperation {
             | Self::SetFormulas { target, .. }
             | Self::SetNumberFormat { target, .. }
             | Self::PatchStyle { target, .. }
+            | Self::SetColumnWidth { target, .. }
+            | Self::SetRowHeight { target, .. }
+            | Self::SetColumnsHidden { target, .. }
+            | Self::SetRowsHidden { target, .. }
+            | Self::SetFreezePanes { target, .. }
+            | Self::MergeCells { target, .. }
+            | Self::UnmergeCells { target }
+            | Self::SetAutoFilter { target, .. }
+            | Self::SetHyperlink { target, .. }
+            | Self::RemoveHyperlink { target }
             | Self::ReplaceText { target, .. } => target,
         }
     }
@@ -521,11 +588,55 @@ fn style_claims(patch: &StylePatch) -> Vec<StyleProperty> {
     claims
 }
 
-/// What a step writes, for conflict checks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LayoutClaim {
+    ColumnWidth,
+    RowHeight,
+    ColumnVisibility,
+    RowVisibility,
+    FreezePane,
+    Merge,
+    AutoFilter,
+    Hyperlink,
+}
+
+impl LayoutClaim {
+    fn of(operation: &EditOperation) -> Option<Self> {
+        Some(match operation {
+            EditOperation::SetColumnWidth { .. } => Self::ColumnWidth,
+            EditOperation::SetRowHeight { .. } => Self::RowHeight,
+            EditOperation::SetColumnsHidden { .. } => Self::ColumnVisibility,
+            EditOperation::SetRowsHidden { .. } => Self::RowVisibility,
+            EditOperation::SetFreezePanes { .. } => Self::FreezePane,
+            EditOperation::MergeCells { .. } | EditOperation::UnmergeCells { .. } => Self::Merge,
+            EditOperation::SetAutoFilter { .. } => Self::AutoFilter,
+            EditOperation::SetHyperlink { .. } | EditOperation::RemoveHyperlink { .. } => {
+                Self::Hyperlink
+            }
+            _ => return None,
+        })
+    }
+
+    fn overlaps(self, left: CellRange, right: CellRange) -> bool {
+        match self {
+            Self::ColumnWidth | Self::ColumnVisibility => {
+                left.start.col <= right.end.col && right.start.col <= left.end.col
+            }
+            Self::RowHeight | Self::RowVisibility => {
+                left.start.row <= right.end.row && right.start.row <= left.end.row
+            }
+            Self::FreezePane | Self::AutoFilter => true,
+            Self::Merge | Self::Hyperlink => left.overlaps(&right),
+        }
+    }
+}
+
+#[derive(Default)]
 struct Claims {
     content: bool,
     number_format: bool,
     style: Vec<StyleProperty>,
+    layout: Option<LayoutClaim>,
 }
 
 impl Claims {
@@ -536,29 +647,34 @@ impl Claims {
             | EditOperation::SetFormulas { .. }
             | EditOperation::ReplaceText { .. } => Self {
                 content: true,
-                number_format: false,
-                style: Vec::new(),
+                ..Self::default()
             },
             EditOperation::SetNumberFormat { .. } => Self {
-                content: false,
                 number_format: true,
-                style: Vec::new(),
+                ..Self::default()
             },
             EditOperation::PatchStyle { patch, .. } => Self {
-                content: false,
-                number_format: false,
                 style: style_claims(patch),
+                ..Self::default()
+            },
+            _ => Self {
+                layout: LayoutClaim::of(operation),
+                ..Self::default()
             },
         }
     }
 
-    fn conflicts(&self, other: &Self) -> bool {
-        (self.content && other.content)
-            || (self.number_format && other.number_format)
-            || self
-                .style
-                .iter()
-                .any(|property| other.style.contains(property))
+    fn conflicts(&self, other: &Self, left: CellRange, right: CellRange) -> bool {
+        if let Some(layout) = self.layout {
+            return other.layout == Some(layout) && layout.overlaps(left, right);
+        }
+        left.overlaps(&right)
+            && ((self.content && other.content)
+                || (self.number_format && other.number_format)
+                || self
+                    .style
+                    .iter()
+                    .any(|property| other.style.contains(property)))
     }
 }
 
@@ -568,6 +684,7 @@ enum Effect {
     NumberFormat(NumberFormatMutation),
     /// `None` for a patch that writes nothing.
     Style(Option<StylePatch>),
+    Layout(Vec<Op>),
 }
 
 struct Planned {
@@ -584,10 +701,213 @@ struct Plan {
     source: EditSource,
     keys: Vec<String>,
     steps: Vec<Planned>,
-    /// Per step, the cells it changes, row-major.
-    changed: Vec<Vec<CellRef>>,
+    changed: Vec<StepChanges>,
     /// `None` when no step changes anything.
     staged: Option<super::staging::PreparedCommit>,
+}
+
+#[derive(Clone, Default)]
+struct StepChanges {
+    cells: BTreeSet<(u32, u32)>,
+    layout: bool,
+}
+
+impl StepChanges {
+    fn any(&self) -> bool {
+        self.layout || !self.cells.is_empty()
+    }
+}
+
+fn layout_ops(
+    operation: &EditOperation,
+    resolved: Resolved,
+    sheet_model: &Sheet,
+    limit: usize,
+) -> Result<Vec<Op>> {
+    let Resolved { sheet, range } = resolved;
+    let cols = (range.start.col..=range.end.col).take(limit);
+    let rows = (range.start.row..=range.end.row).take(limit);
+    Ok(match operation {
+        EditOperation::SetColumnWidth { width, .. } => cols
+            .map(|col| Op::SetColWidth {
+                sheet,
+                col,
+                width: *width,
+            })
+            .collect(),
+        EditOperation::SetRowHeight { height, .. } => rows
+            .map(|row| Op::SetRowHeight {
+                sheet,
+                row,
+                height: *height,
+            })
+            .collect(),
+        EditOperation::SetColumnsHidden { hidden, .. } => cols
+            .map(|col| Op::SetColVisibility {
+                sheet,
+                col,
+                hidden: *hidden,
+            })
+            .collect(),
+        EditOperation::SetRowsHidden { hidden, .. } => rows
+            .map(|row| Op::SetRowVisibility {
+                sheet,
+                row,
+                hidden: *hidden,
+            })
+            .collect(),
+        EditOperation::SetFreezePanes { rows, columns, .. } => {
+            if !(0.0..f64::from(MAX_ROWS)).contains(rows)
+                || !(0.0..f64::from(MAX_COLS)).contains(columns)
+                || rows.fract() != 0.0
+                || columns.fract() != 0.0
+            {
+                return Err(Error::InvalidOperation(
+                    "freeze pane is out of range".to_owned(),
+                ));
+            }
+            let (rows, cols) = (*rows as u32, *columns as u32);
+            vec![Op::SetFreezePane {
+                sheet,
+                pane: (rows != 0 || cols != 0)
+                    .then(|| FreezePane::new(rows, cols, CellRef::new(rows, cols))),
+            }]
+        }
+        EditOperation::MergeCells { across: true, .. } => rows
+            .map(|row| Op::MergeCells {
+                sheet,
+                range: CellRange {
+                    start: CellRef::new(row, range.start.col),
+                    end: CellRef::new(row, range.end.col),
+                },
+            })
+            .collect(),
+        EditOperation::MergeCells { .. } => vec![Op::MergeCells { sheet, range }],
+        EditOperation::UnmergeCells { .. } => {
+            let mut ops = Vec::new();
+            for merged in sheet_model
+                .merges
+                .iter()
+                .filter(|merged| merged.overlaps(&range))
+            {
+                if !range.contains(merged.start) || !range.contains(merged.end) {
+                    return Err(Error::InvalidOperation(format!(
+                        "the target partly overlaps merge {}",
+                        merged.to_a1()
+                    )));
+                }
+                ops.push(Op::UnmergeCells {
+                    sheet,
+                    range: *merged,
+                });
+                if ops.len() == limit {
+                    break;
+                }
+            }
+            ops
+        }
+        EditOperation::SetAutoFilter { enabled, .. } => vec![Op::SetAutoFilter {
+            sheet,
+            range: enabled.then_some(range),
+        }],
+        EditOperation::SetHyperlink { link, .. } => {
+            let fields = link.as_object().filter(|fields| {
+                fields.iter().all(|(field, value)| {
+                    matches!(field.as_str(), "url" | "location" | "tooltip") && value.is_string()
+                })
+            });
+            let Some(fields) = fields else {
+                return Err(Error::InvalidOperation(
+                    "invalid hyperlink fields".to_owned(),
+                ));
+            };
+            let field = |key| fields.get(key).and_then(Value::as_str).map(str::to_owned);
+            let external_target = field("url");
+            let location = field("location");
+            if external_target.is_some() == location.is_some() {
+                return Err(Error::InvalidOperation(
+                    "a hyperlink needs exactly one of url or location".to_owned(),
+                ));
+            }
+            vec![Op::SetHyperlink {
+                sheet,
+                hyperlink: Hyperlink {
+                    range,
+                    external_target,
+                    location,
+                    tooltip: field("tooltip"),
+                    display: None,
+                },
+            }]
+        }
+        EditOperation::RemoveHyperlink { .. } => vec![Op::RemoveHyperlink { sheet, range }],
+        _ => unreachable!("only layout operations lower to layout ops"),
+    })
+}
+
+fn layout_changed(model: &xlsx_model::Workbook, sheet: SheetId, inverse: &[Op]) -> bool {
+    let sheet = &model.sheets[sheet.0 as usize];
+    inverse.iter().any(|op| match op {
+        Op::RestoreColDimension {
+            col,
+            width,
+            hidden_width,
+            ..
+        } => {
+            sheet.col_widths.get(col) != width.as_ref()
+                || sheet.hidden_col_widths.get(col) != hidden_width.as_ref()
+        }
+        Op::RestoreRowDimension {
+            row,
+            height,
+            hidden_height,
+            ..
+        } => {
+            sheet.row_heights.get(row) != height.as_ref()
+                || sheet.hidden_row_heights.get(row) != hidden_height.as_ref()
+        }
+        Op::SetFreezePane { pane, .. } => sheet.freeze_pane != *pane,
+        Op::RestoreAutoFilter { filter, .. } => sheet.auto_filter != *filter,
+        Op::SetDefinedNames { defined_names } => model.defined_names != *defined_names,
+        _ => true,
+    })
+}
+
+fn layout_failure(error: &Error) -> Option<EditFailureCode> {
+    Some(match error {
+        Error::Operation(OpError::TooManyDefinedNames) => EditFailureCode::LimitExceeded,
+        Error::InvalidOperation(message)
+            if matches!(
+                message.as_str(),
+                "hyperlink field exceeds its length limit" | "sheet contains too many hyperlinks"
+            ) =>
+        {
+            EditFailureCode::LimitExceeded
+        }
+        Error::CollaborativeState(message)
+            if matches!(
+                message.as_str(),
+                "too many sheet merge edits"
+                    | "too many sheet hyperlink edits"
+                    | "sheet hyperlink value exceeds its size limit"
+            ) =>
+        {
+            EditFailureCode::LimitExceeded
+        }
+        Error::CollaborativeStructureOperation
+        | Error::CollaborativeSheetPosition
+        | Error::CollaborativeStructureChanged => EditFailureCode::Unsupported,
+        Error::CollaborativeState(message)
+            if message == "cannot edit overlapping imported hyperlinks" =>
+        {
+            EditFailureCode::Unsupported
+        }
+        Error::InvalidOperation(_)
+        | Error::Operation(OpError::InvalidAutoFilter(_) | OpError::InvalidDefinedName(_)) => {
+            EditFailureCode::InvalidStep
+        }
+        _ => return None,
+    })
 }
 
 fn matrix_fits<T>(matrix: &[Vec<T>], resolved: Resolved) -> bool {
@@ -806,15 +1126,22 @@ impl Workbook {
         let defined = DefinedFunctionNames::new(&self.model.defined_names);
         let names = defined.visible_from(Some(resolved.sheet));
         let replaces = matches!(step.operation, EditOperation::ReplaceText { .. });
-        if replaces && step.expect.is_some() {
+        let claims = Claims::of(&step.operation);
+        let layout = claims.layout.is_some();
+        if (replaces || layout) && step.expect.is_some() {
             return Err(at(
                 EditFailureCode::InvalidStep,
-                "replaceText takes no expect guards".to_owned(),
+                if layout {
+                    "layout steps take no expect guards"
+                } else {
+                    "replaceText takes no expect guards"
+                }
+                .to_owned(),
             ));
         }
         // A replace scans stored cells only; charging its rectangle would refuse a
         // large target that holds a handful of cells.
-        if !replaces {
+        if !replaces && !layout {
             let mut addressed = resolved.cells();
             if step.expect.is_some() {
                 addressed *= 2;
@@ -910,7 +1237,7 @@ impl Workbook {
                     "a custom number format needs a pattern".to_owned(),
                 ));
             }
-            EditOperation::SetNumberFormat { .. } | EditOperation::PatchStyle { .. } => {}
+            _ => {}
         }
         *units = units.saturating_add(text);
         if *units > MAX_TEXT_UNITS {
@@ -941,16 +1268,15 @@ impl Workbook {
                 })?;
             }
         }
-        let claims = Claims::of(&step.operation);
         if let Some(earlier) = planned.iter().find(|earlier| {
             earlier.resolved.sheet == resolved.sheet
-                && overlap(earlier.resolved.range, resolved.range).is_some()
-                && earlier.claims.conflicts(&claims)
+                && earlier.claims.conflicts(&claims, earlier.resolved.range, resolved.range)
         }) {
+            let overlap = if layout { "in the same layout" } else { "in the same cells" };
             let mut conflict = at(
                 EditFailureCode::OverlappingSteps,
                 format!(
-                    "step {index} writes what step {} already writes in the same cells",
+                    "step {index} writes what step {} already writes {overlap}",
                     earlier.index
                 ),
             );
@@ -958,7 +1284,7 @@ impl Workbook {
             return Err(conflict);
         }
         let sheet = &self.model.sheets[resolved.sheet.0 as usize];
-        if !replaces && let Some((cell, reason)) = write_lock(sheet, resolved.range) {
+        if !replaces && !layout && let Some((cell, reason)) = write_lock(sheet, resolved.range) {
             return Err(at(
                 EditFailureCode::LockedTarget,
                 format!("{} {reason}", cell.to_a1()),
@@ -1242,6 +1568,30 @@ impl Workbook {
                 replace = Some(stats);
                 Effect::Content(states)
             }
+            operation => {
+                let remaining = (MAX_CELL_VISITS - *visits) as usize;
+                let limit = if claims.layout == Some(LayoutClaim::Merge) {
+                    remaining.min(MAX_MERGE_WRITES)
+                } else {
+                    remaining
+                };
+                let ops = layout_ops(operation, resolved, sheet, limit + 1)
+                    .map_err(|error| at(EditFailureCode::InvalidStep, error.to_string()))?;
+                if claims.layout == Some(LayoutClaim::Merge) && ops.len() > MAX_MERGE_WRITES {
+                    return Err(at(
+                        EditFailureCode::LimitExceeded,
+                        format!("a step makes at most {MAX_MERGE_WRITES} merge writes"),
+                    ));
+                }
+                *visits += ops.len() as u64;
+                if *visits > MAX_CELL_VISITS {
+                    return Err(at(
+                        EditFailureCode::LimitExceeded,
+                        format!("a batch addresses at most {MAX_CELL_VISITS} cells and layout writes"),
+                    ));
+                }
+                Effect::Layout(ops)
+            }
         };
         Ok(Planned {
             index,
@@ -1342,11 +1692,16 @@ impl Workbook {
                 ));
             }
         }
+        for planned in &mut steps {
+            if let Effect::Layout(layout) = &mut planned.effect {
+                ops.extend(std::mem::take(layout).into_iter().map(|op| (planned.index, op)));
+            }
+        }
         let unchanged = |steps: Vec<Planned>| {
             Ok(Ok(Plan {
                 base_version: version.clone(),
                 source: request.source,
-                changed: vec![Vec::new(); steps.len()],
+                changed: vec![StepChanges::default(); steps.len()],
                 keys: keys.clone(),
                 steps,
                 staged: None,
@@ -1367,13 +1722,19 @@ impl Workbook {
             ));
         }
         let mut preview = self.model.clone();
-        let mut changed: Vec<BTreeSet<(u32, u32)>> = vec![BTreeSet::new(); steps.len()];
+        let mut changed = vec![StepChanges::default(); steps.len()];
         let mut per_op = Vec::with_capacity(ops.len());
         let mut staged_ops = Vec::with_capacity(ops.len());
         for (step, op) in ops {
-            validate_op(&preview, &op)?;
+            let planned = &steps[step as usize];
+            let change = &mut changed[step as usize];
+            let layout = planned.claims.layout.is_some();
             let formats = preview.styles.cell_xfs.len();
             let staged = (|| -> Result<_> {
+                if layout && self.is_collaborative() {
+                    refuse_collaborative_structure(std::slice::from_ref(&op), preview.sheets.len())?;
+                }
+                validate_op(&preview, &op)?;
                 if let Op::SetCell { sheet, at, cell } = &op
                     && table_header_at(&preview.tables, *sheet, *at).is_some()
                 {
@@ -1396,17 +1757,22 @@ impl Workbook {
                         OpError::NumFmtTableFull => EditFailureCode::LimitExceeded,
                         _ => EditFailureCode::InvalidStep,
                     };
-                    let planned = &steps[step as usize];
                     return refuse(
                         failure(code, error.to_string(), Some(planned.target.clone())).at(step),
                     );
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    if layout && let Some(code) = layout_failure(&error) {
+                        return refuse(
+                            failure(code, error.to_string(), Some(planned.target.clone())).at(step),
+                        );
+                    }
+                    return Err(error);
+                }
             };
             if (formats..preview.styles.cell_xfs.len())
                 .any(|index| !cell_format_fits(&preview.styles.cell_format(Some(index as u32))))
             {
-                let planned = &steps[step as usize];
                 return refuse(
                     failure(
                         EditFailureCode::LimitExceeded,
@@ -1416,22 +1782,46 @@ impl Workbook {
                     .at(step),
                 );
             }
-            if let Op::SetCell { at, .. } = &op {
-                changed[step as usize].insert((at.row, at.col));
+            if layout {
+                if !layout_changed(&preview, planned.resolved.sheet, &inverse) {
+                    continue;
+                }
+                change.layout = true;
+            } else if let Op::SetCell { at, .. } = &op {
+                change.cells.insert((at.row, at.col));
             } else {
                 for undone in &inverse {
                     if let Op::SetCell { at, .. } = undone {
-                        changed[step as usize].insert((at.row, at.col));
+                        change.cells.insert((at.row, at.col));
                     }
                 }
             }
             per_op.push(inverse);
             staged_ops.push(op);
         }
-        if changed.iter().all(BTreeSet::is_empty) {
+        if !changed.iter().any(StepChanges::any) {
             return unchanged(steps);
         }
-        validate_model_sheets(&preview)?;
+        let has_layout = changed.iter().any(|change| change.layout);
+        if let Err(error) = validate_model_sheets(&preview) {
+            if has_layout && let Some(code) = layout_failure(&error) {
+                return refuse(failure(code, error.to_string(), None));
+            }
+            return Err(error);
+        }
+        if self.model.defined_names != preview.defined_names
+            && staged_ops
+                .iter()
+                .any(|op| matches!(op, Op::SetAutoFilter { .. }))
+            && let Some(package) = &self.source_package
+            && let Err(error) =
+                package.validate_defined_name_edits(&preview, &self.preserved.origins)
+        {
+            if matches!(error, Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) {
+                return refuse(failure(EditFailureCode::Unsupported, error.to_string(), None));
+            }
+            return Err(error);
+        }
         let mut inverse = Vec::new();
         for chunk in per_op.into_iter().rev() {
             inverse.extend(chunk);
@@ -1462,7 +1852,12 @@ impl Workbook {
                     None,
                 ));
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                if has_layout && let Some(code) = layout_failure(&error) {
+                    return refuse(failure(code, error.to_string(), None));
+                }
+                return Err(error);
+            }
         };
         if !self
             .authority()?
@@ -1480,15 +1875,7 @@ impl Workbook {
             base_version: version,
             source: request.source,
             keys,
-            changed: changed
-                .into_iter()
-                .map(|cells| {
-                    cells
-                        .into_iter()
-                        .map(|(row, col)| CellRef::new(row, col))
-                        .collect()
-                })
-                .collect(),
+            changed,
             steps,
             staged: Some(prepared),
         }))
@@ -1532,11 +1919,11 @@ impl Workbook {
                 .steps
                 .iter()
                 .zip(&plan.changed)
-                .map(|(planned, cells)| EditPreview {
+                .map(|(planned, change)| EditPreview {
                     step_index: planned.index,
                     target: planned.target.clone(),
-                    would_change: !cells.is_empty(),
-                    changed_cell_count: cells.len() as u32,
+                    would_change: change.any(),
+                    changed_cell_count: change.cells.len() as u32,
                     replace: planned.replace.clone(),
                 })
                 .collect(),
@@ -1572,13 +1959,16 @@ impl Workbook {
         let receipts = steps
             .iter()
             .zip(&changed)
-            .map(|(planned, cells)| EditReceipt {
+            .map(|(planned, change)| EditReceipt {
                 step_index: planned.index,
-                changed: !cells.is_empty(),
+                changed: change.any(),
                 target: planned.target.clone(),
-                changed_cells: cells
+                changed_cells: change
+                    .cells
                     .iter()
-                    .map(|cell| cell_target(&keys, planned.resolved.sheet, *cell))
+                    .map(|&(row, col)| {
+                        cell_target(&keys, planned.resolved.sheet, CellRef::new(row, col))
+                    })
                     .collect(),
                 replace: planned.replace.clone(),
             })
@@ -1600,7 +1990,7 @@ impl Workbook {
         let changed_sheets = steps
             .iter()
             .zip(&changed)
-            .filter(|(_, cells)| !cells.is_empty())
+            .filter(|(_, change)| change.any())
             .map(|(planned, _)| planned.resolved.sheet)
             .chain(prepared.rewritten_table_cells().filter_map(|(sheet, at)| {
                 (super::stored_formula(&self.model, sheet, at)
@@ -1679,6 +2069,15 @@ impl Workbook {
         }
         let tables_changed =
             prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
+        let tracks_changed = prepared.ops.iter().any(|op| {
+            matches!(
+                op,
+                Op::SetColWidth { .. }
+                    | Op::SetColVisibility { .. }
+                    | Op::SetRowHeight { .. }
+                    | Op::SetRowVisibility { .. }
+            )
+        });
         let model = &mut prepared.model;
         let mut graph = DepGraph::build(model);
         // the staged values were computed before the batch, so a batch that
@@ -1688,7 +2087,7 @@ impl Workbook {
             Some(previous) => graph.adopt_unevaluated(previous),
             None => super::assume_unevaluated(&graph, &self.last_calculation),
         }
-        let recalculated = if tables_changed {
+        let recalculated = if tables_changed || tracks_changed {
             xlsx_calc::engine::recalc_all_kept(model, &mut graph, now_serial, self.rand_seed)
         } else {
             recalc_after_with_seed(model, &mut graph, seeds, now_serial, self.rand_seed)
@@ -1811,12 +2210,17 @@ fn encode<T: Serialize>(outcome: &std::result::Result<T, EditRefusal>) -> Result
 }
 
 /// Calculation diagnostics beyond the written `seeds`, each list capped.
-fn edit_seeds(steps: &[Planned], changed: &[Vec<CellRef>]) -> Vec<(SheetId, CellRef)> {
+fn edit_seeds(steps: &[Planned], changed: &[StepChanges]) -> Vec<(SheetId, CellRef)> {
     steps
         .iter()
         .zip(changed)
         .filter(|(planned, _)| planned.claims.content)
-        .flat_map(|(planned, cells)| cells.iter().map(|cell| (planned.resolved.sheet, *cell)))
+        .flat_map(|(planned, change)| {
+            change
+                .cells
+                .iter()
+                .map(|&(row, col)| (planned.resolved.sheet, CellRef::new(row, col)))
+        })
         .collect()
 }
 

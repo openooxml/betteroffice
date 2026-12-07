@@ -147,9 +147,9 @@ export function createWorkbookSessionHost(
     }
   }
 
-  function orderedRequest<T, R>(request: T, read: (request: T) => R): R | XlsxEditRefusal {
+  function orderedRequest<T, R>(request: T, read: (request: T) => R, edits = false): R | XlsxEditRefusal {
     const opened = workbook();
-    if (!commands?.throughSeq) return read(request);
+    if (!commands || !edits && !commands.throughSeq) return read(request);
     const positional = opened.sheetInfo().sheetIds;
     let resolved: T;
     try { resolved = translateWorkbookSheetIds(request, commands.sheetIds, positional, true); }
@@ -531,7 +531,7 @@ export function createWorkbookSessionHost(
     readCells: (_, request) => orderedRequest(request, (resolved) => workbook().readCells(resolved)),
     findText: (_, request) => orderedRequest(request, (resolved) => workbook().findText(resolved)),
     validateEdits: (_, request) => request.expectVersion !== workbook().version()
-      ? workbook().validateEdits(request) : orderedRequest(request, (resolved) => workbook().validateEdits(resolved)),
+      ? workbook().validateEdits(request) : orderedRequest(request, (resolved) => workbook().validateEdits(resolved), true),
     applyEdits(_, request) {
       if (commands?.throughSeq) throw new Error('Workbook command sessions require command batches');
       commandHost?.validateDirectEdits();

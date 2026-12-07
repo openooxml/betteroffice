@@ -212,7 +212,7 @@ function batchValue(value: unknown): boolean {
       return textRemaining >= 0;
     }
     if (field === null || field === undefined || typeof field === 'boolean') return true;
-    if (typeof field === 'number') return finite(field);
+    if (typeof field === 'number') return true;
     if ((!Array.isArray(field) && !record(field)) || parents.has(field)) return false;
     parents.add(field);
     let valid = true;

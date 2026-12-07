@@ -334,11 +334,19 @@ function resolveReplayOp(handle: WorkbookHandle, state: WorkbookCommandState, co
 
 function preflight(handle: WorkbookHandle, state: WorkbookCommandState, op: WorkbookReplayOp): void {
   switch (op.method) {
-    case 'applyEdits':
-      if (op.args[0].expectVersion !== handle.version()) throw new WorkbookCommandRefusal('stale-version');
-      for (const step of op.args[0].steps) resolveCommandTarget(handle, step.target, state.sheetIds);
-      op.args[0] = translateWorkbookSheetIds(op.args[0], state.sheetIds, handle.sheetInfo().sheetIds);
+    case 'applyEdits': {
+      const request = op.args[0];
+      const version = handle.version();
+      if (request.expectVersion !== version) break;
+      try {
+        op.args[0] = translateWorkbookSheetIds(request, state.sheetIds, handle.sheetInfo().sheetIds, true);
+      } catch (error) {
+        if (!(error instanceof WorkbookCommandRefusal)) throw error;
+        throw new WorkbookCommandRefusal(error.reason, { ok: false, version,
+          failure: { code: 'missing-target', message: 'The command sheet no longer exists' } });
+      }
       break;
+    }
     case 'editCell': {
       const [sheet, row, col, input] = op.args;
       checkedBatch(handle, state, [{ op: 'setCellInputs',
@@ -804,10 +812,16 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
         ['setCell', 'patchRangeStyle', 'setRangeNumberFormat', 'applyRangeFormat', 'restoreColStyles'].includes(type));
       state.mergesDirty = movesCells || types.some((type) => ['mergeCells', 'unmergeCells'].includes(type));
       state.catalogDirty = types.some((type) => ['addSheet', 'removeSheet', 'moveSheet', 'renameSheet'].includes(type));
+    } else if (op.method === 'applyEdits') {
+      const batch = result as ReturnType<WorkbookHandle['applyEdits']>;
+      if (batch.ok) {
+        const layoutChanged = batch.receipts.some((receipt) => receipt.changed && receipt.changedCells.length === 0);
+        if (layoutChanged) state.mergesDirty = state.catalogDirty = true;
+      }
+      state.formattingDirty ||= op.args[0].steps.some((step) => step.op === 'patchStyle' || step.op === 'setNumberFormat');
     } else if (op.method === 'patchRangeStyle' || op.method === 'setNumberFormat' ||
       op.method === 'applyFormat' || op.method === 'acceptProposal' || op.method === 'moveRange' ||
-      op.method === 'fillRange' ||
-      op.method === 'applyEdits' && op.args[0].steps.some((step) => step.op === 'patchStyle' || step.op === 'setNumberFormat')) {
+      op.method === 'fillRange') {
       state.formattingDirty = true;
     }
     if (beforeSheetIds.length !== state.sheetIds.length || beforeSheetIds.some((id, index) => id !== state.sheetIds[index])) {
