@@ -236,7 +236,7 @@ impl Presentation {
             },
             anchor_bounds: hit.rects,
             scale: plan.scale,
-            substitutions: page.substitutions,
+            substitutions: rendered.font_substitutions.clone(),
             skipped_images: page.skipped_images,
             unavailable_images: page.unavailable_images,
         })
