@@ -103,6 +103,7 @@ pub mod session;
 pub mod skipped_effects;
 pub mod table_grid;
 pub mod table_row_break;
+pub mod text_placement;
 
 mod leading_inline_box;
 mod typed_measure;
