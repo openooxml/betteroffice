@@ -225,7 +225,11 @@ fn an_edit_batch_refuses_to_delete_a_paragraph_holding_an_unlocked_text_control(
             .unwrap()
             .unwrap_err();
         assert_eq!(refusal.failure.code, EditFailureCode::Unsupported, "{lock}");
-        assert_eq!(accepted(&doc), ["Before \u{FFFC} after.", "Next."], "{lock}");
+        assert_eq!(
+            accepted(&doc),
+            ["Before \u{FFFC} after.", "Next."],
+            "{lock}"
+        );
         assert_eq!(controls(&doc), 1, "{lock}");
     }
 }
