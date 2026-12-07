@@ -79,7 +79,8 @@ menu lists.
 
 Call `configureFontCdn({ baseUrl: false, remote: 'off' })` from `@betteroffice/fonts` before the
 first editor mounts or any font preparation starts. This keeps automatic font requests on the
-page's own origin. Installed packs and same-origin `fonts[].src` still load from your app. To also
+page's own origin, unless packs load through `@betteroffice/fonts/cdn` (see the table). Installed
+packs and same-origin `fonts[].src` still load from your app. To also
 stop automatic font requests in the spreadsheet and presentation editors, set `defaultFonts={false}`.
 Omit app-supplied font URLs to avoid those requests too. An explicit spreadsheet `remoteFonts` prop
 takes precedence over the page setting.
