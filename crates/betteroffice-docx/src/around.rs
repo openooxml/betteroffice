@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use betteroffice_fonts::FontPolicy;
 use docx_edit::structured::{
     Anchor, DocxLayoutMap, FragmentSlice, PageExportOptions, PageFragment, RevisionView,
     StorySelection,
@@ -10,8 +11,9 @@ use docx_layout::display_list::DisplayList;
 use docx_parse::s9::S9ParseOptions;
 use serde::{Deserialize, Serialize};
 
-use crate::render::{layout_package, render_error};
-use crate::{Document, Error, ParseLimits, RenderedPage, Result};
+use crate::font::BackstopFonts;
+use crate::requirements::{layout_package, render_error};
+use crate::{Document, Error, ParseLimits, RenderOptions, RenderedPage, Result};
 
 /// A rectangle in CSS pixels from the page's top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -72,6 +74,7 @@ pub struct RenderedArea {
 struct Found {
     hits: Vec<(PageRect, (f64, f64))>,
     lists: Vec<(usize, DisplayList)>,
+    aliases: BackstopFonts,
 }
 
 impl Document {
@@ -90,7 +93,14 @@ impl Document {
         self.through_engine(&request.anchor, true, |found| {
             let mut areas = Vec::with_capacity(found.hits.len());
             for ((hit, page_size), (page, list)) in found.hits.iter().zip(&found.lists) {
-                areas.push(self.crop_page(request, hit, *page_size, *page, list)?);
+                areas.push(self.crop_page(
+                    request,
+                    hit,
+                    *page_size,
+                    *page,
+                    list,
+                    found.aliases.clone(),
+                )?);
             }
             Ok(areas)
         })
@@ -103,6 +113,7 @@ impl Document {
         page_size: (f64, f64),
         page: usize,
         list: &DisplayList,
+        aliases: BackstopFonts,
     ) -> Result<RenderedArea> {
         let line = hit.rects.iter().map(|rect| rect.height).fold(0.0, f64::max);
         let margin = match request.margin {
@@ -135,7 +146,17 @@ impl Document {
             skipped_images,
             skipped_pictures,
             skipped_effects,
-        } = self.render_display_list_scaled(list, page, plan.scale)?;
+            ..
+        } = self.render_display_list_scaled(
+            list,
+            page,
+            &RenderOptions {
+                scale: plan.scale,
+                ..RenderOptions::default()
+            },
+            aliases,
+            None,
+        )?;
         let png = ooxml_raster::crop_png(&bytes, plan.x, plan.y, plan.width, plan.height)
             .map_err(Error::Render)?;
         let [x, y, width, height] = plan.bounds;
@@ -176,12 +197,18 @@ impl Document {
                     self.source_depth,
                 )
                 .map_err(render_error)?;
-                let found = self.seeded_display_list(&engine, &package, |request, chains| {
-                    engine
-                        .layout_document_with_regions_retained(request)
-                        .map_err(render_error)?;
-                    find(&engine, chains, anchor, with_lists, true)
-                })?;
+                let (found, aliases, _) = self.seeded_display_list(
+                    &engine,
+                    &package,
+                    FontPolicy::default(),
+                    |request, chains| {
+                        engine
+                            .layout_document_with_regions_retained(request)
+                            .map_err(render_error)?;
+                        find(&engine, chains, anchor, with_lists, true)
+                    },
+                )?;
+                let found = found.map(|found| Found { aliases, ..found });
                 if let Some(found) = found {
                     return finish(found);
                 }
@@ -202,12 +229,18 @@ impl Document {
                 let engine = docx_edit::EngineSession::new(1);
                 docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth)
                     .map_err(render_error)?;
-                let found = self.seeded_display_list(&engine, &package, |request, chains| {
-                    engine
-                        .layout_document_with_regions_retained(request)
-                        .map_err(render_error)?;
-                    find(&engine, chains, anchor, with_lists, false)
-                })?;
+                let (found, aliases, _) = self.seeded_display_list(
+                    &engine,
+                    &package,
+                    FontPolicy::default(),
+                    |request, chains| {
+                        engine
+                            .layout_document_with_regions_retained(request)
+                            .map_err(render_error)?;
+                        find(&engine, chains, anchor, with_lists, false)
+                    },
+                )?;
+                let found = found.map(|found| Found { aliases, ..found });
                 finish(found.ok_or_else(|| Error::Render("page could not be built".into()))?)
             })
         })
@@ -305,7 +338,11 @@ fn find(
             lists.push((page, list));
         }
     }
-    Ok(Some(Found { hits, lists }))
+    Ok(Some(Found {
+        hits,
+        lists,
+        aliases: BackstopFonts::new(),
+    }))
 }
 
 fn union(rects: &[Rect]) -> Rect {

@@ -146,7 +146,10 @@ impl EditSessionCore {
             .compared
             .take()
             .ok_or_else(|| EngineError::message("no comparison awaits its saved bytes"))?;
-        applied.finish(bytes, &limits).map_err(EngineError::message)
+        applied
+            .finish(bytes, &limits)
+            .map(|settled| settled.json)
+            .map_err(EngineError::message)
     }
 
     /// The final comparison result when saving the applied changes failed with `message`.
@@ -155,7 +158,10 @@ impl EditSessionCore {
             .compared
             .take()
             .ok_or_else(|| EngineError::message("no comparison awaits its saved bytes"))?;
-        applied.fail(message, &limits).map_err(EngineError::message)
+        applied
+            .fail(message, &limits)
+            .map(|settled| settled.json)
+            .map_err(EngineError::message)
     }
 
     /// Lowers one story to a `LayoutBlock[]` JSON array: the block, run and

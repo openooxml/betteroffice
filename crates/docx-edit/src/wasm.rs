@@ -89,6 +89,27 @@ pub fn decode_font_face(
     Ok(object.into())
 }
 
+/// @internal
+#[wasm_bindgen(unchecked_return_type = "{ result: string; docx?: Uint8Array }")]
+pub fn compare_docx_native(
+    original: &[u8],
+    revised: &[u8],
+    options: &str,
+) -> Result<JsValue, JsValue> {
+    let (result, docx) =
+        crate::compare::compare_docx_json(original, revised, options).map_err(js_err)?;
+    let object = js_sys::Object::new();
+    js_sys::Reflect::set(&object, &"result".into(), &result.into())?;
+    if let Some(docx) = docx {
+        js_sys::Reflect::set(
+            &object,
+            &"docx".into(),
+            &js_sys::Uint8Array::from(docx.as_slice()),
+        )?;
+    }
+    Ok(object.into())
+}
+
 /// Every kind of effect a PNG export can report as skipped, in reporting order.
 #[wasm_bindgen(js_name = skippedEffectKinds)]
 pub fn skipped_effect_kinds() -> Vec<String> {
@@ -1019,6 +1040,14 @@ impl EditSession {
     /// keeps every part; it reflects the source file, not later edits.
     pub fn materialize_docx(&self) -> Result<Option<String>, JsValue> {
         self.core.materialize_docx().map_err(JsValue::from)
+    }
+
+    /// @internal
+    pub fn save_docx_native(&self) -> Result<Vec<u8>, JsValue> {
+        self.core
+            .save_docx(&crate::save::session::SessionSaveOptions::default())
+            .map(|save| save.bytes)
+            .map_err(js_err)
     }
 
     /// @internal

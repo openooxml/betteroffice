@@ -178,6 +178,8 @@ pub struct Stroke {
     #[serde(default, skip_serializing_if = "is_false")]
     pub dashed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dash_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paint: Option<Paint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join: Option<String>,

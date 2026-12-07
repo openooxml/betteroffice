@@ -3,7 +3,7 @@
 use pptx_render::{FontSubstitution, RenderedSlide};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Presentation, RenderOptions, Result, ShapeTarget, TextRange};
+use crate::{Error, FontPolicy, Presentation, RenderOptions, Result, ShapeTarget, TextRange};
 
 /// Pixels one line of margin stands for when the anchor has no text line to measure.
 const LINE_PX: f64 = 16.0;
@@ -150,7 +150,7 @@ impl Presentation {
     /// Where `anchor` lies on its slide.
     pub fn locate(&self, anchor: &Anchor) -> Result<Vec<SlideRect>> {
         let slide = self.anchor_slide(anchor)?;
-        let rendered = self.render_slide(slide)?;
+        let (rendered, _) = self.render_slide_with_renderer(slide, FontPolicy::default())?;
         Ok(vec![self.locate_in(&rendered, slide, anchor)?])
     }
 
@@ -158,7 +158,7 @@ impl Presentation {
     /// rendered at the effective scale.
     pub fn render_around(&self, request: &RenderAround) -> Result<RenderedArea> {
         let slide = self.anchor_slide(&request.anchor)?;
-        let rendered = self.render_slide(slide)?;
+        let (rendered, fallback) = self.render_slide_with_renderer(slide, FontPolicy::default())?;
         let hit = self.locate_in(&rendered, slide, &request.anchor)?;
         let line = match request.anchor {
             Anchor::Text(_) => hit.rects.iter().map(|r| r.height).fold(0.0, f64::max),
@@ -195,6 +195,7 @@ impl Presentation {
         .map_err(Error::Raster)?;
         let page = self.rasterize(
             &rendered,
+            fallback.as_ref(),
             &RenderOptions {
                 scale: plan.scale,
                 ..RenderOptions::default()
@@ -214,7 +215,7 @@ impl Presentation {
             },
             anchor_bounds: hit.rects,
             scale: plan.scale,
-            substitutions: rendered.font_substitutions.clone(),
+            substitutions: page.substitutions,
             skipped_images: page.skipped_images,
             unavailable_images: page.unavailable_images,
         })

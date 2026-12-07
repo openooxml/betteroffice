@@ -125,6 +125,7 @@ dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
  "betteroffice-ooxml-diff",
+ "betteroffice-ooxml-fidelity",
  "betteroffice-ooxml-font-preflight",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
@@ -200,6 +201,7 @@ dependencies = [
  "base64 0.22.1",
  "betteroffice-docx-layout",
  "betteroffice-drawingml",
+ "betteroffice-fonts",
  "betteroffice-metafile",
  "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
@@ -324,6 +326,7 @@ version = "0.6.0"
 name = "betteroffice-ooxml-fidelity"
 version = "0.6.0"
 dependencies = [
+ "betteroffice-ooxml-diff",
  "quick-xml",
  "serde_json",
  "thiserror",
@@ -388,6 +391,7 @@ dependencies = [
 name = "betteroffice-pptx"
 version = "0.6.0"
 dependencies = [
+ "betteroffice-base-latin",
  "betteroffice-fonts",
  "betteroffice-ooxml-raster",
  "betteroffice-opc",
@@ -458,6 +462,7 @@ name = "betteroffice-pptx-raster"
 version = "0.6.0"
 dependencies = [
  "betteroffice-drawingml",
+ "betteroffice-fonts",
  "betteroffice-metafile",
  "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",

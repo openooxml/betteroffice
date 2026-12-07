@@ -1,0 +1,706 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use betteroffice_docx::{
+    ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, Error, SessionSaveError,
+    StoryRange, get_paragraph_text,
+};
+use ooxml_fidelity::{element_census, losses};
+use serde_json::{Value, json};
+
+const NS: &str = concat!(
+    r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
+    r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+    r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" "#,
+    r#"xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" "#,
+    r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14 w15""#
+);
+const UNTOUCHED: &str = r#"<w:p w14:paraId="1A000004" w14:textId="2B000004"><w:r><w:t>Delta untouched</w:t></w:r></w:p>"#;
+const TRACKED: &str = r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins><w:del w:id="12" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del><w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#;
+const CELL: &str = r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p w14:paraId="1A000040"><w:r><w:t>Cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+const HEADER: &str = r#"<w:p w14:paraId="1A000009"><w:r><w:t>Header text</w:t></w:r></w:p>"#;
+const REVIEWER: &str = "Reviewer";
+const DATE: &str = "2026-01-01T00:00:00Z";
+
+fn body() -> String {
+    [
+        r#"<w:p w14:paraId="1A000001" w14:textId="2B000001"><w:r><w:rPr><w:b/></w:rPr><w:t>Alpha bold</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000005" w14:textId="2B000005"><w:r><w:t>Epsilon plain</w:t></w:r></w:p>"#,
+        CELL,
+        UNTOUCHED,
+        TRACKED,
+    ]
+    .concat()
+}
+
+fn package() -> Vec<u8> {
+    package_with(&body())
+}
+
+fn package_with(body: &str) -> Vec<u8> {
+    let parts = [
+        (
+            "[Content_Types].xml",
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#.to_owned(),
+        ),
+        (
+            "_rels/.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned(),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#.to_owned(),
+        ),
+        (
+            "word/document.xml",
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {NS}><w:body>{body}<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>"#
+            ),
+        ),
+        (
+            "word/header1.xml",
+            format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr {NS}>{HEADER}</w:hdr>"#),
+        ),
+    ];
+    ooxml_opc::rezip_parts(
+        &parts
+            .into_iter()
+            .map(|(path, xml)| (path.to_owned(), xml.into_bytes()))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap()
+}
+
+fn request(document: &Document, steps: Value) -> EditRequest {
+    let request = json!({ "expectVersion": document.version().as_str(), "steps": steps });
+    EditRequest::from_json(&request.to_string())
+        .unwrap()
+        .unwrap()
+}
+
+fn insert_text(para_id: &str, text: &str) -> Value {
+    json!({
+        "op": "insertText",
+        "target": { "kind": "paragraph", "story": "body", "paraId": para_id },
+        "at": "end",
+        "text": text,
+    })
+}
+
+fn suggested_replace(para_id: &str, text: &str) -> Value {
+    json!({
+        "op": "replaceText",
+        "target": { "kind": "paragraph", "story": "body", "paraId": para_id },
+        "text": text,
+        "suggest": { "author": REVIEWER, "date": DATE },
+    })
+}
+
+fn parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    ooxml_opc::unzip_parts(bytes).unwrap().into_iter().collect()
+}
+
+fn document_xml(bytes: &[u8]) -> String {
+    String::from_utf8(parts(bytes).remove("word/document.xml").unwrap()).unwrap()
+}
+
+fn revision_ids(xml: &str) -> Vec<(&'static str, u32)> {
+    let mut ids = Vec::new();
+    for tag in ["<w:ins ", "<w:del "] {
+        for (start, _) in xml.match_indices(tag) {
+            let element = &xml[start..start + xml[start..].find('>').unwrap()];
+            let id = element.split(r#"w:id=""#).nth(1).unwrap();
+            ids.push((tag, id[..id.find('"').unwrap()].parse().unwrap()));
+        }
+    }
+    ids
+}
+
+/// Asserts that only the body part changed, that the census lost nothing but `resolved`, and
+/// that no two revisions of one kind share an id.
+fn assert_save_losing(source: &[u8], saved: &[u8], resolved: &[&str]) {
+    let (before, after) = (parts(source), parts(saved));
+    for (name, bytes) in &before {
+        if name != "word/document.xml" {
+            assert_eq!(after.get(name), Some(bytes), "{name}");
+        }
+    }
+    let census = |parts: &BTreeMap<String, Vec<u8>>| {
+        element_census(&parts.clone().into_iter().collect::<Vec<_>>()).unwrap()
+    };
+    let lost: Vec<_> = losses(&census(&before), &census(&after))
+        .into_iter()
+        .filter(|loss| !resolved.contains(&loss.local.as_str()))
+        .collect();
+    assert_eq!(lost, vec![]);
+    let ids = revision_ids(&document_xml(saved));
+    let unique: BTreeSet<_> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "{ids:?}");
+}
+
+fn texts(document: &Document) -> Vec<String> {
+    document
+        .paragraphs()
+        .into_iter()
+        .map(get_paragraph_text)
+        .collect()
+}
+
+#[test]
+fn a_batch_built_against_an_older_version_is_refused() {
+    let mut document = Document::open(&package()).unwrap();
+    let stale = request(&document, json!([insert_text("1A000005", " second")]));
+    let first = request(&document, json!([insert_text("1A000005", " first")]));
+    let applied = document.apply_edits(&first).unwrap().unwrap();
+    assert!(applied.applied);
+    assert_eq!(applied.base_version, stale.expect_version);
+    assert_eq!(applied.version, document.version());
+    let saved = document.save().unwrap();
+
+    let refusal = document.apply_edits(&stale).unwrap().unwrap_err();
+    assert_eq!(refusal.failure.code, EditFailureCode::StaleVersion);
+    assert_eq!(refusal.version, document.version());
+    let refusal = document.validate_edits(&stale).unwrap().unwrap_err();
+    assert_eq!(refusal.failure.code, EditFailureCode::StaleVersion);
+    assert_eq!(document.save().unwrap(), saved);
+}
+
+#[test]
+fn every_edit_changes_the_version() {
+    let mut document = Document::open(&package()).unwrap();
+    let opened = document.version();
+    assert_eq!(document.version(), opened);
+    assert_ne!(Document::open(&package()).unwrap().version(), opened);
+    document
+        .replace_paragraph_text("1A000005", "Epsilon edited")
+        .unwrap();
+    let replaced = document.version();
+    assert_ne!(replaced, opened);
+    document.model_mut();
+    assert_ne!(document.version(), replaced);
+}
+
+#[test]
+fn validating_changes_nothing() {
+    let source = package();
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    let batch = request(&document, json!([insert_text("1A000005", " typed")]));
+    let validation = document.validate_edits(&batch).unwrap().unwrap();
+    assert!(validation.would_apply);
+    assert_eq!(validation.base_version, version);
+    assert_eq!(validation.previews.len(), 1);
+    assert_eq!(document.version(), version);
+    assert_eq!(document.save().unwrap(), source);
+
+    let missing = request(&document, json!([insert_text("0F0F0F0F", " typed")]));
+    let refusal = document.validate_edits(&missing).unwrap().unwrap_err();
+    assert_eq!(refusal.failure.code, EditFailureCode::MissingTarget);
+    assert_eq!(refusal.failure.step_index, Some(0));
+
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_ne!(document.version(), version);
+}
+
+#[test]
+fn an_applied_batch_saves_and_reopens_with_untouched_parts_kept() {
+    let source = package();
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(
+        &document,
+        json!([
+            insert_text("1A000005", " typed"),
+            {
+                "op": "insertParagraphs",
+                "target": { "story": "body", "paraId": "1A000005" },
+                "at": "end",
+                "paragraphs": [{ "text": "Inserted paragraph" }],
+            },
+        ]),
+    );
+    let applied = document.apply_edits(&batch).unwrap().unwrap();
+    assert_eq!(applied.changed_stories, ["body"]);
+    assert_eq!(applied.receipts[1].new_paragraphs.len(), 1);
+    let report = document.save_report().unwrap();
+    assert!(!report.whole_model_write);
+    assert!(report.structure_dropped.is_none());
+
+    let xml = document_xml(&report.bytes);
+    assert!(xml.contains(UNTOUCHED), "{xml}");
+    assert!(xml.contains(TRACKED), "{xml}");
+    assert!(xml.contains("Epsilon plain typed"), "{xml}");
+    assert_save_losing(&source, &report.bytes, &[]);
+    let reopened = Document::open(&report.bytes).unwrap();
+    assert_eq!(texts(&reopened), texts(&document));
+    assert!(texts(&document).contains(&"Inserted paragraph".to_owned()));
+
+    let inserted = &applied.receipts[1].new_paragraphs[0].para_id;
+    let follow_up = request(&document, json!([insert_text(inserted, " again")]));
+    document.apply_edits(&follow_up).unwrap().unwrap();
+    assert!(document_xml(&document.save().unwrap()).contains("Inserted paragraph again"));
+}
+
+#[test]
+fn a_suggested_batch_saves_attributed_insertions_and_deletions() {
+    let source = package();
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(&document, json!([suggested_replace("1A000005", "Omega")]));
+    let validation = document.validate_edits(&batch).unwrap().unwrap();
+    assert!(validation.previews[0].would_create_revisions);
+    let applied = document.apply_edits(&batch).unwrap().unwrap();
+    assert_eq!(applied.receipts[0].revision_ids.len(), 1);
+    let saved = document.save().unwrap();
+
+    let xml = document_xml(&saved);
+    assert!(xml.contains(&format!(
+        r#"<w:del w:id="13" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:delText>Epsilon plain</w:delText></w:r></w:del><w:ins w:id="13" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:t>Omega</w:t></w:r></w:ins>"#
+    )), "{xml}");
+    assert!(xml.contains(TRACKED), "{xml}");
+    assert_save_losing(&source, &saved, &[]);
+    assert_eq!(document_xml(&document.save().unwrap()), xml);
+}
+
+#[test]
+fn a_suggesting_context_replaces_paragraph_text_as_tracked_changes() {
+    let source = package();
+    let mut document = Document::open(&source).unwrap();
+    let context = EditCtx::local(REVIEWER, DATE).suggesting();
+    let receipt = document
+        .replace_paragraph_text_with("1A000005", "Omega", 1, &context)
+        .unwrap();
+    assert_eq!(receipt.revision_ids.len(), 1);
+    let saved = document.save().unwrap();
+
+    let xml = document_xml(&saved);
+    assert!(
+        xml.contains(r#"<w:delText>Epsilon plain</w:delText>"#),
+        "{xml}"
+    );
+    assert!(xml.contains(&format!(
+        r#"<w:ins w:id="13" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:t>Omega</w:t></w:r></w:ins>"#
+    )), "{xml}");
+    assert_save_losing(&source, &saved, &[]);
+
+    document
+        .replace_paragraph_text("1A000001", "Alpha direct")
+        .unwrap();
+    let xml = document_xml(&document.save().unwrap());
+    assert!(
+        xml.contains("<w:b/></w:rPr><w:t>Alpha direct</w:t>"),
+        "{xml}"
+    );
+    assert!(xml.contains("<w:t>Omega</w:t>"), "{xml}");
+    assert!(xml.contains(UNTOUCHED), "{xml}");
+}
+
+fn tracked_text(xml: &str) -> String {
+    let paragraph = &xml[xml.find(r#"w14:paraId="1A000030""#).unwrap()..];
+    let paragraph = &paragraph[..paragraph.find("</w:p>").unwrap()];
+    paragraph
+        .split("<w:t")
+        .skip(1)
+        .map(|run| &run[run.find('>').unwrap() + 1..run.find("</w:t>").unwrap()])
+        .collect()
+}
+
+#[test]
+fn accepts_and_rejects_source_revisions() {
+    for (accept, id, tag, text_tag, marked, expected) in [
+        (true, "11", "ins", "t", "added", "Zeta added tail"),
+        (false, "11", "ins", "t", "added", "Zeta  tail"),
+        (true, "12", "del", "delText", "removed", "Zeta  tail"),
+        (
+            false,
+            "12",
+            "del",
+            "delText",
+            "removed",
+            "Zeta removed tail",
+        ),
+    ] {
+        let source = package();
+        let mut document = Document::open(&source).unwrap();
+        let target = ChangeTarget::Revision(id.to_owned());
+        let version = document.version();
+        let result = if accept {
+            document.accept_change(&target)
+        } else {
+            document.reject_change(&target)
+        };
+        assert!(
+            matches!(
+                result,
+                Err(Error::SessionSave(SessionSaveError::Unsupported(_)))
+            ),
+            "{accept} {id}: {result:?}"
+        );
+        assert_eq!(document.version(), version);
+        assert_eq!(document.save().unwrap(), source);
+
+        let revision = format!(
+            r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r><w:{tag} w:id="{id}" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:{text_tag}>{marked}</w:{text_tag}></w:r></w:{tag}><w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#
+        );
+        let source = package_with(&body().replace(TRACKED, &revision));
+        let mut document = Document::open(&source).unwrap();
+        let receipt = if accept {
+            document.accept_change(&target).unwrap()
+        } else {
+            document.reject_change(&target).unwrap()
+        };
+        assert_eq!(receipt.revision_ids, [id], "{accept} {id}");
+        let saved = document.save().unwrap();
+
+        let xml = document_xml(&saved);
+        assert_eq!(tracked_text(&xml), expected, "{accept} {id}: {xml}");
+        assert!(revision_ids(&xml).is_empty(), "{accept} {id}: {xml}");
+        assert!(xml.contains(UNTOUCHED));
+        assert_save_losing(&source, &saved, &["ins", "del", "r", "t", "delText"]);
+    }
+}
+
+#[test]
+fn pinned_empty_source_deletion_document_save() {
+    let tracked = concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r>"#,
+        r#"<w:ins w:id="11" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins>"#,
+        r#"<w:del w:id="12" w:author="Source"/>"#,
+        r#"<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#,
+    );
+    let source = package_with(&body().replace(TRACKED, tracked));
+    assert_eq!(
+        revision_ids(&document_xml(&source)),
+        [("<w:ins ", 11), ("<w:del ", 12)]
+    );
+    let mut document = Document::open(&source).unwrap();
+    let receipt = document
+        .accept_change(&ChangeTarget::Revision("11".to_owned()))
+        .unwrap();
+    assert_eq!(receipt.revision_ids, ["11"]);
+
+    let saved = document.save().unwrap();
+    let xml = document_xml(&saved);
+    assert!(revision_ids(&xml).is_empty(), "{xml}");
+    assert_eq!(tracked_text(&xml), "Zeta added tail");
+    assert!(xml.contains(UNTOUCHED), "{xml}");
+    assert_save_losing(&source, &saved, &["ins", "del", "r", "t"]);
+}
+
+#[test]
+fn accepts_and_rejects_a_session_suggestion() {
+    for accept in [true, false] {
+        let source = package();
+        let mut document = Document::open(&source).unwrap();
+        let batch = request(&document, json!([suggested_replace("1A000005", "Omega")]));
+        let applied = document.apply_edits(&batch).unwrap().unwrap();
+        let target = ChangeTarget::Revision(applied.receipts[0].revision_ids[0].clone());
+        let version = document.version();
+        if accept {
+            document.accept_change(&target).unwrap();
+        } else {
+            document.reject_change(&target).unwrap();
+        }
+        assert_ne!(document.version(), version);
+        let saved = document.save().unwrap();
+
+        let xml = document_xml(&saved);
+        let expected = if accept {
+            "<w:t>Omega</w:t>"
+        } else {
+            "<w:t>Epsilon plain</w:t>"
+        };
+        assert!(xml.contains(expected), "{accept}: {xml}");
+        assert_eq!(
+            revision_ids(&xml),
+            [("<w:ins ", 11), ("<w:del ", 12)],
+            "{accept}: {xml}"
+        );
+        assert!(xml.contains(TRACKED), "{accept}: {xml}");
+        assert_save_losing(&source, &saved, &[]);
+        let reopened = Document::open(&saved).unwrap();
+        assert_eq!(texts(&reopened), texts(&document));
+    }
+}
+
+#[test]
+fn accepts_the_changes_in_a_range() {
+    let mut document = Document::open(&package()).unwrap();
+    let batch = request(&document, json!([suggested_replace("1A000001", "Omega")]));
+    let applied = document.apply_edits(&batch).unwrap().unwrap();
+    let suggested = "Alpha bold".len() + "Omega".len();
+    let receipt = document
+        .accept_change(&ChangeTarget::Range(StoryRange::new(
+            "body",
+            0,
+            suggested as u32,
+        )))
+        .unwrap();
+    assert_eq!(receipt.revision_ids, applied.receipts[0].revision_ids);
+
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains("<w:b/></w:rPr><w:t>Omega</w:t>"), "{xml}");
+    assert_eq!(
+        revision_ids(&xml),
+        [("<w:ins ", 11), ("<w:del ", 12)],
+        "{xml}"
+    );
+}
+
+#[test]
+fn a_batch_the_save_cannot_write_changes_nothing() {
+    let source = package_with(&body().replace(TRACKED, ""));
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    let batch = request(
+        &document,
+        json!([{
+            "op": "insertSectionBreakAfter",
+            "target": { "story": "body", "paraId": "1A000001" },
+            "kind": "nextPage",
+        }]),
+    );
+    let refused = |result: &Result<(), Error>| {
+        matches!(
+            result,
+            Err(Error::SessionSave(SessionSaveError::Unsupported(_)))
+        )
+    };
+    let validated = document.validate_edits(&batch).map(|_| ());
+    assert!(refused(&validated), "{validated:?}");
+    let applied = document.apply_edits(&batch).map(|_| ());
+    assert!(refused(&applied), "{applied:?}");
+    assert_eq!(document.version(), version);
+    assert_eq!(document.save().unwrap(), source);
+}
+
+#[test]
+fn session_edits_are_refused_once_the_model_changed() {
+    let mut document = Document::open(&package()).unwrap();
+    document.model_mut();
+    let batch = request(&document, json!([insert_text("1A000005", " typed")]));
+    assert!(matches!(
+        document.apply_edits(&batch),
+        Err(Error::SessionConflict)
+    ));
+    assert!(matches!(
+        document.accept_change(&ChangeTarget::Revision("11".to_owned())),
+        Err(Error::SessionConflict)
+    ));
+}
+
+#[test]
+fn a_model_change_after_session_edits_saves_what_the_model_holds() {
+    let mut document = Document::open(&package()).unwrap();
+    let batch = request(&document, json!([suggested_replace("1A000005", "Omega")]));
+    document.apply_edits(&batch).unwrap().unwrap();
+    let session_xml = document_xml(&document.save().unwrap());
+    document.model_mut();
+    let report = document.save_report().unwrap();
+    assert!(report.whole_model_write);
+    let xml = document_xml(&report.bytes);
+    assert!(xml.contains(r#"w:author="Reviewer""#), "{xml}");
+    assert_eq!(revision_ids(&xml), revision_ids(&session_xml));
+}
+
+#[test]
+fn a_suggesting_edit_of_a_text_box_paragraph_is_refused() {
+    let text_box = r#"<w:p w14:paraId="1A000060"><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="31" name="Text Box 31"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent><w:p w14:paraId="1A000050"><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let source = {
+        let mut parts = parts(&package_with(&format!("{}{text_box}", body())));
+        let xml = String::from_utf8(parts.remove("word/document.xml").unwrap()).unwrap();
+        let xml = xml.replacen(
+            "<w:document ",
+            r#"<w:document xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" "#,
+            1,
+        );
+        parts.insert("word/document.xml".to_owned(), xml.into_bytes());
+        ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap()
+    };
+    let mut document = Document::open(&source).unwrap();
+    let context = EditCtx::local(REVIEWER, DATE).suggesting();
+    assert!(matches!(
+        document.replace_paragraph_text_with("1A000050", "Edited", 1, &context),
+        Err(Error::SuggestingEditUnsupported)
+    ));
+    assert_eq!(document.save().unwrap(), source);
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    assert!(document_xml(&document.save().unwrap()).contains("<w:t>Edited</w:t>"));
+}
+
+#[test]
+fn a_batch_keeps_earlier_direct_edits() {
+    let source = package();
+    let mut document = Document::open(&source).unwrap();
+    document
+        .replace_paragraph_text("1A000001", "Alpha direct")
+        .unwrap();
+    let batch = request(&document, json!([suggested_replace("1A000005", "Omega")]));
+    document.apply_edits(&batch).unwrap().unwrap();
+    let saved = document.save().unwrap();
+
+    let xml = document_xml(&saved);
+    assert!(
+        xml.contains("<w:b/></w:rPr><w:t>Alpha direct</w:t>"),
+        "{xml}"
+    );
+    assert!(xml.contains("<w:t>Omega</w:t>"), "{xml}");
+    assert_save_losing(&source, &saved, &[]);
+    assert_eq!(texts(&Document::open(&saved).unwrap()), texts(&document));
+}
+
+fn insert_paragraph(document: &mut Document, text: &str) -> String {
+    let batch = request(
+        document,
+        json!([{
+            "op": "insertParagraphs",
+            "target": { "story": "body", "paraId": "1A000005" },
+            "at": "end",
+            "paragraphs": [{ "text": text }],
+        }]),
+    );
+    let applied = document.apply_edits(&batch).unwrap().unwrap();
+    applied.receipts[0].new_paragraphs[0].para_id.clone()
+}
+
+#[test]
+fn replaces_the_text_of_a_paragraph_a_batch_inserted() {
+    let source = package();
+    let mut document = Document::open(&source).unwrap();
+    let key = insert_paragraph(&mut document, "Inserted paragraph");
+    document.replace_paragraph_text(&key, "By key").unwrap();
+    assert_eq!(texts(&document)[2], "By key");
+
+    let word_id = document.paragraphs()[2].para_id.clone().unwrap();
+    document.replace_paragraph_text(&word_id, "By id").unwrap();
+    assert_eq!(texts(&document)[2], "By id");
+    document.replace_paragraph_text_at(2, "By index").unwrap();
+    let saved = document.save().unwrap();
+
+    let reopened = Document::open(&saved).unwrap();
+    assert_eq!(texts(&reopened), texts(&document));
+    assert_eq!(texts(&reopened)[2], "By index");
+    assert_eq!(
+        revision_ids(&document_xml(&saved)),
+        [("<w:ins ", 11), ("<w:del ", 12)]
+    );
+    assert_save_losing(&source, &saved, &[]);
+}
+
+#[test]
+fn suggests_replacing_the_text_of_a_paragraph_a_batch_inserted() {
+    let source = package();
+    for by_index in [false, true] {
+        let mut document = Document::open(&source).unwrap();
+        let key = insert_paragraph(&mut document, "Inserted paragraph");
+        let context = EditCtx::local(REVIEWER, DATE).suggesting();
+        let receipt = if by_index {
+            document.replace_paragraph_text_at_with(2, "Omega", 1, &context)
+        } else {
+            document.replace_paragraph_text_with(&key, "Omega", 1, &context)
+        }
+        .unwrap();
+        assert_eq!(receipt.revision_ids.len(), 1, "{by_index}");
+        let saved = document.save().unwrap();
+
+        let xml = document_xml(&saved);
+        assert!(xml.contains(&format!(
+            r#"<w:del w:id="13" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:delText>Inserted paragraph</w:delText></w:r></w:del><w:ins w:id="13" w:author="{REVIEWER}" w:date="{DATE}"><w:r><w:t>Omega</w:t></w:r></w:ins>"#
+        )), "{by_index}: {xml}");
+        assert_save_losing(&source, &saved, &[]);
+        let reopened = Document::open(&saved).unwrap();
+        assert_eq!(texts(&reopened), texts(&document), "{by_index}");
+    }
+}
+
+#[test]
+fn many_small_batches_continue_one_session() {
+    let source = package();
+    let mut document = Document::open(&source).unwrap();
+    let (mut typed, mut keys) = (String::from("Epsilon plain"), BTreeSet::new());
+    for index in 0..200 {
+        let step = if index % 10 == 0 {
+            json!({
+                "op": "insertParagraphs",
+                "target": { "story": "body", "paraId": "1A000001" },
+                "at": "end",
+                "paragraphs": [{ "text": format!("Inserted {index}") }],
+            })
+        } else {
+            typed.push_str(&format!(" {index}"));
+            insert_text("1A000005", &format!(" {index}"))
+        };
+        let batch = request(&document, json!([step]));
+        let applied = document.apply_edits(&batch).unwrap().unwrap();
+        keys.extend(
+            applied.receipts[0]
+                .new_paragraphs
+                .iter()
+                .map(|p| p.para_id.clone()),
+        );
+    }
+    assert_eq!(keys.len(), 20);
+    let first = keys.first().unwrap().clone();
+    let batch = request(&document, json!([suggested_replace(&first, "Omega")]));
+    let applied = document.apply_edits(&batch).unwrap().unwrap();
+    assert_eq!(applied.receipts[0].revision_ids.len(), 1);
+    let saved = document.save().unwrap();
+
+    let reopened = Document::open(&saved).unwrap();
+    assert_eq!(texts(&reopened), texts(&document));
+    assert!(texts(&reopened).contains(&typed));
+    assert!(document_xml(&saved).contains("<w:t>Omega</w:t>"));
+    assert_save_losing(&source, &saved, &[]);
+}
+
+fn resolve(document: &mut Document, accept: bool) -> betteroffice_docx::Receipt {
+    let target = ChangeTarget::Range(StoryRange::new("body", 0, "Alpha bold".len() as u32));
+    if accept {
+        document.accept_change(&target).unwrap()
+    } else {
+        document.reject_change(&target).unwrap()
+    }
+}
+
+#[test]
+fn resolving_a_range_without_tracked_changes_changes_nothing() {
+    let source = package();
+    for accept in [true, false] {
+        let mut document = Document::open(&source).unwrap();
+        let version = document.version();
+        assert!(resolve(&mut document, accept).revision_ids.is_empty());
+        assert_eq!(document.version(), version, "{accept}");
+        assert_eq!(document.save().unwrap(), source, "{accept}");
+    }
+}
+
+#[test]
+fn a_no_op_after_an_edit_keeps_the_version() {
+    let mut document = Document::open(&package()).unwrap();
+    let batch = request(&document, json!([insert_text("1A000005", " typed")]));
+    document.apply_edits(&batch).unwrap().unwrap();
+    let version = document.version();
+    let saved = document.save().unwrap();
+
+    for accept in [true, false] {
+        assert!(resolve(&mut document, accept).revision_ids.is_empty());
+        assert_eq!(document.version(), version, "{accept}");
+    }
+    let empty = request(&document, json!([insert_text("1A000005", "")]));
+    let unchanged = document.apply_edits(&empty).unwrap().unwrap();
+    assert!(!unchanged.applied);
+    assert_eq!(unchanged.version, version);
+    assert_eq!(document.version(), version);
+    assert_eq!(document.save().unwrap(), saved);
+
+    let revert = request(
+        &document,
+        json!([{
+            "op": "replaceText",
+            "target": { "kind": "paragraph", "story": "body", "paraId": "1A000005" },
+            "text": "Epsilon plain",
+        }]),
+    );
+    assert!(document.apply_edits(&revert).unwrap().unwrap().applied);
+    assert_ne!(document.version(), version);
+    assert!(texts(&document).contains(&"Epsilon plain".to_owned()));
+}

@@ -18,21 +18,26 @@ function xml(value: string) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
 }
 
-function textCell(address: string, value: string) {
-  return `<c r="${address}" t="inlineStr"><is><t>${xml(value)}</t></is></c>`;
+function textCell(address: string, value: string, style?: number) {
+  return `<c r="${address}"${style === undefined ? '' : ` s="${style}"`} t="inlineStr"><is><t>${xml(value)}</t></is></c>`;
 }
 
-function styles(formats: string[] = []) {
+function styles(formats: string[] = [], includeHyperlink = false) {
+  const namedStyleCount = includeHyperlink ? 2 : 1;
   return `<styleSheet xmlns="${main}">
     <numFmts count="${formats.length}">${formats.map((format, index) =>
       `<numFmt numFmtId="${164 + index}" formatCode="${xml(format)}"/>`).join('')}</numFmts>
-    <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
+    <fonts count="${namedStyleCount}"><font><sz val="11"/><name val="Calibri"/></font>${includeHyperlink ?
+      '<font><u/><sz val="11"/><color rgb="FF0563C1"/><name val="Calibri"/></font>' : ''}</fonts>
     <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
     <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
-    <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-    <cellXfs count="${formats.length + 1}"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
-    ${formats.map((_, index) => `<xf numFmtId="${164 + index}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`).join('')}</cellXfs>
-    <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+    <cellStyleXfs count="${namedStyleCount}"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>${includeHyperlink ?
+      '<xf numFmtId="0" fontId="1" fillId="0" borderId="0"/>' : ''}</cellStyleXfs>
+    <cellXfs count="${formats.length + namedStyleCount}"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    ${formats.map((_, index) => `<xf numFmtId="${164 + index}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`).join('')}${includeHyperlink ?
+      '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="1" applyFont="1"/>' : ''}</cellXfs>
+    <cellStyles count="${namedStyleCount}"><cellStyle name="Normal" xfId="0" builtinId="0"/>${includeHyperlink ?
+      '<cellStyle name="Hyperlink" xfId="1" builtinId="8"/>' : ''}</cellStyles>
   </styleSheet>`;
 }
 
@@ -261,7 +266,9 @@ for (const modifier of [false, true]) {
     await page.mouse.move(link.x, link.y);
     await expect(page.getByTestId('xlsx-scroll')).toHaveCSS('cursor', 'pointer');
     await expect(page.getByTestId('xlsx-scroll')).toHaveAttribute('title', 'Jump to Sheet2');
-    expect((await pixels(page, { x: origin.x + 2, y: origin.y + rowHeight + 2, width: columnWidth - 4, height: rowHeight - 4 })).blue).toBeGreaterThan(20);
+    const painted = await pixels(page, { x: origin.x + 2, y: origin.y + rowHeight + 2, width: columnWidth - 4, height: rowHeight - 4 });
+    expect(painted.dark).toBeGreaterThan(20);
+    expect(painted.blue).toBe(0);
     if (modifier) await page.keyboard.down('Control');
     await page.mouse.click(link.x, link.y);
     if (modifier) await page.keyboard.up('Control');
@@ -302,7 +309,9 @@ test('xlsx view: external hyperlink opens a separate window on click and Ctrl-cl
   await page.mouse.move(origin.x + 25, origin.y + 20);
   await expect(page.getByTestId('xlsx-scroll')).toHaveCSS('cursor', 'pointer');
   await expect(page.getByTestId('xlsx-scroll')).toHaveAttribute('title', 'Open external report');
-  expect((await pixels(page, { x: origin.x + 2, y: origin.y + 2, width: columnWidth - 4, height: rowHeight - 4 })).blue).toBeGreaterThan(20);
+  const painted = await pixels(page, { x: origin.x + 2, y: origin.y + 2, width: columnWidth - 4, height: rowHeight - 4 });
+  expect(painted.dark).toBeGreaterThan(20);
+  expect(painted.blue).toBe(0);
   for (const modifier of [false, true]) {
     if (modifier) await page.keyboard.down('Control');
     await page.mouse.click(origin.x + 25, origin.y + 20);
@@ -314,6 +323,19 @@ test('xlsx view: external hyperlink opens a separate window on click and Ctrl-cl
     await expect(page.getByRole('tab', { name: 'Sheet1', exact: true })).toHaveAttribute('aria-selected', 'true');
   }
   await roundTrip(page, info, source);
+});
+
+test('xlsx view: hyperlink in the Hyperlink cell style draws in link blue', async ({ page }) => {
+  const source = await workbook([{ name: 'Sheet1',
+    data: `<row r="1">${textCell('A1', 'Go to B1', 1)}</row>`,
+    after: '<hyperlinks><hyperlink ref="A1" location="#Sheet1!B1" tooltip="Jump to B1"/></hyperlinks>',
+  }], styles([], true));
+  await open(page, source);
+  const origin = await selectionBox(page);
+  await page.mouse.move(origin.x + 25, origin.y + 20);
+  await expect(page.getByTestId('xlsx-scroll')).toHaveCSS('cursor', 'pointer');
+  await expect(page.getByTestId('xlsx-scroll')).toHaveAttribute('title', 'Jump to B1');
+  expect((await pixels(page, { x: origin.x + 2, y: origin.y + 2, width: columnWidth - 4, height: rowHeight - 4 })).blue).toBeGreaterThan(20);
 });
 
 test('xlsx view: hidden rows and columns occupy no painted space and survive reopening', async ({ page }, info) => {

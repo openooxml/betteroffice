@@ -85,6 +85,7 @@ impl MeasureInput {
             floating_zones: self.floating_zones.as_deref(),
             paragraph_y_offset: self.paragraph_y_offset,
             authoritative_shaping: self.authoritative_shaping,
+            in_table_cell: false,
         }
     }
 }
@@ -107,6 +108,7 @@ pub struct MeasureRequest<'a> {
     pub floating_zones: Option<&'a [FloatZoneIn]>,
     pub paragraph_y_offset: Option<f32>,
     pub authoritative_shaping: bool,
+    pub in_table_cell: bool,
 }
 
 /// Borrowed fallback-chain table for [`MeasureRequest`].
@@ -509,9 +511,8 @@ pub struct AttrsIn {
     /// §17.9.25 `w:suff`: `"tab"` (default) / `"space"` / `"nothing"`.
     #[serde(default)]
     pub list_marker_suffix: Option<String>,
-    /// §17.6.13 `w:defaultTabStop` in twips, default 720. Only the list
-    /// marker's width consumes it; tab-run widths always use the 720-twip
-    /// grid.
+    /// §17.6.13 `w:defaultTabStop` in twips, default 720. Consumed by both
+    /// list-marker tab advance and paragraph tab-run measurement.
     #[serde(default)]
     pub default_tab_stop_twips: Option<f32>,
     /// Section grid pitch in px (`w:docGrid w:linePitch`), host-gated to an

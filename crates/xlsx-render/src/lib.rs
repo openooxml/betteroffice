@@ -837,6 +837,38 @@ where
     )
 }
 
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn build_print_display_list_with_geometry<F, R>(
+    wb: &Workbook,
+    sheet: SheetId,
+    viewport: &Viewport,
+    geometry: &GridGeometry,
+    metrics: &PrintMetrics,
+    gridlines: bool,
+    pictures: &[SheetPicture],
+    text_runs: Option<&CellTextRuns<'_>>,
+    resolver: F,
+) -> Result<DisplayList, RenderError>
+where
+    F: FnMut(&SheetChart) -> Result<R, RenderError>,
+    R: Into<Arc<ChartSpace>>,
+{
+    build_frame_with_geometry(
+        wb,
+        sheet,
+        viewport,
+        &[],
+        pictures,
+        resolver,
+        Some((metrics, gridlines)),
+        Some(geometry),
+        None,
+        text_runs,
+        |_, _| CellFormats::new(),
+    )
+}
+
 fn build_frame<F, R>(
     wb: &Workbook,
     sheet: SheetId,
@@ -1197,7 +1229,9 @@ where
         }) else {
             continue;
         };
-        let color = if hyperlink.is_some() {
+        let use_link_style =
+            hyperlink.is_some() && styles.font_for(cell.style.unwrap_or(0)).is_none();
+        let color = if use_link_style {
             hyperlink_color.clone()
         } else {
             color
@@ -1245,7 +1279,7 @@ where
                             && !has_right_to_left(&text)
                             && resolve_text_rotation(xf.text_rotation) == (None, false) =>
                     {
-                        text_runs::cell_runs(&text, runs, styles, hyperlink.is_some())
+                        text_runs::cell_runs(&text, runs, styles, use_link_style)
                     }
                     _ => Vec::new(),
                 }
@@ -1417,7 +1451,7 @@ where
             align,
             bold,
             italic,
-            underline: hyperlink.is_some() || underline,
+            underline: hyperlink_only || use_link_style || underline,
             underline_style,
             strike,
             highlight: None,
