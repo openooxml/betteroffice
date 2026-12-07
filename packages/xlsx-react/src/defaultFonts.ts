@@ -24,10 +24,16 @@ interface RemoteTask {
   controller: AbortController;
 }
 
+interface SubstituteFace {
+  key: string;
+  weight: number;
+  style: string;
+}
+
 const remoteFaces = new Map<string, RemoteTask>();
 let remoteFontSet: FontFaceSet | undefined;
-/** Last resort faces the editor registered: never a host's or the machine's own font. */
-const substituteFaces = new WeakSet<FontFace>();
+/** Last resort faces the editor registered, with their registration key: never a host's or the machine's own font. */
+const substituteFaces = new WeakMap<FontFace, SubstituteFace>();
 const substituteFamilies = new Set<string>();
 const localFontAvailability = new Map<string, boolean>();
 const LATIN_FONT_SAMPLE = 'mmmmmmmmmmwwwwwlliI0O&@';
@@ -35,6 +41,12 @@ const LOCAL_FONT_SAMPLES = [
   LATIN_FONT_SAMPLE, '日本語', 'العربية', 'עברית', 'Кириллица', 'ภาษาไทย',
   'Ελληνικά', '한글', 'नमस्ते', 'বাংলা', 'தமிழ்', 'ქართული', 'Հայերեն', 'አማርኛ',
 ];
+/** The live painters drawing with each substitute registration, by its key. */
+const substituteHolders = new Map<string, Set<symbol>>();
+/** Substitutes a remote face replaces once their last holder is disposed, by registration key. */
+const heldRemovals = new Map<string, { face: FontFace; fontSet: FontFaceSet }>();
+/** Each live painter's repaint, for a face another painter removed. */
+const liveRepaints = new Set<() => void>();
 
 function installedLocally(family: string, samples: readonly string[] = [LATIN_FONT_SAMPLE]): boolean {
   let context: CanvasRenderingContext2D | null = null;
@@ -60,7 +72,7 @@ function installedLocallyForSubstitute(family: string): boolean {
   return installed;
 }
 
-function registeredFamilyFaces(fontSet: FontFaceSet, family: string): FontFace[] {
+function facesOf(fontSet: FontFaceSet, family: string): FontFace[] {
   const wanted = family.toLowerCase();
   return typeof (fontSet as Partial<Iterable<FontFace>>)[Symbol.iterator] === 'function'
     ? [...(fontSet as unknown as Iterable<FontFace>)].filter((face) => face.family.replace(/^(['"])(.*)\1$/, '$2').toLowerCase() === wanted)
@@ -68,11 +80,11 @@ function registeredFamilyFaces(fontSet: FontFaceSet, family: string): FontFace[]
 }
 
 function hasNonSubstituteFace(fontSet: FontFaceSet, family: string): boolean {
-  return registeredFamilyFaces(fontSet, family.trim()).some((face) => !substituteFaces.has(face));
+  return facesOf(fontSet, family.trim()).some((face) => !substituteFaces.has(face));
 }
 
 function providedElsewhere(fontSet: FontFaceSet, family: string, isRemote: (face: FontFace) => boolean): boolean {
-  const registered = registeredFamilyFaces(fontSet, family);
+  const registered = facesOf(fontSet, family);
   const own = registered.filter((face) => !substituteFaces.has(face));
   if (own.length > 0) return own.some((face) => !isRemote(face));
   // a family the editor substituted was not installed when it was substituted.
@@ -107,9 +119,24 @@ async function loadRemoteFace(
       if (providedElsewhere(fontSet, fontFamily.trim(), (face) => remote.isRemoteFontFace?.(face) ?? false)) {
         return { success: false, partial: false };
       }
-      await remote.loadRemoteFontFaces(fontFamily, fontFamily,
-        { weight: bold ? 700 : 400, style: italic ? 'italic' : 'normal' }, fontSet,
+      const weight = bold ? 700 : 400;
+      const style = italic ? 'italic' : 'normal';
+      const faces = await remote.loadRemoteFontFaces(fontFamily, fontFamily, { weight, style }, fontSet,
         { provider, signal: controller.signal, text });
+      // a look-alike without this style serves its regular face, which a substitute of this style would hide.
+      if (faces.length > 0 && !faces.some((face) => Number(face.weight) === weight && face.style === style)) {
+        for (const face of facesOf(fontSet, fontFamily.trim())) {
+          const substitute = substituteFaces.get(face);
+          if (!substitute || substitute.weight !== weight || substitute.style !== style) continue;
+          // an editor with remote fonts off still draws with it, and its painter counts it as loaded.
+          if (substituteHolders.get(substitute.key)?.size) {
+            heldRemovals.set(substitute.key, { face, fontSet });
+            continue;
+          }
+          fontSet.delete(face);
+          registeredFaces.delete(substitute.key);
+        }
+      }
       return { success: true, partial: false };
     })().catch((error: unknown) => ({
       success: false, partial: ((error as { faces?: unknown[] } | null)?.faces?.length ?? 0) > 0,
@@ -178,6 +205,8 @@ function adoptFontSet(fontSet: FontFaceSet): void {
   pendingFaces.clear();
   substituteFamilies.clear();
   localFontAvailability.clear();
+  substituteHolders.clear();
+  heldRemovals.clear();
   activeFontSet = fontSet;
 }
 
@@ -194,7 +223,7 @@ function shareRegistration(key: string, owners: Set<symbol>, registration: Promi
 
 function registerFace(
   family: string, load: () => Promise<ArrayBuffer | null>, descriptors: FontFaceDescriptors,
-  fontSet: FontFaceSet, owners: Set<symbol>, byteLength?: number, substitute = false,
+  fontSet: FontFaceSet, owners: Set<symbol>, byteLength?: number, substitute?: SubstituteFace,
 ): Promise<boolean> {
   const current = () => activeFontSet === fontSet && owners.size > 0;
   return (async () => {
@@ -207,7 +236,7 @@ function registerFace(
       if (!current() || (substitute && hasNonSubstituteFace(fontSet, family))) return false;
       fontSet.add(loaded);
       if (substitute) {
-        substituteFaces.add(loaded);
+        substituteFaces.set(loaded, substitute);
         substituteFamilies.add(family.trim().toLowerCase());
       }
       return true;
@@ -234,6 +263,9 @@ export function createDefaultFontPainter(
   const attempted = new Map<string, Set<string>>();
   const scriptFamilies = new Map<string, string>();
   const hostMisses = new Set<string>();
+  const heldSubstitutes = new Set<string>();
+  const repaintForOthers = () => repaint();
+  liveRepaints.add(repaintForOthers);
   let disposed = false;
   let changed = false;
   let unsettledPaint = false;
@@ -343,7 +375,7 @@ export function createDefaultFontPainter(
         const loadBytes = scriptFile ? () => loadScriptFile(scriptFile, load, () => disposed) : load;
         registration = shareRegistration(key, owners, registerFace(family, loadBytes,
           { weight: String(face.weight), style: face.style, ...(unicodeRange ? { unicodeRange } : {}) },
-          fontSet, owners, face.byteLength, substitute));
+          fontSet, owners, face.byteLength, substitute ? { key, weight: face.weight, style: face.style } : undefined));
       }
       if (owners) {
         owners.add(owner);
@@ -354,6 +386,12 @@ export function createDefaultFontPainter(
         return await loadFace(request, text, onRemote, onPartial, false, maxBytes);
       }
       if (success && script && !disposed) scriptFamilies.set(cellScriptFontKey({ script, fontFamily, bold, italic }), family);
+      if (success && substitute && !disposed) {
+        let holders = substituteHolders.get(key);
+        if (!holders) substituteHolders.set(key, holders = new Set());
+        holders.add(owner);
+        heldSubstitutes.add(key);
+      }
       return success;
     } catch { return false; }
     finally {
@@ -512,6 +550,20 @@ export function createDefaultFontPainter(
       remoteHeld.clear();
       for (const owners of interests) owners.delete(owner);
       interests.clear();
+      liveRepaints.delete(repaintForOthers);
+      let removed = false;
+      for (const key of heldSubstitutes) {
+        const holders = substituteHolders.get(key);
+        holders?.delete(owner);
+        const held = heldRemovals.get(key);
+        if (!held || holders?.size) continue;
+        held.fontSet.delete(held.face);
+        registeredFaces.delete(key);
+        heldRemovals.delete(key);
+        removed = true;
+      }
+      heldSubstitutes.clear();
+      if (removed) for (const repaintOther of liveRepaints) repaintOther();
       pending.clear();
       scriptFamilies.clear();
       lastPainted = undefined;
