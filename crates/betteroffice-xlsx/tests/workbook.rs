@@ -11090,8 +11090,9 @@ fn set_chart_anchor_refuses_what_a_save_cannot_write() {
     assert_eq!(reopened.model().sheets[0].charts[0].anchor, resized);
 }
 
-#[test]
-fn set_chart_anchor_takes_rows_a_saved_view_puts_before_its_frozen_band() {
+/// [`charted_fixture`] saved with its view at A21 and one frozen row: Excel
+/// freezes row 21, and the chart (rows 5 to 20) lies wholly before it.
+fn chart_before_a_frozen_band() -> Workbook {
     let mut parts = ooxml_opc::unzip_parts(&charted_fixture()).unwrap();
     let worksheet = "xl/worksheets/sheet1.xml";
     let xml = test_part_text(&parts, worksheet).replace(
@@ -11099,9 +11100,23 @@ fn set_chart_anchor_takes_rows_a_saved_view_puts_before_its_frozen_band() {
         r#"<sheetView topLeftCell="A21" workbookViewId="0"><pane ySplit="1" topLeftCell="A22""#,
     );
     set_test_part(&mut parts, worksheet, xml.into_bytes());
-    let mut workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    let workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
     let info = workbook.sheet_info_for(SheetId(0)).unwrap();
     assert_eq!(info.frozen_rows, 21);
+    workbook
+}
+
+/// The first chart's corner rows, each with its EMU offset.
+fn chart_rows(workbook: &Workbook) -> (u32, i64, u32, i64) {
+    match workbook.model().sheets[0].charts[0].anchor {
+        ChartAnchor::TwoCell { from, to, .. } => (from.row, from.row_off, to.row, to.row_off),
+        _ => panic!("two-cell anchor"),
+    }
+}
+
+#[test]
+fn set_chart_anchor_takes_rows_a_saved_view_puts_before_its_frozen_band() {
+    let mut workbook = chart_before_a_frozen_band();
     let ChartAnchor::TwoCell { from, to, edit_as } = workbook.model().sheets[0].charts[0].anchor
     else {
         panic!("two-cell anchor");
@@ -11126,6 +11141,57 @@ fn set_chart_anchor_takes_rows_a_saved_view_puts_before_its_frozen_band() {
     );
     let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
     assert_eq!(reopened.model().sheets[0].charts[0].anchor, moved);
+}
+
+#[test]
+fn moving_a_chart_before_a_frozen_band_moves_it_by_the_pixels_dragged() {
+    let mut workbook = chart_before_a_frozen_band();
+    let frame = workbook.model().sheets[0].charts[0].frame_id();
+    // 5 px is 47,625 EMU, added to both corners.
+    workbook
+        .move_chart(SheetId(0), &frame, 0.0, 5.0, CalculationOptions::default())
+        .unwrap();
+    assert_eq!(chart_rows(&workbook), (4, 47_625, 19, 47_625));
+    let ChartAnchor::TwoCell { from, to, edit_as } = workbook.model().sheets[0].charts[0].anchor
+    else {
+        panic!("two-cell anchor");
+    };
+    // rows 2 to 31: across the band start.
+    let spanning = ChartAnchor::TwoCell {
+        from: AnchorCell {
+            row: 1,
+            row_off: 0,
+            ..from
+        },
+        to: AnchorCell {
+            row: 30,
+            row_off: 0,
+            ..to
+        },
+        edit_as,
+    };
+    let repin = chart_repin_op(&workbook, spanning);
+    workbook
+        .apply_ops(vec![repin], CalculationOptions::default())
+        .unwrap();
+    workbook
+        .move_chart(SheetId(0), &frame, 0.0, 5.0, CalculationOptions::default())
+        .unwrap();
+    assert_eq!(chart_rows(&workbook), (1, 47_625, 30, 47_625));
+}
+
+#[test]
+fn resizing_a_chart_before_a_frozen_band_moves_its_edge_by_the_pixels_dragged() {
+    let mut workbook = chart_before_a_frozen_band();
+    let frame = workbook.model().sheets[0].charts[0].frame_id();
+    let edges = ChartResize {
+        bottom: 5.0,
+        ..ChartResize::default()
+    };
+    workbook
+        .resize_chart(SheetId(0), &frame, edges, CalculationOptions::default())
+        .unwrap();
+    assert_eq!(chart_rows(&workbook), (4, 0, 19, 47_625));
 }
 
 /// A resize reaches a live peer as the anchor its author wrote: both sides end
