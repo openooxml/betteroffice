@@ -95,11 +95,7 @@ fn collection(first: &Font, second: &Font) -> Font {
 }
 
 fn checksum(data: &[u8]) -> u32 {
-    let padded = data
-        .iter()
-        .copied()
-        .chain([0; 3])
-        .collect::<Vec<_>>();
+    let padded = data.iter().copied().chain([0; 3]).collect::<Vec<_>>();
     padded.as_chunks::<4>().0.iter().fold(0u32, |sum, word| {
         sum.wrapping_add(u32::from_be_bytes(*word))
     })
@@ -193,10 +189,14 @@ fn assemble_font(tag: Tag4, tables: BTreeMap<Tag4, Vec<u8>>) -> Font {
 }
 
 fn name_table(records: impl IntoIterator<Item = (u16, u16, u16, u16)>, data: &[u8]) -> Vec<u8> {
-    let rows = words(records.into_iter().flat_map(|(platform, id, offset, length)| {
-        let (encoding, language) = if platform == 3 { (1, 0x0409) } else { (0, 0) };
-        [platform, encoding, language, id, length, offset]
-    }));
+    let rows = words(
+        records
+            .into_iter()
+            .flat_map(|(platform, id, offset, length)| {
+                let (encoding, language) = if platform == 3 { (1, 0x0409) } else { (0, 0) };
+                [platform, encoding, language, id, length, offset]
+            }),
+    );
     let mut name = words([0, (rows.len() / 12) as u16, (rows.len() + 6) as u16]);
     name.extend(rows);
     name.extend_from_slice(data);
@@ -403,15 +403,18 @@ fn composite_and_cjk_text_share_the_embedding_path() {
         assert_eq!(word(nested, 10) & 0x20, 0);
         assert!(word(maxp, 28) >= 2 && word(maxp, 30) >= 2);
         assert!(word(maxp, 26) >= word(composite, 34));
-        let [_, (second_points, second_contours), (nested_points, nested_contours)] =
-            [0, 3, 4].map(|gid| {
-                let glyph = result.glyph(gid).unwrap();
-                let contours = word(glyph, 0);
-                assert!((1..=word(maxp, 8)).contains(&contours));
-                let points = word(glyph, 8 + 2 * usize::from(contours)) + 1;
-                assert!(points <= word(maxp, 6));
-                (points, contours)
-            });
+        let [
+            _,
+            (second_points, second_contours),
+            (nested_points, nested_contours),
+        ] = [0, 3, 4].map(|gid| {
+            let glyph = result.glyph(gid).unwrap();
+            let contours = word(glyph, 0);
+            assert!((1..=word(maxp, 8)).contains(&contours));
+            let points = word(glyph, 8 + 2 * usize::from(contours)) + 1;
+            assert!(points <= word(maxp, 6));
+            (points, contours)
+        });
         assert!(second_points + nested_points <= word(maxp, 10));
         assert!(second_contours + nested_contours <= word(maxp, 12));
         let loca = result.table(b"loca").unwrap();
@@ -530,7 +533,9 @@ fn name_keyed_cff_uses_glyph_ids_and_first_text() {
     assert!(descendant.contains("/Subtype /CIDFontType0"));
     assert!(!descendant.contains("/CIDToGIDMap"));
     assert_eq!(stream(&bytes, 4).as_slice(), font.data.as_ref());
-    let unicode = String::from_utf8(stream(&bytes, 5)).unwrap().to_ascii_uppercase();
+    let unicode = String::from_utf8(stream(&bytes, 5))
+        .unwrap()
+        .to_ascii_uppercase();
     assert!(unicode.contains("<0001> <007A>"));
     assert!(!unicode.contains("<0061>"));
 }
