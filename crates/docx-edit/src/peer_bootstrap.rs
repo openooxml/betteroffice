@@ -176,8 +176,8 @@ impl EditingDoc {
         })
     }
 
-    /// Joins `seeded`, a replica seeded from `source`, as this empty replica under its own
-    /// client id, as a collaboration peer bootstraps.
+    /// Joins this empty replica to `seeded`. A reserved seed without its own blocks
+    /// supplies the client ID and any indexed parse limits for seeding `source`.
     // Used by betteroffice-docx; not part of the stable API.
     #[doc(hidden)]
     pub fn join_seeded(
@@ -187,40 +187,88 @@ impl EditingDoc {
         entropy: u64,
     ) -> Result<(), PeerMetadataError> {
         self.require_empty_peer()?;
+        if seeded.client_id >= crate::SEED_CLIENT_START && seeded.own_clock() == 0 {
+            let index = seeded.source_index();
+            if index
+                .as_ref()
+                .is_some_and(|index| index.bytes().as_ref() != source.as_ref())
+            {
+                return Err(PeerMetadataError::SourceMismatch);
+            }
+            let limits = index.map_or_else(docx_parse::ParseLimits::default, |index| {
+                index.parse_limits.clone()
+            });
+            self.join_source(seeded.client_id, &source, &limits, entropy)?;
+        } else {
+            self.check_join_client(seeded)?;
+            let state = seeded.encode_state_as_update_v1();
+            let metadata = seeded.encode_peer_metadata()?;
+            let bootstrap = self.prepare_peer_bootstrap(&state, &metadata, Some(source))?;
+            self.install_peer_bootstrap(bootstrap, entropy)?;
+            let written = self
+                .source_metadata()
+                .map(|source| source.read().comment_writes.snapshot())
+                .unwrap_or_default();
+            self.load_state_v1(&state)
+                .map_err(|error| PeerMetadataError::InvalidState(error.to_string()))?;
+            self.rebase_comment_writes(written);
+        }
+        self.joined_seed_clients.get_or_init(|| {
+            self.yrs_doc()
+                .transact()
+                .state_vector()
+                .iter()
+                .map(|(client, _)| client.get())
+                .filter(|&client| client >= crate::SEED_CLIENT_START)
+                .collect()
+        });
+        Ok(())
+    }
+
+    fn check_join_client(&self, seed: &EditingDoc) -> Result<(), PeerMetadataError> {
+        let vector = seed.yrs_doc().transact().state_vector();
+        if vector.get(&self.yrs_doc().client_id()) != 0 {
+            return Err(PeerMetadataError::InvalidState(
+                "the replica's client ID is already in the seed".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn join_source(
+        &self,
+        seed_client: u64,
+        source: &[u8],
+        limits: &docx_parse::ParseLimits,
+        entropy: u64,
+    ) -> Result<(), PeerMetadataError> {
+        let seeded = Self::new(seed_client);
+        crate::seed::seed_stories_with_limits(&seeded, source, limits)
+            .map_err(PeerMetadataError::InvalidState)?;
         let index = seeded
             .source_index()
             .ok_or(PeerMetadataError::MissingSource)?;
-        if index.bytes().as_ref() != source.as_ref() {
-            return Err(PeerMetadataError::SourceMismatch);
-        }
+        seeded.begin_opening(Some(&index.package_digest()[..32]));
+        self.check_join_client(&seeded)?;
+        seeded.capture_comparison_save_seed();
         let mut metadata = seeded
-            .source_metadata()
-            .ok_or(PeerMetadataError::MissingSource)?
-            .as_ref()
-            .clone();
-        let media = seeded
-            .media_table()
+            .metadata
+            .lock()
+            .unwrap()
+            .take()
+            .and_then(Arc::into_inner)
             .ok_or(PeerMetadataError::MissingSource)?;
-        let fresh = seeded.unchanged_since_seeded();
-        if fresh {
-            seeded.capture_comparison_save_seed();
-        }
         let written = metadata.read().comment_writes.snapshot();
         self.apply_verbatim_v1(&seeded.encode_state_as_update_v1())
             .map_err(|error| PeerMetadataError::InvalidState(error.to_string()))?;
         self.retain_source(SourcePackage::Ready(index));
-        *self.media.lock().unwrap() = Some(media);
+        *self.media.lock().unwrap() = seeded.media.lock().unwrap().take();
         self.set_media_sources(seeded.media_sources());
         self.package_depth.set(seeded.package_depth.get());
         metadata.watch_comments(self);
         self.install_source(metadata, entropy);
         self.rebase_comment_writes(written);
-        if fresh {
-            self.mark_seeded();
-        }
-        if seeded.client_id >= crate::SEED_CLIENT_START {
-            self.joined_seed_client.set(Some(seeded.client_id));
-        }
+        self.mark_seeded();
         Ok(())
     }
 }

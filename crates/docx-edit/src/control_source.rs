@@ -286,7 +286,7 @@ fn classify_run(run: &XmlElement, safety: &mut ControlSafety) {
 }
 
 /// A content control only the source package holds.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SourceControl {
     /// The story it belongs to: the story of its raw block, or `comment:{id}`.

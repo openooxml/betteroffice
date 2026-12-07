@@ -3,7 +3,7 @@
 //! exactly the state the whole diff carries. Item structs travel first, causally ordered, then
 //! the delete set travels alone, so the last update completes the sync.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use yrs::block::{
     BLOCK_GC_REF_NUMBER, BLOCK_ITEM_ANY_REF_NUMBER, BLOCK_ITEM_BINARY_REF_NUMBER,
@@ -20,17 +20,19 @@ use yrs::updates::decoder::Decode;
 use yrs::{ClientID, ID, IdSet, ReadTxn, StateVector, Update};
 
 const MAX_NESTING: u8 = 64;
-const MAX_PEER_ENTRIES: u32 = 65_536;
 
 pub(crate) fn validate_peer_update(
     bytes: &[u8],
-    seed_client: u64,
+    seed_clients: &BTreeSet<u64>,
     own_client: u64,
     own_clock: u32,
 ) -> crate::EditResult<()> {
     let malformed = |_| crate::EditError::InvalidUpdate("malformed v1 update".to_owned());
     let client_limit = |client| {
-        if client >= 1 << 53 || (client >= crate::SEED_CLIENT_START && client != seed_client) {
+        if client == 1
+            || client >= 1 << 53
+            || (client >= crate::SEED_CLIENT_START && !seed_clients.contains(&client))
+        {
             return Err(crate::EditError::InvalidUpdate(
                 "update names a client outside this replica's source".to_owned(),
             ));
@@ -38,7 +40,6 @@ pub(crate) fn validate_peer_update(
         Ok(())
     };
     let mut scanner = Scanner::new(bytes);
-    scanner.max_count = MAX_PEER_ENTRIES;
     for _ in 0..scanner.count().map_err(malformed)? {
         let count = scanner.count().map_err(malformed)?;
         let client = scanner.var().map_err(malformed)?;
@@ -463,16 +464,11 @@ struct Block {
 struct Scanner<'a> {
     bytes: &'a [u8],
     pos: usize,
-    max_count: u32,
 }
 
 impl<'a> Scanner<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Self {
-            bytes,
-            pos: 0,
-            max_count: u32::MAX,
-        }
+        Self { bytes, pos: 0 }
     }
 
     fn byte(&mut self) -> Result<u8, SplitError> {
@@ -511,7 +507,7 @@ impl<'a> Scanner<'a> {
 
     fn count(&mut self) -> Result<u32, SplitError> {
         let count = self.var_u32()?;
-        if count > self.max_count || count as usize > self.bytes.len() - self.pos {
+        if count as usize > self.bytes.len() - self.pos {
             return Err(SplitError::Malformed);
         }
         Ok(count)

@@ -7,9 +7,7 @@ use docx_parse::inline::{ComplexField, InlineNode, Run, RunContent, field_run_di
 use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedChangeInfo, TrackedInline};
 use docx_parse::s9::S9DocumentBodyWire;
 use docx_parse::serializer::xml_writer::js_number;
-use docx_parse::shape::Shape;
 use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
-use serde_json::Value;
 use yrs::branch::{Branch, BranchID};
 use yrs::{Any, Assoc};
 
@@ -19,8 +17,6 @@ use super::{
     fields_dispatch, markers_dispatch, paragraph, runs,
 };
 use crate::{ParagraphProperties, SegmentContent, StorySegment};
-
-const TEXT_BOX_EDIT_PREFIX: &str = "docxTextBox:";
 
 struct PlacedSegment {
     offset: usize,
@@ -619,23 +615,6 @@ fn lower_items(
                 }
                 lowered
             }
-            SegmentContent::OtherEmbed { kind, payload }
-                if context.native_save
-                    && kind == "shape"
-                    && payload
-                        .keys()
-                        .any(|key| key.starts_with(TEXT_BOX_EDIT_PREFIX)) =>
-            {
-                let inline = text_box_inline(
-                    context,
-                    story,
-                    source.zip(source_key),
-                    payload,
-                    &item.attributes,
-                    &mut fallback,
-                )?;
-                Lowered::Inline(vec![inline])
-            }
             SegmentContent::OtherEmbed { kind, payload } => {
                 let hook = embed_hook(kind, payload);
                 match hook.lower(
@@ -776,7 +755,7 @@ fn native_inline(
     let (node, child) = metadata.body_inline_slot(
         key,
         seed_offset,
-        matches!(kind, "field" | "shape").then_some(payload),
+        (kind == "field").then_some(payload),
         attributes,
     )?;
     let source = source.content.get(node)?;
@@ -788,7 +767,6 @@ fn native_inline(
             }
             let item = match kind {
                 "noteRef" => retarget_note(item, payload)?,
-                "shape" => item.clone(),
                 _ if payload.is_empty() => item.clone(),
                 _ => return None,
             };
@@ -812,136 +790,6 @@ fn native_inline(
         }
         _ => None,
     }
-}
-
-fn text_box_inline(
-    context: &ProjectionContext<'_, '_>,
-    story: &StoryPosition<'_>,
-    source: Option<(&Paragraph, &str)>,
-    payload: &Attrs,
-    attributes: &Attrs,
-    fallback: &mut SourceInlines,
-) -> Result<ParagraphContent, ProjectionError> {
-    let invalid = || ProjectionError::InvalidInput("invalid text box edit".to_owned());
-    let mut original = Attrs::new();
-    let mut edits = Vec::new();
-    for (key, value) in payload {
-        if let Some(id) = key.strip_prefix(TEXT_BOX_EDIT_PREFIX) {
-            let Any::String(text) = value else {
-                return Err(invalid());
-            };
-            edits.push((id, text));
-        } else {
-            original.insert(key.clone(), value.clone());
-        }
-    }
-    let (source, key) = source.ok_or_else(invalid)?;
-    let mut inline = native_inline(context, story, source, key, "shape", &original, attributes)
-        .ok_or_else(invalid)?;
-    if let Some(item) = fallback
-        .items
-        .get_mut("shape")
-        .into_iter()
-        .flatten()
-        .find(|item| item.as_ref() == Some(&inline))
-    {
-        *item = None;
-    }
-    let ParagraphContent::Inline(InlineNode::Run(run)) = &mut inline else {
-        return Err(invalid());
-    };
-    let [RunContent::Shape { shape, .. }] = run.content.as_mut_slice() else {
-        return Err(invalid());
-    };
-    for (id, text) in edits {
-        let mut edited = false;
-        edit_shape_text_box(shape, id, text, &mut edited)?;
-        if !edited {
-            return Err(invalid());
-        }
-    }
-    Ok(inline)
-}
-
-fn edit_shape_text_box(
-    shape: &mut Shape,
-    id: &str,
-    text: &str,
-    edited: &mut bool,
-) -> Result<(), ProjectionError> {
-    for child in shape.children.iter_mut().flatten() {
-        edit_shape_text_box(child, id, text, edited)?;
-    }
-    if let Some(body) = &mut shape.text_body {
-        for value in &mut body.content {
-            edit_text_box_value(value, id, text, false, edited)?;
-        }
-    }
-    Ok(())
-}
-
-fn edit_text_box_value(
-    value: &mut Value,
-    id: &str,
-    text: &str,
-    locked: bool,
-    edited: &mut bool,
-) -> Result<(), ProjectionError> {
-    let invalid = || ProjectionError::InvalidInput("invalid text box paragraph".to_owned());
-    if value["type"] == "paragraph" && value["paraId"] == id {
-        if locked || *edited {
-            return Err(invalid());
-        }
-        let mut paragraph: Paragraph = serde_json::from_value(value.clone())?;
-        let mut run = match paragraph.content.as_slice() {
-            [] => Run {
-                node_type: docx_parse::inline::RunType::Run,
-                formatting: None,
-                property_changes: None,
-                content: Vec::new(),
-                direction_scopes: Vec::new(),
-            },
-            [ParagraphContent::Inline(InlineNode::Run(run))]
-                if run
-                    .content
-                    .iter()
-                    .all(|item| matches!(item, RunContent::Text { .. })) =>
-            {
-                run.clone()
-            }
-            _ => return Err(invalid()),
-        };
-        paragraph.content.clear();
-        if !text.is_empty() {
-            run.content = vec![RunContent::Text {
-                text: text.to_owned(),
-                preserve_space: (text.trim() != text).then_some(true),
-            }];
-            paragraph.content.push(runs::inline(run));
-        }
-        *value = serde_json::to_value(paragraph)?;
-        *edited = true;
-        return Ok(());
-    }
-    let locked = locked
-        || matches!(
-            value.pointer("/properties/lock").and_then(Value::as_str),
-            Some("contentLocked" | "sdtContentLocked")
-        );
-    match value {
-        Value::Array(values) => {
-            for value in values {
-                edit_text_box_value(value, id, text, locked, edited)?;
-            }
-        }
-        Value::Object(values) => {
-            for value in values.values_mut() {
-                edit_text_box_value(value, id, text, locked, edited)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 fn can_replay_field_run(field: &ComplexField) -> bool {

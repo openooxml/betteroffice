@@ -52,7 +52,7 @@
 #[cfg(test)]
 extern crate self as docx_edit;
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -1023,7 +1023,7 @@ pub struct EditingDoc {
     doc: Doc,
     pub(crate) package_depth: Cell<usize>,
     client_id: u64,
-    joined_seed_client: Cell<Option<u64>>,
+    joined_seed_clients: OnceCell<BTreeSet<u64>>,
     ids: session_ids::SessionIds,
     checkpoint_ids: Mutex<std::collections::BTreeMap<u64, Arc<session_ids::SessionIds>>>,
     saved_revision_ids: Mutex<Option<(DocumentVersion, BTreeMap<u32, String>)>>,
@@ -1172,7 +1172,7 @@ impl EditingDoc {
             doc,
             package_depth: Cell::new(0),
             client_id,
-            joined_seed_client: Cell::new(None),
+            joined_seed_clients: OnceCell::new(),
             ids: session_ids::SessionIds::new(client_id),
             checkpoint_ids: Mutex::default(),
             saved_revision_ids: Mutex::default(),
@@ -2652,11 +2652,11 @@ impl EditingDoc {
 
     /// Applies a peer's update, refusing one over [`MAX_UPDATE_BYTES`].
     pub fn apply_update_v1(&self, bytes: &[u8]) -> EditResult<()> {
-        if let Some(seed_client) = self.joined_seed_client.get() {
+        if let Some(seed_clients) = self.joined_seed_clients.get() {
             check_peer_update_size(bytes.len())?;
             update_chunks::validate_peer_update(
                 bytes,
-                seed_client,
+                seed_clients,
                 self.client_id,
                 self.own_clock(),
             )?;

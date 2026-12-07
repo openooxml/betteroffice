@@ -388,6 +388,7 @@ fn an_invalid_update_is_refused_and_changes_nothing() {
 
     let base = a.encode_state_vector_v1().unwrap();
     edit(&mut a, json!([insert_text("1A000005", " first")]));
+    a.encode_diff_v1(&base).unwrap();
     let first_state = a.encode_state_vector_v1().unwrap();
     edit(&mut a, json!([insert_text("1A000005", " second")]));
     let second_only = a.encode_diff_v1(&first_state).unwrap();
@@ -521,8 +522,14 @@ fn different_sources_refuse_update_blocks_and_state_vectors() {
     edit(&mut a, json!([insert_text("1A000005", "!")]));
     let diff = a.encode_diff_v1(&base).unwrap();
     let whole = a.encode_state_as_update_v1().unwrap();
+    assert_eq!(base[0], 1);
+    let client = &base[1..];
+    let client_len = client.iter().position(|byte| byte & 0x80 == 0).unwrap() + 1;
+    let mut deletes = vec![0, 1];
+    deletes.extend_from_slice(&client[..client_len]);
+    deletes.extend_from_slice(&[1, 0, 1]);
     assert_unchanged_after(&mut b, |b| {
-        for update in [&diff, &whole] {
+        for update in [&diff, &whole, &deletes] {
             assert!(matches!(
                 b.apply_update_v1(update),
                 Err(Error::Edit(EditError::InvalidUpdate(_)))
@@ -534,6 +541,28 @@ fn different_sources_refuse_update_blocks_and_state_vectors() {
             a.encode_diff_v1(&other_base),
             Err(Error::Edit(EditError::InvalidUpdate(_)))
         ));
+    });
+}
+
+#[test]
+fn collaboration_refuses_standalone_seed_vectors_blocks_and_deletes() {
+    let source = package();
+    let other_source = with_body_xml(|xml| xml.replace("Epsilon plain", "Upsilon plain"));
+    let standalone = Document::open(&other_source).unwrap();
+    let vector = standalone.encode_state_vector_v1().unwrap();
+    let update = standalone.encode_state_as_update_v1().unwrap();
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    assert_unchanged_after(&mut document, |document| {
+        assert!(matches!(
+            document.encode_diff_v1(&vector),
+            Err(Error::Edit(EditError::InvalidUpdate(_)))
+        ));
+        for update in [update.as_slice(), &[0, 1, 1, 1, 0, 1]] {
+            assert!(matches!(
+                document.apply_update_v1(update),
+                Err(Error::Edit(EditError::InvalidUpdate(_)))
+            ));
+        }
     });
 }
 
@@ -563,17 +592,21 @@ fn a_reopened_client_refuses_a_clock_it_has_never_emitted() {
     let known = b.encode_state_vector_v1().unwrap();
     assert!(a.encode_diff_v1(&known).is_ok());
     drop(a);
-    let mut reopened = Document::open_collaborative(&source, 7).unwrap();
-    edit(&mut reopened, json!([insert_text("1A000005", " other")]));
-    let version = reopened.version();
-    let model = reopened.model().clone();
-    assert!(matches!(
-        reopened.encode_diff_v1(&known),
-        Err(Error::Edit(EditError::InvalidUpdate(_)))
-    ));
-    assert_eq!(reopened.version(), version);
-    assert_eq!(reopened.model(), &model);
-    assert_eq!(reopened.encode_state_vector_v1().unwrap(), known);
+    for replacement in [" other", " longer"] {
+        let mut reopened = Document::open_collaborative(&source, 7).unwrap();
+        edit(&mut reopened, json!([insert_text("1A000005", replacement)]));
+        assert_unchanged_after(&mut reopened, |reopened| {
+            let published = reopened.encode_state_vector_v1().unwrap();
+            assert_eq!(published == known, replacement == " other");
+            assert!(b.encode_diff_v1(&published).is_ok());
+            assert!(matches!(
+                reopened.encode_diff_v1(&known),
+                Err(Error::Edit(EditError::InvalidUpdate(_)))
+            ));
+            reopened.encode_state_as_update_v1().unwrap();
+            assert!(reopened.encode_diff_v1(&known).is_ok());
+        });
+    }
 }
 
 #[test]
@@ -644,13 +677,11 @@ fn sync_rejects_malformed_and_oversized_vectors_and_updates() {
     let mut document = Document::open_collaborative(&source, 7).unwrap();
     assert_unchanged_after(&mut document, |document| {
         let oversized = vec![0; MAX_UPDATE_BYTES + 1];
-        let mut excessive_count = vec![0x81, 0x80, 0x04];
-        excessive_count.resize(3 + 2 * 65_537, 0);
         for vector in [
             &[0, 0][..],
             &[1, 7],
             &[1, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10, 0],
-            &excessive_count,
+            &[0x81, 0x80, 0x04],
             &oversized,
         ] {
             assert!(matches!(
@@ -658,7 +689,13 @@ fn sync_rejects_malformed_and_oversized_vectors_and_updates() {
                 Err(Error::Edit(EditError::InvalidUpdate(_)))
             ));
         }
-        for update in [&[0, 0, 0][..], &[0x81, 0x80, 0x04], &oversized] {
+        for update in [
+            &[0, 0, 0][..],
+            &[0x81, 0x80, 0x04],
+            &[1, 0x81, 0x80, 0x04, 7, 0, 0],
+            &[0, 1, 7, 0x81, 0x80, 0x04, 0, 1],
+            &oversized,
+        ] {
             assert!(matches!(
                 document.apply_update_v1(update),
                 Err(Error::Edit(EditError::InvalidUpdate(_)))
@@ -668,21 +705,47 @@ fn sync_rejects_malformed_and_oversized_vectors_and_updates() {
 }
 
 #[test]
-fn a_diff_over_the_update_cap_is_refused() {
+fn encoders_refuse_updates_over_the_byte_cap() {
     let mut parts = parts(&package());
     edit_part(&mut parts, "word/header1.xml", |xml| {
         xml.replace("Header text", &"x".repeat(MAX_UPDATE_BYTES))
     });
     let document = Document::open_collaborative(&rezip(parts), 7).unwrap();
-    assert!(matches!(
-        document.encode_diff_v1(&[0]),
-        Err(Error::Edit(EditError::InvalidUpdate(message)))
-            if message == format!("update exceeds {MAX_UPDATE_BYTES} bytes")
-    ));
+    let check_cap = |update| {
+        assert!(matches!(
+            update,
+            Err(Error::Edit(EditError::InvalidUpdate(message)))
+                if message == format!("update exceeds {MAX_UPDATE_BYTES} bytes")
+        ));
+    };
+    check_cap(document.encode_diff_v1(&[0]));
+    check_cap(document.encode_state_as_update_v1());
 }
 
 #[test]
-fn textbox_replacement_saves_and_syncs_like_a_standalone_edit() {
+fn same_source_full_state_accepts_more_than_65536_seed_structs() {
+    let source = with_body_xml(|xml| {
+        let paragraphs = "<w:p><w:r><w:t>x</w:t></w:r></w:p>".repeat(66_000);
+        xml.replace("<w:sectPr>", &format!("{paragraphs}<w:sectPr>"))
+    });
+    let a = Document::open_collaborative(&source, 7).unwrap();
+    let mut b = Document::open_collaborative(&source, 8).unwrap();
+    let update = a.encode_state_as_update_v1().unwrap();
+    assert_eq!(update[0], 1);
+    let mut count = 0;
+    for (index, &byte) in update[1..].iter().enumerate() {
+        count |= u32::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            break;
+        }
+    }
+    assert!(count > 65_536);
+    assert!(!b.apply_update_v1(&update).unwrap());
+    assert_eq!(b.save().unwrap(), source);
+}
+
+#[test]
+fn textbox_replacement_is_refused_in_collaboration() {
     let source = with_body_xml(|xml| {
         let text_box = r#"<w:p w14:paraId="1A000060"><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="31" name="Text Box 31"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent><w:p w14:paraId="1A000050"><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
         xml.replacen(
@@ -694,18 +757,17 @@ fn textbox_replacement_saves_and_syncs_like_a_standalone_edit() {
     });
     let mut standalone = Document::open(&source).unwrap();
     let mut a = Document::open_collaborative(&source, 7).unwrap();
-    let mut b = Document::open_collaborative(&source, 8).unwrap();
-    for document in [&mut standalone, &mut a] {
-        document
-            .replace_paragraph_text("1A000050", "Edited")
-            .unwrap();
-        let xml = document_xml(&document.save().unwrap());
-        assert!(xml.contains("<w:t>Edited</w:t>"), "{xml}");
-    }
+    standalone
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    let xml = document_xml(&standalone.save().unwrap());
+    assert!(xml.contains("<w:t>Edited</w:t>"), "{xml}");
+    assert!(matches!(
+        assert_unchanged_after(&mut a, |a| a.replace_paragraph_text("1A000050", "Edited")),
+        Err(Error::UnsupportedParagraphEdit(id)) if id == "1A000050"
+    ));
     assert!(a.is_collaborative());
-    assert!(sync(&a, &mut b));
-    assert_converged(&a, &b);
-    assert_eq!(a.model(), b.model());
+    assert_eq!(a.save().unwrap(), source);
 }
 
 #[test]
@@ -737,6 +799,29 @@ fn an_anchored_comment_is_refused_at_collaborative_open() {
 }
 
 #[test]
+fn each_body_comment_marker_is_refused_without_a_comments_part() {
+    for marker in [
+        r#"<w:commentRangeStart w:id="7"/>"#,
+        r#"<w:commentRangeEnd w:id="7"/>"#,
+        r#"<w:r><w:commentReference w:id="7"/></w:r>"#,
+    ] {
+        let source = with_body_xml(|xml| {
+            xml.replace(
+                "<w:r><w:t>Epsilon plain</w:t></w:r>",
+                &format!("{marker}<w:r><w:t>Epsilon plain</w:t></w:r>"),
+            )
+        });
+        assert!(Document::open(&source).is_ok());
+        assert!(matches!(
+            Document::open_collaborative(&source, 7),
+            Err(Error::SessionSave(SessionSaveError::Unsupported(
+                Unsupported::Comments
+            )))
+        ));
+    }
+}
+
+#[test]
 fn an_inserted_paragraph_can_be_replaced_by_index() {
     let source = package();
     let mut a = Document::open_collaborative(&source, 7).unwrap();
@@ -765,6 +850,19 @@ fn an_inserted_paragraph_can_be_replaced_by_index() {
     assert!(sync(&a, &mut b));
     assert_eq!(texts(&b)[index], "Replaced");
     assert_converged(&a, &b);
+}
+
+#[test]
+fn standalone_high_client_suggestion_can_be_followed_by_a_batch() {
+    let mut document = Document::open(&package()).unwrap();
+    let context = EditCtx::local(REVIEWER, DATE).suggesting();
+    document
+        .replace_paragraph_text_with("1A000005", "Omega", (1 << 53) - 1, &context)
+        .unwrap();
+    edit(&mut document, json!([insert_text("1A000006", " kept")]));
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains("<w:ins ") && xml.contains("Omega"), "{xml}");
+    assert!(xml.contains("Eta plain kept"), "{xml}");
 }
 
 #[test]

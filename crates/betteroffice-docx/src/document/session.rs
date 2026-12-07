@@ -11,8 +11,8 @@ use docx_edit::{
     ChangeTarget, DocumentVersion, EditApplication, EditCtx, EditError, EditFailure,
     EditFailureCode, EditOperation, EditRefusal, EditRequest, EditTarget, EditValidation,
     EditingDoc, MAX_UPDATE_BYTES, ParagraphIdentities, ParagraphIdentity, ParagraphRef,
-    ParagraphTarget, Position, Receipt, ResolvedControl, SearchScope, TextRange, TextTarget,
-    UndoSession, seed_from_docx_with_generation_and_limits,
+    ParagraphTarget, Receipt, ResolvedControl, SearchScope, TextRange, TextTarget, UndoSession,
+    seed_from_docx_with_generation_and_limits,
 };
 use docx_parse::block::BlockContent;
 use docx_parse::document::DocumentBody;
@@ -20,11 +20,13 @@ use docx_parse::paragraph::Paragraph;
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
+use docx_parse::relationships::office_document_path;
 use docx_parse::serializer::s13::element_span;
 use docx_parse::serializer::{
     S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor,
     write_docx_s13_parts_with_report,
 };
+use docx_parse::xml::{ParseBudget, parse_xml};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -43,7 +45,6 @@ thread_local! {
 const STANDALONE_CLIENT_ID: u64 = 1;
 const SEED_CLIENT_START: u64 = (1 << 53) - (1 << 49);
 const MAX_CLIENT_ID: u64 = SEED_CLIENT_START - 1;
-const MAX_VECTOR_ENTRIES: u64 = 65_536;
 
 pub(super) fn validate_client_id(client_id: u64) -> Result<()> {
     if !(2..=MAX_CLIENT_ID).contains(&client_id) {
@@ -93,7 +94,7 @@ fn visit_state_vector(
 ) -> Result<()> {
     check_sync_size(bytes, "state vector")?;
     let count = read_vector_var(&mut bytes, 32)?;
-    if count > MAX_VECTOR_ENTRIES || count as usize > bytes.len() / 2 {
+    if count as usize > bytes.len() / 2 {
         return Err(invalid_sync("invalid state-vector entry count"));
     }
     for _ in 0..count {
@@ -122,12 +123,6 @@ enum SessionOp<'a> {
     Replace {
         story: String,
         key: String,
-        text: String,
-        context: EditCtx,
-    },
-    ReplaceTextBox {
-        position: Position,
-        id: String,
         text: String,
         context: EditCtx,
     },
@@ -217,16 +212,6 @@ impl Replica {
                     .ok_or_else(|| Error::ParagraphNotFound(key.clone()))?;
                 Outcome::Resolved(self.doc.replace_range(context, range, text)?)
             }
-            SessionOp::ReplaceTextBox {
-                position,
-                id,
-                text,
-                context,
-            } => Outcome::Resolved(self.doc.set_embed_attrs(
-                context,
-                position.clone(),
-                vec![(format!("docxTextBox:{id}"), text.as_str().into())],
-            )?),
             SessionOp::Remote(update) => {
                 let before = self.doc.encode_state_as_update_v1();
                 self.doc.apply_update_v1(update)?;
@@ -469,13 +454,34 @@ impl Document {
     }
 
     pub(super) fn check_collaborative_source(&self) -> Result<()> {
-        if self.model.body.comments.as_ref().is_none_or(Vec::is_empty) {
-            return Ok(());
-        }
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            let seeded = self.seeded_replica(self.seed_client_id())?;
-            if !seeded.list_comments()?.is_empty() {
-                return Err(Error::SessionSave(Unsupported::Comments.into()));
+            let mut budget = ParseBudget::new(&self.parse_limits);
+            let path = office_document_path(&self.original_parts, &mut budget)?;
+            if let Some((part, xml)) = self
+                .original_parts
+                .iter()
+                .find(|(part, _)| part.eq_ignore_ascii_case(&path))
+            {
+                let xml = parse_xml(xml, part, &mut budget)?;
+                if let Some(body) = xml.root().and_then(|root| root.child("w", "body")) {
+                    let mut pending = vec![body];
+                    while let Some(element) = pending.pop() {
+                        if matches!(
+                            element.local_name(),
+                            "commentRangeStart" | "commentRangeEnd" | "commentReference"
+                        ) {
+                            return Err(Error::SessionSave(Unsupported::Comments.into()));
+                        }
+                        pending.extend(element.child_elements());
+                    }
+                }
+            }
+            if self.model.body.comments.as_ref().is_some_and(|comments| !comments.is_empty()) {
+                let seeded = EditingDoc::new(STANDALONE_CLIENT_ID);
+                self.seed_replica(&seeded)?;
+                if !seeded.list_comments()?.is_empty() {
+                    return Err(Error::SessionSave(Unsupported::Comments.into()));
+                }
             }
             Ok(())
         })
@@ -483,40 +489,79 @@ impl Document {
 
     /// The Yrs state vector of the editing session.
     pub fn encode_state_vector_v1(&self) -> Result<Vec<u8>> {
-        self.read_session(|_, vector| Ok(vector))
+        self.read_session(|replica| Ok(replica.doc.encode_state_vector_v1()))
     }
 
     /// The editing session's whole state, the seeded source included, as one Yrs update.
     pub fn encode_state_as_update_v1(&self) -> Result<Vec<u8>> {
-        self.read_session(|doc, _| Ok(doc.encode_state_as_update_v1()))
+        self.read_session(|replica| {
+            let doc = &replica.doc;
+            self.emit_update(doc, 0, doc.encode_state_as_update_v1())
+        })
     }
 
     /// The Yrs update a peer at `remote_state_vector` lacks.
     pub fn encode_diff_v1(&self, remote_state_vector: &[u8]) -> Result<Vec<u8>> {
         let mut clients = BTreeSet::new();
-        let seed_client = self.client_id.map(|_| self.seed_client_id());
+        let mut reserved = BTreeSet::new();
+        let mut remote_own_clock = 0;
         visit_state_vector(remote_state_vector, |client, clock| {
             if !clients.insert(client) {
                 return Err(invalid_sync("duplicate state-vector client"));
             }
             if let Some(own_client) = self.client_id {
-                if client >= SEED_CLIENT_START && Some(client) != seed_client {
+                if client == STANDALONE_CLIENT_ID {
                     return Err(invalid_sync("state vector names another source"));
                 }
-                if client == own_client && clock > self.emitted_client_clock.load(Ordering::Relaxed)
-                {
-                    return Err(invalid_sync(
-                        "state vector exceeds this replica's emitted clock",
-                    ));
+                if client >= SEED_CLIENT_START {
+                    reserved.insert(client);
+                }
+                if client == own_client {
+                    if clock > self.emitted_client_clock.load(Ordering::Relaxed) {
+                        return Err(invalid_sync(
+                            "state vector exceeds this replica's emitted clock",
+                        ));
+                    }
+                    remote_own_clock = clock;
                 }
             }
             Ok(())
         })?;
-        self.read_session(|doc, _| {
-            let diff = doc.encode_diff_v1(remote_state_vector)?;
-            check_sync_size(&diff, "update")?;
-            Ok(diff)
+        self.read_session(|replica| {
+            if !reserved.is_empty() {
+                visit_state_vector(&replica.base[32..], |client, _| {
+                    reserved.remove(&client);
+                    Ok(())
+                })?;
+                if !reserved.is_empty() {
+                    return Err(invalid_sync("state vector names another source"));
+                }
+            }
+            let diff = replica.doc.encode_diff_v1(remote_state_vector)?;
+            self.emit_update(&replica.doc, remote_own_clock, diff)
         })
+    }
+
+    fn emit_update(
+        &self,
+        doc: &EditingDoc,
+        remote_own_clock: u32,
+        update: Vec<u8>,
+    ) -> Result<Vec<u8>> {
+        check_sync_size(&update, "update")?;
+        if let Some(own_client) = self.client_id {
+            let mut own_clock = 0;
+            visit_state_vector(&doc.encode_state_vector_v1(), |client, clock| {
+                if client == own_client {
+                    own_clock = clock;
+                }
+                Ok(())
+            })?;
+            if own_clock > remote_own_clock {
+                self.emitted_client_clock.fetch_max(own_clock, Ordering::Relaxed);
+            }
+        }
+        Ok(update)
     }
 
     /// Applies a peer's Yrs update and returns whether it changed the document. The update is
@@ -533,23 +578,9 @@ impl Document {
         }
     }
 
-    fn read_session<T>(&self, read: impl FnOnce(&EditingDoc, Vec<u8>) -> Result<T>) -> Result<T> {
+    fn read_session<T>(&self, read: impl FnOnce(&Replica) -> Result<T>) -> Result<T> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            let replica = self.replica(self.client_id())?;
-            let vector = replica.doc.encode_state_vector_v1();
-            let mut own_clock = 0;
-            if let Some(own_client) = self.client_id {
-                visit_state_vector(&vector, |client, clock| {
-                    if client == own_client {
-                        own_clock = clock;
-                    }
-                    Ok(())
-                })?;
-            }
-            let value = read(&replica.doc, vector)?;
-            self.emitted_client_clock
-                .fetch_max(own_clock, Ordering::Relaxed);
-            Ok(value)
+            read(&self.replica(self.client_id())?)
         })
     }
 
@@ -572,26 +603,6 @@ impl Document {
             Outcome::Resolved(receipt) => Ok(receipt),
             _ => unreachable!("a resolve returns its receipt"),
         }
-    }
-
-    pub(super) fn replace_text_box_in_session(
-        &mut self,
-        id: &str,
-        text: String,
-        client_id: u64,
-        context: &EditCtx,
-    ) -> Result<()> {
-        self.resolve(client_id, |document, doc| {
-            let position =
-                super::text_box_edit::session_text_box_position(doc, id, document.nesting_depth)?;
-            Ok(SessionOp::ReplaceTextBox {
-                position,
-                id: id.to_owned(),
-                text,
-                context: context.clone(),
-            })
-        })?;
-        Ok(())
     }
 
     /// Replaces the located paragraph's text through the editing session. An ID the model lacks
@@ -619,7 +630,7 @@ impl Document {
         };
         self.resolve(client_id, |document, session| {
             let identity = target
-                .find(&session.paragraph_identities())
+                .find(&session.paragraph_identities(), document.is_collaborative())
                 .ok_or_else(|| Error::ParagraphNotFound(label.to_owned()))?;
             if matches!(target, SessionTarget::Key(_)) {
                 let para_id = identity
@@ -666,8 +677,7 @@ impl Document {
             let prepared = if matches!(
                 outcome,
                 Outcome::Refused(_) | Outcome::Unchanged(_) | Outcome::Synced(false)
-            ) || (!matches!(outcome, Outcome::Synced(_))
-                && replica.doc.version() == before)
+            ) || (!matches!(outcome, Outcome::Synced(_)) && replica.doc.version() == before)
             {
                 None
             } else {
@@ -750,7 +760,8 @@ impl Document {
                 part == body_part
             })
             .map_err(|error| Error::SessionSave(SessionSaveError::Write(error)))?;
-        if let Some((_, body)) = saved.first()
+        if self.is_collaborative()
+            && let Some((_, body)) = saved.first()
             && !std::str::from_utf8(body).is_ok_and(|xml| {
                 xml.chars().all(|scalar| {
                     matches!(
@@ -830,19 +841,19 @@ impl Document {
         if self.dirty == Dirty::ModelChanged || self.session_baseline.is_none() {
             return Err(Error::SessionConflict);
         }
-        let seed_client_id = if self.is_collaborative() {
-            self.seed_client_id()
-        } else {
-            client_id
-        };
-        let seeded = self.seeded_replica(seed_client_id)?;
         let doc = match self.client_id {
             None => {
+                let seeded = EditingDoc::new(client_id);
+                self.seed_replica(&seeded)?;
                 seeded
                     .prime_save_seed_states(SAVE_SEED_MAX_PARAGRAPHS, SAVE_SEED_MAX_INFLATED_BYTES);
                 seeded
             }
             Some(client_id) => {
+                let seeded = EditingDoc::new(self.seed_client_id());
+                if !self.default_limits {
+                    self.seed_replica(&seeded)?;
+                }
                 let peer = EditingDoc::new(client_id);
                 peer.join_seeded(&seeded, self.source.clone().into(), client_id)
                     .map_err(|error| Error::Edit(EditError::InvalidUpdate(error.to_string())))?;
@@ -876,16 +887,14 @@ impl Document {
         })
     }
 
-    fn seeded_replica(&self, client_id: u64) -> Result<EditingDoc> {
-        let seeded = EditingDoc::new(client_id);
+    fn seed_replica(&self, seeded: &EditingDoc) -> Result<()> {
         seed_from_docx_with_generation_and_limits(
-            &seeded,
+            seeded,
             &self.source,
             &self.seed[..32],
             &self.parse_limits,
         )
-        .map_err(invalid_sync)?;
-        Ok(seeded)
+        .map_err(invalid_sync)
     }
 
     fn record_paragraph_ids(
@@ -1311,14 +1320,20 @@ enum SessionTarget<'a> {
 
 impl SessionTarget<'_> {
     /// The one body-part paragraph this target names.
-    fn find(&self, identities: &ParagraphIdentities) -> Option<ParagraphIdentity> {
+    fn find(
+        &self,
+        identities: &ParagraphIdentities,
+        collaborative: bool,
+    ) -> Option<ParagraphIdentity> {
         let body_part = body_part(identities);
         let mut found = identities.paragraphs.iter().filter(|identity| {
-            let in_body = identity
-                .source_story
-                .as_ref()
-                .is_some_and(|story| part_path(&story.part_uri) == body_part)
-                || matches!(&identity.paragraph, ParagraphRef::Session { story, .. } if story == "body");
+            let session_body = collaborative
+                && matches!(&identity.paragraph, ParagraphRef::Session { story, .. } if story == "body");
+            let in_body = session_body
+                || identity
+                    .source_story
+                    .as_ref()
+                    .is_some_and(|story| part_path(&story.part_uri) == body_part);
             in_body
                 && match (self, &identity.paragraph) {
                     (Self::Ordinal(ordinal), ParagraphRef::Session { .. }) => {

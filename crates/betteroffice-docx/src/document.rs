@@ -408,10 +408,20 @@ impl Document {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             match (self.unique_located(locator, label), locator) {
                 (Err(Error::ParagraphNotFound(_)), Locator::Id(id)) => {
-                    if let Some(receipt) =
-                        self.replace_text_box_paragraph(id, text, client_id, context)?
-                    {
-                        return Ok(receipt);
+                    let refusal_context = (collaborative && context.suggesting.is_none())
+                        .then(|| context.clone().suggesting());
+                    match self.replace_text_box_paragraph(
+                        id,
+                        text,
+                        client_id,
+                        refusal_context.as_ref().unwrap_or(context),
+                    ) {
+                        Ok(Some(receipt)) => return Ok(receipt),
+                        Err(Error::SuggestingEditUnsupported) if collaborative => {
+                            return Err(Error::UnsupportedParagraphEdit(label.to_owned()));
+                        }
+                        Err(error) => return Err(error),
+                        Ok(None) => {}
                     }
                     if session {
                         return self.replace_in_session(locator, label, text, client_id, context);
