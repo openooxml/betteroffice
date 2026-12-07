@@ -112,7 +112,12 @@ fn ops(
                     ));
                 }
                 finite([*opacity])?;
-                ops(children, doc, group_depth + 1, inherited_state_depth + depth)?;
+                ops(
+                    children,
+                    doc,
+                    group_depth + 1,
+                    inherited_state_depth + depth,
+                )?;
             }
             Op::Link { rects, .. } => {
                 for &rect in rects {

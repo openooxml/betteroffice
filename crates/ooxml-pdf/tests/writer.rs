@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use flate2::read::ZlibDecoder;
 use ooxml_pdf::{
-    Affine, Color, Dash, Document, FillRule, Font, FontId, GlyphRun, GradientStop, ImageId, LineCap,
-    LineJoin, LinearGradient, Metadata, Op, Page, Paint, Path, PathSeg, PdfError, Point, Rect,
-    Stroke, TextMode, Warning, WarningKind, WriteOptions, write,
+    Affine, Color, Dash, Document, FillRule, Font, FontId, GlyphRun, GradientStop, ImageId,
+    LineCap, LineJoin, LinearGradient, Metadata, Op, Page, Paint, Path, PathSeg, PdfError, Point,
+    Rect, Stroke, TextMode, Warning, WarningKind, WriteOptions, write,
 };
 
 const RED: Color = Color {

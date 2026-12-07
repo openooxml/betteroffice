@@ -69,8 +69,7 @@ impl Write for Operators<'_> {
 
 impl Operators<'_> {
     fn emit(&mut self, args: fmt::Arguments<'_>) -> Result<(), PdfError> {
-        self.write_fmt(args)
-            .map_err(|_| self.budget.exceeded())
+        self.write_fmt(args).map_err(|_| self.budget.exceeded())
     }
 
     fn path(&mut self, path: &Path) -> Result<(), PdfError> {
@@ -166,8 +165,8 @@ impl PageToLocal {
         if det == 0.0 {
             return None;
         }
-        let [a, b, c, d, e, f] = [d, -b, -c, a, c * f - d * e, b * e - a * f]
-            .map(|value| value / det);
+        let [a, b, c, d, e, f] =
+            [d, -b, -c, a, c * f - d * e, b * e - a * f].map(|value| value / det);
         let [g, h, i, j, k, l] = self.0;
         Some(Self([
             a * g + c * h,
@@ -360,8 +359,8 @@ impl Renderer {
             resources.insert(index);
             out.emit(format_args!("q\n/{name} gs\n"))?;
         }
-        let [r, g, b] = [color.r, color.g, color.b]
-            .map(|channel| canonical_number(f32::from(channel) / 255.0));
+        let [r, g, b] =
+            [color.r, color.g, color.b].map(|channel| canonical_number(f32::from(channel) / 255.0));
         let operator = if stroke { "RG" } else { "rg" };
         out.emit(format_args!("{r} {g} {b} {operator}\n"))
     }
