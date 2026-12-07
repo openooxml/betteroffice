@@ -22,7 +22,7 @@ use docx_layout::display_list::{
     RevisionKind, ShapePathCommand, ShapePrimitive,
 };
 use docx_layout::skipped_effects::{PrimitiveAt, Region};
-use docx_layout::text_placement::{FontSpecCache, number_f32};
+use docx_layout::text_placement::FontSpecCache;
 use ooxml_raster::svg;
 use ooxml_raster::{
     clip_dashed_polyline, clipped_dash_outline, encode_png, parse_css_color, stroke_path_length,
@@ -3957,6 +3957,16 @@ fn primitive_rect(
         return Err(format!("{name} dimensions must be non-negative"));
     }
     Rect::from_xywh(number_f32(x)?, number_f32(y)?, w, h).ok_or_else(|| format!("invalid {name}"))
+}
+
+pub(crate) fn number_f32(number: &Number) -> Result<f32, String> {
+    let value = number
+        .as_f64()
+        .ok_or_else(|| "display-list number is not finite".to_string())? as f32;
+    value
+        .is_finite()
+        .then_some(value)
+        .ok_or_else(|| "display-list number is outside the raster coordinate range".to_string())
 }
 
 fn value_f32(value: &Value) -> Result<f32, String> {

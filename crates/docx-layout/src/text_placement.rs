@@ -370,7 +370,7 @@ pub fn place_glyph_run(
     Ok(())
 }
 
-pub fn number_f32(number: &Number) -> Result<f32, String> {
+fn number_f32(number: &Number) -> Result<f32, String> {
     let value = number
         .as_f64()
         .ok_or_else(|| "display-list number is not finite".to_string())? as f32;
@@ -719,7 +719,7 @@ where
         for index in 0..count {
             let visual_index = if rtl { count - 1 - index } else { index };
             let origin = x + visual_index as f32 * advance;
-            let source_offset = source.offset(&run.text, visual_index);
+            let source_offset = source.offset(&run.text, index);
             let mut pen = origin;
             for shaped in &stamp {
                 let segment = &shaped.segment;
@@ -839,8 +839,8 @@ impl<'a> LeaderSource<'a> {
         }
     }
 
-    fn offset(&self, text: &str, visual_index: usize) -> Option<usize> {
-        let offset = visual_index.checked_mul(self.stamp.len())?;
+    fn offset(&self, text: &str, logical_index: usize) -> Option<usize> {
+        let offset = logical_index.checked_mul(self.stamp.len())?;
         text.get(offset..)?.starts_with(self.stamp).then_some(offset)
     }
 }
@@ -1063,19 +1063,62 @@ mod tests {
             assert_eq!(glyphs.len(), 6);
             let shaped =
                 shape_with_properties(&fonts, id, stamp, 12.0, &[], direction(rtl), None).unwrap();
-            for (index, repeat) in glyphs.chunks_exact(2).enumerate() {
+            for (index, repeat) in glyphs.as_chunks::<2>().0.iter().enumerate() {
                 let visual_index = if rtl { 2 - index } else { index };
                 let mut pen = 3.125 + visual_index as f32 * 12.2;
                 for (glyph, shaped) in repeat.iter().zip(&shaped) {
                     assert_eq!(glyph.id, shaped.glyph_id);
                     assert_eq!(glyph.x.to_bits(), (pen + shaped.x_offset).to_bits());
                     assert_eq!(glyph.y.to_bits(), (40.0 - shaped.y_offset).to_bits());
-                    let start = visual_index * 2 + shaped.cluster as usize;
+                    let start = index * 2 + shaped.cluster as usize;
                     assert_eq!(glyph.source, Some(start..start + 1));
                     pen += shaped.x_advance;
                 }
             }
         }
+    }
+
+    fn leader_sources_left_to_right(text: &str, rtl: bool) -> Vec<Option<Range<usize>>> {
+        let (fonts, id, chains) = fonts();
+        let mut run = text_run(text);
+        run.attrs.leader_glyphs = Some(Box::new(LeaderGlyphMetadata {
+            glyph: Some(".-".to_string()),
+            count: Some(3),
+            advance: Number::from_f64(20.0),
+            font_id: Some(id.to_u32()),
+            rtl: Some(rtl),
+            ..LeaderGlyphMetadata::default()
+        }));
+        let mut glyphs = glyphs(&run, &fonts, &chains);
+        glyphs.sort_by(|left, right| left.x.total_cmp(&right.x));
+        glyphs.into_iter().map(|glyph| glyph.source).collect()
+    }
+
+    #[test]
+    fn rtl_leader_sources_descend_from_left_to_right() {
+        assert_eq!(
+            leader_sources_left_to_right(".-.-.-", true),
+            [
+                Some(5..6),
+                Some(4..5),
+                Some(3..4),
+                Some(2..3),
+                Some(1..2),
+                Some(0..1),
+            ]
+        );
+    }
+
+    #[test]
+    fn leader_sources_cover_only_existing_repeats() {
+        assert_eq!(
+            leader_sources_left_to_right(".-.-", false),
+            [Some(0..1), Some(1..2), Some(2..3), Some(3..4), None, None]
+        );
+        assert_eq!(
+            leader_sources_left_to_right(".-.-", true),
+            [None, None, Some(3..4), Some(2..3), Some(1..2), Some(0..1)]
+        );
     }
 
     #[test]
