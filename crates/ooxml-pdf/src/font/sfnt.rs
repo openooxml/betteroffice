@@ -42,7 +42,7 @@ impl<'a> Face<'a> {
         let directory = data.get(start + 12..directory_end)?;
         let mut tables = BTreeMap::new();
         let mut ranges = Vec::new();
-        for row in directory.chunks_exact(16) {
+        for row in directory.as_chunks::<16>().0 {
             let offset = usize::try_from(u32_at(row, 8)?).ok()?;
             let end = offset.checked_add(usize::try_from(u32_at(row, 12)?).ok()?)?;
             let table = data.get(offset..end)?;
