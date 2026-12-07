@@ -335,13 +335,18 @@ impl EditingDoc {
         let Some(mut prepared) =
             self.prepare_save(options, &index, unchanged, determinism, false)?
         else {
-            if stamping {
-                return save_stamp(&source, options);
+            let saved = if stamping {
+                save_stamp(&source, options)?
+            } else {
+                SessionSave {
+                    bytes: source.to_vec(),
+                    report: SessionSaveReport::default(),
+                }
+            };
+            if !options.revision_ids.is_empty() {
+                *self.saved_revision_ids.lock().unwrap() = None;
             }
-            return Ok(SessionSave {
-                bytes: source.to_vec(),
-                report: SessionSaveReport::default(),
-            });
+            return Ok(saved);
         };
         let (bytes, report) = {
             let original_parts =
@@ -385,6 +390,9 @@ impl EditingDoc {
             body.verify(None, &report)?;
         }
         changed_parts.extend(saved_parts.into_keys());
+        if !options.revision_ids.is_empty() {
+            *self.saved_revision_ids.lock().unwrap() = None;
+        }
         Ok(SessionSave {
             bytes,
             report: SessionSaveReport {
@@ -428,37 +436,30 @@ impl EditingDoc {
             return Ok(None);
         }
         let version = self.version();
-        let mut saved_ids = self
-            .saved_revision_ids
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|(_, ids)| ids.clone())
-            .unwrap_or_default();
-        let Some(mut prepared) =
-            self.prepare_save(options, &source, unchanged, determinism, retain_plain_text_edits)?
-        else {
-            return Ok(None);
-        };
-        for (revision, numbers) in &options.revision_ids {
-            if [numbers.insertion, numbers.deletion]
-                .into_iter()
-                .flatten()
-                .any(|id| saved_ids.get(&id).is_some_and(|saved| saved != revision))
-            {
-                return Err(SessionSaveError::RevisionIds(RevisionIdsError::Unassigned(0)));
+        let mut saved_ids = options.revision_ids.is_empty().then(|| {
+            self.saved_revision_ids
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|(_, ids)| ids.clone())
+                .unwrap_or_default()
+        });
+        let mut prepared =
+            self.prepare_save(options, &source, unchanged, determinism, retain_plain_text_edits)?;
+        if let Some(prepared) = &mut prepared
+            && !prepared.session_revision_placeholders.is_empty()
+        {
+            let parts = ooxml_opc::unzip_parts(&source.bytes()).map_err(SessionSaveError::Write)?;
+            let revision_ids = prepared.assign_revision_ids(&parts, saved_ids.as_ref())?;
+            if let Some(ids) = &mut saved_ids {
+                ids.extend(revision_ids);
             }
         }
-        if !prepared.session_revision_placeholders.is_empty() {
-            let parts = ooxml_opc::unzip_parts(&source.bytes()).map_err(SessionSaveError::Write)?;
-            let revision_ids = prepared.assign_revision_ids(&parts, Some(&saved_ids))?;
-            saved_ids.extend(revision_ids);
-        }
         let mut saved = self.saved_revision_ids.lock().unwrap();
-        if self.version() == version {
-            *saved = Some((version, saved_ids));
+        if saved_ids.is_none() || (prepared.is_some() && self.version() == version) {
+            *saved = saved_ids.map(|ids| (version, ids));
         }
-        Ok(Some(prepared))
+        Ok(prepared)
     }
 
     fn prepare_save(

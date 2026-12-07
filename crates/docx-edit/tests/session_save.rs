@@ -2,12 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use docx_edit::projection::ProjectionFamily;
-use docx_edit::save::revision_ids::RevisionIdsError;
 use docx_edit::save::session::{
     RevisionNumbers, SessionSaveError, SessionSaveOptions, Unsupported,
 };
 use docx_edit::session::{EditSessionCore, Host};
-use docx_edit::{ChangeTarget, EditCtx, EditingDoc, FormatPolicy, seed_from_docx};
+use docx_edit::{ChangeTarget, EditCtx, EditingDoc, FormatPolicy, OpError, seed_from_docx};
 use docx_parse::{S13SourceParagraph, S13SourceParagraphs, write_docx_s13};
 use ooxml_fidelity::{element_census, losses};
 use serde_json::Value;
@@ -942,10 +941,14 @@ fn seeded_save_request_preserves_saved_revision_ids() {
     assert!(document_xml(&saved).contains("second insertion"));
 }
 
-fn session_with_saved_and_unsaved_insertions() -> (EditingDoc, String, String) {
-    let source = package(SELECTIVE_BODY);
+fn save_request_bytes(session: &EditingDoc, source: &[u8], options: &SessionSaveOptions) -> Vec<u8> {
+    let request = session.save_docx_request(options).unwrap().unwrap();
+    write_docx_s13(request, source).unwrap()
+}
+
+fn session_with_saved_insertions(source: &[u8]) -> (EditingDoc, String, String) {
     let session = EditingDoc::new(7);
-    seed_from_docx(&session, &source).unwrap();
+    seed_from_docx(&session, source).unwrap();
     let paragraphs = session.paragraphs("body").unwrap();
     let context = EditCtx::local(REVIEWER, DATE).suggesting();
     let suggest = |paragraph: usize, text: &str| {
@@ -964,58 +967,98 @@ fn session_with_saved_and_unsaved_insertions() -> (EditingDoc, String, String) {
     };
 
     let a = suggest(1, " A");
-    let request = session
-        .save_docx_request(&SessionSaveOptions::default())
-        .unwrap()
-        .unwrap();
-    let saved = write_docx_s13(request, &source).unwrap();
+    let default = SessionSaveOptions::default();
+    let saved = save_request_bytes(&session, source, &default);
     assert_eq!(revision_ids(&saved), [("<w:ins ", 1)]);
     let b = suggest(0, " B");
+    let saved = save_request_bytes(&session, source, &default);
+    assert_eq!(revision_ids(&saved), [("<w:ins ", 2), ("<w:ins ", 1)]);
     (session, a, b)
 }
 
-#[test]
-fn explicit_revision_id_owned_by_another_revision_is_refused() {
-    let (session, a, b) = session_with_saved_and_unsaved_insertions();
-    let mut revision_ids = revision_mapping(&a, 2);
-    revision_ids.extend(revision_mapping(&b, 1));
-    let options = SessionSaveOptions {
+fn insertion_ids(a: &str, a_id: u32, b: &str, b_id: u32) -> SessionSaveOptions {
+    let mut revision_ids = revision_mapping(a, a_id);
+    revision_ids.extend(revision_mapping(b, b_id));
+    SessionSaveOptions {
         revision_ids,
         ..SessionSaveOptions::default()
-    };
-    let version = session.version();
+    }
+}
 
-    assert!(matches!(
-        session.save_docx_request(&options),
-        Err(SessionSaveError::RevisionIds(RevisionIdsError::Unassigned(0)))
-    ));
-    assert_eq!(session.version(), version);
-
-    session
-        .save_docx_request(&SessionSaveOptions::default())
-        .unwrap()
-        .unwrap();
-    let accepted = session
-        .accept_change(
-            &EditCtx::local(REVIEWER, DATE),
-            &ChangeTarget::Revision("1".to_owned()),
-        )
-        .unwrap();
-    assert_eq!(accepted.revision_ids, [a]);
+fn assert_unknown_word_id(session: &EditingDoc, id: &str) {
+    let accepted = session.accept_change(
+        &EditCtx::local(REVIEWER, DATE),
+        &ChangeTarget::Revision(id.to_owned()),
+    );
+    assert_eq!(accepted.unwrap_err(), OpError::UnknownChange(id.to_owned()));
 }
 
 #[test]
-fn explicit_revision_id_equal_to_its_saved_id_is_refused_as_a_collision() {
-    let (session, a, _) = session_with_saved_and_unsaved_insertions();
+fn save_request_with_swapped_ids_clears_saved_revision_ids() {
+    let source = package(SELECTIVE_BODY);
+    let (session, a, b) = session_with_saved_insertions(&source);
+    let version = session.version();
+    let saved = save_request_bytes(&session, &source, &insertion_ids(&a, 2, &b, 1));
+
+    assert_eq!(session.version(), version);
+    assert_eq!(revision_ids(&saved), [("<w:ins ", 1), ("<w:ins ", 2)]);
+    assert_unknown_word_id(&session, "1");
+}
+
+#[test]
+fn save_with_options_with_swapped_ids_clears_saved_revision_ids() {
+    let source = package(SELECTIVE_BODY);
+    let (session, a, b) = session_with_saved_insertions(&source);
+    let version = session.version();
+    let saved = session
+        .save_docx_with_options(&insertion_ids(&a, 2, &b, 1))
+        .unwrap();
+
+    assert_eq!(session.version(), version);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 1), ("<w:ins ", 2)]);
+    assert_unknown_word_id(&session, "1");
+}
+
+#[test]
+fn partial_explicit_ids_discard_stale_ids() {
+    let source = package(SELECTIVE_BODY);
+    let (session, _, b) = session_with_saved_insertions(&source);
     let options = SessionSaveOptions {
-        revision_ids: revision_mapping(&a, 1),
+        revision_ids: revision_mapping(&b, 3),
         ..SessionSaveOptions::default()
     };
+    let saved = save_request_bytes(&session, &source, &options);
 
-    assert!(matches!(
-        session.save_docx_request(&options),
-        Err(SessionSaveError::RevisionIds(RevisionIdsError::Unassigned(0)))
-    ));
+    assert_unknown_word_id(&session, "2");
+    assert_eq!(revision_ids(&saved), [("<w:ins ", 3), ("<w:ins ", 4)]);
+}
+
+#[test]
+fn fully_explicit_ids_discard_old_ids() {
+    let source = package(SELECTIVE_BODY);
+    let (session, a, b) = session_with_saved_insertions(&source);
+    let saved = save_request_bytes(&session, &source, &insertion_ids(&a, 10, &b, 11));
+
+    assert_eq!(revision_ids(&saved), [("<w:ins ", 11), ("<w:ins ", 10)]);
+    assert_unknown_word_id(&session, "1");
+}
+
+#[test]
+fn default_save_after_explicit_ids_rebuilds_saved_revision_ids() {
+    let source = package(SELECTIVE_BODY);
+    for (index, word_id) in [1, 2].into_iter().enumerate() {
+        let (session, a, b) = session_with_saved_insertions(&source);
+        save_request_bytes(&session, &source, &insertion_ids(&a, 10, &b, 11));
+        let saved = save_request_bytes(&session, &source, &SessionSaveOptions::default());
+        assert_eq!(revision_ids(&saved), [("<w:ins ", 1), ("<w:ins ", 2)]);
+        let accepted = session
+            .accept_change(
+                &EditCtx::local(REVIEWER, DATE),
+                &ChangeTarget::Revision(word_id.to_string()),
+            )
+            .unwrap();
+        assert_eq!(accepted.revision_ids, [[b, a][index].clone()]);
+    }
 }
 
 #[test]

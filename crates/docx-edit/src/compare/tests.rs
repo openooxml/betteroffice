@@ -5,7 +5,7 @@ use yrs::{Any, Transact};
 use super::verify::verify_saved_comparison;
 use super::*;
 use crate::ops::ChunkKind;
-use crate::{ChangeTarget, DEL, EditCtx, INS};
+use crate::{ChangeTarget, DEL, EditCtx, INS, OpError};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -1292,6 +1292,15 @@ fn the_native_save_writes_the_comparison_revision_ids() {
     let result: serde_json::Value =
         serde_json::from_str(&applied.finish(&bytes, &limits).unwrap().json).unwrap();
     assert_eq!(result["ok"], true, "{result}");
+
+    let ctx = EditCtx::local(AUTHOR, UTC);
+    for id in written {
+        let id = id.to_string();
+        let target = ChangeTarget::Revision(id.clone());
+        let error = OpError::UnknownChange(id);
+        assert_eq!(doc.accept_change(&ctx, &target).unwrap_err(), error);
+        assert_eq!(doc.reject_change(&ctx, &target).unwrap_err(), error);
+    }
 }
 
 #[test]
