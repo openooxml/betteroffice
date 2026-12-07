@@ -4,4 +4,4 @@
 '@betteroffice/xlsx': patch
 ---
 
-fontPreflight is no longer marked experimental.
+`fontPreflight` is no longer marked experimental.
