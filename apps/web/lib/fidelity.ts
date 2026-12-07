@@ -102,7 +102,8 @@ export function quantity(value: string): number | null {
   return number[2] === "%" ? Number(number[1]) / 100 : Number(number[1]);
 }
 
-const metricLabel = (label: string) => label.replace(/ \(public set\)$|, public set(?=\)$)/, "");
+const QUALIFIER = / \((public set|at [0-9a-f]{8})\)$|, (public set)(?=\)$)/;
+const metricLabel = (label: string) => label.replace(QUALIFIER, "");
 
 export function fidelityCharts(f: FidelityFormat): FidelityChart[] {
   const charts: FidelityChart[] = [];
@@ -114,10 +115,12 @@ export function fidelityCharts(f: FidelityFormat): FidelityChart[] {
     if (ours === null || theirs === null) continue;
     const full = spec.group === "quality" ? 1 : Math.max(ours, theirs);
     if (!(full > 0) || ours > full || theirs > full) continue;
+    const match = row.label.match(QUALIFIER);
+    const qualifier = match?.[1] ?? match?.[2];
     charts.push({
       row: row.label,
       label: spec.label,
-      hint: spec.hint(OFFICE[f.format] ?? "Office", NOUN[f.format] ?? "file") + (row.label === spec.row ? "" : " · public set"),
+      hint: spec.hint(OFFICE[f.format] ?? "Office", NOUN[f.format] ?? "file") + (qualifier ? ` · ${qualifier}` : ""),
       better: spec.better,
       group: spec.group,
       bars: [

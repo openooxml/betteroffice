@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
+import { parseLargeSet } from '../../shared/large-set';
 import { mergeReports } from './merge.mjs';
 import { aggregateReport, renderLargeSection, renderSection, updateReadme } from './readme.mjs';
 
@@ -527,7 +528,7 @@ function assertFreshLargeSet(readme: string, stored: string) {
 test('the repository README is reproduced byte for byte from the committed aggregate', async () => {
   const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
   const stored = JSON.parse(await readFile(new URL('large-set.json', import.meta.url), 'utf8'));
-  const section = renderLargeSection(stored, { readme });
+  const section = renderLargeSection(stored);
   expect(updateReadme(readme, section)).toBe(readme);
   expect(readme).not.toContain(LARGE_BEGIN);
   expect(readme).not.toContain(LARGE_END);
@@ -738,6 +739,21 @@ test.each(['Recalc time (avg, public set)', 'Recalc time (avg) (public set)'])(
   },
 );
 
+test('the README carries forward commit-qualified recalculation rows verbatim when there is no summary', () => {
+  const source = 'abcd1234'.repeat(5);
+  const qualifier = ` (at <a href="https://github.com/openooxml/betteroffice/commit/${source}">abcd1234</a>)`;
+  const accuracy = `  ${row(`Recalc accuracy${qualifier}`, '98.00%', '81.00%')}  `;
+  const timing = `  ${row(`Recalc time (avg)${qualifier}`, '60 ms', '400 ms')}  `;
+  const previous = renderLargeSection(merged(report()), { date: DATE });
+  const readme = shell(previous.replace(/(### XLSX[\s\S]+?)(<tr><td>Parse success)/, `$1${accuracy}\n${timing}\n$2`));
+  const section = renderLargeSection(merged(later()), { date: DATE, readme });
+  const alt = section.match(/ alt="([^"]*)" width="100%">/)?.[1];
+  expect(section).toContain(`${accuracy}\n${timing}\n${row('Parse success', '—', '—')}`);
+  expect(alt).toContain('XLSX Recalc accuracy (at abcd1234) 98.00% vs 81.00%');
+  expect(alt).toContain('XLSX Recalc time (avg) (at abcd1234) 60 ms vs 400 ms');
+  expect(alt).not.toContain('<');
+});
+
 test('the README shows unqualified XLSX recalculation rows from the aggregate and omits the public note and published release', () => {
   const aggregate = merged(fullReport());
   delete aggregate.formats.xlsx.recalc_missing_reference;
@@ -758,6 +774,101 @@ test('the README shows unqualified XLSX recalculation rows from the aggregate an
     expect(heading[0].match(/<th width="230"/g)).toHaveLength(2);
 });
 
+test.each([
+  ['run commit', commit, '', ''],
+  ['earlier commit', 'abcd1234'.repeat(5),
+    ` (at <a href="https://github.com/openooxml/betteroffice/commit/${'abcd1234'.repeat(5)}">abcd1234</a>)`,
+    ' (at abcd1234)'],
+])('the README uses recalculation summary times measured at the %s when there is no XLSX timing report', (_, source_commit, qualifier, plain) => {
+  const aggregate = { ...merged(xlsxReport()), run_date: DATE };
+  const { recalc, timing } = aggregate.formats.xlsx;
+  expect(timing).toBeUndefined();
+  Object.assign(recalc, { source_commit });
+  recalc.commit.mean_ms = 100;
+  recalc.libreoffice.mean_ms = 410;
+  const section = renderLargeSection(aggregate);
+  const alt = section.match(/ alt="([^"]*)" width="100%">/)?.[1];
+  expect(section.match(/BetterOffice \(<a href="[^"]+">aaaaaaaa<\/a>\)/g)).toHaveLength(3);
+  const accuracy = row(`Recalc accuracy${qualifier}`, '100.00%', '87.50%');
+  const time = row(`Recalc time (avg)${qualifier}`, '100 ms', '410 ms');
+  expect(section).toContain(`${accuracy}\n${time}`);
+  expect(alt).toContain(`XLSX Recalc accuracy${plain} 100.00% vs 87.50%`);
+  expect(alt).toContain(`XLSX Recalc time (avg)${plain} 100 ms vs 410 ms`);
+});
+
+const committedLargeSet = async () => JSON.parse(await readFile(new URL('large-set.json', import.meta.url), 'utf8'));
+
+function expectRecalcTimeRejected(aggregate: unknown, field = '') {
+  expect(() => renderLargeSection(aggregate)).toThrow(`Invalid large-set.json.formats.xlsx.recalc.time${field}`);
+  expect(parseLargeSet(aggregate)).toBeNull();
+}
+
+function expectRecalcTimeAccepted(aggregate: unknown) {
+  expect(() => renderLargeSection(aggregate)).not.toThrow();
+  expect(parseLargeSet(aggregate)).not.toBeNull();
+}
+
+test('the recalculation timing summary rejects workbook details', async () => {
+  const aggregate = await committedLargeSet();
+  aggregate.formats.xlsx.recalc.time.channels.commit.samples = [{ id: 'synthetic-1' }];
+  expectRecalcTimeRejected(aggregate, '.channels.commit: unexpected field');
+});
+
+test('the recalculation timing seed must be a plain name', async () => {
+  const aggregate = await committedLargeSet();
+  const { run_date: date, ...undated } = aggregate;
+  const { time } = aggregate.formats.xlsx.recalc;
+  for (const seed of ['a', `1${'-'.repeat(63)}`]) {
+    time.seed = seed;
+    expectRecalcTimeAccepted(aggregate);
+  }
+  for (const seed of ['private/workbook.xlsx', 'seed\nprivate', 'seed\n', 'Seed', '-seed', 'a'.repeat(65)]) {
+    time.seed = seed;
+    expectRecalcTimeRejected(aggregate, '.seed');
+    expect(() => renderLargeSection(undated, { date })).toThrow('Invalid large-set.json.formats.xlsx.recalc.time.seed');
+  }
+});
+
+test.each(['commit', 'libreoffice', 'published'])('recalculation timing bounds the %s round means', async (engine) => {
+  const aggregate = await committedLargeSet();
+  const { time } = aggregate.formats.xlsx.recalc;
+  const side = time.channels[engine] ??= { failures: 0 };
+  side.round_means_ms = Array(time.rounds).fill(1);
+  expectRecalcTimeAccepted(aggregate);
+  side.round_means_ms.push(1);
+  const field = `.channels.${engine}.round_means_ms`;
+  expectRecalcTimeRejected(aggregate, field);
+
+  delete time.rounds;
+  side.round_means_ms = Array(10).fill(1);
+  expectRecalcTimeAccepted(aggregate);
+  side.round_means_ms.push(1);
+  expectRecalcTimeRejected(aggregate, field);
+});
+
+test('an empty recalculation timing summary is rejected', async () => {
+  const aggregate = await committedLargeSet();
+  aggregate.formats.xlsx.recalc.time = {};
+  expectRecalcTimeRejected(aggregate);
+});
+
+test('a published recalculation timing channel requires the same fields as the other channels', async () => {
+  const aggregate = await committedLargeSet();
+  const { channels } = aggregate.formats.xlsx.recalc.time;
+  channels.published = { ...channels.commit };
+  expectRecalcTimeAccepted(aggregate);
+  delete channels.published.failures;
+  expectRecalcTimeRejected(aggregate, '.channels.published.failures');
+});
+
+test('a recalculation timing ratio can be null when there are no common timings', async () => {
+  const aggregate = await committedLargeSet();
+  const { time } = aggregate.formats.xlsx.recalc;
+  time.common = 0;
+  time.ratio_to_libreoffice = null;
+  expectRecalcTimeAccepted(aggregate);
+});
+
 test('the large set summary rejects document rows, file names, sample IDs and paths', () => {
   const cases = [
     { samples: [{ id: 'synthetic-1' }] },
@@ -771,6 +882,22 @@ test('the large set summary rejects document rows, file names, sample IDs and pa
     const aggregate = { ...merged(fullReport()), run_date: DATE };
     Object.assign(aggregate.formats.docx, fields);
     expect(() => renderLargeSection(aggregate)).toThrow('Invalid large-set.json.formats.docx');
+  }
+});
+
+test('the large set summary accepts any non-empty recalculation method and match rule', () => {
+  const aggregate = { ...merged(xlsxReport()), run_date: DATE };
+  const section = renderLargeSection(aggregate);
+  const { recalc } = aggregate.formats.xlsx;
+  Object.assign(recalc, { method: 'xlsx-uncached-recalculation-v1', match_rule: 'absolute and relative numeric tolerances' });
+  expect(renderLargeSection(aggregate)).toBe(section);
+  for (const field of ['method', 'match_rule']) {
+    const original = recalc[field];
+    for (const invalid of ['', 1]) {
+      recalc[field] = invalid;
+      expect(() => renderLargeSection(aggregate)).toThrow(`Invalid large-set.json.formats.xlsx.recalc.${field}`);
+    }
+    recalc[field] = original;
   }
 });
 
@@ -799,6 +926,52 @@ test('the large set writer saves the commit and run attempt in a reproducible su
     }
     expect(readme).toContain(`\n${GENERATED_BY}, run [123](${runUrl}).*\n`);
     expect(aggregate.formats.xlsx.recalc.published).toBeDefined();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test.each(['carried', 'replaced'])('the committed recalculation summary is %s in the README and saved aggregate', async (mode) => {
+  const dir = await mkdtemp(join(tmpdir(), 'readme-carry-recalc-'));
+  try {
+    const readme = await readFile(new URL('../../README.md', import.meta.url), 'utf8');
+    const committed = await readFile(new URL('large-set.json', import.meta.url), 'utf8');
+    const checkedOut = join(dir, 'scripts', 'office-quality');
+    await mkdir(checkedOut, { recursive: true });
+    await writeFile(join(checkedOut, 'large-set.json'), committed);
+    await writeFile(join(dir, 'README.md'), readme);
+    const date = '2026-12-08';
+    const replace = mode === 'replaced';
+    const aggregate = merged(replace ? xlsxReport() : later());
+    const oldRecalc = JSON.parse(committed).formats.xlsx.recalc;
+    if (replace) Object.assign(aggregate.formats.xlsx.recalc, { measured: date, source_commit: aggregate.commit });
+    else expect(aggregate.formats.xlsx.recalc).toBeUndefined();
+    const expected = replace ? aggregate.formats.xlsx.recalc : oldRecalc;
+    await writeFile(join(dir, 'aggregate.json'), JSON.stringify(aggregate));
+
+    ok(cli(['--as', 'large', 'aggregate.json', '--date', date, 'README.md'], dir, true, {
+      QUALITY_LARGE_SET_SUMMARY: 'large-set.json',
+    }));
+
+    const updated = await readFile(join(dir, 'README.md'), 'utf8');
+    const saved = JSON.parse(await readFile(join(dir, 'large-set.json'), 'utf8'));
+    expect(saved.commit).toBe(aggregate.commit);
+    expect(saved.run_date).toBe(date);
+    expect(saved.formats.xlsx.recalc).toEqual(expected);
+    expect(saved.formats.xlsx.recalc.source_commit).toBe(replace ? aggregate.commit : oldRecalc.source_commit);
+    expect(saved.formats.xlsx.recalc.measured).toBe(replace ? date : oldRecalc.measured);
+    const accuracy = ({ correct, total }: { correct: number; total: number }) =>
+      total ? `${(100 * correct / total).toFixed(2)}%` : '—';
+    const [betterOffice, libreOffice] = replace ? ['100.00%', '87.50%'] : [accuracy(oldRecalc.commit), accuracy(oldRecalc.libreoffice)];
+    const source = oldRecalc.source_commit;
+    const short = source.slice(0, 8);
+    const qualifier = replace ? '' : ` (at <a href="https://github.com/openooxml/betteroffice/commit/${source}">${short}</a>)`;
+    const plain = replace ? '' : ` (at ${short})`;
+    expect(updated).toContain(row(`Recalc accuracy${qualifier}`, betterOffice, libreOffice));
+    expect(updated).toContain(`XLSX Recalc accuracy${plain} ${betterOffice} vs ${libreOffice}`);
+    expect(updated.includes('Recalc time')).toBe([expected.commit, expected.libreoffice].some(({ mean_ms }) => mean_ms != null));
+    expect(updated).not.toContain('Recalc accuracy (public set)');
+    expect(updateReadme(updated, renderLargeSection(saved))).toBe(updated);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -1038,6 +1211,7 @@ test('the large set renderers refuse a stored count, round or font label that is
     ['docx', 'timing.channels.commit.successful', STORED_PATH],
     ['docx', 'timing.channels.commit.mean_ms', STORED_PATH],
     ['xlsx', 'timing.rounds', STORED_PATH],
+    ['xlsx', 'recalc.source_commit', STORED_PATH],
     ['xlsx', 'recalc.commit.workbooks', STORED_PATH],
     ['xlsx', 'recalc.commit.correct', STORED_PATH],
     ['xlsx', 'recalc.commit.total', STORED_PATH],
@@ -1383,6 +1557,21 @@ function schemaOneAggregate() {
   };
 }
 
+test('the README qualifies carried recalculation accuracy and uses unqualified timing from the current run', () => {
+  const aggregate = schemaOneAggregate();
+  aggregate.commit = 'b'.repeat(40);
+  const source = 'abcd1234'.repeat(5);
+  Object.assign(aggregate.formats.xlsx.recalc, { source_commit: source });
+  const qualifier = ` (at <a href="https://github.com/openooxml/betteroffice/commit/${source}">abcd1234</a>)`;
+  const section = renderLargeSection(aggregate, { date: DATE });
+  const alt = section.match(/ alt="([^"]*)" width="100%">/)?.[1];
+  expect(section).toContain(row(`Recalc accuracy${qualifier}`, '98.00%', '90.00%'));
+  expect(section).toContain(row('Recalc time (avg)', '58 ms', '405 ms'));
+  expect(alt).toContain('XLSX Recalc accuracy (at abcd1234) 98.00% vs 90.00%');
+  expect(alt).toContain('XLSX Recalc time (avg) 58 ms vs 405 ms');
+  expect(alt).not.toContain('<');
+});
+
 test('the README uses aggregate render and recalculation means when sequential timing is absent', () => {
   const aggregate = schemaOneAggregate();
   const formats = Object.fromEntries(Object.entries(aggregate.formats).map(([format, { timing, ...entry }]) => [format, entry]));
@@ -1393,6 +1582,20 @@ test('the README uses aggregate render and recalculation means when sequential t
   expect(docx).toContain(row('Render time (avg)', '380 ms', '900 ms'));
   expect(pptx).toContain(row('Render time (avg)', '500 ms', '1300 ms'));
   expect(xlsx).toContain(row('Recalc time (avg)', '55 ms', '400 ms'));
+});
+
+test.each(['omitted', 'null'])('the README shows recalculation accuracy when both means are %s', (means) => {
+  const aggregate = { ...merged(xlsxReport()), run_date: DATE };
+  const { recalc } = aggregate.formats.xlsx;
+  delete recalc.published;
+  if (means === 'omitted') {
+    delete recalc.commit.mean_ms;
+    delete recalc.libreoffice.mean_ms;
+  }
+  const section = renderLargeSection(aggregate);
+  expect(section).toContain(row('Recalc accuracy', '100.00%', '87.50%'));
+  expect(section).toContain('XLSX Recalc accuracy 100.00% vs 87.50%');
+  expect(section).not.toContain('Recalc time');
 });
 
 test('the methodology documents the preferred README timing source and both fallbacks', async () => {

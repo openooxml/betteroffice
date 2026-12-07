@@ -8,6 +8,7 @@ import { spyOnFontFetch } from '../../fonts/src/fontFetch.test-support';
 import type { FontDecoder } from '../../../shared/office-session/fontDecoder';
 import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../shared/office-session/fontCdn';
+import { getPageRemoteFontProvider, setPageRemoteFontProvider } from '../../../shared/office-session/fontCdnRuntime';
 import { withinTestBudget } from '../../../shared/office-session/testing/loadBudget';
 import * as scripts from '../../../shared/office-session/textScripts';
 import { configureFontCdn as configureTestFontCdn } from '../../fonts/src/fontCdn';
@@ -666,6 +667,37 @@ test('a family without a bundled face loads its look-alike from the remote provi
   expect(repaint).toHaveBeenCalledTimes(1);
   await createDefaultFontPainter(decoder(), repaint, { remoteFonts: 'google' }).load(display({ family: 'Tahoma', bold: true }));
   expect(remoteLoads.mock.calls.map((call) => call[4].provider)).toEqual(['bunny', 'google']);
+});
+
+test('existing painters use the latest page provider unless a provider is explicit', async () => {
+  browser();
+  const { remoteLoads } = provider();
+  const cdn = getFontCdnConfiguration();
+  const previous = getPageRemoteFontProvider();
+  restorers.push(() => setFontCdnConfiguration(cdn), () => setPageRemoteFontProvider(previous));
+  setPageRemoteFontProvider(undefined);
+  const list = display({ family: 'Tahoma' });
+  const implicit = createDefaultFontPainter(decoder(), () => {});
+  const online = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'bunny' });
+  const offline = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
+  try {
+    configureFontCdn({ baseUrl: false, remote: 'off' });
+    await implicit.load(list);
+    expect(remoteLoads).not.toHaveBeenCalled();
+    await online.load(list);
+    expect(remoteLoads.mock.calls.map((call) => call[4].provider)).toEqual(['bunny']);
+
+    configureFontCdn({ baseUrl: false, remote: 'google' });
+    const bold = display({ family: 'Tahoma', bold: true });
+    await offline.load(bold);
+    expect(remoteLoads).toHaveBeenCalledTimes(1);
+    await implicit.load(bold);
+    expect(remoteLoads.mock.calls.map((call) => call[4].provider)).toEqual(['bunny', 'google']);
+  } finally {
+    implicit.dispose();
+    online.dispose();
+    offline.dispose();
+  }
 });
 
 test('a font face loader serves a cell family ahead of bundled faces, under the cell\'s own name, and repaints', async () => {

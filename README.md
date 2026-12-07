@@ -75,7 +75,7 @@ BetterOffice ships open fonts with the same advance widths as the Microsoft core
 
 - **Loads only what a document needs.** Browser editors fetch fonts as a document needs them. A small preflight WebAssembly module (`fontPreflight`, experimental) estimates the fonts a document opens with, without the full engine.
 - **Small packs.** Compressed with zstd, each bold or italic stored against its family's Regular; the Latin pack adds a WOFF2-style glyph transform.
-- **Yours to control.** Browser editors load packs from jsDelivr by default: bundle them yourself, or call `configureFontCdn({ baseUrl: false })` from `@betteroffice/fonts` to fetch no packs. The spreadsheet editor fetches open fonts outside the packs from Bunny Fonts; switch to Google Fonts or your own URL, or turn remote fonts off.
+- **Yours to control.** Browser editors load packs from jsDelivr by default, and the spreadsheet editor fetches open fonts outside the packs from Bunny Fonts. Call `configureFontCdn({ baseUrl: false, remote: 'off' })` from `@betteroffice/fonts` before the first editor mounts to turn off both, so fonts come only from installed packs and the fonts you supply. `remote` also takes `'google'` or `{ cssUrl }`; a spreadsheet `remoteFonts` prop overrides it.
 - **Headless (`-native`, Python, Rust).** All fonts are included by default, nothing is fetched.
 
 **Resolution order:** fonts embedded in the document, fonts supplied by your app, BetterOffice's packs, then a fallback face. More in [Fonts](https://docs.betteroffice.dev/docs/fonts).
@@ -87,7 +87,7 @@ BetterOffice ships open fonts with the same advance widths as the Microsoft core
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="https://betteroffice.dev/api/charts/benchmarks.svg?theme=dark">
-<img src="https://betteroffice.dev/api/charts/benchmarks.svg" alt="Scored against Microsoft Office, BetterOffice vs LibreOffice: DOCX SSIM 0.8239 vs 0.7762, DOCX Exact page counts 1537/1776 vs 1353/1776, PPTX SSIM 0.9202 vs 0.8958, XLSX SSIM 0.8023 vs 0.6926, XLSX Recalc accuracy (public set) 99.60% vs 85.87%; average time per file, lower is better: DOCX Render time (avg) 248 ms vs 575 ms, PPTX Render time (avg) 233 ms vs 1701 ms, XLSX Recalc time (avg, public set) 64 ms vs 405 ms." width="100%">
+<img src="https://betteroffice.dev/api/charts/benchmarks.svg" alt="Scored against Microsoft Office, BetterOffice vs LibreOffice: DOCX SSIM 0.8239 vs 0.7762, DOCX Exact page counts 1537/1776 vs 1353/1776, PPTX SSIM 0.9202 vs 0.8958, XLSX SSIM 0.8023 vs 0.6926, XLSX Recalc accuracy 99.96% vs 96.71%; average time per file, lower is better: DOCX Render time (avg) 248 ms vs 575 ms, PPTX Render time (avg) 233 ms vs 1701 ms, XLSX Recalc time (avg) 274 ms vs 1103 ms." width="100%">
 </picture>
 
 <details>
@@ -124,12 +124,10 @@ Page agreement is reported separately from SSIM.
 <tr><th width="180"></th><th width="230" align="right">BetterOffice (<a href="https://github.com/openooxml/betteroffice/commit/bc445066e8d9830b12de73360ba2fe737c1bbe0a">bc445066</a>)</th><th width="230" align="right">LibreOffice (26.2.3.2)</th></tr>
 <tr><td>SSIM</td><td align="right">0.8023</td><td align="right">0.6926</td></tr>
 <tr><td>Scored/total</td><td align="right">3266/3297</td><td align="right">3020/3297</td></tr>
-<tr><td>Recalc accuracy (public set)</td><td align="right">99.60%</td><td align="right">85.87%</td></tr>
-<tr><td>Recalc time (avg, public set)</td><td align="right">64 ms</td><td align="right">405 ms</td></tr>
+<tr><td>Recalc accuracy</td><td align="right">99.96%</td><td align="right">96.71%</td></tr>
+<tr><td>Recalc time (avg)</td><td align="right">274 ms</td><td align="right">1103 ms</td></tr>
 <tr><td>Parse success</td><td align="right">100.00%</td><td align="right">99.97%</td></tr>
 </table>
-
-Recalc accuracy and time are from the public set (208 workbooks) at <a href="https://github.com/openooxml/betteroffice/commit/3a49caad7db3114258669913e6eda9a066c50dd8">3a49caad</a>; the large set does not measure recalculation.
 
 </details>
 

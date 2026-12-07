@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
 import { parseLargeSet } from "../../../shared/large-set.ts";
 import { GET } from "../app/api/charts/benchmarks-large.svg/route.ts";
 import { largeSetFidelity } from "./fidelity.ts";
@@ -60,6 +61,14 @@ test("parses the measured commit and LibreOffice aggregates and run attempt", ()
   }
   expect(parsed.runUrl).toBe(`${runUrl}/attempts/2`);
   expect(parsed.runDate).toBe("2026-03-04");
+});
+
+test("includes XLSX recalculation accuracy and time from the committed aggregate", async () => {
+  const stored = JSON.parse(await readFile(new URL("../../../scripts/office-quality/large-set.json", import.meta.url), "utf8"));
+  const parsed = largeSetFidelity(summary(stored));
+  const rows = parsed?.formats.find(({ format }) => format === "xlsx")?.rows;
+  expect(rows).toContainEqual({ label: "Recalc accuracy", ours: "99.96%", theirs: "96.71%" });
+  expect(rows).toContainEqual({ label: "Recalc time (avg)", ours: "274 ms", theirs: "1103 ms" });
 });
 
 test("parses all three document counts and accepts an optional run link and attempt", () => {
