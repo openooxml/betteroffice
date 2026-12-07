@@ -4,4 +4,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Tracked insertions are now marked as Word marks them: the words in the revision color with one solid underline, as strongly as a deletion. When the review metadata knows the change's author, the words take that author's color too.
+Tracked insertions are marked as Word marks them: words in the revision color over one solid underline (or the run's own), as strongly as a deletion. A change's known author colors its words and tab leaders.

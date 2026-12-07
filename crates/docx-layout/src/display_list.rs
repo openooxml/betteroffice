@@ -7107,7 +7107,13 @@ fn apply_review_primitive_metadata(
         if let Some(color) = author_color {
             match primitive {
                 Primitive::Decoration(decoration) => decoration.color = color,
-                Primitive::Text(text) => text.color = color,
+                Primitive::Text(text) => {
+                    // a canvas paints a tab leader's glyphs in their own color first.
+                    if let Some(leader) = text.attrs.leader_glyphs.as_mut() {
+                        leader.color = Some(color.clone());
+                    }
+                    text.color = color;
+                }
                 Primitive::GlyphRun(run) => run.color = color,
                 _ => {}
             }
@@ -8593,6 +8599,9 @@ fn emit_line<'a>(
                     attrs.doc_end = run.pm_end;
                     attrs.logical_order = logical_order.or(run.fmt.logical_order);
                     attrs.bidi_level = run.fmt.bidi_level;
+                    attrs.revision = run_change(&run.fmt)
+                        .or_else(|| run.fmt.format_change.clone())
+                        .map(Box::new);
                     if let Some(decoration) = underline_decoration(
                         &run.fmt,
                         &attrs,
@@ -8921,6 +8930,7 @@ fn emit_tab_leader(
         attrs.doc_end = tab.pm_end;
         attrs.logical_order = logical_order.or(tab.fmt.logical_order);
         attrs.bidi_level = tab.fmt.bidi_level;
+        attrs.revision = run_change(&tab.fmt).map(Box::new);
         attrs.leader_glyphs = Some(Box::new(LeaderGlyphMetadata {
             glyph: Some(
                 text_paint_override(shape, glyph, &fmt).unwrap_or_else(|| glyph.to_string()),
@@ -8988,6 +8998,7 @@ fn emit_tab_leader(
     attrs.doc_end = tab.pm_end;
     attrs.logical_order = logical_order.or(tab.fmt.logical_order);
     attrs.bidi_level = tab.fmt.bidi_level;
+    attrs.revision = run_change(&tab.fmt).map(Box::new);
     prims.push(Primitive::Decoration(DecorationPrimitive {
         deco: DecoKind::Underline,
         x: px(x),
@@ -9044,6 +9055,27 @@ fn underline_decoration(
 /// one styled text slice: comment tint and highlight paint behind the glyphs,
 /// the text primitive itself, then underline/strike over it
 #[allow(clippy::too_many_arguments)]
+/// A run's tracked insertion or deletion, which its words and its tab leaders
+/// carry, so a known author colors them alike.
+fn run_change(fmt: &RunFormattingIn) -> Option<Revision> {
+    if fmt.is_insertion != Some(true) && fmt.is_deletion != Some(true) {
+        return None;
+    }
+    Some(Revision {
+        author: fmt.change_author.clone().unwrap_or_default(),
+        date: fmt.change_date.clone().unwrap_or_default(),
+        revision_id: fmt
+            .change_revision_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+        kind: if fmt.is_insertion == Some(true) {
+            RevisionKind::Ins
+        } else {
+            RevisionKind::Del
+        },
+    })
+}
+
 fn emit_text_segment(
     prims: &mut Vec<Primitive>,
     text: &str,
@@ -9076,28 +9108,13 @@ fn emit_text_segment(
         .as_ref()
         .filter(|ids| !ids.is_empty())
         .map(|ids| ids.iter().map(|id| id.to_string()).collect());
-    let revision = if fmt.is_insertion == Some(true) || fmt.is_deletion == Some(true) {
-        Some(Revision {
-            author: fmt.change_author.clone().unwrap_or_default(),
-            date: fmt.change_date.clone().unwrap_or_default(),
-            revision_id: fmt
-                .change_revision_id
-                .map(|id| id.to_string())
-                .unwrap_or_default(),
-            kind: if fmt.is_insertion == Some(true) {
-                RevisionKind::Ins
-            } else {
-                RevisionKind::Del
-            },
-        })
-    } else {
-        None
-    };
     let mut attrs = block_ref.attrs();
     attrs.doc_start = pm_start;
     attrs.doc_end = pm_end;
     attrs.comment_ids = comment_ids.clone();
-    attrs.revision = revision.or_else(|| fmt.format_change.clone()).map(Box::new);
+    attrs.revision = run_change(fmt)
+        .or_else(|| fmt.format_change.clone())
+        .map(Box::new);
     attrs.href = hyperlink_href(fmt);
     attrs.inline_sdt_widget = fmt.inline_sdt_widget.clone().map(Box::new);
     attrs.logical_order = logical_order.or(fmt.logical_order);
