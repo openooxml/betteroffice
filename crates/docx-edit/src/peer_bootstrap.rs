@@ -186,17 +186,41 @@ impl EditingDoc {
         source: PackageBytes,
         entropy: u64,
     ) -> Result<(), PeerMetadataError> {
-        let state = seeded.encode_state_as_update_v1();
-        let metadata = seeded.encode_peer_metadata()?;
-        let bootstrap = self.prepare_peer_bootstrap(&state, &metadata, Some(source))?;
-        self.install_peer_bootstrap(bootstrap, entropy)?;
-        let written = self
+        self.require_empty_peer()?;
+        let index = seeded
+            .source_index()
+            .ok_or(PeerMetadataError::MissingSource)?;
+        if index.bytes().as_ref() != source.as_ref() {
+            return Err(PeerMetadataError::SourceMismatch);
+        }
+        let mut metadata = seeded
             .source_metadata()
-            .map(|source| source.read().comment_writes.snapshot())
-            .unwrap_or_default();
-        self.load_state_v1(&state)
+            .ok_or(PeerMetadataError::MissingSource)?
+            .as_ref()
+            .clone();
+        let media = seeded
+            .media_table()
+            .ok_or(PeerMetadataError::MissingSource)?;
+        let fresh = seeded.unchanged_since_seeded();
+        if fresh {
+            seeded.capture_comparison_save_seed();
+        }
+        let written = metadata.read().comment_writes.snapshot();
+        self.apply_verbatim_v1(&seeded.encode_state_as_update_v1())
             .map_err(|error| PeerMetadataError::InvalidState(error.to_string()))?;
+        self.retain_source(SourcePackage::Ready(index));
+        *self.media.lock().unwrap() = Some(media);
+        self.set_media_sources(seeded.media_sources());
+        self.package_depth.set(seeded.package_depth.get());
+        metadata.watch_comments(self);
+        self.install_source(metadata, entropy);
         self.rebase_comment_writes(written);
+        if fresh {
+            self.mark_seeded();
+        }
+        if seeded.client_id >= crate::SEED_CLIENT_START {
+            self.joined_seed_client.set(Some(seeded.client_id));
+        }
         Ok(())
     }
 }

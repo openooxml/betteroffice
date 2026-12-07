@@ -75,7 +75,7 @@ pub(crate) fn seed_opaque_sequences(document: &EditingDoc, names: &[String], see
             .collect::<Vec<_>>()
             .into(),
     );
-    if previous.is_some() {
+    if previous.is_some() || document.client_id() >= crate::SEED_CLIENT_START {
         if previous != Some(Out::Any(names.clone())) {
             session.insert(&mut txn, OPAQUE_SEQUENCES, names);
         }
@@ -290,7 +290,7 @@ struct LoweringContext {
 
 /// A story's source blocks as the save projection sees them when it puts raw XML back: each raw
 /// block goes in front of the first following source paragraph that still exists.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum SourceBlock {
     Raw,
@@ -312,7 +312,7 @@ pub(crate) enum Restoration {
 }
 
 /// Source structure the story stream does not carry, retained for batch planning.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceStructure {
     /// Source block order of the stories that hold raw XML blocks.
@@ -339,6 +339,7 @@ struct SourceStructure {
     patch_table_styles: PatchTableStyles,
 }
 
+#[derive(Clone)]
 struct BodyInlineSlot {
     node: usize,
     run_item: Option<usize>,
@@ -349,7 +350,7 @@ struct BodyInlineSlot {
 const RETAINED_PARAGRAPH_PROPERTIES: [&str; 3] = ["tabs", "borders", "shading"];
 
 /// Package context retained after lowering, for planning host edits and exporting in Rust.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SourceMetadata {
     styles: StyleResolver,
@@ -363,6 +364,7 @@ pub(crate) struct SourceMetadata {
     pub(crate) preview_shape_sources: Option<crate::bridge::GroupPictureSources>,
 }
 
+#[derive(Clone)]
 struct PatchParagraphStyles {
     defaults_supported: bool,
     unsupported: BTreeSet<String>,
@@ -372,14 +374,14 @@ struct PatchParagraphStyles {
 
 impl PatchParagraphStyles {
     fn from_source(source: &SourceIndex) -> Option<Self> {
-        let limits = docx_parse::ParseLimits::default();
+        let limits = &source.parse_limits;
         let parts =
             ooxml_opc::unzip_parts_where(&source.bytes(), limits.max_xml_bytes as u64, |name| {
                 name.eq_ignore_ascii_case("word/styles.xml")
             })
             .ok()?;
         let (name, bytes) = parts.first()?;
-        let mut budget = docx_parse::ParseBudget::new(&limits);
+        let mut budget = docx_parse::ParseBudget::new(limits);
         let xml = docx_parse::xml::parse_xml(bytes, name, &mut budget).ok()?;
         let root = xml.root()?;
         let supported = |properties: Option<&docx_parse::XmlElement>| {
@@ -7693,20 +7695,29 @@ fn record_body_inline_slots(
                 let mut unit = start;
                 for (child, item) in array(field(Some(content), "content")).iter().enumerate() {
                     let width = run_content_width(item);
+                    let kind = string(field(Some(item), "type"));
                     if width == 1
                         && matches!(
-                            string(field(Some(item), "type")),
-                            Some("tab" | "break" | "footnoteRef" | "endnoteRef")
+                            kind,
+                            Some("tab" | "break" | "footnoteRef" | "endnoteRef" | "shape")
                         )
                         && let Some(unit) = units.get(unit)
                         && let Ok(attributes) = payload(unit.attrs.clone())
                     {
+                        let field_payload = match &unit.content {
+                            UnitContent::Embed {
+                                payload: values, ..
+                            } if kind == Some("shape") => payload(values.clone())
+                                .ok()
+                                .map(|values| values.into_iter().collect()),
+                            _ => None,
+                        };
                         slots.insert(
                             offset,
                             BodyInlineSlot {
                                 node,
                                 run_item: Some(child),
-                                field_payload: None,
+                                field_payload,
                                 attributes: attributes.into_iter().collect(),
                             },
                         );
@@ -8921,7 +8932,7 @@ pub fn seed_from_docx_with_generation_and_limits(
     limits: &docx_parse::ParseLimits,
 ) -> Result<(), String> {
     let fresh_seed = document.holds_nothing();
-    if fresh_seed && document.client_id() != 1 {
+    if fresh_seed && document.client_id() != 1 && document.client_id() < crate::SEED_CLIENT_START {
         let base = EditingDoc::new(1);
         seed_stories_with_limits(&base, bytes, limits)?;
         begin_seeded_opening(&base, Some(generation), true);

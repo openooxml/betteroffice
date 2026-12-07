@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
+use docx_edit::{EditingDoc, Position, SegmentContent};
 use docx_parse::shape::Shape;
 use serde_json::Value;
 
 use super::{
     BlockContent, Document, EditCtx, Error, InlineNode, Paragraph, ParagraphContent, Receipt,
-    Result, RunContent, edit_plain_paragraph,
+    Result, RunContent, edit_plain_paragraph, utf16_len,
 };
 
 impl Document {
@@ -19,6 +20,7 @@ impl Document {
         let canonical =
             |error: serde_json::Error| docx_parse::ParseError::Canonical(error.to_string());
         let mut receipt = None;
+        let mut replacement = String::new();
         let body = edit_blocks(&self.model.body.content, id, &mut |value, locked| {
             if context.suggesting.is_some() {
                 return Err(Error::SuggestingEditUnsupported);
@@ -30,14 +32,20 @@ impl Document {
                 return Err(Error::UnsupportedParagraphEdit(id.to_owned()));
             }
             let mut paragraph = serde_json::from_value(value.clone()).map_err(canonical)?;
-            let (edited, _) = edit_plain_paragraph(&mut paragraph, id, text, client_id, context)?;
+            let (edited, normalized) =
+                edit_plain_paragraph(&mut paragraph, id, text, client_id, context)?;
             let value = serde_json::to_value(paragraph).map_err(canonical)?;
             receipt = Some(edited);
+            replacement = normalized;
             Ok(value)
         })?;
         let Some(body) = body else {
             return Ok(None);
         };
+        if self.is_collaborative() {
+            self.replace_text_box_in_session(id, replacement, client_id, context)?;
+            return Ok(receipt);
+        }
         let mut sections = self.model.body.sections.clone();
         if let Some(sections) = &mut sections {
             let mut start = 0;
@@ -56,6 +64,38 @@ impl Document {
         self.session_baseline = None;
         Ok(receipt)
     }
+}
+
+pub(super) fn session_text_box_position(
+    doc: &EditingDoc,
+    id: &str,
+    depth: usize,
+) -> Result<Position> {
+    let mut offset = 0;
+    let mut found = None;
+    for segment in doc.story_segments("body")? {
+        match segment.content {
+            SegmentContent::OtherEmbed { kind, payload } if kind == "shape" => {
+                if let Some(json) = payload.get("shapeJson") {
+                    let value = serde_json::to_value(json)
+                        .map_err(|error| docx_parse::ParseError::Canonical(error.to_string()))?;
+                    if let Some(json) = value.as_str() {
+                        let shape = docx_parse::json::reparse_scanned_model(json, depth)?;
+                        visit_box_paragraphs(&shape, id, &mut Vec::new(), &mut |_, _, _, _| {
+                            if found.replace(Position::new("body", offset)).is_some() {
+                                return Err(Error::AmbiguousParagraph(id.to_owned()));
+                            }
+                            Ok(())
+                        })?;
+                    }
+                }
+                offset += 1;
+            }
+            SegmentContent::Text(text) => offset += utf16_len(&text),
+            _ => offset += 1,
+        }
+    }
+    found.ok_or_else(|| Error::ParagraphNotFound(id.to_owned()))
 }
 
 fn edit_blocks(

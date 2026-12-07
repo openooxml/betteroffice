@@ -20,6 +20,72 @@ use yrs::updates::decoder::Decode;
 use yrs::{ClientID, ID, IdSet, ReadTxn, StateVector, Update};
 
 const MAX_NESTING: u8 = 64;
+const MAX_PEER_ENTRIES: u32 = 65_536;
+
+pub(crate) fn validate_peer_update(
+    bytes: &[u8],
+    seed_client: u64,
+    own_client: u64,
+    own_clock: u32,
+) -> crate::EditResult<()> {
+    let malformed = |_| crate::EditError::InvalidUpdate("malformed v1 update".to_owned());
+    let client_limit = |client| {
+        if client >= 1 << 53 || (client >= crate::SEED_CLIENT_START && client != seed_client) {
+            return Err(crate::EditError::InvalidUpdate(
+                "update names a client outside this replica's source".to_owned(),
+            ));
+        }
+        Ok(())
+    };
+    let mut scanner = Scanner::new(bytes);
+    scanner.max_count = MAX_PEER_ENTRIES;
+    for _ in 0..scanner.count().map_err(malformed)? {
+        let count = scanner.count().map_err(malformed)?;
+        let client = scanner.var().map_err(malformed)?;
+        client_limit(client)?;
+        let mut clock = scanner.var_u32().map_err(malformed)?;
+        if count == 0 {
+            return Err(malformed(SplitError::Malformed));
+        }
+        for _ in 0..count {
+            let skip = bytes.get(scanner.pos) == Some(&BLOCK_SKIP_REF_NUMBER);
+            let len = if skip {
+                scanner.byte().map_err(malformed)?;
+                scanner.var_u32().map_err(malformed)?
+            } else {
+                let block = scanner.block().map_err(malformed)?;
+                for (dependency, _) in block.dependencies.into_iter().flatten() {
+                    client_limit(dependency)?;
+                }
+                block.len
+            };
+            let end = clock
+                .checked_add(len)
+                .filter(|_| len != 0)
+                .ok_or_else(|| malformed(SplitError::Malformed))?;
+            if !skip && client == own_client && end > own_clock {
+                return Err(crate::EditError::InvalidUpdate(
+                    "update extends this replica's client clock".to_owned(),
+                ));
+            }
+            clock = end;
+        }
+    }
+    for _ in 0..scanner.count().map_err(malformed)? {
+        client_limit(scanner.var().map_err(malformed)?)?;
+        for _ in 0..scanner.count().map_err(malformed)? {
+            let start = scanner.var_u32().map_err(malformed)?;
+            let len = scanner.var_u32().map_err(malformed)?;
+            if start.checked_add(len).is_none() {
+                return Err(malformed(SplitError::Malformed));
+            }
+        }
+    }
+    if scanner.pos != bytes.len() {
+        return Err(malformed(SplitError::Malformed));
+    }
+    Ok(())
+}
 
 /// Why a diff was not split; the caller then sends it whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,11 +463,16 @@ struct Block {
 struct Scanner<'a> {
     bytes: &'a [u8],
     pos: usize,
+    max_count: u32,
 }
 
 impl<'a> Scanner<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
+        Self {
+            bytes,
+            pos: 0,
+            max_count: u32::MAX,
+        }
     }
 
     fn byte(&mut self) -> Result<u8, SplitError> {
@@ -440,7 +511,7 @@ impl<'a> Scanner<'a> {
 
     fn count(&mut self) -> Result<u32, SplitError> {
         let count = self.var_u32()?;
-        if count as usize > self.bytes.len() - self.pos {
+        if count > self.max_count || count as usize > self.bytes.len() - self.pos {
             return Err(SplitError::Malformed);
         }
         Ok(count)

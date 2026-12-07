@@ -20,7 +20,7 @@ use crate::sticky_positions::{sticky_index, sticky_offset};
 use crate::{COMMENTS, EditingDoc, story_ref};
 
 /// A header, footer or note story and the part it was read from.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SourceStory {
     pub story: String,
@@ -40,7 +40,7 @@ impl SourceStory {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SourceComment {
     pub id: String,
@@ -65,7 +65,7 @@ pub(crate) enum RelationshipTarget {
 
 /// A story position recorded as a unit index at seeding, pinned to the stream of the replica that
 /// seeded it so it follows later edits.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Pin {
     pub story: String,
@@ -131,7 +131,7 @@ pub(crate) enum Witness {
 }
 
 /// Inline source content, pinned to the unit it precedes.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InlineRecord {
     pub pin: Pin,
@@ -156,7 +156,7 @@ pub(crate) enum SourceMerge {
 }
 
 /// A source cell on the table grid.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CellLayout {
     pub column: u32,
@@ -169,7 +169,7 @@ pub(crate) struct CellLayout {
     pub content: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RowLayout {
     pub grid_before: u32,
@@ -178,7 +178,7 @@ pub(crate) struct RowLayout {
 }
 
 /// A table's grid as the source defines it, which the stream's layout-oriented spans simplify.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TableLayout {
     pub grid_columns: u32,
@@ -227,7 +227,7 @@ pub(crate) fn move_key(inserted: bool, id: &str, author: &str, date: &str) -> St
 }
 
 /// A break embed seeding moved out of the paragraph `para_id`.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Relocated {
     pub pin: Pin,
@@ -235,7 +235,7 @@ pub(crate) struct Relocated {
 }
 
 /// Source structure and content the editing stream does not carry.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Provenance {
     /// Each story's raw XML block elements, in source order.
@@ -342,7 +342,7 @@ pub(crate) enum Step {
 }
 
 /// A raw XML block and the steps to it from its part's root element.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawSource {
     pub story: String,
@@ -443,7 +443,7 @@ const COMMENT_WRITES: &str = "structured-export-comment-writes";
 
 /// Comment store keys written since the export's source was retained, by comment id; `None`
 /// marks a whole entry written anew.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct CommentWrites {
     written: Arc<Mutex<HashSet<(String, Option<String>)>>>,
 }
@@ -507,7 +507,7 @@ impl CommentWrites {
 }
 
 /// Everything the export reads from the source package rather than the editing stream.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadSource {
     pub document_part: String,

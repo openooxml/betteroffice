@@ -237,6 +237,7 @@ const PPR_CHANGE: &str = "pPrChange";
 /// `_kind` of a hard-break embed.
 const BREAK_KIND: &str = "break";
 pub const MAX_UPDATE_BYTES: usize = 64 * 1024 * 1024;
+const SEED_CLIENT_START: u64 = (1 << 53) - (1 << 49);
 
 pub type EditResult<T> = Result<T, EditError>;
 pub type StoryId = String;
@@ -1022,6 +1023,7 @@ pub struct EditingDoc {
     doc: Doc,
     pub(crate) package_depth: Cell<usize>,
     client_id: u64,
+    joined_seed_client: Cell<Option<u64>>,
     ids: session_ids::SessionIds,
     checkpoint_ids: Mutex<std::collections::BTreeMap<u64, Arc<session_ids::SessionIds>>>,
     saved_revision_ids: Mutex<Option<(DocumentVersion, BTreeMap<u32, String>)>>,
@@ -1170,6 +1172,7 @@ impl EditingDoc {
             doc,
             package_depth: Cell::new(0),
             client_id,
+            joined_seed_client: Cell::new(None),
             ids: session_ids::SessionIds::new(client_id),
             checkpoint_ids: Mutex::default(),
             saved_revision_ids: Mutex::default(),
@@ -2649,6 +2652,15 @@ impl EditingDoc {
 
     /// Applies a peer's update, refusing one over [`MAX_UPDATE_BYTES`].
     pub fn apply_update_v1(&self, bytes: &[u8]) -> EditResult<()> {
+        if let Some(seed_client) = self.joined_seed_client.get() {
+            check_peer_update_size(bytes.len())?;
+            update_chunks::validate_peer_update(
+                bytes,
+                seed_client,
+                self.client_id,
+                self.own_clock(),
+            )?;
+        }
         self.integrate_update(decode_peer_update_v1(bytes)?, UpdateOrigin::Remote)
     }
 

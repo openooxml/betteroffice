@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 #[cfg(feature = "fonts")]
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicU32;
 
 #[cfg(feature = "fonts")]
 use betteroffice_fonts::FontManager;
@@ -83,6 +84,7 @@ pub struct Document {
     session_plan: Option<S13ParagraphIds>,
     /// The Yrs client this replica edits as when it collaborates.
     client_id: Option<u64>,
+    emitted_client_clock: AtomicU32,
     version_nonce: u64,
     generation: u64,
     dirty: Dirty,
@@ -149,8 +151,8 @@ impl Document {
         Self::open_with_limits_and_options(bytes, limits, &OpenOptions::default())
     }
 
-    /// Opens a collaboration replica that edits as Yrs client `client_id`, which must be unique
-    /// among connected peers. Replicas opened from the same bytes share one base state.
+    /// Opens a replica that edits as Yrs client `client_id`. Never reuse an ID across opens.
+    /// Replicas opened from the same bytes share one base state.
     pub fn open_collaborative(bytes: &[u8], client_id: u64) -> Result<Self> {
         Self::open_collaborative_with_limits(bytes, client_id, &ParseLimits::default())
     }
@@ -164,6 +166,7 @@ impl Document {
         session::validate_client_id(client_id)?;
         let mut document = Self::open_with_limits(bytes, limits)?;
         document.client_id = Some(client_id);
+        document.check_collaborative_source()?;
         Ok(document)
     }
 
@@ -206,6 +209,7 @@ impl Document {
                 session_checkpoint: None,
                 session_plan: None,
                 client_id: None,
+                emitted_client_clock: AtomicU32::new(0),
                 version_nonce: 0,
                 generation: 0,
                 dirty: Dirty::Clean,
@@ -241,9 +245,10 @@ impl Document {
 
     /// The model, for any change. Paragraphs that repeat an earlier
     /// paragraph's ID then save with the fresh IDs they read with, and the
-    /// session edits ([`Document::apply_edits`]) are refused from then on.
+    /// session edits ([`Document::apply_edits`]) are refused from then on. This ends collaboration.
     pub fn model_mut(&mut self) -> &mut DocumentModel {
         self.dirty = Dirty::ModelChanged;
+        self.client_id = None;
         self.generation += 1;
         self.nesting_depth = self
             .nesting_depth
@@ -337,7 +342,7 @@ impl Document {
 
     pub fn replace_paragraph_text(&mut self, para_id: &str, text: &str) -> Result<Receipt> {
         let context = EditCtx::local("betteroffice-docx", DEFAULT_SERIALIZATION_TIME);
-        self.replace_paragraph_text_with(para_id, text, 1, &context)
+        self.replace_paragraph_text_with(para_id, text, self.client_id(), &context)
     }
 
     /// [`Self::replace_paragraph_text`] with an explicit client ID and edit context. A
@@ -355,7 +360,7 @@ impl Document {
     /// Replaces paragraph `index`'s text in [`Self::paragraphs`]; an ID-less one's key is no ID.
     pub fn replace_paragraph_text_at(&mut self, index: usize, text: &str) -> Result<Receipt> {
         let context = EditCtx::local("betteroffice-docx", DEFAULT_SERIALIZATION_TIME);
-        self.replace_paragraph_text_at_with(index, text, 1, &context)
+        self.replace_paragraph_text_at_with(index, text, self.client_id(), &context)
     }
 
     /// [`Self::replace_paragraph_text_at`] with an explicit client ID and edit context; see
@@ -367,6 +372,7 @@ impl Document {
         client_id: u64,
         context: &EditCtx,
     ) -> Result<Receipt> {
+        self.check_replacement_client(client_id)?;
         let paragraphs = self.paragraphs();
         let len = paragraphs.len();
         let paragraph = paragraphs
@@ -396,26 +402,16 @@ impl Document {
         client_id: u64,
         context: &EditCtx,
     ) -> Result<Receipt> {
+        self.check_replacement_client(client_id)?;
         let collaborative = self.client_id.is_some();
         let session = context.suggesting.is_some() || self.dirty == Dirty::Session || collaborative;
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             match (self.unique_located(locator, label), locator) {
                 (Err(Error::ParagraphNotFound(_)), Locator::Id(id)) => {
-                    // The text box helper refuses suggesting edits before mutating.
-                    let refusal_context = (collaborative && context.suggesting.is_none())
-                        .then(|| context.clone().suggesting());
-                    match self.replace_text_box_paragraph(
-                        id,
-                        text,
-                        client_id,
-                        refusal_context.as_ref().unwrap_or(context),
-                    ) {
-                        Ok(Some(receipt)) => return Ok(receipt),
-                        Err(Error::SuggestingEditUnsupported) if refusal_context.is_some() => {
-                            return Err(Error::UnsupportedParagraphEdit(label.to_owned()));
-                        }
-                        Err(error) => return Err(error),
-                        Ok(None) => {}
+                    if let Some(receipt) =
+                        self.replace_text_box_paragraph(id, text, client_id, context)?
+                    {
+                        return Ok(receipt);
                     }
                     if session {
                         return self.replace_in_session(locator, label, text, client_id, context);

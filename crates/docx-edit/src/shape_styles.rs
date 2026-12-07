@@ -81,6 +81,12 @@ pub(crate) fn seed(document: &EditingDoc, styles: &StyleResolver) {
     if json.len() > MAX_RESOLVER_BYTES {
         return;
     }
+    if document.client_id() >= crate::SEED_CLIENT_START {
+        let mut txn = document.yrs_doc().transact_mut();
+        let root = txn.get_map(SHAPE_STYLES).expect("shape styles root");
+        root.insert(&mut txn, RESOLVER, json.as_str());
+        return;
+    }
     let digest = Sha256::digest(json.as_bytes());
     let client = u64::from_le_bytes(digest[..8].try_into().unwrap()) & ((1 << 53) - 1);
     let seed = Doc::with_client_id(client);

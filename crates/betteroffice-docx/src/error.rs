@@ -29,9 +29,9 @@ pub enum Error {
     SessionSave(docx_edit::save::session::SessionSaveError),
     /// The model holds changes the editing session cannot replay, such as a `model_mut` borrow.
     SessionConflict,
-    /// A collaboration call on a document not opened with [`crate::Document::open_collaborative`].
+    /// Applying a peer update requires an active collaboration replica.
     NotCollaborative,
-    /// The client id is the seed's or exceeds the largest Yrs client id peers can encode.
+    /// The client ID is outside the opening range or differs from the replica's edit ID.
     InvalidClientId {
         client_id: u64,
         max: u64,
@@ -87,11 +87,11 @@ impl fmt::Display for Error {
                 formatter.write_str("the model holds changes the editing session cannot replay")
             }
             Self::NotCollaborative => {
-                formatter.write_str("the document was not opened for collaboration")
+                formatter.write_str("the document has no active collaboration replica")
             }
             Self::InvalidClientId { client_id, max } => write!(
                 formatter,
-                "client id {client_id} is reserved or out of range; use 2..={max}"
+                "invalid client id {client_id}; open with an id in 2..={max} and edit with the replica's id"
             ),
             Self::MissingUpdateDependencies => {
                 formatter.write_str("the update depends on changes this document has not received")
