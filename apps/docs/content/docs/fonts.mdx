@@ -46,7 +46,7 @@ and has no effect on font loading today.
 | `'bunny'` (default) | `fonts.bunny.net` | Bunny Fonts is run by BunnyWay d.o.o. (Slovenia, EU), served from Bunny's global edge network, and states that it does not log visitor IP addresses. |
 | `'google'` | `fonts.googleapis.com`, `fonts.gstatic.com` | Opt-in only. |
 | `{ cssUrl }` | your endpoint | Any Google-compatible CSS endpoint, for example your own Bunny pull zone restricted to EU routing, or a self-hosted mirror. |
-| `'off'` | nowhere | No remote font requests; the generic family is used. |
+| `'off'` | nowhere | No remote font requests; the family is drawn in a bundled last resort face, also in PNG exports of sheets that use a bundled family. |
 
 The editor fetches the stylesheet and the font files it names itself, without cookies and without a
 referrer. Providers split each face into files by character range (`unicode-range`); the editor
