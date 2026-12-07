@@ -136,6 +136,12 @@ pub(super) fn serialize(
     if let Some(metadata) = &doc.metadata {
         let info_id = next;
         next = next.checked_add(1).ok_or_else(too_many_objects)?;
+        let encoded: u64 = info_strings(metadata)
+            .into_iter()
+            .filter_map(|(_, value)| value)
+            .map(|value| value.len() as u64 * 4 + 32)
+            .sum();
+        budget.check(encoded + 128)?;
         let start = pdf.as_bytes().len();
         write_info(&mut pdf, Ref::new(info_id), metadata, creation_date);
         check_output(pdf.as_bytes().len())?;

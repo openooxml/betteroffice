@@ -258,6 +258,9 @@ fn parse_date(iso: &str) -> Option<Date> {
         [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] => {
             let hours = two_digits(*h1, *h2, 23)? as i8;
             let minutes = two_digits(*m1, *m2, 59)?;
+            if *sign == b'-' && hours == 0 && minutes == 0 {
+                return None;
+            }
             if *sign == b'-' && hours == 0 && minutes != 0 {
                 return Some(negative_subhour_offset(date, hour, minute, second, minutes));
             }
