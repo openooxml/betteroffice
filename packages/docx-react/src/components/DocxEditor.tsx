@@ -1497,9 +1497,9 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     if (opening || !readyRequest) return;
     const { generation, session } = readyRequest;
     const timer = setTimeout(() => {
+      setReadyRequest(null);
       if (generation !== firstPageGenerationRef.current || session !== coreSessionRef.current ||
         !publicRef.current) return;
-      setReadyRequest(null);
       try {
         onReadyRef.current?.(publicRef.current);
       } catch (error) {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { DocxEditorProps } from '../../DocxEditor';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import { WorkerReadSupersededError, type createPeerlessShellController } from './shellController';
@@ -18,27 +18,12 @@ const samePagePlacement = (a: PeerlessFrameGeometry, b: PeerlessFrameGeometry) =
 
 export function useWorkerNavigation(controller: ReturnType<typeof createPeerlessShellController>,
   binding: () => PeerlessEditSessionBinding | null, scroller: RefObject<HTMLDivElement | null>,
-  host: RefObject<HTMLDivElement | null>, zoom: number, props: DocxEditorProps, sourceGeneration?: object) {
+  host: RefObject<HTMLDivElement | null>, zoom: number, props: DocxEditorProps) {
   const [showOutline, setShowOutline] = useState(props.showOutline ?? false);
   useEffect(() => { setShowOutline(props.showOutline ?? false); }, [props.showOutline]);
   const [headings, setHeadings] = useState<DocxOutlineHeading[]>([]);
   const [pageInfo, setPageInfo] = useState({ currentPage: 1, totalPages: 0, visible: false, scrollLeft: 0 });
   const latest = useRef({ zoom }); latest.current = { zoom };
-  const pendingPage = useRef<number | null>(null);
-  useLayoutEffect(() => () => { pendingPage.current = null; }, [controller, sourceGeneration]);
-  const finishPageScroll = useCallback((number: number) => {
-    const geometry = controller.getSnapshot().view?.geometry;
-    if (!geometry) return false;
-    const page = geometry.pages.find(({ page }) => page.pageIndex + 1 === number);
-    if (!page) return false;
-    const element = scroller.current;
-    if (!element) return false;
-    element.scrollTop += (host.current?.getBoundingClientRect().top ?? 0) - element.getBoundingClientRect().top + page.bounds.y * latest.current.zoom;
-    return true;
-  }, [controller, host, scroller]);
-  const scrollToPage = useCallback((number: number) => {
-    pendingPage.current = Number.isInteger(number) && number >= 1 && !finishPageScroll(number) ? number : null;
-  }, [finishPageScroll]);
   const readCurrentPage = useCallback(() => {
     const element = scroller.current;
     const pages = controller.getSnapshot().view?.geometry?.pages ?? [];
@@ -62,13 +47,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     let width = element.clientWidth, height = element.clientHeight;
     const refresh = (visible = false) => {
       reveal ||= visible;
-      if (frame === null) frame = requestAnimationFrame(() => {
-        frame = null;
-        const page = pendingPage.current;
-        if (page !== null && finishPageScroll(page)) pendingPage.current = null;
-        update(reveal ? true : null);
-        reveal = false;
-      });
+      if (frame === null) frame = requestAnimationFrame(() => { frame = null; update(reveal ? true : null); reveal = false; });
     };
     const resize = () => refresh();
     const scroll = () => {
@@ -76,20 +55,15 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
       width = element.clientWidth; height = element.clientHeight;
       refresh(!resized);
       if (resized) return;
-      pendingPage.current = null;
       clearTimeout(fade);
       fade = setTimeout(() => update(false), 600);
     };
     update();
-    const unsubscribe = controller.subscribe(() => {
-      update(null);
-      if (pendingPage.current !== null) refresh();
-    });
-    if (pendingPage.current !== null) refresh();
+    const unsubscribe = controller.subscribe(() => update(null));
     element.addEventListener('scroll', scroll, { passive: true });
     window.addEventListener('resize', resize);
     return () => { unsubscribe(); clearTimeout(fade); if (frame !== null) cancelAnimationFrame(frame); element.removeEventListener('scroll', scroll); window.removeEventListener('resize', resize); };
-  }, [controller, finishPageScroll, readCurrentPage, scroller, zoom]);
+  }, [controller, readCurrentPage, scroller, zoom]);
   const state = controller.getSnapshot();
   useEffect(() => {
     let current = true;
@@ -102,6 +76,13 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     }).catch((error) => { if (current) props.onError?.(error instanceof Error ? error : new Error(String(error))); });
     return () => { current = false; };
   }, [controller, showOutline, state.status, state.view?.identity.session, state.view?.version, props.onError]);
+  const scrollToPage = useCallback((number: number) => {
+    if (!Number.isInteger(number) || number < 1) return;
+    const page = controller.getSnapshot().view?.geometry?.pages.find(({ page }) => page.pageIndex + 1 === number);
+    const element = scroller.current;
+    if (!page || !element) return;
+    element.scrollTop += (host.current?.getBoundingClientRect().top ?? 0) - element.getBoundingClientRect().top + page.bounds.y * latest.current.zoom;
+  }, [controller, host, scroller]);
   const atVersion = useCallback((expectVersion?: string) => {
     const current = binding();
     const identity = current?.viewStore.getSnapshot().identity;
@@ -119,7 +100,6 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     return { current, check };
   }, [binding, controller]);
   const navigate = useCallback(async (operation: (current: PeerlessEditSessionBinding, check: () => void) => Promise<boolean>, expectVersion?: string) => {
-    pendingPage.current = null;
     const { current, check } = atVersion(expectVersion);
     if (!current || controller.getSnapshot().status !== 'ready') return false;
     const identity = current.viewStore.getSnapshot().identity;
@@ -188,7 +168,6 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
   }), [binding, controller, navigate, revealSelection]);
   const revealParagraph = useCallback(async (paraId: string, story: string, focus = false, expectVersion?: string) => {
     if (focus) return scrollToParagraph(paraId, story, expectVersion);
-    pendingPage.current = null;
     const { current, check: checkVersion } = atVersion(expectVersion);
     if (!current || !host.current || !scroller.current) return false;
     const request = { kind: 'navigationTarget', story, paraId } as const;
