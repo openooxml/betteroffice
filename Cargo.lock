@@ -343,6 +343,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "betteroffice-ooxml-pdf"
+version = "0.6.0"
+
+[[package]]
 name = "betteroffice-ooxml-raster"
 version = "0.6.0"
 dependencies = [
