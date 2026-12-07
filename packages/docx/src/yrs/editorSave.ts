@@ -154,8 +154,12 @@ async function writeEditorDocument(
 ): Promise<ArrayBuffer> {
   refuseUnavailableTables(session, document);
   const original = document.originalBuffer;
-  if (!original) return createDocx(document);
-  if (!capture) return (await writeDocumentWithRust(document, original)).buffer;
+  if (!original || !capture) {
+    const bytes = original ? (await writeDocumentWithRust(document, original)).buffer : await createDocx(document);
+    saves.keptUnchanged = undefined;
+    saves.structureDropped = undefined;
+    return bytes;
+  }
   const source = sessionSourcePackage(session);
   const keys = editorSaveKeys(document, comments);
   engineProgress();
@@ -282,9 +286,6 @@ export async function saveEditorDocument(
   record?: EditorSaveRecord,
   yieldSave?: () => Promise<void>
 ): Promise<ArrayBuffer> {
-  const saves = record ?? sessionRecord(session);
-  saves.keptUnchanged = undefined;
-  saves.structureDropped = undefined;
   if (yieldSave) await yieldSave();
   let identities: DocxSessionSave['identities'] | undefined;
   if (yieldSave && projected.originalBuffer) {
@@ -314,7 +315,7 @@ export async function saveEditorDocument(
     capture,
     comments,
     injected,
-    saves,
+    record ?? sessionRecord(session),
     yieldSave
   );
 }

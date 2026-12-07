@@ -63,6 +63,23 @@ test('saving without original bytes clears both previous editor save reports', a
   expect(record.structureDropped).toBeUndefined();
 });
 
+test('a rejected save yield preserves the last completed editor save report', async () => {
+  const session = await cleared();
+  const projected = yrsToDocument(session, session.materializeDocx()!);
+  await saveEditorDocument(session, projected, []);
+  const report = editorSaveKeptUnchanged(session);
+  expect(report?.structure).toBe(1);
+
+  const failure = new Error('Save interrupted');
+  await expect(saveEditorDocument(session, projected, [], undefined, async () => {
+    throw failure;
+  })).rejects.toBe(failure);
+  expect(editorSaveKeptUnchanged(session)).toEqual(report);
+
+  await saveEditorDocument(session, { ...projected, originalBuffer: undefined }, []);
+  expect(editorSaveKeptUnchanged(session)).toBeUndefined();
+});
+
 test('a formatting change the writer can patch is saved and reports nothing kept', async () => {
   const session = await createYrsSession();
   open.push(session);

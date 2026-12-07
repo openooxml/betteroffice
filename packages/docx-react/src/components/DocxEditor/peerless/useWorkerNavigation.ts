@@ -30,7 +30,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     const geometry = controller.getSnapshot().view?.geometry;
     if (!geometry) return false;
     const page = geometry.pages.find(({ page }) => page.pageIndex + 1 === number);
-    if (!page) return !geometry.layoutProvisional;
+    if (!page) return false;
     const element = scroller.current;
     if (!element) return false;
     element.scrollTop += (host.current?.getBoundingClientRect().top ?? 0) - element.getBoundingClientRect().top + page.bounds.y * latest.current.zoom;
@@ -76,6 +76,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
       width = element.clientWidth; height = element.clientHeight;
       refresh(!resized);
       if (resized) return;
+      pendingPage.current = null;
       clearTimeout(fade);
       fade = setTimeout(() => update(false), 600);
     };
@@ -118,6 +119,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     return { current, check };
   }, [binding, controller]);
   const navigate = useCallback(async (operation: (current: PeerlessEditSessionBinding, check: () => void) => Promise<boolean>, expectVersion?: string) => {
+    pendingPage.current = null;
     const { current, check } = atVersion(expectVersion);
     if (!current || controller.getSnapshot().status !== 'ready') return false;
     const identity = current.viewStore.getSnapshot().identity;
@@ -186,6 +188,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
   }), [binding, controller, navigate, revealSelection]);
   const revealParagraph = useCallback(async (paraId: string, story: string, focus = false, expectVersion?: string) => {
     if (focus) return scrollToParagraph(paraId, story, expectVersion);
+    pendingPage.current = null;
     const { current, check: checkVersion } = atVersion(expectVersion);
     if (!current || !host.current || !scroller.current) return false;
     const request = { kind: 'navigationTarget', story, paraId } as const;

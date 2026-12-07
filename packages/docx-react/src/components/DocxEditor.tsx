@@ -1327,6 +1327,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   }
   const firstPagePendingRef = useRef(true);
   const readyPendingRef = useRef(true);
+  const [readyRequest, setReadyRequest] = useState<{ generation: number; session: YrsSession } | null>(null);
   const firstPageGenerationRef = useRef(0);
   const onFirstPagePaintedRef = useRef(onFirstPagePainted);
   const onReadyRef = useRef(onReady);
@@ -1490,8 +1491,23 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     () => () => {
       firstPageGenerationRef.current += 1;
     },
-    [documentBuffer, initialDocument]
+    []
   );
+  useEffect(() => {
+    if (opening || !readyRequest) return;
+    const { generation, session } = readyRequest;
+    const timer = setTimeout(() => {
+      if (generation !== firstPageGenerationRef.current || session !== coreSessionRef.current ||
+        !publicRef.current) return;
+      setReadyRequest(null);
+      try {
+        onReadyRef.current?.(publicRef.current);
+      } catch (error) {
+        console.error('[DocxEditor] onReady threw', error);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [opening, readyRequest]);
   useEffect(() => {
     const offPresented = onPresented((displayList, options) => {
       const shown = shownRef.current;
@@ -1504,9 +1520,9 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
       const callback = firstPagePendingRef.current ? onFirstPagePaintedRef.current : undefined;
       firstPagePendingRef.current = false;
       const session = shown.engine as YrsSession | null;
-      const ready = readyPendingRef.current && session && session === coreSessionRef.current &&
-        session.isDisplayOnly?.() !== true;
-      if (ready) readyPendingRef.current = false;
+      const readySession = readyPendingRef.current && session && session === coreSessionRef.current &&
+        session.isDisplayOnly?.() !== true ? session : null;
+      if (readySession) readyPendingRef.current = false;
       const generation = firstPageGenerationRef.current;
       const fire = () => {
         if (generation !== firstPageGenerationRef.current) return;
@@ -1515,15 +1531,9 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
         } catch (error) {
           console.error('[DocxEditor] onFirstPagePainted threw', error);
         }
-        if (ready && onReadyRef.current) setTimeout(() => {
-          if (generation !== firstPageGenerationRef.current || session !== coreSessionRef.current ||
-            !publicRef.current) return;
-          try {
-            onReadyRef.current?.(publicRef.current);
-          } catch (error) {
-            console.error('[DocxEditor] onReady threw', error);
-          }
-        }, 0);
+        if (readySession && onReadyRef.current && generation === firstPageGenerationRef.current) {
+          setReadyRequest({ generation, session: readySession });
+        }
       };
       if (options?.worker) requestAnimationFrame(() => requestAnimationFrame(fire));
       else fire();
