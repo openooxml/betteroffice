@@ -714,7 +714,7 @@ fn cells_that_do_not_paint_their_stored_text_as_it_is_carry_no_runs() {
 }
 
 #[test]
-fn a_hyperlink_cell_keeps_the_link_colour_and_underline_over_its_runs() {
+fn a_hyperlink_cell_keeps_its_own_font_over_its_runs() {
     let row = concat!(
         r#"<row r="1"><c r="A1" t="s"><v>0</v></c>"#,
         r#"<c r="C1" t="inlineStr"><is><t>link</t></is></c></row>"#,
@@ -725,16 +725,7 @@ fn a_hyperlink_cell_keeps_the_link_colour_and_underline_over_its_runs() {
     );
     let workbook = Workbook::open(&package(&styled_model(), row, links, MIXED_ITEM)).unwrap();
     let screen = workbook.display_list_for(SheetId(0), &SCREEN).unwrap();
-    let kept: Vec<TextRun> = mixed_runs()
-        .into_iter()
-        .map(|run| TextRun {
-            underline: None,
-            underline_style: None,
-            color: None,
-            ..run
-        })
-        .collect();
-    assert_eq!(text_runs(&screen, MIXED_TEXT), [kept]);
+    assert_eq!(text_runs(&screen, MIXED_TEXT), [mixed_runs()]);
     let look: Vec<(Arc<str>, bool)> = screen
         .commands
         .iter()
@@ -746,7 +737,7 @@ fn a_hyperlink_cell_keeps_the_link_colour_and_underline_over_its_runs() {
         })
         .collect();
     assert_eq!(look.len(), 2);
-    assert_eq!(look[0], look[1]);
-    assert!(look[0].1);
-    assert_ne!(&*look[0].0, "#000000");
+    assert!(look.iter().all(|(_, underline)| !underline));
+    assert_eq!(&*look[0].0, "#000000");
+    assert_eq!(&*look[1].0, "#000000");
 }
