@@ -635,7 +635,14 @@ where
         if chain.is_empty() {
             return Err(format!("font chain `{key}` is empty"));
         }
-        font_segments(self.fonts, chain, text, spec.bold, spec.italic, &spec.family)
+        font_segments(
+            self.fonts,
+            chain,
+            text,
+            spec.bold,
+            spec.italic,
+            &spec.family,
+        )
     }
 }
 
@@ -841,7 +848,9 @@ impl<'a> LeaderSource<'a> {
 
     fn offset(&self, text: &str, logical_index: usize) -> Option<usize> {
         let offset = logical_index.checked_mul(self.stamp.len())?;
-        text.get(offset..)?.starts_with(self.stamp).then_some(offset)
+        text.get(offset..)?
+            .starts_with(self.stamp)
+            .then_some(offset)
     }
 }
 
@@ -960,12 +969,11 @@ mod tests {
         run.letter_spacing = Number::from_f64(2.0);
         let glyphs = glyphs(&run, &fonts, &chains);
         assert_eq!(glyphs.len(), 4);
-        for (glyph, (ch, range)) in glyphs.iter().zip([
-            ('A', 0..1),
-            ('S', 1..3),
-            ('S', 1..3),
-            ('A', 3..4),
-        ]) {
+        for (glyph, (ch, range)) in
+            glyphs
+                .iter()
+                .zip([('A', 0..1), ('S', 1..3), ('S', 1..3), ('A', 3..4)])
+        {
             assert_eq!(glyph.id, id_of(&fonts, id, ch));
             assert_eq!(glyph.source, Some(range));
         }
@@ -1039,8 +1047,8 @@ mod tests {
                 rtl: Some(rtl),
                 ..LeaderGlyphMetadata::default()
             }));
-            let prepared = PreparedText::new(&run, &font, |_| panic!("leader charges in its pass"))
-                .unwrap();
+            let prepared =
+                PreparedText::new(&run, &font, |_| panic!("leader charges in its pass")).unwrap();
             let mut costs = Vec::new();
             let mut glyphs = Vec::new();
             let mut fills = 0;
@@ -1156,10 +1164,11 @@ mod tests {
         })
         .unwrap();
         assert_eq!(glyphs.len(), run.glyphs.len());
-        for ((glyph, supplied), source) in glyphs
-            .iter()
-            .zip(run.glyphs)
-            .zip([Some(2..3), Some(0..2), None])
+        for ((glyph, supplied), source) in
+            glyphs
+                .iter()
+                .zip(run.glyphs)
+                .zip([Some(2..3), Some(0..2), None])
         {
             assert_eq!(glyph.id, supplied.id);
             assert_eq!(glyph.x, supplied.x as f32);

@@ -154,8 +154,9 @@ fn paint_text_core(
     )?;
     let transform = context.base_transform.pre_concat(visual);
     let color = color_with_opacity(&run.color, context.opacity)?;
-    let prepared =
-        PreparedText::new(run, &parsed, |event| charge_placement(context.budget, event))?;
+    let prepared = PreparedText::new(run, &parsed, |event| {
+        charge_placement(context.budget, event)
+    })?;
     let resources = context.resources;
     let draw = |context: &mut PaintContext<'_, '_>, transform: Transform| {
         let mut painter = PlacementPainter::new(context, color, transform);
