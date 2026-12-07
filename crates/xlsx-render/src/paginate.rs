@@ -144,7 +144,7 @@ impl Margins {
                 self.footer,
             ]
             .into_iter()
-            .any(|margin| !margin.is_finite())
+            .any(|margin| !margin.is_finite() || margin < 0.0)
         {
             return Err(PaginateError::InvalidPaper);
         }
@@ -244,7 +244,9 @@ pub fn paginate(input: &PrintLayoutInput<'_>) -> Result<Vec<PrintPage>, Paginate
     }
     let (printable_width, printable_height) = input.margins.printable_size(paper)?;
     let (heading_width, heading_height) = input.headings.unwrap_or((0.0, 0.0));
-    if !heading_width.is_finite() || !heading_height.is_finite() {
+    if !(heading_width.is_finite() && heading_width >= 0.0)
+        || !(heading_height.is_finite() && heading_height >= 0.0)
+    {
         return Err(PaginateError::InvalidPaper);
     }
     if input.areas.iter().any(|area| {
@@ -996,6 +998,14 @@ mod tests {
         assert_eq!(paginate(&input), Err(PaginateError::InvalidPaper));
         input.margins = Margins::EXCEL_NORMAL;
         input.headings = Some((0.0, f64::NEG_INFINITY));
+        assert_eq!(paginate(&input), Err(PaginateError::InvalidPaper));
+        input.headings = Some((-100.0, 0.0));
+        assert_eq!(paginate(&input), Err(PaginateError::InvalidPaper));
+        input.headings = None;
+        input.margins.left = -1.0;
+        assert_eq!(paginate(&input), Err(PaginateError::InvalidPaper));
+        input.margins = Margins::EXCEL_NORMAL;
+        input.margins.header = -10.0;
         assert_eq!(paginate(&input), Err(PaginateError::InvalidPaper));
     }
 
