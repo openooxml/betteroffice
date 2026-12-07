@@ -11,6 +11,7 @@ import type {
   XlsxSheetEntry,
 } from '@betteroffice/xlsx';
 import type { TFunction, Translations } from '@betteroffice/xlsx-i18n';
+import { isEngineTrap } from '../../../../shared/office-session/trap';
 import type { BorderStyle, MergeAction } from '../components/Toolbar';
 import type { XlsxCommandBinding, XlsxCommandController } from './createXlsxCommandStore';
 import {
@@ -67,7 +68,7 @@ export interface XlsxEditorBridge {
   beginSheetRename?(): void;
   fail(error: unknown): void;
   /** Shows why the engine refused an edit, such as a write to a protected sheet. */
-  refuse(code: XlsxCommandFailureCode): void;
+  refuse(code: XlsxCommandFailureCode, message?: string): void;
   setZoom(scale: number): void;
   setProposalsPanelOpen(open: boolean): void;
   setReplaceOpen?(open: boolean): void;
@@ -101,6 +102,23 @@ const IMMEDIATE: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>([
 
 const UNSUPPORTED_COMMANDS = new Set<XlsxCommandId>(['cut', 'copy', 'paste', 'pastePlainText', 'clearContents']);
 const TRACK_COMMANDS = new Set<XlsxCommandId>(['insertRows', 'deleteRows', 'insertColumns', 'deleteColumns']);
+const SHEET_COMMANDS = new Set<XlsxCommandId>(['insertSheet', 'deleteSheet', 'renameSheet', 'moveSheet']);
+const STRUCTURE_STEP_REFUSALS = [
+  /^(?:sheet(?: index)?|row|column) \d+ (?:is )?out of range$/,
+  /^sheet \d+ is not an editable worksheet$/,
+  /^(?:invalid|duplicate) sheet name: /,
+  /^(?:row|column) operation (?:count must be positive|exceeds sheet bounds)$/,
+  /^(?:row|column) insertion would (?:discard content at|push a chart anchor past) the sheet boundary$/,
+  /^the anchor of .+ would leave the sheet grid$/,
+  /^defined name .+ has a formula above the length limit$/,
+  /^(?:chart reference exceeds the supported length|chart reference contains a character xml cannot carry)$/,
+  /^sheet name contains a character xml cannot carry, and the workbook references the sheet$/,
+  /^the (?:data validation|extension data validation|extension conditional format|sparkline|extension) formulas on sheet .+ cannot follow the sheet (?:rename|removal)$/,
+];
+
+function sameSheetOrder(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((name, index) => name === right[index]);
+}
 
 function rangeA1(handle: WorkbookHandle, range: XlsxSelectionEnvironment): string {
   const from = handle.cell(range.sheet, range.top, range.left).a1;
@@ -187,8 +205,15 @@ export function useXlsxCommandBinding(
   const cache = useRef<EngineRead | null>(null);
 
   useLayoutEffect(() => {
-    const sheetHistory = new Map<number, { before: readonly string[]; after: readonly string[]; active: number }>();
+    const sheetHistory = new Map<number, {
+      before: readonly string[];
+      after: readonly string[];
+      beforeActive: number;
+      afterActive: number;
+      resetView: boolean;
+    }>();
     let historyGeneration: number | undefined;
+    let admittedSheet: { workbook: XlsxCommandEnvironment['workbook'] } | undefined;
 
     const engine = (executing: boolean): EngineRead | null => {
       const current = bridgeRef.current;
@@ -237,6 +262,10 @@ export function useXlsxCommandBinding(
           formatting: read.formatting,
         };
       }
+      const workbook = sheets ? {
+        sheets: sheets.map((sheet) => sheet.name), active: view.sheet,
+        visibleNeighbors: { left, right }, clipboardRead: false,
+      } : undefined;
       return {
         status: current.status(),
         readOnly: current.readOnly(),
@@ -257,10 +286,7 @@ export function useXlsxCommandBinding(
         proposalsPanelOpen: view.proposalsPanelOpen,
         fontFamilies: current.fontFamilies ?? DEFAULT_FONT_FAMILIES,
         fontSizes: DEFAULT_FONT_SIZES,
-        workbook: sheets ? {
-          sheets: sheets.map((sheet) => sheet.name), active: view.sheet,
-          visibleNeighbors: { left, right }, clipboardRead: false,
-        } : undefined,
+        workbook: executing && admittedSheet ? admittedSheet.workbook : workbook,
         unsupportedCommands: UNSUPPORTED_COMMANDS,
         hostDisabled: sheets?.[view.sheet]?.editable === false ? TRACK_COMMANDS : undefined,
         translate: current.translate,
@@ -308,14 +334,17 @@ export function useXlsxCommandBinding(
           return done(result.applied);
         });
       const structure = (op: unknown, apply = current.apply) => attempt(() => {
+        const version = handle.version();
         let result: EditResult;
         try {
           result = handle.applyOps([op]);
         } catch (error) {
+          if (!(error instanceof Error) || isEngineTrap(error) || handle.version() !== version) throw error;
           const refusal = engineStructuralRefusal(error, 'applyOps');
-          if (!refusal) throw error;
-          current.refuse('edit-unsupported');
-          return { ok: false, failure: { code: 'edit-unsupported', message: env.translate(REFUSAL_CAUSE_KEYS[refusal.cause]) } };
+          if (!refusal && !STRUCTURE_STEP_REFUSALS.some((pattern) => pattern.test(error.message))) throw error;
+          const message = env.translate(REFUSAL_CAUSE_KEYS[refusal?.cause ?? 'other']);
+          current.refuse('edit-unsupported', message);
+          return { ok: false, failure: { code: 'edit-unsupported', message } };
         }
         if (result.applied) apply(result);
         return done(result.applied);
@@ -334,7 +363,8 @@ export function useXlsxCommandBinding(
           if (step > depth) sheetHistory.delete(step);
         }
         sheetHistory.set(depth, {
-          before: workbook!.sheets, after: result.sheetInfo.sheetNames, active: workbook!.active,
+          before: workbook!.sheets, after: result.sheetInfo.sheetNames,
+          beforeActive: workbook!.active, afterActive: result.sheetInfo.activeSheet, resetView,
         });
         current.apply(activate(result, next), resetView);
       });
@@ -348,6 +378,10 @@ export function useXlsxCommandBinding(
           return handle.patchRangeStyle(sheet, range, patch);
         });
       const formatting = selection?.formatting ?? null;
+
+      if (admittedSheet && workbook && !sameSheetOrder(workbook.sheets, handle.sheetInfo().sheetNames)) {
+        return fail('target-changed');
+      }
 
       switch (id) {
         case 'bold':
@@ -433,7 +467,7 @@ export function useXlsxCommandBinding(
         case 'insertRows': case 'deleteRows': case 'insertColumns': case 'deleteColumns': {
           if (!selection) return fail('cell-selection-required');
           const rows = id === 'insertRows' || id === 'deleteRows';
-          const after = bound.position === 'below' || bound.position === 'right';
+          const after = bound?.position === 'below' || bound?.position === 'right';
           const start = rows ? selection.top : selection.left;
           const end = rows ? selection.bottom : selection.right;
           const type = id === 'insertRows' ? 'insertRows' : id === 'deleteRows' ? 'deleteRows'
@@ -456,6 +490,7 @@ export function useXlsxCommandBinding(
         }
         case 'renameSheet': {
           if (args === null) {
+            if (current.view().sheet !== workbook!.active) return fail('target-changed');
             current.beginSheetRename?.();
             return { ok: true, status: 'opened' };
           }
@@ -473,17 +508,28 @@ export function useXlsxCommandBinding(
           return attempt(() => {
             const step = sheetHistory.size ? sheetHistory.get(handle.historyState().undoDepth) : undefined;
             const result = handle.undo();
-            if (result.applied && step && workbook &&
-              JSON.stringify(workbook.sheets) === JSON.stringify(step.after) &&
-              JSON.stringify(result.sheetInfo.sheetNames) === JSON.stringify(step.before)) {
-              current.apply(activate(result, step.active), workbook.sheets[workbook.active] !== step.before[step.active]);
+            if (result.applied && step && workbook && sameSheetOrder(workbook.sheets, step.after) &&
+              sameSheetOrder(result.sheetInfo.sheetNames, step.before)) {
+              current.apply(activate(result, step.beforeActive),
+                workbook.sheets[workbook.active] !== step.before[step.beforeActive]);
             } else {
               current.apply(result);
             }
             return done(result.applied);
           });
         case 'redo':
-          return edit(() => handle.redo());
+          return attempt(() => {
+            const result = handle.redo();
+            const step = result.applied && sheetHistory.size ? sheetHistory.get(handle.historyState().undoDepth) : undefined;
+            if (step && workbook && sameSheetOrder(workbook.sheets, step.before) &&
+              sameSheetOrder(result.sheetInfo.sheetNames, step.after)) {
+              current.apply(activate(result, step.afterActive),
+                step.resetView || workbook.sheets[workbook.active] !== step.after[step.afterActive]);
+            } else {
+              current.apply(result);
+            }
+            return done(result.applied);
+          });
         case 'save':
           return attempt(() => {
             current.deliver(handle.save());
@@ -566,7 +612,17 @@ export function useXlsxCommandBinding(
           current.coordinator.rejected.some((entry) => entry.generation === current.generation())
         );
       },
-      admit: (operation) => bridgeRef.current.coordinator.runAfterPendingInput(operation),
+      admit(operation, id) {
+        const coordinator = bridgeRef.current.coordinator;
+        if (!id || !SHEET_COMMANDS.has(id)) return coordinator.runAfterPendingInput(operation);
+        const workbook = environment(false).workbook;
+        return coordinator.runAfterPendingInput(() => {
+          const previous = admittedSheet;
+          admittedSheet = { workbook };
+          try { return operation(); }
+          finally { admittedSheet = previous; }
+        });
+      },
       perform,
       capture(id) {
         const current = bridgeRef.current;

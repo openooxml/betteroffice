@@ -685,6 +685,7 @@ export function XlsxEditorContent({
   const showSheet = useCallback(
     (handle: WorkbookHandle, sheet: number, next: Selection | null) => {
       handle.setActiveSheet(sheet);
+      setRenaming(null);
       setSheetInfo(handle.sheetInfo());
       setSelection(next ? structuredClone(next) : null);
       setSelectedChart(null);
@@ -697,7 +698,7 @@ export function XlsxEditorContent({
       setRefusal(null);
       commandController.refresh();
     },
-    [dropDrafts, showRejected, commandController]
+    [dropDrafts, showRejected, commandController, setRenaming]
   );
 
   const selectCells = useCallback(
@@ -784,6 +785,7 @@ export function XlsxEditorContent({
 
   useEffect(() => {
     if (!readOnly) return;
+    setRenaming(null);
     dropDrafts();
     setCapturedFormat(null);
     paintSourceRef.current = null;
@@ -794,7 +796,7 @@ export function XlsxEditorContent({
     setNudgeOffset(null);
     if (nudgeTimerRef.current != null) clearTimeout(nudgeTimerRef.current);
     nudgeTimerRef.current = null;
-  }, [readOnly, cancelChartResize]);
+  }, [readOnly, cancelChartResize, setRenaming]);
 
   // whether the embedded core was built with png export (raster cargo feature).
   // stable for the module's lifetime, so the export control can pre-disable.
@@ -2649,6 +2651,7 @@ export function XlsxEditorContent({
       if (targetSheet < 0) return true;
       try {
         handle.setActiveSheet(targetSheet);
+        setRenaming(null);
         const position = handle.cellPosition(targetSheet, destination.row, destination.col);
         setSheetInfo(handle.sheetInfo());
         requestAnimationFrame(() => {
@@ -2667,7 +2670,7 @@ export function XlsxEditorContent({
       }
       return true;
     },
-    [activeSheet, sheetInfo, zoom]
+    [activeSheet, sheetInfo, zoom, setRenaming]
   );
   const followLinkFromMirror = useCallback(
     (row: number, col: number) => {
@@ -2804,14 +2807,21 @@ export function XlsxEditorContent({
     }
   };
 
-  const finishRename = (input: HTMLInputElement, commit: boolean) => {
-    if (renamingRef.current === null) return;
+  const finishRename = (input: HTMLInputElement, commit: boolean, returnFocus = false) => {
+    const sheet = renamingRef.current;
+    if (sheet === null || sheet !== activeSheetRef.current || readOnlyRef.current) return;
     setRenaming(null);
-    requestAnimationFrame(() => tabsRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
+    const generation = generationRef.current;
+    if (returnFocus) requestAnimationFrame(() => {
+      const { activeElement, body } = input.ownerDocument;
+      if (generationRef.current === generation && activeSheetRef.current === sheet &&
+        (activeElement === input || activeElement === body)) {
+        tabsRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+      }
+    });
     if (commit) {
-      const generation = generationRef.current;
       void commandController.store.execute('renameSheet', { name: input.value }).then((result) => {
-        if (!result.ok && generationRef.current === generation) setRefusal({ code: result.failure.code });
+        if (!result.ok && generationRef.current === generation) setRefusal({ message: result.failure.message });
       });
     }
   };
@@ -2875,7 +2885,7 @@ export function XlsxEditorContent({
     apply: applyResult,
     beginSheetRename: () => setRenaming(activeSheetRef.current),
     fail: (cause) => setError(cause instanceof Error ? cause.message : String(cause)),
-    refuse: (code) => setRefusal({ code }),
+    refuse: (code, message) => setRefusal(message === undefined ? { code } : { message }),
     setZoom,
     setProposalsPanelOpen,
     setReplaceOpen: (open) => { if (open) openReplaceDialog(); else setReplaceOpen(false); },
@@ -3372,14 +3382,14 @@ export function XlsxEditorContent({
         >
           {sheetInfo.sheetNames.map((name, i) => {
             const active = i === sheetInfo.activeSheet;
-            return renaming === i && active ? (
+            return !readOnly && renaming === i && active ? (
               <input key={i} data-testid="xlsx-sheet-rename" aria-label={t('editor.renameSheetLabel')}
                 defaultValue={name} maxLength={31} autoFocus onFocus={(event) => event.currentTarget.select()}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' || event.key === 'Escape') {
                     event.preventDefault();
                     event.stopPropagation();
-                    finishRename(event.currentTarget, event.key === 'Enter');
+                    finishRename(event.currentTarget, event.key === 'Enter', true);
                   }
                 }}
                 onBlur={(event) => finishRename(event.currentTarget, true)}

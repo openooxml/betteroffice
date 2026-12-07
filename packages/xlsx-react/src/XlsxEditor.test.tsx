@@ -10,7 +10,7 @@
 
 import { hostProposalWorkbook } from './__fixtures__/hostProposalWorkbook';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } from 'bun:test';
 import JSZip from 'jszip';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -44,15 +44,17 @@ import type {
 import { EditorToolbar } from './components/EditorToolbar';
 import { columnWidthFromPx, rowHeightFromPx } from './components/SheetGrid';
 import { ToolbarCommandButton } from './components/toolbar/ToolbarCommand';
-import { XlsxCommandAdmissionError } from './index';
+import { defineXlsxPlugin, XlsxCommandAdmissionError, type XlsxPluginContext } from './index';
 import {
   XlsxEditor,
   XlsxSaveRefusedError,
+  type XlsxAsyncEditorProps,
   type XlsxEditorApi,
   type XlsxInThreadEditorProps,
 } from './XlsxEditor';
 import { editableWorkbookSessionBackend } from './worker/useEditableSessionWorkbook';
 import { createTestWorkbookSession } from '../../xlsx/src/session/testHelpers';
+import * as workbookLoader from '../../xlsx/src/wasm/loader';
 import { XlsxWorkerEditor } from './worker/XlsxWorkerEditor';
 import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { MOUNTED } from './__fixtures__/mounted';
@@ -2660,19 +2662,23 @@ describe('async XLSX structure commands', () => {
     { name: 'Other' }, { name: 'Trailing', visibility: 'hidden' },
   ] as const;
   const initial = { names: sheets.map((sheet) => sheet.name), active: 'Review', cells: ['Review!B3=100', 'Review!A100=1'] };
+  const twoMountTimeout = 20_000;
 
-  async function mountStructure(file: Uint8Array, worker = false) {
+  async function mountStructure(file: Uint8Array, worker = false, plugins?: XlsxAsyncEditorProps['plugins']) {
     const session = worker ? await createTestWorkbookSession(file, undefined, { includeEditState: true }) : null;
     const open = session && spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
     let api: XlsxAsyncEditorApi | undefined;
     const onReady = (ready: XlsxAsyncEditorApi) => { api = ready; };
     try {
-      const view = render(worker
-        ? <XlsxWorkerEditor backend="peerless" file={file} onReady={onReady} />
-        : <XlsxEditor experimentalWorkerOpen={false} file={file} onReady={onReady} />);
+      const element = (readOnly = false) => worker
+        ? <XlsxWorkerEditor backend="peerless" file={file} onReady={onReady} plugins={plugins} readOnly={readOnly} />
+        : <XlsxEditor experimentalWorkerOpen={false} file={file} onReady={onReady} plugins={plugins} readOnly={readOnly} />;
+      const view = render(element());
       await waitFor(() => expect(api).toBeDefined(), MOUNTED);
       return {
         view: within(view.container),
+        commands: api!.commands,
+        setReadOnly: (readOnly: boolean) => view.rerender(element(readOnly)),
         async execute<K extends XlsxCommandId>(id: K, args: XlsxCommandArgs[K]) {
           let result!: XlsxCommandResult;
           await act(async () => { result = await api!.commands.execute(id, args); });
@@ -2730,7 +2736,7 @@ describe('async XLSX structure commands', () => {
       expect(await editor.snapshot()).toEqual(initial);
       expect(await editor.execute('undo', null)).toMatchObject({ ok: false, failure: { code: 'nothing-to-undo' } });
     }
-  });
+  }, twoMountTimeout);
 
   it.each([
     ['deleteSheet', null, 'last-sheet', [sheets[0], sheets[1]], 'Review'],
@@ -2752,7 +2758,84 @@ describe('async XLSX structure commands', () => {
       expect(await editor.snapshot()).toEqual(before);
       expect(await editor.execute('undo', null)).toMatchObject({ ok: false, failure: { code: 'nothing-to-undo' } });
     }
-  });
+  }, twoMountTimeout);
+
+  it('deletes the sheet active when a command was queued behind a paste', async () => {
+    const file = await hostProposalWorkbook(sheets);
+    for (const worker of [true, false]) {
+      const editor = await mountStructure(file, worker);
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      let release!: (text: string) => void;
+      const pendingText = new Promise<string>((resolve) => { release = resolve; });
+      const readText = mock(() => pendingText);
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText } });
+      try {
+        fireEvent.keyDown(editor.view.getByTestId('xlsx-scroll'), {
+          key: 'v', ...(isMacPlatform() ? { metaKey: true } : { ctrlKey: true }),
+        });
+        expect(readText).toHaveBeenCalled();
+        await act(async () => {
+          const deletion = editor.commands.execute('deleteSheet', null);
+          fireEvent.click(editor.view.getByRole('tab', { name: 'Other' }));
+          release('pasted');
+          expect(await deletion).toEqual({ ok: true, status: 'executed' });
+        });
+        await editor.active('Other');
+        expect(await editor.snapshot()).toEqual({ names: ['Hidden', 'Other', 'Trailing'], active: 'Other', cells: [] });
+      } finally {
+        release('');
+        if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+        else Reflect.deleteProperty(navigator, 'clipboard');
+      }
+    }
+  }, twoMountTimeout);
+
+  it.each([
+    ['insertRows', { position: 'below' }, `A${XLSX_MAX_ROWS}`],
+    ['insertColumns', { position: 'right' }, 'XFD1'],
+  ] as const)('recovers when %s would extend past the worksheet', async (id, args, cell) => {
+    const file = await hostProposalWorkbook(sheets);
+    for (const worker of [true, false]) {
+      const editor = await mountStructure(file, worker);
+      const nameBox = editor.view.getByTestId('xlsx-name-box') as HTMLInputElement;
+      fireEvent.change(nameBox, { target: { value: cell } });
+      fireEvent.keyDown(nameBox, { key: 'Enter' });
+      await waitFor(() => expect(nameBox.value).toBe(cell), MOUNTED);
+      expect(await editor.execute(id, args)).toMatchObject({ ok: false, failure: { code: 'edit-unsupported' } });
+      expect(editor.view.queryByTestId('xlsx-error')).toBeNull();
+      expect(await editor.snapshot()).toEqual(initial);
+      expect(await editor.execute('renameSheet', { name: 'Renamed' })).toEqual({ ok: true, status: 'executed' });
+    }
+  }, twoMountTimeout);
+
+  it.each([
+    ['insertSheet', null, 'Sheet5', 'Other', 'Review'],
+    ['deleteSheet', null, 'Other', 'Other', 'Hidden'],
+    ['moveSheet', { direction: 'right' }, 'Review', 'Other', 'Review'],
+    ['deleteSheet', null, 'Other', null, 'Hidden'],
+  ] as const)('redoes %s (%j), with %s active initially and %s selected after undo', async (id, args, active, switched, restored) => {
+    const file = await hostProposalWorkbook(sheets);
+    for (const worker of [true, false]) {
+      const editor = await mountStructure(file, worker);
+      expect(await editor.execute(id, args)).toEqual({ ok: true, status: 'executed' });
+      await editor.active(active);
+      const expected = await editor.snapshot();
+      expect(await editor.execute('undo', null)).toEqual({ ok: true, status: 'executed' });
+      await editor.active('Review');
+      if (switched) {
+        fireEvent.click(editor.view.getByRole('tab', { name: switched }));
+        await editor.active(switched);
+      }
+      const nameBox = editor.view.getByTestId('xlsx-name-box') as HTMLInputElement;
+      fireEvent.change(nameBox, { target: { value: 'B3' } });
+      fireEvent.keyDown(nameBox, { key: 'Enter' });
+      await waitFor(() => expect(nameBox.value).toBe('B3'), MOUNTED);
+      expect(await editor.execute('redo', null)).toEqual({ ok: true, status: 'executed' });
+      await editor.active(restored);
+      expect(await editor.snapshot()).toEqual({ ...expected, active: restored });
+      expect(nameBox.value).toBe('A1');
+    }
+  }, twoMountTimeout);
 
   it('keeps clipboard and clear commands unavailable in-thread', async () => {
     const editor = await mountStructure(await hostProposalWorkbook(sheets));
@@ -2774,6 +2857,99 @@ describe('async XLSX structure commands', () => {
     expect(await editor.execute('undo', null)).toEqual({ ok: true, status: 'executed' });
     expect(await editor.snapshot()).toEqual(initial);
   });
+
+  it('cancels rename on Escape and commits on blur', async () => {
+    const file = await hostProposalWorkbook(sheets);
+    for (const worker of [true, false]) {
+      const editor = await mountStructure(file, worker);
+      await editor.execute('renameSheet', null);
+      let input = editor.view.getByTestId('xlsx-sheet-rename');
+      fireEvent.change(input, { target: { value: 'Cancelled' } });
+      fireEvent.keyDown(input, { key: 'Escape' });
+      fireEvent.blur(input);
+      await editor.active('Review');
+      expect(await editor.execute('undo', null)).toMatchObject({ ok: false, failure: { code: 'nothing-to-undo' } });
+      await editor.execute('renameSheet', null);
+      input = editor.view.getByTestId('xlsx-sheet-rename');
+      fireEvent.change(input, { target: { value: 'Blurred' } });
+      const formula = editor.view.getByTestId('xlsx-formula-input');
+      act(() => formula.focus());
+      await editor.active('Blurred');
+      if (!worker) {
+        await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+        expect(document.activeElement).toBe(formula);
+      }
+    }
+  }, twoMountTimeout);
+
+  it('clears inline rename on plugin sheet navigation and on becoming read-only', async () => {
+    let context!: XlsxPluginContext<null>;
+    const plugin = defineXlsxPlugin<null>({ id: 'structure-navigation', createState: () => null,
+      onEvent(current, event) { if (event.type === 'load') context = current; } });
+    const editor = await mountStructure(await hostProposalWorkbook(sheets), false, [plugin]);
+    await waitFor(() => expect(context).toBeDefined(), MOUNTED);
+    const navigate = (sheetId: string, blurred?: HTMLElement) => act(async () => {
+      const expectVersion = context.snapshot.version;
+      expect(await context.navigation.selectCells({ sheetId, selection: selectionAt({ row: 0, col: 0 }) }, { expectVersion }))
+        .toEqual({ ok: true });
+      if (blurred) fireEvent.blur(blurred);
+    });
+    await editor.execute('renameSheet', null);
+    const input = editor.view.getByTestId('xlsx-sheet-rename');
+    fireEvent.change(input, { target: { value: 'Draft' } });
+    await navigate('sheet:2', input);
+    await editor.active('Other');
+    await navigate('sheet:0');
+    expect(editor.view.queryByTestId('xlsx-sheet-rename')).toBeNull();
+    await editor.active('Review');
+    await editor.execute('renameSheet', null);
+    editor.setReadOnly(true);
+    expect(editor.view.queryByTestId('xlsx-sheet-rename')).toBeNull();
+    editor.setReadOnly(false);
+    expect(editor.view.queryByTestId('xlsx-sheet-rename')).toBeNull();
+    expect(await editor.snapshot()).toEqual(initial);
+  }, twoMountTimeout);
+
+  it('clears inline rename on an internal hyperlink jump', async () => {
+    const book = openWorkbook(await hostProposalWorkbook(sheets));
+    let file: Uint8Array;
+    try {
+      book.applyOps([{ type: 'setHyperlinks', sheet: 0,
+        hyperlinks: [{ range: { start: LINK_CELL, end: LINK_CELL }, location: 'Other!A1' }] }]);
+      file = book.save();
+    } finally { book.dispose(); }
+    const editor = await mountStructure(file);
+    await editor.execute('renameSheet', null);
+    fireEvent.change(editor.view.getByTestId('xlsx-sheet-rename'), { target: { value: 'Draft' } });
+    fireEvent.click(await editor.view.findByRole('link'));
+    await editor.active('Other');
+    fireEvent.click(editor.view.getByRole('tab', { name: 'Review' }));
+    expect(editor.view.queryByTestId('xlsx-sheet-rename')).toBeNull();
+    await editor.active('Review');
+    expect((await editor.snapshot()).names).toEqual(initial.names);
+  }, twoMountTimeout);
+
+  it('shows the specific engine refusal after inline rename on both routes', async () => {
+    const file = await hostProposalWorkbook(sheets);
+    const open = workbookLoader.openWorkbook;
+    const opening = spyOn(workbookLoader, 'openWorkbook').mockImplementation((...args) => {
+      const handle = open(...args);
+      handle.applyOps = () => { throw new Error('chart reference in xl/charts/chart1.xml cannot be safely rewritten'); };
+      return handle;
+    });
+    try {
+      for (const worker of [true, false]) {
+        const editor = await mountStructure(file, worker);
+        await editor.execute('renameSheet', null);
+        const input = editor.view.getByTestId('xlsx-sheet-rename');
+        fireEvent.change(input, { target: { value: 'Refused' } });
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await waitFor(() => expect(editor.view.getByTestId('xlsx-input-refusal').textContent)
+          .toBe("This edit can't be applied: a chart uses cells it would move. The workbook is unchanged."), MOUNTED);
+        expect(await editor.snapshot()).toEqual(initial);
+      }
+    } finally { opening.mockRestore(); }
+  }, twoMountTimeout);
 });
 
 describe('XlsxEditor commands', () => {
