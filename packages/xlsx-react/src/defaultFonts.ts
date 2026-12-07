@@ -618,6 +618,10 @@ export async function exportFaces(
   const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
   const faces: XlsxFontFace[] = [];
   const unbundled: XlsxPngFont[] = [];
+  const exportFace = (font: XlsxPngFont, face: BundledFontFace, bytes: ArrayBuffer): XlsxFontFace => ({
+    // a face heavier than the request (a Black name's bold last resort face) still serves the requested style.
+    family: font.family, bold: font.bold && face.weight >= 600, italic: font.italic && face.style === 'italic', bytes: new Uint8Array(bytes),
+  });
   const supply = async (font: XlsxPngFont, face: BundledFontFace, load: () => Promise<ArrayBuffer>) => {
     let bytes: ArrayBuffer;
     try { bytes = await load(); }
@@ -632,11 +636,7 @@ export async function exportFaces(
       }
       throw new PngExportError('font-unavailable', `The font "${font.family}" could not load, so the sheet was not exported with a substitute.`);
     }
-    if (bytes.byteLength !== face.byteLength) return;
-    // a face heavier than the request (a Black name's bold last resort face) still serves the requested style.
-    faces.push({
-      family: font.family, bold: font.bold && face.weight >= 600, italic: font.italic && face.style === 'italic', bytes: new Uint8Array(bytes),
-    });
+    if (bytes.byteLength === face.byteLength) faces.push(exportFace(font, face, bytes));
   };
   for (const font of fonts) {
     const face = bundled.resolveMetricCompatFace(font.family, font.bold, font.italic)
@@ -647,17 +647,33 @@ export async function exportFaces(
   }
   // supplied faces replace the engine's own, with their script and glyph fallbacks, for every family on the sheet.
   if (faces.length === 0 || !fontSet) return faces;
+  const wanted = new Map<string, { font: XlsxPngFont; last: BundledFontFace }[]>();
+  const pageDrawn = new Set<string>();
   for (const font of unbundled) {
+    const family = font.family.trim().toLowerCase();
     const last = bundled.resolveLastResortFace(font.family, font.bold, font.italic, 'word');
     const registered = facesOf(fontSet, font.family.trim());
+    // the page draws an exact match of the requested style, or a later face of the last resort face's own, in its place.
+    if (registered.some((face) => !substituteFaces.has(face)
+      && (coversStyle(face, font.bold ? 700 : 400, font.italic ? 'italic' : 'normal') || coversStyle(face, last.weight, last.style)))) {
+      pageDrawn.add(family);
+    }
     const own = registered.some((face) => {
       const substitute = substituteFaces.get(face);
       return substitute?.weight === last.weight && substitute.style === last.style;
     });
-    // the page draws an exact match of the requested style, or a later face of the last resort face's own, in its place.
-    const replaced = registered.some((face) => !substituteFaces.has(face)
-      && (coversStyle(face, font.bold ? 700 : 400, font.italic ? 'italic' : 'normal') || coversStyle(face, last.weight, last.style)));
-    if (own && !replaced) await supply(font, last, source.resolveLastResort(font.family, font.bold, font.italic, 'word'));
+    if (own) wanted.set(family, [...(wanted.get(family) ?? []), { font, last }]);
+  }
+  // a style with no supplied face takes another supplied face of its family (`sheetFace`), so a family gets all or none.
+  for (const [family, styles] of wanted) {
+    if (pageDrawn.has(family)) continue;
+    const supplied = await Promise.all(styles.map(async ({ font, last }) => {
+      try {
+        const bytes = await source.resolveLastResort(font.family, font.bold, font.italic, 'word')();
+        return bytes.byteLength === last.byteLength ? exportFace(font, last, bytes) : undefined;
+      } catch { return undefined; }
+    }));
+    if (supplied.every((face): face is XlsxFontFace => face !== undefined)) faces.push(...supplied);
   }
   return faces;
 }
