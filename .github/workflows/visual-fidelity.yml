@@ -43,11 +43,6 @@ on:
         default: false
         required: false
         type: boolean
-      large_chart:
-        description: Embed the large-set chart. Enable only after the web app has been deployed with the large-set route.
-        default: false
-        required: false
-        type: boolean
       readme_pr:
         description: "Open a pull request with the refreshed README instead of committing to the branch (bot app needs Pull requests: write)"
         default: false
@@ -1935,39 +1930,26 @@ jobs:
         run: bun scripts/office-quality/publish-renders.mjs
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: ${{ (!inputs.private_corpus && !inputs.report_only && inputs.corpus_origin == '' && inputs.samples == '' && inputs.collection == 'office-quality') || (inputs.private_corpus && inputs.publish_readme && !inputs.report_only) }}
+        if: ${{ inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
           sparse-checkout: scripts/office-quality
           persist-credentials: false
 
-      - name: Replace the generated public README block
-        if: ${{ !inputs.private_corpus && !inputs.report_only && inputs.corpus_origin == '' && inputs.samples == '' && inputs.collection == 'office-quality' }}
-        run: node .workflow-tools/scripts/office-quality/readme.mjs --section "$RUNNER_TEMP/fidelity-report/section.md" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --date "${{ needs.prepare.outputs.run-date }}" README.md
-
-      - name: Replace the generated large set README block
+      - name: Replace the generated README benchmark block
         if: ${{ inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}
         env:
           QUALITY_LARGE_SET_SUMMARY: ${{ runner.temp }}/fidelity-report/large-set.json
-          QUALITY_LARGE_CHART: ${{ inputs.large_chart }}
           BENCHMARK_RUN_DATE: ${{ needs.prepare.outputs.run-date }}
-        run: |
-          chart=()
-          if [[ "$QUALITY_LARGE_CHART" == true ]]; then
-            chart+=(--large-chart)
-          fi
-          node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --date "$BENCHMARK_RUN_DATE" "${chart[@]}" README.md
+        run: node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --date "$BENCHMARK_RUN_DATE" README.md
 
       - name: Detect a changed report
         id: changed
-        if: ${{ (!inputs.private_corpus && !inputs.report_only && inputs.corpus_origin == '' && inputs.samples == '' && inputs.collection == 'office-quality') || (inputs.private_corpus && inputs.publish_readme && !inputs.report_only) }}
+        if: ${{ inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}
         run: |
-          git add -- README.md
-          if [ "$QUALITY_PRIVATE" = true ]; then
-            cp "$RUNNER_TEMP/fidelity-report/large-set.json" scripts/office-quality/large-set.json
-            git add -- scripts/office-quality/large-set.json
-          fi
+          cp "$RUNNER_TEMP/fidelity-report/large-set.json" scripts/office-quality/large-set.json
+          git add -- README.md scripts/office-quality/large-set.json
           if git diff --cached --quiet -- README.md scripts/office-quality/large-set.json; then
             echo "value=false" >> "$GITHUB_OUTPUT"
           else
