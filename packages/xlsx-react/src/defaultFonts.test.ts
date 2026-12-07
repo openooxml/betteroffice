@@ -474,6 +474,33 @@ describe.skipIf(engineKind === 'native')('editor PNG fonts', () => {
       expect(drawnWith('Upright')).toEqual({ byteLength: 4, style: 'normal' });
     } finally { painter.dispose(); handle.dispose(); }
   }, 30_000);
+
+  test('an editor PNG draws a family from the page font set while the page draws one of its styles in another face', async () => {
+    const handle = await singleCellWorkbook();
+    browser();
+    const { painted } = canvasText();
+    provider();
+    const offline = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
+    const online = createDefaultFontPainter(decoder(), () => {});
+    try {
+      handle.editCell(0, 0, 0, 'Plain');
+      handle.patchRangeStyle(0, 'A1', { fontFamily: 'Calibri' });
+      handle.editCell(0, 0, 1, 'Regular');
+      handle.patchRangeStyle(0, 'B1', { fontFamily: 'Tahoma' });
+      handle.editCell(0, 0, 2, 'Heavy');
+      handle.patchRangeStyle(0, 'C1', { fontFamily: 'Tahoma', bold: true });
+      await offline.load(display({ family: 'Tahoma' }, { family: 'Tahoma', bold: true }));
+      // the look-alike's bold face, added after the last resort bold face, draws bold Tahoma on screen.
+      await online.load(display({ family: 'Tahoma', bold: true }));
+
+      const api = createInThreadAsyncEditorApi({ handle, commands: createXlsxCommandController().store,
+        flushPendingInput: async () => {} } as unknown as XlsxEditorApi, false, () => {});
+      await expect(api.renderPng({ sheet: 0, range: 'A1:C1' })).resolves.toEqual(new TextEncoder().encode('png'));
+      const font = (text: string) => painted.find((call) => call.text === text)?.font;
+      expect(font('Plain')).toContain('"bo-xlsx-png-');
+      for (const text of ['Heavy', 'Regular']) expect(font(text)).toMatch(/^[^"]*"Tahoma"/);
+    } finally { offline.dispose(); online.dispose(); handle.dispose(); }
+  }, 30_000);
 });
 
 for (const cdn of ['disabled', 'implicit', 'explicit'] as const) {
@@ -1334,6 +1361,28 @@ test('a worker editor PNG export forwards the last resort face the page draws a 
       { family: 'Verdana', bold: false, italic: false, byteLength: fonts.resolveLastResortFace('Verdana', false, false, 'word').byteLength },
     ]);
     expect(decodeFontFace).toHaveBeenCalledTimes(2);
+  } finally { painter.dispose(); }
+});
+
+test('an editor PNG export that cannot load a last resort face leaves its family to the page font set', async () => {
+  browser();
+  const load = mock(async (face: BundledFontFace) => new ArrayBuffer(face.byteLength));
+  provider(load);
+  const painter = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
+  const png = new Uint8Array([1]);
+  const renderPng = mock(async (_target: XlsxPngTarget, _options?: XlsxPngOptions) => png);
+  const renderPngFonts = () => ['Calibri', 'Verdana'].map((family) => ({ family, bold: false, italic: false }));
+  const api = createInThreadAsyncEditorApi({ handle: { renderPng, renderPngFonts }, commands: createXlsxCommandController().store,
+    flushPendingInput: async () => {} } as unknown as XlsxEditorApi, false, () => {});
+  const unreachable = fonts.resolveLastResortFace('Verdana', false, false, 'word');
+  try {
+    await painter.load(display({ family: 'Verdana' }));
+    load.mockImplementation(async (face) => {
+      if (face.file === unreachable.file) throw new Error('offline');
+      return new ArrayBuffer(face.byteLength);
+    });
+    await expect(api.renderPng({ sheet: 0, range: 'A1:B1' })).resolves.toBe(png);
+    expect(renderPng.mock.lastCall?.[1]?.fonts?.map(({ family }) => family)).toEqual(['Calibri']);
   } finally { painter.dispose(); }
 });
 
