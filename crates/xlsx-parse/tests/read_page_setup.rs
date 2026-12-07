@@ -106,11 +106,7 @@ fn saving_a_cell_edit_preserves_print_setup_elements() {
          <sheetData><row r='1'><c r='A1'><v>2</v></c></row></sheetData>\n{}\n</worksheet>",
         elements.join("\n"),
     );
-    parts
-        .iter_mut()
-        .find(|(name, _)| name == path)
-        .unwrap()
-        .1 = worksheet.into_bytes();
+    parts.iter_mut().find(|(name, _)| name == path).unwrap().1 = worksheet.into_bytes();
 
     let parsed = parse_workbook_with_package(&parts).unwrap();
     let setup = parsed.package.source_sheet_page_setup(0).unwrap();
@@ -155,11 +151,7 @@ fn reads_print_setup_with_a_quote_in_a_root_namespace() {
         r#"xmlns:a='x"y&gt;z'><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#,
         "<sheetData/></worksheet>",
     );
-    parts
-        .iter_mut()
-        .find(|(name, _)| name == path)
-        .unwrap()
-        .1 = worksheet.as_bytes().to_vec();
+    parts.iter_mut().find(|(name, _)| name == path).unwrap().1 = worksheet.as_bytes().to_vec();
 
     let parsed = parse_workbook_with_package(&parts).unwrap();
     let setup = parsed.package.source_sheet_page_setup(0).unwrap();
