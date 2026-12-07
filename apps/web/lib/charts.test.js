@@ -168,10 +168,28 @@ describe("chart SVGs", () => {
     }
   });
 
-  const publicSetQualifier = / \(public set\)$|, public set(?=\)$)/;
-  const qualifiedReadme = README.replace(/(<tr><td>Recalc accuracy)(<\/td>.*<\/tr>)/,
-    '$1 (public set)$2\n<tr><td>Recalc time (avg, public set)</td><td align="right">64 ms</td><td align="right">405 ms</td></tr>');
-  const unqualifiedReadme = qualifiedReadme.replace(/<td>(Recalc [^<]+)<\/td>/g, (_, label) => `<td>${label.replace(publicSetQualifier, "")}</td>`);
+  const recalcReadme = (accuracy, time) => README
+    .replace(/^<tr><td>Recalc time .*<\/tr>\n/gm, "")
+    .replace(/<tr><td>Recalc accuracy.*?<\/td>(.*<\/tr>)/,
+      `<tr><td>${accuracy}</td>$1\n<tr><td>${time}</td><td align="right">64 ms</td><td align="right">405 ms</td></tr>`);
+  const unqualifiedReadme = recalcReadme("Recalc accuracy", "Recalc time (avg)");
+  const qualifiedReadme = recalcReadme("Recalc accuracy (public set)", "Recalc time (avg, public set)");
+
+  test("linked recalc commits become plain markers and keep the same SVG bars", () => {
+    const link = `<a href="https://github.com/openooxml/betteroffice/commit/${"abcd1234".repeat(5)}">abcd1234</a>`;
+    const formats = parseFidelity(recalcReadme(`Recalc accuracy (at ${link})`, `Recalc time (avg) (at ${link})`));
+    const xlsx = formats.find(({ format }) => format === "xlsx");
+    expect(xlsx.rows.filter(({ label }) => label.startsWith("Recalc")).map(({ label }) => label)).toEqual([
+      "Recalc accuracy (at abcd1234)", "Recalc time (avg) (at abcd1234)",
+    ]);
+    expect(benchmarksHeadline(formats)).toContain("XLSX Recalc accuracy (at abcd1234)");
+    expect(benchmarksHeadline(formats)).toContain("XLSX Recalc time (avg) (at abcd1234) 64 ms vs 405 ms");
+    const svg = benchmarksChartSvg(formats, "light");
+    expect(svg).toMatch(/>Recalc accuracy <tspan [^>]+>· at abcd1234<\/tspan><\/text>/);
+    expect(svg).toMatch(/>Recalc time <tspan [^>]+>↓<\/tspan> <tspan [^>]+>· at abcd1234<\/tspan><\/text>/);
+    expect(svg.match(/<rect [^>]+>/g)).toEqual(benchmarksChartSvg(parseFidelity(unqualifiedReadme), "light").match(/<rect [^>]+>/g));
+  });
+
   test.each([
     ["README", FORMATS],
     ["public set recalc rows", parseFidelity(qualifiedReadme)],
@@ -184,22 +202,19 @@ describe("chart SVGs", () => {
     expect(error.theirs.share).toBe(1);
     const bench = benchmarksChartSvg(formats, "light");
     const xlsxRows = formats.find(({ format }) => format === "xlsx").rows;
-    const hasPublicSet = (metric) => xlsxRows.some(({ label }) => label.startsWith(metric) && publicSetQualifier.test(label));
+    const marker = (metric) => {
+      const qualifier = xlsxRows.find(({ label }) => label.startsWith(metric))?.label.match(/public set|at [0-9a-f]{8}/)?.[0];
+      return qualifier ? ` <tspan fill="#6b6b6b" font-size="10">· ${qualifier}</tspan>` : "";
+    };
     for (const label of ["Absolute page error", "Render time"]) expect(bench).toContain(`>${label} <tspan fill="#6b6b6b">↓</tspan></text>`);
-    if (hasPublicSet("Recalc time")) {
-      expect(bench).toMatch(/>Recalc time <tspan fill="#6b6b6b">↓<\/tspan> <tspan [^>]+>· public set<\/tspan><\/text>/);
-    } else if (xlsxRows.some(({ label }) => label === "Recalc time (avg)")) {
-      expect(bench).toContain('>Recalc time <tspan fill="#6b6b6b">↓</tspan></text>');
+    if (xlsxRows.some(({ label }) => label.startsWith("Recalc time"))) {
+      expect(bench).toContain(`>Recalc time <tspan fill="#6b6b6b">↓</tspan>${marker("Recalc time")}</text>`);
     } else {
       expect(bench).not.toContain(">Recalc time");
     }
     expect(bench.match(/>↓<\/tspan>/g)).toHaveLength(tableRows(formats).filter((row) => row.better === "lower").length);
     expect(bench).not.toMatch(/>(SSIM|Exact page counts|Recalc accuracy) <tspan [^>]+>↓/);
-    if (hasPublicSet("Recalc accuracy")) {
-      expect(bench).toMatch(/>Recalc accuracy <tspan [^>]+>· public set<\/tspan><\/text>/);
-    } else {
-      expect(bench).toContain(">Recalc accuracy</text>");
-    }
+    expect(bench).toContain(`>Recalc accuracy${marker("Recalc accuracy")}</text>`);
     expect(bench.match(/>↓ lower is better<\/text>/g)).toHaveLength(1);
     expect(bench).not.toContain("italic");
     expect(bench).not.toContain("(lower)");

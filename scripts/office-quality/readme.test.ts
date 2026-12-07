@@ -738,6 +738,21 @@ test.each(['Recalc time (avg, public set)', 'Recalc time (avg) (public set)'])(
   },
 );
 
+test('the README carries forward commit-qualified recalculation rows verbatim when there is no summary', () => {
+  const source = 'abcd1234'.repeat(5);
+  const qualifier = ` (at <a href="https://github.com/openooxml/betteroffice/commit/${source}">abcd1234</a>)`;
+  const accuracy = `  ${row(`Recalc accuracy${qualifier}`, '98.00%', '81.00%')}  `;
+  const timing = `  ${row(`Recalc time (avg)${qualifier}`, '60 ms', '400 ms')}  `;
+  const previous = renderLargeSection(merged(report()), { date: DATE });
+  const readme = shell(previous.replace(/(### XLSX[\s\S]+?)(<tr><td>Parse success)/, `$1${accuracy}\n${timing}\n$2`));
+  const section = renderLargeSection(merged(later()), { date: DATE, readme });
+  const alt = section.match(/ alt="([^"]*)" width="100%">/)?.[1];
+  expect(section).toContain(`${accuracy}\n${timing}\n${row('Parse success', '—', '—')}`);
+  expect(alt).toContain('XLSX Recalc accuracy (at abcd1234) 98.00% vs 81.00%');
+  expect(alt).toContain('XLSX Recalc time (avg) (at abcd1234) 60 ms vs 400 ms');
+  expect(alt).not.toContain('<');
+});
+
 test('the README shows unqualified XLSX recalculation rows from the aggregate and omits the public note and published release', () => {
   const aggregate = merged(fullReport());
   delete aggregate.formats.xlsx.recalc_missing_reference;
@@ -756,6 +771,23 @@ test('the README shows unqualified XLSX recalculation rows from the aggregate an
     expect(section.includes(absent) && absent).toBe(false);
   for (const heading of section.matchAll(/<tr><th.*<\/tr>/g))
     expect(heading[0].match(/<th width="230"/g)).toHaveLength(2);
+});
+
+test.each([
+  ['run commit', commit, '', ''],
+  ['earlier commit', 'abcd1234'.repeat(5),
+    ` (at <a href="https://github.com/openooxml/betteroffice/commit/${'abcd1234'.repeat(5)}">abcd1234</a>)`,
+    ' (at abcd1234)'],
+])('the README labels recalculation results measured at the %s', (_, source_commit, qualifier, plain) => {
+  const aggregate = { ...merged(fullReport()), run_date: DATE };
+  Object.assign(aggregate.formats.xlsx.recalc, { source_commit });
+  const section = renderLargeSection(aggregate);
+  const alt = section.match(/ alt="([^"]*)" width="100%">/)?.[1];
+  expect(section.match(/BetterOffice \(<a href="[^"]+">aaaaaaaa<\/a>\)/g)).toHaveLength(3);
+  expect(section).toContain(row(`Recalc accuracy${qualifier}`, '100.00%', '87.50%'));
+  expect(section).toContain(row(`Recalc time (avg)${qualifier}`, '100 ms', '410 ms'));
+  expect(alt).toContain(`XLSX Recalc accuracy${plain} 100.00% vs 87.50%`);
+  expect(alt).toContain(`XLSX Recalc time (avg)${plain} 100 ms vs 410 ms`);
 });
 
 test('the large set summary rejects document rows, file names, sample IDs and paths', () => {
@@ -852,8 +884,12 @@ test.each(['carried', 'replaced'])('the committed recalculation summary is %s in
     const accuracy = ({ correct, total }: { correct: number; total: number }) =>
       total ? `${(100 * correct / total).toFixed(2)}%` : '—';
     const [betterOffice, libreOffice] = replace ? ['100.00%', '87.50%'] : [accuracy(oldRecalc.commit), accuracy(oldRecalc.libreoffice)];
-    expect(updated).toContain(row('Recalc accuracy', betterOffice, libreOffice));
-    expect(updated).toContain(`XLSX Recalc accuracy ${betterOffice} vs ${libreOffice}`);
+    const source = oldRecalc.source_commit;
+    const short = source.slice(0, 8);
+    const qualifier = replace ? '' : ` (at <a href="https://github.com/openooxml/betteroffice/commit/${source}">${short}</a>)`;
+    const plain = replace ? '' : ` (at ${short})`;
+    expect(updated).toContain(row(`Recalc accuracy${qualifier}`, betterOffice, libreOffice));
+    expect(updated).toContain(`XLSX Recalc accuracy${plain} ${betterOffice} vs ${libreOffice}`);
     expect(updated.includes('Recalc time')).toBe([expected.commit, expected.libreoffice].some(({ mean_ms }) => mean_ms != null));
     expect(updated).not.toContain('Recalc accuracy (public set)');
     expect(updateReadme(updated, renderLargeSection(saved))).toBe(updated);
@@ -1096,6 +1132,7 @@ test('the large set renderers refuse a stored count, round or font label that is
     ['docx', 'timing.channels.commit.successful', STORED_PATH],
     ['docx', 'timing.channels.commit.mean_ms', STORED_PATH],
     ['xlsx', 'timing.rounds', STORED_PATH],
+    ['xlsx', 'recalc.source_commit', STORED_PATH],
     ['xlsx', 'recalc.commit.workbooks', STORED_PATH],
     ['xlsx', 'recalc.commit.correct', STORED_PATH],
     ['xlsx', 'recalc.commit.total', STORED_PATH],
@@ -1440,6 +1477,21 @@ function schemaOneAggregate() {
     },
   };
 }
+
+test('the README qualifies carried recalculation accuracy and uses unqualified timing from the current run', () => {
+  const aggregate = schemaOneAggregate();
+  aggregate.commit = 'b'.repeat(40);
+  const source = 'abcd1234'.repeat(5);
+  Object.assign(aggregate.formats.xlsx.recalc, { source_commit: source });
+  const qualifier = ` (at <a href="https://github.com/openooxml/betteroffice/commit/${source}">abcd1234</a>)`;
+  const section = renderLargeSection(aggregate, { date: DATE });
+  const alt = section.match(/ alt="([^"]*)" width="100%">/)?.[1];
+  expect(section).toContain(row(`Recalc accuracy${qualifier}`, '98.00%', '90.00%'));
+  expect(section).toContain(row('Recalc time (avg)', '58 ms', '405 ms'));
+  expect(alt).toContain('XLSX Recalc accuracy (at abcd1234) 98.00% vs 90.00%');
+  expect(alt).toContain('XLSX Recalc time (avg) 58 ms vs 405 ms');
+  expect(alt).not.toContain('<');
+});
 
 test('the README uses aggregate render and recalculation means when sequential timing is absent', () => {
   const aggregate = schemaOneAggregate();

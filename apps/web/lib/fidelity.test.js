@@ -99,10 +99,12 @@ describe("fidelity charts", () => {
     ]);
   });
 
+  const measuredQualifier = ` (at <a href="https://github.com/openooxml/betteroffice/commit/${"abcd1234".repeat(5)}">abcd1234</a>)`;
   test.each([
     ["unqualified", "Recalc accuracy", "Recalc time (avg)", ""],
     ["qualified", "Recalc accuracy (public set)", "Recalc time (avg, public set)", " · public set"],
     ["qualifier after parentheses", "Recalc accuracy (public set)", "Recalc time (avg) (public set)", " · public set"],
+    ["measured commit", `Recalc accuracy${measuredQualifier}`, `Recalc time (avg)${measuredQualifier}`, " · at abcd1234"],
   ])("puts percentages on a 0 to 1 scale and times on the slower engine (%s)", (_, accuracy, time, source) => {
     const charts = fidelityCharts(
       one("XLSX", [

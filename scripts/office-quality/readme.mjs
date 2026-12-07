@@ -316,10 +316,12 @@ function chart(headline, perf = []) {
   return picture(CHART_URL, alt);
 }
 
-const metricLabel = (label) => label.replace(/ \(public set\)$|, public set(?=\)$)/, '');
+const PUBLIC_SET = / \(public set\)$|, public set(?=\)$)/;
+const metricLabel = (label) => label.replace(PUBLIC_SET, '').replace(/ \(at [0-9a-f]{8}\)$/, '');
 
 function collectChartRows(format, rows, headline, perf) {
-  const find = (label) => rows.find(([name]) => metricLabel(name) === label);
+  const plainRows = rows.map(([name, ...values]) => [name.replace(/<[^>]+>/g, ''), ...values]);
+  const find = (label) => plainRows.find(([name]) => metricLabel(name) === label);
   for (const label of CHART_ROWS) {
     const [name, ours, theirs] = find(label) ?? [];
     if (/^[\d.,/%]+$/.test(ours ?? '') && /^[\d.,/%]+$/.test(theirs ?? ''))
@@ -332,9 +334,10 @@ function collectChartRows(format, rows, headline, perf) {
   }
 }
 
-function recalcRows(engines, calculation, timing) {
-  const rows = [['Recalc accuracy', ...engines.map((engine) => percent(calculation[engine].correct, calculation[engine].total))]];
-  if (timing) rows.push(['Recalc time (avg)', ...engines.map((engine) => ms(timing[engine].mean_ms ?? null))]);
+function recalcRows(engines, calculation, timing, qualifier = '') {
+  const timingQualifier = timing === calculation ? qualifier : '';
+  const rows = [[`Recalc accuracy${qualifier}`, ...engines.map((engine) => percent(calculation[engine].correct, calculation[engine].total))]];
+  if (timing) rows.push([`Recalc time (avg)${timingQualifier}`, ...engines.map((engine) => ms(timing[engine].mean_ms ?? null))]);
   return rows;
 }
 
@@ -535,7 +538,7 @@ function checkAggregate(aggregate) {
     throw new Error(`Invalid formats: expected exactly ${FORMATS.join(', ')}`);
   for (const format of FORMATS) {
     const entry = aggregate.formats[format];
-    const fields = [['samples', 'count'], ['recalc_missing_reference', 'count', true],
+    const fields = [['samples', 'count'], ['recalc_missing_reference', 'count', true], ['recalc.source_commit', 'commit', true],
       ['published_version', 'version'], ['libreoffice_version', 'libreoffice']];
     if (entry.corpus !== undefined) fields.push(['corpus.documents', 'count'], ['corpus.pages', 'count']);
     for (const side of ENGINES)
@@ -665,11 +668,14 @@ function publicRecalc(readme) {
   const visual = blockRange(readme, BEGIN, END);
   const xlsx = visual && readme.slice(...visual).split(/^### /m).find((section) => /^XLSX\r?\n/.test(section));
   const [table = '', afterTable = ''] = xlsx?.split('</table>', 2) ?? [];
-  const lines = table.split(/\r?\n/).map((line) => [line, /^\s*<tr><td>([^<]+)<\/td>/.exec(line)?.[1]]);
+  const lines = table.split(/\r?\n/).map((line) => [line, /^\s*<tr><td>(.*?)<\/td>/.exec(line)?.[1]]);
   const rows = [];
   const preservedRows = new Map();
   for (const metric of ['Recalc accuracy', 'Recalc time (avg)']) {
-    const [line, label] = lines.find(([, label]) => label && label !== metric && metricLabel(label) === metric) ?? [];
+    const [line, label] = lines.find(([, label]) => {
+      const plain = label?.replace(/<[^>]+>/g, '');
+      return plain && plain !== metric && metricLabel(plain) === metric;
+    }) ?? [];
     const cells = line?.match(/<td[^>]*>(.*?)<\/td>/g);
     if (cells?.length !== 3) continue;
     rows.push([label, ...cells.slice(1).map((cell) => cell.replace(/<[^>]+>/g, '').trim())]);
@@ -713,6 +719,10 @@ export function renderLargeSection(aggregate, {
   else if (runUrl !== undefined && (typeof runUrl !== 'string' || !isRunUrl(runUrl)))
     throw new Error('--run-url must be https://github.com/<owner>/<repository>/actions/runs/<run id>');
   const commitLink = link(aggregate.commit.slice(0, 8), `https://github.com/openooxml/betteroffice/commit/${aggregate.commit}`);
+  const recalcCommit = recalc?.source_commit;
+  const recalcQualifier = recalcCommit && recalcCommit !== aggregate.commit
+    ? ` (at ${link(recalcCommit.slice(0, 8), `https://github.com/openooxml/betteroffice/commit/${recalcCommit}`)})`
+    : '';
   const engines = ['commit', 'libreoffice'];
   const carried = recalc ? null : publicRecalc(readme);
   const headline = [];
@@ -734,7 +744,7 @@ export function renderLargeSection(aggregate, {
     );
     if (format === 'xlsx') {
       const timing = entry.timing?.channels ?? (engines.some((engine) => recalc?.[engine].mean_ms != null) ? recalc : undefined);
-      rows.push(...(recalc ? recalcRows(engines, recalc, timing) : carried.rows));
+      rows.push(...(recalc ? recalcRows(engines, recalc, timing, recalcQualifier) : carried.rows));
     } else {
       const renderMs = (engine) => entry.timing ? entry.timing.channels[engine].mean_ms : entry.render_ms?.[engine] ?? null;
       rows.push(['Render time (avg)', ...engines.map((engine) => ms(renderMs(engine)))]);
