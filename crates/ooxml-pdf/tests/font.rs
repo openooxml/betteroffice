@@ -39,6 +39,7 @@ fn latin() -> Vec<u8> {
 fn embedding_permissions() {
     let data = latin();
     let (row, os2, length) = table(&data, b"OS/2");
+    assert!(length >= 96);
     for (flags, expected) in [
         (0x0000u16, Embedding::Subset),
         (0x0004, Embedding::Subset),
@@ -56,10 +57,9 @@ fn embedding_permissions() {
         (0x000e, Embedding::Forbidden),
     ] {
         let mut bytes = data.clone();
-        let mut permissions = vec![0; length];
-        permissions[..2].copy_from_slice(&3u16.to_be_bytes());
-        permissions[8..10].copy_from_slice(&flags.to_be_bytes());
-        bytes[os2..os2 + length].copy_from_slice(&permissions);
+        bytes[row + 12..row + 16].copy_from_slice(&96u32.to_be_bytes());
+        bytes[os2..os2 + 2].copy_from_slice(&3u16.to_be_bytes());
+        bytes[os2 + 8..os2 + 10].copy_from_slice(&flags.to_be_bytes());
         assert_eq!(
             font_embedding(&font(bytes, 0)),
             Ok(expected),
@@ -72,7 +72,9 @@ fn embedding_permissions() {
     assert_eq!(font_embedding(&font(missing, 0)), Ok(Embedding::Subset));
 
     let mut short = data.clone();
-    short[row + 12..row + 16].copy_from_slice(&9u32.to_be_bytes());
+    short[os2..os2 + 2].copy_from_slice(&3u16.to_be_bytes());
+    short[os2 + 8..os2 + 10].fill(0);
+    short[row + 12..row + 16].copy_from_slice(&95u32.to_be_bytes());
     assert_eq!(font_embedding(&font(short, 0)), Ok(Embedding::Forbidden));
 
     let mut bitmap = data;
@@ -96,11 +98,11 @@ fn rejects_malformed_sfnt() {
     assert_eq!(font_embedding(&font(bad_offset, 0)), expected);
 
     let (_, loca, len) = table(&data, b"loca");
-    let mut bad_loca = data;
-    bad_loca[loca..loca + 4].fill(0xff);
-    assert_eq!(font_embedding(&font(bad_loca.clone(), 0)), expected);
-    bad_loca[loca + len - 2..loca + len].fill(0xff);
-    assert_eq!(font_embedding(&font(bad_loca, 0)), expected);
+    for range in [loca..loca + 4, loca + len - 2..loca + len] {
+        let mut bad_loca = data.clone();
+        bad_loca[range].fill(0xff);
+        assert_eq!(font_embedding(&font(bad_loca, 0)), expected);
+    }
 
     let collection = b"ttcf\0\x01\0\0\0\0\0\x01\0\0\0\x10".to_vec();
     assert_eq!(font_embedding(&font(collection, 1)), expected);
@@ -113,4 +115,9 @@ fn cff_is_whole_and_cff2_is_forbidden() {
     assert_eq!(font_embedding(&font(bytes.clone(), 0)), Ok(Embedding::Full));
     bytes[row..row + 4].copy_from_slice(b"CFF2");
     assert_eq!(font_embedding(&font(bytes, 0)), Ok(Embedding::Forbidden));
+
+    let mut glyf = latin();
+    let (row, _, _) = table(&glyf, b"OS/2");
+    glyf[row..row + 4].copy_from_slice(b"CFF2");
+    assert_eq!(font_embedding(&font(glyf, 0)), Ok(Embedding::Forbidden));
 }
