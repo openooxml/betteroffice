@@ -1,4 +1,4 @@
-use xlsx_model::{CellRange, DefinedName, Sheet, SheetId, Workbook};
+use xlsx_model::{Cell, CellRange, CellRef, CellValue, DefinedName, Sheet, SheetId, Workbook};
 use xlsx_parse::{
     PageOrientation, SaveEdits, SheetPageSetup, SheetPrintRanges, parse_page_setup,
     parse_print_ranges, parse_workbook_with_package, serialize_workbook,
@@ -64,7 +64,7 @@ fn reading_page_setup_and_ranges_preserves_the_worksheet_bytes() {
             &parsed.workbook.sheets[0].name,
         ),
         SheetPrintRanges {
-            print_area: vec![CellRange::parse_a1("$A$1:$H$40").unwrap()],
+            print_area: vec![CellRange::parse_a1("A1:H40").unwrap()],
             title_rows: Some((0, 1)),
             title_cols: Some((0, 1)),
         }
@@ -83,4 +83,72 @@ fn reading_page_setup_and_ranges_preserves_the_worksheet_bytes() {
     .unwrap();
     let (_, saved_worksheet) = saved.iter().find(|(name, _)| name == path).unwrap();
     assert_eq!(saved_worksheet.as_ref(), worksheet.as_slice());
+}
+
+#[test]
+fn saving_a_cell_edit_preserves_print_setup_elements() {
+    let mut workbook = Workbook::default();
+    workbook.sheets.push(Sheet::new("Sheet1"));
+    let mut parts = serialize_workbook(&workbook).unwrap();
+    let path = "xl/worksheets/sheet1.xml";
+    let elements = [
+        "<printOptions gridLines='1' headings='0' />",
+        "<pageMargins left='.7' right='.6' top='.5' bottom='.4' header='.3' footer='.2' />",
+        "<pageSetup orientation='landscape' scale='90' />",
+        "<headerFooter><oddHeader>&amp;LMy header</oddHeader></headerFooter>",
+        "<rowBreaks count='1'><brk id='12' man='1' /></rowBreaks>",
+        "<colBreaks count='1'><brk id='4' man='1' /></colBreaks>",
+    ];
+    let worksheet = format!(
+        "<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'>\
+         <sheetData><row r='1'><c r='A1'><v>2</v></c></row></sheetData>\n{}\n</worksheet>",
+        elements.join("\n"),
+    );
+    parts.iter_mut().find(|(name, _)| name == path).unwrap().1 = worksheet.into_bytes();
+
+    let parsed = parse_workbook_with_package(&parts).unwrap();
+    assert!(parsed.package.source_sheet_page_setup(0).is_some());
+    let mut edited = parsed.workbook;
+    edited.sheets[0].set_cell(
+        CellRef::new(0, 0),
+        Cell {
+            value: CellValue::Number { value: 7.0 },
+            ..Cell::default()
+        },
+    );
+    let saved = serialize_workbook_with_package_and_origins_after_edits(
+        &edited,
+        &parsed.package,
+        &[Some(0)],
+        &[parsed.package.source_shared_string_cells(0)],
+        SaveEdits {
+            changed: true,
+            moved_references: false,
+        },
+    )
+    .unwrap();
+    let (_, saved_worksheet) = saved.iter().find(|(name, _)| name == path).unwrap();
+    let saved_xml = std::str::from_utf8(saved_worksheet.as_ref()).unwrap();
+    assert!(saved_xml.contains("<v>7</v>"), "{saved_xml}");
+    for element in elements {
+        assert_eq!(saved_xml.matches(element).count(), 1, "{element}");
+    }
+}
+
+#[test]
+fn reads_print_setup_with_a_quote_in_an_inherited_namespace() {
+    let mut workbook = Workbook::default();
+    workbook.sheets.push(Sheet::new("Sheet1"));
+    let mut parts = serialize_workbook(&workbook).unwrap();
+    let path = "xl/worksheets/sheet1.xml";
+    let worksheet = br#"<worksheet xmlns:a='x"y>z'><sheetPr/><sheetData/>
+        <rowBreaks><a:brk id='99'/><brk id='12'/></rowBreaks></worksheet>"#;
+    parts.iter_mut().find(|(name, _)| name == path).unwrap().1 = worksheet.to_vec();
+
+    let parsed = parse_workbook_with_package(&parts).unwrap();
+    assert_eq!(parsed.package.source_sheet_header_footer(0), Some(None));
+    let setup = parsed.package.source_sheet_page_setup(0).unwrap();
+    assert_eq!(parse_page_setup(worksheet), Some(setup.clone()));
+    assert_eq!(setup.row_breaks.len(), 1);
+    assert_eq!(setup.row_breaks[0].id, 12);
 }

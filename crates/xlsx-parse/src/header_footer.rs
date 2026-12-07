@@ -169,7 +169,7 @@ pub fn parse_header_footer_text(source: &str) -> HeaderFooterText {
     }
 }
 
-pub(crate) fn bool_attribute(attributes: &[XmlAttribute], name: &str, default: bool) -> bool {
+fn bool_attribute(attributes: &[XmlAttribute], name: &str, default: bool) -> bool {
     match attributes
         .iter()
         .find(|attribute| attribute.local_name() == name)
