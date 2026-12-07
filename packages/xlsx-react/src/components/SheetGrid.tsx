@@ -30,8 +30,9 @@ export const HEADER_REORDER_SLOP_PX = 6;
  * a row height in points; the frame is in CSS pixels. The renderer draws a
  * stored width as whole points of a digit rounded at 72 dpi (ECMA-376
  * §18.3.1.13 as Excel for Mac applies it), and a frame names that digit as
- * `grid.columnDigitPt`: 6pt for Calibri 11, the default here. A drag in pixels
- * is written back as the width that draws it.
+ * `grid.columnDigitPt`: 6pt for Calibri 11, the default here. A dragged width
+ * draws back rounded to a whole point: 272px (204pt) stays 272px, 243px
+ * (182.25pt) draws 182pt.
  */
 const DEFAULT_DIGIT_PT = 6;
 /** Excel's limits, converted to the pixels a drag is measured in. */

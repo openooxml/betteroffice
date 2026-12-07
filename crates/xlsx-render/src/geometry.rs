@@ -61,7 +61,9 @@ const MAX_ROW_HEIGHT_PT: f64 = 409.5;
 const DEFAULT_BASE_COL_WIDTH: f64 = 8.0;
 /// point size assumed for a cell whose style names none.
 const DEFAULT_FONT_SIZE_PT: f64 = 11.0;
-/// max-digit-width of the default font (calibri 11) in pixels at 96dpi.
+/// calibri 11's widest digit in whole pixels at 96dpi. the renderer does not
+/// count widths in it: it counts the normal font's whole-point digit, see
+/// [`ColumnScale`].
 pub const MAX_DIGIT_WIDTH_PX: f64 = 7.0;
 /// css/screen pixels per point at 96dpi (96/72).
 pub const PX_PER_PT: f64 = 96.0 / 72.0;
