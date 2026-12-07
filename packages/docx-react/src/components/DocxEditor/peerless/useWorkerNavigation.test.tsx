@@ -80,6 +80,64 @@ test('zoom updates the page indicator without requiring a scroll event', async (
   } finally { cleanup(); box.mockRestore(); controller.dispose(); viewStore.dispose(); }
 });
 
+test('worker scrollToPage waits for geometry, supersedes earlier requests, and cancels on source replacement', async () => {
+  const identity = { session: 'pages', incarnation: 1, epoch: 1 };
+  let epoch = 0;
+  const geometry = (count: number, provisional = true): PeerlessFrameGeometry => ({
+    identity, frameEpoch: ++epoch, layoutRevision: epoch, coversThroughSeq: 0, layoutProvisional: provisional,
+    caret: null, selectionRects: [], pages: Array.from({ length: count }, (_, pageIndex) => ({
+      page: { pageId: String(pageIndex + 1), pageIndex }, bounds: { x: 0, y: pageIndex * 124, width: 200, height: 100 },
+      transform: [1, 0, 0, 1, 0, 0],
+    })),
+  });
+  const viewStore = createPeerlessViewStore({ identity, version: 0, throughSeq: 0, presentedThroughSeq: 0,
+    workerSelection: null, anchors: null, editState: undefined, geometry: geometry(1) });
+  const binding = { viewStore, admission: {} } as PeerlessEditSessionBinding;
+  const options = { zoom: 1, focus() {}, read: async () => ({} as never) };
+  const controller = createPeerlessShellController(options);
+  controller.attach(binding);
+  function Harness({ source }: { source: object }) {
+    const scroller = useRef<HTMLDivElement>(null);
+    const host = useRef<HTMLDivElement>(null);
+    const navigation = useWorkerNavigation(controller, () => binding, scroller, host, 1, {}, source);
+    controller.update({ ...options, scrollToPage: navigation.scrollToPage });
+    return <div ref={scroller} data-testid="scroll"><div ref={host} /></div>;
+  }
+  const layOut = (count: number, provisional?: boolean) => act(async () => {
+    viewStore.installFrameGeometry(geometry(count, provisional));
+    await new Promise<void>((done) => requestAnimationFrame(() => done()));
+  });
+  try {
+    const view = render(<Harness source={{}} />);
+    const element = view.getByTestId('scroll');
+    controller.ref.scrollToPage(2);
+    expect(element.scrollTop).toBe(0);
+    await layOut(2);
+    expect(element.scrollTop).toBe(124);
+
+    element.scrollTop = 0;
+    controller.ref.scrollToPage(3);
+    controller.ref.scrollToPage(4);
+    await layOut(3);
+    expect(element.scrollTop).toBe(0);
+    await layOut(4);
+    expect(element.scrollTop).toBe(372);
+
+    element.scrollTop = 0;
+    controller.ref.scrollToPage(5);
+    view.rerender(<Harness source={{}} />);
+    await layOut(5);
+    expect(element.scrollTop).toBe(0);
+    controller.ref.scrollToPage(1.5);
+    expect(element.scrollTop).toBe(0);
+
+    controller.ref.scrollToPage(7);
+    await layOut(6, false);
+    await layOut(7, false);
+    expect(element.scrollTop).toBe(0);
+  } finally { cleanup(); controller.dispose(); viewStore.dispose(); }
+});
+
 for (const event of ['window resize', 'width change', 'height change', 'plain scroll'] as const) {
   test(`${event} refreshes the page indicator and only plain scrolling reveals it`, () => {
     const identity = { session: 'pages', incarnation: 1, epoch: 1 };
