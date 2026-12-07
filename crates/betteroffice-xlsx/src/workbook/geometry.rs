@@ -250,16 +250,18 @@ impl Workbook {
             .map(|(geometry, _)| geometry)
     }
 
-    /// The screen grid shown from A1, every track at its size: the cached grid
-    /// unless a saved view puts tracks before its frozen band.
-    pub(super) fn whole_grid(&self, sheet: SheetId) -> Result<Arc<GridGeometry>> {
+    /// The screen grid shown from A1, every track at its size, and the cell its
+    /// frozen band starts at: the cached grid and A1 unless a saved view puts
+    /// tracks before the band.
+    pub(super) fn whole_grid(&self, sheet: SheetId) -> Result<(Arc<GridGeometry>, CellRef)> {
         let geometry = self.sheet_geometry(sheet)?;
         let sheet_ref = self.sheet(sheet)?;
         let (rows, cols) = geometry.frozen_bands(sheet_ref);
         if rows.start > 0 || cols.start > 0 {
-            return Ok(Arc::new(GridGeometry::from_first_cell(sheet_ref, &self.model.styles)));
+            let whole = GridGeometry::from_first_cell(sheet_ref, &self.model.styles);
+            return Ok((Arc::new(whole), CellRef::new(rows.start, cols.start)));
         }
-        Ok(geometry)
+        Ok((geometry, CellRef::new(0, 0)))
     }
 
     pub(super) fn sheet_geometry_with_generation(

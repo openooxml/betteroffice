@@ -4065,13 +4065,29 @@ impl Workbook {
             .iter()
             .find(|chart| chart.frame_id() == frame)
             .ok_or_else(|| chart_frame_not_found(frame))?;
-        let geometry = self.whole_grid(sheet)?;
-        let to = moved_chart_anchor(chart.anchor, &geometry, f64::from(dx), f64::from(dy))
-            .ok_or_else(|| {
-                Error::InvalidOperation(format!(
-                    "chart {frame} is pinned to the sheet and cannot be moved"
-                ))
-            })?;
+        let (geometry, band) = self.whole_grid(sheet)?;
+        // a chart at or past the screen's frozen band stops at its start: the
+        // screen shows nothing before it.
+        let held = |edge: f64, start: f32, delta: f32| {
+            let (start, delta) = (f64::from(start), f64::from(delta));
+            if edge >= start {
+                delta.max(start - edge)
+            } else {
+                delta
+            }
+        };
+        let (dx, dy) = match resolve_chart_anchor(chart.anchor, &geometry, 0, 0) {
+            Ok(resolved) => (
+                held(resolved.rect.x, geometry.col_x(band.col), dx),
+                held(resolved.rect.y, geometry.row_y(band.row), dy),
+            ),
+            Err(_) => (f64::from(dx), f64::from(dy)),
+        };
+        let to = moved_chart_anchor(chart.anchor, &geometry, dx, dy).ok_or_else(|| {
+            Error::InvalidOperation(format!(
+                "chart {frame} is pinned to the sheet and cannot be moved"
+            ))
+        })?;
         let ops = self.repinned_frame_ops(frame, to, protection)?;
         self.apply_carried_ops(ops, options)
     }
@@ -4152,7 +4168,7 @@ impl Workbook {
             .iter()
             .find(|chart| chart.frame_id() == frame)
             .ok_or_else(|| chart_frame_not_found(frame))?;
-        let geometry = self.whole_grid(sheet)?;
+        let (geometry, band) = self.whole_grid(sheet)?;
         let to = resized_chart_anchor(chart.anchor, &geometry, edges).ok_or_else(|| {
             let message = match chart.anchor {
                 ChartAnchor::Absolute { .. } => {
@@ -4167,6 +4183,7 @@ impl Workbook {
             };
             Error::InvalidOperation(message)
         })?;
+        let to = held_at_band(chart.anchor, to, band);
         let ops = self.repinned_frame_ops(frame, to, protection)?;
         self.apply_carried_ops(ops, options)
     }
@@ -4349,7 +4366,7 @@ impl Workbook {
         if let Some(range) = options.range {
             validate_range(range)?;
         }
-        let geometry = self.whole_grid(sheet)?;
+        let (geometry, _) = self.whole_grid(sheet)?;
         let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options)?;
         let owner = sheet_ref.name.clone();
         let display_list = build_display_list_with_geometry_and_formats(
@@ -7195,6 +7212,28 @@ fn validate_anchor_change(authored: ChartAnchor, moved: ChartAnchor, frame: &str
             "chart {frame} cannot change its anchor kind"
         ))),
     }
+}
+
+/// `resized`, the anchor a resize gives `authored`, with its top and left markers
+/// held at `band`, the screen's frozen band start, when `authored` starts at or
+/// past it: the screen shows nothing before the band.
+fn held_at_band(authored: ChartAnchor, resized: ChartAnchor, band: CellRef) -> ChartAnchor {
+    let ChartAnchor::TwoCell { from: start, .. } = authored else {
+        return resized;
+    };
+    let ChartAnchor::TwoCell { mut from, to, edit_as } = resized else {
+        return resized;
+    };
+    let hold = |was: u32, (at, offset): (u32, i64), band: u32| {
+        if was >= band && at < band {
+            (band, 0)
+        } else {
+            (at, offset)
+        }
+    };
+    (from.row, from.row_off) = hold(start.row, (from.row, from.row_off), band.row);
+    (from.col, from.col_off) = hold(start.col, (from.col, from.col_off), band.col);
+    ChartAnchor::TwoCell { from, to, edit_as }
 }
 
 /// Both corners of an anchor must land on the grid; an off-grid one would be
