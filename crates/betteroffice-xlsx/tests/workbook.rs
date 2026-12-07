@@ -11194,6 +11194,64 @@ fn resizing_a_chart_before_a_frozen_band_moves_its_edge_by_the_pixels_dragged() 
     assert_eq!(chart_rows(&workbook), (4, 0, 19, 47_625));
 }
 
+/// [`chart_before_a_frozen_band`] with the chart on rows 23 to 28, past the
+/// band: whole-grid y 440 to 540, where the band starts at 400. Also the
+/// chart's frame.
+fn chart_past_a_frozen_band() -> (Workbook, String) {
+    let mut workbook = chart_before_a_frozen_band();
+    let ChartAnchor::TwoCell { from, to, edit_as } = workbook.model().sheets[0].charts[0].anchor
+    else {
+        panic!("two-cell anchor");
+    };
+    let past = ChartAnchor::TwoCell {
+        from: AnchorCell {
+            row: 22,
+            row_off: 0,
+            ..from
+        },
+        to: AnchorCell {
+            row: 27,
+            row_off: 0,
+            ..to
+        },
+        edit_as,
+    };
+    let repin = chart_repin_op(&workbook, past);
+    workbook
+        .apply_ops(vec![repin], CalculationOptions::default())
+        .unwrap();
+    let frame = workbook.model().sheets[0].charts[0].frame_id();
+    (workbook, frame)
+}
+
+#[test]
+fn a_chart_past_a_frozen_band_moved_upward_stops_at_the_band() {
+    let (mut workbook, frame) = chart_past_a_frozen_band();
+    workbook
+        .move_chart(
+            SheetId(0),
+            &frame,
+            0.0,
+            -140.0,
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(chart_rows(&workbook), (20, 0, 25, 0));
+}
+
+#[test]
+fn a_chart_past_a_frozen_band_resized_upward_stops_at_the_band() {
+    let (mut workbook, frame) = chart_past_a_frozen_band();
+    let edges = ChartResize {
+        top: -60.0,
+        ..ChartResize::default()
+    };
+    workbook
+        .resize_chart(SheetId(0), &frame, edges, CalculationOptions::default())
+        .unwrap();
+    assert_eq!(chart_rows(&workbook), (20, 0, 27, 0));
+}
+
 /// A resize reaches a live peer as the anchor its author wrote: both sides end
 /// on one anchor whose untouched `from` marker still sits on the hidden column.
 #[test]
