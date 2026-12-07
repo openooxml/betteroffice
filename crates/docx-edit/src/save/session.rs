@@ -440,15 +440,13 @@ impl EditingDoc {
         else {
             return Ok(None);
         };
-        let explicit_ids = !options.revision_ids.is_empty();
         if !prepared.session_revision_placeholders.is_empty() {
             let parts = ooxml_opc::unzip_parts(&source.bytes()).map_err(SessionSaveError::Write)?;
-            let previous = (!explicit_ids).then_some(&saved_ids);
-            let revision_ids = prepared.assign_revision_ids(&parts, previous)?;
+            let revision_ids = prepared.assign_revision_ids(&parts, Some(&saved_ids))?;
             saved_ids.extend(revision_ids);
         }
         let mut saved = self.saved_revision_ids.lock().unwrap();
-        if !explicit_ids && self.version() == version {
+        if self.version() == version {
             *saved = Some((version, saved_ids));
         }
         Ok(Some(prepared))

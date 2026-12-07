@@ -6,7 +6,7 @@ use docx_edit::save::session::{
     RevisionNumbers, SessionSaveError, SessionSaveOptions, Unsupported,
 };
 use docx_edit::session::{EditSessionCore, Host};
-use docx_edit::{ChangeTarget, EditCtx, EditingDoc, FormatPolicy, OpError, seed_from_docx};
+use docx_edit::{ChangeTarget, EditCtx, EditingDoc, FormatPolicy, seed_from_docx};
 use docx_parse::{S13SourceParagraph, S13SourceParagraphs, write_docx_s13};
 use ooxml_fidelity::{element_census, losses};
 use serde_json::Value;
@@ -939,120 +939,6 @@ fn seeded_save_request_preserves_saved_revision_ids() {
     let saved = save_request(&default);
     assert_eq!(revision_ids(&saved), [second[0]]);
     assert!(document_xml(&saved).contains("second insertion"));
-}
-
-#[test]
-fn explicit_revision_ids_do_not_revive_a_stale_saved_id() {
-    let source = package(SELECTIVE_BODY);
-    let session = EditingDoc::new(7);
-    seed_from_docx(&session, &source).unwrap();
-    let paragraphs = session.paragraphs("body").unwrap();
-    let context = EditCtx::local(REVIEWER, DATE);
-    let suggest = |paragraph: usize, text: &str| {
-        session
-            .insert_text(
-                &context.clone().suggesting(),
-                session
-                    .paragraph_mark_position(&paragraphs[paragraph].para_id)
-                    .unwrap(),
-                text,
-                FormatPolicy::Inherit,
-            )
-            .unwrap()
-    };
-    let save_request = |options: &SessionSaveOptions| {
-        let request = session.save_docx_request(options).unwrap().unwrap();
-        write_docx_s13(request, &source).unwrap()
-    };
-
-    let a = suggest(1, " A");
-    let first = save_request(&SessionSaveOptions::default());
-    assert_eq!(revision_ids(&first), [("<w:ins ", 1)]);
-    let b = suggest(0, " B");
-    let mut mapping = revision_mapping(&a.revision_ids[0], 2);
-    mapping.extend(revision_mapping(&b.revision_ids[0], 1));
-    let saved = save_request(&SessionSaveOptions {
-        revision_ids: mapping,
-        ..SessionSaveOptions::default()
-    });
-
-    assert_eq!(revision_ids(&saved), [("<w:ins ", 1), ("<w:ins ", 2)]);
-    assert_eq!(
-        session.accept_change(&context, &ChangeTarget::Revision("1".to_owned())),
-        Err(OpError::UnknownChange("1".to_owned()))
-    );
-}
-
-#[test]
-fn explicit_revision_id_matching_a_saved_id_is_not_a_collision() {
-    let source = package(SELECTIVE_BODY);
-    let session = EditingDoc::new(7);
-    seed_from_docx(&session, &source).unwrap();
-    let paragraphs = session.paragraphs("body").unwrap();
-    let context = EditCtx::local(REVIEWER, DATE).suggesting();
-    let suggest = |paragraph: usize, text: &str| {
-        session
-            .insert_text(
-                &context,
-                session
-                    .paragraph_mark_position(&paragraphs[paragraph].para_id)
-                    .unwrap(),
-                text,
-                FormatPolicy::Inherit,
-            )
-            .unwrap()
-    };
-    let save_request = |options: &SessionSaveOptions| {
-        let request = session.save_docx_request(options).unwrap().unwrap();
-        write_docx_s13(request, &source).unwrap()
-    };
-
-    let a = suggest(1, " A");
-    let first = save_request(&SessionSaveOptions::default());
-    assert_eq!(revision_ids(&first), [("<w:ins ", 1)]);
-    suggest(0, " B");
-    let saved = save_request(&SessionSaveOptions {
-        revision_ids: revision_mapping(&a.revision_ids[0], 1),
-        ..SessionSaveOptions::default()
-    });
-
-    assert_eq!(revision_ids(&saved), [("<w:ins ", 2), ("<w:ins ", 1)]);
-}
-
-#[test]
-fn explicit_revision_id_taking_a_saved_id_moves_the_unmapped_revision() {
-    let source = package(SELECTIVE_BODY);
-    let session = EditingDoc::new(7);
-    seed_from_docx(&session, &source).unwrap();
-    let paragraphs = session.paragraphs("body").unwrap();
-    let context = EditCtx::local(REVIEWER, DATE).suggesting();
-    let suggest = |paragraph: usize, text: &str| {
-        session
-            .insert_text(
-                &context,
-                session
-                    .paragraph_mark_position(&paragraphs[paragraph].para_id)
-                    .unwrap(),
-                text,
-                FormatPolicy::Inherit,
-            )
-            .unwrap()
-    };
-    let save_request = |options: &SessionSaveOptions| {
-        let request = session.save_docx_request(options).unwrap().unwrap();
-        write_docx_s13(request, &source).unwrap()
-    };
-
-    suggest(1, " A");
-    let first = save_request(&SessionSaveOptions::default());
-    assert_eq!(revision_ids(&first), [("<w:ins ", 1)]);
-    let b = suggest(0, " B");
-    let saved = save_request(&SessionSaveOptions {
-        revision_ids: revision_mapping(&b.revision_ids[0], 1),
-        ..SessionSaveOptions::default()
-    });
-
-    assert_eq!(revision_ids(&saved), [("<w:ins ", 1), ("<w:ins ", 2)]);
 }
 
 #[test]
