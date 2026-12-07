@@ -6,7 +6,7 @@ license.workspace = true
 homepage.workspace = true
 repository.workspace = true
 publish = false
-description = "Runs open, edit and save of every native facade where no JavaScript host exists."
+description = "Tests opening, editing and saving DOCX, PPTX and XLSX on bare WebAssembly."
 
 [lib]
 doc = false

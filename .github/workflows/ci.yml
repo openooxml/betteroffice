@@ -600,19 +600,26 @@ jobs:
       - name: Read the locked wasm-bindgen version
         id: wasm-bindgen
         if: steps.ws.outputs.present == 'true'
-        run: echo "version=$(cargo pkgid wasm-bindgen | sed 's/.*@//')" >> "$GITHUB_OUTPUT"
+        run: |
+          package_id=$(cargo pkgid --locked wasm-bindgen)
+          version=${package_id##*@}
+          if ! test -n "$version" || [[ "$version" == "$package_id" || "$package_id" == *$'\n'* ]]; then
+            echo '::error::Expected one locked wasm-bindgen version'
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2
         if: steps.ws.outputs.present == 'true'
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.ws.outputs.present == 'true'
         with:
           node-version: "24"
 
-      # Runs, not only compiles, open, edit and save on a target with no clock and no JavaScript in the code under test.
+      # Node runs DOCX, PPTX and XLSX facade tests without their JS binding features.
       - name: Test JavaScript-free WebAssembly
         if: steps.ws.outputs.present == 'true'
         env:

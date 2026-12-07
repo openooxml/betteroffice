@@ -47,9 +47,9 @@ pub use docx_edit::{
     ChangeTarget, DocumentVersion, EditApplication, EditCtx, EditError, EditFailure,
     EditFailureCode, EditFailureReason, EditGuard, EditHistory, EditOperation, EditOrigin,
     EditPreview, EditReceipt, EditRefusal, EditRequest, EditSource, EditStep, EditSuggestion,
-    EditTarget, EditValidation, EditingDoc, FormatPolicy, Loc, LocRange, OpError, OpenEntropy,
-    ParagraphInput, ParagraphTarget, Receipt, SearchScope, StoryRange, SuggestCtx, TargetEdge,
-    TextPosition, TextRange, TextRun, TextSearchError, TextSearchMatch, TextTarget, TextView,
+    EditTarget, EditValidation, EditingDoc, FormatPolicy, Loc, LocRange, OpError, ParagraphInput,
+    ParagraphTarget, Receipt, SearchScope, StoryRange, SuggestCtx, TargetEdge, TextPosition,
+    TextRange, TextRun, TextSearchError, TextSearchMatch, TextTarget, TextView,
 };
 pub use docx_layout::display_list::{DisplayList, DisplayPage, HfParts, Primitive};
 pub use docx_layout::types::{Input as LayoutInput, Layout, LayoutOptions, MeasuredBlock, Page};

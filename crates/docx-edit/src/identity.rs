@@ -62,14 +62,17 @@ pub(crate) const SOURCE_PARAGRAPH_IDS: &str = "sourceParagraphIds";
 pub(crate) const SESSION: &str = "session";
 pub(crate) const GENERATION: &str = "generation";
 
-/// A new opening generation: 128 bits, unique per call.
-fn fresh_generation() -> String {
-    let [high, low] = entropy();
+fn fresh_generation(document: &EditingDoc) -> String {
+    let [high, low] = draw_entropy(Some(document));
     format!("{high:016x}{low:016x}")
 }
 
-#[cfg(all(feature = "wasm", target_arch = "wasm32"))]
 pub(crate) fn entropy() -> [u64; 2] {
+    draw_entropy(None)
+}
+
+#[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+fn draw_entropy(_document: Option<&EditingDoc>) -> [u64; 2] {
     platform_random().unwrap_or_else(|| [fallback_draw(), fallback_draw()])
 }
 
@@ -106,25 +109,49 @@ pub(crate) fn platform_random<const N: usize>() -> Option<[u64; N]> {
     }))
 }
 
-/// Without the `wasm` feature `wasm32-unknown-unknown` has no clock or random source: a
-/// process-wide counter, unique per call but neither random nor secret. Hosts that need
-/// reproducible or distinct sessions pass a seed to [`EditingDoc::open_with`].
 #[cfg(all(
     target_family = "wasm",
     target_os = "unknown",
     not(all(feature = "wasm", target_arch = "wasm32"))
 ))]
-pub(crate) fn entropy() -> [u64; 2] {
+fn draw_entropy(document: Option<&EditingDoc>) -> [u64; 2] {
     static DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let draw = DRAWS.fetch_add(1, Ordering::Relaxed);
-    [0u64, 1].map(|lane| crate::batch::splitmix64(crate::batch::splitmix64(draw) ^ lane))
+    let counter = DRAWS.fetch_add(1, Ordering::Relaxed);
+    let bytes_hash = document.map_or(0, EditingDoc::opening_package_hash);
+    bare_wasm_entropy(counter, bytes_hash)
+}
+
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        not(all(feature = "wasm", target_arch = "wasm32"))
+    )
+))]
+fn bare_wasm_entropy(counter: u64, bytes_hash: u64) -> [u64; 2] {
+    use crate::batch::splitmix64;
+    let draw = splitmix64(counter);
+    [splitmix64(draw), splitmix64(draw ^ 1 ^ bytes_hash)]
+}
+
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        not(all(feature = "wasm", target_arch = "wasm32"))
+    )
+))]
+fn digest_prefix(digest: &str) -> u64 {
+    u64::from_str_radix(&digest[..16], 16).expect("package digest is SHA-256")
 }
 
 #[cfg(not(any(
     all(feature = "wasm", target_arch = "wasm32"),
     all(target_family = "wasm", target_os = "unknown")
 )))]
-pub(crate) fn entropy() -> [u64; 2] {
+fn draw_entropy(_document: Option<&EditingDoc>) -> [u64; 2] {
     use std::hash::{BuildHasher, Hasher};
     static OPENINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let opening = OPENINGS.fetch_add(1, Ordering::Relaxed);
@@ -3252,20 +3279,37 @@ impl EditingDoc {
 
     /// Starts a new opening of this document: writes its generation into
     /// replicated state, identical on every replica that syncs it, so session
-    /// anchors from any other opening never resolve here, even one seeded
-    /// alike by the same client. Every path that establishes a document
+    /// anchors are scoped to that opening. Every path that establishes a document
     /// session calls it; `generation` fixes the value, as a deterministic
     /// shared seed needs, and is otherwise freshly minted. System-origin and
     /// outside undo.
+    ///
+    /// On bare Wasm, identical packages opened in fresh instances can share session IDs and version tokens.
     pub fn begin_opening(&self, generation: Option<&str>) {
         self.clear_edit_provenance();
         self.save_story_states.lock().unwrap().clear();
         self.projection.lock().unwrap().reset_opening();
-        let generation = generation.map_or_else(fresh_generation, str::to_owned);
+        let generation = generation.map_or_else(|| fresh_generation(self), str::to_owned);
         let mut txn = self.transact_for(&EditCtx::system(""));
         txn.get_map(SESSION)
             .expect("session root is declared by EditingDoc::new")
             .insert(&mut txn, GENERATION, generation);
+    }
+
+    #[cfg(all(
+        target_family = "wasm",
+        target_os = "unknown",
+        not(all(feature = "wasm", target_arch = "wasm32"))
+    ))]
+    pub(crate) fn opening_package_hash(&self) -> u64 {
+        match self.source.lock().unwrap().as_ref() {
+            Some(SourcePackage::Ready(index)) => digest_prefix(index.package_digest()),
+            Some(SourcePackage::Pending(bytes, digest)) => digest.as_deref().map_or_else(
+                || digest_prefix(&crate::seed::package_digest(bytes)),
+                digest_prefix,
+            ),
+            None => 0,
+        }
     }
 
     /// Whether an opening has written this document's generation.
@@ -9114,6 +9158,15 @@ mod tests {
         assert_eq!(identity.origin, ParagraphOrigin::Authored);
         assert_eq!(identity.id_origin, Some(ParagraphIdOrigin::Authored));
         assert!(identity.ooxml_para_id.is_some());
+    }
+
+    #[test]
+    fn bare_wasm_entropy_distinguishes_documents_at_the_same_counter() {
+        let entropy = |text| {
+            let bytes = save_seed_package(&format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"));
+            bare_wasm_entropy(0, digest_prefix(&crate::seed::package_digest(&bytes)))
+        };
+        assert_ne!(entropy("Hello"), entropy("Sorry"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 ---
-'@betteroffice/rust-crates': minor
+'@betteroffice/rust-crates': patch
 ---
 
-Fixes `EditingDoc` panicking on `wasm32-unknown-unknown` without the `wasm` feature. Adds `EditingDoc::open_with` and `OpenEntropy::Seeded`, so one seed gives the same session on every target.
+Fixes `EditingDoc` panicking when opening DOCX on `wasm32-unknown-unknown` without the `wasm` feature. Ambient openings use the package digest to distinguish session IDs and version tokens for different documents across fresh instances.

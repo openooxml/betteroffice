@@ -123,11 +123,6 @@ pub(crate) fn mint_nonce(client_id: u64, entropy: u64) -> u64 {
     )
 }
 
-/// The version nonce of a session opened from `seed`: the same for every opening of that seed.
-pub(crate) fn seeded_nonce(client_id: u64, seed: u128) -> u64 {
-    splitmix64(splitmix64(client_id) ^ splitmix64(seed as u64) ^ splitmix64((seed >> 64) as u64))
-}
-
 /// Numbered-style paragraph inserts require a non-Agent source.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
