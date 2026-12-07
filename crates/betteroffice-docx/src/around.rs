@@ -1,7 +1,7 @@
 //! Where an anchor lies on the pages, and a crop of a page around it.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::mem::{Discriminant, discriminant};
 use std::ops::Range;
 use std::rc::Rc;
@@ -12,7 +12,7 @@ use docx_edit::structured::{
     Anchor, DocxLayoutMap, FragmentSlice, OccurrenceRegion, PageExportOptions, PageFragment,
     RevisionView, StoryOccurrence, StorySelection,
 };
-use docx_edit::{EditFailureCode, EditTextView, ReadParagraphsRequest, SegmentContent, TextRange};
+use docx_edit::{EditTextView, SegmentContent, TextRange};
 use docx_layout::display_list::{DisplayList, DisplayPage, DocAttrs, Primitive};
 use docx_layout::footnotes::SectionNoteNumbering;
 use docx_layout::hit::{RangeRectIndex, caret_rect, note_primitives};
@@ -196,8 +196,7 @@ impl Document {
         })
     }
 
-    /// Lays the document out the way [`Document::render_png`] does, finds `anchor` among the page
-    /// fragments, and, when `with_lists`, builds the display list of each page it lies on.
+    /// Locates `anchor` in the display lists used by [`Document::render_png`].
     fn through_engine<R>(
         &self,
         anchor: &Anchor,
@@ -255,31 +254,24 @@ impl Document {
                     &package,
                     FontPolicy::default(),
                     |request, chains| {
-                        let display = if with_lists || matches!(anchor, Anchor::Range(_)) {
-                            let output = engine
-                                .layout_document_with_regions_json(request)
-                                .map_err(render_error)?;
-                            let mut output: serde_json::Value =
-                                docx_parse::json::reparse_scanned_model(&output, depth).map_err(
-                                    |error| match error {
-                                        docx_parse::ParseError::Canonical(message) => {
-                                            Error::Render(message)
-                                        }
-                                        error => error.into(),
-                                    },
-                                )?;
-                            output["fontChains"] = serde_json::json!(chains);
-                            Some(Rc::new(
-                                docx_layout::build_display_list_from_layout(output)
-                                    .map_err(Error::Render)?,
-                            ))
-                        } else {
-                            engine
-                                .layout_document_with_regions_retained(request)
-                                .map_err(render_error)?;
-                            None
-                        };
-                        find(&engine, chains, request, anchor, with_lists, display)
+                        let output = engine
+                            .layout_document_with_regions_json(request)
+                            .map_err(render_error)?;
+                        let mut output: serde_json::Value =
+                            docx_parse::json::reparse_scanned_model(&output, depth).map_err(
+                                |error| match error {
+                                    docx_parse::ParseError::Canonical(message) => {
+                                        Error::Render(message)
+                                    }
+                                    error => error.into(),
+                                },
+                            )?;
+                        output["fontChains"] = serde_json::json!(chains);
+                        let display = Rc::new(
+                            docx_layout::build_display_list_from_layout(output)
+                                .map_err(Error::Render)?,
+                        );
+                        find(&engine, chains, request, anchor, with_lists, Some(display))
                     },
                 )?;
                 let found = found.map(|found| Found { aliases, ..found });
@@ -297,8 +289,6 @@ fn find(
     with_lists: bool,
     saved_display: Option<Rc<DisplayList>>,
 ) -> Result<Option<Found>> {
-    let needs_display = with_lists || matches!(anchor, Anchor::Range(_));
-    let strict = needs_display && saved_display.is_none();
     let options = PageExportOptions {
         stories: Some(vec![
             StorySelection::Body,
@@ -343,56 +333,60 @@ fn find(
     for (page_index, fragments) in pages {
         let page = page_index as usize;
         let display = if let Some(list) = &saved_display {
-            Some(Rc::clone(list))
-        } else if needs_display {
-            let (list, unreadable) = match engine.retained_page_display_list(chains, page) {
-                Ok(result) => result,
-                Err(_) if strict => return Ok(None),
-                Err(error) => return Err(Error::Render(error)),
+            Rc::clone(list)
+        } else {
+            let Ok((list, unreadable)) = engine.retained_page_display_list(chains, page) else {
+                return Ok(None);
             };
-            if strict && !unreadable.is_empty() {
+            if !unreadable.is_empty() {
                 return Ok(None);
             }
-            Some(Rc::new(list))
-        } else {
-            None
+            Rc::new(list)
         };
+        let display_page = display
+            .pages
+            .get(page)
+            .ok_or_else(|| Error::Render("page could not be built".into()))?;
         let mut indexes = HashMap::new();
-        let mut blocks = HashMap::<_, Vec<Rect>>::new();
+        let mut blocks = HashMap::new();
         for fragment in fragments {
-            let block = blocks.entry((&fragment.occurrence_id, &fragment.block_id));
-            if let Some(selection) = &selection {
-                let Entry::Vacant(block) = block else {
-                    continue;
-                };
-                let (story, para_id) = paragraph_of(fragment).expect("a range selects paragraphs");
-                let occurrence = occurrences
-                    .get(fragment.occurrence_id.as_str())
-                    .ok_or_else(|| Error::Render("fragment names an unknown occurrence".into()))?;
-                let display_page = display
-                    .as_ref()
-                    .and_then(|list| list.pages.get(page))
-                    .ok_or_else(|| Error::Render("page could not be built".into()))?;
-                block.insert(geometry.rects(
-                    &mut indexes,
-                    occurrence,
-                    display_page,
-                    story,
-                    para_id,
-                    selection,
-                )?);
-            } else if let Some(geometry) = &fragment.geometry {
-                block
-                    .or_default()
-                    .extend(geometry.rects.iter().map(|rect| Rect {
-                        x: rect.x,
-                        y: rect.y,
-                        width: rect.width,
-                        height: rect.height,
-                    }));
+            let key = (&fragment.occurrence_id, &fragment.block_id);
+            let (rects, fallback) = match blocks.entry(key) {
+                Entry::Occupied(block) => block.into_mut(),
+                Entry::Vacant(block) => {
+                    let (story, para_id) = paragraph_of(fragment).expect("selected paragraph");
+                    let occurrence = occurrences
+                        .get(fragment.occurrence_id.as_str())
+                        .ok_or_else(|| Error::Render("fragment names an unknown occurrence".into()))?;
+                    block.insert((
+                        geometry.rects(
+                            &mut indexes,
+                            occurrence,
+                            display_page,
+                            story,
+                            para_id,
+                            selection.as_ref(),
+                        )?,
+                        Vec::new(),
+                    ))
+                }
+            };
+            if rects.is_empty()
+                && selection.is_none()
+                && let Some(geometry) = &fragment.geometry
+            {
+                fallback.extend(geometry.rects.iter().map(|rect| Rect {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                }));
             }
         }
-        let mut rects: Vec<_> = blocks.into_values().flat_map(merge_lines).collect();
+        let mut rects: Vec<_> = blocks
+            .into_values()
+            .flat_map(|(rects, fallback)| if rects.is_empty() { fallback } else { rects })
+            .collect();
         if rects.is_empty() {
             continue;
         }
@@ -413,7 +407,7 @@ fn find(
         ));
         if with_lists {
             drop(indexes);
-            lists.push((page, display.expect("a render builds the display list")));
+            lists.push((page, display));
         }
     }
     if hits.is_empty() {
@@ -457,31 +451,92 @@ fn rect_order(left: &Rect, right: &Rect) -> std::cmp::Ordering {
     left.y.total_cmp(&right.y).then(left.x.total_cmp(&right.x))
 }
 
-fn merge_lines(mut rects: Vec<Rect>) -> Vec<Rect> {
-    const LINE_GAP: f64 = 2.0;
-    rects.sort_by(rect_order);
-    let mut lines = Vec::new();
-    let mut active: Vec<Rect> = Vec::new();
-    for mut rect in rects {
-        let top = rect.y;
-        active.retain(|line| {
-            if line.y + line.height <= top {
-                lines.push(*line);
-            } else if (line.y + line.height).min(rect.y + rect.height) - top
-                >= line.height.min(rect.height) / 2.0
-                && line.x <= rect.x + rect.width + LINE_GAP
-                && rect.x <= line.x + line.width + LINE_GAP
+struct LineRangeIndex<'a> {
+    lines: Vec<(i64, i64, RangeRectIndex<'a>)>,
+    widest: i64,
+}
+
+impl<'a> LineRangeIndex<'a> {
+    fn new(primitives: &'a [Primitive], page: usize) -> Self {
+        let mut hits = primitives
+            .iter()
+            .enumerate()
+            .filter_map(|(index, primitive)| {
+                let attrs = match primitive {
+                    Primitive::Text(run) => &run.attrs,
+                    Primitive::GlyphRun(run) if !run.glyphs.is_empty() => &run.attrs,
+                    Primitive::Image(image) => &image.attrs,
+                    Primitive::Shape(shape) if shape.attrs.inline_shape_atom == Some(true) => {
+                        &shape.attrs
+                    }
+                    _ => return None,
+                };
+                let start = attrs.doc_start?;
+                Some((index, attrs, start, attrs.doc_end?.max(start.saturating_add(1))))
+            })
+            .peekable();
+        let mut lines = Vec::new();
+        let mut widest = 0;
+        while let Some((first, attrs, mut start, mut end)) = hits.next() {
+            let mut last = first;
+            while let Some((index, _, next_start, next_end)) =
+                hits.next_if(|(_, next, ..)| same_line(attrs, next))
             {
-                rect = union(&[rect, *line]);
-            } else {
-                return true;
+                last = index;
+                start = start.min(next_start);
+                end = end.max(next_end);
             }
-            false
-        });
-        active.push(rect);
+            let index = RangeRectIndex::new(&primitives[first..=last], page);
+            lines.push((start, end, index));
+            widest = widest.max(end.saturating_sub(start));
+        }
+        lines.sort_by_key(|(start, ..)| *start);
+        Self { lines, widest }
     }
-    lines.extend(active);
-    lines
+
+    fn rects(&self, ranges: &[(i64, i64)]) -> Vec<Rect> {
+        let mut lines: HashMap<usize, Rect> = HashMap::new();
+        for &(from, to) in ranges {
+            let first = self
+                .lines
+                .partition_point(|(start, ..)| *start < from.saturating_sub(self.widest));
+            for (offset, (_, end, index)) in self.lines[first..]
+                .iter()
+                .take_while(|(start, ..)| *start < to)
+                .enumerate()
+            {
+                if *end <= from {
+                    continue;
+                }
+                for rect in index.rects(from, to) {
+                    let rect = Rect {
+                        x: rect.x,
+                        y: rect.y,
+                        width: rect.width,
+                        height: rect.height,
+                    };
+                    lines
+                        .entry(first + offset)
+                        .and_modify(|line| *line = union(&[*line, rect]))
+                        .or_insert(rect);
+                }
+            }
+        }
+        lines.into_values().collect()
+    }
+}
+
+fn same_line(left: &DocAttrs, right: &DocAttrs) -> bool {
+    left.line_index.is_some()
+        && left.line_index == right.line_index
+        && (left.block_id.is_some() || left.block_key.is_some() || left.para_id.is_some())
+        && left.block_id == right.block_id
+        && left.block_key == right.block_key
+        && left.para_id == right.para_id
+        && left.fragment_doc_start == right.fragment_doc_start
+        && left.fragment_doc_end == right.fragment_doc_end
+        && left.table == right.table
+        && left.cell == right.cell
 }
 
 #[derive(Clone, Copy)]
@@ -496,7 +551,7 @@ struct StoryUnits {
 }
 
 type DisplayPositions = HashMap<String, Vec<(i64, i64)>>;
-type PageRangeIndexes<'a> = HashMap<(Discriminant<OccurrenceRegion>, &'a str), RangeRectIndex<'a>>;
+type PageRangeIndexes<'a> = HashMap<(Discriminant<OccurrenceRegion>, &'a str), LineRangeIndex<'a>>;
 
 struct RangeGeometry<'a> {
     engine: &'a docx_edit::EngineSession,
@@ -512,7 +567,7 @@ impl RangeGeometry<'_> {
         page: &'a DisplayPage,
         story: &str,
         para_id: &str,
-        selection: &StoryUnits,
+        selection: Option<&StoryUnits>,
     ) -> Result<Vec<Rect>> {
         let positions = match self.positions.entry(occurrence.story.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),
@@ -533,12 +588,17 @@ impl RangeGeometry<'_> {
                 let mut positions = DisplayPositions::new();
                 for span in map.spans {
                     let (slot, id) = &map.paragraphs[span.paragraph as usize];
-                    let Some(ranges) = selection
-                        .by_paragraph
-                        .get(id)
-                        .filter(|_| map.stories[*slot as usize] == story)
-                    else {
+                    if map.stories[*slot as usize] != story {
                         continue;
+                    }
+                    let whole = span.raw_start..span.raw_end;
+                    let ranges = match selection {
+                        Some(selection) => match selection.by_paragraph.get(id) {
+                            Some(ranges) => ranges.as_slice(),
+                            None => continue,
+                        },
+                        None if id == para_id => std::slice::from_ref(&whole),
+                        None => continue,
                     };
                     let first = ranges.partition_point(|range| range.end <= span.raw_start);
                     for range in ranges[first..]
@@ -565,7 +625,7 @@ impl RangeGeometry<'_> {
                         }
                     }
                 }
-                if selection.caret.is_some() {
+                if let Some(selection) = selection.filter(|selection| selection.caret.is_some()) {
                     for (start, paragraph) in map.paragraph_blocks {
                         let (slot, id) = &map.paragraphs[paragraph as usize];
                         if map.stories[*slot as usize] == story
@@ -582,7 +642,7 @@ impl RangeGeometry<'_> {
         let Some(positions) = positions.get(para_id) else {
             return Ok(Vec::new());
         };
-        if let Some(edge) = selection.caret {
+        if let Some(edge) = selection.and_then(|selection| selection.caret) {
             let primitives = region_primitives(occurrence, page)
                 .ok_or_else(|| Error::Render("anchor's page region could not be built".into()))?;
             let &(start, end) = match edge {
@@ -595,16 +655,7 @@ impl RangeGeometry<'_> {
                 .collect());
         }
         let index = page_range_index(indexes, occurrence, page)?;
-        Ok(positions
-            .iter()
-            .flat_map(|&(start, end)| index.rects(start, end))
-            .map(|rect| Rect {
-                x: rect.x,
-                y: rect.y,
-                width: rect.width,
-                height: rect.height,
-            })
-            .collect())
+        Ok(index.rects(positions))
     }
 }
 
@@ -612,14 +663,14 @@ fn page_range_index<'page, 'index>(
     indexes: &'index mut PageRangeIndexes<'page>,
     occurrence: &'page StoryOccurrence,
     page: &'page DisplayPage,
-) -> Result<&'index RangeRectIndex<'page>> {
+) -> Result<&'index LineRangeIndex<'page>> {
     let key = (discriminant(&occurrence.region), occurrence.story.as_str());
     let index = match indexes.entry(key) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {
             let primitives = region_primitives(occurrence, page)
                 .ok_or_else(|| Error::Render("anchor's page region could not be built".into()))?;
-            entry.insert(RangeRectIndex::new(
+            entry.insert(LineRangeIndex::new(
                 primitives,
                 occurrence.page_index as usize,
             ))
@@ -719,9 +770,9 @@ fn paragraph_of(fragment: &PageFragment) -> Option<(&str, &str)> {
 
 fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<StoryUnits> {
     let units = doc.story_segment_units(&range.story)?;
-    let (hidden, hidden_mark) = match range.view {
-        EditTextView::Accepted => ("del", "pPrDel"),
-        EditTextView::Original => ("ins", "pPrIns"),
+    let hidden = match range.view {
+        EditTextView::Accepted => "del",
+        EditTextView::Original => "ins",
     };
     fn active(value: impl Serialize) -> bool {
         serde_json::to_value(value).is_ok_and(|value| !value.is_null())
@@ -733,48 +784,19 @@ fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<Stor
             let SegmentContent::Pilcrow(mark) = &last.content else {
                 return None;
             };
-            let joins = last.attributes.get(hidden).is_some_and(active)
-                || mark.values.get(hidden_mark).is_some_and(active);
-            Some((contents, mark.para_id.as_str(), joins))
-        })
-        .collect();
-    let surviving = if physical.iter().any(|&(_, _, joins)| joins) {
-        let projected = doc
-            .read_paragraphs(&ReadParagraphsRequest {
-                story: Some(range.story.clone()),
-                para_ids: None,
-                view: range.view,
-            })
-            .map_err(|refusal| {
-                if refusal.failure.code == EditFailureCode::LimitExceeded {
-                    Error::ResourceLimit(refusal.failure.message)
-                } else {
-                    Error::Render(refusal.failure.message)
-                }
-            })?;
-        Some(
-            projected
-                .paragraphs
-                .into_iter()
-                .map(|paragraph| paragraph.para_id)
-                .collect::<HashSet<_>>(),
-        )
-    } else {
-        None
-    };
-    let ends: Vec<_> = physical
-        .iter()
-        .enumerate()
-        .filter_map(|(unit, &(_, para_id, _))| {
-            surviving
-                .as_ref()
-                .is_none_or(|ids| ids.contains(para_id))
-                .then_some((unit, para_id))
+            let revised = ["ins", "del"]
+                .iter()
+                .any(|key| last.attributes.get(*key).is_some_and(active))
+                || ["pPrIns", "pPrDel"]
+                    .iter()
+                    .any(|key| mark.values.get(*key).is_some_and(active));
+            Some((contents, mark.para_id.as_str(), revised))
         })
         .collect();
     let position = |id: &str| {
-        ends.iter()
-            .position(|&(_, para_id)| para_id == id)
+        physical
+            .iter()
+            .position(|&(_, para_id, _)| para_id == id)
             .ok_or_else(|| Error::ParagraphNotFound(id.to_owned()))
     };
     let first = position(&range.start.para_id)?;
@@ -782,41 +804,45 @@ fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<Stor
     if (first, range.start.offset) > (last, range.end.offset) {
         return Err(Error::Render("range end precedes its start".into()));
     }
+    if physical[first.saturating_sub(1)..=last]
+        .iter()
+        .any(|&(_, _, revised)| revised)
+    {
+        return Err(Error::Render(
+            "range touches a paragraph affected by a tracked paragraph-mark revision".into(),
+        ));
+    }
     let mut selected = StoryUnits {
         by_paragraph: HashMap::new(),
         caret: None,
     };
     let mut raw = 0;
-    let mut unit_start = 0;
-    for (at, (unit_end, para_id)) in ends.into_iter().enumerate().take(last + 1) {
+    for (at, &(unit, para_id, _)) in physical.iter().enumerate().take(last + 1) {
         let mut visible = Vec::new();
         let mut projected = 0;
-        for &(unit, source, _) in &physical[unit_start..=unit_end] {
-            let mut leading = true;
-            for segment in unit {
-                let (len, block) = match &segment.content {
-                    SegmentContent::Text(text) => (text.encode_utf16().count() as u32, false),
-                    SegmentContent::OtherEmbed { kind, .. } => (
-                        1,
-                        matches!(
-                            kind.as_str(),
-                            "table" | "blockSdt" | "pageBreak" | "columnBreak"
-                        ),
+        let mut leading = true;
+        for segment in unit {
+            let (len, block) = match &segment.content {
+                SegmentContent::Text(text) => (text.encode_utf16().count() as u32, false),
+                SegmentContent::OtherEmbed { kind, .. } => (
+                    1,
+                    matches!(
+                        kind.as_str(),
+                        "table" | "blockSdt" | "pageBreak" | "columnBreak"
                     ),
-                    SegmentContent::Pilcrow(_) => unreachable!("unit ends at its paragraph mark"),
-                };
-                if at >= first && (!leading || !block) {
-                    leading = false;
-                    if !segment.attributes.get(hidden).is_some_and(active) {
-                        visible.push((projected..projected + len, raw, source));
-                        projected += len;
-                    }
+                ),
+                SegmentContent::Pilcrow(_) => unreachable!("unit ends at its paragraph mark"),
+            };
+            if at >= first && (!leading || !block) {
+                leading = false;
+                if !segment.attributes.get(hidden).is_some_and(active) {
+                    visible.push((projected..projected + len, raw));
+                    projected += len;
                 }
-                raw += len;
             }
-            raw += 1;
+            raw += len;
         }
-        unit_start = unit_end + 1;
+        raw += 1;
         if at < first {
             continue;
         }
@@ -844,13 +870,13 @@ fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<Stor
             from = from.min(projected - 1);
             to = from + 1;
         }
-        for (span, raw, source) in visible {
+        for (span, raw) in visible {
             let start = span.start.max(from);
             let end = span.end.min(to);
             if start < end {
                 selected
                     .by_paragraph
-                    .entry(source.to_owned())
+                    .entry(para_id.to_owned())
                     .or_default()
                     .push(raw + (start - span.start)..raw + (end - span.start));
             }
@@ -897,15 +923,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn aligned_rectangles_in_different_columns_stay_separate() {
-        let left = Rect {
-            x: 96.0,
-            y: 96.0,
-            width: 40.0,
-            height: 18.0,
+    fn lines_in_different_blocks_stay_separate() {
+        let left = DocAttrs {
+            block_key: Some("left".into()),
+            line_index: Some(0),
+            ..DocAttrs::default()
         };
-        let right = Rect { x: 440.0, ..left };
-        assert_eq!(merge_lines(vec![right, left]), [left, right]);
+        let right = DocAttrs {
+            block_key: Some("right".into()),
+            ..left.clone()
+        };
+        assert!(!same_line(&left, &right));
     }
 
     #[test]
