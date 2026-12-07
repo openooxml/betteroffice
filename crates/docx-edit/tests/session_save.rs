@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use docx_edit::projection::ProjectionFamily;
+use docx_edit::save::revision_ids::RevisionIdsError;
 use docx_edit::save::session::{
     RevisionNumbers, SessionSaveError, SessionSaveOptions, Unsupported,
 };
@@ -939,6 +940,82 @@ fn seeded_save_request_preserves_saved_revision_ids() {
     let saved = save_request(&default);
     assert_eq!(revision_ids(&saved), [second[0]]);
     assert!(document_xml(&saved).contains("second insertion"));
+}
+
+fn session_with_saved_and_unsaved_insertions() -> (EditingDoc, String, String) {
+    let source = package(SELECTIVE_BODY);
+    let session = EditingDoc::new(7);
+    seed_from_docx(&session, &source).unwrap();
+    let paragraphs = session.paragraphs("body").unwrap();
+    let context = EditCtx::local(REVIEWER, DATE).suggesting();
+    let suggest = |paragraph: usize, text: &str| {
+        session
+            .insert_text(
+                &context,
+                session
+                    .paragraph_mark_position(&paragraphs[paragraph].para_id)
+                    .unwrap(),
+                text,
+                FormatPolicy::Inherit,
+            )
+            .unwrap()
+            .revision_ids
+            .remove(0)
+    };
+
+    let a = suggest(1, " A");
+    let request = session
+        .save_docx_request(&SessionSaveOptions::default())
+        .unwrap()
+        .unwrap();
+    let saved = write_docx_s13(request, &source).unwrap();
+    assert_eq!(revision_ids(&saved), [("<w:ins ", 1)]);
+    let b = suggest(0, " B");
+    (session, a, b)
+}
+
+#[test]
+fn explicit_revision_id_owned_by_another_revision_is_refused() {
+    let (session, a, b) = session_with_saved_and_unsaved_insertions();
+    let mut revision_ids = revision_mapping(&a, 2);
+    revision_ids.extend(revision_mapping(&b, 1));
+    let options = SessionSaveOptions {
+        revision_ids,
+        ..SessionSaveOptions::default()
+    };
+    let version = session.version();
+
+    assert!(matches!(
+        session.save_docx_request(&options),
+        Err(SessionSaveError::RevisionIds(RevisionIdsError::Unassigned(0)))
+    ));
+    assert_eq!(session.version(), version);
+
+    session
+        .save_docx_request(&SessionSaveOptions::default())
+        .unwrap()
+        .unwrap();
+    let accepted = session
+        .accept_change(
+            &EditCtx::local(REVIEWER, DATE),
+            &ChangeTarget::Revision("1".to_owned()),
+        )
+        .unwrap();
+    assert_eq!(accepted.revision_ids, [a]);
+}
+
+#[test]
+fn explicit_revision_id_equal_to_its_saved_id_is_refused_as_a_collision() {
+    let (session, a, _) = session_with_saved_and_unsaved_insertions();
+    let options = SessionSaveOptions {
+        revision_ids: revision_mapping(&a, 1),
+        ..SessionSaveOptions::default()
+    };
+
+    assert!(matches!(
+        session.save_docx_request(&options),
+        Err(SessionSaveError::RevisionIds(RevisionIdsError::Unassigned(0)))
+    ));
 }
 
 #[test]

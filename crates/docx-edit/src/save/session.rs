@@ -440,6 +440,15 @@ impl EditingDoc {
         else {
             return Ok(None);
         };
+        for (revision, numbers) in &options.revision_ids {
+            if [numbers.insertion, numbers.deletion]
+                .into_iter()
+                .flatten()
+                .any(|id| saved_ids.get(&id).is_some_and(|saved| saved != revision))
+            {
+                return Err(SessionSaveError::RevisionIds(RevisionIdsError::Unassigned(0)));
+            }
+        }
         if !prepared.session_revision_placeholders.is_empty() {
             let parts = ooxml_opc::unzip_parts(&source.bytes()).map_err(SessionSaveError::Write)?;
             let revision_ids = prepared.assign_revision_ids(&parts, Some(&saved_ids))?;
