@@ -55,7 +55,11 @@ pub(crate) fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
         .get(..17)?;
     let width = u32::from_be_bytes(header[..4].try_into().ok()?);
     let height = u32::from_be_bytes(header[4..8].try_into().ok()?);
-    (width > 0 && height > 0).then_some((width, height))
+    let valid_format = matches!(
+        (header[9], header[8]),
+        (0, 1 | 2 | 4 | 8 | 16) | (2 | 4 | 6, 8 | 16) | (3, 1 | 2 | 4 | 8)
+    );
+    (width > 0 && height > 0 && valid_format).then_some((width, height))
 }
 
 /// The `width` x `height` pixels of an RGBA PNG at (`x`, `y`), re-encoded as [`encode_png`] does.

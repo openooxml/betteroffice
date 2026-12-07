@@ -54,10 +54,13 @@ pub fn plan_crop(
     let vertical = ((top - margin).max(0.0), (bottom + margin).min(page.1));
     let max_width = max_width.unwrap_or(u32::MAX);
     let max_height = max_height.unwrap_or(u32::MAX);
-    let scale_limit = f64::from(scale)
-        .min(f64::from(max_width) / (horizontal.1 - horizontal.0))
-        .min(f64::from(max_height) / (vertical.1 - vertical.0));
-    let mut scale = scale_at_most(scale_limit)?;
+    let scale_limit = (f64::from(scale)
+        .min(f64::from(max_width) / (right - left))
+        .min(f64::from(max_height) / (bottom - top))) as f32;
+    if scale_limit == 0.0 {
+        return Err(SIZE_ERROR.to_owned());
+    }
+    let mut scale = scale.min(scale_limit.next_up());
     let fits = |scale| {
         let (width, height) = page_pixels(scale);
         super::surface_fits(width, height)
@@ -79,15 +82,24 @@ pub fn plan_crop(
         }
         scale = f32::from_bits(low);
     }
-    let (mut page_width, mut page_height) = page_pixels(scale);
-    let visible_limit = (f64::from(page_width) / right).min(f64::from(page_height) / bottom);
-    if visible_limit < f64::from(scale) {
-        scale = scale_at_most(visible_limit)?;
-        (page_width, page_height) = page_pixels(scale);
-    }
+    let (page_width, page_height) = loop {
+        let (page_width, page_height) = page_pixels(scale);
+        if page_width == 0 || page_height == 0 {
+            return Err(SIZE_ERROR.to_owned());
+        }
+        let next = axis_scale_limit((left, right), page_width, max_width, scale)
+            .min(axis_scale_limit((top, bottom), page_height, max_height, scale));
+        if next == scale {
+            break (page_width, page_height);
+        }
+        if next <= 0.0 {
+            return Err(SIZE_ERROR.to_owned());
+        }
+        scale = next;
+    };
     let factor = f64::from(scale);
-    let (x, width) = crop_axis((left, right), horizontal, page_width, max_width, factor)?;
-    let (y, height) = crop_axis((top, bottom), vertical, page_height, max_height, factor)?;
+    let (x, width) = crop_axis((left, right), horizontal, page_width, max_width, factor);
+    let (y, height) = crop_axis((top, bottom), vertical, page_height, max_height, factor);
     Ok(CropPlan {
         scale,
         x,
@@ -103,15 +115,30 @@ pub fn plan_crop(
     })
 }
 
-fn scale_at_most(limit: f64) -> Result<f32, String> {
-    let mut scale = limit as f32;
-    if f64::from(scale) > limit {
-        scale = scale.next_down();
+fn axis_scale_limit(anchor: (f64, f64), page: u32, cap: u32, scale: f32) -> f32 {
+    let factor = f64::from(scale);
+    let start = pixel_floor(anchor.0, factor);
+    let end = f64::from(start.saturating_add(cap).min(page));
+    if anchor.1.mul_add(factor, -end) <= 0.0 {
+        return scale;
     }
-    if !scale.is_finite() || scale <= 0.0 {
-        return Err(SIZE_ERROR.to_owned());
+    // A lower scale cannot raise this pixel ceiling, so each repeated correction lowers it.
+    let limit = (end / anchor.1) as f32;
+    if anchor.1.mul_add(f64::from(limit), -end) > 0.0 {
+        limit.next_down()
+    } else {
+        limit
     }
-    Ok(scale)
+}
+
+fn pixel_floor(position: f64, factor: f64) -> u32 {
+    let pixel = (position * factor).floor() as u32;
+    pixel - u32::from(position.mul_add(factor, -f64::from(pixel)) < 0.0)
+}
+
+fn pixel_ceil(position: f64, factor: f64) -> u32 {
+    let pixel = (position * factor).ceil() as u32;
+    pixel.saturating_add(u32::from(position.mul_add(factor, -f64::from(pixel)) > 0.0))
 }
 
 fn crop_axis(
@@ -120,21 +147,18 @@ fn crop_axis(
     page: u32,
     cap: u32,
     factor: f64,
-) -> Result<(u32, u32), String> {
-    if page == 0 || anchor.1 > f64::from(page) / factor {
-        return Err(SIZE_ERROR.to_owned());
-    }
-    let pixel_start = |position: f64| ((position * factor).floor() as u32).min(page - 1);
-    let pixel_end = |position: f64| ((position * factor).ceil() as u32).min(page);
+) -> (u32, u32) {
+    let pixel_start = |position: f64| pixel_floor(position, factor).min(page - 1);
+    let pixel_end = |position: f64| pixel_ceil(position, factor).min(page);
     let anchor_start = pixel_start(anchor.0);
     let anchor_end = pixel_end(anchor.1).max(anchor_start + 1);
-    if anchor_end - anchor_start > cap {
-        return Err(SIZE_ERROR.to_owned());
-    }
     let target_start = pixel_start(target.0);
     let target_end = pixel_end(target.1).max(anchor_end);
     let extent = (target_end - target_start).min(cap);
-    Ok((target_start.max(anchor_end.saturating_sub(extent)), extent))
+    let centered = (anchor.0.midpoint(anchor.1) * factor - f64::from(extent) / 2.0).round() as u32;
+    let first = target_start.max(anchor_end.saturating_sub(extent));
+    let last = anchor_start.min(target_end - extent);
+    (centered.clamp(first, last), extent)
 }
 
 #[cfg(test)]
@@ -224,8 +248,55 @@ mod tests {
     }
 
     #[test]
-    fn a_cap_that_cannot_hold_the_anchor_after_scaling_is_rejected() {
-        assert!(plan_around([8.5, 2.0, 1.5, 2.0], 0.0, (10.0, 10.0), 1.0, Some(1), None).is_err());
+    fn a_cap_trims_margin_symmetrically_without_reducing_scale() {
+        for (anchor, page, scale, margin, cap, x) in [
+            (
+                [100.0, 100.0, 40.0, 20.0],
+                (1000.0, 1000.0),
+                2.0,
+                200.0,
+                100,
+                190,
+            ),
+            ([40.0, 40.0, 10.0, 10.0], (100.0, 100.0), 1.0, 20.0, 20, 35),
+        ] {
+            let plan = plan_around(anchor, margin, page, scale, Some(cap), None).unwrap();
+            assert_eq!(plan.scale, scale);
+            assert_eq!((plan.x, plan.width), (x, cap));
+        }
+    }
+
+    #[test]
+    fn caps_use_the_largest_scale_that_fits_the_snapped_anchor() {
+        for (anchor, page, cap, edge) in [
+            ([10.5, 10.0, 100.0, 20.0], (200.0, 200.0), 50, 55.0),
+            ([1.0, 1.0, 2.0, 2.0], (10.0, 10.0), 1, 1.0),
+            ([8.5, 2.0, 1.5, 2.0], (10.0, 10.0), 1, 6.0),
+        ] {
+            let plan = plan_around(anchor, 0.0, page, 1.0, Some(cap), None).unwrap();
+            let right = anchor[0] + anchor[2];
+            assert!(right * f64::from(plan.scale) <= edge);
+            assert!(right * f64::from(plan.scale.next_up()) > edge);
+            let [x, _, width, _] = plan.bounds;
+            assert!(x <= anchor[0] && x + width >= right);
+            assert_eq!(plan.width, cap);
+        }
+    }
+
+    #[test]
+    fn scale_accounts_for_snapping_on_both_axes() {
+        let plan = plan_around(
+            [8.5, 2.0, 1.5, 2.5],
+            0.0,
+            (10.0, 10.0),
+            1.0,
+            Some(1),
+            Some(1),
+        )
+        .unwrap();
+        assert_eq!((plan.x, plan.y, plan.width, plan.height), (1, 0, 1, 1));
+        assert!(10.0 * f64::from(plan.scale) <= 2.0);
+        assert!(10.0 * f64::from(plan.scale.next_up()) > 2.0);
     }
 
     #[test]
@@ -233,9 +304,9 @@ mod tests {
         let plan =
             plan_around([7.5, 2.0, 2.5, 2.0], 2.0, (10.0, 10.0), 1.0, Some(4), None).unwrap();
         assert_eq!(plan.width, 4);
-        assert!(plan.scale > 0.88 && plan.scale < 1.0);
+        assert_eq!(plan.scale, 1.0);
         let [x, y, width, height] = plan.bounds;
-        assert!(x > 5.5 && x <= 7.5 && x + width >= 10.0);
+        assert_eq!((x, x + width), (6.0, 10.0));
         assert!(y <= 2.0 && y + height >= 4.0);
     }
 

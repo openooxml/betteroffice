@@ -34,6 +34,16 @@ fn png_size_requires_a_complete_ihdr() {
 }
 
 #[test]
+fn png_size_rejects_invalid_color_and_bit_depth_pairs() {
+    let mut header = encode_png(Pixmap::new(1, 1).unwrap(), 1, 1).unwrap();
+    for (color, depth) in [(0, 3), (1, 8), (2, 4), (3, 16), (4, 2), (5, 8), (6, 4), (7, 8)] {
+        header[24] = depth;
+        header[25] = color;
+        assert_eq!(png_size(&header), None, "color {color}, depth {depth}");
+    }
+}
+
+#[test]
 fn crop_rejects_rectangles_outside_the_image() {
     let png = encode_png(Pixmap::new(2, 1).unwrap(), 2, 1).unwrap();
     for (x, y, width, height) in [
@@ -57,6 +67,22 @@ fn crop_rejects_non_rgba_pngs() {
         .write_image_data(&[0; 3])
         .unwrap();
     assert!(crop_png(&png, 0, 0, 1, 1).is_err());
+}
+
+#[test]
+fn crop_rejects_a_huge_rgba_surface_before_allocating_pixels() {
+    let png = encode_png(Pixmap::new(1, 1).unwrap(), 1, 1).unwrap();
+    let mut oversized = Vec::new();
+    let mut encoder = png::Encoder::new(&mut oversized, 32_768, 32_768);
+    encoder.set_color(png::ColorType::Rgba);
+    drop(encoder.write_header().unwrap());
+    oversized.truncate(33);
+    oversized.extend_from_slice(&png[33..]);
+
+    assert_eq!(
+        crop_png(&oversized, 0, 0, 1, 1),
+        Err("source image exceeds the crop size limits".to_owned())
+    );
 }
 
 #[test]
