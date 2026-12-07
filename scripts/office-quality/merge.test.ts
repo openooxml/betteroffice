@@ -378,11 +378,9 @@ test('writes a public aggregate beside the section that names no sample', async 
     expect([aggregate.formats.docx.samples, aggregate.formats.pptx.samples, aggregate.formats.xlsx.samples]).toEqual([2, 1, 0]);
     for (const leak of ['docx-a', 'docx-b', 'pptx-c', 'a'.repeat(64), 'corpus.example'])
       expect(text.includes(leak) && leak).toBe(false);
-    const { renderLargeSection, renderSection } = (await import('./readme.mjs')) as any;
-    const report = JSON.parse(await readFile(join(paths.output, 'report.json'), 'utf8'));
-    expect(renderLargeSection(aggregate, { date: '2026-11-17' })).toBe(renderSection(report, { privateCorpus: true, date: '2026-11-17' }));
-    const run = { date: '2026-11-17', runUrl: 'https://github.com/openooxml/betteroffice/actions/runs/123', runAttempt: '2' };
-    expect(renderLargeSection(aggregate, run)).toBe(renderSection(report, { privateCorpus: true, ...run }));
+    const section = await readFile(join(paths.output, 'section.md'), 'utf8');
+    expect(section).toContain('<!-- BEGIN GENERATED VISUAL FIDELITY -->');
+    expect(section).toContain('https://www.npmjs.com/package/@betteroffice/docx/');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

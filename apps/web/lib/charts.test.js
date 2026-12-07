@@ -13,21 +13,6 @@ const COMPLEX = parseAgentEvals(README, ["complex"]);
 const FORMATS = parseFidelity(README);
 
 const altOf = (name) => README.match(new RegExp(`<img src="https://betteroffice\\.dev/api/charts/${name}\\.svg" alt="([^"]+)" width="\\d+%">`))?.[1];
-const LARGE_CHART_URL = "https://betteroffice.dev/api/charts/benchmarks-large.svg";
-
-function expectChartPictures(readme) {
-  const pictures = readme.match(/<picture>[\s\S]*?<\/picture>/g);
-  const large = readme.match(/<!-- BEGIN GENERATED LARGE SET -->[\s\S]*?<!-- END GENERATED LARGE SET -->/)?.[0];
-  const hasLargeChart = readme.includes(LARGE_CHART_URL);
-  expect(pictures).toHaveLength(hasLargeChart ? 3 : 2);
-  if (hasLargeChart) {
-    const largePictures = pictures.filter((picture) => picture.includes(LARGE_CHART_URL));
-    expect(largePictures).toHaveLength(1);
-    expect(large).toContain(largePictures[0]);
-  }
-  expect(readme.match(/<details>\n<summary>Data<\/summary>/g)).toHaveLength(large ? 3 : 2);
-  expect(readme.match(/<\/details>/g)).toHaveLength(large ? 3 : 2);
-}
 
 const SVGS = () => {
   const out = [];
@@ -56,17 +41,11 @@ describe("README chart embeds", () => {
       expect(alt).not.toMatch(/[–—]/);
       expect(README).toContain(`<img src="https://betteroffice.dev/api/charts/${name}.svg" alt="${alt}" width="100%">`);
     }
-    expectChartPictures(README);
+    expect(README.match(/<picture>[\s\S]*?<\/picture>/g)).toHaveLength(2);
+    expect(README.match(/<details>\n<summary>Data<\/summary>/g)).toHaveLength(2);
+    expect(README.match(/<\/details>/g)).toHaveLength(2);
     expect(README).not.toContain("perf.svg");
     expect(README).not.toMatch(/<p align="center">\s*<picture>/);
-  });
-
-  test("accepts the optional third picture inside the generated large set block", () => {
-    const publicReadme = README.replace(/<!-- BEGIN GENERATED LARGE SET -->[\s\S]*?<!-- END GENERATED LARGE SET -->/, "");
-    const picture = `<picture><img src="${LARGE_CHART_URL}"></picture>`;
-    const block = `<!-- BEGIN GENERATED LARGE SET -->\n${picture}\n<details>\n<summary>Data</summary>\n</details>\n<!-- END GENERATED LARGE SET -->`;
-    expectChartPictures(`${publicReadme}\n${block}`);
-    expect(() => expectChartPictures(`${publicReadme}\n${block.replace(picture, "")}\n${picture}`)).toThrow();
   });
 
   test("alt text carries the numbers of the tables next to it", () => {

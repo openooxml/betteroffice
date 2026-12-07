@@ -203,8 +203,8 @@ test('the numbered and README writers expose no private inputs or key material, 
     const readme = await readFile(readmePath, 'utf8');
     const stored = await readFile(storedPath, 'utf8');
     for (const output of [readme, stored, renderSection(report, { privateCorpus: true, date, ...run })]) safe(output);
-    expect(readme).toContain(renderLargeSection(JSON.parse(stored)));
-    expect(readme).toContain(`by [run 123](${run.runUrl}/attempts/2) on ${date}; documents are not public`);
+    expect(readme).toBe(renderLargeSection(JSON.parse(stored), { readme }));
+    expect(readme).toContain(`<a href="${run.runUrl}"><img src="https://betteroffice.dev/api/badge?label=benchmark%20run&amp;message=${date}&amp;`);
 
     const before = (await readdir(root)).sort();
     const oversizedName = `${marker}-${credential}-${dedicated}-${'x'.repeat(4096)}`;

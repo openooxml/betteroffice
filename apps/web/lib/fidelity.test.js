@@ -41,20 +41,20 @@ describe("fidelity summary", () => {
     ]);
   });
 
-  test("reads the public block when a large set block sits before or after it", () => {
+  test("reads the benchmark block when another table sits before or after it", () => {
     const ssim = '<tr><td>SSIM</td><td align="right">0.8519</td><td align="right">0.7694</td></tr>';
     const visual = block(`### DOCX\n\n${table(ssim)}`);
-    const large = `<!-- BEGIN GENERATED LARGE SET -->\n## Benchmarks: large set\n### DOCX\n\n${table(ssim).replaceAll("abc12345", "def67890").replace("1.2.3", "9.9.9")}\n<!-- END GENERATED LARGE SET -->`;
+    const other = `## Other data\n### DOCX\n\n${table(ssim).replaceAll("abc12345", "def67890").replace("1.2.3", "9.9.9")}`;
     const pattern = readFileSync(join(import.meta.dir, "..", "next.config.ts"), "utf8").match(/README\.match\(\/(.+?)\/\)/)[1];
-    for (const readme of [`${large}\n${visual}`, `${visual}\n${large}`]) {
+    for (const readme of [`${other}\n${visual}`, `${visual}\n${other}`]) {
       expect(parseFidelity(readme).map((f) => [f.format, f.commit, f.libreoffice])).toEqual([["docx", "abc12345", "1.2.3"]]);
       const injected = readme.match(new RegExp(pattern))?.[0] ?? "";
       expect(injected.startsWith("<!-- BEGIN GENERATED VISUAL FIDELITY -->")).toBe(true);
-      expect(injected).not.toContain("LARGE SET");
+      expect(injected).not.toContain("def67890");
     }
   });
 
-  test("reads the public block with its run badge, the table data unchanged", () => {
+  test("reads the benchmark block with its run badge, the table data unchanged", () => {
     const badge =
       '<a href="https://github.com/openooxml/betteroffice/actions/runs/44216627357"><img src="https://betteroffice.dev/api/badge?label=benchmark%20run&amp;message=2026-11-18&amp;color=0a0a0a" alt="benchmark run 2026-11-18"></a>';
     const start = README.indexOf("<!-- BEGIN GENERATED VISUAL FIDELITY -->");
