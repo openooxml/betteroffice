@@ -29,7 +29,9 @@ impl WriteOptions {
 /// Serializes a document to PDF once implemented and currently returns `PdfError::InvalidDocument`.
 pub fn write(doc: &Document, opts: &WriteOptions) -> Result<PdfOutput, PdfError> {
     let _ = (doc, opts);
-    Err(PdfError::InvalidDocument("writer not implemented yet".into()))
+    Err(PdfError::InvalidDocument(
+        "writer not implemented yet".into(),
+    ))
 }
 
 /// The bytes and warnings from a successful PDF write.
