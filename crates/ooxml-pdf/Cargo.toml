@@ -13,3 +13,6 @@ categories = ["rendering", "graphics"]
 
 [lib]
 name = "ooxml_pdf"
+
+[dev-dependencies]
+flate2 = "1"
