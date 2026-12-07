@@ -86,6 +86,11 @@ stop automatic font requests in the spreadsheet and presentation editors, set `d
 Omit app-supplied font URLs to avoid those requests too. An explicit spreadsheet `remoteFonts` prop
 takes precedence over the page setting.
 
+The DOCX `setRemoteFontProvider` sets the same page value, and the deprecated `setGoogleFontsEnabled(false)`
+maps to `'off'`: either call now also stops spreadsheet editors and viewers on the same page from
+fetching remote fonts. To keep them, pass `remoteFonts` to those editors or call `configureFontCdn` with
+`remote` afterwards.
+
 For separate control, `baseUrl: false` disables jsDelivr fallback for missing pack files, including
 in workers and exports. A call that omits `remote` keeps the page's current remote provider.
 
