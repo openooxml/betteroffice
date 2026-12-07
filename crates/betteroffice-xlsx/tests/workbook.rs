@@ -11194,29 +11194,29 @@ fn resizing_a_chart_before_a_frozen_band_moves_its_edge_by_the_pixels_dragged() 
     assert_eq!(chart_rows(&workbook), (4, 0, 19, 47_625));
 }
 
-/// [`chart_before_a_frozen_band`] with the chart on rows 23 to 28, past the
-/// band: whole-grid y 440 to 540, where the band starts at 400. Also the
-/// chart's frame.
-fn chart_past_a_frozen_band() -> (Workbook, String) {
+/// [`chart_before_a_frozen_band`] with the chart's corners at the top of rows
+/// `first` and `last` (0-based, whole-grid y 20 px a row, the band starting at
+/// 400), and the chart's frame.
+fn chart_on_rows(first: u32, last: u32) -> (Workbook, String) {
     let mut workbook = chart_before_a_frozen_band();
     let ChartAnchor::TwoCell { from, to, edit_as } = workbook.model().sheets[0].charts[0].anchor
     else {
         panic!("two-cell anchor");
     };
-    let past = ChartAnchor::TwoCell {
+    let repinned = ChartAnchor::TwoCell {
         from: AnchorCell {
-            row: 22,
+            row: first,
             row_off: 0,
             ..from
         },
         to: AnchorCell {
-            row: 27,
+            row: last,
             row_off: 0,
             ..to
         },
         edit_as,
     };
-    let repin = chart_repin_op(&workbook, past);
+    let repin = chart_repin_op(&workbook, repinned);
     workbook
         .apply_ops(vec![repin], CalculationOptions::default())
         .unwrap();
@@ -11226,7 +11226,7 @@ fn chart_past_a_frozen_band() -> (Workbook, String) {
 
 #[test]
 fn a_chart_past_a_frozen_band_moved_upward_stops_at_the_band() {
-    let (mut workbook, frame) = chart_past_a_frozen_band();
+    let (mut workbook, frame) = chart_on_rows(22, 27);
     workbook
         .move_chart(
             SheetId(0),
@@ -11240,8 +11240,24 @@ fn a_chart_past_a_frozen_band_moved_upward_stops_at_the_band() {
 }
 
 #[test]
+fn a_chart_across_the_frozen_band_start_does_not_move_upward() {
+    // whole-grid y 300 to 500: pinned on screen at the band's top, where the preview keeps it.
+    let (mut workbook, frame) = chart_on_rows(15, 25);
+    workbook
+        .move_chart(
+            SheetId(0),
+            &frame,
+            0.0,
+            -100.0,
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(chart_rows(&workbook), (15, 0, 25, 0));
+}
+
+#[test]
 fn a_chart_past_a_frozen_band_resized_upward_stops_at_the_band() {
-    let (mut workbook, frame) = chart_past_a_frozen_band();
+    let (mut workbook, frame) = chart_on_rows(22, 27);
     let edges = ChartResize {
         top: -60.0,
         ..ChartResize::default()
