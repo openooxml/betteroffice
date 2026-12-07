@@ -427,6 +427,87 @@ fn ranges_select_only_their_revision_view() {
 }
 
 #[test]
+fn accepted_range_offsets_include_text_before_a_deleted_paragraph_mark() {
+    let document = open_body(&format!(
+        concat!(
+            r#"<w:p w14:paraId="{}"><w:pPr><w:rPr><w:del w:id="1" w:author="Author"/></w:rPr></w:pPr><w:r><w:t>A</w:t></w:r></w:p>"#,
+            r#"<w:p w14:paraId="{}"><w:r><w:t>BC</w:t></w:r></w:p>"#,
+        ),
+        id(0),
+        id(1),
+    ));
+    let original = document
+        .locate(&story_range("body", (0, 0), (0, 1), "original"))
+        .unwrap();
+    let accepted = document.locate(&range((1, 0), (1, 1))).unwrap();
+    assert_eq!(accepted, original);
+    assert!(document.locate(&range((1, 2), (1, 3))).is_ok());
+}
+
+#[test]
+fn adjacent_runs_of_different_sizes_share_a_line_rectangle() {
+    let document = run_fixture(concat!(
+        r#"<w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:t>Small</w:t></w:r>"#,
+        r#"<w:r><w:rPr><w:sz w:val="48"/></w:rPr><w:t>Large</w:t></w:r>"#,
+    ));
+    let small = document.locate(&range((0, 0), (0, 5))).unwrap()[0].bounds;
+    let large = document.locate(&range((0, 5), (0, 10))).unwrap()[0].bounds;
+    assert!(small.height < large.height);
+    for anchor in [paragraph(0), range((0, 0), (0, 10))] {
+        let hits = document.locate(&anchor).unwrap();
+        assert_eq!(hits[0].rects, [hits[0].bounds]);
+        assert!(inside(&hits[0].bounds, &small));
+        assert!(inside(&hits[0].bounds, &large));
+    }
+}
+
+#[test]
+fn an_inline_footnote_reference_shares_its_paragraphs_line_rectangle() {
+    let body = format!(
+        concat!(
+            r#"<w:p w14:paraId="{}"><w:r><w:rPr><w:sz w:val="22"/></w:rPr><w:t>Text</w:t></w:r>"#,
+            r#"<w:r><w:rPr><w:sz w:val="21"/></w:rPr><w:footnoteReference w:id="1"/></w:r></w:p>"#,
+        ),
+        id(0),
+    );
+    let note = format!(
+        r#"<w:footnotes xmlns:w="{W}" xmlns:w14="{W14}"><w:footnote w:id="1"><w:p w14:paraId="{}"><w:r><w:t>Note</w:t></w:r></w:p></w:footnote></w:footnotes>"#,
+        id(1),
+    );
+    let bytes = package(&body, "", &[("footnotes", "footnotes", &note)]);
+    let document = with_fonts(Document::open(&bytes).unwrap());
+    let block = document.locate(&paragraph(0)).unwrap();
+    let reference = document.locate(&range((0, 4), (0, 5))).unwrap();
+    assert_eq!(block[0].rects, [block[0].bounds]);
+    assert!(inside(&block[0].bounds, &reference[0].bounds));
+    let note = document
+        .locate(&story_range("fn:1", (1, 0), (1, 1), "accepted"))
+        .unwrap();
+    assert!(note[0].bounds.y > block[0].bounds.y);
+}
+
+#[test]
+fn a_collapsed_range_has_zero_width_at_the_logical_edge() {
+    for (runs, rtl) in [
+        (r#"<w:r><w:t>ABC</w:t></w:r>"#, false),
+        (r#"<w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>אבג</w:t></w:r>"#, true),
+    ] {
+        let document = run_fixture(runs);
+        let middle = document.locate(&range((0, 1), (0, 2))).unwrap()[0].bounds;
+        let last = document.locate(&range((0, 2), (0, 3))).unwrap()[0].bounds;
+        for (offset, x) in [
+            (1, if rtl { middle.x + middle.width } else { middle.x }),
+            (3, if rtl { last.x } else { last.x + last.width }),
+        ] {
+            let hits = document.locate(&range((0, offset), (0, offset))).unwrap();
+            assert_eq!(hits[0].rects.len(), 1);
+            assert_eq!(hits[0].bounds.width, 0.0);
+            assert!((hits[0].bounds.x - x).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
 fn differently_styled_runs_share_one_rectangle_per_line() {
     let document = run_fixture(concat!(
         r#"<w:r><w:t>One</w:t></w:r>"#,
@@ -612,5 +693,29 @@ fn an_unreadable_input_fails_as_render_png_does() {
             max_height: None,
         })
         .unwrap_err();
+    assert_eq!(format!("{crop:?}"), format!("{full:?}"));
+}
+
+#[test]
+fn range_locate_uses_the_same_unreadable_revision_fallback_as_rendering() {
+    let document = run_fixture(concat!(
+        r#"<w:r><w:t>Before</w:t></w:r>"#,
+        r#"<w:ins w:id="100000000000000000000" w:author="Author" w:date="2024-01-01T00:00:00Z"><w:r><w:t>Inserted</w:t></w:r></w:ins>"#,
+    ));
+    let full = document
+        .render_png(PngTarget { page: 0 }, &RenderOptions::default())
+        .unwrap_err();
+    let anchor = range((0, 0), (0, 1));
+    let crop = document
+        .render_around(&RenderAround {
+            anchor: anchor.clone(),
+            margin: Margin::Px(0.0),
+            scale: 1.0,
+            max_width: None,
+            max_height: None,
+        })
+        .unwrap_err();
+    let located = document.locate(&anchor).unwrap_err();
+    assert_eq!(format!("{located:?}"), format!("{full:?}"));
     assert_eq!(format!("{crop:?}"), format!("{full:?}"));
 }
