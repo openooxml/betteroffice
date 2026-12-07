@@ -599,9 +599,10 @@ export interface GridMeta {
     colSizes?: number[];
     /**
      * The normal font's digit in points, the unit a stored column width counts
-     * (ECMA-376 §18.3.1.13): a stored width `w` draws `w * columnDigitPt` points,
-     * truncated to whole points.
-     * Absent on lists that predate the field.
+     * (ECMA-376 §18.3.1.13): on screen a stored width `w` draws
+     * `floor((256 * w + floor(128 / d)) / 256 * d)` points, `d` being this digit.
+     * On a print list, the print font's digit in points. Absent on lists that
+     * predate the field.
      */
     columnDigitPt?: number;
 }
