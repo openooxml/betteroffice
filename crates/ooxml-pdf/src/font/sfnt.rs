@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::{Font, FontId, PdfError, Tag4};
 
@@ -164,24 +164,39 @@ impl<'a> Face<'a> {
         let count = usize::from(u16_at(name, 2)?);
         let strings = name.get(usize::from(u16_at(name, 4)?)..)?;
         let records = name.get(6..6 + 12 * count)?;
-        records.chunks_exact(12).find_map(|row| {
+        let mut seen = HashSet::new();
+        records.as_chunks::<12>().0.iter().find_map(|row| {
             if u16_at(row, 6)? != 6 {
                 return None;
             }
             let start = usize::from(u16_at(row, 10)?);
-            let bytes = strings.get(start..start + usize::from(u16_at(row, 8)?))?;
-            let ascii = match u16_at(row, 0)? {
-                0 | 3 if bytes.len().is_multiple_of(2) => bytes
-                    .chunks_exact(2)
-                    .map(|pair| (pair[0] == 0).then_some(pair[1]))
-                    .collect::<Option<Vec<_>>>()?,
-                1 => bytes.to_vec(),
+            let length = usize::from(u16_at(row, 8)?);
+            if !(1..=63).contains(&length) {
+                return None;
+            }
+            let bytes = strings.get(start..start + length)?;
+            let utf16 = bytes[0] == 0;
+            match u16_at(row, 0)? {
+                0 | 3 if utf16 && length.is_multiple_of(2) => {}
+                1 if !utf16 => {}
                 _ => return None,
-            };
-            if ascii.is_empty()
-                || !ascii
+            }
+            if !seen.insert((start, length)) {
+                return None;
+            }
+            let ascii = if utf16 {
+                bytes
+                    .as_chunks::<2>()
+                    .0
                     .iter()
-                    .all(|byte| byte.is_ascii_graphic() && !b"[](){}<>/%".contains(byte))
+                    .map(|pair| (pair[0] == 0).then_some(pair[1]))
+                    .collect::<Option<Vec<_>>>()?
+            } else {
+                bytes.to_vec()
+            };
+            if !ascii
+                .iter()
+                .all(|byte| byte.is_ascii_graphic() && !b"[](){}<>/%".contains(byte))
             {
                 return None;
             }

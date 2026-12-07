@@ -55,8 +55,8 @@ impl<'a> FontSet<'a> {
     pub(crate) fn use_run(&mut self, run: &GlyphRun) -> Result<Vec<u16>, PdfError> {
         match self.used.entry(run.font.0) {
             Entry::Occupied(mut entry) => {
-                let (face, _, cids) = entry.get_mut();
-                cids.use_run(run, face.glyph_count())
+                let (_, _, cids) = entry.get_mut();
+                cids.use_run(run)
             }
             Entry::Vacant(entry) => {
                 let font = self.fonts.get(run.font.0 as usize).ok_or_else(|| {
@@ -67,8 +67,9 @@ impl<'a> FontSet<'a> {
                 if embedding == Embedding::Forbidden {
                     return Err(PdfError::FontNotEmbeddable { font: run.font });
                 }
-                let mut cids = Cids::default();
-                let codes = cids.use_run(run, face.glyph_count())?;
+                let aliases = face.cff.as_ref().is_none_or(Cff::is_cid_keyed);
+                let mut cids = Cids::new(face.glyph_count(), aliases);
+                let codes = cids.use_run(run)?;
                 if !codes.is_empty() {
                     entry.insert((face, embedding, cids));
                 }
@@ -91,6 +92,19 @@ impl<'a> FontSet<'a> {
         let mut warnings = Vec::new();
         for (_, (face, embedding, cids)) in self.used {
             let id = face.id;
+            let font = &self.fonts[id.0 as usize];
+            if font.index != 0 {
+                warnings.push(Warning {
+                    page: None,
+                    kind: WarningKind::FontCollectionIndexIgnored { font: id },
+                });
+            }
+            if !font.coords.is_empty() {
+                warnings.push(Warning {
+                    page: None,
+                    kind: WarningKind::FontVariationIgnored { font: id },
+                });
+            }
             let full = embedding == Embedding::Full;
             let bytes = if full {
                 warnings.push(Warning {
@@ -119,6 +133,7 @@ fn write_font(
 ) -> Result<Ref, PdfError> {
     let malformed = || PdfError::MalformedFont { font: face.id };
     let cff = face.cff.as_ref();
+    let cid_keyed = cff.filter(|cff| cff.is_cid_keyed());
     let base = face
         .name()
         .unwrap_or_else(|| format!("BOFont{}", face.id.0));
@@ -131,13 +146,14 @@ fn write_font(
     let mut widths = BTreeMap::new();
     let mut targets = Vec::new();
     for (&code, &(gid, _)) in &mappings {
-        let cid = cff.map_or(code, |cff| cff.cid(gid));
-        if cff.is_some() {
+        let cid = cid_keyed.map_or(code, |cff| cff.cid(gid));
+        if cid_keyed.is_some() {
             targets.push((code, cid));
         }
         widths.insert(cid, face.width(gid).ok_or_else(malformed)?);
     }
-    let encoding = cff.and_then(|cff| cmap::cff_encoding(cff, &targets));
+    let encoding_name = format!("BOEncoding-{}", face.id.0);
+    let encoding = cid_keyed.and_then(|cff| cmap::cff_encoding(cff, &encoding_name, &targets));
     let remap = cff.is_none() && mappings.iter().any(|(&cid, &(gid, _))| cid != gid);
     let map = if remap {
         let length = usize::from(*mappings.last_key_value().ok_or_else(malformed)?.0) + 1;
@@ -169,13 +185,13 @@ fn write_font(
     let extra = extra_object.then(|| Ref::new(first + 5));
 
     {
-        let encoding_name = if encoding.is_some() {
-            "BOEncoding"
-        } else {
-            "Identity-H"
-        };
         let type0_name = if cff.is_some() {
-            format!("{base}-{encoding_name}")
+            let name = if encoding.is_some() {
+                encoding_name.as_str()
+            } else {
+                "Identity-H"
+            };
+            format!("{base}-{name}")
         } else {
             base.clone()
         };
@@ -256,7 +272,7 @@ fn write_font(
         } else if let Some(encoding) = encoding {
             let mut stream = pdf.stream(extra, encoding.as_bytes());
             stream.pair(Name(b"Type"), Name(b"CMap"));
-            stream.pair(Name(b"CMapName"), Name(b"BOEncoding"));
+            stream.pair(Name(b"CMapName"), Name(encoding_name.as_bytes()));
             let info = system_info(cff);
             let mut dict = stream.insert(Name(b"CIDSystemInfo")).dict();
             dict.pair(Name(b"Registry"), info.registry);

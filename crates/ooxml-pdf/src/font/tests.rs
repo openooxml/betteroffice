@@ -4,7 +4,8 @@ use flate2::read::ZlibDecoder;
 
 use super::{FontSet, sfnt::Face, subset};
 use crate::{
-    Cluster, Color, Font, FontId, Glyph, GlyphRun, Paint, PdfError, Point, TextMode, WarningKind,
+    Cluster, Color, Embedding, Font, FontId, Glyph, GlyphRun, Paint, PdfError, Point, Tag4,
+    TextMode, WarningKind, font_embedding,
 };
 
 fn repo_font(path: &str) -> Font {
@@ -27,12 +28,7 @@ fn long(data: &[u8], offset: usize) -> u32 {
 }
 
 fn stream(data: &[u8], object: u32) -> Vec<u8> {
-    let prefix = format!("\n{object} 0 obj\n");
-    let start = data
-        .windows(prefix.len())
-        .position(|window| window == prefix.as_bytes())
-        .unwrap();
-    let object = &data[start + prefix.len()..];
+    let object = pdf_object(data, object);
     let marker = b"\nstream\n";
     let header = object
         .windows(marker.len())
@@ -57,6 +53,20 @@ fn stream(data: &[u8], object: u32) -> Vec<u8> {
     } else {
         data.to_vec()
     }
+}
+
+fn pdf_object(data: &[u8], object: u32) -> &[u8] {
+    let prefix = format!("\n{object} 0 obj\n");
+    let start = data
+        .windows(prefix.len())
+        .position(|window| window == prefix.as_bytes())
+        .unwrap();
+    let object = &data[start + prefix.len()..];
+    let end = object
+        .windows(8)
+        .position(|bytes| bytes == b"\nendobj\n")
+        .unwrap();
+    &object[..end]
 }
 
 fn collection(first: &Font, second: &Font) -> Font {
@@ -85,14 +95,14 @@ fn collection(first: &Font, second: &Font) -> Font {
 }
 
 fn checksum(data: &[u8]) -> u32 {
-    data.iter()
+    let padded = data
+        .iter()
         .copied()
         .chain([0; 3])
-        .collect::<Vec<_>>()
-        .chunks_exact(4)
-        .fold(0u32, |sum, word| {
-            sum.wrapping_add(u32::from_be_bytes(word.try_into().unwrap()))
-        })
+        .collect::<Vec<_>>();
+    padded.as_chunks::<4>().0.iter().fold(0u32, |sum, word| {
+        sum.wrapping_add(u32::from_be_bytes(*word))
+    })
 }
 
 fn assert_sfnt(data: &[u8]) {
@@ -102,7 +112,7 @@ fn assert_sfnt(data: &[u8]) {
     assert_eq!(usize::from(word(data, 6)), search * 16);
     assert_eq!(usize::from(word(data, 10)), (count - search) * 16);
     let mut previous = None;
-    for row in data[12..12 + count * 16].chunks_exact(16) {
+    for row in data[12..12 + count * 16].as_chunks::<16>().0 {
         let tag = &row[..4];
         assert!(previous.is_none_or(|last| last < tag));
         previous = Some(tag);
@@ -124,6 +134,10 @@ fn assert_sfnt(data: &[u8]) {
 }
 
 fn synthetic_font(short: bool) -> Font {
+    assemble_font(*b"\0\x01\0\0", synthetic_tables(short))
+}
+
+fn synthetic_tables(short: bool) -> BTreeMap<Tag4, Vec<u8>> {
     let mut head = vec![0; 54];
     head[..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
     head[12..16].copy_from_slice(&0x5f0f_3cf5u32.to_be_bytes());
@@ -131,20 +145,19 @@ fn synthetic_font(short: bool) -> Font {
     head[50..52].copy_from_slice(&u16::from(!short).to_be_bytes());
     let mut hhea = vec![0; 36];
     hhea[..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-    hhea[34..36].copy_from_slice(&5u16.to_be_bytes());
-    let hmtx = [0x01, 0xf4, 0, 0].repeat(5);
-    let mut maxp = vec![0; 32];
-    maxp[..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-    maxp[4..6].copy_from_slice(&5u16.to_be_bytes());
-    let glyph = [0; 12];
+    hhea[10..12].copy_from_slice(&500u16.to_be_bytes());
+    hhea[34..36].copy_from_slice(&6u16.to_be_bytes());
+    let hmtx = [0x01, 0xf4, 0, 0].repeat(6);
+    let maxp = words([1, 0, 6, 1, 1, 2, 2, 1, 0, 0, 0, 0, 0, 1, 2, 2]);
+    let glyph = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x31, 0];
     let component = [
         0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x42, 0, 4, 0, 0, 0x40, 0, 0x40, 0,
     ];
     let composite = [
-        0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x2a, 0, 1, 0, 0, 0x40, 0, 1, 0x83, 0, 0, 0, 0, 0,
+        0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x2a, 0, 1, 0, 0, 0x40, 0, 1, 0x83, 0, 3, 0, 0, 0,
         0, 0x40, 0, 0, 0, 0, 0, 0x40, 0, 0, 1, 0x00, 0,
     ];
-    let glyphs: [&[u8]; 5] = [&glyph, &component, &composite, &glyph, &glyph];
+    let glyphs: [&[u8]; 6] = [&glyph, &component, &composite, &glyph, &glyph, &glyph];
     let offsets = std::iter::once(0u32).chain(glyphs.iter().scan(0, |offset, glyph| {
         *offset += glyph.len() as u32;
         Some(*offset)
@@ -157,19 +170,144 @@ fn synthetic_font(short: bool) -> Font {
     } else {
         offsets.flat_map(u32::to_be_bytes).collect()
     };
-    let tables = BTreeMap::from([
+    BTreeMap::from([
         (*b"head", head),
         (*b"hhea", hhea),
         (*b"hmtx", hmtx),
         (*b"maxp", maxp),
         (*b"loca", loca),
         (*b"glyf", glyf),
-    ]);
+    ])
+}
+
+fn words(values: impl IntoIterator<Item = u16>) -> Vec<u8> {
+    values.into_iter().flat_map(u16::to_be_bytes).collect()
+}
+
+fn assemble_font(tag: Tag4, tables: BTreeMap<Tag4, Vec<u8>>) -> Font {
     Font {
-        data: subset::assemble(*b"\0\x01\0\0", tables).unwrap().into(),
+        data: subset::assemble(tag, tables).unwrap().into(),
         index: 0,
         coords: Vec::new(),
     }
+}
+
+fn name_table(records: impl IntoIterator<Item = (u16, u16, u16, u16)>, data: &[u8]) -> Vec<u8> {
+    let rows = words(records.into_iter().flat_map(|(platform, id, offset, length)| {
+        let (encoding, language) = if platform == 3 { (1, 0x0409) } else { (0, 0) };
+        [platform, encoding, language, id, length, offset]
+    }));
+    let mut name = words([0, (rows.len() / 12) as u16, (rows.len() + 6) as u16]);
+    name.extend(rows);
+    name.extend_from_slice(data);
+    name
+}
+
+enum Charset<'a> {
+    Predefined(u16),
+    Explicit(&'a [u8]),
+}
+
+fn cff_index(objects: &[&[u8]]) -> Vec<u8> {
+    let mut index = words([objects.len() as u16]);
+    index.push(1);
+    let mut offset = 1u8;
+    for object in objects {
+        index.push(offset);
+        offset += u8::try_from(object.len()).unwrap();
+    }
+    index.push(offset);
+    index.extend(objects.iter().flat_map(|object| object.iter().copied()));
+    index
+}
+
+fn cff_font(glyph_count: u16, ros: Option<[u16; 2]>, charset: Charset<'_>) -> Font {
+    let mut cff = vec![1, 0, 4, 1];
+    cff.extend(cff_index(&[b"BOTest"]));
+    let strings = cff_index(&[b"Adobe", b"Test"]);
+    let private = [248, 136, 20];
+    let mut private_operator = [142, 28, 0, 0, 18];
+    let mut top = Vec::new();
+    if let Some([registry, ordering]) = ros {
+        for sid in [registry, ordering, 0] {
+            top.push(28);
+            top.extend(sid.to_be_bytes());
+        }
+        top.extend([12, 30]);
+    }
+    top.extend([139, 139, 189, 189, 5]);
+    let operators = top.len();
+    top.extend([28, 0, 0, 15, 28, 0, 0, 17]);
+    if ros.is_some() {
+        top.extend([28, 0, 0, 12, 36, 28, 0, 0, 12, 37]);
+    } else {
+        top.extend(private_operator);
+    }
+    let mut glyphs: Vec<&[u8]> = vec![&[14]; usize::from(glyph_count)];
+    if let Some(glyph) = glyphs.get_mut(1) {
+        *glyph = &[139, 139, 21, 189, 139, 139, 189, 5, 14];
+    }
+    let charstrings = cff_index(&glyphs);
+    let charstrings_offset = (cff.len() + 5 + top.len() + strings.len() + 2) as u16;
+    let private_offset = charstrings_offset + charstrings.len() as u16;
+    private_operator[2..4].copy_from_slice(&private_offset.to_be_bytes());
+    let mut tail = private.to_vec();
+    if ros.is_some() {
+        let fd_array = cff_index(&[&private_operator]);
+        let fd_array_offset = private_offset + tail.len() as u16;
+        let fd_select_offset = fd_array_offset + fd_array.len() as u16;
+        top[operators + 9..operators + 11].copy_from_slice(&fd_array_offset.to_be_bytes());
+        top[operators + 14..operators + 16].copy_from_slice(&fd_select_offset.to_be_bytes());
+        tail.extend(fd_array);
+        tail.resize(tail.len() + 1 + usize::from(glyph_count), 0);
+    } else {
+        top[operators + 8..operators + 13].copy_from_slice(&private_operator);
+    }
+    let charset_offset = match charset {
+        Charset::Predefined(offset) => offset,
+        Charset::Explicit(_) => private_offset + tail.len() as u16,
+    };
+    top[operators + 1..operators + 3].copy_from_slice(&charset_offset.to_be_bytes());
+    top[operators + 5..operators + 7].copy_from_slice(&charstrings_offset.to_be_bytes());
+    cff.extend(cff_index(&[&top]));
+    cff.extend(strings);
+    cff.extend([0; 2]);
+    cff.extend(charstrings);
+    cff.extend(tail);
+    if let Charset::Explicit(bytes) = charset {
+        cff.extend_from_slice(bytes);
+    }
+
+    let mut tables = synthetic_tables(true);
+    tables.remove(b"glyf");
+    tables.remove(b"loca");
+    tables.get_mut(b"head").unwrap()[40..44].copy_from_slice(&[0, 50, 0, 50]);
+    tables.get_mut(b"hhea").unwrap()[34..36].copy_from_slice(&glyph_count.to_be_bytes());
+    tables.insert(*b"hmtx", words([500, 0].repeat(usize::from(glyph_count))));
+    tables.insert(*b"maxp", words([0, 0x5000, glyph_count]));
+    tables.insert(*b"CFF ", cff);
+    tables.insert(
+        *b"cmap",
+        words([
+            0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 65, 0xffff, 0, 65, 0xffff, 0xffc0, 1, 0, 0,
+        ]),
+    );
+    tables.insert(
+        *b"name",
+        name_table(
+            [(1, 1, 0, 6), (1, 2, 7, 7), (1, 4, 0, 14), (1, 6, 0, 6)],
+            b"BOTest Regular",
+        ),
+    );
+    let mut os2 = vec![0; 96];
+    os2[..10].copy_from_slice(&words([3, 500, 400, 5, 0]));
+    os2[58..62].copy_from_slice(b"NONE");
+    os2[62..68].copy_from_slice(&words([0x0040, 65, 65]));
+    tables.insert(*b"OS/2", os2);
+    let mut post = vec![0; 32];
+    post[1] = 3;
+    tables.insert(*b"post", post);
+    assemble_font(*b"OTTO", tables)
 }
 
 fn run(text: &str, gids: &[u16]) -> GlyphRun {
@@ -249,10 +387,33 @@ fn composite_and_cjk_text_share_the_embedding_path() {
             ..font.clone()
         };
         let result = Face::parse(&result, FontId(0)).unwrap();
-        for gid in [0, 1, 2, 4] {
+        for gid in [0, 1, 2, 3, 4] {
             assert_eq!(result.glyph(gid), face.glyph(gid));
         }
-        assert!(result.glyph(3).unwrap().is_empty());
+        assert!(result.glyph(5).unwrap().is_empty());
+        let maxp = result.table(b"maxp").unwrap();
+        let composite = result.glyph(2).unwrap();
+        let nested = result.glyph(word(composite, 12)).unwrap();
+        assert_eq!(word(composite, 20), 3);
+        assert_eq!(word(nested, 12), 4);
+        assert_eq!(word(maxp, 14), 1);
+        assert_ne!(word(composite, 10) & 0x20, 0);
+        assert_eq!(word(composite, 18) & 0x20, 0);
+        assert_eq!(word(nested, 0), 0xffff);
+        assert_eq!(word(nested, 10) & 0x20, 0);
+        assert!(word(maxp, 28) >= 2 && word(maxp, 30) >= 2);
+        assert!(word(maxp, 26) >= word(composite, 34));
+        let [_, (second_points, second_contours), (nested_points, nested_contours)] =
+            [0, 3, 4].map(|gid| {
+                let glyph = result.glyph(gid).unwrap();
+                let contours = word(glyph, 0);
+                assert!((1..=word(maxp, 8)).contains(&contours));
+                let points = word(glyph, 8 + 2 * usize::from(contours)) + 1;
+                assert!(points <= word(maxp, 6));
+                (points, contours)
+            });
+        assert!(second_points + nested_points <= word(maxp, 10));
+        assert!(second_contours + nested_contours <= word(maxp, 12));
         let loca = result.table(b"loca").unwrap();
         let last = if short {
             usize::from(word(loca, loca.len() - 2)) * 2
@@ -270,6 +431,7 @@ fn composite_and_cjk_text_share_the_embedding_path() {
             font_set.use_run(&bad),
             Err(PdfError::InvalidDocument(_))
         ));
+        let mut bad = cjk.clone();
         bad.clusters[0].text = 0..4;
         assert!(matches!(
             font_set.use_run(&bad),
@@ -278,7 +440,7 @@ fn composite_and_cjk_text_share_the_embedding_path() {
         assert_eq!(font_set.use_run(&cjk).unwrap(), [1, 2]);
         let emoji = run("😀", &[2]);
         let alias = font_set.use_run(&emoji).unwrap()[0];
-        assert!(alias > face.glyph_count());
+        assert_eq!(alias, face.glyph_count());
         assert_eq!(font_set.use_run(&emoji).unwrap(), [alias]);
 
         let mut pdf = pdf_with_catalog();
@@ -304,16 +466,20 @@ fn composite_and_cjk_text_share_the_embedding_path() {
 fn cff_reports_whole_embedding() {
     let font = repo_font("crates/ooxml-text/tests/fonts/NotoSansKR-Subset.otf");
     let ttc = collection(&synthetic_font(false), &font);
-    let mut set = FontSet::new(std::slice::from_ref(&ttc));
-    assert_eq!(set.use_run(&run("한", &[96])).unwrap(), [96]);
+    let fonts = [ttc, font.clone()];
+    let mut set = FontSet::new(&fonts);
+    let mut hangul = run("한", &[96]);
+    assert_eq!(set.use_run(&hangul).unwrap(), [96]);
     let alias = set.use_run(&run("😀", &[96])).unwrap()[0];
+    hangul.font = FontId(1);
+    assert_eq!(set.use_run(&hangul).unwrap(), [96]);
     let mut pdf = pdf_with_catalog();
     let (_, warnings) = set.write(&mut pdf, &mut 1).unwrap();
-    assert_eq!(warnings.len(), 1);
-    assert_eq!(
-        warnings[0].kind,
-        WarningKind::FontEmbeddedWhole { font: FontId(0) }
-    );
+    let kinds: Vec<_> = warnings.iter().map(|warning| &warning.kind).collect();
+    assert_eq!(kinds.len(), 3);
+    assert!(kinds.contains(&&WarningKind::FontCollectionIndexIgnored { font: FontId(0) }));
+    assert!(kinds.contains(&&WarningKind::FontEmbeddedWhole { font: FontId(0) }));
+    assert!(kinds.contains(&&WarningKind::FontEmbeddedWhole { font: FontId(1) }));
     let bytes = pdf.finish();
     let pdf = String::from_utf8_lossy(&bytes);
     assert!(pdf.contains("/Subtype /CIDFontType0"));
@@ -323,6 +489,15 @@ fn cff_reports_whole_embedding() {
     let cff_encoding = String::from_utf8(stream(&bytes, 6)).unwrap();
     assert!(cff_encoding.contains("<0060> 468"));
     assert!(cff_encoding.contains(&format!("<{alias:04X}> 468")));
+    for (font_id, type0, encoding) in [(0, 1, 6), (1, 7, 12)] {
+        let encoding_name = format!("BOEncoding-{font_id}");
+        let type0 = std::str::from_utf8(pdf_object(&bytes, type0)).unwrap();
+        assert!(type0.contains(&format!("-{encoding_name}\n")));
+        assert!(type0.contains(&format!("/Encoding {encoding} 0 R")));
+        let object = std::str::from_utf8(pdf_object(&bytes, encoding)).unwrap();
+        assert!(object.contains(&format!("/CMapName /{encoding_name}\n")));
+        assert!(object.contains(&format!("/CMapName /{encoding_name} def")));
+    }
     let program = stream(&bytes, 4);
     assert!(program.starts_with(b"OTTO"));
     assert_sfnt(&program);
@@ -334,4 +509,238 @@ fn cff_reports_whole_embedding() {
     let font = Face::parse(&font, FontId(0)).unwrap();
     assert_eq!(extracted.glyph_count(), font.glyph_count());
     assert_eq!(extracted.table(b"CFF "), font.table(b"CFF "));
+}
+
+#[test]
+fn name_keyed_cff_uses_glyph_ids_and_first_text() {
+    let font = cff_font(2, None, Charset::Explicit(&[0, 0, 34]));
+    assert_eq!(font_embedding(&font), Ok(Embedding::Full));
+    let mut set = FontSet::new(std::slice::from_ref(&font));
+    for text in ["z", "a", "z"] {
+        assert_eq!(set.use_run(&run(text, &[1])).unwrap(), [1]);
+    }
+    let mut pdf = pdf_with_catalog();
+    let mut next = 1;
+    set.write(&mut pdf, &mut next).unwrap();
+    assert_eq!(next, 6);
+    let bytes = pdf.finish();
+    let type0 = std::str::from_utf8(pdf_object(&bytes, 1)).unwrap();
+    assert!(type0.contains("/Encoding /Identity-H"));
+    let descendant = std::str::from_utf8(pdf_object(&bytes, 2)).unwrap();
+    assert!(descendant.contains("/Subtype /CIDFontType0"));
+    assert!(!descendant.contains("/CIDToGIDMap"));
+    assert_eq!(stream(&bytes, 4).as_slice(), font.data.as_ref());
+    let unicode = String::from_utf8(stream(&bytes, 5)).unwrap().to_ascii_uppercase();
+    assert!(unicode.contains("<0001> <007A>"));
+    assert!(!unicode.contains("<0061>"));
+}
+
+#[test]
+fn cff_validates_charset_and_resolves_standard_ros_strings() {
+    for charset in [
+        Charset::Explicit(&[0, 0, 34, 0, 35]),
+        Charset::Explicit(&[1, 0, 34, 1]),
+        Charset::Explicit(&[2, 0, 34, 0, 1]),
+    ] {
+        let font = cff_font(3, Some([34, 390]), charset);
+        assert_eq!(font_embedding(&font), Ok(Embedding::Full));
+        let mut set = FontSet::new(std::slice::from_ref(&font));
+        assert_eq!(set.use_run(&run("A", &[1])).unwrap(), [1]);
+        let mut pdf = pdf_with_catalog();
+        set.write(&mut pdf, &mut 1).unwrap();
+        let bytes = pdf.finish();
+        let encoding = String::from_utf8(stream(&bytes, 6)).unwrap();
+        assert!(encoding.contains("/Registry <41> /Ordering <53656D69626F6C64>"));
+        assert!(encoding.contains("<0001> 34"));
+    }
+    for (charset, glyph_count) in [(0, 229), (1, 166), (2, 87)] {
+        let fit = cff_font(glyph_count, None, Charset::Predefined(charset));
+        let overflow = cff_font(glyph_count + 1, None, Charset::Predefined(charset));
+        assert_eq!(font_embedding(&fit), Ok(Embedding::Full));
+        assert_eq!(
+            font_embedding(&overflow),
+            Err(PdfError::MalformedFont { font: FontId(0) })
+        );
+    }
+    for (ros, charset) in [
+        (None, &[3, 0, 34, 0, 35][..]),
+        (None, &[0, 0, 34, 0]),
+        (None, &[1, 0, 34, 2]),
+        (None, &[2, 0, 34, 0, 0]),
+        (Some([391, 392]), &[0, 0, 34, 0, 34]),
+        (Some([391, 392]), &[1, 0, 0, 1]),
+    ] {
+        let font = cff_font(3, ros, Charset::Explicit(charset));
+        assert_eq!(
+            font_embedding(&font),
+            Err(PdfError::MalformedFont { font: FontId(0) })
+        );
+    }
+    let invalid_format = cff_font(1, None, Charset::Explicit(&[3]));
+    assert_eq!(
+        font_embedding(&invalid_format),
+        Err(PdfError::MalformedFont { font: FontId(0) })
+    );
+}
+
+#[test]
+fn cid_alias_uses_last_available_code() {
+    let count = usize::from(u16::MAX);
+    let mut tables = synthetic_tables(true);
+    tables.get_mut(b"maxp").unwrap()[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
+    tables.get_mut(b"hhea").unwrap()[34..36].copy_from_slice(&1u16.to_be_bytes());
+    tables.get_mut(b"hmtx").unwrap().resize(2 * (count + 1), 0);
+    tables.insert(*b"loca", vec![0; 2 * (count + 1)]);
+    tables.insert(*b"glyf", vec![0; 4]);
+    let font = assemble_font(*b"\0\x01\0\0", tables);
+    let mut set = FontSet::new(std::slice::from_ref(&font));
+    assert_eq!(set.use_run(&run("a", &[1])).unwrap(), [1]);
+    assert_eq!(set.use_run(&run("b", &[1])).unwrap(), [u16::MAX]);
+    assert!(matches!(
+        set.use_run(&run("c", &[1])),
+        Err(PdfError::InvalidDocument(_))
+    ));
+    assert_eq!(set.use_run(&run("b", &[1])).unwrap(), [u16::MAX]);
+}
+
+#[test]
+fn cluster_text_accepts_rtl_and_rejects_overlaps() {
+    let font = synthetic_font(false);
+    let mut set = FontSet::new(std::slice::from_ref(&font));
+    let mut rtl = run("abc", &[1, 2]);
+    rtl.clusters = vec![
+        Cluster {
+            glyphs: 0..1,
+            text: 1..3,
+        },
+        Cluster {
+            glyphs: 1..2,
+            text: 0..1,
+        },
+        Cluster {
+            glyphs: 2..2,
+            text: 2..2,
+        },
+    ];
+    let mut overlapping = rtl.clone();
+    overlapping.clusters[1].text = 0..2;
+    assert!(matches!(
+        set.use_run(&overlapping),
+        Err(PdfError::InvalidDocument(_))
+    ));
+    assert_eq!(set.use_run(&rtl).unwrap(), [1, 2]);
+}
+
+#[test]
+fn empty_subset_has_glyf_padding_and_keeps_empty_loca_ranges() {
+    for short in [false, true] {
+        let mut tables = synthetic_tables(short);
+        tables.get_mut(b"loca").unwrap().fill(0);
+        tables.insert(*b"glyf", vec![0; 4]);
+        let source = assemble_font(*b"\0\x01\0\0", tables);
+        let data = {
+            let face = Face::parse(&source, FontId(0)).unwrap();
+            subset::truetype(&face, []).unwrap()
+        };
+        assert_sfnt(&data);
+        let subset = Font {
+            data: data.into(),
+            ..source
+        };
+        let subset = Face::parse(&subset, FontId(0)).unwrap();
+        assert_eq!(subset.table(b"glyf").unwrap(), &[0; 4]);
+        assert!(subset.table(b"loca").unwrap().iter().all(|&byte| byte == 0));
+        let post = subset.table(b"post").unwrap();
+        assert_eq!(post.len(), 32);
+        assert_eq!(long(post, 0), 0x0003_0000);
+    }
+}
+
+#[test]
+fn subset_preserves_os2_and_post_header_and_normalizes_true() {
+    let mut tables = synthetic_tables(false);
+    let mut post = vec![0; 4096];
+    post[..16].copy_from_slice(&[0, 2, 0, 0, 0xff, 0xfe, 0, 0, 0, 8, 0, 7, 0, 0, 0, 1]);
+    let mut os2 = vec![0; 4096];
+    os2[1] = 3;
+    tables.insert(*b"post", post.clone());
+    tables.insert(*b"OS/2", os2.clone());
+    tables.insert(*b"name", vec![0; 4096]);
+    let font = assemble_font(*b"true", tables);
+    let data = {
+        let face = Face::parse(&font, FontId(0)).unwrap();
+        let whole = subset::whole(&face).unwrap();
+        assert_eq!(&whole[..4], b"\0\x01\0\0");
+        assert_sfnt(&whole);
+        subset::truetype(&face, [1]).unwrap()
+    };
+    assert_sfnt(&data);
+    let font = Font {
+        data: data.into(),
+        ..font
+    };
+    let face = Face::parse(&font, FontId(0)).unwrap();
+    assert_eq!(&face.tag, b"\0\x01\0\0");
+    assert_eq!(face.table(b"OS/2").unwrap(), os2);
+    assert!(face.table(b"name").is_none());
+    post.truncate(32);
+    post[1] = 3;
+    assert_eq!(face.table(b"post").unwrap(), post);
+}
+
+#[test]
+fn postscript_name_skips_long_and_invalid_records() {
+    let mut tables = synthetic_tables(false);
+    let data = [b'A'; 64]
+        .into_iter()
+        .chain(*b"\0X\0/\0B\0O")
+        .collect::<Vec<_>>();
+    let records = [
+        (1, 6, 0, 64),
+        (3, 6, 64, 4),
+        (3, 6, 64, 4),
+        (1, 6, 68, 4),
+        (3, 6, 68, 4),
+    ];
+    tables.insert(*b"name", name_table(records, &data));
+    let font = assemble_font(*b"\0\x01\0\0", tables);
+    let face = Face::parse(&font, FontId(0)).unwrap();
+    assert_eq!(face.name().as_deref(), Some("BO"));
+}
+
+#[test]
+fn variable_collection_font_warns_once_and_keeps_default_outlines() {
+    let mut tables = synthetic_tables(false);
+    tables.insert(
+        *b"fvar",
+        [
+            words([1, 0, 16, 2, 1, 20, 0, 8]),
+            b"wght".to_vec(),
+            words([100, 0, 400, 0, 900, 0, 0, 256]),
+        ]
+        .concat(),
+    );
+    let variable = assemble_font(*b"\0\x01\0\0", tables);
+    let mut font = collection(&synthetic_font(true), &variable);
+    font.coords.push((*b"wght", 700.0));
+    let mut set = FontSet::new(std::slice::from_ref(&font));
+    for text in ["a", "b"] {
+        set.use_run(&run(text, &[2])).unwrap();
+    }
+    let mut pdf = pdf_with_catalog();
+    let (_, warnings) = set.write(&mut pdf, &mut 1).unwrap();
+    let kinds: Vec<_> = warnings.into_iter().map(|warning| warning.kind).collect();
+    assert_eq!(kinds.len(), 2);
+    assert!(kinds.contains(&WarningKind::FontCollectionIndexIgnored { font: FontId(0) }));
+    assert!(kinds.contains(&WarningKind::FontVariationIgnored { font: FontId(0) }));
+    let program = stream(&pdf.finish(), 4);
+    let extracted = Font {
+        data: program.into(),
+        index: 0,
+        coords: vec![],
+    };
+    let extracted = Face::parse(&extracted, FontId(0)).unwrap();
+    let original = Face::parse(&variable, FontId(0)).unwrap();
+    assert!(extracted.table(b"fvar").is_none());
+    assert_eq!(extracted.glyph(2), original.glyph(2));
 }

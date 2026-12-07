@@ -146,25 +146,22 @@ pub(super) fn truetype(face: &Face<'_>, used: impl IntoIterator<Item = u16>) -> 
 
     let mut tables = BTreeMap::new();
     for tag in [
-        b"head", b"hhea", b"hmtx", b"maxp", b"cvt ", b"fpgm", b"prep",
+        b"head", b"hhea", b"hmtx", b"maxp", b"cvt ", b"fpgm", b"prep", b"OS/2",
     ] {
         if let Some(bytes) = face.table(tag) {
             tables.insert(*tag, Cow::Borrowed(bytes));
         }
     }
-    for tag in [b"OS/2", b"name", b"post"] {
-        if let Some(bytes) = face.table(tag).filter(|bytes| bytes.len() < 4096) {
-            if tag == b"post" {
-                if let Some(header) = bytes.get(..32) {
-                    let mut post = header.to_vec();
-                    post[..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
-                    tables.insert(*tag, Cow::Owned(post));
-                }
-            } else {
-                tables.insert(*tag, Cow::Borrowed(bytes));
-            }
-        }
+    if let Some(name) = face.table(b"name").filter(|bytes| bytes.len() < 4096) {
+        tables.insert(*b"name", Cow::Borrowed(name));
     }
+    let mut post = vec![0; 32];
+    if let Some(source) = face.table(b"post") {
+        let length = source.len().min(post.len());
+        post[..length].copy_from_slice(&source[..length]);
+    }
+    post[..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+    tables.insert(*b"post", Cow::Owned(post));
 
     let mut glyf = Vec::new();
     let mut loca = Vec::new();
@@ -183,16 +180,24 @@ pub(super) fn truetype(face: &Face<'_>, used: impl IntoIterator<Item = u16>) -> 
         }
         record_offset(glyf.len())?;
     }
+    if glyf.is_empty() {
+        glyf.resize(4, 0);
+    }
     tables.insert(*b"loca", Cow::Owned(loca));
     tables.insert(*b"glyf", Cow::Owned(glyf));
-    assemble(face.tag, tables)
+    assemble(*b"\0\x01\0\0", tables)
 }
 
 /// Preserves a whole standalone font or extracts one face from a collection.
 pub(super) fn whole<'a>(face: &Face<'a>) -> Option<Cow<'a, [u8]>> {
+    let tag = if &face.tag == b"true" {
+        *b"\0\x01\0\0"
+    } else {
+        face.tag
+    };
     match face.standalone {
-        Some(bytes) => Some(Cow::Borrowed(bytes)),
-        None => assemble(face.tag, face.tables.clone()).map(Cow::Owned),
+        Some(bytes) if tag == face.tag => Some(Cow::Borrowed(bytes)),
+        _ => assemble(tag, face.tables.clone()).map(Cow::Owned),
     }
 }
 
@@ -237,7 +242,7 @@ pub(super) fn assemble(tag: Tag4, tables: BTreeMap<Tag4, impl AsRef<[u8]>>) -> O
 }
 
 fn checksum(data: &[u8]) -> u32 {
-    data.chunks_exact(4).fold(0u32, |sum, word| {
-        sum.wrapping_add(u32::from_be_bytes([word[0], word[1], word[2], word[3]]))
+    data.as_chunks::<4>().0.iter().fold(0u32, |sum, word| {
+        sum.wrapping_add(u32::from_be_bytes(*word))
     })
 }
