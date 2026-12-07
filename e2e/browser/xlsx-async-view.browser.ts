@@ -7,7 +7,7 @@ const root = resolve(import.meta.dirname, '../..');
 const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const relationships = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const packageRelationships = 'http://schemas.openxmlformats.org/package/2006/relationships';
-const screenPixels = (width: number) => Math.floor(((256 * width + Math.floor(128 / 7)) / 256) * 7);
+const screenPixels = (width: number) => Math.floor(((256 * width + Math.floor(128 / 6)) / 256) * 6) * 96 / 72;
 const columnWidth = screenPixels(20);
 const rowHeight = 40;
 const canvas = (page: Page) => page.getByTestId('xlsx-scroll').locator('canvas');
@@ -170,7 +170,7 @@ async function wheel(page: Page, dx: number, dy: number) {
 async function selectShowcaseChart(page: Page) {
   const box = (await canvas(page).boundingBox())!;
   const left = [16, 10, 14, 14, 10, 12]
-    .reduce((sum, width) => sum + Math.floor((256 * width + 18) / 256 * 7), 64);
+    .reduce((sum, width) => sum + screenPixels(width), (8 * 6 + 5) * 96 / 72);
   await page.mouse.click(box.x + left + 40, box.y + 80);
   await expect(page.getByTestId('xlsx-chart-selection')).toBeVisible();
   return (await page.getByTestId('xlsx-chart-selection').boundingBox())!;
