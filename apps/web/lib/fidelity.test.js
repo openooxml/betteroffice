@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fidelityCharts, parseFidelity, sharedVersion } from "./fidelity.ts";
+import { fidelityCharts, parseFidelity, quantity, sharedVersion } from "./fidelity.ts";
 
 const README = readFileSync(join(import.meta.dir, "..", "..", "..", "README.md"), "utf8");
 
@@ -99,10 +99,12 @@ describe("fidelity charts", () => {
     ]);
   });
 
+  const measuredQualifier = ` (at <a href="https://github.com/openooxml/betteroffice/commit/${"abcd1234".repeat(5)}">abcd1234</a>)`;
   test.each([
     ["unqualified", "Recalc accuracy", "Recalc time (avg)", ""],
     ["qualified", "Recalc accuracy (public set)", "Recalc time (avg, public set)", " · public set"],
     ["qualifier after parentheses", "Recalc accuracy (public set)", "Recalc time (avg) (public set)", " · public set"],
+    ["measured commit", `Recalc accuracy${measuredQualifier}`, `Recalc time (avg)${measuredQualifier}`, " · at abcd1234"],
   ])("puts percentages on a 0 to 1 scale and times on the slower engine (%s)", (_, accuracy, time, source) => {
     const charts = fidelityCharts(
       one("XLSX", [
@@ -130,7 +132,15 @@ describe("fidelity charts", () => {
   });
 
   test("charts every published format", () => {
-    for (const f of parseFidelity(README)) {
+    const formats = parseFidelity(README);
+    const xlsx = formats.find(({ format }) => format === "xlsx");
+    const xlsxChartRows = xlsx.rows.filter(({ label, ours, theirs }) => {
+      if (!/^(SSIM|Recalc (accuracy|time))\b/.test(label)) return false;
+      const values = [quantity(ours), quantity(theirs)];
+      return values.every((value) => value !== null) && (!label.startsWith("Recalc time") || Math.max(...values) > 0);
+    });
+    expect(fidelityCharts(xlsx).map(({ row }) => row)).toEqual(xlsxChartRows.map(({ label }) => label));
+    for (const f of formats) {
       const charts = fidelityCharts(f);
       expect(charts.length).toBeGreaterThan(0);
       expect(charts.map((c) => c.group)).toEqual(charts.map((c) => c.group).sort());

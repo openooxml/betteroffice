@@ -1,5 +1,5 @@
 import { lstat, readFile, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { validateComparison } from './results.mjs';
@@ -316,10 +316,12 @@ function chart(headline, perf = []) {
   return picture(CHART_URL, alt);
 }
 
-const metricLabel = (label) => label.replace(/ \(public set\)$|, public set(?=\)$)/, '');
+const PUBLIC_SET = / \(public set\)$|, public set(?=\)$)/;
+const metricLabel = (label) => label.replace(PUBLIC_SET, '').replace(/ \(at [0-9a-f]{8}\)$/, '');
 
 function collectChartRows(format, rows, headline, perf) {
-  const find = (label) => rows.find(([name]) => metricLabel(name) === label);
+  const plainRows = rows.map(([name, ...values]) => [name.replace(/<[^>]+>/g, ''), ...values]);
+  const find = (label) => plainRows.find(([name]) => metricLabel(name) === label);
   for (const label of CHART_ROWS) {
     const [name, ours, theirs] = find(label) ?? [];
     if (/^[\d.,/%]+$/.test(ours ?? '') && /^[\d.,/%]+$/.test(theirs ?? ''))
@@ -332,9 +334,10 @@ function collectChartRows(format, rows, headline, perf) {
   }
 }
 
-function recalcRows(engines, calculation, timing) {
-  const rows = [['Recalc accuracy', ...engines.map((engine) => percent(calculation[engine].correct, calculation[engine].total))]];
-  if (timing) rows.push(['Recalc time (avg)', ...engines.map((engine) => ms(timing[engine].mean_ms))]);
+function recalcRows(engines, calculation, timing, qualifier = '') {
+  const timingQualifier = timing === calculation ? qualifier : '';
+  const rows = [[`Recalc accuracy${qualifier}`, ...engines.map((engine) => percent(calculation[engine].correct, calculation[engine].total))]];
+  if (timing) rows.push([`Recalc time (avg)${timingQualifier}`, ...engines.map((engine) => ms(timing[engine].mean_ms ?? null))]);
   return rows;
 }
 
@@ -535,7 +538,7 @@ function checkAggregate(aggregate) {
     throw new Error(`Invalid formats: expected exactly ${FORMATS.join(', ')}`);
   for (const format of FORMATS) {
     const entry = aggregate.formats[format];
-    const fields = [['samples', 'count'], ['recalc_missing_reference', 'count', true],
+    const fields = [['samples', 'count'], ['recalc_missing_reference', 'count', true], ['recalc.source_commit', 'commit', true],
       ['published_version', 'version'], ['libreoffice_version', 'libreoffice']];
     if (entry.corpus !== undefined) fields.push(['corpus.documents', 'count'], ['corpus.pages', 'count']);
     for (const side of ENGINES)
@@ -549,9 +552,9 @@ function checkAggregate(aggregate) {
     if (entry.render_ms !== undefined)
       fields.push(...ENGINES.map((channel) => [`render_ms.${channel}`, 'mean']));
     if (entry.recalc !== undefined)
-      fields.push(...ENGINES.flatMap((channel) => [
+      fields.push(...ENGINES.filter((channel) => channel !== 'published' || entry.recalc?.published !== undefined).flatMap((channel) => [
         ...['workbooks', 'correct', 'total', 'fully_matching'].map((key) => [`recalc.${channel}.${key}`, 'count']),
-        [`recalc.${channel}.mean_ms`, 'mean'],
+        [`recalc.${channel}.mean_ms`, 'mean', true],
       ]));
     if (entry.roundtrip !== undefined)
       fields.push(...ENGINES.flatMap((channel) => ['parsed', 'preserved', 'total'].map((key) => [`roundtrip.${channel}.${key}`, 'count'])));
@@ -569,6 +572,7 @@ function checkAggregate(aggregate) {
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isCount = CHECKS.count[0];
 const isMean = CHECKS.mean[0];
+const isNonEmptyString = (value) => typeof value === 'string' && value.length > 0;
 const enumValue = (...values) => (value) => values.includes(value);
 const engineFields = (shape) => Object.fromEntries(ENGINES.map((channel) => [channel, shape]));
 const nullable = (shape) => (value, field) => {
@@ -585,7 +589,49 @@ const FONT_ARM = {
   unattributed: { loaded: isCount, failed: isCount },
   not_measured: { timed_out: isCount, errored: isCount },
 };
-const TIMING_RATIO = nullable({ geometric_mean: Number.isFinite, ci95: [Number.isFinite] });
+const TIMING_STATS = { median_ms: isMean, round_means_ms: [isMean], round_spread: isMean };
+const TIMING_RATIO = { geometric_mean: Number.isFinite, ci95: [Number.isFinite] };
+const RECALC_TIME = {
+  channels: engineFields({ ...TIMING_STATS, failures: isCount }),
+  common: isCount, method: enumValue('sequential-paired-sample-v1'), ratio_to_libreoffice: nullable(TIMING_RATIO),
+  rounds: isCount, sample_size: isCount, seed: (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value),
+};
+
+function checkRecalcTime(value, field) {
+  checkSummaryValue(value, RECALC_TIME, field);
+  for (const key of ['channels', 'common', 'method', 'ratio_to_libreoffice', 'sample_size', 'seed']) {
+    if (!Object.hasOwn(value, key)) throw new Error(`Invalid ${field}.${key}: missing field`);
+  }
+  for (const channel of ENGINES) {
+    const side = value.channels[channel];
+    if (channel === 'published' && side === undefined) continue;
+    if (!isCount(side?.failures)) throw new Error(`Invalid ${field}.channels.${channel}.failures: missing count`);
+    if (side.round_means_ms?.length > (value.rounds ?? 10))
+      throw new Error(`Invalid ${field}.channels.${channel}.round_means_ms: too many rounds`);
+  }
+  return true;
+}
+
+const RECALC_SUMMARY = {
+  ...engineFields({
+    correct: isCount, total: isCount, workbooks: isCount, fully_matching: isCount, mean_ms: isMean,
+    failures: isCount, package_size_limit_failures: isCount,
+  }),
+  source_commit: CHECKS.commit[0],
+  measured: isDate,
+  method: isNonEmptyString,
+  match_rule: isNonEmptyString,
+  libreoffice_version: CHECKS.libreoffice[0],
+  workbooks: isCount,
+  eligible: isCount,
+  cohort: isCount,
+  excluded: {
+    external_links: isCount, manual_calculation: isCount, no_cached_values: isCount,
+    no_formulas: isCount, non_excel_producer: isCount, unreadable: isCount,
+  },
+  set_apart: { nondeterministic: isCount, volatile: isCount },
+  time: checkRecalcTime,
+};
 const FORMAT_SUMMARY = {
   samples: isCount,
   published_version: CHECKS.version[0],
@@ -595,14 +641,14 @@ const FORMAT_SUMMARY = {
   corpus: { documents: isCount, pages: isCount },
   fonts: { published: FONT_ARM, commit: FONT_ARM },
   render_ms: engineFields(isMean),
-  recalc: engineFields({ correct: isCount, total: isCount, workbooks: isCount, fully_matching: isCount, mean_ms: isMean }),
+  recalc: RECALC_SUMMARY,
   recalc_missing_reference: isCount,
   roundtrip: engineFields({ parsed: isCount, preserved: isCount, total: isCount }),
   timing: {
     method: enumValue('sequential-paired-sample-v1'), sample_size: isCount, sample: isCount,
     timed_by_every_engine: isCount, rounds: isCount, notes_not_converged: isCount, processors: isCount,
-    channels: engineFields({ successful: isCount, mean_ms: isMean, median_ms: isMean, round_means_ms: [isMean], round_spread: isMean }),
-    ratio_to_libreoffice: { published: TIMING_RATIO, commit: TIMING_RATIO },
+    channels: engineFields({ ...TIMING_STATS, successful: isCount, mean_ms: isMean }),
+    ratio_to_libreoffice: { published: nullable(TIMING_RATIO), commit: nullable(TIMING_RATIO) },
   },
   failures: [{
     area: enumValue('render', 'timing', 'recalc', 'parse', 'roundtrip', 'probe'),
@@ -645,11 +691,14 @@ function publicRecalc(readme) {
   const visual = blockRange(readme, BEGIN, END);
   const xlsx = visual && readme.slice(...visual).split(/^### /m).find((section) => /^XLSX\r?\n/.test(section));
   const [table = '', afterTable = ''] = xlsx?.split('</table>', 2) ?? [];
-  const lines = table.split(/\r?\n/).map((line) => [line, /^\s*<tr><td>([^<]+)<\/td>/.exec(line)?.[1]]);
+  const lines = table.split(/\r?\n/).map((line) => [line, /^\s*<tr><td>(.*?)<\/td>/.exec(line)?.[1]]);
   const rows = [];
   const preservedRows = new Map();
   for (const metric of ['Recalc accuracy', 'Recalc time (avg)']) {
-    const [line, label] = lines.find(([, label]) => label && label !== metric && metricLabel(label) === metric) ?? [];
+    const [line, label] = lines.find(([, label]) => {
+      const plain = label?.replace(/<[^>]+>/g, '');
+      return plain && plain !== metric && metricLabel(plain) === metric;
+    }) ?? [];
     const cells = line?.match(/<td[^>]*>(.*?)<\/td>/g);
     if (cells?.length !== 3) continue;
     rows.push([label, ...cells.slice(1).map((cell) => cell.replace(/<[^>]+>/g, '').trim())]);
@@ -668,6 +717,8 @@ export function renderLargeSection(aggregate, {
   if (!isDate(date))
     throw new Error('Invalid date: provide run_date in aggregate.json or pass --date YYYY-MM-DD');
   if (aggregate.run_date !== undefined) checkSummaryValue(aggregate, LARGE_SET, 'large-set.json');
+  else if (aggregate.formats.xlsx.recalc?.time !== undefined)
+    checkRecalcTime(aggregate.formats.xlsx.recalc.time, 'large-set.json.formats.xlsx.recalc.time');
   for (const [name, value] of [['--timing-sample-size', timingSampleSize], ['--missing-reference', missingReference]])
     if (value !== undefined && !(Number.isSafeInteger(value) && value >= 0))
       throw new Error(`${name} must be a non-negative integer`);
@@ -693,6 +744,10 @@ export function renderLargeSection(aggregate, {
   else if (runUrl !== undefined && (typeof runUrl !== 'string' || !isRunUrl(runUrl)))
     throw new Error('--run-url must be https://github.com/<owner>/<repository>/actions/runs/<run id>');
   const commitLink = link(aggregate.commit.slice(0, 8), `https://github.com/openooxml/betteroffice/commit/${aggregate.commit}`);
+  const recalcCommit = recalc?.source_commit;
+  const recalcQualifier = recalcCommit && recalcCommit !== aggregate.commit
+    ? ` (at ${link(recalcCommit.slice(0, 8), `https://github.com/openooxml/betteroffice/commit/${recalcCommit}`)})`
+    : '';
   const engines = ['commit', 'libreoffice'];
   const carried = recalc ? null : publicRecalc(readme);
   const headline = [];
@@ -713,7 +768,8 @@ export function renderLargeSection(aggregate, {
       ['Scored/total', ...sides.map((side) => (side ? `${side.scored}/${side.total}` : '—'))],
     );
     if (format === 'xlsx') {
-      rows.push(...(recalc ? recalcRows(engines, recalc, entry.timing ? entry.timing.channels : recalc) : carried.rows));
+      const timing = entry.timing?.channels ?? (engines.some((engine) => recalc?.[engine].mean_ms != null) ? recalc : undefined);
+      rows.push(...(recalc ? recalcRows(engines, recalc, timing, recalcQualifier) : carried.rows));
     } else {
       const renderMs = (engine) => entry.timing ? entry.timing.channels[engine].mean_ms : entry.render_ms?.[engine] ?? null;
       rows.push(['Render time (avg)', ...engines.map((engine) => ms(renderMs(engine)))]);
@@ -908,6 +964,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const readmePath = positionals[1] ?? 'README.md';
   const readme = await readText(readmePath);
   const aggregate = JSON.parse(await readText(positionals[0]));
+  const xlsx = aggregate?.formats?.xlsx;
+  if (isRecord(xlsx) && xlsx.recalc === undefined) {
+    const storedPath = resolve(dirname(readmePath), 'scripts/office-quality/large-set.json');
+    const stored = await readText(storedPath).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    const recalc = stored === undefined ? undefined : JSON.parse(stored)?.formats?.xlsx?.recalc;
+    if (recalc !== undefined) {
+      checkSummaryValue(recalc, RECALC_SUMMARY, 'large-set.json.formats.xlsx.recalc');
+      xlsx.recalc = recalc;
+    }
+  }
   const date = values.date ?? aggregate?.run_date;
   const runUrl = values['run-url'] ?? aggregate?.run_url;
   const runAttempt = values['run-attempt'] ?? aggregate?.run_attempt;
