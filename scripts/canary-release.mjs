@@ -310,7 +310,10 @@ export function checkNativeVersion(root, version, parent, set = []) {
 }
 
 export function canaryDecision({ heads, sha, dryRun }) {
-  if (heads.length > 0 && heads.every(([, head]) => head === sha)) {
+  if (heads.length === 0) {
+    return { fresh: false, build: false, message: 'The canary plan is empty.' };
+  }
+  if (heads.every(([, head]) => head === sha)) {
     return { fresh: false, build: dryRun, message: `Every canary was already built from ${sha}.` };
   }
   return { fresh: true, build: true, message: `Building canaries from ${sha}.` };

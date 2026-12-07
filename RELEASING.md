@@ -123,18 +123,23 @@ before their roots, and all three roots publish before agents.
   checked. With `dry_run` (on by default), the workflow packages the canary for
   validation and dispatches the native workflows for their packed install checks.
 
-**Which version a canary carries.** Changesets computes the next base version
-from the highest pending bump for each package (patch, minor or major).
+**Which version a canary carries.** Changesets calculates base versions from
+pending patch, minor and major changesets.
 The canary appends `-canary.<UTC timestamp>` using `snapshot.useCalculatedVersion`
 and `snapshot.prereleaseTemplate` (`{tag}.{datetime}`) in `.changeset/config.json`.
-Packages with no calculated bump use their current base version. The three
-fixed groups each share one version. They are the twelve docx, xlsx and pptx
-packages (each format's core, `-react`, `-i18n` and `-native`), the four
-`@betteroffice/fonts{,-cjk,-intl,-latin}` packages, and the three
-`@betteroffice/vsdx{,-react,-i18n}` packages. Other packages such as
-`@betteroffice/agents` are versioned individually. With minor changesets
-pending on `0.6.1`, the docx, xlsx and pptx group gets `0.7.0-canary.<timestamp>`.
-A major changeset would make it `1.0.0-canary.<timestamp>`.
+Packages with no calculated bump use their current base version. Each of the
+two published fixed groups shares a version based on its highest bump. One
+contains the twelve docx, xlsx and pptx packages (each format's core, `-react`,
+`-i18n` and `-native`). The other contains the four
+`@betteroffice/fonts{,-cjk,-intl,-latin}` packages.
+The `@betteroffice/vsdx{,-react,-i18n}` packages are private and get no canary.
+Other packages such as `@betteroffice/agents` are versioned individually.
+With `updateInternalDependencies` set to `patch`, a package gets at least a
+patch bump when a new internal runtime dependency version leaves its declared
+range, as when the format group moves from `0.6.1` to `0.7.0` and leaves the
+`^0.6.1` range used by `@betteroffice/agents`. A minor bump takes the format
+group from `0.6.1` to `0.7.0-canary.<timestamp>`, and a major bump takes it to
+`1.0.0-canary.<timestamp>`.
 
 ## Native packages
 

@@ -1,9 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { busyReleaseRuns, canaryDecision, canarySet, checkAgentPins, checkNativeContext, checkNativePins, checkNativeUpload, checkNativeVersion, checkPublish, checkPublishable, commitBlocker, keepDependencyRanges, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
 import { NATIVE_PACKAGES } from './native-bindings.mjs';
@@ -563,31 +560,17 @@ describe('native canary packages', () => {
 describe('canary build decision', () => {
   const sha = 'a'.repeat(40);
   const currentHeads = [['@x/a', sha], ['@x/b', sha]];
+  const scheduledRun = { sha, event: 'schedule', dryRun: false, countAdded: () => 1 };
 
-  test('a scheduled run builds after one commit with one new changeset', () => {
-    const cwd = mkdtempSync(join(tmpdir(), 'canary-decision-'));
-    const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-    const git = (...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
-    try {
-      git('init', '--initial-branch=main');
-      git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--allow-empty', '-m', 'Published canary');
-      const previousHead = git('rev-parse', 'HEAD');
-      mkdirSync(join(cwd, '.changeset'));
-      writeFileSync(join(cwd, '.changeset', 'one-patch.md'), '---\n"@x/a": patch\n---\n\nFix a bug.\n');
-      git('add', '.changeset/one-patch.md');
-      git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-m', 'Add one changeset');
-      const head = git('rev-parse', 'HEAD');
-
-      expect(canaryDecision({ heads: [['@x/a', previousHead]], sha: head, dryRun: false })).toEqual({
-        fresh: true, build: true, message: `Building canaries from ${head}.`
-      });
-    } finally {
-      rmSync(cwd, { recursive: true, force: true });
-    }
+  test('a scheduled run builds with one new changeset', () => {
+    const previousHead = 'b'.repeat(40);
+    expect(canaryDecision({ ...scheduledRun, heads: [['@x/a', previousHead]] })).toMatchObject({
+      fresh: true, build: true
+    });
   });
 
   test('a scheduled run skips a build when every canary was built from main head', () => {
-    expect(canaryDecision({ heads: currentHeads, sha, dryRun: false })).toEqual({
+    expect(canaryDecision({ ...scheduledRun, heads: currentHeads })).toEqual({
       fresh: false, build: false, message: `Every canary was already built from ${sha}.`
     });
   });
@@ -600,8 +583,14 @@ describe('canary build decision', () => {
 
   test('a scheduled run builds when a package has no published canary', () => {
     const heads = [['@x/a', sha], ['@betteroffice/agents', undefined]];
-    expect(canaryDecision({ heads, sha, dryRun: false })).toMatchObject({
+    expect(canaryDecision({ ...scheduledRun, heads })).toMatchObject({
       fresh: true, build: true
+    });
+  });
+
+  test.each([false, true])('an empty plan skips the build with dryRun=%s', (dryRun) => {
+    expect(canaryDecision({ heads: [], sha, dryRun })).toEqual({
+      fresh: false, build: false, message: 'The canary plan is empty.'
     });
   });
 });
