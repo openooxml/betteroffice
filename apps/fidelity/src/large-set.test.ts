@@ -3,9 +3,9 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseLargeSet } from '../../../shared/large-set';
-import { readLargeSetFile } from '../../../shared/large-set-file';
+import { renderLargeSection } from '../../../scripts/office-quality/readme.mjs';
 import { renderLargeSet } from './large-set';
-import { writeLargeSet } from './large-set-build';
+import { buildLargeSetHeadline, writeLargeSet } from './large-set-build';
 
 const commit = 'abcdef01'.repeat(5);
 const runUrl = 'https://github.com/openooxml/betteroffice/actions/runs/9876';
@@ -37,35 +37,22 @@ const fixture = {
   schema_version: 1, commit, source_sha: null, run_kind: 'private', run_url: runUrl, run_attempt: '3',
   run_date: '2026-03-09', formats,
 };
-const summary = (value: unknown = fixture) => JSON.parse(JSON.stringify(parseLargeSet(value)));
+const readmePath = new URL('../../../README.md', import.meta.url);
+const aggregate = JSON.parse(await readFile(new URL('../../../scripts/office-quality/large-set.json', import.meta.url), 'utf8'));
+const readme = await readFile(readmePath, 'utf8');
+const summary = () => buildLargeSetHeadline(aggregate, readme);
 
-test('renders both engines’ aggregate metrics, Office references, and benchmark links', () => {
+test('renders every README table cell verbatim from the committed aggregate', () => {
   const html = renderLargeSet(summary());
-  expect(html).toContain('Documents of this set are private; they are shown as numbers only.');
-  expect(html).toContain('DOCX · 12 documents');
-  expect(html).toContain('PPTX · 3 documents');
-  expect(html).toContain('XLSX · 6 documents');
-  expect(html).toContain('Microsoft Office 16.70, 16.71');
-  expect(html).toContain('Microsoft Office 16.72');
-  expect(html).toContain(`href="https://github.com/openooxml/betteroffice/commit/${commit}">abcdef01</a>`);
-  expect(html).toContain(`href="${runUrl}/attempts/3">Run 9876</a>`);
-  const rows = [...html.matchAll(/<th scope="row"[^>]*>([^<]+)<\/th><td[^>]*>([^<]+)<\/td><td[^>]*>([^<]+)<\/td>/g)]
-    .map(([, label, ours, theirs]) => [label, ours, theirs]);
-  expect(rows).toEqual([
-    ['SSIM', '0.8421', '0.7254'],
-    ['Scored/total', '10/12', '9/12'],
-    ['Exact page counts', '8/12', '7/12'],
-    ['Absolute page error', '5', '11'],
-    ['Render time (avg)', '106 ms', '204 ms'],
-    ['SSIM', '0.9000', '0.8000'],
-    ['Scored/total', '3/3', '3/3'],
-    ['Exact page counts', '3/3', '2/3'],
-    ['Absolute page error', '0', '1'],
-    ['SSIM', '0.6458', '0.5578'],
-    ['Scored/total', '5/6', '4/6'],
-    ['Recalc accuracy', '87.50%', '62.50%'],
-    ['Recalc time (avg)', '27 ms', '43 ms'],
-  ]);
+  const cells = (source: string) => [...source.matchAll(/<table\b[^>]*>([\s\S]*?)<\/table>/g)]
+    .map(([, table]) => [...table!.matchAll(/<(th|td)\b[^>]*>([\s\S]*?)<\/\1>/g)]
+      .map(([, , cell]) => cell!.replace(/<[^>]+>/g, '')));
+  const expected = cells(renderLargeSection(aggregate, { readme }));
+  expect(expected).toHaveLength(3);
+  expect(cells(html)).toEqual(expected);
+  expect(html).toContain('<a href="/large"');
+  expect(html).toContain('Large set: numbers only');
+  expect(html).toContain(`href="${aggregate.run_url}/attempts/${aggregate.run_attempt}"`);
 });
 
 test('renders XLSX recalculation accuracy and time from the committed aggregate', async () => {
@@ -83,6 +70,8 @@ test('renders nothing for absent or invalid serialized summaries', () => {
     undefined,
     {},
     { ...valid, formats: [first] },
+    { ...valid, tables: [] },
+    { ...valid, tables: [{ headings: ['a', 'b', 'c'], rows: [[1, 2, 3]] }, ...valid.tables.slice(1)] },
     { ...valid, runUrl: 'javascript:alert(1)' },
     { ...valid, runId: '123' },
     { ...valid, commitUrl: `https://example.test/commit/${commit}` },
@@ -124,55 +113,65 @@ test('requires a run URL when a run attempt is supplied', () => {
   expect(parseLargeSet({ ...fixture, run_url: undefined })).toBeNull();
 });
 
-test('renders missing LibreOffice values across the table when its version is absent', () => {
-  const html = renderLargeSet(summary({ ...fixture, formats: { ...formats, xlsx: { ...xlsx, libreoffice_version: null } } }));
-  const table = html.slice(html.indexOf('XLSX · 6 documents'));
-  expect(table.match(/>—<\/td>/g)).toHaveLength(4);
+test('uses the README placeholder for missing LibreOffice scores', () => {
+  const entry = aggregate.formats.xlsx;
+  const formats = { ...aggregate.formats, xlsx: { ...entry, libreoffice_version: null, fidelity: { ...entry.fidelity, libreoffice: null } } };
+  const html = renderLargeSet(buildLargeSetHeadline({ ...aggregate, formats }, readme));
+  expect(html).toContain('LibreOffice (—)');
+  expect(html).toMatch(/>SSIM<\/th><td[^>]*>[^<]+<\/td><td[^>]*>—<\/td>/);
 });
 
 test('formats means that round to zero without a minus sign', () => {
+  const docx = aggregate.formats.docx;
   const entry = {
     ...docx,
     fidelity: { ...docx.fidelity, commit: { ...docx.fidelity.commit, ssim: -0.00001 } },
-    timing: { channels: { ...docx.timing.channels, commit: { mean_ms: -0.01 } } },
+    timing: { ...docx.timing, channels: { ...docx.timing.channels, commit: { ...docx.timing.channels.commit, mean_ms: -0.01 } } },
   };
-  const html = renderLargeSet(summary({ ...fixture, formats: { ...formats, docx: entry } }));
+  const html = renderLargeSet(buildLargeSetHeadline({ ...aggregate, formats: { ...aggregate.formats, docx: entry } }, readme));
   expect(html).toContain('>0.0000<');
   expect(html).toContain('>0 ms<');
   expect(html).not.toMatch(/>-0(?:\.0000| ms)</);
 });
 
-test('publishes only the parsed summary and removes stale output for invalid or absent input', async () => {
+test('publishes a matching aggregate and compact pair, rejecting missing, invalid or mismatched numbered data', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'large-set-'));
-  const source = join(dir, 'source.json');
+  const source = join(dir, 'large-set.json');
+  const numberedPath = join(dir, 'large-set-numbered.json');
   const target = join(dir, 'dist', 'large-set.json');
+  const numberedTarget = join(dir, 'dist', 'large-set-numbered.json');
+  const numbered = {
+    schema: 1, commit: aggregate.commit, run_url: `${aggregate.run_url}/attempts/${aggregate.run_attempt}`,
+    formats: Object.fromEntries(Object.entries<{ samples: number }>(aggregate.formats).map(([format, { samples }]) => [format, {
+      similarity: Array(samples).fill(0.5), pages: Array(samples).fill(null), reference_pages: Array(samples).fill(null),
+      timing_ms: Array(samples).fill(null), status: Array(samples).fill('scored'),
+    }])),
+  };
   try {
-    const report = { ...fixture, extra: 'CANARY-SECRET', documents: [{ name: 'CANARY-SECRET.docx' }] };
-    const manifest = await readFile(new URL('../package.json', import.meta.url), 'utf8');
-    const build = JSON.parse(manifest).scripts.build;
-    expect(build).toContain('bun src/large-set-build.ts');
-    expect(build).not.toContain('cp ../../scripts/office-quality/large-set.json');
-    const nextConfig = await readFile(new URL('../../web/next.config.ts', import.meta.url), 'utf8');
-    expect(nextConfig).toMatch(/BETTEROFFICE_LARGE_SET: readLargeSetFile\(/);
-    await writeFile(source, JSON.stringify(report));
-    const inlined = readLargeSetFile(source);
+    await writeFile(source, JSON.stringify(aggregate));
+    await expect(writeLargeSet(source, target)).rejects.toThrow('Missing large-set-numbered.json');
+    for (const [candidate, message] of [
+      [{ ...numbered, extra: 'CANARY-SECRET' }, 'Invalid large-set-numbered.json'],
+      [{ ...numbered, commit: 'a'.repeat(40) }, 'commit'],
+      [{ ...numbered, run_url: 'https://github.com/openooxml/betteroffice/actions/runs/9/attempts/1' }, 'run'],
+      [{ ...numbered, run_url: `${aggregate.run_url}/attempts/${BigInt(aggregate.run_attempt) + 1n}` }, 'run'],
+      [{ ...numbered, formats: { ...numbered.formats, docx: { similarity: [], pages: [], reference_pages: [], timing_ms: [], status: [] } } }, 'sample count'],
+    ] as const) {
+      await writeFile(numberedPath, JSON.stringify(candidate));
+      await expect(writeLargeSet(source, target)).rejects.toThrow(message);
+      expect(await access(target).then(() => true, () => false)).toBe(false);
+    }
+    await writeFile(numberedPath, JSON.stringify(numbered, null, 2));
     await writeLargeSet(source, target);
     const deployed = await readFile(target, 'utf8');
-    expect(inlined).toBe(JSON.stringify(parseLargeSet(fixture)));
-    expect(deployed).toBe(inlined);
-    expect(deployed).not.toMatch(/CANARY-SECRET|"documents"|"published"/);
-    expect(renderLargeSet(JSON.parse(deployed))).toContain('DOCX · 12 documents');
+    expect(deployed).toBe(JSON.stringify(summary()));
+    expect(deployed).not.toMatch(/"documents"|"published"/);
+    expect(await readFile(numberedTarget, 'utf8')).toBe(JSON.stringify(numbered) + '\n');
 
-    await writeFile(source, JSON.stringify({ ...fixture, formats: { docx } }));
-    expect(readLargeSetFile(source)).toBe('');
-    await writeLargeSet(source, target);
-    expect(await access(target).then(() => true, () => false)).toBe(false);
-
-    await writeFile(target, deployed);
     await rm(source);
-    expect(readLargeSetFile(source)).toBe('');
     await writeLargeSet(source, target);
     expect(await access(target).then(() => true, () => false)).toBe(false);
+    expect(await access(numberedTarget).then(() => true, () => false)).toBe(false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

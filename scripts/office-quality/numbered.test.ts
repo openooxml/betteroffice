@@ -4,7 +4,8 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
-import { DETAIL, numberReport, numberedSummary, validateNumberedRow, writeNumbered } from './numbered.mjs';
+import { compactNumbered, DETAIL, numberReport, numberedSummary, validateNumberedRow, writeNumbered } from './numbered.mjs';
+import { assertNumberedMatchesAggregate, parseCompactNumbered } from './numbered-data.mjs';
 import { aggregateReport, FORMATS, renderLargeSection, renderSection, workflowRun } from './readme.mjs';
 import { METHOD, ROUNDS, SAMPLE_SIZE, summarizeTiming } from './timing.mjs';
 
@@ -21,6 +22,68 @@ const github = {
 };
 const run = workflowRun(github);
 const row = { n: 1, similarity: 0.1234, status: 'scored', pages: 2, reference_pages: 3, timing_ms: 20 };
+
+const numberedInput = {
+  schema: 1, commit, run_url: `${run.runUrl}/attempts/2`,
+  formats: {
+    docx: [
+      { ...row, similarity: 0.03125, timing_ms: 20.5 },
+      { ...row, n: 2, similarity: null, status: 'render/capture', timing_ms: null },
+    ],
+    pptx: [{ ...row, similarity: -0.03125, timing_ms: 0.25 }],
+    xlsx: [],
+  },
+};
+
+test('compacts ranked rows into synchronized columns with rounded numbers', () => {
+  const compact = compactNumbered(numberedInput);
+  expect(compact).toEqual({ schema: 1, commit, run_url: numberedInput.run_url, formats: {
+    docx: { similarity: [0.0313, null], pages: [2, 2], reference_pages: [3, 3], timing_ms: [21, null], status: ['scored', 'render/capture'] },
+    pptx: { similarity: [-0.0312], pages: [2], reference_pages: [3], timing_ms: [0], status: ['scored'] },
+    xlsx: { similarity: [], pages: [], reference_pages: [], timing_ms: [], status: [] },
+  } });
+  expect(parseCompactNumbered(JSON.stringify(compact))).toEqual(compact);
+  for (const rows of [[...numberedInput.formats.docx].reverse(), [{ ...row, name: marker }]])
+    expect(() => compactNumbered({ ...numberedInput, formats: { ...numberedInput.formats, docx: rows } })).toThrow();
+});
+
+test('rejects invalid compact metadata, extra fields, and malformed or misaligned columns', () => {
+  const compact = compactNumbered(numberedInput);
+  for (const candidate of [
+    { ...compact, schema: 2 }, { ...compact, commit: marker }, { ...compact, extra: marker },
+    { ...compact, run_url: run.runUrl }, { ...compact, run_url: `${compact.run_url}?file=${marker}` },
+    { ...compact, formats: { ...compact.formats, pdf: compact.formats.docx } },
+    { ...compact, formats: { docx: compact.formats.docx } },
+    ...[
+      { names: [marker, marker] }, { status: ['scored', marker] }, { status: ['scored', 'scored'] },
+      { pages: [2] }, { pages: [-1, null] }, { reference_pages: [2.5, 2] }, { timing_ms: [2.5, null] },
+      { similarity: [0.12345, null] }, { similarity: [1.01, null] }, { similarity: ['0.1', null] },
+    ].map((fields) => ({ ...compact, formats: { ...compact.formats, docx: { ...compact.formats.docx, ...fields } } })),
+  ]) expect(() => parseCompactNumbered(JSON.stringify(candidate))).toThrow('Invalid large-set-numbered.json');
+  expect(() => parseCompactNumbered('{')).toThrow('Invalid large-set-numbered.json');
+});
+
+test('matches both run URL spellings and rejects conflicting attempts', () => {
+  const compact = compactNumbered(numberedInput);
+  const aggregate = { commit, formats: { docx: { samples: 2 }, pptx: { samples: 1 }, xlsx: { samples: 0 } } };
+  expect(() => assertNumberedMatchesAggregate(compact, { ...aggregate, run_url: run.runUrl, run_attempt: '2' })).not.toThrow();
+  expect(() => assertNumberedMatchesAggregate(compact, { ...aggregate, run_url: compact.run_url })).not.toThrow();
+  expect(() => assertNumberedMatchesAggregate(compact, { ...aggregate, run_url: compact.run_url, run_attempt: '1' })).toThrow('run or attempt');
+});
+
+test('the committed compact data matches the aggregate commit, run attempt and format sample counts', async () => {
+  const [stored, source] = await Promise.all([
+    readFile(new URL('./large-set-numbered.json', import.meta.url), 'utf8'),
+    readFile(new URL('./large-set.json', import.meta.url), 'utf8'),
+  ]);
+  const compact = parseCompactNumbered(stored);
+  const aggregate = JSON.parse(source);
+  expect(stored.replace(/\n$/, '')).toBe(JSON.stringify(compact));
+  expect(() => assertNumberedMatchesAggregate(compact, aggregate)).not.toThrow();
+  for (const format of FORMATS)
+    for (const column of Object.values(compact.formats[format as keyof typeof compact.formats]))
+      expect(column).toHaveLength(aggregate.formats[format].samples);
+});
 
 function fixture() {
   const document = (format: string, index: number, comparison: object) => ({
@@ -173,9 +236,12 @@ test('the numbered and README writers expose no private inputs or key material, 
     ] as const) {
       const result = await invoke(directory, env);
       expect([result.code, result.stdout, result.stderr]).toEqual([0, 'numbered rows written\n', '']);
-      expect((await readdir(result.output)).sort()).toEqual(['docx.md', 'numbered.json', 'pptx.md', 'xlsx.md']);
+      expect((await readdir(result.output)).sort()).toEqual(['docx.md', 'large-set-numbered.json', 'numbered.json', 'pptx.md', 'xlsx.md']);
       const json = await readFile(join(result.output, 'numbered.json'), 'utf8');
+      const compact = await readFile(join(result.output, 'large-set-numbered.json'), 'utf8');
       safe(json);
+      safe(compact);
+      expect(compact).toBe(JSON.stringify(compactNumbered(JSON.parse(json))) + '\n');
       outputs.push(JSON.parse(json));
       for (const format of FORMATS) {
         const fragment = await readFile(join(result.output, `${format}.md`), 'utf8');
@@ -194,10 +260,16 @@ test('the numbered and README writers expose no private inputs or key material, 
     const readmePath = join(root, 'README.md');
     const storedPath = join(root, 'large-set.json');
     await writeFile(readmePath, renderSection(report));
-    const writer = spawnSync(process.execPath, [join(import.meta.dir, 'readme.mjs'), '--as', 'large', aggregatePath,
+    const writeReadme = (compactPath: string) => spawnSync(process.execPath, [join(import.meta.dir, 'readme.mjs'), '--as', 'large', aggregatePath,
       '--date', date, '--run-url', run.runUrl, '--run-attempt', run.runAttempt, readmePath], {
-      encoding: 'utf8', env: { QUALITY_PRIVATE: 'true', QUALITY_LARGE_SET_SUMMARY: storedPath },
+      encoding: 'utf8', env: { QUALITY_PRIVATE: 'true', QUALITY_LARGE_SET_SUMMARY: storedPath, QUALITY_LARGE_SET_NUMBERED: compactPath },
     });
+    const mismatchPath = join(root, 'mismatch.json');
+    await writeFile(mismatchPath, JSON.stringify({ ...compactNumbered(derived), commit: 'a'.repeat(40) }));
+    expect(writeReadme(mismatchPath).status).toBe(1);
+    expect(await readFile(readmePath, 'utf8')).toBe(renderSection(report));
+    expect(await readdir(root)).not.toContain('large-set.json');
+    const writer = writeReadme(join(root, 'derived', 'large-set-numbered.json'));
     safe(writer.stdout + writer.stderr);
     expect(writer.status).toBe(0);
     const readme = await readFile(readmePath, 'utf8');

@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failureRecords, isFailureClass } from './failures.mjs';
-import { checked, FORMATS, reportComparison, runAttemptUrl, workflowRun } from './readme.mjs';
+import { countValue, exactFields, FORMATS, nullable, NUMBERED_COLUMNS, numberedStatus, roundSimilarity, similarityValue, validateCompactNumbered } from './numbered-data.mjs';
+import { checked, reportComparison, runAttemptUrl, workflowRun } from './readme.mjs';
 import { validateComparison } from './results.mjs';
 import { completedTiming, documentMeanMs } from './timing.mjs';
 
@@ -13,25 +14,44 @@ const MAX_SUMMARY_BYTES = 900 * 1024;
 const MAX_SUMMARY_ROWS = 5_000;
 const ARTIFACT_POINTER = '\nSee the `visual-fidelity-numbered` artifact for all rows.\n';
 const hmac = (key, text) => createHmac('sha256', key).update(text).digest('hex');
-const rounded = (value, digits = 4) => Number(value.toFixed(digits)) + 0;
-const pageCount = (value) => Number.isSafeInteger(value) && value >= 0;
-const nullable = (valid, value) => value === null || valid(value);
-const columns = ['n', 'similarity', 'status', 'pages', 'reference_pages', 'timing_ms'];
+const columns = ['n', ...NUMBERED_COLUMNS];
 
-export function validateNumberedRow(row) {
-  if (!row || typeof row !== 'object' || Object.getPrototypeOf(row) !== Object.prototype ||
-      Reflect.ownKeys(row).length !== columns.length || !columns.every((key) => {
-        const property = Object.getOwnPropertyDescriptor(row, key);
-        return property?.enumerable && Object.hasOwn(property, 'value');
-      }) ||
+function validateRow(row, validSimilarity) {
+  if (!exactFields(row, columns) ||
       !Number.isSafeInteger(row.n) || row.n < 1 ||
-      !nullable((value) => Number.isFinite(value) && Math.abs(value) <= 1 && rounded(value) === value, row.similarity) ||
-      !(row.status === 'scored' || row.status === 'other' || isFailureClass(row.status)) ||
+      !nullable(validSimilarity, row.similarity) ||
+      !numberedStatus(row.status) ||
       (row.status === 'scored') !== (row.similarity !== null) ||
-      !nullable(pageCount, row.pages) || !nullable(pageCount, row.reference_pages) ||
+      !nullable(countValue, row.pages) || !nullable(countValue, row.reference_pages) ||
       !nullable((value) => Number.isFinite(value) && value > 0, row.timing_ms))
     throw new Error('Invalid numbered row');
   return row;
+}
+
+export function validateNumberedRow(row) {
+  return validateRow(row, (value) => similarityValue(value) && roundSimilarity(value) === value);
+}
+
+export function compactNumbered(numbered) {
+  if (!exactFields(numbered, ['schema', 'commit', 'run_url', 'formats']) || !exactFields(numbered.formats, FORMATS))
+    throw new Error('Invalid numbered report');
+  const { schema, commit, run_url } = numbered;
+  const formats = Object.fromEntries(FORMATS.map((format) => {
+    const rows = numbered.formats[format];
+    if (!Array.isArray(rows)) throw new Error('Invalid numbered format');
+    const columns = { similarity: [], pages: [], reference_pages: [], timing_ms: [], status: [] };
+    for (const [index, row] of rows.entries()) {
+      validateRow(row, similarityValue);
+      if (row.n !== index + 1) throw new Error('Invalid numbered rank');
+      columns.similarity.push(row.similarity === null ? null : roundSimilarity(row.similarity));
+      columns.pages.push(row.pages);
+      columns.reference_pages.push(row.reference_pages);
+      columns.timing_ms.push(row.timing_ms === null ? null : Math.round(row.timing_ms));
+      columns.status.push(row.status);
+    }
+    return [format, columns];
+  }));
+  return validateCompactNumbered({ schema, commit, run_url, formats });
 }
 
 function statusOf(sample, comparison) {
@@ -59,10 +79,10 @@ export function numberReport(report, key, { runUrl, runAttempt }, detail = DETAI
       if (status === 'scored') validateComparison(comparison);
       return validateNumberedRow({
         n: index + 1,
-        similarity: status === 'scored' ? rounded(comparison.penalized_ssim, coarse ? 2 : 4) : null,
+        similarity: status === 'scored' ? (coarse ? Number(comparison.penalized_ssim.toFixed(2)) + 0 : roundSimilarity(comparison.penalized_ssim)) : null,
         status,
-        pages: !coarse && pageCount(comparison?.actual_pages) ? comparison.actual_pages : null,
-        reference_pages: !coarse && pageCount(comparison?.reference_pages) ? comparison.reference_pages : null,
+        pages: !coarse && countValue(comparison?.actual_pages) ? comparison.actual_pages : null,
+        reference_pages: !coarse && countValue(comparison?.reference_pages) ? comparison.reference_pages : null,
         timing_ms: timings.get(sample.id) ?? null,
       });
     });
@@ -114,7 +134,8 @@ export async function writeNumbered(environment, { stdout, stderr }) {
     const [report, aggregate] = await Promise.all([load(QUALITY_REPORT), load(QUALITY_AGGREGATE)]);
     const numbered = numberReport(report, key, workflowRun(environment));
     if (aggregate.commit !== numbered.commit) throw new Error('Mismatched numbered aggregate');
-    const files = [['numbered.json', JSON.stringify(numbered, null, 2) + '\n'], ...FORMATS.map((format) =>
+    const files = [['numbered.json', JSON.stringify(numbered, null, 2) + '\n'],
+      ['large-set-numbered.json', JSON.stringify(compactNumbered(numbered)) + '\n'], ...FORMATS.map((format) =>
       [`${format}.md`, numberedSummary(format, numbered.formats[format], aggregate.formats[format])])];
     const output = resolve(QUALITY_OUTPUT);
     await mkdir(dirname(output), { recursive: true });
