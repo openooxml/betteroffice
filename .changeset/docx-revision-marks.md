@@ -1,7 +1,8 @@
 ---
 '@betteroffice/docx': patch
 '@betteroffice/docx-native': patch
+'@betteroffice/python-docx': patch
 '@betteroffice/rust-crates': patch
 ---
 
-Tracked insertions are marked as Word marks them: words in the revision color over one solid underline (or the run's own), as strongly as a deletion. An insertion's or deletion's known author colors its words and tab leaders.
+On screen and in PNG export, tracked insertions are marked as Word marks them: words in the revision color over one solid underline, or the run's own. When `commentAuthors` names a change's author, its words and tab leaders take that author's color.
