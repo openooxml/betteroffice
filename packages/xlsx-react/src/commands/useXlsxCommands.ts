@@ -110,10 +110,10 @@ const STRUCTURE_STEP_REFUSALS = [
   /^(?:row|column) operation (?:count must be positive|exceeds sheet bounds)$/,
   /^(?:row|column) insertion would (?:discard content at|push a chart anchor past) the sheet boundary$/,
   /^the anchor of .+ would leave the sheet grid$/,
-  /^defined name .+ has a formula above the length limit$/,
+  /^defined name .+ has a formula above the length limit$/s,
   /^(?:chart reference exceeds the supported length|chart reference contains a character xml cannot carry)$/,
   /^sheet name contains a character xml cannot carry, and the workbook references the sheet$/,
-  /^the (?:data validation|extension data validation|extension conditional format|sparkline|extension) formulas on sheet .+ cannot follow the sheet (?:rename|removal)$/,
+  /^the (?:data validation|extension data validation|extension conditional format|sparkline|extension) formulas on sheet .+ cannot follow the sheet (?:rename|removal)$/s,
 ];
 
 function sameSheetOrder(left: readonly string[], right: readonly string[]): boolean {
@@ -213,7 +213,7 @@ export function useXlsxCommandBinding(
       resetView: boolean;
     }>();
     let historyGeneration: number | undefined;
-    let admittedSheet: { workbook: XlsxCommandEnvironment['workbook'] } | undefined;
+    let admittedSheet: { id: XlsxCommandId; workbook: XlsxCommandEnvironment['workbook'] } | undefined;
 
     const engine = (executing: boolean): EngineRead | null => {
       const current = bridgeRef.current;
@@ -237,7 +237,7 @@ export function useXlsxCommandBinding(
       return cache.current;
     };
 
-    const environment = (executing: boolean): XlsxCommandEnvironment => {
+    const environment = (executing: boolean, id?: XlsxCommandId): XlsxCommandEnvironment => {
       const current = bridgeRef.current;
       const view = current.view();
       const read = engine(executing);
@@ -286,7 +286,7 @@ export function useXlsxCommandBinding(
         proposalsPanelOpen: view.proposalsPanelOpen,
         fontFamilies: current.fontFamilies ?? DEFAULT_FONT_FAMILIES,
         fontSizes: DEFAULT_FONT_SIZES,
-        workbook: executing && admittedSheet ? admittedSheet.workbook : workbook,
+        workbook: executing && admittedSheet && admittedSheet.id === id ? admittedSheet.workbook : workbook,
         unsupportedCommands: UNSUPPORTED_COMMANDS,
         hostDisabled: sheets?.[view.sheet]?.editable === false ? TRACK_COMMANDS : undefined,
         translate: current.translate,
@@ -379,7 +379,7 @@ export function useXlsxCommandBinding(
         });
       const formatting = selection?.formatting ?? null;
 
-      if (admittedSheet && workbook && !sameSheetOrder(workbook.sheets, handle.sheetInfo().sheetNames)) {
+      if (admittedSheet?.id === id && workbook && !sameSheetOrder(workbook.sheets, handle.sheetInfo().sheetNames)) {
         return fail('target-changed');
       }
 
@@ -618,7 +618,7 @@ export function useXlsxCommandBinding(
         const workbook = environment(false).workbook;
         return coordinator.runAfterPendingInput(() => {
           const previous = admittedSheet;
-          admittedSheet = { workbook };
+          admittedSheet = { id, workbook };
           try { return operation(); }
           finally { admittedSheet = previous; }
         });

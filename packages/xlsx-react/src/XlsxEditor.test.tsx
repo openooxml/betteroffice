@@ -2664,7 +2664,9 @@ describe('async XLSX structure commands', () => {
   const initial = { names: sheets.map((sheet) => sheet.name), active: 'Review', cells: ['Review!B3=100', 'Review!A100=1'] };
   const twoMountTimeout = 20_000;
 
-  async function mountStructure(file: Uint8Array, worker = false, plugins?: XlsxAsyncEditorProps['plugins']) {
+  async function mountStructure(
+    file: Uint8Array, worker = false, plugins?: XlsxAsyncEditorProps['plugins'], onChange?: () => void,
+  ) {
     const session = worker ? await createTestWorkbookSession(file, undefined, { includeEditState: true }) : null;
     const open = session && spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
     let api: XlsxAsyncEditorApi | undefined;
@@ -2672,7 +2674,7 @@ describe('async XLSX structure commands', () => {
     try {
       const element = (readOnly = false) => worker
         ? <XlsxWorkerEditor backend="peerless" file={file} onReady={onReady} plugins={plugins} readOnly={readOnly} />
-        : <XlsxEditor experimentalWorkerOpen={false} file={file} onReady={onReady} plugins={plugins} readOnly={readOnly} />;
+        : <XlsxEditor experimentalWorkerOpen={false} file={file} onReady={onReady} onChange={onChange} plugins={plugins} readOnly={readOnly} />;
       const view = render(element());
       await waitFor(() => expect(api).toBeDefined(), MOUNTED);
       return {
@@ -2789,6 +2791,33 @@ describe('async XLSX structure commands', () => {
       }
     }
   }, twoMountTimeout);
+
+  it('executes a view command from onChange during a sheet command', async () => {
+    let zoom: Promise<XlsxCommandResult> | undefined;
+    const editor = await mountStructure(await hostProposalWorkbook(sheets), false, undefined, () => {
+      zoom = editor.commands.execute('zoom', { scale: 1.5 });
+    });
+    expect(await editor.execute('insertSheet', null)).toEqual({ ok: true, status: 'executed' });
+    expect(await zoom).toEqual({ ok: true, status: 'executed' });
+    await editor.active('Sheet5');
+  });
+
+  it('recovers from a structural refusal that names a sheet with a line break', async () => {
+    const file = await hostProposalWorkbook([{ name: 'Review' }, { name: 'Other_x000A_Sheet' }]);
+    const zip = await JSZip.loadAsync(file);
+    const part = zip.file('xl/worksheets/sheet2.xml')!;
+    const validation = '<dataValidations count="1"><dataValidation type="list" sqref="B1"><formula1>Review!A1<x/></formula1></dataValidation></dataValidations>';
+    zip.file(part.name, (await part.async('string')).replace('</worksheet>', `${validation}</worksheet>`));
+    const editor = await mountStructure(await zip.generateAsync({ type: 'uint8array' }));
+    const before = await editor.snapshot();
+    expect(before.names).toEqual(['Review', 'Other\nSheet']);
+    expect(await editor.execute('renameSheet', { name: 'Renamed' }))
+      .toMatchObject({ ok: false, failure: { code: 'edit-unsupported' } });
+    expect(editor.view.getByTestId('xlsx-input-refusal').textContent)
+      .toBe("This edit can't be applied here. The workbook is unchanged.");
+    expect(editor.view.queryByTestId('xlsx-error')).toBeNull();
+    expect(await editor.snapshot()).toEqual(before);
+  });
 
   it.each([
     ['insertRows', { position: 'below' }, `A${XLSX_MAX_ROWS}`],
