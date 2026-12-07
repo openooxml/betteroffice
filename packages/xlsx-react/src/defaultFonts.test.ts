@@ -1014,8 +1014,12 @@ test('a look-alike without the requested style replaces that style\'s last resor
   remoteServes.faces = 'regular';
   const faces = () => added.map((face) => 'remote' in face
     ? `remote ${(face as unknown as { weight: number }).weight}` : `last resort ${face.descriptors.weight}`);
-  const paintBold = (options: { remoteFonts?: 'off' }) =>
-    createDefaultFontPainter(decoder(), mock(() => {}), options).load(display({ family: 'Tahoma', bold: true }));
+  // a change of remoteFonts disposes the editor's painter before it makes the next one.
+  const paintBold = async (options: { remoteFonts?: 'off' }) => {
+    const painter = createDefaultFontPainter(decoder(), mock(() => {}), options);
+    await painter.load(display({ family: 'Tahoma', bold: true }));
+    painter.dispose();
+  };
   await paintBold({ remoteFonts: 'off' });
   expect(faces()).toEqual(['last resort 700']);
   // as on a page opened with remote fonts on, bold cells draw the remote regular face, emboldened.
@@ -1029,7 +1033,9 @@ test('a remote load that brings no face keeps the last resort face', async () =>
   const { added } = browser();
   const { remoteLoads, remoteServes } = provider();
   remoteServes.faces = 'none';
-  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family: 'Tahoma', bold: true }));
+  const offline = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  await offline.load(display({ family: 'Tahoma', bold: true }));
+  offline.dispose();
   await createDefaultFontPainter(decoder(), mock(() => {})).load(display({ family: 'Tahoma', bold: true }));
   expect(remoteLoads).toHaveBeenCalledTimes(1);
   expect(added.map((face) => face.descriptors.weight)).toEqual(['700']);
