@@ -99,16 +99,26 @@ describe('canary workflow', () => {
     expect(publisher.steps[1].uses).toBe('actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1');
     expect(publisher.steps[2].with.name).toBe('npm-canary');
     const dispatch = publisher.steps.find((candidate: any) => candidate.id === 'native');
-    expect(dispatch.run).toContain('for binding in docx xlsx pptx; do');
-    expect(publisher['timeout-minutes']).toBe(360);
-    expect(dispatch.run).toContain("bash scripts/dispatch-publishers.sh publish-native.yml 110 '@betteroffice/%s-native' \"$binding\"");
-    expect(dispatch.run).toContain('canary-release.mjs native-versions');
-    expect(dispatch.run).toContain('export CANARY_VERSIONS');
+    expect(publisher['timeout-minutes']).toBe(140);
+    expect(dispatch.run.trim()).toBe([
+      'CANARY_VERSIONS=$(node scripts/canary-release.mjs native-versions "$RUNNER_TEMP/canary")',
+      'export CANARY_VERSIONS',
+      "bash scripts/dispatch-publishers.sh publish-native.yml 110 '@betteroffice/%s-native' docx xlsx pptx"
+    ].join('\n'));
     expect(dispatch.env.SHA).toBe('${{ github.sha }}');
     expect(dispatch.env.DRY_RUN).toBe('${{ needs.canary.outputs.dry_run }}');
     const dispatcher = readFileSync(new URL('./dispatch-publishers.sh', import.meta.url), 'utf8');
     expect(dispatcher).toContain('inputs[canary_version]');
-    expect(dispatcher).toContain('gh run watch "$run" --exit-status');
+    const post = dispatcher.indexOf('gh api --method POST');
+    const collect = dispatcher.indexOf('runs+=("$run:$label")');
+    const watch = dispatcher.indexOf('timeout "${minutes}m" gh run watch "$run" --exit-status');
+    expect(post).toBeGreaterThan(-1);
+    expect(collect).toBeGreaterThan(post);
+    expect(watch).toBeGreaterThan(collect);
+    expect(dispatcher.slice(collect, watch)).toMatch(/\ndone\n[\s\S]*for entry in "\$\{runs\[@\]\}"; do/);
+    expect(dispatcher).toContain('if [ "$result" -ne 0 ] && [ "$status" -eq 0 ]; then\n      status=1\n      cancel_canaries');
+    expect(dispatcher).toContain('gh run cancel "$run"');
+    expect(dispatcher).toContain('$label timed out after $minutes minutes');
     const upload = publisher.steps.find((candidate: any) => candidate.name === 'Publish the canary');
     expect(publisher.steps.indexOf(dispatch)).toBeLessThan(publisher.steps.indexOf(upload));
     expect(upload.if).toContain("steps.native.outcome == 'success'");
@@ -126,7 +136,8 @@ describe('canary workflow', () => {
     expect(dispatcher).toContain('-canary\\\\.[0-9]{14}$');
     expect(dispatcher).toContain('<<< "$CANARY_VERSIONS"); then\n      echo "::error::Missing or invalid canary version for $label."\n      status=1\n      break');
     expect(dispatcher).toContain('if [ "${DRY_RUN:-}" != true ] && [ "${DRY_RUN:-}" != false ]; then\n      echo "::error::DRY_RUN must be true or false for a canary."\n      status=1\n      break');
-    expect(dispatcher).toContain('inputs=(-F "inputs[dry_run]=$DRY_RUN" -f "inputs[canary_version]=$version")');
+    expect(dispatcher).toContain('inputs=(-F "inputs[dry_run]=$DRY_RUN" -f "inputs[canary_version]=$version"');
+    expect(dispatcher).toContain('inputs[canary_parent]=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT');
     expect(dispatcher).toContain('"${inputs[@]}" --jq');
     expect(canary.outputs.dry_run).toBe('${{ steps.still-idle.outputs.dry_run }}');
     expect(step('Check again that no release is running').run).toContain('echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"');
@@ -172,6 +183,9 @@ describe('native canary workflow', () => {
 
   test('preserves the stable steps, commands and effective conditions with an empty version', () => {
     expect(nativePublisher.on.workflow_dispatch.inputs.canary_version).toMatchObject({ type: 'string', default: '' });
+    expect(nativePublisher['run-name']).toBe(
+      "${{ inputs.canary_version != '' && format('Publish native canary @betteroffice/{0}-native @ {1} (release {2}, {3})', inputs.binding, inputs.sha, inputs.canary_parent, inputs.canary_version) || format('Publish native package @betteroffice/{0}-native @ {1}', inputs.binding, inputs.sha) }}"
+    );
     expect(steps.filter((candidate: any) => !candidate.if?.startsWith(canaryOnly)).map((candidate: any) => [
       candidate.name ?? candidate.uses.split('@')[0],
       candidate.run,
@@ -207,6 +221,7 @@ describe('native canary workflow', () => {
     expect(added[1].run).toContain('canary-release.mjs publish-native');
     for (const candidate of added) {
       expect(candidate.env.NODE_AUTH_TOKEN).toBe('');
+      expect(candidate.env.CANARY_PARENT).toBe('${{ inputs.canary_parent }}');
       expect(JSON.stringify(candidate.env)).not.toContain('secrets.');
     }
   });
@@ -216,16 +231,22 @@ describe('canary release gates', () => {
   const sha = 'a'.repeat(40);
   const moved = 'b'.repeat(40);
   const env = { GITHUB_REF: 'refs/heads/main', GITHUB_SHA: sha, GITHUB_RUN_ID: '99' };
-  const parent = { id: 98, head_sha: sha, head_branch: 'main', event: 'schedule' };
+  const canaryEnv = { ...env, GITHUB_ACTOR: 'github-actions[bot]', BINDING: 'docx', CANARY_PARENT: '98/1' };
+  const parent = { id: 98, run_attempt: 1, head_sha: sha, head_branch: 'main', event: 'schedule' };
   const ownRun = { id: 99 };
   const nativeRun = { id: 100 };
+  const nativeDispatch = { ...nativeRun, head_sha: sha, head_branch: 'main', event: 'workflow_dispatch', actor: { login: 'github-actions[bot]' } };
+  const sibling = {
+    ...nativeDispatch,
+    display_title: `Publish native canary @betteroffice/xlsx-native @ ${sha} (release 98/1, 0.7.0-canary.20261205031700)`
+  };
   const dispatchJob = { name: 'Publish the canary', status: 'in_progress', steps: [{ name: 'Dispatch native canaries', status: 'in_progress' }] };
 
   function github({ head = sha, ci = 'success', releaseRuns = [parent], nativeRuns = [ownRun], jobs = [dispatchJob], newer = [] }: {
     head?: string;
     ci?: string | null;
     releaseRuns?: typeof parent[];
-    nativeRuns?: { id: number }[];
+    nativeRuns?: ({ id: number } & Partial<typeof sibling>)[];
     jobs?: typeof dispatchJob[];
     newer?: { id: number }[];
   } = {}) {
@@ -282,6 +303,31 @@ describe('canary release gates', () => {
     expect(() => checkNativeContext(sha, { ...env, GITHUB_SHA: moved }, runGit, github())).toThrow('on main');
     expect(() => checkNativeContext(sha, env, () => moved, github())).toThrow('on main');
     expect(() => checkNativeContext(sha, env, runGit, github({ ci: 'failure' }))).toThrow('failure');
+  });
+
+  test('allows sibling native canaries while their shared parent is waiting', () => {
+    const pptx = { ...sibling, id: 101, display_title: sibling.display_title.replace('xlsx', 'pptx').replace('0.7.0', '0.6.1') };
+    expect(checkNativeContext(sha, canaryEnv, runGit, github({ nativeRuns: [ownRun, sibling, pptx] }))).toBe(parent.id);
+  });
+
+  test.each(['github-actions[bot]', 'maintainer'])('an active stable publish from %s blocks a native canary', (login) => {
+    const stable = { ...nativeDispatch, actor: { login }, display_title: `Publish native package @betteroffice/xlsx-native @ ${sha}` };
+    expect(() => checkNativeContext(sha, canaryEnv, runGit, github({ nativeRuns: [ownRun, sibling, { ...stable, id: 101 }] }))).toThrow('native publish');
+  });
+
+  test.each(['97/1', '98/2'])('a native canary dispatched by parent %s blocks this canary', (parentRef) => {
+    const other = { ...sibling, display_title: sibling.display_title.replace('98/1', parentRef) };
+    expect(() => checkNativeContext(sha, canaryEnv, runGit, github({ nativeRuns: [ownRun, other] }))).toThrow('native publish');
+  });
+
+  test('a manual dispatch claiming the same parent still blocks a native canary', () => {
+    const manual = { ...sibling, actor: { login: 'maintainer' } };
+    expect(() => checkNativeContext(sha, canaryEnv, runGit, github({ nativeRuns: [ownRun, manual] }))).toThrow('native publish');
+  });
+
+  test('refuses a dispatched native canary when its parent is missing or has stopped waiting', () => {
+    expect(() => checkNativeContext(sha, canaryEnv, runGit, github({ releaseRuns: [] }))).toThrow('no longer waiting');
+    expect(() => checkNativeContext(sha, canaryEnv, runGit, github({ jobs: [], nativeRuns: [ownRun, sibling] }))).toThrow('no longer waiting');
   });
 
   test('requires either the checked-out base version or an exact unique parent plan entry', () => {

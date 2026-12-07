@@ -21,6 +21,8 @@ const NATIVE_ROOTS = new Map(NATIVE_FORMATS.map((binding, index) => [
 ]));
 const NATIVE_NAMES = new Set([...NATIVE_ROOTS.values()].map(({ name }) => name));
 const SNAPSHOT_VERSION = /^\d+\.\d+\.\d+(-canary\.\d{14})$/;
+const NATIVE_CANARY_TITLE = /^Publish native canary @betteroffice\/(\w+)-native @ ([0-9a-f]{40}) \(release (\d+\/\d+), (\S+)\)$/;
+const NATIVE_PARENT_GONE = 'The canary release that requested these tarballs is no longer waiting for them';
 
 export function isCanaryVersion(version) {
   return typeof version === 'string' && new RegExp(`^\\d+\\.\\d+\\.\\d+-${CANARY_TAG}\\.\\d+$`).test(version);
@@ -272,6 +274,14 @@ export function checkPublish(sha, runId, set, api = githubApi) {
   return reason;
 }
 
+function isNativeCanarySibling(run, sha, env) {
+  if (env.GITHUB_ACTOR !== 'github-actions[bot]' || run.actor?.login !== env.GITHUB_ACTOR ||
+      run.event !== 'workflow_dispatch' || run.head_branch !== 'main' || run.head_sha !== sha) return false;
+  const [, binding, commit, parent, version] = NATIVE_CANARY_TITLE.exec(run.display_title) ?? [];
+  return NATIVE_ROOTS.has(binding) && binding !== env.BINDING && commit === sha &&
+    parent === env.CANARY_PARENT && SNAPSHOT_VERSION.test(version);
+}
+
 export function checkNativeContext(sha, env = process.env, runGit = git, api = githubApi) {
   if (env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_SHA !== sha ||
       runGit(['rev-parse', 'HEAD']).trim() !== sha) {
@@ -280,18 +290,23 @@ export function checkNativeContext(sha, env = process.env, runGit = git, api = g
   const blocker = commitBlocker(sha, api);
   if (blocker) throw new Error(blocker);
   const running = busyReleaseRuns(api).filter(({ id }) => String(id) !== env.GITHUB_RUN_ID);
-  if (running.some(({ workflow }) => workflow === 'publish-native.yml')) {
+  const releases = running.filter(({ workflow }) => workflow === 'release.yml');
+  const [parent] = releases;
+  const sameParent = releases.length === 1 && env.CANARY_PARENT === `${parent.id}/${parent.run_attempt}`;
+  if (running.some((run) => run.workflow === 'publish-native.yml' &&
+      !(sameParent && isNativeCanarySibling(run, sha, env)))) {
     throw new Error('A native publish run is in progress, so the native canary cannot publish');
   }
-  if (!running.length) return;
-  if (running.length === 1) {
-    const [{ id, head_sha: head, head_branch: branch, event }] = running;
+  if (!releases.length && !env.CANARY_PARENT) return;
+  if (releases.length === 1 && (!env.CANARY_PARENT || sameParent)) {
+    const { id, head_sha: head, head_branch: branch, event } = parent;
     if (head === sha && branch === 'main' && ['schedule', 'workflow_dispatch'].includes(event)) {
       const { jobs } = api(`actions/runs/${id}/jobs?per_page=100`);
       if (jobs.some((job) => job.name === 'Publish the canary' && job.status === 'in_progress' &&
           job.steps?.some((step) => step.name === 'Dispatch native canaries' && step.status === 'in_progress'))) return id;
     }
   }
+  if (env.CANARY_PARENT && releases.length <= 1) throw new Error(NATIVE_PARENT_GONE);
   throw new Error('A release run is in progress, so the native canary cannot publish');
 }
 
@@ -692,7 +707,7 @@ function packNative(destination, sha, binding, version) {
 export function checkNativeUpload(sha, parent, checkContext = checkNativeContext) {
   const liveParent = checkContext(sha);
   if (liveParent == null || liveParent !== parent) {
-    throw new Error('The canary release that requested these tarballs is no longer waiting for them');
+    throw new Error(NATIVE_PARENT_GONE);
   }
 }
 
