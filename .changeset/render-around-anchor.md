@@ -2,4 +2,4 @@
 '@betteroffice/rust-crates': minor
 ---
 
-Adds `locate` and `render_around` to the DOCX, PPTX and XLSX crates. `render_around` returns a PNG crop around an anchor and a margin, one per page for DOCX.
+Adds `locate` to DOCX and PPTX, and `render_around` to DOCX, PPTX and XLSX. `render_around` returns PNG crops around the anchor with as much requested margin as fits, one crop per matching page for DOCX.

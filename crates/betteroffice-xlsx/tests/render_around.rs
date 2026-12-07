@@ -1,8 +1,10 @@
 #![cfg(feature = "raster")]
 
 use betteroffice_xlsx::{
-    Anchor, CellRange, CellRef, Margin, RenderAround, RenderOptions, SheetId, Workbook,
+    Anchor, Cell, CellRange, CellRef, CellValue, Error, FreezePane, Margin, RenderAround,
+    RenderOptions, RenderedArea, Sheet, SheetId, Workbook, WorkbookModel,
 };
+use xlsx_render::geometry::{geometry_prefix_counters, reset_geometry_counters};
 
 const SHOWCASE: &[u8] = include_bytes!("../../../apps/demo/public/showcase.xlsx");
 
@@ -26,6 +28,22 @@ fn request(range: CellRange, margin: Margin) -> RenderAround {
         max_width: None,
         max_height: None,
     }
+}
+
+fn workbook_with_sheet(sheet: Sheet) -> Workbook {
+    Workbook::from_model(WorkbookModel {
+        sheets: vec![sheet],
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+fn assert_contains_anchor(area: &RenderedArea, range: CellRange) {
+    assert!(area.range.contains(range.start) && area.range.contains(range.end));
+    let anchor = area.anchor_bounds[0];
+    assert!(area.bounds.x <= anchor.x && area.bounds.y <= anchor.y);
+    assert!(area.bounds.x + area.bounds.width >= anchor.x + anchor.width);
+    assert!(area.bounds.y + area.bounds.height >= anchor.y + anchor.height);
 }
 
 #[test]
@@ -52,6 +70,7 @@ fn a_range_with_margin_is_the_render_of_the_widened_range() {
                 scale: 1.5,
                 max_width: None,
                 max_height: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -90,7 +109,9 @@ fn the_margin_stops_at_the_sheet_edge() {
 
 #[test]
 fn a_capped_render_reports_what_it_drew() {
-    let workbook = Workbook::open_for_read(SHOWCASE).unwrap();
+    let mut sheet = Sheet::new("Data");
+    sheet.col_widths.extend([(0, 5.0), (1, 5.0)]);
+    let workbook = workbook_with_sheet(sheet);
     let range = CellRange {
         start: at(0, 0),
         end: at(2, 1),
@@ -101,6 +122,7 @@ fn a_capped_render_reports_what_it_drew() {
     assert!(area.width <= 150);
     assert!(f64::from(area.bounds.width) * f64::from(request.scale) <= 150.0 + 1.0);
     assert!(area.range.end.col < 1 + 8);
+    assert_contains_anchor(&area, range);
     let expected = workbook
         .render_sheet(
             SheetId(0),
@@ -112,8 +134,142 @@ fn a_capped_render_reports_what_it_drew() {
                 scale: request.scale,
                 max_width: Some(150),
                 max_height: None,
+                ..Default::default()
             },
         )
         .unwrap();
     assert_eq!(area.png, expected.bytes);
+}
+
+#[test]
+fn a_width_cap_scales_down_a_cell_wider_than_the_crop() {
+    let workbook = workbook_with_sheet(Sheet::new("Data"));
+    let range = CellRange::parse_a1("D4").unwrap();
+    let mut request = request(range, Margin { rows: 0, cols: 3 });
+    request.scale = 1.0;
+    request.max_width = Some(20);
+    let area = workbook.render_around(&request).unwrap();
+    assert_eq!(area.width, 20);
+    assert_contains_anchor(&area, range);
+}
+
+#[test]
+fn width_and_height_caps_trim_margin_around_a_range() {
+    let mut sheet = Sheet::new("Data");
+    sheet.col_widths.extend([(9, 4.0), (10, 4.0)]);
+    let workbook = workbook_with_sheet(sheet);
+    let range = CellRange::parse_a1("J10:K11").unwrap();
+    let mut request = request(range, Margin { rows: 5, cols: 5 });
+    request.scale = 1.0;
+    request.max_width = Some(100);
+    request.max_height = Some(60);
+    let area = workbook.render_around(&request).unwrap();
+    assert_eq!((area.width, area.height), (100, 60));
+    assert_eq!((area.bounds.width, area.bounds.height), (100.0, 60.0));
+    assert_contains_anchor(&area, range);
+}
+
+#[test]
+fn a_height_cap_scales_down_an_anchor_taller_than_the_crop() {
+    let workbook = workbook_with_sheet(Sheet::new("Data"));
+    let range = CellRange::parse_a1("C8:C9").unwrap();
+    let mut request = request(range, Margin { rows: 4, cols: 0 });
+    request.scale = 1.0;
+    request.max_height = Some(15);
+    let area = workbook.render_around(&request).unwrap();
+    assert_eq!(area.height, 15);
+    assert_contains_anchor(&area, range);
+}
+
+#[test]
+fn frozen_panes_paint_the_requested_cells_in_sheet_coordinates() {
+    let mut sheet = Sheet::new("Data");
+    sheet.format.default_row_height_pt = Some(15.0);
+    sheet.format.custom_height = true;
+    for (at, value) in [(at(0, 0), 11.0), (at(1, 1), 22.0)] {
+        sheet.set_cell(
+            at,
+            Cell {
+                value: CellValue::Number { value },
+                ..Default::default()
+            },
+        );
+    }
+    let expected_workbook = workbook_with_sheet(sheet.clone());
+    sheet.freeze_pane = Some(FreezePane::new(1, 1, at(1, 1)));
+    let workbook = workbook_with_sheet(sheet);
+    for a1 in ["B2", "A2:B2", "A1:B2"] {
+        let range = CellRange::parse_a1(a1).unwrap();
+        let request = request(range, Margin::default());
+        let options = RenderOptions {
+            range: Some(range),
+            scale: request.scale,
+            ..Default::default()
+        };
+        let pinned = workbook.render_sheet(SheetId(0), &options).unwrap();
+        let area = workbook.render_around(&request).unwrap();
+        let expected = expected_workbook.render_sheet(SheetId(0), &options).unwrap();
+        assert_eq!(area.png, expected.bytes, "{a1}");
+        assert_eq!(workbook.render_sheet(SheetId(0), &options).unwrap(), pinned);
+        assert_contains_anchor(&area, range);
+    }
+}
+
+#[test]
+fn large_hidden_row_spans_do_not_require_per_row_crop_offsets() {
+    let mut sheet = Sheet::new("Data");
+    sheet.format.zero_height = true;
+    for row in 1_000_000..1_000_005 {
+        sheet.row_heights.insert(row, 15.0);
+    }
+    let workbook = workbook_with_sheet(sheet);
+    let range = CellRange::parse_a1("A1:A1000005").unwrap();
+    reset_geometry_counters();
+    let area = workbook
+        .render_around(&request(range, Margin::default()))
+        .unwrap();
+    assert_eq!(area.height, 150);
+    assert_contains_anchor(&area, range);
+    let (_, queries) = geometry_prefix_counters();
+    assert!(queries < 1_000, "{queries} offset queries");
+}
+
+#[test]
+fn hidden_rows_and_columns_remain_part_of_the_anchor_range() {
+    let mut sheet = Sheet::new("Data");
+    sheet.row_heights.insert(1, 0.0);
+    sheet.col_widths.insert(1, 0.0);
+    let workbook = workbook_with_sheet(sheet);
+    let range = CellRange::parse_a1("A1:B2").unwrap();
+    let area = workbook
+        .render_around(&request(range, Margin::default()))
+        .unwrap();
+    assert_eq!(area.range, range);
+    assert_contains_anchor(&area, range);
+}
+
+#[test]
+fn invalid_scales_caps_and_sheet_ids_return_errors() {
+    let workbook = workbook_with_sheet(Sheet::new("Data"));
+    let range = CellRange::parse_a1("A1").unwrap();
+    let mut request = request(range, Margin::default());
+    for scale in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        request.scale = scale;
+        assert!(matches!(
+            workbook.render_around(&request),
+            Err(Error::InvalidScale(_))
+        ));
+    }
+    request.scale = 1.0;
+    request.max_width = Some(0);
+    assert!(workbook.render_around(&request).is_err());
+    request.max_width = None;
+    request.max_height = Some(0);
+    assert!(workbook.render_around(&request).is_err());
+    request.max_height = None;
+    request.anchor.sheet = SheetId(1);
+    assert!(matches!(
+        workbook.render_around(&request),
+        Err(Error::SheetOutOfRange(SheetId(1)))
+    ));
 }

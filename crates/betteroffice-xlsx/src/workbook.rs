@@ -4324,6 +4324,39 @@ impl Workbook {
         self.render_sheet_with_faces(sheet, options, None)
     }
 
+    #[cfg(feature = "raster")]
+    pub(crate) fn render_unpinned_sheet(
+        &self,
+        sheet: SheetId,
+        options: &RenderOptions,
+    ) -> Result<RenderedPng> {
+        let sheet_ref = self.sheet(sheet)?;
+        if sheet_ref.freeze_pane.is_none() {
+            return self.render_sheet(sheet, options);
+        }
+        let mut unpinned = sheet_ref.clone();
+        unpinned.freeze_pane = None;
+        let mut sheets = Vec::new();
+        sheets.resize_with(sheet.0 as usize, || Sheet::new(""));
+        sheets.push(unpinned);
+        let model = WorkbookModel {
+            sheets,
+            date_system: self.model.date_system,
+            styles: self.model.styles.clone(),
+            tables: self
+                .model
+                .tables
+                .iter()
+                .filter(|table| table.sheet == sheet)
+                .cloned()
+                .collect(),
+            ..Default::default()
+        };
+        let (display_list, width, height) =
+            self.range_png_display_list_with_model(sheet, options, &model)?;
+        self.rasterize_display_list(&display_list, width, height, None, options.fonts)
+    }
+
     /// [`Self::render_sheet`], with `faces` as in [`Self::render_png_with_faces`].
     #[cfg(feature = "raster")]
     pub fn render_sheet_with_faces(
@@ -4342,10 +4375,19 @@ impl Workbook {
         sheet: SheetId,
         options: &RenderOptions,
     ) -> Result<(DisplayList, u32, u32)> {
+        self.range_png_display_list_with_model(sheet, options, &self.model)
+    }
+
+    fn range_png_display_list_with_model(
+        &self,
+        sheet: SheetId,
+        options: &RenderOptions,
+        model: &WorkbookModel,
+    ) -> Result<(DisplayList, u32, u32)> {
         if !(options.scale.is_finite() && options.scale > 0.0) {
             return Err(Error::InvalidScale(options.scale));
         }
-        let sheet_ref = self.sheet(sheet)?;
+        let sheet_ref = model.sheet(sheet).ok_or(Error::SheetOutOfRange(sheet))?;
         if let Some(range) = options.range {
             validate_range(range)?;
         }
@@ -4353,7 +4395,7 @@ impl Workbook {
         let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options)?;
         let owner = sheet_ref.name.clone();
         let display_list = build_display_list_with_geometry_and_formats(
-            &self.model,
+            model,
             sheet,
             &viewport,
             &[],
