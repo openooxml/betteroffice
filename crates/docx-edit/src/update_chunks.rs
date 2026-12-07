@@ -935,7 +935,8 @@ mod peer_decoder_tests {
         };
         let deletions = {
             let mut txn = first.transact_mut();
-            txn.get_or_insert_array("array").remove_range(&mut txn, 0, 1);
+            txn.get_or_insert_array("array")
+                .remove_range(&mut txn, 0, 1);
             txn.encode_update_v1()
         };
         let merged = yrs::merge_updates_v1([
@@ -950,7 +951,10 @@ mod peer_decoder_tests {
             check_variants(update, check_update);
         }
         let mut mutated = initial;
-        let offset = mutated.windows(3).position(|bytes| bytes == b"hel").unwrap();
+        let offset = mutated
+            .windows(3)
+            .position(|bytes| bytes == b"hel")
+            .unwrap();
         mutated[offset] = b'H';
         check_update(&mutated);
     }
