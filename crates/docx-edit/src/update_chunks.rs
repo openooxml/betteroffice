@@ -42,8 +42,7 @@ pub(crate) fn validate_peer_update(
 ) -> crate::EditResult<()> {
     let malformed = |_| crate::EditError::InvalidUpdate("malformed v1 update".to_owned());
     let client_limit = |client| {
-        if client == 1 || (client >= crate::SEED_CLIENT_START && !seed_clients.contains(&client))
-        {
+        if client == 1 || (client >= crate::SEED_CLIENT_START && !seed_clients.contains(&client)) {
             return Err(crate::EditError::InvalidUpdate(
                 "update names a client outside this replica's source".to_owned(),
             ));

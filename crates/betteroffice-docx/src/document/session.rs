@@ -620,7 +620,8 @@ impl Document {
                 Ok(())
             })?;
             if own_clock > remote_own_clock {
-                self.emitted_client_clock.fetch_max(own_clock, Ordering::Relaxed);
+                self.emitted_client_clock
+                    .fetch_max(own_clock, Ordering::Relaxed);
             }
         }
         Ok(update)
@@ -739,7 +740,8 @@ impl Document {
             let prepared = if matches!(
                 outcome,
                 Outcome::Refused(_) | Outcome::Unchanged(_) | Outcome::Synced(false)
-            ) || (!matches!(outcome, Outcome::Synced(_)) && replica.doc.version() == before)
+            ) || (!matches!(outcome, Outcome::Synced(_))
+                && replica.doc.version() == before)
             {
                 None
             } else {
