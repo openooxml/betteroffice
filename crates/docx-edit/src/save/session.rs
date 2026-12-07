@@ -324,6 +324,7 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<SessionSave, SessionSaveError> {
+        self.refuse_explicit_ids_beside_saved_ids(options)?;
         let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = index.bytes();
         let unchanged = self.unchanged_since_seeded();
@@ -416,10 +417,23 @@ impl EditingDoc {
             .map(|prepared| prepared.map(|prepared| prepared.request))
     }
 
+    fn refuse_explicit_ids_beside_saved_ids(
+        &self,
+        options: &SessionSaveOptions,
+    ) -> Result<(), SessionSaveError> {
+        if !options.revision_ids.is_empty() && self.saved_revision_ids.lock().unwrap().is_some() {
+            return Err(SessionSaveError::Write(
+                "explicit revision ids need a session that holds no saved revision ids".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn save_docx_request_with_body_check(
         &self,
         options: &SessionSaveOptions,
     ) -> Result<Option<PreparedSave>, SessionSaveError> {
+        self.refuse_explicit_ids_beside_saved_ids(options)?;
         let retain_plain_text_edits = options.seed.is_none()
             && options.source_paragraphs.is_none()
             && options.revision_ids.is_empty();
