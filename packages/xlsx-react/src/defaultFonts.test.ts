@@ -13,7 +13,7 @@ import * as scripts from '../../../shared/office-session/textScripts';
 import { configureFontCdn as configureTestFontCdn } from '../../fonts/src/fontCdn';
 import { createSessionHost } from '../../../shared/office-session/host';
 import { createInProcessPair } from '../../../shared/office-session/testing/inProcessTransport';
-import type { DisplayList, TextCmd } from '@betteroffice/xlsx';
+import type { DisplayList, TextCmd, XlsxPngOptions, XlsxPngTarget } from '@betteroffice/xlsx';
 import { createDefaultFontPainter, exportFaces, xlsxDefaultFontManager } from './defaultFonts';
 import { createWorkbookSession } from '../../xlsx/src/session/client';
 import type { WorkbookSessionMethods } from '../../xlsx/src/session/methods';
@@ -21,6 +21,9 @@ import { paintDisplayList } from '../../xlsx/src/render/canvas2d';
 import { engineKind, renderPng } from '../../xlsx/src/wasm/enginePng';
 import { createXlsxCommandController } from './commands/createXlsxCommandStore';
 import { createInThreadAsyncEditorApi } from './createInThreadAsyncEditorApi';
+import { createAsyncEditorApi } from './worker/createAsyncEditorApi';
+import type { WorkerEditorApiBridge } from './worker/createWorkerEditorApi';
+import type { PeerlessWorkbookSession } from './worker/usePeerlessSessionWorkbook';
 import type { XlsxEditorApi } from './XlsxEditor.types';
 
 const descriptors = ['document', 'FontFace', 'OffscreenCanvas'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
@@ -442,6 +445,33 @@ describe.skipIf(engineKind === 'native')('editor PNG fonts', () => {
       expect(exported).toHaveLength(1);
       expect<ArrayBuffer | undefined>(exported[0]!.bytes).toEqual(added.find(({ family }) => family === editorFamily)?.bytes);
       expect(painted).toContainEqual({ text, font: expect.stringContaining(`"${exported[0]!.family}"`) });
+    } finally { painter.dispose(); handle.dispose(); }
+  }, 30_000);
+
+  test('an editor PNG draws italic Segoe UI in the last resort face the editor drew it with, beside Selawik', async () => {
+    const handle = await singleCellWorkbook();
+    const { remove } = browser();
+    const { painted } = canvasText();
+    provider();
+    const painter = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
+    try {
+      handle.editCell(0, 0, 0, 'Slanted');
+      handle.patchRangeStyle(0, 'A1', { fontFamily: 'Segoe UI', italic: true });
+      handle.editCell(0, 0, 1, 'Upright');
+      handle.patchRangeStyle(0, 'B1', { fontFamily: 'Segoe UI' });
+      await painter.load(display({ family: 'Segoe UI', italic: true }));
+      await painter.load(display({ family: 'Segoe UI' }));
+
+      const api = createInThreadAsyncEditorApi({ handle, commands: createXlsxCommandController().store,
+        flushPendingInput: async () => {} } as unknown as XlsxEditorApi, false, () => {});
+      await expect(api.renderPng({ sheet: 0, range: 'A1:B1' })).resolves.toEqual(new TextEncoder().encode('png'));
+      const drawnWith = (text: string) => {
+        const alias = /"(bo-xlsx-png-[^"]+)"/.exec(painted.find((call) => call.text === text)?.font ?? '')?.[1];
+        const face = remove.mock.calls.map(([installed]) => installed).find(({ family }) => family === alias);
+        return face && { byteLength: face.bytes.byteLength, style: face.descriptors.style };
+      };
+      expect(drawnWith('Slanted')).toEqual({ byteLength: fonts.resolveLastResortFace('Segoe UI', false, true, 'word').byteLength, style: 'italic' });
+      expect(drawnWith('Upright')).toEqual({ byteLength: 4, style: 'normal' });
     } finally { painter.dispose(); handle.dispose(); }
   }, 30_000);
 });
@@ -1283,6 +1313,28 @@ test('an export with no bundled family fetches no last resort face', async () =>
   // the xlsx engine's own faces draw such a sheet, so a face the export would not use cannot fail it.
   await expect(exportFaces([{ family: 'Verdana', bold: false, italic: false }], null)).resolves.toEqual([]);
   expect(load).toHaveBeenCalledTimes(1);
+});
+
+test('a worker editor PNG export forwards the last resort face the page draws a family with, decoded by the worker', async () => {
+  browser();
+  provider();
+  const painter = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
+  const decodeFontFace = decoder();
+  const renderPng = mock(async (_target: XlsxPngTarget, _options?: XlsxPngOptions) => new Uint8Array([1]));
+  const requested = ['Calibri', 'Verdana'].map((family) => ({ family, bold: false, italic: false }));
+  const session = { current: true, retiring: false, ready: true, failure: null,
+    session: { call: { renderPngFonts: async () => requested, renderPng, decodeFontFace } } } as unknown as PeerlessWorkbookSession;
+  const bridge = { exportCoordinator: () => ({ runAfterPendingInput: (operation: () => Promise<unknown>) => operation() }) };
+  const api = createAsyncEditorApi(session, createXlsxCommandController().store, () => bridge as unknown as WorkerEditorApiBridge);
+  try {
+    await painter.load(display({ family: 'Verdana' }));
+    await api.renderPng({ sheet: 0, range: 'A1' });
+    expect(renderPng.mock.lastCall?.[1]?.fonts?.map(({ bytes, ...face }) => ({ ...face, byteLength: bytes.byteLength }))).toEqual([
+      { family: 'Calibri', bold: false, italic: false, byteLength: 4 },
+      { family: 'Verdana', bold: false, italic: false, byteLength: fonts.resolveLastResortFace('Verdana', false, false, 'word').byteLength },
+    ]);
+    expect(decodeFontFace).toHaveBeenCalledTimes(2);
+  } finally { painter.dispose(); }
 });
 
 test('a painter retries a missing CJK face without registering its Latin fallback', async () => {
