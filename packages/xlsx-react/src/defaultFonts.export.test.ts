@@ -1,13 +1,13 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import * as fonts from '@betteroffice/fonts';
-import type { XlsxPngOptions, XlsxPngTarget } from '@betteroffice/xlsx';
+import type { TextCmd, XlsxPngOptions, XlsxPngTarget } from '@betteroffice/xlsx';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../shared/office-session/fontCdn';
 import { fontAssetResponse, fontRuntimeWithoutPacks, withBrowserFontGlobals } from '../../fonts/src/fontAssets.test-support';
 import { spyOnFontFetch } from '../../fonts/src/fontFetch.test-support';
 import { createFontRuntime } from '../../fonts/src/fontRuntime';
 import { createXlsxCommandController } from './commands/createXlsxCommandStore';
 import { createInThreadAsyncEditorApi } from './createInThreadAsyncEditorApi';
-import { exportFaces, xlsxDefaultFontManager } from './defaultFonts';
+import { createDefaultFontPainter, exportFaces, xlsxDefaultFontManager } from './defaultFonts';
 import { editorExportFaces } from './useDefaultFonts';
 import type { XlsxEditorApi } from './XlsxEditor.types';
 
@@ -36,6 +36,60 @@ test('an export gets the faces the editor paints with, under the workbook family
     { family: 'Calibri', bold: true, italic: false, bytes: new Uint8Array([1, 2, 3]) },
     { family: 'Inter', bold: false, italic: true, bytes: new Uint8Array([1, 2, 3]) },
   ]);
+});
+
+test('an export with a bundled face also gets the last resort faces an editor with remote fonts off paints with', async () => {
+  const globals = ['document', 'FontFace'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  const added: { family: string; weight?: string; style?: string }[] = [];
+  Object.defineProperty(globalThis, 'FontFace', { configurable: true, value: class {
+    constructor(readonly family: string) {}
+    async load() { return this; }
+  } });
+  Object.defineProperty(globalThis, 'document', { configurable: true,
+    value: { fonts: { add: (face: { family: string }) => added.push(face), [Symbol.iterator]: () => added[Symbol.iterator]() } } });
+  const bytes = (byteLength: number) => async () => new ArrayBuffer(byteLength);
+  const lastResort = (family: string, bold: boolean, italic: boolean) => fonts.resolveLastResortFace(family, bold, italic, 'word');
+  spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue({
+    createFontProvider: () => ({
+      resolve: (family: string) => family === 'Calibri' ? bytes(3) : undefined,
+      resolveFamily: () => undefined,
+      resolveLastResort: (family: string, bold: boolean, italic: boolean) => bytes(lastResort(family, bold, italic).byteLength),
+    }),
+    resolveMetricCompatFace: (family: string) => family === 'Calibri' ? { weight: 400, style: 'normal', byteLength: 3 } : undefined,
+    resolveBundledFamilyFace: () => undefined,
+    resolveLastResortFace: fonts.resolveLastResortFace,
+  } as never);
+  const painter = createDefaultFontPainter(null, () => {}, { remoteFonts: 'off' });
+  try {
+    await painter.load({ width: 200, height: 100, commands: ['Verdana', 'Arial Black'].map((fontFamily): TextCmd =>
+      ({ op: 'text', x: 0, y: 12, text: 'Example', color: '#000000', fontSize: 12, fontFamily })) });
+    const exported = await exportFaces(['Calibri', 'Verdana', 'Arial Black', 'Tahoma'].map((family) => ({ family, bold: false, italic: false })), null);
+    expect(exported.map(({ bytes, ...face }) => ({ ...face, byteLength: bytes.byteLength }))).toEqual([
+      { family: 'Calibri', bold: false, italic: false, byteLength: 3 },
+      { family: 'Verdana', bold: false, italic: false, byteLength: lastResort('Verdana', false, false).byteLength },
+      // Arial Black's last resort face is bold; the export still draws its regular cells with it.
+      { family: 'Arial Black', bold: false, italic: false, byteLength: lastResort('Arial Black', false, false).byteLength },
+    ]);
+    // with no bundled face, the engine's own faces and their script and glyph fallbacks draw the sheet.
+    expect(await editorExportFaces(['Verdana', 'Arial Black'].map((family) => ({ family, bold: false, italic: false })), null, undefined))
+      .toBeUndefined();
+    // a Verdana face the host registered since draws Verdana in place of the last resort face, so the export leaves it out.
+    added.push({ family: 'Verdana', weight: '400', style: 'normal' });
+    const calibri = { family: 'Calibri', bold: false, italic: false };
+    expect((await exportFaces([calibri, { ...calibri, family: 'Verdana' }], null)).map(({ family }) => family)).toEqual(['Calibri']);
+    // regular Arial Black draws in a regular host face, or in a bold one added after its bold last resort face.
+    for (const weight of ['400', '700']) {
+      added.push({ family: 'Arial Black', weight, style: 'normal' });
+      expect((await exportFaces([calibri, { ...calibri, family: 'Arial Black' }], null)).map(({ family }) => family)).toEqual(['Calibri']);
+      added.pop();
+    }
+  } finally {
+    painter.dispose();
+    for (const [key, descriptor] of globals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });
 
 test('a face the editor would paint with but cannot fetch rejects instead of exporting a substitute', async () => {

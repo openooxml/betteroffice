@@ -14,7 +14,7 @@ import { configureFontCdn as configureTestFontCdn } from '../../fonts/src/fontCd
 import { createSessionHost } from '../../../shared/office-session/host';
 import { createInProcessPair } from '../../../shared/office-session/testing/inProcessTransport';
 import type { DisplayList, TextCmd } from '@betteroffice/xlsx';
-import { createDefaultFontPainter, xlsxDefaultFontManager } from './defaultFonts';
+import { createDefaultFontPainter, exportFaces, xlsxDefaultFontManager } from './defaultFonts';
 import { createWorkbookSession } from '../../xlsx/src/session/client';
 import type { WorkbookSessionMethods } from '../../xlsx/src/session/methods';
 import { paintDisplayList } from '../../xlsx/src/render/canvas2d';
@@ -66,9 +66,11 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer | null> 
     family, weight: bold ? 700 : 400, style: italic ? 'italic' : 'normal',
     file: `${family}-${bold}-${italic}.ttf.zst`, byteLength: family === 'Noto Sans JP' ? 12 : 4,
   });
+  // Selawik, Segoe UI's face, is upright only.
   const metric = mock((family: string, bold: boolean, italic: boolean) =>
     family === 'Calibri' ? face('Carlito', bold, italic) : family === 'Arial' ? face('Liberation Sans', bold, italic)
-      : family === 'MS Gothic' ? face('Noto Sans JP', bold, italic) : undefined);
+      : family === 'MS Gothic' ? face('Noto Sans JP', bold, italic) : family === 'Segoe UI' && !italic ? face('Selawik', bold, false)
+        : undefined);
   const bundled = mock((family: string, bold: boolean, italic: boolean) =>
     family === 'Carlito' || family === 'Noto Sans Thai' ? face(family, bold, italic) : undefined);
   const lastResort = mock(fonts.resolveLastResortFace);
@@ -1109,6 +1111,23 @@ test('remote fonts off, a last resort face does not count as the family installe
   expect(added.map((face) => [face.family, face.descriptors.weight])).toEqual([['Verdana', '400'], ['Verdana', '700']]);
 });
 
+test('remote fonts off, a look-alike face of another style does not count as the family installed', async () => {
+  const { added } = browser();
+  const { fonts: fontSet } = (globalThis as unknown as { document: { fonts: FontFaceSet } }).document;
+  // a registered face makes its family measure as installed, as a canvas does.
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { fonts: fontSet, createElement: () => ({ getContext: () => {
+    let font = '';
+    return { set font(value: string) { font = value; }, get font() { return font; },
+      measureText: () => ({ width: font.includes('"Tahoma"') && added.some((face) => face.family === 'Tahoma') ? 2 : 1 }) };
+  } }) } });
+  const { lastResort } = provider();
+  await createDefaultFontPainter(decoder(), mock(() => {})).load(display({ family: 'Tahoma' }));
+  // the look-alike's regular face blocks only regular, as when this editor had substituted Tahoma first.
+  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family: 'Tahoma', bold: true }));
+  expect(lastResort).toHaveBeenCalledWith('Tahoma', true, false, 'word');
+  expect(added.map((face) => 'remote' in face)).toEqual([true, false]);
+});
+
 test('a remote provider loads over the last resort face registered while remote fonts were off', async () => {
   const { added } = browser();
   const { remoteLoads } = provider();
@@ -1137,8 +1156,11 @@ test('a look-alike without the requested style replaces that style\'s last resor
   // as on a page opened with remote fonts on, bold cells draw the remote regular face, emboldened.
   await paintBold({});
   expect(faces()).toEqual(['remote 400']);
-  await paintBold({ remoteFonts: 'off' });
+  const offline = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  await offline.load(display({ family: 'Tahoma', bold: true }));
   expect(faces()).toEqual(['remote 400', 'last resort 700']);
+  offline.dispose();
+  expect(faces()).toEqual(['remote 400']);
 });
 
 test('a last resort face stays while a live painter with remote fonts off draws with it', async () => {
@@ -1168,6 +1190,24 @@ test('a last resort face a remote face would replace goes with its last live pai
   expect(added.map((face) => 'remote' in face)).toEqual([true, false]);
 });
 
+test('a last resort face of a style the look-alike lacks, added after the remote face, goes with its last live painter', async () => {
+  const { added } = browser();
+  const { remoteServes } = provider();
+  remoteServes.faces = 'regular';
+  const faces = () => added.map((face) => 'remote' in face
+    ? `remote ${(face as unknown as { weight: number }).weight}` : `last resort ${face.descriptors.weight}`);
+  const offline = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  await offline.load(display({ family: 'Tahoma' }));
+  const repaint = mock(() => {});
+  await createDefaultFontPainter(decoder(), repaint).load(display({ family: 'Tahoma', bold: true }));
+  await offline.load(display({ family: 'Tahoma', bold: true }));
+  expect(faces()).toEqual(['last resort 400', 'remote 400', 'last resort 700']);
+  const repaints = repaint.mock.calls.length;
+  offline.dispose();
+  expect(faces()).toEqual(['last resort 400', 'remote 400']);
+  expect(repaint).toHaveBeenCalledTimes(repaints + 1);
+});
+
 test('a remote load that brings no face keeps the last resort face', async () => {
   const { added } = browser();
   const { remoteLoads, remoteServes } = provider();
@@ -1193,6 +1233,37 @@ test('remote fonts off, a family with no bundled face draws in the last resort f
   expect(lastResort.mock.calls.filter(([family]) => family === 'Georgia')).toEqual([]);
   expect(remoteImported).not.toHaveBeenCalled();
   expect(added).toHaveLength(1);
+});
+
+test('an export supplies the last resort face of a style its bundled family lacks while the page draws it', async () => {
+  const { added } = browser();
+  provider();
+  const painter = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
+  // italic cells painted before Selawik regular is registered keep the last resort face.
+  await painter.load(display({ family: 'Segoe UI', italic: true }));
+  await painter.load(display({ family: 'Segoe UI' }));
+  expect(added.map((face) => face.descriptors.style)).toEqual(['italic', 'normal']);
+  const exported = async () => (await exportFaces([false, true].map((italic) => ({ family: 'Segoe UI', bold: false, italic })), null))
+    .map(({ bytes, ...face }) => ({ ...face, byteLength: bytes.byteLength }));
+  expect(await exported()).toEqual([
+    { family: 'Segoe UI', bold: false, italic: false, byteLength: 4 },
+    { family: 'Segoe UI', bold: false, italic: true, byteLength: fonts.resolveLastResortFace('Segoe UI', false, true, 'word').byteLength },
+  ]);
+  // an italic face the host registered since draws the italic cells, so the export supplies no face for them.
+  document.fonts.add(await new FontFace('Segoe UI', new ArrayBuffer(4), { style: 'italic' }).load());
+  expect(await exported()).toEqual([{ family: 'Segoe UI', bold: false, italic: false, byteLength: 4 }]);
+});
+
+test('an export with no bundled family fetches no last resort face', async () => {
+  browser();
+  const load = mock(async (face: BundledFontFace) => new ArrayBuffer(face.byteLength));
+  provider(load);
+  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family: 'Verdana' }));
+  expect(load).toHaveBeenCalledTimes(1);
+  load.mockImplementation(async () => { throw new Error('offline'); });
+  // the xlsx engine's own faces draw such a sheet, so a face the export would not use cannot fail it.
+  await expect(exportFaces([{ family: 'Verdana', bold: false, italic: false }], null)).resolves.toEqual([]);
+  expect(load).toHaveBeenCalledTimes(1);
 });
 
 test('a painter retries a missing CJK face without registering its Latin fallback', async () => {
