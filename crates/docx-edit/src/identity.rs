@@ -22,6 +22,7 @@ mod unit_matches;
 use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -42,8 +43,8 @@ use yrs::{
 use crate::bridge::run_size_provenance::ParagraphSizes;
 use crate::format::KeptReason;
 use crate::{
-    EditCtx, EditResult, EditingDoc, KIND_KEY, PARA_ID, ParagraphId, STORIES, StoryId, map_string,
-    pilcrows, story_ref,
+    EditCtx, EditError, EditResult, EditingDoc, KIND_KEY, PARA_ID, ParagraphId, STORIES, StoryId,
+    map_string, pilcrows, story_ref,
 };
 
 /// Pilcrow key: a Word paragraph ID the session allocated.
@@ -463,6 +464,8 @@ pub(crate) struct SourceIndex {
     package_sha256: String,
     #[serde(skip, default = "empty_package_bytes")]
     bytes: PackageBytes,
+    #[serde(skip)]
+    pub(crate) parse_limits: docx_parse::ParseLimits,
     occupied: BTreeSet<u32>,
     /// Story parts in package order.
     parts: Vec<SourcePart>,
@@ -771,6 +774,7 @@ impl SourceIndex {
         Self {
             package_sha256,
             bytes,
+            parse_limits: docx_parse::ParseLimits::default(),
             occupied,
             parts,
             roots,
@@ -920,7 +924,8 @@ impl SourceIndex {
         #[cfg(test)]
         self.reseed_calls.fetch_add(1, Ordering::Relaxed);
         let scratch = EditingDoc::new(0);
-        if crate::seed::seed_stories(&scratch, &self.bytes).is_err() {
+        if crate::seed::seed_stories_with_limits(&scratch, &self.bytes, &self.parse_limits).is_err()
+        {
             return SeedStates::default();
         }
         let txn = scratch.yrs_doc().transact();
@@ -2542,6 +2547,46 @@ pub(crate) struct Seen {
 
 pub(crate) type SeenCell = Arc<Mutex<Option<Seen>>>;
 
+/// The keys and Word paragraph IDs of a [`Seen`].
+#[derive(Clone)]
+pub(crate) struct SeenIds {
+    ids: HashSet<u32>,
+    keys: HashSet<String>,
+}
+
+impl EditingDoc {
+    pub(crate) fn checkpoint_seen_ids(&self, budget: usize) -> EditResult<Option<SeenIds>> {
+        let seen = self.seen.lock().unwrap();
+        let Some(seen) = seen.as_ref() else {
+            return Ok(None);
+        };
+        let entries = seen
+            .ids
+            .len()
+            .saturating_mul(size_of::<u32>())
+            .saturating_add(seen.keys.len().saturating_mul(size_of::<String>()));
+        let bytes = seen
+            .keys
+            .iter()
+            .fold(entries, |bytes, key| bytes.saturating_add(key.len()));
+        if bytes > budget {
+            return Err(EditError::InvalidUpdate(format!(
+                "checkpoint identities exceed {budget} bytes"
+            )));
+        }
+        Ok(Some(seen.reserved()))
+    }
+
+    /// Reserves another replica's seen identities here too.
+    pub(crate) fn reserve_seen(&self, seen: &SeenIds) {
+        let txn = self.yrs_doc().transact();
+        self.with_seen(&txn, |own| {
+            own.ids.extend(&seen.ids);
+            own.keys.extend(seen.keys.iter().cloned());
+        });
+    }
+}
+
 impl Seen {
     pub(crate) fn scan<T: ReadTxn>(txn: &T) -> Self {
         let mut seen = Self::default();
@@ -2565,6 +2610,13 @@ impl Seen {
     pub(crate) fn inherit(&mut self, other: &Self) {
         self.ids.extend(&other.ids);
         self.keys.extend(other.keys.iter().cloned());
+    }
+
+    fn reserved(&self) -> SeenIds {
+        SeenIds {
+            ids: self.ids.clone(),
+            keys: self.keys.clone(),
+        }
     }
 
     fn add(&mut self, pilcrow: &Pilcrow) {
@@ -5685,6 +5737,22 @@ mod tests {
 
     fn ctx() -> EditCtx {
         EditCtx::local("", DATE)
+    }
+
+    #[test]
+    fn r2_checkpoint_seen_ids_cap() {
+        use crate::MAX_UPDATE_BYTES;
+
+        let doc = EditingDoc::new(1);
+        let base = crate::checkpoint::base_bytes(&doc);
+        doc.with_seen(&doc.yrs_doc().transact(), |seen| {
+            seen.keys.insert("x".repeat(MAX_UPDATE_BYTES));
+        });
+        assert!(matches!(
+            doc.checkpoint(&base),
+            Err(crate::EditError::InvalidUpdate(message))
+                if message == format!("checkpoint identities exceed {MAX_UPDATE_BYTES} bytes")
+        ));
     }
 
     fn save_seed_package(body: &str) -> Vec<u8> {

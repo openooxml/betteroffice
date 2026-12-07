@@ -1130,9 +1130,13 @@ fn inserted_units(step: &BatchStep<'_>) -> (usize, usize) {
             );
         }
     };
-    let units = |text: &str, runs: &Option<Vec<TextRun>>| match runs {
-        Some(runs) => runs.iter().map(|run| utf16_len(&run.text) as usize).sum(),
-        None => utf16_len(text) as usize,
+    let units = |text: &str, runs: &Option<Vec<TextRun>>| {
+        text.encode_utf16().count()
+            + runs
+                .iter()
+                .flatten()
+                .map(|run| run.text.encode_utf16().count())
+                .sum::<usize>()
     };
     match &step.operation {
         EditOperation::InsertText { text, runs, .. }

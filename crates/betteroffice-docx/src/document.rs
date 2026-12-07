@@ -12,13 +12,14 @@ use docx_edit::content_controls::{
     ContentControlQuery, ContentControlsOptions, ContentControlsSnapshot,
     find_package_content_controls, list_package_content_controls,
 };
+use docx_edit::save::session::{SessionSaveError, Unsupported};
 use docx_edit::structured::{
     DocxStructuredContent, ExportOptions, MarkdownContent, MarkdownOptions,
     export_package_structured,
 };
 use docx_edit::{
     EditCtx, EditingDoc, ParagraphIdentities, ParagraphRef, ParagraphSavePlan, Receipt,
-    SegmentContent, SpliceAnchor, StoryRange, StorySegment,
+    SegmentContent, SessionCheckpoint, SpliceAnchor, StoryRange, StorySegment,
     seed_from_docx_with_generation_and_limits,
 };
 use docx_layout::types::Input as LayoutInput;
@@ -52,6 +53,7 @@ use crate::{
 };
 
 mod model_save;
+mod session;
 mod text_box_edit;
 
 /// The product worker's save seed caps (`residentEngineWorker.ts`).
@@ -73,7 +75,14 @@ pub struct Document {
     opened_ids: BTreeMap<usize, (String, String)>,
     /// What a save writes when the model holds only the session edits; `None` once it cannot.
     session_baseline: Option<SavedFields>,
+    source_body: Option<DocumentBody>,
     session_edits: Vec<SessionEdit>,
+    /// The editing session after the last session edit, which the next one continues.
+    session_checkpoint: Option<(SessionCheckpoint, Vec<u8>)>,
+    /// The paragraph save plan of the session state the model holds.
+    session_plan: Option<S13ParagraphIds>,
+    version_nonce: u64,
+    generation: u64,
     dirty: Dirty,
     pub(crate) parse_limits: ParseLimits,
     default_limits: bool,
@@ -104,7 +113,10 @@ impl std::ops::DerefMut for ModelSlot {
 impl Drop for Document {
     fn drop(&mut self) {
         let (model, baseline) = (self.model.0.take(), self.session_baseline.take());
-        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || drop((model, baseline)));
+        let source_body = self.source_body.take();
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            drop((model, baseline, source_body))
+        });
     }
 }
 
@@ -113,6 +125,8 @@ impl Drop for Document {
 enum Dirty {
     Clean,
     LoggedEdits,
+    /// The model holds what the editing session saves.
+    Session,
     /// Set by any `model_mut` borrow.
     ModelChanged,
 }
@@ -167,7 +181,12 @@ impl Document {
                 source: bytes.to_vec(),
                 seed: format!("{:x}", Sha256::digest(bytes)),
                 session_baseline: Some(SavedFields::of(&model)),
+                source_body: None,
                 session_edits: Vec::new(),
+                session_checkpoint: None,
+                session_plan: None,
+                version_nonce: 0,
+                generation: 0,
                 dirty: Dirty::Clean,
                 parse_limits: limits.clone(),
                 default_limits: *limits == ParseLimits::default(),
@@ -183,8 +202,8 @@ impl Document {
                 #[cfg(feature = "raster")]
                 images: crate::render::ImageRegistry::default(),
             };
-            #[cfg(feature = "fonts")]
             let mut document = document;
+            document.version_nonce = session::version_nonce(&document.seed);
             #[cfg(feature = "fonts")]
             document.load_embedded_fonts()?;
             #[cfg(feature = "fonts")]
@@ -200,9 +219,11 @@ impl Document {
     }
 
     /// The model, for any change. Paragraphs that repeat an earlier
-    /// paragraph's ID then save with the fresh IDs they read with.
+    /// paragraph's ID then save with the fresh IDs they read with, and the
+    /// session edits ([`Document::apply_edits`]) are refused from then on.
     pub fn model_mut(&mut self) -> &mut DocumentModel {
         self.dirty = Dirty::ModelChanged;
+        self.generation += 1;
         self.nesting_depth = self
             .nesting_depth
             .max(docx_parse::nesting::MAX_NESTING_CEILING);
@@ -298,6 +319,8 @@ impl Document {
         self.replace_paragraph_text_with(para_id, text, 1, &context)
     }
 
+    /// [`Self::replace_paragraph_text`] with an explicit client ID and edit context. A
+    /// suggesting context records the replacement as tracked changes.
     pub fn replace_paragraph_text_with(
         &mut self,
         para_id: &str,
@@ -305,9 +328,6 @@ impl Document {
         client_id: u64,
         context: &EditCtx,
     ) -> Result<Receipt> {
-        if context.suggesting.is_some() {
-            return Err(Error::SuggestingEditUnsupported);
-        }
         self.replace_located_text(Locator::Id(para_id), para_id, text, client_id, context)
     }
 
@@ -317,7 +337,8 @@ impl Document {
         self.replace_paragraph_text_at_with(index, text, 1, &context)
     }
 
-    /// [`Self::replace_paragraph_text_at`] with an explicit client ID and edit context.
+    /// [`Self::replace_paragraph_text_at`] with an explicit client ID and edit context; see
+    /// [`Self::replace_paragraph_text_with`].
     pub fn replace_paragraph_text_at_with(
         &mut self,
         index: usize,
@@ -325,19 +346,25 @@ impl Document {
         client_id: u64,
         context: &EditCtx,
     ) -> Result<Receipt> {
-        if context.suggesting.is_some() {
-            return Err(Error::SuggestingEditUnsupported);
-        }
         let paragraphs = self.paragraphs();
         let len = paragraphs.len();
         let paragraph = paragraphs
             .get(index)
             .ok_or(Error::ParagraphIndexOutOfRange { index, len })?;
         let label = format!("at index {index}");
-        let ordinal = paragraph
-            .source_ordinal
-            .ok_or_else(|| Error::UnsupportedParagraphEdit(label.clone()))?;
-        self.replace_located_text(Locator::Ordinal(ordinal), &label, text, client_id, context)
+        match (paragraph.source_ordinal, paragraph.para_id.clone()) {
+            (Some(ordinal), _) => self.replace_located_text(
+                Locator::Ordinal(ordinal),
+                &label,
+                text,
+                client_id,
+                context,
+            ),
+            (None, Some(para_id)) if self.dirty == Dirty::Session => {
+                self.replace_located_text(Locator::Id(&para_id), &label, text, client_id, context)
+            }
+            (None, _) => Err(Error::UnsupportedParagraphEdit(label)),
+        }
     }
 
     fn replace_located_text(
@@ -348,10 +375,22 @@ impl Document {
         client_id: u64,
         context: &EditCtx,
     ) -> Result<Receipt> {
+        let session = context.suggesting.is_some() || self.dirty == Dirty::Session;
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             match (self.unique_located(locator, label), locator) {
                 (Err(Error::ParagraphNotFound(_)), Locator::Id(id)) => {
-                    return self.replace_text_box_paragraph(id, text, client_id, context);
+                    if let Some(receipt) =
+                        self.replace_text_box_paragraph(id, text, client_id, context)?
+                    {
+                        return Ok(receipt);
+                    }
+                    if session {
+                        return self.replace_in_session(locator, label, text, client_id, context);
+                    }
+                    return Err(Error::ParagraphNotFound(id.to_owned()));
+                }
+                (Ok(_), _) if session => {
+                    return self.replace_in_session(locator, label, text, client_id, context);
                 }
                 (Err(error), _) => return Err(error),
                 (Ok(_), _) => {}
@@ -366,11 +405,14 @@ impl Document {
             if self.dirty == Dirty::Clean {
                 self.dirty = Dirty::LoggedEdits;
             }
+            self.generation += 1;
             self.authored_ids
                 .retain(|_, (fresh, _)| edited_id.as_ref() != Some(&*fresh));
-            let mirrored =
-                match (&mut self.session_baseline, replacement.source_ordinal) {
-                    (Some(baseline), Some(ordinal)) => baseline
+            let mirrored = match (&mut self.session_baseline, replacement.source_ordinal) {
+                (Some(baseline), Some(ordinal)) => {
+                    self.source_body
+                        .get_or_insert_with(|| baseline.body.clone());
+                    baseline
                         .replace_text(locator, &edited)
                         .then(|| SessionEdit {
                             para_id: edited_id,
@@ -378,9 +420,10 @@ impl Document {
                             text: text.to_owned(),
                             expected: edited,
                             context: context.clone(),
-                        }),
-                    _ => None,
-                };
+                        })
+                }
+                _ => None,
+            };
             match mirrored {
                 Some(edit) => self.session_edits.push(edit),
                 None => self.session_baseline = None,
@@ -453,7 +496,10 @@ impl Document {
             wire_version: 1,
             document: S9DocumentWire {
                 package: S9PackageWire {
-                    document: S9DocumentBodyWire::from(self.with_authored_ids(model.body)),
+                    document: S9DocumentBodyWire::from(Self::with_authored_ids(
+                        model.body,
+                        &self.authored_ids,
+                    )),
                     styles: model.styles,
                     theme: model.theme,
                     numbering: model.numbering,
@@ -614,6 +660,32 @@ impl Document {
                 seed: self.seed.clone(),
                 now: options.now,
             };
+            if self.dirty == Dirty::Session {
+                if options.update_modified_date || options.modified_by.is_some() {
+                    determinism.validate()?;
+                    if !self
+                        .original_parts
+                        .iter()
+                        .any(|(part, _)| part == "docProps/core.xml")
+                    {
+                        return Err(Error::SessionSave(SessionSaveError::Unsupported(
+                            Unsupported::PackageMetadata,
+                        )));
+                    }
+                }
+                let request = self.save_request(
+                    determinism,
+                    options.update_modified_date,
+                    options.modified_by,
+                    self.session_plan.clone(),
+                );
+                let (bytes, report) = write_docx_s13_parts_with_report(
+                    request,
+                    &self.original_parts,
+                    Some(&self.source),
+                )?;
+                return Ok(save_report(bytes, report, false));
+            }
             if self.dirty == Dirty::Clean
                 && !options.update_modified_date
                 && options.modified_by.is_none()
@@ -651,7 +723,7 @@ impl Document {
     ) -> S13SaveRequest {
         S13SaveRequest {
             determinism,
-            document: self.with_authored_ids(self.model.body.clone()),
+            document: Self::with_authored_ids(self.model.body.clone(), &self.authored_ids),
             header_entries: self.model.headers.clone(),
             footer_entries: self.model.footers.clone(),
             footnotes: self.model.footnotes.clone(),
@@ -813,12 +885,15 @@ impl Document {
 
     /// `body` as it saves: a paragraph still at its ordinal with its fresh ID
     /// keeps its authored ID.
-    fn with_authored_ids(&self, mut body: DocumentBody) -> DocumentBody {
-        if !self.authored_ids.is_empty() {
+    fn with_authored_ids(
+        mut body: DocumentBody,
+        authored_ids: &BTreeMap<usize, (String, String)>,
+    ) -> DocumentBody {
+        if !authored_ids.is_empty() {
             let mut ordinal = 0usize;
             visit_paragraphs_mut(&mut body.content, &mut |paragraph| {
                 ordinal += 1;
-                let Some((fresh, authored)) = self.authored_ids.get(&(ordinal - 1)) else {
+                let Some((fresh, authored)) = authored_ids.get(&(ordinal - 1)) else {
                     return;
                 };
                 if paragraph.para_id.as_ref() == Some(fresh) {
@@ -1080,7 +1155,17 @@ fn story_paragraph_range(
                 offset += 1;
                 start = offset;
             }
-            SegmentContent::OtherEmbed { .. } => offset += 1,
+            SegmentContent::OtherEmbed { kind, .. } => {
+                if start == offset
+                    && matches!(
+                        kind.as_str(),
+                        "table" | "blockSdt" | "pageBreak" | "columnBreak"
+                    )
+                {
+                    start += 1;
+                }
+                offset += 1;
+            }
         }
     }
     Ok(None)
