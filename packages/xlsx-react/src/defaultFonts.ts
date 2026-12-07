@@ -35,6 +35,8 @@ const loadedRemoteFaces = new WeakSet<FontFace>();
 let remoteFontSet: FontFaceSet | undefined;
 /** Last resort faces the editor registered, with their registration key: never a host's or the machine's own font. */
 const substituteFaces = new WeakMap<FontFace, SubstituteFace>();
+/** Bundled faces the editor registered: a host's face has no manifest size to check. */
+const bundledFaces = new WeakSet<FontFace>();
 const substituteFamilies = new Set<string>();
 const localFontAvailability = new Map<string, boolean>();
 const LATIN_FONT_SAMPLE = 'mmmmmmmmmmwwwwwlliI0O&@';
@@ -265,7 +267,7 @@ function registerFace(
         substituteFamilies.add(family.trim().toLowerCase());
         const lacking = lackingStyles.has(styleKey(family, substitute.weight, substitute.style));
         if (lacking) heldRemovals.set(substitute.key, { face: loaded, fontSet });
-      }
+      } else if (byteLength !== undefined) bundledFaces.add(loaded);
       return true;
     } catch (error) {
       if (isImplicitFontCdnError(error)) reportImplicitCdnFailure(error);
@@ -653,9 +655,9 @@ export async function exportFaces(
     const family = font.family.trim().toLowerCase();
     const last = bundled.resolveLastResortFace(font.family, font.bold, font.italic, 'word');
     const registered = facesOf(fontSet, font.family.trim());
-    // the page draws an exact match of the requested style, or a later face of the last resort face's own, in its place.
-    if (registered.some((face) => !substituteFaces.has(face)
-      && (coversStyle(face, font.bold ? 700 : 400, font.italic ? 'italic' : 'normal') || coversStyle(face, last.weight, last.style)))) {
+    // the page draws a host's face of any style, or a look-alike of the requested style or the last resort face's own, in its place.
+    if (registered.some((face) => !substituteFaces.has(face) && !bundledFaces.has(face) && (!loadedRemoteFaces.has(face)
+      || coversStyle(face, font.bold ? 700 : 400, font.italic ? 'italic' : 'normal') || coversStyle(face, last.weight, last.style)))) {
       pageDrawn.add(family);
     }
     const own = registered.some((face) => {
