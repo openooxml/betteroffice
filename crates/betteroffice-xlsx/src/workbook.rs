@@ -4065,7 +4065,7 @@ impl Workbook {
             .iter()
             .find(|chart| chart.frame_id() == frame)
             .ok_or_else(|| chart_frame_not_found(frame))?;
-        let geometry = self.sheet_geometry(sheet)?;
+        let geometry = self.whole_grid(sheet)?;
         let to = moved_chart_anchor(chart.anchor, &geometry, f64::from(dx), f64::from(dy))
             .ok_or_else(|| {
                 Error::InvalidOperation(format!(
@@ -4152,7 +4152,7 @@ impl Workbook {
             .iter()
             .find(|chart| chart.frame_id() == frame)
             .ok_or_else(|| chart_frame_not_found(frame))?;
-        let geometry = self.sheet_geometry(sheet)?;
+        let geometry = self.whole_grid(sheet)?;
         let to = resized_chart_anchor(chart.anchor, &geometry, edges).ok_or_else(|| {
             let message = match chart.anchor {
                 ChartAnchor::Absolute { .. } => {
@@ -4349,13 +4349,7 @@ impl Workbook {
         if let Some(range) = options.range {
             validate_range(range)?;
         }
-        let mut geometry = self.sheet_geometry(sheet)?;
-        // an export draws the sheet from A1, as print does: the tracks a saved
-        // view puts before its frozen band keep their sizes.
-        let (rows, cols) = geometry.frozen_bands(sheet_ref);
-        if rows.start > 0 || cols.start > 0 {
-            geometry = Arc::new(GridGeometry::from_first_cell(sheet_ref, &self.model.styles));
-        }
+        let geometry = self.whole_grid(sheet)?;
         let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options)?;
         let owner = sheet_ref.name.clone();
         let display_list = build_display_list_with_geometry_and_formats(
