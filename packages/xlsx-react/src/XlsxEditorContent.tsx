@@ -2457,13 +2457,15 @@ export function XlsxEditorContent({
         const freeze: XlsxContextFreezeTarget = {
           rows: grid?.frozenRows ?? 0,
           cols: grid?.frozenCols ?? 0,
+          rowStart: grid?.frozenRowStart,
+          colStart: grid?.frozenColStart,
           index,
-          apply: (frozenRows: number, frozenCols: number) => {
+          apply: (frozenRows, frozenCols, topLeft) => {
             // the menu can outlive a navigation; only the painted sheet is safe.
             if (paintedRef.current?.sheet !== activeSheetRef.current) return;
             applyHeaderOps([{ type: 'setFreezePane', sheet,
               pane: frozenRows === 0 && frozenCols === 0 ? null
-                : { rows: frozenRows, cols: frozenCols, top_left: { row: frozenRows, col: frozenCols } } }]);
+                : { rows: frozenRows, cols: frozenCols, top_left: topLeft } }]);
           },
         };
         // menus.ts owns the view section: freezing to the pressed header and

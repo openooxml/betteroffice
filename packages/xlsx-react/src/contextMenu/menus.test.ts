@@ -145,6 +145,18 @@ describe('xlsx context menus', () => {
     expect(calls).toEqual([[3, 2], [0, 0]]);
   });
 
+  test('the headers keep a frozen band that a saved view starts past A1', () => {
+    // a view from A6 with one frozen row pins row 6; rows 1 to 5 are out of view.
+    const calls: Array<[number, number, { row: number; col: number }]> = [];
+    const band = (index: number): XlsxContextFreezeTarget =>
+      ({ index, rows: 6, rowStart: 5, cols: 0, apply: (r, c, topLeft) => { calls.push([r, c, topLeft]); } });
+    const rows = viewEntries('rowHeader', band(6));
+    expect(labels(rows)).toEqual(['Freeze rows 1–6', 'Unfreeze panes']);
+    select(rows, 'Freeze rows 1–6');
+    select(viewEntries('columnHeader', band(2)), 'Freeze columns A–B');
+    expect(calls).toEqual([[6, 0, { row: 6, col: 0 }], [1, 2, { row: 6, col: 2 }]]);
+  });
+
   test('a row header hides a freeze that would not change the split', () => {
     const { target } = freezeAt(3, 3, 0);
     expect(labels(viewEntries('rowHeader', target))).toEqual(['Unfreeze panes']);

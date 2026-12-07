@@ -248,6 +248,12 @@ export interface GridMeta {
   /** Leading tracks pinned by a frozen pane; absent when nothing is frozen. */
   frozenRows?: number;
   frozenCols?: number;
+  /**
+   * First row and column of a frozen band that a saved view starts past A1; the
+   * tracks before it are out of view. Absent when the band starts at A1.
+   */
+  frozenRowStart?: number;
+  frozenColStart?: number;
   /** Viewport-pixel freeze line on each axis; absent when there is no split. */
   dividerX?: number;
   dividerY?: number;

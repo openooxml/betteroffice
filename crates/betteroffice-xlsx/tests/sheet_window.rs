@@ -1,8 +1,8 @@
 //! A sheet opens where Excel opens it: its first `sheetView`'s top left cell,
 //! the frozen band that starts there, and its saved zoom.
 use betteroffice_xlsx::{
-    CalculationOptions, CellRef, CellState, CellValue, DisplayList, DrawCmd, FreezePane, Op, Sheet,
-    SheetId, Viewport, Workbook, WorkbookModel,
+    CalculationOptions, CellRange, CellRef, CellState, CellValue, DisplayList, DrawCmd, FreezePane,
+    Op, RenderOptions, Sheet, SheetId, Viewport, Workbook, WorkbookModel,
 };
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -82,6 +82,41 @@ fn a_frozen_band_starts_at_the_sheet_views_top_left() {
             .iter()
             .any(|text| ["r1", "r2", "r3", "r4", "r5"].contains(&text.as_str()))
     );
+}
+
+#[test]
+fn the_tracks_before_a_frozen_band_are_hidden_from_the_cursor() {
+    let workbook = Workbook::open(&source()).unwrap();
+    let grid = opening_frame(&workbook, 0).grid;
+    assert_eq!(grid.hidden_row_spans, vec![(0, 4)]);
+    assert!(grid.hidden_col_spans.is_empty());
+    assert_eq!(
+        (grid.frozen_row_start, grid.frozen_col_start),
+        (Some(5), None)
+    );
+}
+
+#[test]
+fn an_export_draws_the_rows_before_a_frozen_band() {
+    let workbook = Workbook::open(&source()).unwrap();
+    let rows = CellRange::new(CellRef::new(0, 0), CellRef::new(4, 0));
+    let options = RenderOptions {
+        range: Some(rows),
+        ..RenderOptions::default()
+    };
+    let (frame, _, height) = workbook
+        .range_png_display_list_for(SheetId(0), &options)
+        .unwrap();
+    assert_eq!(height, 100);
+    assert_eq!(texts(&frame), ["r1", "r2", "r3", "r4", "r5"]);
+    let options = RenderOptions {
+        max_height: Some(200),
+        ..RenderOptions::default()
+    };
+    let (frame, ..) = workbook
+        .range_png_display_list_for(SheetId(0), &options)
+        .unwrap();
+    assert_eq!(texts(&frame)[..3], ["r1", "r2", "r3"]);
 }
 
 #[test]

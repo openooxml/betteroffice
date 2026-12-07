@@ -413,7 +413,7 @@ fn sheet_content(
         .map_or(50, |range| range.end.row.saturating_add(2))
         .min(MAX_ROWS);
     let (bands, top_left) = match sheet.freeze_pane {
-        Some(pane) => (xlsx_render::geometry::frozen_bands(sheet), pane.top_left),
+        Some(pane) => (geometry.frozen_bands(sheet), pane.top_left),
         None => (
             (0..0, 0..0),
             sheet.format.window.top_left.unwrap_or(CellRef::new(0, 0)),
@@ -2082,7 +2082,7 @@ impl Workbook {
         validate_cell_ref(cell)?;
         let geometry = self.sheet_geometry(sheet)?;
         let sheet = self.sheet(sheet)?;
-        let (frozen_rows, frozen_cols) = xlsx_render::geometry::frozen_bands(sheet);
+        let (frozen_rows, frozen_cols) = geometry.frozen_bands(sheet);
         let (frozen_rows, frozen_cols) = (frozen_rows.end, frozen_cols.end);
         Ok((
             (geometry.col_x(cell.col) - geometry.col_x(frozen_cols)).max(0.0),
@@ -4351,7 +4351,13 @@ impl Workbook {
         if let Some(range) = options.range {
             validate_range(range)?;
         }
-        let geometry = self.sheet_geometry(sheet)?;
+        let mut geometry = self.sheet_geometry(sheet)?;
+        // an export draws the sheet from A1, as print does: the tracks a saved
+        // view puts before its frozen band keep their sizes.
+        let (rows, cols) = geometry.frozen_bands(sheet_ref);
+        if rows.start > 0 || cols.start > 0 {
+            geometry = Arc::new(GridGeometry::from_first_cell(sheet_ref, &self.model.styles));
+        }
         let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options)?;
         let owner = sheet_ref.name.clone();
         let display_list = build_display_list_with_geometry_and_formats(
@@ -8156,7 +8162,7 @@ fn validate_display_region(
 ) -> Result<()> {
     validate_viewport(viewport)?;
     let (rows, columns) = geometry.viewport_range(viewport);
-    let (frozen_rows, frozen_cols) = xlsx_render::geometry::frozen_bands(sheet);
+    let (frozen_rows, frozen_cols) = geometry.frozen_bands(sheet);
     let row_count =
         visible_count(rows, |rows| sheet.hidden_row_spans(rows))
             .saturating_add(visible_count(frozen_rows, |rows| {

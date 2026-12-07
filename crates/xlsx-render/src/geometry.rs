@@ -119,15 +119,14 @@ impl ColumnScale {
     }
 }
 
-/// the rows and columns a sheet's frozen pane pins on screen. excel freezes
-/// `ySplit` rows and `xSplit` columns from the sheetView's `topLeftCell`; the
-/// tracks before it are out of view. a pane whose own top left does not lie
-/// past that band, as one set in the editor, starts at A1.
-pub fn frozen_bands(sheet: &Sheet) -> (Range<RowId>, Range<ColId>) {
+/// the rows and columns a sheet's frozen pane pins when the sheet is shown from
+/// `view`. excel freezes `ySplit` rows and `xSplit` columns from the sheetView's
+/// `topLeftCell`; the tracks before it are out of view. a pane whose own top
+/// left does not lie past that band, as one set in the editor, starts at A1.
+fn frozen_bands_from(sheet: &Sheet, view: CellRef) -> (Range<RowId>, Range<ColId>) {
     let Some(pane) = sheet.freeze_pane else {
         return (0..0, 0..0);
     };
-    let view = sheet.format.window.top_left.unwrap_or(CellRef::new(0, 0));
     let band = |count: u32, start: u32, body: u32, limit: u32| {
         let start = if count > 0 && body >= start.saturating_add(count) {
             start
@@ -1011,11 +1010,33 @@ pub struct GridGeometry {
     anchors: Arc<HashSet<(RowId, ColId)>>,
     inset: TextInset,
     column_scale: ColumnScale,
+    /// the cell the sheet is shown from: its saved view's top left in the
+    /// editor, A1 in print and in an export, which draw the tracks before a band.
+    view: CellRef,
 }
 
 impl GridGeometry {
     /// build cumulative offset tables from a sheet's custom widths/heights.
     pub fn new(sheet: &Sheet, styles: &Stylesheet) -> Self {
+        Self::screen(
+            sheet,
+            styles,
+            sheet.format.window.top_left.unwrap_or(CellRef::new(0, 0)),
+        )
+    }
+
+    /// [`Self::new`] shown from A1, as an export draws a sheet: the tracks
+    /// before a frozen band that a saved view starts past A1 keep their sizes.
+    pub fn from_first_cell(sheet: &Sheet, styles: &Stylesheet) -> Self {
+        Self::screen(sheet, styles, CellRef::new(0, 0))
+    }
+
+    /// the rows and columns `sheet`'s frozen pane pins in this geometry's view.
+    pub fn frozen_bands(&self, sheet: &Sheet) -> (Range<RowId>, Range<ColId>) {
+        frozen_bands_from(sheet, self.view)
+    }
+
+    fn screen(sheet: &Sheet, styles: &Stylesheet, view: CellRef) -> Self {
         let normal = NormalFace::from_styles(styles);
         let scale = ColumnScale::screen(normal);
         Self::with_sizes(
@@ -1029,6 +1050,7 @@ impl GridGeometry {
             normal,
             scale,
             RowFit::Screen,
+            view,
             None,
         )
     }
@@ -1059,6 +1081,7 @@ impl GridGeometry {
             RowFit::Print {
                 dpi: metrics.dpi as f64,
             },
+            CellRef::new(0, 0),
             source_row_rules
                 .as_ref()
                 .map(|(family, custom)| (*family, custom as &dyn Fn(RowId) -> bool)),
@@ -1074,6 +1097,7 @@ impl GridGeometry {
         normal: NormalFace<'_>,
         column_scale: ColumnScale,
         fit: RowFit,
+        view: CellRef,
         source_row_rules: Option<(&str, &dyn Fn(RowId) -> bool)>,
     ) -> Self {
         let inset = TextInset::of(fit, normal);
@@ -1091,7 +1115,7 @@ impl GridGeometry {
         };
         let scale = stored_height_scale(sheet, normal, fit);
         let (frozen_rows, frozen_cols) = match fit {
-            RowFit::Screen => frozen_bands(sheet),
+            RowFit::Screen => frozen_bands_from(sheet, view),
             RowFit::Print { .. } => (0..0, 0..0),
         };
         let columns: Vec<_> = (0..frozen_cols.start)
@@ -1175,6 +1199,7 @@ impl GridGeometry {
             anchors: Arc::new(merge_anchors(sheet, false)),
             inset,
             column_scale,
+            view,
         }
     }
 
@@ -1197,7 +1222,7 @@ impl GridGeometry {
             .default_row_height_pt
             .unwrap_or(DEFAULT_ROW_HEIGHT_PT);
         let scale = stored_height_scale(sheet, normal, RowFit::Screen);
-        let before_band = frozen_bands(sheet).0.start;
+        let before_band = self.frozen_bands(sheet).0.start;
         for row in rows {
             if row < before_band {
                 self.rows.set(row, Some(0.0));
@@ -1263,7 +1288,7 @@ impl GridGeometry {
         columns: impl IntoIterator<Item = ColId>,
     ) {
         let mut resized = std::collections::BTreeSet::new();
-        let before_band = frozen_bands(sheet).1.start;
+        let before_band = self.frozen_bands(sheet).1.start;
         for col in columns {
             let size = if col < before_band {
                 Some(0.0)
@@ -1499,6 +1524,7 @@ mod tests {
                 NormalFace::from_styles(&styles()),
                 ColumnScale::DEFAULT,
                 RowFit::Screen,
+                CellRef::new(0, 0),
                 None,
             );
             for col in 0..xlsx_model::MAX_COLS {
@@ -2153,6 +2179,7 @@ mod tests {
             NormalFace::from_styles(&styles()),
             ColumnScale::DEFAULT,
             RowFit::Screen,
+            CellRef::new(0, 0),
             None,
         );
         let first_width = col_chars_to_px(12.0);

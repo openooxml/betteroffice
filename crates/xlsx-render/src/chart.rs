@@ -457,7 +457,7 @@ pub fn chart_regions_with_geometry(
     geometry: &GridGeometry,
     viewport: &Viewport,
 ) -> Result<Vec<ChartRegion>, RenderError> {
-    let (frozen_rows, frozen_cols) = crate::geometry::frozen_bands(sheet);
+    let (frozen_rows, frozen_cols) = geometry.frozen_bands(sheet);
     Ok(
         visible_charts(sheet, geometry, viewport, frozen_rows.end, frozen_cols.end)?
             .into_iter()

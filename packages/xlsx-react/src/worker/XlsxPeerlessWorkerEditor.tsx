@@ -1955,13 +1955,15 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         return {
           rows: frame.displayList.grid?.frozenRows ?? 0,
           cols: frame.displayList.grid?.frozenCols ?? 0,
+          rowStart: frame.displayList.grid?.frozenRowStart,
+          colStart: frame.displayList.grid?.frozenColStart,
           index,
-          apply: (rows, cols) => {
+          apply: (rows, cols, topLeft) => {
             if (!editable() || frame.request.sheet !== activeRef.current) return;
             const sheet = activeRef.current;
             command({ kind: 'applyOps', payload: { args: [[{
               type: 'setFreezePane', sheet,
-              pane: rows === 0 && cols === 0 ? null : { rows, cols, top_left: { row: rows, col: cols } },
+              pane: rows === 0 && cols === 0 ? null : { rows, cols, top_left: topLeft },
             }]] } });
           },
         };

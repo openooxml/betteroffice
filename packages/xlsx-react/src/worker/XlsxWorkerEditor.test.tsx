@@ -10160,6 +10160,27 @@ describe('workbook worker editor header interactions', () => {
       pane: { rows: 0, cols: 1, top_left: { row: 0, col: 1 } } }]);
   });
 
+  it('keeps the frozen row band a saved view starts past row 1 when the legacy header menu freezes columns', async () => {
+    const host = harness();
+    const applyOps = mock((_ops: unknown[]): EditResult => ({ applied: true, sheetInfo: host.peerMethods.sheetInfo() }));
+    Object.assign(host.editMethods, { applyOps });
+    // a sheet saved with its view at A6 and one frozen row: the frame pins row 6 and puts rows 1 to 5 out of view.
+    const base = host.sessionMethods.frame.getMockImplementation()!;
+    host.sessionMethods.frame.mockImplementation(async (...args) => {
+      const painted = await base(...args);
+      return { ...painted, displayList: { ...painted.displayList,
+        grid: { ...painted.displayList.grid!, frozenRows: 6, frozenRowStart: 5 } } };
+    });
+    const view = await mountLegacy();
+    fireEvent.contextMenu(view.getByTestId('xlsx-column-headers').querySelector('[data-col="2"]')!,
+      { button: 2, clientX: 220, clientY: 8 });
+    const menu = await waitFor(() => view.getByTestId('xlsx-column-header-menu'));
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Freeze columns A–B' }));
+    expect(applyOps).toHaveBeenCalledTimes(1);
+    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setFreezePane', sheet: 0,
+      pane: { rows: 1, cols: 2, top_left: { row: 6, col: 2 } } }]);
+  });
+
   it('freezes from the header menu through the peerless applyOps command', async () => {
     const host = peerlessHarness();
     const view = await host.mount(undefined, false, { showSheetHeaders: true });
@@ -10171,6 +10192,27 @@ describe('workbook worker editor header interactions', () => {
     expect(host.sent.filter((command) => command.kind === 'applyOps')).toEqual([
       expect.objectContaining({ payload: { args: [[{ type: 'setFreezePane', sheet: 0,
         pane: { rows: 0, cols: 1, top_left: { row: 0, col: 1 } } }]] } }),
+    ]);
+  });
+
+  it('keeps the frozen row band a saved view starts past row 1 when the header menu freezes columns', async () => {
+    const host = peerlessHarness();
+    // a sheet saved with its view at A6 and one frozen row: the frame pins row 6 and puts rows 1 to 5 out of view.
+    const base = host.frame.getMockImplementation()!;
+    host.frame.mockImplementation(async (viewport, options) => {
+      const painted = await base(viewport, options);
+      return { ...painted, displayList: { ...painted.displayList,
+        grid: { ...painted.displayList.grid!, frozenRows: 6, frozenRowStart: 5 } } };
+    });
+    const view = await host.mount(undefined, false, { showSheetHeaders: true });
+    fireEvent.contextMenu(view.getByTestId('xlsx-column-headers').querySelector('[data-col="2"]')!,
+      { button: 2, clientX: 220, clientY: 8 });
+    const menu = await waitFor(() => view.getByTestId('xlsx-column-header-menu'));
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Freeze columns A–B' }));
+    await waitFor(() => expect(host.sent.some((command) => command.kind === 'applyOps')).toBe(true));
+    expect(host.sent.filter((command) => command.kind === 'applyOps')).toEqual([
+      expect.objectContaining({ payload: { args: [[{ type: 'setFreezePane', sheet: 0,
+        pane: { rows: 1, cols: 2, top_left: { row: 6, col: 2 } } }]] } }),
     ]);
   });
 

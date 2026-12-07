@@ -513,11 +513,11 @@ fn viewport_axes(
     geometry: &GridGeometry,
     print: bool,
     max_cells: Option<u64>,
-) -> (AxisLayout, AxisLayout, u32, u32) {
+) -> (AxisLayout, AxisLayout, Range<u32>, Range<u32>) {
     let (frozen_rows, frozen_cols) = if print {
         (0..0, 0..0)
     } else {
-        geometry::frozen_bands(sheet)
+        geometry.frozen_bands(sheet)
     };
     let cols_axis = |extent: f32| {
         AxisLayout::new(
@@ -569,7 +569,7 @@ fn viewport_axes(
         rows.print_extent = Some(viewport.height);
         cols.print_extent = Some(viewport.width);
     }
-    (rows, cols, frozen_rows.end, frozen_cols.end)
+    (rows, cols, frozen_rows, frozen_cols)
 }
 
 /// `hidden` and, as one more span within `range`, the tracks before a frozen
@@ -1023,8 +1023,20 @@ where
         frozen_cols: (cols.frozen > 0).then_some(cols.frozen),
         divider_x: cols.divider,
         divider_y: rows.divider,
-        hidden_row_spans: sheet_ref.hidden_row_spans(0..=MAX_ROWS - 1).collect(),
-        hidden_col_spans: sheet_ref.hidden_col_spans(0..=MAX_COLS - 1).collect(),
+        frozen_row_start: (frozen_rows.start > 0).then_some(frozen_rows.start),
+        frozen_col_start: (frozen_cols.start > 0).then_some(frozen_cols.start),
+        hidden_row_spans: out_of_view(
+            frozen_rows.start,
+            0..=MAX_ROWS - 1,
+            sheet_ref.hidden_row_spans(0..=MAX_ROWS - 1),
+        )
+        .collect(),
+        hidden_col_spans: out_of_view(
+            frozen_cols.start,
+            0..=MAX_COLS - 1,
+            sheet_ref.hidden_col_spans(0..=MAX_COLS - 1),
+        )
+        .collect(),
         row_indices: rows.indices(),
         col_indices: cols.indices(),
         row_offsets: rows.offsets(),
@@ -1561,14 +1573,19 @@ where
     }
 
     let mut charts = Vec::new();
-    let mut pictures =
-        picture::PictureLayer::new(pictures, geom, &paint_viewport, frozen_rows, frozen_cols);
+    let mut pictures = picture::PictureLayer::new(
+        pictures,
+        geom,
+        &paint_viewport,
+        frozen_rows.end,
+        frozen_cols.end,
+    );
     chart::render_charts(
         sheet_ref,
         geom,
         &paint_viewport,
-        frozen_rows,
-        frozen_cols,
+        frozen_rows.end,
+        frozen_cols.end,
         &mut commands,
         &mut charts,
         &mut resolver,

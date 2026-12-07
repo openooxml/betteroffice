@@ -17,13 +17,16 @@ export interface XlsxContextMenuSection {
 
 /** The frozen panes a header menu can change, and the track it opened on. */
 export interface XlsxContextFreezeTarget {
-  /** Frozen track counts currently painted for the sheet. */
+  /** Where the frozen bands currently painted for the sheet end: the grid's `frozenRows` and `frozenCols`. */
   rows: number;
   cols: number;
+  /** Where a band starts past A1 under a saved view: the grid's `frozenRowStart` and `frozenColStart`. */
+  rowStart?: number;
+  colStart?: number;
   /** The 0-based sheet column (columnHeader) or row (rowHeader) the menu opened on. */
   index: number;
-  /** Apply a split: rows above and columns left of the given counts; 0/0 clears. */
-  apply(rows: number, cols: number): void;
+  /** Apply a split: `rows` rows and `cols` columns frozen, the body starting at `topLeft`; 0/0 clears. */
+  apply(rows: number, cols: number, topLeft: { row: number; col: number }): void;
 }
 
 type Translate = (key: TranslationKey, vars?: Record<string, string | number>) => string;
@@ -35,28 +38,31 @@ function freezeEntries(
   freeze: XlsxContextFreezeTarget
 ): OverflowMenuEntry[] {
   const entries: OverflowMenuEntry[] = [];
+  const rowStart = freeze.rowStart ?? 0;
+  const colStart = freeze.colStart ?? 0;
   if (columns) {
     const left = freeze.index;
-    if (left > 0 && freeze.cols !== left) {
+    if (left > 0 && (freeze.cols !== left || colStart > 0)) {
       entries.push(commandMenuItem({
         id: `freezeColumns:${left}`,
         label: left === 1
           ? t('commands.freezeColumn', { column: columnLetter(0) })
           : t('commands.freezeColumns', { first: columnLetter(0), last: columnLetter(left - 1) }),
         state: { enabled: true },
-        run: () => freeze.apply(freeze.rows, left),
+        // the rows keep their band, also one a saved view starts past row 1.
+        run: () => freeze.apply(freeze.rows - rowStart, left, { row: freeze.rows, col: left }),
       }));
     }
   } else {
     const above = freeze.index;
-    if (above > 0 && freeze.rows !== above) {
+    if (above > 0 && (freeze.rows !== above || rowStart > 0)) {
       entries.push(commandMenuItem({
         id: `freezeRows:${above}`,
         label: above === 1
           ? t('commands.freezeRow', { row: 1 })
           : t('commands.freezeRows', { first: 1, last: above }),
         state: { enabled: true },
-        run: () => freeze.apply(above, freeze.cols),
+        run: () => freeze.apply(above, freeze.cols - colStart, { row: above, col: freeze.cols }),
       }));
     }
   }
@@ -65,7 +71,7 @@ function freezeEntries(
       id: 'unfreezePanes',
       label: t('commands.unfreezePanes'),
       state: { enabled: true },
-      run: () => freeze.apply(0, 0),
+      run: () => freeze.apply(0, 0, { row: 0, col: 0 }),
     }));
   }
   return entries;
