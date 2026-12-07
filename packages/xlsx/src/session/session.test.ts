@@ -304,6 +304,22 @@ describe('workbook sessions', () => {
     });
   }
 
+  test('a sheet view saved past A1 gives its band end, band height and zoom', async () => {
+    const zip = await JSZip.loadAsync(fixture);
+    const sheet = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+    // the saved view starts at A6 at 70% with one frozen row and the body from A7: Excel freezes row 6.
+    zip.file('xl/worksheets/sheet1.xml', sheet.replace('<dimension ref="A1:D62"/>', '<dimension ref="A1:D62"/>'
+      + '<sheetViews><sheetView topLeftCell="A6" zoomScale="70" workbookViewId="0"><pane ySplit="1" '
+      + 'topLeftCell="A7" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'));
+    const worker = await session(await zip.generateAsync({ type: 'uint8array' }));
+    try {
+      // row 6 is one 15 pt (20 px) row; the body opens at its first row, A7.
+      expect(await worker.call.sheetView(0)).toMatchObject({
+        frozenRows: 6, frozenCols: 0, frozenHeight: 20, frozenWidth: 0, initialScrollY: 0, zoomScale: 70,
+      });
+    } finally { await worker.dispose(); }
+  });
+
   test('view metadata, geometry and editable input follow edits and their version', async () => {
     const main = openWorkbook(fixture);
     let worker: WorkbookSession | undefined;
