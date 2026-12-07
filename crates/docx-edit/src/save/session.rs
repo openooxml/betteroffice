@@ -349,6 +349,7 @@ impl EditingDoc {
             }
             return Ok(saved);
         };
+        let version = self.version();
         let (bytes, report) = {
             let original_parts =
                 ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
@@ -391,8 +392,9 @@ impl EditingDoc {
             body.verify(None, &report)?;
         }
         changed_parts.extend(saved_parts.into_keys());
-        if !options.revision_ids.is_empty() {
-            *self.saved_revision_ids.lock().unwrap() = None;
+        let mut saved_revision_ids = self.saved_revision_ids.lock().unwrap();
+        if !options.revision_ids.is_empty() || self.version() == version {
+            *saved_revision_ids = None;
         }
         Ok(SessionSave {
             bytes,

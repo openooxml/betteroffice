@@ -6,7 +6,10 @@ use docx_edit::save::session::{
     RevisionNumbers, SessionSaveError, SessionSaveOptions, Unsupported,
 };
 use docx_edit::session::{EditSessionCore, Host};
-use docx_edit::{ChangeTarget, EditCtx, EditingDoc, FormatPolicy, OpError, seed_from_docx};
+use docx_edit::{
+    ChangeTarget, EditCtx, EditingDoc, FormatPolicy, OpError, Position, seed_from_docx,
+};
+use docx_parse::serializer::write_docx_s13_parts_with_report;
 use docx_parse::{S13SourceParagraph, S13SourceParagraphs, write_docx_s13};
 use ooxml_fidelity::{element_census, losses};
 use serde_json::Value;
@@ -764,6 +767,85 @@ fn pinned_empty_source_deletion_native_save() {
         .collect();
     assert_eq!(text, "Zeta added tail", "{paragraph}");
     assert_save_losing(&source, &saved.bytes, &["ins", "del", "r", "t"]);
+}
+
+#[test]
+fn native_save_does_not_resolve_a_stale_request_revision_id() {
+    let source = package(concat!(
+        r#"<w:p w14:paraId="1A000001"><w:r><w:t>First</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000002"><w:r><w:t>Second</w:t></w:r></w:p>"#,
+    ));
+    let session = EditingDoc::new(1);
+    seed_from_docx(&session, &source).unwrap();
+    session.prime_save_seed_states(4096, 16 * 1024 * 1024);
+    let context = EditCtx::local(REVIEWER, DATE);
+    let suggesting = context.clone().suggesting();
+    let options = SessionSaveOptions::default();
+
+    session
+        .insert_text(
+            &suggesting,
+            Position::new("body", 6),
+            "A",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+    assert!(session.save_docx_request(&options).unwrap().is_some());
+
+    let change_b = session
+        .insert_text(
+            &suggesting,
+            Position::new("body", 0),
+            "B",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+    let version = session.version();
+    let request = session.save_docx_request(&options).unwrap().unwrap();
+    let original_parts = ooxml_opc::unzip_parts(&source).unwrap();
+    let (requested, _) =
+        write_docx_s13_parts_with_report(request, &original_parts, Some(&source)).unwrap();
+    assert_eq!(revision_ids(&requested), [("<w:ins ", 2), ("<w:ins ", 1)]);
+
+    let saved = session.save_docx_with_options(&options).unwrap();
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 1), ("<w:ins ", 2)]);
+    assert_eq!(session.version(), version);
+
+    match session.accept_change(&context, &ChangeTarget::Revision("1".to_owned())) {
+        Ok(receipt) => assert_eq!(receipt.revision_ids, change_b.revision_ids),
+        Err(OpError::UnknownChange(id)) => assert_eq!(id, "1"),
+        Err(error) => panic!("unexpected resolution error: {error:?}"),
+    }
+}
+
+#[test]
+fn pinned_failed_package_write_keeps_request_revision_ids() {
+    let source = package(r#"<w:p w14:paraId="1A000001"><w:r><w:t>First</w:t></w:r></w:p>"#);
+    let session = EditingDoc::new(1);
+    seed_from_docx(&session, &source).unwrap();
+    session.prime_save_seed_states(4096, 16 * 1024 * 1024);
+    let options = SessionSaveOptions::default();
+    let saved = session.save_docx_with_options(&options).unwrap();
+    assert!(revision_ids(&saved.bytes).is_empty());
+
+    let context = EditCtx::local(REVIEWER, DATE);
+    let suggestion = session
+        .insert_text(
+            &context.clone().suggesting(),
+            Position::new("body", 0),
+            "Suggested",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+    let mut request = session.save_docx_request(&options).unwrap().unwrap();
+    request.determinism.now = "invalid clock".to_owned();
+    let original_parts = ooxml_opc::unzip_parts(&source).unwrap();
+    assert!(write_docx_s13_parts_with_report(request, &original_parts, Some(&source)).is_err());
+
+    let accepted = session
+        .accept_change(&context, &ChangeTarget::Revision("1".to_owned()))
+        .unwrap();
+    assert_eq!(accepted.revision_ids, suggestion.revision_ids);
 }
 
 #[test]

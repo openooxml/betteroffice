@@ -1,4 +1,6 @@
 use std::borrow::Cow;
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,6 +34,11 @@ use super::{
 use crate::{Error, Result};
 
 static OPENED: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_NEXT_SESSION_PACKAGE_WRITE: Cell<bool> = const { Cell::new(false) };
+}
 
 /// A version-token nonce no other document opened by this process shares.
 pub(super) fn version_nonce(seed: &str) -> u64 {
@@ -498,6 +505,10 @@ impl Document {
         write_request
             .numbering
             .get_or_insert_with(|| self.model.numbering.clone());
+        #[cfg(test)]
+        if FAIL_NEXT_SESSION_PACKAGE_WRITE.replace(false) {
+            write_request.determinism.now = "invalid clock".to_owned();
+        }
         let (bytes, report) = write_docx_s13_parts_with_report(
             write_request,
             &self.original_parts,
@@ -1071,6 +1082,7 @@ mod tests {
     };
     use docx_parse::block::BlockContent;
     use docx_parse::document::get_paragraph_text;
+    use docx_parse::paragraph::ParagraphContent;
     use serde_json::{Value, json};
 
     use super::{Document, Outcome, SessionOp, SessionSaveError, SessionSaveOptions, Unsupported};
@@ -1193,6 +1205,68 @@ mod tests {
         }
         assert_eq!(document.version(), version);
         assert_eq!(document.save().unwrap(), source);
+    }
+
+    #[test]
+    fn failed_batch_write_keeps_checkpoint_and_saved_revision_id() {
+        let mut document = Document::open(&package()).unwrap();
+        let insertion = |document: &Document, para_id: &str, text: &str| {
+            let SessionOp::Batch(mut request) = batch(json!([{
+                "op": "insertText", "target": paragraph(para_id), "at": "end",
+                "text": text, "suggest": suggest(),
+            }])) else {
+                unreachable!();
+            };
+            request.to_mut().expect_version = document.version();
+            request
+        };
+        let first = insertion(&document, "1A000001", " accepted");
+        let applied = document.apply_edits(&first).unwrap().unwrap();
+        let version = document.version();
+        let saved = document.save().unwrap();
+        let reopened = Document::open(&saved).unwrap();
+        let saved_id = reopened
+            .paragraph("1A000001")
+            .unwrap()
+            .content
+            .iter()
+            .find_map(|content| match content {
+                ParagraphContent::Tracked(change) if change.node_type == "insertion" => {
+                    Some(change.info.id.to_string())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(document.session_checkpoint.is_some());
+        let checkpoint_state = document.replica(1).unwrap().doc.encode_state_vector_v1();
+
+        let refused = insertion(&document, "1A000002", " discarded");
+        super::FAIL_NEXT_SESSION_PACKAGE_WRITE.set(true);
+        assert!(matches!(
+            document.apply_edits(&refused),
+            Err(Error::SessionSave(SessionSaveError::Write(message)))
+                if message.contains("serializer clock")
+        ));
+        assert_eq!(document.version(), version);
+        assert_eq!(document.save().unwrap(), saved);
+        assert_eq!(
+            document.replica(1).unwrap().doc.encode_state_vector_v1(),
+            checkpoint_state
+        );
+
+        let accepted = document
+            .accept_change(&ChangeTarget::Revision(saved_id))
+            .unwrap();
+        assert_eq!(accepted.revision_ids, applied.receipts[0].revision_ids);
+        let reopened = Document::open(&document.save().unwrap()).unwrap();
+        assert_eq!(
+            get_paragraph_text(reopened.paragraph("1A000001").unwrap()),
+            "Alpha accepted"
+        );
+        assert_eq!(
+            get_paragraph_text(reopened.paragraph("1A000002").unwrap()),
+            "Bravo"
+        );
     }
 
     #[test]
