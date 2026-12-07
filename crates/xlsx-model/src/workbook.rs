@@ -80,6 +80,19 @@ impl FreezePane {
             top_left,
         }
     }
+
+    /// whether the frozen rows and the frozen columns start at `view`, the sheet
+    /// view's top left: excel saves a freeze made while scrolled with the body
+    /// past the band there; a pane whose body does not lie past it, as one set
+    /// in the editor, freezes from A1. an axis the pane does not freeze is false.
+    pub fn starts_at_view(&self, view: CellRef) -> (bool, bool) {
+        let at =
+            |count: u32, start: u32, body: u32| count > 0 && body >= start.saturating_add(count);
+        (
+            at(self.rows, view.row, self.top_left.row),
+            at(self.cols, view.col, self.top_left.col),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,7 +279,9 @@ pub struct SheetFormat {
 
 /// Where the first `sheetView` opens (`topLeftCell`) and its `zoomScale` in
 /// percent. View state, not content: sheets that differ only in it are equal,
-/// and a save keeps the `sheetView` it was read from.
+/// and a save keeps the `sheetView` it was read from. After a pane changes,
+/// each view's `topLeftCell` saves, on a frozen axis, where the band is drawn
+/// from ([`FreezePane::starts_at_view`]).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SheetWindow {
     pub top_left: Option<CellRef>,

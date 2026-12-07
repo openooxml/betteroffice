@@ -2,7 +2,8 @@
 //! the frozen band that starts there, and its saved zoom.
 use betteroffice_xlsx::{
     CalculationOptions, CellRange, CellRef, CellState, CellValue, DisplayList, DrawCmd, FreezePane,
-    Op, RenderOptions, Sheet, SheetId, Viewport, Workbook, WorkbookModel,
+    Op, RenderOptions, Sheet, SheetId, SnapshotBudget, Viewport, Workbook, WorkbookModel,
+    WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,
 };
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -282,6 +283,97 @@ fn a_pane_set_in_the_editor_freezes_from_row_one() {
     let frame = opening_frame(&workbook, 0);
     assert_eq!(frame.grid.start_row, 0);
     assert_eq!(texts(&frame)[..3], ["r1", "r2", "r3"]);
+}
+
+/// the `topLeftCell` of each `sheetView` of `sheet` saved after `pane` is set on it.
+fn saved_top_lefts(mut workbook: Workbook, sheet: u32, pane: FreezePane) -> Vec<String> {
+    workbook
+        .apply_ops(
+            vec![Op::SetFreezePane {
+                sheet: SheetId(sheet),
+                pane: Some(pane),
+            }],
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    let part = format!("xl/worksheets/sheet{}.xml", sheet + 1);
+    let parts = ooxml_opc::unzip_parts(&workbook.save().unwrap()).unwrap();
+    let (_, xml) = parts.into_iter().find(|(name, _)| *name == part).unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    xml.match_indices("<sheetView ")
+        .map(|(start, _)| {
+            let view = &xml[start..start + xml[start..].find('>').unwrap()];
+            let at = view.find(r#"topLeftCell=""#).unwrap() + r#"topLeftCell=""#.len();
+            view[at..at + view[at..].find('"').unwrap()].to_owned()
+        })
+        .collect()
+}
+
+/// a peer's workbook, built from a snapshot of `workbook`.
+fn hydrate(workbook: &Workbook) -> Workbook {
+    let budget = SnapshotBudget::new(256, 65_536).unwrap();
+    let mut encoder = WorkbookSnapshotEncoder::new(workbook, None, budget).unwrap();
+    let mut builder = WorkbookSnapshotBuilder::new();
+    while let Some(chunk) = encoder.next(workbook).unwrap() {
+        builder.push(&chunk).unwrap();
+        builder.advance(budget).unwrap();
+    }
+    assert!((0..1_000).any(|_| builder.advance(budget).unwrap().is_ready()));
+    builder.finish().unwrap().into_parts().0
+}
+
+/// [`source`] with a second window of "Frozen" saved at A20.
+fn two_windows() -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(&source()).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(part, _)| part == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    *xml = String::from_utf8(xml.clone())
+        .unwrap()
+        .replace(
+            "</sheetView></sheetViews>",
+            r#"</sheetView><sheetView topLeftCell="A20" workbookViewId="1"><pane ySplit="1" topLeftCell="A21" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>"#,
+        )
+        .into_bytes();
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+#[test]
+fn a_pane_set_from_a1_saves_the_view_from_a1() {
+    // Excel freezes a pane's tracks from the saved view: on each frozen axis
+    // the save keeps where the editor draws the band.
+    let cases = [
+        // "Freeze rows 1 to 6" on "Frozen", saved at A6.
+        (0, FreezePane::new(6, 0, CellRef::new(6, 0)), "A1"),
+        // a body one row short of a band from A6 freezes from A1.
+        (0, FreezePane::new(6, 0, CellRef::new(10, 0)), "A1"),
+        // "Freeze columns A to B" keeps the row band from A6.
+        (0, FreezePane::new(1, 2, CellRef::new(6, 2)), "A6"),
+        // "Freeze columns A to B" on "Columns", saved at C1.
+        (2, FreezePane::new(0, 2, CellRef::new(0, 2)), "A1"),
+    ];
+    for (sheet, pane, view) in cases {
+        let workbook = Workbook::open(&source()).unwrap();
+        assert_eq!(saved_top_lefts(workbook, sheet, pane), [view], "{pane:?}");
+    }
+}
+
+#[test]
+fn every_saved_view_freezes_the_band_the_editor_draws() {
+    let rows_from_a1 = FreezePane::new(6, 0, CellRef::new(6, 0));
+    let cols_keeping_a6 = FreezePane::new(1, 2, CellRef::new(6, 2));
+    // a peer built from a snapshot has no window: it saves what the editor it
+    // was built from draws.
+    let peer = hydrate(&Workbook::open(&source()).unwrap());
+    assert_eq!(saved_top_lefts(peer, 0, rows_from_a1), ["A1"]);
+    let peer = hydrate(&Workbook::open(&source()).unwrap());
+    assert_eq!(saved_top_lefts(peer, 0, cols_keeping_a6), ["A6"]);
+    // a second window saved at A20 freezes the rows the first one does.
+    let workbook = Workbook::open(&two_windows()).unwrap();
+    assert_eq!(saved_top_lefts(workbook, 0, rows_from_a1), ["A1", "A1"]);
+    let workbook = Workbook::open(&two_windows()).unwrap();
+    assert_eq!(saved_top_lefts(workbook, 0, cols_keeping_a6), ["A6", "A6"]);
 }
 
 #[test]

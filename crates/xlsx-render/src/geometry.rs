@@ -127,17 +127,14 @@ fn frozen_bands_from(sheet: &Sheet, view: CellRef) -> (Range<RowId>, Range<ColId
     let Some(pane) = sheet.freeze_pane else {
         return (0..0, 0..0);
     };
-    let band = |count: u32, start: u32, body: u32, limit: u32| {
-        let start = if count > 0 && body >= start.saturating_add(count) {
-            start
-        } else {
-            0
-        };
+    let (rows_at_view, cols_at_view) = pane.starts_at_view(view);
+    let band = |at_view: bool, count: u32, start: u32, limit: u32| {
+        let start = if at_view { start } else { 0 };
         start..start.saturating_add(count).min(limit)
     };
     (
-        band(pane.rows, view.row, pane.top_left.row, MAX_ROWS),
-        band(pane.cols, view.col, pane.top_left.col, MAX_COLS),
+        band(rows_at_view, pane.rows, view.row, MAX_ROWS),
+        band(cols_at_view, pane.cols, view.col, MAX_COLS),
     )
 }
 

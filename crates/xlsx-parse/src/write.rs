@@ -12,7 +12,7 @@ use std::ops::Range;
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer};
-use xlsx_model::addr::{ColId, MAX_COLS, RowId};
+use xlsx_model::addr::{ColId, MAX_COLS, MAX_ROWS, RowId};
 use xlsx_model::sort::sort_by_shared;
 use xlsx_model::styles::{Alignment, Border, BorderEdge, Color, Fill, Font, Stylesheet, Xf};
 use xlsx_model::{
@@ -3918,10 +3918,48 @@ fn patched_sheet_views(
         .freeze_pane
         .map(|pane| fragment(|writer| write_pane(writer, pane)))
         .transpose()?;
+    // excel freezes the tracks from each view's saved top left, so each view
+    // saves it on a frozen axis where the host editor draws the band. a
+    // workbook with no window (a snapshot's peer) reads the first view's.
+    let saved = sources
+        .iter()
+        .map(|view| {
+            Ok(attributes_from_fragment(&view.bytes)?
+                .iter()
+                .find(|attribute| attribute.local_name() == "topLeftCell")
+                .and_then(|attribute| CellRef::parse_a1(&attribute.value).ok())
+                .filter(|cell| cell.row < MAX_ROWS && cell.col < MAX_COLS))
+        })
+        .collect::<Result<Vec<_>, ParseError>>()?;
+    let band_start = sheet.freeze_pane.map(|pane| {
+        let view = sheet
+            .format
+            .window
+            .top_left
+            .or(saved[0])
+            .unwrap_or(CellRef::new(0, 0));
+        let (rows_at_view, cols_at_view) = pane.starts_at_view(view);
+        (
+            (pane.rows > 0).then_some(if rows_at_view { view.row } else { 0 }),
+            (pane.cols > 0).then_some(if cols_at_view { view.col } else { 0 }),
+        )
+    });
     let mut items = Vec::with_capacity(sources.len());
-    for view in sources {
+    for (view, saved) in sources.into_iter().zip(saved) {
+        let saved = saved.unwrap_or(CellRef::new(0, 0));
+        let top_left = band_start
+            .map(|(row, col)| CellRef::new(row.unwrap_or(saved.row), col.unwrap_or(saved.col)))
+            .filter(|start| *start != saved);
         let view = XmlTemplate::capture(&view.bytes)?;
-        items.push(view.render(vec![("pane", pane.clone())], sheet_view_child_rank)?);
+        let replacements = vec![("pane", pane.clone())];
+        items.push(match top_left {
+            Some(start) => view.render_with_attributes(
+                replacements,
+                sheet_view_child_rank,
+                &[("topLeftCell", Some(start.to_a1()))],
+            )?,
+            None => view.render(replacements, sheet_view_child_rank)?,
+        });
     }
     views.render_repeated("sheetView", &items, &[]).map(Some)
 }
