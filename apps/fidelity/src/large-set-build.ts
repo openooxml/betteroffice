@@ -20,15 +20,12 @@ export function buildLargeSetHeadline(aggregate: unknown, readme: string) {
 export async function writeLargeSet(source: string, target: string): Promise<void> {
   const output = dirname(target);
   const numberedTarget = join(output, numberedFile);
-  const clear = () => Promise.all([rm(target, { force: true }), rm(numberedTarget, { force: true })]);
+  await Promise.all([rm(target, { force: true }), rm(numberedTarget, { force: true })]);
   const sourceText = await readFile(source, 'utf8').catch((error: unknown) => {
     if (missing(error)) return null;
     throw error;
   });
-  if (sourceText === null) {
-    await clear();
-    return;
-  }
+  if (sourceText === null) return;
 
   let aggregate;
   let headline;
@@ -36,7 +33,6 @@ export async function writeLargeSet(source: string, target: string): Promise<voi
     aggregate = JSON.parse(sourceText);
     headline = buildLargeSetHeadline(aggregate, await readFile(readmePath, 'utf8'));
   } catch (error) {
-    await clear();
     if (error instanceof SyntaxError) throw new Error('Invalid large-set.json', { cause: error });
     throw error;
   }

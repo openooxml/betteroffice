@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseLargeSet } from '../../../shared/large-set';
@@ -218,12 +218,13 @@ test('builds the site headline and reads the web aggregate through their validat
   expect(nextConfig).toMatch(/BETTEROFFICE_LARGE_SET: readLargeSetFile\(/);
 });
 
-test('publishes only validated aggregate and compact data and clears stale outputs for invalid or absent aggregates', async () => {
+test('publishes only validated aggregate and compact data and clears stale outputs on validation failure or absent aggregates', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'large-set-'));
   const source = join(dir, 'large-set.json');
   const numberedPath = join(dir, 'large-set-numbered.json');
-  const target = join(dir, 'dist', 'large-set.json');
-  const numberedTarget = join(dir, 'dist', 'large-set-numbered.json');
+  const output = join(dir, 'dist');
+  const target = join(output, 'large-set.json');
+  const numberedTarget = join(output, 'large-set-numbered.json');
   const numbered = {
     schema: 1, commit: aggregate.commit, run_url: `${aggregate.run_url}/attempts/${aggregate.run_attempt}`,
     formats: Object.fromEntries(Object.entries<{ samples: number; fidelity: { commit: { scored: number } } }>(aggregate.formats)
@@ -233,26 +234,31 @@ test('publishes only validated aggregate and compact data and clears stale outpu
         status: Array(samples).fill('other').fill('scored', 0, fidelity.commit.scored),
       }])),
   };
-  const xlsxColumns = numbered.formats.xlsx!;
   try {
     const report = { ...aggregate, extra: 'CANARY-SECRET', documents: [{ name: 'CANARY-SECRET.docx' }] };
-    await writeFile(source, JSON.stringify(report));
-    await expect(writeLargeSet(source, target)).rejects.toThrow('Missing large-set-numbered.json');
-    for (const [candidate, message] of [
+    const scoredMismatch = structuredClone(report);
+    const xlsxCommit = scoredMismatch.formats.xlsx.fidelity.commit;
+    xlsxCommit.scored = xlsxCommit.scored === 0 ? 1 : xlsxCommit.scored - 1;
+    await mkdir(output);
+    for (const [candidate, message, candidateReport = report] of [
+      [undefined, 'Missing large-set-numbered.json'],
+      ['{', 'Invalid large-set-numbered.json'],
       [{ ...numbered, extra: 'CANARY-SECRET' }, 'Invalid large-set-numbered.json'],
       [{ ...numbered, commit: 'a'.repeat(40) }, 'commit'],
       [{ ...numbered, run_url: 'https://github.com/openooxml/betteroffice/actions/runs/9/attempts/1' }, 'run'],
       [{ ...numbered, run_url: `${aggregate.run_url}/attempts/${BigInt(aggregate.run_attempt) + 1n}` }, 'run'],
       [{ ...numbered, formats: { ...numbered.formats, docx: { similarity: [], pages: [], reference_pages: [], timing_ms: [], status: [] } } }, 'sample count'],
-      [{ ...numbered, formats: { ...numbered.formats, xlsx: { ...xlsxColumns,
-        similarity: xlsxColumns.similarity.map(() => 0.5), status: xlsxColumns.status.map(() => 'scored'),
-      } } }, 'xlsx scored count'],
+      [numbered, 'xlsx scored count', scoredMismatch],
     ] as const) {
-      await writeFile(numberedPath, JSON.stringify(candidate));
+      await writeFile(source, JSON.stringify(candidateReport));
+      if (candidate !== undefined) await writeFile(numberedPath, typeof candidate === 'string' ? candidate : JSON.stringify(candidate));
+      await writeFile(target, 'stale');
+      await writeFile(numberedTarget, 'stale');
       await expect(writeLargeSet(source, target)).rejects.toThrow(message);
-      expect(await access(target).then(() => true, () => false)).toBe(false);
-      expect(await access(numberedTarget).then(() => true, () => false)).toBe(false);
+      await expect(access(target)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(access(numberedTarget)).rejects.toMatchObject({ code: 'ENOENT' });
     }
+    await writeFile(source, JSON.stringify(report));
     await writeFile(numberedPath, JSON.stringify(numbered, null, 2));
     const inlined = readLargeSetFile(source);
     expect(inlined).toBe(JSON.stringify(parseLargeSet(aggregate)));
