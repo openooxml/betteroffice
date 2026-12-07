@@ -3,107 +3,50 @@ import { sheetPictures } from './sheetPictures';
 
 const decodeImage = globalThis.createImageBitmap;
 const requestFrame = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
-const PNG_HEADER_BYTES = 33;
+const PNG_HEADER_BYTES = 45;
+const PNG_CHUNK_LENGTHS = { acTL: 8, fcTL: 26, tEXt: 3 };
 
-function pngHeader(width = 2, height = 2, trailingBytes = 0): ArrayBuffer {
-  const bytes = new Uint8Array(PNG_HEADER_BYTES + trailingBytes);
+function pngHeader(width = 2, height = 2, idatBytes = 0, chunk?: keyof typeof PNG_CHUNK_LENGTHS): ArrayBuffer {
+  const idatOffset = chunk ? PNG_HEADER_BYTES + PNG_CHUNK_LENGTHS[chunk] : 33;
+  const bytes = new Uint8Array(idatOffset + 12 + idatBytes);
   bytes.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
   const header = new DataView(bytes.buffer);
   header.setUint32(16, width);
   header.setUint32(20, height);
-  return bytes.buffer;
-}
-
-function jpegHeader(width: number, height: number): ArrayBuffer {
-  const bytes = new Uint8Array([
-    0xff, 0xd8, 0xff, 0xff, 0x01, 0xff, 0xd0,
-    0xff, 0xc4, 0, 4, 0xff, 0xc0,
-    0xff, 0xc2, 0, 11, 8, 0, 0, 0, 0, 1, 1, 0x11, 0,
-  ]);
-  const header = new DataView(bytes.buffer);
-  header.setUint16(18, height);
-  header.setUint16(20, width);
-  return bytes.buffer;
-}
-
-function gifHeader(width: number, height: number, signature: string): ArrayBuffer {
-  const bytes = new Uint8Array(13);
-  bytes.set(new TextEncoder().encode(signature));
-  const header = new DataView(bytes.buffer);
-  header.setUint16(6, width, true);
-  header.setUint16(8, height, true);
-  return bytes.buffer;
-}
-
-function bmpHeader(width: number, height: number, core: boolean): ArrayBuffer {
-  const dibSize = core ? 12 : 40;
-  const bytes = new Uint8Array(14 + dibSize);
-  bytes.set([0x42, 0x4d]);
-  const header = new DataView(bytes.buffer);
-  header.setUint32(2, bytes.length, true);
-  header.setUint32(10, bytes.length, true);
-  header.setUint32(14, dibSize, true);
-  if (core) {
-    header.setUint16(18, width, true);
-    header.setUint16(20, height, true);
-    header.setUint16(22, 1, true);
-    header.setUint16(24, 24, true);
-  } else {
-    header.setInt32(18, width, true);
-    header.setInt32(22, -height, true);
-    header.setUint16(26, 1, true);
-    header.setUint16(28, 24, true);
+  bytes.set([8, 6], 24);
+  if (chunk) {
+    header.setUint32(33, PNG_CHUNK_LENGTHS[chunk]);
+    bytes.set(new TextEncoder().encode(chunk), 37);
   }
+  header.setUint32(idatOffset, idatBytes);
+  bytes.set([73, 68, 65, 84], idatOffset + 4);
   return bytes.buffer;
 }
 
-function webpHeader(width: number, height: number, chunk: 'VP8 ' | 'VP8L' | 'VP8X'): ArrayBuffer {
-  const chunkSize = chunk === 'VP8L' ? 5 : 10;
-  const bytes = new Uint8Array(20 + chunkSize + (chunkSize % 2));
-  const encoder = new TextEncoder();
-  bytes.set(encoder.encode('RIFF'));
-  bytes.set(encoder.encode(`WEBP${chunk}`), 8);
+function jpegFrame(width: number, height: number, marker: number): Uint8Array {
+  const bytes = new Uint8Array([0xff, marker, 0, 11, 8, 0, 0, 0, 0, 1, 1, 0x11, 0]);
   const header = new DataView(bytes.buffer);
-  header.setUint32(4, bytes.length - 8, true);
-  header.setUint32(16, chunkSize, true);
-  switch (chunk) {
-    case 'VP8 ':
-      bytes.set([0x9d, 0x01, 0x2a], 23);
-      header.setUint16(26, width, true);
-      header.setUint16(28, height, true);
-      break;
-    case 'VP8L':
-      bytes[20] = 0x2f;
-      header.setUint32(21, ((height - 1) << 14) | (width - 1), true);
-      break;
-    case 'VP8X': {
-      const canvasWidth = width - 1;
-      const canvasHeight = height - 1;
-      bytes.set([canvasWidth & 0xff, (canvasWidth >>> 8) & 0xff, canvasWidth >>> 16,
-        canvasHeight & 0xff, (canvasHeight >>> 8) & 0xff, canvasHeight >>> 16], 24);
-      break;
-    }
-  }
-  return bytes.buffer;
+  header.setUint16(5, height);
+  header.setUint16(7, width);
+  return bytes;
+}
+
+function jpegHeader(width: number, height: number, marker = 0xc0, afterScan: Uint8Array = new Uint8Array()): ArrayBuffer {
+  return new Uint8Array([
+    0xff, 0xd8,
+    0xff, 0xe1, 0, 10, 0x45, 0x78, 0x69, 0x66, 0, 0, 0xff, 0xc0,
+    ...jpegFrame(width, height, marker),
+    0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0,
+    0x11, 0xff, 0, 0xc0, 0xff, 0xd0, 0x22,
+    ...afterScan,
+    0xff, 0xd9,
+  ]).buffer;
 }
 
 const pictureHeaders = [
-  { extension: 'png', type: 'image/png', max: 100_000, truncatedLength: 23, make: pngHeader },
+  { extension: 'png', type: 'image/png', max: 100_000, truncatedLength: 23,
+    make: (width: number, height: number) => pngHeader(width, height, 0, 'tEXt') },
   { extension: 'jpg', type: 'image/jpeg', max: 65_535, truncatedLength: 21, make: jpegHeader },
-  { extension: 'gif', type: 'image/gif', max: 65_535, truncatedLength: 9,
-    make: (width: number, height: number) => gifHeader(width, height, 'GIF87a') },
-  { extension: 'gif', type: 'image/gif', max: 65_535, truncatedLength: 9,
-    make: (width: number, height: number) => gifHeader(width, height, 'GIF89a') },
-  { extension: 'bmp', type: 'image/bmp', max: 65_535, truncatedLength: 21,
-    make: (width: number, height: number) => bmpHeader(width, height, true) },
-  { extension: 'bmp', type: 'image/bmp', max: 100_000, truncatedLength: 25,
-    make: (width: number, height: number) => bmpHeader(width, height, false) },
-  { extension: 'webp', type: 'image/webp', max: 16_383, truncatedLength: 29,
-    make: (width: number, height: number) => webpHeader(width, height, 'VP8 ') },
-  { extension: 'webp', type: 'image/webp', max: 16_384, truncatedLength: 24,
-    make: (width: number, height: number) => webpHeader(width, height, 'VP8L') },
-  { extension: 'webp', type: 'image/webp', max: 100_000, truncatedLength: 29,
-    make: (width: number, height: number) => webpHeader(width, height, 'VP8X') },
 ];
 
 function stubDecoder(decode: (blob: Blob) => Promise<ImageBitmap>): void {
@@ -154,7 +97,7 @@ test('caches truncated picture headers as failed without decoding', async () => 
     [`picture-${index}.${extension}`, make(2, 3).slice(0, truncatedLength)])));
 });
 
-test('decodes and paints supported picture headers', async () => {
+test('decodes and paints PNG and baseline JPEG pictures', async () => {
   for (const { extension, type, make } of pictureHeaders) {
     const bitmap = { width: 2, height: 3, close() {} };
     const decode = mock(async (_blob: Blob) => bitmap);
@@ -172,6 +115,27 @@ test('decodes and paints supported picture headers', async () => {
     expect(resolveImage(assetId)).toBe(bitmap);
     resolveImage.dispose();
   }
+});
+
+test('rejects animated PNG chunks and invalid PNG chunk boundaries before decoding', async () => {
+  const missingIhdr = pngHeader();
+  new Uint8Array(missingIhdr).set([116, 69, 88, 116], 12);
+  await expectRejectedHeaders(new Map([
+    ['animation.png', pngHeader(2, 2, 0, 'acTL')],
+    ['frame.png', pngHeader(2, 2, 0, 'fcTL')],
+    ['missing-ihdr.png', missingIhdr],
+    ['missing-idat.png', pngHeader().slice(0, 33)],
+    ['truncated-idat.png', pngHeader(2, 2, 1).slice(0, -1)],
+  ]));
+});
+
+test('rejects JPEGs with a second frame after SOS, SOF3, or DNL height before decoding', async () => {
+  await expectRejectedHeaders(new Map([
+    ['second-frame.jpg', jpegHeader(2, 2, 0xc0, jpegFrame(2, 2, 0xc1))],
+    ['lossless.jpg', jpegHeader(2, 2, 0xc3)],
+    ['dnl.jpg', jpegHeader(2, 0, 0xc0, new Uint8Array([0xff, 0xdc, 0, 4, 0, 2]))],
+    ['truncated-scan.jpg', jpegHeader(2, 2).slice(0, -1)],
+  ]));
 });
 
 test('refuses a picture exceeding the remaining bitmap budget without eviction', async () => {
@@ -196,6 +160,74 @@ test('refuses a picture exceeding the remaining bitmap budget without eviction',
   expect(decode).not.toHaveBeenCalled();
   expect(repaint).not.toHaveBeenCalled();
   expect(bitmap.close).not.toHaveBeenCalled();
+  resolveImage.dispose();
+});
+
+test('reserves the bitmap budget across four concurrent decodes', async () => {
+  const bitmap = { width: 4096, height: 4096, close: mock(() => {}) };
+  const largerBitmap = { ...bitmap, height: 4097, close: mock(() => {}) };
+  const pending: Array<(image: ImageBitmap) => void> = [];
+  const decode = mock(() => new Promise<ImageBitmap>((resolve) => pending.push(resolve)));
+  const read = mock(async (_assetId: string) => pngHeader(bitmap.width, bitmap.height));
+  stubDecoder(decode);
+  const resolveImage = sheetPictures(read, () => {});
+  const assets = ['one.png', 'two.png', 'three.png', 'four.png', 'five.png'];
+  for (const asset of assets) expect(resolveImage(asset)).toBeNull();
+  await settlePictures();
+  expect(decode).toHaveBeenCalledTimes(4);
+  expect(read).toHaveBeenCalledTimes(4);
+
+  pending.shift()!(bitmap);
+  await settlePictures();
+  expect(read.mock.calls.map(([asset]) => asset)).toEqual(assets);
+  expect(decode).toHaveBeenCalledTimes(4);
+  expect(resolveImage('one.png')).toBe(bitmap);
+  expect(resolveImage('five.png')).toBeNull();
+
+  pending.shift()!(largerBitmap);
+  await settlePictures();
+  expect(largerBitmap.close).toHaveBeenCalledTimes(1);
+  expect(resolveImage('two.png')).toBeNull();
+  for (const finish of pending) finish(bitmap);
+  await settlePictures();
+  expect(resolveImage('three.png')).toBe(bitmap);
+  expect(resolveImage('four.png')).toBe(bitmap);
+  expect(resolveImage('five.png')).toBeNull();
+  expect(read).toHaveBeenCalledTimes(5);
+  expect(decode).toHaveBeenCalledTimes(4);
+  resolveImage.dispose();
+});
+
+test('releases the bitmap reservation after a decode failure', async () => {
+  const bitmap = { width: 4096, height: 4096, close() {} };
+  let failDecode!: (reason: Error) => void;
+  const decode = mock(async (blob: Blob) => {
+    if (blob.size > PNG_HEADER_BYTES) {
+      return new Promise<ImageBitmap>((_, reject) => { failDecode = reject; });
+    }
+    return bitmap;
+  });
+  const read = mock(async (assetId: string) =>
+    pngHeader(bitmap.width, bitmap.height, assetId === 'failure.png' ? 1 : 0));
+  stubDecoder(decode);
+  const resolveImage = sheetPictures(read, () => {});
+  for (const asset of ['one.png', 'two.png', 'three.png']) resolveImage(asset);
+  await settlePictures();
+
+  resolveImage('failure.png');
+  resolveImage('over-budget.png');
+  await settlePictures();
+  expect(decode).toHaveBeenCalledTimes(4);
+  failDecode(new Error('Cannot decode'));
+  await settlePictures();
+
+  expect(resolveImage('retry-capacity.png')).toBeNull();
+  await settlePictures();
+  expect(resolveImage('retry-capacity.png')).toBe(bitmap);
+  expect(resolveImage('failure.png')).toBeNull();
+  expect(resolveImage('over-budget.png')).toBeNull();
+  expect(read).toHaveBeenCalledTimes(6);
+  expect(decode).toHaveBeenCalledTimes(5);
   resolveImage.dispose();
 });
 
@@ -226,11 +258,18 @@ test('a picture part is read once, decoded, and resolved on the repaint', async 
   expect(repaint).toHaveBeenCalledTimes(1);
 });
 
-test('a picture a canvas cannot decode is never read', () => {
+test('never reads or decodes GIF, BMP, WebP, or EMF pictures', async () => {
   const read = mock(async (_assetId: string) => new ArrayBuffer(0));
+  const decode = mock(async () => ({ width: 2, height: 2, close() {} }));
+  stubDecoder(decode);
   const resolveImage = sheetPictures(read, () => {});
-  expect(resolveImage('xl/media/image1.emf')).toBeNull();
+  const assets = ['image.gif', 'image.bmp', 'image.webp', 'image.emf'];
+  for (const asset of assets) expect(resolveImage(asset)).toBeNull();
+  await settlePictures();
+  for (const asset of assets) expect(resolveImage(asset)).toBeNull();
   expect(read).not.toHaveBeenCalled();
+  expect(decode).not.toHaveBeenCalled();
+  resolveImage.dispose();
 });
 
 test('dispose closes the decoded pictures, and one decoded after it', async () => {
@@ -260,8 +299,8 @@ test('repainting an over-budget visible set does not read any picture again', as
   const frames: FrameRequestCallback[] = [];
   stubRequestFrame((callback) => frames.push(callback));
   const assets = ['first.png', 'second.png', 'third.png'];
-  const first = { width: 8192, height: 4096, close: mock(() => {}) };
-  const second = { width: 8192, height: 4096, close: mock(() => {}) };
+  const first = { width: 8192, height: 4095, close: mock(() => {}) };
+  const second = { width: 8192, height: 4095, close: mock(() => {}) };
   const third = { width: 8192, height: 4096, close: mock(() => {}) };
   const bitmaps = [first, second, third];
   stubDecoder(async (blob) => bitmaps[blob.size - PNG_HEADER_BYTES]!);

@@ -2,7 +2,7 @@ import type { PictureSource } from '@betteroffice/xlsx';
 import { readImageHeader } from './imageHeader';
 
 const IMAGE_TYPES: Record<string, string> = {
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp',
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
 };
 const MAX_BITMAP_BYTES = 256 * 1024 * 1024;
 const MAX_DECODED_PICTURE_BYTES = 64 * 1024 * 1024;
@@ -10,9 +10,8 @@ const MAX_PART_BYTES = 64 * 1024 * 1024;
 const MAX_CONCURRENT_READS = 4;
 
 /**
- * A `resolveImage` that reads each picture's part through `read`, decodes it and calls `repaint` when it is
- * ready and fits within the 256 MiB bitmap cache budget. A format a canvas cannot decode, such as EMF, is not
- * read. `dispose` closes the decoded pictures.
+ * Resolves PNG and JPEG pictures within a 256 MiB bitmap budget and repaints when they are ready.
+ * `dispose` closes the decoded pictures.
  */
 export function sheetPictures(
   read: (assetId: string) => Promise<ArrayBuffer>,
@@ -22,6 +21,7 @@ export function sheetPictures(
   const requests = new Map<string, 'pending' | 'retry' | 'failed'>();
   const queue = new Map<string, { type: string; retried: boolean }>();
   let bitmapBytes = 0;
+  let reservedBytes = 0;
   let activeReads = 0;
   let repaintPending = false;
   let disposed = false;
@@ -51,22 +51,29 @@ export function sheetPictures(
       return;
     }
     const header = readImageHeader(bytes);
-    if (!header || header.type !== type
-      || header.width * header.height * 4 > Math.min(MAX_DECODED_PICTURE_BYTES, MAX_BITMAP_BYTES - bitmapBytes)) {
+    if (!header || header.type !== type) {
+      requests.set(assetId, 'failed');
+      return;
+    }
+    const estimatedBytes = header.width * header.height * 4;
+    if (estimatedBytes > Math.min(MAX_DECODED_PICTURE_BYTES, MAX_BITMAP_BYTES - bitmapBytes - reservedBytes)) {
       requests.set(assetId, 'failed');
       return;
     }
 
     let bitmap: ImageBitmap;
+    reservedBytes += estimatedBytes;
     try {
       bitmap = await createImageBitmap(new Blob([bytes], { type: header.type }));
     } catch {
       if (!disposed) requests.set(assetId, 'failed');
       return;
+    } finally {
+      if (!disposed) reservedBytes -= estimatedBytes;
     }
 
     const size = bitmap.width * bitmap.height * 4;
-    if (disposed || bitmapBytes + size > MAX_BITMAP_BYTES) {
+    if (disposed || bitmapBytes + reservedBytes + size > MAX_BITMAP_BYTES) {
       bitmap.close?.();
       if (!disposed) requests.set(assetId, 'failed');
       return;
@@ -113,6 +120,7 @@ export function sheetPictures(
       for (const bitmap of images.values()) bitmap.close?.();
       images.clear();
       bitmapBytes = 0;
+      reservedBytes = 0;
     },
   });
 }
