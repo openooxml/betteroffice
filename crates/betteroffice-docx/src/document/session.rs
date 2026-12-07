@@ -20,13 +20,15 @@ use docx_parse::paragraph::Paragraph;
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
-use docx_parse::relationships::office_document_path;
+use docx_parse::relationships::{
+    RelationshipTarget, office_document_path, relationship_types, resolve_relationship_target,
+};
 use docx_parse::serializer::s13::element_span;
 use docx_parse::serializer::{
     S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor,
     write_docx_s13_parts_with_report,
 };
-use docx_parse::xml::{ParseBudget, parse_xml};
+use docx_parse::xml::{ParseBudget, XmlElement, namespaces, parse_xml};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -106,6 +108,34 @@ fn visit_state_vector(
         return Err(invalid_sync("trailing bytes in state vector"));
     }
     Ok(())
+}
+
+fn contains_comment_marker<'a>(element: &'a XmlElement, parents: &mut Vec<&'a XmlElement>) -> bool {
+    parents.push(element);
+    let marker = matches!(
+        element.local_name(),
+        "commentRangeStart" | "commentRangeEnd" | "commentReference"
+    ) && {
+        let prefix = element.namespace_prefix();
+        let declaration =
+            prefix.map_or_else(|| "xmlns".to_owned(), |prefix| format!("xmlns:{prefix}"));
+        parents
+            .iter()
+            .rev()
+            .find_map(|scope| scope.attributes.get(&declaration))
+            .map_or(matches!(prefix, None | Some("w")), |uri| {
+                matches!(
+                    uri.as_str(),
+                    namespaces::W | "http://purl.oclc.org/ooxml/wordprocessingml/main"
+                )
+            })
+    };
+    let found = marker
+        || element
+            .child_elements()
+            .any(|child| contains_comment_marker(child, parents));
+    parents.pop();
+    found
 }
 
 /// A version-token nonce no other document opened by this process shares.
@@ -457,31 +487,63 @@ impl Document {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             let mut budget = ParseBudget::new(&self.parse_limits);
             let path = office_document_path(&self.original_parts, &mut budget)?;
-            if let Some((part, xml)) = self
-                .original_parts
-                .iter()
-                .find(|(part, _)| part.eq_ignore_ascii_case(&path))
-            {
-                let xml = parse_xml(xml, part, &mut budget)?;
-                if let Some(body) = xml.root().and_then(|root| root.child("w", "body")) {
-                    let mut pending = vec![body];
-                    while let Some(element) = pending.pop() {
-                        if matches!(
-                            element.local_name(),
-                            "commentRangeStart" | "commentRangeEnd" | "commentReference"
-                        ) {
-                            return Err(Error::SessionSave(Unsupported::Comments.into()));
-                        }
-                        pending.extend(element.child_elements());
-                    }
+            let mut stories = BTreeSet::from([
+                path.to_ascii_lowercase(),
+                "word/footnotes.xml".to_owned(),
+                "word/endnotes.xml".to_owned(),
+            ]);
+            for (_, relationship) in &self.model.relationships {
+                if matches!(
+                    relationship.relationship_type.as_str(),
+                    relationship_types::HEADER | relationship_types::FOOTER
+                ) && let RelationshipTarget::Internal(target) =
+                    resolve_relationship_target(&path, relationship)?
+                {
+                    stories.insert(target.to_ascii_lowercase());
                 }
             }
-            if self.model.body.comments.as_ref().is_some_and(|comments| !comments.is_empty()) {
-                let seeded = EditingDoc::new(STANDALONE_CLIENT_ID);
-                self.seed_replica(&seeded)?;
-                if !seeded.list_comments()?.is_empty() {
+            for story in stories {
+                let Some((part, xml)) = self
+                    .original_parts
+                    .iter()
+                    .find(|(part, _)| part.eq_ignore_ascii_case(&story))
+                else {
+                    continue;
+                };
+                let xml = parse_xml(xml, part, &mut budget)?;
+                let Some(root) = xml.root() else {
+                    continue;
+                };
+                let has_marker = if story.eq_ignore_ascii_case(&path) {
+                    root.child("w", "body")
+                        .is_some_and(|body| contains_comment_marker(body, &mut vec![root]))
+                } else {
+                    contains_comment_marker(root, &mut Vec::new())
+                };
+                if has_marker {
                     return Err(Error::SessionSave(Unsupported::Comments.into()));
                 }
+            }
+            let seeded = EditingDoc::new(STANDALONE_CLIENT_ID);
+            self.seed_replica(&seeded)?;
+            visit_state_vector(&seeded.encode_state_vector_v1(), |client_id, _| {
+                if Some(client_id) == self.client_id {
+                    return Err(Error::InvalidClientId {
+                        client_id,
+                        max: MAX_CLIENT_ID,
+                    });
+                }
+                Ok(())
+            })?;
+            if self
+                .model
+                .body
+                .comments
+                .as_ref()
+                .is_some_and(|comments| !comments.is_empty())
+                && !seeded.list_comments()?.is_empty()
+            {
+                return Err(Error::SessionSave(Unsupported::Comments.into()));
             }
             Ok(())
         })

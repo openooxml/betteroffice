@@ -259,6 +259,23 @@ fn reserved_client_ids_and_standalone_documents_are_refused() {
 }
 
 #[test]
+fn sequence_metadata_client_is_refused_at_collaborative_open() {
+    let source = with_body_xml(|xml| {
+        xml.replace(
+            "<w:sectPr>",
+            r#"<w:p><w:fldSimple w:instr="SEQ Figure"><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p><w:sectPr>"#,
+        )
+    });
+    assert!(matches!(
+        Document::open_collaborative(&source, 0x1_0000_05e9),
+        Err(Error::InvalidClientId {
+            client_id: 0x1_0000_05e9,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn two_replicas_exchange_batches_and_suggestions_and_converge() {
     let source = package();
     let mut a = Document::open_collaborative(&source, 7).unwrap();
@@ -583,6 +600,51 @@ fn an_incoming_update_cannot_extend_the_replicas_own_clock() {
 }
 
 #[test]
+fn named_xml_hooks_obey_collaboration_client_limits() {
+    let source = package();
+    let hook_update = |client: &[u8]| {
+        let mut update = vec![1, 1];
+        update.extend_from_slice(client);
+        update.extend_from_slice(&[0, 7, 1, 5]);
+        update.extend_from_slice(b"hooks");
+        update.extend_from_slice(&[5, 4]);
+        update.extend_from_slice(b"hook");
+        update.push(0);
+        update
+    };
+    let peer = raw_peer(&source, 7);
+    let base = peer.encode_state_vector_v1();
+    peer.apply_update_v1(&hook_update(&[9])).unwrap();
+    assert_ne!(peer.encode_state_vector_v1(), base);
+    assert!(!peer.holds_pending_update());
+
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    let vector = document.encode_state_vector_v1().unwrap();
+    let state = document.encode_state_as_update_v1().unwrap();
+    let diff = document.encode_diff_v1(&vector).unwrap();
+    let above_limit = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10];
+    assert_unchanged_after(&mut document, |document| {
+        for client in [&[7][..], &[1], &above_limit] {
+            assert!(matches!(
+                document.apply_update_v1(&hook_update(client)),
+                Err(Error::Edit(EditError::InvalidUpdate(_)))
+            ));
+        }
+    });
+    assert_eq!(document.encode_state_as_update_v1().unwrap(), state);
+    assert_eq!(document.encode_diff_v1(&vector).unwrap(), diff);
+    assert_eq!(document.save().unwrap(), source);
+
+    let mut vector = vec![1];
+    vector.extend_from_slice(&above_limit);
+    vector.push(0);
+    assert!(matches!(
+        peer.encode_diff_v1(&vector),
+        Err(EditError::InvalidUpdate(_))
+    ));
+}
+
+#[test]
 fn a_reopened_client_refuses_a_clock_it_has_never_emitted() {
     let source = package();
     let mut a = Document::open_collaborative(&source, 7).unwrap();
@@ -811,6 +873,29 @@ fn each_body_comment_marker_is_refused_without_a_comments_part() {
                 &format!("{marker}<w:r><w:t>Epsilon plain</w:t></w:r>"),
             )
         });
+        assert!(Document::open(&source).is_ok());
+        assert!(matches!(
+            Document::open_collaborative(&source, 7),
+            Err(Error::SessionSave(SessionSaveError::Unsupported(
+                Unsupported::Comments
+            )))
+        ));
+    }
+}
+
+#[test]
+fn each_header_comment_marker_is_refused_without_a_comments_part() {
+    for marker in [
+        r#"<w:commentRangeStart w:id="7"/>"#,
+        r#"<w:commentRangeEnd w:id="7"/>"#,
+        r#"<w:r><w:commentReference w:id="7"/></w:r>"#,
+    ] {
+        let mut parts = parts(&package());
+        edit_part(&mut parts, "word/header1.xml", |xml| {
+            let run = "<w:r><w:t>Header text</w:t></w:r>";
+            xml.replace(run, &format!("{marker}{run}"))
+        });
+        let source = rezip(parts);
         assert!(Document::open(&source).is_ok());
         assert!(matches!(
             Document::open_collaborative(&source, 7),

@@ -31,7 +31,7 @@ pub enum Error {
     SessionConflict,
     /// Applying a peer update requires an active collaboration replica.
     NotCollaborative,
-    /// The client ID is outside the opening range or differs from the replica's edit ID.
+    /// The client ID is out of range, reserved by the seed, or differs from the replica's edit ID.
     InvalidClientId {
         client_id: u64,
         max: u64,

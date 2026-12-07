@@ -20,6 +20,19 @@ use yrs::updates::decoder::Decode;
 use yrs::{ClientID, ID, IdSet, ReadTxn, StateVector, Update};
 
 const MAX_NESTING: u8 = 64;
+const MAX_CLIENT_ID: u64 = (1 << 53) - 1;
+
+pub(crate) fn validate_peer_state_vector(bytes: &[u8]) -> crate::EditResult<()> {
+    let malformed = |_| crate::EditError::InvalidUpdate("malformed v1 state vector".to_owned());
+    let mut scanner = Scanner::for_peer(bytes);
+    for _ in 0..scanner.count().map_err(malformed)? {
+        scanner.id().map_err(malformed)?;
+    }
+    if scanner.pos != bytes.len() {
+        return Err(malformed(SplitError::Malformed));
+    }
+    Ok(())
+}
 
 pub(crate) fn validate_peer_update(
     bytes: &[u8],
@@ -29,9 +42,7 @@ pub(crate) fn validate_peer_update(
 ) -> crate::EditResult<()> {
     let malformed = |_| crate::EditError::InvalidUpdate("malformed v1 update".to_owned());
     let client_limit = |client| {
-        if client == 1
-            || client >= 1 << 53
-            || (client >= crate::SEED_CLIENT_START && !seed_clients.contains(&client))
+        if client == 1 || (client >= crate::SEED_CLIENT_START && !seed_clients.contains(&client))
         {
             return Err(crate::EditError::InvalidUpdate(
                 "update names a client outside this replica's source".to_owned(),
@@ -39,10 +50,10 @@ pub(crate) fn validate_peer_update(
         }
         Ok(())
     };
-    let mut scanner = Scanner::new(bytes);
+    let mut scanner = Scanner::for_peer(bytes);
     for _ in 0..scanner.count().map_err(malformed)? {
         let count = scanner.count().map_err(malformed)?;
-        let client = scanner.var().map_err(malformed)?;
+        let client = scanner.client().map_err(malformed)?;
         client_limit(client)?;
         let mut clock = scanner.var_u32().map_err(malformed)?;
         if count == 0 {
@@ -73,7 +84,7 @@ pub(crate) fn validate_peer_update(
         }
     }
     for _ in 0..scanner.count().map_err(malformed)? {
-        client_limit(scanner.var().map_err(malformed)?)?;
+        client_limit(scanner.client().map_err(malformed)?)?;
         for _ in 0..scanner.count().map_err(malformed)? {
             let start = scanner.var_u32().map_err(malformed)?;
             let len = scanner.var_u32().map_err(malformed)?;
@@ -464,11 +475,23 @@ struct Block {
 struct Scanner<'a> {
     bytes: &'a [u8],
     pos: usize,
+    peer_validation: bool,
 }
 
 impl<'a> Scanner<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
+        Self {
+            bytes,
+            pos: 0,
+            peer_validation: false,
+        }
+    }
+
+    fn for_peer(bytes: &'a [u8]) -> Self {
+        Self {
+            peer_validation: true,
+            ..Self::new(bytes)
+        }
     }
 
     fn byte(&mut self) -> Result<u8, SplitError> {
@@ -495,6 +518,9 @@ impl<'a> Scanner<'a> {
             }
             value |= payload << shift;
             if byte & 0x80 == 0 {
+                if self.peer_validation && shift != 0 && payload == 0 {
+                    return Err(SplitError::Malformed);
+                }
                 return Ok(value);
             }
             shift += 7;
@@ -513,8 +539,16 @@ impl<'a> Scanner<'a> {
         Ok(count)
     }
 
+    fn client(&mut self) -> Result<u64, SplitError> {
+        let client = self.var()?;
+        if self.peer_validation && client > MAX_CLIENT_ID {
+            return Err(SplitError::Malformed);
+        }
+        Ok(client)
+    }
+
     fn id(&mut self) -> Result<(u64, u32), SplitError> {
-        Ok((self.var()?, self.var_u32()?))
+        Ok((self.client()?, self.var_u32()?))
     }
 
     fn buffer(&mut self) -> Result<&'a [u8], SplitError> {
@@ -609,6 +643,9 @@ impl<'a> Scanner<'a> {
         }
         let len = match info & 0x1f {
             BLOCK_ITEM_DELETED_REF_NUMBER => self.var_u32()?,
+            BLOCK_ITEM_JSON_REF_NUMBER if self.peer_validation => {
+                return Err(SplitError::Malformed);
+            }
             BLOCK_ITEM_JSON_REF_NUMBER => {
                 let count = self.count()?;
                 for _ in 0..count {
@@ -637,14 +674,13 @@ impl<'a> Scanner<'a> {
                     | TYPE_REFS_MAP
                     | TYPE_REFS_TEXT
                     | TYPE_REFS_XML_FRAGMENT
-                    | TYPE_REFS_XML_HOOK
                     | TYPE_REFS_XML_TEXT
                     | TYPE_REFS_DOC
                     | TYPE_REFS_UNDEFINED => {}
-                    TYPE_REFS_XML_ELEMENT => {
+                    TYPE_REFS_XML_ELEMENT | TYPE_REFS_XML_HOOK => {
                         self.string()?;
                     }
-                    _ => return Err(SplitError::Unsupported),
+                    _ => return Err(SplitError::Malformed),
                 }
                 1
             }
@@ -660,7 +696,7 @@ impl<'a> Scanner<'a> {
                 self.any(0)?;
                 1
             }
-            _ => return Err(SplitError::Unsupported),
+            _ => return Err(SplitError::Malformed),
         };
         if len == 0 {
             return Err(SplitError::Malformed);
