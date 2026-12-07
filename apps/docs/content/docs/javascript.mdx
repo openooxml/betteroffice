@@ -1130,8 +1130,9 @@ unmerges also conflict with content edits to the same cells.
 - `removeHyperlink` removes a link whose range exactly matches the target. Protected sheets require permission to insert hyperlinks.
 
 Missing sheet permissions return `locked-target`. Layout edits the workbook
-cannot represent, including unsupported changes in collaboration and hyperlink
-edits on sheets with anchored imported hyperlink refs, return `unsupported`.
+cannot represent, including unsupported changes in collaboration, return
+`unsupported`. Hyperlink edits on sheets with anchored imported hyperlink refs
+return `invalid-step`.
 
 `WorkbookHandle.isProposalStale(id)` checks a pending proposal with the engine's
 acceptance guards, including cell styles and dependent previews. It leaves the

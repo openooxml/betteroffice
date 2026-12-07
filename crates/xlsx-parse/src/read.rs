@@ -789,6 +789,7 @@ impl SourceCellFacts {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WorksheetCellFacts {
     pub(crate) source: SourceCellFacts,
+    pub(crate) anchored_hyperlinks: bool,
     pub(crate) alternate_cells: BTreeSet<(u32, u32)>,
     // The XML and model disagree about whether these cells hold a cache.
     cache_presence_overrides: BTreeSet<(u32, u32)>,
@@ -844,6 +845,7 @@ fn parse_worksheet(
     let mut columns = ColumnRuns::default();
     let mut shared_formulas = SharedFormulas::default();
     let mut alternate_depth: usize = 0;
+    let mut extension_depth = 0usize;
     let mut seen_view = false;
 
     loop {
@@ -963,12 +965,14 @@ fn parse_worksheet(
                         sheet.freeze_pane = parse_freeze_pane(&e)?;
                     }
                 }
+                b"extLst" => extension_depth += 1,
                 b"hyperlink" => {
                     hyperlink_count += 1;
                     if hyperlink_count > MAX_HYPERLINKS {
                         return Err(ParseError::TooManyHyperlinks);
                     }
-                    if let Some(link) = parse_hyperlink(&e, relationships)? {
+                    if let Some((link, anchored)) = parse_hyperlink(&e, relationships)? {
+                        facts.anchored_hyperlinks |= extension_depth == 0 && anchored;
                         sheet.hyperlinks.push(link);
                     }
                 }
@@ -1016,6 +1020,7 @@ fn parse_worksheet(
                         col_cursor += 1;
                     }
                     b"row" => cur_row = None,
+                    b"extLst" => extension_depth = extension_depth.saturating_sub(1),
                     b"AlternateContent" => {
                         alternate_depth = alternate_depth.saturating_sub(1);
                     }
@@ -1227,7 +1232,7 @@ fn record_array_formula(
 fn parse_hyperlink(
     element: &quick_xml::events::BytesStart,
     relationships: &BTreeMap<String, Relationship>,
-) -> Result<Option<Hyperlink>, ParseError> {
+) -> Result<Option<(Hyperlink, bool)>, ParseError> {
     let Some(reference) = attr(element, b"ref")? else {
         return Ok(None);
     };
@@ -1252,13 +1257,16 @@ fn parse_hyperlink(
     if external_target.is_none() && location.is_none() {
         return Ok(None);
     }
-    Ok(Some(Hyperlink {
-        range,
-        external_target,
-        location,
-        tooltip: attr(element, b"tooltip")?,
-        display: attr(element, b"display")?,
-    }))
+    Ok(Some((
+        Hyperlink {
+            range,
+            external_target,
+            location,
+            tooltip: attr(element, b"tooltip")?,
+            display: attr(element, b"display")?,
+        },
+        reference.contains('$'),
+    )))
 }
 
 fn parse_freeze_pane(

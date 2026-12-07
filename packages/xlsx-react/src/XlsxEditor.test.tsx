@@ -4980,6 +4980,24 @@ describe('async editor host props', () => {
     } finally { await session.dispose(); }
   });
 
+  it('applies worker batches when steps shadows Array.prototype.some', async () => {
+    const session = await createTestWorkbookSession(await hostProposalWorkbook());
+    try {
+      const target = { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } } as const;
+      const cases: XlsxEditStep[] = [
+        { op: 'setCellInputs', target, inputs: [['1']] },
+        { op: 'setColumnWidth', target, width: 21 },
+      ];
+      for (const [index, step] of cases.entries()) {
+        const request: XlsxEditRequest = {
+          expectVersion: await session.call.version(), steps: Object.assign([step], { some: null }),
+        };
+        expect(await session.submit({ ...session.commandIdentity, seq: index + 1, basis: session.confirmedBasis,
+          kind: 'applyEdits', payload: { args: [request] } })).toMatchObject({ status: 'applied', committed: true });
+      }
+    } finally { await session.dispose(); }
+  });
+
   it('preserves the worker command-size refusal for a 16 MiB hyperlink tooltip', async () => {
     const session = await createTestWorkbookSession(await hostProposalWorkbook());
     try {

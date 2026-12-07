@@ -5,7 +5,8 @@ use betteroffice_xlsx::{
     CalculationOptions, Cell, CellRange, CellRef, CellTarget, CellValue, DocumentVersion,
     EditApplication, EditFailureCode, EditOperation, EditOutcome, EditRefusal, EditRequest, Error,
     FindRequest, MAX_REQUEST_BYTES, Op, ProposalEditInput, ProposalRequest, ReadRequest, Sheet,
-    SheetId, UpdateOrigin, UpdateSubscription, Workbook, WorkbookModel,
+    SheetId, SnapshotBudget, UpdateOrigin, UpdateSubscription, Workbook, WorkbookModel,
+    WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,
 };
 use serde_json::{Value, json};
 use xlsx_model::{AutoFilter, ColStyle, DefinedName, Hyperlink, Protection, Table, Xf};
@@ -1238,8 +1239,7 @@ fn hyperlink_batch_refuses_a_result_over_the_sheet_state_limit() {
     assert_layout_refusal(&mut workbook, &batch, EditFailureCode::LimitExceeded);
 }
 
-#[test]
-fn hyperlink_batches_refuse_anchored_source_refs() {
+fn hyperlink_fixture(fragment: &str) -> Vec<u8> {
     let mut parts = ooxml_opc::unzip_parts(&fixture()).unwrap();
     let sheet = parts
         .iter_mut()
@@ -1247,19 +1247,62 @@ fn hyperlink_batches_refuse_anchored_source_refs() {
         .unwrap();
     sheet.1 = String::from_utf8(std::mem::take(&mut sheet.1))
         .unwrap()
-        .replace("</worksheet>", r#"<hyperlinks><hyperlink ref="$A$1" location="Data!B1"/></hyperlinks></worksheet>"#)
+        .replace("</worksheet>", &format!("{fragment}</worksheet>"))
         .into_bytes();
-    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+#[test]
+fn hyperlink_batches_refuse_anchored_source_refs() {
+    let bytes = hyperlink_fixture(
+        r#"<hyperlinks><hyperlink ref="$A$1" location="Data!B1"/></hyperlinks>"#,
+    );
+    let opened = Workbook::open(&bytes).unwrap();
+    let budget = SnapshotBudget::new(64, 64 * 1024).unwrap();
+    let mut encoder = WorkbookSnapshotEncoder::new(&opened, None, budget).unwrap();
+    let mut builder = WorkbookSnapshotBuilder::new();
+    while let Some(chunk) = encoder.next(&opened).unwrap() {
+        builder.push(&chunk).unwrap();
+        builder.advance(budget).unwrap();
+    }
+    for _ in 0..100_000 {
+        if builder.advance(budget).unwrap().is_ready() {
+            break;
+        }
+    }
     for mut workbook in [
-        Workbook::open(&bytes).unwrap(),
+        opened,
         Workbook::open_collaborative(&bytes, 220).unwrap(),
+        builder.finish().unwrap().into_parts().0,
     ] {
         for step in [
             json!({ "op": "setHyperlink", "target": target("sheet:0", "B1"), "link": { "location": "C1" } }),
             json!({ "op": "removeHyperlink", "target": target("sheet:0", "A1") }),
         ] {
             let batch = steps(&workbook, json!([step]));
-            assert_layout_refusal(&mut workbook, &batch, EditFailureCode::Unsupported);
+            assert_layout_refusal(&mut workbook, &batch, EditFailureCode::InvalidStep);
+        }
+    }
+}
+
+#[test]
+fn hyperlink_batches_ignore_anchored_refs_outside_the_imported_links() {
+    for fragment in [
+        r#"<hyperlinks><hyperlink ref="$A$1"/></hyperlinks>"#,
+        r#"<extLst><ext uri="test"><hyperlink ref="$A$1" location="Data!A1"/></ext></extLst>"#,
+    ] {
+        let bytes = hyperlink_fixture(fragment);
+        for mut workbook in [
+            Workbook::open(&bytes).unwrap(),
+            Workbook::open_collaborative(&bytes, 221).unwrap(),
+        ] {
+            let result = applied(
+                &mut workbook,
+                json!([
+                    { "op": "setHyperlink", "target": target("sheet:0", "B1"), "link": { "location": "C1" } },
+                ]),
+            );
+            assert!(result.applied);
         }
     }
 }

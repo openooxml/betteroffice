@@ -755,7 +755,10 @@ impl Walk<'_> {
         let inventory = match origin {
             Some((origin, package)) => {
                 let mut budget = self.inspection;
-                let inventory = package.source_sheet_inventory(origin, &mut budget);
+                let mut inventory = package.source_sheet_inventory(origin, &mut budget);
+                inventory
+                    .features
+                    .retain(|feature| *feature != "anchored hyperlink refs");
                 self.inspection = budget;
                 inventory
             }

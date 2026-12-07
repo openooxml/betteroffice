@@ -246,7 +246,6 @@ dependencies = [
  "betteroffice-xlsx-ops",
  "betteroffice-xlsx-parse",
  "betteroffice-xlsx-render",
- "quick-xml",
  "serde",
  "serde_json",
  "sha2",

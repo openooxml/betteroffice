@@ -766,7 +766,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
     return { seq: command.seq, status: 'applied', committed: false, result };
   }
   const op = resolveReplayOp(handle, state, command);
-  const layoutBatch = op.method === 'applyEdits' && op.args[0].steps.some((step) =>
+  const layoutBatch = op.method === 'applyEdits' && Array.prototype.some.call(op.args[0].steps, (step: XlsxEditStep) =>
     !['setCellInputs', 'setCellValues', 'setFormulas', 'setNumberFormat', 'patchStyle', 'replaceText'].includes(step.op));
   preflight(handle, state, op, layoutBatch);
   if (op.method === 'setActiveSheet' && command.payload.selection &&
@@ -849,7 +849,8 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
         const layoutChanged = batch.receipts.some((receipt) => receipt.changed && receipt.changedCells.length === 0);
         if (layoutChanged) state.mergesDirty = state.catalogDirty = true;
       }
-      if (op.args[0].steps.some((step) => step.op === 'patchStyle' || step.op === 'setNumberFormat')) {
+      if (Array.prototype.some.call(op.args[0].steps, (step: XlsxEditStep) =>
+        step.op === 'patchStyle' || step.op === 'setNumberFormat')) {
         state.formattingDirty = true;
       }
     } else if (op.method === 'patchRangeStyle' || op.method === 'setNumberFormat' ||

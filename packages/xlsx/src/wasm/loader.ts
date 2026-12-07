@@ -1654,7 +1654,14 @@ function validateCalculationContext(context: unknown): void {
 }
 
 function editRequestJson(request: XlsxEditRequest): string {
-  const steps = new Set(Array.isArray(request?.steps) ? request.steps : []);
+  const requestSteps = request?.steps;
+  if (!Array.isArray(requestSteps) || !Array.prototype.some.call(requestSteps, (step: XlsxEditRequest['steps'][number]) => {
+    const op = step?.op;
+    return op === 'setColumnWidth' || op === 'setRowHeight' || op === 'setFreezePanes';
+  })) {
+    return JSON.stringify(request);
+  }
+  const steps = new Set(requestSteps);
   return JSON.stringify(request, function (this: XlsxEditRequest['steps'][number], key, value: unknown) {
     const layoutNumber = steps.has(this) && (
       this.op === 'setColumnWidth' && key === 'width' || this.op === 'setRowHeight' && key === 'height' ||

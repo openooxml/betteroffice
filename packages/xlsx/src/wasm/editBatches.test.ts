@@ -51,6 +51,17 @@ describe('xlsx edit batches', () => {
     } finally { handle.dispose(); }
   });
 
+  it('serializes legacy edit steps without iterating the array', () => {
+    const handle = openWorkbook(sampleBytes());
+    try {
+      const steps = [inputs('B3', [['123']])];
+      Object.defineProperty(steps, Symbol.iterator, { value: () => { throw new Error('unexpected iteration'); } });
+      const request = batch(handle, steps);
+      expect(handle.validateEdits(request)).toMatchObject({ ok: true });
+      expect(handle.applyEdits(request)).toMatchObject({ ok: true, applied: true });
+    } finally { handle.dispose(); }
+  });
+
   it('reads and finds with the version they were read at', () => {
     const handle = openWorkbook(sampleBytes());
     try {

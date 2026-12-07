@@ -7,7 +7,6 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
-use quick_xml::{Reader, XmlVersion, events::Event};
 use serde::de::{DeserializeOwned, Error as _};
 use serde::ser::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -903,11 +902,7 @@ fn layout_failure(error: &Error) -> Option<EditFailureCode> {
         | Error::CollaborativeSheetPosition
         | Error::CollaborativeStructureChanged => EditFailureCode::Unsupported,
         Error::InvalidOperation(message) | Error::CollaborativeState(message)
-            if matches!(
-                message.as_str(),
-                "cannot edit anchored imported hyperlinks"
-                    | "cannot edit overlapping imported hyperlinks"
-            ) =>
+            if message == "cannot edit overlapping imported hyperlinks" =>
         {
             EditFailureCode::Unsupported
         }
@@ -1082,41 +1077,6 @@ fn write_lock(sheet: &Sheet, range: CellRange) -> Option<(CellRef, &'static str)
 const EMPTY: CellValue = CellValue::Empty;
 
 impl Workbook {
-    fn source_has_anchored_hyperlinks(&self, sheet: SheetId) -> bool {
-        let Some(bytes) = self
-            .preserved
-            .origins
-            .get(sheet.0 as usize)
-            .copied()
-            .flatten()
-            .and_then(|origin| {
-                let package = self.source_package.as_ref()?;
-                let facts = package.facts();
-                package.part_bytes(facts.source_sheet_part(origin)?)
-            })
-        else {
-            return false;
-        };
-        let mut reader = Reader::from_reader(bytes.as_slice());
-        loop {
-            match reader.read_event() {
-                Ok(Event::Start(element) | Event::Empty(element))
-                    if element.local_name().as_ref() == b"hyperlink" =>
-                {
-                    if element.attributes().flatten().any(|attribute| {
-                        attribute.key.local_name().as_ref() == b"ref"
-                            && attribute
-                                .normalized_value(XmlVersion::Implicit1_0)
-                                .is_ok_and(|value| value.contains('$'))
-                    }) {
-                        return true;
-                    }
-                }
-                Ok(Event::Eof) | Err(_) => return false,
-                _ => {}
-            }
-        }
-    }
     fn guard_mismatch(
         &self,
         sheet: SheetId,
@@ -1635,14 +1595,18 @@ impl Workbook {
                     ));
                 }
                 if claims.layout == Some(LayoutClaim::Hyperlink)
-                    && !planned.iter().any(|earlier| {
-                        earlier.resolved.sheet == resolved.sheet
-                            && earlier.claims.layout == Some(LayoutClaim::Hyperlink)
-                    })
-                    && self.source_has_anchored_hyperlinks(resolved.sheet)
+                    && self
+                        .preserved
+                        .origins
+                        .get(resolved.sheet.0 as usize)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|origin| {
+                            self.anchored_hyperlink_origins.binary_search(&origin).is_ok()
+                        })
                 {
                     return Err(at(
-                        EditFailureCode::Unsupported,
+                        EditFailureCode::InvalidStep,
                         "cannot edit anchored imported hyperlinks".to_owned(),
                     ));
                 }

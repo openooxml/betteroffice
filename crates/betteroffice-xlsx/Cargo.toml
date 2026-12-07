@@ -28,7 +28,6 @@ betteroffice-fonts = { workspace = true }
 ooxml-drawingml = { workspace = true, features = ["chart"] }
 ooxml-opc.workspace = true
 ooxml-text = { workspace = true, optional = true }
-quick-xml.workspace = true
 xlsx-model.workspace = true
 xlsx-parse.workspace = true
 xlsx-calc.workspace = true
