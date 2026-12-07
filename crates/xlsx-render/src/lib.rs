@@ -3853,6 +3853,37 @@ mod tests {
     }
 
     #[test]
+    fn a_frozen_column_band_is_as_wide_as_its_stored_widths_draw() {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.col_widths = [(0, 11.0), (1, 44.0)].into();
+        sheet.freeze_pane = Some(FreezePane::new(0, 2, CellRef::new(0, 2)));
+        sheet.set_cell(CellRef::new(0, 2), text_cell("body"));
+        let mut wb = Workbook::default();
+        wb.sheets.push(sheet);
+
+        let dl = build_display_list(
+            &wb,
+            SheetId(0),
+            &Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: 800.0,
+                height: 100.0,
+            },
+        )
+        .unwrap();
+
+        let band_width = 88.0 + 352.0;
+        assert_eq!(dl.grid.frozen_cols, Some(2));
+        assert_eq!(&dl.grid.col_offsets[..3], &[0.0, 88.0, band_width]);
+        assert_eq!(dl.grid.divider_x, Some(band_width));
+        assert!(dl.commands.iter().any(|command| matches!(
+            command,
+            DrawCmd::Text { text, clip, .. } if &**text == "body" && clip.x == band_width
+        )));
+    }
+
+    #[test]
     fn unfrozen_frames_emit_no_freeze_metadata() {
         let mut sheet = Sheet::new("Sheet1");
         sheet.set_cell(CellRef::new(0, 0), text_cell("body"));

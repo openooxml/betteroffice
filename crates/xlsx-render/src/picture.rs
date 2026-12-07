@@ -263,6 +263,25 @@ mod tests {
     }
 
     #[test]
+    fn a_two_cell_picture_anchor_follows_the_stored_column_widths_in_points() {
+        let anchor = ChartAnchor::TwoCell {
+            from: cell(1, 9_525, 1, 0),
+            to: cell(3, 0, 3, 0),
+            edit_as: AnchorEditAs::TwoCell,
+        };
+        let commands = frame(
+            sized_sheet(),
+            &[picture("xl/media/image1.png", 0, anchor)],
+            view(0.0, 0.0),
+        );
+        let images = image_rects(&commands);
+        assert_eq!(images.len(), 1);
+        let rect = images[0].1;
+        assert_eq!(rect.x, 80.0 + 1.0);
+        assert_eq!(rect.x + rect.w, 80.0 + 160.0 + 40.0);
+    }
+
+    #[test]
     fn a_picture_scrolled_out_of_the_viewport_draws_nothing() {
         let pictures = [picture("xl/media/image1.png", 0, one_cell(1, 1))];
         assert!(image_rects(&frame(sized_sheet(), &pictures, view(0.0, 2_000.0))).is_empty());
