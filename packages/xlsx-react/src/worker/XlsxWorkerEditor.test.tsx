@@ -10201,6 +10201,31 @@ describe('workbook worker editor header interactions', () => {
     ]);
   });
 
+  it('resizes a legacy column run in the digit its frame names', async () => {
+    const host = harness();
+    const applyOps = mock((_ops: unknown[]): EditResult => ({ applied: true, sheetInfo: host.peerMethods.sheetInfo() }));
+    Object.assign(host.editMethods, { applyOps });
+    widen(host.sessionMethods.frame);
+    const wide = host.sessionMethods.frame.getMockImplementation()!;
+    host.sessionMethods.frame.mockImplementation(async (...args) => {
+      const painted = await wide(...args);
+      return { ...painted, displayList: { ...painted.displayList,
+        grid: { ...painted.displayList.grid!, columnDigitPt: 5 } } };
+    });
+    const view = await mountLegacy();
+    fireEvent.mouseDown(columnLabel(view, 1));
+    fireEvent.mouseDown(columnLabel(view, 3), { shiftKey: true });
+    await waitFor(() => expect(selectedAddresses(view)).toHaveLength(12));
+    const band = view.getByTestId('xlsx-column-headers');
+    // a 5pt digit (Calibri 10): D, 96px, dragged to 131px is 98.25pt, a stored 5030/256 for each of B:D.
+    fireEvent.pointerDown(band, { button: 0, clientX: 384, clientY: 12, pointerId: 3 });
+    fireEvent.pointerMove(band, { clientX: 419, clientY: 12, pointerId: 3 });
+    fireEvent.pointerUp(band, { clientX: 419, clientY: 12, pointerId: 3 });
+    expect(applyOps).toHaveBeenCalledTimes(1);
+    expect(applyOps.mock.calls[0]![0]).toEqual(
+      [1, 2, 3].map((col) => ({ type: 'setColWidth', sheet: 0, col, width: 5030 / 256 })));
+  });
+
   it('resizes the whole selected peerless column run in one transaction', async () => {
     const host = peerlessHarness();
     widen(host.frame);
@@ -10219,6 +10244,27 @@ describe('workbook worker editor header interactions', () => {
         { type: 'setColWidth', sheet: 0, col: 2, width: 16.375 },
         { type: 'setColWidth', sheet: 0, col: 3, width: 16.375 },
       ]] } }),
+    ]);
+  });
+
+  it('resizes a peerless column run in the digit its frame names', async () => {
+    const host = peerlessHarness();
+    host.gridFields.columnDigitPt = 5;
+    widen(host.frame);
+    const view = await host.mount(undefined, false, { showSheetHeaders: true });
+    fireEvent.mouseDown(columnLabel(view, 1));
+    fireEvent.mouseDown(columnLabel(view, 3), { shiftKey: true });
+    await waitFor(() => expect(selectedAddresses(view)).toHaveLength(12));
+    const band = view.getByTestId('xlsx-column-headers');
+    // a 5pt digit (Calibri 10): D dragged to 131px stores 5030/256 for each of B:D.
+    fireEvent.pointerDown(band, { button: 0, clientX: 384, clientY: 12, pointerId: 3 });
+    fireEvent.pointerMove(band, { clientX: 419, clientY: 12, pointerId: 3 });
+    fireEvent.pointerUp(band, { button: 0, clientX: 419, clientY: 12, pointerId: 3 });
+    await waitFor(() => expect(host.sent.filter((command) => command.kind === 'applyOps')).toHaveLength(1));
+    expect(host.sent.filter((command) => command.kind === 'applyOps')).toEqual([
+      expect.objectContaining({ payload: { args: [
+        [1, 2, 3].map((col) => ({ type: 'setColWidth', sheet: 0, col, width: 5030 / 256 })),
+      ] } }),
     ]);
   });
 
