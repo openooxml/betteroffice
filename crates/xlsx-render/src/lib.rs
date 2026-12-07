@@ -1229,7 +1229,9 @@ where
         }) else {
             continue;
         };
-        let color = if hyperlink.is_some() {
+        let use_link_style =
+            hyperlink.is_some() && styles.font_for(cell.style.unwrap_or(0)).is_none();
+        let color = if use_link_style {
             hyperlink_color.clone()
         } else {
             color
@@ -1277,7 +1279,7 @@ where
                             && !has_right_to_left(&text)
                             && resolve_text_rotation(xf.text_rotation) == (None, false) =>
                     {
-                        text_runs::cell_runs(&text, runs, styles, hyperlink.is_some())
+                        text_runs::cell_runs(&text, runs, styles, use_link_style)
                     }
                     _ => Vec::new(),
                 }
@@ -1449,7 +1451,7 @@ where
             align,
             bold,
             italic,
-            underline: hyperlink.is_some() || underline,
+            underline: hyperlink_only || use_link_style || underline,
             underline_style,
             strike,
             highlight: None,
