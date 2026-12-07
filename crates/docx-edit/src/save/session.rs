@@ -1,13 +1,15 @@
 use std::cmp::Ordering::{Equal, Greater, Less};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use docx_parse::document::{DocumentBody, Section};
-use docx_parse::inline::{InlineNode, RunContent};
+use docx_parse::inline::{InlineNode, Run, RunContent, RunType};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
+use docx_parse::paragraph_patch::UnitV1;
 use docx_parse::s9::{S9DocumentBodyWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::s13::{element_span, update_core_properties};
@@ -24,8 +26,8 @@ use yrs::{Map, ReadTxn, Transact};
 use super::parse_source_part;
 use super::revision_ids::{RevisionIdsError, assign_projected_revision_ids};
 use crate::identity::{
-    ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan, SpliceAnchor,
-    SplicedPart,
+    ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan, SourceIndex,
+    SpliceAnchor, SplicedPart,
 };
 use crate::projection::{ProjectionError, ProjectionFamily, ProjectionOutput};
 use crate::{EditingDoc, SegmentContent};
@@ -250,14 +252,7 @@ impl EditingDoc {
         let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = index.bytes();
         let unchanged = self.unchanged_since_seeded();
-        let determinism = SerializerDeterminism {
-            seed: if unchanged {
-                index.package_digest().to_owned()
-            } else {
-                crate::seed::package_digest(&source)
-            },
-            now: options.now.clone(),
-        };
+        let determinism = save_determinism(&index, options, unchanged);
         determinism
             .validate()
             .map_err(|error| SessionSaveError::Write(error.to_string()))?;
@@ -271,102 +266,22 @@ impl EditingDoc {
                 report: SessionSaveReport::default(),
             });
         }
-        self.refuse_session_state()?;
-        let identities = self.paragraph_identities();
-        let plan = self.paragraph_save_plan();
-        let body_part = body_part(&identities);
-        let written = written_body_paragraphs(&plan, &body_part)?;
-        if let Some(kind) = self.first_unseeded_story() {
-            return Err(Unsupported::Story {
-                family: ProjectionFamily::StoriesAux,
-                kind,
-            }
-            .into());
-        }
-        let (output, source_model) = self.project_document_for_native_save()?;
-        let source_body = &source_model.document.package.document;
-        if !written.removed.is_empty()
-            && source_body.content.iter().any(|block| {
-                let BlockContent::Paragraph(paragraph) = block else {
-                    return false;
-                };
-                paragraph.section_properties.is_some()
-                    && paragraph
-                        .source_ordinal
-                        .is_none_or(|ordinal| written.removed.contains(&ordinal))
-            })
-        {
-            return Err(Unsupported::Sections.into());
-        }
-        let keys = self.body_keys()?;
-        refuse_deferrals(&output, &keys, &written)?;
-        refuse_spanning_fields(&output, &keys, &written)?;
-        if !output.created_list_sites.is_empty() {
-            return Err(Unsupported::CreatedLists.into());
-        }
-        let top_level: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
-        if !written
-            .changed
-            .iter()
-            .all(|key| top_level.contains(key.as_str()))
-            || (!written.removed.is_empty()
-                && !written.removed.is_subset(&self.seeded_ordinals(BODY_STORY)))
-        {
-            return Err(Unsupported::NestedParagraph.into());
-        }
-        drop(top_level);
-        let synthetic = synthetic_keys(&identities);
-        let ProjectionOutput {
-            document,
-            session_revision_placeholders,
-            ..
-        } = output;
-        let (bytes, report) = {
+        let version = self.version();
+        let (bytes, report, written, identities, body_part) = {
             let original_parts =
                 ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
-            let body_xml = original_parts.iter().find(|(path, _)| path == &body_part);
-            let checked_part = plan.spliced_parts.iter().find(|part| {
-                part.part == body_part
-                    && !(part.changed.is_empty()
-                        && part.removed.is_empty()
-                        && part.inserted.is_empty())
-            });
-            if let (Some(part), Some((path, xml))) = (checked_part, body_xml)
-                && memchr::memmem::find(xml, b"<w:fldChar").is_some()
-            {
-                let mut budget = ParseBudget::new(&index.parse_limits);
-                budget.record_source_ordinals();
-                if let Some(body) = parse_source_part(xml, path, &mut budget)
-                    .map_err(|error| SessionSaveError::Write(error.to_string()))?
-                {
-                    refuse_source_spanning_fields(part, &body, &keys)?;
-                }
-            }
-            let mut request = save_request(
-                document,
-                &keys,
-                &synthetic,
-                &written,
-                determinism,
-                S13SaveOptions {
-                    update_modified_date: options.update_modified_date,
-                    modified_by: options.modified_by.clone(),
-                },
-                plan.into(),
-            )?;
-            if !session_revision_placeholders.is_empty() {
-                assign_projected_revision_ids(
-                    &mut request,
-                    &session_revision_placeholders,
-                    &original_parts,
-                )?;
-            }
-            if stamping {
-                let core = &original_parts[core_properties_index(&original_parts)?].1;
-                core_stamp_source(core, options)?;
-            }
-            write_docx_s13_parts_with_report(request, &original_parts, Some(&source))
-                .map_err(|error| SessionSaveError::Write(error.to_string()))?
+            let PreparedRequest {
+                request,
+                written,
+                identities,
+                body_part,
+                ..
+            } =
+                self.save_docx_request_inner(&index, &original_parts, determinism, options, None)?;
+            let (bytes, report) =
+                write_docx_s13_parts_with_report(request, &original_parts, Some(&source))
+                    .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+            (bytes, report, written, identities, body_part)
         };
         let mut saved_parts: BTreeMap<_, _> = ooxml_opc::unzip_parts(&bytes)
             .map_err(SessionSaveError::Write)?
@@ -403,6 +318,10 @@ impl EditingDoc {
             return Err(Unsupported::WholePart { part: body_part }.into());
         }
         changed_parts.extend(saved_parts.into_keys());
+        let mut saved_revision_ids = self.saved_revision_ids.lock().unwrap();
+        if self.version() == version {
+            *saved_revision_ids = None;
+        }
         Ok(SessionSave {
             bytes,
             report: SessionSaveReport {
@@ -412,6 +331,204 @@ impl EditingDoc {
                 structure_dropped: report.structure_dropped,
             },
         })
+    }
+
+    /// The package write [`Self::save_docx_with_options`] makes over the source parts; `None`
+    /// when it returns the source bytes.
+    // Used by betteroffice-docx; not part of the stable API.
+    #[doc(hidden)]
+    pub fn save_docx_request(
+        &self,
+        options: &SessionSaveOptions,
+    ) -> Result<Option<S13SaveRequest>, SessionSaveError> {
+        let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
+        let unchanged = self.unchanged_since_seeded();
+        let determinism = save_determinism(&index, options, unchanged);
+        let stamping = options.update_modified_date || options.modified_by.is_some();
+        if unchanged && !stamping {
+            determinism
+                .validate()
+                .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+            return Ok(None);
+        }
+        let version = self.version();
+        let mut saved_ids = self
+            .saved_revision_ids
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(_, ids)| ids.clone())
+            .unwrap_or_default();
+        let original_parts =
+            ooxml_opc::unzip_parts(&index.bytes()).map_err(SessionSaveError::Write)?;
+        let PreparedRequest {
+            request,
+            revision_ids,
+            ..
+        } = self.save_docx_request_inner(
+            &index,
+            &original_parts,
+            determinism,
+            options,
+            Some(&saved_ids),
+        )?;
+        saved_ids.extend(revision_ids);
+        let mut saved = self.saved_revision_ids.lock().unwrap();
+        if self.version() == version {
+            *saved = Some((version, saved_ids));
+        }
+        Ok(Some(request))
+    }
+
+    fn save_docx_request_inner(
+        &self,
+        index: &SourceIndex,
+        original_parts: &[(String, Vec<u8>)],
+        determinism: SerializerDeterminism,
+        options: &SessionSaveOptions,
+        previous_ids: Option<&BTreeMap<u32, String>>,
+    ) -> Result<PreparedRequest, SessionSaveError> {
+        self.refuse_session_state()?;
+        let identities = self.paragraph_identities();
+        let plan = self.paragraph_save_plan();
+        let body_part = body_part(&identities);
+        let written = written_body_paragraphs(&plan, &body_part, previous_ids.is_some())?;
+        if let Some(kind) = self.first_unseeded_story() {
+            return Err(Unsupported::Story {
+                family: ProjectionFamily::StoriesAux,
+                kind,
+            }
+            .into());
+        }
+        let (mut output, source_model, save_revision_ids) =
+            self.project_document_for_native_save()?;
+        let source_body = &source_model.document.package.document;
+        if !written.removed.is_empty()
+            && source_body.content.iter().any(|block| {
+                let BlockContent::Paragraph(paragraph) = block else {
+                    return false;
+                };
+                paragraph.section_properties.is_some()
+                    && paragraph
+                        .source_ordinal
+                        .is_none_or(|ordinal| written.removed.contains(&ordinal))
+            })
+        {
+            return Err(Unsupported::Sections.into());
+        }
+        let keys = self.body_keys()?;
+        refuse_deferrals(&output, &keys, &written)?;
+        refuse_spanning_fields(&output, &keys, &written)?;
+        if !output.created_list_sites.is_empty() {
+            return Err(Unsupported::CreatedLists.into());
+        }
+        if !written.removed.is_empty()
+            && !written.removed.is_subset(&self.seeded_ordinals(BODY_STORY))
+        {
+            return Err(Unsupported::NestedParagraph.into());
+        }
+        let top_level: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+        let nested = self.retained_paragraph_text(&identities, &top_level, &written, &body_part)?;
+        retain_nested_text(&mut output.document.package.document.content, nested)?;
+        let synthetic = synthetic_keys(&identities);
+        let ProjectionOutput {
+            document,
+            session_revision_placeholders,
+            ..
+        } = output;
+        let checked_part = plan.spliced_parts.iter().find(|part| {
+            part.part == body_part
+                && !(part.changed.is_empty() && part.removed.is_empty() && part.inserted.is_empty())
+        });
+        let body_xml = original_parts.iter().find(|(path, _)| path == &body_part);
+        if let (Some(part), Some((path, xml))) = (checked_part, body_xml)
+            && memchr::memmem::find(xml, b"<w:fldChar").is_some()
+        {
+            let mut budget = ParseBudget::new(&index.parse_limits);
+            budget.record_source_ordinals();
+            if let Some(body) = parse_source_part(xml, path, &mut budget)
+                .map_err(|error| SessionSaveError::Write(error.to_string()))?
+            {
+                refuse_source_spanning_fields(part, &body, &keys)?;
+            }
+        }
+        let mut request = save_request(
+            document,
+            &keys,
+            &synthetic,
+            &written,
+            determinism,
+            S13SaveOptions {
+                update_modified_date: options.update_modified_date,
+                modified_by: options.modified_by.clone(),
+            },
+            plan.into(),
+        )?;
+        let revision_ids = assign_projected_revision_ids(
+            &mut request,
+            &session_revision_placeholders,
+            original_parts,
+            &save_revision_ids,
+            previous_ids,
+        )
+        .map_err(SessionSaveError::RevisionIds)?;
+        if options.update_modified_date || options.modified_by.is_some() {
+            let core = &original_parts[core_properties_index(original_parts)?].1;
+            core_stamp_source(core, options)?;
+        }
+        Ok(PreparedRequest {
+            request,
+            revision_ids,
+            written,
+            identities,
+            body_part,
+        })
+    }
+
+    fn retained_paragraph_text(
+        &self,
+        identities: &ParagraphIdentities,
+        top_level: &BTreeSet<&str>,
+        written: &WrittenParagraphs,
+        body_part: &str,
+    ) -> Result<BTreeMap<u32, String>, SessionSaveError> {
+        let mut nested = BTreeMap::new();
+        for key in written
+            .changed
+            .iter()
+            .filter(|key| !top_level.contains(key.as_str()))
+        {
+            let ordinal = *written
+                .plain_text
+                .get(key)
+                .ok_or(Unsupported::NestedParagraph)?;
+            let story = identities
+                .paragraphs
+                .iter()
+                .find_map(|identity| {
+                    let source = identity.source.as_ref()?;
+                    let ParagraphRef::Session { story, para_id } = &identity.paragraph else {
+                        return None;
+                    };
+                    (para_id == key
+                        && source.paragraph_ordinal == ordinal
+                        && source.part_uri.trim_start_matches('/') == body_part)
+                        .then_some(story)
+                })
+                .ok_or(Unsupported::NestedParagraph)?;
+            let paragraphs =
+                self.paragraphs(story)
+                    .map_err(|error| ProjectionError::StoryRead {
+                        story_id: story.clone(),
+                        error,
+                    })?;
+            let paragraph = paragraphs
+                .into_iter()
+                .find(|paragraph| &paragraph.para_id == key)
+                .ok_or(Unsupported::NestedParagraph)?;
+            nested.insert(ordinal, paragraph.text);
+        }
+        Ok(nested)
     }
 
     fn refuse_session_state(&self) -> Result<(), Unsupported> {
@@ -465,6 +582,29 @@ impl EditingDoc {
                 _ => None,
             })
             .collect())
+    }
+}
+
+struct PreparedRequest {
+    request: S13SaveRequest,
+    revision_ids: BTreeMap<u32, String>,
+    written: WrittenParagraphs,
+    identities: ParagraphIdentities,
+    body_part: String,
+}
+
+fn save_determinism(
+    index: &SourceIndex,
+    options: &SessionSaveOptions,
+    unchanged: bool,
+) -> SerializerDeterminism {
+    SerializerDeterminism {
+        seed: if unchanged {
+            index.package_digest().to_owned()
+        } else {
+            crate::seed::package_digest(&index.bytes())
+        },
+        now: options.now.clone(),
     }
 }
 
@@ -577,6 +717,7 @@ struct WrittenParagraphs {
     spliced: bool,
     seeded: BTreeMap<String, u32>,
     changed: BTreeSet<String>,
+    plain_text: BTreeMap<String, u32>,
     inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
 }
@@ -590,6 +731,7 @@ impl WrittenParagraphs {
 fn written_body_paragraphs(
     plan: &ParagraphSavePlan,
     body_part: &str,
+    retain_plain_text_edits: bool,
 ) -> Result<WrittenParagraphs, Unsupported> {
     if let Some(part) = plan.whole_parts.first() {
         return Err(if part.part == body_part {
@@ -644,6 +786,32 @@ fn written_body_paragraphs(
             return Err(Unsupported::NestedParagraph);
         }
         let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
+        if retain_plain_text_edits {
+            for patch in &part.paragraph_patches {
+                let attrs = patch.seed.units.first().and_then(|unit| match unit {
+                    UnitV1::Text { attrs, .. } => Some(attrs),
+                    UnitV1::Atom { .. } => None,
+                });
+                if patch.run_edits.is_empty()
+                    && patch.para_deltas.is_empty()
+                    && !patch.text_edits.is_empty()
+                    && (patch.seed.units.len() <= 1)
+                    && (patch.seed.units.is_empty() || attrs.is_some())
+                    && patch
+                        .text_edits
+                        .iter()
+                        .flat_map(|edit| &edit.insert)
+                        .all(|text| {
+                            attrs
+                                .map_or_else(|| text.attrs.is_empty(), |attrs| attrs == &text.attrs)
+                        })
+                {
+                    written
+                        .plain_text
+                        .insert(patch.session_key.clone(), patch.ordinal);
+                }
+            }
+        }
         for (ordinal, key) in &part.paragraphs {
             written.seeded.insert(key.clone(), *ordinal);
             if changed.contains(ordinal) {
@@ -687,6 +855,9 @@ fn refuse_deferrals(
                     continue;
                 };
                 if written.writes(key) {
+                    if deferral.kind == "sectionRanges" && written.plain_text.contains_key(key) {
+                        continue;
+                    }
                     return Err(if deferral.kind == "sectionRanges" {
                         Unsupported::Sections
                     } else {
@@ -864,6 +1035,124 @@ fn synthetic_keys(identities: &ParagraphIdentities) -> BTreeSet<String> {
         .collect()
 }
 
+fn retain_nested_text(
+    blocks: &mut [BlockContent],
+    mut text: BTreeMap<u32, String>,
+) -> Result<(), Unsupported> {
+    fn apply(
+        blocks: &mut [BlockContent],
+        text: &mut BTreeMap<u32, String>,
+    ) -> Result<(), Unsupported> {
+        for block in blocks {
+            if text.is_empty() {
+                break;
+            }
+            match block {
+                BlockContent::Paragraph(paragraph) => {
+                    let Some(text) = paragraph
+                        .source_ordinal
+                        .and_then(|ordinal| text.remove(&ordinal))
+                    else {
+                        continue;
+                    };
+                    let paragraph = Arc::make_mut(paragraph);
+                    let mut run = match paragraph.content.as_slice() {
+                        [] => Run {
+                            node_type: RunType::Run,
+                            formatting: None,
+                            property_changes: None,
+                            content: Vec::new(),
+                            direction_scopes: Vec::new(),
+                        },
+                        [ParagraphContent::Inline(InlineNode::Run(run))]
+                            if run
+                                .content
+                                .iter()
+                                .all(|content| matches!(content, RunContent::Text { .. })) =>
+                        {
+                            run.clone()
+                        }
+                        _ => return Err(Unsupported::NestedParagraph),
+                    };
+                    paragraph.content.clear();
+                    if !text.is_empty() {
+                        let mut content = retained_run_content(&text)?;
+                        if let (
+                            [
+                                RunContent::Text {
+                                    preserve_space: Some(true),
+                                    ..
+                                },
+                            ],
+                            [RunContent::Text { preserve_space, .. }],
+                        ) = (run.content.as_slice(), content.as_mut_slice())
+                        {
+                            *preserve_space = Some(true);
+                        }
+                        run.content = content;
+                        paragraph
+                            .content
+                            .push(ParagraphContent::Inline(InlineNode::Run(run)));
+                    }
+                }
+                BlockContent::Table(table) => {
+                    for row in &mut Arc::make_mut(table).rows {
+                        for cell in &mut row.cells {
+                            apply(&mut cell.content, text)?;
+                        }
+                    }
+                }
+                BlockContent::BlockSdt(sdt)
+                    if !matches!(
+                        sdt.properties.lock.as_deref(),
+                        Some("contentLocked" | "sdtContentLocked")
+                    ) =>
+                {
+                    apply(&mut Arc::make_mut(sdt).content, text)?;
+                }
+                BlockContent::BlockSdt(_) | BlockContent::RawXml(_) => {}
+            }
+        }
+        Ok(())
+    }
+    apply(blocks, &mut text)?;
+    if !text.is_empty() {
+        return Err(Unsupported::NestedParagraph);
+    }
+    Ok(())
+}
+
+fn retained_run_content(text: &str) -> Result<Vec<RunContent>, Unsupported> {
+    let mut content = Vec::new();
+    let mut start = 0;
+    let xml_space = |ch: char| matches!(ch, ' ' | '\t' | '\n' | '\r');
+    let plain = |text: &str| RunContent::Text {
+        preserve_space: (text.starts_with(xml_space)
+            || text.ends_with(xml_space)
+            || text.contains("  "))
+        .then_some(true),
+        text: text.to_owned(),
+    };
+    for (index, ch) in text.char_indices() {
+        let run = match ch {
+            '\t' => RunContent::Tab,
+            '\u{ad}' => RunContent::SoftHyphen,
+            '\u{2011}' => RunContent::NoBreakHyphen,
+            '\n' | '\u{b}' | '\u{c}' => return Err(Unsupported::NestedParagraph),
+            _ => continue,
+        };
+        if start < index {
+            content.push(plain(&text[start..index]));
+        }
+        content.push(run);
+        start = index + ch.len_utf8();
+    }
+    if start < text.len() {
+        content.push(plain(&text[start..]));
+    }
+    Ok(content)
+}
+
 fn only_breaks(paragraph: &Paragraph) -> bool {
     paragraph.content.iter().all(|node| match node {
         ParagraphContent::Inline(InlineNode::Run(run)) => run.content.iter().all(|content| {
@@ -886,8 +1175,8 @@ fn save_request(
     paragraph_ids: S13ParagraphIds,
 ) -> Result<S13SaveRequest, SessionSaveError> {
     let package = document.package;
-    let mut body = body_from_wire(package.document);
-    let paragraphs = body
+    let mut wire = package.document;
+    let paragraphs = wire
         .content
         .iter()
         .filter(|block| matches!(block, BlockContent::Paragraph(_)))
@@ -899,18 +1188,23 @@ fn save_request(
         )));
     }
     let mut keys = keys.iter();
+    let mut removed = Vec::new();
+    let mut block_index = 0;
     let mut inserted = 0;
-    body.content.retain_mut(|block| {
+    wire.content.retain_mut(|block| {
+        let index = block_index;
+        block_index += 1;
         let BlockContent::Paragraph(paragraph) = block else {
             return true;
         };
         let key = keys.next().expect("one session key per body paragraph");
         if synthetic.contains(key) && only_breaks(paragraph) {
+            removed.push(index);
             return false;
         }
         if let Some(&ordinal) = written.seeded.get(key) {
             if paragraph.source_ordinal != Some(ordinal) {
-                std::sync::Arc::make_mut(paragraph).source_ordinal = Some(ordinal);
+                Arc::make_mut(paragraph).source_ordinal = Some(ordinal);
             }
         } else {
             inserted += 1;
@@ -920,9 +1214,13 @@ fn save_request(
     if written.inserted.len() > inserted {
         return Err(Unsupported::NestedParagraph.into());
     }
+    for section in wire.sections.iter_mut().flatten() {
+        section.content_start -= removed.partition_point(|&index| index < section.content_start);
+        section.content_end -= removed.partition_point(|&index| index < section.content_end);
+    }
     Ok(S13SaveRequest {
         determinism,
-        document: body,
+        document: body_from_wire(wire),
         header_entries: package.header_entries.unwrap_or_default(),
         footer_entries: package.footer_entries.unwrap_or_default(),
         footnotes: package.footnotes.unwrap_or_default(),
