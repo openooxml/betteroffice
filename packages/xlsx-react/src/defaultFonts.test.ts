@@ -501,6 +501,32 @@ describe.skipIf(engineKind === 'native')('editor PNG fonts', () => {
       for (const text of ['Heavy', 'Regular']) expect(font(text)).toMatch(/^[^"]*"Tahoma"/);
     } finally { offline.dispose(); online.dispose(); handle.dispose(); }
   }, 30_000);
+
+  test('an editor PNG draws a family from the page font set while the page holds a host face of it', async () => {
+    const handle = await singleCellWorkbook();
+    browser();
+    const { painted } = canvasText();
+    provider();
+    const painter = createDefaultFontPainter(decoder(), () => {}, { remoteFonts: 'off' });
+    try {
+      handle.editCell(0, 0, 0, 'Plain');
+      handle.patchRangeStyle(0, 'A1', { fontFamily: 'Calibri' });
+      handle.editCell(0, 0, 1, 'Regular');
+      handle.patchRangeStyle(0, 'B1', { fontFamily: 'Verdana' });
+      handle.editCell(0, 0, 2, 'Heavy');
+      handle.patchRangeStyle(0, 'C1', { fontFamily: 'Verdana', bold: true });
+      await painter.load(display({ family: 'Verdana' }));
+      // the browser draws bold Verdana in the nearest heavier face, this one.
+      document.fonts.add(await new FontFace('Verdana', new ArrayBuffer(4), { weight: '900' }).load());
+
+      const api = createInThreadAsyncEditorApi({ handle, commands: createXlsxCommandController().store,
+        flushPendingInput: async () => {} } as unknown as XlsxEditorApi, false, () => {});
+      await expect(api.renderPng({ sheet: 0, range: 'A1:C1' })).resolves.toEqual(new TextEncoder().encode('png'));
+      const font = (text: string) => painted.find((call) => call.text === text)?.font;
+      expect(font('Plain')).toContain('"bo-xlsx-png-');
+      for (const text of ['Heavy', 'Regular']) expect(font(text)).toMatch(/^[^"]*"Verdana"/);
+    } finally { painter.dispose(); handle.dispose(); }
+  }, 30_000);
 });
 
 for (const cdn of ['disabled', 'implicit', 'explicit'] as const) {
