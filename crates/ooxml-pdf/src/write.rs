@@ -2,6 +2,10 @@ use std::fmt;
 
 use crate::page::{Document, Font, FontId, ImageId};
 
+mod content;
+mod document;
+mod validate;
+
 /// Resource limits for writing a PDF.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -26,12 +30,10 @@ impl WriteOptions {
     }
 }
 
-/// Serializes a document to PDF once implemented and currently returns `PdfError::InvalidDocument`.
+/// Serializes a document to PDF.
 pub fn write(doc: &Document, opts: &WriteOptions) -> Result<PdfOutput, PdfError> {
-    let _ = (doc, opts);
-    Err(PdfError::InvalidDocument(
-        "writer not implemented yet".into(),
-    ))
+    validate::document(doc)?;
+    document::serialize(doc, opts)
 }
 
 /// The bytes and warnings from a successful PDF write.

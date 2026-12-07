@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod hash;
 mod page;
 mod write;
 
