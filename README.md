@@ -67,7 +67,7 @@ What to install for which language, with a first example each:
 [crates.io](https://docs.betteroffice.dev/docs/rust),
 [PyPI](https://docs.betteroffice.dev/docs/python).
 
-**Canary builds.** Every npm package above, including the `-native` bindings and `@betteroffice/agents`, is also published from main under the `canary` tag as changes accumulate, after main's CI passes: `npm i @betteroffice/docx@canary`. Versions look like `0.7.0-canary.20261206033253`; `latest` is not affected.
+**Canary builds** of every npm package are published daily from main: `npm i @betteroffice/docx@canary`.
 
 ## Fonts
 

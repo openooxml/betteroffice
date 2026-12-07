@@ -110,19 +110,31 @@ secret after the release and add the missing Trusted Publishers.
 
 ## Canary releases
 
-Once a day `release.yml` publishes all npm packages under the `canary` dist-tag.
-Versions look like `0.7.0-canary.20261127031700`. The native platform packages
-publish before their roots, and all three roots publish before agents. A run
-builds the current main commit only after its CI passes, publishes nothing when
-that commit already has a canary or no changeset is pending, and never moves
-`latest`.
+`release.yml` schedules npm canaries daily at 03:17 UTC (`17 3 * * *`). The
+schedule runs when `CANARY_RELEASE` is `true`, and publishing requires green CI
+on main's head and no release in progress. A scheduled run is a no-op when
+every package in the plan already has a canary built from main's current head.
+An empty snapshot plan also skips the build. Publishing updates the `canary`
+dist-tag and leaves `latest` in place. The native platform packages publish
+before their roots, and all three roots publish before agents.
 
-- Install: `npm install @betteroffice/docx@canary`.
-- Trigger: run **Release** on main with `canary` checked. With `dry_run` (on by
-  default), the workflow packages the canary for validation and dispatches the
-  native workflows for their packed install checks.
-- Turn on or off: the schedule runs only while the repository variable
-  `CANARY_RELEASE` is `true`.
+- Install with `npm install @betteroffice/docx@canary`.
+- To dispatch a canary at any time, run **Release** on main with `canary`
+  checked. With `dry_run` (on by default), the workflow packages the canary for
+  validation and dispatches the native workflows for their packed install checks.
+
+**Which version a canary carries.** Changesets computes the next base version
+from the highest pending bump for each package (patch, minor or major).
+The canary appends `-canary.<UTC timestamp>` using `snapshot.useCalculatedVersion`
+and `snapshot.prereleaseTemplate` (`{tag}.{datetime}`) in `.changeset/config.json`.
+Packages with no calculated bump use their current base version. The three
+fixed groups each share one version. They are the twelve docx, xlsx and pptx
+packages (each format's core, `-react`, `-i18n` and `-native`), the four
+`@betteroffice/fonts{,-cjk,-intl,-latin}` packages, and the three
+`@betteroffice/vsdx{,-react,-i18n}` packages. Other packages such as
+`@betteroffice/agents` are versioned individually. With minor changesets
+pending on `0.6.1`, the docx, xlsx and pptx group gets `0.7.0-canary.<timestamp>`.
+A major changeset would make it `1.0.0-canary.<timestamp>`.
 
 ## Native packages
 
