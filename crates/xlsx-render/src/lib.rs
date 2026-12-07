@@ -3726,6 +3726,38 @@ mod tests {
     }
 
     #[test]
+    fn frozen_rows_keep_stored_heights_under_a_declared_default() {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.format.default_row_height_pt = Some(15.0);
+        sheet.row_heights = [(0, 15.0), (1, 24.0)].into();
+        sheet.freeze_pane = Some(FreezePane::new(2, 0, CellRef::new(2, 0)));
+        sheet.set_cell(CellRef::new(2, 0), text_cell("body"));
+        let mut wb = Workbook::default();
+        wb.sheets.push(sheet);
+
+        let dl = build_display_list(
+            &wb,
+            SheetId(0),
+            &Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 100.0,
+            },
+        )
+        .unwrap();
+
+        let band_height = 20.0 + 32.0;
+        assert_eq!(dl.grid.frozen_rows, Some(2));
+        assert_eq!(&dl.grid.row_offsets[..4], &[0.0, 20.0, band_height, band_height + 20.0]);
+        assert_eq!(dl.grid.divider_y, Some(band_height));
+        assert!(dl.commands.iter().any(|command| matches!(
+            command,
+            DrawCmd::Text { text, clip, .. } if &**text == "body" && clip.y == band_height
+        )));
+    }
+
+    #[test]
     fn track_sizes_ignore_the_frozen_clip() {
         let mut sheet = Sheet::new("Sheet1");
         sheet.col_widths.insert(0, 30.0);

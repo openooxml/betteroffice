@@ -3,4 +3,4 @@
 '@betteroffice/xlsx': patch
 ---
 
-On screen and in PNG export, a row with no stored height keeps a positive declared `defaultRowHeight` of at most 409.5 pt when its content is shorter, and stored heights are no longer rescaled by a refitted default. Print is unchanged.
+On screen, rows without stored heights keep positive `defaultRowHeight` values up to 409.5 pt when content fits, and stored heights stay as set. Print is unchanged. PNG export uses stored heights, so images can be taller and oversized ranges return the existing error.

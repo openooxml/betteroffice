@@ -336,6 +336,36 @@ fn print_rescales_stored_heights_unless_the_default_is_pinned() {
 }
 
 #[test]
+fn print_preserves_calibri_stored_and_custom_row_scaling() {
+    let workbook = Workbook {
+        sheets: vec![sheet(15.0)],
+        styles: styles("Calibri", &[11.0]),
+        ..Workbook::default()
+    };
+    let parsed = print_workbook_from_source(
+        &workbook,
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetFormatPr defaultRowHeight="15"/><sheetData>
+                <row r="1" ht="15"/>
+                <row r="2" ht="24"/>
+                <row r="3" ht="37.5"/>
+                <row r="4" ht="31" customHeight="1"/>
+            </sheetData>
+        </worksheet>"#,
+    );
+    let (family, custom_rows) = parsed.package.source_print_custom_rows(0).unwrap();
+    let grid = GridGeometry::for_print_with_custom_rows(
+        &parsed.workbook.sheets[0],
+        &parsed.workbook.styles,
+        &metrics("Calibri", 11.0, 15.0),
+        Some((family, |row| custom_rows.contains(&row))),
+    );
+    for (row, expected) in [(0, 14.0), (1, 22.0), (2, 35.0), (3, 29.0)] {
+        assert_pt(row_pt(&grid, row), expected);
+    }
+}
+
+#[test]
 fn print_keeps_stored_heights_under_a_non_finite_declared_default() {
     let styles = styles("Calibri", &[11.0]);
     let mut sheet = sheet(f64::INFINITY);
