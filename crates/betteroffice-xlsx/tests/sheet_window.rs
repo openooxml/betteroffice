@@ -271,6 +271,62 @@ fn a_frozen_column_band_past_a1_takes_only_its_own_width() {
     assert_eq!(band(&workbook), (Some(width), vec![0.0, width]));
 }
 
+/// One sheet whose A2 holds text that wraps, saved with `views` as its
+/// `sheetViews`.
+fn wrapped_a2(views: &str) -> Workbook {
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Wrapped"));
+    model.styles.cell_xfs.push(Default::default());
+    model.styles.cell_xfs.push(xlsx_model::Xf {
+        alignment: Some(xlsx_model::Alignment {
+            wrap_text: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    parts
+        .iter_mut()
+        .find(|(part, _)| part == "xl/worksheets/sheet1.xml")
+        .unwrap()
+        .1 = format!(
+        r#"<worksheet xmlns="{MAIN}">{views}<sheetData><row r="2"><c r="A2" s="1" t="inlineStr"><is><t>one two three four five six seven eight nine ten</t></is></c></row></sheetData></worksheet>"#
+    )
+    .into_bytes();
+    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+}
+
+#[test]
+fn rows_fit_wrapped_text_in_the_columns_before_a_frozen_band() {
+    let row_two = |workbook: &Workbook| {
+        let rect = workbook.cell_rect(SheetId(0), CellRef::new(1, 0)).unwrap();
+        rect.h
+    };
+    let mut unscrolled = wrapped_a2("");
+    // saved with its view at C1 and column C frozen: columns A and B are out of view.
+    let mut scrolled = wrapped_a2(
+        r#"<sheetViews><sheetView topLeftCell="C1" workbookViewId="0"><pane xSplit="1" topLeftCell="D1" activePane="topRight" state="frozen"/></sheetView></sheetViews>"#,
+    );
+    let narrow = row_two(&unscrolled);
+    assert!(narrow > 20.0);
+    assert_eq!(row_two(&scrolled), narrow);
+    for workbook in [&mut unscrolled, &mut scrolled] {
+        workbook
+            .apply_ops(
+                vec![Op::SetColWidth {
+                    sheet: SheetId(0),
+                    col: 0,
+                    width: Some(20.0),
+                }],
+                CalculationOptions::default(),
+            )
+            .unwrap();
+    }
+    let wider = row_two(&unscrolled);
+    assert!(wider > 20.0 && wider < narrow);
+    assert_eq!(row_two(&scrolled), wider);
+}
+
 #[test]
 fn the_pane_a_header_menu_writes_for_columns_keeps_the_row_band() {
     let mut workbook = Workbook::open(&source()).unwrap();
