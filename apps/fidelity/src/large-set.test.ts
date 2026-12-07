@@ -68,6 +68,13 @@ test('renders both engines’ aggregate metrics, Office references, and benchmar
   ]);
 });
 
+test('renders XLSX recalculation accuracy and time from the committed aggregate', async () => {
+  const stored = JSON.parse(await readFile(new URL('../../../scripts/office-quality/large-set.json', import.meta.url), 'utf8'));
+  const html = renderLargeSet(summary(stored));
+  expect(html).toMatch(/<th scope="row"[^>]*>Recalc accuracy<\/th><td[^>]*>99\.96%<\/td><td[^>]*>96\.71%<\/td>/);
+  expect(html).toMatch(/<th scope="row"[^>]*>Recalc time \(avg\)<\/th><td[^>]*>274 ms<\/td><td[^>]*>1103 ms<\/td>/);
+});
+
 test('renders nothing for absent or invalid serialized summaries', () => {
   const valid = summary();
   const [first, ...others] = valid.formats;
