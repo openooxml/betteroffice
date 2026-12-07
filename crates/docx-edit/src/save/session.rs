@@ -458,8 +458,13 @@ impl EditingDoc {
                 .map(|(_, ids)| ids.clone())
                 .unwrap_or_default()
         });
-        let mut prepared =
-            self.prepare_save(options, &source, unchanged, determinism, retain_plain_text_edits)?;
+        let mut prepared = self.prepare_save(
+            options,
+            &source,
+            unchanged,
+            determinism,
+            retain_plain_text_edits,
+        )?;
         if let Some(prepared) = &mut prepared
             && !prepared.session_revision_placeholders.is_empty()
         {

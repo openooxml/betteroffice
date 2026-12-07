@@ -941,7 +941,11 @@ fn seeded_save_request_preserves_saved_revision_ids() {
     assert!(document_xml(&saved).contains("second insertion"));
 }
 
-fn save_request_bytes(session: &EditingDoc, source: &[u8], options: &SessionSaveOptions) -> Vec<u8> {
+fn save_request_bytes(
+    session: &EditingDoc,
+    source: &[u8],
+    options: &SessionSaveOptions,
+) -> Vec<u8> {
     let request = session.save_docx_request(options).unwrap().unwrap();
     write_docx_s13(request, source).unwrap()
 }
@@ -1036,7 +1040,10 @@ fn explicit_ids_on_a_session_without_saved_ids_are_written() {
         &EditCtx::local(REVIEWER, DATE),
         &ChangeTarget::Revision("1".to_owned()),
     );
-    assert_eq!(accepted.unwrap_err(), OpError::UnknownChange("1".to_owned()));
+    assert_eq!(
+        accepted.unwrap_err(),
+        OpError::UnknownChange("1".to_owned())
+    );
 }
 
 #[test]
