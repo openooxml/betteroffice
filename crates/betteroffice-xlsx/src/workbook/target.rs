@@ -523,9 +523,6 @@ impl Workbook {
             EditOperation::MergeCells { .. } | EditOperation::UnmergeCells { .. } => {
                 self.sheet_write_refusal(target.sheet)
             }
-            EditOperation::SetHyperlink { .. } | EditOperation::RemoveHyperlink { .. } => {
-                self.layout_protection_refusal(target.sheet, "insertHyperlinks")
-            }
             EditOperation::SetAutoFilter { .. } => {
                 self.layout_protection_refusal(target.sheet, "autoFilter")
             }

@@ -212,9 +212,7 @@ function editRequest(value: unknown): boolean {
       case 'setRowsHidden': return typeof step.hidden === 'boolean';
       case 'setFreezePanes': return typeof step.rows === 'number' && typeof step.columns === 'number';
       case 'mergeCells': return step.across === undefined || typeof step.across === 'boolean';
-      case 'unmergeCells':
-      case 'setHyperlink':
-      case 'removeHyperlink': return true;
+      case 'unmergeCells': return true;
       case 'setAutoFilter': return typeof step.enabled === 'boolean';
       case 'replaceText': return typeof step.query === 'string' && step.query.length > 0 &&
         typeof step.replacement === 'string' &&

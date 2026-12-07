@@ -5,11 +5,10 @@ use betteroffice_xlsx::{
     CalculationOptions, Cell, CellRange, CellRef, CellTarget, CellValue, DocumentVersion,
     EditApplication, EditFailureCode, EditOperation, EditOutcome, EditRefusal, EditRequest, Error,
     FindRequest, MAX_REQUEST_BYTES, Op, ProposalEditInput, ProposalRequest, ReadRequest, Sheet,
-    SheetId, SnapshotBudget, UpdateOrigin, UpdateSubscription, Workbook, WorkbookModel,
-    WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,
+    SheetId, UpdateOrigin, UpdateSubscription, Workbook, WorkbookModel,
 };
 use serde_json::{Value, json};
-use xlsx_model::{AutoFilter, ColStyle, DefinedName, Hyperlink, Protection, Table, Xf};
+use xlsx_model::{AutoFilter, ColStyle, DefinedName, Protection, Table, Xf};
 
 fn cell(address: &str) -> CellRef {
     CellRef::parse_a1(address).unwrap()
@@ -1004,20 +1003,12 @@ fn layout_steps(sheet: &str) -> Value {
         { "op": "mergeCells", "target": target(sheet, "H1:I2"), "across": true },
         { "op": "unmergeCells", "target": target(sheet, "F1:G2") },
         { "op": "setAutoFilter", "target": target(sheet, "A1:B3"), "enabled": true },
-        { "op": "setHyperlink", "target": target(sheet, "L8:M9"),
-          "link": { "url": "https://example.com/doc", "tooltip": "Open" } },
-        { "op": "removeHyperlink", "target": target(sheet, "M3") },
     ])
 }
 
 #[test]
 fn layout_steps_share_previews_receipts_undo_and_save() {
-    let mut source = standalone();
-    applied(&mut source, json!([
-        { "op": "setHyperlink", "target": target("sheet:0", "M3"),
-          "link": { "location": "Data!A1" } },
-    ]));
-    let bytes = source.save().unwrap();
+    let bytes = fixture();
     for mut workbook in [
         Workbook::open(&bytes).unwrap(),
         Workbook::open_collaborative(&bytes, 331).unwrap(),
@@ -1032,7 +1023,7 @@ fn layout_steps_share_previews_receipts_undo_and_save() {
         let result = workbook.apply_edits(&batch).unwrap().unwrap();
         assert!(result.applied);
         assert_eq!(result.changed_sheets, ["sheet:0"]);
-        assert_eq!(result.receipts.len(), 10);
+        assert_eq!(result.receipts.len(), 8);
         for (index, (preview, receipt)) in validated.previews.iter().zip(&result.receipts).enumerate() {
             assert_eq!(preview.step_index, index as u32);
             assert_eq!(receipt.step_index, preview.step_index);
@@ -1075,11 +1066,6 @@ fn layout_steps_share_previews_receipts_undo_and_save() {
                 sheet.auto_filter.as_ref().unwrap().range,
                 CellRange::parse_a1("A1:B3").unwrap()
             );
-            assert_eq!(sheet.hyperlinks.len(), 1);
-            let link = &sheet.hyperlinks[0];
-            assert_eq!(link.range, CellRange::parse_a1("L8:M9").unwrap());
-            assert_eq!(link.external_target.as_deref(), Some("https://example.com/doc"));
-            assert_eq!(link.tooltip.as_deref(), Some("Open"));
         }
         workbook.undo(CalculationOptions::default()).unwrap();
         assert_eq!(workbook.history_state().undo_depth, 0);
@@ -1088,7 +1074,6 @@ fn layout_steps_share_previews_receipts_undo_and_save() {
         assert_eq!(restored.row_heights, original.row_heights);
         assert_eq!(restored.freeze_pane, original.freeze_pane);
         assert_eq!(restored.merges, original.merges);
-        assert_eq!(restored.hyperlinks, original.hyperlinks);
         assert_eq!(restored.auto_filter, original.auto_filter);
         let mut no_history = steps(&workbook, layout);
         no_history.history = betteroffice_xlsx::EditHistory::None;
@@ -1209,105 +1194,6 @@ fn content_writes_conflict_with_merge_and_unmerge_in_both_orders() {
 }
 
 #[test]
-fn hyperlink_batch_refuses_a_result_over_the_sheet_state_limit() {
-    const LIMIT: usize = 16 * 1024 * 1024;
-    let tooltip = "x".repeat(32_767);
-    let mut sheet = Sheet::new("Data");
-    let mut size = 2;
-    for row in 0.. {
-        let at = CellRef::new(row, 0);
-        let link = Hyperlink {
-            range: CellRange { start: at, end: at },
-            location: Some("A1".to_owned()),
-            tooltip: Some(tooltip.clone()),
-            external_target: None,
-            display: None,
-        };
-        let added = serde_json::to_string(&link).unwrap().len() + usize::from(row > 0);
-        if size + added > LIMIT {
-            break;
-        }
-        size += added;
-        sheet.hyperlinks.push(link);
-    }
-    let mut model = WorkbookModel::default();
-    model.sheets.push(sheet);
-    let mut workbook = Workbook::from_model(model).unwrap();
-    let batch = steps(&workbook, json!([
-        { "op": "setHyperlink", "target": target("sheet:0", "A1048576"), "link": { "location": "A1", "tooltip": tooltip } },
-    ]));
-    assert_layout_refusal(&mut workbook, &batch, EditFailureCode::LimitExceeded);
-}
-
-fn hyperlink_fixture(fragment: &str) -> Vec<u8> {
-    let mut parts = ooxml_opc::unzip_parts(&fixture()).unwrap();
-    let sheet = parts
-        .iter_mut()
-        .find(|(name, _)| name == "xl/worksheets/sheet1.xml")
-        .unwrap();
-    sheet.1 = String::from_utf8(std::mem::take(&mut sheet.1))
-        .unwrap()
-        .replace("</worksheet>", &format!("{fragment}</worksheet>"))
-        .into_bytes();
-    ooxml_opc::rezip_parts(&parts).unwrap()
-}
-
-#[test]
-fn hyperlink_batches_refuse_anchored_source_refs() {
-    let bytes = hyperlink_fixture(
-        r#"<hyperlinks><hyperlink ref="$A$1" location="Data!B1"/></hyperlinks>"#,
-    );
-    let opened = Workbook::open(&bytes).unwrap();
-    let budget = SnapshotBudget::new(64, 64 * 1024).unwrap();
-    let mut encoder = WorkbookSnapshotEncoder::new(&opened, None, budget).unwrap();
-    let mut builder = WorkbookSnapshotBuilder::new();
-    while let Some(chunk) = encoder.next(&opened).unwrap() {
-        builder.push(&chunk).unwrap();
-        builder.advance(budget).unwrap();
-    }
-    for _ in 0..100_000 {
-        if builder.advance(budget).unwrap().is_ready() {
-            break;
-        }
-    }
-    for mut workbook in [
-        opened,
-        Workbook::open_collaborative(&bytes, 220).unwrap(),
-        builder.finish().unwrap().into_parts().0,
-    ] {
-        for step in [
-            json!({ "op": "setHyperlink", "target": target("sheet:0", "B1"), "link": { "location": "C1" } }),
-            json!({ "op": "removeHyperlink", "target": target("sheet:0", "A1") }),
-        ] {
-            let batch = steps(&workbook, json!([step]));
-            assert_layout_refusal(&mut workbook, &batch, EditFailureCode::InvalidStep);
-        }
-    }
-}
-
-#[test]
-fn hyperlink_batches_ignore_anchored_refs_outside_the_imported_links() {
-    for fragment in [
-        r#"<hyperlinks><hyperlink ref="$A$1"/></hyperlinks>"#,
-        r#"<extLst><ext uri="test"><hyperlink ref="$A$1" location="Data!A1"/></ext></extLst>"#,
-    ] {
-        let bytes = hyperlink_fixture(fragment);
-        for mut workbook in [
-            Workbook::open(&bytes).unwrap(),
-            Workbook::open_collaborative(&bytes, 221).unwrap(),
-        ] {
-            let result = applied(
-                &mut workbook,
-                json!([
-                    { "op": "setHyperlink", "target": target("sheet:0", "B1"), "link": { "location": "C1" } },
-                ]),
-            );
-            assert!(result.applied);
-        }
-    }
-}
-
-#[test]
 fn filter_changes_recalculate_the_filter_database_name() {
     let range = CellRange::parse_a1("A1:B3").unwrap();
     let mut sheet = Sheet::new("Data");
@@ -1365,9 +1251,6 @@ fn layout_step_refusals_match_validation_and_leave_history_untouched() {
         json!({ "op": "setFreezePanes", "target": area, "rows": 0, "columns": 16384 }),
         json!({ "op": "mergeCells", "target": target("sheet:0", "D2") }),
         json!({ "op": "unmergeCells", "target": target("sheet:0", "G1:H2") }),
-        json!({ "op": "setHyperlink", "target": area, "link": {} }),
-        json!({ "op": "setHyperlink", "target": area, "link": { "url": "", "location": "A1" } }),
-        json!({ "op": "setHyperlink", "target": area, "link": { "url": "" } }),
     ] {
         let batch = steps(&workbook, json!([step]));
         assert_layout_refusal(&mut workbook, &batch, EditFailureCode::InvalidStep);
@@ -1383,7 +1266,6 @@ fn layout_step_refusals_match_validation_and_leave_history_untouched() {
     for step in [
         json!({ "op": "setRowsHidden", "target": target("sheet:0", "A1:A100001"), "hidden": true }),
         json!({ "op": "mergeCells", "target": target("sheet:0", "A1:B4097"), "across": true }),
-        json!({ "op": "setHyperlink", "target": area, "link": { "location": "A".repeat(32_768) } }),
     ] {
         let batch = steps(&workbook, json!([step]));
         assert_layout_refusal(&mut workbook, &batch, EditFailureCode::LimitExceeded);
@@ -1394,7 +1276,7 @@ fn layout_step_refusals_match_validation_and_leave_history_untouched() {
     ]));
     assert_layout_refusal(&mut workbook, &conflict, EditFailureCode::OverlappingSteps);
     let locked = layout_steps("sheet:2");
-    for &index in &[0, 1, 2, 3, 5, 6, 8, 9] {
+    for &index in &[0, 1, 2, 3, 5, 6] {
         let batch = steps(&workbook, json!([locked[index]]));
         assert_layout_refusal(&mut workbook, &batch, EditFailureCode::LockedTarget);
     }
@@ -1411,13 +1293,10 @@ fn layout_step_refusals_match_validation_and_leave_history_untouched() {
             }
         }
     }
-    let mut protected =
-        Workbook::open(&protected_fixture(r#"sheet="1" insertHyperlinks="0""#)).unwrap();
-    assert!(applied(&mut protected, json!([permitted[8]])).applied);
 }
 
 #[test]
-fn layout_steps_refuse_source_filter_and_replica_hyperlink_conflicts() {
+fn layout_steps_refuse_conflicting_source_filters() {
     let mut parts = ooxml_opc::unzip_parts(&fixture()).unwrap();
     let sheet = parts
         .iter_mut()
@@ -1427,7 +1306,7 @@ fn layout_steps_refuse_source_filter_and_replica_hyperlink_conflicts() {
         .unwrap()
         .replace(
             "</worksheet>",
-            r#"<autoFilter ref="A1:B5"/><autoFilter ref="A1:C5"/><hyperlinks><hyperlink ref="J1:K2" location="Data!A1"/><hyperlink ref="K2" location="Data!A2"/></hyperlinks></worksheet>"#,
+            r#"<autoFilter ref="A1:B5"/><autoFilter ref="A1:C5"/></worksheet>"#,
         )
         .into_bytes();
     let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
@@ -1436,15 +1315,6 @@ fn layout_steps_refuse_source_filter_and_replica_hyperlink_conflicts() {
         { "op": "setAutoFilter", "target": target("sheet:0", "A1"), "enabled": false },
     ]));
     assert_layout_refusal(&mut workbook, &filter, EditFailureCode::InvalidStep);
-
-    let mut replica = Workbook::open_collaborative(&bytes, 332).unwrap();
-    for step in [
-        json!({ "op": "setHyperlink", "target": target("sheet:0", "J3"), "link": { "location": "Data!A3" } }),
-        json!({ "op": "removeHyperlink", "target": target("sheet:0", "K2") }),
-    ] {
-        let batch = steps(&replica, json!([step]));
-        assert_layout_refusal(&mut replica, &batch, EditFailureCode::Unsupported);
-    }
 }
 
 #[test]

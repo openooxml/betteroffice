@@ -4828,8 +4828,7 @@ describe('XlsxEditor protected sheets', () => {
 
 async function layoutTestWorkbook(): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(await hostProposalWorkbook());
-  const open = '<mergeCells count="1"><mergeCell ref="F1:G1"/></mergeCells>' +
-    '<hyperlinks><hyperlink ref="M3" location="Review!A1"/></hyperlinks>';
+  const open = '<mergeCells count="1"><mergeCell ref="F1:G1"/></mergeCells>';
   for (const [sheet, features] of [[1, open], [2, '<sheetProtection sheet="1"/>']] as const) {
     const path = `xl/worksheets/sheet${sheet}.xml`;
     const xml = await zip.file(path)!.async('string');
@@ -4868,8 +4867,6 @@ describe('async editor host props', () => {
           { op: 'mergeCells', target: target('H1:I2'), across: true },
           { op: 'unmergeCells', target: target('F1:G2') },
           { op: 'setAutoFilter', target: target('A1:B3'), enabled: true },
-          { op: 'setHyperlink', target: target('L8:M9'), link: { url: 'https://example.com/doc', tooltip: 'Open' } },
-          { op: 'removeHyperlink', target: target('M3') },
         ];
         const expectVersion = await api.version();
         const request = { expectVersion, steps };
@@ -4905,11 +4902,10 @@ describe('async editor host props', () => {
           { op: 'setColumnWidth', target: target('A1'), width: NaN },
           { op: 'setRowHeight', target: target('A1'), height: Infinity },
           { op: 'setFreezePanes', target: target('A1'), rows: -1, columns: 0 },
-          { op: 'setHyperlink', target: target('A1'), link: { url: 'https://example.com', location: 'A1' } },
         ] satisfies XlsxEditStep[]) {
           await refuse({ expectVersion: version, steps: [step] }, 'invalid-step');
         }
-        for (const index of [0, 1, 2, 3, 5, 6, 7, 8, 9]) {
+        for (const index of [0, 1, 2, 3, 5, 6, 7]) {
           await refuse({
             expectVersion: version, steps: [{ ...steps[index]!, target: target('F1:G2', locked) }],
           }, 'locked-target');
@@ -4998,19 +4994,21 @@ describe('async editor host props', () => {
     } finally { await session.dispose(); }
   });
 
-  it('preserves the worker command-size refusal for a 16 MiB hyperlink tooltip', async () => {
+  it('validates worker batches when steps shadows Array.prototype.some', async () => {
     const session = await createTestWorkbookSession(await hostProposalWorkbook());
     try {
+      const target = { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } } as const;
       const expectVersion = await session.call.version();
-      const request: XlsxEditRequest = { expectVersion, steps: [{ op: 'setHyperlink',
-        target: { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } },
-        link: { location: 'A1', tooltip: 'x'.repeat(16 * 1024 * 1024) },
-      }] };
-      expect(await session.call.validateEdits(request)).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
-      const status = await session.submit({ ...session.commandIdentity, seq: 1, basis: session.confirmedBasis,
-        kind: 'applyEdits', payload: { args: [request] } });
-      expect(status).toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
-      expect(status.result).toBeUndefined();
+      const request: XlsxEditRequest = { expectVersion, steps: [{ op: 'setCellInputs', target, inputs: [['1']] }] };
+      expect(await session.submit({ ...session.commandIdentity, seq: 1, basis: session.confirmedBasis,
+        kind: 'applyEdits', payload: { args: [request] } })).toMatchObject({ status: 'applied', committed: true });
+
+      const version = await session.call.version();
+      const steps: XlsxEditStep[] = [{ op: 'setCellInputs', target, inputs: [['2']] }];
+      const expected = await session.call.validateEdits({ expectVersion: version, steps });
+      expect(expected).toMatchObject({ ok: true, baseVersion: version, wouldApply: true });
+      expect(await session.call.validateEdits({ expectVersion: version, steps: Object.assign(steps, { some: null }) }))
+        .toEqual(expected);
     } finally { await session.dispose(); }
   });
 
@@ -5037,8 +5035,6 @@ describe('async editor host props', () => {
           [{ op: 'mergeCells', target: target('H1:I2'), across: true }, { target: target('H1') }],
           [{ op: 'unmergeCells', target: target('F1:G1') }, { target: target('G1:H1') }],
           [{ op: 'setAutoFilter', target: target('A1:B3'), enabled: true }, { target: target('A0') }],
-          [{ op: 'setHyperlink', target: target('L8'), link: { url: 'https://example.com/doc' } }, { link: { url: '', location: 'A1' } }],
-          [{ op: 'removeHyperlink', target: target('M3') }, { target: target('C3:A1') }],
         ];
         const snapshot = async () => {
           let saved!: Uint8Array;
@@ -5049,7 +5045,7 @@ describe('async editor host props', () => {
             return Array.from(xml.querySelectorAll(selector), (element) => [element.localName, element.textContent,
               Array.from(element.attributes, ({ name, value }) => [name, value]).sort()]);
           };
-          return [await attributes('xl/worksheets/sheet1.xml', 'col, row[ht], row[hidden="1"], pane, mergeCell, autoFilter, hyperlink'),
+          return [await attributes('xl/worksheets/sheet1.xml', 'col, row[ht], row[hidden="1"], pane, mergeCell, autoFilter'),
             await attributes('xl/workbook.xml', 'definedName')];
         };
         const before = await snapshot();

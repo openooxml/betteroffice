@@ -204,9 +204,6 @@ impl PreservedPackage {
                 inventory.features.push(feature);
             }
         }
-        if sheet.cell_facts.anchored_hyperlinks {
-            inventory.features.push("anchored hyperlink refs");
-        }
         let rels_path = relationship_part_path(&sheet.path);
         let relationships =
             match find_part(parts, &rels_path).map(|bytes| budget.relationships(bytes)) {

@@ -1126,13 +1126,10 @@ unmerges also conflict with content edits to the same cells.
 - `mergeCells` merges the target, or merges each row separately with `across: true`. A merge needs at least two cells. A partial overlap with an existing merge or any overlap with a table returns `invalid-step`. Protected sheets return `locked-target`.
 - `unmergeCells` removes every merge fully contained in the target. A partial overlap returns `invalid-step`. Protected sheets return `locked-target`.
 - `setAutoFilter` sets the filter to the target range with `enabled: true`. Pass `false` and any valid range on the sheet to remove it. A range that overlaps a table or cannot preserve the current filter settings returns `invalid-step`. Protected sheets require permission to use AutoFilter.
-- `setHyperlink` assigns `link` to the target range. Supply exactly one nonempty `url` or `location`, with an optional `tooltip`. Invalid fields return `invalid-step`. Protected sheets require permission to insert hyperlinks.
-- `removeHyperlink` removes a link whose range exactly matches the target. Protected sheets require permission to insert hyperlinks.
 
 Missing sheet permissions return `locked-target`. Layout edits the workbook
 cannot represent, including unsupported changes in collaboration, return
-`unsupported`. Hyperlink edits on sheets with anchored imported hyperlink refs
-return `invalid-step`.
+`unsupported`.
 
 `WorkbookHandle.isProposalStale(id)` checks a pending proposal with the engine's
 acceptance guards, including cell styles and dependent previews. It leaves the

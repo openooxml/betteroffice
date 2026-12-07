@@ -502,24 +502,6 @@ struct FreshRecalculation {
     result: RecalcResult,
 }
 
-fn anchored_hyperlink_origins(package: &xlsx_parse::PreservedPackage) -> Vec<usize> {
-    package
-        .original_workbook()
-        .sheets
-        .iter()
-        .enumerate()
-        .filter(|(_, sheet)| !sheet.hyperlinks.is_empty())
-        .filter_map(|(origin, _)| {
-            let mut budget = xlsx_parse::InspectionBudget { nodes: 0, bytes: 0 };
-            package
-                .source_sheet_inventory(origin, &mut budget)
-                .features
-                .contains(&"anchored hyperlink refs")
-                .then_some(origin)
-        })
-        .collect()
-}
-
 pub struct Workbook {
     #[cfg(feature = "fonts")]
     pub(crate) font_manager: betteroffice_fonts::FontManager,
@@ -530,7 +512,6 @@ pub struct Workbook {
     pending_remote_updates: Vec<Vec<u8>>,
     model: WorkbookModel,
     source_package: Option<PackageSlot>,
-    anchored_hyperlink_origins: Vec<usize>,
     snapshot_package_lineage: Option<snapshot_assembly::Lineage>,
     /// Source bytes for verbatim member passthrough on save.
     source_container: Option<ooxml_opc::SourceContainer>,
@@ -1071,10 +1052,6 @@ impl Workbook {
         authority_build: AuthorityBuild,
     ) -> Result<Self> {
         model.styles.read_declared_number_formats();
-        let anchored_hyperlink_origins = source_package
-            .as_ref()
-            .map(anchored_hyperlink_origins)
-            .unwrap_or_default();
         validate_model(&model)?;
         validate_chart_source(&model, source_package.is_some())?;
         let active_sheet = if (active_sheet.0 as usize) < model.sheets.len() {
@@ -1173,7 +1150,6 @@ impl Workbook {
             pending_remote_updates: Vec::new(),
             model,
             source_package: source_package.map(PackageSlot::Present),
-            anchored_hyperlink_origins,
             snapshot_package_lineage: None,
             source_container: None,
             preserved,
@@ -8661,10 +8637,6 @@ impl Workbook {
         legacy_dimensions: &[xlsx_parse::LegacySheetDimensions],
         legacy_styles: (Option<&Stylesheet>, &[Stylesheet]),
     ) -> Result<Self> {
-        let anchored_hyperlink_origins = source_package
-            .as_ref()
-            .map(anchored_hyperlink_origins)
-            .unwrap_or_default();
         validate_model(&model)?;
         validate_chart_source(&model, source_package.is_some())?;
         let active_sheet = if (active_sheet.0 as usize) < model.sheets.len() {
@@ -8742,7 +8714,6 @@ impl Workbook {
             pending_remote_updates: Vec::new(),
             model,
             source_package: source_package.map(PackageSlot::Present),
-            anchored_hyperlink_origins,
             snapshot_package_lineage: None,
             source_container: None,
             preserved,

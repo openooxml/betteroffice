@@ -662,17 +662,6 @@ export type XlsxEditOperation = {
     target: XlsxRangeTarget;
     enabled: boolean;
 } | {
-    op: 'setHyperlink';
-    target: XlsxRangeTarget;
-    link: {
-        url?: string;
-        location?: string;
-        tooltip?: string;
-    };
-} | {
-    op: 'removeHyperlink';
-    target: XlsxRangeTarget;
-} | {
     /**
      * Literal replacement in each cell's entered text inside `target`, case-insensitive
      * unless `matchCase`; the result is entered as if typed, as `setCellInputs` does.

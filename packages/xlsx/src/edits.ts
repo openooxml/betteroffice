@@ -130,8 +130,6 @@ export type XlsxEditOperation =
   | { op: 'mergeCells'; target: XlsxRangeTarget; across?: boolean }
   | { op: 'unmergeCells'; target: XlsxRangeTarget }
   | { op: 'setAutoFilter'; target: XlsxRangeTarget; enabled: boolean }
-  | { op: 'setHyperlink'; target: XlsxRangeTarget; link: { url?: string; location?: string; tooltip?: string } }
-  | { op: 'removeHyperlink'; target: XlsxRangeTarget }
   | {
       /**
        * Literal replacement in each cell's entered text inside `target`, case-insensitive

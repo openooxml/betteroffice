@@ -15,9 +15,7 @@ use xlsx_calc::graph::DepGraph;
 use xlsx_calc::parser::parse_formula_for_cell;
 use xlsx_calc::{RecalcResult, recalc_after_with_seed};
 use xlsx_model::numfmt::format_renders_date;
-use xlsx_model::{
-    CellRange, CellRef, CellValue, FreezePane, Hyperlink, MAX_COLS, MAX_ROWS, Sheet, SheetId,
-};
+use xlsx_model::{CellRange, CellRef, CellValue, FreezePane, MAX_COLS, MAX_ROWS, Sheet, SheetId};
 use xlsx_ops::{
     CellState, NumberFormatMutation, Op, OpError, StylePatch, StyleProperty, table_header_at,
 };
@@ -33,7 +31,6 @@ use super::{
     validate_cell_input_state, validate_model_sheets, validate_op, written_cell_style,
 };
 use crate::authority::{SyncOrigin, cell_format_fits};
-use crate::sheet_json::{check_hyperlink_state_size, encode_hyperlinks};
 use crate::{CalculationOptions, Error, Result};
 
 const MAX_STEPS: usize = 128;
@@ -246,16 +243,6 @@ pub enum EditOperation {
         target: RangeTarget,
         enabled: bool,
     },
-    #[serde(rename = "setHyperlink")]
-    SetHyperlink {
-        target: RangeTarget,
-        #[serde(default)]
-        link: Value,
-    },
-    #[serde(rename = "removeHyperlink")]
-    RemoveHyperlink {
-        target: RangeTarget,
-    },
     /// Literal replacement in each cell's entered text inside `target`, case-insensitive
     /// unless `match_case`; the result is entered as if typed, as `setCellInputs` does.
     ///
@@ -296,8 +283,6 @@ impl EditOperation {
             | Self::MergeCells { target, .. }
             | Self::UnmergeCells { target }
             | Self::SetAutoFilter { target, .. }
-            | Self::SetHyperlink { target, .. }
-            | Self::RemoveHyperlink { target }
             | Self::ReplaceText { target, .. } => target,
         }
     }
@@ -596,7 +581,6 @@ enum LayoutClaim {
     FreezePane,
     Merge,
     AutoFilter,
-    Hyperlink,
 }
 
 impl LayoutClaim {
@@ -609,9 +593,6 @@ impl LayoutClaim {
             EditOperation::SetFreezePanes { .. } => Self::FreezePane,
             EditOperation::MergeCells { .. } | EditOperation::UnmergeCells { .. } => Self::Merge,
             EditOperation::SetAutoFilter { .. } => Self::AutoFilter,
-            EditOperation::SetHyperlink { .. } | EditOperation::RemoveHyperlink { .. } => {
-                Self::Hyperlink
-            }
             _ => return None,
         })
     }
@@ -625,7 +606,7 @@ impl LayoutClaim {
                 left.start.row <= right.end.row && right.start.row <= left.end.row
             }
             Self::FreezePane | Self::AutoFilter => true,
-            Self::Merge | Self::Hyperlink => left.overlaps(&right),
+            Self::Merge => left.overlaps(&right),
         }
     }
 }
@@ -813,37 +794,6 @@ fn layout_ops(
             sheet,
             range: enabled.then_some(range),
         }],
-        EditOperation::SetHyperlink { link, .. } => {
-            let fields = link.as_object().filter(|fields| {
-                fields.iter().all(|(field, value)| {
-                    matches!(field.as_str(), "url" | "location" | "tooltip") && value.is_string()
-                })
-            });
-            let Some(fields) = fields else {
-                return Err(Error::InvalidOperation(
-                    "invalid hyperlink fields".to_owned(),
-                ));
-            };
-            let field = |key| fields.get(key).and_then(Value::as_str).map(str::to_owned);
-            let external_target = field("url");
-            let location = field("location");
-            if external_target.is_some() == location.is_some() {
-                return Err(Error::InvalidOperation(
-                    "a hyperlink needs exactly one of url or location".to_owned(),
-                ));
-            }
-            vec![Op::SetHyperlink {
-                sheet,
-                hyperlink: Hyperlink {
-                    range,
-                    external_target,
-                    location,
-                    tooltip: field("tooltip"),
-                    display: None,
-                },
-            }]
-        }
-        EditOperation::RemoveHyperlink { .. } => vec![Op::RemoveHyperlink { sheet, range }],
         _ => unreachable!("only layout operations lower to layout ops"),
     })
 }
@@ -879,33 +829,12 @@ fn layout_changed(model: &xlsx_model::Workbook, sheet: SheetId, inverse: &[Op]) 
 fn layout_failure(error: &Error) -> Option<EditFailureCode> {
     Some(match error {
         Error::Operation(OpError::TooManyDefinedNames) => EditFailureCode::LimitExceeded,
-        Error::InvalidOperation(message)
-            if matches!(
-                message.as_str(),
-                "hyperlink field exceeds its length limit" | "sheet contains too many hyperlinks"
-            ) =>
-        {
-            EditFailureCode::LimitExceeded
-        }
-        Error::CollaborativeState(message)
-            if matches!(
-                message.as_str(),
-                "too many sheet merge edits"
-                    | "too many sheet hyperlink edits"
-                    | "sheet hyperlink value exceeds its size limit"
-                    | "sheet hyperlink state exceeds its size limit"
-            ) =>
-        {
+        Error::CollaborativeState(message) if message == "too many sheet merge edits" => {
             EditFailureCode::LimitExceeded
         }
         Error::CollaborativeStructureOperation
         | Error::CollaborativeSheetPosition
         | Error::CollaborativeStructureChanged => EditFailureCode::Unsupported,
-        Error::InvalidOperation(message) | Error::CollaborativeState(message)
-            if message == "cannot edit overlapping imported hyperlinks" =>
-        {
-            EditFailureCode::Unsupported
-        }
         Error::InvalidOperation(_)
         | Error::Operation(OpError::InvalidAutoFilter(_) | OpError::InvalidDefinedName(_)) => {
             EditFailureCode::InvalidStep
@@ -1594,22 +1523,6 @@ impl Workbook {
                         format!("a batch addresses at most {MAX_CELL_VISITS} cells and layout writes"),
                     ));
                 }
-                if claims.layout == Some(LayoutClaim::Hyperlink)
-                    && self
-                        .preserved
-                        .origins
-                        .get(resolved.sheet.0 as usize)
-                        .copied()
-                        .flatten()
-                        .is_some_and(|origin| {
-                            self.anchored_hyperlink_origins.binary_search(&origin).is_ok()
-                        })
-                {
-                    return Err(at(
-                        EditFailureCode::InvalidStep,
-                        "cannot edit anchored imported hyperlinks".to_owned(),
-                    ));
-                }
                 for op in &ops {
                     validate_op(&self.model, op).map_err(|error| {
                         at(
@@ -1834,20 +1747,6 @@ impl Workbook {
             if layout {
                 if !layout_changed(&preview, planned.resolved.sheet, &inverse) {
                     continue;
-                }
-                if let Op::SetHyperlink { sheet, .. } = &op {
-                    let links = &preview.sheets[sheet.0 as usize].hyperlinks;
-                    let json = encode_hyperlinks(links).map_err(Error::CollaborativeState)?;
-                    if let Err(message) = check_hyperlink_state_size(&json) {
-                        return refuse(
-                            failure(
-                                EditFailureCode::LimitExceeded,
-                                message,
-                                Some(planned.target.clone()),
-                            )
-                            .at(step),
-                        );
-                    }
                 }
                 change.layout = true;
             } else if let Op::SetCell { at, .. } = &op {

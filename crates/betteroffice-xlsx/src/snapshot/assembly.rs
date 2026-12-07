@@ -67,7 +67,6 @@ impl Lineage {
             pending_remote_updates,
             model,
             source_package,
-            anchored_hyperlink_origins: _,
             snapshot_package_lineage: _,
             source_container,
             preserved,
@@ -342,19 +341,6 @@ impl WorkbookSnapshotEncoder {
         }
         for count in calculation_counts {
             payload.var_usize(count);
-        }
-        if workbook.source_package.is_some()
-            && workbook
-                .model
-                .sheets
-                .iter()
-                .any(|sheet| !sheet.hyperlinks.is_empty())
-        {
-            let mut origins = Writer::new();
-            for &origin in &workbook.anchored_hyperlink_origins {
-                origins.var_usize(origin);
-            }
-            payload.bytes(&origins.into_bytes());
         }
         let header_chunk = frame(ChunkKind::Header, 0, &payload.into_bytes());
         if header_chunk.len() > logical_byte_limit() {
@@ -825,7 +811,6 @@ struct HeaderState {
     graph_present: bool,
     package_present: bool,
     source_length: Option<usize>,
-    anchored_hyperlink_origins: Option<Vec<usize>>,
     style_counts: [usize; 7],
     calculation_counts: [usize; 3],
     calculation_list: usize,
@@ -882,9 +867,6 @@ impl HeaderAdmission {
             header_count = header_count
                 .checked_add(outer.var_usize()? as u64)
                 .ok_or_else(|| error("snapshot header count overflows"))?;
-        }
-        if outer.position != outer.end {
-            outer.bytes()?;
         }
         outer.finish()?;
         if header_count != chunk_counts[index(ChunkKind::Header)] {
@@ -1328,20 +1310,6 @@ impl WorkbookSnapshotBuilder {
         for count in &mut calculation_counts {
             *count = reader.var_usize()?;
         }
-        let anchored_hyperlink_origins = if reader.is_empty() {
-            None
-        } else {
-            let mut encoded = Reader::new(reader.bytes()?);
-            let mut origins = Vec::new();
-            while !encoded.is_empty() {
-                let origin = encoded.var_usize()?;
-                if origins.last().is_some_and(|&last| last >= origin) {
-                    return Err(error("invalid snapshot hyperlink origins"));
-                }
-                origins.push(origin);
-            }
-            Some(origins)
-        };
         reader.finish()?;
         let header_count = calculation_counts.iter().try_fold(1u64, |total, count| {
             total
@@ -1386,7 +1354,6 @@ impl WorkbookSnapshotBuilder {
             graph_present,
             package_present,
             source_length,
-            anchored_hyperlink_origins,
             style_counts,
             calculation_counts,
             calculation_list: 0,
@@ -1998,7 +1965,6 @@ impl WorkbookSnapshotBuilder {
             graph_present,
             package_present,
             source_length: _,
-            anchored_hyperlink_origins,
             style_counts,
             calculation_counts,
             calculation_list: _,
@@ -2103,27 +2069,6 @@ impl WorkbookSnapshotBuilder {
         } else {
             None
         };
-        let anchored_hyperlink_origins = match anchored_hyperlink_origins {
-            Some(origins) => {
-                let count = source_package
-                    .as_ref()
-                    .map_or(0, |package| package.facts().source_sheet_count());
-                if origins.last().is_some_and(|&origin| origin >= count) {
-                    return Err(error("invalid snapshot hyperlink origins"));
-                }
-                origins
-            }
-            None if model.sheets.iter().any(|sheet| !sheet.hyperlinks.is_empty()) => {
-                source_package
-                    .as_ref()
-                    .map(PackageSlot::materialize)
-                    .transpose()
-                    .map_err(|failure| error(failure.to_string()))?
-                    .map(super::anchored_hyperlink_origins)
-                    .unwrap_or_default()
-            }
-            None => Vec::new(),
-        };
         let SnapshotHeader {
             snapshot_id: _,
             mode: _,
@@ -2170,7 +2115,6 @@ impl WorkbookSnapshotBuilder {
             pending_remote_updates: Vec::new(),
             model,
             source_package,
-            anchored_hyperlink_origins,
             snapshot_package_lineage,
             source_container,
             preserved,
