@@ -3724,6 +3724,7 @@ const oneEngineOnly: OneEngineOnly[] = [
   { name: 'EditSession.renderPngTarget', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: 'EditSession.renderPngTargetReport', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: '__napiBindingTarget', side: 'native', reason: 'BUILD_METADATA', note: 'napi-rs build target marker' },
+  { name: 'compare_docx_native', side: 'wasm', reason: 'PARKED', note: 'standalone WASM diagnostic bridge that returns the native compare result with its saved redline, for the native compare parity test' },
 ];
 
 function docxSurfaces() {

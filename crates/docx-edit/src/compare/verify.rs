@@ -273,13 +273,18 @@ fn check_formats(
     Ok(())
 }
 
-/// Verifies `bytes`, a saved comparison, against `expected`.
-pub(crate) fn verify_saved_comparison(
+fn unreadable_output(message: String) -> Vec<CompareDiagnostic> {
+    mismatch(
+        format!("the saved document cannot be read: {message}"),
+        None,
+        None,
+    )
+}
+
+pub(crate) fn checked_output_archive(
     bytes: &[u8],
-    expected: &ComparePostconditions,
     limits: &CompareLimits,
-) -> Result<(), Vec<CompareDiagnostic>> {
-    let part = expected.document_part.as_str();
+) -> Result<ooxml_opc::RetainedPackage, Vec<CompareDiagnostic>> {
     if bytes.len() > limits.max_output_bytes {
         return Err(vec![CompareDiagnostic {
             code: CompareDiagnosticCode::LimitExceeded,
@@ -292,14 +297,39 @@ pub(crate) fn verify_saved_comparison(
             locations: Vec::new(),
         }]);
     }
-    let output = ooxml_opc::unzip_parts_with_limits(bytes, limits.max_expanded_bytes as u64)
-        .map_err(|message| {
-            mismatch(
-                format!("the saved document cannot be read: {message}"),
-                None,
-                None,
-            )
-        })?;
+    let archive =
+        ooxml_opc::RetainedPackage::from_bytes(bytes.into()).map_err(unreadable_output)?;
+    let expanded = archive
+        .parts()
+        .try_fold(0u64, |total, (_, size)| total.checked_add(size));
+    if expanded.is_none_or(|size| size > limits.max_expanded_bytes as u64) {
+        return Err(vec![CompareDiagnostic {
+            code: CompareDiagnosticCode::LimitExceeded,
+            severity: Severity::Error,
+            message: format!(
+                "the saved document inflates to more than maxExpandedBytes ({})",
+                limits.max_expanded_bytes
+            ),
+            locations: Vec::new(),
+        }]);
+    }
+    Ok(archive)
+}
+
+/// Verifies `bytes`, a saved comparison, against `expected`.
+pub(crate) fn verify_saved_comparison(
+    bytes: &[u8],
+    expected: &ComparePostconditions,
+    limits: &CompareLimits,
+) -> Result<(), Vec<CompareDiagnostic>> {
+    let part = expected.document_part.as_str();
+    let archive = checked_output_archive(bytes, limits)?;
+    let output = archive
+        .parts()
+        .enumerate()
+        .map(|(index, (path, _))| archive.read(index).map(|bytes| (path, bytes)))
+        .collect::<Result<HashMap<_, _>, _>>()
+        .map_err(unreadable_output)?;
     let original = ooxml_opc::unzip_parts(&expected.original).map_err(|message| {
         mismatch(
             format!("the original cannot be read: {message}"),
@@ -307,10 +337,6 @@ pub(crate) fn verify_saved_comparison(
             None,
         )
     })?;
-    let output: HashMap<&str, &[u8]> = output
-        .iter()
-        .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
-        .collect();
     if output.len() != original.len() {
         return Err(mismatch(
             "the saved document's parts differ from the original's",

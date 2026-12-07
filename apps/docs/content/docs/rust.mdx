@@ -178,9 +178,13 @@ tracked changes by `ChangeTarget`, and a suggesting `EditCtx` on
 write is refused with `Error::SessionSave` and changes nothing; once `model_mut` is
 borrowed, these edits return `Error::SessionConflict`.
 
-Comparing two DOCX files into tracked changes is available from the
-JavaScript package's `compareDocx`. The native Rust and Python APIs do not
-offer it; it is planned for when edited sessions save natively.
+`compare_docx(original, revised, &CompareOptions::new(author, date))` compares two
+DOCX files into tracked changes. The native writer refuses comparisons that require writing
+unsourced tabs or body stories with comment ranges. JavaScript `compareDocx` can redline
+these cases.
+It returns `CompareResult::Compared` with the redlined bytes, changes and diagnostics, or
+`CompareResult::Refused` with diagnostics, including a comparison the native save cannot
+write yet. Python does not offer it.
 
 PPTX edits can also run as version-checked batches. `Presentation::read_content`
 and `find_text` return story text with the session version, and `apply_edits`
