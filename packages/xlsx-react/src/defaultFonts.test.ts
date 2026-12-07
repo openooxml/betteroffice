@@ -43,7 +43,9 @@ function deferred<T>() {
 function browser(gate: Promise<void> | ((family: string, descriptors: FontFaceDescriptors) => Promise<void>) = Promise.resolve()) {
   const added: Face[] = [];
   class Face {
-    constructor(readonly family: string, readonly bytes: ArrayBuffer, readonly descriptors: FontFaceDescriptors) {}
+    constructor(readonly family: string, readonly bytes: ArrayBuffer, readonly descriptors: FontFaceDescriptors = {}) {}
+    get weight() { return this.descriptors.weight ?? 'normal'; }
+    get style() { return this.descriptors.style ?? 'normal'; }
     async load() { await (typeof gate === 'function' ? gate(this.family, this.descriptors) : gate); return this; }
   }
   const remove = mock((face: Face) => { added.splice(added.indexOf(face), 1); });

@@ -79,8 +79,13 @@ function facesOf(fontSet: FontFaceSet, family: string): FontFace[] {
     : [];
 }
 
-function hasNonSubstituteFace(fontSet: FontFaceSet, family: string): boolean {
-  return facesOf(fontSet, family.trim()).some((face) => !substituteFaces.has(face));
+function hasNonSubstituteFace(faces: readonly FontFace[], weight: number, style: string): boolean {
+  return faces.some((face) => {
+    if (substituteFaces.has(face) || face.style !== style) return false;
+    const [start, end = start] = String(face.weight).trim().split(/\s+/)
+      .map((value) => value === 'normal' ? 400 : value === 'bold' ? 700 : Number(value));
+    return weight >= Math.min(start, end) && weight <= Math.max(start, end);
+  });
 }
 
 function providedElsewhere(fontSet: FontFaceSet, family: string, isRemote: (face: FontFace) => boolean): boolean {
@@ -233,7 +238,9 @@ function registerFace(
       if (!bytes || (byteLength !== undefined && bytes.byteLength !== byteLength)) return false;
       if (!current()) return false;
       const loaded = await new FontFace(family, bytes, descriptors).load();
-      if (!current() || (substitute && hasNonSubstituteFace(fontSet, family))) return false;
+      if (!current() || (substitute && hasNonSubstituteFace(
+        facesOf(fontSet, family.trim()), substitute.weight, substitute.style,
+      ))) return false;
       fontSet.add(loaded);
       if (substitute) {
         substituteFaces.set(loaded, substitute);
@@ -336,9 +343,11 @@ export function createDefaultFontPainter(
       adoptFontSet(document.fonts);
       const bundled = script ? fonts.resolveScriptFallbackFace(script, bold, italic, fontFamily)
         : fonts.resolveMetricCompatFace(fontFamily, bold, italic) ?? fonts.resolveBundledFamilyFace(fontFamily, bold, italic);
+      const registered = !bundled && !script && options.remoteFonts === 'off'
+        ? facesOf(document.fonts, fontFamily.trim()) : undefined;
       // the editor's own substitute makes a family measure as installed, so it does not count.
-      const substitute = !bundled && !script && options.remoteFonts === 'off'
-        && !hasNonSubstituteFace(document.fonts, fontFamily)
+      const substitute = registered !== undefined
+        && !hasNonSubstituteFace(registered, bold ? 700 : 400, italic ? 'italic' : 'normal')
         && (substituteFamilies.has(fontFamily.trim().toLowerCase()) || !installedLocallyForSubstitute(fontFamily.trim()));
       const face = bundled ?? (substitute ? fonts.resolveLastResortFace(fontFamily, bold, italic, 'word') : undefined);
       if (!face) {
@@ -555,8 +564,10 @@ export function createDefaultFontPainter(
       for (const key of heldSubstitutes) {
         const holders = substituteHolders.get(key);
         holders?.delete(owner);
+        if (holders?.size) continue;
+        substituteHolders.delete(key);
         const held = heldRemovals.get(key);
-        if (!held || holders?.size) continue;
+        if (!held) continue;
         held.fontSet.delete(held.face);
         registeredFaces.delete(key);
         heldRemovals.delete(key);
