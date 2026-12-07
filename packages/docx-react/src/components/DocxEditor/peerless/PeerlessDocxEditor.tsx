@@ -29,7 +29,7 @@ import {
   type YrsResidentFontRegistration,
 } from '@betteroffice/docx/yrs';
 import { createDocxCommandConnection, discardCommandPresentation, SessionFailure, type DocxCommandCheckpoint } from '@betteroffice/docx/worker';
-import type { DocxEditorProps, DocxEditorRef } from '../../DocxEditor';
+import type { DocxEditorProps, DocxEditorRef, DocxEditorSaveInfo } from '../../DocxEditor';
 import { createPeerlessShellController } from './shellController';
 import { registerTableActionExecutor } from './browserHarness';
 import { frameGeometry, keptFrameObjects, type PreparedFrameGeometry } from './commandPageGeometry';
@@ -204,9 +204,14 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     if (!worker.current) return Promise.reject(new Error('The document worker is not ready'));
     return worker.current.documentReadAt(request, token);
   }, []);
-  const save = useCallback(async () => {
+  const save = useCallback(async (onSaveReport: (info: DocxEditorSaveInfo | undefined) => void) => {
     if (!worker.current) throw new Error('The document worker is not ready');
-    return (await worker.current.save(props.comments ? { comments: [...props.comments], commentsSource: 'host' } : { comments: [...sourceComments.current] })).bytes;
+    const request = {
+      comments: [...(props.comments ?? sourceComments.current)],
+      commentsSource: props.comments ? 'host' as const : undefined,
+      onSaveReport,
+    };
+    return (await worker.current.save(request)).bytes;
   }, [props.comments]);
   const printCaptures = useRef(new Set<ReturnType<typeof createWorkerPrintCapture>>());
   const print = useCallback(async (preview = false) => {

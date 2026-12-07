@@ -210,6 +210,8 @@ test('save includes navigation and typing deferred behind the first acknowledgem
   const { controller, binding, viewStore } = fixture();
   const order: string[] = [];
   const tickets: CommandTicket[] = [];
+  const onSave = mock(() => {});
+  const report = { keptUnchanged: { structure: 1, paragraphs: [] } };
   let release!: () => void;
   let text = '';
   const session = {
@@ -234,8 +236,12 @@ test('save includes navigation and typing deferred behind the first acknowledgem
   binding.session = session as DocxWorkerEditSession<PeerlessEchoIntent>;
   binding.admission = createInputAdmission({ session: binding.session, viewStore,
     echoPainter: { disable() {}, preview: () => undefined } as unknown as PeerlessEchoPainter });
-  controller.update({ read: async () => ({} as never), focus() {}, zoom: 1,
-    save: async () => { order.push('save'); return new TextEncoder().encode(text).buffer; } });
+  controller.update({ read: async () => ({} as never), focus() {}, zoom: 1, onSave,
+    save: async onSaveReport => {
+      order.push('save');
+      onSaveReport(report);
+      return new TextEncoder().encode(text).buffer;
+    } });
   controller.attach(binding);
   admitIntent(binding.admission, { kind: 'insertText', payload: { text: 'x' } });
   admitIntent(binding.admission, normalizeInputEvent({ eventId: 1, inputTime: 0,
@@ -246,7 +252,12 @@ test('save includes navigation and typing deferred behind the first acknowledgem
   const saved = controller.ref.save();
   await Promise.resolve();
   release();
-  expect(new TextDecoder().decode((await saved)!)).toBe('xy');
+  const buffer = await saved;
+  expect(new TextDecoder().decode(buffer!)).toBe('xy');
+  expect(onSave).toHaveBeenCalledWith(buffer, {
+    keptUnchanged: report.keptUnchanged,
+    structureDropped: undefined,
+  });
   expect(order).toEqual(['insertText', 'navigate', 'insertText', 'save']);
   binding.admission.dispose();
 });
