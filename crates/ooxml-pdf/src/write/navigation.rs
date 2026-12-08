@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, btree_map};
 use std::iter::Enumerate;
 use std::slice;
 
-use pdf_writer::{Dict, Finish, Name, Null, Pdf, Rect, Ref, Str, TextStr};
+use pdf_writer::{
+    Dict, Finish, Name, Null, Pdf, Rect, Ref, Str, TextStr,
+    types::{AnnotationFlags, AnnotationType},
+};
 
 use crate::hash::DocumentId;
 use crate::page::{Document, LinkTarget, OutlineItem, Page, Point, Rect as ModelRect};
@@ -29,26 +32,49 @@ struct Link<'doc> {
     target: &'doc LinkTarget,
 }
 
+struct LinkRect {
+    bounds: [f64; 4],
+}
+
+impl LinkRect {
+    fn new(rect: ModelRect) -> Option<Self> {
+        let [x, y, width, height] = [rect.x, rect.y, rect.width, rect.height].map(f64::from);
+        if width == 0.0 || height == 0.0 {
+            return None;
+        }
+        let right = x + width;
+        let bottom = y + height;
+        Some(Self {
+            bounds: [x.min(right), y.min(bottom), x.max(right), y.max(bottom)],
+        })
+    }
+
+    fn merge(&mut self, other: &Self) -> bool {
+        let [left, top, right, bottom] = self.bounds;
+        let [other_left, other_top, other_right, other_bottom] = other.bounds;
+        if top != other_top || bottom != other_bottom || other_left > right || other_right < left {
+            return false;
+        }
+        self.bounds = [left.min(other_left), top, right.max(other_right), bottom];
+        true
+    }
+}
+
 struct LinkGeometry {
     bounds: [f32; 4],
     quad: Option<[f32; 8]>,
 }
 
 impl LinkGeometry {
-    fn new(rect: ModelRect, matrix: [f64; 6]) -> Result<Option<Self>, PdfError> {
+    fn new(bounds: [f64; 4], matrix: [f64; 6]) -> Result<Option<Self>, PdfError> {
         let [a, b, c, d, _, _] = matrix;
-        let [x, y, width, height] = [rect.x, rect.y, rect.width, rect.height].map(f64::from);
+        let [left, top, right, bottom] = bounds;
         let det = a * d - b * c;
-        if width == 0.0 || height == 0.0 || det == 0.0 {
+        if det == 0.0 {
             return Ok(None);
         }
-        let mut points = [
-            [x, y + height],
-            [x + width, y + height],
-            [x + width, y],
-            [x, y],
-        ];
-        if (det * width * height).is_sign_positive() {
+        let mut points = [[left, bottom], [right, bottom], [right, top], [left, top]];
+        if det.is_sign_positive() {
             points.swap(0, 1);
             points.swap(2, 3);
         }
@@ -91,7 +117,7 @@ impl<'doc> Navigation<'doc> {
 
     pub(super) fn links(
         &mut self,
-        rects: &[ModelRect],
+        rects: impl Iterator<Item = &'doc [ModelRect]>,
         target: &'doc LinkTarget,
         matrix: [f64; 6],
         next: &mut i32,
@@ -105,24 +131,53 @@ impl<'doc> Navigation<'doc> {
                     .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
             })
         {
-            budget.charge(size_of::<Warning>() as u64)?;
-            self.warnings.push(Warning {
-                page: Some(page),
-                kind: WarningKind::LinkSchemeRejected,
-            });
-            return Ok(());
-        }
-        for &rect in rects {
-            if let Some(geometry) = LinkGeometry::new(rect, matrix)? {
-                let id = Ref::new(reserve_ids(next, 1)?);
-                budget.charge(size_of::<Link<'_>>() as u64)?;
-                self.links.push(Link {
-                    id,
-                    page,
-                    geometry,
-                    target,
+            for _ in rects {
+                budget.charge(size_of::<Warning>() as u64)?;
+                self.warnings.push(Warning {
+                    page: Some(page),
+                    kind: WarningKind::LinkSchemeRejected,
                 });
             }
+            return Ok(());
+        }
+        let [a, b, c, d, _, _] = matrix;
+        let axis_aligned = (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0);
+        let mut current: Option<LinkRect> = None;
+        for rect in rects.flatten().copied().filter_map(LinkRect::new) {
+            if axis_aligned
+                && let Some(open) = current.as_mut()
+                && open.merge(&rect)
+            {
+                continue;
+            }
+            if let Some(done) = current.replace(rect) {
+                self.push_link(done, matrix, target, next, page, budget)?;
+            }
+        }
+        if let Some(done) = current {
+            self.push_link(done, matrix, target, next, page, budget)?;
+        }
+        Ok(())
+    }
+
+    fn push_link(
+        &mut self,
+        rect: LinkRect,
+        matrix: [f64; 6],
+        target: &'doc LinkTarget,
+        next: &mut i32,
+        page: u32,
+        budget: &MemoryBudget,
+    ) -> Result<(), PdfError> {
+        if let Some(geometry) = LinkGeometry::new(rect.bounds, matrix)? {
+            let id = Ref::new(reserve_ids(next, 1)?);
+            budget.charge(size_of::<Link<'_>>() as u64)?;
+            self.links.push(Link {
+                id,
+                page,
+                geometry,
+                target,
+            });
         }
         Ok(())
     }
@@ -176,9 +231,14 @@ impl<'doc> Navigation<'doc> {
         writer.budget.release(destination_bytes as u64);
         let labels = writer.labels(&doc.pages)?;
         let lang = doc.lang.as_deref().filter(|lang| !lang.is_empty());
+        let display_title = doc
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.title.as_deref())
+            .is_some_and(|title| !title.is_empty());
         let start = writer.pdf.as_bytes().len();
         let has_navigation = outlines.is_some() || dests.is_some() || labels.is_some();
-        if has_navigation || lang.is_some() {
+        if has_navigation || lang.is_some() || display_title {
             writer
                 .budget
                 .check(256 + lang.map_or(0, |lang| lang.len() as u64))?;
@@ -199,6 +259,12 @@ impl<'doc> Navigation<'doc> {
         }
         if let Some(lang) = lang {
             dictionary.pair(Name(b"Lang"), TextStr(lang));
+        }
+        if display_title {
+            dictionary
+                .insert(Name(b"ViewerPreferences"))
+                .dict()
+                .pair(Name(b"DisplayDocTitle"), true);
         }
         dictionary.finish();
         writer.finish(start)?;
@@ -249,10 +315,11 @@ impl<'budget> NavigationWriter<'_, 'budget> {
         self.budget.check(geometry_bytes + action_bytes)?;
         let start = self.pdf.as_bytes().len();
         let [left, bottom, right, top] = link.geometry.bounds;
-        let mut annotation = self.pdf.indirect(link.id).dict();
-        annotation.pair(Name(b"Type"), Name(b"Annot"));
-        annotation.pair(Name(b"Subtype"), Name(b"Link"));
-        annotation.pair(Name(b"Rect"), Rect::new(left, bottom, right, top));
+        let mut annotation = self.pdf.annotation(link.id);
+        annotation
+            .subtype(AnnotationType::Link)
+            .rect(Rect::new(left, bottom, right, top))
+            .flags(AnnotationFlags::PRINT);
         annotation.insert(Name(b"Border")).array().items([0, 0, 0]);
         if let Some(quad) = link.geometry.quad {
             annotation.insert(Name(b"QuadPoints")).array().items(quad);
