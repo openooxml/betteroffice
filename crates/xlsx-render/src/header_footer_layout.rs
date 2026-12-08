@@ -209,9 +209,7 @@ impl Section {
                         "regular" => (style.bold, style.italic) = (false, false),
                         "bold" => (style.bold, style.italic) = (true, false),
                         "italic" | "oblique" => (style.bold, style.italic) = (false, true),
-                        "bold italic" | "bold oblique" => {
-                            (style.bold, style.italic) = (true, true)
-                        }
+                        "bold italic" | "bold oblique" => (style.bold, style.italic) = (true, true),
                         _ => {}
                     }
                 }
@@ -286,11 +284,9 @@ fn take_token<'a>(rest: &mut &'a str) -> Option<Token<'a>> {
         'L' => return Some(Token::Section(0)),
         'C' => return Some(Token::Section(1)),
         'R' => return Some(Token::Section(2)),
-        'P' => {
-            Code::Field(RunText::PageNumber {
-                offset: take_page_offset(rest),
-            })
-        }
+        'P' => Code::Field(RunText::PageNumber {
+            offset: take_page_offset(rest),
+        }),
         'N' => Code::Field(RunText::PageCount),
         'D' => Code::Field(RunText::Date),
         'T' => Code::Field(RunText::Time),
