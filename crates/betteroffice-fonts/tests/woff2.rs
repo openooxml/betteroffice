@@ -7,11 +7,10 @@ use sha2::{Digest, Sha256};
 
 const REGULAR: &[u8] = include_bytes!("fixtures/Synthetic-Regular.woff2");
 const BOLD: &[u8] = include_bytes!("fixtures/Synthetic-Bold.woff2");
-const REFERENCE_SHA256_REGULAR: &str = "TO-BE-FILLED-BY-REFERENCE-RUN";
-const REFERENCE_SHA256_BOLD: &str = "TO-BE-FILLED-BY-REFERENCE-RUN";
+const REFERENCE_SHA256_REGULAR: &str = "82f68c00d05d85acb6393df3a6ced1b89cd44bb879b505b69eff507236209cd0";
+const REFERENCE_SHA256_BOLD: &str = "6c8fd285923807d9311bd806418a55ef145a3d8827c6e9d0057e42c7051af9ab";
 
 #[test]
-#[ignore = "requires reference-decoder SHA-256 digests"]
 fn matches_reference_decoder() {
     for (bytes, hash) in [
         (REGULAR, REFERENCE_SHA256_REGULAR),

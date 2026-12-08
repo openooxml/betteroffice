@@ -18,7 +18,9 @@ pub(super) fn tables(bytes: &[u8]) -> Result<impl Iterator<Item = Result<Table<'
             .ok_or("truncated sfnt directory")?;
         let offset = u32::from_be_bytes([record[8], record[9], record[10], record[11]]) as usize;
         let length = u32::from_be_bytes([record[12], record[13], record[14], record[15]]) as usize;
-        let end = offset.checked_add(length).ok_or("invalid sfnt table range")?;
+        let end = offset
+            .checked_add(length)
+            .ok_or("invalid sfnt table range")?;
         let data = bytes.get(offset..end).ok_or("truncated sfnt table")?;
         Ok(([record[0], record[1], record[2], record[3]], data))
     }))

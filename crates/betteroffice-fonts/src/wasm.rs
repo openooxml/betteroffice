@@ -103,9 +103,7 @@ pub unsafe extern "C" fn fp_decode_face(
             DecodeError::AllocationFailed => -7,
             DecodeError::MissingChecksum => -9,
             DecodeError::Woff2Reconstruction => -10,
-            DecodeError::Corrupt
-            | DecodeError::Truncated
-            | DecodeError::TrailingData => -6,
+            DecodeError::Corrupt | DecodeError::Truncated | DecodeError::TrailingData => -6,
         },
     }
 }
