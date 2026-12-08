@@ -148,6 +148,13 @@ impl Operators<'_> {
         }
         Ok(())
     }
+
+    fn actual_whitespace(&mut self, text: &str) -> Result<(), PdfError> {
+        for ch in text.chars().filter(|ch| ch.is_whitespace()) {
+            self.actual_text(ch.encode_utf8(&mut [0; 4]))?;
+        }
+        Ok(())
+    }
 }
 
 /// Encodes one page in model coordinates and collects its resources.
@@ -369,16 +376,10 @@ impl Renderer<'_, '_> {
         fonts: &mut BTreeSet<u32>,
         run: &GlyphRun,
     ) -> Result<(), PdfError> {
-        let codes = self.fonts.use_run(run)?;
-        let rtl = run.level & 1 != 0;
-        if codes.is_empty() {
-            if rtl || !run.clusters.is_empty() {
-                out.emit(format_args!("/Span << /ActualText <FEFF"))?;
-                out.actual_text(&run.text)?;
-                out.emit(format_args!("> >> BDC\nEMC\n"))?;
-            }
+        if run.glyphs.is_empty() {
             return Ok(());
         }
+        let codes = self.fonts.use_run(run)?;
         fonts.insert(run.font.0);
         let (mode, fill, stroke) = match &run.mode {
             TextMode::Fill => (0, true, None),
@@ -410,14 +411,14 @@ impl Renderer<'_, '_> {
             "BT\n/F{} {} Tf\n{mode} Tr\n",
             run.font.0, run.size
         ))?;
-        if rtl {
+        if run.level & 1 != 0 {
             out.emit(format_args!("/Span << /ActualText <FEFF"))?;
             out.actual_text(&run.text)?;
             out.emit(format_args!("> >> BDC\n"))?;
             out.glyphs(run.origin, &run.glyphs, &codes)?;
             out.emit(format_args!("EMC\n"))?;
         } else {
-            ltr_text(out, run, &codes)?;
+            ltr_text(out, run, &codes, self.fonts)?;
         }
         out.emit(format_args!("ET\nQ\n"))
     }
@@ -485,60 +486,47 @@ fn set_color(out: &mut Operators<'_>, color: Color, stroke: bool) -> Result<(), 
     out.emit(format_args!("{r} {g} {b} {operator}\n"))
 }
 
-fn ltr_text(out: &mut Operators<'_>, run: &GlyphRun, codes: &[u16]) -> Result<(), PdfError> {
+fn ltr_text(
+    out: &mut Operators<'_>,
+    run: &GlyphRun,
+    codes: &[u16],
+    fonts: &FontSet<'_>,
+) -> Result<(), PdfError> {
+    let (leading, gaps) = uncovered_text(run);
     let mut visible = run
         .clusters
         .iter()
         .enumerate()
         .filter(|(_, cluster)| !cluster.glyphs.is_empty())
         .peekable();
-    while let Some((index, cluster)) = visible.next() {
+    let mut first = 0;
+    while let Some((mut index, cluster)) = visible.next() {
         let start = cluster.glyphs.start as usize;
-        let end = cluster.glyphs.end as usize;
-        let leading = if start == 0 {
-            &run.clusters[..index]
-        } else {
-            &[]
-        };
-        let next = visible.peek();
-        let next_index = next.map_or(run.clusters.len(), |&(index, _)| index);
-        let trailing = &run.clusters[index + 1..next_index];
-        let source = cluster_text(&run.text, cluster);
-        let next_start = next.map(|&(_, cluster)| cluster.text.start);
-        let mut source_space = false;
-        let mut inferred_space = false;
-        if let Some(&(_, next)) = next {
-            source_space =
-                source_between(&run.text, cluster.text.end, next.text.start).contains(' ');
-            let left = &run.glyphs[end - 1];
-            let right = &run.glyphs[end];
-            let gap = f64::from(right.x) - f64::from(left.x) - f64::from(left.advance);
-            inferred_space = gap > f64::from(run.size) * 0.25
-                && !source_space
-                && !source.ends_with(char::is_whitespace)
-                && !cluster_text(&run.text, next).starts_with(char::is_whitespace)
-                && !trailing
-                    .iter()
-                    .any(|cluster| cluster_text(&run.text, cluster).contains(char::is_whitespace));
+        while let Some((next, _)) =
+            visible.next_if(|&(next, _)| unspaced_gap(run, &gaps, index, next))
+        {
+            index = next;
         }
+        let end = run.clusters[index].glyphs.end as usize;
+        let next = visible.peek().map_or(run.clusters.len(), |&(index, _)| index);
         let marked = end - start > 1
-            || !leading.is_empty()
-            || !trailing.is_empty()
-            || source_space
-            || inferred_space;
+            || next - first > 1
+            || (first == 0 && leading.contains(char::is_whitespace))
+            || gaps[index].contains(char::is_whitespace)
+            || !fonts.maps_to(
+                run.font,
+                run.glyphs[start].id,
+                codes[start],
+                cluster_text(&run.text, cluster),
+            );
         if marked {
             out.emit(format_args!("/Span << /ActualText <FEFF"))?;
-            if let Some(first) = leading.first() {
-                let cursor = write_glyphless(out, &run.text, leading, first.text.start)?;
-                write_gap_spaces(out, &run.text, cursor, cluster.text.start)?;
+            if first == 0 {
+                out.actual_whitespace(leading)?;
             }
-            out.actual_text(source)?;
-            let cursor = write_glyphless(out, &run.text, trailing, cluster.text.end)?;
-            if let Some(next_start) = next_start {
-                write_gap_spaces(out, &run.text, cursor, next_start)?;
-            }
-            if inferred_space {
-                out.actual_text(" ")?;
+            for (cluster, gap) in run.clusters[first..next].iter().zip(&gaps[first..next]) {
+                out.actual_text(cluster_text(&run.text, cluster))?;
+                out.actual_whitespace(gap)?;
             }
             out.emit(format_args!("> >> BDC\n"))?;
         }
@@ -546,6 +534,7 @@ fn ltr_text(out: &mut Operators<'_>, run: &GlyphRun, codes: &[u16]) -> Result<()
         if marked {
             out.emit(format_args!("EMC\n"))?;
         }
+        first = next;
     }
     Ok(())
 }
@@ -554,35 +543,37 @@ fn cluster_text<'a>(text: &'a str, cluster: &Cluster) -> &'a str {
     &text[cluster.text.start as usize..cluster.text.end as usize]
 }
 
-fn source_between(text: &str, from: u32, to: u32) -> &str {
-    text.get(from as usize..to as usize).unwrap_or_default()
+fn uncovered_text(run: &GlyphRun) -> (&str, Vec<&str>) {
+    let mut covered: Vec<_> = run
+        .clusters
+        .iter()
+        .enumerate()
+        .filter(|(_, cluster)| !cluster.text.is_empty())
+        .collect();
+    covered.sort_unstable_by_key(|(_, cluster)| cluster.text.start);
+    let mut cursor = run.text.len();
+    let mut gaps = vec![""; run.clusters.len()];
+    for (index, cluster) in covered.into_iter().rev() {
+        gaps[index] = &run.text[cluster.text.end as usize..cursor];
+        cursor = cluster.text.start as usize;
+    }
+    (&run.text[..cursor], gaps)
 }
 
-fn write_glyphless(
-    out: &mut Operators<'_>,
-    text: &str,
-    clusters: &[Cluster],
-    mut cursor: u32,
-) -> Result<u32, PdfError> {
-    for cluster in clusters {
-        write_gap_spaces(out, text, cursor, cluster.text.start)?;
-        out.actual_text(cluster_text(text, cluster))?;
-        cursor = cursor.max(cluster.text.end);
-    }
-    Ok(cursor)
-}
-
-fn write_gap_spaces(
-    out: &mut Operators<'_>,
-    text: &str,
-    from: u32,
-    to: u32,
-) -> Result<(), PdfError> {
-    for _ in source_between(text, from, to)
-        .bytes()
-        .filter(|&b| b == b' ')
-    {
-        out.actual_text(" ")?;
-    }
-    Ok(())
+fn unspaced_gap(run: &GlyphRun, gaps: &[&str], left: usize, right: usize) -> bool {
+    let cluster = &run.clusters[left];
+    let next = &run.clusters[right];
+    let edge = run.glyphs[cluster.glyphs.start as usize..cluster.glyphs.end as usize]
+        .iter()
+        .map(|glyph| f64::from(glyph.x) + f64::from(glyph.advance))
+        .fold(f64::NEG_INFINITY, f64::max);
+    f64::from(run.glyphs[next.glyphs.start as usize].x) - edge > f64::from(run.size) * 0.25
+        && !cluster_text(&run.text, cluster).ends_with(char::is_whitespace)
+        && !cluster_text(&run.text, next).starts_with(char::is_whitespace)
+        && !gaps[left..right]
+            .iter()
+            .any(|gap| gap.contains(char::is_whitespace))
+        && !run.clusters[left + 1..right]
+            .iter()
+            .any(|cluster| cluster_text(&run.text, cluster).contains(char::is_whitespace))
 }

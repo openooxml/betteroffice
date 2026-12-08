@@ -1,6 +1,6 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
-use crate::Tag4;
+use crate::{PdfError, Tag4};
 
 use super::sfnt::{Face, i16_at, u16_at};
 
@@ -191,16 +191,32 @@ pub(super) fn truetype(face: &Face<'_>, used: impl IntoIterator<Item = u16>) -> 
 }
 
 /// Preserves a whole standalone font or extracts one face from a collection.
-pub(super) fn whole<'a>(face: &Face<'a>) -> Option<Cow<'a, [u8]>> {
+pub(super) fn whole<'a>(
+    face: &Face<'a>,
+    check_program: impl Fn(u64) -> Result<(), PdfError>,
+) -> Result<Cow<'a, [u8]>, PdfError> {
     let tag = if &face.tag == b"true" {
         *b"\0\x01\0\0"
     } else {
         face.tag
     };
-    match face.standalone {
-        Some(bytes) if tag == face.tag => Some(Cow::Borrowed(bytes)),
-        _ => assemble(tag, face.tables.clone()).map(Cow::Owned),
+    if let Some(bytes) = face.standalone.filter(|_| tag == face.tag) {
+        check_program(bytes.len() as u64)?;
+        return Ok(Cow::Borrowed(bytes));
     }
+    let malformed = || PdfError::MalformedFont { font: face.id };
+    let directory = 12 + face.tables.len() * 16;
+    let length = face
+        .tables
+        .values()
+        .try_fold(directory, |length, table| {
+            length.checked_add(table.len().checked_next_multiple_of(4)?)
+        })
+        .ok_or_else(malformed)?;
+    check_program(length as u64)?;
+    assemble(tag, face.tables.clone())
+        .map(Cow::Owned)
+        .ok_or_else(malformed)
 }
 
 /// Writes a sorted SFNT directory, table checksums, and checksum adjustment.

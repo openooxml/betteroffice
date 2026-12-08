@@ -150,7 +150,13 @@ fn validate_text(run: &GlyphRun) -> Result<(), PdfError> {
     for glyph in &run.glyphs {
         finite([glyph.x, glyph.y, glyph.advance])?;
     }
+    if run.glyphs.is_empty() && !run.text.chars().all(char::is_whitespace) {
+        return Err(PdfError::InvalidDocument(
+            "glyphless text run contains non-whitespace text".into(),
+        ));
+    }
     let mut end = 0;
+    let mut ranges = Vec::new();
     for cluster in &run.clusters {
         if cluster.glyphs.start != end
             || cluster.glyphs.end < end
@@ -170,10 +176,19 @@ fn validate_text(run: &GlyphRun) -> Result<(), PdfError> {
                 "text cluster must be on UTF-8 boundaries within the source text".into(),
             ));
         }
+        if !cluster.text.is_empty() {
+            ranges.push((cluster.text.start, cluster.text.end));
+        }
     }
     if end as usize != run.glyphs.len() {
         return Err(PdfError::InvalidDocument(
             "text clusters must cover glyphs in order".into(),
+        ));
+    }
+    ranges.sort_unstable();
+    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err(PdfError::InvalidDocument(
+            "text cluster ranges overlap".into(),
         ));
     }
     validate_paint(&run.paint)?;

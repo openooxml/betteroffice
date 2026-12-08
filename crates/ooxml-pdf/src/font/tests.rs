@@ -4,8 +4,8 @@ use flate2::read::ZlibDecoder;
 
 use super::{FontSet, sfnt::Face, subset};
 use crate::{
-    Cluster, Color, Embedding, Font, FontId, Glyph, GlyphRun, Paint, PdfError, Point, Tag4,
-    TextMode, WarningKind, font_embedding,
+    Cluster, Color, Document, Embedding, Font, FontId, Glyph, GlyphRun, Op, Page, Paint, PdfError,
+    Point, Tag4, TextMode, WarningKind, WriteOptions, font_embedding, write,
 };
 
 fn repo_font(path: &str) -> Font {
@@ -447,7 +447,7 @@ fn composite_and_cjk_text_share_the_embedding_path() {
         assert_eq!(font_set.use_run(&emoji).unwrap(), [alias]);
 
         let mut pdf = pdf_with_catalog();
-        let (refs, warnings) = font_set.write(&mut pdf, &mut 1).unwrap();
+        let (refs, warnings) = font_set.write(&mut pdf, &mut 1, |_| Ok(())).unwrap();
         assert_eq!(refs.len(), 1);
         assert!(warnings.is_empty());
         let bytes = pdf.finish();
@@ -478,7 +478,7 @@ fn cff_reports_whole_embedding() {
     assert_eq!(set.use_run(&hangul).unwrap(), [468]);
     let mut pdf = pdf_with_catalog();
     let mut next = 1;
-    let (_, warnings) = set.write(&mut pdf, &mut next).unwrap();
+    let (_, warnings) = set.write(&mut pdf, &mut next, |_| Ok(())).unwrap();
     assert_eq!(next, 11);
     let kinds: Vec<_> = warnings.iter().map(|warning| &warning.kind).collect();
     assert_eq!(kinds.len(), 2);
@@ -523,7 +523,7 @@ fn name_keyed_cff_uses_glyph_ids_and_first_text() {
     }
     let mut pdf = pdf_with_catalog();
     let mut next = 1;
-    set.write(&mut pdf, &mut next).unwrap();
+    set.write(&mut pdf, &mut next, |_| Ok(())).unwrap();
     assert_eq!(next, 6);
     let bytes = pdf.finish();
     let type0 = std::str::from_utf8(pdf_object(&bytes, 1)).unwrap();
@@ -531,12 +531,45 @@ fn name_keyed_cff_uses_glyph_ids_and_first_text() {
     let descendant = std::str::from_utf8(pdf_object(&bytes, 2)).unwrap();
     assert!(descendant.contains("/Subtype /CIDFontType0"));
     assert!(!descendant.contains("/CIDToGIDMap"));
+    let file = String::from_utf8_lossy(pdf_object(&bytes, 4));
+    assert!(file.contains("/Subtype /OpenType\n"));
     assert_eq!(stream(&bytes, 4).as_slice(), font.data.as_ref());
     let unicode = String::from_utf8(stream(&bytes, 5))
         .unwrap()
         .to_ascii_uppercase();
     assert!(unicode.contains("<0001> <0061>"));
     assert!(!unicode.contains("<007A>"));
+}
+
+#[test]
+fn whole_font_program_must_fit_the_memory_budget() {
+    let mut tables = synthetic_tables(false);
+    let mut os2 = vec![0; 78];
+    os2[8..10].copy_from_slice(&0x0100u16.to_be_bytes());
+    tables.insert(*b"OS/2", os2);
+    tables.insert(*b"TEST", vec![0; 64 * 1024]);
+    let font = assemble_font(*b"\0\x01\0\0", tables);
+    let limit = 8 * 1024;
+    for font in [collection(&synthetic_font(false), &font), font] {
+        assert_eq!(font_embedding(&font), Ok(Embedding::Full));
+        let doc = Document {
+            fonts: vec![font],
+            pages: vec![Page {
+                width: 120.0,
+                height: 80.0,
+                label: None,
+                ops: vec![Op::GlyphRun(run("a", &[1]))],
+                artifacts: Vec::new(),
+            }],
+            ..Document::default()
+        };
+        let output = write(&doc, &WriteOptions::default()).unwrap();
+        assert!((output.bytes.len() as u64) < limit);
+        assert_eq!(
+            write(&doc, &WriteOptions::default().max_memory(limit)),
+            Err(PdfError::MemoryBudgetExceeded { limit })
+        );
+    }
 }
 
 #[test]
@@ -551,7 +584,7 @@ fn cff_validates_charset_and_resolves_standard_ros_strings() {
         let mut set = FontSet::new(std::slice::from_ref(&font));
         assert_eq!(set.use_run(&run("A", &[1])).unwrap(), [34]);
         let mut pdf = pdf_with_catalog();
-        set.write(&mut pdf, &mut 1).unwrap();
+        set.write(&mut pdf, &mut 1, |_| Ok(())).unwrap();
         let bytes = pdf.finish();
         let type0 = std::str::from_utf8(pdf_object(&bytes, 1)).unwrap();
         assert!(type0.contains("/Encoding /Identity-H"));
@@ -614,7 +647,7 @@ fn cid_alias_uses_last_available_code() {
 }
 
 #[test]
-fn cluster_text_accepts_rtl_and_rejects_overlaps() {
+fn cluster_text_accepts_rtl_and_empty_ranges() {
     let font = synthetic_font(false);
     let mut set = FontSet::new(std::slice::from_ref(&font));
     let mut rtl = run("abc", &[1, 2]);
@@ -632,12 +665,6 @@ fn cluster_text_accepts_rtl_and_rejects_overlaps() {
             text: 2..2,
         },
     ];
-    let mut overlapping = rtl.clone();
-    overlapping.clusters[1].text = 0..2;
-    assert!(matches!(
-        set.use_run(&overlapping),
-        Err(PdfError::InvalidDocument(_))
-    ));
     assert_eq!(set.use_run(&rtl).unwrap(), [1, 2]);
 }
 
@@ -679,7 +706,7 @@ fn subset_preserves_os2_and_post_header_and_normalizes_true() {
     let font = assemble_font(*b"true", tables);
     let data = {
         let face = Face::parse(&font, FontId(0)).unwrap();
-        let whole = subset::whole(&face).unwrap();
+        let whole = subset::whole(&face, |_| Ok(())).unwrap();
         assert_eq!(&whole[..4], b"\0\x01\0\0");
         assert_sfnt(&whole);
         subset::truetype(&face, [1]).unwrap()
@@ -754,7 +781,7 @@ fn variable_collection_font_warns_once_and_keeps_default_outlines() {
         set.use_run(&run(text, &[2])).unwrap();
     }
     let mut pdf = pdf_with_catalog();
-    let (_, warnings) = set.write(&mut pdf, &mut 1).unwrap();
+    let (_, warnings) = set.write(&mut pdf, &mut 1, |_| Ok(())).unwrap();
     let kinds: Vec<_> = warnings.into_iter().map(|warning| warning.kind).collect();
     assert_eq!(
         kinds,

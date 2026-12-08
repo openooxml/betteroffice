@@ -147,7 +147,9 @@ pub(super) fn serialize(
     pdf.pages(tree).count(kids.len() as i32).kids(kids);
     check_output(pdf.as_bytes().len())?;
     let font_start = pdf.as_bytes().len();
-    let (font_refs, font_warnings) = fonts.write(&mut pdf, &mut next)?;
+    let (font_refs, font_warnings) = fonts.write(&mut pdf, &mut next, |length| {
+        budget.check(length).map(|_| ())
+    })?;
     warnings.extend(font_warnings);
     check_output(pdf.as_bytes().len())?;
     if !font_refs.is_empty() {

@@ -13,15 +13,11 @@ use super::cff::Cff;
 fn cluster_text(run: &GlyphRun) -> Result<Vec<&str>, PdfError> {
     let invalid = || PdfError::InvalidDocument("invalid glyph run cluster range".into());
     let mut texts = Vec::with_capacity(run.glyphs.len());
-    let mut ranges = Vec::new();
     for cluster in &run.clusters {
         let text = run
             .text
             .get(cluster.text.start as usize..cluster.text.end as usize)
             .ok_or_else(invalid)?;
-        if !text.is_empty() {
-            ranges.push((cluster.text.start, cluster.text.end));
-        }
         let start = cluster.glyphs.start as usize;
         if start != texts.len() {
             return Err(invalid());
@@ -46,8 +42,7 @@ fn cluster_text(run: &GlyphRun) -> Result<Vec<&str>, PdfError> {
             text
         };
     }
-    ranges.sort_unstable();
-    if texts.len() != run.glyphs.len() || ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+    if texts.len() != run.glyphs.len() {
         return Err(invalid());
     }
     Ok(texts)
@@ -122,6 +117,10 @@ impl Cids {
         }
         self.next_alias = next;
         Ok(cids)
+    }
+
+    pub(super) fn maps_to(&self, gid: u16, cid: u16, text: &str) -> bool {
+        self.glyphs.get(&gid).and_then(|texts| texts.get(text)) == Some(&cid)
     }
 
     /// Lists the glyphs required by the font program.
