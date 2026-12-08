@@ -13,6 +13,7 @@ mod header_footer_tests;
 mod inventory;
 mod package;
 mod package_facts;
+mod page_setup;
 mod patch;
 mod pictures;
 mod read;
@@ -58,6 +59,10 @@ pub use package::{
     PreservedPackage, SheetVisibility, SourceSheetKind, worksheet_has_alternate_content,
 };
 pub use package_facts::{PackageFacts, PackageFactsView};
+pub use page_setup::{
+    PageBreak, PageMargins, PageOrder, PageOrientation, SheetPageSetup, SheetPrintRanges,
+    parse_page_setup, parse_print_ranges,
+};
 pub use patch::{keeps_source, keeps_source_conditional_formats};
 pub use pictures::sheet_pictures;
 #[doc(hidden)]

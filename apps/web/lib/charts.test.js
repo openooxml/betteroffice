@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseAgentEvals, agentEvalsSection } from "./agent-evals.ts";
@@ -13,21 +14,6 @@ const COMPLEX = parseAgentEvals(README, ["complex"]);
 const FORMATS = parseFidelity(README);
 
 const altOf = (name) => README.match(new RegExp(`<img src="https://betteroffice\\.dev/api/charts/${name}\\.svg" alt="([^"]+)" width="\\d+%">`))?.[1];
-const LARGE_CHART_URL = "https://betteroffice.dev/api/charts/benchmarks-large.svg";
-
-function expectChartPictures(readme) {
-  const pictures = readme.match(/<picture>[\s\S]*?<\/picture>/g);
-  const large = readme.match(/<!-- BEGIN GENERATED LARGE SET -->[\s\S]*?<!-- END GENERATED LARGE SET -->/)?.[0];
-  const hasLargeChart = readme.includes(LARGE_CHART_URL);
-  expect(pictures).toHaveLength(hasLargeChart ? 3 : 2);
-  if (hasLargeChart) {
-    const largePictures = pictures.filter((picture) => picture.includes(LARGE_CHART_URL));
-    expect(largePictures).toHaveLength(1);
-    expect(large).toContain(largePictures[0]);
-  }
-  expect(readme.match(/<details>\n<summary>Data<\/summary>/g)).toHaveLength(large ? 3 : 2);
-  expect(readme.match(/<\/details>/g)).toHaveLength(large ? 3 : 2);
-}
 
 const SVGS = () => {
   const out = [];
@@ -56,17 +42,11 @@ describe("README chart embeds", () => {
       expect(alt).not.toMatch(/[–—]/);
       expect(README).toContain(`<img src="https://betteroffice.dev/api/charts/${name}.svg" alt="${alt}" width="100%">`);
     }
-    expectChartPictures(README);
+    expect(README.match(/<picture>[\s\S]*?<\/picture>/g)).toHaveLength(2);
+    expect(README.match(/<details>\n<summary>Data<\/summary>/g)).toHaveLength(2);
+    expect(README.match(/<\/details>/g)).toHaveLength(2);
     expect(README).not.toContain("perf.svg");
     expect(README).not.toMatch(/<p align="center">\s*<picture>/);
-  });
-
-  test("accepts the optional third picture inside the generated large set block", () => {
-    const publicReadme = README.replace(/<!-- BEGIN GENERATED LARGE SET -->[\s\S]*?<!-- END GENERATED LARGE SET -->/, "");
-    const picture = `<picture><img src="${LARGE_CHART_URL}"></picture>`;
-    const block = `<!-- BEGIN GENERATED LARGE SET -->\n${picture}\n<details>\n<summary>Data</summary>\n</details>\n<!-- END GENERATED LARGE SET -->`;
-    expectChartPictures(`${publicReadme}\n${block}`);
-    expect(() => expectChartPictures(`${publicReadme}\n${block.replace(picture, "")}\n${picture}`)).toThrow();
   });
 
   test("alt text carries the numbers of the tables next to it", () => {
@@ -76,7 +56,51 @@ describe("README chart embeds", () => {
 });
 
 describe("chart SVGs", () => {
+  /** @type {import("./fidelity.ts").FidelityFormat[]} */
+  const PIN_FORMATS = [
+    {
+      format: "docx",
+      commit: "abcd1234",
+      commitUrl: "https://example.test/commit/abcd1234",
+      libreoffice: "25.8",
+      rows: [
+        { label: "SSIM", ours: "0.9", theirs: "0.8" },
+        { label: "Exact page counts", ours: "8/10", theirs: "—" },
+        { label: "Render time (avg)", ours: "64 ms", theirs: "405 ms" },
+      ],
+    },
+    {
+      format: "xlsx",
+      commit: "abcd1234",
+      commitUrl: "https://example.test/commit/abcd1234",
+      libreoffice: "25.8",
+      rows: [{ label: "Recalc accuracy (public set)", ours: "99%", theirs: "97%" }],
+    },
+  ];
+  const BENCHMARKS_MAIN_SHA256 = {
+    light: "43007d776931a67bcd6be652277a79eafa697a8e58bc379887b7ea80c3af3d44",
+    dark: "2b75a1a5238702e4e0b812d8ec6e4ea71c3f96c38044761c62c2da36140421de",
+    lightCaption: "190959d5067f90043ddbceaeacf6c10ab3dfbf362aa067a43a39d5522e7f2a7f",
+    darkCaption: "32cb4ebcbc9281197423e24d8bec83c0e1e3fb2f47e254b1b7a9bafd7b779619",
+  };
   const evals = (theme) => evalsChartSvg(BASIC, COMPLEX, theme, MODEL);
+  const headingsAndRows = (svg) => [...svg.matchAll(/font-size="13" font-weight="600"[^>]*>([^<]+)<\/text>|<g data-row="([^"]+)"/g)]
+    .map(([, heading, key]) => heading ?? key);
+  const evalValues = (svg, key) => {
+    const [, pair] = svg.match(new RegExp(`<g data-row="${key}">(.*?)</g>`));
+    return [...pair.matchAll(/text-anchor="end"[^>]*>([^<]+)<\/text>/g)].map(([, value]) => value);
+  };
+
+  test("the benchmarks SVG matches main byte for byte", () => {
+    const caption = { text: "Large set", link: { label: "Details", href: "https://example.test/a?b&c" } };
+    const sha256 = (svg) => createHash("sha256").update(svg.replace(/<defs>[\s\S]*?<\/defs>/, "")).digest("hex");
+    expect({
+      light: sha256(benchmarksChartSvg(PIN_FORMATS, "light")),
+      dark: sha256(benchmarksChartSvg(PIN_FORMATS, "dark")),
+      lightCaption: sha256(benchmarksChartSvg(PIN_FORMATS, "light", caption)),
+      darkCaption: sha256(benchmarksChartSvg(PIN_FORMATS, "dark", caption)),
+    }).toEqual(BENCHMARKS_MAIN_SHA256);
+  });
 
   test("the public benchmarks SVG omits an unspecified caption", () => {
     for (const theme of ["light", "dark"]) {
@@ -113,39 +137,137 @@ describe("chart SVGs", () => {
     }
   });
 
-  test("the evals chart names the model and has a Total group next to every format", () => {
+  test("evals show the model and put all formats first, with Basic before Complex in each section", () => {
     const svg = evals("light");
-    expect(svg).toContain("Agent edits with gpt-6-luna: pass rate by format");
-    for (const label of ["DOCX", "XLSX", "PPTX", "Total"]) expect(svg).toContain(`>${label}<`);
-    const total = (key) => BASIC.rows.reduce((t, r) => [t[0] + Number(r[key].split("/")[0]), t[1] + Number(r[key].split("/")[1])], [0, 0]);
-    const [pass, runs] = total("ours");
-    expect(svg).toContain(`>${Math.round((100 * pass) / runs)}%<`);
-    for (const text of ["79%", "98%", "96%", "45%", "94%", "58%"]) expect(svg).toContain(`>${text}<`);
-    expect(evalsChartSvg(BASIC, COMPLEX, "light")).toContain("Agent edits: pass rate by format");
+    expect(svg).toContain(">Agent edits with gpt-6-luna</text>");
+    expect(headingsAndRows(svg)).toEqual([
+      "ALL FORMATS", "all:basic", "all:complex",
+      "DOCX", "docx:basic", "docx:complex",
+      "PPTX", "pptx:basic", "pptx:complex",
+      "XLSX", "xlsx:basic", "xlsx:complex",
+    ]);
+    expect(evalValues(svg, "all:basic")).toEqual(["262/288", "176/288"]);
+    expect(evalValues(svg, "all:complex")).toEqual(["81/99", "36/99"]);
+    for (const [tier, data] of [["basic", BASIC], ["complex", COMPLEX]]) {
+      for (const { format, ours, theirs } of data.rows) {
+        expect(evalValues(svg, `${format}:${tier}`)).toEqual([ours, theirs]);
+      }
+    }
+    expect(evalsChartSvg(BASIC, COMPLEX, "light")).toContain(">Agent edits</text>");
   });
 
-  test("the evals legend is one row and the footnote one line", () => {
+  test("the evals legend has two swatches with BetterOffice first and the footnote fits on one line", () => {
     const svg = evals("light");
-    const swatches = [...svg.matchAll(/<rect x="[\d.]+" y="(\d+)" width="11" height="11"/g)].map((m) => m[1]);
-    expect(swatches).toHaveLength(4);
-    expect(new Set(swatches)).toEqual(new Set(["24"]));
+    expect(svg.match(/<rect [^>]*width="11" height="11"/g)).toHaveLength(2);
+    const legend = [...svg.matchAll(/<rect x="[\d.]+" y="22" width="11" height="11" fill="([^"]+)"\/><text [^>]+>([^<]+)<\/text>/g)]
+      .map(([, fill, label]) => [fill, label]);
+    expect(legend).toEqual([["#047857", "BetterOffice MCP"], ["#6b6b6b", "Generic file tools"]]);
     const height = Number(svg.match(/viewBox="0 0 560 (\d+)"/)[1]);
-    expect(svg).toContain(`<text x="0" y="${height - 6}" font-size="11" fill="#6b6b6b">Basic: single edits. Complex: multi-step tasks. Pass: right edit, no other change.</text>`);
+    expect(svg).toContain(`<text x="0" y="${height - 6}" font-size="11" fill="#6b6b6b">Pass: right edit, nothing else changed. Basic: single edits.</text>`);
     expect(svg.match(/<text x="0" y="\d+" font-size="11" fill="#6b6b6b">[A-Z]/g)).toHaveLength(1);
   });
 
-  test("basic bars are translucent with a full-colour outline, complex bars solid", () => {
+  test("evals and benchmarks start bars at x = 190 and right-align values at x = 560", () => {
+    for (const [name, svg] of SVGS()) {
+      const groups = [...svg.matchAll(/<g data-row="[^"]+">(.*?)<\/g>/g)];
+      expect(groups.length).toBeGreaterThan(0);
+      if (name === "evals") expect(groups).toHaveLength(8);
+      for (const [, pair] of groups) {
+        const bars = [...pair.matchAll(/<rect x="([\d.]+)"/g)].map(([, x]) => x);
+        expect(bars).toEqual(["190", "190", "190", "190"]);
+        const values = [...pair.matchAll(/<text x="([\d.]+)" y="[\d.]+" font-size="10\.5"([^>]*)>/g)];
+        expect(values).toHaveLength(2);
+        for (const [, x, attrs] of values) {
+          expect(x).toBe("560");
+          expect(attrs).toContain('text-anchor="end"');
+        }
+      }
+    }
+  });
+
+  test("evals tier labels fit inside the label column in a wide fallback font", () => {
     const svg = evals("light");
-    expect(svg).toContain('fill-opacity="0.2"');
-    expect(svg).toMatch(/fill="#047857" fill-opacity="1"/);
-    expect(svg).toMatch(/fill-opacity="0.2" stroke="#047857"/);
+    const labels = [...svg.matchAll(/<g data-row="[^"]+"><text x="([\d.]+)" y="[\d.]+" font-size="([\d.]+)"[^>]*>([^<]+)<tspan dx="([\d.]+)" fill="#6b6b6b" font-size="10">([^<]+)<\/tspan><\/text>/g)];
+    expect(labels).toHaveLength(8);
+    expect(new Set(labels.map(([, , , tier, , qualifier]) => `${tier} ${qualifier}`))).toEqual(new Set([
+      "Basic · single edits", "Complex · multi-step tasks",
+    ]));
+    const ends = labels.map(([, x, size, tier, gap, qualifier]) => Number(x) + Number(gap) + (tier + qualifier).length * Number(size) * 0.62);
+    expect(Math.max(...ends)).toBeLessThan(190);
+  });
+
+  test("the DOCX heading precedes Complex when Basic has no DOCX row", () => {
+    const basic = { ...BASIC, rows: BASIC.rows.filter(({ format }) => format !== "docx") };
+    expect(headingsAndRows(evalsChartSvg(basic, COMPLEX, "light"))).toEqual([
+      "ALL FORMATS", "all:basic", "all:complex",
+      "DOCX", "docx:complex",
+      "PPTX", "pptx:basic", "pptx:complex",
+      "XLSX", "xlsx:basic", "xlsx:complex",
+    ]);
+  });
+
+  test("valid counts contribute to totals independently of malformed counts on the other side", () => {
+    const rows = [
+      { format: "docx", ours: "—/3", theirs: "1/3" },
+      { format: "vsdx", ours: "2/3", theirs: "1/0" },
+      { format: "pptx", ours: "2/3/4", theirs: "1/3" },
+      { format: "odt", ours: "/3", theirs: "1/3" },
+      { format: "csv", ours: "2/3", theirs: "Infinity/3" },
+    ];
+    const basic = { ...BASIC, rows };
+    const svg = evalsChartSvg(basic, null, "light");
+    expect(headingsAndRows(svg)).toEqual(["ALL FORMATS", "all:basic"]);
+    expect(evalValues(svg, "all:basic")).toEqual(["4/6", "3/9"]);
+    expect(evalsHeadline(basic, null)).toContain("67% with BetterOffice MCP vs 33% with generic file tools");
+  });
+
+  test("zero runs on one side preserve the other side's counts in All Formats", () => {
+    const basic = { ...BASIC, rows: [
+      { format: "docx", ours: "2/4", theirs: "2/4" },
+      { format: "xlsx", ours: "0/0", theirs: "0/4" },
+    ] };
+    expect(evalsHeadline(basic, null)).toContain("25% with generic file tools");
+    expect(evalValues(evalsChartSvg(basic, null, "light"), "all:basic")).toEqual(["2/4", "2/8"]);
+  });
+
+  test("invalid numeric counts produce safe bar widths and stay out of value labels", () => {
+    const basic = { ...BASIC, rows: [
+      { format: "docx", ours: "1e308/0.1", theirs: "1/4" },
+      { format: "pptx", ours: "-1/3", theirs: "1/4" },
+      { format: "odt", ours: "1.5/3", theirs: "1/4" },
+      { format: "csv", ours: "4/3", theirs: "1/4" },
+      { format: "xlsx", ours: "2/4", theirs: "2/4" },
+    ] };
+    const svg = evalsChartSvg(basic, null, "light");
+    expect(svg).not.toMatch(/Infinity|NaN|width="-/);
+    const values = [...svg.matchAll(/text-anchor="end"[^>]*>([^<]+)<\/text>/g)].map(([, value]) => value);
+    expect(values).toEqual(["2/4", "6/20", "2/4", "2/4"]);
+  });
+
+  test("other formats have sections in first-seen order and count toward All Formats", () => {
+    const vsdx = { format: "vsdx", ours: "2/3", theirs: "1/3" };
+    const odt = { format: "odt", ours: "1/3", theirs: "0/3" };
+    const csv = { ...odt, format: "csv" };
+    const basic = { ...BASIC, rows: [vsdx, odt, ...BASIC.rows] };
+    const complex = { ...COMPLEX, rows: [csv, vsdx, ...COMPLEX.rows] };
+    const svg = evalsChartSvg(basic, complex, "light");
+    expect(headingsAndRows(svg)).toEqual([
+      "ALL FORMATS", "all:basic", "all:complex",
+      "DOCX", "docx:basic", "docx:complex",
+      "PPTX", "pptx:basic", "pptx:complex",
+      "XLSX", "xlsx:basic", "xlsx:complex",
+      "VSDX", "vsdx:basic", "vsdx:complex",
+      "ODT", "odt:basic",
+      "CSV", "csv:complex",
+    ]);
+    expect(evalValues(svg, "all:basic")).toEqual(["265/294", "177/294"]);
+    expect(evalValues(svg, "all:complex")).toEqual(["84/105", "37/105"]);
   });
 
   const TABLE_ONLY = /^(scored\/total|parse success)$/i;
 
   test("every quality and timing row of the README tables has a bar pair, with both values; only scored/total and parse success stay in the tables", () => {
     const bench = benchmarksChartSvg(FORMATS, "light");
-    let seen = 0;
     for (const format of FORMATS) {
       for (const row of format.rows) {
         const marker = `data-row="${format.format}:${row.label}"`;
@@ -159,11 +281,11 @@ describe("chart SVGs", () => {
         expect(group).toContain(`>${row.theirs}<`);
         expect(group.match(/<rect /g)).toHaveLength(4);
         expect(group.match(/fill-opacity="0\.065"/g)).toHaveLength(2);
-        seen += 1;
       }
       expect(bench).toContain(`>${format.format.toUpperCase()}<`);
     }
-    expect(seen).toBe(9);
+    const chartRows = FORMATS.flatMap(({ rows }) => rows.filter(({ label }) => !TABLE_ONLY.test(label)));
+    expect(bench.match(/<g data-row="/g)).toHaveLength(chartRows.length);
   });
 
   test("within a format the quality rows come before the timing rows", () => {
@@ -172,7 +294,13 @@ describe("chart SVGs", () => {
       const at = (label) => bench.indexOf(`data-row="${format.format}:${label}"`);
       const time = format.rows.filter((row) => /time/i.test(row.label)).map((row) => at(row.label));
       const quality = format.rows.filter((row) => !/time/i.test(row.label) && !TABLE_ONLY.test(row.label)).map((row) => at(row.label));
-      expect(Math.max(...quality)).toBeLessThan(Math.min(...time));
+      expect(quality.length).toBeGreaterThan(0);
+      expect(quality.every((index) => index >= 0)).toBe(true);
+      if (time.length > 0) {
+        expect(Math.max(...quality)).toBeLessThan(Math.min(...time));
+      } else {
+        expect(bench).not.toMatch(new RegExp(`data-row="${format.format}:[^"]*time`, "i"));
+      }
     }
   });
 
@@ -184,21 +312,58 @@ describe("chart SVGs", () => {
     }
   });
 
-  test("lower-is-better rows are marked and sized against the larger value", () => {
-    const rows = tableRows(FORMATS);
+  const recalcReadme = (accuracy, time) => README
+    .replace(/^<tr><td>Recalc time .*<\/tr>\n/gm, "")
+    .replace(/<tr><td>Recalc accuracy.*?<\/td>(.*<\/tr>)/,
+      `<tr><td>${accuracy}</td>$1\n<tr><td>${time}</td><td align="right">64 ms</td><td align="right">405 ms</td></tr>`);
+  const unqualifiedReadme = recalcReadme("Recalc accuracy", "Recalc time (avg)");
+  const qualifiedReadme = recalcReadme("Recalc accuracy (public set)", "Recalc time (avg, public set)");
+
+  test("linked recalc commits become plain markers and keep the same SVG bars", () => {
+    const link = `<a href="https://github.com/openooxml/betteroffice/commit/${"abcd1234".repeat(5)}">abcd1234</a>`;
+    const formats = parseFidelity(recalcReadme(`Recalc accuracy (at ${link})`, `Recalc time (avg) (at ${link})`));
+    const xlsx = formats.find(({ format }) => format === "xlsx");
+    expect(xlsx.rows.filter(({ label }) => label.startsWith("Recalc")).map(({ label }) => label)).toEqual([
+      "Recalc accuracy (at abcd1234)", "Recalc time (avg) (at abcd1234)",
+    ]);
+    expect(benchmarksHeadline(formats)).toContain("XLSX Recalc accuracy (at abcd1234)");
+    expect(benchmarksHeadline(formats)).toContain("XLSX Recalc time (avg) (at abcd1234) 64 ms vs 405 ms");
+    const svg = benchmarksChartSvg(formats, "light");
+    expect(svg).toMatch(/>Recalc accuracy <tspan [^>]+>· at abcd1234<\/tspan><\/text>/);
+    expect(svg).toMatch(/>Recalc time <tspan [^>]+>↓<\/tspan> <tspan [^>]+>· at abcd1234<\/tspan><\/text>/);
+    expect(svg.match(/<rect [^>]+>/g)).toEqual(benchmarksChartSvg(parseFidelity(unqualifiedReadme), "light").match(/<rect [^>]+>/g));
+  });
+
+  test.each([
+    ["README", FORMATS],
+    ["public set recalc rows", parseFidelity(qualifiedReadme)],
+    ["unqualified recalc rows", parseFidelity(unqualifiedReadme)],
+  ])("lower-is-better rows are marked and sized against the larger value (%s)", (_, formats) => {
+    const rows = tableRows(formats);
     const error = rows.find((row) => row.label === "Absolute page error");
     expect(error.better).toBe("lower");
-    expect(error.ours.share).toBe(0);
+    expect(error.ours.share).toBeCloseTo(457 / 1030, 4);
     expect(error.theirs.share).toBe(1);
-    const bench = benchmarksChartSvg(FORMATS, "light");
-    for (const label of ["Absolute page error", "Render time", "Recalc time"]) expect(bench).toContain(`>${label} <tspan fill="#6b6b6b">↓</tspan></text>`);
-    expect(bench.match(/>↓<\/tspan>/g)).toHaveLength(tableRows(FORMATS).filter((row) => row.better === "lower").length);
-    expect(bench).not.toMatch(/>(SSIM|Exact page counts|Recalc accuracy) <tspan/);
+    const bench = benchmarksChartSvg(formats, "light");
+    const xlsxRows = formats.find(({ format }) => format === "xlsx").rows;
+    const marker = (metric) => {
+      const qualifier = xlsxRows.find(({ label }) => label.startsWith(metric))?.label.match(/public set|at [0-9a-f]{8}/)?.[0];
+      return qualifier ? ` <tspan fill="#6b6b6b" font-size="10">· ${qualifier}</tspan>` : "";
+    };
+    for (const label of ["Absolute page error", "Render time"]) expect(bench).toContain(`>${label} <tspan fill="#6b6b6b">↓</tspan></text>`);
+    if (xlsxRows.some(({ label }) => label.startsWith("Recalc time"))) {
+      expect(bench).toContain(`>Recalc time <tspan fill="#6b6b6b">↓</tspan>${marker("Recalc time")}</text>`);
+    } else {
+      expect(bench).not.toContain(">Recalc time");
+    }
+    expect(bench.match(/>↓<\/tspan>/g)).toHaveLength(tableRows(formats).filter((row) => row.better === "lower").length);
+    expect(bench).not.toMatch(/>(SSIM|Exact page counts|Recalc accuracy) <tspan [^>]+>↓/);
+    expect(bench).toContain(`>Recalc accuracy${marker("Recalc accuracy")}</text>`);
     expect(bench.match(/>↓ lower is better<\/text>/g)).toHaveLength(1);
     expect(bench).not.toContain("italic");
     expect(bench).not.toContain("(lower)");
     expect(bench).not.toContain("marks rows");
-    expect(rows.find((row) => row.label === "SSIM").ours.share).toBeCloseTo(0.8519, 4);
+    expect(rows.find((row) => row.label === "SSIM").ours.share).toBeCloseTo(0.8239, 4);
     expect(rows.find((row) => row.label === "Render time (avg)").theirs.share).toBe(1);
   });
 
@@ -248,6 +413,18 @@ describe("chart SVGs", () => {
     expect(reversed.theirs.share).toBe(0.8);
   });
 
+  test("light and dark evals render identical SVGs apart from the palette", () => {
+    const light = evals("light");
+    const dark = evals("dark");
+    expect(dark).not.toBe(light);
+    const lightColors = {
+      "#f2f2f0": "#0b0b0b", "#8c8c8c": "#6b6b6b", "#262626": "#e4e4e4", "#34d399": "#047857", "#ffffff": "#000000",
+    };
+    expect(dark
+      .replace(/(fill|stroke)="(#[\da-f]{6})"/g, (match, attr, color) => lightColors[color] ? `${attr}="${lightColors[color]}"` : match)
+      .replaceAll('fill-opacity="0.07"', 'fill-opacity="0.065"')).toBe(light);
+  });
+
   test("the theme changes the palette and anything unknown is light", () => {
     expect(evals("dark")).toContain("#34d399");
     expect(evals("dark")).not.toContain("#047857");
@@ -268,7 +445,7 @@ describe("chart SVGs", () => {
     expect(bench("dark")).toContain('fill="#8c8c8c"');
     expect(bench("dark")).toContain('fill="#ffffff" fill-opacity="0.07"');
     expect(evals("dark")).toContain('fill="#8c8c8c"');
-    expect(evals("light")).toMatch(/fill="#6b6b6b" fill-opacity="0.2" stroke="#6b6b6b"/);
+    expect(evals("light")).toContain('fill="#6b6b6b"');
     expect(themeOf("dark")).toBe("dark");
     expect(themeOf("sepia")).toBe("light");
     expect(themeOf(null)).toBe("light");

@@ -5519,6 +5519,54 @@ fn display_lists_degrade_excessive_cell_spans() {
 
 #[cfg(feature = "raster")]
 #[test]
+fn range_png_rejects_stored_row_heights_over_the_dimension_limit() {
+    use std::fmt::Write as _;
+
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Data"));
+    model.styles.fonts.push(xlsx_model::Font {
+        name: Some("Calibri".into()),
+        size_pt: Some(11.0),
+        ..Default::default()
+    });
+    model.styles.cell_xfs.push(xlsx_model::Xf {
+        font: Some(0),
+        ..Default::default()
+    });
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    let mut xml = String::from(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetFormatPr defaultRowHeight="20"/><sheetData>"#,
+    );
+    for row in 1..=800 {
+        write!(
+            xml,
+            r#"<row r="{row}" ht="20"><c r="A{row}"><v>1</v></c></row>"#
+        )
+        .unwrap();
+    }
+    xml.push_str("</sheetData></worksheet>");
+    set_test_part(&mut parts, "xl/worksheets/sheet1.xml", xml.into_bytes());
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    let workbook = Workbook::open(&bytes).unwrap();
+
+    let error = workbook
+        .render_png(
+            betteroffice_xlsx::PngTarget::Range {
+                sheet: SheetId(0),
+                range: CellRange::parse_a1("A1:A800").unwrap(),
+            },
+            &RenderOptions::default(),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        Error::RenderTooLarge { height, max, .. } if height > max && max == 16_384
+    ));
+}
+
+#[cfg(feature = "raster")]
+#[test]
 fn raster_rejects_excessive_total_pixel_area() {
     let workbook = Workbook::open(&sample_xlsx()).unwrap();
     let error = workbook

@@ -242,6 +242,27 @@ mod tests {
     }
 
     #[test]
+    fn a_two_cell_picture_anchor_follows_stored_heights_under_a_declared_default() {
+        let mut sheet = sized_sheet();
+        sheet.format.default_row_height_pt = Some(15.0);
+        let anchor = ChartAnchor::TwoCell {
+            from: cell(1, 0, 1, 9_525),
+            to: cell(3, 0, 3, 19_050),
+            edit_as: AnchorEditAs::TwoCell,
+        };
+        let commands = frame(
+            sheet,
+            &[picture("xl/media/image1.png", 0, anchor)],
+            view(0.0, 0.0),
+        );
+        let images = image_rects(&commands);
+        assert_eq!(images.len(), 1);
+        let rect = images[0].1;
+        assert_eq!(rect.y, 40.0 + 1.0);
+        assert_eq!(rect.y + rect.h, 40.0 + 60.0 + 20.0 + 2.0);
+    }
+
+    #[test]
     fn a_one_cell_anchor_takes_its_size_from_ext() {
         let commands = frame(
             sized_sheet(),

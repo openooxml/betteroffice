@@ -552,6 +552,26 @@ describe('peerless worker XLSX commands', () => {
 });
 
 describe('worker XLSX commands', () => {
+  test('keeps workbook commands unsupported in the legacy worker binding', async () => {
+    const { store, peer, edits, rawMutation } = harness();
+    const sheets = ['First', 'Second'].map((name) => ({ name, visibility: 'visible', editable: true }));
+    peer.readCells.mockReturnValue({ ok: true, sheets });
+    for (const [id, args] of [
+      ['insertRows', { position: 'above' }], ['deleteRows', null],
+      ['insertColumns', { position: 'left' }], ['deleteColumns', null],
+      ['insertSheet', null], ['deleteSheet', null],
+      ['renameSheet', { name: 'Renamed' }], ['moveSheet', { direction: 'right' }],
+      ['cut', null], ['copy', null], ['paste', null], ['pastePlainText', null], ['clearContents', null],
+    ] as const) {
+      const state = store.getState(id, args);
+      expect(state).toMatchObject({ enabled: false, disabledReason: { code: 'unsupported-command' } });
+      expect(await store.execute(id, args)).toEqual({ ok: false, failure: expect.objectContaining({ code: 'unsupported-command' }) });
+    }
+    expect(peer.readCells).not.toHaveBeenCalled();
+    expect(edits.applyOps).not.toHaveBeenCalled();
+    expect(rawMutation).not.toHaveBeenCalled();
+  });
+
   test('reads formatting, merged ranges and history from the peer and writes styles through the facade', async () => {
     const { store, peer, edits, rawMutation } = harness();
     expect(store.getState('bold').active).toBe(false);

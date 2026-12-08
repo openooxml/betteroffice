@@ -777,6 +777,39 @@ export type XlsxEditOperation = {
     target: XlsxRangeTarget;
     patch: RangeStylePatch;
 } | {
+    op: 'setColumnWidth';
+    target: XlsxRangeTarget;
+    width: number | null;
+} | {
+    op: 'setRowHeight';
+    target: XlsxRangeTarget;
+    height: number | null;
+} | {
+    op: 'setColumnsHidden';
+    target: XlsxRangeTarget;
+    hidden: boolean;
+} | {
+    op: 'setRowsHidden';
+    target: XlsxRangeTarget;
+    hidden: boolean;
+} | {
+    /** Uses the target's sheet; the range does not position the pane. */
+    op: 'setFreezePanes';
+    target: XlsxRangeTarget;
+    rows: number;
+    columns: number;
+} | {
+    op: 'mergeCells';
+    target: XlsxRangeTarget;
+    across?: boolean;
+} | {
+    op: 'unmergeCells';
+    target: XlsxRangeTarget;
+} | {
+    op: 'setAutoFilter';
+    target: XlsxRangeTarget;
+    enabled: boolean;
+} | {
     /**
      * Literal replacement in each cell's entered text inside `target`, case-insensitive
      * unless `matchCase`; the result is entered as if typed, as `setCellInputs` does.
@@ -3156,14 +3189,12 @@ export declare function copyDecodedFace(face: {
 
 // ---- shared/office-session/fontPreflight.d.ts ----
 export type PreflightWasmInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
-/** @experimental */
 export interface FontPreflightFace {
     family: string;
     bold: boolean;
     italic: boolean;
     scripts: string[];
 }
-/** @experimental */
 export interface FontPreflight {
     faces: FontPreflightFace[];
     /** False when some font rules could not be resolved. */
@@ -4755,9 +4786,9 @@ export declare const preflightWasmState: {
     memory(): WebAssembly.Memory | undefined;
     preload(input?: PreflightWasmInput): Promise<void>;
 };
-/** @experimental Load the font preflight wasm on demand. Idempotent. */
+/** Load the font preflight wasm on demand. Idempotent. */
 export declare function preloadPreflightWasm(input?: PreflightWasmInput): Promise<void>;
-/** @experimental Font faces for the active sheet's A1:T50 region, without opening the engine. */
+/** Font faces for the active sheet's A1:T50 region, without opening the engine. */
 export declare function fontPreflight(bytes: Uint8Array): Promise<FontPreflight>;
 
 // ---- workerSession.d.ts ----

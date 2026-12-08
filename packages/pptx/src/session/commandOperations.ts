@@ -5,6 +5,12 @@ import { presentationMetadata, type PresentationHandle } from '../wasm/loader';
 import type { PresentationCommandMutation } from './commandProtocol';
 import { findTopLevelShape } from './commandShapes';
 
+function normalizeShapeColor(color: unknown): string | undefined {
+  if (typeof color !== 'string') return;
+  const hex = color.startsWith('#') ? color.slice(1) : color;
+  if (hex.length === 6 && /^[0-9a-f]{6}$/i.test(hex)) return `#${hex.toUpperCase()}`;
+}
+
 export function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => unknown) | null {
   if (!mutation || !Array.isArray(mutation.args) || mutation.args.length > (mutation.method === 'insertTableColumn' ? 6 : 5)) return null;
   const { method, args } = mutation;
@@ -45,7 +51,7 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
     const comment = snapshot.comments?.find((comment) => comment.id === args[0]);
     if (!comment) return null;
     switch (method) {
-      case 'replyToComment': return snapshot.commentFlavor === 'modern' && !comment.parentId && commentDraft(args[1]) ? () => handle.replyToComment(comment.id, args[1]) : null;
+      case 'replyToComment': return !comment.parentId && commentDraft(args[1]) ? () => handle.replyToComment(comment.id, args[1]) : null;
       case 'setCommentStatus': return snapshot.commentFlavor === 'modern' && typeof args[1] === 'boolean' ? () => handle.setCommentStatus(comment.id, args[1]) : null;
       case 'setCommentPosition': return !comment.parentId && position(args[1]) ? () => handle.setCommentPosition(comment.id, args[1]) : null;
       case 'removeComment': return () => handle.removeComment(comment.id);
@@ -186,11 +192,13 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
   }
   if (method === 'acceptProposal' || method === 'rejectProposal') {
     const proposal = handle.listProposals().find((proposal) => proposal.id === args[0]);
+    if (method === 'rejectProposal') return typeof args[0] === 'string' ? () => (proposal ? handle.rejectProposal(proposal.id) : false) : null;
     if (!proposal) return null;
-    if (method === 'rejectProposal') return () => handle.rejectProposal(proposal.id);
-    if (args[1]?.force !== undefined && typeof args[1].force !== 'boolean' || proposal.staleTargets.length && !args[1]?.force) return null;
-    try { handle.previewProposal(proposal.id); }
-    catch { return null; }
+    if (args[1]?.force !== undefined && typeof args[1].force !== 'boolean') return null;
+    if (!proposal.staleTargets.length || args[1]?.force) {
+      try { handle.previewProposal(proposal.id); }
+      catch { return null; }
+    }
     return () => handle.acceptProposal(proposal.id, args[1]);
   }
   if (method === 'insertSlide') {
@@ -221,7 +229,8 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
   if (method === 'setSlideNotes') return text(args[1]) ? () => handle.setSlideNotes(slide.id, args[1]) : null;
   if (method === 'addComment') {
     const draft = args[1];
-    return commentDraft(draft) && (draft.xEmu === undefined && draft.yEmu === undefined || position(draft))
+    return commentDraft(draft) && (draft.xEmu === undefined || Number.isSafeInteger(draft.xEmu)) &&
+      (draft.yEmu === undefined || Number.isSafeInteger(draft.yEmu))
       ? () => handle.addComment(slide.id, draft) : null;
   }
   if (method === 'deleteSlide') return () => handle.deleteSlide(slide.id);
@@ -238,11 +247,12 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
   if (!shape || shape.id !== args[1]) return null;
   switch (method) {
     case 'setShapeFill': {
-      const color = args[2];
-      return shape.kind === 'shape' && (color === null || /^#[0-9a-f]{6}$/i.test(color)) ? () => handle.setShapeFill(slide.id, shape.id, color) : null;
+      const color = args[2] === null ? null : normalizeShapeColor(args[2]);
+      return shape.kind === 'shape' && color !== undefined ? () => handle.setShapeFill(slide.id, shape.id, color) : null;
     }
     case 'setShapeStroke': {
       const stroke = args[2];
+      const color = normalizeShapeColor(stroke?.color);
       const dashes = ['solid', 'dot', 'dash', 'lgDash', 'dashDot', 'lgDashDot', 'lgDashDotDot', 'sysDash', 'sysDot', 'sysDashDot', 'sysDashDotDot'];
       const lineEnds = ['none', 'triangle', 'stealth', 'diamond', 'oval', 'arrow'];
       const lineEndSizes = ['sm', 'med', 'lg'];
@@ -255,11 +265,11 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
       );
       return shape.kind === 'shape' && stroke && typeof stroke === 'object' && !Array.isArray(stroke) &&
         Object.keys(stroke).every((key) => ['color', 'widthPt', 'dash', 'headEnd', 'tailEnd'].includes(key)) &&
-        (stroke.color === undefined || typeof stroke.color === 'string' && /^#[0-9a-f]{6}$/i.test(stroke.color)) &&
+        (stroke.color === undefined || color !== undefined) &&
         (stroke.widthPt === undefined || Number.isFinite(stroke.widthPt) && stroke.widthPt >= 0 && stroke.widthPt <= 1584) &&
         (stroke.dash === undefined || typeof stroke.dash === 'string' && dashes.includes(stroke.dash)) &&
         validLineEnd(stroke.headEnd) && validLineEnd(stroke.tailEnd)
-        ? () => handle.setShapeStroke(slide.id, shape.id, stroke) : null;
+        ? () => handle.setShapeStroke(slide.id, shape.id, color === undefined ? stroke : { ...stroke, color }) : null;
     }
     case 'setShapeAdjust': {
       const adjustments = args[2];

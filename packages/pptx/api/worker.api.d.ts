@@ -782,6 +782,11 @@ export declare function navigateGeometry(index: NavigationIndex & {
 }, selection: PresentationCommandSelected | null, motion: PresentationCommandMotion, extend: boolean, text?: string): PresentationCommandSelection | null;
 export {};
 
+// ---- session/commandOperations.d.ts ----
+import { type PresentationHandle } from '../wasm/loader';
+import type { PresentationCommandMutation } from './commandProtocol';
+export declare function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => unknown) | null;
+
 // ---- session/commandProtocol.d.ts ----
 import type { FontDecoderMethods } from '../../../../shared/office-session/fontDecoder';
 import type { FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
@@ -795,7 +800,9 @@ import type { DeckSnapshot, ParagraphAlignment, ShapeRect, ShapeDraft, PresetSha
 import type { PresentationSessionOpenOptions, PresentationSlideLayoutSummary, PresentationSlideSummary, PresentationWireFrame } from './methods';
 import type { SlicedFontRead } from './commandSlicedFonts';
 import type { DefaultFontFace } from '../../../../shared/pptxDefaultFonts';
-export type PresentationCommandAccessMethods = Pick<PresentationHandle, 'snapshot' | 'story' | 'findText' | 'validateEdits' | 'exportStructured' | 'exportMarkdown' | 'searchText' | 'listProposals' | 'comments' | 'previewProposal' | 'layoutProposalSlide' | 'layoutProposalDiffSlide' | 'layoutProposalDiffSlideById' | 'proposalSlideStrip' | 'layoutSlide' | 'encodeStateVector' | 'encodeStateAsUpdate'>;
+/** @internal */
+export declare const PRESENTATION_COMMAND_ACCESS_METHODS: readonly ["snapshot", "story", "findText", "validateEdits", "exportStructured", "exportMarkdown", "searchText", "listProposals", "comments", "previewProposal", "layoutProposalSlide", "layoutProposalDiffSlide", "layoutProposalDiffSlideById", "proposalSlideStrip", "layoutSlide", "encodeStateVector", "encodeStateAsUpdate", "isProposalsAvailable", "anchorCaret", "resolveCaretAnchor", "mediaBytes", "readCommandContent", "layouts", "metafileSvg"];
+export type PresentationCommandAccessMethods = Pick<PresentationHandle, (typeof PRESENTATION_COMMAND_ACCESS_METHODS)[number]>;
 export type PresentationCommandAccessMethod = keyof PresentationCommandAccessMethods;
 export type PresentationCommandAccessResult = ReturnType<PresentationCommandAccessMethods[PresentationCommandAccessMethod]>;
 export type PresentationCommandMutationMethods = Pick<PresentationHandle, 'insertTableRow' | 'deleteTableRow' | 'insertTableColumn' | 'deleteTableColumn' | 'setShapeFill' | 'setShapeStroke' | 'setShapeAdjust' | 'removeShape' | 'bringShapeToFront' | 'sendShapeToBack' | 'bringShapeForward' | 'sendShapeBackward' | 'insertSlide' | 'deleteSlide' | 'moveSlide' | 'duplicateSlide' | 'setSlideNotes' | 'addComment' | 'replyToComment' | 'setCommentStatus' | 'setCommentPosition' | 'removeComment' | 'setCommentFlavor' | 'propose' | 'acceptProposal' | 'rejectProposal'>;
@@ -1067,6 +1074,7 @@ export interface PresentationCommandOutcome {
     seq: number;
     status: 'applied' | 'noop' | 'refused' | 'cancelled';
     reason?: PresentationCommandRefusalReason;
+    staleProposalTargets?: string[];
     committed: boolean;
 }
 export interface PresentationCommandToolbarContext {
@@ -4862,6 +4870,8 @@ export declare function initWasm(input?: WasmInitInput): Promise<void>;
 export declare function isWasmAvailable(): boolean;
 export declare function wasmVersion(): string;
 export declare function inspectPresentation(bytes: Uint8Array, options?: InspectPresentationOptions): unknown;
+/** @internal */
+export declare function inspectPresentationLayouts(bytes: Uint8Array): ReturnType<PresentationHandle['layouts']>;
 /**
  * Exports PPTX bytes as structured content whose anchors address the returned snapshot. No
  * session, DOM or font is involved. Throws `PptxExportError` for refused options and an `Error`
@@ -4936,7 +4946,9 @@ export type { PptxWorkerSession, PptxWorkerSessionOptions } from './session/comm
 /** @internal */
 export { presentationSharedInputs } from './session/commandSharedInput';
 /** @internal */
-export { CommandOutcomeUnknown, PptxResourceLimitError, PRESENTATION_COMMAND_ADMISSION, PRESENTATION_COMMAND_METHODS, PRESENTATION_COMMAND_MUTATIONS } from './session/commandProtocol';
+export { CommandOutcomeUnknown, PptxResourceLimitError, PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_ADMISSION, PRESENTATION_COMMAND_METHODS, PRESENTATION_COMMAND_MUTATIONS } from './session/commandProtocol';
+/** @internal */
+export { prepareCommandOperation } from './session/commandOperations';
 /** @internal */
 export { frameAssetIds } from './session/frame';
 /** @internal */

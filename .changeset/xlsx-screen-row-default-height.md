@@ -3,4 +3,4 @@
 '@betteroffice/xlsx': patch
 ---
 
-On screen, a row with no stored height keeps the sheet's declared `defaultRowHeight` when its text is smaller, as Excel draws it; only taller text grows the row.
+On screen, rows without stored heights keep positive `defaultRowHeight` values up to 409.5 pt when content fits, and stored heights stay as set. Print is unchanged. PNG export uses stored heights, so images can be taller and oversized ranges return the existing error.

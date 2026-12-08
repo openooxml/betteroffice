@@ -18,6 +18,11 @@ on:
         default: true
         required: false
         type: boolean
+      publish_large_images:
+        description: Publish scoped page pairs from the private large set to the fidelity R2 bucket
+        default: false
+        required: false
+        type: boolean
       collection:
         description: Corpus collection to measure when no samples are given
         default: office-quality
@@ -40,11 +45,6 @@ on:
         type: boolean
       publish_readme:
         description: "Private corpus run: commit this run's aggregate-only section to the README"
-        default: false
-        required: false
-        type: boolean
-      large_chart:
-        description: Embed the large-set chart. Enable only after the web app has been deployed with the large-set route.
         default: false
         required: false
         type: boolean
@@ -464,6 +464,19 @@ jobs:
           PRIVATE_R2_READ_KEY_ID: ${{ secrets.PRIVATE_R2_READ_KEY_ID }}
           PRIVATE_R2_READ_SECRET: ${{ secrets.PRIVATE_R2_READ_SECRET }}
         run: node scripts/office-quality/private-step.mjs measure -- node scripts/office-quality/run.mjs
+
+      - name: Publish large-set page images
+        if: inputs.private_corpus && inputs.publish_large_images && vars.BENCHMARK_LARGE_IMAGES == 'true' && !inputs.report_only
+        env:
+          PUBLISH_LARGE_IMAGES: ${{ inputs.publish_large_images }}
+          BENCHMARK_LARGE_IMAGES: ${{ vars.BENCHMARK_LARGE_IMAGES }}
+          BENCHMARK_NUMBERING_KEY: ${{ secrets.BENCHMARK_NUMBERING_KEY }}
+          PRIVATE_R2_READ_SECRET: ${{ secrets.PRIVATE_R2_READ_SECRET }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          QUALITY_PLAN: ${{ runner.temp }}/fidelity-plan/plan.json
+          QUALITY_OUTPUT: .source/office-quality/ci
+        run: node scripts/office-quality/private-step.mjs publish-large-images -- bun scripts/office-quality/publish-large-images.mjs
 
       - name: Compute fidelity asset cache digest
         id: asset-cache
@@ -1895,6 +1908,17 @@ jobs:
           QUALITY_OUTPUT: ${{ runner.temp }}/fidelity-numbered
         run: node scripts/office-quality/private-step.mjs numbered -- node scripts/office-quality/numbered.mjs
 
+      - name: Attach the large-set image manifest
+        if: inputs.private_corpus && inputs.publish_large_images && vars.BENCHMARK_LARGE_IMAGES == 'true' && !inputs.report_only && steps.numbered.outcome == 'success'
+        env:
+          PUBLISH_LARGE_IMAGES: ${{ inputs.publish_large_images }}
+          BENCHMARK_LARGE_IMAGES: ${{ vars.BENCHMARK_LARGE_IMAGES }}
+          QUALITY_IMAGE_PHASE: attach
+          QUALITY_PLAN: ${{ runner.temp }}/fidelity-plan/plan.json
+          QUALITY_PARTS: ${{ runner.temp }}/fidelity-parts
+          QUALITY_LARGE_SET_NUMBERED: ${{ runner.temp }}/fidelity-numbered/large-set-numbered.json
+        run: node scripts/office-quality/private-step.mjs attach-large-images -- node scripts/office-quality/publish-large-images.mjs
+
       - name: Summarise numbered DOCX results
         if: inputs.private_corpus && steps.numbered.outcome == 'success'
         run: if [ -f "$RUNNER_TEMP/fidelity-numbered/docx.md" ]; then cat "$RUNNER_TEMP/fidelity-numbered/docx.md" >> "$GITHUB_STEP_SUMMARY"; fi
@@ -1911,7 +1935,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: visual-fidelity-numbered
-          path: ${{ runner.temp }}/fidelity-numbered/numbered.json
+          path: |
+            ${{ runner.temp }}/fidelity-numbered/numbered.json
+            ${{ runner.temp }}/fidelity-numbered/large-set-numbered.json
           if-no-files-found: ignore
           retention-days: 30
 
@@ -1935,40 +1961,35 @@ jobs:
         run: bun scripts/office-quality/publish-renders.mjs
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: ${{ (!inputs.private_corpus && !inputs.report_only && inputs.corpus_origin == '' && inputs.samples == '' && inputs.collection == 'office-quality') || (inputs.private_corpus && inputs.publish_readme && !inputs.report_only) }}
+        if: ${{ inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
           sparse-checkout: scripts/office-quality
           persist-credentials: false
 
-      - name: Replace the generated public README block
-        if: ${{ !inputs.private_corpus && !inputs.report_only && inputs.corpus_origin == '' && inputs.samples == '' && inputs.collection == 'office-quality' }}
-        run: node .workflow-tools/scripts/office-quality/readme.mjs --section "$RUNNER_TEMP/fidelity-report/section.md" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --date "${{ needs.prepare.outputs.run-date }}" README.md
-
-      - name: Replace the generated large set README block
+      - name: Replace the generated README benchmark block
         if: ${{ inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}
         env:
           QUALITY_LARGE_SET_SUMMARY: ${{ runner.temp }}/fidelity-report/large-set.json
-          QUALITY_LARGE_CHART: ${{ inputs.large_chart }}
+          QUALITY_LARGE_SET_NUMBERED: ${{ runner.temp }}/fidelity-numbered/large-set-numbered.json
+          NUMBERED_OUTCOME: ${{ steps.numbered.outcome }}
           BENCHMARK_RUN_DATE: ${{ needs.prepare.outputs.run-date }}
         run: |
-          chart=()
-          if [[ "$QUALITY_LARGE_CHART" == true ]]; then
-            chart+=(--large-chart)
+          if [ "$NUMBERED_OUTCOME" != success ] || [ ! -s "$QUALITY_LARGE_SET_NUMBERED" ]; then
+            echo '::error::README publishing requires a successful numbering step and large-set-numbered.json'
+            exit 1
           fi
-          node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --date "$BENCHMARK_RUN_DATE" "${chart[@]}" README.md
+          node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --date "$BENCHMARK_RUN_DATE" README.md
 
       - name: Detect a changed report
         id: changed
-        if: ${{ (!inputs.private_corpus && !inputs.report_only && inputs.corpus_origin == '' && inputs.samples == '' && inputs.collection == 'office-quality') || (inputs.private_corpus && inputs.publish_readme && !inputs.report_only) }}
+        if: ${{ inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}
         run: |
-          git add -- README.md
-          if [ "$QUALITY_PRIVATE" = true ]; then
-            cp "$RUNNER_TEMP/fidelity-report/large-set.json" scripts/office-quality/large-set.json
-            git add -- scripts/office-quality/large-set.json
-          fi
-          if git diff --cached --quiet -- README.md scripts/office-quality/large-set.json; then
+          cp "$RUNNER_TEMP/fidelity-report/large-set.json" scripts/office-quality/large-set.json
+          cp "$RUNNER_TEMP/fidelity-numbered/large-set-numbered.json" scripts/office-quality/large-set-numbered.json
+          git add -- README.md scripts/office-quality/large-set.json scripts/office-quality/large-set-numbered.json
+          if git diff --cached --quiet -- README.md scripts/office-quality/large-set.json scripts/office-quality/large-set-numbered.json; then
             echo "value=false" >> "$GITHUB_OUTPUT"
           else
             echo "value=true" >> "$GITHUB_OUTPUT"
@@ -2021,7 +2042,7 @@ jobs:
                 continue
               fi
               target_head=$(git rev-parse FETCH_HEAD)
-              if git diff --quiet "$target_head" "$readme_commit" -- README.md scripts/office-quality/large-set.json; then
+              if git diff --quiet "$target_head" "$readme_commit" -- README.md scripts/office-quality/large-set.json scripts/office-quality/large-set-numbered.json; then
                 echo "$TARGET_BRANCH already carries this benchmark README block"
                 exit 0
               fi
@@ -2037,7 +2058,7 @@ jobs:
                 changed_paths=$(git diff --name-only --no-renames HEAD^ HEAD)
                 while IFS= read -r path; do
                   case "$path" in
-                    README.md|scripts/office-quality/large-set.json) ;;
+                    README.md|scripts/office-quality/large-set.json|scripts/office-quality/large-set-numbered.json) ;;
                     *) echo '::error::the benchmark README commit changes an unexpected file'; exit 1 ;;
                   esac
                 done <<< "$changed_paths"
