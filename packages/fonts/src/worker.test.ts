@@ -29,6 +29,7 @@ test('the inlined modules expose the page font and progressive selectors', async
   for (const name of Object.keys(fonts)) {
     if (name !== 'fontAssetUrls') expect(Object.prototype.hasOwnProperty.call(worker, name)).toBe(true);
   }
+  expect(Object.keys(worker).filter((name) => !Object.prototype.hasOwnProperty.call(fonts, name))).toEqual([]);
 });
 
 test('base Latin and the optional Latin pack have separate URL maps', async () => {
