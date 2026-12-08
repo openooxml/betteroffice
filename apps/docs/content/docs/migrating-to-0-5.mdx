@@ -211,7 +211,10 @@ Use `insertParagraphs` to insert several paragraphs.
 
 Handle mode refusals from `validateEdits` or `applyEdits` before retrying. In
 viewing mode or a read-only editor, wait until editing is allowed. In suggesting
-mode, include `suggest` on every step. Once the mode allows the batch, take
+mode, include `suggest` on every `insertText`, `replaceText`, `deleteText` and
+`formatText` step; other steps (such as `insertParagraphs`, `setParagraphStyle`,
+`insertSectionBreakAfter` and `setContentControlText`) cannot be recorded as
+tracked changes and need editing mode. Once the mode allows the batch, take
 `expectVersion` from a successful read such as `readParagraphs` and rebuild the
 targets from that read before retrying. A mode refusal can echo the original
 `expectVersion`.
