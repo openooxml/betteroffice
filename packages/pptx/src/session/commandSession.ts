@@ -70,26 +70,8 @@ export function createPptxWorkerSession(
   const cacheUrl = shipsWasmAsset && !options.worker && options.wasm === undefined ? sessionWasmAssetUrl().href : undefined;
   const wasm = options.wasm ?? (cacheUrl ? wasmModules.get(cacheUrl) : undefined);
   const preparedWorker = options.worker ? undefined : takePreparedPresentationFontWorker(bytes, fontMode(options.defaultFonts, slicedFonts));
-  const workerTransport = createWorkerTransport(options.worker ? options.worker() :
+  const transport = createWorkerTransport(options.worker ? options.worker() :
     preparedWorker ?? createSessionWorker());
-  let failure: PresentationCommandFailure | undefined;
-  let disposed = false;
-  let client: PresentationCommandClient | undefined;
-  let closing = false;
-  const transport: SessionTransport = {
-    ...workerTransport,
-    close() {
-      if (closing) return;
-      closing = true;
-      if (!disposed || !client || failure) {
-        workerTransport.close();
-        return;
-      }
-      try { workerTransport.post({ protocol: 1, kind: 'dispose' }); }
-      catch { workerTransport.close(); return; }
-      setTimeout(() => workerTransport.close(), 0);
-    },
-  };
   let stopEngineFetch = () => {};
   if (cacheUrl && !wasm && preparedWorker) requestWasmCompile(transport);
   else if (cacheUrl && !wasm) stopEngineFetch = supplyWasmFetch(transport, engineFetchUrl(cacheUrl));
@@ -105,7 +87,10 @@ export function createPptxWorkerSession(
   };
   const listeners = new Set<(error: PresentationCommandFailure) => void>();
   const connectionErrors = new Set<(error: unknown) => void>();
+  let failure: PresentationCommandFailure | undefined;
+  let disposed = false;
   let disposal: Promise<void> | undefined;
+  let client: PresentationCommandClient | undefined;
   let renderFacade: PresentationCommandClient | undefined;
   let offClientFailure: (() => void) | undefined;
   let failedState: PresentationCommandOpenResult | undefined;

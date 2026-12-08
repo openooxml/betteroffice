@@ -1,6 +1,8 @@
 import { isHostMessage } from '../../../../shared/office-session/protocol';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
-import { decodeSvgImage, MAX_IMAGE_DIMENSION, MAX_SVG_BYTES, rasterizeImage, setImageDecodeScale } from '../render/browserImage';
+import {
+  decodeSvgImage, MAX_IMAGE_DIMENSION, MAX_SVG_BYTES, rasterizeAndCloseBitmap, rasterizeImage, setImageDecodeScale,
+} from '../render/browserImage';
 
 const DECODE_TIMEOUT_MS = 5000;
 
@@ -39,24 +41,34 @@ export function createCommandSvgDecoder(send: (request: SvgDecodeRequest) => voi
   let nextId = 0;
   const lifetime = new AbortController();
   const pending = new Map<number, { assetId: string; pixels: number; expiresAt: number; finish(bitmap: ImageBitmap | null): void }>();
+  function decode(assetId: string, bytes: Uint8Array, pixels: number, size: SvgDecodeSize, deadline: number): Promise<ImageBitmap | null> {
+    const now = Date.now();
+    const expiresAt = Math.min(now + DECODE_TIMEOUT_MS, deadline);
+    if (lifetime.signal.aborted || bytes.byteLength > MAX_SVG_BYTES || pixels <= 0 || expiresAt <= now) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const id = ++nextId;
+      const finish = (bitmap: ImageBitmap | null) => {
+        pending.delete(id);
+        clearTimeout(timer);
+        resolve(bitmap);
+      };
+      const timer = setTimeout(() => finish(null), expiresAt - now);
+      pending.set(id, { assetId, pixels, expiresAt, finish });
+      try { send({ id, assetId, bytes: bytes.slice().buffer, pixels, size, expiresAt }); }
+      catch { finish(null); }
+    });
+  }
   return {
     signal: lifetime.signal,
-    decode(assetId: string, bytes: Uint8Array, pixels: number, size: SvgDecodeSize, deadline: number): Promise<ImageBitmap | null> {
-      const now = Date.now();
-      const expiresAt = Math.min(now + DECODE_TIMEOUT_MS, deadline);
-      if (lifetime.signal.aborted || bytes.byteLength > MAX_SVG_BYTES || pixels <= 0 || expiresAt <= now) return Promise.resolve(null);
-      return new Promise((resolve) => {
-        const id = ++nextId;
-        const finish = (bitmap: ImageBitmap | null) => {
-          pending.delete(id);
-          clearTimeout(timer);
-          resolve(bitmap);
-        };
-        const timer = setTimeout(() => finish(null), expiresAt - now);
-        pending.set(id, { assetId, pixels, expiresAt, finish });
-        try { send({ id, assetId, bytes: bytes.slice().buffer, pixels, size, expiresAt }); }
-        catch { finish(null); }
-      });
+    decode,
+    async decodeCanvas(...args: Parameters<typeof decode>) {
+      const bitmap = await decode(...args);
+      if (!bitmap) return null;
+      if (lifetime.signal.aborted) {
+        bitmap.close();
+        return null;
+      }
+      return rasterizeAndCloseBitmap(bitmap) ?? null;
     },
     receive(message: unknown): boolean {
       if (!message || typeof message !== 'object' || !('kind' in message) || message.kind !== 'svg-decoded') return false;
@@ -132,6 +144,7 @@ export function withCommandSvgDecoding(transport: SessionTransport): SessionTran
       let retired = false;
       const pending = new Map<AbortController, ReturnType<typeof setTimeout>>();
       const stop = transport.listen((message) => {
+        if (retired) return;
         listener(message);
         if (retired || !isHostMessage(message) || message.kind !== 'event' || message.name !== 'svg-decode') return;
         const request = message.payload as SvgDecodeRequest | null;
@@ -152,12 +165,12 @@ export function withCommandSvgDecoding(transport: SessionTransport): SessionTran
       });
       return () => {
         retired = true;
-        stop();
         for (const [controller, timer] of pending) {
           clearTimeout(timer);
           controller.abort();
         }
         pending.clear();
+        stop();
       };
     },
   };

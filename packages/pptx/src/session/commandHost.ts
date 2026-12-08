@@ -101,7 +101,7 @@ export interface PresentationCommandHostOptions {
   installDefaultFonts?(faces: readonly DefaultFontFace[]): Promise<readonly DefaultFontFace[]>;
   /** Asks the main thread for a face; used only when the session opened with `hostFontFaces`. */
   loadFontFace?: FontFaceLoader;
-  svgDecoder?: Pick<ReturnType<typeof createCommandSvgDecoder>, 'decode' | 'signal'>;
+  svgDecoder?: Pick<ReturnType<typeof createCommandSvgDecoder>, 'decodeCanvas' | 'signal'>;
   pictureProgress?(): void;
 }
 
@@ -1977,7 +1977,7 @@ export function registerPresentationCommandHandlers(
           initialUpdate: input.initialUpdate, retainSource: false });
         const context = presentationContexts.get(handle);
         if (context) context.pngPictures = {
-          decodeSvg: options.svgDecoder?.decode,
+          decodeSvg: options.svgDecoder?.decodeCanvas,
           signal: options.svgDecoder?.signal,
           progress: options.pictureProgress,
           convertMetafile: convertExportMetafile,

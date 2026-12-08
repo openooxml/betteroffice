@@ -97,19 +97,14 @@ function deferred<T>() {
 function retirementProbe(releasePageDecode: () => void) {
   const worker = new Worker(new URL('./pptx-png-export-worker.ts', import.meta.url), { type: 'module' });
   const channel = new MessageChannel();
-  const hostClosed = deferred<number>();
+  const workerClosedBitmaps = deferred<number>();
   const transportClosed = deferred<void>();
-  channel.port1.onmessage = (event: MessageEvent<number>) => hostClosed.resolve(event.data);
+  channel.port1.onmessage = (event: MessageEvent<number>) => workerClosedBitmaps.resolve(event.data);
   worker.postMessage(null, [channel.port2]);
   const terminate = worker.terminate.bind(worker);
   const listeners = new Set<EventListenerOrEventListenerObject>();
   const add = worker.addEventListener.bind(worker);
   const remove = worker.removeEventListener.bind(worker);
-  const post = worker.postMessage.bind(worker);
-  worker.postMessage = ((message: { kind?: string }, ...args: unknown[]) => {
-    if (message.kind === 'dispose') releasePageDecode();
-    Reflect.apply(post, worker, [message, ...args]);
-  }) as typeof worker.postMessage;
   worker.addEventListener = (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
     if (type === 'message') listeners.add(listener);
     add(type, listener, options);
@@ -118,8 +113,12 @@ function retirementProbe(releasePageDecode: () => void) {
     if (type === 'message') listeners.delete(listener);
     remove(type, listener, options);
   };
-  worker.terminate = () => transportClosed.resolve();
-  return { worker, hostClosed, transportClosed, listeners, close() { terminate(); channel.port1.close(); } };
+  worker.terminate = () => {
+    terminate();
+    releasePageDecode();
+    transportClosed.resolve();
+  };
+  return { worker, workerClosedBitmaps, transportClosed, listeners, close() { terminate(); channel.port1.close(); } };
 }
 
 async function replaceDuringExport() {
@@ -159,8 +158,9 @@ async function replaceDuringExport() {
       () => false, () => true,
     );
     await entered.promise;
+    const workerClosedBitmaps = await old.workerClosedBitmaps.promise;
     const replacement = editor.open(after, true);
-    const [workerClosedBitmaps] = await Promise.all([old.hostClosed.promise, old.transportClosed.promise]);
+    await old.transportClosed.promise;
     const listeners = old.listeners.size;
     const current = await replacement;
     const currentHandle = await current.handleAsync();

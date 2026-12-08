@@ -1,5 +1,8 @@
 import { beforePictureDeadline, canvasPngAvailable, canvasUnavailable, pictureUnavailable, slideListToPng, slidePngRequest, type PptxPngBackground } from '../render/png';
-import { browserPresentationImageBlob, decodeBrowserPresentationImage, isSvgImage, MAX_BITMAP_PIXELS, MAX_SVG_BYTES, needsElementDecode } from '../render/browserImage';
+import {
+  browserPresentationImageBlob, decodeBrowserPresentationImage, isSvgImage, MAX_BITMAP_PIXELS, MAX_SVG_BYTES,
+  needsElementDecode, rasterizeAndCloseBitmap,
+} from '../render/browserImage';
 import { clampCrop } from '../render/canvas';
 import type { SvgDecodeSize } from '../session/commandSvgDecoding';
 import { frameAssetIds, frameImages } from '../session/frame';
@@ -14,7 +17,8 @@ export interface PptxPngEngine {
   displayList(slide: number): SlideDisplayList;
   /** A picture's display bytes, after TIFF and metafile conversion, or undefined. */
   media(assetId: string, deadline: number): Uint8Array | undefined | Promise<Uint8Array | undefined>;
-  decodeSvg?(assetId: string, bytes: Uint8Array, pixels: number, size: SvgDecodeSize, deadline: number): Promise<ImageBitmap | null>;
+  decodeSvg?(assetId: string, bytes: Uint8Array, pixels: number, size: SvgDecodeSize, deadline: number):
+    Promise<ImageBitmap | OffscreenCanvas | HTMLCanvasElement | null>;
   pictureProgress?(): void;
   /** The faces layout measured with, by the engine's id for each. */
   fonts(): Array<PptxFontFace & { id: number; fallback?: boolean }>;
@@ -120,21 +124,28 @@ export async function renderPng(engine: PptxPngEngine, target: { slide: number; 
       if (engine.decodeSvg && sizes && isSvgImage(bytes)) {
         if (bytes.byteLength > MAX_SVG_BYTES || !remainingRequests || !remainingPixels) continue;
         remainingRequests--;
-        const bitmap = await engine.decodeSvg(assetId, bytes, remainingPixels, sizes.get(assetId)!, deadline);
-        if (!bitmap) continue;
+        const image = await engine.decodeSvg(assetId, bytes, remainingPixels, sizes.get(assetId)!, deadline);
+        if (!image) continue;
         if (options.signal?.aborted || Date.now() >= deadline) {
-          bitmap.close();
+          closeImage(image);
           continue;
         }
-        images.set(assetId, bitmap);
-        remainingPixels -= bitmap.width * bitmap.height;
+        images.set(assetId, image);
+        remainingPixels -= image.width * image.height;
       } else {
         if (!engine.decodeSvg && typeof Image === 'undefined' && decodesOnlyWithDocument(bytes)) {
           throw pictureUnavailable('svg');
         }
         const decoded = decodeBrowserPresentationImage(bytes, 'image could not decode').catch(() => null);
         const image = sizes ? await beforePictureDeadline(deadline, decoded, closeImage) : await decoded;
-        if (image) images.set(assetId, image);
+        if (!image) continue;
+        if (options.signal?.aborted) {
+          closeImage(image);
+          options.signal.throwIfAborted();
+        }
+        const drawable = sizes && typeof ImageBitmap === 'function' && image instanceof ImageBitmap
+          ? rasterizeAndCloseBitmap(image) : image;
+        if (drawable) images.set(assetId, drawable);
       }
     }
     clearInterval(progressTimer);

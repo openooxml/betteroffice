@@ -162,7 +162,7 @@ export function createPresentationSessionHost(
       try {
         const context = presentationContexts.get(opened);
         if (context) context.pngPictures = {
-          decodeSvg: svgDecoder.decode,
+          decodeSvg: svgDecoder.decodeCanvas,
           signal: svgDecoder.signal,
           async convertMetafile(assetId, source) {
             if (!metafiles.ready()) await loadMetafiles();

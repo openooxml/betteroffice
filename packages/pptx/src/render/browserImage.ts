@@ -130,6 +130,17 @@ export function rasterizeImage(source: CanvasImageSource, width: number, height:
   return canvas;
 }
 
+/** @internal */
+export function rasterizeAndCloseBitmap(bitmap: ImageBitmap): OffscreenCanvas | HTMLCanvasElement | undefined {
+  try {
+    const canvas = rasterizeImage(bitmap, bitmap.width, bitmap.height);
+    if (canvas) setImageDecodeScale(canvas, imageDecodeScale(bitmap));
+    return canvas;
+  } finally {
+    bitmap.close();
+  }
+}
+
 async function boundImage(
   source: ImageBitmap | HTMLImageElement,
   natural: ImageSize,
