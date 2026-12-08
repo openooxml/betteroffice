@@ -4,8 +4,8 @@ use std::path::Path;
 
 use flate2::read::ZlibDecoder;
 use ooxml_pdf::{
-    Cluster, Color, Document, Font, FontId, Glyph, GlyphRun, LineCap, LineJoin, Op, Page, Paint,
-    PdfError, Point, Stroke, TextMode, Warning, WarningKind, WriteOptions, write,
+    Affine, Cluster, Color, Document, Font, FontId, Glyph, GlyphRun, LineCap, LineJoin, Op, Page,
+    Paint, PdfError, Point, Stroke, TextMode, Warning, WarningKind, WriteOptions, write,
 };
 
 const LATIN: &str = "crates/base-latin/fonts/BetterOfficeBaseLatin-Regular.ttf";
@@ -364,11 +364,12 @@ fn writes_actual_text_for_rtl_clusters_and_unpainted_spaces() {
     assert!(stream.contains("/Span << /ActualText <FEFF05D0D83DDE00> >> BDC"));
     assert!(stream.contains("/Span << /ActualText <FEFF00E9> >> BDC"));
     assert!(stream.contains("/Span << /ActualText <FEFF000900410009> >> BDC"));
+    assert!(stream.contains("/Span << /ActualText <FEFF00480069> >> BDC"));
     assert_eq!(
         stream
             .matches("/Span << /ActualText <FEFF00480020> >> BDC")
             .count(),
-        2
+        1
     );
     assert_eq!(stream.matches(" BDC").count(), 5);
     assert_eq!(
@@ -414,6 +415,170 @@ fn embeds_the_korean_cff_face_in_full() {
     for (cid, text) in [(58_199, "D55C"), (48_123, "AE00")] {
         assert!(streams[0].contains(&format!("[<{cid:04X}>] TJ\n")));
         assert!(unicode.contains(&format!("<{cid:04X}> <{text}>")));
+    }
+}
+
+#[test]
+fn cff_reused_cid_keeps_each_clusters_source_text() {
+    for (first, second, replacement) in [("한", "😀", "D83DDE00"), ("", "a", "0061")] {
+        let ops = [first, second]
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| {
+                Op::GlyphRun(run(
+                    text,
+                    vec![Glyph {
+                        id: 96,
+                        x: index as f32 * 10.0,
+                        y: 0.0,
+                        advance: 10.0,
+                    }],
+                    vec![Cluster {
+                        glyphs: 0..1,
+                        text: 0..text.len() as u32,
+                    }],
+                ))
+            })
+            .collect();
+        let output = write(&document(font(KOREAN), ops), &WriteOptions::default()).unwrap();
+        let stream = &content_streams(&output.bytes, 1)[0];
+        assert_eq!(stream.matches("[<01D4>] TJ\n").count(), 2);
+        assert!(stream.contains(&format!(
+            "/Span << /ActualText <FEFF{replacement}> >> BDC\n1 0 0 -1 14 30 Tm\n[<01D4>] TJ\nEMC\n"
+        )));
+        let pdf = String::from_utf8_lossy(&output.bytes).to_ascii_uppercase();
+        assert_eq!(pdf.contains("<01D4> <D55C>"), !first.is_empty());
+        assert!(!pdf.contains(&format!("<01D4> <{replacement}>")));
+    }
+}
+
+#[test]
+fn combining_mark_does_not_create_a_word_gap() {
+    let font = font(LATIN);
+    let mut mark = glyph(&font, '\u{00b4}', 2.0, -2.0);
+    mark.advance = 0.0;
+    let run = run(
+        "e\u{0301}s",
+        vec![
+            glyph(&font, 'e', 0.0, 0.0),
+            mark,
+            glyph(&font, 's', 10.0, 0.0),
+        ],
+        vec![
+            Cluster {
+                glyphs: 0..2,
+                text: 0..3,
+            },
+            Cluster {
+                glyphs: 2..3,
+                text: 3..4,
+            },
+        ],
+    );
+    let output = write(&document(font, vec![Op::GlyphRun(run)]), &WriteOptions::default()).unwrap();
+    let stream = &content_streams(&output.bytes, 1)[0];
+    assert!(stream.contains("/Span << /ActualText <FEFF00650301> >> BDC"));
+    assert!(!stream.contains("03010020"));
+}
+
+#[test]
+fn preserves_uncovered_whitespace_in_actual_text() {
+    let font = font(LATIN);
+    for (text, expected) in [
+        ("Hello ", "006F0020"),
+        ("H\u{00a0}i", "004800A0"),
+        ("\tHi", "00090048"),
+    ] {
+        let mut glyphs = Vec::new();
+        let mut clusters = Vec::new();
+        for (start, ch) in text.char_indices().filter(|&(_, ch)| !ch.is_whitespace()) {
+            let index = glyphs.len() as u32;
+            glyphs.push(glyph(&font, ch, index as f32 * 10.0, 0.0));
+            clusters.push(Cluster {
+                glyphs: index..index + 1,
+                text: start as u32..(start + ch.len_utf8()) as u32,
+            });
+        }
+        let doc = document(
+            font.clone(),
+            vec![Op::GlyphRun(run(text, glyphs, clusters))],
+        );
+        let output = write(&doc, &WriteOptions::default()).unwrap();
+        let stream = &content_streams(&output.bytes, 1)[0];
+        assert!(stream.contains(&format!("/Span << /ActualText <FEFF{expected}> >> BDC")));
+    }
+}
+
+#[test]
+fn omits_empty_and_whitespace_only_glyphless_runs() {
+    let font = font(LATIN);
+    let mut empty = run("", vec![], vec![]);
+    empty.level = 1;
+    let text = "\t\u{00a0}";
+    let whitespace = run(
+        text,
+        vec![],
+        vec![Cluster {
+            glyphs: 0..0,
+            text: 0..text.len() as u32,
+        }],
+    );
+    let output = write(
+        &document(
+            font.clone(),
+            vec![Op::GlyphRun(empty), Op::GlyphRun(whitespace)],
+        ),
+        &WriteOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        output,
+        write(&document(font, vec![]), &WriteOptions::default()).unwrap()
+    );
+}
+
+#[test]
+fn rejects_glyphless_runs_with_non_whitespace_text() {
+    let doc = document(font(LATIN), vec![Op::GlyphRun(run(" a", vec![], vec![]))]);
+    assert!(matches!(
+        write(&doc, &WriteOptions::default()),
+        Err(PdfError::InvalidDocument(_))
+    ));
+}
+
+#[test]
+fn rejects_overlapping_cluster_text_ranges_even_in_skipped_groups() {
+    let font = font(LATIN);
+    let overlap = Op::GlyphRun(run(
+        "abc",
+        vec![glyph(&font, 'a', 0.0, 0.0), glyph(&font, 'b', 10.0, 0.0)],
+        vec![
+            Cluster {
+                glyphs: 0..1,
+                text: 0..2,
+            },
+            Cluster {
+                glyphs: 1..2,
+                text: 1..3,
+            },
+        ],
+    ));
+    let direct = document(font.clone(), vec![overlap.clone()]);
+    let skipped = document(
+        font,
+        vec![
+            Op::Transform(Affine([0.0; 6])),
+            Op::Group {
+                opacity: 1.0,
+                ops: vec![overlap],
+            },
+        ],
+    );
+    for (doc, opts) in [
+        (direct, WriteOptions::default().max_bytes(0)),
+        (skipped, WriteOptions::default()),
+    ] {
+        assert!(matches!(write(&doc, &opts), Err(PdfError::InvalidDocument(_))));
     }
 }
 

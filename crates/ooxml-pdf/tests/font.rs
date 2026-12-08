@@ -86,6 +86,16 @@ fn embedding_permissions() {
 }
 
 #[test]
+fn accepts_apple_version_zero_os2_table() {
+    let mut data = latin();
+    let (row, os2, _) = table(&data, b"OS/2");
+    data[row + 12..row + 16].copy_from_slice(&68u32.to_be_bytes());
+    data[os2..os2 + 2].fill(0);
+    data[os2 + 8..os2 + 10].fill(0);
+    assert_eq!(font_embedding(&font(data, 0)), Ok(Embedding::Subset));
+}
+
+#[test]
 fn rejects_malformed_sfnt() {
     let expected = Err(PdfError::MalformedFont { font: FontId(0) });
     let data = latin();
