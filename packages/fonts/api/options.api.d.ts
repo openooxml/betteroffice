@@ -143,6 +143,17 @@ export declare function normalizeFontOptions(input: {
     browser?: boolean;
 }): FontEnvironment;
 /**
+ * Editors read font props at the start of each document open. A change during or after an open
+ * triggers one development warning and applies at the next open without automatically reopening the document.
+ * Pass a stable custom provider, which is keyed by reference identity.
+ *
+ * @internal
+ */
+export declare function fontOptionsKey(input: {
+    environment: FontEnvironment;
+    aliases?: Record<string, unknown>;
+}): string;
+/**
  * Creates structured-cloneable options for a worker. The provider stays on the calling side,
  * and its source is marked as `{ kind: 'provider' }` in the worker options.
  *

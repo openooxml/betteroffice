@@ -73,6 +73,9 @@ const runtimeDefaults: FontEnvironment = {
 };
 const optionFields = ['fontSource', 'fontLoading', 'fonts'] as const;
 const warnedAliases = new Set<string>();
+const referenceIds = new WeakMap<object, number>();
+const copiedFaceDataIds = new WeakMap<object, number>();
+let nextReferenceId = 0;
 let configured = runtimeDefaults;
 
 /**
@@ -134,6 +137,27 @@ export function normalizeFontOptions(input: {
 }
 
 /**
+ * Editors read font props at the start of each document open. A change during or after an open
+ * triggers one development warning and applies at the next open without automatically reopening the document.
+ * Pass a stable custom provider, which is keyed by reference identity.
+ *
+ * @internal
+ */
+export function fontOptionsKey(input: { environment: FontEnvironment; aliases?: Record<string, unknown> }): string {
+  try {
+    const { environment: { source, loading, faces }, aliases } = input;
+    const sourceKey = source.kind === 'bundled' ? [source.kind, source.packs, source.profile, source.baseUrl]
+      : source.kind === 'provider' ? [source.kind, referenceId(source.provider)] : [source.kind];
+    const faceKeys = faces.map(({ family, weight, style, src, data }) => [
+      family, weight, style, src, data === undefined ? undefined : [byteLength(data), faceDataId(data)],
+    ]);
+    return JSON.stringify([sourceKey, loading, faceKeys, aliasKeys(aliases)]);
+  } catch {
+    return JSON.stringify(fallbackKey(input));
+  }
+}
+
+/**
  * Creates structured-cloneable options for a worker. The provider stays on the calling side,
  * and its source is marked as `{ kind: 'provider' }` in the worker options.
  *
@@ -153,6 +177,74 @@ export function toFontWorkerOptions({ source, loading, faces }: FontEnvironment)
 }
 
 type FontOptionsInput = NonNullable<Parameters<typeof normalizeFontOptions>[0]['options']>;
+
+function referenceId(value: object): number {
+  let id = referenceIds.get(value);
+  if (id === undefined) {
+    id = ++nextReferenceId;
+    referenceIds.set(value, id);
+  }
+  return id;
+}
+
+function fallbackKey(value: unknown): [string, number] | [string, string, string] {
+  if ((typeof value === 'object' && value !== null) || typeof value === 'function') {
+    return ['reference', referenceId(value)];
+  }
+  return ['primitive', typeof value, String(value)];
+}
+
+function aliasKeys(aliases: Record<string, unknown> | undefined): unknown[] {
+  if (aliases === undefined) return [];
+  let names: string[];
+  try {
+    names = Object.keys(aliases).sort();
+  } catch {
+    return fallbackKey(aliases);
+  }
+  return names.flatMap<unknown[]>((name) => {
+    let value: unknown;
+    try {
+      value = aliases[name];
+    } catch {
+      return [[name, ['unreadable', referenceId(aliases)]]];
+    }
+    if (value === undefined) return [];
+    if (typeof value === 'function') return [[name, true]];
+    try {
+      return [[name, stringifyAlias(value)]];
+    } catch {
+      return [[name, fallbackKey(value)]];
+    }
+  });
+}
+
+function stringifyAlias(value: unknown): unknown {
+  const byteRefs: [position: number, length: number, id: number][] = [];
+  let position = 0;
+  const json = JSON.stringify(value, function (this: unknown, _key: string, member: unknown) {
+    if (typeof member === 'object' && member !== null) {
+      const length = aliasByteLength(member);
+      if (length !== undefined) {
+        byteRefs.push([position++, length, referenceId(member)]);
+        return null;
+      }
+    }
+    if ((member !== undefined && typeof member !== 'function' && typeof member !== 'symbol') || Array.isArray(this)) {
+      position++;
+    }
+    return member;
+  });
+  return byteRefs.length === 0 ? json : [json, byteRefs];
+}
+
+function aliasByteLength(value: object): number | undefined {
+  try {
+    return ArrayBuffer.isView(value) ? typedArrayByteLength?.call(value) : arrayBufferByteLength?.call(value);
+  } catch {
+    return undefined;
+  }
+}
 
 function validateOptions<T>(validate: () => T): T {
   try {
@@ -324,8 +416,15 @@ function copyBytes(data: ArrayBuffer | Uint8Array): Uint8Array<ArrayBuffer> {
   return new Uint8Array(bytes);
 }
 
+function faceDataId(data: ArrayBuffer | Uint8Array): number {
+  return copiedFaceDataIds.get(data) ?? referenceId(data);
+}
+
 function copyFace({ data, ...face }: AppFontFace): AppFontFace {
-  return data === undefined ? face : { ...face, data: copyBytes(data) };
+  if (data === undefined) return face;
+  const copy = copyBytes(data);
+  copiedFaceDataIds.set(copy, faceDataId(data));
+  return { ...face, data: copy };
 }
 
 function normalizeFace(value: unknown, field: string): AppFontFace {
