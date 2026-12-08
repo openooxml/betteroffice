@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failureRecords, isFailureClass } from './failures.mjs';
-import { assertNumberedMatchesAggregate, countValue, exactFields, FORMATS, numberedColumns, numberedStatus, roundSimilarity, similarityValue, validRecalc, validVisual, validateCompactNumbered } from './numbered-data.mjs';
+import { assertNumberedMatchesAggregate, countValue, exactFields, FORMATS, numberedColumns, numberedStatus, roundSimilarity, similarityValue, validVisual, validateCompactNumbered } from './numbered-data.mjs';
 import { checked, reportComparison, runAttemptUrl, workflowRun } from './readme.mjs';
 import { validateComparison } from './results.mjs';
 import { completedTiming, documentMeanMs } from './timing.mjs';
@@ -43,17 +43,13 @@ function validateRow(row, keys, validSimilarity) {
       !validVisual(row.status, row.similarity, row.pages, row.timing_ms, validSimilarity, validMs) ||
       (row.reference_pages !== null && !countValue(row.reference_pages)) ||
       (keys.includes('libreoffice_status') &&
-        !validVisual(row.libreoffice_status, row.libreoffice_similarity, row.libreoffice_pages, row.libreoffice_timing_ms, validSimilarity, validMs)) ||
-      (keys.includes('recalc_status') && (
-        !validRecalc(row.recalc_status, row.recalc_correct, row.recalc_total, row.recalc_ms, validMs) ||
-        !validRecalc(row.libreoffice_recalc_status, row.libreoffice_recalc_correct, row.libreoffice_recalc_total, row.libreoffice_recalc_ms, validMs)
-      )))
+        !validVisual(row.libreoffice_status, row.libreoffice_similarity, row.libreoffice_pages, row.libreoffice_timing_ms, validSimilarity, validMs)))
     throw new Error('Invalid numbered row');
   return row;
 }
 
-export function validateNumberedRow(row, schema = 1, format = 'docx') {
-  return validateRow(row, numberedColumns(schema, format), (value) => similarityValue(value) && rounded(value) === value);
+export function validateNumberedRow(row, schema = 1) {
+  return validateRow(row, numberedColumns(schema), (value) => similarityValue(value) && rounded(value) === value);
 }
 
 export function compactNumbered(numbered) {
@@ -61,10 +57,10 @@ export function compactNumbered(numbered) {
       ![1, 2].includes(numbered.schema) || !exactFields(numbered.formats, FORMATS))
     throw new Error('Invalid numbered report');
   const { schema, commit, run_url } = numbered;
+  const keys = numberedColumns(schema);
   const formats = Object.fromEntries(FORMATS.map((format) => {
     const rows = numbered.formats[format];
     if (!Array.isArray(rows)) throw new Error('Invalid numbered format');
-    const keys = numberedColumns(schema, format);
     const columns = Object.fromEntries(keys.map((key) => [key, []]));
     for (const [index, row] of rows.entries()) {
       validateRow(row, keys, similarityValue);
@@ -94,15 +90,6 @@ function elapsedMs(result) {
   return trials.reduce((sum, ms) => sum + ms, 0) / trials.length;
 }
 
-function recalcFields(result, prefix = '') {
-  return {
-    [`${prefix}recalc_correct`]: result?.correct ?? null,
-    [`${prefix}recalc_total`]: result?.total ?? null,
-    [`${prefix}recalc_ms`]: result?.elapsed_ms == null ? null : elapsedMs(result),
-    [`${prefix}recalc_status`]: result?.status ?? null,
-  };
-}
-
 function rankNumbered(report, key, { runUrl, runAttempt }, detail) {
   const coarse = detail === 'coarse';
   const commit = checked('commit', report.commit, 'commit');
@@ -129,22 +116,18 @@ function rankNumbered(report, key, { runUrl, runAttempt }, detail) {
       const timing = timings.get(sample.id);
       const native = !sequential && ['published', 'commit', 'libreoffice'].every((side) =>
         sample.native_timings?.[side]?.status === 'ok') ? sample.native_timings : null;
-      const mean = (channel) => timing ? documentMeanMs(timing, channel) : elapsedMs(native?.[channel]);
       return {
         n: index + 1,
         similarity: score(comparison, status),
         status,
         pages: pages(comparison?.actual_pages),
-        reference_pages: pages(comparison?.reference_pages) ?? pages(office?.reference_pages),
-        timing_ms: mean('commit'),
+        reference_pages: pages(comparison?.reference_pages),
+        timing_ms: timing ? documentMeanMs(timing, 'commit') : null,
         libreoffice_similarity: score(office, officeStatus),
         libreoffice_pages: pages(office?.actual_pages),
-        libreoffice_timing_ms: format === 'xlsx' ? null : mean('libreoffice'),
+        libreoffice_timing_ms: format === 'xlsx' || !officeVersion ? null :
+          timing ? documentMeanMs(timing, 'libreoffice') : elapsedMs(native?.libreoffice),
         libreoffice_status: officeStatus,
-        ...(format === 'xlsx' ? {
-          ...recalcFields(sample.calculations?.commit),
-          ...recalcFields(sample.calculations?.libreoffice, 'libreoffice_'),
-        } : {}),
       };
     });
     return [format, rows];
@@ -158,7 +141,7 @@ function formatNumbered(numbered) {
       ...row,
       similarity: scoredValue(row.similarity, rounded),
       libreoffice_similarity: scoredValue(row.libreoffice_similarity, rounded),
-    }, numbered.schema, format))]));
+    }, numbered.schema))]));
   return { ...numbered, formats };
 }
 
@@ -180,7 +163,7 @@ export function numberedSummary(format, rows, aggregate, maxBytes = MAX_SUMMARY_
     '| ---: | ---: | --- | ---: | ---: |\n'];
   let bytes = Buffer.byteLength(lines[0]) + Buffer.byteLength(ARTIFACT_POINTER);
   for (const [index, row] of rows.entries()) {
-    validateNumberedRow(row, schema, format);
+    validateNumberedRow(row, schema);
     const line = `| ${row.n} | ${similarity(row.similarity)} | ${row.status} | ${show(row.pages)} / ${show(row.reference_pages)} | ${show(row.timing_ms)} |\n`;
     bytes += Buffer.byteLength(line);
     if (index >= MAX_SUMMARY_ROWS || bytes >= maxBytes) {

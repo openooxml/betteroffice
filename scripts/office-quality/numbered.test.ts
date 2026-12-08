@@ -137,28 +137,27 @@ test('schema 2 LibreOffice scores match a measured aggregate', () => {
   expect(() => assertNumberedMatchesAggregate(compact, aggregate)).toThrow('docx LibreOffice scored count');
 });
 
-test('schema 2 recalculation counts match the aggregate for each engine', () => {
+test('schema 2 requires null LibreOffice values when fidelity is unmeasured', () => {
   const report: any = fixture();
   const aggregate = { ...aggregateReport(report), run_url: run.runUrl, run_attempt: run.runAttempt };
-  const workbook = report.samples.find((sample: any) => sample.format === 'xlsx');
-  workbook.calculations = {
-    commit: { status: 'ok', correct: 7, total: 8, elapsed_ms: [10, 30] },
-    libreoffice: { status: 'failed', correct: 0, total: 8, error: marker },
-  };
-  const recalc = {
-    commit: { workbooks: 1, correct: 7, total: 8 },
-    libreoffice: { workbooks: 1, correct: 0, total: 8 },
-  };
+  const version = '26.2.3';
+  report.pptx_benchmark = { libreoffice_version: version };
+  report.samples.find((sample: any) => sample.format === 'pptx').comparisons.push({
+    channel: 'libreoffice', version, status: 'failed', stage: 'capture', error: marker,
+  });
   const compact = compactNumbered(numberReport(report, dedicated, run));
-  aggregate.formats.xlsx.recalc = recalc;
-  expect(() => assertNumberedMatchesAggregate(compact, aggregate)).not.toThrow();
-  for (const engine of ['commit', 'libreoffice'] as const) {
-    for (const metric of ['workbooks', 'correct', 'total'] as const) {
-      recalc[engine][metric] += 1;
-      expect(() => assertNumberedMatchesAggregate(compact, aggregate)).toThrow(`xlsx ${engine} recalculation ${metric}`);
-      recalc[engine][metric] -= 1;
+  if (compact.schema !== 2) throw new Error('Expected schema 2');
+  for (const libreoffice of [null, undefined]) {
+    aggregate.formats.pptx.fidelity.libreoffice = libreoffice;
+    for (const values of [
+      {}, { libreoffice_status: [null], libreoffice_pages: [1] }, { libreoffice_status: [null], libreoffice_timing_ms: [20] },
+    ]) {
+      const formats = { ...compact.formats, pptx: { ...compact.formats.pptx, ...values } };
+      expect(() => assertNumberedMatchesAggregate({ ...compact, formats }, aggregate)).toThrow('pptx LibreOffice values without fidelity');
     }
   }
+  aggregate.formats.pptx.fidelity.libreoffice = { scored: 0 };
+  expect(() => assertNumberedMatchesAggregate(compact, aggregate)).not.toThrow();
 });
 
 test('validates exactly the numbered columns and formats', () => {
@@ -200,7 +199,7 @@ test('ranks by format and HMAC, independent of input order, and uses the commit 
   expect(rows.map((entry) => entry.n)).toEqual(ranked.map((_, index) => index + 1));
   const at = (index: number) => rows[ranked.findIndex(({ id }) => id === report.samples[index].id)];
   expect(at(0)).toMatchObject({ ...row, n: at(0).n, timing_ms: report.timing_benchmark.docx.summary.channels.commit.mean_ms,
-    libreoffice_timing_ms: report.timing_benchmark.docx.summary.channels.libreoffice.mean_ms });
+    libreoffice_timing_ms: null });
   expect(at(1).timing_ms).toBeNull();
   expect(at(2).timing_ms).toBeNull();
   const failureRank = at(12).n;
@@ -242,7 +241,17 @@ test('schema 2 preserves every schema 1 document number and image token', () => 
   }
 });
 
-test('schema 2 exports LibreOffice outcomes and matched and failed XLSX calculations as values only', () => {
+test('schema 2 preserves schema 1 reference pages when only LibreOffice scores', () => {
+  const report: any = fixture();
+  const version = '26.2.3';
+  report.docx_benchmark = { libreoffice_version: version };
+  const failed = report.samples[12];
+  failed.comparisons.push({ ...report.samples[0].comparisons[0], channel: 'libreoffice', version });
+  const result = numberReport(report, dedicated, run, 'full').formats.docx.find((row) => row.libreoffice_status === 'scored');
+  expect(result).toMatchObject({ status: 'render/capture', reference_pages: null, libreoffice_pages: 2 });
+});
+
+test('schema 2 exports only LibreOffice visual results alongside the schema 1 columns', () => {
   const report: any = fixture();
   const version = '26.2.3';
   report.docx_benchmark = { libreoffice_version: version };
@@ -273,18 +282,20 @@ test('schema 2 exports LibreOffice outcomes and matched and failed XLSX calculat
   expect(docx.libreoffice_pages[rank]).toBe(7);
   expect(docx.libreoffice_timing_ms[rank]).toBe(21);
   expect(pptx).toMatchObject({ libreoffice_status: ['render/capture'], libreoffice_similarity: [null],
-    libreoffice_timing_ms: [30], timing_ms: [15] });
-  expect(xlsx).toMatchObject({
-    recalc_status: ['ok'], recalc_correct: [7], recalc_total: [8], recalc_ms: [20],
-    libreoffice_recalc_status: ['failed'], libreoffice_recalc_correct: [0], libreoffice_recalc_total: [8], libreoffice_recalc_ms: [null],
+    libreoffice_timing_ms: [30], timing_ms: [null] });
+  expect(xlsx).toEqual({
+    similarity: [0.1234], status: ['scored'], pages: [null], reference_pages: [null], timing_ms: [null],
+    libreoffice_similarity: [0.7126], libreoffice_status: ['scored'], libreoffice_pages: [7], libreoffice_timing_ms: [null],
   });
   expect(parseCompactNumbered(JSON.stringify(compact))).toEqual(compact);
   expect(JSON.stringify(compact)).not.toContain(marker);
+  const removed = {
+    recalc_status: ['ok'], recalc_correct: [7], recalc_total: [8], recalc_ms: [20],
+    libreoffice_recalc_status: ['failed'], libreoffice_recalc_correct: [0], libreoffice_recalc_total: [8], libreoffice_recalc_ms: [null],
+  };
   for (const invalid of [
-    { libreoffice_status: [marker] }, { libreoffice_similarity: [null] }, { recalc_correct: [9] }, { recalc_total: [] },
-    { recalc_correct: [0], recalc_total: [0] },
-    { libreoffice_recalc_status: ['ok'], libreoffice_recalc_total: [0] },
-    { libreoffice_recalc_ms: [20] }, { recalc_status: [null] }, { extra: [marker] },
+    { libreoffice_status: [marker] }, { libreoffice_similarity: [null] }, { extra: [marker] },
+    removed, ...Object.entries(removed).map(([key, value]) => ({ [key]: value })),
   ]) expect(() => parseCompactNumbered(JSON.stringify({
     ...compact, formats: { ...compact.formats, xlsx: { ...xlsx, ...invalid } },
   }))).toThrow('Invalid large-set-numbered.json');

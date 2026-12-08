@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { parseLargeSet } from '../../shared/large-set';
 import { mergeReports } from './merge.mjs';
+import { parseCompactNumbered } from './numbered-data.mjs';
 import { compactNumbered, numberReport } from './numbered.mjs';
 import { aggregateReport, renderLargeSection, renderSection, updateReadme } from './readme.mjs';
 
@@ -942,7 +943,7 @@ test('the large set writer saves the commit and run attempt in a reproducible su
   }
 });
 
-test('the numbered writer validates both schemas and preserves columns for the same run', async () => {
+test('the numbered writer validates both schemas', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'readme-numbered-'));
   try {
     const report = fullReport();
@@ -970,25 +971,44 @@ test('the numbered writer validates both schemas and preserves columns for the s
     await writeFile(numberedPath, JSON.stringify({ ...compact, formats }));
     refused(check(), 'Invalid large-set-numbered.json');
 
-    const targetDir = join(dir, 'scripts', 'office-quality');
-    const target = join(targetDir, 'large-set-numbered.json');
-    await mkdir(targetDir, { recursive: true });
-    await writeFile(target, JSON.stringify(schemaOne));
+    expect(await readFile(aggregatePath, 'utf8')).toBe(aggregateText);
+    expect(await readFile(readmePath, 'utf8')).toBe(readme);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the numbered writer checks the committed columns when run from another directory', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'readme-numbered-cwd-'));
+  try {
+    const stored = parseCompactNumbered(await readFile(new URL('./large-set-numbered.json', import.meta.url), 'utf8'));
+    const formats = Object.fromEntries(Object.entries(stored.formats).map(([format, columns]) => {
+      const empty = () => columns.status.map(() => null);
+      return [format, { ...columns, libreoffice_similarity: empty(), libreoffice_pages: empty(),
+        libreoffice_status: empty(), libreoffice_timing_ms: empty() }] as const;
+    }));
+    const compact = { schema: 2, commit: stored.commit, run_url: stored.run_url, formats };
+    const aggregate = { commit: compact.commit, run_url: compact.run_url, formats: Object.fromEntries(
+      Object.entries(formats).map(([format, { status }]) => [format, {
+        samples: status.length, fidelity: { commit: { scored: status.filter((value) => value === 'scored').length } },
+      }]),
+    ) };
+    const aggregatePath = join(dir, 'large-set.json');
+    const numberedPath = join(dir, 'large-set-numbered.json');
+    const check = () => cli(['--as', 'numbered', 'large-set.json', 'large-set-numbered.json'], dir, true);
+    await writeFile(aggregatePath, JSON.stringify(aggregate));
     await writeFile(numberedPath, JSON.stringify(compact));
     ok(check());
 
-    const changed = { ...schemaOne, formats: {
-      ...formats, xlsx: { ...formats.xlsx, similarity: [...formats.xlsx.similarity].reverse() },
-    } };
-    const changedText = JSON.stringify(changed);
-    await writeFile(target, changedText);
-    refused(check(), 'would change xlsx.similarity for the same run');
-    expect(await readFile(target, 'utf8')).toBe(changedText);
-    await writeFile(target, JSON.stringify({ ...changed, run_url: `${run.runUrl}/attempts/1` }));
-    ok(check());
+    const pages = formats.docx.reference_pages;
+    pages[0] = (pages[0] ?? 0) + 1;
+    await writeFile(numberedPath, JSON.stringify(compact));
+    refused(check(), 'would change docx.reference_pages for the same run');
 
-    expect(await readFile(aggregatePath, 'utf8')).toBe(aggregateText);
-    expect(await readFile(readmePath, 'utf8')).toBe(readme);
+    const run_url = `${compact.run_url}0`;
+    await writeFile(aggregatePath, JSON.stringify({ ...aggregate, run_url }));
+    await writeFile(numberedPath, JSON.stringify({ ...compact, run_url }));
+    ok(check());
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

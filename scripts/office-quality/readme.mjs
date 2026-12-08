@@ -960,11 +960,7 @@ async function readText(path) {
 /** @param {ReturnType<typeof parseCompactNumbered>} numbered */
 async function assertNumberingPreserved(numbered) {
   if (numbered.schema !== 2) return;
-  const text = await readText('scripts/office-quality/large-set-numbered.json').catch((error) => {
-    if (error.code !== 'ENOENT') throw error;
-  });
-  if (text === undefined) return;
-  const stored = parseCompactNumbered(text);
+  const stored = parseCompactNumbered(await readText(new URL('./large-set-numbered.json', import.meta.url)));
   if (numbered.commit !== stored.commit || numbered.run_url !== stored.run_url) return;
   for (const format of FORMATS) {
     for (const column of NUMBERED_COLUMNS) {

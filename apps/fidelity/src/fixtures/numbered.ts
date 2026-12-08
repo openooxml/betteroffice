@@ -1,4 +1,4 @@
-import type { CompactNumbered, VisualColumns, WorkbookColumns } from '../../../../scripts/office-quality/numbered-data.mjs';
+import type { CompactNumbered, VisualColumns } from '../../../../scripts/office-quality/numbered-data.mjs';
 
 const commit = 'abcdef01'.repeat(5);
 const runUrl = 'https://github.com/openooxml/betteroffice/actions/runs/42';
@@ -23,21 +23,7 @@ function visual(length: number, timed = true): VisualColumns {
 
 const docx = visual(40);
 const pptx = visual(20);
-const xlsx: WorkbookColumns = {
-  ...visual(30, false),
-  recalc_correct: column(30, (index) => index < 24 ? 100 + index - Number(index % 6 === 5) : null),
-  recalc_total: column(30, (index) => index < 24 ? 100 + index : null),
-  recalc_ms: column(30, (index) => index < 24 ? 30 + index * 2 : null),
-  recalc_status: column(30, (index) => index < 24 ? 'ok' : null),
-  libreoffice_recalc_correct: column(30, (index) => {
-    if (index >= 24) return null;
-    if (index === 7) return 0;
-    return 100 + index - (index === 8 ? 20 : index % 3);
-  }),
-  libreoffice_recalc_total: column(30, (index) => index < 24 ? 100 + index : null),
-  libreoffice_recalc_ms: column(30, (index) => index < 24 && index !== 7 ? 90 + index * 5 : null),
-  libreoffice_recalc_status: column(30, (index) => index < 24 ? index === 7 ? 'failed' : 'ok' : null),
-};
+const xlsx = visual(30, false);
 
 export const numberedFixture = {
   schema: 2, commit, run_url: `${runUrl}/attempts/1`,
@@ -69,23 +55,11 @@ const renderTimes = (columns: VisualColumns) => {
   const ours = Math.round(average(columns.timing_ms));
   return { commit: ours, published: ours, libreoffice: Math.round(average(columns.libreoffice_timing_ms)) };
 };
-const paired = xlsx.recalc_total.flatMap((total, index) =>
-  total !== null && xlsx.recalc_correct[index] === total && xlsx.libreoffice_recalc_correct[index] === total ? [index] : []);
-function calculation(prefix: '' | 'libreoffice_') {
-  const correct = xlsx[`${prefix}recalc_correct`];
-  const total = xlsx[`${prefix}recalc_total`];
-  return {
-    correct: sum(correct), total: sum(total), workbooks: 24,
-    fully_matching: correct.filter((value, index) => value !== null && value === total[index]).length,
-    mean_ms: Math.round(average(paired.map((index) => xlsx[`${prefix}recalc_ms`][index]!))),
-  };
-}
-
 export const aggregateFixture = {
   schema_version: 1, commit, run_kind: 'private', run_url: runUrl, run_attempt: '1', run_date: '2026-03-09',
   formats: {
     docx: { ...aggregateVisual(docx), render_ms: renderTimes(docx) },
     pptx: { ...aggregateVisual(pptx), render_ms: renderTimes(pptx) },
-    xlsx: { ...aggregateVisual(xlsx), recalc: { cohort: 24, commit: calculation(''), libreoffice: calculation('libreoffice_') } },
+    xlsx: aggregateVisual(xlsx),
   },
 };
