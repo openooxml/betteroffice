@@ -247,3 +247,6 @@ export type {
 export type { ResolvedLine, ResolvedSegment } from './layout/pagination/types';
 
 export type { DocxParagraphText, DocxParagraphList } from './yrs/edits';
+
+export { configureFonts } from '@betteroffice/fonts/options';
+export type { FontDefinition, FontLoading, FontOptions, FontPack, FontProvider, FontSource } from '@betteroffice/fonts/options';
