@@ -123,13 +123,26 @@ fn main() -> ExitCode {
                 }
             };
         let pages = agreement.len();
-        let fixture = json!({
+        let mut fixture = json!({
             "pages": vec![Vec::<i64>::new(); pages],
             "text": agreement.iter().map(|(text, _)| text.clone()).collect::<Vec<_>>(),
             "text_whitespace": "words",
             "max_added_spaces": 1000000,
             "ink": agreement.iter().map(|(_, ink)| ink.clone()).collect::<Vec<_>>(),
         });
+        let max_joined_words = if name.ends_with("paragraph-mark-spacing__visible") {
+            Some(5)
+        } else if name.ends_with("paragraph-mark-spacing__spaces")
+            || name.ends_with("paragraph-mark-spacing__grid")
+            || name.ends_with("paragraph-mark-spacing__formatted-spaces")
+        {
+            Some(1)
+        } else {
+            None
+        };
+        if let Some(max_joined_words) = max_joined_words {
+            fixture["max_joined_words"] = json!(max_joined_words);
+        }
         if let Err(error) = fs::write(output.join(format!("{name}.pdf")), &pdf)
             .and_then(|()| fs::write(output.join(format!("{name}.json")), format!("{fixture}\n")))
         {

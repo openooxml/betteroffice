@@ -1390,6 +1390,75 @@ fn agreement_expected_text_drops_object_replacement_and_soft_hyphen() {
 
 #[cfg(feature = "raster")]
 #[test]
+fn height_clipped_text_records_no_ink_box() {
+    let mut clipped = glyph("a", 0);
+    clipped["clipGroup"] = json!({"clip": {"x": 0, "y": 0, "w": 50, "h": 5}});
+    let mut resources = Resources::new(None, None, None);
+    resources.collect_agreement = true;
+    paint_display(&display_page(vec![clipped]), &mut resources).unwrap();
+    assert_eq!(resources.agreement[0][0].text, "a");
+    assert!(resources.agreement[0][0].ink.is_none());
+
+    let mut resources = Resources::new(None, None, None);
+    resources.collect_agreement = true;
+    paint_display(&display_page(vec![glyph("a", 0)]), &mut resources).unwrap();
+    assert_eq!(resources.agreement[0][0].text, "a");
+    assert!(resources.agreement[0][0].ink.is_some());
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn unmapped_emoji_is_omitted_from_agreement_text() {
+    let mut emoji = glyph("\u{1f600}", 0);
+    emoji["glyphs"][0]["cluster"] = json!(99);
+    let mut resources = Resources::new(None, None, None);
+    resources.collect_agreement = true;
+    paint_display(
+        &display_page(vec![glyph("a", 0), emoji, glyph("b", 0)]),
+        &mut resources,
+    )
+    .unwrap();
+    assert_eq!(
+        resources.warnings,
+        [super::PdfWarning {
+            page: Some(0),
+            kind: super::PdfWarningKind::TextUnmapped,
+        }]
+    );
+    assert_eq!(resources.unmapped_runs, 1);
+    assert_eq!(
+        resources.agreement[0]
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<String>(),
+        "ab"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn soft_hyphen_is_dropped_mid_line_and_kept_as_hyphen_at_a_break() {
+    let run = |advance| {
+        let mut primitive = glyph("a\u{ad}", 0);
+        primitive["glyphs"].as_array_mut().unwrap().push(
+            json!({"id": 2, "x": 4, "y": 10, "cluster": 1, "advance": advance}),
+        );
+        primitive
+    };
+    for (advance, expected) in [(0, "a"), (3, "a-")] {
+        let mut resources = Resources::new(None, None, None);
+        let output = paint_display(&display_page(vec![run(advance)]), &mut resources).unwrap();
+        assert_eq!(
+            runs(&output.ops)
+                .map(|run| run.text.as_str())
+                .collect::<String>(),
+            expected
+        );
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
 fn unpainted_and_notdef_text_count_as_unmapped() {
     let mut empty = glyph("\u{1f600}", 0);
     empty["glyphs"] = json!([]);

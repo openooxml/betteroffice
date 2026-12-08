@@ -144,7 +144,9 @@ impl Painter<'_, '_> {
             ),
         };
         let painted = segments.iter().any(|segment| !segment.glyphs.is_empty());
-        let frame = transformed_bounds(frame, transform_value)?.intersect(visible);
+        let unclipped = transformed_bounds(frame, transform_value)?;
+        let frame = unclipped.intersect(visible);
+        let height_clipped = unclipped.h - frame.h > 0.01;
         let drawn = match leader {
             Some(leader) => leader
                 .glyph
@@ -152,7 +154,7 @@ impl Painter<'_, '_> {
                 .is_some_and(|glyph| glyph.chars().any(|character| !character.is_whitespace())),
             None => run.text.chars().any(|character| !character.is_whitespace()),
         };
-        let pdf_text = self.emit_text(EmitText {
+        let (pdf_text, expected_text) = self.emit_text(EmitText {
             segments,
             text: &run.text,
             baseline,
@@ -165,11 +167,11 @@ impl Painter<'_, '_> {
             if leader.is_some() {
                 (!pdf_text.is_empty()).then_some(pdf_text.as_str())
             } else {
-                Some(run.text.as_str())
+                Some(expected_text.as_str())
             },
             frame,
             baseline,
-            painted && drawn && dark_ink(&run.color, opacity),
+            painted && drawn && !height_clipped && dark_ink(&run.color, opacity),
             &run.attrs,
         );
         Ok(Some(frame))
@@ -227,8 +229,10 @@ impl Painter<'_, '_> {
             .bidi_level
             .unwrap_or(u8::from(run.rtl == Some(true)));
         let painted = segments.iter().any(|segment| !segment.glyphs.is_empty());
-        let frame = transformed_bounds(frame, transform_value)?.intersect(visible);
-        self.emit_text(EmitText {
+        let unclipped = transformed_bounds(frame, transform_value)?;
+        let frame = unclipped.intersect(visible);
+        let height_clipped = unclipped.h - frame.h > 0.01;
+        let (_, expected_text) = self.emit_text(EmitText {
             segments,
             text: &run.text,
             baseline,
@@ -238,10 +242,11 @@ impl Painter<'_, '_> {
             opacity,
         })?;
         self.record_agreement(
-            Some(run.text.as_str()),
+            Some(expected_text.as_str()),
             frame,
             baseline,
             painted
+                && !height_clipped
                 && run.text.chars().any(|character| !character.is_whitespace())
                 && dark_ink(&run.color, opacity),
             &run.attrs,
@@ -298,7 +303,7 @@ impl Painter<'_, '_> {
         Ok(id_in_pdf)
     }
 
-    fn emit_text(&mut self, emit: EmitText<'_>) -> Result<String> {
+    fn emit_text(&mut self, emit: EmitText<'_>) -> Result<(String, String)> {
         let EmitText {
             segments,
             text,
@@ -309,6 +314,7 @@ impl Painter<'_, '_> {
             opacity,
         } = emit;
         let mut written = String::new();
+        let mut expected_pieces: Vec<(usize, String)> = Vec::new();
         let mut counted_unmapped = false;
         let mut painted = false;
         let mut notdef = false;
@@ -327,6 +333,13 @@ impl Painter<'_, '_> {
                 .advance_scale(segment.font)
                 .map_err(|error| Error::Font(error.to_string()))?;
             let font = self.embed_font(segment.font)?;
+            let displayed_soft_hyphens: Vec<Range<usize>> = segment
+                .glyphs
+                .iter()
+                .filter(|glyph| glyph.advance != 0.0)
+                .filter_map(|glyph| glyph.source.clone())
+                .filter(|source| text.get(source.clone()) == Some("\u{ad}"))
+                .collect();
             let mut glyphs = Vec::with_capacity(segment.glyphs.len());
             let mut clusters: Vec<Cluster> = Vec::new();
             for glyph in segment.glyphs {
@@ -361,7 +374,7 @@ impl Painter<'_, '_> {
                 });
             }
             let glyph_count = glyphs.len() as u32;
-            let (clusters, run_text, source_start) = match range {
+            let (mut clusters, mut run_text, source_start) = match range {
                 Some(span) => {
                     let mut text_ranges: Vec<_> =
                         clusters.iter().map(|cluster| &cluster.text).collect();
@@ -415,6 +428,17 @@ impl Painter<'_, '_> {
                     )
                 }
             };
+            if run_text.contains('\u{ad}') {
+                (clusters, run_text) = drop_soft_hyphens(
+                    clusters,
+                    run_text,
+                    source_start,
+                    &displayed_soft_hyphens,
+                );
+            }
+            if source_start != usize::MAX && !glyphs.iter().all(|glyph| glyph.id == 0) {
+                expected_pieces.push((source_start, run_text.clone()));
+            }
             written.push_str(&run_text);
             let mut color = rgba(&segment.fill, if segment.bold { 1.0 } else { opacity })?;
             let mut group_alpha = 1.0;
@@ -467,8 +491,50 @@ impl Painter<'_, '_> {
         {
             self.note_unmapped_text(is_leader);
         }
-        Ok(written)
+        expected_pieces.sort_by_key(|(start, _)| *start);
+        let expected = expected_pieces
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<String>();
+        Ok((written, expected))
     }
+}
+
+fn drop_soft_hyphens(
+    clusters: Vec<Cluster>,
+    run_text: String,
+    source_start: usize,
+    displayed: &[Range<usize>],
+) -> (Vec<Cluster>, String) {
+    let mut offsets = vec![0; run_text.len() + 1];
+    let mut text = String::new();
+    for (start, character) in run_text.char_indices() {
+        let end = start + character.len_utf8();
+        let new_start = text.len();
+        offsets[start] = new_start;
+        if character == '\u{ad}' {
+            let absolute = source_start + start..source_start + end;
+            if displayed.contains(&absolute) {
+                text.push('-');
+            }
+        } else {
+            text.push(character);
+        }
+        for offset in offsets.iter_mut().take(end).skip(start + 1) {
+            *offset = new_start;
+        }
+        offsets[end] = text.len();
+    }
+    offsets[run_text.len()] = text.len();
+    let clusters = clusters
+        .into_iter()
+        .map(|cluster| Cluster {
+            glyphs: cluster.glyphs,
+            text: offsets[cluster.text.start as usize] as u32
+                ..offsets[cluster.text.end as usize] as u32,
+        })
+        .collect();
+    (clusters, text)
 }
 
 fn dark_ink(color: &str, opacity: f32) -> bool {
