@@ -1,30 +1,91 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::io::Cursor;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use docx_layout::display_list::{ImagePrimitive, RevisionKind};
+use image::ImageDecoder as _;
 use ooxml_pdf::{FillRule, ImageData, ImageId, ImageSource, Op, Path};
 use sha2::{Digest, Sha256};
 
 use super::PdfWarningKind;
 use super::adapter::{Painter, Scope};
+use super::budget::{
+    MAX_DATA_URL_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, MAX_PAGE_IMAGE_BYTES,
+    MAX_PAGE_IMAGE_PIXELS,
+};
 use super::geometry::{
     BoxPx, clip, dash_array, ellipse, fill, finite, line, number, paint, property, shape_dash,
     stroke, transform, transformed_bounds, visual,
 };
 use crate::{Error, Result};
 
-const MAX_ENCODED_BYTES: usize = 32 * 1024 * 1024;
+#[cfg(feature = "raster")]
+use docx_raster::MAX_PAGE_SVG_WORK;
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum PictureKey {
     Inline([u8; 32]),
-    Registered(String),
+    Registered([u8; 32]),
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Picture {
-    id: Option<ImageId>,
-    vector: bool,
+    id: ImageId,
+    rasterized: bool,
+    charge: ImageCharge,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ImageCharge {
+    pixels: u64,
+    bytes: u64,
+    encoded_bytes: u64,
+    #[cfg(feature = "raster")]
+    work: u64,
+}
+
+#[derive(Default)]
+pub(super) struct PagePictures {
+    resolved: HashMap<PictureKey, Option<Picture>>,
+    spent: ImageCharge,
+    #[cfg(feature = "raster")]
+    replay: ooxml_metafile::ReplayBudget,
+}
+
+impl PagePictures {
+    fn charge(&mut self, cost: ImageCharge) -> Option<()> {
+        MAX_PAGE_IMAGE_PIXELS
+            .checked_sub(self.spent.pixels)?
+            .checked_sub(cost.pixels)?;
+        MAX_PAGE_IMAGE_BYTES
+            .checked_sub(self.spent.bytes)?
+            .checked_sub(cost.bytes)?;
+        MAX_PAGE_IMAGE_BYTES
+            .checked_sub(self.spent.encoded_bytes)?
+            .checked_sub(cost.encoded_bytes)?;
+        #[cfg(feature = "raster")]
+        {
+            MAX_PAGE_SVG_WORK
+                .checked_sub(self.spent.work)?
+                .checked_sub(cost.work)?;
+            self.spent.work += cost.work;
+        }
+        self.spent.pixels += cost.pixels;
+        self.spent.bytes += cost.bytes;
+        self.spent.encoded_bytes += cost.encoded_bytes;
+        Some(())
+    }
+
+    fn charge_decode(&mut self, cost: ImageCharge) -> Option<()> {
+        if cost.pixels > MAX_IMAGE_PIXELS
+            || cost.bytes > MAX_IMAGE_BYTES
+            || cost.encoded_bytes > MAX_IMAGE_BYTES
+        {
+            return None;
+        }
+        self.charge(cost)
+    }
 }
 
 impl Painter<'_, '_> {
@@ -114,10 +175,35 @@ impl Painter<'_, '_> {
                 return Ok(None);
             }
         } else {
-            let inner = (!oval && frame.w > 2.0 && frame.h > 2.0)
-                .then(|| BoxPx::new(frame.x + 1.0, frame.y + 1.0, frame.w - 2.0, frame.h - 2.0))
+            let inset = if oval { 0.5 } else { 1.0 };
+            let inner = (frame.w > 2.0 * inset && frame.h > 2.0 * inset)
+                .then(|| {
+                    BoxPx::new(
+                        frame.x + inset,
+                        frame.y + inset,
+                        frame.w - 2.0 * inset,
+                        frame.h - 2.0 * inset,
+                    )
+                })
                 .transpose()?;
-            self.placeholder(outline.clone(), inner, oval, opacity)?;
+            match (oval, inner) {
+                (true, Some(inner)) => {
+                    self.ops
+                        .push(fill(outline.clone(), paint("#f2f2f2", opacity)?));
+                    self.ops.push(Op::PushState);
+                    self.ops.push(clip(outline.clone()));
+                    self.ops.push(Op::StrokePath {
+                        path: ellipse(inner),
+                        stroke: stroke(1.0, None)?,
+                        paint: paint("#bfbfbf", opacity)?,
+                    });
+                    self.ops.push(Op::PopState);
+                }
+                (true, None) => self
+                    .ops
+                    .push(fill(outline.clone(), paint("#bfbfbf", opacity)?)),
+                (false, _) => self.placeholder(outline.clone(), inner, false, opacity)?,
+            }
         }
         self.image_overlays(image, frame, outline, opacity)?;
         Ok(Some(transformed_bounds(frame, placement)?))
@@ -207,118 +293,253 @@ impl Painter<'_, '_> {
     }
 
     pub(super) fn picture(&mut self, reference: &str, scope: Scope<'_>) -> Result<Option<ImageId>> {
-        let data = reference
-            .strip_prefix("data:")
-            .and_then(|value| value.split_once(','));
-        let key = if data.is_some() {
-            PictureKey::Inline(Sha256::digest(reference.as_bytes()).into())
-        } else {
-            PictureKey::Registered(scoped_key(scope, reference))
+        let input = PictureInput::new(self.resources.registered_images, reference, scope);
+        let picture = match input {
+            Some(input) => self.resolve_picture(input)?,
+            None => None,
         };
-        let picture = if let Some(&known) = self.resources.pictures.get(&key) {
-            known
-        } else {
-            let registered = match &key {
-                PictureKey::Registered(key) => self.registered_image(key, reference, scope),
-                PictureKey::Inline(_) => None,
-            };
-            let bytes = if let Some((metadata, payload)) = data {
-                if metadata.ends_with(";base64")
-                    && payload.len() <= MAX_ENCODED_BYTES.div_ceil(3) * 4
-                {
-                    STANDARD.decode(payload).ok().map(Cow::Owned)
-                } else {
-                    None
-                }
-            } else {
-                registered.map(Cow::Borrowed)
-            };
-            let mime = data.and_then(|(metadata, _)| metadata.strip_suffix(";base64"));
-            let vector = matches!(
-                mime,
-                Some("image/svg+xml" | "image/emf" | "image/wmf" | "image/x-emf" | "image/x-wmf")
-            ) || bytes.as_deref().is_some_and(looks_vector);
-            let source = if let Some(bytes) = bytes.filter(|bytes| bytes.len() <= MAX_ENCODED_BYTES)
-            {
-                if vector {
-                    #[cfg(feature = "raster")]
-                    {
-                        let bytes = bytes.into_owned();
-                        self.raster_picture(&bytes)
-                    }
-                    #[cfg(not(feature = "raster"))]
-                    {
-                        None
-                    }
-                } else if looks_encoded(&bytes) {
-                    Some(ImageSource::Encoded(bytes.into_owned().into()))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let id = if let Some(source) = source {
-                let id = u32::try_from(self.resources.document.images.len())
-                    .map_err(|_| Error::ResourceLimit("too many PDF images".into()))?;
-                self.resources.document.images.push(ImageData { source });
-                Some(ImageId(id))
-            } else {
-                None
-            };
-            let picture = Picture { id, vector };
-            self.resources.pictures.insert(key, picture);
-            picture
-        };
-        if picture.vector {
-            self.warn(PdfWarningKind::PictureRasterized);
+        match picture {
+            Some(Picture {
+                rasterized: true, ..
+            }) => self.warn(PdfWarningKind::PictureRasterized),
+            None => self.warn(PdfWarningKind::ImageUndecodable),
+            Some(_) => {}
         }
-        if picture.id.is_none() {
-            self.warn(PdfWarningKind::ImageUndecodable);
-        }
-        Ok(picture.id)
+        Ok(picture.map(|picture| picture.id))
     }
 
-    fn registered_image(&self, key: &str, reference: &str, scope: Scope<'_>) -> Option<&[u8]> {
-        let images = self.resources.registered_images?;
-        images
-            .get(key)
-            .or_else(|| {
-                if matches!(scope, Scope::Body) && !reference.contains('\u{1f}') {
-                    images.get(reference)
-                } else {
-                    None
-                }
+    fn resolve_picture(&mut self, input: PictureInput<'_>) -> Result<Option<Picture>> {
+        let key = input.key();
+        if let Some(&known) = self.pictures.resolved.get(&key) {
+            return Ok(known);
+        }
+        if self
+            .pictures
+            .charge(ImageCharge {
+                bytes: input.inline_bytes(),
+                ..Default::default()
             })
-            .map(Vec::as_slice)
+            .is_none()
+        {
+            self.pictures.resolved.insert(key, None);
+            return Ok(None);
+        }
+        let picture = if let Some(&cached) = self.resources.pictures.get(&key) {
+            self.pictures.charge(cached.charge).map(|()| cached)
+        } else {
+            let source = input
+                .materialize()
+                .and_then(|bytes| self.picture_source(bytes));
+            if let Some((source, charge)) = source {
+                let id = u32::try_from(self.resources.document.images.len())
+                    .map_err(|_| Error::ResourceLimit("too many PDF images".into()))?;
+                let picture = Picture {
+                    id: ImageId(id),
+                    rasterized: matches!(source, ImageSource::Rgba8 { .. }),
+                    charge,
+                };
+                self.resources.document.images.push(ImageData { source });
+                self.resources.pictures.insert(key, picture);
+                Some(picture)
+            } else {
+                None
+            }
+        };
+        self.pictures.resolved.insert(key, picture);
+        Ok(picture)
+    }
+
+    fn picture_source(&mut self, bytes: Cow<'_, [u8]>) -> Option<(ImageSource, ImageCharge)> {
+        #[cfg(feature = "raster")]
+        let mut bytes = bytes;
+        #[cfg(feature = "raster")]
+        {
+            use ooxml_raster::svg;
+
+            if ooxml_metafile::is_placeholder_svg(&bytes) {
+                return None;
+            }
+            if ooxml_metafile::is_metafile(&bytes) || svg::looks_like_svg(&bytes) {
+                return self.raster_picture(&bytes);
+            }
+            let with_end = match ooxml_raster::png_with_end(&bytes) {
+                Cow::Borrowed(_) => None,
+                Cow::Owned(with_end) => Some(with_end),
+            };
+            if let Some(with_end) = with_end {
+                bytes = Cow::Owned(with_end);
+            }
+        }
+
+        let ((width, height), decoded_bytes) = {
+            let mut reader = image::ImageReader::new(Cursor::new(bytes.as_ref()))
+                .with_guessed_format()
+                .ok()?;
+            if reader.format() == Some(image::ImageFormat::Tiff) {
+                ooxml_drawingml::media::tiff_bounded_pixels(&bytes)?;
+            }
+            let mut limits = image::Limits::default();
+            let page_left = MAX_PAGE_IMAGE_BYTES.checked_sub(self.pictures.spent.bytes)?;
+            limits.max_alloc = Some(MAX_IMAGE_BYTES.min(page_left));
+            reader.limits(limits);
+            let decoder = reader.into_decoder().ok()?;
+            (decoder.dimensions(), decoder.total_bytes())
+        };
+        let pixels = u64::from(width) * u64::from(height);
+        if pixels == 0 {
+            return None;
+        }
+        #[cfg(feature = "raster")]
+        if pixels > MAX_IMAGE_PIXELS {
+            return self.reduced_picture(&bytes, width, height);
+        }
+        let charge = ImageCharge {
+            pixels,
+            bytes: decoded_bytes.saturating_add(pixels.saturating_mul(4)),
+            encoded_bytes: bytes.len() as u64,
+            #[cfg(feature = "raster")]
+            work: 0,
+        };
+        self.pictures.charge_decode(charge)?;
+        Some((ImageSource::Encoded(bytes.into_owned().into()), charge))
     }
 
     #[cfg(feature = "raster")]
-    fn raster_picture(&mut self, bytes: &[u8]) -> Option<ImageSource> {
+    fn reduced_picture(
+        &mut self,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Option<(ImageSource, ImageCharge)> {
+        use ooxml_raster::downscale;
+
+        let (pixels, cost) = downscale::reduced_cost(bytes, width, height, MAX_IMAGE_PIXELS)?;
+        if cost > MAX_IMAGE_BYTES {
+            return None;
+        }
+        let charge = ImageCharge {
+            pixels,
+            bytes: cost,
+            ..Default::default()
+        };
+        self.pictures.charge(charge)?;
+        let (pixels, width, height) = downscale::decode_reduced(bytes, MAX_IMAGE_PIXELS)?;
+        Some((
+            ImageSource::Rgba8 {
+                width,
+                height,
+                pixels: pixels.into(),
+            },
+            charge,
+        ))
+    }
+
+    #[cfg(feature = "raster")]
+    fn raster_picture(&mut self, bytes: &[u8]) -> Option<(ImageSource, ImageCharge)> {
         use ooxml_raster::svg;
-        let pixels = self
-            .resources
-            .vector_pixels
-            .min(docx_raster::MAX_IMAGE_PIXELS);
-        let work = self.resources.vector_work;
+
+        let pixels = MAX_PAGE_IMAGE_PIXELS
+            .checked_sub(self.pictures.spent.pixels)?
+            .min(MAX_PAGE_IMAGE_BYTES.checked_sub(self.pictures.spent.bytes)? / 8)
+            .min(MAX_IMAGE_PIXELS);
+        let work = MAX_PAGE_SVG_WORK
+            .checked_sub(self.pictures.spent.work)?
+            .min(svg::MAX_SVG_RENDER_WORK);
+        if pixels == 0 || work == 0 {
+            return None;
+        }
         let image = if ooxml_metafile::is_metafile(bytes) {
             let markup =
-                ooxml_metafile::to_svg_with_budget(bytes, &mut self.resources.vector_budget)
-                    .ok()?;
+                ooxml_metafile::to_svg_with_budget(bytes, &mut self.pictures.replay).ok()?;
             let markup = markup.markup.as_bytes();
             let fonts = svg::has_text_element(markup).then(|| svg::metafile_fontdb(self.fonts));
             svg::parse_metafile_within(markup, pixels, work, fonts).ok()?
         } else {
             svg::parse_within_work(bytes, pixels, work).ok()?
         };
-        self.resources.vector_pixels -= image.pixels();
-        self.resources.vector_work -= image.work();
+        let pixels = image.pixels();
+        let charge = ImageCharge {
+            pixels,
+            bytes: pixels.saturating_mul(8),
+            work: image.work(),
+            ..Default::default()
+        };
+        self.pictures.charge_decode(charge)?;
         let (pixels, size) = image.render().ok()?;
-        Some(ImageSource::Rgba8 {
-            width: size.width(),
-            height: size.height(),
-            pixels: pixels.into(),
-        })
+        Some((
+            ImageSource::Rgba8 {
+                width: size.width(),
+                height: size.height(),
+                pixels: pixels.into(),
+            },
+            charge,
+        ))
+    }
+}
+
+enum PictureInput<'a> {
+    Inline { payload: &'a str, declared: u64 },
+    Registered(&'a [u8]),
+}
+
+impl<'a> PictureInput<'a> {
+    fn new(
+        images: Option<&'a HashMap<String, Vec<u8>>>,
+        reference: &'a str,
+        scope: Scope<'_>,
+    ) -> Option<Self> {
+        if let Some(data) = reference.strip_prefix("data:") {
+            let (metadata, payload) = data.split_once(',')?;
+            if !metadata.ends_with(";base64")
+                || payload.len() as u64 > MAX_DATA_URL_BYTES.div_ceil(3) * 4
+            {
+                return None;
+            }
+            let padding = payload
+                .as_bytes()
+                .iter()
+                .rev()
+                .take(2)
+                .take_while(|byte| **byte == b'=')
+                .count() as u64;
+            let declared = (payload.len() as u64 / 4 * 3).saturating_sub(padding);
+            return (declared <= MAX_DATA_URL_BYTES).then_some(Self::Inline { payload, declared });
+        }
+        let images = images?;
+        let bytes = images.get(&scoped_key(scope, reference)).or_else(|| {
+            if matches!(scope, Scope::Body) && !reference.contains('\u{1f}') {
+                images.get(reference)
+            } else {
+                None
+            }
+        })?;
+        (bytes.len() as u64 <= MAX_IMAGE_BYTES).then_some(Self::Registered(bytes))
+    }
+
+    fn key(&self) -> PictureKey {
+        match self {
+            Self::Inline { payload, .. } => {
+                PictureKey::Inline(Sha256::digest(payload.as_bytes()).into())
+            }
+            Self::Registered(bytes) => PictureKey::Registered(Sha256::digest(bytes).into()),
+        }
+    }
+
+    fn inline_bytes(&self) -> u64 {
+        match self {
+            Self::Inline { declared, .. } => *declared,
+            Self::Registered(_) => 0,
+        }
+    }
+
+    fn materialize(self) -> Option<Cow<'a, [u8]>> {
+        match self {
+            Self::Inline { payload, .. } => {
+                let bytes = STANDARD.decode(payload).ok()?;
+                (bytes.len() as u64 <= MAX_DATA_URL_BYTES).then_some(Cow::Owned(bytes))
+            }
+            Self::Registered(bytes) => Some(Cow::Borrowed(bytes)),
+        }
     }
 }
 
@@ -356,31 +577,113 @@ fn scoped_key(scope: Scope<'_>, reference: &str) -> String {
     }
 }
 
-fn looks_vector(bytes: &[u8]) -> bool {
-    #[cfg(feature = "raster")]
-    {
-        ooxml_raster::svg::looks_like_svg(bytes) || ooxml_metafile::is_metafile(bytes)
-    }
-    #[cfg(not(feature = "raster"))]
-    {
-        let head = &bytes[..bytes.len().min(1024)];
-        let head = head.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(head);
-        let svg = head.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'<')
-            && head.windows(4).any(|window| window == b"<svg");
-        svg || (bytes.starts_with(&[1, 0, 0, 0]) && bytes.get(40..44) == Some(b" EMF"))
-            || bytes.starts_with(&[0xd7, 0xcd, 0xc6, 0x9a])
-            || bytes.starts_with(&[1, 0, 9, 0])
-            || bytes.starts_with(&[2, 0, 9, 0])
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pdf::adapter::Resources;
+    use crate::pdf::tests::{inline_picture, png_pixel};
 
-fn looks_encoded(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        || bytes.starts_with(&[0xff, 0xd8, 0xff])
-        || bytes.starts_with(b"GIF87a")
-        || bytes.starts_with(b"GIF89a")
-        || bytes.starts_with(b"BM")
-        || bytes.starts_with(b"II*\0")
-        || bytes.starts_with(b"MM\0*")
-        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+    #[test]
+    fn cached_encoded_images_pay_each_pages_decode_budget() {
+        let reference = inline_picture("image/png", &png_pixel());
+        let mut resources = Resources::new(None, None, None);
+        let fonts = Default::default();
+        let chains = Default::default();
+        let bounds = BoxPx::new(0.0, 0.0, 96.0, 96.0).unwrap();
+        let mut first = Painter::new(bounds, 0, &fonts, &chains, &mut resources);
+        first.pictures.spent.pixels = MAX_PAGE_IMAGE_PIXELS;
+        assert!(first.picture(&reference, Scope::Body).unwrap().is_none());
+        assert_eq!(
+            first.resources.warnings[0].kind,
+            PdfWarningKind::ImageUndecodable
+        );
+
+        let mut second = Painter::new(bounds, 1, &fonts, &chains, &mut resources);
+        let image = second.picture(&reference, Scope::Body).unwrap().unwrap();
+        let spent = second.pictures.spent;
+        assert_eq!(spent.pixels, 1);
+        assert!(spent.bytes > png_pixel().len() as u64);
+        assert_eq!(
+            second.picture(&reference, Scope::Body).unwrap(),
+            Some(image)
+        );
+        assert_eq!(second.pictures.spent.bytes, spent.bytes);
+
+        let mut third = Painter::new(bounds, 2, &fonts, &chains, &mut resources);
+        third.pictures.spent.bytes = MAX_PAGE_IMAGE_BYTES - spent.bytes + 1;
+        assert!(third.picture(&reference, Scope::Body).unwrap().is_none());
+        assert_eq!(third.resources.document.images.len(), 1);
+        assert_eq!(third.resources.warnings[1].page, Some(2));
+    }
+
+    #[test]
+    fn registered_encoded_images_pay_for_retained_bytes() {
+        let png = png_pixel();
+        let len = png.len() as u64;
+        let images = HashMap::from([("rId1".to_owned(), png)]);
+        let mut resources = Resources::new(None, None, Some(&images));
+        let fonts = Default::default();
+        let chains = Default::default();
+        let bounds = BoxPx::new(0.0, 0.0, 96.0, 96.0).unwrap();
+        let mut first = Painter::new(bounds, 0, &fonts, &chains, &mut resources);
+        assert!(first.picture("rId1", Scope::Body).unwrap().is_some());
+        assert_eq!(first.pictures.spent.encoded_bytes, len);
+
+        let mut second = Painter::new(bounds, 1, &fonts, &chains, &mut resources);
+        second.pictures.spent.encoded_bytes = MAX_PAGE_IMAGE_BYTES - len + 1;
+        assert!(second.picture("rId1", Scope::Body).unwrap().is_none());
+        assert_eq!(second.resources.document.images.len(), 1);
+        assert_eq!(second.pictures.spent.pixels, 0);
+        assert_eq!(
+            second.resources.warnings[0].kind,
+            PdfWarningKind::ImageUndecodable
+        );
+    }
+
+    #[cfg(feature = "raster")]
+    #[test]
+    fn vector_refusals_do_not_poison_later_pages() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#;
+        let reference = inline_picture("image/svg+xml", svg);
+        let metafile = inline_picture(
+            "image/emf",
+            include_bytes!("../../../ooxml-metafile/tests/fixtures/shapes.emf"),
+        );
+        let mut resources = Resources::new(None, None, None);
+        let fonts = Default::default();
+        let chains = Default::default();
+        let bounds = BoxPx::new(0.0, 0.0, 96.0, 96.0).unwrap();
+        let mut first = Painter::new(bounds, 0, &fonts, &chains, &mut resources);
+        let oversized = inline_picture(
+            "image/svg+xml",
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><circle cx="2" cy="2" r="2"/></svg>"#,
+        );
+        first.pictures.spent.pixels = MAX_PAGE_IMAGE_PIXELS - 1;
+        assert!(first.picture(&oversized, Scope::Body).unwrap().is_none());
+        assert_eq!(first.pictures.spent.pixels, MAX_PAGE_IMAGE_PIXELS - 1);
+        first.pictures.spent.pixels = 0;
+        first.pictures.spent.work = MAX_PAGE_SVG_WORK;
+        assert!(first.picture(&reference, Scope::Body).unwrap().is_none());
+        first.pictures.spent.work = 0;
+        first.pictures.replay.work = 0;
+        assert!(first.picture(&metafile, Scope::Body).unwrap().is_none());
+        assert_eq!(first.resources.warnings.len(), 3);
+        assert!(
+            first
+                .resources
+                .warnings
+                .iter()
+                .all(|warning| warning.kind == PdfWarningKind::ImageUndecodable)
+        );
+
+        let mut second = Painter::new(bounds, 1, &fonts, &chains, &mut resources);
+        assert!(second.picture(&oversized, Scope::Body).unwrap().is_some());
+        assert!(second.picture(&reference, Scope::Body).unwrap().is_some());
+        assert!(second.picture(&metafile, Scope::Body).unwrap().is_some());
+        assert!(
+            second.resources.warnings[3..]
+                .iter()
+                .all(|warning| warning.kind == PdfWarningKind::PictureRasterized)
+        );
+    }
 }

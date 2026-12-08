@@ -50,12 +50,22 @@ impl BoxPx {
     }
 
     pub(super) fn new(x: f32, y: f32, w: f32, h: f32) -> Result<Self> {
-        finite(x + w)?;
-        finite(y + h)?;
         if w < 0.0 || h < 0.0 {
             return Err(Error::Render("negative PDF rectangle dimensions".into()));
         }
+        Self::signed(x, y, w, h)
+    }
+
+    pub(super) fn signed(x: f32, y: f32, w: f32, h: f32) -> Result<Self> {
+        finite(x + w)?;
+        finite(y + h)?;
         Ok(Self { x, y, w, h })
+    }
+
+    pub(super) fn normalized(self) -> Result<Self> {
+        let x = self.x.min(self.x + self.w);
+        let y = self.y.min(self.y + self.h);
+        Self::new(x, y, self.w.abs(), self.h.abs())
     }
 
     pub(super) fn rect(self) -> Rect {
@@ -164,7 +174,7 @@ pub(super) fn stroke(width: f32, dash: Option<Vec<f32>>) -> Result<Stroke> {
     let dash = dash
         .map(|array| {
             if array.len() < 2
-                || array.len() % 2 != 0
+                || !array.len().is_multiple_of(2)
                 || array.iter().any(|&value| value < 0.0 || !value.is_finite())
                 || finite(array.iter().sum())? <= 0.0
             {

@@ -1,4 +1,5 @@
 mod adapter;
+mod budget;
 mod geometry;
 mod options;
 mod pictures;
@@ -55,26 +56,14 @@ impl Document {
         options: &PdfOptions,
         consume: impl FnOnce(&DisplayList, BackstopFonts, Vec<FontSubstitution>) -> Result<T>,
     ) -> Result<T> {
+        options.validate_selection()?;
         let policy = FontPolicy::default();
         if self.renders_from_model() {
-            let (display, aliases, report) = self.model_display_list(policy, |build| {
-                let first = options.first();
-                let (mut list, unreadable) = build(first.unwrap_or(usize::MAX)).ok()?;
-                if !unreadable.is_empty() {
-                    return None;
-                }
-                for index in (0..list.pages.len())
-                    .filter(|&index| Some(index) != first && options.selects(index))
-                {
-                    let (display, unreadable) = build(index).ok()?;
-                    if !unreadable.is_empty() {
-                        return None;
-                    }
-                    list.pages[index] = display.pages.into_iter().nth(index)?;
-                }
-                Some(list)
-            })?;
-            if let Some(display) = display {
+            let (display, aliases, report) =
+                self.model_display_list(policy, &|index| options.selects(index))?;
+            if let Some((display, unreadable)) = display
+                && unreadable.is_empty()
+            {
                 return consume(&display, aliases, report);
             }
         }
@@ -112,14 +101,25 @@ impl Document {
         {
             let mut aliases = aliases.clone();
             let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
-            self.prepare_display_fonts(
+            let page_report = self.prepare_display_fonts(
                 &mut fonts,
                 list,
                 index,
                 FontPolicy::default(),
-                false,
+                true,
                 &mut aliases,
             )?;
+            if page_report.iter().any(|page| {
+                !report.iter().any(|layout| {
+                    page.requested.eq_ignore_ascii_case(&layout.requested)
+                        && page.used == layout.used
+                })
+            }) {
+                resources.warnings.push(PdfWarning {
+                    page: Some(index as u32),
+                    kind: PdfWarningKind::FontSubstituted,
+                });
+            }
             let chains = display_font_chains(&fonts.chains, aliases);
             let painted =
                 adapter::paint_page(page, index as u32, &fonts.store, &chains, &mut resources)?;

@@ -4,16 +4,15 @@ use docx_layout::display_list::{ClipRect, GlyphRunPrimitive, TextRunPrimitive};
 use docx_layout::text_placement::{
     PlacementEvent, PlacementGlyph, PreparedGlyphRun, PreparedText, place_glyph_run, place_text,
 };
-use ooxml_pdf::{Cluster, Embedding, Font, Glyph, GlyphRun, Op, TextMode};
+use ooxml_pdf::{Affine, Cluster, Embedding, Font, Glyph, GlyphRun, LineJoin, Op, Paint, TextMode};
+use ooxml_text::FontId;
 use ooxml_text::embolden::EMBOLDEN_EM_PER_SIDE;
-use ooxml_text::shape::shape_with_word_features;
-use ooxml_text::{FontId, ShapeDirection};
 
 use super::PdfWarningKind;
 use super::adapter::Painter;
 use super::geometry::{
-    BoxPx, PT, clip, finite, number, optional, paint, point, stroke, transform, transformed_bounds,
-    visual,
+    BoxPx, PT, clip, finite, number, optional, paint, point, rgba, stroke, transform,
+    transformed_bounds, visual,
 };
 use crate::{Error, Result};
 
@@ -25,17 +24,17 @@ struct Segment {
     glyphs: Vec<PlacementGlyph>,
 }
 
-struct Placement {
+struct Placement<'a> {
     segments: Vec<Segment>,
-    charge: u64,
+    glyphs_left: &'a mut u64,
     opacity: f32,
 }
 
-impl Placement {
-    fn new(opacity: f32) -> Self {
+impl<'a> Placement<'a> {
+    fn new(glyphs_left: &'a mut u64, opacity: f32) -> Self {
         Self {
             segments: Vec::new(),
-            charge: 0,
+            glyphs_left,
             opacity,
         }
     }
@@ -43,10 +42,12 @@ impl Placement {
     fn emit(&mut self, event: PlacementEvent<'_>) -> std::result::Result<(), String> {
         match event {
             PlacementEvent::Charge(count) => {
-                self.charge = self.charge.saturating_add(count);
-                if self.charge > 1_000_000 {
-                    return Err("PDF text placement exceeds the glyph budget".into());
-                }
+                *self.glyphs_left = self.glyphs_left.checked_sub(count).ok_or_else(|| {
+                    format!(
+                        "page exceeds the {} painted glyph budget",
+                        super::budget::MAX_PAGE_GLYPHS,
+                    )
+                })?;
             }
             PlacementEvent::LeaderFill(color) => {
                 paint(color, self.opacity).map_err(|error| error.to_string())?;
@@ -82,7 +83,7 @@ impl Painter<'_, '_> {
         run: &TextRunPrimitive,
         visible: BoxPx,
         opacity: f32,
-        reading_index: u32,
+        reading_index: usize,
     ) -> Result<Option<BoxPx>> {
         if run.text.is_empty() {
             return Ok(None);
@@ -100,13 +101,14 @@ impl Painter<'_, '_> {
         let scale = horizontal_scale(run.horizontal_scale.as_ref())?;
         let transform_value = visual(frame, run.rotation_deg.as_ref(), scale, 1.0, frame.x)?;
         transform(&mut self.ops, transform_value);
-        let mut placement = Placement::new(opacity);
+        let mut placement = Placement::new(&mut self.glyphs_left, opacity);
         let prepared =
             PreparedText::new(run, &font, |event| placement.emit(event)).map_err(Error::Render)?;
         place_text(&prepared, self.fonts, self.chains, |event| {
             placement.emit(event)
         })
         .map_err(Error::Render)?;
+        let segments = placement.segments;
         self.text_warnings(
             run.text_shadow.is_some(),
             run.text_outline
@@ -120,11 +122,14 @@ impl Painter<'_, '_> {
             .as_deref()
             .filter(|_| prepared.is_leader());
         let (baseline, rtl) = match leader {
-            Some(leader) => (optional(leader.baseline_y.as_ref(), baseline)?, leader.rtl),
+            Some(leader) => (
+                optional(leader.baseline_y.as_ref(), baseline)?,
+                leader.rtl.or(run.rtl),
+            ),
             None => (baseline, run.rtl),
         };
-        let level = u8::from(rtl == Some(true));
-        self.emit_text(placement, &run.text, baseline, level, reading_index)?;
+        let level = run.attrs.bidi_level.unwrap_or(u8::from(rtl == Some(true)));
+        self.emit_text(segments, &run.text, baseline, level, reading_index, opacity)?;
         Ok(Some(
             transformed_bounds(frame, transform_value)?.intersect(visible),
         ))
@@ -135,19 +140,20 @@ impl Painter<'_, '_> {
         run: &GlyphRunPrimitive,
         visible: BoxPx,
         opacity: f32,
-        reading_index: u32,
+        reading_index: usize,
     ) -> Result<Option<BoxPx>> {
-        let mut placement = Placement::new(opacity);
+        let mut placement = Placement::new(&mut self.glyphs_left, opacity);
         let Some(prepared) =
             PreparedGlyphRun::new(run, |event| placement.emit(event)).map_err(Error::Render)?
         else {
             return Ok(None);
         };
         place_glyph_run(&prepared, |event| placement.emit(event)).map_err(Error::Render)?;
+        let segments = placement.segments;
         let size = run.size as f32;
         let baseline = run.glyphs[0].y as f32;
         let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
-        for glyph in &placement.segments[0].glyphs {
+        for glyph in &segments[0].glyphs {
             left = left.min(glyph.x);
             right = right.max(finite(glyph.x + glyph.advance)?);
         }
@@ -169,8 +175,11 @@ impl Painter<'_, '_> {
                 || run.attrs.modern_effects.is_some()
                 || run.attrs.leader_glyphs.is_some(),
         );
-        let level = u8::from(run.rtl == Some(true));
-        self.emit_text(placement, &run.text, baseline, level, reading_index)?;
+        let level = run
+            .attrs
+            .bidi_level
+            .unwrap_or(u8::from(run.rtl == Some(true)));
+        self.emit_text(segments, &run.text, baseline, level, reading_index, opacity)?;
         Ok(Some(
             transformed_bounds(frame, transform_value)?.intersect(visible),
         ))
@@ -194,182 +203,153 @@ impl Painter<'_, '_> {
         }
     }
 
-    fn embed_font(&mut self, id: FontId) -> Result<Option<ooxml_pdf::FontId>> {
-        if let Some(&known) = self.resources.fonts.get(&id) {
+    fn embed_font(&mut self, id: FontId) -> Result<ooxml_pdf::FontId> {
+        let owner = self
+            .fonts
+            .byte_owner(id)
+            .map_err(|error| Error::Font(error.to_string()))?;
+        if let Some(&known) = self.resources.fonts.get(&owner) {
             return Ok(known);
         }
         let face = Font {
             data: self
                 .fonts
-                .font_bytes(id)
+                .font_bytes(owner)
                 .map_err(|error| Error::Font(error.to_string()))?
                 .into(),
             index: 0,
             coords: Vec::new(),
         };
-        let id_in_pdf = if ooxml_pdf::font_embedding(&face).map_err(super::pdf_error)?
-            == Embedding::Forbidden
-        {
-            None
-        } else {
-            let index = u32::try_from(self.resources.document.fonts.len())
-                .map_err(|_| Error::ResourceLimit("too many PDF fonts".into()))?;
-            self.resources.document.fonts.push(face);
-            Some(ooxml_pdf::FontId(index))
-        };
-        self.resources.fonts.insert(id, id_in_pdf);
+        if ooxml_pdf::font_embedding(&face).map_err(super::pdf_error)? == Embedding::Forbidden {
+            return Err(Error::Font(format!(
+                "font {} cannot be embedded",
+                owner.to_u32()
+            )));
+        }
+        let index = u32::try_from(self.resources.document.fonts.len())
+            .map_err(|_| Error::ResourceLimit("too many PDF fonts".into()))?;
+        self.resources.document.fonts.push(face);
+        let id_in_pdf = ooxml_pdf::FontId(index);
+        self.resources.fonts.insert(owner, id_in_pdf);
         Ok(id_in_pdf)
     }
 
     fn emit_text(
         &mut self,
-        placement: Placement,
+        segments: Vec<Segment>,
         text: &str,
         baseline: f32,
         level: u8,
-        reading_index: u32,
+        reading_index: usize,
+        opacity: f32,
     ) -> Result<()> {
-        let single = placement.segments.len() == 1;
-        for mut segment in placement.segments {
+        let single = segments.len() == 1;
+        for mut segment in segments {
             let Some(first) = segment.glyphs.first() else {
                 continue;
             };
             let origin = point(first.x, baseline);
-            let range = if single {
-                0..text.len()
-            } else {
-                source_span(&segment)
-            };
-            let source = text
-                .get(range.clone())
-                .ok_or_else(|| Error::Render("invalid PDF segment source range".into()))?;
-            let font = if let Some(font) = self.embed_font(segment.font)? {
-                font
-            } else {
-                let font = self.substitute(&mut segment, source, range.start, baseline, level)?;
-                self.warn(PdfWarningKind::FontSubstituted);
-                font
-            };
+            let range =
+                source_span(&segment, text).map(|range| if single { 0..text.len() } else { range });
+            if range.is_some() {
+                segment
+                    .glyphs
+                    .sort_by_key(|glyph| glyph.source.as_ref().map(|source| source.start));
+            }
+            let scale = self
+                .fonts
+                .advance_scale(segment.font)
+                .map_err(|error| Error::Font(error.to_string()))?;
+            let font = self.embed_font(segment.font)?;
             let mut glyphs = Vec::with_capacity(segment.glyphs.len());
             let mut clusters: Vec<Cluster> = Vec::new();
             for glyph in segment.glyphs {
                 let id = u16::try_from(glyph.id)
                     .map_err(|_| Error::Render(format!("invalid PDF glyph id {}", glyph.id)))?;
                 let index = glyphs.len() as u32;
-                let range = glyph.source.map_or(0..0, |source| {
-                    (source.start - range.start) as u32..(source.end - range.start) as u32
-                });
-                if let Some(cluster) = clusters.last_mut().filter(|cluster| cluster.text == range) {
-                    cluster.glyphs.end = index + 1;
-                } else {
-                    clusters.push(Cluster {
-                        glyphs: index..index + 1,
-                        text: range,
-                    });
+                if let (Some(source), Some(range)) = (glyph.source, &range) {
+                    let start = u32::try_from(source.start - range.start)
+                        .map_err(|_| Error::ResourceLimit("PDF glyph source is too long".into()))?;
+                    let end = u32::try_from(source.end - range.start)
+                        .map_err(|_| Error::ResourceLimit("PDF glyph source is too long".into()))?;
+                    if let Some(cluster) = clusters.last_mut().filter(|last| start < last.text.end)
+                    {
+                        cluster.glyphs.end = index + 1;
+                        cluster.text.end = cluster.text.end.max(end);
+                    } else {
+                        clusters.push(Cluster {
+                            glyphs: index..index + 1,
+                            text: start..end,
+                        });
+                    }
                 }
                 let position = point(glyph.x, glyph.y);
                 glyphs.push(Glyph {
                     id,
-                    x: finite(position.x - origin.x)?,
+                    x: finite((position.x - origin.x) / scale)?,
                     y: finite(position.y - origin.y)?,
-                    advance: finite(glyph.advance * PT)?,
+                    advance: finite(glyph.advance * PT / scale)?,
                 });
             }
+            let mut color = rgba(&segment.fill, if segment.bold { 1.0 } else { opacity })?;
+            let mut group_alpha = 1.0;
             let mode = if segment.bold {
-                TextMode::FillStroke(stroke(segment.size * EMBOLDEN_EM_PER_SIDE * 2.0, None)?)
+                group_alpha = opacity * f32::from(color.a) / 255.0;
+                color.a = 255;
+                let mut stroke = stroke(segment.size * EMBOLDEN_EM_PER_SIDE * 2.0, None)?;
+                stroke.join = LineJoin::Round;
+                TextMode::FillStroke(stroke)
             } else {
                 TextMode::Fill
             };
-            self.ops.push(Op::GlyphRun(GlyphRun {
+            let source_start = range.as_ref().map_or(usize::MAX, |range| range.start);
+            let run = Op::GlyphRun(GlyphRun {
                 font,
                 size: finite(segment.size * PT)?,
                 origin,
                 glyphs,
                 clusters,
-                text: source.to_owned(),
+                text: range.map_or_else(String::new, |range| text[range].to_owned()),
                 level,
-                paint: paint(&segment.fill, placement.opacity)?,
+                paint: Paint::Solid(color),
                 mode,
-                reading_index,
-            }));
+                reading_index: 0,
+            });
+            if scale != 1.0 {
+                let offset = finite(origin.x * (1.0 - scale))?;
+                self.ops.push(Op::PushState);
+                self.ops
+                    .push(Op::Transform(Affine([scale, 0.0, 0.0, 1.0, offset, 0.0])));
+            }
+            self.reading_runs
+                .push((reading_index, source_start, self.ops.len()));
+            self.ops.push(if group_alpha < 1.0 {
+                Op::Group {
+                    opacity: group_alpha,
+                    ops: vec![run],
+                }
+            } else {
+                run
+            });
+            if scale != 1.0 {
+                self.ops.push(Op::PopState);
+            }
         }
         Ok(())
     }
-
-    fn substitute(
-        &mut self,
-        segment: &mut Segment,
-        text: &str,
-        offset: usize,
-        baseline: f32,
-        level: u8,
-    ) -> Result<ooxml_pdf::FontId> {
-        let unavailable = || {
-            Error::Font(format!(
-                "font {} cannot be embedded and has no PDF substitute for this text",
-                segment.font.to_u32(),
-            ))
-        };
-        let font = FontId::base_latin(
-            segment.bold || self.fonts.face_is_bold(segment.font).unwrap_or(false),
-            false,
-        );
-        if font == segment.font
-            || text.is_empty()
-            || !text
-                .chars()
-                .all(|ch| self.fonts.glyph_id(font, ch).is_ok_and(|id| id.is_some()))
-        {
-            return Err(unavailable());
-        }
-        let font_id = self.embed_font(font)?.ok_or_else(unavailable)?;
-        let direction = if level % 2 == 0 {
-            ShapeDirection::Ltr
-        } else {
-            ShapeDirection::Rtl
-        };
-        let shaped =
-            shape_with_word_features(self.fonts, font, text, segment.size, &[], direction, None)
-                .map_err(|error| Error::Font(error.to_string()))?;
-        let mut boundaries: Vec<_> = shaped.iter().map(|glyph| glyph.cluster as usize).collect();
-        boundaries.push(text.len());
-        boundaries.sort_unstable();
-        boundaries.dedup();
-        let mut pen = segment.glyphs[0].x;
-        segment.glyphs = shaped
-            .into_iter()
-            .map(|glyph| {
-                let start = glyph.cluster as usize;
-                let source = boundaries
-                    .get(boundaries.partition_point(|&boundary| boundary <= start))
-                    .map(|&end| offset + start..offset + end);
-                let placed = PlacementGlyph {
-                    id: glyph.glyph_id,
-                    x: pen + glyph.x_offset,
-                    y: baseline - glyph.y_offset,
-                    advance: glyph.x_advance,
-                    source,
-                };
-                pen += glyph.x_advance;
-                placed
-            })
-            .collect();
-        segment.bold = false;
-        Ok(font_id)
-    }
 }
 
-fn source_span(segment: &Segment) -> Range<usize> {
-    let mut ranges = segment
-        .glyphs
-        .iter()
-        .filter_map(|glyph| glyph.source.as_ref());
-    let Some(first) = ranges.next() else {
-        return 0..0;
-    };
-    ranges.fold(first.clone(), |span, range| {
-        span.start.min(range.start)..span.end.max(range.end)
-    })
+fn source_span(segment: &Segment, text: &str) -> Option<Range<usize>> {
+    let (mut start, mut end) = (text.len(), 0);
+    for glyph in &segment.glyphs {
+        let range = glyph.source.as_ref()?;
+        if range.is_empty() || text.get(range.clone()).is_none() {
+            return None;
+        }
+        start = start.min(range.start);
+        end = end.max(range.end);
+    }
+    Some(start..end)
 }
 
 fn horizontal_scale(scale: Option<&serde_json::Number>) -> Result<f32> {

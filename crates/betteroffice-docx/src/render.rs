@@ -133,7 +133,7 @@ impl Document {
         options: &RenderOptions,
     ) -> Result<Option<RenderedPage>> {
         let (converted, aliases, report) =
-            self.model_display_list(options.fonts, |build| build(target.page).ok())?;
+            self.model_display_list(options.fonts, &|page| page == target.page)?;
         let Some((display_list, unreadable)) = converted else {
             return Ok(None);
         };

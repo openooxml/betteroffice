@@ -18,7 +18,7 @@ fonts-latin = ["fonts", "betteroffice-fonts/fonts-latin"]
 fonts-intl = ["fonts", "betteroffice-fonts/fonts-intl"]
 fonts-cjk = ["fonts", "betteroffice-fonts/fonts-cjk"]
 raster = ["dep:docx-raster", "dep:ooxml-metafile", "dep:ooxml-raster", "dep:ooxml-text", "docx-edit/base-latin", "docx-layout/base-latin"]
-pdf = ["dep:base64", "dep:ooxml-pdf", "dep:ooxml-text", "docx-edit/base-latin", "docx-layout/base-latin"]
+pdf = ["dep:base64", "dep:image", "dep:ooxml-drawingml", "dep:ooxml-pdf", "dep:ooxml-text", "docx-layout/font-registration"]
 render-path-counter = ["raster"]
 
 [dependencies]
@@ -28,6 +28,8 @@ docx-edit.workspace = true
 docx-layout.workspace = true
 docx-parse.workspace = true
 docx-raster = { workspace = true, optional = true }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"], optional = true }
+ooxml-drawingml = { workspace = true, features = ["tiff"], optional = true }
 ooxml-metafile = { workspace = true, optional = true }
 ooxml-opc.workspace = true
 ooxml-pdf = { workspace = true, optional = true }

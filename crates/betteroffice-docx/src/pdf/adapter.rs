@@ -9,22 +9,16 @@ use ooxml_pdf::{Artifact, ArtifactKind, LinkTarget, Metadata, Op, Page};
 use ooxml_text::{FontId, FontStore};
 
 use super::geometry::{BoxPx, clip, fill, line, number, optional, paint, stroke};
-use super::pictures::{Picture, PictureKey};
+use super::pictures::{PagePictures, Picture, PictureKey};
 use super::{PdfWarning, PdfWarningKind};
 use crate::{Error, Result};
 
 pub(super) struct Resources<'a> {
     pub document: ooxml_pdf::Document,
     pub warnings: Vec<PdfWarning>,
-    pub fonts: HashMap<FontId, Option<ooxml_pdf::FontId>>,
+    pub fonts: HashMap<FontId, ooxml_pdf::FontId>,
     pub pictures: HashMap<PictureKey, Picture>,
     pub registered_images: Option<&'a HashMap<String, Vec<u8>>>,
-    #[cfg(feature = "raster")]
-    pub vector_budget: ooxml_metafile::ReplayBudget,
-    #[cfg(feature = "raster")]
-    pub vector_pixels: u64,
-    #[cfg(feature = "raster")]
-    pub vector_work: u64,
 }
 
 impl<'a> Resources<'a> {
@@ -46,12 +40,6 @@ impl<'a> Resources<'a> {
             fonts: HashMap::new(),
             pictures: HashMap::new(),
             registered_images,
-            #[cfg(feature = "raster")]
-            vector_budget: ooxml_metafile::ReplayBudget::default(),
-            #[cfg(feature = "raster")]
-            vector_pixels: docx_raster::MAX_PAGE_IMAGE_PIXELS,
-            #[cfg(feature = "raster")]
-            vector_work: docx_raster::MAX_PAGE_SVG_WORK,
         }
     }
 }
@@ -62,6 +50,10 @@ pub(super) struct Painter<'a, 'r> {
     pub chains: &'a FontChains,
     pub specs: FontSpecCache,
     pub ops: Vec<Op>,
+    pub pictures: PagePictures,
+    pub glyphs_left: u64,
+    pub reading_runs: Vec<(usize, usize, usize)>,
+    paths_left: u64,
     page: u32,
     bounds: BoxPx,
     artifacts: Vec<Artifact>,
@@ -82,16 +74,10 @@ pub(super) fn paint_page(
     resources: &mut Resources<'_>,
 ) -> Result<Page> {
     let bounds = BoxPx::new(0.0, 0.0, number(&page.width)?, number(&page.height)?)?;
-    let mut painter = Painter {
-        resources,
-        fonts,
-        chains,
-        specs: FontSpecCache::default(),
-        page: index,
-        bounds,
-        ops: vec![fill(bounds.path(), paint("#ffffff", 1.0)?)],
-        artifacts: Vec::new(),
-    };
+    let mut painter = Painter::new(bounds, index, fonts, chains, resources);
+    painter
+        .ops
+        .push(fill(bounds.path(), paint("#ffffff", 1.0)?));
     if let Some(background) = &page.background {
         painter
             .ops
@@ -109,41 +95,34 @@ pub(super) fn paint_page(
         .unwrap_or(0)
         .min(page.primitives.len());
     let (watermark, body) = page.primitives.split_at(watermark_count);
-    for (index, primitive) in watermark.iter().enumerate() {
-        painter.primitive(primitive, Scope::Body, index, None)?;
-    }
+    painter.region(
+        watermark,
+        Scope::Body,
+        body.len(),
+        Some(ArtifactKind::Other),
+    )?;
     let mut next_index = page.primitives.len();
     for (region, kind) in [
         (&page.header, ArtifactKind::Header),
         (&page.footer, ArtifactKind::Footer),
     ] {
         if let Some(region) = region {
-            for primitive in &region.primitives {
-                painter.primitive(
-                    primitive,
-                    Scope::HeaderFooter(&region.r_id),
-                    next_index,
-                    Some(kind.clone()),
-                )?;
-                next_index += 1;
-            }
+            painter.region(
+                &region.primitives,
+                Scope::HeaderFooter(&region.r_id),
+                next_index,
+                Some(kind),
+            )?;
+            next_index += region.primitives.len();
         }
     }
-    let mut reading_order: Vec<_> = (0..body.len()).collect();
-    reading_order.sort_by_key(|&index| attrs(&body[index]).doc_start.unwrap_or(i64::MAX));
-    let mut reading_indices = vec![0; body.len()];
-    for (read, index) in reading_order.into_iter().enumerate() {
-        reading_indices[index] = watermark_count + read;
-    }
-    for (primitive, reading_index) in body.iter().zip(reading_indices) {
-        painter.primitive(primitive, Scope::Body, reading_index, None)?;
-    }
+    painter.region(body, Scope::Body, 0, None)?;
     for area in &page.note_areas {
         let scope = Scope::Notes(area.kind.as_deref() == Some("endnote"));
-        for primitive in area.separator_primitives.iter().chain(&area.primitives) {
-            painter.primitive(primitive, scope, next_index, None)?;
-            next_index += 1;
-        }
+        painter.region(&area.separator_primitives, scope, next_index, None)?;
+        next_index += area.separator_primitives.len();
+        painter.region(&area.primitives, scope, next_index, None)?;
+        next_index += area.primitives.len();
     }
     for border in page
         .page_borders
@@ -153,6 +132,7 @@ pub(super) fn paint_page(
         painter.page_border(border)?;
     }
     let rect = bounds.rect();
+    painter.assign_reading_indices()?;
     Ok(Page {
         width: rect.width,
         height: rect.height,
@@ -174,7 +154,94 @@ fn attrs(primitive: &Primitive) -> &DocAttrs {
     }
 }
 
-impl Painter<'_, '_> {
+impl<'a, 'r> Painter<'a, 'r> {
+    pub(super) fn new(
+        bounds: BoxPx,
+        page: u32,
+        fonts: &'a FontStore,
+        chains: &'a FontChains,
+        resources: &'a mut Resources<'r>,
+    ) -> Self {
+        Self {
+            resources,
+            fonts,
+            chains,
+            specs: FontSpecCache::default(),
+            page,
+            bounds,
+            ops: Vec::new(),
+            pictures: PagePictures::default(),
+            glyphs_left: super::budget::MAX_PAGE_GLYPHS,
+            reading_runs: Vec::new(),
+            paths_left: super::budget::page_path_segments(bounds.w, bounds.h),
+            artifacts: Vec::new(),
+        }
+    }
+
+    fn region(
+        &mut self,
+        primitives: &[Primitive],
+        scope: Scope<'_>,
+        offset: usize,
+        artifact: Option<ArtifactKind>,
+    ) -> Result<()> {
+        let mut next_start = i64::MAX;
+        let mut order: Vec<_> = primitives
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(index, primitive)| {
+                let attrs = attrs(primitive);
+                if let Some(start) = attrs.doc_start {
+                    next_start = start;
+                }
+                let start = if attrs.list_marker == Some(true) && attrs.doc_start.is_none() {
+                    attrs.fragment_doc_start.unwrap_or(next_start)
+                } else {
+                    next_start
+                };
+                (
+                    start,
+                    attrs.doc_start.is_some(),
+                    attrs.logical_order,
+                    index,
+                )
+            })
+            .collect();
+        order.sort_unstable();
+        let mut ranks = vec![0; primitives.len()];
+        for (rank, (_, _, _, index)) in order.into_iter().enumerate() {
+            ranks[index] = offset + rank;
+        }
+        for (primitive, rank) in primitives.iter().zip(ranks) {
+            self.primitive(primitive, scope, rank, artifact.clone())?;
+        }
+        Ok(())
+    }
+
+    fn assign_reading_indices(&mut self) -> Result<()> {
+        self.reading_runs.sort_unstable();
+        for (index, &(_, _, op)) in self.reading_runs.iter().enumerate() {
+            let op = match &mut self.ops[op] {
+                Op::Group { ops, .. } => &mut ops[0],
+                op => op,
+            };
+            if let Op::GlyphRun(run) = op {
+                run.reading_index = u32::try_from(index)
+                    .map_err(|_| Error::ResourceLimit("too many PDF glyph runs".into()))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn charge_paths(&mut self, segments: u64) -> Result<()> {
+        self.paths_left = self
+            .paths_left
+            .checked_sub(segments)
+            .ok_or_else(|| Error::Render("page exceeds its path segment budget".into()))?;
+        Ok(())
+    }
+
     pub(super) fn warn(&mut self, kind: PdfWarningKind) {
         self.resources.warnings.push(PdfWarning {
             page: Some(self.page),
@@ -190,6 +257,23 @@ impl Painter<'_, '_> {
         artifact: Option<ArtifactKind>,
     ) -> Result<()> {
         let attrs = attrs(primitive);
+        let group = attrs.clip_group.as_deref();
+        let bounds = self.bounds;
+        let group_clip = group.and_then(|group| group.clip.as_ref());
+        let visible = if let Some(rect) = group_clip {
+            let clipped = bounds.intersect(BoxPx::new(
+                optional(rect.x.as_ref(), 0.0)?,
+                optional(rect.y.as_ref(), 0.0)?,
+                optional(rect.w.as_ref(), 0.0)?.max(0.0),
+                optional(rect.h.as_ref(), 0.0)?.max(0.0),
+            )?);
+            if clipped.w == 0.0 || clipped.h == 0.0 {
+                return Ok(());
+            }
+            clipped
+        } else {
+            bounds
+        };
         let (own, hidden) = match primitive {
             Primitive::Text(run) => (run.opacity.as_ref(), run.hidden),
             Primitive::GlyphRun(run) => (run.opacity.as_ref(), run.hidden),
@@ -197,25 +281,14 @@ impl Painter<'_, '_> {
             Primitive::Image(image) => (image.opacity.as_ref(), false),
             _ => (None, false),
         };
-        let group = attrs.clip_group.as_deref();
         let opacity = optional(own, if hidden { 0.4 } else { 1.0 })?.clamp(0.0, 1.0)
             * optional(attrs.primitive_opacity.as_ref(), 1.0)?.clamp(0.0, 1.0)
             * optional(group.and_then(|group| group.opacity.as_ref()), 1.0)?.clamp(0.0, 1.0);
         let start = self.ops.len();
         self.ops.push(Op::PushState);
-        let mut visible = self.bounds;
-        if let Some(rect) = group.and_then(|group| group.clip.as_ref()) {
-            let frame = BoxPx::new(
-                optional(rect.x.as_ref(), 0.0)?,
-                optional(rect.y.as_ref(), 0.0)?,
-                optional(rect.w.as_ref(), 0.0)?.max(0.0),
-                optional(rect.h.as_ref(), 0.0)?.max(0.0),
-            )?;
-            visible = visible.intersect(frame);
+        if group_clip.is_some() {
             self.ops.push(clip(visible.path()));
         }
-        let reading_index = u32::try_from(reading_index)
-            .map_err(|_| Error::ResourceLimit("too many PDF page primitives".into()))?;
         let link_box = match primitive {
             Primitive::Text(run) => self.text_run(run, visible, opacity, reading_index)?,
             Primitive::GlyphRun(run) => self.glyph_run(run, visible, opacity, reading_index)?,
@@ -237,12 +310,13 @@ impl Painter<'_, '_> {
             }
         };
         self.ops.push(Op::PopState);
-        let page_field = attrs.field.as_ref().is_some_and(|field| {
-            [&field.category, &field.r#type]
-                .into_iter()
-                .flatten()
-                .any(|value| value.eq_ignore_ascii_case("PAGE"))
-        });
+        let page_field = matches!(scope, Scope::HeaderFooter(_))
+            && attrs.field.as_ref().is_some_and(|field| {
+                [&field.category, &field.r#type]
+                    .into_iter()
+                    .flatten()
+                    .any(|value| value.eq_ignore_ascii_case("PAGE"))
+            });
         if let Some(kind) = if page_field {
             Some(ArtifactKind::PageNumber)
         } else {
@@ -260,15 +334,11 @@ impl Painter<'_, '_> {
     }
 
     fn link(&mut self, href: &str, frame: BoxPx) {
-        if frame.w == 0.0 || frame.h == 0.0 {
+        let href = href.trim();
+        if frame.w == 0.0 || frame.h == 0.0 || href.starts_with('#') {
             return;
         }
-        let target = if let Some(name) = href.strip_prefix('#') {
-            self.warn(PdfWarningKind::DestinationMissing {
-                name: name.to_owned(),
-            });
-            LinkTarget::Dest(name.to_owned())
-        } else if href.split_once(':').is_some_and(|(scheme, _)| {
+        let target = if href.split_once(':').is_some_and(|(scheme, _)| {
             ["http", "https", "mailto"]
                 .iter()
                 .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
@@ -425,5 +495,29 @@ impl Painter<'_, '_> {
             paint,
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pdf::tests::shape;
+
+    #[test]
+    fn shapes_share_the_pages_path_budget() {
+        let mut resources = Resources::new(None, None, None);
+        let fonts = Default::default();
+        let chains = Default::default();
+        let bounds = BoxPx::new(0.0, 0.0, 96.0, 96.0).unwrap();
+        let mut page = Painter::new(bounds, 0, &fonts, &chains, &mut resources);
+        let primitive: Primitive = serde_json::from_value(shape(10, 10)).unwrap();
+        page.charge_paths(page.paths_left - 4).unwrap();
+        page.primitive(&primitive, Scope::Body, 0, None).unwrap();
+        assert!(matches!(
+            page.primitive(&primitive, Scope::Body, 1, None),
+            Err(Error::Render(error)) if error.contains("path segment budget")
+        ));
+        let mut next = Painter::new(bounds, 1, &fonts, &chains, &mut resources);
+        next.primitive(&primitive, Scope::Body, 0, None).unwrap();
     }
 }

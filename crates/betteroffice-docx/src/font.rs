@@ -226,7 +226,7 @@ impl FontRegistry {
             });
     }
 
-    #[cfg(any(feature = "raster", feature = "pdf"))]
+    #[cfg(feature = "raster")]
     pub(crate) fn backstop(
         &self,
         needs: &[FontRequirement],
@@ -260,6 +260,15 @@ impl FontRegistry {
                 )
             });
         }
+    }
+
+    #[cfg(all(feature = "pdf", not(feature = "raster")))]
+    pub(crate) fn backstop(
+        &self,
+        _needs: &[FontRequirement],
+        _policy: FontPolicy,
+        _aliases: &mut BackstopFonts,
+    ) {
     }
 
     /// The stand-ins behind `runs`, the text runs per chain key, unless a caller supplied the family.
@@ -324,6 +333,7 @@ impl FontRegistry {
 }
 
 /// The family layout measures a run with when it names none.
+#[cfg(any(feature = "fonts", feature = "raster"))]
 const DEFAULT_LAYOUT_FAMILY: &str = "Calibri";
 
 fn chain_key(family: &str, bold: bool, italic: bool) -> String {

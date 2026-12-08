@@ -17,6 +17,7 @@ name = "ooxml_pdf"
 [dependencies]
 pdf-writer = "=0.15.0"
 flate2 = "1"
+skrifa = "0.45"
 
 [dev-dependencies]
 flate2 = "1"

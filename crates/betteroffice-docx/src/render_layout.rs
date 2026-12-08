@@ -11,14 +11,18 @@ use crate::font::BackstopFonts;
 use crate::requirements::{engine_requirements, json_error, layout_package, render_error};
 use crate::{Document, Error, ParseLimits, Result};
 
-type RetainedPage = std::result::Result<(DisplayList, Vec<UnreadableDisplayInput>), String>;
+type RetainedDisplayList = (DisplayList, Vec<UnreadableDisplayInput>);
 
 impl Document {
-    pub(crate) fn model_display_list<T>(
+    pub(crate) fn model_display_list(
         &self,
         policy: FontPolicy,
-        convert: impl FnOnce(&dyn Fn(usize) -> RetainedPage) -> T,
-    ) -> Result<(T, BackstopFonts, Vec<FontSubstitution>)> {
+        build: &dyn Fn(usize) -> bool,
+    ) -> Result<(
+        Option<RetainedDisplayList>,
+        BackstopFonts,
+        Vec<FontSubstitution>,
+    )> {
         let package = layout_package(self.model())?;
         let engine = docx_edit::EngineSession::new(1);
         docx_edit::seed_from_parsed_docx(
@@ -33,9 +37,7 @@ impl Document {
             engine
                 .layout_document_with_regions_retained(request)
                 .map_err(render_error)?;
-            Ok(convert(&|page| {
-                engine.retained_page_display_list(chains, page)
-            }))
+            Ok(engine.retained_pages_display_list(chains, build).ok())
         })
     }
 

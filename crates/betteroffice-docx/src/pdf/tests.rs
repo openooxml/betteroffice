@@ -1,17 +1,25 @@
+#[cfg(feature = "raster")]
 use docx_layout::display_list::Primitive;
+#[cfg(feature = "raster")]
 use docx_layout::text_placement::{
     FontSpecCache, PlacementEvent, PreparedGlyphRun, PreparedText, place_glyph_run, place_text,
 };
-use ooxml_pdf::{ArtifactKind, GlyphRun, LinkTarget, Op};
+#[cfg(feature = "raster")]
+use ooxml_pdf::{ArtifactKind, GlyphRun};
+use ooxml_pdf::{LinkTarget, Op};
 use serde_json::json;
 
+use super::PdfOptions;
 use super::adapter::{Resources, paint_page};
 use super::geometry::PT;
-use super::{Document, PdfOptions};
-use crate::{DisplayList, Error};
+#[cfg(feature = "raster")]
+use crate::DisplayList;
+use crate::{Document, Error};
 
 const TEXT: &str = "Latin text";
 const LINK: &str = "https://example.com/docx";
+#[cfg(feature = "raster")]
+const BASE_LATIN: &str = "12px BetterOffice Base Latin";
 
 fn document(with_header_and_link: bool, two_pages: bool) -> Document {
     let run = format!("<w:r><w:t>{TEXT}</w:t></w:r>");
@@ -40,13 +48,20 @@ fn document(with_header_and_link: bool, two_pages: bool) -> Document {
         .map(|(name, xml)| (name.to_owned(), xml.into_bytes()))
         .collect();
     let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
-    let options = crate::OpenOptions::default();
     #[cfg(feature = "fonts")]
-    let options = crate::OpenOptions {
-        font_source: crate::fonts::FontSource::Backstop,
-        ..options
-    };
-    let mut document = Document::open_with_options(&bytes, &options).unwrap();
+    let document = Document::open_with_options(
+        &bytes,
+        &crate::OpenOptions {
+            font_source: crate::fonts::FontSource::Backstop,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    #[cfg(not(feature = "fonts"))]
+    let document = Document::open(&bytes).unwrap();
+    #[cfg(feature = "raster")]
+    let mut document = document;
+    #[cfg(feature = "raster")]
     document
         .register_font(
             "Calibri",
@@ -58,6 +73,7 @@ fn document(with_header_and_link: bool, two_pages: bool) -> Document {
     document
 }
 
+#[cfg(feature = "raster")]
 fn model(document: &Document, options: &PdfOptions) -> ooxml_pdf::Document {
     document
         .with_pdf_display_list(options, |list, aliases, report| {
@@ -68,6 +84,7 @@ fn model(document: &Document, options: &PdfOptions) -> ooxml_pdf::Document {
         .unwrap()
 }
 
+#[cfg(feature = "raster")]
 fn runs(ops: &[Op]) -> impl Iterator<Item = &GlyphRun> {
     ops.iter().filter_map(|op| match op {
         Op::GlyphRun(run) => Some(run),
@@ -99,6 +116,7 @@ fn page_count_and_dimensions_match_png() {
     ));
 }
 
+#[cfg(feature = "raster")]
 #[test]
 fn latin_text_preserves_glyph_positions_and_reading_order() {
     let document = document(false, false);
@@ -151,6 +169,7 @@ fn latin_text_preserves_glyph_positions_and_reading_order() {
         .unwrap();
 }
 
+#[cfg(feature = "raster")]
 fn assert_positions(
     primitives: &[Primitive],
     ops: &[Op],
@@ -199,6 +218,7 @@ fn assert_positions(
     }
 }
 
+#[cfg(feature = "raster")]
 #[test]
 fn hyperlink_has_a_run_box_and_header_has_an_artifact() {
     let document = document(true, false);
@@ -238,6 +258,7 @@ fn hyperlink_has_a_run_box_and_header_has_an_artifact() {
     assert_eq!(header, "Header text");
 }
 
+#[cfg(feature = "raster")]
 #[test]
 fn export_writes_pdf_and_can_select_one_page() {
     let document = document(false, true);
@@ -252,6 +273,13 @@ fn export_writes_pdf_and_can_select_one_page() {
             .windows(b"/Count 1".len())
             .any(|bytes| bytes == b"/Count 1")
     );
+    document
+        .with_pdf_display_list(&options, |list, _, _| {
+            assert!(list.pages[0].unbuilt);
+            assert!(!list.pages[1].unbuilt);
+            Ok(())
+        })
+        .unwrap();
     let model = model(&document, &options);
     assert_eq!(model.pages.len(), 1);
     assert_eq!(
@@ -262,6 +290,7 @@ fn export_writes_pdf_and_can_select_one_page() {
     );
 }
 
+#[cfg(feature = "raster")]
 #[test]
 fn non_finite_supplied_glyph_is_a_render_error() {
     let document = document(false, false);
@@ -283,4 +312,504 @@ fn non_finite_supplied_glyph_is_a_render_error() {
         document.pdf_model(&list, &PdfOptions::default(), Default::default(), Vec::new()),
         Err(Error::Render(message)) if message.contains("non-finite")
     ));
+}
+
+fn display_page(primitives: Vec<serde_json::Value>) -> crate::DisplayPage {
+    serde_json::from_value(json!({
+        "pageIndex": 0, "width": 96, "height": 96, "primitives": primitives,
+    }))
+    .unwrap()
+}
+
+pub(super) fn shape(w: i32, h: i32) -> serde_json::Value {
+    json!({
+        "kind": "shape", "x": 10, "y": 10, "w": w, "h": h, "fill": "#000000",
+        "geometryPath": [
+            {"type": "move", "x": 10, "y": 10}, {"type": "line", "x": 20, "y": 20},
+            {"type": "line", "x": 10, "y": 20}, {"type": "close"}
+        ],
+    })
+}
+
+fn image(reference: &str, width: f32, height: f32) -> serde_json::Value {
+    json!({
+        "kind": "image", "relId": reference, "x": 10, "y": 10, "w": width, "h": height,
+    })
+}
+
+fn paint_display(
+    page: &crate::DisplayPage,
+    resources: &mut Resources<'_>,
+) -> crate::Result<ooxml_pdf::Page> {
+    paint_page(page, 0, &Default::default(), &Default::default(), resources)
+}
+
+#[test]
+fn empty_page_selection_is_invalid() {
+    let document = document(false, false);
+    assert!(matches!(
+        document.export_pdf(&PdfOptions::default().pages([])),
+        Err(Error::Export(failure)) if failure.code == crate::structured::ExportFailureCode::InvalidOptions
+    ));
+    assert!(matches!(
+        PdfOptions::default().pages([1]).validate(1),
+        Err(Error::Render(message)) if message == "page 1 is out of range for 1 pages"
+    ));
+}
+
+#[test]
+fn writer_receives_the_memory_and_output_limits() {
+    let options = PdfOptions::default().max_bytes(4096).write_options();
+    assert_eq!(options.max_memory, Some(super::budget::MAX_WRITER_MEMORY));
+    assert_eq!(options.max_bytes, Some(4096));
+}
+
+#[test]
+fn empty_clips_skip_invalid_primitives() {
+    let mut off_page = shape(10, 10);
+    off_page["fill"] = json!("invalid");
+    off_page["clipGroup"] = json!({"clip": {"x": 100, "y": 0, "w": 10, "h": 10}});
+    let mut zero_area = off_page.clone();
+    zero_area["clipGroup"] = json!({"clip": {"x": 10, "y": 0, "w": 0, "h": 10}});
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&display_page(vec![off_page, zero_area]), &mut resources).unwrap();
+    assert_eq!(output.ops.len(), 1);
+    assert!(resources.warnings.is_empty());
+}
+
+#[test]
+fn shape_geometry_accepts_signed_dimensions_and_requires_a_drawable_path() {
+    let mut resources = Resources::new(None, None, None);
+    paint_display(&display_page(vec![shape(-10, -10)]), &mut resources).unwrap();
+    let mut empty = shape(10, 10);
+    empty["geometryPath"] = json!([]);
+    assert!(matches!(
+        paint_display(&display_page(vec![empty]), &mut resources),
+        Err(Error::Render(message)) if message.contains("no drawable commands")
+    ));
+}
+
+#[test]
+fn link_whitespace_is_trimmed_and_internal_destinations_are_deferred() {
+    let mut external = shape(10, 10);
+    external["href"] = json!(format!("  {LINK}  "));
+    external["field"] = json!({"type": "PAGE"});
+    let mut internal = shape(10, 10);
+    internal["href"] = json!(" #bookmark ");
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&display_page(vec![external, internal]), &mut resources).unwrap();
+    let links: Vec<_> = output
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Link { target, .. } => Some(target),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(links, [&LinkTarget::Uri(LINK.to_owned())]);
+    assert!(output.artifacts.is_empty());
+    assert!(resources.warnings.is_empty());
+}
+
+#[test]
+fn ellipse_placeholder_stroke_is_inset_and_clipped() {
+    let mut oval = image("missing", 10.0, 10.0);
+    oval["imageShapeType"] = json!("ellipse");
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&display_page(vec![oval.clone()]), &mut resources).unwrap();
+    let [
+        Op::Clip { path: clip, .. },
+        Op::StrokePath { path: stroke, .. },
+    ] = &output.ops[4..6]
+    else {
+        panic!("expected an oval clip and inset stroke");
+    };
+    assert_ne!(clip, stroke);
+    assert_eq!(
+        stroke.0[0],
+        ooxml_pdf::PathSeg::MoveTo(ooxml_pdf::Point {
+            x: 19.5 * PT,
+            y: 15.0 * PT
+        })
+    );
+    oval["w"] = json!(1);
+    let output = paint_display(&display_page(vec![oval]), &mut resources).unwrap();
+    let [Op::FillPath {
+        paint: ooxml_pdf::Paint::Solid(color),
+        ..
+    }] = &output.ops[2..3]
+    else {
+        panic!("expected a solid oval placeholder");
+    };
+    assert_eq!((color.r, color.g, color.b, color.a), (191, 191, 191, 255));
+    assert_eq!(output.ops.len(), 4);
+}
+
+#[test]
+fn malformed_encoded_image_never_reaches_the_writer() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let reference = format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(b"\x89PNG\r\n\x1a\n")
+    );
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(
+        &display_page(vec![image(&reference, 10.0, 10.0)]),
+        &mut resources,
+    )
+    .unwrap();
+    assert!(!output.ops.iter().any(|op| matches!(op, Op::Image { .. })));
+    assert_eq!(
+        resources.warnings[0].kind,
+        super::PdfWarningKind::ImageUndecodable
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn metafile_placeholder_is_not_rasterized() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let markup = ooxml_metafile::placeholder_svg(30.0, 40.0);
+    let reference = format!("data:image/svg+xml;base64,{}", STANDARD.encode(markup));
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(
+        &display_page(vec![image(&reference, 10.0, 10.0)]),
+        &mut resources,
+    )
+    .unwrap();
+    assert!(!output.ops.iter().any(|op| matches!(op, Op::Image { .. })));
+    assert_eq!(resources.warnings.len(), 1);
+    assert_eq!(
+        resources.warnings[0].kind,
+        super::PdfWarningKind::ImageUndecodable
+    );
+}
+
+#[cfg(feature = "raster")]
+fn glyph(text: &str, cluster: u32) -> serde_json::Value {
+    json!({
+        "kind": "glyphRun", "fontId": ooxml_text::FontId::base_latin(false, false).to_u32(),
+        "size": 12, "color": "#000000", "text": text,
+        "glyphs": [{"id": 1, "x": 1, "y": 10, "cluster": cluster, "advance": 3}],
+    })
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn reading_order_follows_the_story_with_watermark_after_body() {
+    let glyph_at = |text, pos| {
+        let mut run = glyph(text, 0);
+        run["docStart"] = json!(pos);
+        run
+    };
+    let mut rtl_marker = glyph("RTL marker", 0);
+    rtl_marker["listMarker"] = json!(true);
+    rtl_marker["fragmentDocStart"] = json!(29);
+    let mut section = display_page(vec![
+        glyph("watermark", 0),
+        glyph_at("later", 20),
+        glyph("marker", 0),
+        glyph_at("paragraph", 10),
+        rtl_marker,
+        glyph_at("RTL last", 32),
+        glyph_at("RTL first", 30),
+    ]);
+    section.watermark_primitive_count = Some(1);
+    let mut page_field = glyph_at("second header", 2);
+    page_field["field"] = json!({"type": "PAGE"});
+    section.header = Some(
+        serde_json::from_value(json!({
+            "rId": "h", "kind": "header", "y": 0, "height": 10,
+            "primitives": [page_field, glyph_at("first header", 1)],
+        }))
+        .unwrap(),
+    );
+    section.note_areas = serde_json::from_value(json!([{
+        "primitives": [glyph_at("second note", 2), glyph_at("first note", 1)],
+    }]))
+    .unwrap();
+    let footer_run = |text, order| {
+        let mut run = glyph(text, 0);
+        run["logicalOrder"] = json!(order);
+        run
+    };
+    section.footer = Some(
+        serde_json::from_value(json!({
+            "rId": "f", "kind": "footer", "y": 80, "height": 10,
+            "primitives": [footer_run("second footer", 1), footer_run("first footer", 0)],
+        }))
+        .unwrap(),
+    );
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&section, &mut resources).unwrap();
+    let mut ordered: Vec<_> = runs(&output.ops).collect();
+    ordered.sort_by_key(|run| run.reading_index);
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|run| run.text.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "marker",
+            "paragraph",
+            "later",
+            "RTL marker",
+            "RTL first",
+            "RTL last",
+            "watermark",
+            "first header",
+            "second header",
+            "first footer",
+            "second footer",
+            "first note",
+            "second note"
+        ],
+    );
+    assert_eq!(output.artifacts[0].kind, ArtifactKind::Other);
+    assert_eq!(output.artifacts[1].kind, ArtifactKind::PageNumber);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn glyph_levels_and_cluster_ranges_are_valid() {
+    let mut malformed = glyph("éx", 2);
+    malformed["bidiLevel"] = json!(2);
+    malformed["glyphs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": 2, "x": 4, "y": 10, "cluster": 0, "advance": 3}));
+    let mut valid = malformed.clone();
+    valid["bidiLevel"] = json!(1);
+    valid["rtl"] = json!(true);
+    malformed["glyphs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": 3, "x": 7, "y": 10, "cluster": 1, "advance": 3}));
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&display_page(vec![malformed, valid]), &mut resources).unwrap();
+    let placed: Vec<_> = runs(&output.ops).collect();
+    assert_eq!(placed[0].level, 2);
+    assert!(placed[0].text.is_empty() && placed[0].clusters.is_empty());
+    assert_eq!(placed[0].glyphs.len(), 3);
+    assert_eq!(placed[1].text, "éx");
+    for run in placed {
+        let mut end = 0;
+        for cluster in &run.clusters {
+            assert!(cluster.text.start >= end);
+            assert!(
+                run.text
+                    .get(cluster.text.start as usize..cluster.text.end as usize)
+                    .is_some()
+            );
+            end = cluster.text.end;
+        }
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn translucent_synthetic_bold_uses_an_isolated_round_stroke() {
+    let mut bold = glyph("a", 0);
+    bold["syntheticBold"] = json!(true);
+    bold["opacity"] = json!(0.5);
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&display_page(vec![bold]), &mut resources).unwrap();
+    let (opacity, run) = output
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Group { opacity, ops } => Some((opacity, runs(ops).next().unwrap())),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(*opacity, 0.5);
+    assert!(
+        matches!(&run.mode, ooxml_pdf::TextMode::FillStroke(stroke) if stroke.join == ooxml_pdf::LineJoin::Round)
+    );
+    assert!(matches!(&run.paint, ooxml_pdf::Paint::Solid(color) if color.a == 255));
+}
+
+pub(super) fn inline_picture(mime: &str, bytes: &[u8]) -> String {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    format!("data:{mime};base64,{}", STANDARD.encode(bytes))
+}
+
+pub(super) fn png_pixel() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&[0, 0, 0, 255])
+        .unwrap();
+    bytes
+}
+
+#[test]
+fn picture_paint_nulls_use_default_crop_stretch_and_opacity() {
+    let mut primitive = shape(10, 10);
+    primitive["fillPaint"] = json!({
+        "kind": "picture", "pictureSrc": inline_picture("image/png", &png_pixel()),
+        "pictureOpacity": null, "pictureStretchRect": {"left": null},
+        "pictureSrcRect": {"top": null},
+    });
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&display_page(vec![primitive]), &mut resources).unwrap();
+    let rect = output
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Image { rect, opacity, .. } if *opacity == 1.0 => Some(rect),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        (rect.x, rect.y, rect.width, rect.height),
+        (10.0 * PT, 10.0 * PT, 10.0 * PT, 10.0 * PT)
+    );
+}
+
+#[cfg(feature = "raster")]
+fn text_run(text: &str, font: &str) -> serde_json::Value {
+    json!({
+        "kind": "text", "text": text, "font": font, "width": 60,
+        "x": 1, "baselineY": 10, "color": "#000000",
+    })
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn glyph_budget_is_cumulative_and_resets_per_page() {
+    let mut leader = text_run("\t", BASE_LATIN);
+    leader["leaderGlyphs"] = json!({"glyph": ".", "count": 600_000, "advance": 0});
+    let single = display_page(vec![leader.clone()]);
+    let mut resources = Resources::new(None, None, None);
+    paint_display(&single, &mut resources).unwrap();
+    paint_display(&single, &mut resources).unwrap();
+    assert!(matches!(
+        paint_display(&display_page(vec![leader.clone(), leader]), &mut resources),
+        Err(Error::Render(error)) if error.contains("glyph budget")
+    ));
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn leader_stamps_without_source_have_no_clusters() {
+    let mut leader = text_run("\t", BASE_LATIN);
+    leader["leaderGlyphs"] = json!({"glyph": ".", "count": 1, "advance": 4});
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&display_page(vec![leader]), &mut resources).unwrap();
+    let run = runs(&output.ops).next().unwrap();
+    assert!(!run.glyphs.is_empty());
+    assert!(run.text.is_empty() && run.clusters.is_empty());
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn rtl_segments_keep_paint_order_and_receive_logical_reading_indices() {
+    let mut rtl = text_run("aB", BASE_LATIN);
+    rtl["rtl"] = json!(true);
+    rtl["smallCaps"] = json!(true);
+    rtl["bidiLevel"] = json!(3);
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&display_page(vec![rtl]), &mut resources).unwrap();
+    let placed: Vec<_> = runs(&output.ops).collect();
+    assert_eq!(placed.len(), 2);
+    assert_eq!(
+        (placed[0].text.as_str(), placed[1].text.as_str()),
+        ("B", "a")
+    );
+    assert!(placed[0].reading_index > placed[1].reading_index);
+    assert!(placed.iter().all(|run| run.level == 3));
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn scaled_font_views_share_embedded_bytes_and_keep_their_glyph_positions() {
+    let mut fonts = ooxml_text::FontStore::new();
+    let owner = fonts
+        .register_slice(ooxml_text::base_latin_face(false, false))
+        .unwrap();
+    let view = fonts
+        .register_named_substitute(owner, "Lucida Bright")
+        .unwrap();
+    let scale = fonts.advance_scale(view).unwrap();
+    assert_ne!(scale, 1.0);
+    let mut original = glyph("a", 0);
+    original["fontId"] = json!(owner.to_u32());
+    let mut scaled = original.clone();
+    scaled["fontId"] = json!(view.to_u32());
+    scaled["glyphs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": 2, "x": 4, "y": 10, "cluster": 0, "advance": 3}));
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_page(
+        &display_page(vec![original, scaled]),
+        0,
+        &fonts,
+        &Default::default(),
+        &mut resources,
+    )
+    .unwrap();
+    assert_eq!(resources.document.fonts.len(), 1);
+    let run = runs(&output.ops).nth(1).unwrap();
+    assert!(output.ops.iter().any(|op| matches!(
+        op, Op::Transform(affine) if affine.0 == [scale, 0.0, 0.0, 1.0, run.origin.x * (1.0 - scale), 0.0]
+    )));
+    assert!((run.origin.x + run.glyphs[1].x * scale - 4.0 * PT).abs() < 0.0001);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn forbidden_embedding_returns_the_facade_font_error() {
+    let mut bytes = ooxml_text::base_latin_face(false, false).to_vec();
+    let table_count = usize::from(u16::from_be_bytes(bytes[4..6].try_into().unwrap()));
+    let record = bytes[12..12 + table_count * 16]
+        .chunks_exact(16)
+        .find(|entry| &entry[..4] == b"OS/2")
+        .unwrap();
+    let offset = u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize;
+    bytes[offset + 8..offset + 10].copy_from_slice(&0x0002u16.to_be_bytes());
+    let mut fonts = ooxml_text::FontStore::new();
+    let font = fonts.register(bytes).unwrap();
+    let mut primitive = glyph("a", 0);
+    primitive["fontId"] = json!(font.to_u32());
+    let mut resources = Resources::new(None, None, None);
+    assert!(matches!(
+        paint_page(&display_page(vec![primitive]), 0, &fonts, &Default::default(), &mut resources),
+        Err(Error::Font(error)) if error.contains("cannot be embedded")
+    ));
+    assert!(resources.document.fonts.is_empty());
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn display_only_font_substitutions_match_the_raster_report() {
+    let mut page = display_page(vec![text_run("watermark", "12px Missing Example Face")]);
+    page.watermark_primitive_count = Some(1);
+    let list = DisplayList {
+        contract_version: None,
+        pages: vec![page],
+    };
+    let document = document(false, false);
+    let raster = document.render_display_list_png(&list, 0).unwrap();
+    assert!(!raster.substitutions.is_empty());
+    let (_, warnings) = document
+        .pdf_model(
+            &list,
+            &PdfOptions::default(),
+            Default::default(),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(warnings.contains(&super::PdfWarning {
+        page: Some(0),
+        kind: super::PdfWarningKind::FontSubstituted,
+    }));
 }

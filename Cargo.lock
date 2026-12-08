@@ -106,6 +106,7 @@ dependencies = [
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
  "betteroffice-docx-raster",
+ "betteroffice-drawingml",
  "betteroffice-fonts",
  "betteroffice-metafile",
  "betteroffice-ooxml-fidelity",
@@ -113,6 +114,7 @@ dependencies = [
  "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
+ "image",
  "png",
  "serde_json",
  "sha2",
@@ -352,6 +354,7 @@ version = "0.6.0"
 dependencies = [
  "flate2",
  "pdf-writer",
+ "skrifa 0.45.0",
 ]
 
 [[package]]

@@ -33,11 +33,16 @@ impl PdfOptions {
         self
     }
 
-    pub(super) fn first(&self) -> Option<usize> {
-        match &self.pages {
-            Some(pages) => pages.first().map(|&page| page as usize),
-            None => Some(0),
+    pub(super) fn validate_selection(&self) -> crate::Result<()> {
+        if self.pages.as_ref().is_some_and(BTreeSet::is_empty) {
+            return Err(crate::structured::ExportFailure {
+                code: crate::structured::ExportFailureCode::InvalidOptions,
+                target: None,
+                message: "PDF page selection must contain at least one page".into(),
+            }
+            .into());
         }
+        Ok(())
     }
 
     pub(super) fn selects(&self, index: usize) -> bool {
@@ -47,6 +52,7 @@ impl PdfOptions {
     }
 
     pub(super) fn validate(&self, count: usize) -> crate::Result<()> {
+        self.validate_selection()?;
         if let Some(page) = self.pages.as_ref().and_then(BTreeSet::last)
             && *page as usize >= count
         {
@@ -69,7 +75,7 @@ impl PdfOptions {
     }
 
     pub(super) fn write_options(&self) -> WriteOptions {
-        let options = WriteOptions::default();
+        let options = WriteOptions::default().max_memory(super::budget::MAX_WRITER_MEMORY);
         match self.max_bytes {
             Some(limit) => options.max_bytes(limit),
             None => options,

@@ -21,7 +21,12 @@ impl Painter<'_, '_> {
         scope: Scope<'_>,
         opacity: f32,
     ) -> Result<Option<BoxPx>> {
-        let bounds = BoxPx::read(&shape.x, &shape.y, &shape.w, &shape.h)?;
+        let bounds = BoxPx::signed(
+            number(&shape.x)?,
+            number(&shape.y)?,
+            number(&shape.w)?,
+            number(&shape.h)?,
+        )?;
         let picture = shape
             .attrs
             .fill_paint
@@ -30,6 +35,7 @@ impl Painter<'_, '_> {
         if shape.geometry_path.is_empty() && picture.is_some() {
             return Ok(None);
         }
+        self.charge_paths(shape.geometry_path.len() as u64)?;
         let (path, endpoints) = shape_path(&shape.geometry_path)?;
         let placement = if let Some(value) = &shape.transform {
             let sx = if value.flip_h { -1.0 } else { 1.0 };
@@ -57,9 +63,10 @@ impl Painter<'_, '_> {
         if shape.stroke.is_some() || shape.attrs.stroke_paint.is_some() {
             self.shape_stroke(shape, path, endpoints, opacity)?;
         }
-        placement.map_or(Ok(Some(bounds)), |placement| {
-            transformed_bounds(bounds, placement).map(Some)
-        })
+        placement.map_or_else(
+            || bounds.normalized().map(Some),
+            |placement| transformed_bounds(bounds, placement).map(Some),
+        )
     }
 
     fn shape_picture(
@@ -103,13 +110,15 @@ impl Painter<'_, '_> {
             frame,
             [crop("left")?, crop("top")?, crop("right")?, crop("bottom")?],
         )? {
+            self.charge_paths(1)?;
             self.ops.push(Op::PushState);
             self.ops.push(clip(path.clone()));
             self.ops.push(clip(frame.path()));
             self.ops.push(Op::Image {
                 image,
                 rect: rect.rect(),
-                opacity: opacity * property(value, "pictureOpacity", 1.0)?.clamp(0.0, 1.0),
+                opacity: opacity
+                    * picture_property(value.get("pictureOpacity"), 1.0)?.clamp(0.0, 1.0),
                 alt: None,
             });
             self.ops.push(Op::PopState);
@@ -197,6 +206,7 @@ impl Painter<'_, '_> {
                 if let Some(value) = style.get(key)
                     && let Some((path, open)) = arrow(value, tip, toward, width)?
                 {
+                    self.charge_paths(1)?;
                     if open {
                         self.ops.push(Op::StrokePath {
                             path,
@@ -214,12 +224,22 @@ impl Painter<'_, '_> {
 }
 
 fn picture_fraction(value: &Value, object: &str, key: &str) -> Result<f32> {
-    value
-        .get(object)
-        .map_or(Ok(0.0), |object| property(object, key, 0.0))
+    picture_property(value.get(object).and_then(|object| object.get(key)), 0.0)
+}
+
+fn picture_property(value: Option<&Value>, default: f32) -> Result<f32> {
+    value.and_then(Value::as_number).map_or(Ok(default), number)
 }
 
 fn shape_path(commands: &[ShapePathCommand]) -> Result<(Path, Option<[Point; 4]>)> {
+    if !commands.iter().any(|command| {
+        !matches!(
+            command,
+            ShapePathCommand::Move { .. } | ShapePathCommand::Close
+        )
+    }) {
+        return Err(Error::Render("shape path has no drawable commands".into()));
+    }
     let get = |x, y| -> Result<_> { Ok(point(number(x)?, number(y)?)) };
     let mut path = Vec::with_capacity(commands.len());
     let mut endpoints = Vec::new();
