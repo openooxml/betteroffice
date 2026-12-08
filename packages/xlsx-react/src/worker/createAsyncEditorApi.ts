@@ -1,6 +1,6 @@
 import type {
   Proposal, ProposalEdit, WorkbookHandle, XlsxPngOptions, XlsxPngTarget, XlsxReadRequest, XlsxReadResult, XlsxFindRequest,
-  XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxValidationResult,
+  XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxFontFace, XlsxPngFont, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import { editorExportFaces } from '../useDefaultFonts';
 import type { XlsxPluginDocumentAccess } from '../plugins/createPluginDocumentAccess';
@@ -65,14 +65,13 @@ export interface XlsxAsyncExportBridge {
   editorDocument?(): XlsxPluginDocumentAccess | null;
   saved?(bytes: Uint8Array): void;
   exportCoordinator(): PeerlessWorkerInputCoordinator | null;
-  /** The editor's `defaultFonts` setting, which decides the faces a PNG export forwards. */
-  defaultFonts?(): boolean | undefined;
 }
 
 export function createAsyncEditorApi(
   session: PeerlessWorkbookSession,
   commands: XlsxCommandStore,
-  bridge: () => WorkerEditorApiBridge & Partial<XlsxAsyncExportBridge>
+  bridge: () => WorkerEditorApiBridge & Partial<XlsxAsyncExportBridge>,
+  exportFonts?: (fonts: readonly XlsxPngFont[]) => Promise<XlsxFontFace[] | undefined>,
 ): XlsxAsyncEditorApi {
   const assertCurrent = () => {
     if (!session.current || session.retiring) throw new XlsxCommandAdmissionError('document-replaced');
@@ -246,10 +245,10 @@ export function createAsyncEditorApi(
       const { signal, ...rest } = options;
       const captured = structuredClone(target);
       const wire = structuredClone(rest);
-      const defaultFonts = bridge().defaultFonts?.();
       return async () => {
         const call = session.session.call;
-        const fonts = wire.fonts ?? await editorExportFaces(await call.renderPngFonts(captured, wire), call.decodeFontFace, defaultFonts);
+        const fonts = wire.fonts ?? await call.renderPngFonts(captured, wire).then((requests) =>
+          exportFonts ? exportFonts(requests) : editorExportFaces(requests, call.decodeFontFace, undefined));
         return call.renderPng(captured, { ...wire, fonts, signal });
       };
     }),

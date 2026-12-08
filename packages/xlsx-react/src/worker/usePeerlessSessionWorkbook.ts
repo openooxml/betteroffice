@@ -1,7 +1,10 @@
 import { workbookSessionRecovery, WorkbookRecoveryReplayError } from '@betteroffice/xlsx';
 import type { OpenWorkbookSessionOptions, WorkbookSession } from '@betteroffice/xlsx';
+import { FontOptionsError, normalizeFontOptions, type FontOptions } from '@betteroffice/fonts';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { XlsxEditorCollaborationOptions } from '../XlsxEditor';
+import type { XlsxAsyncEditorProps } from '../XlsxEditor.types';
+import { defaultFontPainterModule, editorExportFaces } from '../useDefaultFonts';
 import { XlsxCommandAdmissionError } from '../commands/createXlsxCommandStore';
 import type { XlsxCommandStore } from '../commands/types';
 import type { PeerlessWorkerInputCoordinator } from '../commands/peerlessWorkerInputCoordinator';
@@ -17,13 +20,6 @@ import type { EditableSessionWorkbookProps, EditableWorkbookSessionOptions } fro
 interface SessionWorkbookOptions {
   backend: 'legacy' | 'peerless';
   initialViewport?: () => OpenWorkbookSessionOptions['initialViewport'];
-}
-
-interface SessionWorkbookResult<R> {
-  run: R | null;
-  error: Error | null;
-  loading: boolean;
-  reportError(value: unknown): void;
 }
 
 interface CheckpointScheduler {
@@ -293,19 +289,57 @@ export class PeerlessWorkbookSession {
   }
 }
 
-export type PeerlessSessionWorkbookProps = Omit<EditableSessionWorkbookProps, 'onReady'> & {
+export type PeerlessSessionWorkbookProps = Omit<EditableSessionWorkbookProps, 'onReady'>
+  & Pick<XlsxAsyncEditorProps, 'fontSource' | 'fontLoading' | 'fonts'> & {
   collaboration?: XlsxEditorCollaborationOptions;
   onReady?: (api: XlsxAsyncEditorApi) => void | (() => void);
 };
 
+const warnedFontAliases = new Set<string>();
+
+function warnFontAlias(alias: 'remoteFonts' | 'loadFontFace', replacement: 'fontSource' | 'fonts'): void {
+  if (typeof process === 'undefined' || process.env?.NODE_ENV === 'production' || warnedFontAliases.has(alias)) return;
+  warnedFontAliases.add(alias);
+  console.warn(`${alias} is deprecated; use ${replacement}`);
+}
+
+type FontProps = Pick<PeerlessSessionWorkbookProps, 'fontSource' | 'fontLoading' | 'fonts' | 'defaultFonts'>;
+type WorkerFonts = NonNullable<Parameters<typeof editorExportFaces>[4]>;
+type RunFonts = { current: { props: FontProps; value: WorkerFonts; controller: AbortController } };
+
+function sameFontProps(a: FontProps, b: FontProps): boolean {
+  return a.fontSource === b.fontSource && a.fontLoading === b.fontLoading && a.fonts === b.fonts
+    && a.defaultFonts === b.defaultFonts;
+}
+
+function fontEnvironment({ fontSource, fontLoading, fonts, defaultFonts }: FontProps) {
+  return normalizeFontOptions({
+    options: { fontSource, fontLoading, fonts: fonts as FontOptions['fonts'] },
+    aliases: { fontSource: defaultFonts === false ? 'backstop' : defaultFonts === true && fontSource !== undefined ? 'bundled' : undefined },
+    aliasNames: { fontSource: 'defaultFonts' },
+    browser: typeof document !== 'undefined',
+  });
+}
+
+function prepareWorkerFonts(
+  environment: WorkerFonts['environment'], decoder: WorkbookSession['call']['decodeFontFace'], signal: AbortSignal,
+) {
+  if (!environment.faces.length
+    && !(environment.loading === 'preload' && environment.source.kind === 'bundled' && environment.source.packs.length)) return;
+  return defaultFontPainterModule.load().then(({ xlsxDefaultFontManager }) =>
+    xlsxDefaultFontManager.prepare(environment, decoder, signal));
+}
+
 export function usePeerlessSessionWorkbook(
   props: PeerlessSessionWorkbookProps, commands: XlsxCommandStore,
   bridge: WorkerEditorApiBridge, options: SessionWorkbookOptions
-): SessionWorkbookResult<PeerlessWorkbookSession> {
+) {
   const latest = useRef({ props, bridge, options });
   latest.current = { props, bridge, options };
   const generation = useRef(0);
-  const [run, setRun] = useState<PeerlessWorkbookSession | null>(null);
+  const [openedRun, setRun] = useState<{ run: PeerlessWorkbookSession; fonts: RunFonts } | null>(null);
+  const runFonts = openedRun?.fonts;
+  const run = openedRun?.run ?? null;
   const [, setRevision] = useState(0);
   const [error, setError] = useState<Error | null>(null);
   const [loading, setLoading] = useState(false);
@@ -313,6 +347,13 @@ export function usePeerlessSessionWorkbook(
   const collaborationKey = collaboration !== undefined;
   const collaborationClientId = collaboration?.clientId;
   const collaborationInitialUpdate = collaboration?.initialUpdate;
+  const { fontSource, fontLoading, fonts, defaultFonts } = props;
+  const remoteConflict = fontSource !== undefined && props.remoteFonts !== undefined;
+  const hostConflict = fonts !== undefined && props.loadFontFace !== undefined;
+  useEffect(() => {
+    if (remoteConflict) warnFontAlias('remoteFonts', 'fontSource');
+    if (hostConflict) warnFontAlias('loadFontFace', 'fonts');
+  }, [remoteConflict, hostConflict]);
   const reportError = useCallback((value: unknown) => {
     const error = asError(value);
     setError(error);
@@ -322,8 +363,16 @@ export function usePeerlessSessionWorkbook(
   useEffect(() => {
     const token = ++generation.current;
     const controller = new AbortController();
+    const fontController = new AbortController();
     let disposed = false;
     let opened: PeerlessWorkbookSession | undefined;
+    let opening: WorkbookSession | undefined;
+    let activeFonts: RunFonts | undefined;
+    const disposeOpening = () => {
+      const session = opening;
+      opening = undefined;
+      if (session) void session.dispose().catch(() => {});
+    };
     const current = () => !disposed && token === generation.current && latest.current.props.file === props.file;
     const changed = () => { if (current()) setRevision((revision) => revision + 1); };
     setRun(null);
@@ -331,6 +380,8 @@ export function usePeerlessSessionWorkbook(
     setLoading(Boolean(props.file));
     if (props.file) void (async () => {
       try {
+        const openingProps = latest.current.props;
+        const environment = fontEnvironment(openingProps);
         const session = await editableWorkbookSessionBackend.open(props.file!, {
           signal: controller.signal, png: false,
           includeEditState: true,
@@ -339,7 +390,14 @@ export function usePeerlessSessionWorkbook(
           ...(latest.current.options.initialViewport
             ? { initialViewport: latest.current.options.initialViewport() } : {}),
         });
-        if (!current()) { void session.dispose().catch(() => {}); return; }
+        opening = session;
+        if (!current()) return;
+        const fontProps = latest.current.props;
+        const selected = sameFontProps(openingProps, fontProps) ? environment : fontEnvironment(fontProps);
+        const preparing = prepareWorkerFonts(selected, session.call.decodeFontFace, fontController.signal);
+        const prepared = preparing && await preparing;
+        if (!current()) return;
+        const workerFonts: RunFonts = { current: { props: fontProps, value: { environment: selected, prepared }, controller: fontController } };
         const lifecycle = {
           changed, isCurrent: current,
           onError: (error: Error) => {
@@ -350,15 +408,19 @@ export function usePeerlessSessionWorkbook(
         const peerless: PeerlessWorkbookSession = new PeerlessWorkbookSession(session, token, {
           ...lifecycle, onReady: () => current() ? latest.current.props.onReady?.(api) : undefined,
         });
-        const api = createAsyncEditorApi(peerless, commands, () => latest.current.bridge);
+        const api = createAsyncEditorApi(peerless, commands, () => latest.current.bridge,
+          (requests) => editorExportFaces(requests, peerless.session.call.decodeFontFace, undefined, undefined, workerFonts.current.value));
         opened = peerless;
-        setRun(opened);
+        opening = undefined;
+        activeFonts = workerFonts;
+        setRun({ run: peerless, fonts: workerFonts });
         setLoading(false);
       } catch (error) {
         if (!current()) return;
         if (opened) opened.fail(error);
-        else reportError(new XlsxWorkerSessionFailedError(error));
+        else reportError(error instanceof FontOptionsError ? error : new XlsxWorkerSessionFailedError(error));
       } finally {
+        disposeOpening();
         if (current()) setLoading(false);
       }
     })();
@@ -366,11 +428,38 @@ export function usePeerlessSessionWorkbook(
       disposed = true;
       generation.current += 1;
       controller.abort();
+      fontController.abort();
+      activeFonts?.current.controller.abort();
+      disposeOpening();
       opened?.dispose();
     };
   }, [props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate, commands, reportError]);
 
   useLayoutEffect(() => () => { run?.dispose(); }, [run, props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate]);
+
+  useEffect(() => {
+    const props = { fontSource, fontLoading, fonts, defaultFonts };
+    if (!run?.current || !runFonts || sameFontProps(runFonts.current.props, props)) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const environment = fontEnvironment(props);
+        const preparing = prepareWorkerFonts(environment, run.session.call.decodeFontFace, controller.signal);
+        const prepared = preparing && await preparing;
+        if (controller.signal.aborted || !run.current) return;
+        const previous = runFonts.current;
+        runFonts.current = { props, value: { environment, prepared }, controller };
+        setRevision((revision) => revision + 1);
+        previous.controller.abort();
+        setError((error) => error instanceof FontOptionsError ? null : error);
+      } catch (error) {
+        if (!controller.signal.aborted && run.current) reportError(error);
+      }
+    })();
+    return () => {
+      if (runFonts.current.controller !== controller) controller.abort();
+    };
+  }, [run, runFonts, fontSource, fontLoading, fonts, defaultFonts, reportError]);
 
   const onReplica = collaboration?.onReplica;
   const replicaReady = run instanceof PeerlessWorkbookSession && run.ready;
@@ -386,5 +475,5 @@ export function usePeerlessSessionWorkbook(
     return () => onReplica(null);
   }, [run, replicaReady, onReplica]);
 
-  return { run: run?.current ? run : null, error, loading, reportError };
+  return { run: run?.current ? run : null, error, loading, reportError, fonts: run?.current ? runFonts?.current.value : undefined };
 }
