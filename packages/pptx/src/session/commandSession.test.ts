@@ -13,7 +13,7 @@ import type { SlideDisplayList } from '../types';
 import { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection } from '../textFormatting';
 import type { PptxDocument } from '../wasm/engine';
 import * as wasm from '../wasm/loader';
-import { directMutationCases, directMutationDeck, invalidPictureDrafts } from './__fixtures__/directMutations';
+import { directMutationCases, directMutationDeck, directMutationError, invalidPictureDrafts } from './__fixtures__/directMutations';
 import { addSourceLayouts } from './__fixtures__/sourceLayouts';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
 import { registerPresentationCommandHandlers } from './commandHost';
@@ -204,13 +204,16 @@ test('invoke routes direct text, layout and shape mutations and refuses engine v
     }));
     for (const [method, { valid, invalid }] of Object.entries(cases)) {
       const version = ack.version;
+      const mutation = direct[method as keyof typeof cases];
+      const { name, message } = directMutationError(() => Reflect.apply(mutation, direct, invalid));
       ack = await invoke(method, invalid);
-      expect(ack.outcomes).toEqual([{ seq, status: 'refused', reason: 'invalid-payload', committed: false }]);
+      expect(ack.outcomes).toMatchObject([{ seq, status: 'refused', reason: 'invalid-payload', committed: false,
+        mutationError: { name, message } }]);
       expect(ack.version).toBe(version);
       expect(ack.mutationResult).toBeUndefined();
       expect(session.rpc.failure).toBeUndefined();
 
-      const expected = Reflect.apply(direct[method as keyof typeof cases], direct, valid);
+      const expected = Reflect.apply(mutation, direct, valid);
       ack = await invoke(method, valid);
       expect(ack.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
       expect(ack.mutationResult).toEqual(expected);
@@ -239,7 +242,8 @@ test('invoke addPicture rejects invalid media sent directly to the host', async 
       const args = [slideId, draft] as Extract<PresentationCommandMutation, { method: 'addPicture' }>['args'];
       ack = await session.rpc.call.command(envelope(ack, ++seq, { kind: 'invoke',
         payload: { ...input, method: 'addPicture', args } }));
-      expect(ack.outcomes).toEqual([{ seq, status: 'refused', reason: 'invalid-payload', committed: false }]);
+      expect(ack.outcomes).toMatchObject([{ seq, status: 'refused', reason: 'invalid-payload', committed: false,
+        mutationError: { name: 'Error' } }]);
       expect(ack.version).toBe(session.state.version);
     }
     expect(addPicture).not.toHaveBeenCalled();

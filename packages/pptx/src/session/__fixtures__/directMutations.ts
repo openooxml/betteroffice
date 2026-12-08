@@ -57,5 +57,18 @@ export function invalidPictureDrafts() {
     'non-canonical base64': { ...picture, mediaBase64: 'AB==' },
     'non-string media': { ...picture, mediaBase64: Uint8Array.of(0) },
     'unsupported MIME type': { ...picture, contentType: 'image/unknown' },
+    'zero width': { ...picture, rect: { ...rect, width: 0 } },
+    'out-of-range coordinate': { ...picture, rect: { ...rect, x: -1_000_000_000_000_001 } },
+    'XML-invalid name': { ...picture, name: 'Picture\u0000' },
+    'array rect': { ...picture, rect: [rect.x, rect.y, rect.width, rect.height] },
   };
+}
+
+export function directMutationError(operation: () => unknown): Error {
+  try { operation(); }
+  catch (error) {
+    if (error instanceof Error) return error;
+    throw error;
+  }
+  throw new Error('Expected the direct mutation to throw');
 }

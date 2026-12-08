@@ -43,6 +43,7 @@ struct CaptureClock {
 struct CaptureClockState {
     mode: UndoCaptureMode,
     holds: usize,
+    isolated_capture_pending: Option<bool>,
     ticks: u64,
     last_source: u64,
 }
@@ -53,6 +54,7 @@ impl CaptureClock {
             state: Mutex::new(CaptureClockState {
                 mode: UndoCaptureMode::Auto,
                 holds: 0,
+                isolated_capture_pending: None,
                 ticks: 1,
                 last_source: source.now(),
             }),
@@ -78,7 +80,15 @@ impl Clock for CaptureClock {
             _ => 0,
         };
         state.last_source = now;
-        state.ticks = state.ticks.saturating_add(elapsed);
+        let boundary = state.isolated_capture_pending == Some(true);
+        if boundary {
+            state.isolated_capture_pending = Some(false);
+        }
+        state.ticks = state.ticks.saturating_add(if boundary {
+            CAPTURE_TIMEOUT_MS
+        } else {
+            elapsed
+        });
         state.ticks
     }
 }
@@ -92,17 +102,40 @@ impl Drop for CaptureClockHold {
 }
 
 impl DeckSession {
+    #[cfg(feature = "engine")]
+    pub(crate) fn with_isolated_undo<T>(&self, operation: impl FnOnce() -> T) -> T {
+        let clock = self.undo.borrow().clock.clone();
+        {
+            let mut state = clock.state.lock().unwrap();
+            state.isolated_capture_pending = Some(true);
+            state.holds += 1;
+        }
+        let hold = CaptureClockHold(clock.clone());
+        let result = operation();
+        let captured = clock.state.lock().unwrap().isolated_capture_pending.take() == Some(false);
+        drop(hold);
+        if captured {
+            self.add_undo_barrier();
+        }
+        result
+    }
+
     pub(crate) fn with_undo_capture<T>(
         &self,
         operation: impl FnOnce() -> EditResult<T>,
     ) -> EditResult<T> {
-        self.automatic_undo_barrier();
         let clock = self.undo.borrow().clock.clone();
+        let isolated = clock.state.lock().unwrap().isolated_capture_pending.is_some();
+        if !isolated {
+            self.automatic_undo_barrier();
+        }
         clock.state.lock().unwrap().holds += 1;
         let hold = CaptureClockHold(clock);
         let result = operation();
         drop(hold);
-        self.automatic_undo_barrier();
+        if !isolated {
+            self.automatic_undo_barrier();
+        }
         result
     }
 }

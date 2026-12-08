@@ -1,5 +1,4 @@
-import { isEngineTrap } from '../../../../shared/office-session/trap';
-import { prepareDirectMutation } from '../../../../shared/pptxCommandArguments';
+import { isDirectMutation, prepareDirectMutation } from '../../../../shared/pptxCommandArguments';
 import type { PptxEditStep } from '../edits';
 import type { ProposalEdit } from '../proposals';
 import { presentationMetadata, type PresentationHandle } from '../wasm/loader';
@@ -8,22 +7,15 @@ import type { PresentationCommandMutation } from './commandProtocol';
 import { findTopLevelShape } from './commandShapes';
 
 /** @internal */
-export function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => { value: unknown } | null) | null {
+export function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => unknown) | null {
   if (!mutation || !Array.isArray(mutation.args)) return null;
-  const direct = prepareDirectMutation(mutation);
-  if (direct === null) return null;
-  if (direct) return () => {
-    const version = handle.version();
-    try {
-      return { value: Reflect.apply(handle[direct.method], handle, direct.args) };
-    } catch (error) {
-      if (error instanceof Error && !isEngineTrap(error) && 'cause' in error && typeof error.cause === 'string' &&
-          handle.version() === version) return null;
-      throw error;
-    }
+  if (isDirectMutation(mutation.method)) return () => {
+    const direct = prepareDirectMutation(mutation)!;
+    const operation = () => Reflect.apply(handle[direct.method], handle, direct.args);
+    const context = presentationContexts.get(handle);
+    return context ? context.runIsolatedEdit(operation) : operation();
   };
-  const operation = prepareOperation(handle, mutation);
-  return operation && (() => ({ value: operation() }));
+  return prepareOperation(handle, mutation);
 }
 
 function normalizeShapeColor(color: unknown): string | undefined {

@@ -177,12 +177,23 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     admitMutation();
     const mutation = { method, args } as PresentationCommandMutation;
     const prepared = prepareDirectMutation(mutation);
-    if (prepared === null) throw new PptxCommandAdmissionError('invalid-arguments');
+    if (prepared?.method === 'addPicture') {
+      const { pending, waitingInputCount } = run.store.getSnapshot();
+      const [slideId] = prepared.args;
+      if (!pending.length && !waitingInputCount && !run.client.state.slides.some((slide) => slide.id === slideId)) {
+        throw new Error(`slide ${JSON.stringify(slideId)} was not found`);
+      }
+    }
     const ack = await invokePeerless(run, prepared ?? mutation, caller);
     run.require();
     const refused = ack.outcomes.find((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled');
     if (refused) {
       if (refused.staleProposalTargets) throw new StaleProposalError(refused.staleProposalTargets);
+      if (refused.mutationError) {
+        const { type, name, message, cause } = refused.mutationError;
+        const Constructor = type === 'type' ? TypeError : type === 'range' ? RangeError : type === 'syntax' ? SyntaxError : Error;
+        throw Object.assign(new Constructor(message), { name }, cause === undefined ? undefined : { cause });
+      }
       throw new PptxCommandAdmissionError(refused.reason === 'invalid-payload' ? 'invalid-arguments'
         : refused.reason === 'read-only' ? 'read-only' : 'target-changed');
     }

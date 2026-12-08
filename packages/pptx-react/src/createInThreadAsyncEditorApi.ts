@@ -1,4 +1,5 @@
 import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
+import { isDirectMutation, prepareDirectMutation } from '../../../shared/pptxCommandArguments';
 import type { PptxFontFace } from '@betteroffice/pptx';
 import type { PptxAsyncCollaborationOptions, PptxContentCollaborationOptions, PptxEditorApi } from './PptxEditor';
 import { checkProposalPictureMedia } from './worker/peerlessObjectCommands';
@@ -33,18 +34,21 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
     checkProposalPictureMedia(mutation);
     const operation = prepareCommandOperation(handle, mutation);
     if (!operation) throw new PptxCommandAdmissionError('invalid-arguments');
-    handle.addUndoBoundary();
+    const isolated = isDirectMutation(mutation.method);
+    if (!isolated) handle.addUndoBoundary();
     const result = operation();
-    handle.addUndoBoundary();
-    if (!result) throw new PptxCommandAdmissionError('invalid-arguments');
+    if (!isolated) handle.addUndoBoundary();
     api.refresh();
-    return result.value;
+    return result;
   });
   const operations = Object.fromEntries(PRESENTATION_COMMAND_ACCESS_METHODS.map((method) => [
     method, (...args: unknown[]) => read(() => Reflect.apply(handle[method], handle, args)),
   ])) as Pick<PptxAsyncEditorAccess, (typeof PRESENTATION_COMMAND_ACCESS_METHODS)[number]>;
   const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [
-    method, (...args: unknown[]) => mutate({ method, args } as PresentationCommandMutation),
+    method, async (...args: unknown[]) => {
+      const mutation = { method, args } as PresentationCommandMutation;
+      return mutate(method === 'insertText' ? prepareDirectMutation(mutation)! : mutation);
+    },
   ])) as Pick<PptxAsyncEditorAccess, (typeof PRESENTATION_COMMAND_MUTATIONS)[number]>;
   const register = (face: PptxFontFace, fallback: boolean) => read(() => {
     requireWritable();

@@ -13,6 +13,7 @@ import { PptxDocument, engineKind } from '../wasm/engine';
 import { deferReply, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
 import { isCommandEnvelope } from '../../../../shared/office-session/commands/types';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { isDirectMutation } from '../../../../shared/pptxCommandArguments';
 import { setFontCdnConfiguration, type FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { fontCdnCacheKey } from '../../../../shared/office-session/fontCdnRuntime';
 import { slicedFacesSupported } from '../../../../shared/office-session/render/pptxSlicedFonts';
@@ -129,7 +130,8 @@ export function registerPresentationCommandHandlers(
   };
   type Admission =
     | { kind: 'observer'; enabled: boolean }
-    | { kind: 'invoke'; run(): { value: unknown } | null; result?: unknown; method: string; receipt?: PresentationHistoryReceipt }
+    | { kind: 'invoke'; run(): unknown; result?: unknown; method: string; receipt?: PresentationHistoryReceipt;
+      error?: PresentationCommandOutcome['mutationError'] }
     | { kind: 'remote'; bytes?: readonly ArrayBuffer[]; pipe?: PipeCommandPayload<PptxPresenceCursor>; receipt?: PresentationHistoryReceipt }
     | { kind: 'batch'; request: PptxEditRequest; result?: PptxEditResult; receipt?: PresentationHistoryReceipt }
     | { kind: 'font'; font: { family: string; bytes: ArrayBuffer; bold?: boolean; italic?: boolean }; fallback: boolean; fontId?: number }
@@ -1529,7 +1531,7 @@ export function registerPresentationCommandHandlers(
     while (selections.size > 256) selections.delete(selections.keys().next().value!);
   }
 
-  function apply(command: PresentationCommandEnvelope, admitted: Admission): boolean | 'invalid-payload' {
+  function apply(command: PresentationCommandEnvelope, admitted: Admission): boolean {
     const opened = presentation();
     if (admitted.kind === 'noop') return false;
     if (admitted.kind === 'remote') {
@@ -1555,7 +1557,8 @@ export function registerPresentationCommandHandlers(
       clearMarks();
       return true;
     }
-    if (command.kind !== 'selectAtPoint') pointerRange = undefined;
+    const isolated = admitted.kind === 'invoke' && isDirectMutation(admitted.method);
+    if (command.kind !== 'selectAtPoint' && !isolated) pointerRange = undefined;
     if (admitted.kind === 'history') {
       if (!(admitted.direction === 'undo' ? opened.canUndo() : opened.canRedo())) return false;
       opened.addUndoBoundary();
@@ -1569,7 +1572,7 @@ export function registerPresentationCommandHandlers(
       clearMarks();
       return true;
     }
-    if (admitted.kind !== 'text') closeTyping();
+    if (admitted.kind !== 'text' && !isolated) closeTyping();
     if (admitted.kind === 'activation') {
       clearMarks();
       activeSlideId = admitted.slideId;
@@ -1587,12 +1590,24 @@ export function registerPresentationCommandHandlers(
       const selected = selection ? anchor(selection) : null;
       const object = objectSelection;
       const before = opened.version();
-      opened.addUndoBoundary();
-      const result = admitted.run();
-      opened.addUndoBoundary();
-      if (!result) return 'invalid-payload';
-      admitted.result = result.value;
+      if (!isolated) opened.addUndoBoundary();
+      try {
+        admitted.result = admitted.run();
+      } catch (error) {
+        if (!isolated || !(error instanceof Error) || isEngineTrap(error) || before !== opened.version()) throw error;
+        const type = error instanceof TypeError ? 'type' : error instanceof RangeError ? 'range'
+          : error instanceof SyntaxError ? 'syntax' : undefined;
+        admitted.error = { name: error.name, message: error.message, type,
+          ...('cause' in error && typeof error.cause === 'string' ? { cause: error.cause } : {}) };
+        return false;
+      }
+      if (!isolated) opened.addUndoBoundary();
       if (before === opened.version()) return false;
+      if (isolated) {
+        typing = undefined;
+        pointerRange = undefined;
+      }
+      if (admitted.method === 'setSlideLayout') refreshMetadata();
       admitted.receipt = { applied: true, changedSlideIds: [...revisions.keys()], deckSizeChanged: false,
         slideOrderChanged: ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'acceptProposal'].includes(admitted.method) };
       refreshHistory(command.seq, admitted.receipt);
@@ -1773,12 +1788,14 @@ export function registerPresentationCommandHandlers(
     if (command.seq <= throughSeq) return ack([{ seq: command.seq, status: 'refused',
       reason: 'stale-basis', committed: false }]);
     if (command.seq !== throughSeq + 1) return ack();
-    const refuse = (reason: PresentationCommandRefusalReason, staleProposalTargets?: string[]) => {
+    const refuse = (reason: PresentationCommandRefusalReason, staleProposalTargets?: string[],
+      mutationError?: PresentationCommandOutcome['mutationError']) => {
       if (command.kind === 'compositionCommit' && composition &&
         composition.id === command.payload?.compositionId) composition = undefined;
       const outcome: PresentationCommandOutcome = { seq: command.seq,
         status: reason === 'dependency-refused' ? 'cancelled' : 'refused',
-        reason, committed: false, ...(staleProposalTargets ? { staleProposalTargets } : {}) };
+        reason, committed: false, ...(staleProposalTargets ? { staleProposalTargets } : {}),
+        ...(mutationError ? { mutationError } : {}) };
       throughSeq = command.seq;
       outcomes.set(command.seq, outcome);
       trim();
@@ -1793,7 +1810,7 @@ export function registerPresentationCommandHandlers(
     try {
       const beforeText = admitted.kind === 'text' ? target(admitted.selection)!.text : '';
       const committed = apply(command, admitted);
-      if (committed === 'invalid-payload') return refuse(committed);
+      if (admitted.kind === 'invoke' && admitted.error) return refuse('invalid-payload', undefined, admitted.error);
       const historyDirtySlideIds = committed && admitted.kind === 'history'
         ? refreshHistory(command.seq, admitted.receipt!, true)
         : admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide'
