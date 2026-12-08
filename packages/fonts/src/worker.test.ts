@@ -210,12 +210,31 @@ test('the published main entry shares font options and leaves all five slice man
 });
 
 test('the published font options entry has no module dependencies', async () => {
-  const bundle = await readFile(new URL('../dist/options.js', import.meta.url), 'utf8');
-  expect(bundle).not.toMatch(/\bimport\b\s*[(\w$*{'"]/);
-  expect(bundle).not.toMatch(/\bexport\s*(?:\{[^}]*\}|\*(?:\s+as\s+\S+)?)\s*from\s*['"]/);
+  const { dirname, extname } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { default: config } = await import('../tsup.config');
+  const entries = typeof config === 'object' && !Array.isArray(config) ? config.entry : undefined;
+  const optionsEntry = entries && !Array.isArray(entries) ? entries.options : undefined;
+  if (!optionsEntry) throw new Error('Missing tsup options entry');
 
-  const source = await readFile(new URL('./fontOptions.ts', import.meta.url), 'utf8');
-  expect(source).not.toMatch(/\bimport\b\s*(?!type\b(?!\s*(?:from\b|[,=])))[(\w$*{'"]/);
+  const root = new URL('../', import.meta.url);
+  const entry = fileURLToPath(new URL(optionsEntry, root));
+  const files = new Set([entry]);
+  const loaders = new Map<string, 'ts' | 'tsx' | 'jsx'>([
+    ['.ts', 'ts'], ['.mts', 'ts'], ['.cts', 'ts'], ['.tsx', 'tsx'], ['.jsx', 'jsx'],
+  ]);
+  for (const file of files) {
+    const source = await readFile(file, 'utf8');
+    const transpiler = new Bun.Transpiler({ loader: loaders.get(extname(file)) ?? 'js' });
+    for (const { path } of transpiler.scanImports(source)) {
+      expect(path).toMatch(/^\.\.?(?:\/|$)/);
+      files.add(Bun.resolveSync(path, dirname(file)));
+    }
+  }
+  expect(files).toEqual(new Set([entry, fileURLToPath(new URL('src/fontOptions.ts', root))]));
+
+  const bundle = await readFile(new URL(fontsPackage.exports['./options'].import, root), 'utf8');
+  expect(new Bun.Transpiler({ loader: 'js' }).scanImports(bundle)).toEqual([]);
 });
 
 test('published font declarations keep CDN session hooks internal', async () => {
