@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { busyReleaseRuns, canaryDecision, canarySet, checkAgentPins, checkNativeContext, checkNativePins, checkNativeUpload, checkNativeVersion, checkPublish, checkPublishable, commitBlocker, keepDependencyRanges, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
+import { busyReleaseRuns, canaryDecision, canarySet, checkAgentPins, checkNativeContext, checkNativePins, checkNativeUpload, checkNativeVersion, checkPublish, checkPublishable, commitBlocker, githubApi, keepDependencyRanges, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
 import { NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
 
@@ -209,6 +209,37 @@ describe('native canary workflow', () => {
   });
 });
 
+describe('canary GitHub API', () => {
+  test('allows at least 64 MiB of CLI output and passes through the jq filter', () => {
+    const path = 'actions/workflows/release.yml/runs?per_page=100';
+    const jq = '.workflow_runs | map(.id)';
+    expect(githubApi(path, false, {
+      repo: 'owner/repo',
+      jq,
+      exec: (command, args, options) => {
+        expect(command).toBe('gh');
+        expect(args).toEqual(['api', '--jq', jq, `repos/owner/repo/${path}`]);
+        expect(options.maxBuffer).toBeGreaterThanOrEqual(64 * 1024 * 1024);
+        return '[101]';
+      }
+    })).toEqual([101]);
+  });
+
+  test('parses a paginated CLI response larger than 1 MiB', () => {
+    const path = 'actions/workflows/release.yml/runs?status=in_progress&per_page=100';
+    const pages = [{ workflow_runs: [{ id: 101, name: 'x'.repeat(1024 * 1024) }] }];
+    const stdout = JSON.stringify(pages);
+    expect(Buffer.byteLength(stdout)).toBeGreaterThan(1024 * 1024);
+    expect(githubApi(path, true, {
+      repo: 'owner/repo',
+      exec: (_command, args) => {
+        expect(args).toEqual(['api', '--paginate', '--slurp', `repos/owner/repo/${path}`]);
+        return stdout;
+      }
+    })).toEqual(pages);
+  });
+});
+
 describe('canary release gates', () => {
   const sha = 'a'.repeat(40);
   const moved = 'b'.repeat(40);
@@ -218,21 +249,24 @@ describe('canary release gates', () => {
   const nativeRun = { id: 100 };
   const dispatchJob = { name: 'Publish the canary', status: 'in_progress', steps: [{ name: 'Dispatch native canaries', status: 'in_progress' }] };
 
-  function github({ head = sha, ci = 'success', releaseRuns = [parent], nativeRuns = [ownRun], jobs = [dispatchJob], newer = [] }: {
+  function github({ head = sha, ci = 'success', releaseRuns = [parent], nativeRuns = [ownRun], jobs = [dispatchJob], newerIds = [] }: {
     head?: string;
     ci?: string | null;
     releaseRuns?: typeof parent[];
     nativeRuns?: { id: number }[];
     jobs?: typeof dispatchJob[];
-    newer?: { id: number }[];
+    newerIds?: number[];
   } = {}) {
-    return (path: string, paginated = false) => {
-      if (path === 'commits/main') return { sha: head };
+    return (path: string, paginated = false, options?: { jq?: string }) => {
+      if (path === 'git/ref/heads/main') return { object: { sha: head } };
       if (path === `actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=1`) {
         return { workflow_runs: [{ conclusion: ci }] };
       }
       if (path === 'actions/runs/98/jobs?per_page=100') return { jobs };
-      if (path === 'actions/workflows/release.yml/runs?per_page=100') return { workflow_runs: newer };
+      if (path === 'actions/workflows/release.yml/runs?per_page=100') {
+        expect(options?.jq).toBe('.workflow_runs | map(.id)');
+        return newerIds;
+      }
       expect(paginated).toBe(true);
       if (path === 'actions/workflows/release.yml/runs?status=in_progress&per_page=100') return [{ workflow_runs: releaseRuns }];
       if (path === 'actions/workflows/publish-native.yml/runs?status=queued&per_page=100') return [{ workflow_runs: nativeRuns }];
@@ -308,12 +342,39 @@ describe('canary release gates', () => {
   test('fails a blocked final gate and identifies the published native versions', () => {
     const version = '0.7.0-canary.20261205031700';
     const nativePlan = ['docx', 'pptx', 'xlsx'].map((binding) => ({ name: `@betteroffice/${binding}-native`, version }));
-    const run = () => checkPublish(sha, '98', nativePlan, github({ newer: [{ id: 101 }] }));
+    const run = () => checkPublish(sha, '98', nativePlan, github({ newerIds: [101] }));
     expect(run).toThrow('A later release run exists');
     expect(run).toThrow(nativePlan.map(({ name }) => `${name}@${version}`).join(', '));
     expect(() => checkPublish(sha, '98', nativePlan, github({ nativeRuns: [nativeRun] }))).toThrow('A release run is in progress');
     expect(checkPublish(sha, '98', undefined, github({ nativeRuns: [nativeRun] }))).toBe('A release run is in progress');
     expect(checkPublish(sha, '98', nativePlan, github({ nativeRuns: [] }))).toBeUndefined();
+  });
+
+  test('passes the publish gate with more than 1 MiB of release run IDs', () => {
+    const repo = 'owner/repo';
+    const runsPath = 'actions/workflows/release.yml/runs?per_page=100';
+    const ids = Array.from({ length: 100_000 }, (_, index) => 10_000_000_000 + index);
+    const stdout = JSON.stringify(ids);
+    const bytes = Buffer.byteLength(stdout);
+    expect(bytes).toBeGreaterThan(1024 * 1024);
+
+    const responses = github({ releaseRuns: [], nativeRuns: [] });
+    let runsQueries = 0;
+    const api: typeof githubApi = (path, paginated, options) => githubApi(path, paginated, {
+      ...options,
+      repo,
+      exec: (command, args, execOptions) => {
+        if (path !== runsPath) return JSON.stringify(responses(path, paginated, options));
+        runsQueries++;
+        expect(command).toBe('gh');
+        expect(args).toEqual(['api', '--jq', '.workflow_runs | map(.id)', `repos/${repo}/${runsPath}`]);
+        expect(execOptions.maxBuffer ?? 1024 * 1024).toBeGreaterThanOrEqual(bytes);
+        return stdout;
+      }
+    });
+
+    expect(checkPublish(sha, String(ids[ids.length - 1]), undefined, api)).toBeUndefined();
+    expect(runsQueries).toBe(1);
   });
 
   const uploadBlockers: [string, NonNullable<Parameters<typeof github>[0]>, string][] = [

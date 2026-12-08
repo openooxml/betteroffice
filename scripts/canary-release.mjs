@@ -209,19 +209,25 @@ function git(args) {
   });
 }
 
-function gh(args) {
-  return execFileSync('gh', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 60_000 });
+function gh(args, exec = execFileSync) {
+  return exec('gh', args, {
+    cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 60_000, maxBuffer: 256 * 1024 * 1024
+  });
 }
 
-function githubApi(path, paginated = false) {
-  const repo = process.env.GITHUB_REPOSITORY;
+/**
+ * @param {{ repo?: string, jq?: string, exec?: (command: string, args: string[],
+ *   options: import('node:child_process').ExecFileSyncOptionsWithStringEncoding) => string }} [options]
+ */
+export function githubApi(path, paginated = false, { repo = process.env.GITHUB_REPOSITORY, jq, exec } = {}) {
   if (!repo) throw new Error('GITHUB_REPOSITORY is required');
-  return JSON.parse(gh(['api', ...(paginated ? ['--paginate', '--slurp'] : []), `repos/${repo}/${path}`]));
+  const args = ['api', ...(paginated ? ['--paginate', '--slurp'] : []), ...(jq ? ['--jq', jq] : []), `repos/${repo}/${path}`];
+  return JSON.parse(gh(args, exec));
 }
 
 export function commitBlocker(sha, api = githubApi) {
   if (!COMMIT_SHA.test(sha)) throw new Error('A full commit SHA is required');
-  const head = api('commits/main').sha;
+  const head = api('git/ref/heads/main').object.sha;
   if (head !== sha) return `main has moved on from ${sha} to ${head}`;
   const ci = api(`actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=1`);
   const conclusion = ci.workflow_runs[0]?.conclusion;
@@ -257,8 +263,8 @@ function checkIdle(runId) {
 function publishBlocker(sha, runId, api) {
   const blocker = commitBlocker(sha, api);
   if (blocker) return blocker;
-  const later = api('actions/workflows/release.yml/runs?per_page=100').workflow_runs.some(({ id }) => id > Number(runId));
-  if (later) return 'A later release run exists';
+  const ids = api('actions/workflows/release.yml/runs?per_page=100', false, { jq: '.workflow_runs | map(.id)' });
+  if (ids.some((id) => id > Number(runId))) return 'A later release run exists';
   if (busyReleaseRuns(api).some(({ id }) => String(id) !== runId)) return 'A release run is in progress';
 }
 
