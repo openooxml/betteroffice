@@ -468,7 +468,7 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: |
           cargo fmt --check --all --manifest-path fuzz/Cargo.toml
-          cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features woff2 -- -D warnings
 
       - name: Test
         if: steps.ws.outputs.present == 'true'
@@ -564,6 +564,7 @@ jobs:
           cargo clippy -p betteroffice-xlsx-ops -p betteroffice-xlsx --all-targets --features unstable-track-moves,unstable-track-visibility -- -D warnings
           cargo clippy -p betteroffice-vsdx-edit --all-targets --all-features -- -D warnings
           cargo clippy -p betteroffice-fonts --all-targets --features build -- -D warnings
+          cargo clippy -p betteroffice-fonts --all-targets --features woff2 -- -D warnings
           cargo clippy -p betteroffice-fonts --all-targets --features manager -- -D warnings
           cargo clippy -p betteroffice-fonts --all-targets --features manager,fonts-latin,fonts-intl,fonts-cjk -- -D warnings
 
@@ -586,6 +587,7 @@ jobs:
           cargo test -p betteroffice-docx-layout --features base-latin --test base_latin
           cargo test -p betteroffice-docx-edit --features base-latin --test base_latin
           cargo test -p betteroffice-fonts --features build
+          cargo test -p betteroffice-fonts --features woff2
           cargo test -p betteroffice-fonts --features manager
           cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk
 
