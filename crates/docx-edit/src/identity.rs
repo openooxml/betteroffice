@@ -642,10 +642,10 @@ impl SourceIndex {
 
     pub(crate) fn mirror_margins(&self) -> bool {
         *self.mirror_margins.get_or_init(|| {
+            use docx_parse::relationships::relationship_types::SETTINGS;
             use docx_parse::relationships::{
                 RelationshipTarget, parse_relationships, resolve_relationship_target,
             };
-            use docx_parse::relationships::relationship_types::SETTINGS;
 
             let limits = docx_parse::ParseLimits::default();
             let Ok(package) = ooxml_opc::RetainedPackage::from_bytes(self.bytes()) else {
@@ -671,7 +671,8 @@ impl SourceIndex {
                     relationships.values().find_map(|relationship| {
                         if !matches!(
                             relationship.relationship_type.as_str(),
-                            SETTINGS | "http://purl.oclc.org/ooxml/officeDocument/relationships/settings"
+                            SETTINGS
+                                | "http://purl.oclc.org/ooxml/officeDocument/relationships/settings"
                         ) {
                             return None;
                         }

@@ -66,9 +66,10 @@ fn pages(engine: &EngineSession, bytes: &[u8], appearance: Option<&str>) -> Vec<
         .unwrap()
         .document
         .package;
-    let render_env = appearance.map_or_else(|| json!({}), |appearance| {
-        json!({ "trackedChangeAppearance": appearance })
-    });
+    let render_env = appearance.map_or_else(
+        || json!({}),
+        |appearance| json!({ "trackedChangeAppearance": appearance }),
+    );
     let output = engine
         .layout_document_with_regions_json(
             &json!({
@@ -146,10 +147,9 @@ fn word_author_colors_are_stable_across_revision_order() {
     docx_layout::clear_measure_fonts();
     let ada = format!("<w:p>{}</w:p>", revision("ins", 1, "Ada", &text("ada")));
     let bea = format!("<w:p>{}</w:p>", revision("del", 2, "Bea", &deleted("bea")));
-    for (body, ada_index, bea_index) in [
-        (format!("{ada}{bea}"), 0, 1),
-        (format!("{bea}{ada}"), 1, 0),
-    ] {
+    for (body, ada_index, bea_index) in
+        [(format!("{ada}{bea}"), 0, 1), (format!("{bea}{ada}"), 1, 0)]
+    {
         let primitives = primitives(&document(&body), Some("word"));
         assert_eq!(text_color(&primitives, ada_index, "ada"), "#5D5A58");
         assert_eq!(text_color(&primitives, bea_index, "bea"), "#8E562E");
@@ -253,7 +253,12 @@ fn word_bars_read_mirror_margins_from_the_related_settings_part() {
 #[test]
 fn word_paints_one_margin_bar_for_a_paragraph_property_change() {
     docx_layout::clear_measure_fonts();
-    let change = revision("pPrChange", 1, "Ann", r#"<w:pPr><w:jc w:val="right"/></w:pPr>"#);
+    let change = revision(
+        "pPrChange",
+        1,
+        "Ann",
+        r#"<w:pPr><w:jc w:val="right"/></w:pPr>"#,
+    );
     for direction in [None, Some("tbRl"), Some("btLr")] {
         let fixture = |change: &str| {
             let paragraph = format!(
@@ -328,9 +333,7 @@ fn word_paint_is_opt_in_for_insertions_deletions_and_format_changes() {
 
     let has_bar = |primitives: &[Value]| {
         primitives.iter().any(|primitive| {
-            primitive["kind"] == "rect"
-                && primitive["fill"] == "#000000"
-                && primitive["w"] == 0.96
+            primitive["kind"] == "rect" && primitive["fill"] == "#000000" && primitive["w"] == 0.96
         })
     };
     let has_format_cue = |primitives: &[Value]| {
@@ -342,8 +345,7 @@ fn word_paint_is_opt_in_for_insertions_deletions_and_format_changes() {
     };
     let has_wash = |primitives: &[Value]| {
         primitives.iter().any(|primitive| {
-            primitive["deco"] == "highlight"
-                && primitive["color"] == "rgba(52, 168, 83, 0.08)"
+            primitive["deco"] == "highlight" && primitive["color"] == "rgba(52, 168, 83, 0.08)"
         })
     };
 

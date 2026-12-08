@@ -3973,7 +3973,12 @@ fn is_change_bar(primitive: &Primitive, x: Option<f64>) -> bool {
 
 fn change_bar_x(page: &PageIn, page_number: u64, mirror_margins: bool) -> f64 {
     let offset = crate::revision_colors::CHANGE_BAR_MARGIN_OFFSET_PX;
-    if mirror_margins && !page.section_page_number.unwrap_or(page_number).is_multiple_of(2) {
+    if mirror_margins
+        && !page
+            .section_page_number
+            .unwrap_or(page_number)
+            .is_multiple_of(2)
+    {
         let width = crate::revision_colors::CHANGE_BAR_WIDTH_PX;
         (page.size.w - page.margins.right + offset).min(page.size.w - width)
     } else {
@@ -4248,7 +4253,10 @@ fn run_revision(
 fn run_color(fmt: &RunFormattingIn, word_revisions: bool) -> String {
     if word_revisions
         && let Some(paint) = fmt.revision_paint.as_ref()
-        && let Some(color) = paint.deletion_color.as_ref().or(paint.insertion_color.as_ref())
+        && let Some(color) = paint
+            .deletion_color
+            .as_ref()
+            .or(paint.insertion_color.as_ref())
     {
         return color.clone();
     }
@@ -4775,9 +4783,7 @@ fn stamp_image_run_metadata(
         run.change_date.as_ref(),
         run.change_revision_id.map(|id| id.to_string()),
     ) {
-        if word_revisions
-            && let Some(paint) = &run.revision_paint
-        {
+        if word_revisions && let Some(paint) = &run.revision_paint {
             attrs.revision_color = paint
                 .deletion_color
                 .as_ref()
@@ -6495,7 +6501,12 @@ fn recompose_hf_region(
                 let content_height = (measure.total_height - before - after).max(0.0);
                 let y = origin_y + hf_flow.place(content_height, before, after);
                 emit_paragraph_floating_images(
-                    &mut behind, block, origin_y + cursor, &geom, true, ctx.word_revisions,
+                    &mut behind,
+                    block,
+                    origin_y + cursor,
+                    &geom,
+                    true,
+                    ctx.word_revisions,
                 );
                 let fragment = ParagraphFragmentIn {
                     horizontal_frame: None,
@@ -6516,7 +6527,12 @@ fn recompose_hf_region(
                     true, true,
                 );
                 emit_paragraph_floating_images(
-                    &mut front, block, origin_y + cursor, &geom, false, ctx.word_revisions,
+                    &mut front,
+                    block,
+                    origin_y + cursor,
+                    &geom,
+                    false,
+                    ctx.word_revisions,
                 );
             }
             (BlockIn::Table(block), MeasureIn::Table(measure)) => {
@@ -6706,7 +6722,11 @@ fn build_display_list_selected(
             reservations: Some(&page_reservations),
             gridlines: Some(&page_gridlines),
             change_bar_x: word_revisions.then(|| {
-                change_bar_x(page, page_number, render_options.mirror_margins == Some(true))
+                change_bar_x(
+                    page,
+                    page_number,
+                    render_options.mirror_margins == Some(true),
+                )
             }),
             word_revisions,
         };
@@ -6795,7 +6815,14 @@ fn build_display_list_selected(
                     horizontal_frame,
                 } => {
                     let geom = float_geom.with_horizontal_frame(horizontal_frame);
-                    emit_floating_image(&mut prims, block, image, fragment_y, &geom, word_revisions);
+                    emit_floating_image(
+                        &mut prims,
+                        block,
+                        image,
+                        fragment_y,
+                        &geom,
+                        word_revisions,
+                    );
                 }
                 BehindObject::Shape { fragment, block } => {
                     emit_shape_fragment(&mut prims, fragment, block, &ctx);
@@ -6979,7 +7006,14 @@ fn build_display_list_selected(
                 && let BlockIn::Paragraph(block) = &mb.block
             {
                 let geom = float_geom.with_horizontal_frame(pf.horizontal_frame);
-                emit_paragraph_floating_images(&mut prims, block, pf.y, &geom, false, word_revisions);
+                emit_paragraph_floating_images(
+                    &mut prims,
+                    block,
+                    pf.y,
+                    &geom,
+                    false,
+                    word_revisions,
+                );
             }
         }
 
@@ -7233,7 +7267,11 @@ fn apply_review_metadata(
     let resolved_ids: HashSet<i64> = resolved_comment_ids.iter().copied().collect();
     for page in &mut display_list.pages {
         apply_review_primitive_metadata(
-            &mut page.primitives, &resolved_ids, authors, threads, word_revisions,
+            &mut page.primitives,
+            &resolved_ids,
+            authors,
+            threads,
+            word_revisions,
         );
         if let Some(header) = &mut page.header {
             apply_review_primitive_metadata(
@@ -7262,7 +7300,11 @@ fn apply_review_metadata(
                 word_revisions,
             );
             apply_review_primitive_metadata(
-                &mut area.primitives, &resolved_ids, authors, threads, word_revisions,
+                &mut area.primitives,
+                &resolved_ids,
+                authors,
+                threads,
+                word_revisions,
             );
         }
     }
@@ -7515,14 +7557,7 @@ pub(crate) fn emit_paragraph_fragment(
         let glyph_x = end_x + PARAGRAPH_MARK_GLYPH_GAP;
         let color = structural_color(rev.kind);
         let shaped = ctx.shape.is_some_and(|shape| {
-            emit_paragraph_mark_glyph_run(
-                prims,
-                shape,
-                glyph_x,
-                baseline,
-                &glyph_attrs,
-                color,
-            )
+            emit_paragraph_mark_glyph_run(prims, shape, glyph_x, baseline, &glyph_attrs, color)
         });
         if !shaped {
             prims.push(Primitive::Text(TextRunPrimitive {
@@ -9478,7 +9513,8 @@ fn emit_text_segment(
             width,
             thickness,
         )));
-    } else if let Some(mut decoration) = underline_decoration(fmt, &attrs, x, paint_baseline, width, word_revisions)
+    } else if let Some(mut decoration) =
+        underline_decoration(fmt, &attrs, x, paint_baseline, width, word_revisions)
     {
         if let Some(mark) = &deletion {
             decoration.color = mark.color.clone();
@@ -12604,8 +12640,13 @@ fn emit_table_fragment_inner(
         let mut attrs = block_ref.attrs();
         attrs.structural_revision = Some(Box::new(rev.clone()));
         prims.extend(structural_bar(
-            ctx, frag.x + STRUCTURAL_CHANGE_BAR_OFFSET_X, frag.y, visible_height,
-            STRUCTURAL_CHANGE_BAR_WIDTH, rev.kind, attrs,
+            ctx,
+            frag.x + STRUCTURAL_CHANGE_BAR_OFFSET_X,
+            frag.y,
+            visible_height,
+            STRUCTURAL_CHANGE_BAR_WIDTH,
+            rev.kind,
+            attrs,
         ));
     }
 
@@ -12630,8 +12671,13 @@ fn emit_table_fragment_inner(
             let mut attrs = block_ref.attrs();
             attrs.structural_revision = Some(Box::new(rev.clone()));
             prims.extend(structural_bar(
-                ctx, frag.x + STRUCTURAL_CHANGE_BAR_OFFSET_X, t, b - t,
-                STRUCTURAL_CHANGE_BAR_WIDTH, rev.kind, attrs,
+                ctx,
+                frag.x + STRUCTURAL_CHANGE_BAR_OFFSET_X,
+                t,
+                b - t,
+                STRUCTURAL_CHANGE_BAR_WIDTH,
+                rev.kind,
+                attrs,
             ));
         }
     }
@@ -12768,7 +12814,11 @@ fn emit_table_fragment_inner(
 
         if let Some(marker) = &cell.tracked_marker {
             let parent_row_revision_id = row_parent_revision_id(&block.rows[p.g.row_index]);
-            let height = if ctx.word_revisions { p.cell_h } else { CELL_STRUCTURAL_BAR_HEIGHT };
+            let height = if ctx.word_revisions {
+                p.cell_h
+            } else {
+                CELL_STRUCTURAL_BAR_HEIGHT
+            };
             if marker.info.revision_id != parent_row_revision_id
                 && let Some((t, b)) = clip(cy, cy + height)
             {
@@ -12782,7 +12832,15 @@ fn emit_table_fragment_inner(
                 let mut attrs = block_ref.attrs();
                 attrs.cell = Some(Box::new(cell_ref.clone()));
                 attrs.structural_revision = Some(Box::new(rev.clone()));
-                prims.extend(structural_bar(ctx, cx, t, b - t, p.g.width, rev.kind, attrs));
+                prims.extend(structural_bar(
+                    ctx,
+                    cx,
+                    t,
+                    b - t,
+                    p.g.width,
+                    rev.kind,
+                    attrs,
+                ));
             }
         }
 
@@ -18246,7 +18304,10 @@ mod tests {
         });
         let expected = build_display_list_json(&input.to_string()).unwrap();
         let display: Value = serde_json::from_str(&expected).unwrap();
-        assert_eq!(display["pages"][0]["pageBorders"][0]["top"]["color"], "#123456");
+        assert_eq!(
+            display["pages"][0]["pageBorders"][0]["top"]["color"],
+            "#123456"
+        );
         for (mirror, appearance, expected_mirror) in [
             (json!("1"), json!({}), Some(true)),
             (json!("true"), Value::Null, Some(true)),
@@ -18256,7 +18317,10 @@ mod tests {
         ] {
             input["options"]["mirrorMargins"] = mirror;
             input["options"]["trackedChangeAppearance"] = appearance;
-            assert_eq!(build_display_list_json(&input.to_string()).unwrap(), expected);
+            assert_eq!(
+                build_display_list_json(&input.to_string()).unwrap(),
+                expected
+            );
             let options: crate::types::LayoutOptions =
                 serde_json::from_value(input["options"].clone()).unwrap();
             assert_eq!(options.mirror_margins, expected_mirror);
@@ -18270,7 +18334,8 @@ mod tests {
             "size": {"w": 300, "h": 400},
             "margins": {"left": 20, "right": 20, "top": 60, "bottom": 60},
             "sectionPageNumber": 9
-        })).unwrap();
+        }))
+        .unwrap();
         let width = crate::revision_colors::CHANGE_BAR_WIDTH_PX;
         assert_eq!(change_bar_x(&page, 1, true), 300.0 - width);
         page.section_page_number = Some(8);

@@ -528,7 +528,10 @@ fn a_tracked_paragraph_mark_leaves_inserted_east_asian_word_paint_alone() {
     let lay_out = |marked| {
         let mut input = serde_json::to_value(inserted_east_asian_input(marked)).unwrap();
         input["options"]["trackedChangeAppearance"] = json!("word");
-        for run in input["measured"][0]["block"]["runs"].as_array_mut().unwrap() {
+        for run in input["measured"][0]["block"]["runs"]
+            .as_array_mut()
+            .unwrap()
+        {
             run["revisionPaint"] = json!({ "insertionColor": "#D13438" });
         }
         if marked {

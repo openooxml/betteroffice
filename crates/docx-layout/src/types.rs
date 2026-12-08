@@ -2234,10 +2234,18 @@ pub(super) fn mirror_margins<'de, D: serde::Deserializer<'de>>(
 #[serde(rename_all = "camelCase", default)]
 pub struct LayoutOptions {
     #[doc(hidden)]
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "word_appearance")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "word_appearance"
+    )]
     pub tracked_change_appearance: Option<String>,
     #[doc(hidden)]
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "mirror_margins")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "mirror_margins"
+    )]
     pub mirror_margins: Option<bool>,
     #[serde(default)]
     pub contract_version: Option<u32>,

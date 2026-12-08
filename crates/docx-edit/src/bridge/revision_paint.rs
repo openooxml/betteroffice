@@ -58,7 +58,13 @@ mod tests {
     #[test]
     fn author_colors_trim_names_and_use_slot_zero_for_missing_authors() {
         assert_eq!(author_color(Some("A ")), author_color(Some("A")));
-        for author in [None, Some(""), Some("  "), Some("Unknown"), Some(" Unknown ")] {
+        for author in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("Unknown"),
+            Some(" Unknown "),
+        ] {
             assert_eq!(author_color(author), AUTHOR_PALETTE[0], "{author:?}");
         }
     }

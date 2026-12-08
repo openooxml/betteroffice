@@ -111,7 +111,10 @@ mod tests {
                 "trackedChangeAppearance": appearance,
             });
             assert_eq!(parse_render_env(&value.to_string()).unwrap(), expected);
-            assert_eq!(serde_json::from_value::<RenderEnv>(value).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_value::<RenderEnv>(value).unwrap(),
+                expected
+            );
         }
     }
 }
