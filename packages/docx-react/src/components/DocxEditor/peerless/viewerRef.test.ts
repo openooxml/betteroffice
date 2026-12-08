@@ -81,14 +81,17 @@ test('worker viewer synchronous document reads throw DocxAsyncOnlyError with twi
 
 test('worker viewer synchronous navigation starts async twins and returns true', async () => {
   const controller = viewer();
-  const paragraph = mock(async (_paraId: string) => { throw new Error('gone'); });
+  const paragraph = mock(async (..._args: Parameters<typeof controller.ref.scrollToParagraph>) => { throw new Error('gone'); });
   const review = mock(async (_target: DocxReviewTarget) => false);
   controller.update({ read: async () => ({} as never), focus() {}, zoom: 1, readOnly: true,
     scrollToParagraph: paragraph, scrollToReviewTarget: review });
   expect(controller.ref.scrollToParaId('p')).toBe(true);
+  const options = { highlight: { color: 'red', durationMs: 200 } };
+  expect(controller.ref.scrollToParaId('q', options)).toBe(true);
   expect(controller.ref.scrollToCommentId(1)).toBe(true);
   expect(controller.ref.scrollToChangeId(2)).toBe(true);
   expect(paragraph).toHaveBeenCalledWith('p');
+  expect(paragraph).toHaveBeenCalledWith('q', options);
   expect(review.mock.calls).toEqual([[{ kind: 'comment', id: 1 }], [{ kind: 'revision', revisionId: '2' }]]);
   await Promise.resolve();
 });
