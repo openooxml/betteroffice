@@ -7,7 +7,7 @@ import { timingSummary } from './docx-benchmark.mjs';
 import { roundtripSummary } from './roundtrip.mjs';
 import { calculationSummary } from './xlsx-benchmark.mjs';
 import { failureCounts } from './failures.mjs';
-import { assertNumberedMatchesAggregate, FORMATS, parseCompactNumbered } from './numbered-data.mjs';
+import { assertNumberedMatchesAggregate, FORMATS, NUMBERED_COLUMNS, parseCompactNumbered } from './numbered-data.mjs';
 
 export const BEGIN = '<!-- BEGIN GENERATED VISUAL FIDELITY -->';
 export const END = '<!-- END GENERATED VISUAL FIDELITY -->';
@@ -957,6 +957,25 @@ async function readText(path) {
   return text;
 }
 
+/** @param {ReturnType<typeof parseCompactNumbered>} numbered */
+async function assertNumberingPreserved(numbered) {
+  if (numbered.schema !== 2) return;
+  const text = await readText('scripts/office-quality/large-set-numbered.json').catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (text === undefined) return;
+  const stored = parseCompactNumbered(text);
+  if (numbered.commit !== stored.commit || numbered.run_url !== stored.run_url) return;
+  for (const format of FORMATS) {
+    for (const column of NUMBERED_COLUMNS) {
+      const previous = stored.formats[format][column];
+      const next = numbered.formats[format][column];
+      if (previous.length !== next.length || previous.some((value, index) => value !== next[index]))
+        throw new Error(`large-set-numbered.json would change ${format}.${column} for the same run`);
+    }
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -969,7 +988,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   if (values.as === undefined) throw new Error('the positional command requires --as large');
   if (values.as === 'numbered' && positionals.length === 2 && Object.keys(values).length === 1) {
     const [aggregate, numbered] = await Promise.all(positionals.map(readText));
-    assertNumberedMatchesAggregate(parseCompactNumbered(numbered), JSON.parse(aggregate));
+    const compact = parseCompactNumbered(numbered);
+    assertNumberedMatchesAggregate(compact, JSON.parse(aggregate));
+    await assertNumberingPreserved(compact);
   } else {
     if (values.as !== 'large' || !positionals.length || positionals.length > 2) throw new Error(USAGE);
     await writeLargeReadme(values, positionals);

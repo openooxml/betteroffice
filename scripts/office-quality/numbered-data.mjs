@@ -25,7 +25,7 @@ export const nullable = (valid, value) => value === null || valid(value);
 export const validRecalc = (status, correct, total, ms, validMs) =>
   status === null ? correct === null && total === null && ms === null :
     countValue(correct) && countValue(total) && correct <= total &&
-    (status === 'ok' ? nullable(validMs, ms) : status === 'failed' && correct === 0 && ms === null);
+    (status === 'ok' ? total >= 1 && nullable(validMs, ms) : status === 'failed' && correct === 0 && ms === null);
 export const isImageToken = (value) => typeof value === 'string' && value.length === 32 && /^[a-f0-9]{32}$/.test(value);
 
 export function exactFields(value, fields) {
@@ -139,9 +139,30 @@ export function assertNumberedMatchesAggregate(numbered, aggregate) {
       throw new Error(`large-set-numbered.json ${format} sample count does not match large-set.json`);
     if (status.filter((value) => value === 'scored').length !== entry.fidelity?.commit?.scored)
       throw new Error(`large-set-numbered.json ${format} scored count does not match large-set.json`);
-    const officeScored = entry.fidelity?.libreoffice?.scored;
-    if (numbered.schema === 2 && officeScored !== undefined &&
-        numbered.formats[format].libreoffice_status.filter((value) => value === 'scored').length !== officeScored)
+    if (numbered.schema === 1) continue;
+    const office = entry.fidelity?.libreoffice;
+    if (numbered.formats[format].libreoffice_status.filter((value) => value === 'scored').length !== (office == null ? 0 : office.scored))
       throw new Error(`large-set-numbered.json ${format} LibreOffice scored count does not match large-set.json`);
+  }
+  if (numbered.schema === 1) return;
+  const recalc = aggregate.formats.xlsx.recalc;
+  if (!recalc) return;
+  const carried = recalc.source_commit !== undefined && recalc.source_commit !== aggregate.commit;
+  const engines = /** @type {const} */ ([['commit', 'recalc'], ['libreoffice', 'libreoffice_recalc']]);
+  for (const [engine, prefix] of engines) {
+    const expected = recalc[engine];
+    if (!expected) continue;
+    const { [`${prefix}_status`]: status, [`${prefix}_correct`]: correct, [`${prefix}_total`]: total } = numbered.formats.xlsx;
+    const workbooks = status.filter((value) => value !== null).length;
+    if (carried && workbooks === 0) continue;
+    const counts = {
+      workbooks,
+      correct: correct.reduce((sum, value) => sum + (value ?? 0), 0),
+      total: total.reduce((sum, value) => sum + (value ?? 0), 0),
+    };
+    for (const [metric, count] of Object.entries(counts)) {
+      if (count !== expected[metric])
+        throw new Error(`large-set-numbered.json xlsx ${engine} recalculation ${metric} does not match large-set.json`);
+    }
   }
 }

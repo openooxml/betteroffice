@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { compactNumbered, DETAIL, numberReport, numberedSummary, numberedToken, validateNumberedRow, writeNumbered } from './numbered.mjs';
-import { assertNumberedMatchesAggregate, parseCompactNumbered } from './numbered-data.mjs';
+import { assertNumberedMatchesAggregate, parseCompactNumbered, roundSimilarity } from './numbered-data.mjs';
 import { aggregateReport, FORMATS, renderLargeSection, renderSection, reportComparison, workflowRun } from './readme.mjs';
 import { METHOD, ROUNDS, SAMPLE_SIZE, summarizeTiming } from './timing.mjs';
 
@@ -119,6 +119,47 @@ function fixture() {
   return { commit, versions: { docx: '0.1.0', pptx: '0.1.0', xlsx: '0.1.0' }, samples,
     timing_benchmark: { docx: timing }, run_kind: 'private' };
 }
+
+test('schema 2 LibreOffice scores match a measured aggregate', () => {
+  const report: any = fixture();
+  const aggregate = { ...aggregateReport(report), run_url: run.runUrl, run_attempt: run.runAttempt };
+  const docx = aggregate.formats.docx;
+  expect(docx.fidelity.libreoffice).toBeNull();
+  const version = '26.2.3';
+  report.docx_benchmark = { libreoffice_version: version };
+  const sample = report.samples[0];
+  sample.comparisons.push({ ...sample.comparisons[0], channel: 'libreoffice', version });
+  const compact = compactNumbered(numberReport(report, dedicated, run));
+  expect(() => assertNumberedMatchesAggregate(compact, aggregate)).toThrow('docx LibreOffice scored count');
+  docx.fidelity.libreoffice = { scored: 1 };
+  expect(() => assertNumberedMatchesAggregate(compact, aggregate)).not.toThrow();
+  docx.fidelity.libreoffice.scored = 2;
+  expect(() => assertNumberedMatchesAggregate(compact, aggregate)).toThrow('docx LibreOffice scored count');
+});
+
+test('schema 2 recalculation counts match the aggregate for each engine', () => {
+  const report: any = fixture();
+  const aggregate = { ...aggregateReport(report), run_url: run.runUrl, run_attempt: run.runAttempt };
+  const workbook = report.samples.find((sample: any) => sample.format === 'xlsx');
+  workbook.calculations = {
+    commit: { status: 'ok', correct: 7, total: 8, elapsed_ms: [10, 30] },
+    libreoffice: { status: 'failed', correct: 0, total: 8, error: marker },
+  };
+  const recalc = {
+    commit: { workbooks: 1, correct: 7, total: 8 },
+    libreoffice: { workbooks: 1, correct: 0, total: 8 },
+  };
+  const compact = compactNumbered(numberReport(report, dedicated, run));
+  aggregate.formats.xlsx.recalc = recalc;
+  expect(() => assertNumberedMatchesAggregate(compact, aggregate)).not.toThrow();
+  for (const engine of ['commit', 'libreoffice'] as const) {
+    for (const metric of ['workbooks', 'correct', 'total'] as const) {
+      recalc[engine][metric] += 1;
+      expect(() => assertNumberedMatchesAggregate(compact, aggregate)).toThrow(`xlsx ${engine} recalculation ${metric}`);
+      recalc[engine][metric] -= 1;
+    }
+  }
+});
 
 test('validates exactly the numbered columns and formats', () => {
   expect(validateNumberedRow(row)).toEqual(row);
@@ -241,6 +282,8 @@ test('schema 2 exports LibreOffice outcomes and matched and failed XLSX calculat
   expect(JSON.stringify(compact)).not.toContain(marker);
   for (const invalid of [
     { libreoffice_status: [marker] }, { libreoffice_similarity: [null] }, { recalc_correct: [9] }, { recalc_total: [] },
+    { recalc_correct: [0], recalc_total: [0] },
+    { libreoffice_recalc_status: ['ok'], libreoffice_recalc_total: [0] },
     { libreoffice_recalc_ms: [20] }, { recalc_status: [null] }, { extra: [marker] },
   ]) expect(() => parseCompactNumbered(JSON.stringify({
     ...compact, formats: { ...compact.formats, xlsx: { ...xlsx, ...invalid } },
@@ -319,7 +362,8 @@ test('the numbered and README writers expose no private inputs or key material, 
   const root = await mkdtemp(join(tmpdir(), 'benchmarks-numbered-'));
   try {
     const report = fixture();
-    Object.assign(report.samples.find((sample) => sample.format === 'pptx')!.comparisons[0], { penalized_ssim: -0.03125 });
+    const pptxSimilarity = -0.03125;
+    Object.assign(report.samples.find((sample) => sample.format === 'pptx')!.comparisons[0], { penalized_ssim: pptxSimilarity });
     const aggregate = { ...aggregateReport(report), run_kind: 'private' };
     const reportPath = join(root, 'report.json');
     const aggregatePath = join(root, 'aggregate.json');
@@ -367,9 +411,9 @@ test('the numbered and README writers expose no private inputs or key material, 
       const ranked = JSON.parse(json);
       expect(ranked.formats.pptx[0].similarity).toBe(-0.0313);
       const compactData = parseCompactNumbered(compact);
-      expect(compactData.formats.pptx.similarity).toEqual([-0.0312]);
+      expect(compactData.formats.pptx.similarity).toEqual([roundSimilarity(pptxSimilarity)]);
       const rounded = compactNumbered(ranked);
-      rounded.formats.pptx.similarity = [-0.0312];
+      rounded.formats.pptx.similarity = [roundSimilarity(pptxSimilarity)];
       expect(compact).toBe(JSON.stringify(rounded) + '\n');
       outputs.push(ranked);
       for (const format of FORMATS) {
@@ -395,7 +439,8 @@ test('the numbered and README writers expose no private inputs or key material, 
     expect(archived.code).toBe(0);
     const regenerated = parseCompactNumbered(await readFile(join(archived.output, 'large-set-numbered.json'), 'utf8'));
     expect(regenerated).toMatchObject({ schema: 2, commit, run_url: `${archivedRun.runUrl}/attempts/7` });
-    expect(regenerated.formats).toEqual(compactNumbered(onlyDedicated).formats);
+    const original = parseCompactNumbered(await readFile(join(root, 'dedicated', 'large-set-numbered.json'), 'utf8'));
+    expect(regenerated.formats).toEqual(original.formats);
 
     await writeFile(sectionPath, renderSection(report, { privateCorpus: true, date, ...run }));
     expect((await invoke('wrong-archive', archiveEnv)).code).toBe(1);

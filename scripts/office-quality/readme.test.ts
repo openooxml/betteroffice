@@ -942,10 +942,11 @@ test('the large set writer saves the commit and run attempt in a reproducible su
   }
 });
 
-test('the numbered writer check accepts both schemas and leaves the aggregate and README intact', async () => {
+test('the numbered writer validates both schemas and preserves columns for the same run', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'readme-numbered-'));
   try {
     const report = fullReport();
+    report.samples.find((sample: any) => sample.id === 'w1').comparisons[1].penalized_ssim = 0.9;
     const run = { runUrl: RUN, runAttempt: '2' };
     const aggregate = { ...merged(report), run_url: run.runUrl, run_attempt: run.runAttempt };
     const aggregateText = JSON.stringify(aggregate);
@@ -963,10 +964,29 @@ test('the numbered writer check accepts both schemas and leaves the aggregate an
       const { similarity, pages, reference_pages, timing_ms, status } = columns;
       return [format, { similarity, pages, reference_pages, timing_ms, status }];
     }));
-    await writeFile(numberedPath, JSON.stringify({ ...compact, schema: 1, formats }));
+    const schemaOne = { ...compact, schema: 1, formats };
+    await writeFile(numberedPath, JSON.stringify(schemaOne));
     ok(check());
     await writeFile(numberedPath, JSON.stringify({ ...compact, formats }));
     refused(check(), 'Invalid large-set-numbered.json');
+
+    const targetDir = join(dir, 'scripts', 'office-quality');
+    const target = join(targetDir, 'large-set-numbered.json');
+    await mkdir(targetDir, { recursive: true });
+    await writeFile(target, JSON.stringify(schemaOne));
+    await writeFile(numberedPath, JSON.stringify(compact));
+    ok(check());
+
+    const changed = { ...schemaOne, formats: {
+      ...formats, xlsx: { ...formats.xlsx, similarity: [...formats.xlsx.similarity].reverse() },
+    } };
+    const changedText = JSON.stringify(changed);
+    await writeFile(target, changedText);
+    refused(check(), 'would change xlsx.similarity for the same run');
+    expect(await readFile(target, 'utf8')).toBe(changedText);
+    await writeFile(target, JSON.stringify({ ...changed, run_url: `${run.runUrl}/attempts/1` }));
+    ok(check());
+
     expect(await readFile(aggregatePath, 'utf8')).toBe(aggregateText);
     expect(await readFile(readmePath, 'utf8')).toBe(readme);
   } finally {
