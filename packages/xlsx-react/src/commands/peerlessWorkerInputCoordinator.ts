@@ -108,8 +108,6 @@ export type PeerlessWorkerInputEvent = {
   throughSeq: number;
   coversThroughSeq?: number;
   ack: WorkbookAck;
-} | {
-  type: 'idle';
 };
 
 export interface PeerlessWorkerInputSeal extends InputSeal {
@@ -275,7 +273,6 @@ export function createPeerlessWorkerInputCoordinator(
   let admittedAfter: { last: PeerlessWorkerCommandTicket | null;
     boundary: PeerlessWorkerCommandTicket | null } | undefined;
 
-  const hasPending = () => queue.length > 0 || outstanding.size > 0 || blocked !== null;
   const emit = (event: PeerlessWorkerInputEvent) => {
     let published = false;
     const publish = () => {
@@ -530,15 +527,13 @@ export function createPeerlessWorkerInputCoordinator(
             if (isPromise(result)) {
               blocked = entry;
               const lease = cycle;
-              const finish = () => {
+              void lease.wait(result).then(() => {
                 if (lease !== cycle || blocked !== entry) return;
-                blocked = null;
-                pump();
-                if (!hasPending()) emit({ type: 'idle' });
-              };
-              void lease.wait(result).then(finish, (error) => {
+                blocked = null; pump();
+              }, (error) => {
                 entry.reject(error);
-                finish();
+                if (lease !== cycle || blocked !== entry) return;
+                blocked = null; pump();
               });
               break;
             }
@@ -810,7 +805,7 @@ export function createPeerlessWorkerInputCoordinator(
         .flatMap((entry) => entry.draft && !entry.ticket.failure ? [entry.draft] : []);
     },
     get rejected() { current(); return rejected; },
-    get pending() { current(); return hasPending(); },
+    get pending() { current(); return queue.length > 0 || outstanding.size > 0 || blocked !== null; },
     get pendingSelectionGeometryStable() {
       current();
       return [...queue, ...outstanding.values(), ...(blocked ? [blocked] : [])].every((entry) =>
