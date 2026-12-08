@@ -59,13 +59,14 @@ export function paintNumberFormat(
       : (value: string) => ctx.measureText(value).width;
     const fitted = layout.general === undefined ? undefined : fitGeneral(layout.general, budget, measure);
     const result = fitted ?? hashes(layout.width, ctx);
-    paintRun(ctx, cmd, result, layout.left + offset(align, layout.width, ctx.measureText(result).width), 'left');
+    const used = ctx.measureText(result).width;
+    const [left, span] = fitted === undefined ? [layout.left, layout.width] : laidOut(layout, used);
+    paintRun(ctx, cmd, result, left + offset(align, span, used), 'left');
     return;
   }
   const extra = hasFill ? Math.max(0, layout.width - fixed) : 0;
-  const wide = fit !== undefined && fixed > layout.width;
-  const left = wide ? layout.left - (fit.room - layout.width) / 2 : layout.left;
-  let x = left + offset(align, wide ? fit.room : layout.width, fixed + extra);
+  const [left, span] = laidOut(layout, fixed);
+  let x = left + offset(align, span, fixed + extra);
   cursor = 0;
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
@@ -106,6 +107,12 @@ function fitWidth(value: string, digit: number, general: boolean, ctx: CanvasRen
   if (general) return [...value].length * digit;
   const rest = value.replace(/[0-9]/g, '');
   return (value.length - rest.length) * digit + (rest ? ctx.measureText(rest).width : 0);
+}
+
+/** Where text `width` px wide is laid out: across the cell's room when a fit approved it wider than the padded width. */
+function laidOut(layout: NumberFormatLayout, width: number): [number, number] {
+  const fit = layout.fit;
+  return fit && width > layout.width ? [layout.left - (fit.room - layout.width) / 2, fit.room] : [layout.left, layout.width];
 }
 
 function offset(align: TextAlign, width: number, used: number): number {

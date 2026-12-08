@@ -41,6 +41,17 @@ impl NumberFit {
 /// Slack for float sums of digits that fill a fit's width exactly.
 const FIT_SLACK_PX: f32 = 0.01;
 
+/// where text `width` px wide is laid out: across the cell's room when a fit
+/// approved it wider than the padded width, else in the padded width.
+fn laid_out(layout: &NumberFormatLayout, width: f32) -> (f32, f32) {
+    match layout.fit {
+        Some(fit) if width > layout.width => {
+            (layout.left - (fit.room - layout.width) / 2.0, fit.room)
+        }
+        _ => (layout.left, layout.width),
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -92,6 +103,7 @@ pub fn paint_number_format(
             }),
             None => xlsx_model::numfmt::fit_general(value, budget, &mut measure),
         });
+        let candidate = fitted.is_some();
         let fitted = fitted.unwrap_or_else(|| {
             let advance = measure("#");
             let count = if advance > 0.0 && layout.width > 0.0 {
@@ -102,11 +114,16 @@ pub fn paint_number_format(
             "#".repeat(count)
         });
         let width = measure(&fitted);
-        let x = layout.left
+        let (left, span) = if candidate {
+            laid_out(layout, width)
+        } else {
+            (layout.left, layout.width)
+        };
+        let x = left
             + match align {
                 Align::Left => 0.0,
-                Align::Center => (layout.width - width) / 2.0,
-                Align::Right => layout.width - width,
+                Align::Center => (span - width) / 2.0,
+                Align::Right => span - width,
             };
         paint(&fitted, x);
         return;
@@ -117,12 +134,7 @@ pub fn paint_number_format(
         0.0
     };
     let width = fixed + extra;
-    let (left, span) = match layout.fit {
-        Some(fit) if fixed > layout.width => {
-            (layout.left - (fit.room - layout.width) / 2.0, fit.room)
-        }
-        _ => (layout.left, layout.width),
-    };
+    let (left, span) = laid_out(layout, fixed);
     let mut x = left
         + match align {
             Align::Left => 0.0,
