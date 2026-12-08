@@ -354,7 +354,6 @@ version = "0.6.0"
 dependencies = [
  "flate2",
  "pdf-writer",
- "skrifa 0.45.0",
 ]
 
 [[package]]
