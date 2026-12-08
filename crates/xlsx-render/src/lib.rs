@@ -50,7 +50,7 @@ pub use header_footer_layout::{
     FieldContext, HeaderFooterAnchor, HeaderFooterFrame, HeaderFooterFrames, HeaderFooterLine,
     HeaderFooterMargins, HeaderFooterRaw, HeaderFooterRun, HeaderFooterSet, RunText, Underline,
     header_footer_for_page, parse_header_footer_runs, place_header_footer, resolve_fields,
-    split_sections,
+    section_lines,
 };
 pub use hit::chart_at_point;
 pub use number_format::{NumberFormatLayout, paint_number_format};
