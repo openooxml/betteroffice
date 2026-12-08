@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use betteroffice_docx::{Document, PdfOptions};
+use betteroffice_docx::{Document, PdfOptions, PdfWarningKind};
 use serde_json::json;
 
 fn open(bytes: &[u8]) -> betteroffice_docx::Result<Document> {
@@ -113,7 +113,7 @@ fn main() -> ExitCode {
                 continue;
             }
         };
-        let (pdf, agreement, runs, unmapped_pages) =
+        let (pdf, agreement, runs, unmapped_pages, text_counts) =
             match document.pdf_agreement_data(&PdfOptions::default()) {
                 Ok(data) => data,
                 Err(error) => {
@@ -122,6 +122,43 @@ fn main() -> ExitCode {
                     continue;
                 }
             };
+        let warned_unmapped: Vec<bool> = match document.export_pdf(&PdfOptions::default()) {
+            Ok(export) => {
+                let mut warned = vec![false; agreement.len()];
+                for warning in export.warnings {
+                    if warning.kind == PdfWarningKind::TextUnmapped
+                        && let Some(page) = warning.page
+                        && let Some(warned) = warned.get_mut(page as usize)
+                    {
+                        *warned = true;
+                    }
+                }
+                warned
+            }
+            Err(error) => {
+                eprintln!("{name}: export failed: {error}");
+                failed = true;
+                continue;
+            }
+        };
+        let mut counts_failed = false;
+        for (page, [source, written, soft_hyphens, unmapped]) in
+            text_counts.iter().copied().enumerate()
+        {
+            if source != written + soft_hyphens + unmapped
+                || (unmapped > 0 && !warned_unmapped[page])
+            {
+                eprintln!(
+                    "{name}: page {} text_counts source={source} written={written} soft_hyphens={soft_hyphens} unmapped={unmapped}",
+                    page + 1
+                );
+                counts_failed = true;
+            }
+        }
+        if counts_failed {
+            failed = true;
+            continue;
+        }
         let pages = agreement.len();
         let mut fixture = json!({
             "pages": vec![Vec::<i64>::new(); pages],
@@ -129,6 +166,7 @@ fn main() -> ExitCode {
             "text_whitespace": "words",
             "max_added_spaces": 1000000,
             "ink": agreement.iter().map(|(_, ink)| ink.clone()).collect::<Vec<_>>(),
+            "text_counts": text_counts,
         });
         let max_joined_words = if name.ends_with("paragraph-mark-spacing__visible") {
             Some(5)

@@ -197,6 +197,7 @@ impl Painter<'_, '_> {
             {
                 self.note_unmapped_text(false);
             }
+            self.count_unmapped_run(&run.text);
             return Ok(None);
         };
         place_glyph_run(&prepared, |event| placement.emit(event)).map_err(Error::Render)?;
@@ -319,6 +320,7 @@ impl Painter<'_, '_> {
         } = emit;
         let mut written = String::new();
         let mut expected_pieces: Vec<(usize, String)> = Vec::new();
+        let mut written_spans: Vec<Range<usize>> = Vec::new();
         let mut counted_unmapped = false;
         let mut painted = false;
         let mut notdef = false;
@@ -425,12 +427,14 @@ impl Painter<'_, '_> {
                     )
                 }
             };
+            let source_len = run_text.len();
+            let is_written = source_start != usize::MAX
+                && (level & 1 != 0 || !glyphs.iter().all(|glyph| glyph.id == 0));
             if run_text.contains('\u{ad}') {
                 (clusters, run_text) = drop_soft_hyphens(clusters, run_text);
             }
-            if source_start != usize::MAX
-                && (level & 1 != 0 || !glyphs.iter().all(|glyph| glyph.id == 0))
-            {
+            if is_written {
+                written_spans.push(source_start..source_start + source_len);
                 expected_pieces.push((source_start, run_text.clone()));
             }
             written.push_str(&run_text);
@@ -490,6 +494,23 @@ impl Painter<'_, '_> {
             .into_iter()
             .map(|(_, text)| text)
             .collect::<String>();
+        if !is_leader {
+            let source = text.chars().filter(|ch| !ch.is_whitespace()).count();
+            let written_count = expected
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .count();
+            let soft_hyphens = text.chars().filter(|ch| *ch == '\u{ad}').count();
+            let unmapped = text
+                .char_indices()
+                .filter(|(start, ch)| {
+                    !ch.is_whitespace()
+                        && *ch != '\u{ad}'
+                        && !written_spans.iter().any(|span| span.contains(start))
+                })
+                .count();
+            self.add_text_counts([source, written_count, soft_hyphens, unmapped]);
+        }
         Ok((written, expected))
     }
 }

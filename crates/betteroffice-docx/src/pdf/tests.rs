@@ -1357,7 +1357,7 @@ fn agreement_text(primitives: Vec<serde_json::Value>) -> String {
     let list: DisplayList =
         serde_json::from_value(json!({"pages": [serde_json::to_value(page).unwrap()]})).unwrap();
     let document = document(false, false);
-    let (_, _, agreement, _, _) = document
+    let (_, _, agreement, ..) = document
         .pdf_model(
             &list,
             &PdfOptions::default(),
@@ -1376,7 +1376,7 @@ fn agreement_expected_text_drops_object_replacement_and_soft_hyphen() {
     let list: DisplayList =
         serde_json::from_value(json!({"pages": [serde_json::to_value(page).unwrap()]})).unwrap();
     let document = document(false, false);
-    let (_, _, agreement, _, _) = document
+    let (_, _, agreement, ..) = document
         .pdf_model(
             &list,
             &PdfOptions::default(),
@@ -1433,6 +1433,43 @@ fn unmapped_emoji_is_omitted_from_agreement_text() {
             .collect::<String>(),
         "ab"
     );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn text_counts_separate_written_soft_hyphens_and_unmapped() {
+    let mut emoji = glyph("\u{1f600}", 0);
+    emoji["glyphs"][0]["cluster"] = json!(99);
+    let mut notdef = glyph("c", 0);
+    notdef["glyphs"][0]["id"] = json!(0);
+    let mut resources = Resources::new(None, None, None);
+    paint_display(
+        &display_page(vec![glyph("a\u{ad}b", 0), emoji, notdef]),
+        &mut resources,
+    )
+    .unwrap();
+    assert_eq!(resources.text_counts, vec![[5, 2, 1, 2]]);
+    let [source, written, soft_hyphens, unmapped] = resources.text_counts[0];
+    assert_eq!(source, written + soft_hyphens + unmapped);
+    assert!(
+        resources
+            .warnings
+            .iter()
+            .any(|warning| warning.kind == super::PdfWarningKind::TextUnmapped)
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn clipped_run_keeps_its_text_counts() {
+    let mut clipped = glyph("a", 0);
+    clipped["clipGroup"] = json!({"clip": {"x": 0, "y": 0, "w": 50, "h": 5}});
+    let mut resources = Resources::new(None, None, None);
+    resources.collect_agreement = true;
+    paint_display(&display_page(vec![clipped]), &mut resources).unwrap();
+    assert_eq!(resources.text_counts, vec![[1, 1, 0, 0]]);
+    assert_eq!(resources.agreement[0][0].text, "a");
+    assert!(resources.agreement[0][0].ink.is_none());
 }
 
 #[cfg(feature = "raster")]

@@ -21,7 +21,13 @@ use adapter::Resources;
 pub use options::{PdfExport, PdfOptions, PdfWarning, PdfWarningKind};
 
 #[doc(hidden)]
-pub type PdfAgreementData = (Vec<u8>, Vec<(String, Vec<[i64; 5]>)>, usize, usize);
+pub type PdfAgreementData = (
+    Vec<u8>,
+    Vec<(String, Vec<[i64; 5]>)>,
+    usize,
+    usize,
+    Vec<[usize; 4]>,
+);
 
 type PdfModel = (
     ooxml_pdf::Document,
@@ -29,6 +35,7 @@ type PdfModel = (
     Vec<(String, Vec<[i64; 5]>)>,
     usize,
     usize,
+    Vec<[usize; 4]>,
 );
 
 impl Document {
@@ -36,11 +43,17 @@ impl Document {
     pub fn pdf_agreement_data(&self, options: &PdfOptions) -> Result<PdfAgreementData> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             self.with_pdf_display_list(options, |list, aliases, report| {
-                let (document, _, agreement, unmapped_runs, unmapped_pages) =
+                let (document, _, agreement, unmapped_runs, unmapped_pages, text_counts) =
                     self.pdf_model(list, options, aliases, report, true)?;
                 let output =
                     ooxml_pdf::write(&document, &options.write_options()).map_err(pdf_error)?;
-                Ok((output.bytes, agreement, unmapped_runs, unmapped_pages))
+                Ok((
+                    output.bytes,
+                    agreement,
+                    unmapped_runs,
+                    unmapped_pages,
+                    text_counts,
+                ))
             })
         })
     }
@@ -153,12 +166,20 @@ impl Document {
             resources.document.pages.push(painted);
         }
         let mut agreement = Vec::new();
+        let mut text_counts = Vec::new();
         for (index, _) in list
             .pages
             .iter()
             .enumerate()
             .filter(|(index, _)| options.selects(*index))
         {
+            text_counts.push(
+                resources
+                    .text_counts
+                    .get(index)
+                    .copied()
+                    .unwrap_or([0; 4]),
+            );
             let entries: &[adapter::AgreementRun] = resources
                 .agreement
                 .get(index)
@@ -207,6 +228,7 @@ impl Document {
             agreement,
             resources.unmapped_runs,
             unmapped_pages,
+            text_counts,
         ))
     }
 

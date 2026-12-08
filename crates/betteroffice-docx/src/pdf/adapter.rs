@@ -35,6 +35,7 @@ pub(super) struct Resources<'a> {
     pub image_bytes_left: u64,
     pub registered_images: Option<&'a HashMap<String, Vec<u8>>>,
     pub agreement: Vec<Vec<AgreementRun>>,
+    pub text_counts: Vec<[usize; 4]>,
     pub collect_agreement: bool,
     pub unmapped_runs: usize,
     pub unmapped_pages: HashSet<u32>,
@@ -61,6 +62,7 @@ impl<'a> Resources<'a> {
             image_bytes_left: MAX_IMAGE_CACHE_BYTES,
             registered_images,
             agreement: Vec::new(),
+            text_counts: Vec::new(),
             collect_agreement: false,
             unmapped_runs: 0,
             unmapped_pages: HashSet::new(),
@@ -812,6 +814,26 @@ impl<'a, 'r> Painter<'a, 'r> {
             self.warned_unmapped_text = true;
             self.warn(PdfWarningKind::TextUnmapped);
         }
+    }
+
+    pub(super) fn add_text_counts(&mut self, counts: [usize; 4]) {
+        let page = self.page as usize;
+        if self.resources.text_counts.len() <= page {
+            self.resources.text_counts.resize_with(page + 1, || [0; 4]);
+        }
+        for (total, count) in self.resources.text_counts[page].iter_mut().zip(counts) {
+            *total += count;
+        }
+    }
+
+    pub(super) fn count_unmapped_run(&mut self, text: &str) {
+        let source = text.chars().filter(|ch| !ch.is_whitespace()).count();
+        let soft_hyphens = text.chars().filter(|ch| *ch == '\u{ad}').count();
+        let unmapped = text
+            .chars()
+            .filter(|ch| !ch.is_whitespace() && *ch != '\u{ad}')
+            .count();
+        self.add_text_counts([source, 0, soft_hyphens, unmapped]);
     }
 
     pub(super) fn note_unmapped_text(&mut self, is_leader: bool) {
