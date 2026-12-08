@@ -33,9 +33,14 @@ let holdFullOpen: Promise<void> | null = null;
 mock.module('@betteroffice/docx/yrs', () => ({
   ...real,
   createYrsSession: async (options: Parameters<typeof createYrsSession>[0]) => {
-    created += 1;
-    if (created === 2 && holdFullOpen) await holdFullOpen;
-    return createYrsSession(options);
+    const sessionNumber = ++created;
+    if (sessionNumber === 2 && holdFullOpen) await holdFullOpen;
+    const session = await createYrsSession(options);
+    if (sessionNumber === 1 && holdFullOpen) {
+      const openPreview = session.openDocxPreview;
+      session.openDocxPreview = (bytes, _blocks, budget) => openPreview(bytes, 1, budget);
+    }
+    return session;
   },
 }));
 const canvasReplay = await import('./canvasReplay');
@@ -60,6 +65,7 @@ const fixture = (path: string) => {
 const quiet = { error: console.error, warn: console.warn };
 const originalWorker = globalThis.Worker;
 let compileModule: ReturnType<typeof spyOn<typeof wasm, 'editWasmModule'>> | null = null;
+let canvasContext: ReturnType<typeof spyOn<HTMLCanvasElement, 'getContext'>> | null = null;
 
 async function installWorker() {
   const startWorker = await residentWorkerFactory();
@@ -76,6 +82,13 @@ async function installWorker() {
     }
   } as unknown as typeof Worker;
   return { workers };
+}
+
+async function installPeerlessWorker() {
+  canvasContext = spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    save() {}, restore() {}, setTransform() {}, clearRect() {}, drawImage() {},
+  } as unknown as CanvasRenderingContext2D);
+  return installWorker();
 }
 
 beforeAll(async () => {
@@ -102,6 +115,8 @@ afterEach(async () => {
   await act(async () => {});
   compileModule?.mockRestore();
   compileModule = null;
+  canvasContext?.mockRestore();
+  canvasContext = null;
   resetEngineChoiceForTests();
   globalThis.Worker = originalWorker;
   created = 0;
@@ -116,32 +131,159 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-test('a preview reports its first page painted before the full document opens', async () => {
+test('an in-thread preview paints first and onReady exposes the committed full document', async () => {
   let releaseFullOpen = () => {};
   holdFullOpen = new Promise((done) => (releaseFullOpen = done));
   const ref = createRef<Editor>();
   let painted = 0;
-  render(
+  const readNow = (api: Editor) => ({
+    document: api.getDocument(),
+    paragraphs: api.readParagraphs({ view: 'accepted' }).then((result) => result, (error: unknown) => error),
+  });
+  const ready = mock(readNow);
+  const view = render(
     <DocxEditor
       ref={ref}
       previewFirstPage
       experimentalWorkerOpen={false}
-      documentBuffer={fixture('page-fragments/pages.docx')}
+      documentBuffer={await pagedDocx(2)}
       onFirstPagePainted={() => (painted += 1)}
+      onReady={ready}
     />
   );
   await waitFor(() => expect(created).toBe(2), { timeout: 20_000 });
   expect(painted).toBe(1);
+  expect(ready).not.toHaveBeenCalled();
 
-  await act(async () => releaseFullOpen());
-  await waitFor(() => expect(ref.current!.getDocument()).not.toBeNull(), {
-    timeout: 20_000,
+  let releaseReplays = () => {};
+  holdReplays = new Promise((done) => (releaseReplays = done));
+  let resolvePresented = () => {};
+  const presented = new Promise<void>((done) => (resolvePresented = done));
+  const offPresented = onPresented((list) => {
+    if ((list as DisplayList).pages.length === 2) resolvePresented();
   });
-  await act(async () => {
-    await new Promise((done) => setTimeout(done, 200));
-  });
+  try {
+    await act(async () => releaseFullOpen());
+    await waitFor(() => expect(view.container.querySelector('.canvas-page[data-page-index="1"]')).not.toBeNull(), {
+      timeout: 20_000,
+    });
+    expect(ref.current!.getDocument()).toBeNull();
+    await act(async () => {
+      releaseReplays();
+      await presented;
+      await new Promise<void>((done) => setTimeout(done, 0));
+    });
+  } finally {
+    offPresented();
+    releaseReplays();
+  }
   expect(painted).toBe(1);
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+  const result = ready.mock.results[0]!.value as ReturnType<typeof readNow>;
+  expect(result.document).not.toBeNull();
+  expect(await result.paragraphs).toMatchObject({
+    ok: true, paragraphs: [{ text: 'Page 1' }, { text: 'Page 2' }],
+  });
 }, 40_000);
+
+for (const route of ['worker', 'in-thread', 'capability fallback'] as const) {
+  test(`${route} calls onReady once per source after paint with a readable ref`, async () => {
+    const workers = route === 'worker' ? (await installPeerlessWorker()).workers : [];
+    if (route === 'capability fallback') setMissingWorkerCapabilitiesForTests(['Worker']);
+    const ref = createRef<Editor>();
+    const order: string[] = [];
+    const exposedRefs: boolean[] = [];
+    const reads: ReturnType<Editor['readParagraphs']>[] = [];
+    const ready = mock((api: Editor) => {
+      order.push('ready');
+      exposedRefs.push(api === ref.current);
+      reads.push(api.readParagraphs({ view: 'accepted' }));
+    });
+    const editor = (buffer: ArrayBuffer) => <DocxEditor ref={ref} documentBuffer={buffer}
+      experimentalWorkerOpen={route === 'in-thread' ? false : undefined} showToolbar={false}
+      onFirstPagePainted={() => order.push('painted')} onReady={ready} />;
+    const view = render(editor(await pagedDocx(1)));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+    expect(exposedRefs).toEqual([true]);
+    expect(order).toEqual(['painted', 'ready']);
+    expect(await reads[0]).toMatchObject({ ok: true, paragraphs: [{ text: 'Page 1' }] });
+    expect(workers.some((worker) => worker.requests.includes('commandInit'))).toBe(route === 'worker');
+
+    await act(async () => ref.current!.setZoom(1.5));
+    await ref.current!.whenLayoutComplete({ timeoutMs: 20_000 });
+    view.rerender(editor(await pagedDocx(2)));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(2), { timeout: 20_000 });
+    expect(exposedRefs).toEqual([true, true]);
+    expect(order).toEqual(['painted', 'ready', 'painted', 'ready']);
+    expect(await reads[1]).toMatchObject({ ok: true, paragraphs: [{ text: 'Page 1' }, { text: 'Page 2' }] });
+  }, 60_000);
+
+  test(`${route} toggles rendered table gridlines through the command and prop`, async () => {
+    if (route === 'worker') await installPeerlessWorker();
+    if (route === 'capability fallback') setMissingWorkerCapabilitiesForTests(['Worker']);
+    const zip = await JSZip.loadAsync(await pagedDocx(route === 'worker' ? 2 : 1));
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const borders = ['top', 'left', 'bottom', 'right'].map((side) => `<w:${side} w:val="nil"/>`).join('');
+    zip.file('word/document.xml', xml.replace('</w:body>',
+      `<w:tbl><w:tblPr><w:tblW w:w="2000" w:type="dxa"/><w:tblBorders>${borders}</w:tblBorders></w:tblPr>` +
+      '<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>' +
+      '<w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/></w:body>'));
+    const buffer = await zip.generateAsync({ type: 'arraybuffer' });
+    const ref = createRef<Editor>();
+    const editor = (showTableGridlines: boolean) => <DocxEditor ref={ref} documentBuffer={buffer}
+      experimentalWorkerOpen={route === 'in-thread' ? false : undefined} showToolbar={false} readOnly
+      showTableGridlines={showTableGridlines} />;
+    const view = render(editor(true));
+    const gridlines = () => view.container.querySelector('[data-table-gridlines] line');
+    const state = () => ref.current?.commands.getState('tableGridlines');
+    await waitFor(() => expect(state()?.enabled).toBe(true), { timeout: 20_000 });
+    expect(state()?.active).toBe(true);
+    await waitFor(() => expect(gridlines()).not.toBeNull(), { timeout: 20_000 });
+    if (route === 'worker') expect(gridlines()?.closest('[data-page-index]')?.getAttribute('data-page-index')).toBe('1');
+
+    await act(async () => {
+      expect(await ref.current!.commands.execute('tableGridlines', null)).toMatchObject({ ok: true, status: 'executed' });
+    });
+    expect(state()?.active).toBe(false);
+    await waitFor(() => expect(gridlines()).toBeNull(), { timeout: 20_000 });
+
+    await act(async () => {
+      expect(await ref.current!.commands.execute('tableGridlines', null)).toMatchObject({ ok: true, status: 'executed' });
+    });
+    expect(state()?.active).toBe(true);
+    await waitFor(() => expect(gridlines()).not.toBeNull(), { timeout: 20_000 });
+    view.rerender(editor(false));
+    await waitFor(() => expect(state()?.active).toBe(false));
+    await waitFor(() => expect(gridlines()).toBeNull(), { timeout: 20_000 });
+  }, 90_000);
+}
+
+test('in-thread onReady skips sources replaced or unmounted at first paint', async () => {
+  const first = await pagedDocx(1);
+  const replacement = await pagedDocx(2);
+  const ref = createRef<Editor>();
+  const ready = mock((_api: Editor) => {});
+  let replaced = false;
+  const view = render(<DocxEditor ref={ref} experimentalWorkerOpen={false} documentBuffer={first}
+    onFirstPagePainted={() => {
+      if (replaced) return;
+      replaced = true;
+      void ref.current!.loadDocumentBuffer(replacement);
+    }} onReady={ready} />);
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+  expect(await ready.mock.calls[0]![0].readParagraphs({ view: 'accepted' })).toMatchObject({
+    ok: true, paragraphs: [{ text: 'Page 1' }, { text: 'Page 2' }],
+  });
+  view.unmount();
+
+  const skipped = mock((_api: Editor) => {});
+  let painted = false;
+  const closing = render(<DocxEditor experimentalWorkerOpen={false} documentBuffer={first}
+    onFirstPagePainted={() => { painted = true; closing.unmount(); }} onReady={skipped} />);
+  await waitFor(() => expect(painted).toBe(true), { timeout: 20_000 });
+  await act(async () => { await new Promise<void>((done) => setTimeout(done, 0)); });
+  expect(skipped).not.toHaveBeenCalled();
+}, 60_000);
 
 test('a document reports its first page painted once its canvas presents, not at layout', async () => {
   let releaseReplays = () => {};
@@ -339,6 +481,43 @@ describe('DocxEditor first page painted (worker engine)', () => {
       releaseAttach();
     }
   }, 40_000);
+
+  for (const timing of ['before', 'inside'] as const) {
+    test(`clearing documentBuffer ${timing} onFirstPagePainted preserves both callbacks`, async () => {
+      let releaseAttach = () => {};
+      attachGate = new Promise<void>((done) => (releaseAttach = done));
+      const buffer = await pagedDocx(1);
+      let clearBuffer = () => {};
+      const painted = mock(() => { if (timing === 'inside') clearBuffer(); });
+      const ready = mock((_api: Editor) => {});
+      const editor = (documentBuffer: ArrayBuffer | null) => (
+        <DocxEditor {...{ [LEGACY_SYNC_API_PROP]: true }}
+          experimentalWorkerOpen
+          documentBuffer={documentBuffer}
+          onFirstPagePainted={painted}
+          onReady={ready}
+        />
+      );
+      const view = render(editor(buffer));
+      clearBuffer = () => view.rerender(editor(null));
+      let resolvePresented = () => {};
+      const presented = new Promise<void>((done) => (resolvePresented = done));
+      const offPresented = onPresented((_list, options) => {
+        if (options?.worker) resolvePresented();
+      });
+      try {
+        releaseAttach();
+        await presented;
+        expect(painted).not.toHaveBeenCalled();
+        if (timing === 'before') clearBuffer();
+        await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+        expect(painted).toHaveBeenCalledTimes(1);
+      } finally {
+        offPresented();
+        releaseAttach();
+      }
+    }, 40_000);
+  }
 });
 
 describe('DocxEditor first page preview (worker engine)', () => {

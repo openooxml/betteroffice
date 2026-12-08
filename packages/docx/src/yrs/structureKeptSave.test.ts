@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
-import { saveEditorDocument } from './editorSave';
+import { editorSaveKeptUnchanged, saveEditorDocument, type EditorSaveRecord } from './editorSave';
 import { createYrsSession, saveYrsDocx, yrsToDocument, type YrsSession } from './index';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -47,6 +47,37 @@ test('the editor save keeps a paragraph whose rewrite would drop a smart tag', a
   const projected = yrsToDocument(session, session.materializeDocx()!);
   const bytes = new Uint8Array(await saveEditorDocument(session, projected, projected.package.document.comments ?? []));
   expect(partOf(bytes)).toContain(TARGET);
+  expect(editorSaveKeptUnchanged(session)?.structure).toBe(1);
+});
+
+test('saving without original bytes clears both previous editor save reports', async () => {
+  const session = await cleared();
+  const projected = yrsToDocument(session, session.materializeDocx()!);
+  const record: EditorSaveRecord = { full: false };
+  await saveEditorDocument(session, projected, [], record);
+  expect(record.keptUnchanged?.structure).toBe(1);
+  record.structureDropped = [{ part: 'word/document.xml', dropped: ['w:smartTag'], paragraphs: [] }];
+
+  await saveEditorDocument(session, { ...projected, originalBuffer: undefined }, [], record);
+  expect(record.keptUnchanged).toBeUndefined();
+  expect(record.structureDropped).toBeUndefined();
+});
+
+test('a rejected save yield preserves the last completed editor save report', async () => {
+  const session = await cleared();
+  const projected = yrsToDocument(session, session.materializeDocx()!);
+  await saveEditorDocument(session, projected, []);
+  const report = editorSaveKeptUnchanged(session);
+  expect(report?.structure).toBe(1);
+
+  const failure = new Error('Save interrupted');
+  await expect(saveEditorDocument(session, projected, [], undefined, async () => {
+    throw failure;
+  })).rejects.toBe(failure);
+  expect(editorSaveKeptUnchanged(session)).toEqual(report);
+
+  await saveEditorDocument(session, { ...projected, originalBuffer: undefined }, []);
+  expect(editorSaveKeptUnchanged(session)).toBeUndefined();
 });
 
 test('a formatting change the writer can patch is saved and reports nothing kept', async () => {
