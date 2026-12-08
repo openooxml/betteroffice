@@ -10,6 +10,7 @@ pub mod hit;
 pub mod number_format;
 mod paginate;
 mod picture;
+mod print_page;
 pub mod region;
 mod table_style;
 pub mod text_runs;
@@ -59,6 +60,7 @@ pub use paginate::{
     Margins, PageOrder, PaginateError, PaperSize, PrintLayoutInput, PrintPage, PrintScaling,
     paginate, paper_size_for_code, parse_paper_dimension,
 };
+pub use print_page::{PrintPageBands, compose_print_page, paper_size_pixels, track_sizes_pt};
 pub use region::{viewport_for_range, viewport_for_used_range, viewport_for_used_range_within};
 pub use text_runs::{TextPiece, has_right_to_left, run_pieces, wrap_run_lines};
 

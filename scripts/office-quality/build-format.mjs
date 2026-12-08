@@ -6,8 +6,8 @@ import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
 const [format, sourceArg, outputArg] = process.argv.slice(2);
-if (!['xlsx', 'pptx'].includes(format) || !sourceArg || !outputArg)
-  throw new Error('usage: build-format.mjs xlsx|pptx source-checkout output-directory');
+if (!['xlsx', 'xlsx-print', 'pptx'].includes(format) || !sourceArg || !outputArg)
+  throw new Error('usage: build-format.mjs xlsx|xlsx-print|pptx source-checkout output-directory');
 const source = resolve(sourceArg);
 const output = resolve(outputArg);
 const build = resolve(output, 'build');
@@ -16,7 +16,32 @@ await copyFile(new URL(`./native/${format}.rs`, import.meta.url), resolve(build,
 await copyFile(resolve(source, 'Cargo.lock'), resolve(build, 'Cargo.lock'));
 const pngTarget = format === 'pptx' &&
   /pub fn render_png\(\s*&self,\s*target: PngTarget/.test(await readFile(resolve(source, 'crates/betteroffice-pptx/src/render.rs'), 'utf8'));
-await writeFile(resolve(build, 'Cargo.toml'), `[package]
+const binaryName = format === 'xlsx-print' ? 'xlsx-print-bench' : `${format}-native-bench`;
+const printManifest = () => `[package]
+name = "xlsx-print-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+betteroffice-xlsx = { path = ${JSON.stringify(resolve(source, 'crates/betteroffice-xlsx'))}, default-features = false, features = ["raster"] }
+ooxml-opc = { package = "betteroffice-opc", path = ${JSON.stringify(resolve(source, 'crates/ooxml-opc'))} }
+xlsx-parse = { package = "betteroffice-xlsx-parse", path = ${JSON.stringify(resolve(source, 'crates/xlsx-parse'))} }
+xlsx-render = { package = "betteroffice-xlsx-render", path = ${JSON.stringify(resolve(source, 'crates/xlsx-render'))} }
+xlsx-raster = { package = "betteroffice-xlsx-raster", path = ${JSON.stringify(resolve(source, 'crates/xlsx-raster'))}, features = ["fonts"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[patch.crates-io]
+yrs = { git = "https://github.com/openooxml/y-crdt.git", rev = "5349f4e11ec46a5ad842f08415b315cb6d5c53af" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+`;
+await writeFile(resolve(build, 'Cargo.toml'), format === 'xlsx-print' ? printManifest() : `[package]
 name = "${format}-native-bench"
 version = "0.0.0"
 edition = "2024"
@@ -45,8 +70,8 @@ await new Promise((accept, reject) => {
   child.on('error', reject);
   child.on('exit', code => code === 0 ? accept() : reject(new Error(`${format} build failed: ${code}`)));
 });
-const binary = resolve(output, `${format}-native-bench`);
-await copyFile(resolve(target, `release/${format}-native-bench`), binary);
+const binary = resolve(output, binaryName);
+await copyFile(resolve(target, 'release', binaryName), binary);
 const sha = data => createHash('sha256').update(data).digest('hex');
 const metadata = {
   source_sha: (await execute('git', ['-C', source, 'rev-parse', 'HEAD'])).stdout.trim(),
