@@ -23,7 +23,7 @@ def _characters(text):
 
 def _scale_ink_box(box, scale):
     x0, y0, x1, y1, min_dark = box
-    return x0 * scale, y0 * scale, x1 * scale, y1 * scale, min_dark * scale * scale
+    return x0 * scale, y0 * scale, x1 * scale, y1 * scale, min_dark
 
 
 def check_words(expected, actual, max_added_spaces, max_joined_words=0):

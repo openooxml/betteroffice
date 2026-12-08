@@ -424,7 +424,7 @@ impl Painter<'_, '_> {
             if run_text.contains('\u{ad}') {
                 (clusters, run_text) = drop_soft_hyphens(clusters, run_text);
             }
-            if source_start != usize::MAX {
+            if source_start != usize::MAX && !glyphs.iter().all(|glyph| glyph.id == 0) {
                 expected_pieces.push((source_start, run_text.clone()));
             }
             written.push_str(&run_text);

@@ -1437,7 +1437,7 @@ fn unmapped_emoji_is_omitted_from_agreement_text() {
 
 #[cfg(feature = "raster")]
 #[test]
-fn notdef_segment_with_source_span_keeps_agreement_text() {
+fn notdef_segment_is_omitted_from_agreement_text() {
     let mut notdef = glyph("a", 0);
     notdef["glyphs"][0]["id"] = json!(0);
     let mut resources = Resources::new(None, None, None);
@@ -1448,7 +1448,7 @@ fn notdef_segment_with_source_span_keeps_agreement_text() {
             .iter()
             .map(|entry| entry.text.as_str())
             .collect::<String>(),
-        "a"
+        ""
     );
 }
 

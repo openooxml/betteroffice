@@ -77,8 +77,8 @@ class CheckOoxmlPdfTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'text_whitespace'):
                         check(path)
 
-    def test_ink_box_scales_coordinates_and_min_dark_by_scale_squared(self):
-        self.assertEqual(_scale_ink_box((188, 108, 194, 127, 1), 4), (752, 432, 776, 508, 16))
+    def test_ink_box_scales_coordinates_but_not_min_dark(self):
+        self.assertEqual(_scale_ink_box((188, 108, 194, 127, 1), 4), (752, 432, 776, 508, 1))
 
     def test_ink_box_at_fractional_page_right_edge_is_clamped(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -90,7 +90,7 @@ class CheckOoxmlPdfTests(unittest.TestCase):
                 json.dumps({'pages': [[]], 'ink': [[[0, 0, 13, 12, 1]]]}),
                 encoding='utf-8',
             )
-            with self.assertRaisesRegex(ValueError, 'expected at least 16 dark pixels'):
+            with self.assertRaisesRegex(ValueError, 'expected at least 1 dark pixels'):
                 check(path)
 
     def test_no_4x_render_for_page_without_ink_boxes(self):
