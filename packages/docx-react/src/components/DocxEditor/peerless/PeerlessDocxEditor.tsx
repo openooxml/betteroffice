@@ -328,6 +328,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const getBinding = useCallback(() => active.current?.binding ?? null, []);
   const navigation = useWorkerNavigation(controller, getBinding, scroller, host, zoom, recoverableProps);
   const { paragraphFlash } = navigation;
+  const findRequest = useRef(0);
   revealParagraph.current = navigation.revealParagraph;
   const mirrorLinkRoute = useMirrorLinkRoute();
   mirrorLinkRoute.followBookmark = (name) => {
@@ -342,6 +343,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     if (id === 'insertLink') return propertyDialogs.openLink();
     if (id === 'imageProperties') return propertyDialogs.openImage();
     if (id === 'find' || id === 'replace') {
+      const ticket = ++findRequest.current;
       const current = active.current;
       const { status, view } = controller.getSnapshot();
       const selection = view?.workerSelection;
@@ -356,7 +358,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         }
       }
       const latest = controller.getSnapshot();
-      if (current && active.current === current && latest.status === 'ready' && sameShellValue(latest.view?.identity, view?.identity)) {
+      if (ticket === findRequest.current && current && active.current === current && latest.status === 'ready' && sameShellValue(latest.view?.identity, view?.identity)) {
         search.open(id === 'replace', selectedText);
       }
       return { ok: true, status: 'opened' };
@@ -1527,7 +1529,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       overlays={<>{contextMenu.element}<PluginOverlays host={pluginHost} activations={activations} target={host.current}
         layerRef={setPluginLayer} heldGeometry={documentReady ? pluginGeometry.geometry() : null} /><Toaster position="bottom-right" /></>} dialogs={<>{propertyDialogs.element}<FindReplaceDialog isOpen={searchState.isOpen} replaceMode={searchState.replaceMode}
         initialSearchText={searchState.initialSearchText}
-        onClose={(text, options) => { search.close(text, options); focus(); }} currentResult={searchState.result}
+        onClose={(text, options) => { findRequest.current++; search.close(text, options); focus(); }} currentResult={searchState.result}
         onFind={(text, options) => { void search.find(text, options).catch((error) => reportRecoverableError(error)); return null; }}
         onFindNext={() => { search.host.searchNext(); return search.getSnapshot().result?.matches[search.getSnapshot().result!.currentIndex] ?? null; }}
         onFindPrevious={() => { search.host.searchPrevious(); return search.getSnapshot().result?.matches[search.getSnapshot().result!.currentIndex] ?? null; }}

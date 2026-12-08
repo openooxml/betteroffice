@@ -147,8 +147,10 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
     onSearchChange(listener) { hostListeners.add(listener); return () => hostListeners.delete(listener); },
   };
   let geometry = controller.getSnapshot().view?.geometry;
+  let session = controller.getSnapshot().view?.identity.session;
   const unsubscribe = controller.subscribe(() => {
     const { view } = controller.getSnapshot();
+    if (view?.identity.session !== session) { session = view?.identity.session; state = { ...state, initialSearchText: '' }; }
     if (!run) return;
     if (!view || view.identity.session !== run.session) return clear();
     if (view.version !== run.version) {
@@ -173,7 +175,7 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
     },
     close(query: string, options: FindOptions) {
       if (!pendingReplaces && run && run.query === query && run.options.matchCase === options.matchCase && run.options.matchWholeWord === options.matchWholeWord) select(run);
-      state = { ...state, isOpen: false, initialSearchText: query }; clear();
+      state = { ...state, isOpen: false }; clear();
     },
     async replace(text: string, all = false): Promise<number> {
       const candidate = run;
