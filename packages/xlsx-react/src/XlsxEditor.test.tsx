@@ -5205,7 +5205,7 @@ describe('async editor host props', () => {
           ] };
           expect(await api.validateEdits(request)).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
           await act(async () => {
-            await expect(api.applyEdits(request)).rejects.toMatchObject({ code: 'input-failed' });
+            await expect(api.applyEdits(request)).rejects.toMatchObject({ code: 'edit-unsupported', status: { reason: 'invalid-command' } });
           });
         });
       });
