@@ -94,7 +94,7 @@ describe('wasm memory limits', () => {
 
   test.skipIf(!built(DECODER))('the standalone font decoder stays within its size budget', () => {
     const bytes = readFileSync(resolve(ROOT, DECODER));
-    expect(bytes.byteLength).toBeLessThanOrEqual(82_000);
-    expect(gzipSync(bytes, { level: 9 }).byteLength).toBeLessThanOrEqual(37_000);
+    expect(bytes.byteLength).toBeLessThanOrEqual(80_000);
+    expect(gzipSync(bytes, { level: 9 }).byteLength).toBeLessThanOrEqual(36_000);
   });
 });
