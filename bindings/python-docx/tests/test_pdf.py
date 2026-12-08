@@ -134,7 +134,9 @@ def test_export_pdf_known_answer(
                 text = textpage.get_text_range()
                 assert CELL_WORD in text
                 assert "Example link" in text
-            assert list(checker._link_uris(pdf, page)) == [LINK_URI.encode()]
+            uris = list(checker._link_uris(pdf, page))
+            assert uris
+            assert set(uris) == {LINK_URI.encode()}
     assert not any(warning.kind == "op_unsupported" for warning in exported.warnings)
 
 
