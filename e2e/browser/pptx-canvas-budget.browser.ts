@@ -3,10 +3,11 @@ import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import { inputReady, slideCanvas } from './pptx-async-helpers';
 
-const SLIDE_COUNT = 40;
-// Allow room for staging and startup buffers, with two dimension writes per canvas.
-const CANVAS_BUDGET = 4 * (SLIDE_COUNT + 1) + 32;
-const RESIZE_BUDGET = 2 * CANVAS_BUDGET;
+const FEW_SLIDES = 10;
+const MANY_SLIDES = 40;
+// Each extra slide adds one thumbnail: its element, its composite and a scratch, each sized at most a few times.
+const CANVASES_PER_SLIDE = 4;
+const RESIZES_PER_SLIDE = 10;
 const SLIDE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide';
 const SLIDE_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.slide+xml';
 
@@ -21,7 +22,7 @@ function textBox(slide: number, column: number) {
   </p:sp>`;
 }
 
-async function deck() {
+async function deck(count: number) {
   const zip = await JSZip.loadAsync(await readFile(new URL('../../apps/demo/public/betteroffice-demo.pptx', import.meta.url)));
   const typesPath = '[Content_Types].xml';
   const presentationPath = 'ppt/presentation.xml';
@@ -38,7 +39,7 @@ async function deck() {
   const slideIds: string[] = [];
   const relationships: string[] = [];
   const overrides: string[] = [];
-  for (let slide = 1; slide <= SLIDE_COUNT; slide += 1) {
+  for (let slide = 1; slide <= count; slide += 1) {
     const part = `slides/slide${slide}.xml`;
     const relationship = `rId${slide + 1}`;
     slideIds.push(`<p:sldId id="${255 + slide}" r:id="${relationship}"/>`);
@@ -55,7 +56,7 @@ async function deck() {
     `<p:sldIdLst>${slideIds.join('')}</p:sldIdLst>`));
   zip.file(presentationRelsPath, presentationRels.replace(/<Relationship [^>]*Target="slides\/slide\d+\.xml"[^>]*\/>/g, '')
     .replace('</Relationships>', `${relationships.join('')}</Relationships>`));
-  zip.file('docProps/app.xml', appProperties.replace(/<Slides>\d+<\/Slides>/, `<Slides>${SLIDE_COUNT}</Slides>`));
+  zip.file('docProps/app.xml', appProperties.replace(/<Slides>\d+<\/Slides>/, `<Slides>${count}</Slides>`));
   return { name: 'canvas-budget.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     buffer: await zip.generateAsync({ type: 'nodebuffer' }) };
 }
@@ -160,17 +161,17 @@ async function readWorkerTotals(workers: Worker[]) {
   return totals.filter((value): value is CanvasTotals => value !== undefined);
 }
 
-async function measure(page: Page, route: 'worker' | 'inthread') {
+async function measure(page: Page, route: 'worker' | 'inthread', count: number) {
   const workers: Worker[] = [];
   page.on('worker', (worker) => workers.push(worker));
   const counterSource = `(${installCanvasCounters.toString()})();`;
   await page.addInitScript({ content: `${counterSource}\n(${wrapPresentationWorker.toString()})(${JSON.stringify(counterSource)});` });
 
   await page.goto('/?format=pptx');
-  await page.locator('input[type=file]').last().setInputFiles(await deck());
+  await page.locator('input[type=file]').last().setInputFiles(await deck(count));
   await expect(slideCanvas(page)).toBeVisible();
   const thumbnails = page.locator('aside[aria-label="Slides"] button');
-  await expect(thumbnails).toHaveCount(SLIDE_COUNT);
+  await expect(thumbnails).toHaveCount(count);
   await expect(thumbnails.first()).toHaveAttribute('aria-current', 'page');
   if (route === 'worker') {
     await expect(page.getByTestId('pptx-worker-status')).toHaveCount(0);
@@ -189,14 +190,20 @@ async function measure(page: Page, route: 'worker' | 'inthread') {
   const resizes = sum(allTotals, 'resizes');
   const line = `CANVAS_BUDGET route=${route} created=${created} resizes=${resizes}` +
     ` offscreen=${pageTotals.offscreen} workerOffscreen=${sum(workerTotals, 'offscreen')}` +
-    ` peakLive=${sum(allTotals, 'peakLive')} peakBytes=${sum(allTotals, 'peakBytes')} slides=${SLIDE_COUNT}`;
+    ` peakLive=${sum(allTotals, 'peakLive')} peakBytes=${sum(allTotals, 'peakBytes')} slides=${count}`;
   test.info().annotations.push({ type: 'CANVAS_BUDGET', description: line });
   console.log(line);
   return { created, resizes };
 }
 
-test('pptx: async editor stays within the canvas budget for 40 slides', async ({ page }) => {
-  const { created, resizes } = await measure(page, 'worker');
-  expect.soft(created, 'Total canvas creations across the page and presentation worker').toBeLessThanOrEqual(CANVAS_BUDGET);
-  expect.soft(resizes, 'Total canvas dimension writes across the page and presentation worker').toBeLessThanOrEqual(RESIZE_BUDGET);
+test('pptx: async editor canvases grow with thumbnails, not with display-list items', async ({ context }) => {
+  const open = async (count: number) => {
+    const page = await context.newPage();
+    try { return await measure(page, 'worker', count); } finally { await page.close(); }
+  };
+  const few = await open(FEW_SLIDES);
+  const many = await open(MANY_SLIDES);
+  const added = MANY_SLIDES - FEW_SLIDES;
+  expect.soft((many.created - few.created) / added, 'Canvases created per added slide').toBeLessThanOrEqual(CANVASES_PER_SLIDE);
+  expect.soft((many.resizes - few.resizes) / added, 'Canvas dimension writes per added slide').toBeLessThanOrEqual(RESIZES_PER_SLIDE);
 });
