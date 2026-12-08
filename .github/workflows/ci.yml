@@ -618,6 +618,18 @@ jobs:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
         run: cargo test -p betteroffice-wasm-no-js-tests --target wasm32-unknown-unknown
 
+      - name: Check DOCX PDF text with PDFium
+        run: |
+          pinned=$(grep '^pypdfium2==' scripts/office-quality/requirements.txt)
+          hashed=$(grep -o '^pypdfium2==[^ ]*' scripts/office-quality/requirements-pdfium.txt)
+          [[ -n "$pinned" && "$pinned" == "$hashed" ]] || { echo "::error::requirements-pdfium.txt pins $hashed, requirements.txt pins $pinned"; exit 1; }
+          out="$RUNNER_TEMP/docx-pdf-agreement"
+          cargo run --locked -p betteroffice-docx --features pdf --example pdf_agreement -- "$out" \
+            crates/docx-edit/tests/fixtures crates/betteroffice-docx/tests/fixtures crates/betteroffice-docx/tests/corpus/fixtures
+          python3 -m venv "$RUNNER_TEMP/pdfium-venv"
+          "$RUNNER_TEMP/pdfium-venv/bin/python" -m pip install --require-hashes --no-deps -r scripts/office-quality/requirements-pdfium.txt
+          "$RUNNER_TEMP/pdfium-venv/bin/python" scripts/office-quality/check_ooxml_pdf.py "$out"
+
   rust-gate:
     name: Rust gate
     needs: [rust, rust-features]
