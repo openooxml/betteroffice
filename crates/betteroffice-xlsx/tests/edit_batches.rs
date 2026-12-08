@@ -2154,6 +2154,78 @@ fn defined_name_steps_share_previews_receipts_undo_redo_and_save() {
 }
 
 #[test]
+fn defined_name_steps_leave_unchanged_legacy_names_valid_and_allow_deletion() {
+    let mut model = standalone().model().clone();
+    model.tables.push(Table {
+        name: "Inventory".to_owned(),
+        sheet: SheetId(0),
+        range: CellRange::parse_a1("J1:K3").unwrap(),
+        header_rows: 1,
+        totals_rows: 0,
+        columns: vec!["Item".to_owned(), "Count".to_owned()],
+        style: Vec::new(),
+    });
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    let (_, workbook_xml) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "xl/workbook.xml")
+        .unwrap();
+    *workbook_xml = String::from_utf8(std::mem::take(workbook_xml))
+        .unwrap()
+        .replace(
+            "</workbook>",
+            concat!(
+                "<definedNames>",
+                r#"<definedName name="A1">7</definedName>"#,
+                r#"<definedName name="Inventory">7</definedName>"#,
+                r#"<definedName name="_xlnm.Print_Area" localSheetId="0">Data!$A$1</definedName>"#,
+                "</definedNames></workbook>",
+            ),
+        )
+        .into_bytes();
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    for mut workbook in [
+        Workbook::open(&bytes).unwrap(),
+        Workbook::open_collaborative(&bytes, 334).unwrap(),
+    ] {
+        let sheet_id = workbook
+            .read_cells(&ReadRequest::default())
+            .unwrap()
+            .unwrap()
+            .sheets[0]
+            .sheet_id
+            .clone();
+        for name in ["A1", "Inventory"] {
+            let unchanged = preview_and_apply(
+                &mut workbook,
+                json!({ "op": "setDefinedName", "name": name, "refersTo": "7" }),
+                "",
+            );
+            assert!(!unchanged.applied);
+            assert!(!unchanged.receipts[0].changed);
+        }
+        for (name, scope, target) in [
+            ("A1", None, ""),
+            ("Inventory", None, ""),
+            ("_xlnm.Print_Area", Some(sheet_id.as_str()), sheet_id.as_str()),
+        ] {
+            let step = json!({ "op": "deleteDefinedName", "name": name, "scope": scope });
+            assert!(preview_and_apply(&mut workbook, step.clone(), target).applied);
+            let absent = preview_and_apply(&mut workbook, step, target);
+            assert!(!absent.applied);
+            assert!(!absent.receipts[0].changed);
+        }
+        let absent_builtin = preview_and_apply(
+            &mut workbook,
+            json!({ "op": "deleteDefinedName", "name": "_xlnm.Print_Area" }),
+            "",
+        );
+        assert!(!absent_builtin.receipts[0].changed);
+        assert!(workbook.model().defined_names.is_empty());
+    }
+}
+
+#[test]
 fn format_and_name_steps_refuse_consistently_in_batch_order() {
     let mut workbook = standalone();
     let add = conditional_format("sheet:0", "A1");
@@ -2189,7 +2261,13 @@ fn format_and_name_steps_refuse_consistently_in_batch_order() {
         &"stale".into(),
         json!({ "history": "none", "steps": vec![set.clone(); 129] }),
     );
-    assert_layout_refusal(&mut workbook, &oversized, EditFailureCode::LimitExceeded);
+    assert_layout_refusal(&mut workbook, &oversized, EditFailureCode::InvalidStep);
+    let failure = workbook.validate_edits(&oversized).unwrap().unwrap_err().failure;
+    assert_eq!(failure.step_index, Some(0));
+    assert_eq!(
+        failure.message,
+        "a defined-name edit must be the only step in its request"
+    );
     for (field, invalid) in [
         ("type", json!("dataBar")),
         ("operator", json!("missing")),

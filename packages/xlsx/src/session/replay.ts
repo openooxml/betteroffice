@@ -209,7 +209,9 @@ function editGuard(field: unknown): boolean {
     Array.from(field.cells).every((row) => Array.isArray(row) && Array.from(row).every(guard));
 }
 
-function editRequest(value: unknown): boolean {
+type BatchValidation = 'command' | 'replay';
+
+function editRequest(value: unknown, validation: BatchValidation): boolean {
   if (!record(value) || typeof value.expectVersion !== 'string' || !Array.isArray(value.steps) ||
     !Object.keys(value).every((key) => EDIT_REQUEST_KEYS.includes(key))) {
     return false;
@@ -221,7 +223,8 @@ function editRequest(value: unknown): boolean {
       Object.keys(field).every((key) => key === 'nowSerial') &&
       optionalFields(field, { nowSerial: finite }),
   }) && Array.from(value.steps).every((step) => {
-    if (!record(step) || !optionalFields(step, { expect: editGuard })) return false;
+    if (!record(step)) return false;
+    if (isStructureEditOp(step.op) && !optionalFields(step, { expect: editGuard })) return false;
     switch (step.op) {
       case 'insertRows':
       case 'insertColumns': return target(step.target) && typeof step.position === 'string';
@@ -233,15 +236,16 @@ function editRequest(value: unknown): boolean {
       case 'moveSheet': return typeof step.sheetId === 'string' && integer(step.index);
       case 'renameSheet': return typeof step.sheetId === 'string' && typeof step.name === 'string';
       case 'removeConditionalFormat':
-        return typeof step.sheetId === 'string' && typeof step.ruleId === 'string';
+        return typeof step.sheetId === 'string' && typeof step.ruleId === 'string' &&
+          optionalFields(step, { expect: editGuard });
       case 'setDefinedName':
       case 'deleteDefinedName':
-        return typeof step.name === 'string' &&
+        return typeof step.name === 'string' && optionalFields(step, { expect: editGuard }) &&
           (step.scope === undefined || step.scope === null || typeof step.scope === 'string') &&
           (step.op === 'deleteDefinedName' || typeof step.refersTo === 'string' &&
             (step.hidden === undefined || step.hidden === null || typeof step.hidden === 'boolean'));
     }
-    if (!target(step.target)) return false;
+    if (!target(step.target) || !optionalFields(step, { expect: editGuard })) return false;
     switch (step.op) {
       case 'setCellInputs': return matrix(step.inputs);
       case 'setCellValues': return Array.isArray(step.values) && Array.from(step.values).every(
@@ -262,7 +266,7 @@ function editRequest(value: unknown): boolean {
         const { rule } = step;
         return record(rule) && typeof rule.type === 'string' && strings(rule.formulas) &&
           optionalFields(rule, { operator: (field) => field === null || typeof field === 'string' }) &&
-          record(rule.format) && optionalFields(rule.format, {
+          record(rule.format) && (validation === 'command' ? optionalFields : strictOptionalFields)(rule.format, {
             fontColor: (field) => field === null || typeof field === 'string',
             fill: (field) => field === null || typeof field === 'string',
             bold: (field) => field === null || typeof field === 'boolean',
@@ -328,7 +332,7 @@ function capturedBorder(value: unknown): boolean {
   return record(value) && ['left', 'right', 'top', 'bottom'].every((side) => capturedEdge(value[side]));
 }
 
-function validOp(value: unknown): boolean {
+function validOp(value: unknown, validation: BatchValidation): boolean {
   if (!record(value) || !Array.isArray(value.args)) return false;
   const args = Array.from(value.args);
   switch (value.method) {
@@ -339,7 +343,7 @@ function validOp(value: unknown): boolean {
         Array.from(args[1]).every((edit) => point(edit) && record(edit) && typeof edit.input === 'string' &&
           (edit.copyFrom === undefined || record(edit.copyFrom) && point(edit.copyFrom) &&
             (edit.copyFrom.row as number) < 1_048_576 && (edit.copyFrom.col as number) < 16_384));
-    case 'applyEdits': return args.length === 1 && editRequest(args[0]);
+    case 'applyEdits': return args.length === 1 && editRequest(args[0], validation);
     case 'applyOps':
       return args.length === 1 && Array.isArray(args[0]) &&
         Array.from(args[0]).every((op) => record(op) && typeof op.type === 'string');
@@ -382,11 +386,13 @@ function validOp(value: unknown): boolean {
   }
 }
 
-export function validateWorkbookReplayEnvelope(value: unknown): asserts value is WorkbookReplayEnvelope {
+export function validateWorkbookReplayEnvelope(
+  value: unknown, validation: BatchValidation = 'replay',
+): asserts value is WorkbookReplayEnvelope {
   if (!record(value) || !integer(value.sequence) || value.sequence === 0 ||
     !record(value.calculation) || !finite(value.calculation.nowSerial) ||
     !integer(value.calculation.randSeed) || value.calculation.randSeed > 0xffff_ffff ||
-    !validOp(value.op) || (value.staleProposal !== undefined && (
+    !validOp(value.op, validation) || (value.staleProposal !== undefined && (
       !record(value.staleProposal) || !strings(value.staleProposal.cells) ||
       !Array.isArray(value.staleProposal.targets) ||
       !Array.from(value.staleProposal.targets).every((target) => record(target) &&

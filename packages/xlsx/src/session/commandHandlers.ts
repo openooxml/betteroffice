@@ -2,7 +2,7 @@ import type { PipeCommandPayload } from '../../../../shared/collaboration-pipe/p
 import type { AwarenessCursor } from '../collaboration/types';
 import { DEFAULT_MAX_FRAME_BYTES, XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../collaboration/validation';
 import { SessionFailure } from '../../../../shared/office-session/types';
-import type { XlsxEditRefusal, XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget, XlsxValidationResult } from '../edits';
+import type { XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget, XlsxValidationResult } from '../edits';
 import { StaleProposalError, type CapturedFormat, type CellPoint, type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import {
   hasConditionalFormatOrNameEdit, isConditionalFormatOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
@@ -23,7 +23,7 @@ const MAX_VALIDATION_BYTES = 16 * 1024 * 1024;
 function editSheetId(step: XlsxEditStep | undefined): string | undefined {
   if (!step || typeof step !== 'object') return undefined;
   if (step.op === 'setDefinedName' || step.op === 'deleteDefinedName') return step.scope ?? undefined;
-  if ('sheetId' in step) return step.sheetId;
+  if (step.op === 'removeConditionalFormat') return step.sheetId;
   return 'target' in step ? step.target?.sheetId : undefined;
 }
 
@@ -46,7 +46,7 @@ export function translateWorkbookSheetIds(
         while (to.includes(translated)) translated += '#';
       }
       if (step.op === 'setDefinedName' || step.op === 'deleteDefinedName') return { ...step, scope: translated };
-      if ('sheetId' in step) return { ...step, sheetId: translated };
+      if (step.op === 'removeConditionalFormat') return { ...step, sheetId: translated };
       return 'target' in step ? { ...step, target: { ...step.target, sheetId: translated } } : step;
     });
     const result = strict({ ...request, steps });
@@ -82,7 +82,7 @@ export function withStructureEditTargets<T extends XlsxEditResult | XlsxValidati
 ): T {
   if (request.steps.length !== 1) return run(request);
   const step = request.steps[0]!;
-  const id = editSheetId(step);
+  const id = 'target' in step ? step.target?.sheetId : 'sheetId' in step ? step.sheetId : undefined;
   let translated = id;
   if (id !== undefined && !before.includes(id) && engine.includes(id)) {
     let escaped = id;
@@ -200,7 +200,7 @@ function checkedBatch(handle: WorkbookHandle, state: WorkbookCommandState,
   for (const step of steps) {
     const { start, end } = corners(step.target.range);
     const visits = (end.row - start.row + 1) * (end.col - start.col + 1);
-    const units = step.inputs.flat().reduce((sum, input) => sum + input.length, 0);
+    const units = step.op === 'setCellInputs' ? step.inputs.flat().reduce((sum, input) => sum + input.length, 0) : 0;
     const probe: XlsxEditStep = state.editableSheets[resolveCommandTarget(handle, step.target, state.info?.sheetIds).sheet]
       ? { op: 'patchStyle', target: step.target, patch: {} } : step;
     const size = encoder.encode(JSON.stringify(probe)).length + 1;
@@ -769,14 +769,7 @@ export function translateStructureEditResult(result: XlsxEditResult, beforeSheet
 
 function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, command: WorkbookCommand,
   applyPipe?: (payload: PipeCommandPayload<AwarenessCursor>) => void): CommandStatus {
-  try {
-    validateWorkbookCommandPayload(command, state.pipeFrameBytes);
-  } catch (error) {
-    if (command.kind !== 'applyEdits' || !(error instanceof WorkbookCommandRefusal) ||
-      error.reason !== 'limit-exceeded' || !error.result) throw error;
-    return { seq: command.seq, status: 'refused', reason: error.reason, committed: false,
-      affectedSeqs: [command.seq], result: { ok: false, version: handle.version(), failure: error.result } };
-  }
+  validateWorkbookCommandPayload(command, state.pipeFrameBytes);
   if (command.frame && command.frame.sheet >= handle.sheetCount()) throw new WorkbookCommandRefusal('missing-target');
   if (command.kind === 'collabPipe') {
     if (!applyPipe) throw new WorkbookCommandRefusal('unsupported');
@@ -835,15 +828,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
     command.payload.expectVersion !== handle.version()) throw new WorkbookCommandRefusal('stale-version');
   const hostProposal = state.allowHostProposals &&
     (command.kind === 'propose' || command.kind === 'acceptProposal' || command.kind === 'rejectProposal');
-  if (state.readOnly && !hostProposal && command.kind !== 'setActiveSheet' && !refreshProposals) {
-    if (command.kind === 'applyEdits' && hasConditionalFormatOrNameEdit(command.payload.args[0].steps)) {
-      const result: XlsxEditRefusal = { ok: false, version: handle.version(),
-        failure: { code: 'read-only', message: 'The editor is read-only' } };
-      return { seq: command.seq, status: 'refused', reason: 'read-only', committed: false,
-        affectedSeqs: [command.seq], result };
-    }
-    throw new WorkbookCommandRefusal('read-only');
-  }
+  if (state.readOnly && !hostProposal && command.kind !== 'setActiveSheet' && !refreshProposals) throw new WorkbookCommandRefusal('read-only');
   if (command.payload.selection) validateSelection(handle, state, command.payload.selection);
   if (refreshProposals) {
     return { seq: command.seq, status: 'applied', committed: false, result: { proposals: handle.listProposals() } };
@@ -864,7 +849,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
   }
   const op = resolveReplayOp(handle, state, command);
   const structure = op.method === 'applyEdits' ? findStructureEdit(op.args[0]) : undefined;
-  const layoutBatch = op.method === 'applyEdits' && hasLayoutEdit(op.args[0]);
+  const layoutBatch = !structure && op.method === 'applyEdits' && hasLayoutEdit(op.args[0]);
   const engineBatch = !!structure || layoutBatch ||
     op.method === 'applyEdits' && hasConditionalFormatOrNameEdit(op.args[0].steps);
   preflight(handle, state, op, engineBatch);

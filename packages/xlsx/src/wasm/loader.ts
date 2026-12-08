@@ -1534,31 +1534,28 @@ function wrapWorkbookDocument(
         validateCalculationOverride(request.calculation);
       }
       return mutatingWasmCall(() => {
-        const json = editRequestJson(request);
+        const result: XlsxEditResult = JSON.parse(doc.applyEditsJson(editRequestJson(request)));
         const steps = request.steps;
-        const formats = (sheet: number) => JSON.parse(doc.conditionalFormatsJson(sheet)) as ConditionalFormatInfo[];
-        const before = new Map<number, { sheet: number; ids: Set<string> }>();
-        if (Array.isArray(steps) && Array.prototype.some.call(steps, (step: XlsxEditRequest['steps'][number]) =>
-          step?.op === 'addConditionalFormat')) {
-          const { sheetIds }: SheetInfo = JSON.parse(doc.sheetInfoJson());
-          Array.prototype.forEach.call(steps, (step: XlsxEditRequest['steps'][number], index: number) => {
-            if (step?.op !== 'addConditionalFormat' || typeof step.target?.sheetId !== 'string') return;
-            const sheet = sheetIds.indexOf(step.target.sheetId);
-            if (sheet >= 0) before.set(index, { sheet, ids: new Set(formats(sheet).map(({ id }) => id)) });
-          });
-        }
-        const result = JSON.parse(doc.applyEditsJson(json)) as XlsxEditResult;
         if (result.ok && result.applied) {
           const step = steps?.[0];
           if (step?.op === 'addSheet') {
             const { sheetIds }: SheetInfo = JSON.parse(doc.sheetInfoJson());
             result.receipts[0].sheetId = sheetIds[step.index ?? sheetIds.length - 1];
           }
-          for (const receipt of result.receipts) {
-            const previous = before.get(receipt.stepIndex);
-            if (!receipt.changed || !previous) continue;
-            const added = formats(previous.sheet).find(({ id }) => !previous.ids.has(id));
-            if (added) receipt.ruleId = added.id;
+          const additions = result.receipts.filter(({ changed, stepIndex }) =>
+            changed && steps[stepIndex]?.op === 'addConditionalFormat');
+          if (additions.length > 0) {
+            const { sheetIds }: SheetInfo = JSON.parse(doc.sheetInfoJson());
+            for (const receipt of additions) {
+              const sheet = sheetIds.indexOf(receipt.target.sheetId);
+              if (sheet < 0) continue;
+              const rules: ConditionalFormatInfo[] = JSON.parse(doc.conditionalFormatsJson(sheet));
+              let added: ConditionalFormatInfo | undefined;
+              for (const rule of rules) {
+                if (!added || rule.priority > added.priority) added = rule;
+              }
+              if (added) receipt.ruleId = added.id;
+            }
           }
         }
         return result;

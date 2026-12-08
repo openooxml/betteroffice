@@ -4,7 +4,8 @@ import JSZip from 'jszip';
 import { SessionFailure } from '../../../../shared/office-session';
 import { isTransferResult } from '../../../../shared/office-session/protocol';
 import * as wasm from '../wasm/loader';
-import type { XlsxEditRefusal, XlsxEditResult, XlsxRangeTarget } from '../edits';
+import type { XlsxEditRefusal, XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeTarget } from '../edits';
+import { XlsxDocument } from '../wasm/engine';
 import type {
   WorkbookAck, WorkbookCommand, WorkbookCommandPayload, WorkbookFormatTokenResult, WorkbookToolbarPayload,
 } from './commandProtocol';
@@ -12,7 +13,7 @@ import type { WorkbookSession } from './client';
 import { classifyRefusal, createWorkbookCommandState, structuralRefusalCause, workbookAdmissionBudget } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
 import * as toolbarCommands from './commandToolbar';
-import { WORKBOOK_REPLAY_MUTATORS, type WorkbookReplayMethod } from './replay';
+import { validateWorkbookReplayEnvelope, WORKBOOK_REPLAY_MUTATORS, type WorkbookReplayMethod } from './replay';
 import { batchRequests, capturedWorkbookCommand, createTestWorkbookSession } from './testHelpers';
 
 let bytes: Uint8Array;
@@ -1070,6 +1071,140 @@ describe('workbook commands', () => {
     } finally { handle.dispose(); await session.dispose(); }
   });
 
+  test('oversized structure and name batches report the first sole-step violation', async () => {
+    const { handle, session } = await trackedSession();
+    const cell = { op: 'setCellInputs', target: selected, inputs: [['edited']] } satisfies XlsxEditStep;
+    const add = { op: 'addSheet' } satisfies XlsxEditStep;
+    const name = { op: 'deleteDefinedName', name: 'BatchRate' } satisfies XlsxEditStep;
+    try {
+      for (const [seq, steps, stepIndex, kind] of [
+        [1, Array<XlsxEditStep>(129).fill(add), 0, 'structure'],
+        [2, [...Array<XlsxEditStep>(128).fill(cell), add], 128, 'structure'],
+        [3, [...Array<XlsxEditStep>(128).fill(cell), name], 128, 'defined-name'],
+      ] as const) {
+        const request = { expectVersion: handle.version(), steps };
+        const preview = handle.validateEdits(request);
+        expect(preview).toMatchObject({ ok: false, failure: { code: 'invalid-step', stepIndex,
+          message: `a ${kind} edit must be the only step in its request` } });
+        expect(handle.applyEdits(request)).toEqual(preview as XlsxEditRefusal);
+        expect(await session.call.validateEdits(request)).toEqual(preview);
+        expect(await session.submit(command(session, seq, 'applyEdits', { args: [request] })))
+          .toMatchObject({ status: 'refused', reason: 'invalid-step', committed: false, result: preview });
+      }
+    } finally { await session.dispose(); }
+  });
+
+  test('oversized defined-name batches retain command admission refusal', async () => {
+    const { handle, session } = await trackedSession();
+    try {
+      const request: XlsxEditRequest = { expectVersion: handle.version(), steps: [
+        { op: 'deleteDefinedName', name: 'x'.repeat(17 * 1024 * 1024) },
+      ] };
+      const preview = handle.validateEdits(request);
+      expect(preview).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
+      expect(handle.applyEdits(request)).toEqual(preview as XlsxEditRefusal);
+      expect(await session.call.validateEdits(request)).toEqual(preview);
+      expect(await session.submit(command(session, 1, 'applyEdits', { args: [request] })))
+        .toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
+      await session.submit(command(session, 2, 'setReadOnly', { readOnly: true }));
+      const readOnly = await session.submit(command(session, 3, 'applyEdits', { args: [{ ...request, steps: [
+        { op: 'deleteDefinedName', name: 'BatchRate' },
+      ] }] }));
+      expect(readOnly).toMatchObject({ status: 'refused', reason: 'read-only', committed: false });
+      expect(readOnly.result).toBeUndefined();
+    } finally { await session.dispose(); }
+  });
+
+  test('noncanonical conditional formulas return matching collaborative refusals', async () => {
+    const session = await createTestWorkbookSession(plainBytes, undefined, { collaborative: true, clientId: 9303 });
+    const handle = wasm.openWorkbook(plainBytes, { collaborative: true, clientId: 9304 });
+    const step: XlsxEditStep = { op: 'addConditionalFormat', target: selected,
+      rule: { type: 'expression', formulas: [' =1'], format: {} } };
+    try {
+      const local = { expectVersion: handle.version(), steps: [step] };
+      const worker = { ...local, expectVersion: await session.call.version() };
+      const preview = handle.validateEdits(local);
+      expect(preview).toMatchObject({ ok: false, failure: { code: 'invalid-step', stepIndex: 0 } });
+      expect(handle.applyEdits(local)).toEqual(preview as XlsxEditRefusal);
+      const workerPreview = await session.call.validateEdits(worker);
+      expect(workerPreview).toMatchObject({ ok: false, failure: { code: 'invalid-step', stepIndex: 0 } });
+      expect(await session.submit(command(session, 1, 'applyEdits', { args: [worker] })))
+        .toMatchObject({ status: 'refused', reason: 'invalid-step', result: workerPreview });
+    } finally { handle.dispose(); await session.dispose(); }
+  });
+
+  test('conditional format receipts read rules only after a committed addition', async () => {
+    const { handle, session } = await trackedSession();
+    const reads = spyOn(XlsxDocument.prototype, 'conditionalFormatsJson');
+    const add: XlsxEditStep = { op: 'addConditionalFormat', target: selected,
+      rule: { type: 'expression', formulas: ['1'], format: {} } };
+    try {
+      const oversized = { expectVersion: handle.version(), steps: Array<XlsxEditStep>(129).fill(add) };
+      expect(handle.validateEdits(oversized)).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
+      expect(handle.applyEdits(oversized)).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
+      expect(await session.call.validateEdits(oversized)).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
+      expect(await session.submit(command(session, 1, 'applyEdits', { args: [oversized] })))
+        .toMatchObject({ status: 'refused', reason: 'limit-exceeded' });
+      expect(reads).not.toHaveBeenCalled();
+
+      const request = { expectVersion: handle.version(), steps: [add] };
+      expect(await session.call.validateEdits(request)).toMatchObject({ ok: true, wouldApply: true });
+      expect(reads).not.toHaveBeenCalled();
+      const committed = await session.submit(command(session, 2, 'applyEdits', { args: [request] }));
+      expect(committed).toMatchObject({ status: 'applied', result: { receipts: [{ ruleId: expect.any(String) }] } });
+      expect(reads.mock.calls).toEqual([[0]]);
+    } finally { reads.mockRestore(); await session.dispose(); }
+  });
+
+  test('unknown differential format fields are refused by edits and replay', async () => {
+    const { handle, session } = await trackedSession();
+    try {
+      const format = { bold: true, unknown: true };
+      const request: XlsxEditRequest = { expectVersion: handle.version(), steps: [{
+        op: 'addConditionalFormat', target: selected,
+        rule: { type: 'expression', formulas: ['1'], format },
+      }] };
+      const preview = handle.validateEdits(request);
+      expect(preview).toMatchObject({ ok: false, failure: { code: 'invalid-step', stepIndex: 0 } });
+      expect(handle.applyEdits(request)).toEqual(preview as XlsxEditRefusal);
+      expect(await session.call.validateEdits(request)).toEqual(preview);
+      expect(await session.call.applyEdits(request)).toEqual(preview as XlsxEditRefusal);
+      expect(await session.submit(command(session, 1, 'applyEdits', { args: [request] })))
+        .toMatchObject({ status: 'refused', reason: 'invalid-step', result: preview });
+      expect(() => validateWorkbookReplayEnvelope({ sequence: 1, calculation: { nowSerial: 0, randSeed: 0 },
+        op: { method: 'applyEdits', args: [request] } })).toThrow();
+    } finally { await session.dispose(); }
+  });
+
+  test('legacy defined names can be kept or deleted through either edit route', async () => {
+    const zip = await JSZip.loadAsync(plainBytes);
+    const path = 'xl/workbook.xml';
+    const xml = await zip.file(path)!.async('string');
+    zip.file(path, xml.replace('</workbook>', '<definedNames><definedName name="A1">7</definedName></definedNames></workbook>'));
+    const source = await zip.generateAsync({ type: 'uint8array' });
+    const handle = wasm.openWorkbook(source);
+    const session = await createTestWorkbookSession(source);
+    try {
+      const cases: [XlsxEditStep, boolean][] = [
+        [{ op: 'setDefinedName', name: 'A1', refersTo: '7' }, false],
+        [{ op: 'deleteDefinedName', name: 'A1' }, true],
+        [{ op: 'deleteDefinedName', name: 'A1' }, false],
+        [{ op: 'deleteDefinedName', name: '_xlnm.Print_Area' }, false],
+      ];
+      for (const [index, [step, changed]] of cases.entries()) {
+        const request = { expectVersion: handle.version(), steps: [step] };
+        const worker = { ...request, expectVersion: await session.call.version() };
+        const preview = { ok: true, wouldApply: changed, previews: [{ wouldChange: changed }] };
+        const result = { ok: true, applied: changed, receipts: [{ changed }] };
+        expect(handle.validateEdits(request)).toMatchObject(preview);
+        expect(handle.applyEdits(request)).toMatchObject(result);
+        expect(await session.call.validateEdits(worker)).toMatchObject(preview);
+        expect(await session.submit(command(session, index + 1, 'applyEdits', { args: [worker] })))
+          .toMatchObject({ status: changed ? 'applied' : 'noop', result });
+      }
+    } finally { handle.dispose(); await session.dispose(); }
+  });
+
   test('mixed structure batches respect worker calculation validation and read-only state', async () => {
     const { handle, session } = await trackedSession({ nowSerial: 0, randSeed: 0 });
     try {
@@ -1151,6 +1286,32 @@ describe('workbook commands', () => {
       handle.dispose();
       await session.dispose();
     }
+  });
+
+  test('direct worker and in-thread agent edits honor the protection override for conditional formats', async () => {
+    const handle = wasm.openWorkbook(protectedBytes);
+    const session = await createTestWorkbookSession(protectedBytes);
+    try {
+      for (const route of [session.call, handle]) {
+        const request = (step: XlsxEditStep, expectVersion: string): XlsxEditRequest => ({
+          expectVersion, source: 'agent', steps: [step],
+        });
+        const add = request({ op: 'addConditionalFormat', target: selected,
+          rule: { type: 'expression', formulas: ['1'], format: {} } }, await route.version());
+        expect(await route.validateEdits(add)).toMatchObject({ ok: false, failure: { code: 'locked-target' } });
+        const allowed = { ...add, protectedSheets: 'allow' };
+        expect(await route.validateEdits(allowed)).toMatchObject({ ok: true, wouldApply: true });
+        const added = await route.applyEdits(allowed);
+        const ruleId = added.ok ? added.receipts[0].ruleId : undefined;
+        if (!ruleId) throw new Error('Expected a committed rule ID');
+
+        const remove = request({ op: 'removeConditionalFormat', sheetId: selected.sheetId, ruleId }, await route.version());
+        expect(await route.validateEdits(remove)).toMatchObject({ ok: false, failure: { code: 'locked-target' } });
+        const allowedRemoval = { ...remove, protectedSheets: 'allow' };
+        expect(await route.validateEdits(allowedRemoval)).toMatchObject({ ok: true, wouldApply: true });
+        expect(await route.applyEdits(allowedRemoval)).toMatchObject({ ok: true, applied: true });
+      }
+    } finally { handle.dispose(); await session.dispose(); }
   });
 
   test('ordered catalogs reads and batches use acknowledged sheet ids', async () => {

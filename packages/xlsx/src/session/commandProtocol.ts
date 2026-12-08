@@ -210,11 +210,9 @@ export function hasConditionalFormatOrNameEdit(steps: unknown): boolean {
   return Array.isArray(steps) && Array.prototype.some.call(steps, isConditionalFormatOrNameEdit);
 }
 
-const MAX_EDIT_REQUEST_BYTES = 16 * 1024 * 1024;
-
 function batchValue(value: unknown): boolean {
   let remaining = 1_000_000;
-  let textRemaining = MAX_EDIT_REQUEST_BYTES;
+  let textRemaining = 16_777_216;
   const parents = new Set<unknown>();
   const steps = Array.isArray(value) && record(value[0]) ? value[0].steps : undefined;
   const visit = (field: unknown, depth: number, layoutStep = false): boolean => {
@@ -246,13 +244,7 @@ function batchValue(value: unknown): boolean {
     parents.delete(field);
     return valid;
   };
-  const valid = visit(value, 0);
-  if (textRemaining < 0 && hasConditionalFormatOrNameEdit(steps)) {
-    throw new WorkbookCommandRefusal('limit-exceeded', {
-      code: 'limit-exceeded', message: `a request carries at most ${MAX_EDIT_REQUEST_BYTES} bytes`,
-    });
-  }
-  return valid;
+  return visit(value, 0);
 }
 
 function point(value: unknown): boolean {
@@ -326,9 +318,8 @@ export function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFra
         if (command.kind === 'applyEdits' && !batchValue(payload.args)) throw new WorkbookCommandRefusal('invalid-command');
         validateWorkbookReplayEnvelope({ sequence: command.seq,
           calculation: payload.calculation ?? { nowSerial: 0, randSeed: 0 },
-          op: { method: command.kind, args: payload.args } });
+          op: { method: command.kind, args: payload.args } }, 'command');
       } catch (error) {
-        if (error instanceof WorkbookCommandRefusal && error.reason === 'limit-exceeded') throw error;
         if (command.kind !== 'applyEdits' && (!(error instanceof Error) || error.name !== 'WorkbookReplayValidationError')) throw error;
         valid = false;
       }

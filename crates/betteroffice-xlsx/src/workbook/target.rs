@@ -505,16 +505,7 @@ impl Workbook {
             SheetLock::NotWorksheet => return self.sheet_write_refusal(target.sheet),
             // A replace checks the cells it rewrites.
             _ if matches!(operation, EditOperation::ReplaceText { .. }) => return None,
-            SheetLock::Protected { .. }
-                if allow_protected
-                    && !matches!(
-                        operation,
-                        EditOperation::AddConditionalFormat { .. }
-                            | EditOperation::RemoveConditionalFormat { .. }
-                    ) =>
-            {
-                return None;
-            }
+            SheetLock::Protected { .. } if allow_protected => return None,
             SheetLock::Protected { format_cells } => format_cells,
         };
         match operation {
