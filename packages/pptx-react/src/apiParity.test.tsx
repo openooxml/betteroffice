@@ -196,14 +196,13 @@ test('the root exports the command admission error and no unavailable error', ()
 
 const fontPath = new URL('../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url);
 
-async function serveMetafileWasm() {
-  const asset = metafileWasmAssetUrl();
-  const bytes = new Uint8Array(await readFile(asset));
-  const fetch = globalThis.fetch;
-  return spyOn(globalThis, 'fetch').mockImplementation(((input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input instanceof Request ? input.url : input) !== asset.href) return fetch(input, init);
-    return Promise.resolve(new Response(bytes, { headers: { 'Content-Type': 'application/wasm' } }));
-  }) as typeof fetch);
+function stubMetafileWasmLoad() {
+  return spyOn(commandMetafileSvgModule, 'load').mockImplementation(async () => {
+    const module = await engine.metafileSvgBindings();
+    const bytes = new Uint8Array(await readFile(metafileWasmAssetUrl()));
+    await module.default({ module_or_path: bytes });
+    return module;
+  });
 }
 
 type EditorRoute = 'worker' | 'in-thread';
@@ -463,13 +462,13 @@ for (const route of ['worker', 'in-thread'] as const) {
         ? await asyncReadsFixture(await deck()) : await deck();
       const direct = openPresentation(file);
       try {
-        const converterAsset = member === 'metafileSvg' && route === 'worker' && engineKind !== 'native'
-          ? await serveMetafileWasm() : undefined;
+        const converterLoad = member === 'metafileSvg' && route === 'worker' && engineKind !== 'native'
+          ? stubMetafileWasmLoad() : undefined;
         try {
           const { api, view } = await openAsyncEditor(route, false, file);
           try { await check(await api.handleAsync(), direct, route); }
           finally { view.unmount(); }
-        } finally { converterAsset?.mockRestore(); }
+        } finally { converterLoad?.mockRestore(); }
       } finally { direct.dispose(); }
     }, 30_000);
   }
