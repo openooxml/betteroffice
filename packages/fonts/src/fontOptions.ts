@@ -74,7 +74,9 @@ let configured = runtimeDefaults;
  */
 export function configureFonts(options: FontOptions): void {
   if (!isObject(options)) invalid('options', options);
-  configured = resolveOptions(options, {}, true);
+  const resolved = resolveOptions(options, {}, true);
+  if (resolved.faces !== configured.faces) resolved.faces = resolved.faces.map(copyFace);
+  configured = resolved;
 }
 
 /** @internal */
@@ -99,6 +101,8 @@ export function normalizeFontOptions({ options = {}, aliases = {}, aliasNames, b
   aliasNames?: Partial<Record<keyof FontOptions, string>>;
   browser?: boolean;
 }): FontEnvironment {
+  if (!isPlainObject(options)) invalid('options', options);
+  if (!isPlainObject(aliases)) invalid('aliases', aliases);
   if (typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production') {
     for (const field of optionFields) {
       if (aliases[field] === undefined) continue;
@@ -109,7 +113,9 @@ export function normalizeFontOptions({ options = {}, aliases = {}, aliasNames, b
       console.warn(`${name} is deprecated; use ${field}${suffix}`);
     }
   }
-  return resolveOptions(options, aliases, browser);
+  const resolved = resolveOptions(options, aliases, browser);
+  if (resolved.faces === configured.faces) resolved.faces = resolved.faces.map(copyFace);
+  return resolved;
 }
 
 /**
@@ -120,10 +126,11 @@ export function toFontWorkerOptions({ source, loading, faces }: FontEnvironment)
   return {
     source: source.kind === 'provider' ? { kind: 'provider' } : copySource(source),
     loading,
-    faces: faces.map(({ data, ...face }) => {
-      if (data === undefined) return face;
-      const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-      return { ...face, data: new Uint8Array(bytes).buffer };
+    faces: faces.map(({ family, key, bold, italic, weight, style, src, data }) => {
+      const face: FontWorkerOptions['faces'][number] = { family, key, bold, italic, weight, style };
+      if (src !== undefined) face.src = src;
+      if (data !== undefined) face.data = copyBytes(data).buffer;
+      return face;
     }),
   };
 }
@@ -141,7 +148,7 @@ function resolveOptions(options: FontOptionsInput, aliases: FontOptionsInput, br
   }
   const loading = fontLoading === undefined ? configured.loading : fontLoading;
   if (loading !== 'on-demand' && loading !== 'preload') invalid('fontLoading', loading);
-  const faces = fonts === undefined ? configured.faces.map((face) => ({ ...face })) : normalizeFaces(fonts);
+  const faces = fonts === undefined ? configured.faces : normalizeFaces(fonts);
   if (source.kind === 'backstop') {
     const index = faces.findIndex((face) => face.src !== undefined);
     if (index !== -1) {
@@ -151,12 +158,25 @@ function resolveOptions(options: FontOptionsInput, aliases: FontOptionsInput, br
   return { source, loading, faces };
 }
 
-function copySource<T extends FontEnvironment['source']>(source: T): T {
-  return source.kind === 'bundled' ? { ...source, packs: [...source.packs] } : { ...source };
+function copySource(source: BuiltInSource): BuiltInSource;
+function copySource(source: FontEnvironment['source']): FontEnvironment['source'];
+function copySource(source: FontEnvironment['source']): FontEnvironment['source'] {
+  if (source.kind === 'provider') return { kind: 'provider', provider: source.provider };
+  if (source.kind !== 'bundled') return { kind: source.kind };
+  const { packs, profile, baseUrl } = source;
+  const copy: BundledSource = { kind: 'bundled', packs: [...packs], profile };
+  if (baseUrl !== undefined) copy.baseUrl = baseUrl;
+  return copy;
 }
 
 function isObject(value: unknown): value is Record<PropertyKey, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPlainObject(value: unknown): value is Record<PropertyKey, unknown> {
+  if (!isObject(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 function isProvider(value: unknown): value is FontProvider {
@@ -174,21 +194,29 @@ function invalid(field: string, value: unknown): never {
 }
 
 function urlString(value: unknown, field: string): string {
-  if (typeof value === 'string') return value;
-  if (value instanceof URL) return value.href;
+  const url = isObject(value) && Object.prototype.toString.call(value) === '[object URL]' ? value.href : value;
+  if (typeof url === 'string' && /[^\s\p{White_Space}]/u.test(url)) return url;
   return invalid(field, value);
 }
 
 function normalizeSource(value: unknown): FontEnvironment['source'] {
   if (value === 'google' || value === 'backstop') return { kind: value };
   if (value === 'bundled') return { kind: 'bundled', packs: [...allPacks], profile: 'full' };
-  if (isProvider(value)) return { kind: 'provider', provider: value };
-  if (!isObject(value)) return invalid('fontSource', value);
+  if (isProvider(value)) {
+    for (const method of ['resolveBaseLatin', 'resolveGlyphFallback', 'resolveLightVariant'] as const) {
+      const member = value[method];
+      if (member !== undefined && typeof member !== 'function') invalid(`fontSource.${method}`, member);
+    }
+    return { kind: 'provider', provider: value };
+  }
+  if (!isPlainObject(value)) return invalid('fontSource', value);
   const extraKey = Reflect.ownKeys(value).find((key) => key !== 'bundled');
   if (extraKey !== undefined) invalid(`fontSource.${String(extraKey)}`, value[extraKey]);
 
   const { bundled } = value;
-  if (!isObject(bundled)) return invalid('fontSource.bundled', bundled);
+  if (!isPlainObject(bundled)) return invalid('fontSource.bundled', bundled);
+  const extraBundledKey = Reflect.ownKeys(bundled).find((key) => key !== 'packs' && key !== 'profile' && key !== 'baseUrl');
+  if (extraBundledKey !== undefined) invalid(`fontSource.bundled.${String(extraBundledKey)}`, bundled[extraBundledKey]);
   const { packs, profile = 'full', baseUrl } = bundled;
   if (profile === 'lean') {
     throw new FontOptionsError('UnsupportedProfile', 'fontSource.bundled.profile "lean" is unsupported');
@@ -231,11 +259,39 @@ function faceKey(family: string, bold: boolean, italic: boolean): string {
   return `${name}|${bold}|${italic}`;
 }
 
+function isUint8Array(value: unknown): value is Uint8Array {
+  return Object.prototype.toString.call(value) === '[object Uint8Array]';
+}
+
+function isArrayBuffer(value: unknown): value is ArrayBuffer {
+  return Object.prototype.toString.call(value) === '[object ArrayBuffer]';
+}
+
+function isDetached(buffer: ArrayBufferLike): boolean {
+  if ('detached' in buffer) return buffer.detached === true;
+  if (buffer.byteLength !== 0) return false;
+  try {
+    new Uint8Array(buffer, 0, 0);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function copyBytes(data: ArrayBuffer | Uint8Array): Uint8Array<ArrayBuffer> {
+  const bytes = isUint8Array(data) ? data : new Uint8Array(data);
+  return new Uint8Array(bytes);
+}
+
+function copyFace({ data, ...face }: AppFontFace): AppFontFace {
+  return data === undefined ? face : { ...face, data: copyBytes(data) };
+}
+
 function normalizeFace(value: unknown, field: string): AppFontFace {
   if (!isObject(value)) return invalid(field, value);
   const { family: rawFamily, weight: rawWeight, style = 'normal', src, data } = value;
   if (typeof rawFamily !== 'string') return invalid(`${field}.family`, rawFamily);
-  const family = rawFamily.replace(/^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu, '');
+  const family = rawFamily.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
   if (family === '') invalid(`${field}.family`, rawFamily);
 
   const weight = rawWeight === undefined || rawWeight === 'normal' ? 400 : rawWeight === 'bold' ? 700 : rawWeight;
@@ -251,6 +307,8 @@ function normalizeFace(value: unknown, field: string): AppFontFace {
     throw new FontOptionsError('InvalidFontOptions', `${field} must have exactly one of src and data`);
   }
   if (src !== undefined) return { ...face, src: urlString(src, `${field}.src`) };
-  if (data instanceof ArrayBuffer || data instanceof Uint8Array) return { ...face, data };
-  return invalid(`${field}.data`, data);
+  const isView = isUint8Array(data);
+  if (!isView && !isArrayBuffer(data)) return invalid(`${field}.data`, data);
+  if (isDetached(isView ? data.buffer : data)) invalid(`${field}.data`, data);
+  return { ...face, data };
 }
