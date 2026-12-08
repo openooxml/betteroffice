@@ -6,11 +6,12 @@ use pdf_writer::{Date, Dict, Filter, Finish, Name, Pdf, Rect, Ref, TextStr};
 
 use crate::font::FontSet;
 use crate::hash::DocumentId;
-use crate::page::{Document, FontId, ImageId, Metadata};
+use crate::page::{Document, FontId, ImageId, LinkTarget, Metadata, Point, Rect as ModelRect};
 
 use super::content::{self, Resource, Stream};
 use super::gradient::{GradientRef, GradientSet, Pattern};
 use super::image::{self, ImageRef, ImageSet};
+use super::navigation::{LinkGeometry, Navigation, NavigationWriter};
 use super::{
     MemoryBudget, PdfError, PdfOutput, Warning, WarningKind, WriteOptions, canonical_number,
 };
@@ -53,13 +54,14 @@ pub(super) fn serialize(
     let mut font_resources = Vec::new();
     let mut digest = DocumentId::new();
     let mut warnings = Vec::new();
-    if ignores_document_features(doc) {
-        warnings.push(unsupported(None));
-    }
-    pdf.catalog(catalog).pages(tree);
+    let mut navigation = Navigation::default();
     check_output(pdf.as_bytes().len())?;
 
     for (index, page) in doc.pages.iter().enumerate() {
+        let page_id = reserve_ids(&mut next, 2)?;
+        let id = Ref::new(page_id);
+        let stream_id = Ref::new(page_id + 1);
+        let first_link = navigation.link_count();
         let mut resources = ResourceWriter {
             pdf: &mut pdf,
             next: &mut next,
@@ -68,6 +70,9 @@ pub(super) fn serialize(
             digest: &mut digest,
             images: &mut images,
             gradients: &mut gradients,
+            navigation: &mut navigation,
+            page: id,
+            page_index: index as u32,
         };
         let content = content::render(page, &mut fonts, &budget, &mut resources)?;
         let uncompressed_size = content.stream.text.len() as u64
@@ -79,14 +84,7 @@ pub(super) fn serialize(
                     Resource::Alpha { .. } => 0,
                 })
                 .sum::<u64>();
-        let id = Ref::new(next);
-        let stream_id = Ref::new(next.checked_add(1).ok_or_else(too_many_objects)?);
-        let first_resource = next.checked_add(2).ok_or_else(too_many_objects)?;
-        let resource_count =
-            i32::try_from(content.resources.len()).map_err(|_| too_many_objects())?;
-        next = first_resource
-            .checked_add(resource_count)
-            .ok_or_else(too_many_objects)?;
+        let first_resource = reserve_ids(&mut next, content.resources.len())?;
         kids.push(id);
         if content.unsupported {
             warnings.push(unsupported(Some(index as u32)));
@@ -100,8 +98,17 @@ pub(super) fn serialize(
 
         let [width, height] = [page.width, page.height].map(canonical_number);
         let bounds = Rect::new(0.0, 0.0, width, height);
+        if first_link != navigation.link_count() {
+            budget.check((navigation.link_count() - first_link) as u64 * 24 + 32)?;
+        }
         let mut writer = pdf.page(id);
         writer.parent(tree).media_box(bounds).contents(stream_id);
+        if first_link != navigation.link_count() {
+            writer
+                .insert(Name(b"Annots"))
+                .array()
+                .items(navigation.annotations(first_link));
+        }
         if !content.resources.is_empty()
             || !content.stream.images.is_empty()
             || !content.stream.resources.masks.is_empty()
@@ -209,6 +216,18 @@ pub(super) fn serialize(
         check_output(pdf.as_bytes().len())?;
         digest.update(&pdf.as_bytes()[start..]);
     }
+    warnings.extend(navigation.write(
+        &mut NavigationWriter {
+            pdf: &mut pdf,
+            next: &mut next,
+            budget: &budget,
+            check_output: &mut check_output,
+            digest: &mut digest,
+        },
+        doc,
+        catalog,
+        tree,
+    )?);
     let id = digest.finish();
     pdf.set_file_id((id.to_vec(), id.to_vec()));
     budget.check(next as u64 * XREF_ENTRY_BYTES)?;
@@ -225,9 +244,12 @@ pub(super) struct ResourceWriter<'a, 'doc> {
     digest: &'a mut DocumentId,
     images: &'a mut ImageSet<'doc>,
     gradients: &'a mut GradientSet,
+    navigation: &'a mut Navigation<'doc>,
+    page: Ref,
+    page_index: u32,
 }
 
-impl ResourceWriter<'_, '_> {
+impl<'doc> ResourceWriter<'_, 'doc> {
     pub(super) fn image(&mut self, id: ImageId) -> Result<Option<ImageRef>, PdfError> {
         let start = self.pdf.as_bytes().len();
         let image = self.images.get(id, |source| {
@@ -249,6 +271,38 @@ impl ResourceWriter<'_, '_> {
         Ok(gradient)
     }
 
+    pub(super) fn links(
+        &mut self,
+        rects: &[ModelRect],
+        target: &'doc LinkTarget,
+        matrix: [f64; 6],
+    ) -> Result<(), PdfError> {
+        for &rect in rects {
+            if let Some(geometry) = LinkGeometry::new(rect, matrix)? {
+                let id = Ref::new(reserve_ids(self.next, 1)?);
+                self.navigation
+                    .link(id, self.page_index, geometry, target, self.budget)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn destination(
+        &mut self,
+        name: &'doc str,
+        point: Point,
+        matrix: [f64; 6],
+    ) -> Result<(), PdfError> {
+        self.navigation.destination(
+            name,
+            point,
+            matrix,
+            self.page,
+            self.page_index,
+            self.budget,
+        )
+    }
+
     fn finish(&mut self, start: usize) -> Result<(), PdfError> {
         let bytes = self.pdf.as_bytes();
         if let Some(added) = bytes.get(start..).filter(|bytes| !bytes.is_empty()) {
@@ -263,12 +317,11 @@ pub(super) fn too_many_objects() -> PdfError {
     PdfError::InvalidDocument("too many PDF objects".into())
 }
 
-fn ignores_document_features(doc: &Document) -> bool {
-    !doc.outline.is_empty()
-        || doc.lang.as_ref().is_some_and(|lang| !lang.is_empty())
-        || doc.pages.iter().any(|page| {
-            page.label.as_ref().is_some_and(|label| !label.is_empty()) || !page.artifacts.is_empty()
-        })
+pub(super) fn reserve_ids(next: &mut i32, count: usize) -> Result<i32, PdfError> {
+    let count = i32::try_from(count).map_err(|_| too_many_objects())?;
+    let first = *next;
+    *next = first.checked_add(count).ok_or_else(too_many_objects)?;
+    Ok(first)
 }
 
 fn unsupported(page: Option<u32>) -> Warning {

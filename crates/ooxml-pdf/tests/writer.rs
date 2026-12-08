@@ -370,25 +370,6 @@ fn writes_even_odd_clip_and_stroke_attributes() {
 }
 
 #[test]
-fn unsupported_ops_and_document_features_warn_once_per_scope() {
-    let dest = Op::Dest {
-        name: "example".into(),
-        point: Point { x: 4.0, y: 20.0 },
-    };
-    let mut doc = document(vec![dest.clone(), dest]);
-    doc.lang = Some("en".into());
-    doc.pages[0].label = Some("A".into());
-    let output = write(&doc, &WriteOptions::default()).unwrap();
-    assert_eq!(output.warnings.len(), 2);
-    for page in [Some(0), None] {
-        assert!(output.warnings.contains(&Warning {
-            page,
-            kind: WarningKind::OpUnsupported
-        }));
-    }
-}
-
-#[test]
 fn rejects_nonfinite_coordinates_and_out_of_range_images() {
     let nan = Op::Dest {
         name: "nan".into(),

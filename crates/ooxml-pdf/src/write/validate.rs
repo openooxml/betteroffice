@@ -1,6 +1,9 @@
 use pdf_writer::Date;
 
-use crate::page::{Document, GlyphRun, Op, Paint, Path, PathSeg, Point, Rect, Stroke, TextMode};
+use crate::page::{
+    Artifact, Document, GlyphRun, LinkTarget, Op, Page, Paint, Path, PathSeg, Point, Rect, Stroke,
+    TextMode,
+};
 
 use super::PdfError;
 
@@ -9,6 +12,14 @@ const MAX_STATE_DEPTH: usize = 1024;
 
 /// Validates the entire model, including skipped content, before writing.
 pub(super) fn document(doc: &Document) -> Result<Option<Date>, PdfError> {
+    if let Some(lang) = &doc.lang
+        && (!(1..=35).contains(&lang.len())
+            || !lang
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    {
+        return Err(PdfError::InvalidDocument("invalid language tag".into()));
+    }
     for font in &doc.fonts {
         finite(font.coords.iter().map(|&(_, coordinate)| coordinate))?;
     }
@@ -21,6 +32,7 @@ pub(super) fn document(doc: &Document) -> Result<Option<Date>, PdfError> {
                 "page dimensions must be in (0, 14400] points".into(),
             ));
         }
+        validate_artifacts(page)?;
         ops(&page.ops, doc, 0, 0)?;
     }
     doc.metadata
@@ -31,6 +43,36 @@ pub(super) fn document(doc: &Document) -> Result<Option<Date>, PdfError> {
                 .ok_or_else(|| PdfError::InvalidDocument("invalid ISO 8601 creation date".into()))
         })
         .transpose()
+}
+
+pub(super) fn ordered_artifacts(page: &Page) -> Vec<&Artifact> {
+    let mut artifacts: Vec<_> = page.artifacts.iter().collect();
+    artifacts.sort_unstable_by_key(|artifact| artifact.ops.start);
+    artifacts
+}
+
+fn validate_artifacts(page: &Page) -> Result<(), PdfError> {
+    if page
+        .artifacts
+        .iter()
+        .any(|artifact| artifact.ops.start > artifact.ops.end || artifact.ops.end > page.ops.len())
+    {
+        return Err(PdfError::InvalidDocument(
+            "artifact operation range is out of bounds".into(),
+        ));
+    }
+    let mut end = 0;
+    for artifact in ordered_artifacts(page) {
+        if !artifact.ops.is_empty() {
+            if artifact.ops.start < end {
+                return Err(PdfError::InvalidDocument(
+                    "artifact operation ranges overlap".into(),
+                ));
+            }
+            end = artifact.ops.end;
+        }
+    }
+    Ok(())
 }
 
 fn ops(
@@ -111,7 +153,16 @@ fn ops(
                     inherited_state_depth + depth,
                 )?;
             }
-            Op::Link { rects, .. } => {
+            Op::Link { rects, target } => {
+                if let LinkTarget::Uri(uri) = target
+                    && !uri.split_once(':').is_some_and(|(scheme, _)| {
+                        ["http", "https", "mailto"]
+                            .iter()
+                            .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+                    })
+                {
+                    return Err(PdfError::InvalidDocument("unsupported link URI scheme".into()));
+                }
                 for &rect in rects {
                     validate_rect(rect)?;
                 }

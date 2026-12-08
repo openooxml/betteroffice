@@ -8,8 +8,8 @@ use std::path::Path as FilePath;
 
 use ooxml_pdf::{
     Affine, Cluster, Color, Document, FillRule, Font, FontId, Glyph, GlyphRun, GradientStop,
-    ImageData, ImageId, ImageSource, LinearGradient, Op, Page, Paint, Path, PathSeg, Point,
-    RadialGradient, Rect, TextMode, WriteOptions, write,
+    ImageData, ImageId, ImageSource, LinearGradient, LinkTarget, Op, OutlineItem, Page, Paint, Path,
+    PathSeg, Point, RadialGradient, Rect, TextMode, WriteOptions, write,
 };
 use tiny_skia::{PathBuilder, Pixmap, PixmapPaint, Shader, SpreadMode, Transform};
 
@@ -148,6 +148,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     spaced_line_fixture(directory)?;
     wrapped_line_fixture(directory)?;
     gradient_fixtures(directory)?;
+    navigation_fixture(directory)?;
     Ok(())
 }
 
@@ -557,15 +558,111 @@ fn painted_text_run(
 
 fn fixture_document(ops: Vec<Op>) -> Document {
     Document {
-        pages: vec![Page {
-            width: 128.0,
-            height: 96.0,
-            label: None,
-            ops,
-            artifacts: Vec::new(),
-        }],
+        pages: vec![fixture_page(ops)],
         ..Document::default()
     }
+}
+
+fn fixture_page(ops: Vec<Op>) -> Page {
+    Page {
+        width: 128.0,
+        height: 96.0,
+        label: None,
+        ops,
+        artifacts: Vec::new(),
+    }
+}
+
+fn navigation_fixture(directory: &FilePath) -> Result<(), Box<dyn Error>> {
+    let rect = Rect {
+        x: 10.0,
+        y: 12.0,
+        width: 48.0,
+        height: 10.0,
+    };
+    let intro = Page {
+        label: Some("Intro".into()),
+        ..fixture_page(vec![
+            Op::Dest {
+                name: "intro".into(),
+                point: Point { x: 0.0, y: 0.0 },
+            },
+            Op::Link {
+                rects: vec![rect, Rect { y: 26.0, ..rect }],
+                target: LinkTarget::Uri("https://example.test/".into()),
+            },
+            Op::Link {
+                rects: vec![Rect { y: 40.0, ..rect }],
+                target: LinkTarget::Dest("appendix".into()),
+            },
+        ])
+    };
+    let appendix = Page {
+        label: Some("付録".into()),
+        ..fixture_page(vec![
+            Op::Dest {
+                name: "appendix".into(),
+                point: Point { x: 0.0, y: 0.0 },
+            },
+            Op::Link {
+                rects: vec![rect],
+                target: LinkTarget::Uri("mailto:reader@example.test".into()),
+            },
+        ])
+    };
+    let doc = Document {
+        pages: vec![
+            intro,
+            Page {
+                label: Some("Intro".into()),
+                ..fixture_page(Vec::new())
+            },
+            fixture_page(Vec::new()),
+            fixture_page(Vec::new()),
+            appendix,
+        ],
+        outline: vec![
+            OutlineItem {
+                title: "Introduction".into(),
+                dest: "intro".into(),
+                children: vec![OutlineItem {
+                    title: "Contents".into(),
+                    dest: "intro".into(),
+                    children: Vec::new(),
+                }],
+            },
+            OutlineItem {
+                title: "付録".into(),
+                dest: "appendix".into(),
+                children: Vec::new(),
+            },
+        ],
+        ..Document::default()
+    };
+    write_fixture_files(
+        directory,
+        "navigation",
+        &doc,
+        r#"{
+  "pages": [[], [], [], [], []],
+  "links": [["https://example.test/", "https://example.test/", null], [], [], [], ["mailto:reader@example.test"]],
+  "outline": ["Introduction", "Contents", "付録"],
+  "page_labels": ["Intro", "Intro", "3", "4", "付録"]
+}
+"#,
+    )
+}
+
+fn write_fixture_files(
+    directory: &FilePath,
+    name: &str,
+    doc: &Document,
+    json: &str,
+) -> Result<(), Box<dyn Error>> {
+    let output = write(doc, &WriteOptions::default())?;
+    fs::write(directory.join(format!("{name}.pdf")), output.bytes)?;
+    fs::write(directory.join(format!("{name}.json")), json)?;
+    Ok(())
 }
 
 fn write_fixture(
@@ -575,7 +672,6 @@ fn write_fixture(
     probes: &[Probe],
     expectation: TextExpectation<'_>,
 ) -> Result<(), Box<dyn Error>> {
-    let output = write(doc, &WriteOptions::default())?;
     let mut json = String::from("{\"pages\": [[\n");
     for (index, &(x, y, [r, g, b])) in probes.iter().enumerate() {
         if index > 0 {
@@ -599,9 +695,7 @@ fn write_fixture(
         write!(json, ", \"native\": {native:?}, \"floor\": {floor}")?;
     }
     json.push_str("}\n");
-    fs::write(directory.join(format!("{name}.pdf")), output.bytes)?;
-    fs::write(directory.join(format!("{name}.json")), json)?;
-    Ok(())
+    write_fixture_files(directory, name, doc, &json)
 }
 
 fn write_native(page: &Page, path: &FilePath) -> Result<(), Box<dyn Error>> {
