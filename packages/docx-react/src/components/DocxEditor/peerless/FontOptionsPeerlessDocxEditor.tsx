@@ -7,6 +7,22 @@ import { PeerlessDocxEditor } from './PeerlessDocxEditor';
 
 type MeasurementProvider = DocxEditorProps['measurementFontProvider'];
 
+const baseLatinLoaders = (['Regular', 'Bold', 'Italic', 'BoldItalic'] as const).map(style => async () => {
+  const { baseLatinFaces } = await import('./baseLatinFaces.generated');
+  return new Uint8Array(baseLatinFaces[style]).buffer;
+});
+
+const baseLatinLoader = (bold: boolean, italic: boolean) => baseLatinLoaders[Number(bold) + 2 * Number(italic)]!;
+
+const backstopProvider = Object.freeze<NonNullable<MeasurementProvider>>({
+  resolve: () => undefined,
+  resolveFamily: () => undefined,
+  resolveScriptFallback: () => undefined,
+  resolveGlyphFallback: () => undefined,
+  resolveLastResort: (_family, bold, italic) => baseLatinLoader(bold, italic),
+  resolveBaseLatin: baseLatinLoader,
+});
+
 function rawFontProps({ fontSource, fontLoading, fonts }: DocxEditorProps) {
   return { fontSource, fontLoading, fonts: fonts as readonly FontDefinition[] | undefined };
 }
@@ -55,6 +71,7 @@ function snapshotFonts(props: DocxEditorProps) {
     browser: true,
   });
   const { source } = environment;
+  const backstop = source.kind === 'backstop' || source.kind === 'google';
   const workerOptions = toFontWorkerOptions(environment);
   const faces: FontDefinition[] = workerOptions.faces.map(({ family, weight, style, src, data }) =>
     data === undefined ? { family, weight, style, src: src! } : { family, weight, style, data });
@@ -64,8 +81,10 @@ function snapshotFonts(props: DocxEditorProps) {
     propsKey: fontPropsKey(options),
     fontLoading: workerOptions.loading,
     fonts,
-    provider: fontSource !== undefined && source.kind === 'provider' ? aliasSource(source.provider) : hostedFontProvider(undefined, fonts),
-    liveProvider: fontSource === undefined,
+    provider: backstop ? backstopProvider : fontSource !== undefined && source.kind === 'provider'
+      ? aliasSource(source.provider) : hostedFontProvider(undefined, fonts),
+    backstop,
+    liveProvider: !backstop && fontSource === undefined,
     unsupported: source.kind === 'google'
       ? new FontOptionsError('UnsupportedSource', 'DocxEditor does not load Google fonts yet') : undefined,
   };
@@ -97,7 +116,11 @@ const FontOptionsPeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>
   const overrides = useMemo(() => {
     if (invalid) return invalidOverrides;
     if (!snapshot) return emptyOverrides;
-    return { fonts: snapshot.fonts, measurementFontProvider: liveProvider ?? snapshot.provider };
+    return {
+      fonts: snapshot.fonts,
+      measurementFontProvider: liveProvider ?? snapshot.provider,
+      ...(snapshot.backstop && { preloadFontScripts: undefined }),
+    };
   }, [invalid, snapshot, liveProvider]);
   useLayoutEffect(() => { committed.current = opened; }, [opened]);
 

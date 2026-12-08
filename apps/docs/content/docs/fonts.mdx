@@ -38,8 +38,10 @@ void loadFonts(faces.map(({ family }) => family));
 For the bundled source, `packs`, `profile`, and `baseUrl` are optional. `packs` selects from
 the `FontPack` values `'latin'`, `'intl'`, and `'cjk'`. The default profile is `'full'`.
 `configureFonts` rejects `'lean'` because that profile is not yet supported.
-`'backstop'` provides no external faces and makes no font requests. Use `data` for any
-app-supplied faces with `'backstop'`.
+
+`'backstop'` provides no external faces. In the document editor, backstop makes no request to any font,
+stylesheet or decoder URL; its faces ship inside the editor's own code. Use `data` for app-supplied faces
+with `'backstop'`. The document and presentation editors do not load Google faces yet and report `UnsupportedSource`.
 
 A `FontDefinition` requires a `family` and exactly one of `src` (a string or `URL`) or
 `data` (an `ArrayBuffer` or `Uint8Array`). Optional `weight` accepts `'normal'`, `'bold'`, or
