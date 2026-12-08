@@ -1437,6 +1437,23 @@ fn unmapped_emoji_is_omitted_from_agreement_text() {
 
 #[cfg(feature = "raster")]
 #[test]
+fn notdef_segment_with_source_span_keeps_agreement_text() {
+    let mut notdef = glyph("a", 0);
+    notdef["glyphs"][0]["id"] = json!(0);
+    let mut resources = Resources::new(None, None, None);
+    resources.collect_agreement = true;
+    paint_display(&display_page(vec![notdef]), &mut resources).unwrap();
+    assert_eq!(
+        resources.agreement[0]
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<String>(),
+        "a"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
 fn unmapped_only_run_records_no_ink_box() {
     let mut emoji = glyph("\u{1f600}", 0);
     emoji["glyphs"][0]["cluster"] = json!(99);
@@ -1449,7 +1466,7 @@ fn unmapped_only_run_records_no_ink_box() {
 
 #[cfg(feature = "raster")]
 #[test]
-fn soft_hyphen_is_dropped_mid_line_and_kept_as_hyphen_at_a_break() {
+fn soft_hyphen_is_always_dropped() {
     let run = |advance| {
         let mut primitive = glyph("a\u{ad}", 0);
         primitive["glyphs"].as_array_mut().unwrap().push(
@@ -1457,16 +1474,29 @@ fn soft_hyphen_is_dropped_mid_line_and_kept_as_hyphen_at_a_break() {
         );
         primitive
     };
-    for (advance, expected) in [(0, "a"), (3, "a-")] {
+    for advance in [0, 3] {
         let mut resources = Resources::new(None, None, None);
         let output = paint_display(&display_page(vec![run(advance)]), &mut resources).unwrap();
         assert_eq!(
             runs(&output.ops)
                 .map(|run| run.text.as_str())
                 .collect::<String>(),
-            expected
+            "a"
         );
     }
+    let mut resources = Resources::new(None, None, None);
+    let output =
+        paint_display(&display_page(vec![glyph("a\u{ad}", 0)]), &mut resources).unwrap();
+    let placed: Vec<_> = runs(&output.ops).collect();
+    assert_eq!(placed.len(), 1);
+    assert_eq!(placed[0].text, "a");
+    assert_eq!(
+        placed[0].clusters,
+        [ooxml_pdf::Cluster {
+            glyphs: 0..1,
+            text: 0..1,
+        }]
+    );
 }
 
 #[cfg(feature = "raster")]

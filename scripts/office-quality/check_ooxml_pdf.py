@@ -23,7 +23,7 @@ def _characters(text):
 
 def _scale_ink_box(box, scale):
     x0, y0, x1, y1, min_dark = box
-    return x0 * scale, y0 * scale, x1 * scale, y1 * scale, min_dark
+    return x0 * scale, y0 * scale, x1 * scale, y1 * scale, min_dark * scale * scale
 
 
 def check_words(expected, actual, max_added_spaces, max_joined_words=0):
@@ -130,6 +130,8 @@ def check(pdf_path):
                             raise ValueError(f"page {index + 1} text: expected {expected!r}, got {actual_text!r}")
                 bitmap = page.render(scale=1, force_bitmap_format=FPDFBitmap_BGR)
                 with closing(bitmap):
+                    page_width = bitmap.width
+                    page_height = bitmap.height
                     for x, y, expected in probes:
                         if not (0 <= x < bitmap.width and 0 <= y < bitmap.height):
                             raise ValueError(f"page {index + 1} probe ({x}, {y}) is outside the bitmap")
@@ -138,23 +140,27 @@ def check(pdf_path):
                         if any(abs(a - b) > 6 for a, b in zip(actual, expected, strict=True)):
                             raise ValueError(f"page {index + 1} at ({x}, {y}): expected {expected}, got {actual}")
                         checked += 1
-                ink_bitmap = page.render(scale=4, force_bitmap_format=FPDFBitmap_BGR)
-                with closing(ink_bitmap):
-                    for ink_box in expected_ink[index]:
-                        x0, y0, x1, y1, min_dark = _scale_ink_box(ink_box, 4)
-                        box = tuple(ink_box[:4])
-                        if not (0 <= x0 < x1 <= ink_bitmap.width and 0 <= y0 < y1 <= ink_bitmap.height):
-                            raise ValueError(f"page {index + 1} ink box {box} is outside the bitmap or empty")
-                        if type(min_dark) not in (int, float) or not (1 <= min_dark < float("inf")):
-                            raise ValueError(f"page {index + 1} ink box {box}: min_dark must be at least 1 and finite")
-                        dark = 0
-                        for y in range(y0, y1):
-                            for x in range(x0, x1):
-                                offset = y * ink_bitmap.stride + x * 3
-                                dark += max(ink_bitmap.buffer[offset:offset + 3]) < 128
-                        if dark < min_dark:
-                            raise ValueError(f"page {index + 1} ink box {box}: expected at least {min_dark} dark pixels, got {dark}")
-                        checked += 1
+                if expected_ink[index]:
+                    ink_bitmap = page.render(scale=4, force_bitmap_format=FPDFBitmap_BGR)
+                    with closing(ink_bitmap):
+                        for ink_box in expected_ink[index]:
+                            box = tuple(ink_box[:4])
+                            raw_x0, raw_y0, raw_x1, raw_y1, raw_min_dark = ink_box
+                            if not (0 <= raw_x0 < raw_x1 <= page_width and 0 <= raw_y0 < raw_y1 <= page_height):
+                                raise ValueError(f"page {index + 1} ink box {box} is outside the bitmap or empty")
+                            if type(raw_min_dark) not in (int, float) or not (1 <= raw_min_dark < float("inf")):
+                                raise ValueError(f"page {index + 1} ink box {box}: min_dark must be at least 1 and finite")
+                            x0, y0, x1, y1, min_dark = _scale_ink_box(ink_box, 4)
+                            x1 = min(x1, ink_bitmap.width)
+                            y1 = min(y1, ink_bitmap.height)
+                            dark = 0
+                            for y in range(y0, y1):
+                                for x in range(x0, x1):
+                                    offset = y * ink_bitmap.stride + x * 3
+                                    dark += max(ink_bitmap.buffer[offset:offset + 3]) < 128
+                            if dark < min_dark:
+                                raise ValueError(f"page {index + 1} ink box {box}: expected at least {min_dark} dark pixels, got {dark}")
+                            checked += 1
     if text_whitespace == "words" and expected_text is not None:
         print(f"{pdf_path.name} added_spaces={total_added} joined={total_joined}")
         for example in added_examples:

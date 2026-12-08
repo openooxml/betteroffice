@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from contextlib import closing
+from unittest import mock
 from pathlib import Path
 
 import pypdfium2 as pdfium
@@ -50,8 +51,42 @@ class CheckOoxmlPdfTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'text_whitespace'):
                         check(path)
 
-    def test_ink_box_scales_coordinates_but_not_min_dark(self):
-        self.assertEqual(_scale_ink_box((188, 108, 194, 127, 1), 4), (752, 432, 776, 508, 1))
+    def test_ink_box_scales_coordinates_and_min_dark_by_scale_squared(self):
+        self.assertEqual(_scale_ink_box((188, 108, 194, 127, 1), 4), (752, 432, 776, 508, 16))
+
+    def test_ink_box_at_fractional_page_right_edge_is_clamped(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'blank.pdf'
+            with closing(pdfium.PdfDocument.new()) as document:
+                document.new_page(12.75, 12).close()
+                document.save(str(path))
+            path.with_suffix('.json').write_text(
+                json.dumps({'pages': [[]], 'ink': [[[0, 0, 13, 12, 1]]]}),
+                encoding='utf-8',
+            )
+            with self.assertRaisesRegex(ValueError, 'expected at least 16 dark pixels'):
+                check(path)
+
+    def test_no_4x_render_for_page_without_ink_boxes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'blank.pdf'
+            with closing(pdfium.PdfDocument.new()) as document:
+                document.new_page(12, 12).close()
+                document.save(str(path))
+            path.with_suffix('.json').write_text(
+                json.dumps({'pages': [[]]}),
+                encoding='utf-8',
+            )
+            original_render = pdfium.PdfPage.render
+            scales = []
+
+            def counting_render(page, *args, **kwargs):
+                scales.append(kwargs.get('scale', 1))
+                return original_render(page, *args, **kwargs)
+
+            with mock.patch.object(pdfium.PdfPage, 'render', counting_render):
+                self.assertEqual(check(path), (1, 0))
+            self.assertEqual(scales, [1])
 
     def test_words_joined_bounded(self):
         self.assertEqual(check_words('a b', 'ab', 0, 1), (0, 1, []))

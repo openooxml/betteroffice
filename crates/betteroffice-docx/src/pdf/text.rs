@@ -333,13 +333,6 @@ impl Painter<'_, '_> {
                 .advance_scale(segment.font)
                 .map_err(|error| Error::Font(error.to_string()))?;
             let font = self.embed_font(segment.font)?;
-            let displayed_soft_hyphens: Vec<Range<usize>> = segment
-                .glyphs
-                .iter()
-                .filter(|glyph| glyph.advance != 0.0)
-                .filter_map(|glyph| glyph.source.clone())
-                .filter(|source| text.get(source.clone()) == Some("\u{ad}"))
-                .collect();
             let mut glyphs = Vec::with_capacity(segment.glyphs.len());
             let mut clusters: Vec<Cluster> = Vec::new();
             for glyph in segment.glyphs {
@@ -429,14 +422,9 @@ impl Painter<'_, '_> {
                 }
             };
             if run_text.contains('\u{ad}') {
-                (clusters, run_text) = drop_soft_hyphens(
-                    clusters,
-                    run_text,
-                    source_start,
-                    &displayed_soft_hyphens,
-                );
+                (clusters, run_text) = drop_soft_hyphens(clusters, run_text);
             }
-            if source_start != usize::MAX && !glyphs.iter().all(|glyph| glyph.id == 0) {
+            if source_start != usize::MAX {
                 expected_pieces.push((source_start, run_text.clone()));
             }
             written.push_str(&run_text);
@@ -500,24 +488,14 @@ impl Painter<'_, '_> {
     }
 }
 
-fn drop_soft_hyphens(
-    clusters: Vec<Cluster>,
-    run_text: String,
-    source_start: usize,
-    displayed: &[Range<usize>],
-) -> (Vec<Cluster>, String) {
+fn drop_soft_hyphens(clusters: Vec<Cluster>, run_text: String) -> (Vec<Cluster>, String) {
     let mut offsets = vec![0; run_text.len() + 1];
     let mut text = String::new();
     for (start, character) in run_text.char_indices() {
         let end = start + character.len_utf8();
         let new_start = text.len();
         offsets[start] = new_start;
-        if character == '\u{ad}' {
-            let absolute = source_start + start..source_start + end;
-            if displayed.contains(&absolute) {
-                text.push('-');
-            }
-        } else {
+        if character != '\u{ad}' {
             text.push(character);
         }
         for offset in offsets.iter_mut().take(end).skip(start + 1) {
