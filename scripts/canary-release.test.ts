@@ -166,6 +166,7 @@ describe('canary native dispatcher', () => {
   const runTitle = (binding: string, parentRef = parent) =>
     `Publish native canary @betteroffice/${binding}-native @ ${sha} (release ${parentRef}, ${version})`;
   const run = (id: number, display_title: string, login = 'github-actions[bot]') => ({ id, display_title, actor: { login } });
+  const visibility = (id: number) => `api repos/${repo}/actions/runs/${id} --jq .id // empty`;
   const post = (binding: string) => [
     'api --method POST -H X-GitHub-Api-Version: 2026-03-10',
     `repos/${repo}/actions/workflows/${workflow}/dispatches`,
@@ -190,6 +191,15 @@ describe('canary native dispatcher', () => {
       writeFileSync(check, 'exit 0\n');
       writeFileSync(join(directory, 'gh'), [
         '#!/bin/sh',
+        'read_run() {',
+        '  if [ "$1" = 4200 ]; then',
+        '    attempt=$(grep -Ec "^(api repos/.*/actions/runs/$1 |run (watch|view) $1 )" "$GH_LOG")',
+        '    if [ "$READ_DELAY" = always ] || [ "$attempt" -le "$READ_DELAY" ]; then',
+        '      [ -n "$READ_ERROR" ] || exit 0',
+        '      echo "$READ_ERROR" >&2; exit 1',
+        '    fi',
+        '  fi',
+        '}',
         'echo "$@" >> "$GH_LOG"',
         'case "$1 $2" in',
         '  "api --method") case "$*" in',
@@ -197,11 +207,17 @@ describe('canary native dispatcher', () => {
         '    *"inputs[binding]=xlsx"*) [ "$POST_RESULT" != failed ] || exit 1; echo 4201 ;;',
         '    *"inputs[binding]=pptx"*) echo 4202 ;;',
         '  esac ;;',
-        '  "api --paginate") cat <<\'JSON\'',
+        '  "api --paginate")',
+        '    if [ "$(grep -c "^api --paginate " "$GH_LOG")" -le "$LIST_DELAY" ]; then',
+        '      echo \'{"workflow_runs":[]}\'; exit 0',
+        '    fi',
+        '    cat <<\'JSON\'',
         JSON.stringify(listed),
         'JSON',
         '  ;;',
+        '  "api repos/"*/actions/runs/*) read_run "${2##*/}"; echo "${2##*/}" ;;',
         '  "run watch")',
+        '    read_run "$3"',
         '    [ "$WATCH_RESULT" != 0 ] || exit 0',
         '    if [ "$3" = 4201 ]; then',
         '      until grep -q "^run watch 4200 " "$GH_LOG" && grep -q "^run watch 4202 " "$GH_LOG"; do sleep 0.05; done',
@@ -213,6 +229,7 @@ describe('canary native dispatcher', () => {
         '    echo "watch finished $3" >> "$GH_LOG"',
         '  ;;',
         '  "run view")',
+        '    read_run "$3"',
         '    if [ "$3" = 4201 ] && [ "$WATCH_RESULT" = 1 ]; then echo failure; fi',
         '  ;;',
         '  "run cancel")',
@@ -251,6 +268,11 @@ describe('canary native dispatcher', () => {
           POST_RESULT: '',
           WATCH_RESULT: '0',
           RETRY_CANCEL: 'false',
+          LIST_DELAY: '0',
+          READ_DELAY: '0',
+          READ_ERROR: 'gh: Not Found (HTTP 404)',
+          DISPATCH_VISIBLE_SECONDS: '4',
+          DISPATCH_VISIBLE_INTERVAL_SECONDS: '0',
           ...env
         }
       });
@@ -278,11 +300,39 @@ describe('canary native dispatcher', () => {
     for (const binding of bindings) expect(result.stdout).toContain(`@betteroffice/${binding}-native succeeded`);
   });
 
+  test.each([['HTTP 404', 'gh: Not Found (HTTP 404)'], ['empty responses', '']])('retries %s before watching a run', (_, error) => {
+    const result = dispatch({ READ_DELAY: '2', READ_ERROR: error });
+    expect(result.status).toBe(0);
+    expect(result.calls.filter((call) => call === visibility(4200) || call.startsWith('run watch 4200 '))).toEqual([
+      visibility(4200), visibility(4200), visibility(4200), 'run watch 4200 --exit-status'
+    ]);
+    expect(result.stdout).toContain('@betteroffice/docx-native succeeded');
+  });
+
+  test('fails a run that stays invisible through the deadline', () => {
+    const result = dispatch({ READ_DELAY: 'always', DISPATCH_VISIBLE_SECONDS: '2', DISPATCH_VISIBLE_INTERVAL_SECONDS: '1' });
+    expect(result.status).toBe(1);
+    expect(result.calls.filter((call) => call === visibility(4200)).length).toBeGreaterThan(1);
+    expect(result.calls.some((call) => /^run (watch|view) 4200 /.test(call))).toBe(false);
+    expect(result.stdout).toContain('@betteroffice/docx-native (run 4200) did not become visible');
+  });
+
+  test('fails a non-404 read without retrying', () => {
+    const result = dispatch({ READ_DELAY: '1', READ_ERROR: 'gh: Forbidden (HTTP 403)' });
+    expect(result.status).toBe(1);
+    expect(result.calls.filter((call) => call === visibility(4200))).toEqual([visibility(4200)]);
+    expect(result.calls.some((call) => /^run (watch|view) 4200 /.test(call))).toBe(false);
+    expect(result.stdout).toContain('@betteroffice/docx-native (run 4200): gh: Forbidden (HTTP 403)');
+  });
+
   test('stops after a failed POST and cancels both known and recovered runs', () => {
-    const result = dispatch({ POST_RESULT: 'failed' });
+    const result = dispatch({ POST_RESULT: 'failed', READ_DELAY: '2' });
     expect(result.status).toBe(1);
     expect(result.posts).toEqual(['docx', 'xlsx'].map(post));
     expect(result.watches).toEqual([]);
+    expect(result.calls.filter((call) => call === visibility(4200) || call.startsWith('run view 4200 '))).toEqual([
+      visibility(4200), visibility(4200), visibility(4200), expect.stringMatching(/^run view 4200 /)
+    ]);
     expect(result.cancels).toEqual(['run cancel 4200', 'run cancel 4201']);
     expect(result.stdout).toContain('Cancellation requested for @betteroffice/docx-native');
     expect(result.stdout).toContain('Dispatching the publish of @betteroffice/xlsx-native failed');
@@ -290,10 +340,14 @@ describe('canary native dispatcher', () => {
   });
 
   test('recovers the first run when its POST returned no ID', () => {
-    const result = dispatch({ POST_RESULT: 'missing' });
+    const result = dispatch({ POST_RESULT: 'missing', LIST_DELAY: '3', READ_DELAY: '2' });
     expect(result.status).toBe(1);
     expect(result.posts).toEqual([post('docx')]);
     expect(result.watches).toEqual([]);
+    expect(result.calls.filter((call) => call.startsWith('api --paginate '))).toHaveLength(4);
+    expect(result.calls.filter((call) => call === visibility(4200) || call.startsWith('run view 4200 '))).toEqual([
+      visibility(4200), visibility(4200), visibility(4200), expect.stringMatching(/^run view 4200 /)
+    ]);
     expect(result.cancels).toEqual(['run cancel 4200']);
   });
 
