@@ -538,7 +538,9 @@ impl Workbook {
             | EditOperation::SetDefinedName { .. }
             | EditOperation::DeleteDefinedName { .. } => None,
             EditOperation::AddConditionalFormat { .. }
-            | EditOperation::RemoveConditionalFormat { .. } => self.sheet_write_refusal(target.sheet),
+            | EditOperation::RemoveConditionalFormat { .. } => {
+                self.sheet_write_refusal(target.sheet)
+            }
             _ => unreachable!("structure steps use their own planner"),
         }
     }

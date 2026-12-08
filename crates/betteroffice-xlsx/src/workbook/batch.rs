@@ -17,7 +17,8 @@ use xlsx_calc::parser::parse_formula_for_cell;
 use xlsx_calc::{RecalcResult, recalc_after_with_seed};
 use xlsx_model::numfmt::format_renders_date;
 use xlsx_model::{
-    CellRange, CellRef, CellValue, DifferentialFormat, FreezePane, MAX_COLS, MAX_ROWS, Sheet, SheetId,
+    CellRange, CellRef, CellValue, DifferentialFormat, FreezePane, MAX_COLS, MAX_ROWS, Sheet,
+    SheetId,
 };
 use xlsx_ops::{
     CellState, NumberFormatMutation, Op, OpError, StylePatch, StyleProperty, table_header_at,
@@ -32,10 +33,10 @@ use super::target::{
 use super::{
     ActiveSheetHistory, FILTER_DATABASE_NAME, FormulaEntry, HiddenSizes, PreparedOps, StagedApply,
     Workbook, authority_error, calculation_result, cell_states_semantically_equal,
-    cell_write_is_unchanged, committed_formula, current_cell_state, edit_cell_state, entered_formula,
-    entered_text, refuse_collaborative_structure, refuse_rule_growth, typed_formula_fails,
-    validate_cell_input_state, validate_model_sheets, validate_op, validate_sheet_name,
-    written_cell_style,
+    cell_write_is_unchanged, committed_formula, current_cell_state, edit_cell_state,
+    entered_formula, entered_text, refuse_collaborative_structure, refuse_rule_growth,
+    typed_formula_fails, validate_cell_input_state, validate_model_sheets, validate_op,
+    validate_sheet_name, written_cell_style,
 };
 use crate::authority::{SyncOrigin, cell_format_fits};
 use crate::{CalculationOptions, CellAddress, Error, MutationResult, Result};
@@ -1109,14 +1110,20 @@ fn layout_ops(
                 range,
                 kind: kind.clone(),
                 operator: operator.clone(),
-                formulas: if collaborative { cleaned } else { formulas.clone() },
+                formulas: if collaborative {
+                    cleaned
+                } else {
+                    formulas.clone()
+                },
                 format: format.clone(),
             }]
         }
-        EditOperation::RemoveConditionalFormat { rule_id, .. } => vec![Op::RemoveConditionalFormat {
-            sheet,
-            id: rule_id.clone(),
-        }],
+        EditOperation::RemoveConditionalFormat { rule_id, .. } => {
+            vec![Op::RemoveConditionalFormat {
+                sheet,
+                id: rule_id.clone(),
+            }]
+        }
         _ => unreachable!("only layout operations lower to layout ops"),
     })
 }
@@ -1946,8 +1953,14 @@ impl Workbook {
                 } else {
                     remaining
                 };
-                let ops = layout_ops(operation, resolved, sheet, limit + 1, self.is_collaborative())
-                    .map_err(|error| at(EditFailureCode::InvalidStep, error.to_string()))?;
+                let ops = layout_ops(
+                    operation,
+                    resolved,
+                    sheet,
+                    limit + 1,
+                    self.is_collaborative(),
+                )
+                .map_err(|error| at(EditFailureCode::InvalidStep, error.to_string()))?;
                 if claims.layout == Some(LayoutClaim::Merge) && ops.len() > MAX_MERGE_WRITES {
                     return Err(at(
                         EditFailureCode::LimitExceeded,
@@ -2625,8 +2638,7 @@ impl Workbook {
                 op,
                 Op::AddConditionalFormat { .. } | Op::RemoveConditionalFormat { .. }
             )
-        })
-            && let Some(package) = &self.source_package
+        }) && let Some(package) = &self.source_package
             && let Err(error) = xlsx_parse::serialize_workbook_with_package_and_axes(
                 &prepared.model,
                 package.materialize()?,

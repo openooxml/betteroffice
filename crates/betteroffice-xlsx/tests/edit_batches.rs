@@ -424,10 +424,7 @@ fn edit_operation_targets_are_total_and_preserve_wire_shape() {
             json!({"op":"setAutoFilter", "target":cell_target, "enabled":true}),
             cell_target.clone(),
         ),
-        (
-            conditional_format("sheet:0", "A1"),
-            cell_target.clone(),
-        ),
+        (conditional_format("sheet:0", "A1"), cell_target.clone()),
         (
             json!({"op":"removeConditionalFormat", "sheetId":"sheet:0", "ruleId":"rule"}),
             cell_target.clone(),
@@ -2122,12 +2119,16 @@ fn defined_name_steps_share_previews_receipts_undo_redo_and_save() {
         workbook.redo(CalculationOptions::default()).unwrap();
         assert_eq!(value(&workbook, 1, "B1"), number(18.0));
 
-        assert!(
-            preview_and_apply(&mut workbook, set("20", Some(locked.as_str())), locked).applied
-        );
+        assert!(preview_and_apply(&mut workbook, set("20", Some(locked.as_str())), locked).applied);
         let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
         assert_eq!(reopened.model().defined_names.len(), 2);
-        assert!(reopened.model().defined_names.iter().all(|name| name.hidden));
+        assert!(
+            reopened
+                .model()
+                .defined_names
+                .iter()
+                .all(|name| name.hidden)
+        );
         let delete = json!({ "op": "deleteDefinedName", "name": "BatchRate", "scope": locked });
         assert!(preview_and_apply(&mut workbook, delete.clone(), locked).applied);
         workbook.undo(CalculationOptions::default()).unwrap();
@@ -2144,10 +2145,7 @@ fn defined_name_steps_share_previews_receipts_undo_redo_and_save() {
         );
         assert!(deleted.applied);
         assert_eq!(deleted.changed_sheets, [key.as_str()]);
-        assert!(matches!(
-            value(&workbook, 1, "B1"),
-            CellValue::Error { .. }
-        ));
+        assert!(matches!(value(&workbook, 1, "B1"), CellValue::Error { .. }));
         let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
         assert!(reopened.model().defined_names.is_empty());
     }
@@ -2207,7 +2205,11 @@ fn defined_name_steps_leave_unchanged_legacy_names_valid_and_allow_deletion() {
         for (name, scope, target) in [
             ("A1", None, ""),
             ("Inventory", None, ""),
-            ("_xlnm.Print_Area", Some(sheet_id.as_str()), sheet_id.as_str()),
+            (
+                "_xlnm.Print_Area",
+                Some(sheet_id.as_str()),
+                sheet_id.as_str(),
+            ),
         ] {
             let step = json!({ "op": "deleteDefinedName", "name": name, "scope": scope });
             assert!(preview_and_apply(&mut workbook, step.clone(), target).applied);
@@ -2239,7 +2241,11 @@ fn format_and_name_steps_refuse_consistently_in_batch_order() {
             json!({ "history": "none", "steps": [step] }),
         );
         assert_layout_refusal(&mut workbook, &problem, EditFailureCode::InvalidStep);
-        let failure = workbook.validate_edits(&problem).unwrap().unwrap_err().failure;
+        let failure = workbook
+            .validate_edits(&problem)
+            .unwrap()
+            .unwrap_err()
+            .failure;
         assert_eq!(failure.step_index, Some(0));
         assert!(failure.message.contains("history"));
     }
@@ -2249,7 +2255,11 @@ fn format_and_name_steps_refuse_consistently_in_batch_order() {
             json!({ "history": "none", "steps": [add, step] }),
         );
         assert_layout_refusal(&mut workbook, &problem, EditFailureCode::InvalidStep);
-        let failure = workbook.validate_edits(&problem).unwrap().unwrap_err().failure;
+        let failure = workbook
+            .validate_edits(&problem)
+            .unwrap()
+            .unwrap_err()
+            .failure;
         assert_eq!(failure.step_index, Some(1));
         assert!(failure.message.contains("only step"));
     }
@@ -2262,7 +2272,11 @@ fn format_and_name_steps_refuse_consistently_in_batch_order() {
         json!({ "history": "none", "steps": vec![set.clone(); 129] }),
     );
     assert_layout_refusal(&mut workbook, &oversized, EditFailureCode::InvalidStep);
-    let failure = workbook.validate_edits(&oversized).unwrap().unwrap_err().failure;
+    let failure = workbook
+        .validate_edits(&oversized)
+        .unwrap()
+        .unwrap_err()
+        .failure;
     assert_eq!(failure.step_index, Some(0));
     assert_eq!(
         failure.message,
@@ -2329,7 +2343,11 @@ fn format_and_name_steps_refuse_consistently_in_batch_order() {
 
     let batch = steps(&workbook, json!([add, conditional_format("sheet:0", "C4")]));
     assert_layout_refusal(&mut workbook, &batch, EditFailureCode::OverlappingSteps);
-    let failure = workbook.validate_edits(&batch).unwrap().unwrap_err().failure;
+    let failure = workbook
+        .validate_edits(&batch)
+        .unwrap()
+        .unwrap_err()
+        .failure;
     assert_eq!(failure.step_index, Some(1));
     assert_eq!(failure.conflicting_step_index, Some(0));
     let result = applied(
@@ -2372,7 +2390,9 @@ fn format_and_name_steps_refuse_invalid_or_unpatchable_source_entries() {
     }
     let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
     let mut workbook = Workbook::open(&bytes).unwrap();
-    let non_editable = workbook.conditional_formats(SheetId(0)).unwrap()[0].id.clone();
+    let non_editable = workbook.conditional_formats(SheetId(0)).unwrap()[0]
+        .id
+        .clone();
     for (step, code) in [
         (
             conditional_format("sheet:0", "A1"),
