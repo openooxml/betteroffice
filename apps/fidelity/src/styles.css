@@ -140,6 +140,9 @@
     fill-opacity: 0.88;
     transition: opacity 0.15s;
   }
+  .swarm-strip .dots .dot {
+    fill-opacity: var(--swarm-fill-opacity);
+  }
   .dots.hollow .dot {
     fill: var(--bg);
     stroke: var(--c);

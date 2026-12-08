@@ -146,6 +146,25 @@ interface Placed {
   y: number;
 }
 
+interface SwarmHit {
+  id: string;
+  cx: number;
+  cy: number;
+  cls: string;
+}
+
+const LARGE_SWARM_THRESHOLD = 300;
+const STRIP_ROW_WIDE = 80;
+const STRIP_ROW_NARROW = 127;
+const SWARM_HIT_RADIUS = 12;
+const utf8 = new TextEncoder();
+
+function hashOffset(id: string): number {
+  let hash = 0x811c9dc5;
+  for (const byte of utf8.encode(id)) hash = Math.imul(hash ^ byte, 0x01000193);
+  return ((hash >>> 0) / 0xffffffff) * 2 - 1;
+}
+
 /** Places each dot at the smallest offset that touches no earlier dot. */
 function dodge(points: { id: string; value: number; x: number }[], radius: number): Placed[] {
   const distance = 2 * radius + 0.9;
@@ -190,21 +209,36 @@ export function beeswarm(
   const lane = clipped ? 24 : 0;
   const scale = linear(low, 1, left + lane, right);
   const x = (value: number) => (value < low ? left + 8 : scale(value));
-  const radius = narrow ? 2.3 : points.length > 150 ? 2.9 : 3.4;
-  const swarms = series.map((entry) =>
-    dodge(
-      points
-        .filter((point) => typeof point.values[entry.key] === 'number')
-        .map((point) => ({ id: point.id, value: point.values[entry.key]!, x: x(point.values[entry.key]!) })),
-      radius
-    )
+  const bands = series.map((entry) =>
+    points
+      .filter((point) => typeof point.values[entry.key] === 'number')
+      .map((point) => ({ id: point.id, value: point.values[entry.key]!, x: x(point.values[entry.key]!) }))
   );
-  const spread = Math.max(8, ...swarms.flat().map((dot) => Math.abs(dot.y)));
+  const count = bands.reduce((max, band) => Math.max(max, band.length), 0);
+  const strip = count > LARGE_SWARM_THRESHOLD;
+  const dodgeRadius = narrow ? 2.3 : points.length > 150 ? 2.9 : 3.4;
+  const radius = strip ? (narrow ? 1.6 : 2) : dodgeRadius;
   const header = narrow ? 18 : 0;
-  const row = Math.max(narrow ? 34 : 46, 2 * (spread + radius) + 14) + header;
+  const stripRow = narrow ? STRIP_ROW_NARROW : STRIP_ROW_WIDE;
+  const stripSpread = (stripRow - header - 14) / 2 - radius;
+  const swarms = bands.map((band) =>
+    strip ? band.map((dot) => ({ ...dot, y: hashOffset(dot.id) * stripSpread })) : dodge(band, radius)
+  );
+  const spread = strip ? stripSpread : Math.max(8, ...swarms.flat().map((dot) => Math.abs(dot.y)));
+  const row = strip ? stripRow : Math.max(narrow ? 34 : 46, 2 * (spread + radius) + 14) + header;
   const top = 6;
   const height = top + series.length * row + 28;
-  const svg = s('svg', { width, height, viewBox: `0 0 ${width} ${height}`, class: 'chart swarm', role: 'img' });
+  const svg = s('svg', {
+    width,
+    height,
+    viewBox: `0 0 ${width} ${height}`,
+    class: strip ? 'chart swarm swarm-strip' : 'chart swarm',
+    role: 'img',
+  });
+  if (strip) {
+    const opacity = 0.35 * Math.sqrt(3300 / count) * (width / 1060) ** 0.45;
+    svg.style.setProperty('--swarm-fill-opacity', String(Math.min(0.6, Math.max(0.18, opacity))));
+  }
   const grid = s('g', { class: 'grid' });
   if (clipped)
     grid.append(
@@ -222,7 +256,9 @@ export function beeswarm(
   }
   svg.append(grid);
   const layer = s('g');
-  const positions = new Map<string, { cx: number; cy: number; cls: string; key: string }[]>();
+  const means = strip ? s('g') : layer;
+  const positions = new Map<string, SwarmHit[]>();
+  const hits: SwarmHit[] = [];
   series.forEach((entry, index) => {
     const band = top + index * row;
     const cy = band + header + (row - header) / 2;
@@ -241,7 +277,7 @@ export function beeswarm(
     );
     if (mean !== null) {
       const mx = x(mean);
-      layer.append(
+      means.append(
         s('line', { x1: mx, x2: mx, y1: band + header + 3, y2: band + row - 3, class: `mean ${entry.cls}` }),
         s('text', { x: mx + 5, y: band + header + 11, class: `mean-label ${entry.cls}` }, `μ ${options.format(mean)}`)
       );
@@ -249,29 +285,45 @@ export function beeswarm(
     const dots = s('g', { class: `dots ${entry.cls}${entry.hollow ? ' hollow' : ''}` });
     for (const dot of swarms[index]!) {
       const cyDot = cy + dot.y;
-      dots.append(s('circle', { cx: dot.x.toFixed(1), cy: cyDot.toFixed(1), r: radius, class: 'dot' }));
+      const drawnX = dot.x.toFixed(1);
+      const drawnY = cyDot.toFixed(1);
+      dots.append(s('circle', { cx: drawnX, cy: drawnY, r: radius, class: 'dot' }));
+      const hit = { id: dot.id, cx: strip ? Number(drawnX) : dot.x, cy: strip ? Number(drawnY) : cyDot, cls: entry.cls };
       const list = positions.get(dot.id) ?? [];
       if (!list.length) positions.set(dot.id, list);
-      list.push({ cx: dot.x, cy: cyDot, cls: entry.cls, key: entry.key });
+      list.push(hit);
+      hits.push(hit);
     }
     layer.append(dots);
   });
+  if (strip) layer.append(means);
   svg.append(layer);
   const focus = s('g', { class: 'focus' });
   svg.append(focus);
 
+  hits.sort((left, right) => left.cx - right.cx);
   let active: string | null = null;
-  const nearest = (event: PointerEvent): string | null => {
+  const nearest = (event: MouseEvent): string | null => {
     const box = svg.getBoundingClientRect();
     const px = event.clientX - box.left;
     const py = event.clientY - box.top;
     let best: string | null = null;
-    let bestDistance = 12 ** 2;
-    for (const [id, list] of positions)
-      for (const dot of list) {
-        const distance = (dot.cx - px) ** 2 + (dot.cy - py) ** 2;
-        if (distance < bestDistance) [best, bestDistance] = [id, distance];
+    let bestDistance = SWARM_HIT_RADIUS ** 2;
+    let start = 0;
+    let end = hits.length;
+    while (start < end) {
+      const mid = Math.floor((start + end) / 2);
+      if (hits[mid]!.cx < px - SWARM_HIT_RADIUS) start = mid + 1;
+      else end = mid;
+    }
+    for (let index = start; index < hits.length && hits[index]!.cx <= px + SWARM_HIT_RADIUS; index += 1) {
+      const { id, cx, cy } = hits[index]!;
+      const distance = (cx - px) ** 2 + (cy - py) ** 2;
+      if (distance < bestDistance || (distance === bestDistance && best !== null && id < best)) {
+        best = id;
+        bestDistance = distance;
       }
+    }
     return best;
   };
   svg.addEventListener('pointermove', (event) => {
