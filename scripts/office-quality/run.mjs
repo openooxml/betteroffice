@@ -353,10 +353,24 @@ for (const format of selectedFormats) {
       native,
     ]);
     for (const sample of samples.filter((sample) => sample.format === 'xlsx')) {
-      await command(resolve(native, 'xlsx-print-bench'), [
-        sample.source,
-        resolve(sample.directory, 'commit-paginated'),
-      ]);
+      const directory = resolve(sample.directory, 'commit-paginated');
+      try {
+        await command(resolve(native, 'xlsx-print-bench'), [sample.source, directory]);
+      } catch (error) {
+        await mkdir(directory, { recursive: true });
+        await writeFile(
+          resolve(directory, 'result.json'),
+          JSON.stringify(
+            {
+              status: 'error',
+              sample_id: sample.id,
+              message: error.stderr?.trim() || error.message,
+            },
+            null,
+            2,
+          ) + '\n',
+        );
+      }
     }
   }
 }

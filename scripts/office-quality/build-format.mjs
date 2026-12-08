@@ -14,6 +14,11 @@ const build = resolve(output, 'build');
 await mkdir(resolve(build, 'src'), { recursive: true });
 await copyFile(new URL(`./native/${format}.rs`, import.meta.url), resolve(build, 'src/main.rs'));
 await copyFile(resolve(source, 'Cargo.lock'), resolve(build, 'Cargo.lock'));
+if (format === 'xlsx-print')
+  await copyFile(
+    resolve(source, 'crates/xlsx-raster/assets/Carlito-Regular.ttf'),
+    resolve(build, 'src/Carlito-Regular.ttf'),
+  );
 const pngTarget = format === 'pptx' &&
   /pub fn render_png\(\s*&self,\s*target: PngTarget/.test(await readFile(resolve(source, 'crates/betteroffice-pptx/src/render.rs'), 'utf8'));
 const binaryName = format === 'xlsx-print' ? 'xlsx-print-bench' : `${format}-native-bench`;
@@ -26,8 +31,10 @@ publish = false
 [workspace]
 
 [dependencies]
+betteroffice-fonts = { path = ${JSON.stringify(resolve(source, 'crates/betteroffice-fonts'))}, features = ["fonts-latin", "fonts-intl", "fonts-cjk"] }
 betteroffice-xlsx = { path = ${JSON.stringify(resolve(source, 'crates/betteroffice-xlsx'))}, default-features = false, features = ["raster"] }
 ooxml-opc = { package = "betteroffice-opc", path = ${JSON.stringify(resolve(source, 'crates/ooxml-opc'))} }
+ooxml-text = { package = "betteroffice-ooxml-text", path = ${JSON.stringify(resolve(source, 'crates/ooxml-text'))} }
 xlsx-parse = { package = "betteroffice-xlsx-parse", path = ${JSON.stringify(resolve(source, 'crates/xlsx-parse'))} }
 xlsx-render = { package = "betteroffice-xlsx-render", path = ${JSON.stringify(resolve(source, 'crates/xlsx-render'))} }
 xlsx-raster = { package = "betteroffice-xlsx-raster", path = ${JSON.stringify(resolve(source, 'crates/xlsx-raster'))}, features = ["fonts"] }

@@ -1,17 +1,18 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
-use betteroffice_xlsx::{
-    CellRange, CellRef, MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, SheetId, Workbook,
-};
+use betteroffice_fonts::{FontManager, LastResortOffice, OpenOptions, resolve_digit_advance};
+use betteroffice_xlsx::{CellRange, CellRef, MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, SheetId, Workbook};
+use ooxml_text::{FontStore, paragraph_scripts_with_han_fallback, shape};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use xlsx_parse::{PageOrder as SourcePageOrder, PageOrientation, SheetPageSetup, SheetVisibility};
-use xlsx_render::geometry::DEFAULT_ROW_HEIGHT_PT;
+use xlsx_raster::RasterFonts;
+use xlsx_render::geometry::print_metrics_for_sheet;
 use xlsx_render::{
-    DisplayList, DrawCmd, GridGeometry, Margins, PageOrder, PaperSize, PrintLayoutInput,
-    PrintMetrics, PrintPageBands, PrintScaling, compose_print_page, paginate, paper_size_for_code,
-    paper_size_pixels, parse_paper_dimension, track_sizes_pt,
+    DisplayList, DrawCmd, GridGeometry, PrintPageBands, compose_print_page, paginate,
+    paper_size_pixels, run_pieces, select_print_worksheet, track_sizes_pt, with_print_layout_input,
+    worksheet_print_ranges,
 };
 
 const USAGE: &str = "usage: xlsx-print-bench input.xlsx out_dir [--sheet <index>] [--dpi <n>]";
@@ -65,48 +66,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let parts = ooxml_opc::unzip_parts(&bytes)?;
     let parsed = xlsx_parse::parse_workbook_with_owned_package(parts)?;
     let package = &parsed.package;
-    let index = match args.sheet {
-        Some(index) => index,
-        None => (0..package.source_sheet_count())
-            .find(|&index| package.source_sheet_visibility(index) == Some(SheetVisibility::Visible))
-            .ok_or("workbook has no visible sheet")?,
-    };
+    let index = select_print_worksheet(package, args.sheet)?;
     let sheet_id = SheetId(u32::try_from(index)?);
     let sheet = workbook.sheet(sheet_id)?;
     let setup = package
         .source_sheet_page_setup(index)
         .ok_or("selected sheet has no readable worksheet print setup")?;
-    let mut ranges =
-        xlsx_parse::parse_print_ranges(&parsed.workbook.defined_names, sheet_id, &sheet.name);
-    if ranges.print_area.is_empty() {
-        ranges.print_area.push(sheet.used_range().unwrap_or_else(|| {
-            let first = CellRef::new(0, 0);
-            CellRange::new(first, first)
-        }));
-    }
-
     let styles = &workbook.model().styles;
-    let normal = styles.font_for(0).or_else(|| styles.fonts.first());
-    let font_size_pt = normal.and_then(|font| font.size_pt).unwrap_or(11.0) as f32;
-    let max_digit_width = (0..=9)
-        .map(|digit| xlsx_raster::measure_text(&digit.to_string(), font_size_pt) * 72.0 / 96.0)
-        .fold(1.0, f32::max)
-        .round();
-    let metrics = PrintMetrics {
-        dpi: 72.0,
-        max_digit_width,
-        default_row_height_pt: sheet
-            .format
-            .default_row_height_pt
-            .unwrap_or(DEFAULT_ROW_HEIGHT_PT) as f32,
-        default_column_width: sheet.format.default_col_width,
-        font_size_pt,
-        font_family: normal
-            .and_then(|font| font.name.clone())
-            .unwrap_or_else(|| "Calibri".into()),
-        font_ascent: font_size_pt * 0.9,
-        font_descent: font_size_pt * 0.2,
+    let options = OpenOptions::default();
+    let manager = FontManager::new(&options.font_source, options.font_loading)?;
+    let mut fonts = PageFonts {
+        manager,
+        raster: RasterFonts::default(),
+        resolved: HashSet::new(),
     };
+    let metrics = print_metrics_for_sheet(sheet, styles, 72.0, |family, size, bold, italic| {
+        fonts.measure(family, size, bold, italic)
+    })?;
     if !metrics.is_valid() {
         return Err("invalid print metrics for selected sheet".into());
     }
@@ -119,6 +95,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .as_ref()
             .map(|(family, rows)| (*family, move |row| rows.contains(&row))),
     );
+    let ranges = worksheet_print_ranges(package, index, sheet, &geometry)?;
     let last_row = ranges
         .print_area
         .iter()
@@ -135,58 +112,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(0);
     let row_heights_pt = track_sizes_pt((0..=last_row + 1).map(|row| geometry.row_y(row)));
     let col_widths_pt = track_sizes_pt((0..=last_col + 1).map(|col| geometry.col_x(col)));
-    let row_breaks: Vec<_> = setup
-        .row_breaks
-        .iter()
-        .filter(|brk| brk.manual)
-        .map(|brk| brk.id)
-        .collect();
-    let col_breaks: Vec<_> = setup
-        .col_breaks
-        .iter()
-        .filter(|brk| brk.manual)
-        .map(|brk| brk.id)
-        .collect();
-    let margins = setup
-        .margins
-        .as_ref()
-        .map_or(Margins::EXCEL_NORMAL, |margins| Margins {
-            left: margins.left * 72.0,
-            right: margins.right * 72.0,
-            top: margins.top * 72.0,
-            bottom: margins.bottom * 72.0,
-            header: margins.header * 72.0,
-            footer: margins.footer * 72.0,
-        });
-    let pages = paginate(&PrintLayoutInput {
-        paper: paper_size(&setup),
-        orientation_landscape: setup.orientation == PageOrientation::Landscape,
-        margins,
-        scaling: if setup.fit_to_page {
-            let (width_pages, height_pages) = setup.fit_dimensions();
-            PrintScaling::FitTo {
-                width_pages,
-                height_pages,
-            }
-        } else {
-            PrintScaling::Percent(setup.scale.unwrap_or(100))
-        },
-        row_heights_pt: &row_heights_pt,
-        col_widths_pt: &col_widths_pt,
-        areas: &ranges.print_area,
-        title_rows: ranges.title_rows,
-        title_cols: ranges.title_cols,
-        row_breaks: &row_breaks,
-        col_breaks: &col_breaks,
-        page_order: match setup.page_order {
-            SourcePageOrder::DownThenOver => PageOrder::DownThenOver,
-            SourcePageOrder::OverThenDown => PageOrder::OverThenDown,
-        },
-        center_horizontally: setup.horizontal_centered,
-        center_vertically: setup.vertical_centered,
-        headings: None,
-        max_pages: 5_000,
-    })?;
+    let (pages, margins, headings) = with_print_layout_input(
+        &setup,
+        &ranges,
+        &row_heights_pt,
+        &col_widths_pt,
+        5_000,
+        |input| (paginate(&input), input.margins, input.headings),
+    );
+    let pages = pages?;
 
     let render_band = |rows, cols| -> Result<Option<DisplayList>, betteroffice_xlsx::Error> {
         let (Some((top, bottom)), Some((left, right))) = (rows, cols) else {
@@ -234,7 +168,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 repeated_size(&row_heights_pt, page.repeated_rows),
             ),
         };
-        let frame = compose_print_page(page, paper_px, args.dpi, margins, bands);
+        let mut grid_page = page.clone();
+        if let Some((width, height)) = headings {
+            grid_page.content_origin_pt.0 += width * page.scale;
+            grid_page.content_origin_pt.1 += height * page.scale;
+            grid_page.content_size_pt.0 -= width * page.scale;
+            grid_page.content_size_pt.1 -= height * page.scale;
+        }
+        let frame = compose_print_page(&grid_page, paper_px, args.dpi, margins, bands);
         let images = frame
             .commands
             .iter()
@@ -245,7 +186,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 _ => None,
             })
             .collect();
-        let png = xlsx_raster::render_png_with_images(&frame, &images)?;
+        fonts.resolve_frame(&frame)?;
+        let png = xlsx_raster::render_png_with_fonts_and_images(&frame, &fonts.raster, &images)?;
         fs::write(args.output.join(format!("page_{:04}.png", index + 1)), png)?;
         page_details.push(json!({
             "area_index": page.area_index,
@@ -272,25 +214,111 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn paper_size(setup: &SheetPageSetup) -> PaperSize {
-    let standard = setup
-        .paper_size
-        .and_then(paper_size_for_code)
-        .unwrap_or(PaperSize::LETTER);
-    PaperSize {
-        width_pt: setup
-            .paper_width
-            .as_deref()
-            .and_then(parse_paper_dimension)
-            .unwrap_or(standard.width_pt),
-        height_pt: setup
-            .paper_height
-            .as_deref()
-            .and_then(parse_paper_dimension)
-            .unwrap_or(standard.height_pt),
-    }
-}
-
 fn repeated_size(tracks: &[f64], band: Option<(u32, u32)>) -> f64 {
     band.map_or(0.0, |(first, last)| tracks[first as usize..=last as usize].iter().sum())
+}
+
+struct PageFonts {
+    manager: FontManager,
+    raster: RasterFonts,
+    resolved: HashSet<(String, bool, bool, Vec<String>)>,
+}
+
+impl PageFonts {
+    fn resolve(
+        &mut self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+        text: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let scripts = paragraph_scripts_with_han_fallback([text], false);
+        if self
+            .resolved
+            .insert((family.trim().to_lowercase(), bold, italic, scripts.clone()))
+        {
+            let primary = family
+                .split(',')
+                .next()
+                .unwrap_or(family)
+                .trim()
+                .trim_matches(['\'', '"']);
+            for face in self
+                .manager
+                .resolve(primary, bold, italic, &scripts, LastResortOffice::Word)
+            {
+                self.raster.register_font(
+                    family,
+                    bold,
+                    italic,
+                    face.load()?,
+                    face.bold,
+                    face.italic,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn measure(
+        &mut self,
+        family: &str,
+        size: f32,
+        bold: bool,
+        italic: bool,
+    ) -> Result<(f32, f32, f32), Box<dyn std::error::Error>> {
+        self.resolve(family, bold, italic, "0123456789")?;
+        let face = self
+            .raster
+            .font_data(family, bold, italic)
+            .unwrap_or(include_bytes!("Carlito-Regular.ttf"));
+        let mut store = FontStore::new();
+        let id = store.register_slice(face)?;
+        let metrics = store.metrics(id)?;
+        let scale = size / f32::from(metrics.units_per_em);
+        let width = if let Some(advance) = resolve_digit_advance(family, bold, italic) {
+            advance as f32 * size
+        } else {
+            let mut width = 0.0_f32;
+            for digit in "0123456789".chars() {
+                let glyphs = shape(&store, id, digit.encode_utf8(&mut [0; 4]), size, &[])?;
+                width = width.max(glyphs.iter().map(|glyph| glyph.x_advance).sum());
+            }
+            width
+        };
+        Ok((
+            width,
+            f32::from(metrics.hhea_ascender).max(0.0) * scale,
+            -f32::from(metrics.hhea_descender).min(0.0) * scale,
+        ))
+    }
+
+    fn resolve_frame(&mut self, frame: &DisplayList) -> Result<(), Box<dyn std::error::Error>> {
+        for command in &frame.commands {
+            if let DrawCmd::Text {
+                font_family,
+                bold,
+                italic,
+                text,
+                ..
+            } = command
+            {
+                self.resolve(
+                    font_family.as_deref().unwrap_or("Calibri"),
+                    *bold,
+                    *italic,
+                    text,
+                )?;
+                for piece in run_pieces(command).into_iter().flatten() {
+                    self.resolve(
+                        piece.font_family.as_deref().unwrap_or("Calibri"),
+                        piece.bold,
+                        piece.italic,
+                        &text[piece.range],
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
 }

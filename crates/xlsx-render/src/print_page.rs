@@ -86,6 +86,7 @@ pub fn compose_print_page(
         let Some(band) = band else {
             continue;
         };
+        frame.truncated |= band.truncated;
         let clip = Rect {
             x: xs[col],
             y: ys[row],
@@ -93,32 +94,68 @@ pub fn compose_print_page(
             h: ys[row + 1].min(printable_bottom) - ys[row],
         };
         if clip.w > 0.0 && clip.h > 0.0 {
-            frame.truncated |= band.truncated;
-            frame.commands.extend(
-                scaled(band, scale)
-                    .commands
-                    .into_iter()
-                    .filter_map(|command| place_command(command, clip)),
-            );
+            let band = scaled(band, scale);
+            frame
+                .commands
+                .extend(band.commands.into_iter().filter_map(|command| {
+                    let clip = match &command {
+                        DrawCmd::Line {
+                            x1,
+                            y1,
+                            x2,
+                            y2,
+                            width,
+                            clip: None,
+                            ..
+                        } => {
+                            let reach = width / 2.0 + 0.5;
+                            Rect {
+                                w: clip
+                                    .w
+                                    .max(x1.max(*x2) + reach)
+                                    .min(printable_right - clip.x),
+                                h: clip
+                                    .h
+                                    .max(y1.max(*y2) + reach)
+                                    .min(printable_bottom - clip.y),
+                                ..clip
+                            }
+                        }
+                        _ => clip,
+                    };
+                    place_command(command, clip)
+                }));
+            frame.hyperlinks.extend(band.hyperlinks);
+            frame
+                .charts
+                .extend(band.charts.into_iter().filter_map(|mut chart| {
+                    chart.rect = translate_rect(chart.rect, clip);
+                    chart.clip = clip_to_band(chart.clip, clip)?;
+                    Some(chart)
+                }));
         }
     }
     frame
 }
 
-fn place_command(mut command: DrawCmd, band: Rect) -> Option<DrawCmd> {
-    let translate = |rect: Rect| Rect {
+fn translate_rect(rect: Rect, band: Rect) -> Rect {
+    Rect {
         x: rect.x + band.x,
         y: rect.y + band.y,
         ..rect
-    };
-    let restrict = |clip: Rect| {
-        let clip = translate(clip);
-        let x = clip.x.max(band.x);
-        let y = clip.y.max(band.y);
-        let w = (clip.x + clip.w).min(band.x + band.w) - x;
-        let h = (clip.y + clip.h).min(band.y + band.h) - y;
-        (w > 0.0 && h > 0.0).then_some(Rect { x, y, w, h })
-    };
+    }
+}
+
+fn clip_to_band(clip: Rect, band: Rect) -> Option<Rect> {
+    let clip = translate_rect(clip, band);
+    let x = clip.x.max(band.x);
+    let y = clip.y.max(band.y);
+    let w = (clip.x + clip.w).min(band.x + band.w) - x;
+    let h = (clip.y + clip.h).min(band.y + band.h) - y;
+    (w > 0.0 && h > 0.0).then_some(Rect { x, y, w, h })
+}
+
+fn place_command(mut command: DrawCmd, band: Rect) -> Option<DrawCmd> {
     let clip = match &mut command {
         DrawCmd::FillRect { x, y, clip, .. } | DrawCmd::Image { x, y, clip, .. } => {
             *x += band.x;
@@ -163,22 +200,25 @@ fn place_command(mut command: DrawCmd, band: Rect) -> Option<DrawCmd> {
             x,
             y,
             clip,
+            rotation_deg,
             rotation_box,
             number_format,
             ..
         } => {
             *x += band.x;
             *y += band.y;
-            *rotation_box = rotation_box.map(translate);
-            if let Some(layout) = number_format {
+            *rotation_box = rotation_box.map(|rect| translate_rect(rect, band));
+            if rotation_deg.is_none()
+                && let Some(layout) = number_format
+            {
                 layout.left += band.x;
             }
-            *clip = restrict(*clip)?;
+            *clip = clip_to_band(*clip, band)?;
             return Some(command);
         }
     };
     *clip = Some(match *clip {
-        Some(clip) => restrict(clip)?,
+        Some(clip) => clip_to_band(clip, band)?,
         None => band,
     });
     Some(command)
@@ -214,6 +254,7 @@ fn translate_path(command: &mut GeometryPathCommand, dx: f64, dy: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ChartRegion, HyperlinkRegion};
 
     fn page() -> PrintPage {
         PrintPage {
@@ -408,6 +449,127 @@ mod tests {
                 }),
             )
         );
+    }
+
+    #[test]
+    fn keeps_outer_print_gridlines_and_the_outer_double_border_rail() {
+        let line = |(x1, y1, x2, y2), width, rail: Option<f32>| DrawCmd::Line {
+            x1,
+            y1,
+            x2,
+            y2,
+            width,
+            color: "#000000".into(),
+            style: rail.map(|_| "double".into()),
+            rail,
+            clip: None,
+        };
+        let frame = compose_body(DisplayList {
+            commands: vec![
+                line((64.0 + 2.0 / 3.0, 0.0, 64.0 + 2.0 / 3.0, 48.0), 4.0 / 3.0, None),
+                line((0.0, 48.0 + 2.0 / 3.0, 64.0, 48.0 + 2.0 / 3.0), 4.0 / 3.0, None),
+                line((0.0, 48.0, 64.0, 48.0), 3.0, Some(1.0)),
+            ],
+            ..band("#444444")
+        });
+        for (index, command) in frame.commands[1..].iter().enumerate() {
+            let DrawCmd::Line { x1, y1, width, clip: Some(clip), .. } = command else {
+                panic!("expected a clipped line");
+            };
+            if index == 0 {
+                assert!(clip.x + clip.w >= x1 + width / 2.0);
+            } else {
+                assert!(clip.y + clip.h >= y1 + width / 2.0);
+            }
+        }
+        assert_eq!(frame.commands.len(), 4);
+    }
+
+    #[test]
+    fn places_chart_regions_and_keeps_hyperlink_cell_addresses() {
+        let chart = ChartRegion {
+            id: "chart".into(),
+            label: "Sales".into(),
+            placeholder: false,
+            rect: Rect { x: -8.0, y: 8.0, w: 80.0, h: 24.0 },
+            clip: Rect { x: 0.0, y: 8.0, w: 72.0, h: 24.0 },
+            movable: true,
+            resizable: false,
+        };
+        let link = HyperlinkRegion {
+            top: 3,
+            left: 2,
+            bottom: 4,
+            right: 3,
+            external_target: None,
+            location: Some("Sheet1!A1".into()),
+            tooltip: None,
+        };
+        let frame = compose_body(DisplayList {
+            charts: vec![chart.clone()],
+            hyperlinks: vec![link.clone()],
+            ..band("#444444")
+        });
+        assert_eq!(frame.hyperlinks, [link]);
+        assert_eq!(frame.charts, [ChartRegion {
+            rect: Rect { x: 24.0, y: 28.0, w: 40.0, h: 12.0 },
+            clip: Rect { x: 28.0, y: 28.0, w: 32.0, h: 12.0 },
+            ..chart
+        }]);
+    }
+
+    #[test]
+    fn propagates_truncation_from_a_fully_clipped_band() {
+        let frame = compose_print_page(
+            &page(),
+            (97, 193),
+            96,
+            Margins { right: 52.0, ..zero_margins() },
+            PrintPageBands {
+                body: Some(DisplayList { truncated: true, ..band("#444444") }),
+                repeated_size_pt: (24.0, 12.0),
+                ..Default::default()
+            },
+        );
+        assert_eq!(frame.commands.len(), 1);
+        assert!(frame.truncated);
+    }
+
+    #[test]
+    fn rotated_number_format_left_stays_box_local() {
+        for (rotation_deg, left, expected) in [(Some(45.0), 0.0, 0.0), (None, 4.0, 30.0)] {
+            let command = serde_json::from_value(serde_json::json!({
+                "op": "text", "x": 4.0, "y": 8.0, "text": "1", "fontSize": 11.0,
+                "color": "#000000", "align": "right",
+                "clip": {"x": 0.0, "y": 0.0, "w": 20.0, "h": 20.0},
+                "rotationDeg": rotation_deg,
+                "rotationBox": rotation_deg.map(|_| serde_json::json!({"x": 2.0, "y": 4.0, "w": 20.0, "h": 20.0})),
+                "numberFormat": {"left": left, "width": 20.0, "parts": []}
+            })).unwrap();
+            let frame = compose_body(DisplayList {
+                commands: vec![command],
+                ..band("#444444")
+            });
+            let DrawCmd::Text { number_format: Some(layout), .. } = &frame.commands[1] else {
+                panic!("expected formatted text");
+            };
+            assert_eq!(layout.left, expected);
+            assert_eq!(layout.width, 10.0);
+        }
+    }
+
+    fn compose_body(body: DisplayList) -> DisplayList {
+        compose_print_page(
+            &page(),
+            (97, 193),
+            96,
+            zero_margins(),
+            PrintPageBands {
+                body: Some(body),
+                repeated_size_pt: (24.0, 12.0),
+                ..Default::default()
+            },
+        )
     }
 
     #[test]
