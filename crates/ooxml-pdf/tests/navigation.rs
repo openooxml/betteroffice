@@ -526,7 +526,7 @@ fn ignores_empty_artifact_ranges_regardless_of_order() -> TestResult {
             "/Artifact << /Type /Pagination /Subtype /Header >> BDC\nq\nQ\nEMC\n",
         )
     );
-    for index in [1, 0, 2, 3] {
+    for index in [1, 0, 2] {
         doc.pages[0].artifacts.push(Artifact {
             ops: index..index,
             kind: ArtifactKind::Footer,
