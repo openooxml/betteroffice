@@ -150,12 +150,13 @@ impl<'a> Face<'a> {
     }
 
     /// Returns the horizontal advance in PDF glyph space.
-    pub(super) fn width(&self, gid: u16) -> Option<f32> {
+    pub(super) fn width(&self, gid: u16) -> Option<i32> {
         if gid >= self.glyph_count {
             return None;
         }
         let metric = usize::from(gid.min(self.metrics_count - 1));
-        Some(self.scale(f32::from(u16_at(self.table(b"hmtx")?, metric * 4)?)))
+        let advance = u16_at(self.table(b"hmtx")?, metric * 4)?;
+        Some((f64::from(advance) * 1000.0 / f64::from(self.upem)).round() as i32)
     }
 
     /// Returns the PDF-compatible PostScript name, when supplied by the face.

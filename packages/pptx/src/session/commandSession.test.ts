@@ -13,6 +13,7 @@ import type { SlideDisplayList } from '../types';
 import { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection } from '../textFormatting';
 import type { PptxDocument } from '../wasm/engine';
 import * as wasm from '../wasm/loader';
+import { addSourceLayouts } from './__fixtures__/sourceLayouts';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
 import { registerPresentationCommandHandlers } from './commandHost';
 import { hitGeometry, indexGeometry, indexHitGeometry, navigateGeometry } from './commandGeometry';
@@ -144,13 +145,13 @@ async function engineHost() {
     }
     pair.host.post(message, transfer);
   } };
-  createSessionHost<PresentationCommandMethods, PresentationCommandEvents, null>(transport, {
+  const { scheduler } = createSessionHost<PresentationCommandMethods, PresentationCommandEvents, null>(transport, {
     handlers: registration.handlers, policies: registration.policies,
     context: null, onDispose: registration.dispose,
   });
   const font = await readFile(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url));
   return {
-    transport: pair.client, Document, documents, sentBuffers, registration,
+    transport: pair.client, Document, documents, sentBuffers, registration, scheduler,
     options: { ...identity, clientId: 7811,
       fonts: [{ family: 'Liberation Sans', bytes: new Uint8Array(font).buffer }] },
     document(): PptxDocument {
@@ -185,6 +186,146 @@ async function open(texts?: string[], readOnly = false, bytes?: Uint8Array) {
     throw error;
   }
 }
+
+test('worker inspects source layouts once after the open reply carries the first frame', async () => {
+  const host = await engineHost();
+  const schedule = spyOn(host.scheduler, 'schedule');
+  const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(
+    host.transport, { methods: PRESENTATION_COMMAND_METHODS }
+  );
+  const inspectLayouts = wasm.inspectPresentationLayouts;
+  const frameRepliesAtInspection: number[] = [];
+  let inspected!: () => void;
+  const inspection = new Promise<void>((resolve) => { inspected = resolve; });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts').mockImplementation((source) => {
+    frameRepliesAtInspection.push(host.sentBuffers.length);
+    inspected();
+    return inspectLayouts(source);
+  });
+  try {
+    const source = await deck();
+    const state = await rpc.call.openCommandEditor(source.slice().buffer, { ...host.options, defaultFonts: false });
+    expect(state.frame).toBeDefined();
+    await inspection;
+    expect(frameRepliesAtInspection).toEqual([1]);
+    const expected = inspectLayouts(source);
+    await expect(rpc.call.accessCommandEditor({ ...identity, seq: 0 }, 'layouts', [])).resolves.toEqual(expected);
+    await expect(rpc.call.accessCommandEditor({ ...identity, seq: 0 }, 'layouts', [])).resolves.toEqual(expected);
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(schedule.mock.calls.filter(([task]) => task.kind === 'source-layouts')).toHaveLength(1);
+  } finally { schedule.mockRestore(); inspect.mockRestore(); await rpc.dispose(); host.dispose(); }
+});
+
+test('worker layout reads before inspection return all in-thread layouts', async () => {
+  const zip = await JSZip.loadAsync(await deck());
+  await addSourceLayouts(zip);
+  const source = await zip.generateAsync({ type: 'uint8array' });
+  const host = await engineHost();
+  const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(host.transport,
+    { methods: PRESENTATION_COMMAND_METHODS });
+  const schedule = host.scheduler.schedule;
+  const held: Parameters<typeof schedule>[0][] = [];
+  const scheduled = spyOn(host.scheduler, 'schedule').mockImplementation((task) => {
+    if (task.kind === 'source-layouts') held.push(task);
+    else schedule(task);
+  });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts');
+  try {
+    await rpc.call.openCommandEditor(source.slice().buffer, { ...host.options, defaultFonts: false });
+    const fence = { ...identity, seq: 0 };
+    const read = rpc.call.accessCommandEditor(fence, 'layouts', []);
+    void read.catch(() => {});
+    await rpc.call.accessCommandEditor(fence, 'snapshot', []);
+    expect(inspect).not.toHaveBeenCalled();
+    expect(held).toHaveLength(1);
+    schedule(held[0]!);
+    const actual = await read;
+    expect(inspect).toHaveBeenCalledTimes(1);
+    const direct = wasm.openPresentation(source);
+    try {
+      const expected = direct.layouts();
+      expect(expected).toHaveLength(2);
+      expect(actual).toEqual(expected);
+    } finally { direct.dispose(); }
+  } finally { scheduled.mockRestore(); inspect.mockRestore(); await rpc.dispose(); host.dispose(); }
+});
+
+test('headless worker inspects source layouts without a follow-up request', async () => {
+  const source = await deck();
+  const inspectLayouts = wasm.inspectPresentationLayouts;
+  let inspected!: () => void;
+  const inspection = new Promise<void>((resolve) => { inspected = resolve; });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts').mockImplementation((bytes) => {
+    const layouts = inspectLayouts(bytes);
+    inspected();
+    return layouts;
+  });
+  try {
+    const host = await open(undefined, false, source);
+    try {
+      await inspection;
+      expect(inspect).toHaveBeenCalledTimes(1);
+    } finally { await host.dispose(); }
+  } finally { inspect.mockRestore(); }
+});
+
+test('disposing with a queued source layout inspection rejects the pending read', async () => {
+  const host = await engineHost();
+  const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(host.transport,
+    { methods: PRESENTATION_COMMAND_METHODS });
+  const schedule = host.scheduler.schedule;
+  const queued: Parameters<typeof schedule>[0][] = [];
+  const scheduled = spyOn(host.scheduler, 'schedule').mockImplementation((task) => {
+    if (task.kind === 'source-layouts') queued.push(task);
+    else schedule(task);
+  });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts');
+  try {
+    const source = await deck();
+    await rpc.call.openCommandEditor(source.slice().buffer, { ...host.options, defaultFonts: false });
+    const fence = { ...identity, seq: 0 };
+    const outcome = rpc.call.accessCommandEditor(fence, 'layouts', []).catch((error: unknown) => error);
+    await rpc.call.accessCommandEditor(fence, 'snapshot', []);
+    expect(queued).toHaveLength(1);
+    host.registration.dispose();
+    const error = await outcome;
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toHaveProperty('message', 'Presentation command session is disposed');
+    expect(await queued[0]!.run(0)).toBe('done');
+    expect(inspect).not.toHaveBeenCalled();
+  } finally { scheduled.mockRestore(); inspect.mockRestore(); await rpc.dispose(); host.dispose(); }
+});
+
+test('worker fails the session on an idle source layout trap before any layout read', async () => {
+  const host = await engineHost();
+  const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(
+    host.transport, { methods: PRESENTATION_COMMAND_METHODS });
+  const trap = new Error('BetterOffice engine memory budget exceeded');
+  const failure = new Promise<SessionFailure>((resolve) => { rpc.onFailure(resolve); });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts').mockImplementation(() => { throw trap; });
+  try {
+    const source = await deck();
+    await rpc.call.openCommandEditor(source.slice().buffer, { ...host.options, defaultFonts: false });
+    expect(await failure).toMatchObject({ name: 'SessionFailure', code: 'trap', message: trap.message });
+    expect(inspect).toHaveBeenCalledTimes(1);
+    await expect(rpc.call.accessCommandEditor({ ...identity, seq: 0 }, 'snapshot', []))
+      .rejects.toMatchObject({ name: 'SessionFailure', code: 'trap', message: trap.message });
+    expect(rpc.failure).toMatchObject({ code: 'trap', message: trap.message });
+  } finally { inspect.mockRestore(); await rpc.dispose(); host.dispose(); }
+});
+
+test('worker layout reads preserve the inspection error name and code', async () => {
+  const error = Object.assign(new TypeError('Invalid layout source'), { code: 'invalid-source' });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts').mockImplementation(() => { throw error; });
+  try {
+    const host = await open();
+    try {
+      await expect(host.rpc.call.accessCommandEditor(host.fence(0), 'layouts', []))
+        .rejects.toMatchObject({ name: error.name, code: error.code, message: error.message });
+      expect((await host.read()).stories).not.toHaveLength(0);
+    } finally { await host.dispose(); }
+  } finally { inspect.mockRestore(); }
+});
 
 test('font decoder RPC works before document open and preserves payload and decode errors', async () => {
   const host = await engineHost();

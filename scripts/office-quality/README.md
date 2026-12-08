@@ -174,6 +174,9 @@ The extension selects the app. Output includes `reference.pdf`, numbered PNGs at
 
 For XLSX comparisons, add `--xlsx-profile /path/to/profile.json`. The profile specifies `scale_percent`, `margin_pt`, and `pages` with zero-based `sheet` indices and A1 `range` values. Each range must fit one page. The demo's nine-page profile is stored in its metadata under `reference.capture_profile`. This measures worksheet range rendering, not automatic print pagination. The print API ignores frozen panes; the screen-range fallback rejects them. Print settings apply only to the temporary workbook, leaving source bytes unchanged.
 
+Set `BO_XLSX_PAGINATE=1` for `run.mjs` to capture physical pages from each XLSX sample's first visible sheet.
+The native companion writes 150 DPI `page_####.png` files and `result.json` in each sample's `commit-paginated` directory.
+
 ## macOS permissions
 
 Verified with Office 16.112.3 on macOS 26.2.

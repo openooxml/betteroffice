@@ -113,6 +113,7 @@ class FakeWorker {
   refused = new Set<number>();
   fontRevision = 0;
   pendingReplies: DocxEngineWorkerResponse[] = [];
+  nextSaveReport?: Extract<DocxEngineWorkerResponse, { ok: true }>['saveReport'];
   outOfMemory = false;
   checkpoints: { state: Uint8Array; epoch: number; version: number; throughSeq: number }[] = [];
   lastPaste: { version: number; length: number } | null = null;
@@ -174,7 +175,13 @@ class FakeWorker {
     } else if (message.type === 'fontRequirements') {
       response = { id: message.id, ok: true, requirementsJson: JSON.stringify(fontRequirements) };
     } else if (message.type === 'save') {
-      response = { id: message.id, ok: true, saved: realSurface ? new TextEncoder().encode(this.text).buffer : Uint8Array.of(4, 5).buffer, updates: [], version: 'saved' };
+      response = {
+        id: message.id, ok: true,
+        saved: realSurface ? new TextEncoder().encode(this.text).buffer : Uint8Array.of(4, 5).buffer,
+        updates: [], version: 'saved',
+        ...(this.nextSaveReport ? { saveReport: this.nextSaveReport } : {}),
+      };
+      this.nextSaveReport = undefined;
     } else if (message.type === 'documentRead') {
       response = { id: message.id, ok: true, read: { version: 'worker-version', value: message.read.kind === 'clipboardSlice' ? { text: 'Selected text', fragment: null }
         : message.read.kind === 'headings'
@@ -2008,6 +2015,31 @@ test('worker shell save flushes pending edits and calls host callbacks without a
   expect(onSave).toHaveBeenCalledTimes(2);
   expect(requests.filter(({ type }) => type === 'save')).toHaveLength(2);
   expect(coreSession).not.toHaveBeenCalled();
+});
+
+test('worker onSave receives an info object with each save', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const onSave = mock<NonNullable<DocxEditorProps['onSave']>>(() => {});
+  const view = render(<DocxEditor {...peerlessProps} ref={ref} onSave={onSave} downloadOnSave={false} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const report: NonNullable<FakeWorker['nextSaveReport']> = {
+    keptUnchanged: { structure: 1, paragraphs: [{
+      part: 'word/document.xml', ordinal: 1, text: 'TargetPlace', scope: 'paragraph', dropped: ['w:smartTag'],
+    }] },
+    structureDropped: [{ part: 'word/header1.xml', dropped: ['w:smartTag'], paragraphs: [] }],
+  };
+  workers.at(-1)!.nextSaveReport = report;
+
+  const saved = await ref.current!.save();
+  expect(saved).toBeInstanceOf(ArrayBuffer);
+  expect(onSave.mock.calls[0] as unknown[]).toEqual([saved, report]);
+
+  await act(async () => { expect(await ref.current!.commands.execute('save', null)).toMatchObject({ ok: true }); });
+  expect(onSave).toHaveBeenCalledTimes(2);
+  expect(onSave.mock.calls[1]).toStrictEqual([expect.any(ArrayBuffer), {
+    keptUnchanged: undefined,
+    structureDropped: undefined,
+  }]);
 });
 
 test.each(['hover', 'focus', 'control', 'meta'])('save intent from %s is sent once per worker session', async (intent) => {

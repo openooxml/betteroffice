@@ -1,27 +1,44 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
+use std::ops::Range;
 
 use crate::font::FontSet;
 use crate::page::{
-    Cluster, Color, FillRule, Glyph, GlyphRun, LineCap, LineJoin, Op, Page, Paint, Path, PathSeg,
-    Point, Stroke, TextMode,
+    Cluster, Color, FillRule, GlyphRun, GradientStop, LineCap, LineJoin, Op, Page, Paint, Path,
+    PathSeg, Stroke, TextMode,
 };
 
+use super::document::ResourceWriter;
+use super::gradient::{self, Geometry, GradientRef, Pattern};
 use super::{MemoryBudget, PdfError, canonical_number};
+
+const TJ_ADJUSTMENT_SCALE: f64 = 100.0;
+const MAX_TJ_ADJUSTMENT: f64 = 1.0e7;
+const MAX_TJ_ARRAY_ELEMENTS: usize = 4096;
+const IDENTITY_MATRIX: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 /// The uncompressed content and resources for one page.
 pub(super) struct PageContent {
     pub(super) stream: Stream,
     pub(super) resources: Vec<Resource>,
     pub(super) unsupported: bool,
+    pub(super) bad_images: BTreeSet<u32>,
 }
 
 /// A page or form stream and the resources it references directly.
 #[derive(Default)]
 pub(super) struct Stream {
     pub(super) text: String,
-    pub(super) resources: BTreeSet<usize>,
+    pub(super) resources: StreamResources,
     pub(super) fonts: BTreeSet<u32>,
+    pub(super) images: BTreeSet<i32>,
+}
+
+#[derive(Default)]
+pub(super) struct StreamResources {
+    pub(super) entries: BTreeSet<usize>,
+    pub(super) patterns: BTreeSet<i32>,
+    pub(super) masks: BTreeSet<i32>,
 }
 
 /// A numbered resource in order of first use on the page.
@@ -48,12 +65,14 @@ impl Resource {
 }
 
 /// Accumulates resource references and warnings for a page.
-struct Renderer<'a, 'fonts> {
-    fonts: &'a mut FontSet<'fonts>,
+struct Renderer<'a, 'writer, 'doc> {
+    fonts: &'a mut FontSet<'doc>,
+    writer: &'a mut ResourceWriter<'writer, 'doc>,
     resources: Vec<Resource>,
     alpha_indices: BTreeMap<(Option<u32>, Option<u32>), usize>,
     page_size: [f64; 2],
     unsupported: bool,
+    bad_images: BTreeSet<u32>,
 }
 
 /// A stream sink that charges the memory budget as operators are written.
@@ -133,15 +152,6 @@ impl Operators<'_> {
         }
     }
 
-    fn glyphs(&mut self, origin: Point, glyphs: &[Glyph], codes: &[u16]) -> Result<(), PdfError> {
-        for (glyph, code) in glyphs.iter().zip(codes) {
-            let x = f64::from(canonical_number(origin.x)) + f64::from(canonical_number(glyph.x));
-            let y = f64::from(canonical_number(origin.y)) + f64::from(canonical_number(glyph.y));
-            self.emit(format_args!("1 0 0 -1 {x} {y} Tm\n[<{code:04X}>] TJ\n"))?;
-        }
-        Ok(())
-    }
-
     fn actual_text(&mut self, text: &str) -> Result<(), PdfError> {
         for unit in text.encode_utf16() {
             self.emit(format_args!("{unit:04X}"))?;
@@ -157,11 +167,75 @@ impl Operators<'_> {
     }
 }
 
+struct RunText<'a> {
+    run: &'a GlyphRun,
+    size: f64,
+    pen: Option<(f64, f64)>,
+    array_elements: usize,
+}
+
+impl RunText<'_> {
+    fn glyphs(
+        &mut self,
+        out: &mut Operators<'_>,
+        range: Range<usize>,
+        codes: &[u16],
+        fonts: &mut FontSet<'_>,
+    ) -> Result<(), PdfError> {
+        let run = self.run;
+        let origin_x = f64::from(canonical_number(run.origin.x));
+        let origin_y = f64::from(canonical_number(run.origin.y));
+        for (glyph, code) in run.glyphs[range.clone()].iter().zip(&codes[range]) {
+            let x = origin_x + f64::from(canonical_number(glyph.x));
+            let y = origin_y + f64::from(canonical_number(glyph.y));
+            let adjusted = self
+                .pen
+                .filter(|&(_, baseline)| baseline == y)
+                .map(|(pen, _)| (pen, (pen - x) * 1000.0 / self.size))
+                .filter(|&(_, adjustment)| adjustment.abs() <= MAX_TJ_ADJUSTMENT);
+            let (x, adjustment) = if let Some((pen, adjustment)) = adjusted {
+                let adjustment = canonical_number(
+                    (adjustment * TJ_ADJUSTMENT_SCALE).round() / TJ_ADJUSTMENT_SCALE,
+                );
+                (pen - adjustment * self.size / 1000.0, adjustment)
+            } else {
+                self.end_array(out)?;
+                out.emit(format_args!("1 0 0 -1 {x} {y} Tm\n"))?;
+                (x, 0.0)
+            };
+            let elements = 1 + usize::from(adjustment != 0.0);
+            if self.array_elements + elements > MAX_TJ_ARRAY_ELEMENTS {
+                self.end_array(out)?;
+            }
+            if self.array_elements == 0 {
+                out.emit(format_args!("["))?;
+            }
+            if adjustment != 0.0 {
+                out.emit(format_args!("{adjustment} "))?;
+            }
+            out.emit(format_args!("<{code:04X}>"))?;
+            self.array_elements += elements;
+            let width = fonts.written_width(run.font, glyph.id)?;
+            self.pen = Some((x + width * self.size / 1000.0, y));
+        }
+        Ok(())
+    }
+
+    fn end_array(&mut self, out: &mut Operators<'_>) -> Result<(), PdfError> {
+        if self.array_elements != 0 {
+            out.emit(format_args!("] TJ\n"))?;
+            self.array_elements = 0;
+        }
+        Ok(())
+    }
+}
+
 /// Encodes one page in model coordinates and collects its resources.
-pub(super) fn render(
+pub(super) fn render<'doc>(
     page: &Page,
-    fonts: &mut FontSet<'_>,
+    fonts: &mut FontSet<'doc>,
     budget: &MemoryBudget,
+    writer: &mut ResourceWriter<'_, 'doc>,
 ) -> Result<PageContent, PdfError> {
     let mut stream = Stream::default();
     Operators {
@@ -174,16 +248,23 @@ pub(super) fn render(
     ))?;
     let mut renderer = Renderer {
         fonts,
+        writer,
         resources: Vec::new(),
         alpha_indices: BTreeMap::new(),
         page_size: [f64::from(page.width), f64::from(page.height)],
         unsupported: false,
+        bad_images: BTreeSet::new(),
     };
-    renderer.ops(&page.ops, &mut stream, budget, Some(PageToLocal::IDENTITY))?;
+    let space = DrawSpace {
+        page_to_local: Some(PageToLocal::IDENTITY),
+        pattern_matrix: [1.0, 0.0, 0.0, -1.0, 0.0, f64::from(page.height)],
+    };
+    renderer.ops(&page.ops, &mut stream, budget, space)?;
     Ok(PageContent {
         stream,
         resources: renderer.resources,
         unsupported: renderer.unsupported,
+        bad_images: renderer.bad_images,
     })
 }
 
@@ -192,7 +273,7 @@ pub(super) fn render(
 struct PageToLocal([f64; 6]);
 
 impl PageToLocal {
-    const IDENTITY: Self = Self([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    const IDENTITY: Self = Self(IDENTITY_MATRIX);
 
     fn after_transform(self, transform: [f32; 6]) -> Option<Self> {
         let [a, b, c, d, e, f] = transform.map(f64::from);
@@ -240,6 +321,53 @@ impl PageToLocal {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DrawSpace {
+    page_to_local: Option<PageToLocal>,
+    pattern_matrix: [f64; 6],
+}
+
+impl DrawSpace {
+    fn transformed(self, transform: [f32; 6]) -> Self {
+        let [a, b, c, d, e, f] = self.pattern_matrix;
+        let [g, h, i, j, k, l] = transform.map(f64::from);
+        Self {
+            page_to_local: self
+                .page_to_local
+                .and_then(|local| local.after_transform(transform)),
+            pattern_matrix: [
+                a * g + c * h,
+                b * g + d * h,
+                a * i + c * j,
+                b * i + d * j,
+                a * k + c * l + e,
+                b * k + d * l + f,
+            ],
+        }
+    }
+
+    fn in_form(self) -> Self {
+        Self {
+            pattern_matrix: IDENTITY_MATRIX,
+            ..self
+        }
+    }
+}
+
+enum PaintRef {
+    Solid(Color),
+    Gradient(GradientRef),
+}
+
+impl PaintRef {
+    fn has_alpha(&self) -> bool {
+        match self {
+            Self::Solid(color) => color.a < 255,
+            Self::Gradient(gradient) => gradient.mask.is_some(),
+        }
+    }
+}
+
 fn round_bounds(min: f64, max: f64) -> [f32; 2] {
     let mut lower = min as f32;
     let mut upper = max as f32;
@@ -256,13 +384,13 @@ fn invalid_group_bounds() -> PdfError {
     PdfError::InvalidDocument("group bounds exceed the representable range".into())
 }
 
-impl Renderer<'_, '_> {
+impl Renderer<'_, '_, '_> {
     fn ops(
         &mut self,
         ops: &[Op],
         stream: &mut Stream,
         budget: &MemoryBudget,
-        mut page_to_local: Option<PageToLocal>,
+        mut space: DrawSpace,
     ) -> Result<(), PdfError> {
         let mut saved = Vec::new();
         for op in ops {
@@ -272,15 +400,17 @@ impl Renderer<'_, '_> {
             };
             match op {
                 Op::PushState => {
-                    saved.push(page_to_local);
+                    saved.push(space);
                     out.emit(format_args!("q\n"))?;
                 }
                 Op::PopState => {
-                    page_to_local = saved.pop().expect("validated PushState/PopState pairing");
+                    space = saved.pop().ok_or_else(|| {
+                        PdfError::InvalidDocument("PopState has no matching PushState".into())
+                    })?;
                     out.emit(format_args!("Q\n"))?;
                 }
                 Op::Transform(affine) => {
-                    page_to_local = page_to_local.and_then(|local| local.after_transform(affine.0));
+                    space = space.transformed(affine.0);
                     let [a, b, c, d, e, f] = affine.0.map(canonical_number);
                     out.emit(format_args!("{a} {b} {c} {d} {e} {f} cm\n"))?;
                 }
@@ -293,15 +423,18 @@ impl Renderer<'_, '_> {
                     out.emit(format_args!("{clip}\nn\n"))?;
                 }
                 Op::FillPath { path, rule, paint } => {
-                    if let Some(color) = self.color(paint) {
+                    if let Some(paint) = self.resolve_paint(paint, space)? {
                         let fill = match rule {
                             FillRule::NonZero => "f",
                             FillRule::EvenOdd => "f*",
                         };
-                        self.paint(&mut out, &mut stream.resources, color, false)?;
+                        if paint.has_alpha() {
+                            out.emit(format_args!("q\n"))?;
+                        }
+                        self.paint(&mut out, &mut stream.resources, &paint, true, false)?;
                         out.path(path)?;
                         out.emit(format_args!("{fill}\n"))?;
-                        if color.a < 255 {
+                        if paint.has_alpha() {
                             out.emit(format_args!("Q\n"))?;
                         }
                     }
@@ -311,18 +444,21 @@ impl Renderer<'_, '_> {
                     stroke,
                     paint,
                 } => {
-                    if let Some(color) = self.color(paint) {
-                        self.paint(&mut out, &mut stream.resources, color, true)?;
+                    if let Some(paint) = self.resolve_paint(paint, space)? {
+                        if paint.has_alpha() {
+                            out.emit(format_args!("q\n"))?;
+                        }
+                        self.paint(&mut out, &mut stream.resources, &paint, false, true)?;
                         out.stroke(stroke)?;
                         out.path(path)?;
                         out.emit(format_args!("S\n"))?;
-                        if color.a < 255 {
+                        if paint.has_alpha() {
                             out.emit(format_args!("Q\n"))?;
                         }
                     }
                 }
                 Op::Group { opacity, ops } => {
-                    let Some(local) = page_to_local else {
+                    let Some(local) = space.page_to_local else {
                         continue;
                     };
                     let bbox = local.bounds(self.page_size)?;
@@ -332,29 +468,69 @@ impl Renderer<'_, '_> {
                         stream: Stream::default(),
                         bbox,
                     });
-                    stream.resources.extend([alpha, form]);
+                    stream.resources.entries.extend([alpha, form]);
                     let alpha_name = self.resources[alpha].name(alpha);
                     let form_name = self.resources[form].name(form);
                     out.emit(format_args!("q\n/{alpha_name} gs\n/{form_name} Do\nQ\n"))?;
                     let mut child = Stream::default();
                     let reset = self.alpha(Some(1.0), Some(1.0));
-                    child.resources.insert(reset);
+                    child.resources.entries.insert(reset);
                     let reset_name = self.resources[reset].name(reset);
                     Operators {
                         text: &mut child.text,
                         budget,
                     }
                     .emit(format_args!("/{reset_name} gs\n"))?;
-                    self.ops(ops, &mut child, budget, page_to_local)?;
+                    self.ops(ops, &mut child, budget, space.in_form())?;
                     self.resources[form] = Resource::Form {
                         stream: child,
                         bbox,
                     };
                 }
                 Op::GlyphRun(run) => {
-                    self.text(&mut out, &mut stream.resources, &mut stream.fonts, run)?;
+                    self.text(
+                        &mut out,
+                        &mut stream.resources,
+                        &mut stream.fonts,
+                        run,
+                        space,
+                    )?;
                 }
-                Op::Image { .. } | Op::Link { .. } | Op::Dest { .. } => {
+                Op::Image {
+                    image,
+                    rect,
+                    opacity,
+                    ..
+                } => {
+                    if *opacity <= 0.0
+                        || rect.width == 0.0
+                        || rect.height == 0.0
+                        || space.page_to_local.is_none()
+                    {
+                        continue;
+                    }
+                    let [x, y, width, height] =
+                        [rect.x, rect.y, rect.width, rect.height].map(canonical_number);
+                    out.emit(format_args!("q\n"))?;
+                    if *opacity < 1.0 {
+                        self.set_alpha(&mut out, &mut stream.resources, Some(*opacity), None)?;
+                    }
+                    if let Some(reference) = self.writer.image(*image)? {
+                        stream.images.insert(reference.object);
+                        let top = f64::from(y) + f64::from(height);
+                        let flip = canonical_number(-height);
+                        out.emit(format_args!("{width} 0 0 {flip} {x} {top} cm\n"))?;
+                        if let Some([a, b, c, d, e, f]) = reference.transform() {
+                            out.emit(format_args!("{a} {b} {c} {d} {e} {f} cm\n"))?;
+                        }
+                        out.emit(format_args!("/Im{} Do\n", reference.object))?;
+                    } else {
+                        self.bad_images.insert(image.0);
+                        out.emit(format_args!("0.75 g\n{x} {y} {width} {height} re\nf\n"))?;
+                    }
+                    out.emit(format_args!("Q\n"))?;
+                }
+                Op::Link { .. } | Op::Dest { .. } => {
                     self.unsupported = true;
                 }
             }
@@ -372,9 +548,10 @@ impl Renderer<'_, '_> {
     fn text(
         &mut self,
         out: &mut Operators<'_>,
-        resources: &mut BTreeSet<usize>,
+        resources: &mut StreamResources,
         fonts: &mut BTreeSet<u32>,
         run: &GlyphRun,
+        space: DrawSpace,
     ) -> Result<(), PdfError> {
         if run.glyphs.is_empty() {
             return Ok(());
@@ -389,80 +566,153 @@ impl Renderer<'_, '_> {
         };
         out.emit(format_args!("q\n"))?;
         if fill || stroke.is_some() {
-            let color = self.color(&run.paint).unwrap_or(Color {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 0,
-            });
-            if color.a < 255 {
-                let alpha = f32::from(color.a) / 255.0;
-                self.set_alpha(out, resources, fill.then_some(alpha), stroke.map(|_| alpha))?;
-            }
-            if fill {
-                set_color(out, color, false)?;
-            }
+            let paint = self
+                .resolve_paint(&run.paint, space)?
+                .unwrap_or(PaintRef::Solid(Color {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 0,
+                }));
+            self.paint(out, resources, &paint, fill, stroke.is_some())?;
             if let Some(stroke) = stroke {
-                set_color(out, color, true)?;
                 out.stroke(stroke)?;
             }
         }
-        out.emit(format_args!(
-            "BT\n/F{} {} Tf\n{mode} Tr\n",
-            run.font.0, run.size
-        ))?;
+        let size = run.size.to_string();
+        out.emit(format_args!("BT\n/F{} {size} Tf\n{mode} Tr\n", run.font.0))?;
+        let mut text = RunText {
+            run,
+            size: size.parse().unwrap_or(f64::from(run.size)),
+            pen: None,
+            array_elements: 0,
+        };
         if run.level & 1 != 0 {
             out.emit(format_args!("/Span << /ActualText <FEFF"))?;
             out.actual_text(&run.text)?;
             out.emit(format_args!("> >> BDC\n"))?;
-            out.glyphs(run.origin, &run.glyphs, &codes)?;
+            text.glyphs(out, 0..run.glyphs.len(), &codes, self.fonts)?;
+            text.end_array(out)?;
             out.emit(format_args!("EMC\n"))?;
         } else {
-            ltr_text(out, run, &codes, self.fonts)?;
+            ltr_text(out, &mut text, &codes, self.fonts)?;
+            text.end_array(out)?;
         }
         out.emit(format_args!("ET\nQ\n"))
     }
 
-    fn color(&mut self, paint: &Paint) -> Option<Color> {
-        let stops = match paint {
-            Paint::Solid(color) => return Some(*color),
-            Paint::Linear(gradient) => &gradient.stops,
-            Paint::Radial(gradient) => &gradient.stops,
+    fn resolve_paint(
+        &mut self,
+        paint: &Paint,
+        space: DrawSpace,
+    ) -> Result<Option<PaintRef>, PdfError> {
+        let (geometry, stops) = match paint {
+            Paint::Solid(color) => return Ok(Some(PaintRef::Solid(*color))),
+            Paint::Linear(g) => (
+                Geometry::Axial([g.start.x, g.start.y, g.end.x, g.end.y]),
+                &g.stops,
+            ),
+            Paint::Radial(g) => (
+                Geometry::Radial([
+                    g.start.x,
+                    g.start.y,
+                    g.start_radius,
+                    g.end.x,
+                    g.end.y,
+                    g.end_radius,
+                ]),
+                &g.stops,
+            ),
         };
+        if geometry.is_degenerate() || stops.is_empty() {
+            return Ok(self.fallback_gradient(stops));
+        }
+        if let Some(color) = gradient::solid_color(stops) {
+            return Ok(Some(PaintRef::Solid(color)));
+        }
+        let Some(local) = space.page_to_local else {
+            return Ok(None);
+        };
+        let matrix = space
+            .pattern_matrix
+            .map(|value| canonical_number(value as f32));
+        let [a, b, c, d, _, _] = matrix;
+        let det = a * d - b * c;
+        if !matrix.into_iter().all(f32::is_finite) || det == 0.0 || !det.is_finite() {
+            return Ok(self.fallback_gradient(stops));
+        }
+        let page_size = self.page_size;
+        self.writer
+            .gradient(Pattern {
+                geometry,
+                stops,
+                matrix,
+                mask_bounds: || local.bounds(page_size),
+            })
+            .map(|gradient| Some(PaintRef::Gradient(gradient)))
+    }
+
+    fn fallback_gradient(&mut self, stops: &[GradientStop]) -> Option<PaintRef> {
         self.unsupported = true;
-        stops.first().map(|stop| stop.color)
+        stops
+            .iter()
+            .max_by(|a, b| canonical_number(a.offset).total_cmp(&canonical_number(b.offset)))
+            .map(|stop| PaintRef::Solid(stop.color))
     }
 
     fn paint(
         &mut self,
         out: &mut Operators<'_>,
-        resources: &mut BTreeSet<usize>,
-        color: Color,
+        resources: &mut StreamResources,
+        paint: &PaintRef,
+        fill: bool,
         stroke: bool,
     ) -> Result<(), PdfError> {
-        if color.a < 255 {
-            let value = f32::from(color.a) / 255.0;
-            out.emit(format_args!("q\n"))?;
-            self.set_alpha(
-                out,
-                resources,
-                (!stroke).then_some(value),
-                stroke.then_some(value),
-            )?;
+        match paint {
+            PaintRef::Solid(color) => {
+                if color.a < 255 {
+                    let alpha = f32::from(color.a) / 255.0;
+                    self.set_alpha(
+                        out,
+                        resources,
+                        fill.then_some(alpha),
+                        stroke.then_some(alpha),
+                    )?;
+                }
+                if fill {
+                    set_color(out, *color, false)?;
+                }
+                if stroke {
+                    set_color(out, *color, true)?;
+                }
+            }
+            PaintRef::Gradient(GradientRef { pattern, mask }) => {
+                if let Some(mask) = mask {
+                    resources.masks.insert(*mask);
+                    out.emit(format_args!("/SM{mask} gs\n"))?;
+                }
+                resources.patterns.insert(*pattern);
+                if fill {
+                    out.emit(format_args!("/Pattern cs\n/P{pattern} scn\n"))?;
+                }
+                if stroke {
+                    out.emit(format_args!("/Pattern CS\n/P{pattern} SCN\n"))?;
+                }
+            }
         }
-        set_color(out, color, stroke)
+        Ok(())
     }
 
     fn set_alpha(
         &mut self,
         out: &mut Operators<'_>,
-        resources: &mut BTreeSet<usize>,
+        resources: &mut StreamResources,
         fill: Option<f32>,
         stroke: Option<f32>,
     ) -> Result<(), PdfError> {
         let index = self.alpha(fill, stroke);
         let name = self.resources[index].name(index);
-        resources.insert(index);
+        resources.entries.insert(index);
         out.emit(format_args!("/{name} gs\n"))
     }
 
@@ -488,10 +738,11 @@ fn set_color(out: &mut Operators<'_>, color: Color, stroke: bool) -> Result<(), 
 
 fn ltr_text(
     out: &mut Operators<'_>,
-    run: &GlyphRun,
+    text: &mut RunText<'_>,
     codes: &[u16],
-    fonts: &FontSet<'_>,
+    fonts: &mut FontSet<'_>,
 ) -> Result<(), PdfError> {
+    let run = text.run;
     let (leading, gaps) = uncovered_text(run);
     let mut visible = run
         .clusters
@@ -522,6 +773,7 @@ fn ltr_text(
                 cluster_text(&run.text, cluster),
             );
         if marked {
+            text.end_array(out)?;
             out.emit(format_args!("/Span << /ActualText <FEFF"))?;
             if first == 0 {
                 out.actual_whitespace(leading)?;
@@ -532,8 +784,9 @@ fn ltr_text(
             }
             out.emit(format_args!("> >> BDC\n"))?;
         }
-        out.glyphs(run.origin, &run.glyphs[start..end], &codes[start..end])?;
+        text.glyphs(out, start..end, codes, fonts)?;
         if marked {
+            text.end_array(out)?;
             out.emit(format_args!("EMC\n"))?;
         }
         first = next;

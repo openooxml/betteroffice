@@ -5,6 +5,8 @@ use crate::page::{Document, Font, FontId, ImageId};
 
 mod content;
 mod document;
+mod gradient;
+mod image;
 mod validate;
 
 /// Resource limits for writing a PDF.
@@ -14,8 +16,8 @@ pub struct WriteOptions {
     /// The optional maximum PDF output size in bytes.
     pub max_bytes: Option<u64>,
     /// The optional budget in bytes for the PDF output buffer so far, the current page's
-    /// uncompressed streams (including nested groups), their compressed copies, and metadata
-    /// strings. The compressor's own workspace (a few hundred KiB) is not counted.
+    /// uncompressed streams (including nested groups), their compressed copies, image buffers,
+    /// and metadata strings. The compressor's workspace is not counted.
     pub max_memory: Option<u64>,
 }
 
@@ -39,8 +41,9 @@ pub fn write(doc: &Document, opts: &WriteOptions) -> Result<PdfOutput, PdfError>
     document::serialize(doc, opts, creation_date)
 }
 
-fn canonical_number(value: f32) -> f32 {
-    if value == 0.0 { 0.0 } else { value }
+fn canonical_number<T: From<u8> + PartialEq>(value: T) -> T {
+    let zero = T::from(0);
+    if value == zero { zero } else { value }
 }
 
 struct MemoryBudget {
@@ -75,10 +78,34 @@ impl MemoryBudget {
         self.retained.set(self.retained.get() - bytes);
     }
 
+    fn reserve(&self, bytes: u64) -> Result<MemoryReservation<'_>, PdfError> {
+        self.charge(bytes)?;
+        Ok(MemoryReservation {
+            budget: self,
+            bytes,
+        })
+    }
+
+    fn remaining(&self) -> u64 {
+        self.limit
+            .map_or(u64::MAX, |limit| limit - self.retained.get())
+    }
+
     fn exceeded(&self) -> PdfError {
         PdfError::MemoryBudgetExceeded {
             limit: self.limit.expect("the memory budget rejected a write"),
         }
+    }
+}
+
+struct MemoryReservation<'a> {
+    budget: &'a MemoryBudget,
+    bytes: u64,
+}
+
+impl Drop for MemoryReservation<'_> {
+    fn drop(&mut self) {
+        self.budget.release(self.bytes);
     }
 }
 
