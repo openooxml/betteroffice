@@ -2,6 +2,7 @@ use std::collections::{HashMap, hash_map::Entry};
 use std::io::{Cursor, Write};
 
 use flate2::Crc;
+use image::codecs::jpeg::JpegDecoder;
 use image::error::LimitErrorKind;
 use image::metadata::Orientation;
 use image::{
@@ -120,6 +121,9 @@ pub(super) fn embed(
                     invalid: false,
                 };
                 if let Some(jpeg) = jpeg(bytes, &mut icc) {
+                    if !validate_jpeg(&jpeg, budget)? {
+                        return Ok(None);
+                    }
                     return writer.jpeg(jpeg, &icc).map(Some);
                 }
             }
@@ -382,6 +386,11 @@ fn decode<'a>(bytes: &[u8], budget: &'a MemoryBudget) -> Result<Option<Raster<'a
         if let Some(chunks) = after_png_thumbnail(bytes) {
             return decode_apng(bytes, chunks, dimensions, rgba_bytes, budget);
         }
+        if png_decode_size(bytes, header, rgba_bytes)
+            .is_none_or(|size| size > MAX_IMAGE_DECODED_BYTES)
+        {
+            return Ok(None);
+        }
     }
     let jpeg_input_copy = if format == ImageFormat::Jpeg {
         if jpeg_dimensions(bytes).and_then(rgba_size).is_none() {
@@ -491,6 +500,30 @@ fn png_header(bytes: &[u8]) -> Option<&[u8; 13]> {
         .strip_prefix(PNG_SIGNATURE)?
         .strip_prefix(b"\0\0\0\rIHDR")?
         .first_chunk()
+}
+
+fn png_decode_size(bytes: &[u8], header: &[u8; 13], rgba_bytes: u64) -> Option<u64> {
+    let depth = header[8];
+    let mut channels = match (header[9], depth) {
+        (0, 1 | 2 | 4 | 8 | 16) => 1,
+        (2, 8 | 16) | (3, 1 | 2 | 4 | 8) => 3,
+        (4, 8 | 16) => 2,
+        (6, 8 | 16) => 4,
+        _ => return None,
+    };
+    if matches!(header[9], 0 | 2 | 3)
+        && PngChunks(bytes.strip_prefix(PNG_SIGNATURE)?)
+            .take_while(|chunk| chunk.kind != b"IDAT")
+            .any(|chunk| chunk.kind == b"tRNS")
+    {
+        channels += 1;
+    }
+    let sample_bytes = u64::from(depth.max(8) / 8);
+    if channels == 4 && sample_bytes == 1 {
+        Some(rgba_bytes)
+    } else {
+        Some(rgba_bytes + rgba_bytes / 4 * channels * sample_bytes)
+    }
 }
 
 #[derive(Clone)]
@@ -621,7 +654,7 @@ fn decode_apng<'a>(
     else {
         return Ok(None);
     };
-    if frame_bytes > image_limit {
+    if png_decode_size(bytes, &header, frame_bytes).is_none_or(|size| size > image_limit) {
         return Ok(None);
     }
     let canvas_memory = budget.reserve(canvas_scratch)?;
@@ -670,6 +703,34 @@ struct JpegImage<'a> {
     inverted: bool,
     raw_rgb: bool,
     orientation: Orientation,
+}
+
+fn validate_jpeg(jpeg: &JpegImage<'_>, budget: &MemoryBudget) -> Result<bool, PdfError> {
+    let input_bytes = jpeg.bytes.len() as u64;
+    let Some(image_limit) = MAX_IMAGE_DECODED_BYTES.checked_sub(input_bytes) else {
+        return Ok(false);
+    };
+    let (width, height) = jpeg.dimensions;
+    let channels = if jpeg.components == 1 { 1 } else { 3 };
+    if u64::from(width) * u64::from(height) * channels > image_limit {
+        return Ok(false);
+    }
+    let _input = budget.reserve(input_bytes)?;
+    let Ok(mut decoder) = JpegDecoder::new(Cursor::new(jpeg.bytes)) else {
+        return Ok(false);
+    };
+    let native_bytes = decoder.total_bytes();
+    if native_bytes > image_limit {
+        return Ok(false);
+    }
+    let available = image_limit.min(budget.remaining());
+    let _native = budget.reserve(native_bytes)?;
+    let global_limit = available < image_limit;
+    if decoded(decoder.set_limits(limits(available)), global_limit, budget)?.is_none() {
+        return Ok(false);
+    }
+    let mut pixels = vec![0; native_bytes as usize];
+    Ok(decoded(decoder.read_image(&mut pixels), global_limit, budget)?.is_some())
 }
 
 struct IccChunks<'a> {
@@ -726,11 +787,10 @@ struct JpegFrame {
     dimensions: Dimensions,
     ids: [u8; 4],
     components: u8,
-    progressive: bool,
 }
 
 impl JpegFrame {
-    fn parse(marker: u8, segment: &[u8]) -> Option<Self> {
+    fn parse(segment: &[u8]) -> Option<Self> {
         let [bits, _, _, _, _, components] = *segment.first_chunk()?;
         let dimensions = jpeg_frame_dimensions(segment)?;
         rgba_size(dimensions)?;
@@ -742,20 +802,25 @@ impl JpegFrame {
             return None;
         }
         let mut ids = [0; 4];
+        let mut blocks = 0;
         for (index, &[id, sampling, _]) in channels.iter().enumerate() {
+            let (horizontal, vertical) = (sampling >> 4, sampling & 0x0f);
             if ids[..index].contains(&id)
-                || !(1..=4).contains(&(sampling >> 4))
-                || !(1..=4).contains(&(sampling & 0x0f))
+                || !(1..=4).contains(&horizontal)
+                || !(1..=4).contains(&vertical)
             {
                 return None;
             }
+            blocks += horizontal * vertical;
             ids[index] = id;
+        }
+        if blocks > 10 {
+            return None;
         }
         Some(Self {
             dimensions,
             ids,
             components,
-            progressive: marker == 0xc2,
         })
     }
 
@@ -828,15 +893,14 @@ fn jpeg<'a>(bytes: &'a [u8], icc: &mut IccChunks<'a>) -> Option<JpegImage<'a>> {
                     dimensions,
                     ids,
                     components,
-                    progressive,
                 } = frame?;
-                if scanned == 0 || progressive && scanned != (1 << components) - 1 {
+                if scanned != (1 << components) - 1 {
                     return None;
                 }
                 let raw_rgb = match (components, adobe) {
                     (3, None) => ids[..3] == *b"RGB",
                     (3, Some(0)) => true,
-                    (3, Some(1)) | (4, Some(0 | 2)) | (_, None) => false,
+                    (1, Some(0)) | (3, Some(1)) | (4, Some(0 | 2)) | (_, None) => false,
                     _ => return None,
                 };
                 let end = bytes.len() - rest.len();
@@ -858,7 +922,7 @@ fn jpeg<'a>(bytes: &'a [u8], icc: &mut IccChunks<'a>) -> Option<JpegImage<'a>> {
                 if frame.is_some() {
                     return None;
                 }
-                frame = Some(JpegFrame::parse(marker, segment)?);
+                frame = Some(JpegFrame::parse(segment)?);
             }
             0xc4 => huffman |= !segment.is_empty(),
             0xdb => quantization |= !segment.is_empty(),
@@ -905,7 +969,7 @@ fn jpeg_marker(rest: &mut &[u8], in_scan: bool) -> Option<u8> {
         *rest = bytes;
         match marker {
             0 if in_scan => scan_data = true,
-            0x01 | 0xd0..=0xd7 if in_scan => {}
+            0xd0..=0xd7 if in_scan => {}
             _ => return (!in_scan || scan_data).then_some(marker),
         }
     }
