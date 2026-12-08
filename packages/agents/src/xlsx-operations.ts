@@ -176,6 +176,7 @@ function protectionRequest(book: XlsxAgentWorkbook, options: XlsxProtectionOptio
 function protectedTargets(book: XlsxAgentWorkbook, steps: XlsxEditStep[], options: XlsxProtectionOptions) {
   if (options.protectedSheets !== 'allow') return [];
   return steps.flatMap(step => {
+    if (!('target' in step)) return [];
     const sheet = book.catalog().find(sheet => sheet.nativeId === step.target.sheetId)!;
     const refused = book.handle.validateEdits({ expectVersion: book.handle.version(), source: 'agent', steps: [step] });
     if (refused.ok || refused.failure.code !== 'locked-target' || !refused.failure.message.includes('protected')) return [];

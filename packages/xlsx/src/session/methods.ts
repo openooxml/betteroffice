@@ -163,7 +163,7 @@ export type WorkbookSessionState = Omit<SessionState, 'stage'> & {
  * @experimental
  */
 export interface WorkbookSessionEvents {
-  changed: { version: number; dirty: boolean };
+  changed: { version: number; dirty: boolean; sheets?: WorkbookSheetSummary[]; activeSheet?: number };
   collaborationUpdate: { update: Uint8Array; origin: CollaborationUpdateOrigin };
 }
 
