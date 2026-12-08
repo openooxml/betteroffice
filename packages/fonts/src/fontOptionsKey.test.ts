@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import {
-  configureFonts, fontOptionsKey, normalizeFontOptions, resetFontOptionsForTests,
+  configureFonts, fontOptionsKey, fontPropsKey, normalizeFontOptions, resetFontOptionsForTests,
   type FontDefinition, type FontEnvironment, type FontOptions, type FontProvider,
 } from './fontOptions';
 
@@ -230,6 +230,91 @@ test('does not fetch when keying font options', () => {
   );
   try {
     expect(typeof key({ fonts: [srcFace] }, { remoteFonts: { mode: 'google' } })).toBe('string');
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+type FontPropsCase = [string, object, object, boolean];
+const propsBytes = new Uint8Array([7, 8]);
+const propsProvider = {
+  resolve() { return undefined; }, resolveFamily() { return undefined; },
+  resolveScriptFallback() { return undefined; },
+  resolveLastResort() { return async () => new ArrayBuffer(0); },
+} satisfies FontProvider;
+const bundledProps = (change: Record<string, unknown> = {}) => ({
+  fontSource: { bundled: { packs: ['latin', 'intl'], profile: 'full', baseUrl: new URL('https://example.test/fonts'), ...change } },
+});
+const dataProps = (data: ArrayBuffer | Uint8Array) => ({ fonts: [{ family: 'Georgia', data }] });
+const providerProps = () => ({
+  fontSource: propsProvider, fontLoading: 'on-demand', fonts: [{ ...srcFace }, ...dataProps(propsBytes).fonts],
+});
+const functionProps = () => ({ fonts: [{ family: 'Arial', src: () => { throw new Error('unexpected call'); } }] });
+const throwingSource = { get bundled() { throw new Error('unreadable'); } };
+const throwingFace = { ...srcFace, get src() { throw new Error('unreadable'); } };
+const revokedFonts = Proxy.revocable([srcFace], {});
+const revokedSource = Proxy.revocable({ bundled: {} }, {});
+revokedFonts.revoke();
+revokedSource.revoke();
+const cyclicFonts: unknown[] = [];
+cyclicFonts.push(cyclicFonts);
+
+const fontPropsCases: FontPropsCase[] = [
+  ['explicit undefined', {}, { fontSource: undefined, fontLoading: undefined, fonts: undefined }, true],
+  ['given source', {}, { fontSource: 'bundled' }, false],
+  ['given loading', {}, { fontLoading: 'on-demand' }, false],
+  ['given fonts', {}, { fonts: [] }, false],
+  ['source strings', { fontSource: 'google' }, { fontSource: 'backstop' }, false],
+  ['loading values', { fontLoading: 'on-demand' }, { fontLoading: 'preload' }, false],
+  ['bundle packs', bundledProps(), bundledProps({ packs: ['latin'] }), false],
+  ['bundle pack order', bundledProps(), bundledProps({ packs: ['intl', 'latin'] }), false],
+  ['bundle profile', bundledProps(), bundledProps({ profile: 'lean' }), false],
+  ['bundle baseUrl', bundledProps(), bundledProps({ baseUrl: 'https://example.test/other' }), false],
+  ['bundle baseUrl as href', bundledProps(), bundledProps({ baseUrl: 'https://example.test/fonts' }), true],
+  ['inline bundles', bundledProps(), bundledProps(), true],
+  ...faceChanges.map(([field, change]): FontPropsCase => [
+    `font ${field}`, { fonts: [srcFace] }, { fonts: [{ ...srcFace, ...change }] }, false,
+  ]),
+  ['raw font weight', { fonts: [srcFace] }, { fonts: [{ ...srcFace, weight: 'normal' }] }, false],
+  ['font src as href', { fonts: [{ ...srcFace, src: new URL('https://example.test/arial.ttf') }] },
+    { fonts: [{ ...srcFace, src: 'https://example.test/arial.ttf' }] }, true],
+  ['inline faces with the same provider and bytes', providerProps(), providerProps(), true],
+  ['different buffers with equal bytes', dataProps(propsBytes), dataProps(new Uint8Array([7, 8])), false],
+  ['different providers with equal methods', { fontSource: propsProvider }, { fontSource: { ...propsProvider } }, false],
+  ['different callable providers', { fontSource: () => propsProvider }, { fontSource: () => propsProvider }, false],
+  ['inline function members', functionProps(), functionProps(), true],
+  ['presence of a function member', functionProps(), { fonts: [{ family: 'Arial' }] }, false],
+  ['deprecated aliases', {}, { remoteFonts: { mode: 'google' }, loadFontFace: () => {} }, true],
+  ['throwing source getter', {}, { fontSource: throwingSource }, false],
+  ['throwing face getter', { fonts: [throwingFace] }, { fonts: [throwingFace] }, true],
+  ['readable props alongside a throwing getter', { fonts: [throwingFace] },
+    { fonts: [throwingFace], fontLoading: 'preload' }, false],
+  ['revoked fonts proxy', {}, { fonts: revokedFonts.proxy }, false],
+  ['revoked source proxy', {}, { fontSource: revokedSource.proxy }, false],
+  ['cyclic fonts', { fonts: cyclicFonts }, { fonts: cyclicFonts }, true],
+];
+
+if ('resize' in ArrayBuffer.prototype) {
+  const data = Reflect.construct(ArrayBuffer, [4, { maxByteLength: 4 }]) as ArrayBuffer & { resize(size: number): void };
+  fontPropsCases.push(['byte length of the same buffer', dataProps(data), {
+    get fonts() {
+      data.resize(2);
+      return dataProps(data).fonts;
+    },
+  }, false]);
+}
+
+test.each(fontPropsCases)('keys raw font props for %s without fetching', (_name, first, second, equal) => {
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(
+    (() => { throw new Error('unexpected fetch'); }) as unknown as typeof globalThis.fetch,
+  );
+  try {
+    const firstKey = fontPropsKey(first as Parameters<typeof fontPropsKey>[0]);
+    const secondKey = fontPropsKey(second as Parameters<typeof fontPropsKey>[0]);
+    expect(typeof firstKey).toBe('string');
+    expect(typeof secondKey).toBe('string');
+    expect(firstKey === secondKey).toBe(equal);
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     fetch.mockRestore();

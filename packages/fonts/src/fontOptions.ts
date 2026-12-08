@@ -159,6 +159,71 @@ export function fontOptionsKey(input: { environment: FontEnvironment; aliases?: 
 }
 
 /**
+ * Editors store this key of their three raw font props at open and warn once in development
+ * if a later render has a different key while a document is open.
+ * Deprecated aliases and {@link configureFonts} defaults are excluded.
+ *
+ * @internal
+ */
+export function fontPropsKey(props: {
+  fontSource?: FontSource;
+  fontLoading?: FontLoading;
+  fonts?: readonly FontDefinition[];
+}): string {
+  const valueKey = (value: unknown) => typeof value === 'function' ? 'function' : fallbackKey(value);
+  const memberKey = (owner: object, name: PropertyKey, project: (value: unknown) => unknown = valueKey): unknown => {
+    let value: unknown = owner;
+    try {
+      value = Reflect.get(owner, name);
+      return project(value);
+    } catch {
+      return ['unreadable', fallbackKey(value)];
+    }
+  };
+  const hrefKey = (value: unknown) => {
+    if (isObject(value) && ((typeof URL !== 'undefined' && value instanceof URL)
+      || Object.prototype.toString.call(value) === '[object URL]')) {
+      return memberKey(value, 'href');
+    }
+    return valueKey(value);
+  };
+  const arrayKey = (value: unknown, project: (entry: unknown) => unknown) => {
+    if (!Array.isArray(value)) return valueKey(value);
+    const length = value.length;
+    if (!Number.isInteger(length) || length < 0 || length > 0xffffffff) return fallbackKey(value);
+    return Array.from({ length }, (_, index) => memberKey(value, index, project));
+  };
+
+  try {
+    const source = memberKey(props, 'fontSource', (value) => {
+      if (typeof value === 'object' && value !== null && 'bundled' in value) {
+        return ['bundled', memberKey(value, 'bundled', (bundled) => isObject(bundled) && bundled !== value ? [
+          memberKey(bundled, 'packs', (packs) => arrayKey(packs, valueKey)),
+          memberKey(bundled, 'profile'),
+          memberKey(bundled, 'baseUrl', hrefKey),
+        ] : valueKey(bundled))];
+      }
+      return fallbackKey(value);
+    });
+    const loading = memberKey(props, 'fontLoading');
+    const fonts = memberKey(props, 'fonts', (value) => arrayKey(value, (face) => isObject(face) ? [
+      memberKey(face, 'family'),
+      memberKey(face, 'weight'),
+      memberKey(face, 'style'),
+      memberKey(face, 'src', hrefKey),
+      memberKey(face, 'data', (data) => {
+        if (typeof data !== 'object' || data === null) return valueKey(data);
+        const length = byteLength(data);
+        return length === undefined ? fallbackKey(data) : [length, referenceId(data)];
+      }),
+    ] : valueKey(face)));
+    return JSON.stringify([source, loading, fonts]) ?? fallbackKey(props);
+  } catch {
+    return fallbackKey(props);
+  }
+}
+
+/**
  * Creates structured-cloneable options for a worker. The provider stays on the calling side,
  * and its source is marked as `{ kind: 'provider' }` in the worker options.
  *
