@@ -142,6 +142,7 @@
   }
   .swarm-strip .dots .dot {
     fill-opacity: var(--swarm-fill-opacity);
+    stroke-opacity: var(--swarm-fill-opacity);
   }
   .dots.hollow .dot {
     fill: var(--bg);
@@ -150,6 +151,10 @@
   }
   .swarm.focused .dot {
     opacity: 0.22;
+  }
+  .mean-halo {
+    stroke: var(--bg);
+    stroke-width: 3.5px;
   }
   .mean {
     stroke: var(--c);

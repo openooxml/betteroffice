@@ -1,12 +1,16 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
-import { beeswarm, linear, s, type SwarmPoint, type SwarmSeries } from './charts';
+import { beeswarm, linear, s, tipCard, type SwarmPoint, type SwarmSeries } from './charts';
 
 const browser = new Window();
+const tooltip = browser.document.createElement('div');
 const globals = { document: browser.document, window: browser };
 const descriptors = new Map<string, PropertyDescriptor | undefined>();
 
 beforeAll(() => {
+  tooltip.id = 'tip';
+  tooltip.hidden = true;
+  browser.document.body.append(tooltip);
   for (const [key, value] of Object.entries(globals)) {
     descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
@@ -25,11 +29,18 @@ const series: SwarmSeries[] = [
   { key: 'first', cls: 'c-ours', label: 'BetterOffice', sub: 'current' },
   { key: 'second', cls: 'c-libreoffice', label: 'LibreOffice', sub: 'reference', hollow: true },
 ];
+const describe = (id: string) => tipCard(id, [], 'Click to open');
 const options: Parameters<typeof beeswarm>[3] = {
   format: (value) => value.toFixed(3),
   onPick: () => {},
-  describe: (id) => document.createTextNode(id),
+  describe,
 };
+
+function dispatchAt(svg: SVGSVGElement, type: 'pointermove' | 'click', x: number, y: number) {
+  const box = svg.getBoundingClientRect();
+  const EventType = type === 'pointermove' ? browser.PointerEvent : browser.MouseEvent;
+  svg.dispatchEvent(new EventType(type, { clientX: box.left + x, clientY: box.top + y }) as unknown as Event);
+}
 
 function pointsFor(count: number): SwarmPoint[] {
   const score = (index: number) => index === 0 ? 0.1 : 0.5 + index / (2 * (count - 1));
@@ -45,14 +56,18 @@ for (const { width, row, header, radius } of [
 ]) {
   test(`3300 documents have one stable strip dot per series at width ${width}`, () => {
     const points = pointsFor(3300);
-    const svg = beeswarm(points, series, width, options);
-    expect(svg.outerHTML).toBe(beeswarm(points, series, width, options).outerHTML);
+    const first = points.map(({ id, values }) => ({ id, values: { first: values.first! } }));
+    const second = points.map(({ id, values }) => ({ id, values: { second: values.second! } })).reverse();
+    const input: SwarmPoint[] = [...first, ...second];
+    const svg = beeswarm(input, series, width, options);
+    expect(svg.outerHTML).toBe(beeswarm(input, series, width, options).outerHTML);
+    expect(svg.classList.contains('swarm-strip')).toBe(true);
     expect(Number(svg.getAttribute('height'))).toBe(34 + series.length * row);
     expect(Number(svg.style.getPropertyValue('--swarm-fill-opacity'))).toBeCloseTo(0.35 * (width / 1060) ** 0.45);
     expect(svg.querySelector('.grid .lane')).not.toBeNull();
     expect(svg.querySelector('.grid .axis')?.textContent).toBe('<0.45');
-    expect(Array.from(svg.querySelectorAll('.dots, .mean, .mean-label'), (node) => node.classList.item(0)))
-      .toEqual(['dots', 'dots', 'mean', 'mean-label', 'mean', 'mean-label']);
+    expect(Array.from(svg.querySelectorAll('.dots, .mean-halo, .mean, .mean-label'), (node) => node.classList.item(0)))
+      .toEqual(['dots', 'dots', 'mean-halo', 'mean', 'mean-label', 'mean-halo', 'mean', 'mean-label']);
 
     const left = header ? 10 : 158;
     const scale = linear(0.45, 1, left + 24, width - 14);
@@ -76,6 +91,37 @@ for (const { width, row, header, radius } of [
   });
 }
 
+test('strip opacity scales with density and has a lower clamp', () => {
+  const opacity = (count: number, width: number) => {
+    const svg = beeswarm(pointsFor(count), [series[0]!], width, options);
+    return Number(svg.style.getPropertyValue('--swarm-fill-opacity'));
+  };
+  expect(opacity(650, 420)).toBeCloseTo(0.35 * Math.sqrt(3300 / 650) * (420 / 1060) ** 0.45);
+  expect(opacity(3300, 180)).toBe(0.18);
+});
+
+test('strip hover finds isolated dots at both edges and in the middle of unsorted input', () => {
+  const targets = [
+    { id: 'right', values: { first: 1 } },
+    { id: 'left', values: { first: 0.1 } },
+    { id: 'middle', values: { first: 0.85 } },
+  ];
+  const filler = pointsFor(298).map(({ id }) => ({ id, values: { first: 0.6 } }));
+  const svg = beeswarm([...targets, ...filler], [series[0]!], 1060, options);
+  const dots = Array.from(svg.querySelectorAll('.dot'));
+  for (const [index, dx] of [[1, -11], [2, 0], [0, 11]] as const) {
+    const x = Number(dots[index]!.getAttribute('cx'));
+    const y = Number(dots[index]!.getAttribute('cy'));
+    dispatchAt(svg, 'pointermove', x + dx, y);
+    expect(tooltip.hidden).toBe(false);
+    expect(tooltip.innerHTML).toBe(describe(targets[index]!.id).outerHTML);
+    if (dx) {
+      dispatchAt(svg, 'pointermove', x + Math.sign(dx) * 13, y);
+      expect(tooltip.hidden).toBe(true);
+    }
+  }
+});
+
 test('overlapping strip dots pick the first id in order and focus both series', () => {
   const points = pointsFor(650).reverse().map(({ id }) => ({ id, values: { first: 0.8, second: 0.95 } }));
   const picked: string[] = [];
@@ -96,21 +142,28 @@ test('overlapping strip dots pick the first id in order and focus both series', 
     ids.push(points[index]!.id);
     idsByY.set(y, ids);
   });
-  const [y, ids] = [...idsByY].find(([, ids]) => ids.length > 1)!;
+  const overlappingAt = (y: number) => dots.flatMap((dot, index) =>
+    Math.abs(Number(dot.getAttribute('cy')) - y) <= 1.5 ? [points[index]!.id] : []
+  );
+  const [y, ids] = [...idsByY].find(([y, ids]) => ids.length > 1 && overlappingAt(y).length > 4)!;
   const winner = ids.sort()[0]!;
-  const box = svg.getBoundingClientRect();
-  const clientX = box.left + Number(dots[0]!.getAttribute('cx'));
-  const clientY = box.top + y;
+  const x = Number(dots[0]!.getAttribute('cx'));
+  const others = overlappingAt(y).filter((id) => id !== winner);
 
-  svg.dispatchEvent(new browser.PointerEvent('pointermove', { clientX, clientY }));
+  dispatchAt(svg, 'pointermove', x + 8, y);
   expect(described).toEqual([winner]);
+  expect(tooltip.hidden).toBe(false);
+  expect(tooltip.firstElementChild?.firstElementChild?.outerHTML).toBe(describe(winner).outerHTML);
+  expect(tooltip.firstElementChild?.lastElementChild?.textContent)
+    .toBe(`Also here: ${others.slice(0, 3).join(', ')}, +${others.length - 3} more`);
   expect(svg.querySelectorAll('.focus .ring')).toHaveLength(2);
   expect(svg.querySelector('.focus .trace')).not.toBeNull();
   expect(svg.style.cursor).toBe('pointer');
-  svg.dispatchEvent(new browser.MouseEvent('click', { clientX, clientY }));
+  dispatchAt(svg, 'click', x, y);
   expect(picked).toEqual([winner]);
-  svg.dispatchEvent(new browser.PointerEvent('pointermove', { clientX: clientX - 13, clientY }));
+  dispatchAt(svg, 'pointermove', x - 13, y);
   expect(described).toEqual([winner]);
+  expect(tooltip.hidden).toBe(true);
   expect(svg.querySelectorAll('.focus .ring')).toHaveLength(0);
   expect(svg.style.cursor).toBe('default');
 });
@@ -211,7 +264,34 @@ function originalSvg(points: SwarmPoint[], width: number): string {
 
 test('300 points per series retain the original SVG at desktop and narrow widths', () => {
   const points = pointsFor(300);
-  expect(beeswarm(points, series, 1060, options).outerHTML).toBe(originalSvg(points, 1060));
+  const desktop = beeswarm(points, series, 1060, options);
+  expect(desktop.classList.contains('swarm-strip')).toBe(false);
+  expect(desktop.outerHTML).toBe(originalSvg(points, 1060));
   const sparse = [...points, { id: 'unscored', values: { first: null, second: null } }];
-  expect(beeswarm(sparse, series, 420, options).outerHTML).toBe(originalSvg(sparse, 420));
+  const narrow = beeswarm(sparse, series, 420, options);
+  expect(narrow.classList.contains('swarm-strip')).toBe(false);
+  expect(narrow.outerHTML).toBe(originalSvg(sparse, 420));
+});
+
+test('301 points switch to the strip and hit the upper opacity clamp', () => {
+  const svg = beeswarm(pointsFor(301), series, 1060, options);
+  expect(svg.classList.contains('swarm-strip')).toBe(true);
+  expect(Number(svg.style.getPropertyValue('--swarm-fill-opacity'))).toBe(0.6);
+});
+
+test('small chart hover and click break ties in positions insertion order', () => {
+  const points = [
+    { id: 'a-second', values: { first: 0.296875, second: 0.28125 } },
+    { id: 'z-first', values: { first: 0.28125, second: 0.296875 } },
+  ];
+  const picked: string[] = [];
+  const svg = beeswarm(points, series, 1060, { ...options, onPick: (id) => picked.push(id) });
+  const [left, right] = Array.from(svg.querySelectorAll('.dots.c-libreoffice .dot'));
+  const x = (Number(left!.getAttribute('cx')) + Number(right!.getAttribute('cx'))) / 2;
+  const y = Number(left!.getAttribute('cy'));
+  dispatchAt(svg, 'pointermove', x, y);
+  expect(tooltip.hidden).toBe(false);
+  expect(tooltip.innerHTML).toBe(describe('z-first').outerHTML);
+  dispatchAt(svg, 'click', x, y);
+  expect(picked).toEqual(['z-first']);
 });

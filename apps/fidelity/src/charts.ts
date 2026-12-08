@@ -157,6 +157,7 @@ const LARGE_SWARM_THRESHOLD = 300;
 const STRIP_ROW_WIDE = 80;
 const STRIP_ROW_NARROW = 127;
 const SWARM_HIT_RADIUS = 12;
+const STRIP_OVERLAP_RADIUS = 1.5;
 const utf8 = new TextEncoder();
 
 function hashOffset(id: string): number {
@@ -277,8 +278,10 @@ export function beeswarm(
     );
     if (mean !== null) {
       const mx = x(mean);
+      const line = { x1: mx, x2: mx, y1: band + header + 3, y2: band + row - 3 };
+      if (strip) means.append(s('line', { ...line, class: 'mean-halo' }));
       means.append(
-        s('line', { x1: mx, x2: mx, y1: band + header + 3, y2: band + row - 3, class: `mean ${entry.cls}` }),
+        s('line', { ...line, class: `mean ${entry.cls}` }),
         s('text', { x: mx + 5, y: band + header + 11, class: `mean-label ${entry.cls}` }, `μ ${options.format(mean)}`)
       );
     }
@@ -292,7 +295,7 @@ export function beeswarm(
       const list = positions.get(dot.id) ?? [];
       if (!list.length) positions.set(dot.id, list);
       list.push(hit);
-      hits.push(hit);
+      if (strip) hits.push(hit);
     }
     layer.append(dots);
   });
@@ -301,7 +304,7 @@ export function beeswarm(
   const focus = s('g', { class: 'focus' });
   svg.append(focus);
 
-  hits.sort((left, right) => left.cx - right.cx);
+  if (strip) hits.sort((left, right) => left.cx - right.cx);
   let active: string | null = null;
   const nearest = (event: MouseEvent): string | null => {
     const box = svg.getBoundingClientRect();
@@ -309,25 +312,57 @@ export function beeswarm(
     const py = event.clientY - box.top;
     let best: string | null = null;
     let bestDistance = SWARM_HIT_RADIUS ** 2;
+    for (const [id, list] of positions)
+      for (const dot of list) {
+        const distance = (dot.cx - px) ** 2 + (dot.cy - py) ** 2;
+        if (distance < bestDistance) [best, bestDistance] = [id, distance];
+      }
+    return best;
+  };
+  const firstHitAtOrAfter = (x: number): number => {
     let start = 0;
     let end = hits.length;
     while (start < end) {
       const mid = Math.floor((start + end) / 2);
-      if (hits[mid]!.cx < px - SWARM_HIT_RADIUS) start = mid + 1;
+      if (hits[mid]!.cx < x) start = mid + 1;
       else end = mid;
     }
+    return start;
+  };
+  const nearestStrip = (event: MouseEvent): SwarmHit | null => {
+    const box = svg.getBoundingClientRect();
+    const px = event.clientX - box.left;
+    const py = event.clientY - box.top;
+    let best: SwarmHit | null = null;
+    let bestDistance = SWARM_HIT_RADIUS ** 2;
+    const start = firstHitAtOrAfter(px - SWARM_HIT_RADIUS);
     for (let index = start; index < hits.length && hits[index]!.cx <= px + SWARM_HIT_RADIUS; index += 1) {
-      const { id, cx, cy } = hits[index]!;
-      const distance = (cx - px) ** 2 + (cy - py) ** 2;
-      if (distance < bestDistance || (distance === bestDistance && best !== null && id < best)) {
-        best = id;
+      const hit = hits[index]!;
+      const distance = (hit.cx - px) ** 2 + (hit.cy - py) ** 2;
+      if (distance < bestDistance || (distance === bestDistance && best !== null && hit.id < best.id)) {
+        best = hit;
         bestDistance = distance;
       }
     }
     return best;
   };
+  const describeStrip = (hit: SwarmHit): Node => {
+    const card = options.describe(hit.id);
+    const overlaps = new Set<string>();
+    const start = firstHitAtOrAfter(hit.cx - STRIP_OVERLAP_RADIUS);
+    for (let index = start; index < hits.length && hits[index]!.cx <= hit.cx + STRIP_OVERLAP_RADIUS; index += 1) {
+      const other = hits[index]!;
+      const distance = (other.cx - hit.cx) ** 2 + (other.cy - hit.cy) ** 2;
+      if (other.id !== hit.id && distance <= STRIP_OVERLAP_RADIUS ** 2) overlaps.add(other.id);
+    }
+    if (!overlaps.size) return card;
+    const labels = [...overlaps].slice(0, 3);
+    if (overlaps.size > labels.length) labels.push(`+${overlaps.size - labels.length} more`);
+    return h('div', {}, card, h('div', { class: 'mt-1 text-dim wrap-anywhere' }, `Also here: ${labels.join(', ')}`));
+  };
   svg.addEventListener('pointermove', (event) => {
-    const id = nearest(event);
+    const hit = strip ? nearestStrip(event) : null;
+    const id = strip ? hit?.id ?? null : nearest(event);
     if (id !== active) {
       active = id;
       focus.replaceChildren();
@@ -342,7 +377,7 @@ export function beeswarm(
           focus.append(s('circle', { cx: dot.cx, cy: dot.cy, r: radius + 3.5, class: `ring ${dot.cls}` }));
       }
     }
-    if (id) tip(options.describe(id), event.clientX, event.clientY);
+    if (id) tip(hit ? describeStrip(hit) : options.describe(id), event.clientX, event.clientY);
     else tip(null);
     svg.style.cursor = id ? 'pointer' : 'default';
   });
@@ -353,7 +388,7 @@ export function beeswarm(
     tip(null);
   });
   svg.addEventListener('click', (event) => {
-    const id = nearest(event);
+    const id = strip ? nearestStrip(event)?.id : nearest(event);
     if (id) options.onPick(id);
   });
   return svg;
