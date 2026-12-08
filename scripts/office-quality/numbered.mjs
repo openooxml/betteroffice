@@ -17,6 +17,24 @@ const hmac = (key, text) => createHmac('sha256', key).update(text).digest('hex')
 const rounded = (value, digits = 4) => Number(value.toFixed(digits)) + 0;
 const columns = ['n', ...NUMBERED_COLUMNS];
 
+const sampleHmac = (key, format, id) => hmac(key, `${format}\0${id}`);
+
+export function numberedToken(key, format, id) {
+  return sampleHmac(key, format, id).slice(0, 32);
+}
+
+export function orderedNumberedSamples(samples, key, format) {
+  return samples.filter((sample) => sample.format === format)
+    .map((sample) => ({ sample, rank: sampleHmac(key, format, sample.id) }))
+    .sort((a, b) => a.rank.localeCompare(b.rank));
+}
+
+export function numberingKey({ BENCHMARK_NUMBERING_KEY, PRIVATE_R2_READ_SECRET }) {
+  const dedicated = BENCHMARK_NUMBERING_KEY?.trim();
+  if (dedicated && dedicated.length < 32) return null;
+  return dedicated || (PRIVATE_R2_READ_SECRET && hmac(PRIVATE_R2_READ_SECRET, 'betteroffice-benchmark-numbering-v1')) || null;
+}
+
 function validateRow(row, validSimilarity) {
   if (!exactFields(row, columns) ||
       !Number.isSafeInteger(row.n) || row.n < 1 ||
@@ -69,9 +87,7 @@ function rankNumbered(report, key, { runUrl, runAttempt }, detail) {
   const formats = Object.fromEntries(FORMATS.map((format) => {
     const timings = new Map((report.timing_benchmark?.[format]?.samples ?? []).filter(completedTiming)
       .map((sample) => [sample.id, documentMeanMs(sample, 'commit')]));
-    const documents = report.samples.filter((sample) => sample.format === format);
-    const ordered = documents.map((sample) => ({ sample, rank: hmac(key, `${format}\0${sample.id}`) }))
-      .sort((a, b) => a.rank.localeCompare(b.rank));
+    const ordered = orderedNumberedSamples(report.samples, key, format);
     const rows = ordered.map(({ sample, rank }, index) => {
       if (typeof sample.id !== 'string' || !sample.id || rank === ordered[index - 1]?.rank)
         throw new Error('Invalid numbered sample');
@@ -136,7 +152,7 @@ export async function writeNumbered(environment, { stdout, stderr }) {
       stdout.write('numbered rows skipped: numbering key too short\n');
       return 0;
     }
-    const key = dedicated || (PRIVATE_R2_READ_SECRET && hmac(PRIVATE_R2_READ_SECRET, 'betteroffice-benchmark-numbering-v1'));
+    const key = numberingKey({ BENCHMARK_NUMBERING_KEY, PRIVATE_R2_READ_SECRET });
     if (!key) {
       stdout.write('numbered rows skipped: no numbering key\n');
       return 0;

@@ -239,6 +239,25 @@ const README_WRITER = 'Replace the generated README benchmark block';
 const PRIVATE_OFF = /(^|&& |^\$\{\{ )!inputs\.private_corpus( &&|$| \}\}$)/;
 const NUMBERED_OK = "inputs.private_corpus && steps.numbered.outcome == 'success'";
 
+test('large images require explicit private dispatch and repository opt-in', () => {
+  expect(workflow.on.workflow_dispatch.inputs.publish_large_images).toMatchObject({ default: false, type: 'boolean' });
+  const upload = measure.steps.find((step: any) => step.name === 'Publish large-set page images');
+  const attach = publish.steps.find((step: any) => step.name === 'Attach the large-set image manifest');
+  const switches = "inputs.private_corpus && inputs.publish_large_images && vars.BENCHMARK_LARGE_IMAGES == 'true' && !inputs.report_only";
+  expect(upload.if).toBe(switches);
+  expect(attach.if).toBe(`${switches} && steps.numbered.outcome == 'success'`);
+  for (const step of [upload, attach])
+    expect(step.env).toMatchObject({
+      PUBLISH_LARGE_IMAGES: '${{ inputs.publish_large_images }}',
+      BENCHMARK_LARGE_IMAGES: '${{ vars.BENCHMARK_LARGE_IMAGES }}',
+    });
+  expect(upload.run).toContain('bun scripts/office-quality/publish-large-images.mjs');
+  expect(measure.steps.indexOf(upload)).toBeGreaterThan(measure.steps.findIndex((step: any) => step.run?.includes('run.mjs')));
+  expect(measure.steps.indexOf(upload)).toBeLessThan(measure.steps.findIndex((step: any) => step.name === 'Keep the report in the private bucket'));
+  expect(publish.steps.indexOf(attach)).toBeGreaterThan(publish.steps.findIndex((step: any) => step.id === 'numbered'));
+  expect(publish.steps.indexOf(attach)).toBeLessThan(publish.steps.findIndex((step: any) => step.with?.name === 'visual-fidelity-numbered'));
+});
+
 test('private corpus runs are an explicit input that refuses sample lists and render publishing', () => {
   expect(workflow.on.workflow_dispatch.inputs.private_corpus).toEqual({
     description: 'Private corpus run with aggregate and numbered results',
@@ -291,7 +310,7 @@ test('every corpus reader and private bucket command runs through the private-st
     }
   }
   expect(bucketCommands).toBeGreaterThan(20);
-  expect(labels.length).toBe(19);
+  expect(labels.length).toBe(21);
   expect(new Set(labels).size).toBe(labels.length);
 });
 
@@ -378,7 +397,8 @@ test('private numbering writes summaries on success and reports failure after RE
     QUALITY_OUTPUT: '${{ runner.temp }}/fidelity-numbered',
   });
   expect(numbering.run).toBe('node scripts/office-quality/private-step.mjs numbered -- node scripts/office-quality/numbered.mjs');
-  expect(steps.filter(({ step }) => 'BENCHMARK_NUMBERING_KEY' in (step.env ?? {})).map(({ step }) => step)).toEqual([numbering]);
+  expect(steps.filter(({ step }) => 'BENCHMARK_NUMBERING_KEY' in (step.env ?? {})).map(({ step }) => step.name))
+    .toEqual(['Publish large-set page images', numbering.name]);
   expect(publish.steps.indexOf(numbering)).toBeGreaterThan(publish.steps.findIndex((step: any) => step.run?.includes('merge.mjs')));
   for (const format of ['docx', 'pptx', 'xlsx']) {
     const fragment = `"$RUNNER_TEMP/fidelity-numbered/${format}.md"`;
@@ -449,7 +469,7 @@ test('read keys reach only corpus readers and bucket reads, write keys only buck
       const modes = new Set(stores.filter((store) => store.step === step).map((store) => store.mode));
       expect([...modes]).toHaveLength(1);
       expect(keys).toEqual(modes.has('put') ? WRITE : READ);
-    } else if (run.includes('numbered.mjs')) {
+    } else if (run.includes('numbered.mjs') || step.name === 'Publish large-set page images') {
       expect(keys).toEqual({ PRIVATE_R2_READ_SECRET: READ.PRIVATE_R2_READ_SECRET });
     } else {
       expect({ ...label, run }).toEqual({ ...label, run: expect.stringMatching(/private-step\.mjs (plan|measure|[a-z-]+-stage) -- node /) });
