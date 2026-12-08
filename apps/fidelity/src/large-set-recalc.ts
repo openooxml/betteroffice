@@ -30,6 +30,8 @@ function fields<K extends string>(value: unknown, keys: readonly K[]): value is 
 const count = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const positiveCount = (value: unknown): value is number => count(value) && value >= 1;
+const metadataText = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && !/[\\/]|\.(?:docx|xlsx|pptx|pdf|xls|csv)/i.test(value);
 
 function workbook(value: unknown): value is WorkbookAccuracy {
   if (!fields(value, ['cells', 'betteroffice_correct', 'libreoffice_correct'])) return false;
@@ -52,8 +54,9 @@ export function validateLargeSetRecalc(value: unknown, aggregate: unknown): { wo
   const block = record(value);
   const hasTiming = !!block && Object.hasOwn(block, 'timing');
   if (!fields(value, hasTiming ? TIMED_BLOCK_KEYS : BLOCK_KEYS) || value.schema !== 1 ||
-      ![value.measured, value.source, value.match_rule, value.rounding].every((field) => typeof field === 'string' && field.length) ||
-      (hasTiming && (typeof value.timing_method !== 'string' || value.timing_method.length === 0)))
+      !metadataText(value.measured) || value.measured.length !== 10 || !/^\d{4}-\d{2}-\d{2}$/.test(value.measured) ||
+      ![value.source, value.match_rule, value.rounding].every(metadataText) ||
+      (hasTiming && !metadataText(value.timing_method)))
     return invalid('metadata');
 
   const root = record(aggregate);

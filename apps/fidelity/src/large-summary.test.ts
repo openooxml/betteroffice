@@ -140,7 +140,7 @@ test('uses aggregate render means when there are no sequential timings', () => {
   }
 });
 
-test('falls back to aggregate XLSX timing and prefers separate recalc measurements when present', () => {
+test('uses the sequential XLSX timing cohort when both timing sources are present', () => {
   const timing = { ...slides.timing, timed_by_every_engine: 2 };
   const recalc = {
     ...workbook.recalc,
@@ -155,7 +155,17 @@ test('falls back to aggregate XLSX timing and prefers separate recalc measuremen
   });
   const separate = { ...report, formats: { ...report.formats, xlsx: { ...workbook, timing } } };
   expect(largeSummary(separate, numbered).formats.xlsx.calculation).toMatchObject({
-    common: 1, engines: { published: { meanMs: 15 }, libreoffice: { meanMs: 30 } },
+    common: 2, engines: { published: { meanMs: 10 }, libreoffice: { meanMs: 20 } },
+  });
+});
+
+test('keeps missing XLSX timing means and counts in the selected cohort', () => {
+  const timing = {
+    channels: { ...slides.timing.channels, libreoffice: { successful: 0, mean_ms: null } },
+  };
+  const report = { ...aggregate, formats: { ...aggregate.formats, xlsx: { ...workbook, timing } } };
+  expect(largeSummary(report, numbered).formats.xlsx.calculation).toMatchObject({
+    common: 0, engines: { published: { meanMs: 10 }, libreoffice: { meanMs: null } },
   });
 });
 

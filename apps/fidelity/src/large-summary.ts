@@ -1,4 +1,5 @@
 import type { CompactNumbered } from '../../../scripts/office-quality/numbered-data.mjs';
+import { largeSetRecalcTiming } from '../../../shared/large-set-recalc-timing.mjs';
 import { parseLargeSet } from '../../../shared/large-set';
 import { validateLargeSetRecalc } from './large-set-recalc';
 import { numberedDocumentIdentity } from './numbered-document';
@@ -57,7 +58,7 @@ function formatSummary(entry: AggregateFormat, data: unknown, numbered: CompactN
       correct: entry.recalc?.[key]?.correct ?? 0,
       total: entry.recalc?.[key]?.total ?? 0,
       perfect: count(side.fully_matching),
-      meanMs: finite(side.mean_ms) ?? entry.meanMs?.[key] ?? null,
+      meanMs: entry.meanMs?.[key] ?? null,
     };
   };
 
@@ -102,7 +103,7 @@ function formatSummary(entry: AggregateFormat, data: unknown, numbered: CompactN
     } : null,
     calculation: entry.recalc ? {
       workbooks: count(recalc.cohort ?? recalc.workbooks ?? record(recalc.commit).workbooks),
-      common: count(record(recalc.time).common ?? timing.timed_by_every_engine),
+      common: count(largeSetRecalcTiming(raw.timing, recalc).common),
       engines: channels(calculationEngine('commit'), { correct: 0, total: 0, perfect: 0, meanMs: null },
         entry.libreoffice ? calculationEngine('libreoffice') : undefined),
     } : null,

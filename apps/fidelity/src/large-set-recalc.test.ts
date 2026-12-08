@@ -42,6 +42,20 @@ const timedBlock = {
   timing,
 };
 
+test('rejects path separators and document extensions in all recalc metadata', () => {
+  for (const field of ['measured', 'source', 'match_rule', 'rounding', 'timing_method']) {
+    for (const value of ['folder/file', 'folder\\file', 'file.DOCX', 'file.XLSX', 'file.PpTx', 'file.PDF', 'file.XLS', 'file.CSV']) {
+      expect(() => validateLargeSetRecalc({ ...timedBlock, [field]: value }, smallAggregate)).toThrow('metadata');
+    }
+  }
+});
+
+test('requires a YYYY-MM-DD measurement date', () => {
+  for (const measured of ['2026-3-10', '2026-03-10\n', '2026-03-10T00:00:00Z']) {
+    expect(() => validateLargeSetRecalc({ ...smallBlock, measured }, smallAggregate)).toThrow('metadata');
+  }
+});
+
 test('accepts workbook counts from the aggregate and the block totals', () => {
   expect(validateLargeSetRecalc(smallBlock, smallAggregate)).toEqual({ workbooks });
   const mismatched = { ...smallBlock, totals: { ...smallBlock.totals, workbooks: 2 } };
