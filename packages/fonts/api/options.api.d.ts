@@ -154,6 +154,18 @@ export declare function fontOptionsKey(input: {
     aliases?: Record<string, unknown>;
 }): string;
 /**
+ * Editors store this key of their three raw font props at open and warn once in development
+ * if a later render has a different key while a document is open.
+ * Deprecated aliases and {@link configureFonts} defaults are excluded.
+ *
+ * @internal
+ */
+export declare function fontPropsKey(props: {
+    fontSource?: FontSource;
+    fontLoading?: FontLoading;
+    fonts?: readonly FontDefinition[];
+}): string;
+/**
  * Creates structured-cloneable options for a worker. The provider stays on the calling side,
  * and its source is marked as `{ kind: 'provider' }` in the worker options.
  *
