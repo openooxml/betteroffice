@@ -91,6 +91,7 @@ pub enum PdfWarningKind {
 }
 
 impl PdfWarningKind {
+    #[doc(hidden)]
     pub fn from_writer(kind: WarningKind) -> Self {
         match kind {
             WarningKind::FontCollectionIndexIgnored { .. } => Self::FontCollectionIndexIgnored,
@@ -111,21 +112,27 @@ pub trait PictureRaster {
     fn is_placeholder_svg(&mut self, bytes: &[u8]) -> bool;
     fn is_vector(&mut self, bytes: &[u8]) -> bool;
     fn png_with_end<'a>(&mut self, bytes: &'a [u8]) -> Cow<'a, [u8]>;
-    fn reduced_picture(
+    fn prepare_reduced_picture(
         &mut self,
         bytes: &[u8],
         width: u32,
         height: u32,
         max_pixels: u64,
         max_bytes: u64,
-    ) -> (Option<ooxml_pdf::ImageSource>, Option<(u64, u64)>);
-    fn raster_picture(
+    ) -> Option<(u64, u64)>;
+    fn decode_reduced_picture(
+        &mut self,
+        bytes: &[u8],
+        max_pixels: u64,
+    ) -> Option<ooxml_pdf::ImageSource>;
+    fn prepare_raster_picture(
         &mut self,
         bytes: &[u8],
         fonts: &FontStore,
         pixels: u64,
         work: u64,
-    ) -> (Option<ooxml_pdf::ImageSource>, Option<(u64, u64, u64)>);
+    ) -> Option<(u64, u64, u64)>;
+    fn render_raster_picture(&mut self) -> Option<ooxml_pdf::ImageSource>;
 }
 
 pub struct PdfPainter<'a> {
@@ -187,6 +194,16 @@ impl<'a> PdfPainter<'a> {
     #[doc(hidden)]
     pub fn unmapped_pages(&self) -> usize {
         self.resources.unmapped_pages.len()
+    }
+
+    #[doc(hidden)]
+    pub fn set_next_picture_spent(&mut self, pixels: u64, bytes: u64, work: u64) {
+        self.resources.next_picture_spent = Some((pixels, bytes, work));
+    }
+
+    #[doc(hidden)]
+    pub fn picture_spent(&self) -> (u64, u64, u64) {
+        self.resources.last_picture_spent
     }
 }
 

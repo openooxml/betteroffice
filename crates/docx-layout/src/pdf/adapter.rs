@@ -40,6 +40,8 @@ pub(super) struct Resources<'a> {
     pub collect_agreement: bool,
     pub unmapped_runs: usize,
     pub unmapped_pages: HashSet<u32>,
+    pub next_picture_spent: Option<(u64, u64, u64)>,
+    pub last_picture_spent: (u64, u64, u64),
 }
 
 impl<'a> Resources<'a> {
@@ -68,6 +70,8 @@ impl<'a> Resources<'a> {
             collect_agreement: false,
             unmapped_runs: 0,
             unmapped_pages: HashSet::new(),
+            next_picture_spent: None,
+            last_picture_spent: (0, 0, 0),
         }
     }
 }
@@ -224,6 +228,7 @@ pub(super) fn paint_page(
     let rect = bounds.rect();
     painter.merge_glyph_runs();
     painter.assign_reading_indices()?;
+    painter.resources.last_picture_spent = painter.pictures.spent();
     Ok(Page {
         width: rect.width,
         height: rect.height,
@@ -256,7 +261,8 @@ impl<'a, 'r> Painter<'a, 'r> {
         if let Some(raster) = &mut resources.raster {
             raster.begin_page();
         }
-        Self {
+        let preset = resources.next_picture_spent.take();
+        let mut painter = Self {
             resources,
             fonts,
             chains,
@@ -273,7 +279,11 @@ impl<'a, 'r> Painter<'a, 'r> {
             artifacts: Vec::new(),
             glyph_candidates: Vec::new(),
             merge_events: Vec::new(),
+        };
+        if let Some((pixels, bytes, work)) = preset {
+            painter.pictures.set_spent(pixels, bytes, work);
         }
+        painter
     }
 
     fn region(
@@ -1171,7 +1181,4 @@ mod tests {
         next.primitive(&primitive, Scope::Body, 0, None).unwrap();
     }
 }
-
-
-
 

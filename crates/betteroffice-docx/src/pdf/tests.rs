@@ -4,9 +4,11 @@ use docx_layout::display_list::Primitive;
 use docx_layout::text_placement::{
     FontSpecCache, PlacementEvent, PreparedGlyphRun, PreparedText, place_glyph_run, place_text,
 };
+#[cfg(feature = "raster")]
 use docx_layout::pdf::PdfPainter;
 #[cfg(feature = "raster")]
 use ooxml_pdf::{ArtifactKind, GlyphRun};
+#[cfg(feature = "raster")]
 use ooxml_pdf::{LinkTarget, Op};
 use serde_json::json;
 
@@ -15,11 +17,10 @@ use super::PdfOptions;
 use crate::DisplayList;
 use crate::{Document, Error};
 
+#[cfg(feature = "raster")]
 const PT: f32 = 72.0 / 96.0;
 const TEXT: &str = "Latin text";
 const LINK: &str = "https://example.com/docx";
-#[cfg(feature = "raster")]
-const BASE_LATIN: &str = "12px BetterOffice Base Latin";
 
 fn document(with_header_and_link: bool, two_pages: bool) -> Document {
     let run = format!("<w:r><w:t>{TEXT}</w:t></w:r>");
@@ -329,14 +330,23 @@ fn non_finite_supplied_glyph_is_a_render_error() {
     ));
 }
 
-fn display_page(primitives: Vec<serde_json::Value>) -> crate::DisplayPage {
+#[cfg(feature = "raster")]
+pub(super) fn display_page(primitives: Vec<serde_json::Value>) -> crate::DisplayPage {
     serde_json::from_value(json!({
         "pageIndex": 0, "width": 96, "height": 96, "primitives": primitives,
     }))
     .unwrap()
 }
 
-fn image(reference: &str, width: f32, height: f32) -> serde_json::Value {
+#[cfg(feature = "raster")]
+pub(super) fn inline_picture(mime: &str, bytes: &[u8]) -> String {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    format!("data:{mime};base64,{}", STANDARD.encode(bytes))
+}
+
+#[cfg(feature = "raster")]
+pub(super) fn image(reference: &str, width: f32, height: f32) -> serde_json::Value {
     json!({
         "kind": "image", "relId": reference, "x": 10, "y": 10, "w": width, "h": height,
     })

@@ -219,13 +219,73 @@ fn malformed_encoded_image_never_reaches_the_writer() {
     );
 }
 
+struct SvgStub;
+
+impl super::PictureRaster for SvgStub {
+    fn begin_page(&mut self) {}
+
+    fn is_placeholder_svg(&mut self, _bytes: &[u8]) -> bool {
+        false
+    }
+
+    fn is_vector(&mut self, bytes: &[u8]) -> bool {
+        std::str::from_utf8(bytes).is_ok_and(|text| text.contains("<svg"))
+    }
+
+    fn png_with_end<'a>(&mut self, bytes: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        std::borrow::Cow::Borrowed(bytes)
+    }
+
+    fn prepare_reduced_picture(
+        &mut self,
+        _bytes: &[u8],
+        _width: u32,
+        _height: u32,
+        _max_pixels: u64,
+        _max_bytes: u64,
+    ) -> Option<(u64, u64)> {
+        None
+    }
+
+    fn decode_reduced_picture(
+        &mut self,
+        _bytes: &[u8],
+        _max_pixels: u64,
+    ) -> Option<ooxml_pdf::ImageSource> {
+        None
+    }
+
+    fn prepare_raster_picture(
+        &mut self,
+        _bytes: &[u8],
+        _fonts: &ooxml_text::FontStore,
+        _pixels: u64,
+        _work: u64,
+    ) -> Option<(u64, u64, u64)> {
+        Some((16, 128, 0))
+    }
+
+    fn render_raster_picture(&mut self) -> Option<ooxml_pdf::ImageSource> {
+        Some(ooxml_pdf::ImageSource::Rgba8 {
+            width: 4,
+            height: 4,
+            pixels: vec![0; 64].into(),
+        })
+    }
+}
+
 #[test]
 fn retained_image_bytes_are_capped_across_pages() {
     let png = png_pixel();
     let encoded = inline_picture("image/png", &png);
-    let inputs = [("registered".to_owned(), png.len() as u64)];
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#;
+    let inputs = [
+        ("registered".to_owned(), png.len() as u64),
+        (inline_picture("image/svg+xml", svg), 64),
+    ];
     let images = std::collections::HashMap::from([("registered".to_owned(), png)]);
-    let mut resources = Resources::new(None, Some(&images), None);
+    let mut stub = SvgStub;
+    let mut resources = Resources::new(None, Some(&images), Some(&mut stub));
     assert_eq!(
         resources.image_bytes_left,
         super::budget::MAX_IMAGE_CACHE_BYTES
@@ -292,6 +352,7 @@ fn picture_paint_nulls_use_default_crop_stretch_and_opacity() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 fn glyph(text: &str, cluster: u32) -> serde_json::Value {
     json!({
         "kind": "glyphRun", "fontId": ooxml_text::FontId::base_latin(false, false).to_u32(),
@@ -300,6 +361,7 @@ fn glyph(text: &str, cluster: u32) -> serde_json::Value {
     })
 }
 
+#[cfg(feature = "base-latin")]
 fn glyph_word(text: &str, doc_start: i64, x: f64) -> serde_json::Value {
     let glyphs: Vec<_> = text
         .char_indices()
@@ -314,8 +376,10 @@ fn glyph_word(text: &str, doc_start: i64, x: f64) -> serde_json::Value {
     })
 }
 
+#[cfg(feature = "base-latin")]
 const BASE_LATIN: &str = "12px BetterOffice Base Latin";
 
+#[cfg(feature = "base-latin")]
 fn text_run(text: &str, font: &str) -> serde_json::Value {
     json!({
         "kind": "text", "text": text, "font": font, "width": 60,
@@ -323,6 +387,7 @@ fn text_run(text: &str, font: &str) -> serde_json::Value {
     })
 }
 
+#[cfg(feature = "base-latin")]
 fn written_page(page: &DisplayPage) -> (ooxml_pdf::Page, usize) {
     let mut resources = Resources::new(None, None, None);
     let painted = paint_display(page, &mut resources).unwrap();
@@ -338,6 +403,7 @@ fn written_page(page: &DisplayPage) -> (ooxml_pdf::Page, usize) {
     (painted, unmapped)
 }
 
+#[cfg(feature = "base-latin")]
 fn rtl_word(text: &str, doc_start: i64, x: f64) -> serde_json::Value {
     let mut run = glyph_word(text, doc_start, x);
     run["bidiLevel"] = json!(1);
@@ -345,6 +411,7 @@ fn rtl_word(text: &str, doc_start: i64, x: f64) -> serde_json::Value {
     run
 }
 
+#[cfg(feature = "base-latin")]
 fn runs(ops: &[Op]) -> impl Iterator<Item = &ooxml_pdf::GlyphRun> {
     ops.iter().filter_map(|op| match op {
         Op::GlyphRun(run) => Some(run),
@@ -352,23 +419,39 @@ fn runs(ops: &[Op]) -> impl Iterator<Item = &ooxml_pdf::GlyphRun> {
     })
 }
 
+#[cfg(feature = "base-latin")]
 fn painted(primitives: Vec<serde_json::Value>) -> ooxml_pdf::Page {
     let mut resources = Resources::new(None, None, None);
     paint_display(&display_page(primitives), &mut resources).unwrap()
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn adjacent_glyph_runs_merge_into_one_run() {
-    let page = painted(vec![
+    let (page, _) = written_page(&display_page(vec![
         glyph_word("ab", 0, 1.0),
         glyph_word("cd", 2, 7.0),
         glyph_word("ef", 4, 13.0),
-    ]);
+    ]));
     let placed: Vec<_> = runs(&page.ops).collect();
     assert_eq!(placed.len(), 1);
     let run = placed[0];
     assert_eq!(run.text, "abcdef");
     assert_eq!(run.reading_index, 0);
+    assert_eq!(
+        run.glyphs
+            .iter()
+            .map(|glyph| (
+                (run.origin.x + glyph.x) / PT,
+                (run.origin.y + glyph.y) / PT,
+                glyph.advance / PT
+            ))
+            .collect::<Vec<_>>(),
+        [1.0, 4.0, 7.0, 10.0, 13.0, 16.0]
+            .into_iter()
+            .map(|x| (x, 10.0, 3.0))
+            .collect::<Vec<_>>()
+    );
     assert_eq!(
         run.clusters,
         (0..6)
@@ -380,6 +463,7 @@ fn adjacent_glyph_runs_merge_into_one_run() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_for_different_font() {
     let mut second = glyph_word("cd", 2, 7.0);
@@ -390,6 +474,7 @@ fn merge_refused_for_different_font() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_for_different_size() {
     let mut second = glyph_word("cd", 2, 7.0);
@@ -400,6 +485,7 @@ fn merge_refused_for_different_size() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_for_different_colour() {
     let mut second = glyph_word("cd", 2, 7.0);
@@ -410,6 +496,7 @@ fn merge_refused_for_different_colour() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_for_different_baseline_or_line() {
     let mut baseline = glyph_word("cd", 2, 7.0);
@@ -428,6 +515,7 @@ fn merge_refused_for_different_baseline_or_line() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_for_different_cell_or_clip() {
     let cell = |col| json!({"row": 0, "col": col, "rowSpan": 1, "colSpan": 1});
@@ -444,6 +532,7 @@ fn merge_refused_for_different_cell_or_clip() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_for_different_transform() {
     let mut second = glyph_word("cd", 2, 7.0);
@@ -454,6 +543,7 @@ fn merge_refused_for_different_transform() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_for_different_level() {
     let mut second = glyph_word("cd", 2, 7.0);
@@ -465,6 +555,7 @@ fn merge_refused_for_different_level() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_across_a_link() {
     let mut second = glyph_word("cd", 2, 7.0);
@@ -475,6 +566,7 @@ fn merge_refused_across_a_link() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_across_a_field_boundary() {
     let mut second = glyph_word("cd", 2, 7.0);
@@ -485,6 +577,7 @@ fn merge_refused_across_a_field_boundary() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_for_non_contiguous_source() {
     assert_eq!(
@@ -493,6 +586,7 @@ fn merge_refused_for_non_contiguous_source() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_with_another_op_between() {
     assert_eq!(
@@ -509,6 +603,7 @@ fn merge_refused_with_another_op_between() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_across_artifact_ranges() {
     let mut page = display_page(vec![glyph_word("ab", 0, 1.0), glyph_word("cd", 2, 7.0)]);
@@ -525,6 +620,7 @@ fn merge_refused_across_artifact_ranges() {
     }
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_when_emitted_text_is_trimmed() {
     let trimmed = |doc_start: i64, x: f64| {
@@ -541,6 +637,7 @@ fn merge_refused_when_emitted_text_is_trimmed() {
     assert!(placed.iter().all(|run| run.text == "x"));
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_for_mismatched_or_misplaced_gap() {
     let gap = |doc_start: i64| {
@@ -589,6 +686,7 @@ fn merge_refused_for_mismatched_or_misplaced_gap() {
     }
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_when_rebased_glyph_overflows() {
     assert_eq!(
@@ -597,6 +695,7 @@ fn merge_refused_when_rebased_glyph_overflows() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_across_note_separator_region() {
     let mut page = display_page(vec![]);
@@ -610,24 +709,34 @@ fn merge_refused_across_note_separator_region() {
     assert_eq!(runs(&output.ops).count(), 2);
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn glyphless_source_space_is_kept_in_the_merged_run() {
     let mut space = glyph_word(" ", 5, 16.0);
     space["glyphs"] = json!([]);
-    let page = painted(vec![
+    let (page, _) = written_page(&display_page(vec![
         glyph_word("hello", 0, 1.0),
         space,
         glyph_word("world", 6, 19.0),
-    ]);
+    ]));
     let placed: Vec<_> = runs(&page.ops).collect();
     assert_eq!(placed.len(), 1);
     assert_eq!(placed[0].text, "hello world");
+    assert_eq!(
+        placed[0]
+            .glyphs
+            .iter()
+            .map(|glyph| (placed[0].origin.x + glyph.x) / PT)
+            .collect::<Vec<_>>(),
+        [1.0, 4.0, 7.0, 10.0, 13.0, 19.0, 22.0, 25.0, 28.0, 31.0]
+    );
     assert!(placed[0].clusters.contains(&ooxml_pdf::Cluster {
         glyphs: 5..5,
         text: 5..6,
     }));
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn overlapping_glyph_clusters_use_one_full_span_cluster() {
     let mut primitive = glyph("ab", 0);
@@ -651,6 +760,10 @@ fn overlapping_glyph_clusters_use_one_full_span_cluster() {
         for run in placed {
             assert_eq!(run.text, "ab");
             assert_eq!(
+                run.glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
+                [1, 2, 3]
+            );
+            assert_eq!(
                 run.clusters,
                 [ooxml_pdf::Cluster {
                     glyphs: 0..3,
@@ -663,6 +776,7 @@ fn overlapping_glyph_clusters_use_one_full_span_cluster() {
     assert_eq!(resources.unmapped_runs, 0);
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn single_segment_text_is_limited_to_its_source_span() {
     let mut resources = Resources::new(None, None, None);
@@ -672,6 +786,7 @@ fn single_segment_text_is_limited_to_its_source_span() {
     assert_eq!(run.clusters[0].text, 0..1);
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn default_ignorable_text_is_not_unmapped() {
     for text in ["\u{200b}", "\u{ad}", "\u{200f}", "\u{feff}"] {
@@ -682,8 +797,17 @@ fn default_ignorable_text_is_not_unmapped() {
         assert_eq!(resources.unmapped_runs, 0, "{text:?}");
         assert!(resources.warnings.is_empty());
     }
+    let mut resources = Resources::new(None, None, None);
+    paint_display(
+        &display_page(vec![text_run("\u{200b}\u{ad}", BASE_LATIN)]),
+        &mut resources,
+    )
+    .unwrap();
+    assert_eq!(resources.unmapped_runs, 0);
+    assert!(resources.warnings.is_empty());
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn text_counts_separate_written_soft_hyphens_and_unmapped() {
     let mut emoji = glyph("\u{1f600}", 0);
@@ -697,8 +821,17 @@ fn text_counts_separate_written_soft_hyphens_and_unmapped() {
     )
     .unwrap();
     assert_eq!(resources.text_counts, vec![[5, 2, 1, 2]]);
+    let [source, written, soft, unmapped] = resources.text_counts[0];
+    assert_eq!(source, written + soft + unmapped);
+    assert!(
+        resources
+            .warnings
+            .iter()
+            .any(|warning| warning.kind == PdfWarningKind::TextUnmapped)
+    );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn agreement_recording_requires_opt_in() {
     let mut resources = Resources::new(None, None, None);
@@ -707,10 +840,12 @@ fn agreement_recording_requires_opt_in() {
     resources.collect_agreement = true;
     paint_display(&display_page(vec![glyph("a", 0)]), &mut resources).unwrap();
     assert_eq!(resources.agreement.len(), 1);
+    assert_eq!(resources.agreement[0].len(), 1);
     assert_eq!(resources.agreement[0][0].text, "a");
     assert!(resources.agreement[0][0].ink.is_some());
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn scaled_font_views_share_embedded_bytes_and_keep_their_glyph_positions() {
     let mut fonts = ooxml_text::FontStore::new();
@@ -747,6 +882,7 @@ fn scaled_font_views_share_embedded_bytes_and_keep_their_glyph_positions() {
     assert!((run.origin.x + run.glyphs[1].x * scale - 4.0 * PT).abs() < 0.0001);
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn forbidden_embedding_returns_the_facade_font_error() {
     let mut bytes = ooxml_text::base_latin_face(false, false).to_vec();
@@ -767,6 +903,7 @@ fn forbidden_embedding_returns_the_facade_font_error() {
     assert!(resources.document.fonts.is_empty());
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn adjacent_runs_with_the_same_cell_clip_share_one_clip() {
     let clip = |x| json!({"clip": {"x": x, "y": 0, "w": 50, "h": 20}});
@@ -810,6 +947,7 @@ fn adjacent_runs_with_the_same_cell_clip_share_one_clip() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn reading_order_follows_the_story_with_watermark_after_body() {
     let glyph_at = |text, pos| {
@@ -884,6 +1022,7 @@ fn reading_order_follows_the_story_with_watermark_after_body() {
     assert_eq!(output.artifacts[1].kind, ooxml_pdf::ArtifactKind::PageNumber);
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn rtl_glyph_clusters_follow_drawing_order() {
     let mut malformed = glyph("éx", 2);
@@ -949,6 +1088,7 @@ fn rtl_glyph_clusters_follow_drawing_order() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn rtl_merge_uses_logical_separator_and_minimum_reading_rank() {
     let merged = painted(vec![rtl_word("cd", 2, 7.0), rtl_word("ab", 0, 1.0)]);
@@ -977,6 +1117,7 @@ fn rtl_merge_uses_logical_separator_and_minimum_reading_rank() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn rtl_segments_keep_paint_order_and_receive_logical_reading_indices() {
     let mut rtl = text_run("aB", BASE_LATIN);
@@ -995,6 +1136,7 @@ fn rtl_segments_keep_paint_order_and_receive_logical_reading_indices() {
     assert!(placed.iter().all(|run| run.level == 3));
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn translucent_synthetic_bold_uses_an_isolated_round_stroke() {
     let mut bold = glyph("a", 0);
@@ -1017,6 +1159,7 @@ fn translucent_synthetic_bold_uses_an_isolated_round_stroke() {
     assert!(matches!(&run.paint, ooxml_pdf::Paint::Solid(color) if color.a == 255));
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn glyph_budget_is_cumulative_and_resets_per_page() {
     let mut leader = text_run("\t", BASE_LATIN);
@@ -1031,6 +1174,7 @@ fn glyph_budget_is_cumulative_and_resets_per_page() {
     ));
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn leader_stamps_without_source_have_one_empty_cluster() {
     let mut leader = text_run("\t", BASE_LATIN);
@@ -1051,6 +1195,7 @@ fn leader_stamps_without_source_have_one_empty_cluster() {
     assert_eq!(resources.unmapped_runs, 0);
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn leader_level_uses_the_leaders_direction() {
     let mut leader = text_run(".", BASE_LATIN);
@@ -1069,6 +1214,7 @@ fn leader_level_uses_the_leaders_direction() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn leader_agreement_matches_pdf_text() {
     let mut mapped = text_run("...", BASE_LATIN);
@@ -1095,6 +1241,7 @@ fn leader_agreement_matches_pdf_text() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn height_clipped_text_records_no_ink_box() {
     let mut clipped = glyph("a", 0);
@@ -1112,6 +1259,7 @@ fn height_clipped_text_records_no_ink_box() {
     assert!(resources.agreement[0][0].ink.is_some());
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn clipped_run_keeps_its_text_counts() {
     let mut clipped = glyph("a", 0);
@@ -1124,6 +1272,7 @@ fn clipped_run_keeps_its_text_counts() {
     assert!(resources.agreement[0][0].ink.is_none());
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn unmapped_emoji_is_omitted_from_agreement_text() {
     let mut emoji = glyph("\u{1f600}", 0);
@@ -1152,6 +1301,7 @@ fn unmapped_emoji_is_omitted_from_agreement_text() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn notdef_segment_is_omitted_from_agreement_text() {
     let mut notdef = glyph("a", 0);
@@ -1168,6 +1318,7 @@ fn notdef_segment_is_omitted_from_agreement_text() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn rtl_notdef_segment_keeps_agreement_text() {
     let mut notdef = glyph("a", 0);
@@ -1191,6 +1342,7 @@ fn rtl_notdef_segment_keeps_agreement_text() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn unmapped_only_run_records_no_ink_box() {
     let mut emoji = glyph("\u{1f600}", 0);
@@ -1206,6 +1358,7 @@ fn unmapped_only_run_records_no_ink_box() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn soft_hyphen_is_always_dropped() {
     let run = |advance| {
@@ -1240,6 +1393,7 @@ fn soft_hyphen_is_always_dropped() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn unpainted_and_notdef_text_count_as_unmapped() {
     let mut empty = glyph("\u{1f600}", 0);
@@ -1273,6 +1427,7 @@ fn unpainted_and_notdef_text_count_as_unmapped() {
     }
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn empty_or_whitespace_glyph_run_is_not_unmapped_and_has_no_ink() {
     let mut resources = Resources::new(None, None, None);
@@ -1294,6 +1449,7 @@ fn empty_or_whitespace_glyph_run_is_not_unmapped_and_has_no_ink() {
     );
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn writer_accepts_a_leader_line() {
     let mut leader = text_run("\t", BASE_LATIN);
@@ -1305,6 +1461,7 @@ fn writer_accepts_a_leader_line() {
     assert_eq!(unmapped, 0);
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn writer_accepts_a_run_with_a_glyph_lacking_source() {
     let mut primitive = glyph("a", 0);
@@ -1321,6 +1478,7 @@ fn writer_accepts_a_run_with_a_glyph_lacking_source() {
     assert_eq!(unmapped, 1);
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn writer_accepts_overlapping_clusters() {
     let mut primitive = glyph("ab", 0);
@@ -1335,6 +1493,7 @@ fn writer_accepts_overlapping_clusters() {
     assert_eq!(unmapped, 0);
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn writer_accepts_an_rtl_run() {
     let mut valid = glyph("éx", 2);
@@ -1350,6 +1509,7 @@ fn writer_accepts_an_rtl_run() {
     assert_eq!(run.level, 1);
 }
 
+#[cfg(feature = "base-latin")]
 #[test]
 fn writer_accepts_an_empty_segment() {
     let empty = json!({

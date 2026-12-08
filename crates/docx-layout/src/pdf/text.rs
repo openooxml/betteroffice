@@ -601,4 +601,3 @@ fn horizontal_scale(scale: Option<&serde_json::Number>) -> Result<f32> {
     }
     Ok(scale)
 }
-

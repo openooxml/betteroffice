@@ -68,6 +68,16 @@ impl PagePictures {
         Some(())
     }
 
+    pub(super) fn set_spent(&mut self, pixels: u64, bytes: u64, work: u64) {
+        self.spent.pixels = pixels;
+        self.spent.bytes = bytes;
+        self.spent.work = work;
+    }
+
+    pub(super) fn spent(&self) -> (u64, u64, u64) {
+        (self.spent.pixels, self.spent.bytes, self.spent.work)
+    }
+
     fn charge_decode(&mut self, cost: ImageCharge) -> Option<()> {
         if cost.pixels > super::budget::MAX_IMAGE_PIXELS
             || cost.bytes > MAX_IMAGE_BYTES
@@ -363,8 +373,8 @@ impl Painter<'_, '_> {
                     .min(super::budget::MAX_IMAGE_PIXELS);
                 let work = MAX_PAGE_SVG_WORK.checked_sub(self.pictures.spent.work)?;
                 let fonts = self.fonts;
-                let (source, charge) = raster.raster_picture(&bytes, fonts, pixels, work);
-                let (pixels, bytes_cost, work) = charge?;
+                let (pixels, bytes_cost, work) =
+                    raster.prepare_raster_picture(&bytes, fonts, pixels, work)?;
                 let charge = ImageCharge {
                     pixels,
                     bytes: bytes_cost,
@@ -372,7 +382,8 @@ impl Painter<'_, '_> {
                     ..Default::default()
                 };
                 self.pictures.charge_decode(charge)?;
-                return source.map(|source| (source, charge));
+                let source = raster.render_raster_picture()?;
+                return Some((source, charge));
             }
             let with_end = match raster.png_with_end(&bytes) {
                 Cow::Borrowed(_) => None,
@@ -404,21 +415,21 @@ impl Painter<'_, '_> {
         if pixels > super::budget::MAX_IMAGE_PIXELS
             && let Some(raster) = &mut self.resources.raster
         {
-            let (source, charge) = raster.reduced_picture(
+            let (pixels, cost) = raster.prepare_reduced_picture(
                 &bytes,
                 width,
                 height,
                 super::budget::MAX_IMAGE_PIXELS,
                 MAX_IMAGE_BYTES,
-            );
-            let (pixels, cost) = charge?;
+            )?;
             let charge = ImageCharge {
                 pixels,
                 bytes: cost,
                 ..Default::default()
             };
             self.pictures.charge(charge)?;
-            return source.map(|source| (source, charge));
+            let source = raster.decode_reduced_picture(&bytes, super::budget::MAX_IMAGE_PIXELS)?;
+            return Some((source, charge));
         }
         let charge = ImageCharge {
             pixels,
@@ -583,4 +594,3 @@ mod tests {
         );
     }
 }
-

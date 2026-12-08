@@ -366,4 +366,3 @@ fn color(value: &str) -> Option<Color> {
     values.next().is_none().then_some(Color { r, g, b, a })
 }
 
-
