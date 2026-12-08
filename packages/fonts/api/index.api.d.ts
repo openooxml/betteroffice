@@ -58,6 +58,10 @@ export declare function configureFontCdn(options: FontCdnOptions): void;
 export declare function fontCdnConfiguration(): FontCdnConfiguration;
 
 // ---- fontOptions.d.ts ----
+/**
+ * @packageDocumentation
+ * @internal
+ */
 import type { BundledFontSource } from './provider';
 export type FontPack = 'latin' | 'intl' | 'cjk';
 export type FontLoading = 'on-demand' | 'preload';
