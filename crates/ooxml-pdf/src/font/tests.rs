@@ -472,15 +472,16 @@ fn cff_reports_whole_embedding() {
     let fonts = [ttc, font.clone()];
     let mut set = FontSet::new(&fonts);
     let mut hangul = run("한", &[96]);
-    assert_eq!(set.use_run(&hangul).unwrap(), [96]);
-    let alias = set.use_run(&run("😀", &[96])).unwrap()[0];
+    assert_eq!(set.use_run(&hangul).unwrap(), [468]);
+    assert_eq!(set.use_run(&run("😀", &[96])).unwrap(), [468]);
     hangul.font = FontId(1);
-    assert_eq!(set.use_run(&hangul).unwrap(), [96]);
+    assert_eq!(set.use_run(&hangul).unwrap(), [468]);
     let mut pdf = pdf_with_catalog();
-    let (_, warnings) = set.write(&mut pdf, &mut 1).unwrap();
+    let mut next = 1;
+    let (_, warnings) = set.write(&mut pdf, &mut next).unwrap();
+    assert_eq!(next, 11);
     let kinds: Vec<_> = warnings.iter().map(|warning| &warning.kind).collect();
-    assert_eq!(kinds.len(), 3);
-    assert!(kinds.contains(&&WarningKind::FontCollectionIndexIgnored { font: FontId(0) }));
+    assert_eq!(kinds.len(), 2);
     assert!(kinds.contains(&&WarningKind::FontEmbeddedWhole { font: FontId(0) }));
     assert!(kinds.contains(&&WarningKind::FontEmbeddedWhole { font: FontId(1) }));
     let bytes = pdf.finish();
@@ -489,17 +490,20 @@ fn cff_reports_whole_embedding() {
     assert!(pdf.contains("/Subtype /OpenType"));
     assert!(pdf.contains("/FontFile3 "));
     assert!(!pdf.contains("/CIDToGIDMap"));
-    let cff_encoding = String::from_utf8(stream(&bytes, 6)).unwrap();
-    assert!(cff_encoding.contains("<0060> 468"));
-    assert!(cff_encoding.contains(&format!("<{alias:04X}> 468")));
-    for (font_id, type0, encoding) in [(0, 1, 6), (1, 7, 12)] {
-        let encoding_name = format!("BOEncoding-{font_id}");
+    for (type0, descendant, unicode) in [(1, 2, 5), (6, 7, 10)] {
         let type0 = std::str::from_utf8(pdf_object(&bytes, type0)).unwrap();
-        assert!(type0.contains(&format!("-{encoding_name}\n")));
-        assert!(type0.contains(&format!("/Encoding {encoding} 0 R")));
-        let object = std::str::from_utf8(pdf_object(&bytes, encoding)).unwrap();
-        assert!(object.contains(&format!("/CMapName /{encoding_name}\n")));
-        assert!(object.contains(&format!("/CMapName /{encoding_name} def")));
+        assert!(type0.contains("/Encoding /Identity-H"));
+        let descendant = std::str::from_utf8(pdf_object(&bytes, descendant)).unwrap();
+        let base = descendant
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("/BaseFont /"))
+            .unwrap();
+        assert!(type0.contains(&format!("/BaseFont /{base}-Identity-H\n")));
+        let unicode = String::from_utf8(stream(&bytes, unicode))
+            .unwrap()
+            .to_ascii_uppercase();
+        assert!(unicode.contains("<01D4> <D55C>"));
+        assert!(!unicode.contains("<D83DDE00>"));
     }
     let program = stream(&bytes, 4);
     assert!(program.starts_with(b"OTTO"));
@@ -519,7 +523,7 @@ fn name_keyed_cff_uses_glyph_ids_and_first_text() {
     let font = cff_font(2, None, Charset::Explicit(&[0, 0, 34]));
     assert_eq!(font_embedding(&font), Ok(Embedding::Full));
     let mut set = FontSet::new(std::slice::from_ref(&font));
-    for text in ["z", "a", "z"] {
+    for text in ["a", "z"] {
         assert_eq!(set.use_run(&run(text, &[1])).unwrap(), [1]);
     }
     let mut pdf = pdf_with_catalog();
@@ -536,8 +540,8 @@ fn name_keyed_cff_uses_glyph_ids_and_first_text() {
     let unicode = String::from_utf8(stream(&bytes, 5))
         .unwrap()
         .to_ascii_uppercase();
-    assert!(unicode.contains("<0001> <007A>"));
-    assert!(!unicode.contains("<0061>"));
+    assert!(unicode.contains("<0001> <0061>"));
+    assert!(!unicode.contains("<007A>"));
 }
 
 #[test]
@@ -550,13 +554,19 @@ fn cff_validates_charset_and_resolves_standard_ros_strings() {
         let font = cff_font(3, Some([34, 390]), charset);
         assert_eq!(font_embedding(&font), Ok(Embedding::Full));
         let mut set = FontSet::new(std::slice::from_ref(&font));
-        assert_eq!(set.use_run(&run("A", &[1])).unwrap(), [1]);
+        assert_eq!(set.use_run(&run("A", &[1])).unwrap(), [34]);
         let mut pdf = pdf_with_catalog();
         set.write(&mut pdf, &mut 1).unwrap();
         let bytes = pdf.finish();
-        let encoding = String::from_utf8(stream(&bytes, 6)).unwrap();
-        assert!(encoding.contains("/Registry <41> /Ordering <53656D69626F6C64>"));
-        assert!(encoding.contains("<0001> 34"));
+        let type0 = std::str::from_utf8(pdf_object(&bytes, 1)).unwrap();
+        assert!(type0.contains("/Encoding /Identity-H"));
+        let descendant = std::str::from_utf8(pdf_object(&bytes, 2)).unwrap();
+        assert!(descendant.contains("/Registry (A)"));
+        assert!(descendant.contains("/Ordering (Semibold)"));
+        let unicode = String::from_utf8(stream(&bytes, 5))
+            .unwrap()
+            .to_ascii_uppercase();
+        assert!(unicode.contains("<0022> <0041>"));
     }
     for (charset, glyph_count) in [(0, 229), (1, 166), (2, 87)] {
         let fit = cff_font(glyph_count, None, Charset::Predefined(charset));
@@ -694,6 +704,22 @@ fn subset_preserves_os2_and_post_header_and_normalizes_true() {
 }
 
 #[test]
+fn subset_zeroes_metrics_from_a_truncated_post_header() {
+    let mut tables = synthetic_tables(false);
+    tables.insert(*b"post", vec![0, 2, 0, 0, 0xff]);
+    let font = assemble_font(*b"\0\x01\0\0", tables);
+    let face = Face::parse(&font, FontId(0)).unwrap();
+    let subset = Font {
+        data: subset::truetype(&face, [1]).unwrap().into(),
+        ..font
+    };
+    let subset = Face::parse(&subset, FontId(0)).unwrap();
+    let post = subset.table(b"post").unwrap();
+    assert_eq!(long(post, 0), 0x0003_0000);
+    assert_eq!(&post[4..], &[0; 28]);
+}
+
+#[test]
 fn postscript_name_skips_long_and_invalid_records() {
     let mut tables = synthetic_tables(false);
     let data = [b'A'; 64]
@@ -735,9 +761,10 @@ fn variable_collection_font_warns_once_and_keeps_default_outlines() {
     let mut pdf = pdf_with_catalog();
     let (_, warnings) = set.write(&mut pdf, &mut 1).unwrap();
     let kinds: Vec<_> = warnings.into_iter().map(|warning| warning.kind).collect();
-    assert_eq!(kinds.len(), 2);
-    assert!(kinds.contains(&WarningKind::FontCollectionIndexIgnored { font: FontId(0) }));
-    assert!(kinds.contains(&WarningKind::FontVariationIgnored { font: FontId(0) }));
+    assert_eq!(
+        kinds,
+        [WarningKind::FontVariationIgnored { font: FontId(0) }]
+    );
     let program = stream(&pdf.finish(), 4);
     let extracted = Font {
         data: program.into(),

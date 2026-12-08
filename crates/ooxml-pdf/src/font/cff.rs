@@ -122,11 +122,7 @@ impl<'a> Cff<'a> {
         }
     }
 
-    pub(super) fn is_cid_keyed(&self) -> bool {
-        self.charset.is_some()
-    }
-
-    /// Returns the native CFF CID of an original glyph.
+    /// Returns the native CID, or the glyph ID for a name-keyed font.
     pub(super) fn cid(&self, gid: u16) -> u16 {
         self.charset
             .as_ref()

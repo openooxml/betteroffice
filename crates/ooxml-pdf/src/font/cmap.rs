@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fmt::Write};
+use std::collections::BTreeMap;
 
 use pdf_writer::{
     Name, Str,
@@ -57,22 +57,25 @@ fn cluster_text(run: &GlyphRun) -> Result<Vec<&str>, PdfError> {
 pub(super) struct Cids {
     glyphs: BTreeMap<u16, BTreeMap<String, u16>>,
     glyph_count: u16,
-    aliases: bool,
     next_alias: u32,
 }
 
 impl Cids {
-    pub(super) fn new(glyph_count: u16, aliases: bool) -> Self {
+    pub(super) fn new(glyph_count: u16) -> Self {
         Self {
             glyphs: BTreeMap::new(),
             glyph_count,
-            aliases,
             next_alias: u32::from(glyph_count),
         }
     }
 
-    /// Allocates a distinct code per glyph and source text (adapted from openooxml/betteroffice#2523)
-    pub(super) fn use_run(&mut self, run: &GlyphRun) -> Result<Vec<u16>, PdfError> {
+    /// Assigns CFF CIDs or allocates TrueType codes per glyph and source text.
+    /// Adapted from openooxml/betteroffice#2523.
+    pub(super) fn use_run(
+        &mut self,
+        run: &GlyphRun,
+        cff: Option<&Cff<'_>>,
+    ) -> Result<Vec<u16>, PdfError> {
         let texts = cluster_text(run)?;
         if run.glyphs.iter().any(|glyph| glyph.id >= self.glyph_count) {
             return Err(PdfError::InvalidDocument("glyph ID is out of range".into()));
@@ -91,13 +94,16 @@ impl Cids {
                 cids.push(*cid);
                 continue;
             }
-            let cid = if existing.is_none() && new.is_empty() {
-                glyph.id
-            } else {
-                if !self.aliases {
-                    cids.push(glyph.id);
+            let cid = if let Some(cff) = cff {
+                let cid = cff.cid(glyph.id);
+                if existing.is_some() || !new.is_empty() {
+                    cids.push(cid);
                     continue;
                 }
+                cid
+            } else if existing.is_none() && new.is_empty() {
+                glyph.id
+            } else {
                 let cid = u16::try_from(next).map_err(|_| {
                     PdfError::InvalidDocument("font has too many PDF character codes".into())
                 })?;
@@ -152,39 +158,4 @@ pub(super) fn to_unicode(mappings: &BTreeMap<u16, (u16, &str)>) -> Vec<u8> {
         }
     }
     cmap.finish().into_vec()
-}
-
-/// Builds a character-code CMap when CFF native CIDs differ from PDF codes.
-pub(super) fn cff_encoding(cff: &Cff<'_>, name: &str, targets: &[(u16, u16)]) -> Option<String> {
-    if cff.registry == b"Adobe"
-        && cff.ordering == b"Identity"
-        && cff.supplement == 0
-        && targets.iter().all(|(code, cid)| code == cid)
-    {
-        return None;
-    }
-    let mut cmap = String::from("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n");
-    cmap.push_str("/CIDSystemInfo << /Registry <");
-    for byte in cff.registry {
-        write!(&mut cmap, "{byte:02X}").ok()?;
-    }
-    cmap.push_str("> /Ordering <");
-    for byte in cff.ordering {
-        write!(&mut cmap, "{byte:02X}").ok()?;
-    }
-    writeln!(&mut cmap, "> /Supplement {} >> def", cff.supplement).ok()?;
-    writeln!(&mut cmap, "/CMapName /{name} def").ok()?;
-    cmap.push_str(
-        "/CMapType 1 def\n/WMode 0 def\n\
-         1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
-    );
-    for block in targets.chunks(100) {
-        writeln!(&mut cmap, "{} begincidchar", block.len()).ok()?;
-        for (code, cid) in block {
-            writeln!(&mut cmap, "<{code:04X}> {cid}").ok()?;
-        }
-        cmap.push_str("endcidchar\n");
-    }
-    cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
-    Some(cmap)
 }

@@ -55,8 +55,8 @@ impl<'a> FontSet<'a> {
     pub(crate) fn use_run(&mut self, run: &GlyphRun) -> Result<Vec<u16>, PdfError> {
         match self.used.entry(run.font.0) {
             Entry::Occupied(mut entry) => {
-                let (_, _, cids) = entry.get_mut();
-                cids.use_run(run)
+                let (face, _, cids) = entry.get_mut();
+                cids.use_run(run, face.cff.as_ref())
             }
             Entry::Vacant(entry) => {
                 let font = self.fonts.get(run.font.0 as usize).ok_or_else(|| {
@@ -67,9 +67,8 @@ impl<'a> FontSet<'a> {
                 if embedding == Embedding::Forbidden {
                     return Err(PdfError::FontNotEmbeddable { font: run.font });
                 }
-                let aliases = face.cff.as_ref().is_none_or(Cff::is_cid_keyed);
-                let mut cids = Cids::new(face.glyph_count(), aliases);
-                let codes = cids.use_run(run)?;
+                let mut cids = Cids::new(face.glyph_count());
+                let codes = cids.use_run(run, face.cff.as_ref())?;
                 if !codes.is_empty() {
                     entry.insert((face, embedding, cids));
                 }
@@ -93,12 +92,6 @@ impl<'a> FontSet<'a> {
         for (_, (face, embedding, cids)) in self.used {
             let id = face.id;
             let font = &self.fonts[id.0 as usize];
-            if font.index != 0 {
-                warnings.push(Warning {
-                    page: None,
-                    kind: WarningKind::FontCollectionIndexIgnored { font: id },
-                });
-            }
             if !font.coords.is_empty() {
                 warnings.push(Warning {
                     page: None,
@@ -133,7 +126,6 @@ fn write_font(
 ) -> Result<Ref, PdfError> {
     let malformed = || PdfError::MalformedFont { font: face.id };
     let cff = face.cff.as_ref();
-    let cid_keyed = cff.filter(|cff| cff.is_cid_keyed());
     let base = face
         .name()
         .unwrap_or_else(|| format!("BOFont{}", face.id.0));
@@ -144,16 +136,9 @@ fn write_font(
     };
     let mappings = cids.mappings();
     let mut widths = BTreeMap::new();
-    let mut targets = Vec::new();
-    for (&code, &(gid, _)) in &mappings {
-        let cid = cid_keyed.map_or(code, |cff| cff.cid(gid));
-        if cid_keyed.is_some() {
-            targets.push((code, cid));
-        }
+    for (&cid, &(gid, _)) in &mappings {
         widths.insert(cid, face.width(gid).ok_or_else(malformed)?);
     }
-    let encoding_name = format!("BOEncoding-{}", face.id.0);
-    let encoding = cid_keyed.and_then(|cff| cmap::cff_encoding(cff, &encoding_name, &targets));
     let remap = cff.is_none() && mappings.iter().any(|(&cid, &(gid, _))| cid != gid);
     let map = if remap {
         let length = usize::from(*mappings.last_key_value().ok_or_else(malformed)?.0) + 1;
@@ -171,10 +156,9 @@ fn write_font(
     let length = i32::try_from(bytes.len()).map_err(|_| malformed())?;
     let compressed = deflate(bytes)?;
     let to_unicode = cmap::to_unicode(&mappings);
-    let extra_object = encoding.is_some() || map.is_some();
     let first = *next_ref;
     *next_ref = first
-        .checked_add(5 + i32::from(extra_object))
+        .checked_add(5 + i32::from(map.is_some()))
         .filter(|_| first > 0)
         .ok_or_else(|| PdfError::InvalidDocument("too many PDF objects".into()))?;
     let type0 = Ref::new(first);
@@ -182,28 +166,19 @@ fn write_font(
     let descriptor_id = Ref::new(first + 2);
     let file = Ref::new(first + 3);
     let unicode = Ref::new(first + 4);
-    let extra = extra_object.then(|| Ref::new(first + 5));
+    let map_ref = map.as_ref().map(|_| Ref::new(first + 5));
 
     {
         let type0_name = if cff.is_some() {
-            let name = if encoding.is_some() {
-                encoding_name.as_str()
-            } else {
-                "Identity-H"
-            };
-            format!("{base}-{name}")
+            format!("{base}-Identity-H")
         } else {
             base.clone()
         };
         let mut font = pdf.type0_font(type0);
         font.base_font(Name(type0_name.as_bytes()))
             .descendant_font(descendant)
-            .to_unicode(unicode);
-        if let (Some(_), Some(extra)) = (&encoding, extra) {
-            font.pair(Name(b"Encoding"), extra);
-        } else {
-            font.encoding_predefined(Name(b"Identity-H"));
-        }
+            .to_unicode(unicode)
+            .encoding_predefined(Name(b"Identity-H"));
     }
 
     let base = Name(base.as_bytes());
@@ -219,8 +194,8 @@ fn write_font(
         .font_descriptor(descriptor_id)
         .default_width(1000.0);
         if cff.is_none() {
-            if let Some(extra) = extra {
-                font.cid_to_gid_map_stream(extra);
+            if let Some(map_ref) = map_ref {
+                font.cid_to_gid_map_stream(map_ref);
             } else {
                 font.cid_to_gid_map_predefined(Name(b"Identity"));
             }
@@ -266,19 +241,8 @@ fn write_font(
             stream.pair(Name(b"Length1"), length);
         }
     }
-    if let Some(extra) = extra {
-        if let Some(map) = map {
-            pdf.stream(extra, &map).filter(Filter::FlateDecode);
-        } else if let Some(encoding) = encoding {
-            let mut stream = pdf.stream(extra, encoding.as_bytes());
-            stream.pair(Name(b"Type"), Name(b"CMap"));
-            stream.pair(Name(b"CMapName"), Name(encoding_name.as_bytes()));
-            let info = system_info(cff);
-            let mut dict = stream.insert(Name(b"CIDSystemInfo")).dict();
-            dict.pair(Name(b"Registry"), info.registry);
-            dict.pair(Name(b"Ordering"), info.ordering);
-            dict.pair(Name(b"Supplement"), info.supplement);
-        }
+    if let (Some(map_ref), Some(map)) = (map_ref, map) {
+        pdf.stream(map_ref, &map).filter(Filter::FlateDecode);
     }
     pdf.cmap(unicode, &to_unicode);
     Ok(type0)

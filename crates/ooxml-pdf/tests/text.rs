@@ -33,7 +33,9 @@ fn u32_at(data: &[u8], offset: usize) -> u32 {
 fn glyph_id(font: &Font, ch: char) -> u16 {
     let data = &font.data;
     let table = data[12..]
-        .chunks_exact(16)
+        .as_chunks::<16>()
+        .0
+        .iter()
         .take(usize::from(u16_at(data, 4)))
         .find(|record| &record[..4] == b"cmap")
         .unwrap();
@@ -70,9 +72,11 @@ fn glyph_id(font: &Font, ch: char) -> u16 {
             }
             12 => {
                 let Some(group) = subtable[16..]
-                    .chunks_exact(12)
+                    .as_chunks::<12>()
+                    .0
+                    .iter()
                     .take(u32_at(subtable, 12) as usize)
-                    .find(|group| (u32_at(group, 0)..=u32_at(group, 4)).contains(&code))
+                    .find(|&group| (u32_at(group, 0)..=u32_at(group, 4)).contains(&code))
                 else {
                     continue;
                 };
@@ -376,15 +380,19 @@ fn writes_actual_text_for_rtl_clusters_and_unpainted_spaces() {
 #[test]
 fn embeds_the_korean_cff_face_in_full() {
     let font = font(KOREAN);
-    let glyph = glyph(&font, '한', 0.0, 0.0);
-    let cid = glyph.id;
     let run = run(
-        "한",
-        vec![glyph],
-        vec![Cluster {
-            glyphs: 0..1,
-            text: 0..3,
-        }],
+        "한글",
+        vec![glyph(&font, '한', 0.0, 0.0), glyph(&font, '글', 10.0, 0.0)],
+        vec![
+            Cluster {
+                glyphs: 0..1,
+                text: 0..3,
+            },
+            Cluster {
+                glyphs: 1..2,
+                text: 3..6,
+            },
+        ],
     );
     let output = write(
         &document(font, vec![Op::GlyphRun(run)]),
@@ -398,13 +406,15 @@ fn embeds_the_korean_cff_face_in_full() {
             kind: WarningKind::FontEmbeddedWhole { font: FontId(0) },
         }]
     );
-    assert!(content_streams(&output.bytes, 1)[0].contains(&format!("[<{cid:04X}>] TJ\n")));
+    let streams = content_streams(&output.bytes, 1);
     let pdf = String::from_utf8_lossy(&output.bytes);
     assert!(pdf.contains("/Subtype /CIDFontType0"));
-    assert!(
-        pdf.to_ascii_uppercase()
-            .contains(&format!("<{cid:04X}> <D55C>"))
-    );
+    assert!(pdf.contains("/Encoding /Identity-H"));
+    let unicode = pdf.to_ascii_uppercase();
+    for (cid, text) in [(58_199, "D55C"), (48_123, "AE00")] {
+        assert!(streams[0].contains(&format!("[<{cid:04X}>] TJ\n")));
+        assert!(unicode.contains(&format!("<{cid:04X}> <{text}>")));
+    }
 }
 
 #[test]
@@ -424,7 +434,8 @@ fn rejects_invalid_glyph_runs_before_serializing() {
             },
         ],
     );
-    let edits: [(&str, fn(&mut GlyphRun)); 13] = [
+    type Edit = (&'static str, fn(&mut GlyphRun));
+    let edits: [Edit; 13] = [
         ("font index", |run| run.font = FontId(1)),
         ("zero size", |run| run.size = 0.0),
         ("negative size", |run| run.size = -1.0),
