@@ -3210,18 +3210,20 @@ mod tests {
     /// column A's width in points, to a hundredth, and what A1 = 12345678
     /// (General) shows in it, each character measured at the font's own digit.
     fn general_number_in_column(name: &str, size_pt: f64, stored: Option<f64>) -> (f32, String) {
-        let (column_pt, shown, _) = general_number_in_font(name, size_pt, size_pt, false, stored);
+        let (column_pt, shown, _) =
+            general_number_in_font(name, size_pt, size_pt, false, stored, 12_345_678.0);
         (column_pt, shown)
     }
 
-    /// as [`general_number_in_column`], with A1 set in `cell_pt` of the normal
-    /// font's face, bold or not; also where the painted text starts.
+    /// as [`general_number_in_column`], with A1 = `value` set in `cell_pt` of the
+    /// normal font's face, bold or not; also where the painted text starts.
     fn general_number_in_font(
         name: &str,
         size_pt: f64,
         cell_pt: f64,
         bold: bool,
         stored: Option<f64>,
+        value: f64,
     ) -> (f32, String, f32) {
         let mut wb = Workbook::default();
         let font = |size_pt, bold| Font {
@@ -3239,7 +3241,7 @@ mod tests {
         if let Some(width) = stored {
             sheet.col_widths.insert(0, width);
         }
-        let mut cell = num_cell(12_345_678.0);
+        let mut cell = num_cell(value);
         cell.style = Some(1);
         sheet.set_cell(CellRef::new(0, 0), cell);
         wb.sheets.push(sheet);
@@ -3299,7 +3301,7 @@ mod tests {
         .into_iter()
         .map(|(name, size_pt)| {
             let (column_pt, shown, start) =
-                general_number_in_font(name, size_pt, size_pt, false, None);
+                general_number_in_font(name, size_pt, size_pt, false, None, 12_345_678.0);
             (name, column_pt, shown, start >= 0.0)
         })
         .collect();
@@ -3371,15 +3373,25 @@ mod tests {
 
     #[test]
     fn a_number_in_a_larger_font_than_the_normal_one_stays_inside_its_cell() {
-        let (_, shown, start) = general_number_in_font("Calibri", 11.0, 16.0, false, None);
+        let (_, shown, start) =
+            general_number_in_font("Calibri", 11.0, 16.0, false, None, 12_345_678.0);
         assert_ne!(shown, "12345678");
         assert!(start >= 0.0, "{shown} starts at {start}");
     }
 
     #[test]
     fn a_bold_number_whose_digits_are_wider_stays_inside_its_cell() {
-        let (_, shown, start) = general_number_in_font("Verdana", 10.0, 10.0, true, None);
+        let (_, shown, start) =
+            general_number_in_font("Verdana", 10.0, 10.0, true, None, 12_345_678.0);
         assert_ne!(shown, "12345678");
+        assert!(start >= 0.0, "{shown} starts at {start}");
+    }
+
+    #[test]
+    fn a_general_fallback_drawn_wider_than_its_padded_width_starts_inside_its_cell() {
+        let (_, shown, start) =
+            general_number_in_font("Tahoma", 10.0, 10.0, false, None, 123_456_789.0);
+        assert_eq!(shown, "1.23E+08");
         assert!(start >= 0.0, "{shown} starts at {start}");
     }
 

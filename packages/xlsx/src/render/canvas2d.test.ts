@@ -296,6 +296,29 @@ describe('Canvas2D text', () => {
     expect(shown(53)).not.toEqual(['12345678']);
   });
 
+  it('lays a General fallback wider than the padded width out in the cell', () => {
+    // 1.23E+08 counts 8 digits of 6 pt in a 53 pt column but draws 69.4 px of its 70.67 px cell.
+    const column = 53 * (96 / 72);
+    const fills: [string, number][] = [];
+    const context = {
+      font: '', fillStyle: '', textAlign: '', textBaseline: '',
+      save() {}, restore() {}, setTransform() {}, clearRect() {},
+      beginPath() {}, rect() {}, clip() {},
+      measureText(value: string) { return { width: [...value].reduce((sum, c) => sum + (c >= '0' && c <= '9' ? 8.48 : 9), 0) }; },
+      fillText(value: string, x: number) { fills.push([value, x]); },
+    };
+    paintDisplayList(context as unknown as CanvasRenderingContext2D, {
+      width: column, height: 20,
+      commands: [{ op: 'text', x: column - 2, y: 15, text: '123456789', fontSize: 10, color: '#000000',
+        align: 'right', clip: { x: 0, y: 0, w: column, h: 20 },
+        numberFormat: { left: 2, width: column - 4, parts: [], general: 123456789, overflow: true,
+          fit: { digit: 6 * (96 / 72), width: 48 * (96 / 72), room: column } },
+      } as unknown as TextCmd],
+    }, 1);
+    expect(fills.map(([value]) => value)).toEqual(['1.23E+08']);
+    expect(fills[0][1]).toBeGreaterThanOrEqual(0);
+  });
+
   it('rounds fitted scientific Generals from fifteen significant digits', () => {
     for (const value of [1.005e12, 1.005e12 - 2 ** -13]) {
       expect(formattedTrace('1.005E+12', { left: 2, width: 86, parts: [], general: value, overflow: true }, 90)[0].text).toBe('1.01E+12');
