@@ -203,10 +203,11 @@ export interface NumberFormatLayout {
   /**
    * Excel's fit test on screen, for a regular cell in the normal font: the text fits when
    * a General value's characters, each `digit` px, or another format's ASCII digits
-   * at `digit` px and its other characters as measured, take at most `width` px.
-   * Absent, the measured text must fit `width` above.
+   * at `digit` px and its other characters as measured, take at most `width` px,
+   * and the drawn text takes at most `room`, the cell less its indents, where it
+   * is then laid out. Absent, the measured text must fit `width` above.
    */
-  fit?: { digit: number; width: number };
+  fit?: { digit: number; width: number; room: number };
 }
 
 /** Fractions of an image discarded from each edge; absent edges are `0`. */

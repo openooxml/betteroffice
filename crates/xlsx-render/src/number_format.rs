@@ -19,11 +19,13 @@ pub struct NumberFormatLayout {
 /// Excel's fit test on screen, for a regular cell in the normal font: the text fits in
 /// `width` px when a General value's characters, each `digit` px, or another
 /// format's ASCII digits at `digit` px and its other characters as measured,
-/// take at most that.
+/// take at most that, and the drawn text takes at most `room`, the cell less its
+/// indents, where it is then laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NumberFit {
     pub digit: f32,
     pub width: f32,
+    pub room: f32,
 }
 
 impl NumberFit {
@@ -76,10 +78,17 @@ pub fn paint_number_format(
         }
     }
     add(&text[cursor..]);
-    if layout.overflow && counted > budget {
+    let room = layout
+        .fit
+        .map_or(f32::INFINITY, |fit| fit.room + FIT_SLACK_PX);
+    if layout.overflow && (counted > budget || fixed > room) {
         let fitted = layout.general.and_then(|value| match layout.fit {
             Some(fit) => xlsx_model::numfmt::fit_general(value, budget, |candidate| {
-                fit.width_of(candidate, true, &mut measure)
+                if measure(candidate) > room {
+                    f32::INFINITY
+                } else {
+                    fit.width_of(candidate, true, &mut measure)
+                }
             }),
             None => xlsx_model::numfmt::fit_general(value, budget, &mut measure),
         });
@@ -108,11 +117,17 @@ pub fn paint_number_format(
         0.0
     };
     let width = fixed + extra;
-    let mut x = layout.left
+    let (left, span) = match layout.fit {
+        Some(fit) if fixed > layout.width => {
+            (layout.left - (fit.room - layout.width) / 2.0, fit.room)
+        }
+        _ => (layout.left, layout.width),
+    };
+    let mut x = left
         + match align {
             Align::Left => 0.0,
-            Align::Center => (layout.width - width) / 2.0,
-            Align::Right => layout.width - width,
+            Align::Center => (span - width) / 2.0,
+            Align::Right => span - width,
         };
     cursor = 0;
     for part in &layout.parts {
@@ -145,6 +160,35 @@ pub fn paint_number_format(
 mod tests {
     use super::*;
     use xlsx_model::{CellValue, DateSystem};
+
+    #[test]
+    fn a_general_fallback_takes_only_candidates_that_stay_in_the_room() {
+        let layout = NumberFormatLayout {
+            left: 2.0,
+            width: 62.0,
+            parts: Vec::new(),
+            general: Some(12_345_678.0),
+            overflow: true,
+            fit: Some(NumberFit {
+                digit: 8.0,
+                width: 64.0,
+                room: 66.0,
+            }),
+        };
+        let mut shown = String::new();
+        paint_number_format(
+            "12345678",
+            &layout,
+            Align::Right,
+            |text| {
+                text.chars()
+                    .map(|c| if c.is_ascii_digit() { 8.48 } else { 4.0 })
+                    .sum()
+            },
+            |run, _| shown.push_str(run),
+        );
+        assert_eq!(shown, "1.23E+07");
+    }
 
     #[test]
     fn accounting_fill_uses_measured_padding_at_two_widths() {

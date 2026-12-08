@@ -52,9 +52,10 @@ export function paintNumberFormat(
     }
   }
   add(cursor === 0 ? text : text.slice(cursor));
-  if (layout.overflow && counted > budget) {
+  const room = fit ? fit.room + FIT_SLACK_PX : Infinity;
+  if (layout.overflow && (counted > budget || fixed > room)) {
     const measure = fit
-      ? (value: string) => fitWidth(value, fit.digit, true, ctx)
+      ? (value: string) => ctx.measureText(value).width > room ? Infinity : fitWidth(value, fit.digit, true, ctx)
       : (value: string) => ctx.measureText(value).width;
     const fitted = layout.general === undefined ? undefined : fitGeneral(layout.general, budget, measure);
     const result = fitted ?? hashes(layout.width, ctx);
@@ -62,7 +63,9 @@ export function paintNumberFormat(
     return;
   }
   const extra = hasFill ? Math.max(0, layout.width - fixed) : 0;
-  let x = layout.left + offset(align, layout.width, fixed + extra);
+  const wide = fit !== undefined && fixed > layout.width;
+  const left = wide ? layout.left - (fit.room - layout.width) / 2 : layout.left;
+  let x = left + offset(align, wide ? fit.room : layout.width, fixed + extra);
   cursor = 0;
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];

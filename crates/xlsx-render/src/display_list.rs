@@ -490,6 +490,7 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
                     if let Some(fit) = &mut layout.fit {
                         fit.digit *= factor;
                         fit.width *= factor;
+                        fit.room *= factor;
                     }
                     layout
                 }),

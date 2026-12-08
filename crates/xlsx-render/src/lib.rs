@@ -1350,6 +1350,7 @@ where
                         Some(NumberFit {
                             digit: geom.column_digit_pt() * 96.0 / 72.0,
                             width: cell_box.w - 5.0 * 96.0 / 72.0 - left_indent - right_indent,
+                            room: cell_box.w - left_indent - right_indent,
                         })
                     }
                     _ => None,
