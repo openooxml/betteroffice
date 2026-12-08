@@ -5516,10 +5516,14 @@ describe('async editor host props', () => {
     });
 
     for (const collaborative of [false, true]) {
-      it(`matches structure edit previews and receipts through the ${worker ? 'worker' : 'in-thread'} route (${collaborative ? 'collaborative' : 'standalone'})`, async () => {
+      const undoCheck = worker ? 'empty engine undo history' : 'disabled Undo command';
+      it(`matches structure edit previews and receipts through the ${route} route (${collaborative ? 'collaborative' : 'standalone'}, ${undoCheck})`, async () => {
         const file = await hostProposalWorkbook([{ name: 'Data' }, { name: 'Other' }, { name: 'Locked', protected: true }]);
-        const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
-          createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+        let workerSession: xlsx.WorkbookSession | undefined;
+        const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation(async (source, options) => {
+          workerSession = await createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options);
+          return workerSession;
+        }) : null;
         let api!: XlsxAsyncEditorApi;
         const props = { file, showToolbar: false, defaultFonts: false,
           collaboration: collaborative ? { clientId: 710 } : undefined,
@@ -5628,7 +5632,11 @@ describe('async editor host props', () => {
             await history('undo');
             expect(await names()).toEqual(originalNames);
             expect(await read('B3')).toBe('100');
-            await waitFor(() => expect(api.commands.getState('undo').enabled).toBe(false));
+            if (worker) {
+              expect(workerSession?.editState.canUndo).toBe(false);
+            } else {
+              await waitFor(() => expect(api.commands.getState('undo').enabled).toBe(false));
+            }
             await history('redo');
             if (cell) expect(await read(cell)).toBe('100');
             expect(await names()).toEqual(changedNames ?? originalNames);
