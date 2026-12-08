@@ -197,13 +197,11 @@ fn new_author_keeps_word_color_after_save_and_reopen() {
     let before = pages(&engine, &bytes, Some("word"));
     let after = primitives(&engine.doc().save_docx().unwrap().bytes, Some("word"));
     let color = |primitives: &[Value]| {
-        primitives
-            .iter()
-            .find(|primitive| primitive["kind"] == "text" && primitive["text"] == "added")
-            .unwrap()["color"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        (0..2)
+            .flat_map(|index| painted(primitives, index))
+            .find(|(text, _)| text.contains("added"))
+            .expect("the suggested insertion is painted")
+            .1
     };
     assert_eq!(
         color(before[0]["primitives"].as_array().unwrap()),
