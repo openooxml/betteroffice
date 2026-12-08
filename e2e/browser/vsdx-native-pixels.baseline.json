@@ -1,0 +1,6 @@
+{
+  "parity-shapes": { "allowedFailedTiles": 0, "status": "TODO-MEASURE" },
+  "parity-connectors": { "allowedFailedTiles": 0, "status": "TODO-MEASURE" },
+  "parity-picture": { "allowedFailedTiles": 0, "status": "TODO-MEASURE" },
+  "parity-text": { "allowedFailedTiles": 0, "status": "TODO-MEASURE" }
+}
