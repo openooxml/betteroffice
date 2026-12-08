@@ -1,14 +1,12 @@
 import { presentationContexts } from '../wasm/presentationContext';
-import { isDirectMutation, prepareDirectMutation } from '../../../../shared/pptxCommandArguments';
+import { isDirectMutation, prepareDirectMutation, type DirectMutationMethod } from '../../../../shared/pptxCommandArguments';
 import type { PptxEditStep } from '../edits';
 import type { ProposalEdit } from '../proposals';
 import { presentationMetadata, type PresentationHandle } from '../wasm/loader';
 import type { PresentationCommandMutation } from './commandProtocol';
 import { findTopLevelShape } from './commandShapes';
 
-type DirectMutation = Extract<PresentationCommandMutation, {
-  method: typeof isDirectMutation extends (method: string) => method is infer Method ? Method : never;
-}>;
+type DirectMutation = Extract<PresentationCommandMutation, { method: DirectMutationMethod }>;
 
 function isDirectCommandMutation(mutation: PresentationCommandMutation): mutation is DirectMutation {
   return isDirectMutation(mutation.method);
