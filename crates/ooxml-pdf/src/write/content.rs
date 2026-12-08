@@ -563,7 +563,9 @@ impl<'doc> Renderer<'_, '_, 'doc> {
                     }
                     out.emit(format_args!("Q\n"))?;
                 }
-                Op::Link { rects, target } => self.writer.links(rects, target, space.page_matrix)?,
+                Op::Link { rects, target } => {
+                    self.writer.links(rects, target, space.page_matrix)?
+                }
                 Op::Dest { name, point } => {
                     self.writer.destination(name, *point, space.page_matrix)?;
                 }

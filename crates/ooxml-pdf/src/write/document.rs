@@ -293,14 +293,8 @@ impl<'doc> ResourceWriter<'_, 'doc> {
         point: Point,
         matrix: [f64; 6],
     ) -> Result<(), PdfError> {
-        self.navigation.destination(
-            name,
-            point,
-            matrix,
-            self.page,
-            self.page_index,
-            self.budget,
-        )
+        self.navigation
+            .destination(name, point, matrix, self.page, self.page_index, self.budget)
     }
 
     fn finish(&mut self, start: usize) -> Result<(), PdfError> {
