@@ -8,8 +8,7 @@ export const SETUP_STEPS = [
   'Run actions/setup-node@',
   'Run actions/setup-python@',
   'Run oven-sh/setup-bun@',
-  'Run jdx/mr-boxington-action@',
-  'Run actions/download-artifact@'
+  'Run jdx/mr-boxington-action@'
 ];
 
 const WORKFLOWS = ['.github/workflows/ci.yml', '.github/workflows/e2e.yml'];
@@ -30,19 +29,28 @@ function ineligible(run, repo = run.repository?.full_name) {
   }
   if (!WORKFLOWS.includes(workflowPath(run))) return 'The workflow is outside the retry scope.';
   if (run.event !== 'push' && run.event !== 'pull_request') return 'The event is outside the retry scope.';
-  if (run.event === 'push' && (run.head_branch !== 'main' || !repo || run.head_repository?.full_name !== repo)) {
+  if (!repo || run.head_repository?.full_name !== repo) return 'The head was outside this repository.';
+  if (run.event === 'push' && run.head_branch !== 'main') {
     return 'The push was outside the main branch of this repository.';
   }
   return null;
 }
 
 export function classifyJob(job, annotations = []) {
-  const messages = annotations.map(({ message }) => message);
+  if (job.status !== 'completed') return { kind: 'real', reason: 'The job had not finished.' };
+  const messages = annotations.map(({ message }) => message ?? '');
   if (messages.some((message) => STOPPED.test(message))) {
     return { kind: 'real', reason: 'GitHub recorded a deliberate cancellation.' };
   }
   if (!FAILED.includes(job.conclusion)) return { kind: 'ok', reason: 'The job did not fail.' };
-  if (GATE_NAMES.includes(job.name)) return { kind: 'gate', reason: 'The job aggregates dependency results.' };
+  const result = classifyFailure(job, messages);
+  if (result.kind !== 'infra' && GATE_NAMES.includes(job.name)) {
+    return { kind: 'gate', reason: 'The job aggregates dependency results.' };
+  }
+  return result;
+}
+
+function classifyFailure(job, messages) {
   if (!Array.isArray(job.steps)) return { kind: 'real', reason: 'Job steps are unavailable.' };
 
   const lost = messages.some((message) => message.includes(LOST));
@@ -55,14 +63,14 @@ export function classifyJob(job, annotations = []) {
       : { kind: 'real', reason: 'GitHub did not report runner loss.' };
   }
 
-  const last = job.steps.reduce((latest, step) => {
-    if (!step.started_at) return latest;
-    if (!latest || step.started_at > latest.started_at) return step;
-    if (step.started_at === latest.started_at && step.number > latest.number) return step;
-    return latest;
-  }, null);
-  if (!last || !SETUP_STEPS.some((name) => name.endsWith('@') ? last.name.startsWith(name) : last.name === name)) {
-    return { kind: 'real', reason: 'The last started step was outside setup.' };
+  const steps = [...job.steps].sort((a, b) => a.number - b.number);
+  const stop = steps.findIndex((step) => step.status !== 'completed' ||
+    (step.conclusion !== 'success' && step.conclusion !== 'skipped'));
+  if (stop === -1) return { kind: 'real', reason: 'No stopping step was found.' };
+  if (!steps.slice(0, stop + 1).every((step) => SETUP_STEPS.some((name) =>
+    name.endsWith('@') ? step.name.startsWith(name) : step.name === name
+  ))) {
+    return { kind: 'real', reason: 'The job reached a step outside setup.' };
   }
   if (lost) return { kind: 'infra', reason: 'The runner lost communication during setup.' };
 
@@ -79,7 +87,7 @@ export function decide({ run, jobs, annotationsById, newerRunExists }) {
   const skip = (reason) => ({ rerun: false, reason, infraJobs });
   const reason = ineligible(run);
   if (reason) return skip(reason);
-  if (newerRunExists) return skip('A newer run for this branch and event exists.');
+  if (newerRunExists) return skip('A newer run for this branch exists.');
 
   let blocked;
   for (const job of jobs) {
@@ -93,7 +101,8 @@ export function decide({ run, jobs, annotationsById, newerRunExists }) {
 }
 
 function isNewer(run, candidate) {
-  return candidate.id !== run.id && candidate.head_branch === run.head_branch && candidate.event === run.event &&
+  return candidate.id !== run.id && candidate.head_branch === run.head_branch &&
+    candidate.head_repository?.full_name === run.head_repository?.full_name &&
     candidate.head_sha !== run.head_sha &&
     (candidate.run_number > run.run_number || candidate.created_at > run.created_at);
 }
@@ -144,16 +153,22 @@ async function retry(api, repo, id) {
     })
   ));
   if (!run.head_branch || !run.head_sha) throw new Error('GitHub returned an incomplete workflow run.');
-  const query = new URLSearchParams({ branch: run.head_branch, event: run.event, per_page: '5' });
+  const query = new URLSearchParams({ branch: run.head_branch, per_page: '10' });
   const file = workflowPath(run).split('/').at(-1);
-  const { workflow_runs: recent } = await (await api(`${root}/actions/workflows/${file}/runs?${query}`)).json();
-  const result = decide({ run, jobs, annotationsById, newerRunExists: recent.some((other) => isNewer(run, other)) });
+  const hasNewerRun = async () => {
+    const { workflow_runs: recent } = await (await api(`${root}/actions/workflows/${file}/runs?${query}`)).json();
+    return recent.some((other) => isNewer(run, other));
+  };
+  const result = decide({ run, jobs, annotationsById, newerRunExists: await hasNewerRun() });
   if (!result.rerun) return `Not re-run: ${result.reason}`;
 
   const live = await (await api(path)).json();
-  if (live.run_attempt !== run.run_attempt || ineligible(live, repo)) {
+  if (live.run_attempt !== run.run_attempt || live.conclusion !== run.conclusion ||
+    live.head_sha !== run.head_sha || live.head_branch !== run.head_branch ||
+    live.event !== run.event || workflowPath(live) !== workflowPath(run) || ineligible(live, repo)) {
     return 'Not re-run: The workflow run changed while checking the failed jobs.';
   }
+  if (await hasNewerRun()) return 'Not re-run: A newer run for this branch exists.';
   await api(`${path}/rerun-failed-jobs`, 'POST');
   return `Requested a re-run of ${repo} run ${id} after attempt ${run.run_attempt}. ${result.reason}`;
 }

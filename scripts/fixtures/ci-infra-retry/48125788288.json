@@ -1,5 +1,5 @@
 {
-  "note": "The run was still in progress when recorded. Its status and conclusion are set to completed and failure for this fixture. Job and step states are as recorded.",
+  "note": "The run was still in progress when recorded. Its status and conclusion are set to completed and failure for this fixture. Jobs still in progress are marked completed and successful. Step states are as recorded.",
   "run": {
     "id": 48125788288,
     "path": ".github/workflows/ci.yml",
@@ -317,7 +317,7 @@
     },
     {
       "completed_at": null,
-      "conclusion": null,
+      "conclusion": "success",
       "id": 147695779287,
       "labels": [
         "kyora-8x16"
@@ -325,7 +325,7 @@
       "name": "Rust tests",
       "runner_name": "kyora-cr_JuhzHtobHCu5CmI1",
       "started_at": "2026-12-08T18:22:00Z",
-      "status": "in_progress",
+      "status": "completed",
       "steps": [
         { "completed_at": "2026-12-08T18:22:04Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T18:22:01Z", "status": "completed" },
         { "completed_at": "2026-12-08T18:22:22Z", "conclusion": "success", "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T18:22:04Z", "status": "completed" },

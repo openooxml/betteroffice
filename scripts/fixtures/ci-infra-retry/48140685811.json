@@ -1,5 +1,5 @@
 {
-  "note": "The run was still in progress when recorded. Its status and conclusion are set to completed and failure for this fixture. Job and step states are as recorded.",
+  "note": "The run was still in progress when recorded. Its status and conclusion are set to completed and failure for this fixture. Jobs still in progress are marked completed and successful. Step states are as recorded.",
   "run": {
     "id": 48140685811,
     "path": ".github/workflows/ci.yml",
@@ -125,7 +125,7 @@
     },
     {
       "completed_at": null,
-      "conclusion": null,
+      "conclusion": "success",
       "id": 147748489905,
       "labels": [
         "kyora-4x8"
@@ -133,7 +133,7 @@
       "name": "Python gate",
       "runner_name": "kyora-cr_U_UY6opwnb5nRvMQ",
       "started_at": "2026-12-08T19:30:11Z",
-      "status": "in_progress",
+      "status": "completed",
       "steps": [
         { "completed_at": "2026-12-08T19:30:16Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:30:13Z", "status": "completed" },
         { "completed_at": "2026-12-08T19:30:33Z", "conclusion": "success", "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:30:16Z", "status": "completed" },
@@ -180,7 +180,7 @@
     },
     {
       "completed_at": null,
-      "conclusion": null,
+      "conclusion": "success",
       "id": 147748490015,
       "labels": [
         "kyora-8x16"
@@ -188,7 +188,7 @@
       "name": "Rust tests",
       "runner_name": "kyora-cr_QkegF7721oGQbSSm",
       "started_at": "2026-12-08T19:30:10Z",
-      "status": "in_progress",
+      "status": "completed",
       "steps": [
         { "completed_at": "2026-12-08T19:30:14Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:30:12Z", "status": "completed" },
         { "completed_at": "2026-12-08T19:30:26Z", "conclusion": "success", "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:30:14Z", "status": "completed" },
@@ -215,7 +215,7 @@
     },
     {
       "completed_at": null,
-      "conclusion": null,
+      "conclusion": "success",
       "id": 147748490035,
       "labels": [
         "kyora-4x8"
@@ -223,7 +223,7 @@
       "name": "Package gate",
       "runner_name": "kyora-cr_zblnLpaxe6CZcRXB",
       "started_at": "2026-12-08T19:30:12Z",
-      "status": "in_progress",
+      "status": "completed",
       "steps": [
         { "completed_at": "2026-12-08T19:30:24Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:30:15Z", "status": "completed" },
         { "completed_at": "2026-12-08T19:30:41Z", "conclusion": "success", "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:30:24Z", "status": "completed" },
@@ -270,7 +270,7 @@
     },
     {
       "completed_at": null,
-      "conclusion": null,
+      "conclusion": "success",
       "id": 147748490102,
       "labels": [
         "kyora-8x16"
@@ -278,7 +278,7 @@
       "name": "Rust optional features",
       "runner_name": "kyora-cr_CasX3NWVnVNpDXUy",
       "started_at": "2026-12-08T19:30:09Z",
-      "status": "in_progress",
+      "status": "completed",
       "steps": [
         { "completed_at": "2026-12-08T19:30:14Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:30:11Z", "status": "completed" },
         { "completed_at": "2026-12-08T19:30:24Z", "conclusion": "success", "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:30:14Z", "status": "completed" },
@@ -301,7 +301,7 @@
     },
     {
       "completed_at": null,
-      "conclusion": null,
+      "conclusion": "success",
       "id": 147748490111,
       "labels": [
         "kyora-8x8"
@@ -309,7 +309,7 @@
       "name": "Package tests (2/2)",
       "runner_name": "kyora-cr_DxUDlBI3v3PyZbet",
       "started_at": "2026-12-08T19:30:09Z",
-      "status": "in_progress",
+      "status": "completed",
       "steps": [
         { "completed_at": "2026-12-08T19:30:14Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:30:11Z", "status": "completed" },
         { "completed_at": "2026-12-08T19:30:26Z", "conclusion": "success", "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:30:14Z", "status": "completed" },
@@ -335,7 +335,7 @@
     },
     {
       "completed_at": null,
-      "conclusion": null,
+      "conclusion": "success",
       "id": 147748490189,
       "labels": [
         "kyora-8x8"
@@ -343,7 +343,7 @@
       "name": "Package tests (1/2)",
       "runner_name": "kyora-cr_O6FEjAyaEhJdCjZ7",
       "started_at": "2026-12-08T19:30:10Z",
-      "status": "in_progress",
+      "status": "completed",
       "steps": [
         { "completed_at": "2026-12-08T19:30:16Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:30:12Z", "status": "completed" },
         { "completed_at": "2026-12-08T19:30:30Z", "conclusion": "success", "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:30:16Z", "status": "completed" },

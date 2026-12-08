@@ -85,6 +85,37 @@ describe('CI infrastructure retry', () => {
     expect(classifyJob({ ...job, runner_name: 'GitHub Actions 1', labels: ['ubuntu-latest'] }, timeout).kind).toBe('real');
   });
 
+  test('a setup timeout qualifies with skipped and cleanup steps after it', () => {
+    const job = first.jobs.find(({ name }) => name === 'Route runners')!;
+    const [setup, checkout, , route, post] = job.steps;
+    const steps = [
+      { ...route, conclusion: 'skipped', status: 'completed', started_at: job.completed_at },
+      setup,
+      { ...checkout, conclusion: 'cancelled', status: 'completed' },
+      { ...post, conclusion: 'success', status: 'completed', started_at: job.completed_at },
+      { ...post, name: 'Complete job', number: post.number + 1, conclusion: 'success', status: 'completed', started_at: job.completed_at }
+    ];
+    expect(classifyJob({ ...job, conclusion: 'timed_out', steps }, timeout).kind).toBe('infra');
+  });
+
+  test('a timeout in setup after running tests is a real failure', () => {
+    const job = first.jobs.find(({ name }) => name === 'Route runners')!;
+    const [setup, checkout, node] = job.steps;
+    const steps = [
+      setup,
+      { ...checkout, name: 'Run tests', conclusion: 'success', status: 'completed' },
+      { ...node, conclusion: 'cancelled', status: 'completed', started_at: job.completed_at }
+    ];
+    expect(classifyJob({ ...job, conclusion: 'timed_out', steps }, timeout).kind).toBe('real');
+  });
+
+  test('a setup timeout without a stopping step is a real failure', () => {
+    const job = first.jobs.find(({ name }) => name === 'Route runners')!;
+    const [setup, checkout] = job.steps;
+    const steps = [setup, { ...checkout, conclusion: 'success', status: 'completed' }];
+    expect(classifyJob({ ...job, conclusion: 'timed_out', steps }, timeout).kind).toBe('real');
+  });
+
   test('a failure without a failed step still requires a runner-loss annotation', () => {
     const annotationsById = { ...first.annotationsById, 147688273705: [] };
     expect(decide({ ...first, annotationsById, newerRunExists: false }).rerun).toBe(false);
@@ -96,16 +127,42 @@ describe('CI infrastructure retry', () => {
     expect(decide({ ...first, jobs, newerRunExists: false })).toMatchObject({ rerun: false, infraJobs: [] });
   });
 
+  test('a gate that lost its runner can trigger a retry on its own', () => {
+    const gate = first.jobs.find(({ name }) => name === 'Native gate')!;
+    const job = { ...gate, steps: gate.steps.slice(0, 1) };
+    expect(decide({
+      ...first, jobs: [job], annotationsById: { [job.id]: lost }, newerRunExists: false
+    })).toMatchObject({ rerun: true, infraJobs: [job] });
+  });
+
+  test('an in-progress job blocks an infrastructure retry', () => {
+    const job = { ...first.jobs.find(({ name }) => name === 'Rust tests')!, status: 'in_progress', conclusion: null };
+    expect(decide({ ...first, jobs: [first.jobs[0], job], newerRunExists: false })).toMatchObject({
+      rerun: false, reason: `Job ${job.id}: The job had not finished.`
+    });
+  });
+
+  test('ignores null and missing annotation messages', () => {
+    expect(classifyJob(first.jobs[0], [{ message: null }, {}, ...lost]).kind).toBe('infra');
+  });
+
   test('a newer run vetoes retries of qualifying infrastructure failures', () => {
     expect(decide({ ...first, newerRunExists: true })).toMatchObject({ rerun: false, infraJobs: [] });
   });
 
-  test('accepts a pull request from a fork and strips a workflow path ref', () => {
+  test('accepts a same-repository pull request and strips a workflow path ref', () => {
     const run = {
       ...first.run, path: '.github/workflows/e2e.yml@refs/heads/main',
-      event: 'pull_request', head_branch: 'feature', head_repository: { full_name: 'fork/betteroffice' }
+      event: 'pull_request', head_branch: 'feature', head_repository: first.run.repository
     };
     expect(decide({ ...first, run, newerRunExists: false }).rerun).toBe(true);
+  });
+
+  test('rejects a pull request from a fork', () => {
+    const run = {
+      ...first.run, event: 'pull_request', head_branch: 'feature', head_repository: { full_name: 'fork/betteroffice' }
+    };
+    expect(decide({ ...first, run, newerRunExists: false }).rerun).toBe(false);
   });
 
   test.each([
@@ -130,10 +187,13 @@ describe('CI infrastructure retry API', () => {
   const jobs = `${run}/attempts/1/jobs?per_page=100&page=`;
   const annotations = `${root}/check-runs/147688273705/annotations?per_page=100&page=`;
   const gate = `${root}/check-runs/147698394606/annotations?per_page=100&page=1`;
-  const recent = `${root}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=5`;
+  const recent = `${root}/actions/workflows/ci.yml/runs?branch=main&per_page=10`;
   const post = `${run}/rerun-failed-jobs`;
 
-  test.each(['qualifies', 'annotation error', 'newer run', 'attempt changed'] as const)('handles %s', async (scenario) => {
+  test.each([
+    'qualifies', 'annotation error', 'newer run', 'newer workflow_dispatch run',
+    'newer run at the second lookup', 'attempt changed'
+  ] as const)('handles %s', async (scenario) => {
     const dir = mkdtempSync(join(tmpdir(), 'ci-infra-retry-'));
     const summary = join(dir, 'summary.md');
     const env = { GITHUB_TOKEN: 'test-token', REPO: repo, RUN_ID: String(first.run.id), GITHUB_STEP_SUMMARY: summary };
@@ -160,13 +220,21 @@ describe('CI infrastructure retry API', () => {
           return scenario === 'annotation error' ? new Response(null, { status: 503 }) : Response.json(lost);
         case gate:
           return Response.json(first.annotationsById[147698394606]);
-        case recent:
-          return Response.json({ workflow_runs: [{
+        case recent: {
+          const newer = scenario === 'newer run' || scenario === 'newer workflow_dispatch run' ||
+            (scenario === 'newer run at the second lookup' && calls.filter((path) => path === recent).length === 2);
+          const candidate = {
             ...first.run,
             id: first.run.id + 1,
             run_number: first.run.run_number + 1,
-            head_sha: scenario === 'newer run' ? second.run.head_sha : first.run.head_sha
+            event: scenario === 'newer workflow_dispatch run' ? 'workflow_dispatch' : first.run.event,
+            head_sha: newer ? second.run.head_sha : first.run.head_sha
+          };
+          return Response.json({ workflow_runs: [candidate, {
+            ...candidate, id: candidate.id + 1, head_sha: second.run.head_sha,
+            head_repository: { full_name: 'fork/betteroffice' }
           }] });
+        }
         case post:
           expect(init?.method).toBe('POST');
           return new Response(null, { status: 201 });
@@ -182,12 +250,16 @@ describe('CI infrastructure retry API', () => {
       expect(calls.filter((path) => path === post)).toHaveLength(scenario === 'qualifies' ? 1 : 0);
       expect(calls).toContain(`${jobs}2`);
       expect(calls).toContain(`${annotations}2`);
+      if (scenario === 'qualifies') expect(calls.slice(-3)).toEqual([run, recent, post]);
+      if (scenario === 'newer run at the second lookup') expect(calls.slice(-3)).toEqual([recent, run, recent]);
       const lines = readFileSync(summary, 'utf8').trimEnd().split('\n');
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain({
         qualifies: 'Requested a re-run',
         'annotation error': 'No re-run confirmed: GitHub returned HTTP 503',
         'newer run': 'A newer run',
+        'newer workflow_dispatch run': 'A newer run',
+        'newer run at the second lookup': 'A newer run',
         'attempt changed': 'The workflow run changed'
       }[scenario]);
     } finally {
@@ -253,11 +325,12 @@ describe('CI infrastructure retry workflow', () => {
     expect([...GATE_NAMES].sort()).toEqual(names.sort());
   });
 
-  test('every setup action still appears before a shell step', () => {
-    const actions = jobs.flatMap(({ steps = [] }) => {
+  test('every setup prefix matches a leading action on a Kyora job', () => {
+    const kyora = jobs.filter((job) => !/^(?:ubuntu|macos|windows)-/.test(job['runs-on']));
+    const actions = kyora.flatMap(({ steps = [] }) => {
       const firstRun = steps.findIndex((step: any) => step.run !== undefined);
       const setup = firstRun === -1 ? steps : steps.slice(0, firstRun);
-      return setup.flatMap((step: any) => step.uses ? [`Run ${step.uses}`] : []);
+      return setup.flatMap((step: any) => step.uses ? [step.name ?? `Run ${step.uses}`] : []);
     });
     expect(first.jobs[0].steps[0].name).toBe('Set up job');
     expect(SETUP_STEPS).toContain('Set up job');
