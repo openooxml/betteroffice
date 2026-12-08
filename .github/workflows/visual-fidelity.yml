@@ -1906,7 +1906,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: visual-fidelity-numbered
-          path: ${{ runner.temp }}/fidelity-numbered/numbered.json
+          path: |
+            ${{ runner.temp }}/fidelity-numbered/numbered.json
+            ${{ runner.temp }}/fidelity-numbered/large-set-numbered.json
           if-no-files-found: ignore
           retention-days: 30
 
@@ -1941,16 +1943,24 @@ jobs:
         if: ${{ inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}
         env:
           QUALITY_LARGE_SET_SUMMARY: ${{ runner.temp }}/fidelity-report/large-set.json
+          QUALITY_LARGE_SET_NUMBERED: ${{ runner.temp }}/fidelity-numbered/large-set-numbered.json
+          NUMBERED_OUTCOME: ${{ steps.numbered.outcome }}
           BENCHMARK_RUN_DATE: ${{ needs.prepare.outputs.run-date }}
-        run: node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --date "$BENCHMARK_RUN_DATE" README.md
+        run: |
+          if [ "$NUMBERED_OUTCOME" != success ] || [ ! -s "$QUALITY_LARGE_SET_NUMBERED" ]; then
+            echo '::error::README publishing requires a successful numbering step and large-set-numbered.json'
+            exit 1
+          fi
+          node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --date "$BENCHMARK_RUN_DATE" README.md
 
       - name: Detect a changed report
         id: changed
         if: ${{ inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}
         run: |
           cp "$RUNNER_TEMP/fidelity-report/large-set.json" scripts/office-quality/large-set.json
-          git add -- README.md scripts/office-quality/large-set.json
-          if git diff --cached --quiet -- README.md scripts/office-quality/large-set.json; then
+          cp "$RUNNER_TEMP/fidelity-numbered/large-set-numbered.json" scripts/office-quality/large-set-numbered.json
+          git add -- README.md scripts/office-quality/large-set.json scripts/office-quality/large-set-numbered.json
+          if git diff --cached --quiet -- README.md scripts/office-quality/large-set.json scripts/office-quality/large-set-numbered.json; then
             echo "value=false" >> "$GITHUB_OUTPUT"
           else
             echo "value=true" >> "$GITHUB_OUTPUT"
@@ -2003,7 +2013,7 @@ jobs:
                 continue
               fi
               target_head=$(git rev-parse FETCH_HEAD)
-              if git diff --quiet "$target_head" "$readme_commit" -- README.md scripts/office-quality/large-set.json; then
+              if git diff --quiet "$target_head" "$readme_commit" -- README.md scripts/office-quality/large-set.json scripts/office-quality/large-set-numbered.json; then
                 echo "$TARGET_BRANCH already carries this benchmark README block"
                 exit 0
               fi
@@ -2019,7 +2029,7 @@ jobs:
                 changed_paths=$(git diff --name-only --no-renames HEAD^ HEAD)
                 while IFS= read -r path; do
                   case "$path" in
-                    README.md|scripts/office-quality/large-set.json) ;;
+                    README.md|scripts/office-quality/large-set.json|scripts/office-quality/large-set-numbered.json) ;;
                     *) echo '::error::the benchmark README commit changes an unexpected file'; exit 1 ;;
                   esac
                 done <<< "$changed_paths"
