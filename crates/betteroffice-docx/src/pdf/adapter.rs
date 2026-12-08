@@ -15,7 +15,6 @@ use super::{PdfWarning, PdfWarningKind};
 use crate::{Error, Result};
 
 pub(super) struct AgreementRun {
-    pub page: u32,
     pub baseline: f32,
     pub text: String,
     pub ink: Option<[i64; 5]>,
@@ -361,13 +360,13 @@ impl<'a, 'r> Painter<'a, 'r> {
             self.resources.agreement.resize_with(page + 1, Vec::new);
         }
         self.resources.agreement[page].push(AgreementRun {
-            page: self.page,
             baseline,
             text: text.unwrap_or_default().to_owned(),
             ink,
         });
     }
 
+    #[cfg(test)]
     fn primitive(
         &mut self,
         primitive: &Primitive,
