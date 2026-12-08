@@ -298,7 +298,11 @@ fn jpeg_adobe_grayscale_is_passthrough() {
     let adobe = b"Adobe\x00\x64\x00\x00\x00\x00\x00";
     let jpeg = with_segments(&grayscale_jpeg(), &[(0xee, adobe)]);
     let output = assert_jpeg(&jpeg, "/DeviceGray");
-    assert!(!image_streams(&output.bytes)[0].dict.contains("/DecodeParms"));
+    assert!(
+        !image_streams(&output.bytes)[0]
+            .dict
+            .contains("/DecodeParms")
+    );
 }
 
 #[test]
