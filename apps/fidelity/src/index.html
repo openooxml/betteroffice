@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="BetterOffice's large-set visual fidelity and performance benchmarks for DOCX, PPTX, and XLSX."
+      content="BetterOffice's visual fidelity and formula accuracy measured against Microsoft Office, its speed against LibreOffice, and the editing latency of its SDKs."
     />
     <link rel="canonical" href="https://benchmarks.betteroffice.dev/" />
     <title>BetterOffice Benchmarks</title>
@@ -18,27 +18,36 @@
       <div class="wrap flex h-16 items-center justify-between gap-6 max-[36rem]:h-auto max-[36rem]:flex-wrap max-[36rem]:gap-y-2 max-[36rem]:py-3.5">
         <a class="flex items-center gap-2.5 text-[0.9375rem] font-semibold tracking-[-0.015em] whitespace-nowrap no-underline" href="https://betteroffice.dev"><svg class="h-[18px] w-auto text-fg" aria-hidden="true" viewBox="0 0 64 64" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M5 7 H28 L31 25 H8 Z"/><path d="M9 33 H32 L36 56 H13 Z"/><path d="M36 7 H51 L59 56 H44 Z"/></svg>BetterOffice <span class="font-normal text-faint">/ benchmarks</span></a>
         <nav class="flex flex-wrap items-center gap-x-7 gap-y-2 max-[44rem]:gap-x-5 max-[36rem]:gap-x-4" aria-label="Sections">
-          <a class="font-mono text-xs text-ink no-underline transition-colors hover:text-fg" href="/large">documents</a>
-          <a class="font-mono text-xs text-ink no-underline transition-colors hover:text-fg" href="#latency">latency</a>
-          <a class="font-mono text-xs text-ink no-underline transition-colors hover:text-fg" href="#method">method</a>
+          <span class="hidden items-center gap-x-7 gap-y-2 max-[44rem]:gap-x-5 max-[36rem]:gap-x-4 lg:flex">
+            <a class="font-mono text-xs text-ink no-underline transition-colors hover:text-fg" href="#scoreboard">scoreboard</a>
+            <a class="font-mono text-xs text-ink no-underline transition-colors hover:text-fg" href="#docx">docx</a>
+            <a class="font-mono text-xs text-ink no-underline transition-colors hover:text-fg" href="#pptx">pptx</a>
+            <a class="font-mono text-xs text-ink no-underline transition-colors hover:text-fg" href="#xlsx">xlsx</a>
+            <a class="font-mono text-xs text-ink no-underline transition-colors hover:text-fg" href="#latency">latency</a>
+            <a class="font-mono text-xs text-ink no-underline transition-colors hover:text-fg" href="#method">method</a>
+          </span>
+          <a class="font-mono text-xs text-ink no-underline transition-colors hover:text-fg" href="/compare">compare</a>
           <a class="font-mono text-xs text-ink no-underline transition-colors hover:text-fg" href="https://betteroffice.dev">website</a>
         </nav>
       </div>
     </header>
 
     <main>
-      <header class="wrap py-12 md:pt-20">
+      <section class="wrap pt-12 pb-[clamp(3.5rem,7vw,6rem)] md:pt-20" id="hero">
         <h1 class="max-w-[820px] text-[clamp(2.5rem,6vw,4.5rem)] leading-[0.95] font-semibold tracking-[-0.045em] text-balance">Benchmarks</h1>
+        <p class="mt-4 text-ink">Public set: per-document results and renders</p>
         <p class="mt-6 max-w-[760px] text-ink">Head-to-head write-ups: <a class="text-fg underline decoration-faint underline-offset-[3px] hover:decoration-fg" href="https://betteroffice.dev/blog/betteroffice-vs-docx-editor">BetterOffice vs docx-editor.dev</a> for DOCX, and <a class="text-fg underline decoration-faint underline-offset-[3px] hover:decoration-fg" href="https://betteroffice.dev/blog/betteroffice-vs-univer">BetterOffice vs Univer</a> for XLSX.</p>
-      </header>
-      <p class="wrap pb-8 text-ink" id="large-message" role="status">Loading large-set results…</p>
-      <div id="large-headline"></div>
-      <section class="wrap rule py-[clamp(3.5rem,7vw,6rem)]" id="method">
-        <h2 class="text-[clamp(1.75rem,3.4vw,2.75rem)] leading-[0.95] font-[560] tracking-[-0.045em]">Method</h2>
-        <p class="mt-4 max-w-[760px] text-ink">Microsoft Word, PowerPoint, and Excel provide the reference pages. Visual similarity uses grayscale SSIM with a penalty for differing page counts. Coverage shows how many documents received a score. The timing job runs a seeded sample sequentially and reports mean times for documents completed by every engine.</p>
-        <a class="mt-3 inline-block text-sm text-ink underline" href="https://github.com/openooxml/betteroffice/blob/main/scripts/office-quality/README.md">Benchmark methodology</a>
+        <dl class="mt-8 flex flex-wrap gap-x-6 gap-y-3 md:gap-x-9" id="facts"></dl>
+        <div class="mt-9 grid grid-cols-1 gap-px border border-line-soft bg-line-soft md:grid-cols-2 lg:grid-cols-4" id="kpis">
+          <p class="col-span-full bg-bg px-6 py-11 text-[13.5px] text-dim">Loading the latest run…</p>
+        </div>
       </section>
+
+      <section class="wrap rule py-[clamp(3.5rem,7vw,6rem)]" id="scoreboard" hidden></section>
+
+      <div id="formats"></div>
       <section id="latency"></section>
+      <section id="method"></section>
     </main>
 
     <footer>
