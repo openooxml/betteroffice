@@ -75,6 +75,12 @@ FORMATS.docx = {
   shared: true,
 };
 
+FORMATS.agents = {
+  packageDir: "packages/agents",
+  packageName: "@betteroffice/agents",
+  entries: entriesFromExports(join(import.meta.dir, "..", "packages/agents")),
+};
+
 FORMATS["xlsx-native"] = { ...FORMATS.xlsx, native: "xlsx" };
 FORMATS["pptx-native"] = { ...FORMATS.pptx, native: "pptx" };
 

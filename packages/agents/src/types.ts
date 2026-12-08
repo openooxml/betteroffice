@@ -1,4 +1,90 @@
 import type { DocxProposalRecord, DocxProposalRequest, DocxProposalResult, DocxProposalStateRequest, DocxProposalWithdrawRequest, YrsRevisionInfo, YrsSession } from '@betteroffice/docx/yrs';
+import type { CommentSnapshot, PresentationHandle } from '@betteroffice/pptx';
+import type { WorkbookHandle } from '@betteroffice/xlsx';
+import type { DocxAgentDocument } from './document';
+import type { DocxEditOutcome } from './docx-schema';
+import type { compareDocxStructure } from './docx-structure';
+import type { CellsPage } from './xlsx';
+import type { writeXlsx } from './xlsx-operations';
+
+export type EngineChoice = 'auto' | 'native' | 'wasm';
+export type OfficeFormat = 'docx' | 'xlsx' | 'pptx';
+
+export interface OpenOptions {
+  engine?: EngineChoice;
+  format?: OfficeFormat;
+  name?: string;
+}
+
+type SlideReference = { ref: string; slide: number; slideId: string; shapeId: string; story: string };
+type TextWindow = { text: string; start: number; end: number; length: number; nextStart: number | null };
+type SearchPage<Match, Version> = { matches: Match[]; nextCursor: string | null; version: Version };
+type SearchLimit = { truncated: boolean; warning?: string };
+
+export type GrepResult<F extends OfficeFormat = OfficeFormat> = {
+  docx: SearchPage<GrepMatch, number>;
+  xlsx: SearchPage<{ ref: string; sheet: string; a1: string; text: string; length: number; cell: string }, string> & SearchLimit;
+  pptx: SearchPage<SlideReference & { start: number; text: string; context: string; match: string }, string> & SearchLimit;
+}[F];
+
+type SlideText = SlideReference & { editable: boolean };
+type SlideComment = Pick<CommentSnapshot, 'id' | 'author' | 'initials' | 'parentId' | 'resolved' | 'slideId'> & {
+  ref: string; story: string; date: CommentSnapshot['created']; status: string | null;
+  position: { x: number; y: number }; slide: number; editable: boolean;
+};
+
+export type ReadResult<F extends OfficeFormat = OfficeFormat> = {
+  docx: ParagraphRead;
+  xlsx: CellsPage['cells'][number] & TextWindow & { field: 'displayText' | 'formula' | 'value' };
+  pptx: (SlideText | SlideComment) & TextWindow & { version: string };
+}[F];
+
+type ReopenReport = { reopened: boolean; bytes: number; checks: string[]; unchecked: string[] };
+type DocxVerifyReport = ReopenReport & {
+  paragraphs: number;
+  structureDropped: ReturnType<DocxAgentDocument['exportStructureDropped']>;
+  keptUnchanged: ReturnType<DocxAgentDocument['exportKeptUnchanged']>;
+} & ({ structure?: undefined } | { structure: Awaited<ReturnType<typeof compareDocxStructure>> });
+
+export type VerifyReport<F extends OfficeFormat = OfficeFormat> = {
+  docx: DocxVerifyReport;
+  xlsx: ReopenReport;
+  pptx: ReopenReport;
+}[F];
+
+type ProposalSummary = Pick<Proposal, 'id' | 'author' | 'note' | 'status'> & { changes: number };
+
+export type ProposalList<F extends OfficeFormat = OfficeFormat> = {
+  docx: Array<ProposalSummary & Pick<Proposal, 'records'>>;
+  xlsx: Array<ProposalSummary & { stale: boolean }>;
+  pptx: Array<ProposalSummary & { stale: boolean }>;
+}[F];
+
+type ProposalAcceptance = { id: string; status: 'accepted'; receipt: unknown };
+
+export type AcceptResult<F extends OfficeFormat = OfficeFormat> = {
+  docx: { id: string; status: 'accepted' | 'rejected'; tracked: boolean; changes: number };
+  xlsx: ProposalAcceptance;
+  pptx: ProposalAcceptance;
+}[F];
+
+export type RejectResult<F extends OfficeFormat = OfficeFormat> = {
+  docx: { id: string; status: 'accepted' | 'rejected' };
+  xlsx: { id: string; status: 'rejected' };
+  pptx: { id: string; status: 'rejected' };
+}[F];
+
+export type EditReceipt<F extends OfficeFormat = OfficeFormat> = {
+  docx: { applied: true; version: number; results: DocxEditOutcome[] };
+  xlsx: ReturnType<typeof writeXlsx>;
+  pptx: { applied: boolean; version: string; results: Array<Record<string, unknown>> };
+}[F];
+
+export type MarkdownExport<F extends OfficeFormat = OfficeFormat> = {
+  docx: ReturnType<YrsSession['exportMarkdown']>;
+  xlsx: ReturnType<WorkbookHandle['exportMarkdown']>;
+  pptx: ReturnType<PresentationHandle['exportMarkdown']>;
+}[F];
 
 export interface ParagraphRef {
   ref: string;
