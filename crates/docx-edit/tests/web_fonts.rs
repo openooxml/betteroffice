@@ -7,7 +7,8 @@ use sha2::{Digest, Sha256};
 
 const LIBERATION_SANS: &[u8] = include_bytes!("fonts/LiberationSans-Regular.woff2");
 #[cfg(feature = "wasm")]
-const REFERENCE_SHA256_LIBERATION_SANS: &str = "feebf004d8309fbe8db59e54b52129b13ba3fa0e0ab6ada17535871fb754c6c5";
+const REFERENCE_SHA256_LIBERATION_SANS: &str =
+    "feebf004d8309fbe8db59e54b52129b13ba3fa0e0ab6ada17535871fb754c6c5";
 
 #[test]
 fn decode_web_fonts_without_changing_registered_fonts() {

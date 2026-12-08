@@ -7,8 +7,10 @@ use sha2::{Digest, Sha256};
 
 const REGULAR: &[u8] = include_bytes!("fixtures/Synthetic-Regular.woff2");
 const BOLD: &[u8] = include_bytes!("fixtures/Synthetic-Bold.woff2");
-const REFERENCE_SHA256_REGULAR: &str = "82f68c00d05d85acb6393df3a6ced1b89cd44bb879b505b69eff507236209cd0";
-const REFERENCE_SHA256_BOLD: &str = "6c8fd285923807d9311bd806418a55ef145a3d8827c6e9d0057e42c7051af9ab";
+const REFERENCE_SHA256_REGULAR: &str =
+    "82f68c00d05d85acb6393df3a6ced1b89cd44bb879b505b69eff507236209cd0";
+const REFERENCE_SHA256_BOLD: &str =
+    "6c8fd285923807d9311bd806418a55ef145a3d8827c6e9d0057e42c7051af9ab";
 
 #[test]
 fn matches_reference_decoder() {
@@ -50,6 +52,18 @@ fn rejects_truncation_at_every_offset() {
         if let Some(length) = bytes.get_mut(8..12) {
             length.copy_from_slice(&(end as u32).to_be_bytes());
         }
+        assert_rejected(&bytes, WOFF2T_MAX_OUTPUT);
+    }
+}
+
+#[test]
+fn rejects_brotli_streams_truncated_at_every_byte() {
+    let stream = u32::from_be_bytes(REGULAR[20..24].try_into().unwrap());
+    for cut in 1..=stream {
+        let end = REGULAR.len() - cut as usize;
+        let mut bytes = REGULAR[..end].to_vec();
+        write_u32(&mut bytes, 8, end as u32);
+        write_u32(&mut bytes, 20, stream - cut);
         assert_rejected(&bytes, WOFF2T_MAX_OUTPUT);
     }
 }
