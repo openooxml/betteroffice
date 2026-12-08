@@ -130,6 +130,7 @@ test('switching tracked-change appearance adds and removes the left-margin chang
   const editor = page.locator('[data-docx-worker-editor]');
   await expect(editor.locator('canvas[data-page-index="0"]')).toBeVisible({ timeout: 120_000 });
   const mountedEditor = await editor.elementHandle();
+  if (!mountedEditor) throw new Error('the worker editor is not mounted');
   const paragraph = editor.locator('.canvas-page-mirror .layout-paragraph').filter({ hasText: 'Inserted text on page one.' });
   const insertion = paragraph.locator('.docx-insertion').first();
   const changeBar = paragraph.locator('.layout-mirror-rect[style*="left: 48px;"]');
