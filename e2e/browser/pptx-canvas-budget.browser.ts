@@ -62,7 +62,7 @@ async function deck(count: number) {
 }
 
 type CanvasTotals = { created: number; resizes: number; offscreen: number; peakLive: number; peakBytes: number };
-type CanvasRealm = typeof globalThis & { __pptxCanvasTotals?: CanvasTotals };
+type CanvasRealm = typeof globalThis & { __pptxCanvasTotals?: CanvasTotals; __pptxThumbnailsDrawn?: Set<string> };
 
 function installCanvasCounters() {
   type Canvas = HTMLCanvasElement | OffscreenCanvas;
@@ -116,6 +116,15 @@ function installCanvasCounters() {
     });
   }
   if (typeof document !== 'undefined') {
+    const drawn = new Set<string>();
+    (globalThis as CanvasRealm).__pptxThumbnailsDrawn = drawn;
+    const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, ...args: unknown[]) {
+      const result = Reflect.apply(drawImage, this, args);
+      const slideId = this.canvas.closest?.('aside[aria-label="Slides"] button[data-slide-id]')?.getAttribute('data-slide-id');
+      if (slideId) drawn.add(slideId);
+      return result;
+    } as typeof drawImage;
     trackResizes(HTMLCanvasElement.prototype);
     document.createElement = new Proxy(document.createElement, {
       apply(target, receiver, args) {
@@ -141,7 +150,7 @@ function wrapPresentationWorker(counterSource: string) {
       const bootstrap = URL.createObjectURL(new Blob([
         `import ${JSON.stringify(counters)};\nimport ${JSON.stringify(original)};`,
       ], { type: 'text/javascript' }));
-      const worker = Reflect.construct(target, [bootstrap, args[1]], newTarget) as Worker;
+      const worker = Reflect.construct(target, [bootstrap, args[1]], newTarget) as InstanceType<typeof window.Worker>;
       worker.addEventListener('message', () => {
         URL.revokeObjectURL(bootstrap);
         URL.revokeObjectURL(counters);
@@ -178,6 +187,8 @@ async function measure(page: Page, route: 'worker' | 'inthread', count: number) 
     await inputReady(page);
     await expect.poll(async () => (await readWorkerTotals(workers)).length).toBeGreaterThan(0);
   }
+  await expect.poll(() => page.evaluate(() => (globalThis as CanvasRealm).__pptxThumbnailsDrawn?.size ?? 0),
+    { timeout: 120_000 }).toBe(count);
   await page.waitForTimeout(3_000);
 
   const pageTotals = await page.evaluate(readCanvasTotals);
