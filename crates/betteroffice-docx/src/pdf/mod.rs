@@ -173,13 +173,7 @@ impl Document {
             .enumerate()
             .filter(|(index, _)| options.selects(*index))
         {
-            text_counts.push(
-                resources
-                    .text_counts
-                    .get(index)
-                    .copied()
-                    .unwrap_or([0; 4]),
-            );
+            text_counts.push(resources.text_counts.get(index).copied().unwrap_or([0; 4]));
             let entries: &[adapter::AgreementRun] = resources
                 .agreement
                 .get(index)

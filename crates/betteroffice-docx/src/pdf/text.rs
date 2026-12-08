@@ -163,7 +163,9 @@ impl Painter<'_, '_> {
                 .glyph
                 .as_deref()
                 .is_some_and(|glyph| glyph.chars().any(|character| !character.is_whitespace())),
-            None => expected_text.chars().any(|character| !character.is_whitespace()),
+            None => expected_text
+                .chars()
+                .any(|character| !character.is_whitespace()),
         };
         self.record_agreement(
             if leader.is_some() {
@@ -252,7 +254,9 @@ impl Painter<'_, '_> {
             baseline,
             painted
                 && !height_clipped
-                && expected_text.chars().any(|character| !character.is_whitespace())
+                && expected_text
+                    .chars()
+                    .any(|character| !character.is_whitespace())
                 && dark_ink(&run.color, opacity),
             &run.attrs,
         );
@@ -408,12 +412,9 @@ impl Painter<'_, '_> {
                     }
                 }
                 None => {
-                    if text
-                        .chars()
-                        .any(|character| {
-                            !character.is_whitespace() && !is_default_ignorable(character)
-                        })
-                    {
+                    if text.chars().any(|character| {
+                        !character.is_whitespace() && !is_default_ignorable(character)
+                    }) {
                         counted_unmapped = true;
                         self.note_unmapped_text(is_leader);
                     }

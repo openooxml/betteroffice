@@ -501,13 +501,9 @@ impl<'a, 'r> Painter<'a, 'r> {
             })
             .collect::<Option<Vec<_>>>()?;
         let head = runs[0];
-        if runs
-            .iter()
-            .zip(&candidates)
-            .any(|(run, candidate)| {
-                run.text.encode_utf16().count() as i64 != candidate.source_utf16
-            })
-        {
+        if runs.iter().zip(&candidates).any(|(run, candidate)| {
+            run.text.encode_utf16().count() as i64 != candidate.source_utf16
+        }) {
             return None;
         }
         let rtl = head.level % 2 == 1;

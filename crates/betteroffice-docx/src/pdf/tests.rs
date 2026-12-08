@@ -1176,10 +1176,7 @@ fn glyphless_source_space_is_kept_in_the_merged_run() {
 #[cfg(feature = "raster")]
 #[test]
 fn merge_refused_across_artifact_ranges() {
-    let mut page = display_page(vec![
-        glyph_word("ab", 0, 1.0),
-        glyph_word("cd", 2, 7.0),
-    ]);
+    let mut page = display_page(vec![glyph_word("ab", 0, 1.0), glyph_word("cd", 2, 7.0)]);
     page.watermark_primitive_count = Some(2);
     let mut resources = Resources::new(None, None, None);
     let output = paint_display(&page, &mut resources).unwrap();
@@ -1263,14 +1260,7 @@ fn merge_refused_for_mismatched_or_misplaced_gap() {
 #[test]
 fn merge_refused_when_rebased_glyph_overflows() {
     assert_eq!(
-        runs(
-            &painted(vec![
-                glyph_word("ab", 0, -3e38),
-                glyph_word("cd", 2, 3e38),
-            ])
-            .ops
-        )
-        .count(),
+        runs(&painted(vec![glyph_word("ab", 0, -3e38), glyph_word("cd", 2, 3e38),]).ops).count(),
         2
     );
 }
@@ -1314,11 +1304,7 @@ fn rtl_merge_uses_logical_separator_and_minimum_reading_rank() {
 
     let mut middle = text_run("z", BASE_LATIN);
     middle["docStart"] = json!(1);
-    let output = painted(vec![
-        middle,
-        rtl_word("cd", 2, 7.0),
-        rtl_word("ab", 0, 1.0),
-    ]);
+    let output = painted(vec![middle, rtl_word("cd", 2, 7.0), rtl_word("ab", 0, 1.0)]);
     let mut ordered: Vec<_> = runs(&output.ops).collect();
     ordered.sort_by_key(|run| run.reading_index);
     assert_eq!(
@@ -1506,7 +1492,11 @@ fn rtl_notdef_segment_keeps_agreement_text() {
             .collect::<String>(),
         "a"
     );
-    assert!(resources.agreement[0].iter().all(|entry| entry.ink.is_none()));
+    assert!(
+        resources.agreement[0]
+            .iter()
+            .all(|entry| entry.ink.is_none())
+    );
 }
 
 #[cfg(feature = "raster")]
@@ -1518,7 +1508,11 @@ fn unmapped_only_run_records_no_ink_box() {
     resources.collect_agreement = true;
     paint_display(&display_page(vec![emoji]), &mut resources).unwrap();
     assert_eq!(resources.unmapped_runs, 1);
-    assert!(resources.agreement[0].iter().all(|entry| entry.ink.is_none()));
+    assert!(
+        resources.agreement[0]
+            .iter()
+            .all(|entry| entry.ink.is_none())
+    );
 }
 
 #[cfg(feature = "raster")]
@@ -1526,9 +1520,10 @@ fn unmapped_only_run_records_no_ink_box() {
 fn soft_hyphen_is_always_dropped() {
     let run = |advance| {
         let mut primitive = glyph("a\u{ad}", 0);
-        primitive["glyphs"].as_array_mut().unwrap().push(
-            json!({"id": 2, "x": 4, "y": 10, "cluster": 1, "advance": advance}),
-        );
+        primitive["glyphs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": 2, "x": 4, "y": 10, "cluster": 1, "advance": advance}));
         primitive
     };
     for advance in [0, 3] {
@@ -1542,8 +1537,7 @@ fn soft_hyphen_is_always_dropped() {
         );
     }
     let mut resources = Resources::new(None, None, None);
-    let output =
-        paint_display(&display_page(vec![glyph("a\u{ad}", 0)]), &mut resources).unwrap();
+    let output = paint_display(&display_page(vec![glyph("a\u{ad}", 0)]), &mut resources).unwrap();
     let placed: Vec<_> = runs(&output.ops).collect();
     assert_eq!(placed.len(), 1);
     assert_eq!(placed[0].text, "a");
@@ -1899,7 +1893,6 @@ fn display_only_font_substitutions_match_the_raster_report() {
     }));
 }
 
-
 #[cfg(feature = "raster")]
 #[test]
 fn agreement_text_separates_adjacent_table_cells() {
@@ -1991,5 +1984,8 @@ fn text_counts_skip_default_ignorables_and_count_each_character_once() {
         super::text::text_counts("a\u{200b}\u{ad}b c", &[0..1, 0..1, 6..7]),
         [4, 2, 1, 1]
     );
-    assert_eq!(super::text::text_counts("\u{200b}\u{feff}", &[]), [0, 0, 0, 0]);
+    assert_eq!(
+        super::text::text_counts("\u{200b}\u{feff}", &[]),
+        [0, 0, 0, 0]
+    );
 }
