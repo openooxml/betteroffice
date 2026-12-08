@@ -4686,7 +4686,10 @@ fn display_list_distinguishes_paragraph_revisions_from_word_change_bars() {
     let baseline = build_dl(&input.to_string());
     input["measured"][0]["block"]["attrs"]["pPrChange"] = json!([{ "info": { "id": 1 } }]);
     let with_change = build_dl(&input.to_string());
-    assert_eq!(with_change.pages[0].primitives, baseline.pages[0].primitives);
+    assert_eq!(
+        with_change.pages[0].primitives,
+        baseline.pages[0].primitives
+    );
 
     input["options"]["trackedChangeAppearance"] = json!("word");
     input["measured"][0]["block"]["attrs"]["wordParagraphChangeBar"] = json!(true);
