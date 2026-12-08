@@ -742,6 +742,9 @@ pub struct ParagraphAttrs {
     pub p_pr_ins: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub p_pr_del: Option<Value>,
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_pr_change: Option<bool>,
 }
 
 pub(crate) use revision_paint::RevisionPaint;

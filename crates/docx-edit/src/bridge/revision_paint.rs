@@ -39,7 +39,8 @@ pub(super) const MOVE_COLOR: &str = "#2C6234";
 
 pub(super) fn author_color(author: Option<&str>) -> &'static str {
     let slot = author
-        .filter(|name| !name.trim().is_empty())
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != "Unknown")
         .map_or(0, |name| fnv1a(name) as usize % AUTHOR_PALETTE.len());
     AUTHOR_PALETTE[slot]
 }
@@ -48,4 +49,17 @@ fn fnv1a(text: &str) -> u32 {
     text.bytes().fold(0x811c_9dc5, |hash, byte| {
         (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AUTHOR_PALETTE, author_color};
+
+    #[test]
+    fn author_colors_trim_names_and_use_slot_zero_for_missing_authors() {
+        assert_eq!(author_color(Some("A ")), author_color(Some("A")));
+        for author in [None, Some(""), Some("  "), Some("Unknown"), Some(" Unknown ")] {
+            assert_eq!(author_color(author), AUTHOR_PALETTE[0], "{author:?}");
+        }
+    }
 }

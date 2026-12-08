@@ -251,6 +251,43 @@ fn word_bars_read_mirror_margins_from_the_related_settings_part() {
 }
 
 #[test]
+fn word_paints_one_margin_bar_for_a_paragraph_property_change() {
+    docx_layout::clear_measure_fonts();
+    let change = revision("pPrChange", 1, "Ann", r#"<w:pPr><w:jc w:val="right"/></w:pPr>"#);
+    for direction in [None, Some("tbRl"), Some("btLr")] {
+        let fixture = |change: &str| {
+            let paragraph = format!(
+                r#"<w:p><w:pPr><w:jc w:val="center"/>{change}</w:pPr>{}</w:p>"#,
+                text("Aligned")
+            );
+            let body = if let Some(direction) = direction {
+                format!(
+                    r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="1440" w:type="dxa"/><w:textDirection w:val="{direction}"/></w:tcPr>{paragraph}</w:tc></w:tr></w:tbl>"#
+                )
+            } else {
+                paragraph
+            };
+            document(&body)
+        };
+        let bytes = fixture(&change);
+        assert_eq!(
+            primitives(&bytes, Some("default")),
+            primitives(&fixture(""), Some("default")),
+            "{direction:?}"
+        );
+
+        let word = primitives(&bytes, Some("word"));
+        let bars: Vec<_> = word
+            .iter()
+            .filter(|bar| bar["kind"] == "rect" && bar["fill"] == "#000000" && bar["w"] == 0.96)
+            .collect();
+        assert_eq!(bars.len(), 1, "{direction:?}");
+        assert_eq!(bars[0]["x"].as_f64(), Some(48.0), "{direction:?}");
+        assert!(bars[0]["clipGroup"].is_null(), "{direction:?}");
+    }
+}
+
+#[test]
 fn word_and_default_paint_the_same_marker_after_a_numbering_change() {
     docx_layout::clear_measure_fonts();
     let change = revision(

@@ -5935,6 +5935,11 @@ fn lower_paragraph_attrs(
         for revision in result.p_pr_ins.iter_mut().chain(result.p_pr_del.iter_mut()) {
             revision["changeBarOnly"] = Value::Bool(true);
         }
+        result.p_pr_change = matches!(
+            values.get("pPrChange"),
+            Some(Any::Array(changes)) if !changes.is_empty()
+        )
+        .then_some(true);
     }
 
     result

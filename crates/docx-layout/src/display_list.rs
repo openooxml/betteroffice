@@ -2373,6 +2373,8 @@ pub(crate) struct ParaAttrsIn {
     /// `<w:pPr><w:rPr><w:del/>`: tracked deletion on the paragraph mark.
     #[serde(default)]
     p_pr_del: Option<RevisionInfoIn>,
+    #[serde(default)]
+    p_pr_change: Option<bool>,
     /// `w:autoSpaceDE` / `w:autoSpaceDN` opt-outs; absent is the default (on).
     #[serde(default, rename = "autoSpaceDE")]
     auto_space_de: Option<bool>,
@@ -7449,7 +7451,7 @@ pub(crate) fn emit_paragraph_fragment(
             &scripts,
             &texts,
         );
-        let mut changed = false;
+        let mut changed = is_first_line && attrs.and_then(|a| a.p_pr_change) == Some(true);
         for primitive in &mut prims[line_stamp_from..] {
             if let Some(attrs) = doc_attrs_mut(primitive) {
                 attrs.line_index = Some(idx as u64);

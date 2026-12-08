@@ -51,6 +51,7 @@ fn eligible_painted_descent(block: &ParagraphBlock, line: &TypesetRow) -> Option
             doc_grid_pitch_px: _,
             p_pr_ins: None,
             p_pr_del: None,
+            p_pr_change: _,
         } = attrs
         else {
             return None;
