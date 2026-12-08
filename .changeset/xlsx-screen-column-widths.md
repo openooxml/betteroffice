@@ -4,4 +4,4 @@
 '@betteroffice/xlsx-react': patch
 ---
 
-Screen and PNG columns draw at Excel for Mac's width, so Calibri 11 numbers Excel fits no longer show `#####`; images can be wider and oversized ranges return the existing error. Dragged widths round to whole points; new `GridMeta.columnDigitPt` names the digit. Print is unchanged.
+Screen and PNG columns take Excel for Mac 16.115.3's widths, and numbers fit by its digit count, so General numbers Excel fits no longer show `#####`; images may widen, oversized ranges return the existing error. Drags round to whole points. New: `GridMeta.columnDigitPt`, `NumberFormatLayout.fit`. Print unchanged.
