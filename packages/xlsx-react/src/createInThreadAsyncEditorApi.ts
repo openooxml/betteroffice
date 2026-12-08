@@ -1,3 +1,4 @@
+import type { SaveResult } from '@betteroffice/xlsx';
 import { XlsxSaveRefusedError } from './XlsxSaveRefusedError';
 import { editorExportFaces } from './useDefaultFonts';
 import type { XlsxEditorApi } from './XlsxEditor.types';
@@ -10,6 +11,7 @@ export function createInThreadAsyncEditorApi(
   api: XlsxEditorApi, collaborative: boolean, assertCurrent: () => void,
   onSave: () => ((bytes: Uint8Array) => void) | undefined = () => undefined,
   defaultFonts: () => boolean | undefined = () => undefined,
+  saveWithWarnings?: () => SaveResult,
 ): XlsxAsyncEditorApi {
   async function read<T>(operation: () => T): Promise<T> {
     await api.flushPendingInput();
@@ -24,6 +26,32 @@ export function createInThreadAsyncEditorApi(
     } catch (error) { assertCurrent(); throw error; }
   };
   const handle = api.handle;
+  function save(): Promise<Uint8Array>;
+  function save(options: { warnings: true }): Promise<SaveResult>;
+  function save(options?: { warnings: true }): Promise<Uint8Array | SaveResult> {
+    const serialize = options?.warnings === true ? saveWithWarnings : () => api.save();
+    return host(async () => {
+      if (!serialize) throw new XlsxCommandAdmissionError('editor-unavailable');
+      let result: Uint8Array | SaveResult;
+      try {
+        await api.flushPendingInput();
+        assertCurrent();
+        try { result = serialize(); }
+        catch (error) {
+          if (!(error instanceof XlsxSaveRefusedError) || error.code !== 'input-pending') throw error;
+          await api.flushPendingInput();
+          assertCurrent();
+          result = serialize();
+        }
+      } catch (error) {
+        if (error instanceof XlsxSaveRefusedError) throw new XlsxCommandAdmissionError('input-failed');
+        throw error;
+      }
+      assertCurrent();
+      onSave()?.(result instanceof Uint8Array ? result : result.bytes);
+      return result;
+    });
+  }
   return guardAsyncEditorApi({
     hydrated: true,
     failure: null,
@@ -50,26 +78,7 @@ export function createInThreadAsyncEditorApi(
         ok: false as const, failure: commandReason('unsupported-command', null),
       }));
     },
-    save: () => host(async () => {
-      let bytes: Uint8Array;
-      try {
-        await api.flushPendingInput();
-        assertCurrent();
-        try { bytes = api.save(); }
-        catch (error) {
-          if (!(error instanceof XlsxSaveRefusedError) || error.code !== 'input-pending') throw error;
-          await api.flushPendingInput();
-          assertCurrent();
-          bytes = api.save();
-        }
-      } catch (error) {
-        if (error instanceof XlsxSaveRefusedError) throw new XlsxCommandAdmissionError('input-failed');
-        throw error;
-      }
-      assertCurrent();
-      onSave()?.(bytes);
-      return bytes;
-    }),
+    save,
     whenHydrated: api.flushPendingInput,
     recoverySave: () => read(() => ({ bytes: api.save(), recovery: true as const })),
     commands: xlsxCommandController(api.commands)!.guarded(assertCurrent),

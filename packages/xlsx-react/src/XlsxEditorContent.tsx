@@ -49,6 +49,7 @@ import type {
   EditResult,
   MergedRange,
   Proposal,
+  SaveResult,
   Selection,
   SelectionData,
   SelectionLimits,
@@ -469,7 +470,10 @@ export function XlsxEditorContent({
   onPluginError,
   shortcuts,
   onShortcutIssue,
-}: Omit<XlsxInThreadEditorProps, 'file'> & { file?: Uint8Array }) {
+}: Omit<XlsxInThreadEditorProps, 'file' | 'onReady'> & {
+  file?: Uint8Array;
+  onReady?: (api: XlsxEditorApi, saveWithWarnings: () => SaveResult) => void | (() => void);
+}) {
   const { t, lang } = useTranslation();
   const collaborationEnabled = collaboration !== undefined;
   const collaborationClientId = collaboration?.clientId;
@@ -1080,6 +1084,15 @@ export function XlsxEditorContent({
           setError(null);
           refreshProposals();
           const opened = handle;
+          const save = <T,>(serialize: () => T): T => {
+            if (handleRef.current !== opened) throw new XlsxCommandAdmissionError('document-replaced');
+            if (hasRejectedRef.current()) throw new XlsxSaveRefusedError('input-failed');
+            if (coordinator.pending || compositionRef.current || chartDragRef.current || draggingRef.current) {
+              throw new XlsxSaveRefusedError('input-pending');
+            }
+            if (!settlePendingEditsRef.current()) throw new XlsxSaveRefusedError('input-failed');
+            return serialize();
+          };
           const api: XlsxEditorApi = {
             clearSelection,
             commands: commandController.store,
@@ -1109,15 +1122,7 @@ export function XlsxEditorContent({
               if (handleRef.current !== opened) throw new XlsxCommandAdmissionError('document-replaced');
             },
             getPositionAtPoint: (x, y) => handleRef.current === opened ? hostPointRef.current(x, y) : null,
-            save: () => {
-              if (handleRef.current !== opened) throw new XlsxCommandAdmissionError('document-replaced');
-              if (hasRejectedRef.current()) throw new XlsxSaveRefusedError('input-failed');
-              if (coordinator.pending || compositionRef.current || chartDragRef.current || draggingRef.current) {
-                throw new XlsxSaveRefusedError('input-pending');
-              }
-              if (!settlePendingEditsRef.current()) throw new XlsxSaveRefusedError('input-failed');
-              return opened.save();
-            },
+            save: () => save(() => opened.save()),
             selectCells,
             version: () => afterInput(opened, () => opened.version()),
             readCells: (request) => afterInput(opened, () => opened.readCells(request)),
@@ -1142,7 +1147,7 @@ export function XlsxEditorContent({
             fire: () => {
               if (disposed || handleRef.current !== opened) return;
               try {
-                const cleanup = onReadyRef.current?.(api);
+                const cleanup = onReadyRef.current?.(api, () => save(() => opened.saveWithWarnings()));
                 if (typeof cleanup === 'function') cleanupReady = cleanup;
               } catch (e) {
                 failOpen(e);

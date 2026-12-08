@@ -55,7 +55,9 @@ export function LegacyXlsxEditor(props: GeneralEditorSessionProps | XlsxLegacyEd
       }
     }
   }, [viewer, identity, props.plugins, props.onPluginError]);
-  return session.reason ? <XlsxEditorContent {...props as Omit<XlsxInThreadEditorProps, 'file'> & { file?: Uint8Array }} />
+  const inThread = props as Omit<XlsxInThreadEditorProps, 'file'> & { file?: Uint8Array };
+  const onReady = inThread.onReady;
+  return session.reason ? <XlsxEditorContent {...inThread} onReady={onReady && ((api) => onReady(api))} />
     : editor ? <LegacyXlsxWorkerEditor {...props as EditableSessionWorkbookProps} />
     : <XlsxSessionViewer {...props as XlsxWorkerViewerProps & { file?: Uint8Array }} />;
 }

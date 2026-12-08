@@ -28,6 +28,8 @@ import type {
   CellAddr,
   ChartRegion,
   GridMeta,
+  SaveResult,
+  SaveWarning,
   Selection,
   WorkbookHandle,
   XlsxEditFailureCode,
@@ -64,6 +66,7 @@ import * as workbookLoader from '../../xlsx/src/wasm/loader';
 import { XlsxWorkerEditor } from './worker/XlsxWorkerEditor';
 import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { MOUNTED } from './__fixtures__/mounted';
+import { isClientMessage } from '../../../shared/office-session/protocol';
 
 const WASM = resolve(import.meta.dir, '../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm');
 const FIXTURE = resolve(import.meta.dir, '../../xlsx/test-fixtures/sample.xlsx');
@@ -5168,6 +5171,68 @@ async function layoutTestWorkbook(): Promise<Uint8Array> {
 }
 
 describe('async editor host props', () => {
+  for (const warnings of [[], [
+    { code: 'unwritable-reference', part: 'xl/charts/chart1.xml', element: 'chart', sheet: 'Review', message: 'Unwritable chart reference' },
+    { code: 'unrewritable-formula', part: 'xl/worksheets/sheet2.xml', element: 'data-validation', sheet: 'Other', message: 'Unrewritable validation formula' },
+  ]] satisfies SaveWarning[][]) {
+    it(`matches legacy saves on both editor routes ${warnings.length ? 'with injected warnings' : 'without warnings'}`, async () => {
+      const file = await hostProposalWorkbook();
+      const openWorkbookHandle = workbookLoader.openWorkbook;
+      const opening = warnings.length ? spyOn(workbookLoader, 'openWorkbook').mockImplementation((...args) => {
+        const handle = openWorkbookHandle(...args);
+        const saveWithWarnings = handle.saveWithWarnings.bind(handle);
+        handle.saveWithWarnings = () => ({ ...saveWithWarnings(), warnings });
+        return handle;
+      }) : null;
+      try {
+        const legacy = workbookLoader.openWorkbook(file);
+        let expected: SaveResult;
+        try { expected = legacy.saveWithWarnings(); }
+        finally { legacy.dispose(); }
+        expect(expected.warnings).toEqual(warnings);
+
+        const saveCalls: string[] = [];
+        const open = spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+          createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), (transport) => ({
+            ...transport,
+            listen: (listener) => transport.listen((message) => {
+              if (isClientMessage(message) && message.kind === 'call' &&
+                (message.method === 'save' || message.method === 'saveWithWarnings')) saveCalls.push(message.method);
+              listener(message);
+            }),
+          }), options));
+        try {
+          for (const worker of [false, true]) {
+            let api!: XlsxAsyncEditorApi;
+            const onSave = mock((_bytes: Uint8Array) => {});
+            const props = { file, showToolbar: false, defaultFonts: false, onSave,
+              onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+            const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+              : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+            try {
+              await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+              await act(async () => {
+                const detailedSave: Promise<SaveResult> = api.save({ warnings: true });
+                const detailed = await detailedSave;
+                expect(detailed).toEqual(expected);
+                expect(onSave).toHaveBeenCalledTimes(1);
+                expect(onSave.mock.calls[0]![0]).toBe(detailed.bytes);
+                expect(saveCalls).toEqual(worker ? ['saveWithWarnings'] : []);
+                onSave.mockClear();
+                const plainSave: Promise<Uint8Array> = api.save();
+                const plain = await plainSave;
+                expect(plain).toEqual(detailed.bytes);
+                expect(onSave).toHaveBeenCalledTimes(1);
+                expect(onSave.mock.calls[0]![0]).toBe(plain);
+                expect(saveCalls).toEqual(worker ? ['saveWithWarnings', 'saveWithWarnings'] : []);
+              });
+            } finally { view.unmount(); }
+          }
+        } finally { open.mockRestore(); }
+      } finally { opening?.mockRestore(); }
+    }, 20_000);
+  }
+
   for (const worker of [false, true]) {
     const route = worker ? 'worker' : 'in-thread';
 

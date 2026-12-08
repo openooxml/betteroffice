@@ -76,6 +76,7 @@ workbook, and its command store is shared with the toolbar and host controls.
 | `version()`, `readCells`, `findText` | Read after pending input commits. |
 | `validateEdits`, `applyEdits` | Validate or apply version-checked batches; refuse while read-only. |
 | `save()` | Commit input, return bytes and call `onSave` without downloading or consulting `onSaveRequest`. |
+| `save({ warnings: true })` | Save the same way and return `{ bytes, warnings }`. |
 | `focus()` | Focus the editor. |
 | `renderPng`, `printDisplayList` | Render asynchronously. `renderPng` takes `{ sheet, viewport }` or `{ sheet, range }`. |
 | `exportStructured`, `exportMarkdown` | Export content asynchronously. |

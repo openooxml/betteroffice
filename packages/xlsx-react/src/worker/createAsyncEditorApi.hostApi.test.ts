@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'bun:test';
+import { expect, mock, spyOn, test } from 'bun:test';
 import { createXlsxCommandController, XlsxCommandAdmissionError } from '../commands/createXlsxCommandStore';
 import type { PeerlessWorkerInputCoordinator } from '../commands/peerlessWorkerInputCoordinator';
 import { createPeerlessPluginDocument } from '../plugins/createPeerlessPluginDocument';
@@ -75,6 +75,23 @@ for (const method of methods) {
     await expect(h.invoke(method)).rejects.toBe(failure);
   });
 }
+
+test('host save with warnings uses the input fence', async () => {
+  const h = harness();
+  const result = { bytes: h.bytes, warnings: [] };
+  const saveWithWarnings = mock(async () => result);
+  h.session.session.saveWithWarnings = saveWithWarnings;
+  const admit = spyOn(h.input, 'runAfterPendingInput');
+  const saving = h.api.save({ warnings: true });
+  expect(admit).toHaveBeenCalledWith(expect.any(Function), true);
+  expect(saveWithWarnings).not.toHaveBeenCalled();
+  h.release();
+  expect(await saving).toBe(result);
+  expect(saveWithWarnings).toHaveBeenCalledTimes(1);
+  expect(h.saved).toHaveBeenCalledTimes(1);
+  expect(h.saved.mock.calls[0]![0]).toBe(h.bytes);
+});
+
 for (const method of ['validateEdits', 'applyEdits'] as const) {
   test(`host ${method} refuses read-only`, async () => {
     const h = harness();

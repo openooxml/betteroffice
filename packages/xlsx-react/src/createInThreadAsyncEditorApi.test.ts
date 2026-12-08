@@ -176,23 +176,32 @@ for (const method of ['validateEdits', 'applyEdits'] as const) {
   });
 }
 
-for (const code of ['input-pending', 'input-failed'] as const) {
-  test(`fallback save handles synchronous ${code}`, async () => {
-    const bytes = new Uint8Array([4]);
-    const save = mock(() => bytes);
-    save.mockImplementationOnce(() => { throw new XlsxSaveRefusedError(code); });
-    const flushPendingInput = mock(async () => {});
-    const sync = { handle: {}, commands: createXlsxCommandController().store, save, flushPendingInput } as unknown as XlsxEditorApi;
-    const saved = mock((_bytes: Uint8Array) => {});
-    const api = createInThreadAsyncEditorApi(sync, false, () => {}, () => saved);
-    if (code === 'input-pending') {
-      await expect(api.save()).resolves.toBe(bytes);
-      expect(flushPendingInput).toHaveBeenCalledTimes(2);
-      expect(saved).toHaveBeenCalledTimes(1);
-      expect(saved).toHaveBeenCalledWith(bytes);
-    } else {
-      await expect(api.save()).rejects.toMatchObject({ code: 'input-failed' });
-      expect(saved).not.toHaveBeenCalled();
-    }
-  });
+for (const warnings of [false, true]) {
+  for (const code of ['input-pending', 'input-failed'] as const) {
+    test(`fallback save ${warnings ? 'with warnings' : 'without warnings'} handles synchronous ${code}`, async () => {
+      const bytes = new Uint8Array([4]);
+      const detailed = { bytes, warnings: [] };
+      const save = mock(() => bytes);
+      const saveWithWarnings = mock(() => detailed);
+      const serialize = warnings ? saveWithWarnings : save;
+      serialize.mockImplementationOnce(() => { throw new XlsxSaveRefusedError(code); });
+      const flushPendingInput = mock(async () => {});
+      const sync = { handle: {}, commands: createXlsxCommandController().store, save, flushPendingInput } as unknown as XlsxEditorApi;
+      const saved = mock((_bytes: Uint8Array) => {});
+      const api = createInThreadAsyncEditorApi(sync, false, () => {}, () => saved, undefined, saveWithWarnings);
+      const saving = warnings ? api.save({ warnings: true }) : api.save();
+      if (code === 'input-pending') {
+        expect(await saving).toBe(warnings ? detailed : bytes);
+        expect(flushPendingInput).toHaveBeenCalledTimes(2);
+        expect(serialize).toHaveBeenCalledTimes(2);
+        expect(saved).toHaveBeenCalledTimes(1);
+        expect(saved).toHaveBeenCalledWith(bytes);
+      } else {
+        await expect(saving).rejects.toMatchObject({ code: 'input-failed' });
+        expect(serialize).toHaveBeenCalledTimes(1);
+        expect(saved).not.toHaveBeenCalled();
+      }
+      expect(warnings ? save : saveWithWarnings).not.toHaveBeenCalled();
+    });
+  }
 }

@@ -1,3 +1,4 @@
+import type { SaveResult } from '@betteroffice/xlsx';
 import { useCallback, useRef } from 'react';
 import type { XlsxAsyncEditorProps, XlsxEditorApi } from './XlsxEditor.types';
 import { XlsxEditorContent } from './XlsxEditorContent';
@@ -8,11 +9,11 @@ export function XlsxAsyncInThreadSession(props: Omit<XlsxAsyncEditorProps, 'file
   const latest = useRef(props);
   latest.current = props;
   const current = useRef<XlsxEditorApi | null>(null);
-  const ready = useCallback((api: XlsxEditorApi) => {
+  const ready = useCallback((api: XlsxEditorApi, saveWithWarnings: () => SaveResult) => {
     current.current = api;
     const cleanup = props.onReady?.(createInThreadAsyncEditorApi(api, props.collaboration !== undefined, () => {
       if (current.current !== api) throw new XlsxCommandAdmissionError('document-replaced');
-    }, () => latest.current.onSave, () => latest.current.defaultFonts));
+    }, () => latest.current.onSave, () => latest.current.defaultFonts, saveWithWarnings));
     return () => {
       if (current.current === api) current.current = null;
       cleanup?.();
