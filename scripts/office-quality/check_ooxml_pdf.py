@@ -47,6 +47,8 @@ def check(pdf_path):
                         box = (x0, y0, x1, y1)
                         if not (0 <= x0 < x1 <= bitmap.width and 0 <= y0 < y1 <= bitmap.height):
                             raise ValueError(f"page {index + 1} ink box {box} is outside the bitmap or empty")
+                        if min_dark < 1:
+                            raise ValueError(f"page {index + 1} ink box {box}: min_dark must be at least 1")
                         dark = 0
                         for y in range(y0, y1):
                             for x in range(x0, x1):
