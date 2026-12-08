@@ -133,6 +133,8 @@ export type FontOptionsErrorCode = 'InvalidFontOptions' | 'UnsupportedProfile' |
  * Reports `InvalidFontOptions` for invalid values or combinations, including `src` with `'backstop'`.
  * `UnsupportedProfile` reports the bundled `'lean'` profile.
  * `UnsupportedSource` reports `'google'` when `browser` is `false`.
+ *
+ * @internal
  */
 export declare class FontOptionsError extends Error {
     readonly code: FontOptionsErrorCode;
@@ -142,7 +144,7 @@ export declare class FontOptionsError extends Error {
  * Sets defaults for subsequent normalization. Omitted fields retain their current defaults.
  * A supplied `fontSource` replaces the entire source.
  *
- * @throws {@link FontOptionsError} for invalid or unsupported options.
+ * @throws An error for invalid or unsupported options. Match on the error's `code` property.
  */
 export declare function configureFonts(options: FontOptions): void;
 /** @internal */
@@ -156,6 +158,7 @@ export declare function resetFontOptionsForTests(): void;
  * measurement, painting, and PNG export, makes zero font, CSS, or decoder requests.
  *
  * @throws {@link FontOptionsError} for invalid or unsupported options.
+ * @internal
  */
 export declare function normalizeFontOptions(input: {
     options?: {
@@ -174,6 +177,8 @@ export declare function normalizeFontOptions(input: {
 /**
  * Creates structured-cloneable options for a worker. The provider stays on the calling side,
  * and its source is marked as `{ kind: 'provider' }` in the worker options.
+ *
+ * @internal
  */
 export declare function toFontWorkerOptions({ source, loading, faces }: FontEnvironment): FontWorkerOptions;
 export {};
@@ -226,7 +231,7 @@ export type { FontPackDiagnostic } from '../../../shared/fontPackDiagnostics';
 // ---- index.d.ts ----
 import type { FontAssetKind } from '../../../shared/office-session/optionalFontPacks';
 export { configureFontCdn, fontCdnConfiguration, type FontCdnOptions, type FontCdnConfiguration } from './fontCdn';
-export { configureFonts, normalizeFontOptions, toFontWorkerOptions, FontOptionsError, type FontPack, type FontLoading, type FontSource, type FontDefinition, type FontOptions, type FontProvider, type FontEnvironment, type FontWorkerOptions, type FontOptionsErrorCode, } from './fontOptions';
+export { configureFonts, type FontPack, type FontLoading, type FontSource, type FontDefinition, type FontOptions, type FontProvider, } from './fontOptions';
 export * from './manifest';
 export type { FontDecoder } from './decode';
 export type { BundledFontLoader, BundledFontSource } from './provider';
