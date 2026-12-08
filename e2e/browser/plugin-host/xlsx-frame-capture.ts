@@ -135,7 +135,7 @@ export function installXlsxFrameCapture() {
   };
 }
 
-export function replayXlsxFrame(replay: XlsxFrameReplay): ImageData {
+export function replayXlsxFrame(replay: XlsxFrameReplay, inspect?: (context: OffscreenCanvasRenderingContext2D) => void): ImageData {
   const { width, height, attributes, scale, displayListJson } = replay;
   const context = new OffscreenCanvas(width, height).getContext('2d', attributes);
   if (!context) throw new Error('OffscreenCanvas 2D context is unavailable');
@@ -145,7 +145,9 @@ export function replayXlsxFrame(replay: XlsxFrameReplay): ImageData {
   const images = new Map(replay.images);
   paintDisplayList(context as unknown as CanvasRenderingContext2D, list, scale, undefined,
     { resolveImage: (assetId) => images.get(assetId) });
-  return context.getImageData(0, 0, width, height);
+  const pixels = context.getImageData(0, 0, width, height);
+  inspect?.(context);
+  return pixels;
 }
 
 function fractionalClipMask(list: DisplayList, scale: number, width: number, height: number) {
@@ -219,9 +221,13 @@ export function compareXlsxPixels(a: XlsxRgba, b: XlsxRgba, clip?: { list: Displ
   if (a.width !== b.width || a.height !== b.height || a.data.length !== a.width * a.height * 4 ||
     b.data.length !== a.data.length) throw new Error('RGBA buffer sizes differ');
   const allowed = clip && fractionalClipMask(clip.list, clip.scale, a.width, a.height);
+  const commands = clip?.list.commands.map((command, index) => ({ command, index, bounds: commandBounds(command) }));
   let differingPixels = 0;
   let maxChannelDelta = 0;
   let unexpectedPixels = 0;
+  let strokePixels = 0;
+  let otherPixels = 0;
+  let maxStrokeChannelDelta = 0;
   let firstUnexpected: { x: number; y: number } | null = null;
   for (let offset = 0; offset < a.data.length; offset += 4) {
     let delta = 0;
@@ -237,16 +243,25 @@ export function compareXlsxPixels(a: XlsxRgba, b: XlsxRgba, clip?: { list: Displ
     const x = pixel % a.width;
     const y = Math.floor(pixel / a.width);
     firstUnexpected ??= { x, y };
-    if (clip?.label && unexpectedPixels <= 5) {
+    let stroke = false;
+    if (clip && commands) {
       const covers = (rect: Rect) => rect.x * clip.scale < x + 1 && (rect.x + rect.w) * clip.scale > x &&
         rect.y * clip.scale < y + 1 && (rect.y + rect.h) * clip.scale > y;
-      const commands = clip.list.commands.flatMap((command, index) => {
-        const bounds = commandBounds(command);
-        if (!bounds || !covers(bounds) || (command.clip && !covers(command.clip))) return [];
-        return [`${index}:${command.op}${command.op === 'text' ? ` ${JSON.stringify(command.text)}` : ''}`];
-      });
-      console.log(`${clip.label} unexpected pixel (${x}, ${y}) commands=${commands.join(', ') || 'none'}`);
+      const covering = commands.filter(({ command, bounds }) => bounds && covers(bounds) && (!command.clip || covers(command.clip)));
+      const foreground = covering.filter(({ command }, index) => command.op !== 'fillRect' || index === covering.length - 1);
+      stroke = foreground.some(({ command }) => command.op === 'line' || command.op === 'path');
+      if (clip.label && unexpectedPixels <= 5) {
+        const labels = foreground.map(({ command, index }) =>
+          `${index}:${command.op}${command.op === 'text' ? ` ${JSON.stringify(command.text)}` : ''}`);
+        console.log(`${clip.label} unexpected pixel (${x}, ${y}) commands=${labels.join(', ') || 'none'}`);
+      }
+    }
+    if (stroke) {
+      strokePixels++;
+      maxStrokeChannelDelta = Math.max(maxStrokeChannelDelta, delta);
+    } else {
+      otherPixels++;
     }
   }
-  return { differingPixels, maxChannelDelta, unexpectedPixels, firstUnexpected };
+  return { differingPixels, maxChannelDelta, unexpectedPixels, firstUnexpected, strokePixels, otherPixels, maxStrokeChannelDelta };
 }

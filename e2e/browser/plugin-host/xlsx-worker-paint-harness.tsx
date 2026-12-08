@@ -9,8 +9,8 @@ import syntheticFontUrl from '../../../crates/betteroffice-fonts/tests/fixtures/
 import hebrewControlUrl from '../../../packages/fonts/assets/NotoSansHebrew-Bold.ttf?url';
 import type { FontFaceLoader } from '../../../shared/fontFaceRequest';
 import { pngFontsWorkbook } from '../../xlsx-png-fonts';
-import { compareXlsxPixels, installXlsxFrameCapture, replayXlsxFrame, type XlsxFrameReplay, type XlsxRgba } from './xlsx-frame-capture';
-import type { XlsxWorkerPaintReply } from './xlsx-worker-paint-worker';
+import { compareXlsxPixels, installXlsxFrameCapture, replayXlsxFrame, type XlsxFrameReplay } from './xlsx-frame-capture';
+import type { XlsxWorkerPaintReply, XlsxWorkerPaintRequest, XlsxWorkerPaintResult } from './xlsx-worker-paint-worker';
 import type { XlsxPaintFixture } from './xlsx-worker-paint-types';
 
 const fixtureUrls = { charts: chartsUrl, sample: sampleUrl, showcase: showcaseUrl };
@@ -95,7 +95,15 @@ async function loadFontBytes(url: string) {
   return response.arrayBuffer();
 }
 
-function paintInWorker(worker: Worker, replay: XlsxFrameReplay, stage: string): Promise<XlsxRgba> {
+function startPaintWorker(stage: string) {
+  try {
+    return new Worker(new URL('./xlsx-worker-paint-worker.ts', import.meta.url), { type: 'module' });
+  } catch (error) {
+    throw new Error(`${stage}: module worker could not start: ${String(error)}`);
+  }
+}
+
+function paintInWorker(worker: Worker, replay: XlsxWorkerPaintRequest, stage: string): Promise<XlsxWorkerPaintResult> {
   return new Promise((resolve, reject) => {
     const fail = (message: string) => {
       clear();
@@ -104,7 +112,7 @@ function paintInWorker(worker: Worker, replay: XlsxFrameReplay, stage: string): 
     const onMessage = ({ data }: MessageEvent<XlsxWorkerPaintReply>) => {
       if ('stage' in data) console.log(`${stage}: ${data.stage}`);
       else if ('error' in data) fail(data.error);
-      else { clear(); resolve(data.pixels); }
+      else { clear(); resolve(data); }
     };
     const onError = (event: ErrorEvent) => fail(event.message || 'module worker failed to load');
     const onMessageError = () => fail('worker reply could not be decoded');
@@ -212,28 +220,49 @@ async function mount(fixture: XlsxPaintFixture) {
       const glyph = fixture === 'picture' ? syntheticGlyph : fixture === 'rtl' ? rtlText : null;
       const family = fixture === 'rtl' ? hebrewFamily : syntheticFamily;
       const command = displayList.commands.find((cmd) => cmd.op === 'text' && cmd.text === glyph);
-      const fontFamily = command?.op === 'text' && replay.fonts.some(([name]) => name === family) &&
-        fontFor(command).includes(`"${family}"`) ? family : null;
+      const text = command?.op === 'text' ? command : undefined;
+      const glyphProbe = text && { text: text.text, font: fontFor(text) };
+      const fontFamily = glyphProbe?.font.includes(`"${family}"`) && replay.fonts.some(([name]) => name === family) ? family : null;
       const clip = { list: displayList, scale: replay.scale };
       const main = replayXlsxFrame(replay);
       const pageComparison = compareXlsxPixels(page, main, fixture === 'charts' ? { ...clip, label: `${label} page vs main` } : clip);
       const workerStage = `${label} worker replay`;
       console.log(workerStage);
-      try {
-        worker ??= new Worker(new URL('./xlsx-worker-paint-worker.ts', import.meta.url), { type: 'module' });
-      } catch (error) {
-        throw new Error(`${workerStage}: module worker could not start: ${String(error)}`);
-      }
-      const offThread = await paintInWorker(worker, replay, workerStage);
+      worker ??= startPaintWorker(workerStage);
+      const { pixels: offThread, glyphMetrics } = await paintInWorker(worker, { ...replay, glyphProbe }, workerStage);
       let glyphDiff = 0;
-      if (fontFamily) {
+      let controlGlyphMetrics: XlsxWorkerPaintResult['glyphMetrics'];
+      if (glyphProbe) {
         const fonts: XlsxFrameReplay['fonts'] = hebrewControl
-          ? replay.fonts.map(([name, source, descriptors]) => [name, name === fontFamily ? hebrewControl : source, descriptors])
-          : replay.fonts.filter(([name]) => name !== fontFamily);
-        const glyphStage = `${workerStage} ${hebrewControl ? 'with bold Hebrew control' : `without ${fontFamily}`}`;
+          ? replay.fonts.map(([name, source, descriptors]) => [name, name === family ? hebrewControl : source, descriptors])
+          : replay.fonts.filter(([name]) => name !== family);
+        const glyphStage = `${workerStage} ${hebrewControl ? 'with bold Hebrew control' : `without ${family}`}`;
         console.log(glyphStage);
-        const control = await paintInWorker(worker, { ...replay, fonts }, glyphStage);
-        glyphDiff = compareXlsxPixels(offThread, control, clip).unexpectedPixels;
+        const controlWorker = startPaintWorker(glyphStage);
+        try {
+          const control = await paintInWorker(controlWorker, { ...replay, fonts, glyphProbe }, glyphStage);
+          glyphDiff = compareXlsxPixels(offThread, control.pixels, clip).unexpectedPixels;
+          controlGlyphMetrics = control.glyphMetrics;
+        } finally {
+          controlWorker.terminate();
+        }
+      }
+      if (glyph && glyphDiff === 0) {
+        const rect = text?.clip ?? text?.rotationBox;
+        const viewportWidth = Math.min(displayList.width, replay.width / replay.scale);
+        const viewportHeight = Math.min(displayList.height, replay.height / replay.scale);
+        const rectInsideViewport = rect ? rect.x >= 0 && rect.y >= 0 && rect.x + rect.w <= viewportWidth &&
+          rect.y + rect.h <= viewportHeight : null;
+        const fonts = replay.fonts.filter(([name]) => name === family).map(([, source, descriptors]) => ({
+          descriptors: descriptors ?? null,
+          sourceKind: typeof source === 'string' ? 'CSS' : 'binary',
+          byteLength: typeof source === 'string' ? new TextEncoder().encode(source).byteLength : source.byteLength,
+        }));
+        console.log(`${label} glyphDiff=0 ${JSON.stringify({
+          glyph, family, fontString: glyphProbe?.font ?? null,
+          command: text ? { x: text.x, y: text.y, w: rect?.w ?? null, h: rect?.h ?? null, clip: text.clip ?? null } : null,
+          rectInsideViewport, fonts, mainWorker: glyphMetrics ?? null, controlWorker: controlGlyphMetrics ?? null,
+        })}`);
       }
       return {
         dpr: request.dpr, zoom: request.zoom, viewport: request.viewport,

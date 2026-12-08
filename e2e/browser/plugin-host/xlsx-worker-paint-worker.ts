@@ -1,9 +1,11 @@
 import { replayXlsxFrame, type XlsxFrameReplay, type XlsxRgba } from './xlsx-frame-capture';
 
-export type XlsxWorkerPaintReply = { pixels: XlsxRgba } | { error: string } | { stage: 'worker font loading' };
+export type XlsxWorkerPaintRequest = XlsxFrameReplay & { glyphProbe?: { text: string; font: string } };
+export type XlsxWorkerPaintResult = { pixels: XlsxRgba; glyphMetrics?: { width: number; fontCheck: boolean } };
+export type XlsxWorkerPaintReply = XlsxWorkerPaintResult | { error: string } | { stage: 'worker font loading' };
 const scope = self as unknown as {
   fonts: FontFaceSet;
-  addEventListener(type: 'message', listener: (event: MessageEvent<XlsxFrameReplay>) => void): void;
+  addEventListener(type: 'message', listener: (event: MessageEvent<XlsxWorkerPaintRequest>) => void): void;
   postMessage(message: XlsxWorkerPaintReply, options?: { transfer: Transferable[] }): void;
 };
 const fontTimeout = 10_000;
@@ -32,8 +34,13 @@ scope.addEventListener('message', async ({ data }) => {
     for (const face of faces) scope.fonts.add(face);
     const unloaded = faces.find((face) => face.status !== 'loaded');
     if (unloaded) throw new Error(`worker font ${unloaded.family} is ${unloaded.status}`);
-    const { width, height, data: rgba } = replayXlsxFrame(data);
-    scope.postMessage({ pixels: { width, height, data: rgba } },
+    let glyphMetrics: XlsxWorkerPaintResult['glyphMetrics'];
+    const probe = data.glyphProbe;
+    const { width, height, data: rgba } = replayXlsxFrame(data, probe && ((ctx) => {
+      ctx.font = probe.font;
+      glyphMetrics = { width: ctx.measureText(probe.text).width, fontCheck: scope.fonts.check(probe.font, probe.text) };
+    }));
+    scope.postMessage({ pixels: { width, height, data: rgba }, glyphMetrics },
       { transfer: [rgba.buffer as ArrayBuffer] });
   } catch (error) {
     scope.postMessage({ error: String(error) });
