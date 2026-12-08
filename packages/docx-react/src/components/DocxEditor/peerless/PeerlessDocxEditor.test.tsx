@@ -2032,7 +2032,7 @@ test('worker onSave receives an info object with each save', async () => {
 
   const saved = await ref.current!.save();
   expect(saved).toBeInstanceOf(ArrayBuffer);
-  expect(onSave.mock.calls[0]).toEqual([saved, report]);
+  expect(onSave.mock.calls[0] as unknown[]).toEqual([saved, report]);
 
   await act(async () => { expect(await ref.current!.commands.execute('save', null)).toMatchObject({ ok: true }); });
   expect(onSave).toHaveBeenCalledTimes(2);
