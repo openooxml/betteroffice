@@ -17,8 +17,9 @@ use betteroffice_docx::{
     Document as CoreDocument, DocxStructuredContent, DroppedParagraph, DroppedStructure, EditCtx,
     EditOrigin, Error as CoreError, ExportOptions, HeaderFooter, ImageScope, InlineNode,
     KeptParagraph, KeptUnchanged, LayoutInput, MarkdownOptions, NoteKind, Paragraph,
-    ParagraphContent, ParseLimits, Receipt, RevisionView, Run, RunContent, SaveOptions, SaveReport,
-    Section, StorySelection, Table, get_paragraph_text,
+    ParagraphContent, ParseLimits, PdfOptions, PdfWarning as CorePdfWarning, PdfWarningKind,
+    Receipt, RevisionView, Run, RunContent, SaveOptions, SaveReport, Section, StorySelection,
+    Table, get_paragraph_text,
 };
 
 /// The engine builds and discards an editing document per call, so one client
@@ -975,6 +976,97 @@ impl PyPng {
     }
 }
 
+#[pyclass(
+    module = "betteroffice_docx",
+    name = "PdfWarning",
+    frozen,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub struct PyPdfWarning {
+    #[pyo3(get)]
+    page: Option<u32>,
+    #[pyo3(get)]
+    kind: String,
+    #[pyo3(get)]
+    name: Option<String>,
+}
+
+impl PyPdfWarning {
+    fn from_core(warning: CorePdfWarning) -> Self {
+        let name = match &warning.kind {
+            PdfWarningKind::DestinationMissing { name } => Some(name.clone()),
+            _ => None,
+        };
+        Self {
+            page: warning.page,
+            kind: pdf_warning_kind(&warning.kind),
+            name,
+        }
+    }
+}
+
+fn pdf_warning_kind(kind: &PdfWarningKind) -> String {
+    let debug = format!("{kind:?}");
+    let variant = debug.split([' ', '{']).next().unwrap_or_default();
+    let mut snake = String::with_capacity(variant.len() + 4);
+    for (index, character) in variant.chars().enumerate() {
+        if character.is_ascii_uppercase() {
+            if index > 0 {
+                snake.push('_');
+            }
+            snake.push(character.to_ascii_lowercase());
+        } else {
+            snake.push(character);
+        }
+    }
+    snake
+}
+
+#[pymethods]
+impl PyPdfWarning {
+    fn __repr__(&self) -> String {
+        format!(
+            "PdfWarning(page={}, kind={:?}, name={})",
+            offset_repr(self.page),
+            self.kind,
+            optional_repr(&self.name)
+        )
+    }
+}
+
+#[pyclass(module = "betteroffice_docx", name = "PdfExport", frozen)]
+pub struct PyPdfExport {
+    data: Vec<u8>,
+    #[pyo3(get)]
+    warnings: Vec<PyPdfWarning>,
+}
+
+#[pymethods]
+impl PyPdfExport {
+    #[getter]
+    fn bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.data)
+    }
+
+    fn write(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+        py.detach(|| fs::write(&path, &self.data))
+            .map_err(|error| map_io_error(&error, &path))
+    }
+
+    fn __len__(&self) -> usize {
+        self.data.len()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "PdfExport(bytes={}, warnings={})",
+            self.data.len(),
+            self.warnings.len()
+        )
+    }
+}
+
 /// The bytes a save writes and the structure it kept or dropped.
 #[pyclass(module = "betteroffice_docx", name = "SaveReport", frozen)]
 pub struct PySaveReport {
@@ -1656,6 +1748,47 @@ impl PyDocument {
         })
     }
 
+    #[pyo3(signature = (*, pages = None, title = None, author = None, max_bytes = None))]
+    fn export_pdf(
+        &self,
+        py: Python<'_>,
+        pages: Option<Vec<u32>>,
+        title: Option<String>,
+        author: Option<String>,
+        max_bytes: Option<u64>,
+    ) -> PyResult<PyPdfExport> {
+        let mut options = PdfOptions::default();
+        if let Some(pages) = pages {
+            options = options.pages(pages);
+        }
+        if let Some(title) = title {
+            options = options.title(title);
+        }
+        if let Some(author) = author {
+            options = options.author(author);
+        }
+        if let Some(max_bytes) = max_bytes {
+            options = options.max_bytes(max_bytes);
+        }
+        let exported = py
+            .detach(|| self.inner.export_pdf(&options))
+            .map_err(|error| {
+                if matches!(error, CoreError::Export(_)) {
+                    map_export_error(py, error)
+                } else {
+                    map_error(error)
+                }
+            })?;
+        Ok(PyPdfExport {
+            data: exported.bytes,
+            warnings: exported
+                .warnings
+                .into_iter()
+                .map(PyPdfWarning::from_core)
+                .collect(),
+        })
+    }
+
     #[pyo3(signature = (display_list, page = 0))]
     fn render_display_list_png(
         &self,
@@ -1777,6 +1910,8 @@ fn _betteroffice_docx(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyLayout>()?;
     module.add_class::<PyDisplayList>()?;
     module.add_class::<PyPng>()?;
+    module.add_class::<PyPdfExport>()?;
+    module.add_class::<PyPdfWarning>()?;
     module.add_class::<PySaveReport>()?;
     module.add_class::<PyKeptUnchanged>()?;
     module.add_class::<PyKeptParagraph>()?;
