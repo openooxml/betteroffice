@@ -262,6 +262,11 @@ fn validate_paint(paint: &Paint) -> Result<(), PdfError> {
             point(gradient.start)?;
             point(gradient.end)?;
             finite([gradient.start_radius, gradient.end_radius])?;
+            if gradient.start_radius < 0.0 || gradient.end_radius < 0.0 {
+                return Err(PdfError::InvalidDocument(
+                    "negative radial gradient radius".into(),
+                ));
+            }
             &gradient.stops
         }
     };

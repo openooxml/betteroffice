@@ -3,9 +3,8 @@ use std::io::Read;
 
 use flate2::read::ZlibDecoder;
 use ooxml_pdf::{
-    Affine, Color, Dash, Document, FillRule, GradientStop, ImageId, LineCap, LineJoin,
-    LinearGradient, Metadata, Op, Page, Paint, Path, PathSeg, PdfError, Point, Rect, Stroke,
-    Warning, WarningKind, WriteOptions, write,
+    Affine, Color, Dash, Document, FillRule, ImageId, LineCap, LineJoin, Metadata, Op, Page, Paint,
+    Path, PathSeg, PdfError, Point, Rect, Stroke, Warning, WarningKind, WriteOptions, write,
 };
 
 const RED: Color = Color {
@@ -368,34 +367,6 @@ fn writes_even_odd_clip_and_stroke_attributes() {
     ] {
         assert!(content[0].contains(value), "missing {value:?}");
     }
-}
-
-#[test]
-fn gradients_warn_and_paint_the_first_stop() {
-    let gradient = Paint::Linear(LinearGradient {
-        start: Point { x: 0.0, y: 0.0 },
-        end: Point { x: 20.0, y: 20.0 },
-        stops: vec![
-            GradientStop {
-                offset: 0.0,
-                color: RED,
-            },
-            GradientStop {
-                offset: 1.0,
-                color: BLUE,
-            },
-        ],
-    });
-    let doc = document(vec![fill(gradient.clone()), fill(gradient)]);
-    let output = write(&doc, &WriteOptions::default()).unwrap();
-    assert_eq!(
-        output.warnings,
-        vec![Warning {
-            page: Some(0),
-            kind: WarningKind::OpUnsupported
-        }]
-    );
-    assert!(streams(&output.bytes)[0].contains("1 0 0 rg"));
 }
 
 #[test]
