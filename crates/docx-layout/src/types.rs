@@ -711,10 +711,10 @@ pub struct ParagraphAttrs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_marker_revision: Option<String>,
     #[doc(hidden)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_marker_revision_color: Option<String>,
     #[doc(hidden)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_marker_previous_len: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_tab_stop_twips: Option<f64>,
@@ -749,7 +749,7 @@ pub struct ParagraphAttrs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub p_pr_del: Option<Value>,
     #[doc(hidden)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p_pr_change: Option<bool>,
 }
 
@@ -2211,6 +2211,24 @@ pub struct MeasuredBlock {
 // layout options
 // ---------------------------------------------------------------------------
 
+pub(super) fn word_appearance<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok((value.as_str() == Some("word")).then(|| "word".to_owned()))
+}
+
+pub(super) fn mirror_margins<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Bool(value) => Some(value),
+        serde_json::Value::String(value) => Some(matches!(value.as_str(), "1" | "true")),
+        _ => None,
+    })
+}
+
 /// Document-level pagination inputs. `footnote_reserved_heights` is keyed by
 /// decimal page number, and the paginator subtracts each entry from that page's
 /// content limit before body flow sees it.
@@ -2218,10 +2236,10 @@ pub struct MeasuredBlock {
 #[serde(rename_all = "camelCase", default)]
 pub struct LayoutOptions {
     #[doc(hidden)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "word_appearance")]
     pub tracked_change_appearance: Option<String>,
     #[doc(hidden)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "mirror_margins")]
     pub mirror_margins: Option<bool>,
     #[serde(default)]
     pub contract_version: Option<u32>,

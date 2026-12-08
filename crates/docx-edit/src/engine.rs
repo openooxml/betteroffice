@@ -11768,7 +11768,9 @@ impl EngineSession {
     ) {
         let basis = NoteMeasurementBasis {
             context: self.note_context.get(),
-            env: render_env.clone(),
+            env: self
+                .with_word_revision_authors(render_env, self.doc_epoch())
+                .into_owned(),
             media: self.doc.media_sources(),
             sources: crate::bridge::local::LoweringSources::of(&self.doc),
             measurement: (

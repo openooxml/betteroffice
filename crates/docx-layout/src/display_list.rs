@@ -1742,9 +1742,9 @@ struct CommentReplyIn {
 struct RenderOptionsIn {
     #[serde(default)]
     page_borders: Option<PageBordersIn>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::types::word_appearance")]
     tracked_change_appearance: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::types::mirror_margins")]
     mirror_margins: Option<bool>,
 }
 
@@ -4096,10 +4096,11 @@ fn is_change_bar(primitive: &Primitive, x: Option<f64>) -> bool {
 
 fn change_bar_x(page: &PageIn, page_number: u64, mirror_margins: bool) -> f64 {
     let offset = crate::revision_colors::CHANGE_BAR_MARGIN_OFFSET_PX;
-    if mirror_margins && page_number % 2 == 1 {
-        page.size.w - page.margins.right + offset
+    if mirror_margins && !page.section_page_number.unwrap_or(page_number).is_multiple_of(2) {
+        let width = crate::revision_colors::CHANGE_BAR_WIDTH_PX;
+        (page.size.w - page.margins.right + offset).min(page.size.w - width)
     } else {
-        page.margins.left - offset
+        (page.margins.left - offset).max(0.0)
     }
 }
 
@@ -13195,6 +13196,7 @@ fn emit_table_fragment_inner(
                 cell,
                 cell_measure,
                 frame,
+                (cell_clip_top, cell_clip_bottom),
                 windowed_lines.then_some((line_clip_top, line_clip_bottom)),
                 content_cuts.0 || content_cuts.1,
                 ctx,
@@ -13644,6 +13646,7 @@ fn emit_cell_content(
     cell: &TableCellIn,
     cell_measure: &TableCellExtentIn,
     frame: CellContentFrame,
+    (cell_clip_top, cell_clip_bottom): (f64, f64),
     line_clip: Option<(f64, f64)>,
     split_row: bool,
     ctx: &RenderCtx<'_>,
@@ -13976,13 +13979,17 @@ fn emit_cell_content(
             Vec::new()
         };
         rotate_cell_content(&mut prims[stamp_from..], physical, rotation);
-        for primitive in &mut bars {
-            if let Primitive::Rect(bar) = primitive {
-                bar.y = px(physical.1);
-                bar.h = px(physical.3);
+        let bar_top = physical.1.max(cell_clip_top);
+        let bar_bottom = (physical.1 + physical.3).min(cell_clip_bottom);
+        if bar_bottom > bar_top {
+            for primitive in &mut bars {
+                if let Primitive::Rect(bar) = primitive {
+                    bar.y = px(bar_top);
+                    bar.h = px(bar_bottom - bar_top);
+                }
             }
+            prims.extend(bars);
         }
-        prims.extend(bars);
     }
     finish_cell_reservations(
         ctx,
@@ -18377,6 +18384,91 @@ mod tests {
         assert_eq!(chains["calibri|0|0"], vec![1]);
     }
     use serde_json::json;
+
+    #[test]
+    fn lenient_revision_options_preserve_page_borders() {
+        let mut input = json!({
+            "measured": [],
+            "options": {"pageBorders": {"top": {"style": "single", "color": "#123456"}}},
+            "layout": {"pages": [{
+                "number": 1,
+                "size": {"w": 300, "h": 400},
+                "margins": {"top": 60, "right": 60, "bottom": 60, "left": 60},
+                "fragments": []
+            }]}
+        });
+        let expected = build_display_list_json(&input.to_string()).unwrap();
+        let display: Value = serde_json::from_str(&expected).unwrap();
+        assert_eq!(display["pages"][0]["pageBorders"][0]["top"]["color"], "#123456");
+        for (mirror, appearance, expected_mirror) in [
+            (json!("1"), json!({}), Some(true)),
+            (json!("true"), Value::Null, Some(true)),
+            (json!(true), json!("future"), Some(true)),
+            (json!("0"), json!(42), Some(false)),
+            (json!([true]), Value::Null, None),
+        ] {
+            input["options"]["mirrorMargins"] = mirror;
+            input["options"]["trackedChangeAppearance"] = appearance;
+            assert_eq!(build_display_list_json(&input.to_string()).unwrap(), expected);
+            let options: crate::types::LayoutOptions =
+                serde_json::from_value(input["options"].clone()).unwrap();
+            assert_eq!(options.mirror_margins, expected_mirror);
+            assert_eq!(options.tracked_change_appearance, None);
+        }
+    }
+
+    #[test]
+    fn mirrored_revision_bars_fit_inside_narrow_page_margins() {
+        let mut page: PageIn = serde_json::from_value(json!({
+            "size": {"w": 300, "h": 400},
+            "margins": {"left": 20, "right": 20, "top": 60, "bottom": 60},
+            "sectionPageNumber": 9
+        })).unwrap();
+        let width = crate::revision_colors::CHANGE_BAR_WIDTH_PX;
+        assert_eq!(change_bar_x(&page, 1, true), 300.0 - width);
+        page.section_page_number = Some(8);
+        assert_eq!(change_bar_x(&page, 2, true), 0.0);
+    }
+
+    #[test]
+    fn vertical_cell_revision_bar_fits_the_visible_fragment() {
+        let input = json!({
+            "options": {"trackedChangeAppearance": "word"},
+            "measured": [{
+                "block": {"kind": "table", "id": "t", "rows": [{
+                    "cells": [{"textDirection": "tbRl", "blocks": [{
+                        "kind": "paragraph", "id": "p", "attrs": {"pPrChange": true},
+                        "runs": [{"kind": "text", "text": "x"}]
+                    }]}]
+                }]},
+                "measure": {"kind": "table", "columnWidths": [100], "totalHeight": 100,
+                    "rows": [{"height": 100, "cells": [{"width": 100, "height": 100,
+                        "blocks": [{"kind": "paragraph", "totalHeight": 16, "lines": [{
+                            "headRun": 0, "tailRun": 0, "headChar": 0, "tailChar": 1,
+                            "width": 8, "ascent": 11, "descent": 3, "lineHeight": 16
+                        }]}]
+                    }]}]}
+            }],
+            "layout": {"pages": [{
+                "number": 2,
+                "size": {"w": 300, "h": 400},
+                "margins": {"top": 20, "right": 60, "bottom": 20, "left": 60},
+                "fragments": [{"kind": "table", "blockId": "t", "x": 60, "y": 20,
+                    "width": 100, "height": 40, "rowStart": 0, "rowEnd": 1,
+                    "clipTop": 30, "clipBottom": 30, "carriedFromPrev": true, "carriedToNext": true}]
+            }]}
+        });
+        let display: Value =
+            serde_json::from_str(&build_display_list_json(&input.to_string()).unwrap()).unwrap();
+        let bars: Vec<_> = display["pages"][0]["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|bar| bar["kind"] == "rect" && bar["fill"] == "#000000" && bar["w"] == 0.96)
+            .map(|bar| ["x", "y", "h"].map(|key| bar[key].as_f64().unwrap()))
+            .collect();
+        assert_eq!(bars, [[12.0, 20.0, 40.0]]);
+    }
 
     #[test]
     fn list_marker_emits_as_a_tracked_first_line_primitive() {

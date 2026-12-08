@@ -371,6 +371,7 @@ fn resolve_list_template(
 /// marker and the length in chars of a leading original number shown struck.
 pub(crate) fn tracked_list_marker(
     values: &BTreeMap<String, Any>,
+    previous: Option<BTreeMap<String, Any>>,
     state: &mut ListState,
     inserted: bool,
     deleted: bool,
@@ -383,11 +384,7 @@ pub(crate) fn tracked_list_marker(
     });
     let original = if inserted {
         None
-    } else if let Some(previous) = crate::paragraph_facts::previous(values) {
-        let mut previous: BTreeMap<_, _> = previous
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
+    } else if let Some(mut previous) = previous {
         if let Some((num_id, level)) = numbered_level(&previous)
             && let Some(numbering) = original_state.numbering.as_deref()
             && let Some(rendering) =
@@ -416,14 +413,12 @@ pub(crate) fn tracked_list_marker(
     } else {
         compute_list_marker(values, state)
     };
-    if deleted {
-        return (original, None);
-    }
     match (original, current) {
         (Some(original), Some(current)) if !inserted && original != current => {
             let previous = original.chars().count() as u32;
             (Some(original + &current), Some(previous))
         }
+        (Some(original), None) => (Some(original), None),
         (_, current) => (current, None),
     }
 }

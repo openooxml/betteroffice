@@ -161,7 +161,7 @@ pub struct RenderEnv {
     #[serde(skip_serializing_if = "Reservations::is_empty")]
     pub reservations: Reservations,
     #[doc(hidden)]
-    #[serde(skip_serializing_if = "TrackedChangeAppearance::is_default")]
+    #[serde(default, skip_serializing_if = "TrackedChangeAppearance::is_default")]
     pub tracked_change_appearance: TrackedChangeAppearance,
     #[serde(skip)]
     pub group_pictures: GroupPictureSources,
@@ -852,6 +852,11 @@ fn walk_story_chunks<T: ReadTxn>(
     let mut pending_code_join: Option<(Vec<FieldCodeParagraph>, String)> = None;
     let mut field_join: Option<FieldJoin> = None;
     let mut section_mark_breaks = None;
+    let numbering_source = env
+        .tracked_change_appearance
+        .is_word()
+        .then(|| local.source.upgrade())
+        .flatten();
     macro_rules! position {
         () => {
             preview::WalkPosition {
@@ -1076,6 +1081,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         txn,
                         story_id,
                         env,
+                        numbering_source.as_deref(),
                         list_state,
                         map,
                         story_slot,
@@ -1149,6 +1155,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     env,
                     block_pm_start,
                     block_pm_units,
+                    numbering_source.as_deref(),
                     list_state,
                     (map, story_slot),
                     opaque_sequences,
@@ -1202,6 +1209,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         txn,
                         story_id,
                         env,
+                        numbering_source.as_deref(),
                         list_state,
                         map,
                         story_slot,
@@ -1286,6 +1294,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         txn,
                         story_id,
                         env,
+                        numbering_source.as_deref(),
                         list_state,
                         map,
                         story_slot,
@@ -1370,6 +1379,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         txn,
                         story_id,
                         env,
+                        numbering_source.as_deref(),
                         list_state,
                         map,
                         story_slot,
@@ -1918,6 +1928,7 @@ fn walk_story_chunks<T: ReadTxn>(
             txn,
             story_id,
             env,
+            numbering_source.as_deref(),
             list_state,
             map,
             story_slot,
@@ -2272,6 +2283,7 @@ impl FieldJoin {
         txn: &T,
         story_id: &str,
         env: &RenderEnv,
+        numbering_source: Option<&crate::seed::SourceMetadata>,
         list_state: &mut ListState,
         map: &mut preview::LoweringOutput,
         story_slot: u32,
@@ -2289,6 +2301,7 @@ impl FieldJoin {
             env,
             self.pm_start,
             self.pm_units,
+            numbering_source,
             list_state,
             (map, story_slot),
             opaque_sequences,
@@ -4684,6 +4697,7 @@ fn flush_paragraph_parts<T: ReadTxn>(
     env: &RenderEnv,
     paragraph_pm_start: u64,
     paragraph_pm_units: u32,
+    numbering_source: Option<&crate::seed::SourceMetadata>,
     list_state: &mut ListState,
     (map, story_slot): (&mut preview::LoweringOutput, u32),
     opaque_sequences: &mut BTreeSet<String>,
@@ -4751,6 +4765,7 @@ fn flush_paragraph_parts<T: ReadTxn>(
             env,
             paragraph_pm_start,
             paragraph_pm_units,
+            numbering_source,
             list_state,
             (map, source),
             carried,
@@ -4799,6 +4814,7 @@ fn flush_paragraph_parts<T: ReadTxn>(
                     env,
                     paragraph_pm_start + u64::from(segment_start),
                     drawing.pm_offset - segment_start,
+                    numbering_source,
                     list_state,
                     (map, source),
                     Vec::new(),
@@ -4826,6 +4842,7 @@ fn flush_paragraph_parts<T: ReadTxn>(
                 env,
                 paragraph_pm_start + u64::from(segment_start),
                 paragraph_pm_units - segment_start,
+                numbering_source,
                 list_state,
                 (map, source),
                 Vec::new(),
@@ -4849,6 +4866,7 @@ fn flush_paragraph_parts<T: ReadTxn>(
             env,
             paragraph_pm_start,
             0,
+            numbering_source,
             &mut list_state.clone(),
             (&mut preview::LoweringOutput::default(), 0),
             Vec::new(),
@@ -4895,6 +4913,7 @@ fn flush_paragraph<T: ReadTxn>(
     env: &RenderEnv,
     paragraph_pm_start: u64,
     paragraph_pm_units: u32,
+    numbering_source: Option<&crate::seed::SourceMetadata>,
     list_state: &mut ListState,
     (map, source): (&mut preview::LoweringOutput, u32),
     carried: Vec<(u32, Vec<RawRun>)>,
@@ -4985,8 +5004,14 @@ fn flush_paragraph<T: ReadTxn>(
         .chain(raw_runs)
         .collect();
     let can_start_page = story_id == "body" || story_id.starts_with("body:");
-    let mut attrs =
-        lower_paragraph_attrs(&values, pilcrow_attributes, env, list_state, can_start_page);
+    let mut attrs = lower_paragraph_attrs(
+        &values,
+        pilcrow_attributes,
+        env,
+        numbering_source,
+        list_state,
+        can_start_page,
+    );
     attrs.leading_inline_box = leading_box.map(|size| docx_layout::types::LeadingInlineBox {
         width: size.width * 96.0 / 72.0,
         height: size.height * 96.0 / 72.0,
@@ -5776,6 +5801,7 @@ fn lower_paragraph_attrs(
     values: &BTreeMap<String, Any>,
     pilcrow_attributes: Option<&Attrs>,
     env: &RenderEnv,
+    numbering_source: Option<&crate::seed::SourceMetadata>,
     list_state: &mut ListState,
     can_start_page: bool,
 ) -> ParagraphAttrs {
@@ -5859,69 +5885,103 @@ fn lower_paragraph_attrs(
                 .and_then(|value| paragraph_revision_value(value, env))
         });
     let appearance = &env.tracked_change_appearance;
-    if appearance.is_word() {
-        for revision in result.p_pr_ins.iter_mut().chain(result.p_pr_del.iter_mut()) {
-            revision["changeBarOnly"] = Value::Bool(true);
-        }
-    }
     let property_changes = match values.get("pPrChange") {
         Some(Any::Array(changes)) => &changes[..],
         _ => &[],
     };
-    result.p_pr_change = (appearance.is_word() && !property_changes.is_empty()).then_some(true);
-    if result.num_pr.is_some() {
-        let numbering_added = property_changes.iter().find(|change| {
-            let Some(change) = any_map(change) else {
-                return true;
-            };
-            let Some(previous) = change.get("previousFormatting").and_then(any_map) else {
-                return true;
-            };
-            previous.get("numPr").is_none_or(is_nullish)
+    if appearance.is_word() {
+        for revision in result.p_pr_ins.iter_mut().chain(result.p_pr_del.iter_mut()) {
+            revision["changeBarOnly"] = Value::Bool(true);
+        }
+        result.p_pr_change = (!property_changes.is_empty()).then_some(true);
+        let previous = property_changes.first().and_then(|_| {
+            let previous = crate::paragraph_facts::previous(values);
+            let style = previous.and_then(|props| {
+                map_string(props, "styleId").or_else(|| map_string(props, "pStyle"))
+            });
+            let direct = previous
+                .and_then(|props| props.get("numPr").or_else(|| props.get("numPrFromStyle")))
+                .filter(|value| !is_nullish(value));
+            if direct.is_none()
+                && style.is_none()
+                && previous.is_some_and(|props| !props.is_empty())
+            {
+                return None;
+            }
+            let mut original = BTreeMap::new();
+            if let Some(num_pr) = direct
+                .cloned()
+                .or_else(|| numbering_source?.style_numbering(style.as_deref()))
+            {
+                original.insert("numPr".to_owned(), num_pr);
+            }
+            (resolve_list_identity(&original) != resolve_list_identity(values)).then_some(original)
         });
-        let revision = if result.p_pr_del.is_some() {
+        let current_numbered = resolve_list_identity(values).is_some();
+        let original_numbered = previous.as_ref().map_or(current_numbered, |original| {
+            resolve_list_identity(original).is_some()
+        });
+        let numbering_added = !original_numbered && current_numbered;
+        let numbering_removed = original_numbered && !current_numbered;
+        let mark = result.p_pr_del.as_ref().or(result.p_pr_ins.as_ref());
+        let revision = if (result.p_pr_del.is_some() && original_numbered) || numbering_removed {
             Some("del")
-        } else if result.p_pr_ins.is_some() {
+        } else if (result.p_pr_ins.is_some() && current_numbered) || numbering_added {
             Some("ins")
         } else {
-            numbering_added.map(|_| "ins")
+            None
         };
         result.list_marker_revision = revision.map(str::to_owned);
-        if appearance.is_word() && revision.is_some() {
-            let author = if let Some(mark) = result.p_pr_del.as_ref().or(result.p_pr_ins.as_ref()) {
-                mark.get("author").and_then(Value::as_str).map(str::to_owned)
-            } else {
-                numbering_added.and_then(any_map).and_then(|change| {
-                    map_string(change, "author").or_else(|| {
-                        change
-                            .get("info")
-                            .and_then(any_map)
-                            .and_then(|info| map_string(info, "author"))
-                    })
-                })
-            };
+        if revision.is_some() {
+            let author = mark
+                .and_then(|mark| mark.get("author").and_then(Value::as_str))
+                .map(str::to_owned)
+                .or_else(|| {
+                    property_changes
+                        .first()
+                        .and_then(crate::queries::revision_parts)
+                        .map(|(_, author, _)| author)
+                });
             result.list_marker_revision_color =
                 Some(appearance.author_color(author.as_deref()).to_owned());
         }
-    }
-    result.list_marker = if appearance.is_word()
-        && (result.num_pr.is_some() || !property_changes.is_empty())
-    {
-        let inserted = result.list_marker_revision.as_deref() == Some("ins");
-        let (marker, previous) = crate::list_marker::tracked_list_marker(
-            values,
-            list_state,
-            inserted,
-            result.p_pr_del.is_some(),
-        );
-        result.list_marker_previous_len = previous;
-        if previous.is_some() {
-            result.list_marker_revision_color = Some(appearance.renumbering_color().to_owned());
+        if result.num_pr.is_some() || !property_changes.is_empty() {
+            let (marker, previous_len) = crate::list_marker::tracked_list_marker(
+                values,
+                previous,
+                list_state,
+                result.p_pr_ins.is_some() && result.p_pr_del.is_none(),
+                result.p_pr_del.is_some(),
+            );
+            result.list_marker = marker;
+            result.list_marker_previous_len = previous_len;
+            if previous_len.is_some() {
+                result.list_marker_revision_color = Some(appearance.renumbering_color().to_owned());
+            }
+        } else {
+            result.list_marker = compute_list_marker(values, list_state);
         }
-        marker
     } else {
-        compute_list_marker(values, list_state)
-    };
+        result.list_marker = compute_list_marker(values, list_state);
+        if result.num_pr.is_some() {
+            let numbering_added = property_changes.iter().any(|change| {
+                let Some(change) = any_map(change) else {
+                    return true;
+                };
+                let Some(previous) = change.get("previousFormatting").and_then(any_map) else {
+                    return true;
+                };
+                previous.get("numPr").is_none_or(is_nullish)
+            });
+            result.list_marker_revision = if result.p_pr_del.is_some() {
+                Some("del".to_owned())
+            } else if result.p_pr_ins.is_some() || numbering_added {
+                Some("ins".to_owned())
+            } else {
+                None
+            };
+        }
+    }
     result.list_is_bullet = values.get("listIsBullet").and_then(any_bool);
     result.list_marker_hidden = true_property(values, "listMarkerHidden");
     result.list_marker_font_family = value_string(values.get("listMarkerFontFamily"));
@@ -7531,7 +7591,8 @@ mod tests {
                 "shading".to_owned(),
                 Any::from_json(&shading.to_string()).unwrap(),
             )]);
-            let attrs = lower_paragraph_attrs(&values, None, &env, &mut ListState::default(), true);
+            let attrs =
+                lower_paragraph_attrs(&values, None, &env, None, &mut ListState::default(), true);
             assert_eq!(attrs.shading.as_deref(), expected, "{shading}");
         }
         assert_eq!(
@@ -7561,6 +7622,7 @@ mod tests {
             &values,
             None,
             &RenderEnv::default(),
+            None,
             &mut ListState::default(),
             true,
         );
@@ -7593,6 +7655,7 @@ mod tests {
             &values,
             None,
             &RenderEnv::default(),
+            None,
             &mut ListState::default(),
             true,
         );
@@ -7624,6 +7687,7 @@ mod tests {
             &values,
             None,
             &RenderEnv::default(),
+            None,
             &mut ListState::default(),
             true,
         );

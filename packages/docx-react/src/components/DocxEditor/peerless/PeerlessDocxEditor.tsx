@@ -519,7 +519,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const pageIndexes = useRef(new Map<string, number>());
   const prepared = useRef(new WeakMap<DocxCommandFrame, PreparedFrameGeometry>());
   const geometrySources = useRef(new WeakMap<PeerlessFrameGeometry, PreparedFrameGeometry>());
-  const renderEnvironment = useRef({ theme: null as DocxEditorProps['theme'], requested: '' });
+  const renderEnvironment = useRef({ theme: null as DocxEditorProps['theme'], requested: '', sentWordAppearance: false });
   const fontSource = useRef<{ document: Document; layoutInput: string; families: string[]; initial: DocxFontEnvironment;
     requirements: ResidentFontRequirement[]; signature: string | null; provider: DocxEditorProps['measurementFontProvider'];
     covers?: (requirements: ResidentFontRequirement[]) => boolean;
@@ -596,6 +596,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const openResident = useCallback(async (input: PeerlessDocumentSource, signal: AbortSignal, getRasterScale?: () => number,
     resume?: ResidentResume): Promise<DocxCommandConnection> => {
     signal.throwIfAborted();
+    let sentWordAppearance = resume !== undefined && renderEnvironment.current.sentWordAppearance;
     const checkpoint = resume?.checkpoint as DocxCommandCheckpoint | undefined;
     if (checkpoint && !checkpoint.recoveryState) {
       throw new SessionFailure('message', 'Cannot restore DOCX checkpoint command-local state and proposals');
@@ -660,8 +661,11 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       const measure = async (metadata: Document, cut: boolean) => {
         const theme = settings.current.theme ?? metadata.package.theme;
         const themeColors = Object.fromEntries(Object.entries(theme?.colorScheme ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+        const appearance: 'word' | 'default' | undefined = settings.current.revisionAppearance === 'word' ? 'word' :
+          (sentWordAppearance ? 'default' : undefined);
+        sentWordAppearance ||= appearance === 'word';
         const environment = { themeColors, showHiddenText: settings.current.showHiddenText, showTableGridlines: settings.current.showTableGridlines,
-          ...(settings.current.revisionAppearance === 'word' ? { trackedChangeAppearance: 'word' as const } : {}) };
+          ...(appearance ? { trackedChangeAppearance: appearance } : {}) };
         const layout = buildResidentRegionLayoutRequest(metadata, 24, { ...environment,
           defaultTabStopTwips: metadata.package.settings?.defaultTabStop ?? null, mediaTokens: settings.current.mediaTokens === true });
         const requirements = JSON.parse(await client.fontRequirements(JSON.stringify(layout))) as ResidentFontRequirement[];
@@ -783,7 +787,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       sourceComments.current = metadata.package.document.comments ?? [];
       const opening = await measured(metadata);
       const { environment, layout, requirements, config, progressive } = opening;
-      renderEnvironment.current = { theme: metadata.package.theme, requested: JSON.stringify(environment) };
+      renderEnvironment.current = {
+        theme: metadata.package.theme, requested: JSON.stringify(environment), sentWordAppearance,
+      };
       if (!resume && settings.current.previewFirstPage === true && !previewed) {
         try { await withinPreviewBudget((live) => showPreview(opening, live)); } catch (error) { previewFailed(error); }
       }
@@ -887,9 +893,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     const themeColors = Object.fromEntries(Object.entries(theme?.colorScheme ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
     const reserved = reservationsRef.current;
     const reservations = sentReservations();
-    const previous = JSON.parse(current.requestedRenderEnvironment || renderEnvironment.current.requested || '{}');
     const appearance = settings.current.revisionAppearance === 'word' ? 'word' :
-      (previous.trackedChangeAppearance === undefined ? undefined : 'default');
+      (renderEnvironment.current.sentWordAppearance ? 'default' : undefined);
     const payload = {
       themeColors, showHiddenText: settings.current.showHiddenText, showTableGridlines: settings.current.showTableGridlines,
       ...(appearance ? { trackedChangeAppearance: appearance } : {}),
@@ -911,6 +916,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       });
     } });
     if (result.status !== 'ignored') {
+      if (appearance === 'word') renderEnvironment.current.sentWordAppearance = true;
       current.requestedRenderEnvironment = requested;
       reserved.sent = reserved.payload !== null;
     }

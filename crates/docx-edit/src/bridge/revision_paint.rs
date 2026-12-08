@@ -1,31 +1,37 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use yrs::{Any, Map, Out, ReadTxn, Transact};
 
-use crate::EditingDoc;
+use crate::ops::ChunkKind;
+use crate::queries::{revision_parts, visit_chunk_revisions};
+use crate::{EditingDoc, KIND_KEY, STORIES, live_stories, map_string, story_text};
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
-#[serde(from = "AppearanceWire", into = "AppearanceWire")]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(into = "AppearanceWire")]
 pub enum TrackedChangeAppearance {
     #[default]
     Default,
     Word(Option<Arc<HashMap<String, usize>>>),
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum AppearanceWire {
     Default,
     Word,
 }
 
-impl From<AppearanceWire> for TrackedChangeAppearance {
-    fn from(value: AppearanceWire) -> Self {
-        match value {
-            AppearanceWire::Default => Self::Default,
-            AppearanceWire::Word => Self::Word(None),
-        }
+impl<'de> Deserialize<'de> for TrackedChangeAppearance {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(if value.as_str() == Some("word") {
+            Self::Word(None)
+        } else {
+            Self::Default
+        })
     }
 }
 
@@ -76,26 +82,150 @@ impl TrackedChangeAppearance {
 }
 
 fn story_revision_authors(doc: &EditingDoc) -> HashMap<String, usize> {
-    author_slots(
-        doc.list_revisions()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|revision| revision.change.author),
-    )
-}
-
-fn author_slots(authors: impl IntoIterator<Item = String>) -> HashMap<String, usize> {
-    let mut slots = HashMap::new();
-    for author in authors {
-        let author = if author.trim().is_empty() {
-            "Unknown".to_owned()
-        } else {
-            author
+    let txn = doc.yrs_doc().transact();
+    let Some(stories) = txn.get_map(STORIES) else {
+        return HashMap::new();
+    };
+    let mut ids: Vec<_> = live_stories(&stories, &txn).map(|(id, _)| id).collect();
+    ids.sort_by_key(|&id| {
+        let (prefix, suffix) = id.split_once(':').unwrap_or((id, ""));
+        let number = suffix.parse::<i64>().ok();
+        let group = match prefix {
+            "body" if id == "body" => 0,
+            "hf" if !suffix.is_empty() && !suffix.contains(':') => 1,
+            "fn" if number.is_some() => 2,
+            "en" if number.is_some() => 3,
+            _ => 4,
         };
-        let next = slots.len();
-        slots.entry(author).or_insert(next);
+        (group, number, id)
+    });
+    let mut slots = HashMap::new();
+    let mut visited = HashSet::new();
+    for id in ids {
+        visit_story(doc, &txn, id, &mut visited, &mut |author| {
+            register_author(&mut slots, author);
+        });
     }
     slots
+}
+
+fn visit_story<T: ReadTxn>(
+    doc: &EditingDoc,
+    txn: &T,
+    id: &str,
+    visited: &mut HashSet<String>,
+    visit: &mut impl FnMut(String),
+) {
+    if !visited.insert(id.to_owned()) {
+        return;
+    }
+    let Some(story) = story_text(txn, id) else {
+        return;
+    };
+    for chunk in doc.chunk_snapshot(id, &story, txn).iter() {
+        visit_chunk_revisions(chunk, txn, |_, (_, author, _)| visit(author));
+        if matches!(&chunk.kind, ChunkKind::Pilcrow(_)) {
+            for key in [crate::INS, crate::DEL] {
+                if let Some((_, author, _)) = chunk.attrs.get(key).and_then(revision_parts) {
+                    visit(author);
+                }
+            }
+        }
+        let ChunkKind::Embed(Some(map)) = &chunk.kind else {
+            continue;
+        };
+        if map_string(map, txn, KIND_KEY).as_deref() == Some("table") {
+            if let Some(Out::Any(Any::Map(props))) = map.get(txn, "tblPr") {
+                visit_properties(&props, &[], "tblPrChange", visit);
+            }
+            if let Some(Out::Any(Any::Array(rows))) = map.get(txn, "rows") {
+                for row in rows.iter().filter_map(super::any_map) {
+                    if let Some(props) = row.get("trPr").and_then(super::any_map) {
+                        visit_properties(props, &["trIns", "trDel"], "trPrChange", visit);
+                    }
+                    let Some(Any::Array(cells)) = row.get("cells") else {
+                        continue;
+                    };
+                    for cell in cells.iter().filter_map(super::any_map) {
+                        if let Some(props) = cell.get("tcPr").and_then(super::any_map) {
+                            visit_properties(props, &["cellMarker"], "tcPrChange", visit);
+                        }
+                        if let Some(Any::String(story)) = cell.get("story") {
+                            visit_story(doc, txn, story, visited, visit);
+                        }
+                    }
+                }
+            }
+        }
+        for key in ["shapeJson", "textBoxJson"] {
+            if let Some(Out::Any(Any::String(json))) = map.get(txn, key)
+                && let Ok(value) =
+                    docx_parse::json::reparse_scanned_model(&json, doc.package_depth.get())
+            {
+                visit_drawing(&value, visit);
+            }
+        }
+    }
+}
+
+fn visit_properties(
+    props: &HashMap<String, Any>,
+    stamp_keys: &[&str],
+    changes_key: &str,
+    visit: &mut impl FnMut(String),
+) {
+    let changes = match props.get(changes_key) {
+        Some(Any::Array(changes)) => &changes[..],
+        _ => &[],
+    };
+    for (_, author, _) in stamp_keys
+        .iter()
+        .filter_map(|&key| props.get(key))
+        .chain(changes)
+        .filter_map(revision_parts)
+    {
+        visit(author);
+    }
+}
+
+fn visit_drawing(value: &Value, visit: &mut impl FnMut(String)) {
+    if let Some(children) = value.as_array() {
+        for child in children {
+            visit_drawing(child, visit);
+        }
+        return;
+    }
+    let stamps = [
+        &value["pPrIns"],
+        &value["pPrDel"],
+        &value["structuralChange"]["info"],
+        &value["info"],
+    ];
+    let changes = value["propertyChanges"].as_array().into_iter().flatten();
+    for author in stamps
+        .into_iter()
+        .chain(changes.map(|change| &change["info"]))
+        .filter_map(|stamp| stamp["author"].as_str())
+    {
+        visit(author.to_owned());
+    }
+    for key in [
+        "textBody", "content", "rows", "cells", "shape", "textBox", "children", "scene", "root",
+    ] {
+        if let Some(child) = value.get(key) {
+            visit_drawing(child, visit);
+        }
+    }
+}
+
+fn register_author(slots: &mut HashMap<String, usize>, author: String) {
+    let author = if author.trim().is_empty() {
+        "Unknown".to_owned()
+    } else {
+        author
+    };
+    let next = slots.len();
+    slots.entry(author).or_insert(next);
 }
 
 /// Word's 20 by-author colors, taken in the order authors first appear.
@@ -114,7 +244,13 @@ fn author_color(authors: Option<&HashMap<String, usize>>, author: Option<&str>) 
     let index = authors
         .and_then(|authors| authors.get(author).copied())
         .unwrap_or_else(|| {
-            authors.map_or(0, HashMap::len) + fnv1a(author) as usize % AUTHOR_PALETTE.len()
+            let first = authors.map_or(0, HashMap::len);
+            let first = if first < AUTHOR_PALETTE.len() {
+                first
+            } else {
+                0
+            };
+            first + fnv1a(author) as usize % (AUTHOR_PALETTE.len() - first)
         });
     AUTHOR_PALETTE[index % AUTHOR_PALETTE.len()]
 }
@@ -137,6 +273,14 @@ fn fnv1a(text: &str) -> u32 {
 mod tests {
     use super::*;
 
+    fn author_slots(authors: impl IntoIterator<Item = String>) -> HashMap<String, usize> {
+        let mut slots = HashMap::new();
+        for author in authors {
+            register_author(&mut slots, author);
+        }
+        slots
+    }
+
     #[test]
     fn authors_take_palette_slots_in_order_and_cycle() {
         let authors = author_slots((0..21).map(|index| format!("A{index}")));
@@ -151,7 +295,10 @@ mod tests {
         let authors = author_slots(["Unknown", "B"].map(str::to_owned));
         assert_eq!(author_color(Some(&authors), None), "#D13438");
         assert_eq!(author_color(Some(&authors), Some("")), "#D13438");
-        assert_eq!(author_color(Some(&authors), Some("Zed")), "#5C2E91");
+        assert_eq!(author_color(Some(&authors), Some("B")), "#0078D4");
+        assert_eq!(author_color(Some(&authors), Some("Pat")), "#B146C2");
+        let full = author_slots((0..20).map(|index| format!("A{index}")));
+        assert_eq!(author_color(Some(&full), Some("Pat")), "#005B70");
     }
 
     #[test]
