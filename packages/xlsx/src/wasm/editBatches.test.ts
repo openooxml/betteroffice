@@ -51,6 +51,25 @@ describe('xlsx edit batches', () => {
     } finally { handle.dispose(); }
   });
 
+  it('refuses conditional formats on disjoint ranges of the same sheet', () => {
+    const handle = openWorkbook(sampleBytes());
+    try {
+      const request = batch(handle, ['A1:A5', 'C1:C5'].map((a1): XlsxEditStep => ({
+        op: 'addConditionalFormat', target: target(a1),
+        rule: { type: 'expression', formulas: ['1'], format: { bold: true } },
+      })));
+      const before = handle.conditionalFormats(0);
+      const validation = handle.validateEdits(request);
+      expect(validation).toMatchObject({
+        ok: false, failure: { code: 'overlapping-steps', stepIndex: 1, conflictingStepIndex: 0 },
+      });
+      if (validation.ok) throw new Error('Expected an overlapping-steps refusal');
+      expect(handle.conditionalFormats(0)).toEqual(before);
+      expect(handle.applyEdits(request)).toEqual(validation);
+      expect(handle.conditionalFormats(0)).toEqual(before);
+    } finally { handle.dispose(); }
+  });
+
   it('receipts identify committed conditional formats and name edits reach a peer', () => {
     const bytes = sampleBytes();
     const local = openWorkbook(bytes, { collaborative: true, clientId: 7111 });

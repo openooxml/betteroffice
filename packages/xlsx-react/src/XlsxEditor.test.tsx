@@ -5979,6 +5979,81 @@ describe('async editor host props', () => {
     }, 30_000);
   }
 
+  for (const worker of [false, true]) {
+    const route = worker ? 'worker' : 'in-thread';
+    for (const collaborative of [false, true]) {
+      const mode = collaborative ? 'collaborative' : 'standalone';
+      it(`scopes conditional format batches to each sheet through the ${route} host (${mode})`, async () => {
+        const file = await hostProposalWorkbook();
+        const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+          createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+        const openWorkbookHandle = workbookLoader.openWorkbook;
+        let handle: WorkbookHandle | undefined;
+        const opening = spyOn(workbookLoader, 'openWorkbook').mockImplementation((...args) => {
+          handle = openWorkbookHandle(...args);
+          return handle;
+        });
+        let api!: XlsxAsyncEditorApi;
+        const props = {
+          file, showToolbar: false, defaultFonts: false,
+          collaboration: collaborative ? { clientId: 9303 } : undefined,
+          onReady: (ready: XlsxAsyncEditorApi) => { api = ready; },
+        };
+        const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+          : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+        try {
+          await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+          const workbook = handle;
+          if (!workbook) throw new Error('Expected the editor workbook');
+          const catalog = await api.readCells({ ranges: [] });
+          if (!catalog.ok) throw new Error(catalog.failure.message);
+          const [first, second] = catalog.sheets;
+          if (!first || !second) throw new Error('Expected two sheets');
+          const add = (sheetId: string, a1: string): XlsxEditStep => ({
+            op: 'addConditionalFormat', target: { sheetId, range: { kind: 'a1', a1 } },
+            rule: { type: 'expression', formulas: ['1'], format: { bold: true } },
+          });
+          const apply = async (request: XlsxEditRequest) => {
+            let result!: XlsxEditResult;
+            await act(async () => { result = await api.applyEdits(request); });
+            return result;
+          };
+          const rules = () => [workbook.conditionalFormats(0), workbook.conditionalFormats(1)] as const;
+          expect(await apply({ expectVersion: await api.version(), steps: [add(first.sheetId, 'E1')] }))
+            .toMatchObject({ ok: true, applied: true });
+          const before = rules();
+          const addFirst = add(first.sheetId, 'A1:A5');
+          const overlapping = { expectVersion: await api.version(), steps: [addFirst, add(first.sheetId, 'C1:C5')] };
+          const refusal = await api.validateEdits(overlapping);
+          expect(refusal).toMatchObject({ ok: false, failure: { code: 'overlapping-steps', stepIndex: 1, conflictingStepIndex: 0 } });
+          if (refusal.ok) throw new Error('Expected an overlapping-steps refusal');
+          expect(rules()).toEqual(before);
+          expect(await apply(overlapping)).toEqual(refusal);
+          expect(rules()).toEqual(before);
+
+          const applied = await apply({ expectVersion: await api.version(), steps: [addFirst, add(second.sheetId, 'C1:C5')] });
+          if (!applied.ok || !applied.applied) throw new Error('Expected a committed conditional format batch');
+          const firstRuleId = applied.receipts[0]?.ruleId;
+          const secondRuleId = applied.receipts[1]?.ruleId;
+          if (!firstRuleId || !secondRuleId) throw new Error('Expected both committed conditional format IDs');
+          expect(firstRuleId).not.toBe(secondRuleId);
+          const [firstRules, secondRules] = rules();
+          expect(firstRules.find(({ range }) => range === 'A1:A5')?.id).toBe(firstRuleId);
+          expect(secondRules.find(({ range }) => range === 'C1:C5')?.id).toBe(secondRuleId);
+
+          expect(await apply({ expectVersion: await api.version(), steps: [
+            { op: 'removeConditionalFormat', sheetId: first.sheetId, ruleId: firstRuleId },
+          ] })).toMatchObject({ ok: true, applied: true });
+          expect(rules()).toEqual([before[0], secondRules]);
+        } finally {
+          view.unmount();
+          opening.mockRestore();
+          open?.mockRestore();
+        }
+      }, 30_000);
+    }
+  }
+
   it('uses the worker catalog for format targets and name scopes after a sheet is removed', async () => {
     const session = await createTestWorkbookSession(await hostProposalWorkbook());
     try {
