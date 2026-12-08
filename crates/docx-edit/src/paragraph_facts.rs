@@ -71,7 +71,7 @@ pub(crate) fn heading(
     resolve_heading(&inputs, source)
 }
 
-pub(crate) fn previous(properties: &BTreeMap<String, Any>) -> Option<&HashMap<String, Any>> {
+fn previous(properties: &BTreeMap<String, Any>) -> Option<&HashMap<String, Any>> {
     let Any::Array(changes) = properties.get("pPrChange")? else {
         return None;
     };

@@ -943,7 +943,6 @@ pub(crate) fn replay(
         },
         group_pictures: super::group_picture_sources(doc, env),
         shape_styles: super::shapes::ShapeStyles::new(doc),
-        tracked_change_appearance: env.tracked_change_appearance.with_source(doc),
         ..env.clone()
     };
     let env = &with_sources;
@@ -1085,7 +1084,6 @@ pub(crate) fn relower_body_table(
         },
         group_pictures: super::group_picture_sources(doc, env),
         shape_styles: super::shapes::ShapeStyles::new(doc),
-        tracked_change_appearance: env.tracked_change_appearance.with_source(doc),
         ..env.clone()
     };
     let env = &with_sources;

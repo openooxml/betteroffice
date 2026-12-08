@@ -311,7 +311,7 @@ pub(crate) fn revision_parts(value: &Any) -> Option<(String, String, String)> {
     ))
 }
 
-pub(crate) fn visit_chunk_revisions<T: ReadTxn>(
+fn visit_chunk_revisions<T: ReadTxn>(
     chunk: &Chunk,
     txn: &T,
     mut visit: impl FnMut(ChangeKind, (String, String, String)),

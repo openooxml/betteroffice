@@ -55,7 +55,7 @@ mod retain;
 use retain::{BlockCertificate, BlockSource, SharedBlocks, normalization_contexts, take_block};
 
 use crate::EditingDoc;
-use crate::bridge::{BridgeError, LoweringMap, RenderEnv, RevisionPreview, TrackedChangeAppearance};
+use crate::bridge::{BridgeError, LoweringMap, RenderEnv, RevisionPreview};
 use crate::fingerprint::Fingerprint;
 use crate::frame_delta::{
     DisplayChanges, FrameEpochs, FramePageSnapshot, PageShiftRun, encode_frame_delta,
@@ -7359,8 +7359,7 @@ impl EngineSession {
                 })
             };
             if let Some(env) = pending_env {
-                let env = self.with_word_revision_authors(&env, before);
-                let _ = self.patch_lowered_body(before, env.as_ref());
+                let _ = self.patch_lowered_body(before, &env);
             }
         }
         let replace = text.is_some() && range.start != range.end;
@@ -8394,8 +8393,6 @@ impl EngineSession {
         read: impl FnOnce(&SharedBlocks, (u64, Rc<LoweringMap>)) -> T,
     ) -> Result<T, BridgeError> {
         let epoch = self.doc_epoch();
-        let env = self.with_word_revision_authors(env, epoch);
-        let env = env.as_ref();
         if self.story_is_resident(story, epoch, env) {
             let mut render = self.render.borrow_mut();
             render.cache_hits = render.cache_hits.wrapping_add(1);
@@ -8416,26 +8413,6 @@ impl EngineSession {
         };
         after_lower();
         Ok(read(&blocks, (epoch, map)))
-    }
-
-    fn with_word_revision_authors<'a>(&self, env: &'a RenderEnv, epoch: u64) -> Cow<'a, RenderEnv> {
-        if !env.tracked_change_appearance.is_word() {
-            return Cow::Borrowed(env);
-        }
-        let cached = self
-            .render
-            .borrow()
-            .stories
-            .values()
-            .find(|story| {
-                story.doc_epoch == epoch && story.env.tracked_change_appearance.is_word()
-            })
-            .map(|story| story.env.tracked_change_appearance.clone());
-        Cow::Owned(RenderEnv {
-            tracked_change_appearance: cached
-                .unwrap_or_else(|| TrackedChangeAppearance::word_for_doc(&self.doc)),
-            ..env.clone()
-        })
     }
 
     /// Serializes resident lowered blocks.
@@ -11569,7 +11546,6 @@ impl EngineSession {
                 .clone()
                 .or_else(|| crate::bridge::source_font_theme(&self.doc)),
             group_pictures: crate::bridge::group_picture_sources(&self.doc, render_env),
-            tracked_change_appearance: render_env.tracked_change_appearance.with_source(&self.doc),
             ..render_env.clone()
         };
         let render_env = &sourced_env;
@@ -11768,9 +11744,7 @@ impl EngineSession {
     ) {
         let basis = NoteMeasurementBasis {
             context: self.note_context.get(),
-            env: self
-                .with_word_revision_authors(render_env, self.doc_epoch())
-                .into_owned(),
+            env: render_env.clone(),
             media: self.doc.media_sources(),
             sources: crate::bridge::local::LoweringSources::of(&self.doc),
             measurement: (
@@ -14038,8 +14012,7 @@ impl EngineSession {
             };
             lowered.env.clone()
         };
-        let pass_env = self.with_word_revision_authors(&pass_env, self.doc_epoch());
-        if &env != pass_env.as_ref() {
+        if env != pass_env {
             return Ok(false);
         }
         if self.regional_fingerprint(&regions, &env) != regional
@@ -15696,8 +15669,6 @@ impl EngineSession {
     /// The lowering map of `story` for this document epoch and environment.
     fn lowering_map(&self, story: &str, env: &RenderEnv) -> Result<Rc<LoweringMap>, BridgeError> {
         let epoch = self.doc_epoch();
-        let env = self.with_word_revision_authors(env, epoch);
-        let env = env.as_ref();
         if !self.story_is_resident(story, epoch, env) {
             self.lower_story_into_cache(story, epoch, env)?;
         }

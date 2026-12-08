@@ -1434,13 +1434,7 @@ function applyParagraphMarkGlyph(el: HTMLElement, p: { structuralRevision?: Stru
 
 function applyListMarker(
   el: HTMLElement,
-  p: {
-    listMarker?: boolean;
-    listMarkerNumbered?: boolean;
-    listMarkerBullet?: boolean;
-    listMarkerRevision?: 'ins' | 'del';
-    revisionColor?: string;
-  },
+  p: { listMarker?: boolean; listMarkerNumbered?: boolean; listMarkerBullet?: boolean; listMarkerRevision?: 'ins' | 'del' },
   ctx: MirrorBuildCtx
 ): void {
   if (!p.listMarker) return;
@@ -1452,9 +1446,7 @@ function applyListMarker(
   } else if (!p.listMarkerNumbered) {
     el.setAttribute('aria-hidden', 'true');
   }
-  if (p.revisionColor) {
-    el.style.color = p.revisionColor;
-  } else if (p.listMarkerRevision) {
+  if (p.listMarkerRevision) {
     el.style.color = p.listMarkerRevision === 'ins' ? 'rgb(46, 125, 50)' : 'rgb(198, 40, 40)';
   }
 }

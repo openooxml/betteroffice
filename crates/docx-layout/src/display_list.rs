@@ -2362,10 +2362,6 @@ pub(crate) struct ParaAttrsIn {
     #[serde(default)]
     list_marker_revision: Option<RevisionKind>,
     #[serde(default)]
-    list_marker_revision_color: Option<String>,
-    #[serde(default)]
-    list_marker_previous_len: Option<u32>,
-    #[serde(default)]
     default_font_family: Option<String>,
     #[serde(default)]
     default_font_size: Option<f64>,
@@ -2377,8 +2373,6 @@ pub(crate) struct ParaAttrsIn {
     /// `<w:pPr><w:rPr><w:del/>`: tracked deletion on the paragraph mark.
     #[serde(default)]
     p_pr_del: Option<RevisionInfoIn>,
-    #[serde(default)]
-    p_pr_change: Option<bool>,
     /// `w:autoSpaceDE` / `w:autoSpaceDN` opt-outs; absent is the default (on).
     #[serde(default, rename = "autoSpaceDE")]
     auto_space_de: Option<bool>,
@@ -3920,125 +3914,6 @@ fn structural_revision(
         kind,
         row_index,
         col_index,
-    }
-}
-
-/// What a list marker's text paints with.
-struct MarkerPaint<'a> {
-    ctx: &'a RenderCtx<'a>,
-    format: &'a RunFormattingIn,
-    baseline: f64,
-    attrs: &'a DocAttrs,
-    color: &'a str,
-    rtl: bool,
-    scripts: &'a [String],
-    inline: Option<&'a ooxml_text::measure::InlineListMarker<f64>>,
-}
-
-impl MarkerPaint<'_> {
-    /// Paints `text` at `x` and returns its advance; `slot` fixes the fallback text width.
-    fn emit(&self, prims: &mut Vec<Primitive>, text: &str, x: f64, slot: Option<f64>) -> f64 {
-        let start = prims.len();
-        let shaped = if let Some(marker) = self.inline.filter(|marker| slot == Some(marker.width)) {
-            self.ctx.shape.is_some_and(|shape| {
-                emit_inline_list_marker_glyphs(
-                    prims,
-                    shape.store,
-                    marker,
-                    self.format,
-                    x,
-                    self.baseline,
-                    self.attrs,
-                    self.color,
-                )
-            })
-        } else {
-            let exact_width = self.inline.and(slot);
-            !self.rtl
-                && bidi_char_levels(text, base_bidi_direction(false))
-                    .iter()
-                    .all(|level| level % 2 == 0)
-                && self.ctx.shape.is_some_and(|shape| {
-                    try_emit_glyph_runs(
-                        prims,
-                        shape,
-                        text,
-                        self.format,
-                        None,
-                        None,
-                        x,
-                        self.baseline,
-                        &None,
-                        0,
-                        exact_width,
-                        None,
-                        self.attrs,
-                        self.color,
-                        &None,
-                        ooxml_text::AutoSpace::from_options(Some(false), Some(false)),
-                    )
-                })
-        };
-        if shaped {
-            if let Some(width) = self.inline.and(slot) {
-                return width;
-            }
-            let end = prims[start..]
-                .iter()
-                .filter_map(|primitive| match primitive {
-                    Primitive::GlyphRun(run) => run
-                        .glyphs
-                        .iter()
-                        .map(|glyph| glyph.x + glyph.advance)
-                        .reduce(f64::max),
-                    _ => None,
-                })
-                .reduce(f64::max);
-            return end.map_or(0.0, |end| (end - x).max(0.0));
-        }
-        let width = slot.unwrap_or_else(|| fallback_text_width(text, self.format, DEFAULT_FONT_PT));
-        let paint_width = px(if self.inline.is_some() {
-            round3(x + width) - round3(x)
-        } else {
-            width
-        });
-        prims.push(Primitive::Text(TextRunPrimitive {
-            text: text.to_owned(),
-            paint_text: text_paint_override(self.ctx.shape, text, self.format).map(Box::new),
-            x: px(x),
-            baseline_y: px(self.baseline),
-            width: paint_width.clone(),
-            paint_clip: self.inline.map(|_| ClipRect {
-                x: Some(px(x)),
-                w: Some(paint_width),
-                ..ClipRect::default()
-            }),
-            font: resolved_css_font(self.ctx.shape, text, self.format),
-            scripts: boxed_scripts(self.scripts),
-            color: self.color.to_owned(),
-            letter_spacing: None,
-            word_spacing: None,
-            rtl: self.rtl.then_some(true),
-            opacity: None,
-            rotation_deg: None,
-            horizontal_scale: horizontal_scale_of(self.format),
-            substitute_scale: text_substitute_scale(
-                self.ctx.shape,
-                text,
-                self.format,
-                base_bidi_level(self.rtl),
-                false,
-            ),
-            all_caps: false,
-            small_caps: false,
-            hidden: false,
-            text_shadow: None,
-            text_outline: false,
-            emphasis_mark: None,
-            text_effect: None,
-            attrs: self.attrs.clone(),
-        }));
-        width
     }
 }
 
@@ -7534,9 +7409,10 @@ pub(crate) fn emit_paragraph_fragment(
     let mut bars: Vec<(f64, f64)> = Vec::new();
     let mut pmark_position = None;
     let mut shows_pmark_line = false;
-    let show_pilcrow = !ctx.word_revisions || attrs
-        .and_then(|attrs| attrs.p_pr_ins.as_ref().or(attrs.p_pr_del.as_ref()))
-        .is_some_and(|revision| !revision.change_bar_only);
+    let show_pilcrow = !ctx.word_revisions
+        || attrs
+            .and_then(|attrs| attrs.p_pr_ins.as_ref().or(attrs.p_pr_del.as_ref()))
+            .is_some_and(|revision| !revision.change_bar_only);
     let scripts = paragraph_scripts(&block.runs);
     let texts = RunTexts::new(block.runs.len());
     for idx in frag.from_line..frag.to_line.min(total_lines) {
@@ -7578,12 +7454,10 @@ pub(crate) fn emit_paragraph_fragment(
             if let Some(attrs) = doc_attrs_mut(primitive) {
                 attrs.line_index = Some(idx as u64);
                 if ctx.change_bar_x.is_some() {
-                    changed |= attrs.revision.is_some() || attrs.list_marker_revision.is_some()
-                        || attrs.list_marker == Some(true) && attrs.revision_color.is_some();
+                    changed |= attrs.revision.is_some();
                 }
             }
         }
-        changed |= is_first_line && attrs.and_then(|a| a.p_pr_change) == Some(true);
         let last_fragment = frag.carried_to_next != Some(true);
         let ends_paragraph = is_last_line && last_fragment;
         if last_fragment && show_pilcrow && (!ctx.word_revisions || ends_paragraph) {
@@ -8497,15 +8371,13 @@ fn emit_line<'a>(
             pen_x - slot_width
         };
         let marker_revision = attrs.and_then(|attrs| attrs.list_marker_revision);
-        let word_attrs = attrs.filter(|_| ctx.word_revisions);
-        let revision_color = word_attrs.and_then(|attrs| attrs.list_marker_revision_color.as_deref());
-        let color = revision_color.unwrap_or_else(|| match marker_revision {
+        let color = match marker_revision {
             Some(RevisionKind::Ins) => REVISION_INS_COLOR,
             Some(RevisionKind::Del) => REVISION_DEL_COLOR,
             None | Some(RevisionKind::Format) => attrs
                 .and_then(|attrs| attrs.list_marker_color.as_deref())
                 .unwrap_or("#000000"),
-        });
+        };
         let mut marker_attrs = block_ref.attrs();
         marker_attrs.list_marker = Some(true);
         let list_is_bullet = attrs.and_then(|attrs| attrs.list_is_bullet);
@@ -8521,118 +8393,91 @@ fn emit_line<'a>(
             && !(list_is_bullet == Some(false) && symbol_face))
             .then_some(true);
         marker_attrs.list_marker_revision = marker_revision;
-        marker_attrs.revision_color = revision_color.map(|color| Box::new(color.to_owned()));
         if inline_marker.is_some() {
             marker_attrs.font_features = primitive_features(
                 &[*b"liga", *b"clig", *b"calt"]
                     .map(|tag| ooxml_text::ShapeFeature { tag, value: 1 }),
             );
         }
-        let previous_len = word_attrs
-            .and_then(|attrs| attrs.list_marker_previous_len)
-            .map(|len| {
-                marker
-                    .char_indices()
-                    .nth(len as usize)
-                    .map_or(marker.len(), |(i, _)| i)
-            });
-        let paint = MarkerPaint {
-            ctx,
-            format: &marker_format,
-            baseline,
-            attrs: &marker_attrs,
-            color,
-            rtl: geom.is_rtl,
-            scripts,
-            inline: inline_marker,
-        };
-        if let Some(split) = previous_len {
-            let (previous, current) = marker.split_at(split);
-            let (previous_slot, current_slot) = if inline_marker.is_some() {
-                let previous_width = fallback_text_width(previous, &marker_format, DEFAULT_FONT_PT);
-                let current_width = fallback_text_width(current, &marker_format, DEFAULT_FONT_PT);
-                let combined = previous_width + current_width;
-                let previous_width = if combined > 0.0 {
-                    slot_width * (previous_width / combined)
-                } else {
-                    0.0
-                };
-                (Some(previous_width), Some(slot_width - previous_width))
-            } else {
-                (None, None)
-            };
-            let (previous_x, previous_width, current_x, current_width) = if geom.is_rtl {
-                let current_width = paint.emit(prims, current, marker_x, current_slot);
-                let previous_x = marker_x + current_width;
-                let previous_width = paint.emit(prims, previous, previous_x, previous_slot);
-                (previous_x, previous_width, marker_x, current_width)
-            } else {
-                let previous_width = paint.emit(prims, previous, marker_x, previous_slot);
-                paint.emit(prims, current, marker_x + previous_width, current_slot);
-                (
+        let shaped = if let Some(marker) = inline_marker {
+            ctx.shape.is_some_and(|fonts| {
+                emit_inline_list_marker_glyphs(
+                    prims,
+                    fonts.store,
+                    marker,
+                    &marker_format,
                     marker_x,
-                    previous_width,
-                    marker_x + previous_width,
-                    (slot_width - previous_width).max(0.0),
+                    baseline,
+                    &marker_attrs,
+                    color,
                 )
-            };
-            let font_px = font_px_of(&marker_format);
-            let thickness = (font_px / 16.0).round().max(1.0);
-            for (deco, x, y, w) in [
-                (
-                    DecoKind::Strike,
-                    previous_x,
-                    baseline - (font_px * 0.3).round(),
-                    previous_width,
-                ),
-                (
-                    DecoKind::Underline,
-                    current_x,
-                    baseline + (font_px * 0.1875).round(),
-                    current_width,
-                ),
-            ] {
-                prims.push(Primitive::Decoration(DecorationPrimitive {
-                    deco,
-                    x: px(x),
-                    y: px(y),
-                    w: px(w),
-                    h: px(thickness),
-                    color: color.to_owned(),
-                    dashed: false,
-                    dotted: false,
-                    attrs: marker_attrs.clone(),
-                }));
-            }
+            })
         } else {
-            paint.emit(prims, marker, marker_x, Some(slot_width));
-        }
-        // Word marks the number and its tab gap with the paragraph mark's revision.
-        if ctx.word_revisions
-            && let Some(kind @ (RevisionKind::Ins | RevisionKind::Del)) = marker_revision
-        {
-            let font_px = font_px_of(&marker_format);
-            let thickness = (font_px / 16.0).round().max(1.0);
-            let (deco, y) = if kind == RevisionKind::Ins {
-                (DecoKind::Underline, baseline + (font_px * 0.1875).round())
+            !geom.is_rtl
+                && bidi_char_levels(marker, base_bidi_direction(false))
+                    .iter()
+                    .all(|level| level % 2 == 0)
+                && ctx.shape.is_some_and(|shape| {
+                    try_emit_glyph_runs(
+                        prims,
+                        shape,
+                        marker,
+                        &marker_format,
+                        None,
+                        None,
+                        marker_x,
+                        baseline,
+                        &None,
+                        0,
+                        None,
+                        None,
+                        &marker_attrs,
+                        color,
+                        &None,
+                        ooxml_text::AutoSpace::from_options(Some(false), Some(false)),
+                    )
+                })
+        };
+        if !shaped {
+            let width = px(if inline_marker.is_some() {
+                round3(marker_x + slot_width) - round3(marker_x)
             } else {
-                (DecoKind::Strike, baseline - (font_px * 0.3).round())
-            };
-            let rule_width = inline_marker.map_or(slot_width, |marker| marker.advance);
-            let rule_x = if geom.is_rtl {
-                marker_x + slot_width - rule_width
-            } else {
-                marker_x
-            };
-            prims.push(Primitive::Decoration(DecorationPrimitive {
-                deco,
-                x: px(rule_x),
-                y: px(y),
-                w: px(rule_width),
-                h: px(thickness),
+                slot_width
+            });
+            prims.push(Primitive::Text(TextRunPrimitive {
+                text: marker.to_owned(),
+                paint_text: text_paint_override(ctx.shape, marker, &marker_format).map(Box::new),
+                x: px(marker_x),
+                baseline_y: px(baseline),
+                width: width.clone(),
+                paint_clip: inline_marker.map(|_| ClipRect {
+                    x: Some(px(marker_x)),
+                    w: Some(width),
+                    ..ClipRect::default()
+                }),
+                font: resolved_css_font(ctx.shape, marker, &marker_format),
+                scripts: boxed_scripts(scripts),
                 color: color.to_owned(),
-                dashed: false,
-                dotted: false,
+                letter_spacing: None,
+                word_spacing: None,
+                rtl: geom.is_rtl.then_some(true),
+                opacity: None,
+                rotation_deg: None,
+                horizontal_scale: horizontal_scale_of(&marker_format),
+                substitute_scale: text_substitute_scale(
+                    ctx.shape,
+                    marker,
+                    &marker_format,
+                    base_bidi_level(geom.is_rtl),
+                    false,
+                ),
+                all_caps: false,
+                small_caps: false,
+                hidden: false,
+                text_shadow: None,
+                text_outline: false,
+                emphasis_mark: None,
+                text_effect: None,
                 attrs: marker_attrs,
             }));
         }
@@ -18437,8 +18282,9 @@ mod tests {
             "measured": [{
                 "block": {"kind": "table", "id": "t", "rows": [{
                     "cells": [{"textDirection": "tbRl", "blocks": [{
-                        "kind": "paragraph", "id": "p", "attrs": {"pPrChange": true},
-                        "runs": [{"kind": "text", "text": "x"}]
+                        "kind": "paragraph", "id": "p",
+                        "runs": [{"kind": "text", "text": "x", "isInsertion": true,
+                            "revisionPaint": {"insertionColor": "#D13438"}}]
                     }]}]
                 }]},
                 "measure": {"kind": "table", "columnWidths": [100], "totalHeight": 100,

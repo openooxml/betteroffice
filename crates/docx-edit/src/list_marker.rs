@@ -39,8 +39,6 @@ pub(crate) struct ListState {
     seen_num_ids: BTreeSet<String>,
     /// The document's numbering definitions, when the session retains them.
     numbering: Option<Arc<NumberingMap>>,
-    /// The numbering before pending revisions, kept beside the final one for tracked markup.
-    original: Option<Box<ListState>>,
     /// The list definitions the editor created, by key.
     created: Arc<BTreeMap<String, CreatedListDefinition>>,
 }
@@ -364,63 +362,6 @@ fn resolve_list_template(
         index += 1;
     }
     Ok(result)
-}
-
-/// Word's markup marker for a list paragraph whose mark may be tracked: the final number, the
-/// original one for a deleted mark, or the original ahead of a changed final number. Returns the
-/// marker and the length in chars of a leading original number shown struck.
-pub(crate) fn tracked_list_marker(
-    values: &BTreeMap<String, Any>,
-    previous: Option<BTreeMap<String, Any>>,
-    state: &mut ListState,
-    inserted: bool,
-    deleted: bool,
-) -> (Option<String>, Option<u32>) {
-    let mut original_state = state.original.take().unwrap_or_else(|| {
-        Box::new(ListState {
-            original: None,
-            ..state.clone()
-        })
-    });
-    let original = if inserted {
-        None
-    } else if let Some(mut previous) = previous {
-        if let Some((num_id, level)) = numbered_level(&previous)
-            && let Some(numbering) = original_state.numbering.as_deref()
-            && let Some(rendering) =
-                docx_parse::compute_list_rendering(Some(num_id), Some(level), numbering)
-        {
-            let marker = if rendering.is_bullet {
-                shown_bullet(&rendering.marker, rendering.marker_font_family.as_deref())
-            } else {
-                rendering.marker
-            };
-            previous.insert("listMarker".into(), marker.into());
-            previous.insert("listIsBullet".into(), rendering.is_bullet.into());
-            previous.insert("listNumFmt".into(), rendering.num_fmt.into());
-            previous.insert(
-                "listLevelNumFmts".into(),
-                Any::Array(rendering.level_num_fmts.into_iter().map(Any::from).collect()),
-            );
-        }
-        compute_list_marker(&previous, &mut original_state)
-    } else {
-        compute_list_marker(values, &mut original_state)
-    };
-    state.original = Some(original_state);
-    let current = if deleted {
-        None
-    } else {
-        compute_list_marker(values, state)
-    };
-    match (original, current) {
-        (Some(original), Some(current)) if !inserted && original != current => {
-            let previous = original.chars().count() as u32;
-            (Some(original + &current), Some(previous))
-        }
-        (Some(original), None) => (Some(original), None),
-        (_, current) => (current, None),
-    }
 }
 
 /// [`list_marker`] without the reason a marker could not be written.

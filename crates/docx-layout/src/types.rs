@@ -710,12 +710,6 @@ pub struct ParagraphAttrs {
     pub list_marker_suffix: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_marker_revision: Option<String>,
-    #[doc(hidden)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub list_marker_revision_color: Option<String>,
-    #[doc(hidden)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub list_marker_previous_len: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_tab_stop_twips: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -748,9 +742,6 @@ pub struct ParagraphAttrs {
     pub p_pr_ins: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub p_pr_del: Option<Value>,
-    #[doc(hidden)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub p_pr_change: Option<bool>,
 }
 
 pub(crate) use revision_paint::RevisionPaint;

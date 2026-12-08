@@ -146,18 +146,3 @@ test('a run painted with ligature glyphs mirrors its characters, joined with the
     .toEqual([['office fifty', '10', '22']]);
   expect(mirror.querySelector('.layout-paragraph')!.textContent).toBe('office fifty');
 });
-
-test('Word list marker glyphs keep their revision color in the mirror', () => {
-  const marker = (index: number): DisplayPrimitive => ({
-    kind: 'glyphRun', fontId: 1, size: 16, color: '#0078D4', text: index === 0 ? '1' : '.',
-    glyphs: [{ id: 1, x: 72 + index * ADVANCE, y: 140, cluster: 0, advance: ADVANCE }],
-    blockKey: 'p1', listMarker: true, revisionColor: '#0078D4', listMarkerRevision: index === 0 ? 'ins' : undefined,
-  }) as DisplayPrimitive;
-  const mirror = buildMirrorPage(page([marker(0), marker(1), ...clusters('p1', 10, 'Item', 96, 140)]), options);
-  const markers = Array.from(mirror.querySelectorAll<HTMLElement>('.layout-list-marker'));
-  expect(markers.map((element) => element.textContent)).toEqual(['1', '.']);
-  expect(markers.every((element) => element.getAttribute('aria-hidden') === 'true')).toBe(true);
-  expect(markers[0]!.style.color).toBe('#0078D4');
-  expect(runs(mirror).filter((run) => !run.classList.contains('layout-list-marker')).map((run) => run.textContent))
-    .toEqual(['Item']);
-});
