@@ -88,6 +88,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             (169, 28.0, 10.0),
             (34, 48.0, 12.0),
         ],
+        [12, 12, 74, 36, 20],
     )?;
     text_fixture(
         directory,
@@ -95,6 +96,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "crates/ooxml-text/tests/fonts/NotoSansKR-Subset.otf",
         "한글",
         &[(648, 0.0, 16.56), (356, 16.56, 16.56)],
+        [12, 16, 46, 35, 20],
     )?;
     Ok(())
 }
@@ -135,6 +137,7 @@ fn text_fixture(
     font: &str,
     text: &str,
     positions: &[(u16, f32, f32)],
+    ink: [u32; 5],
 ) -> Result<(), Box<dyn Error>> {
     let path = FilePath::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -181,7 +184,7 @@ fn text_fixture(
         reading_index: 0,
     })]);
     doc.fonts.push(font);
-    write_fixture(directory, name, &doc, &[(8, 8, WHITE)], Some(text))
+    write_fixture(directory, name, &doc, &[(8, 8, WHITE)], Some((text, ink)))
 }
 
 fn fixture_document(ops: Vec<Op>) -> Document {
@@ -202,7 +205,7 @@ fn write_fixture(
     name: &str,
     doc: &Document,
     probes: &[(u32, u32, [u8; 3])],
-    text: Option<&str>,
+    text: Option<(&str, [u32; 5])>,
 ) -> Result<(), Box<dyn Error>> {
     let output = write(doc, &WriteOptions::default())?;
     let mut json = String::from("{\"pages\": [[\n");
@@ -213,8 +216,8 @@ fn write_fixture(
         write!(json, "  [{x}, {y}, [{r}, {g}, {b}]]")?;
     }
     json.push_str("\n]]");
-    if let Some(text) = text {
-        write!(json, ", \"text\": [{text:?}]")?;
+    if let Some((text, ink)) = text {
+        write!(json, ", \"text\": [{text:?}], \"ink\": [[{ink:?}]]")?;
     }
     json.push_str("}\n");
     fs::write(directory.join(format!("{name}.pdf")), output.bytes)?;

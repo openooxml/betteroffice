@@ -44,17 +44,19 @@ fn embedding_permissions() {
         (0x0000u16, Embedding::Subset),
         (0x0004, Embedding::Subset),
         (0x0008, Embedding::Subset),
+        (0x0006, Embedding::Subset),
+        (0x000a, Embedding::Subset),
+        (0x000c, Embedding::Subset),
+        (0x000e, Embedding::Subset),
         (0x0100, Embedding::Full),
         (0x0104, Embedding::Full),
+        (0x0106, Embedding::Full),
         (0x0108, Embedding::Full),
         (0x0002, Embedding::Forbidden),
         (0x0102, Embedding::Forbidden),
         (0x0200, Embedding::Forbidden),
+        (0x0202, Embedding::Forbidden),
         (0x0208, Embedding::Forbidden),
-        (0x0006, Embedding::Forbidden),
-        (0x000a, Embedding::Forbidden),
-        (0x000c, Embedding::Forbidden),
-        (0x000e, Embedding::Forbidden),
     ] {
         let mut bytes = data.clone();
         bytes[row + 12..row + 16].copy_from_slice(&96u32.to_be_bytes());

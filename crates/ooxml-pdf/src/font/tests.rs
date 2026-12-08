@@ -486,36 +486,31 @@ fn cff_reports_whole_embedding() {
     assert!(kinds.contains(&&WarningKind::FontEmbeddedWhole { font: FontId(1) }));
     let bytes = pdf.finish();
     let pdf = String::from_utf8_lossy(&bytes);
-    assert!(pdf.contains("/Subtype /CIDFontType0"));
-    assert!(pdf.contains("/Subtype /OpenType"));
     assert!(pdf.contains("/FontFile3 "));
     assert!(!pdf.contains("/CIDToGIDMap"));
-    for (type0, descendant, unicode) in [(1, 2, 5), (6, 7, 10)] {
+    let face = Face::parse(&font, FontId(0)).unwrap();
+    for (type0, descendant, file, unicode) in [(1, 2, 4, 5), (6, 7, 9, 10)] {
         let type0 = std::str::from_utf8(pdf_object(&bytes, type0)).unwrap();
         assert!(type0.contains("/Encoding /Identity-H"));
         let descendant = std::str::from_utf8(pdf_object(&bytes, descendant)).unwrap();
+        assert!(descendant.contains("/Subtype /CIDFontType0\n"));
         let base = descendant
             .lines()
             .find_map(|line| line.trim().strip_prefix("/BaseFont /"))
             .unwrap();
         assert!(type0.contains(&format!("/BaseFont /{base}-Identity-H\n")));
+        let file_object = String::from_utf8_lossy(pdf_object(&bytes, file));
+        assert!(file_object.contains("/Subtype /CIDFontType0C\n"));
+        let program = stream(&bytes, file);
+        assert!(program.starts_with(&[1]));
+        assert!(!program.starts_with(b"OTTO"));
+        assert_eq!(program.as_slice(), face.table(b"CFF ").unwrap());
         let unicode = String::from_utf8(stream(&bytes, unicode))
             .unwrap()
             .to_ascii_uppercase();
         assert!(unicode.contains("<01D4> <D55C>"));
         assert!(!unicode.contains("<D83DDE00>"));
     }
-    let program = stream(&bytes, 4);
-    assert!(program.starts_with(b"OTTO"));
-    assert_sfnt(&program);
-    let extracted = Font {
-        data: program.into(),
-        ..font.clone()
-    };
-    let extracted = Face::parse(&extracted, FontId(0)).unwrap();
-    let font = Face::parse(&font, FontId(0)).unwrap();
-    assert_eq!(extracted.glyph_count(), font.glyph_count());
-    assert_eq!(extracted.table(b"CFF "), font.table(b"CFF "));
 }
 
 #[test]
