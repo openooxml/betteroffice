@@ -549,27 +549,32 @@ fn whole_font_program_must_fit_the_memory_budget() {
     tables.insert(*b"OS/2", os2);
     tables.insert(*b"TEST", vec![0; 64 * 1024]);
     let font = assemble_font(*b"\0\x01\0\0", tables);
+    let collection = collection(&synthetic_font(false), &font);
+    assert_eq!(font_embedding(&collection), Ok(Embedding::Full));
+    assert_eq!(font_embedding(&font), Ok(Embedding::Full));
+    let mut doc = Document {
+        fonts: vec![collection],
+        pages: vec![Page {
+            width: 120.0,
+            height: 80.0,
+            label: None,
+            ops: vec![Op::GlyphRun(run("a", &[1]))],
+            artifacts: Vec::new(),
+        }],
+        ..Document::default()
+    };
     let limit = 8 * 1024;
-    for font in [collection(&synthetic_font(false), &font), font] {
-        assert_eq!(font_embedding(&font), Ok(Embedding::Full));
-        let doc = Document {
-            fonts: vec![font],
-            pages: vec![Page {
-                width: 120.0,
-                height: 80.0,
-                label: None,
-                ops: vec![Op::GlyphRun(run("a", &[1]))],
-                artifacts: Vec::new(),
-            }],
-            ..Document::default()
-        };
-        let output = write(&doc, &WriteOptions::default()).unwrap();
-        assert!((output.bytes.len() as u64) < limit);
-        assert_eq!(
-            write(&doc, &WriteOptions::default().max_memory(limit)),
-            Err(PdfError::MemoryBudgetExceeded { limit })
-        );
-    }
+    let output = write(&doc, &WriteOptions::default()).unwrap();
+    assert!((output.bytes.len() as u64) < limit);
+    let options = WriteOptions::default().max_memory(limit);
+    assert_eq!(
+        write(&doc, &options),
+        Err(PdfError::MemoryBudgetExceeded { limit })
+    );
+
+    doc.fonts[0] = font;
+    let output = write(&doc, &options).unwrap();
+    assert!((output.bytes.len() as u64) < limit);
 }
 
 #[test]

@@ -514,7 +514,7 @@ fn preserves_uncovered_whitespace_in_actual_text() {
 }
 
 #[test]
-fn omits_empty_and_whitespace_only_glyphless_runs() {
+fn omits_empty_whitespace_and_default_ignorable_glyphless_runs() {
     let font = font(LATIN);
     let mut empty = run("", vec![], vec![]);
     empty.level = 1;
@@ -527,14 +527,11 @@ fn omits_empty_and_whitespace_only_glyphless_runs() {
             text: 0..text.len() as u32,
         }],
     );
-    let output = write(
-        &document(
-            font.clone(),
-            vec![Op::GlyphRun(empty), Op::GlyphRun(whitespace)],
-        ),
-        &WriteOptions::default(),
-    )
-    .unwrap();
+    let mut ops = vec![Op::GlyphRun(empty), Op::GlyphRun(whitespace)];
+    for text in ["\u{200b}", "\u{00ad}", "\u{200f}"] {
+        ops.push(Op::GlyphRun(run(text, vec![], vec![])));
+    }
+    let output = write(&document(font.clone(), ops), &WriteOptions::default()).unwrap();
     assert_eq!(
         output,
         write(&document(font, vec![]), &WriteOptions::default()).unwrap()
@@ -542,8 +539,8 @@ fn omits_empty_and_whitespace_only_glyphless_runs() {
 }
 
 #[test]
-fn rejects_glyphless_runs_with_non_whitespace_text() {
-    let doc = document(font(LATIN), vec![Op::GlyphRun(run(" a", vec![], vec![]))]);
+fn rejects_glyphless_runs_with_visible_text() {
+    let doc = document(font(LATIN), vec![Op::GlyphRun(run("x", vec![], vec![]))]);
     assert!(matches!(
         write(&doc, &WriteOptions::default()),
         Err(PdfError::InvalidDocument(_))
