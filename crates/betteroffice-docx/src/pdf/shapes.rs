@@ -397,11 +397,7 @@ fn gradient(value: &Value, bounds: BoxPx, fallback: &str, opacity: f32) -> Resul
             if start == end {
                 return Err(Error::Render("invalid shape gradient".into()));
             }
-            Ok(Paint::Linear(LinearGradient {
-                start,
-                end,
-                stops,
-            }))
+            Ok(Paint::Linear(LinearGradient { start, end, stops }))
         }
         "radial" | "rectangular" | "path" => {
             let center = point(x, y);
