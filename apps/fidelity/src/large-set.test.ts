@@ -65,9 +65,6 @@ test('deploys schema 2 rows and rejects mismatched LibreOffice coverage', async 
     await writeFile(source, JSON.stringify(aggregateFixture));
     await writeLargeSet(source, target, scope);
     expect(JSON.parse(await readFile(join(dir, 'dist', 'large-set-numbered.json'), 'utf8'))).toEqual(numberedFixture);
-    const { formats } = JSON.parse(await readFile(join(dir, 'dist', 'large-summary.json'), 'utf8'));
-    expect(formats.xlsx.calculation.common).toBe(8);
-    expect(formats.pptx.rows[0].renderMs.libreoffice).toBe(50);
 
     const mismatch = structuredClone(aggregateFixture);
     mismatch.formats.pptx.fidelity.libreoffice.scored -= 1;

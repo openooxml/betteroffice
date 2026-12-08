@@ -2089,6 +2089,9 @@ jobs:
     env:
       QUALITY_RENUMBER_RUN: ${{ inputs.renumber_run }}
     steps:
+      - name: Validate the archived run ID
+        run: '[[ "$QUALITY_RENUMBER_RUN" =~ ^[1-9][0-9]{0,19}$ ]]'
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
@@ -2101,7 +2104,6 @@ jobs:
       - name: Fetch the archived private report
         env: *private-read
         run: |
-          [[ "$QUALITY_RENUMBER_RUN" =~ ^[1-9][0-9]{0,19}$ ]]
           export GITHUB_RUN_ID="$QUALITY_RENUMBER_RUN"
           node scripts/office-quality/private-step.mjs fetch-reports -- node scripts/office-quality/private-store.mjs get visual-fidelity "$RUNNER_TEMP/fidelity-report"
 

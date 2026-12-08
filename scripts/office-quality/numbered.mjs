@@ -195,11 +195,11 @@ export function numberedSummary(format, rows, aggregate, maxBytes = MAX_SUMMARY_
 async function sourceRun(environment, report, aggregate) {
   const sourceId = environment.QUALITY_RENUMBER_RUN;
   if (!sourceId) return workflowRun(environment);
-  if (!/^[1-9][0-9]{0,19}$/.test(sourceId) || report.run_kind !== 'private' || aggregate.run_kind !== 'private')
+  if (/^[1-9][0-9]{0,19}$/.exec(sourceId)?.[0] !== sourceId || report.run_kind !== 'private' || aggregate.run_kind !== 'private')
     throw new Error('Invalid archived benchmark run');
-  const { runUrl } = workflowRun({ ...environment, GITHUB_RUN_ID: sourceId });
-  if (aggregate.run_url !== undefined && aggregate.run_url !== runUrl)
-    throw new Error('Archived benchmark run does not match');
+  const { runUrl: expectedUrl } = workflowRun({ ...environment, GITHUB_RUN_ID: sourceId });
+  const runUrl = aggregate.run_url === undefined ? expectedUrl : aggregate.run_url;
+  if (runUrl !== expectedUrl) throw new Error('Archived benchmark run does not match');
   if (aggregate.run_attempt !== undefined) return { runUrl, runAttempt: aggregate.run_attempt };
 
   const section = await readFile(join(dirname(environment.QUALITY_AGGREGATE), 'section.md'), 'utf8');

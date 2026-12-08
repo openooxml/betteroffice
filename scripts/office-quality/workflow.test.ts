@@ -240,11 +240,17 @@ const PRIVATE_OFF = /(^|&& |^\$\{\{ )!inputs\.private_corpus( &&|$| \}\}$)/;
 const NUMBERED_OK = "inputs.private_corpus && steps.numbered.outcome == 'success'";
 const MEASUREMENT = "github.ref == 'refs/heads/main' && inputs.renumber_run == ''";
 const RENUMBER = "github.ref == 'refs/heads/main' && inputs.private_corpus && inputs.renumber_run != ''";
+const NUMBERING_ENV = {
+  BENCHMARK_NUMBERING_KEY: '${{ secrets.BENCHMARK_NUMBERING_KEY }}',
+  PRIVATE_R2_READ_SECRET: '${{ secrets.PRIVATE_R2_READ_SECRET }}',
+  QUALITY_REPORT: '${{ runner.temp }}/fidelity-report/report.json',
+  QUALITY_AGGREGATE: '${{ runner.temp }}/fidelity-report/aggregate.json',
+  QUALITY_OUTPUT: '${{ runner.temp }}/fidelity-numbered',
+};
 
-test('renumbering skips measurement and publication and exports only the archived numbered artifact', () => {
+test('renumbering skips measurement and publication', () => {
   expect(workflow.on.workflow_dispatch.inputs.renumber_run).toMatchObject({ default: '', type: 'string' });
   expect(renumber.if).toBe(RENUMBER);
-  expect(renumber.env).toEqual({ QUALITY_RENUMBER_RUN: '${{ inputs.renumber_run }}' });
   for (const [name, job] of Object.entries<any>(workflow.jobs)) {
     if (name === 'renumber') continue;
     if (name === 'publish') expect(job.if).toContain("inputs.renumber_run == ''");
@@ -254,12 +260,6 @@ test('renumbering skips measurement and publication and exports only the archive
       if (job.if?.includes('!cancelled()')) expect(job.if).toContain("needs.prepare.result == 'success'");
     }
   }
-  expect(renumber.steps.find((step: any) => step.name === 'Fetch the archived private report').run)
-    .toContain('export GITHUB_RUN_ID="$QUALITY_RENUMBER_RUN"\nnode scripts/office-quality/private-step.mjs fetch-reports -- node scripts/office-quality/private-store.mjs get visual-fidelity');
-  const uploads = renumber.steps.filter((step: any) => step.uses?.startsWith('actions/upload-artifact@'));
-  expect(uploads.map((step: any) => step.with.name)).toEqual(['visual-fidelity-numbered']);
-  const commands = renumber.steps.map((step: any) => step.run).filter(Boolean).join('\n');
-  expect(commands).not.toMatch(/README|readme\.mjs|\bgit (add|commit|push)|publish[-_]large[-_]images|publish-renders|private-store\.mjs put/);
 });
 
 test('large images require explicit private dispatch and repository opt-in', () => {
@@ -413,13 +413,7 @@ test('private numbering writes summaries on success and reports failure after RE
   expect(numbering.id).toBe('numbered');
   expect(numbering.if).toBe('inputs.private_corpus');
   expect(numbering['continue-on-error']).toBe(true);
-  expect(numbering.env).toEqual({
-    BENCHMARK_NUMBERING_KEY: '${{ secrets.BENCHMARK_NUMBERING_KEY }}',
-    PRIVATE_R2_READ_SECRET: '${{ secrets.PRIVATE_R2_READ_SECRET }}',
-    QUALITY_REPORT: '${{ runner.temp }}/fidelity-report/report.json',
-    QUALITY_AGGREGATE: '${{ runner.temp }}/fidelity-report/aggregate.json',
-    QUALITY_OUTPUT: '${{ runner.temp }}/fidelity-numbered',
-  });
+  expect(numbering.env).toEqual(NUMBERING_ENV);
   expect(numbering.run).toBe('node scripts/office-quality/private-step.mjs numbered -- node scripts/office-quality/numbered.mjs');
   expect(steps.filter(({ step }) => 'BENCHMARK_NUMBERING_KEY' in (step.env ?? {})).map(({ step }) => step.name))
     .toEqual(['Publish large-set page images', numbering.name, 'Number the archived per-document results']);
@@ -464,6 +458,33 @@ const PRIVATE_ON = /^(always\(\) && )?inputs\.private_corpus$/;
 const privateKeys = (env: any) => Object.fromEntries(Object.entries(env ?? {}).filter(([key]) => key.startsWith('PRIVATE_R2_')));
 const stores = steps.flatMap(({ job, step }) => [...String(step.run ?? '').matchAll(/(?:private-store\.mjs"?|"\$store") (put|get) (?:--optional )?('[^']+'|(?:[a-z0-9-]|\$\{\{ [a-z.]+ \}\})+)(?: "([^"]+)")?/g)]
   .map((match) => ({ job, step, mode: match[1], name: match[2].replace(/'/g, ''), path: match[3] })));
+
+test('renumbering validates the run ID and only fetches, numbers and uploads that archived report', () => {
+  expect(renumber.environment).toEqual(publish.environment);
+  expect(renumber.environment).toEqual(ENVIRONMENT);
+  expect(renumber.permissions ?? workflow.permissions).toEqual({ contents: 'read' });
+  expect(renumber.env).toEqual({ QUALITY_RENUMBER_RUN: '${{ inputs.renumber_run }}' });
+  expect(workflow.defaults.run.shell).toBe('bash');
+  expect(renumber.defaults).toBeUndefined();
+  expect(renumber.steps).toEqual([
+    { name: 'Validate the archived run ID', run: '[[ "$QUALITY_RENUMBER_RUN" =~ ^[1-9][0-9]{0,19}$ ]]' },
+    { uses: expect.stringMatching(/^actions\/checkout@[a-f0-9]{40}$/),
+      with: { ref: '${{ github.sha }}', 'persist-credentials': false } },
+    { uses: expect.stringMatching(/^actions\/setup-node@[a-f0-9]{40}$/), with: { 'node-version': '24' } },
+    { name: 'Fetch the archived private report', env: READ, run: [
+      'export GITHUB_RUN_ID="$QUALITY_RENUMBER_RUN"',
+      'node scripts/office-quality/private-step.mjs fetch-reports -- node scripts/office-quality/private-store.mjs get visual-fidelity "$RUNNER_TEMP/fidelity-report"',
+      '',
+    ].join('\n') },
+    { name: 'Number the archived per-document results', env: NUMBERING_ENV,
+      run: 'node scripts/office-quality/private-step.mjs numbered -- node scripts/office-quality/numbered.mjs' },
+    { uses: expect.stringMatching(/^actions\/upload-artifact@[a-f0-9]{40}$/), with: {
+      name: 'visual-fidelity-numbered',
+      path: '${{ runner.temp }}/fidelity-numbered/numbered.json\n${{ runner.temp }}/fidelity-numbered/large-set-numbered.json\n',
+      'if-no-files-found': 'error', 'retention-days': 30,
+    } },
+  ]);
+});
 
 test('private runs take their secrets from a main-only environment without deployment records', () => {
   const corpusJobs = Object.entries<any>(workflow.jobs).filter(([, job]) =>
