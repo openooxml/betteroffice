@@ -170,7 +170,6 @@ export function createWorkerFramePainter(
     if (!entries) { entries = new Set(); owned.set(clean, entries); }
     const raster: CommandFrameRaster = { canvas: clean, factor, ready: true,
       subscribe: () => () => {},
-      plate() { throw new Error('Text echo requires the main slide painter'); },
     };
     const entry = { raster, ready: Promise.resolve(), references: 0, cancelled: false,
       release() {

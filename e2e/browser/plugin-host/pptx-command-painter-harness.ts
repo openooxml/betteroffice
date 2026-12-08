@@ -23,7 +23,7 @@ window.__pptxCommandPainter = {
       background: { kind: 'solid', color: '#ffffff' }, primitives: [primitive] };
     const canvas = document.createElement('canvas');
     const reference = document.createElement('canvas');
-    const painter = createCommandFramePainter(canvas, { scale });
+    const painter = createCommandFramePainter(canvas, { scale, retainLayers: false });
     try {
       const frame = { displayList: list, frame: {
         slideId: 'slide', slideIndex: 0, slideRevision: 0, coversThroughSeq: 0,

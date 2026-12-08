@@ -11,12 +11,13 @@ const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
 afterAll(() => { if (ownsDom) GlobalRegistrator.unregister(); });
 
-interface Draw { source: HTMLCanvasElement; clip: PeerlessRect; x: number; y: number }
+interface Draw { source: HTMLCanvasElement; clip: PeerlessRect; sourceRect: number[]; destination: number[] }
 interface Surface { pixels: string[]; draws: Draw[]; clears: PeerlessRect[]; sizes: [number, number][] }
 interface State { sx: number; sy: number; tx: number; ty: number; clip: PeerlessRect; fillStyle: string }
 let surfaces: Map<HTMLCanvasElement, Surface>;
 let restorers: (() => void)[];
 let painters: ReturnType<typeof createCommandFramePainter>[];
+let trackPixels: boolean;
 let revision = 0;
 
 function intersection(a: PeerlessRect, b: PeerlessRect): PeerlessRect {
@@ -32,7 +33,7 @@ function surface(canvas: HTMLCanvasElement): Surface {
 }
 
 beforeEach(() => {
-  surfaces = new Map(); restorers = []; painters = [];
+  surfaces = new Map(); restorers = []; painters = []; trackPixels = true;
   const contexts = new Map<HTMLCanvasElement, CanvasRenderingContext2D>();
   const resets = new Map<HTMLCanvasElement, () => void>();
   const getContext = spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
@@ -48,6 +49,7 @@ beforeEach(() => {
     const rect = (x: number, y: number, width: number, height: number): PeerlessRect =>
       ({ x: x * state.sx + state.tx, y: y * state.sy + state.ty, width: width * state.sx, height: height * state.sy });
     const write = (bounds: PeerlessRect, sample: (x: number, y: number) => string | undefined) => {
+      if (!trackPixels) return;
       const clipped = intersection(intersection(bounds, state.clip), { x: 0, y: 0, width: canvas.width, height: canvas.height });
       for (let y = Math.ceil(clipped.y); y < clipped.y + clipped.height; y += 1) {
         for (let x = Math.ceil(clipped.x); x < clipped.x + clipped.width; x += 1) {
@@ -88,8 +90,9 @@ beforeEach(() => {
       drawImage(source: HTMLCanvasElement, ...args: number[]) {
         const [sx, sy, sw, sh, dx, dy, dw, dh] = args.length === 8 ? args
           : [0, 0, source.width, source.height, args[0], args[1], args[2] ?? source.width, args[3] ?? source.height];
-        const bounds = rect(dx, dy, dw, dh); const pixels = [...surface(source).pixels];
-        target.draws.push({ source, clip: { ...state.clip }, x: bounds.x, y: bounds.y });
+        const bounds = rect(dx, dy, dw, dh);
+        const pixels = source === canvas ? [...surface(source).pixels] : surface(source).pixels;
+        target.draws.push({ source, clip: { ...state.clip }, sourceRect: [sx, sy, sw, sh], destination: [dx, dy, dw, dh] });
         write(bounds, (x, y) => pixels[Math.floor(sy + (y - bounds.y) * sh / bounds.height) * source.width +
           Math.floor(sx + (x - bounds.x) * sw / bounds.width)] || undefined);
       },
@@ -114,7 +117,8 @@ beforeEach(() => {
       set(this: HTMLCanvasElement, value: number) {
         set.call(this, value);
         const target = surface(this);
-        target.sizes.push([this.width, this.height]); target.pixels = Array<string>(this.width * this.height).fill('');
+        target.sizes.push([this.width, this.height]);
+        target.pixels = trackPixels ? Array<string>(this.width * this.height).fill('') : [];
         resets.get(this)?.();
       },
     });
@@ -182,6 +186,91 @@ async function expectFull(target: ReturnType<typeof painter>, displayList: Slide
   expect(surface(target.canvas).pixels).toEqual(surface(full.canvas).pixels);
   full.value.dispose();
 }
+
+describe('command frame scratch raster', () => {
+  test.each([4, 150])('composites %i layers with two canvases and the same tile rectangles', async (count) => {
+    const displayList = list();
+    for (let index = 4; index < count; index += 1) displayList.primitives.push(shape(index % 100, 15, index));
+    const images = createCommandFrameImages();
+    const target = painter({ scale: 1.25, images, retainLayers: false });
+    const second = painter({ scale: 1.25, images, retainLayers: false });
+    const retained = painter({ scale: 1.25 });
+    const confirmed = frame(displayList);
+    const allocations = spyOn(document, 'createElement');
+    restorers.push(() => allocations.mockRestore());
+    try {
+      target.value.paintFrame(confirmed, view(confirmed));
+      expect(await target.value.whenPainted()).toBe(true);
+      expect(allocations.mock.calls.filter(([tag]) => tag === 'canvas')).toHaveLength(2);
+      const authoritative = surface(target.canvas).draws[0].source;
+      const draws = surface(authoritative).draws;
+      expect(draws).toHaveLength(count);
+      const scratch = draws[0].source;
+      expect(draws.every(({ source }) => source === scratch)).toBe(true);
+
+      allocations.mockClear();
+      const another = frame({ ...displayList, primitives: [shape()] });
+      const scratchSize = [scratch.width, scratch.height];
+      second.value.paintFrame(another, view(another));
+      expect(await second.value.whenPainted()).toBe(true);
+      expect(allocations.mock.calls.filter(([tag]) => tag === 'canvas')).toHaveLength(1);
+      const secondRaster = surface(second.canvas).draws[0].source;
+      expect(surface(secondRaster).draws[0].source).toBe(scratch);
+      expect([scratch.width, scratch.height]).toEqual(scratchSize);
+
+      retained.value.paintFrame(confirmed, view(confirmed));
+      expect(await retained.value.whenPainted()).toBe(true);
+      const raster = commandFrameRaster(confirmed, 1.25)!;
+      expect(raster.plate).toBeDefined();
+      const rectangles = ({ sourceRect, destination }: Draw) => ({ sourceRect, destination });
+      expect(draws.map(rectangles)).toEqual(surface(raster.canvas).draws.map(rectangles));
+      expect(surface(authoritative).pixels).toEqual(surface(raster.canvas).pixels);
+
+      target.value.dispose(); second.value.dispose();
+      expect(scratch.width).toBeGreaterThan(0);
+      images.dispose();
+      expect([scratch.width, scratch.height]).toEqual([0, 0]);
+    } finally { images.dispose(); }
+  });
+
+  test.each(['layer', 'byte'])('exceeding the %s limit uses full damage and skips plates', async (limit) => {
+    const target = painter();
+    const displayList = list();
+    if (limit === 'layer') {
+      displayList.primitives = Array.from({ length: 401 }, (_, index) => shape(10, 10, index));
+    } else {
+      trackPixels = false;
+      displayList.width = displayList.height = 2048;
+      displayList.primitives = Array.from({ length: 4 }, (_, index) => ({ ...shape(0, 0, index), w: 2048, h: 2048 }));
+    }
+    const boundary = await paint(target, { ...displayList, primitives: displayList.primitives.slice(0, -1) });
+    expect(boundary.raster.plate).toBeDefined();
+    const { raster } = await paint(target, displayList);
+    expect(raster.plate).toBeUndefined();
+    const draws = surface(raster.canvas).draws;
+    expect(draws).toHaveLength(displayList.primitives.length);
+    expect(new Set(draws.map(({ source }) => source)).size).toBe(1);
+    await paint(target, displayList);
+    const next = await paint(target, displayList);
+    expect(next.raster.canvas).toBe(raster.canvas);
+    expect(next.raster.damage).toEqual({ x: 0, y: 0, width: displayList.width, height: displayList.height });
+  });
+
+  test('local echo repaints the confirmed frame when a plate is unavailable', async () => {
+    const target = painter(); const displayList = list(); const text = box();
+    displayList.primitives = [text, ...Array.from({ length: 398 }, (_, index) => shape(110, 80, index + 2))];
+    const { confirmed, raster } = await paint(target, displayList);
+    const line = text.lines[0];
+    const bounds = { x: line.x, y: line.y, width: line.width, height: line.height };
+    target.canvas.getContext('2d')!.clearRect(0, 0, 160, 120);
+    const echo = createLocalEchoPainter(target.canvas, { dpr: 1 });
+    try {
+      echo.paintEcho({ ...view(confirmed), activeLine: { box: text, line, transforms: [text], text: 'a' },
+        echo: { text: 'b', sequences: [1], bounds, caretPosition: 2, insertionOffset: 1, insertionStyle: line.runs[0] } });
+      expect(surface(target.canvas).pixels).toEqual(surface(raster.canvas).pixels);
+    } finally { echo.dispose(); }
+  });
+});
 
 describe('command frame incremental raster', () => {
   test('typing alternates two full-slide canvases and draws only the changed line', async () => {

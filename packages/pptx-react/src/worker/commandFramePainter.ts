@@ -17,11 +17,13 @@ export function createCommandFrameImages(options: { maxDimension?: number; reuse
     images: () => browserFrameImages({ maxDimension: options.maxDimension }), frameAssetIds, reuse: options.reuse });
 }
 export type CommandFrameImages = ReturnType<typeof createCommandFrameImages>;
+const scratchRasters = new WeakMap<CommandFrameImages, typeof rasters>();
 
 export interface CommandFramePainterOptions {
   scale?: number;
   dpr?: number;
   images?: CommandFrameImages;
+  retainLayers?: boolean;
   current?(frame?: PeerlessConfirmedFrame): boolean;
   beforeCommit?(current: () => boolean): Promise<void>;
   compose?(raster: CommandFrameRaster, frame: PeerlessConfirmedFrame, view: PeerlessViewSnapshot): {
@@ -45,6 +47,12 @@ export function createCommandFramePainter(
   const scale = options.scale ?? 1;
   const dpr = options.dpr ?? canvas.ownerDocument.defaultView?.devicePixelRatio ?? 1;
   const images = options.images ?? createCommandFrameImages();
+  const retainLayers = options.retainLayers ?? true;
+  let rasterCache = rasters;
+  if (!retainLayers) {
+    rasterCache = scratchRasters.get(images) ?? new WeakMap();
+    scratchRasters.set(images, rasterCache);
+  }
   let disposed = false;
   let paintId = 0;
   let displayed: CommandFrameLease | undefined;
@@ -118,21 +126,21 @@ export function createCommandFramePainter(
       const nextMedia = images.pin(frame, suppliedMedia);
       activeMedia?.release();
       activeMedia = nextMedia;
-      let byFactor = rasters.get(frame);
-      if (!byFactor) { byFactor = new Map(); rasters.set(frame, byFactor); }
+      let byFactor = rasterCache.get(frame);
+      if (!byFactor) { byFactor = new Map(); rasterCache.set(frame, byFactor); }
       const factor = scale * dpr;
       let entry = byFactor.get(factor);
       if (!entry) {
         const heldMedia = nextMedia.retain();
-        const jobs = [heldMedia.ready];
+        const jobs: Promise<void>[] = [];
         try {
           const { byKey, pool } = slideRasterCache<HTMLCanvasElement>(images);
           entry = buildRaster(() => canvas.ownerDocument.createElement('canvas'), frame.displayList, dpr, scale, heldMedia, byKey,
             pool, jobs, () => {
             if (byFactor!.get(factor) !== entry) return;
             byFactor!.delete(factor);
-            if (!byFactor!.size) rasters.delete(frame);
-          }, { sizeCanvasForSlide, paintSlide: (context, list: SlideDisplayList, ratio, zoom, paint) =>
+            if (!byFactor!.size) rasterCache.delete(frame);
+          }, { retainLayers, sizeCanvasForSlide, paintSlide: (context, list: SlideDisplayList, ratio, zoom, paint) =>
             paintSlide(context, list, ratio, zoom, { ...paint, fontCoverage: options.fontCoverage }) });
           byFactor.set(factor, entry);
         } catch (error) {
@@ -159,7 +167,7 @@ export function createCommandFramePainter(
       } };
       pending = job;
       void candidate.ready.then(async () => {
-        if (!valid() || finished) { job.cancel(); return; }
+        if (!valid() || finished || !candidate.raster.ready) { job.cancel(); return; }
         if (options.beforeCommit) await options.beforeCommit(valid);
         if (!valid() || finished) { job.cancel(); return; }
         const composed = options.compose?.(candidate.raster, frame, view);

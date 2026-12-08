@@ -207,11 +207,10 @@ export function createPptxWorkerRenderer(
         if (!valid()) return;
       }
       const lease = images.pin({ displayList: frame.displayList, frame: { media } });
-      const jobs = [lease.ready];
       const cache = slideRasterCache<OffscreenCanvas>(images);
       try {
         entry = buildRaster((w, h) => new OffscreenCanvas(w, h), frame.displayList, viewport.dpr, viewport.scale,
-          lease, cache.byKey, cache.pool, jobs, () => {}, { sizeCanvasForSlide, paintSlide: fontCoverage
+          lease, cache.byKey, cache.pool, [], () => {}, { retainLayers: true, sizeCanvasForSlide, paintSlide: fontCoverage
             ? (ctx, list: SlideDisplayList, dpr, scale, options) => paintSlide(ctx, list, dpr, scale, { ...options, fontCoverage }) : paintSlide });
       } catch (error) { lease.release(); throw error; }
       held?.release(); held = entry;
