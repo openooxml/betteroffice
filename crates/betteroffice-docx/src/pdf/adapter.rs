@@ -22,6 +22,8 @@ pub(super) struct AgreementRun {
     pub right: f32,
     pub text: String,
     pub ink: Option<[i64; 5]>,
+    pub cell: Option<Box<TableCellRef>>,
+    pub list_marker: bool,
     pub note_ref: bool,
 }
 
@@ -859,6 +861,8 @@ impl<'a, 'r> Painter<'a, 'r> {
             right: frame.x + frame.w,
             text: text.unwrap_or_default().to_owned(),
             ink,
+            cell: attrs.cell.clone(),
+            list_marker: attrs.list_marker == Some(true),
             note_ref: attrs.note_ref.is_some(),
         });
     }
