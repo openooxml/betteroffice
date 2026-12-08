@@ -32,6 +32,15 @@ export default defineConfig({
       enforce: 'pre',
       transform(source, id) {
         const file = id.split('?')[0];
+        if (file.endsWith('/xlsx-react/src/worker/XlsxPeerlessWorkerEditor.tsx')) {
+          const paint = 'paintDisplayList(context, list, request.dpr * request.zoom, undefined, { resolveImage })';
+          const callback = `(list) => ${paint}`;
+          if (!source.includes(callback)) this.error('Update the XLSX worker frame capture for publish()');
+          return source.replace(callback, `(list) => {
+            ${paint};
+            globalThis.__captureXlsxFrame?.(canvas, source.painted, list, context, resolveImage);
+          }`);
+        }
         if (file.endsWith('/pptx/src/wasm/loader.ts')) {
           const construction = 'renderer = construct(() => new PptxRenderer());';
           if (!source.includes(construction)) this.error('Update the main-thread presentation engine capture');
