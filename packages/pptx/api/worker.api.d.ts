@@ -624,6 +624,8 @@ export declare function slideBackingStore(list: Pick<SlideDisplayList, 'width' |
 };
 export declare function sizeCanvasForSlide(canvas: SlideCanvasLike, list: Pick<SlideDisplayList, 'width' | 'height'>, dpr: number, scale?: number): void;
 export declare function paintSlide(ctx: CanvasRenderingContext2D, list: SlideDisplayList, dpr?: number, scale?: number, options?: PaintSlideOptions): Promise<void>;
+/** @internal */
+export declare function clampCrop(value: number | undefined): number;
 /** `getImageData` hands back straight alpha, which is what these are defined on. */
 export declare function applyImageEffects(data: Uint8ClampedArray, effects: ImageEffect[]): void;
 
