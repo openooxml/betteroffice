@@ -133,10 +133,24 @@ impl Painter<'_, '_> {
                     .unwrap_or(u8::from(run.rtl == Some(true))),
             ),
         };
-        self.emit_text(segments, &run.text, baseline, level, reading_index, opacity)?;
-        Ok(Some(
-            transformed_bounds(frame, transform_value)?.intersect(visible),
-        ))
+        let painted = segments.iter().any(|segment| !segment.glyphs.is_empty());
+        let frame = transformed_bounds(frame, transform_value)?.intersect(visible);
+        self.emit_text(
+            segments,
+            &run.text,
+            baseline,
+            level,
+            leader.is_some(),
+            reading_index,
+            opacity,
+        )?;
+        self.record_agreement(
+            reading_index,
+            leader.is_none().then_some(run.text.as_str()),
+            frame,
+            painted,
+        );
+        Ok(Some(frame))
     }
 
     pub(super) fn glyph_run(
@@ -183,18 +197,19 @@ impl Painter<'_, '_> {
             .attrs
             .bidi_level
             .unwrap_or(u8::from(run.rtl == Some(true)));
-        if !run.text.is_empty()
-            && segments[0]
-                .glyphs
-                .iter()
-                .any(|glyph| glyph.source.is_none())
-        {
-            self.warn_unmapped_text();
-        }
-        self.emit_text(segments, &run.text, baseline, level, reading_index, opacity)?;
-        Ok(Some(
-            transformed_bounds(frame, transform_value)?.intersect(visible),
-        ))
+        let painted = segments.iter().any(|segment| !segment.glyphs.is_empty());
+        let frame = transformed_bounds(frame, transform_value)?.intersect(visible);
+        self.emit_text(
+            segments,
+            &run.text,
+            baseline,
+            level,
+            false,
+            reading_index,
+            opacity,
+        )?;
+        self.record_agreement(reading_index, Some(run.text.as_str()), frame, painted);
+        Ok(Some(frame))
     }
 
     fn text_clip(&mut self, slot: Option<&ClipRect>, visible: BoxPx) -> Result<BoxPx> {
@@ -252,6 +267,7 @@ impl Painter<'_, '_> {
         text: &str,
         baseline: f32,
         level: u8,
+        is_leader: bool,
         reading_index: usize,
         opacity: f32,
     ) -> Result<()> {
@@ -260,12 +276,9 @@ impl Painter<'_, '_> {
                 continue;
             };
             let origin = point(first.x, baseline);
-            let mut range = match source_span(&segment, text) {
+            let range = match source_span(&segment, text) {
                 Ok(range) => range,
-                Err(()) => {
-                    self.warn_unmapped_text();
-                    None
-                }
+                Err(()) => None,
             };
             let scale = self
                 .fonts
@@ -305,16 +318,53 @@ impl Painter<'_, '_> {
                     advance: finite(glyph.advance * PT / scale)?,
                 });
             }
-            let mut text_ranges: Vec<_> = clusters.iter().map(|cluster| &cluster.text).collect();
-            text_ranges.sort_unstable_by_key(|range| range.start);
-            if text_ranges
-                .windows(2)
-                .any(|pair| pair[0].end > pair[1].start)
-            {
-                self.warn_unmapped_text();
-                range = None;
-                clusters.clear();
-            }
+            let glyph_count = glyphs.len() as u32;
+            let (clusters, run_text, source_start) = match range {
+                Some(span) => {
+                    let mut text_ranges: Vec<_> =
+                        clusters.iter().map(|cluster| &cluster.text).collect();
+                    text_ranges.sort_unstable_by_key(|range| range.start);
+                    let overlaps = text_ranges
+                        .windows(2)
+                        .any(|pair| pair[0].end > pair[1].start);
+                    let mut end = 0;
+                    let mut covered = !clusters.is_empty();
+                    for cluster in &clusters {
+                        if cluster.glyphs.start != end {
+                            covered = false;
+                            break;
+                        }
+                        end = cluster.glyphs.end;
+                    }
+                    covered = covered && end == glyph_count;
+                    if overlaps || !covered {
+                        let len = u32::try_from(span.end - span.start).map_err(|_| {
+                            Error::ResourceLimit("PDF glyph source is too long".into())
+                        })?;
+                        (
+                            vec![Cluster {
+                                glyphs: 0..glyph_count,
+                                text: 0..len,
+                            }],
+                            text[span.clone()].to_owned(),
+                            span.start,
+                        )
+                    } else {
+                        (clusters, text[span.clone()].to_owned(), span.start)
+                    }
+                }
+                None => {
+                    self.note_unmapped_text(is_leader);
+                    (
+                        vec![Cluster {
+                            glyphs: 0..glyph_count,
+                            text: 0..0,
+                        }],
+                        String::new(),
+                        usize::MAX,
+                    )
+                }
+            };
             let mut color = rgba(&segment.fill, if segment.bold { 1.0 } else { opacity })?;
             let mut group_alpha = 1.0;
             let mode = if segment.bold {
@@ -326,14 +376,13 @@ impl Painter<'_, '_> {
             } else {
                 TextMode::Fill
             };
-            let source_start = range.as_ref().map_or(usize::MAX, |range| range.start);
             let run = Op::GlyphRun(GlyphRun {
                 font,
                 size: finite(segment.size * PT)?,
                 origin,
                 glyphs,
                 clusters,
-                text: range.map_or_else(String::new, |range| text[range].to_owned()),
+                text: run_text,
                 level,
                 paint: Paint::Solid(color),
                 mode,

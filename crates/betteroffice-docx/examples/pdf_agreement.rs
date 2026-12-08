@@ -1,0 +1,123 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use betteroffice_docx::{Document, PdfOptions};
+use serde_json::json;
+
+fn open(bytes: &[u8]) -> betteroffice_docx::Result<Document> {
+    #[cfg(feature = "fonts")]
+    {
+        Document::open_with_options(
+            bytes,
+            &betteroffice_docx::OpenOptions {
+                font_source: betteroffice_docx::fonts::FontSource::Backstop,
+                ..Default::default()
+            },
+        )
+    }
+    #[cfg(not(feature = "fonts"))]
+    {
+        Document::open(bytes)
+    }
+}
+
+fn collect(path: &Path, files: &mut Vec<PathBuf>) {
+    if path.is_file() {
+        if path
+            .extension()
+            .is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("docx"))
+        {
+            files.push(path.to_path_buf());
+        }
+        return;
+    }
+    let entries = match fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) => {
+            eprintln!("{}: {error}", path.display());
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        collect(&entry.path(), files);
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
+    let Some((output, inputs)) = args.split_first() else {
+        eprintln!("usage: pdf_agreement OUTPUT_DIRECTORY INPUT_DIRECTORY...");
+        return ExitCode::from(2);
+    };
+    if inputs.is_empty() {
+        eprintln!("usage: pdf_agreement OUTPUT_DIRECTORY INPUT_DIRECTORY...");
+        return ExitCode::from(2);
+    }
+    if let Err(error) = fs::create_dir_all(output) {
+        eprintln!("{}: {error}", output.display());
+        return ExitCode::FAILURE;
+    }
+    let mut files = Vec::new();
+    for input in inputs {
+        collect(input, &mut files);
+    }
+    files.sort();
+    let mut failed = false;
+    let (mut total_pages, mut total_runs, mut total_pages_unmapped) = (0usize, 0usize, 0usize);
+    for path in &files {
+        let name = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                eprintln!("{name}: read failed: {error}");
+                continue;
+            }
+        };
+        let document = match open(&bytes) {
+            Ok(document) => document,
+            Err(error) => {
+                eprintln!("{name}: open failed: {error}");
+                continue;
+            }
+        };
+        let (pdf, agreement, runs, unmapped_pages) =
+            match document.pdf_agreement_data(&PdfOptions::default()) {
+                Ok(data) => data,
+                Err(error) => {
+                    eprintln!("{name}: export failed: {error}");
+                    failed = true;
+                    continue;
+                }
+            };
+        let pages = agreement.len();
+        let fixture = json!({
+            "pages": vec![Vec::<i64>::new(); pages],
+            "text": agreement.iter().map(|(text, _)| text.clone()).collect::<Vec<_>>(),
+            "ink": agreement.iter().map(|(_, ink)| ink.clone()).collect::<Vec<_>>(),
+        });
+        if let Err(error) = fs::write(output.join(format!("{name}.pdf")), &pdf)
+            .and_then(|()| fs::write(output.join(format!("{name}.json")), format!("{fixture}\n")))
+        {
+            eprintln!("{name}: write failed: {error}");
+            failed = true;
+            continue;
+        }
+        println!("{name} pages={pages} unmapped_runs={runs} unmapped_pages={unmapped_pages}");
+        total_pages += pages;
+        total_runs += runs;
+        total_pages_unmapped += unmapped_pages;
+    }
+    println!(
+        "total pages={total_pages} unmapped_runs={total_runs} unmapped_pages={total_pages_unmapped}"
+    );
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}

@@ -9,10 +9,17 @@ use ooxml_pdf::{Artifact, ArtifactKind, LinkTarget, Metadata, Op, Page};
 use ooxml_text::{FontId, FontStore};
 
 use super::budget::MAX_IMAGE_CACHE_BYTES;
-use super::geometry::{BoxPx, clip, fill, line, number, optional, paint, stroke};
+use super::geometry::{BoxPx, PT, clip, fill, line, number, optional, paint, stroke};
 use super::pictures::{PagePictures, Picture, PictureKey};
 use super::{PdfWarning, PdfWarningKind};
 use crate::{Error, Result};
+
+pub(super) struct AgreementRun {
+    pub page: u32,
+    pub reading: usize,
+    pub text: String,
+    pub ink: Option<[i64; 5]>,
+}
 
 pub(super) struct Resources<'a> {
     pub document: ooxml_pdf::Document,
@@ -21,6 +28,9 @@ pub(super) struct Resources<'a> {
     pub pictures: HashMap<PictureKey, Picture>,
     pub image_bytes_left: u64,
     pub registered_images: Option<&'a HashMap<String, Vec<u8>>>,
+    pub agreement: Vec<AgreementRun>,
+    pub unmapped_runs: usize,
+    pub unmapped_pages: HashSet<u32>,
 }
 
 impl<'a> Resources<'a> {
@@ -43,6 +53,9 @@ impl<'a> Resources<'a> {
             pictures: HashMap::new(),
             image_bytes_left: MAX_IMAGE_CACHE_BYTES,
             registered_images,
+            agreement: Vec::new(),
+            unmapped_runs: 0,
+            unmapped_pages: HashSet::new(),
         }
     }
 }
@@ -256,6 +269,45 @@ impl<'a, 'r> Painter<'a, 'r> {
             self.warned_unmapped_text = true;
             self.warn(PdfWarningKind::TextUnmapped);
         }
+    }
+
+    pub(super) fn note_unmapped_text(&mut self, is_leader: bool) {
+        if is_leader {
+            return;
+        }
+        self.resources.unmapped_runs += 1;
+        self.resources.unmapped_pages.insert(self.page);
+        self.warn_unmapped_text();
+    }
+
+    pub(super) fn record_agreement(
+        &mut self,
+        reading: usize,
+        text: Option<&str>,
+        frame: BoxPx,
+        inked: bool,
+    ) {
+        let ink = inked.then(|| {
+            let x0 = (frame.x * PT).floor().max(0.0) as i64;
+            let y0 = (frame.y * PT).floor().max(0.0) as i64;
+            let x1 = ((frame.x + frame.w) * PT)
+                .ceil()
+                .min((self.bounds.w * PT).floor()) as i64;
+            let y1 = ((frame.y + frame.h) * PT)
+                .ceil()
+                .min((self.bounds.h * PT).floor()) as i64;
+            (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1, 1])
+        });
+        let ink = ink.flatten();
+        if text.is_none() && ink.is_none() {
+            return;
+        }
+        self.resources.agreement.push(AgreementRun {
+            page: self.page,
+            reading,
+            text: text.unwrap_or_default().to_owned(),
+            ink,
+        });
     }
 
     fn primitive(

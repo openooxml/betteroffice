@@ -21,11 +21,28 @@ use adapter::Resources;
 pub use options::{PdfExport, PdfOptions, PdfWarning, PdfWarningKind};
 
 impl Document {
+    #[doc(hidden)]
+    pub fn pdf_agreement_data(
+        &self,
+        options: &PdfOptions,
+    ) -> Result<(Vec<u8>, Vec<(String, Vec<[i64; 5]>)>, usize, usize)> {
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            self.with_pdf_display_list(options, |list, aliases, report| {
+                let (document, _, agreement, unmapped_runs, unmapped_pages) =
+                    self.pdf_model(list, options, aliases, report)?;
+                let output =
+                    ooxml_pdf::write(&document, &options.write_options()).map_err(pdf_error)?;
+                Ok((output.bytes, agreement, unmapped_runs, unmapped_pages))
+            })
+        })
+    }
+
     /// Exports pages using the document's native layout and font registry.
     pub fn export_pdf(&self, options: &PdfOptions) -> Result<PdfExport> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             self.with_pdf_display_list(options, |list, aliases, report| {
-                let (document, mut warnings) = self.pdf_model(list, options, aliases, report)?;
+                let (document, mut warnings, ..) =
+                    self.pdf_model(list, options, aliases, report)?;
                 let output =
                     ooxml_pdf::write(&document, &options.write_options()).map_err(pdf_error)?;
                 let pages: Vec<_> = (0..list.pages.len())
@@ -76,7 +93,13 @@ impl Document {
         options: &PdfOptions,
         aliases: BackstopFonts,
         report: Vec<FontSubstitution>,
-    ) -> Result<(ooxml_pdf::Document, Vec<PdfWarning>)> {
+    ) -> Result<(
+        ooxml_pdf::Document,
+        Vec<PdfWarning>,
+        Vec<(String, Vec<[i64; 5]>)>,
+        usize,
+        usize,
+    )> {
         options.validate(list.pages.len())?;
         #[cfg(feature = "raster")]
         let registered_images = Some(&self.images.entries);
@@ -125,7 +148,31 @@ impl Document {
                 adapter::paint_page(page, index as u32, &fonts.store, &chains, &mut resources)?;
             resources.document.pages.push(painted);
         }
-        Ok((resources.document, resources.warnings))
+        let mut agreement = Vec::new();
+        for (index, _) in list
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| options.selects(*index))
+        {
+            let mut entries: Vec<_> = resources
+                .agreement
+                .iter()
+                .filter(|entry| entry.page == index as u32)
+                .collect();
+            entries.sort_by_key(|entry| entry.reading);
+            let text = entries.iter().map(|entry| entry.text.as_str()).collect();
+            let ink = entries.iter().filter_map(|entry| entry.ink).collect();
+            agreement.push((text, ink));
+        }
+        let unmapped_pages = resources.unmapped_pages.len();
+        Ok((
+            resources.document,
+            resources.warnings,
+            agreement,
+            resources.unmapped_runs,
+            unmapped_pages,
+        ))
     }
 
     fn default_pdf_language(&self) -> Option<&str> {

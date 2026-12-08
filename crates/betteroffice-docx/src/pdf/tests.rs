@@ -79,7 +79,7 @@ fn model(document: &Document, options: &PdfOptions) -> ooxml_pdf::Document {
         .with_pdf_display_list(options, |list, aliases, report| {
             document
                 .pdf_model(list, options, aliases, report)
-                .map(|(model, _)| model)
+                .map(|(model, ..)| model)
         })
         .unwrap()
 }
@@ -637,7 +637,7 @@ fn reading_order_follows_the_story_with_watermark_after_body() {
 
 #[cfg(feature = "raster")]
 #[test]
-fn overlapping_glyph_clusters_drop_text_and_warn_once_per_page() {
+fn overlapping_glyph_clusters_use_one_full_span_cluster() {
     let mut primitive = glyph("ab", 0);
     primitive["glyphs"].as_array_mut().unwrap().extend([
         json!({"id": 2, "x": 4, "y": 10, "cluster": 1, "advance": 3}),
@@ -657,20 +657,22 @@ fn overlapping_glyph_clusters_drop_text_and_warn_once_per_page() {
         let placed: Vec<_> = runs(&output.ops).collect();
         assert_eq!(placed.len(), 2);
         for run in placed {
-            assert!(run.text.is_empty() && run.clusters.is_empty());
+            assert_eq!(run.text, "ab");
+            assert_eq!(
+                run.clusters,
+                [ooxml_pdf::Cluster {
+                    glyphs: 0..3,
+                    text: 0..2,
+                }]
+            );
             assert_eq!(
                 run.glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
                 [1, 2, 3]
             );
         }
     }
-    assert_eq!(
-        resources.warnings,
-        [0, 1].map(|page| super::PdfWarning {
-            page: Some(page),
-            kind: super::PdfWarningKind::TextUnmapped,
-        })
-    );
+    assert!(resources.warnings.is_empty());
+    assert_eq!(resources.unmapped_runs, 0);
 }
 
 #[cfg(feature = "raster")]
@@ -697,7 +699,14 @@ fn rtl_glyph_clusters_follow_drawing_order() {
     let output = paint_display(&display_page(vec![malformed, valid]), &mut resources).unwrap();
     let placed: Vec<_> = runs(&output.ops).collect();
     assert_eq!(placed[0].level, 2);
-    assert!(placed[0].text.is_empty() && placed[0].clusters.is_empty());
+    assert!(placed[0].text.is_empty());
+    assert_eq!(
+        placed[0].clusters,
+        [ooxml_pdf::Cluster {
+            glyphs: 0..3,
+            text: 0..0,
+        }]
+    );
     assert_eq!(placed[0].glyphs.len(), 3);
     assert_eq!(
         resources.warnings,
@@ -706,6 +715,7 @@ fn rtl_glyph_clusters_follow_drawing_order() {
             kind: super::PdfWarningKind::TextUnmapped,
         }]
     );
+    assert_eq!(resources.unmapped_runs, 1);
     assert_eq!(placed[1].text, "éx");
     assert_eq!(placed[1].level, 1);
     assert_eq!(
@@ -889,14 +899,125 @@ fn glyph_budget_is_cumulative_and_resets_per_page() {
 
 #[cfg(feature = "raster")]
 #[test]
-fn leader_stamps_without_source_have_no_clusters() {
+fn leader_stamps_without_source_have_one_empty_cluster() {
     let mut leader = text_run("\t", BASE_LATIN);
     leader["leaderGlyphs"] = json!({"glyph": ".", "count": 1, "advance": 4});
     let mut resources = Resources::new(None, None, None);
     let output = paint_display(&display_page(vec![leader]), &mut resources).unwrap();
     let run = runs(&output.ops).next().unwrap();
     assert!(!run.glyphs.is_empty());
-    assert!(run.text.is_empty() && run.clusters.is_empty());
+    assert!(run.text.is_empty());
+    assert_eq!(
+        run.clusters,
+        [ooxml_pdf::Cluster {
+            glyphs: 0..run.glyphs.len() as u32,
+            text: 0..0,
+        }]
+    );
+    assert!(resources.warnings.is_empty());
+    assert_eq!(resources.unmapped_runs, 0);
+}
+
+#[cfg(feature = "raster")]
+fn written_page(page: &crate::DisplayPage) -> (ooxml_pdf::Page, usize) {
+    let mut resources = Resources::new(None, None, None);
+    let painted = paint_display(page, &mut resources).unwrap();
+    let unmapped = resources.unmapped_runs;
+    let mut document = std::mem::take(&mut resources.document);
+    document.pages = vec![painted.clone()];
+    let output = ooxml_pdf::write(&document, &PdfOptions::default().write_options()).unwrap();
+    assert!(output.bytes.starts_with(b"%PDF-"));
+    (painted, unmapped)
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn writer_accepts_a_leader_line() {
+    let mut leader = text_run("\t", BASE_LATIN);
+    leader["leaderGlyphs"] = json!({"glyph": ".", "count": 3, "advance": 4});
+    let (page, unmapped) = written_page(&display_page(vec![leader]));
+    let run = runs(&page.ops).next().unwrap();
+    assert_eq!(run.clusters[0].glyphs, 0..run.glyphs.len() as u32);
+    assert_eq!(run.clusters[0].text, 0..0);
+    assert_eq!(unmapped, 0);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn writer_accepts_a_run_with_a_glyph_lacking_source() {
+    let mut primitive = glyph("a", 0);
+    primitive["glyphs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": 2, "x": 4, "y": 10, "cluster": 99, "advance": 3}));
+    let (page, unmapped) = written_page(&display_page(vec![primitive]));
+    let run = runs(&page.ops).next().unwrap();
+    assert!(run.text.is_empty());
+    assert_eq!(run.clusters.len(), 1);
+    assert_eq!(run.clusters[0].glyphs, 0..run.glyphs.len() as u32);
+    assert_eq!(run.clusters[0].text, 0..0);
+    assert_eq!(unmapped, 1);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn writer_accepts_overlapping_clusters() {
+    let mut primitive = glyph("ab", 0);
+    primitive["glyphs"].as_array_mut().unwrap().extend([
+        json!({"id": 2, "x": 4, "y": 10, "cluster": 1, "advance": 3}),
+        json!({"id": 3, "x": 7, "y": 10, "cluster": 0, "advance": 3}),
+    ]);
+    let (page, unmapped) = written_page(&display_page(vec![primitive]));
+    let run = runs(&page.ops).next().unwrap();
+    assert_eq!(run.text, "ab");
+    assert_eq!(run.clusters[0].glyphs, 0..3);
+    assert_eq!(unmapped, 0);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn writer_accepts_an_rtl_run() {
+    let mut valid = glyph("éx", 2);
+    valid["bidiLevel"] = json!(1);
+    valid["rtl"] = json!(true);
+    valid["glyphs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": 2, "x": 4, "y": 10, "cluster": 0, "advance": 3}));
+    let (page, _) = written_page(&display_page(vec![valid]));
+    let run = runs(&page.ops).next().unwrap();
+    assert_eq!(run.text, "éx");
+    assert_eq!(run.level, 1);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn writer_accepts_an_empty_segment() {
+    let empty = json!({
+        "kind": "glyphRun", "fontId": ooxml_text::FontId::base_latin(false, false).to_u32(),
+        "size": 12, "color": "#000000", "text": "a", "glyphs": [],
+    });
+    let (page, _) = written_page(&display_page(vec![empty, glyph("a", 0)]));
+    assert_eq!(runs(&page.ops).count(), 1);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn tracked_fixture_document_exports_pdf() {
+    let bytes = include_bytes!("../../../ooxml-opc/tests/fixtures/betteroffice-demo.docx");
+    #[cfg(feature = "fonts")]
+    let document = Document::open_with_options(
+        bytes,
+        &crate::OpenOptions {
+            font_source: crate::fonts::FontSource::Backstop,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    #[cfg(not(feature = "fonts"))]
+    let document = Document::open(bytes).unwrap();
+    let export = document.export_pdf(&PdfOptions::default()).unwrap();
+    assert!(export.bytes.starts_with(b"%PDF-"));
 }
 
 #[cfg(feature = "raster")]
@@ -1007,7 +1128,7 @@ fn display_only_font_substitutions_match_the_raster_report() {
     let document = document(false, false);
     let raster = document.render_display_list_png(&list, 0).unwrap();
     assert!(!raster.substitutions.is_empty());
-    let (_, warnings) = document
+    let (_, warnings, ..) = document
         .pdf_model(
             &list,
             &PdfOptions::default(),

@@ -41,3 +41,8 @@ sha2 = "0.10"
 [dev-dependencies]
 ooxml-fidelity = { package = "betteroffice-ooxml-fidelity", path = "../ooxml-fidelity" }
 png = "0.18"
+
+[[example]]
+name = "pdf_agreement"
+path = "examples/pdf_agreement.rs"
+required-features = ["pdf"]
