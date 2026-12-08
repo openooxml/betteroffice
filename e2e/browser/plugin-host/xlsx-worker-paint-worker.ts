@@ -30,7 +30,8 @@ scope.addEventListener('message', async ({ data }) => {
       return withFontDeadline(new FontFace(family, source, descriptors).load(), `worker font loading ${family} (${kind})`);
     }));
     for (const face of faces) scope.fonts.add(face);
-    await withFontDeadline(scope.fonts.ready, 'worker font set readiness');
+    const unloaded = faces.find((face) => face.status !== 'loaded');
+    if (unloaded) throw new Error(`worker font ${unloaded.family} is ${unloaded.status}`);
     const { width, height, data: rgba } = replayXlsxFrame(data);
     scope.postMessage({ pixels: { width, height, data: rgba } },
       { transfer: [rgba.buffer as ArrayBuffer] });
