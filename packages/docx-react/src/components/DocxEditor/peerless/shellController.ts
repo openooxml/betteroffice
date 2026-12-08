@@ -16,7 +16,7 @@ import type { DocxCommandSelection, DocxDocumentRead, DocxDocumentReadValues } f
 import { createDocxCommandController, DocxCommandAdmissionError, type DocxCommandBinding } from '../../../commands/createDocxCommandStore';
 import type { DocxCommandEnvironment } from '../../../commands/evaluate';
 import type { DocxCommandArgs, DocxCommandId, DocxCommandResult, DocxImageTransform } from '../../../commands/types';
-import type { DocxCommentInsertion, DocxDocumentChange, DocxEditorProps, DocxEditorRef } from '../../DocxEditor';
+import type { DocxCommentInsertion, DocxDocumentChange, DocxEditorProps, DocxEditorRef, DocxEditorSaveInfo } from '../../DocxEditor';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import type { PeerlessViewSnapshot } from './viewStore';
 import { sameShellView } from './shellSnapshot';
@@ -78,7 +78,7 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   readAt?: ResidentEngineWorkerClient['documentReadAt'];
   layoutRequest?(): string | null;
   search?: DocxHostSearch;
-  save?(): Promise<ArrayBuffer>;
+  save?(onSaveReport: (info: DocxEditorSaveInfo | undefined) => void): Promise<ArrayBuffer>;
   loadBuffer?(buffer: DocxInput): Promise<void>;
   loadDocument?(document: NonNullable<DocxEditorProps['document']>): Promise<void>;
   print?(preview?: boolean): Promise<void>;
@@ -987,8 +987,17 @@ export function createPeerlessShellController(initial: Options) {
     findParagraphs: (query, config) => read({ kind: 'findParagraphs', query, ...config }),
     listContentControls: (config) => read({ kind: 'listContentControls', options: config ?? {} }),
     findContentControls: (query, config) => read({ kind: 'findContentControls', query, options: config ?? {} }),
-    save: async () => { const current = await flushComments(); const result = await options.save?.();
-      if (current !== binding) throw new Error('Document was replaced'); if (result) options.onSave?.(result); return result ?? null; },
+    save: async () => {
+      const current = await flushComments();
+      let info: DocxEditorSaveInfo | undefined;
+      const result = await options.save?.(report => { info = report; });
+      if (current !== binding) throw new Error('Document was replaced');
+      if (result) options.onSave?.(result, {
+        keptUnchanged: info?.keptUnchanged,
+        structureDropped: info?.structureDropped,
+      });
+      return result ?? null;
+    },
     loadDocumentBuffer: (buffer) => options.loadBuffer?.(buffer) ?? Promise.reject(new Error('Worker loading is unavailable')),
     loadDocument: (document) => { void options.loadDocument?.(document).catch(() => {}); },
     print: () => { void options.print?.().catch(() => {}); },
