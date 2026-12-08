@@ -9419,6 +9419,25 @@ it('peerless keys a saved zoom to the sheet, not its place, when the sheets are 
   await waitFor(() => expect(host.commands().getState('zoom').value).toBe(1.5));
 });
 
+for (const [initialZoom, expected] of [[undefined, 1], [2, 2]] as const) {
+  it(`peerless opens a replacement file without a saved zoom at ${expected} after one saved at 70% when the host sets ${initialZoom}`, async () => {
+    const host = peerlessHarness();
+    let zoomScale: number | undefined = 70;
+    host.sheetView.mockImplementation(async (sheet: number) => ({
+      sheet, version: 'v1', contentWidth: 4000, contentHeight: 6000, frozenRows: 0, frozenCols: 0,
+      frozenWidth: 0, frozenHeight: 0, initialScrollX: 0, initialScrollY: 0, ...(zoomScale ? { zoomScale } : {}),
+    }));
+    const hostProps = initialZoom === undefined ? {} : { initialZoom };
+    const view = await host.mount(undefined, false, hostProps);
+    await waitFor(() => expect(host.commands().getState('zoom').value).toBe(initialZoom ?? 0.7));
+    zoomScale = undefined;
+    await act(async () => host.replace(view, new Uint8Array([4]), hostProps));
+    await opened();
+    await waitFor(() => expect(host.ready).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(host.commands().getState('zoom').value).toBe(expected));
+  });
+}
+
 function peerlessPictureHarness() {
   const host = peerlessHarness();
   const assetId = 'xl/media/image1.png';
