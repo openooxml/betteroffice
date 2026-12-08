@@ -56,9 +56,11 @@
     --lo: var(--bo-dim);
     --grid: var(--bo-line-soft);
     --grid-strong: var(--bo-line);
+    --band: color-mix(in srgb, var(--bo-fg) 3%, transparent);
     --track: var(--bo-line-soft);
     --hover: var(--bo-surface);
     --over-frame: color-mix(in srgb, var(--bo-fg) 4%, transparent);
+    --tip-bg: var(--bo-bg);
     --shadow: 0 10px 30px rgb(0 0 0 / 0.14);
     --header: 4rem;
   }
@@ -87,16 +89,19 @@
 }
 
 @layer components {
+  .c-commit { --c: var(--ours); }
+  .c-ours { --c: var(--ours); }
+  .c-libreoffice { --c: var(--lo); }
   .f-docx { --c: var(--bo-fg); }
   .f-pptx { --c: var(--bo-ink); }
   .f-xlsx { --c: var(--bo-dim); }
-
+  .f-e2e { --c: var(--bo-dim); }
   .muted { --c: var(--faint); }
 
   .cdf .line.f-docx { stroke-dasharray: none; }
   .cdf .line.f-pptx { stroke-dasharray: 6 3; }
   .cdf .line.f-xlsx { stroke-dasharray: 2 3; }
-
+  .cdf .line.f-e2e { stroke-dasharray: 8 3 2 3; }
 
   .chart {
     display: block;
@@ -111,9 +116,62 @@
   .chart .grid line.major {
     stroke: var(--grid-strong);
   }
+  .chart .grid line.lane {
+    stroke: var(--grid-strong);
+    stroke-dasharray: 2 3;
+  }
   .chart .axis {
     fill: var(--dim);
     font-size: 10px;
+  }
+  .chart .band {
+    fill: var(--band);
+  }
+  .series-label {
+    fill: var(--fg);
+    font: 500 12.5px var(--font-sans);
+  }
+  .series-sub {
+    fill: var(--dim);
+    font: 10.5px var(--font-mono);
+  }
+  .dots .dot {
+    fill: var(--c);
+    fill-opacity: 0.88;
+    transition: opacity 0.15s;
+  }
+  .dots.hollow .dot {
+    fill: var(--bg);
+    stroke: var(--c);
+    stroke-width: 1.3;
+  }
+  .swarm.focused .dot {
+    opacity: 0.22;
+  }
+  .mean {
+    stroke: var(--c);
+    stroke-width: 1.2;
+    stroke-dasharray: 2 3;
+  }
+  .mean-label {
+    fill: var(--c);
+    font-size: 10.5px;
+    paint-order: stroke;
+    stroke: var(--bg);
+    stroke-width: 4px;
+    stroke-linejoin: round;
+  }
+  .focus .ring {
+    fill: var(--c);
+    fill-opacity: 0.18;
+    stroke: var(--c);
+    stroke-width: 1.6;
+  }
+  .focus .trace {
+    fill: none;
+    stroke: var(--ink);
+    stroke-width: 1;
+    stroke-dasharray: 3 3;
   }
   .cdf .line {
     fill: none;
@@ -173,6 +231,26 @@
     fill: var(--ink);
     font-size: 11px;
   }
+  .dumbbell .rail {
+    stroke: var(--track);
+    stroke-width: 2;
+  }
+  .dumbbell .gain {
+    stroke: var(--ours);
+    stroke-width: 2;
+  }
+  .dumbbell .loss {
+    stroke: var(--fg);
+    stroke-width: 2;
+  }
+  .dumbbell .from {
+    fill: var(--bg);
+    stroke: var(--lo);
+    stroke-width: 1.5;
+  }
+  .dumbbell .to {
+    fill: var(--ours);
+  }
 
   .waffle {
     display: grid;
@@ -193,7 +271,10 @@
     box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--fg);
   }
   .s-exact { --s: var(--bo-acc); }
+  .s-high { --s: color-mix(in srgb, var(--bo-acc) 45%, var(--bo-bg)); }
+  .s-near { --s: var(--bo-dim); }
   .s-far { --s: var(--bo-faint); }
+  .s-none { --s: var(--bo-line-soft); }
 
   .sheet {
     position: relative;
@@ -251,26 +332,5 @@
   }
   [data-absent='true'] {
     display: none;
-  }
-
-  .large-compare-sheet {
-    position: relative;
-    isolation: isolate;
-    background: #fff;
-  }
-  .large-compare-sheet img {
-    display: block;
-    width: 100%;
-  }
-  .large-compare-sheet[data-mode='BetterOffice'] img:first-child,
-  .large-compare-sheet[data-mode='Office'] img + img {
-    display: none;
-  }
-  .large-compare-sheet[data-mode='Difference'] img + img {
-    position: absolute;
-    inset: 0;
-    height: 100%;
-    object-fit: contain;
-    mix-blend-mode: difference;
   }
 }
