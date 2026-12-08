@@ -156,7 +156,10 @@ pub(super) fn truetype(face: &Face<'_>, used: impl IntoIterator<Item = u16>) -> 
         tables.insert(*b"name", Cow::Borrowed(name));
     }
     let mut post = vec![0; 32];
-    if let Some(source) = face.table(b"post").and_then(|bytes| bytes.get(..post.len())) {
+    if let Some(source) = face
+        .table(b"post")
+        .and_then(|bytes| bytes.get(..post.len()))
+    {
         post.copy_from_slice(source);
     }
     post[..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
