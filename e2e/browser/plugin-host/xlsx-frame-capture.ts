@@ -221,13 +221,10 @@ export function compareXlsxPixels(a: XlsxRgba, b: XlsxRgba, clip?: { list: Displ
   if (a.width !== b.width || a.height !== b.height || a.data.length !== a.width * a.height * 4 ||
     b.data.length !== a.data.length) throw new Error('RGBA buffer sizes differ');
   const allowed = clip && fractionalClipMask(clip.list, clip.scale, a.width, a.height);
-  const commands = clip?.list.commands.map((command, index) => ({ command, index, bounds: commandBounds(command) }));
+  const commands = clip?.label && clip.list.commands.map((command, index) => ({ command, index, bounds: commandBounds(command) }));
   let differingPixels = 0;
   let maxChannelDelta = 0;
   let unexpectedPixels = 0;
-  let strokePixels = 0;
-  let otherPixels = 0;
-  let maxStrokeChannelDelta = 0;
   let firstUnexpected: { x: number; y: number } | null = null;
   for (let offset = 0; offset < a.data.length; offset += 4) {
     let delta = 0;
@@ -243,25 +240,14 @@ export function compareXlsxPixels(a: XlsxRgba, b: XlsxRgba, clip?: { list: Displ
     const x = pixel % a.width;
     const y = Math.floor(pixel / a.width);
     firstUnexpected ??= { x, y };
-    let stroke = false;
-    if (clip && commands) {
+    if (clip?.label && commands && unexpectedPixels <= 5) {
       const covers = (rect: Rect) => rect.x * clip.scale < x + 1 && (rect.x + rect.w) * clip.scale > x &&
         rect.y * clip.scale < y + 1 && (rect.y + rect.h) * clip.scale > y;
       const covering = commands.filter(({ command, bounds }) => bounds && covers(bounds) && (!command.clip || covers(command.clip)));
-      const foreground = covering.filter(({ command }, index) => command.op !== 'fillRect' || index === covering.length - 1);
-      stroke = foreground.some(({ command }) => command.op === 'line' || command.op === 'path');
-      if (clip.label && unexpectedPixels <= 5) {
-        const labels = foreground.map(({ command, index }) =>
-          `${index}:${command.op}${command.op === 'text' ? ` ${JSON.stringify(command.text)}` : ''}`);
-        console.log(`${clip.label} unexpected pixel (${x}, ${y}) commands=${labels.join(', ') || 'none'}`);
-      }
-    }
-    if (stroke) {
-      strokePixels++;
-      maxStrokeChannelDelta = Math.max(maxStrokeChannelDelta, delta);
-    } else {
-      otherPixels++;
+      const labels = covering.map(({ command, index }) =>
+        `${index}:${command.op}${command.op === 'text' ? ` ${JSON.stringify(command.text)}` : ''}`);
+      console.log(`${clip.label} unexpected pixel (${x}, ${y}) commands=${labels.join(', ') || 'none'}`);
     }
   }
-  return { differingPixels, maxChannelDelta, unexpectedPixels, firstUnexpected, strokePixels, otherPixels, maxStrokeChannelDelta };
+  return { differingPixels, maxChannelDelta, unexpectedPixels, firstUnexpected };
 }

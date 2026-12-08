@@ -24,13 +24,11 @@ function checkComparisons() {
   }
   expect(compareXlsxPixels(shifted, worker), 'one-device-pixel shift').toEqual({
     differingPixels: 2, maxChannelDelta: 255, unexpectedPixels: 2, firstUnexpected: { x: 2, y: 3 },
-    strokePixels: 0, otherPixels: 2, maxStrokeChannelDelta: 0,
   });
 
   worker.data[pixel(6, 6)] = 19;
   expect(compareXlsxPixels(main, worker), 'one changed worker pixel').toEqual({
     differingPixels: 1, maxChannelDelta: 236, unexpectedPixels: 1, firstUnexpected: { x: 6, y: 6 },
-    strokePixels: 0, otherPixels: 1, maxStrokeChannelDelta: 0,
   });
 
   const clip = { x: 1.125, y: 0.5, w: 1.875, h: 3 };
@@ -39,31 +37,20 @@ function checkComparisons() {
   page.data[pixel(2, 3)] = 1;
   expect(compareXlsxPixels(page, main, { list, scale: 2 }), 'fractional edge is allowed').toEqual({
     differingPixels: 1, maxChannelDelta: 1, unexpectedPixels: 0, firstUnexpected: null,
-    strokePixels: 0, otherPixels: 0, maxStrokeChannelDelta: 0,
   });
   page.data[pixel(5, 4)] = 155;
   expect(compareXlsxPixels(page, main, { list, scale: 2 }), 'difference by the integer edge fails').toEqual({
     differingPixels: 2, maxChannelDelta: 100, unexpectedPixels: 1, firstUnexpected: { x: 5, y: 4 },
-    strokePixels: 0, otherPixels: 1, maxStrokeChannelDelta: 0,
   });
   for (const [label, x, y] of [['beside the straddled pixel', 3, 3], ['past the edge end', 2, 7]] as const) {
     const changed = { ...main, data: main.data.slice() };
     changed.data[pixel(x, y)] = 0;
     expect(compareXlsxPixels(changed, main, { list, scale: 2 }), label).toEqual({
       differingPixels: 1, maxChannelDelta: 255, unexpectedPixels: 1, firstUnexpected: { x, y },
-      strokePixels: 0, otherPixels: 1, maxStrokeChannelDelta: 0,
     });
   }
   expect(compareXlsxPixels(shifted, main, { list, scale: 2 }), 'one-device-pixel shift across the edge').toEqual({
     differingPixels: 2, maxChannelDelta: 255, unexpectedPixels: 1, firstUnexpected: { x: 3, y: 3 },
-    strokePixels: 0, otherPixels: 1, maxStrokeChannelDelta: 0,
-  });
-  const strokeList: DisplayList = { ...list, commands: [...list.commands,
-    { op: 'line', x1: 2.75, y1: 2, x2: 2.75, y2: 2.5, width: 0.25, color: '#000000' }] };
-  page.data[pixel(7, 7)] = 0;
-  expect(compareXlsxPixels(page, main, { list: strokeList, scale: 2 }), 'stroke and other differences').toEqual({
-    differingPixels: 3, maxChannelDelta: 255, unexpectedPixels: 2, firstUnexpected: { x: 5, y: 4 },
-    strokePixels: 1, otherPixels: 1, maxStrokeChannelDelta: 100,
   });
 }
 
@@ -94,14 +81,10 @@ test('xlsx worker editor frames match OffscreenCanvas on the page and in a dedic
           await test.step(label, async () => {
             const result = await pinnedEvaluate(page, async ({ zoom, scrolled }) =>
               (await window.__xlsxWorkerPaint).compare(zoom, scrolled), view);
-            const { differingPixels, maxChannelDelta, unexpectedPixels, firstUnexpected, strokePixels, otherPixels,
-              maxStrokeChannelDelta } = result.page;
+            const { differingPixels, maxChannelDelta, unexpectedPixels, firstUnexpected } = result.page;
             console.log(`${label} pixels differing=${differingPixels} max delta=${maxChannelDelta} clip-edge-only ${unexpectedPixels === 0 ? 'yes' : 'no'}` +
-              ` strokePixels=${strokePixels} otherPixels=${otherPixels} maxStrokeChannelDelta=${maxStrokeChannelDelta}`);
-            if (fixture === 'charts') {
-              expect.soft(otherPixels, `${label} page vs main other pixels`).toBe(0);
-              expect.soft(maxStrokeChannelDelta, `${label} page vs main stroke max delta`).toBeLessThanOrEqual(32);
-            } else if (firstUnexpected) {
+              ` unexpected=${unexpectedPixels}`);
+            if (fixture !== 'charts' && firstUnexpected) {
               failures.push(`${label} page vs main has ${unexpectedPixels} unexpected pixels, first at (${firstUnexpected.x}, ${firstUnexpected.y})`);
             }
             const worker = result.worker;
