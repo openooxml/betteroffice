@@ -24,7 +24,7 @@ import { resetEngineChoiceForTests, setMissingWorkerCapabilitiesForTests } from 
 import { setupWorkerEngine } from './__fixtures__/workerEngine';
 import { onPresented, presentedWorkerFrame } from './internals/layoutProvenance';
 
-const { act, cleanup, render, waitFor } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
 
 // With a preview, a load's second session is its full one.
 const real = await import('@betteroffice/docx/yrs');
@@ -260,6 +260,55 @@ for (const route of ['worker', 'in-thread', 'capability fallback'] as const) {
 }
 
 for (const route of ['worker', 'in-thread'] as const) {
+  const mountCommands = async (onSaveRequest?: () => boolean) => {
+    const workers = route === 'worker' ? (await installPeerlessWorker()).workers : [];
+    const ref = createRef<Editor>();
+    const ready = mock(() => {});
+    const view = render(<DocxEditor ref={ref} documentBuffer={await pagedDocx(1)}
+      experimentalWorkerOpen={route === 'in-thread' ? false : undefined} showToolbar={false}
+      onReady={ready} onSaveRequest={onSaveRequest} downloadOnSave={false} />);
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+    expect(workers.some((worker) => worker.requests.includes('commandInit'))).toBe(route === 'worker');
+    return { api: ref.current!, view };
+  };
+
+  test(`${route} save reports requested when the host suppresses saving`, async () => {
+    const onSaveRequest = mock(() => false);
+    const { api } = await mountCommands(onSaveRequest);
+    await act(async () => {
+      expect(await api.commands.execute('save', null)).toEqual({ ok: true, status: 'requested' });
+    });
+    expect(onSaveRequest).toHaveBeenCalledTimes(1);
+  }, 30_000);
+
+  test(`${route} open reports opened`, async () => {
+    const { api } = await mountCommands();
+    await act(async () => {
+      expect(await api.commands.execute('open', null)).toEqual({ ok: true, status: 'opened' });
+    });
+  }, 30_000);
+
+  for (const command of ['find', 'replace'] as const) {
+    test(`${route} ${command} seeds the query only when text is selected`, async () => {
+      const { api, view } = await mountCommands();
+      const open = () => act(async () => {
+        expect(await api.commands.execute(command, null)).toEqual({ ok: true, status: 'opened' });
+      });
+      const query = () => (view.getByRole('textbox', { name: 'Find text' }) as HTMLInputElement).value;
+      await open();
+      expect(query()).toBe('');
+      fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+
+      await act(async () => {
+        expect(await api.commands.execute('selectAll', null)).toEqual({ ok: true, status: 'executed' });
+        await api.flushPendingInput();
+      });
+      await waitFor(async () => expect((await api.readSelectionInfo())?.selectedText).toBe('Page 1'), { timeout: 20_000 });
+      await open();
+      expect(query()).toBe('Page 1');
+    }, 30_000);
+  }
+
   test(`${route} paragraph navigation flashes with the requested color and duration`, async () => {
     if (route === 'worker') await installPeerlessWorker();
     const ref = createRef<Editor>();
