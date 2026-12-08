@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, expect, jest, spyOn, test } from 'bun:test';
 import { configureFontCdn } from '@betteroffice/fonts';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { createHash } from 'node:crypto';
@@ -14,7 +14,7 @@ import {
 import { createRustMeasureSource, type ResidentFontRequirement } from '../layout/measure/rustMeasureSource';
 import * as wasm from '../layout/wasm';
 import {
-  FILL_QUIET_MS, glyphsByFont, ResidentProgressiveFonts, type ProgressiveFontSpec, type SharedOutlineFaces,
+  FILL_DELAY_MS, FILL_QUIET_MS, glyphsByFont, ResidentProgressiveFonts, type ProgressiveFontSpec, type SharedOutlineFaces,
 } from './residentProgressiveFonts';
 
 const assets = new URL('../../../fonts-cjk/assets/', import.meta.url);
@@ -34,7 +34,8 @@ const failing = new Set<string>();
 const residents: ResidentProgressiveFonts[] = [];
 let generation = 0;
 let assetBase: URL;
-let gate: ReturnType<typeof Promise.withResolvers<void>> | null = null;
+let gate: (ReturnType<typeof Promise.withResolvers<void>> & { onChunk?: () => void }) | null = null;
+let restoreFillTest: (() => void) | undefined;
 const server = Bun.serve({
   port: 0,
   async fetch(request) {
@@ -43,7 +44,10 @@ const server = Bun.serve({
     const file = decodeURIComponent(path.slice(assetBase.pathname.length));
     hits.set(file, (hits.get(file) ?? 0) + 1);
     if (failing.delete(file)) return new Response('unavailable', { status: 503 });
-    if (gate && index.chunks.some((chunk) => chunk.file === file)) await gate.promise;
+    if (gate && index.chunks.some((chunk) => chunk.file === file)) {
+      gate.onChunk?.();
+      await gate.promise;
+    }
     return new Response(Bun.file(new URL(file, assets)));
   },
 });
@@ -63,6 +67,8 @@ afterEach(() => {
   for (const resident of residents.splice(0)) resident.dispose();
   gate?.resolve();
   gate = null;
+  restoreFillTest?.();
+  restoreFillTest = undefined;
 });
 
 const decode = async (encoded: ArrayBuffer, maxOutput: number) => (await decodeFontFace(encoded, undefined, { maxOutput })).font;
@@ -474,19 +480,50 @@ test('a face not marked to fill loads only as frames need it', async () => {
 });
 
 test('a fill waits while frames draw, so no frame waits for it', async () => {
-  const { resident } = fonts(undefined, [filling]);
+  const { resident, updates } = fonts(undefined, [{ ...filling, source: { ...filling.source, timeoutMs: undefined } }]);
+  const wanted = new Map([[10, new Set([glyphIn(41)])]]);
+  const base = assetBase.href;
+  expect(await resident.ensure(wanted)).toEqual(new Set([10]));
+
+  const immediate = setImmediate;
+  let now = -10_000;
+  jest.useFakeTimers();
+  const clock = spyOn(performance, 'now').mockImplementation(() => now);
+  const fetch = spyOn(globalThis, 'fetch');
+  restoreFillTest = () => {
+    fetch.mockRestore();
+    clock.mockRestore();
+    jest.useRealTimers();
+  };
+  // The fill gets its turn after each step, before the next frame draws.
+  const advance = async (ms: number) => {
+    now += ms;
+    jest.advanceTimersByTime(ms);
+    await new Promise<void>((resolve) => immediate(resolve));
+  };
+
   resident.scheduleFill();
-  const frames: number[] = [];
-  const until = performance.now() + 1_600;
-  while (performance.now() < until) {
-    const started = performance.now();
-    await resident.ensure(new Map([[10, new Set([glyphIn(41)])]]));
-    frames.push(performance.now() - started);
-    await sleep(FILL_QUIET_MS / 3);
+  const fillRequested = Promise.withResolvers<void>();
+  gate = { ...Promise.withResolvers<void>(), onChunk: fillRequested.resolve };
+  const step = FILL_QUIET_MS / 3;
+  for (let elapsed = step; elapsed <= FILL_DELAY_MS + 2 * FILL_QUIET_MS; elapsed += step) {
+    await advance(step);
+    expect(await resident.ensure(wanted)).toEqual(new Set());
   }
+  expect(fetch.mock.calls.filter(([url]) => String(url).startsWith(base))).toHaveLength(0);
   expect(chunkHits()).toBe(1);
-  expect(Math.max(...frames.slice(1))).toBeLessThan(FILL_QUIET_MS / 3);
-  await resident.whenFilled();
+  expect(updates).toHaveLength(1);
+
+  await advance(FILL_QUIET_MS);
+  const filled = resident.whenFilled();
+  await Promise.race([fillRequested.promise, filled]);
+  expect(chunkHits()).toBeGreaterThan(1);
+  expect(await resident.ensure(wanted)).toEqual(new Set());
+  restoreFillTest();
+  restoreFillTest = undefined;
+  gate.resolve();
+  gate = null;
+  await filled;
   expect(chunkHits()).toBe(index.chunks.length);
 });
 
