@@ -1242,18 +1242,20 @@ fn merge_refused_for_mismatched_or_misplaced_gap() {
             2
         );
     }
-    assert_eq!(
-        runs(
-            &painted(vec![
-                glyph_word("hello", 0, 1.0),
-                gap(11),
-                glyph_word("world", 6, 19.0),
-            ])
-            .ops
-        )
-        .count(),
-        2
-    );
+    for words in [
+        vec![
+            glyph_word("hello", 0, 1.0),
+            gap(10),
+            glyph_word("world", 5, 19.0),
+        ],
+        vec![
+            glyph_word("hello", 1, 1.0),
+            gap(0),
+            glyph_word("world", 6, 19.0),
+        ],
+    ] {
+        assert_eq!(runs(&painted(words).ops).count(), 2);
+    }
 }
 
 #[cfg(feature = "raster")]

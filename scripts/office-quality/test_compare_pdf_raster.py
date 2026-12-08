@@ -1,3 +1,5 @@
+import contextlib
+import io
 import sys
 import tempfile
 import types
@@ -34,8 +36,10 @@ class ArgumentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             for floor in ['nan', 'inf', '-inf', '1.01', '-1.01', '0', '-0.5']:
                 with self.subTest(floor=floor):
-                    with self.assertRaises(SystemExit):
+                    stderr = io.StringIO()
+                    with self.assertRaises(SystemExit), contextlib.redirect_stderr(stderr):
                         compare_pdf_raster.main([directory, '--floor', floor])
+                    self.assertIn('--floor must be in (0, 1]', stderr.getvalue())
 
     def test_floor_must_be_a_number(self):
         with tempfile.TemporaryDirectory() as directory:

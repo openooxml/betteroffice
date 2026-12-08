@@ -480,6 +480,7 @@ impl<'a, 'r> Painter<'a, 'r> {
                 || candidate.line_index != first.line_index
                 || candidate.fragment_doc_start != first.fragment_doc_start
                 || candidate.para_id != first.para_id
+                || candidate.rtl != first.rtl
         }) {
             return None;
         }
