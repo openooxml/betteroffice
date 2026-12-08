@@ -16,7 +16,6 @@ use crate::{Error, Result};
 
 pub(super) struct AgreementRun {
     pub page: u32,
-    pub reading: usize,
     pub baseline: f32,
     pub text: String,
     pub ink: Option<[i64; 5]>,
@@ -231,10 +230,59 @@ impl<'a, 'r> Painter<'a, 'r> {
         for (rank, (_, _, _, index)) in order.into_iter().enumerate() {
             ranks[index] = offset + rank;
         }
+        let mut shared: Option<[f32; 4]> = None;
         for (primitive, rank) in primitives.iter().zip(ranks) {
-            self.primitive(primitive, scope, rank, artifact.clone())?;
+            let key = self.clip_key(primitive)?;
+            match key {
+                Some(key) if shared == Some(key) => {
+                    self.primitive_shared(primitive, scope, rank, artifact.clone(), false)?;
+                }
+                Some(key) => {
+                    if shared.is_some() {
+                        self.ops.push(Op::PopState);
+                    }
+                    let visible = self.visible(primitive)?.unwrap_or(self.bounds);
+                    self.ops.push(Op::PushState);
+                    self.ops.push(clip(visible.path()));
+                    shared = Some(key);
+                    self.primitive_shared(primitive, scope, rank, artifact.clone(), false)?;
+                }
+                None => {
+                    if shared.take().is_some() {
+                        self.ops.push(Op::PopState);
+                    }
+                    self.primitive_shared(primitive, scope, rank, artifact.clone(), true)?;
+                }
+            }
+        }
+        if shared.is_some() {
+            self.ops.push(Op::PopState);
         }
         Ok(())
+    }
+
+    fn visible(&self, primitive: &Primitive) -> Result<Option<BoxPx>> {
+        let attrs = attrs(primitive);
+        let Some(rect) = attrs
+            .clip_group
+            .as_deref()
+            .and_then(|group| group.clip.as_ref())
+        else {
+            return Ok(None);
+        };
+        let clipped = self.bounds.intersect(BoxPx::new(
+            optional(rect.x.as_ref(), 0.0)?,
+            optional(rect.y.as_ref(), 0.0)?,
+            optional(rect.w.as_ref(), 0.0)?.max(0.0),
+            optional(rect.h.as_ref(), 0.0)?.max(0.0),
+        )?);
+        Ok((clipped.w != 0.0 && clipped.h != 0.0).then_some(clipped))
+    }
+
+    fn clip_key(&self, primitive: &Primitive) -> Result<Option<[f32; 4]>> {
+        Ok(self
+            .visible(primitive)?
+            .map(|visible| [visible.x, visible.y, visible.w, visible.h]))
     }
 
     fn assign_reading_indices(&mut self) -> Result<()> {
@@ -285,7 +333,6 @@ impl<'a, 'r> Painter<'a, 'r> {
 
     pub(super) fn record_agreement(
         &mut self,
-        reading: usize,
         text: Option<&str>,
         frame: BoxPx,
         baseline: f32,
@@ -315,7 +362,6 @@ impl<'a, 'r> Painter<'a, 'r> {
         }
         self.resources.agreement[page].push(AgreementRun {
             page: self.page,
-            reading,
             baseline,
             text: text.unwrap_or_default().to_owned(),
             ink,
@@ -329,23 +375,25 @@ impl<'a, 'r> Painter<'a, 'r> {
         reading_index: usize,
         artifact: Option<ArtifactKind>,
     ) -> Result<()> {
+        self.primitive_shared(primitive, scope, reading_index, artifact, true)
+    }
+
+    fn primitive_shared(
+        &mut self,
+        primitive: &Primitive,
+        scope: Scope<'_>,
+        reading_index: usize,
+        artifact: Option<ArtifactKind>,
+        emit_clip: bool,
+    ) -> Result<()> {
         let attrs = attrs(primitive);
         let group = attrs.clip_group.as_deref();
         let bounds = self.bounds;
         let group_clip = group.and_then(|group| group.clip.as_ref());
-        let visible = if let Some(rect) = group_clip {
-            let clipped = bounds.intersect(BoxPx::new(
-                optional(rect.x.as_ref(), 0.0)?,
-                optional(rect.y.as_ref(), 0.0)?,
-                optional(rect.w.as_ref(), 0.0)?.max(0.0),
-                optional(rect.h.as_ref(), 0.0)?.max(0.0),
-            )?);
-            if clipped.w == 0.0 || clipped.h == 0.0 {
-                return Ok(());
-            }
-            clipped
-        } else {
-            bounds
+        let visible = match self.visible(primitive)? {
+            Some(visible) => visible,
+            None if group_clip.is_some() => return Ok(()),
+            None => bounds,
         };
         let (own, hidden) = match primitive {
             Primitive::Text(run) => (run.opacity.as_ref(), run.hidden),
@@ -359,7 +407,7 @@ impl<'a, 'r> Painter<'a, 'r> {
             * optional(group.and_then(|group| group.opacity.as_ref()), 1.0)?.clamp(0.0, 1.0);
         let start = self.ops.len();
         self.ops.push(Op::PushState);
-        if group_clip.is_some() {
+        if emit_clip && group_clip.is_some() {
             self.ops.push(clip(visible.path()));
         }
         let link_box = match primitive {

@@ -162,7 +162,6 @@ impl Painter<'_, '_> {
             opacity,
         })?;
         self.record_agreement(
-            reading_index,
             if leader.is_some() {
                 (!pdf_text.is_empty()).then_some(pdf_text.as_str())
             } else {
@@ -186,6 +185,9 @@ impl Painter<'_, '_> {
         let Some(prepared) =
             PreparedGlyphRun::new(run, |event| placement.emit(event)).map_err(Error::Render)?
         else {
+            if run.text.chars().any(|character| !character.is_whitespace()) {
+                self.note_unmapped_text(false);
+            }
             return Ok(None);
         };
         place_glyph_run(&prepared, |event| placement.emit(event)).map_err(Error::Render)?;
@@ -231,7 +233,6 @@ impl Painter<'_, '_> {
             opacity,
         })?;
         self.record_agreement(
-            reading_index,
             Some(run.text.as_str()),
             frame,
             baseline,
@@ -302,6 +303,13 @@ impl Painter<'_, '_> {
             opacity,
         } = emit;
         let mut written = String::new();
+        let mut counted_unmapped = false;
+        let mut painted = false;
+        let mut notdef = false;
+        for segment in &segments {
+            painted |= !segment.glyphs.is_empty();
+            notdef |= segment.glyphs.iter().any(|glyph| glyph.id == 0);
+        }
         for segment in segments {
             let Some(first) = segment.glyphs.first() else {
                 continue;
@@ -383,6 +391,7 @@ impl Painter<'_, '_> {
                 }
                 None => {
                     if text.chars().any(|character| !character.is_whitespace()) {
+                        counted_unmapped = true;
                         self.note_unmapped_text(is_leader);
                     }
                     (
@@ -438,6 +447,12 @@ impl Painter<'_, '_> {
             if scale != 1.0 {
                 self.ops.push(Op::PopState);
             }
+        }
+        if !counted_unmapped
+            && (!painted || notdef)
+            && text.chars().any(|character| !character.is_whitespace())
+        {
+            self.note_unmapped_text(is_leader);
         }
         Ok(written)
     }

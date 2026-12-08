@@ -137,6 +137,38 @@ fn main() -> ExitCode {
             failed = true;
             continue;
         }
+        #[cfg(feature = "raster")]
+        {
+            let mut raster_failed = false;
+            for page in 0..pages {
+                let rendered = match document.render_png(
+                    betteroffice_docx::PngTarget { page },
+                    &betteroffice_docx::RenderOptions {
+                        scale: 72.0 / 96.0,
+                        ..Default::default()
+                    },
+                ) {
+                    Ok(rendered) => rendered,
+                    Err(error) => {
+                        eprintln!("{name}: raster page {} failed: {error}", page + 1);
+                        raster_failed = true;
+                        break;
+                    }
+                };
+                if let Err(error) = fs::write(
+                    output.join(format!("{name}.page{}.png", page + 1)),
+                    &rendered.bytes,
+                ) {
+                    eprintln!("{name}: write failed: {error}");
+                    raster_failed = true;
+                    break;
+                }
+            }
+            if raster_failed {
+                failed = true;
+                continue;
+            }
+        }
         println!("{name} pages={pages} unmapped_runs={runs} unmapped_pages={unmapped_pages}");
         exported += 1;
         total_pages += pages;

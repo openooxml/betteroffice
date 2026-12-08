@@ -905,6 +905,98 @@ fn glyph_budget_is_cumulative_and_resets_per_page() {
 
 #[cfg(feature = "raster")]
 #[test]
+fn adjacent_runs_with_the_same_cell_clip_share_one_clip() {
+    let clip = |x| json!({"clip": {"x": x, "y": 0, "w": 50, "h": 20}});
+    let mut first = glyph("a", 0);
+    first["clipGroup"] = clip(0);
+    let mut second = glyph("b", 0);
+    second["clipGroup"] = clip(0);
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&display_page(vec![first, second]), &mut resources).unwrap();
+    let clips: Vec<usize> = output
+        .ops
+        .iter()
+        .enumerate()
+        .filter_map(|(index, op)| matches!(op, Op::Clip { .. }).then_some(index))
+        .collect();
+    assert_eq!(clips.len(), 1);
+    assert!(matches!(output.ops[clips[0] - 1], Op::PushState));
+    let placed: Vec<usize> = output
+        .ops
+        .iter()
+        .enumerate()
+        .filter_map(|(index, op)| matches!(op, Op::GlyphRun(_)).then_some(index))
+        .collect();
+    assert_eq!(placed.len(), 2);
+    assert!(placed.iter().all(|index| *index > clips[0]));
+    assert!(matches!(output.ops.last(), Some(Op::PopState)));
+
+    let mut first = glyph("a", 0);
+    first["clipGroup"] = clip(0);
+    let mut second = glyph("b", 0);
+    second["clipGroup"] = clip(10);
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&display_page(vec![first, second]), &mut resources).unwrap();
+    assert_eq!(
+        output
+            .ops
+            .iter()
+            .filter(|op| matches!(op, Op::Clip { .. }))
+            .count(),
+        2
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn agreement_expected_text_drops_object_replacement_and_soft_hyphen() {
+    let page = display_page(vec![glyph("a\u{fffc}\u{ad}b", 0)]);
+    let list: DisplayList =
+        serde_json::from_value(json!({"pages": [serde_json::to_value(page).unwrap()]}))
+            .unwrap();
+    let document = document(false, false);
+    let (_, _, agreement, _, _) = document
+        .pdf_model(&list, &PdfOptions::default(), Default::default(), Vec::new(), true)
+        .unwrap();
+    assert_eq!(agreement[0].0, "ab");
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn unpainted_and_notdef_text_count_as_unmapped() {
+    let mut empty = glyph("\u{1f600}", 0);
+    empty["glyphs"] = json!([]);
+    let mut notdef = glyph("\u{1f600}", 0);
+    notdef["glyphs"][0]["id"] = json!(0);
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&display_page(vec![empty, notdef]), &mut resources).unwrap();
+    let placed: Vec<_> = runs(&output.ops).collect();
+    assert_eq!(placed.len(), 1);
+    assert_eq!(placed[0].glyphs[0].id, 0);
+    assert_eq!(resources.unmapped_runs, 2);
+    assert!(resources.unmapped_pages.contains(&0));
+    assert_eq!(
+        resources.warnings,
+        [super::PdfWarning {
+            page: Some(0),
+            kind: super::PdfWarningKind::TextUnmapped,
+        }]
+    );
+
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(
+        &display_page(vec![text_run("\u{1f600}", BASE_LATIN)]),
+        &mut resources,
+    )
+    .unwrap();
+    assert_eq!(resources.unmapped_runs, 1);
+    for run in runs(&output.ops) {
+        assert!(run.glyphs.iter().all(|glyph| glyph.id == 0));
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
 fn leader_stamps_without_source_have_one_empty_cluster() {
     let mut leader = text_run("\t", BASE_LATIN);
     leader["leaderGlyphs"] = json!({"glyph": ".", "count": 1, "advance": 4});

@@ -170,7 +170,12 @@ impl Document {
                 if baseline.is_some_and(|previous| previous != entry.baseline) {
                     text.push('\n');
                 }
-                text.extend(entry.text.chars().filter(|char| *char != '\u{ad}'));
+                text.extend(
+                    entry
+                        .text
+                        .chars()
+                        .filter(|char| !matches!(char, '\u{ad}' | '\u{fffc}')),
+                );
                 baseline = Some(entry.baseline);
             }
             let ink = entries.iter().filter_map(|entry| entry.ink).collect();
