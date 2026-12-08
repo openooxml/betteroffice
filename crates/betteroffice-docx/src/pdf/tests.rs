@@ -724,13 +724,11 @@ fn retained_image_bytes_are_capped_across_pages() {
     let inputs = [
         ("registered".to_owned(), png.len() as u64),
         #[cfg(feature = "raster")]
-        (
-            inline_picture(
-                "image/svg+xml",
-                br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#,
-            ),
-            64,
-        ),
+        {
+            let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#;
+            let (pixels, _) = ooxml_raster::svg::parse(svg).unwrap().render().unwrap();
+            (inline_picture("image/svg+xml", svg), pixels.len() as u64)
+        },
     ];
     let images = std::collections::HashMap::from([("registered".to_owned(), png)]);
     let mut resources = Resources::new(None, None, Some(&images));
