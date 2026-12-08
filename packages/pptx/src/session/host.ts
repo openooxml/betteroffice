@@ -209,7 +209,12 @@ export function createPresentationSessionHost(
       const pendingMetafiles = new Set<string>();
       for (const [assetId, source] of sources) {
         const bytes = metafileImageBytes(source, () => {
-          if (metafiles.ready()) return metafiles.convert(assetId, source);
+          if (metafiles.ready()) {
+            try { return metafiles.convert(assetId, source); } catch (error) {
+              if (engineKind === 'native') throw error;
+              return undefined;
+            }
+          }
           pendingMetafiles.add(assetId);
           return undefined;
         });

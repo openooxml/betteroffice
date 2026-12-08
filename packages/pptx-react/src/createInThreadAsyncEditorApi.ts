@@ -1,4 +1,4 @@
-import { PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
+import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
 import type { PptxFontFace } from '@betteroffice/pptx';
 import type { PptxAsyncCollaborationOptions, PptxContentCollaborationOptions, PptxEditorApi } from './PptxEditor';
 import { checkProposalPictureMedia } from './worker/peerlessObjectCommands';
@@ -39,10 +39,7 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
     api.refresh();
     return value;
   });
-  const accessMethods = ['snapshot', 'story', 'searchText', 'listProposals', 'comments', 'previewProposal',
-    'layoutSlide', 'layoutProposalSlide', 'layoutProposalDiffSlide', 'layoutProposalDiffSlideById', 'proposalSlideStrip', 'encodeStateVector', 'encodeStateAsUpdate',
-    'exportStructured', 'exportMarkdown'] as const;
-  const operations = Object.fromEntries(accessMethods.map((method) => [
+  const operations = Object.fromEntries(PRESENTATION_COMMAND_ACCESS_METHODS.map((method) => [
     method, (...args: unknown[]) => read(() => Reflect.apply(handle[method], handle, args)),
   ]));
   const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [
