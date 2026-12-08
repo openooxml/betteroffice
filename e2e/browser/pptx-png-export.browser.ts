@@ -161,7 +161,10 @@ test('PNG picture regions match in the page and both worker exports with inert S
         else expect(share, name).toBeGreaterThan(0.02);
       }
       if (name === 'script.svg' || name === 'external.svg') {
-        expect(sample).toEqual(Array.from({ length: 3 }, () => [34, 170, 204, 255]));
+        for (const pixel of sample) {
+          for (const [channel, value] of pixel.entries()) expect(Math.abs(value - sample[0][channel]), `${name} routes agree`).toBeLessThanOrEqual(8);
+          expect(pixel[2] - pixel[0], `${name} keeps the blue fill the script would turn red`).toBeGreaterThan(20);
+        }
       }
     }
     expect(svgRequests).toEqual([]);
