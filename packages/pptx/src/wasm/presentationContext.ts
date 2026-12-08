@@ -7,7 +7,6 @@ export const presentationContexts = new WeakMap<PresentationHandle, {
   renderer: PptxRenderer;
   wasmCall<T>(operation: () => T, drainUpdates?: boolean): T;
   jsonWasmCall<T>(operation: () => string, drainUpdates?: boolean): T;
-  runIsolatedEdit<T>(operation: () => T): T;
   peer: boolean;
   pngPictures?: {
     convertMetafile(assetId: string, source: Uint8Array, deadline: number): Promise<Uint8Array | undefined>;

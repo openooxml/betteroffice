@@ -1,5 +1,5 @@
-import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
-import { isDirectMutation, prepareDirectMutation } from '../../../shared/pptxCommandArguments';
+import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, presentationMetadata, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
+import { prepareDirectMutation } from '../../../shared/pptxCommandArguments';
 import type { PptxFontFace } from '@betteroffice/pptx';
 import type { PptxAsyncCollaborationOptions, PptxContentCollaborationOptions, PptxEditorApi } from './PptxEditor';
 import { checkProposalPictureMedia } from './worker/peerlessObjectCommands';
@@ -19,7 +19,7 @@ export function asyncCollaboration(options?: PptxAsyncCollaborationOptions): Ppt
   } : null) };
 }
 
-export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () => boolean,
+export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () => boolean, requireActive: () => void,
   saved?: (bytes: Uint8Array) => void): PptxAsyncEditorApi {
   const handle = api.handle;
   async function read<T>(operation: () => T | PromiseLike<T>): Promise<T> {
@@ -27,28 +27,36 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
     return operation();
   }
   function requireWritable(): void {
+    requireActive();
     if (readOnly()) throw new PptxCommandAdmissionError('read-only');
   }
-  const mutate = (mutation: PresentationCommandMutation) => read(() => {
+  const mutate = async (mutation: PresentationCommandMutation) => {
     requireWritable();
-    checkProposalPictureMedia(mutation);
-    const operation = prepareCommandOperation(handle, mutation);
-    if (!operation) throw new PptxCommandAdmissionError('invalid-arguments');
-    const isolated = isDirectMutation(mutation.method);
-    if (!isolated) handle.addUndoBoundary();
-    const result = operation();
-    if (!isolated) handle.addUndoBoundary();
-    api.refresh();
-    return result;
-  });
+    const prepared = prepareDirectMutation(mutation) ?? mutation;
+    return read(() => {
+      requireWritable();
+      checkProposalPictureMedia(prepared);
+      if (prepared.method === 'addPicture' || prepared.method === 'addTextBox' || prepared.method === 'addShape' ||
+          prepared.method === 'addLine' || prepared.method === 'setSlideLayout') {
+        const [slideId] = prepared.args;
+        if (typeof slideId === 'string' && !presentationMetadata(handle).slides.some((slide) => slide.id === slideId)) {
+          throw new PptxCommandAdmissionError('target-changed');
+        }
+      }
+      const operation = prepareCommandOperation(handle, prepared);
+      if (!operation) throw new PptxCommandAdmissionError('invalid-arguments');
+      handle.addUndoBoundary();
+      const result = operation();
+      handle.addUndoBoundary();
+      api.refresh();
+      return result;
+    });
+  };
   const operations = Object.fromEntries(PRESENTATION_COMMAND_ACCESS_METHODS.map((method) => [
     method, (...args: unknown[]) => read(() => Reflect.apply(handle[method], handle, args)),
   ])) as Pick<PptxAsyncEditorAccess, (typeof PRESENTATION_COMMAND_ACCESS_METHODS)[number]>;
   const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [
-    method, async (...args: unknown[]) => {
-      const mutation = { method, args } as PresentationCommandMutation;
-      return mutate(method === 'insertText' ? prepareDirectMutation(mutation)! : mutation);
-    },
+    method, (...args: unknown[]) => mutate({ method, args } as PresentationCommandMutation),
   ])) as Pick<PptxAsyncEditorAccess, (typeof PRESENTATION_COMMAND_MUTATIONS)[number]>;
   const register = (face: PptxFontFace, fallback: boolean) => read(() => {
     requireWritable();

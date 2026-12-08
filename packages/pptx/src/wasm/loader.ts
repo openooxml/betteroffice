@@ -26,7 +26,6 @@ import type { PptxPngOptions, PptxPngTarget } from './pngOptions';
 export type { PptxPngOptions, PptxPngTarget } from './pngOptions';
 import { frameAssetIds } from '../session/frame';
 import { presentationContexts } from './presentationContext';
-import { preparePictureDraft } from '../../../../shared/pptxCommandArguments';
 
 export const decodeFontFace: FontDecoder = async (bytes, { codec, dict, maxOutput }) => {
   await initWasm();
@@ -800,13 +799,6 @@ function openPresentationInternal(
   const jsonWasmCall = <T,>(operation: () => string, drainUpdates = false): T =>
     wasmCall(() => JSON.parse(operation()) as T, drainUpdates);
 
-  let isolateEdit = false;
-  const commandEditArgs = (args: object): string => {
-    const isolated = isolateEdit;
-    isolateEdit = false;
-    return JSON.stringify(isolated ? { isolatedEdit: args } : args);
-  };
-
   const proposalMedia = (diff: ProposalDiffSlide): ProposalDiffSlide => {
     const media: NonNullable<ProposalDiffSlide['media']> = [];
     for (const assetId of frameAssetIds(diff.frame)) {
@@ -1038,7 +1030,7 @@ function openPresentationInternal(
     },
     insertText(storyId, index, text, style = {}): TextReceipt {
       return jsonWasmCall(
-        () => doc.insertTextJson(commandEditArgs({ storyId, index, text, style })),
+        () => doc.insertTextJson(JSON.stringify({ storyId, index, text, style })),
         true
       );
     },
@@ -1068,7 +1060,7 @@ function openPresentationInternal(
     },
     insertParagraphBreak(storyId, index): TextReceipt {
       return jsonWasmCall(
-        () => doc.insertParagraphBreakJson(commandEditArgs({ storyId, index })),
+        () => doc.insertParagraphBreakJson(JSON.stringify({ storyId, index })),
         true
       );
     },
@@ -1109,7 +1101,7 @@ function openPresentationInternal(
       );
     },
     setStoryParagraphs(storyId, paragraphs): StorySnapshot {
-      return jsonWasmCall(() => doc.setStoryParagraphsJson(commandEditArgs({ storyId, paragraphs })), true);
+      return jsonWasmCall(() => doc.setStoryParagraphsJson(JSON.stringify({ storyId, paragraphs })), true);
     },
     duplicateSlide(slideId, toIndex): SlideReceipt {
       return jsonWasmCall(() => doc.duplicateSlideJson(JSON.stringify({ slideId, toIndex })), true);
@@ -1141,7 +1133,7 @@ function openPresentationInternal(
         if (!/^\d+$/u.test(target) || !Number.isSafeInteger(Number(target)) || Number(target) > 0xffffffff) throw new Error('Invalid layout placeholder ID');
         return [shape, Number(target)];
       });
-      jsonWasmCall(() => doc.setSlideLayoutJson(commandEditArgs({ slideId, layoutPartPath: layoutId, mapping: targets })), true);
+      jsonWasmCall(() => doc.setSlideLayoutJson(JSON.stringify({ slideId, layoutPartPath: layoutId, mapping: targets })), true);
     },
     setSlideNotes(slideId, text): void {
       jsonWasmCall(() => doc.setSlideNotesJson(JSON.stringify({ slideId, text })), true);
@@ -1202,7 +1194,7 @@ function openPresentationInternal(
       return jsonWasmCall(() => doc.commentsJson());
     },
     addTextBox(slideId, draft): ShapeReceipt {
-      return jsonWasmCall(() => doc.addTextBoxJson(commandEditArgs({ slideId, draft })), true);
+      return jsonWasmCall(() => doc.addTextBoxJson(JSON.stringify({ slideId, draft })), true);
     },
     addTextBoxProfiled(slideId, draft): Profiled<ShapeReceipt> {
       return jsonWasmCall(
@@ -1211,14 +1203,13 @@ function openPresentationInternal(
       );
     },
     addShape(slideId, draft): ShapeReceipt {
-      return jsonWasmCall(() => doc.addShapeJson(commandEditArgs({ slideId, draft })), true);
+      return jsonWasmCall(() => doc.addShapeJson(JSON.stringify({ slideId, draft })), true);
     },
     addLine(slideId, draft): ShapeReceipt {
-      return jsonWasmCall(() => doc.addLineJson(commandEditArgs({ slideId, draft })), true);
+      return jsonWasmCall(() => doc.addLineJson(JSON.stringify({ slideId, draft })), true);
     },
     addPicture(slideId, draft): ShapeReceipt {
-      const picture = preparePictureDraft(slideId, draft);
-      return jsonWasmCall(() => doc.addPictureJson(commandEditArgs({ slideId, ...picture })), true);
+      return jsonWasmCall(() => doc.addPictureJson(JSON.stringify({ slideId, ...draft })), true);
     },
     setShapeFill(slideId, shapeId, color): ShapeFillReceipt {
       return jsonWasmCall(
@@ -1384,12 +1375,7 @@ function openPresentationInternal(
       if (disposalError !== undefined) throw toError(disposalError);
     },
   };
-  presentationContexts.set(handle, { doc, renderer, wasmCall, jsonWasmCall, peer: Boolean(peer), runIsolatedEdit(operation) {
-    const previous = isolateEdit;
-    isolateEdit = true;
-    try { return operation(); }
-    finally { isolateEdit = previous; }
-  } });
+  presentationContexts.set(handle, { doc, renderer, wasmCall, jsonWasmCall, peer: Boolean(peer) });
   Object.defineProperty(handle, Symbol.for('@betteroffice/pptx/slide-layout-cache'), {
     value: {
       snapshot: (): { snapshot: DeckSnapshot; keys: Record<string, string> } =>

@@ -39,19 +39,16 @@ function pictureMediaLength(value: string): number {
   return length / 4 * 3 - padding;
 }
 
-export function preparePictureDraft(slideId: string, draft: PictureDraft): PictureDraft {
+function preparePictureDraft(slideId: string, draft: PictureDraft): PictureDraft {
   if (typeof slideId !== 'string') throw new Error('a picture needs a slide ID string');
   if (!draft || typeof draft !== 'object') throw new Error('a picture needs a draft');
   const { name, rect, contentType, mediaBase64 } = draft;
   if (typeof name !== 'string') throw new Error('a picture needs a name string');
   if (typeof contentType !== 'string') throw new Error('a picture needs an image type string');
   if (typeof mediaBase64 !== 'string') throw new Error('a picture needs a base64 string');
-  const prototype = rect && Object.getPrototypeOf(rect);
-  if (!rect || Array.isArray(rect) || (prototype !== Object.prototype && prototype !== null)) {
-    throw new Error('a picture needs a plain rectangle object');
-  }
+  if (!rect || typeof rect !== 'object') throw new Error('a picture needs a rectangle object');
   const { x, y, width, height } = rect;
-  if (![x, y, width, height].every(Number.isInteger)) throw new Error('picture rectangle coordinates must be integers');
+  if (![x, y, width, height].every(Number.isFinite)) throw new Error('picture rectangle coordinates must be finite numbers');
   const length = pictureMediaLength(mediaBase64);
   const coordinate = [x, y].find((value) => Math.abs(value) > MAX_COORDINATE) ??
     (width > 0 && height > 0 ? [width, height].find((value) => value > MAX_COORDINATE) : undefined);
@@ -72,6 +69,19 @@ export function prepareDirectMutation(mutation: PresentationCommandMutation): Pr
   const { method, args } = mutation;
   if (!isDirectMutation(method)) return;
   if (method === 'addPicture') return { method, args: [args[0], preparePictureDraft(args[0], args[1])] };
+  if (method === 'setSlideLayout') {
+    const [slide, layout, mapping] = args;
+    if (typeof slide !== 'string' || typeof layout !== 'string') throw new TypeError('Expected slide and layout IDs');
+    if (mapping === undefined) return { method, args: [slide, layout] };
+    if (!Array.isArray(mapping)) throw new TypeError('Expected an array of layout placeholder mappings');
+    const pairs = Array.from(mapping, ([shape, target]) => {
+      if (typeof shape !== 'string' || typeof target !== 'string') {
+        throw new TypeError('Expected a pair of shape and layout placeholder IDs');
+      }
+      return [shape, target] as [string, string];
+    });
+    return { method, args: [slide, layout, pairs] };
+  }
   const prepared = args.slice(0, directArgCounts[method]).map((value) => {
     const json = JSON.stringify(value);
     return json === undefined ? undefined : JSON.parse(json);

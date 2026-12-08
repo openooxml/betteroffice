@@ -177,11 +177,16 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     admitMutation();
     const mutation = { method, args } as PresentationCommandMutation;
     const prepared = prepareDirectMutation(mutation);
-    if (prepared?.method === 'addPicture') {
-      const { pending, waitingInputCount } = run.store.getSnapshot();
+    if (prepared && (prepared.method === 'addPicture' || prepared.method === 'addTextBox' || prepared.method === 'addShape' ||
+        prepared.method === 'addLine' || prepared.method === 'setSlideLayout')) {
       const [slideId] = prepared.args;
-      if (!pending.length && !waitingInputCount && !run.client.state.slides.some((slide) => slide.id === slideId)) {
-        throw new Error(`slide ${JSON.stringify(slideId)} was not found`);
+      const { pending, waitingInputCount } = run.store.getSnapshot();
+      if (pending.length || waitingInputCount) {
+        await run.store.fence();
+        admitMutation();
+      }
+      if (typeof slideId === 'string' && !run.client.state.slides.some((slide) => slide.id === slideId)) {
+        throw new PptxCommandAdmissionError('target-changed');
       }
     }
     const ack = await invokePeerless(run, prepared ?? mutation, caller);
@@ -189,8 +194,10 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     const refused = ack.outcomes.find((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled');
     if (refused) {
       if (refused.staleProposalTargets) throw new StaleProposalError(refused.staleProposalTargets);
-      if (refused.mutationError) {
-        const { type, name, message, cause } = refused.mutationError;
+      const result = ack.mutationResult as { seq: number; error: { name: string; message: string;
+        type?: 'type' | 'range' | 'syntax'; cause?: string } } | undefined;
+      if (refused.reason === 'invalid-payload' && result?.seq === refused.seq && result.error) {
+        const { type, name, message, cause } = result.error;
         const Constructor = type === 'type' ? TypeError : type === 'range' ? RangeError : type === 'syntax' ? SyntaxError : Error;
         throw Object.assign(new Constructor(message), { name }, cause === undefined ? undefined : { cause });
       }

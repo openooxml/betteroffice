@@ -43,7 +43,7 @@ import type {
   ShapeFormattingAction,
 } from './components/toolbarTypes';
 import { SHAPE_PRESETS, shapePresetFromTool } from './components/toolbarTypes';
-import { createPptxCommandController } from './commands/createPptxCommandStore';
+import { createPptxCommandController, PptxCommandAdmissionError } from './commands/createPptxCommandStore';
 import {
   createInputCoordinator,
   PptxInputFailure,
@@ -388,10 +388,11 @@ export function PptxEditorContent({
   onPluginError,
   backend,
   onWorkerReady,
-}: ResolvedFontProps<Omit<PptxInThreadEditorProps, 'experimentalWorkerOpen' | 'collaboration'>> & PptxAsyncPresentationProps & {
+}: ResolvedFontProps<Omit<PptxInThreadEditorProps, 'experimentalWorkerOpen' | 'collaboration' | 'onReady'>> & PptxAsyncPresentationProps & {
   collaboration?: PptxContentCollaborationOptions;
   collaborationIdentity?: object;
   backend?: (changed: () => void) => EditablePresentation;
+  onReady?: (api: PptxEditorApi, requireActive: () => void) => void;
   onWorkerReady?: (api: PptxWorkerEditorApi) => void;
 }) {
   const { t, lang } = useTranslation();
@@ -1156,7 +1157,10 @@ export function PptxEditorContent({
               fire: () => {
                 if (disposed || handleRef.current !== opened) return;
                 try {
-                  onReadyRef.current?.(api);
+                  onReadyRef.current?.(api, () => {
+                    if (handleRef.current !== opened) throw new Error('Presentation is no longer open');
+                    if (pointerGestureRef.current || resizeRef.current) throw new PptxCommandAdmissionError('gesture-active');
+                  });
                 } catch (value) {
                   reportError(value);
                   return;

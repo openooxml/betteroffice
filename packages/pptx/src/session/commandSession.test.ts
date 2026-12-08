@@ -207,10 +207,9 @@ test('invoke routes direct text, layout and shape mutations and refuses engine v
       const mutation = direct[method as keyof typeof cases];
       const { name, message } = directMutationError(() => Reflect.apply(mutation, direct, invalid));
       ack = await invoke(method, invalid);
-      expect(ack.outcomes).toMatchObject([{ seq, status: 'refused', reason: 'invalid-payload', committed: false,
-        mutationError: { name, message } }]);
+      expect(ack.outcomes).toEqual([{ seq, status: 'refused', reason: 'invalid-payload', committed: false }]);
       expect(ack.version).toBe(version);
-      expect(ack.mutationResult).toBeUndefined();
+      expect(ack.mutationResult).toMatchObject({ seq, error: { name, message } });
       expect(session.rpc.failure).toBeUndefined();
 
       const expected = Reflect.apply(mutation, direct, valid);
@@ -242,8 +241,8 @@ test('invoke addPicture rejects invalid media sent directly to the host', async 
       const args = [slideId, draft] as Extract<PresentationCommandMutation, { method: 'addPicture' }>['args'];
       ack = await session.rpc.call.command(envelope(ack, ++seq, { kind: 'invoke',
         payload: { ...input, method: 'addPicture', args } }));
-      expect(ack.outcomes).toMatchObject([{ seq, status: 'refused', reason: 'invalid-payload', committed: false,
-        mutationError: { name: 'Error' } }]);
+      expect(ack.outcomes).toEqual([{ seq, status: 'refused', reason: 'invalid-payload', committed: false }]);
+      expect(ack.mutationResult).toMatchObject({ seq, error: { name: 'Error' } });
       expect(ack.version).toBe(session.state.version);
     }
     expect(addPicture).not.toHaveBeenCalled();

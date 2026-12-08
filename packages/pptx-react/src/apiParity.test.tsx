@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { act, fireEvent, render, waitFor } from '@testing-library/react';
+import { runInNewContext } from 'node:vm';
+import { act, render, waitFor } from '@testing-library/react';
 import JSZip from 'jszip';
 import { openPresentation, ProposalPictureMediaTooLargeError, StaleProposalError, type AsyncCollaborationReplica, type PresentationHandle } from '@betteroffice/pptx';
 import { PRESENTATION_COMMAND_MUTATIONS } from '@betteroffice/pptx/worker';
@@ -11,7 +12,7 @@ import { metafileWasmAssetUrl } from '../../pptx/src/wasm/asset';
 import { pngPicturesFixture } from '../../pptx/test/__fixtures__/pngPicturesFixture';
 import * as engine from '../../pptx/src/wasm/engine';
 import { asyncReadsFixture, emfPart, pngPart, truncatedEmfPart, unrenderedEmfPart } from './__fixtures__/asyncReads';
-import { deck, open, postedWorkerMessageCount, replyControl, story } from './worker/peerlessTestHarness';
+import { deck, open, postedWorkerMessageCount, replyControl, story, type as typeText } from './worker/peerlessTestHarness';
 import { peerlessSessionOpener } from './worker/usePeerlessPresentation';
 import { PptxEditor } from './PptxEditor';
 import * as publicApi from './index';
@@ -350,7 +351,7 @@ for (const route of ['worker', 'in-thread'] as const) {
       } finally { direct.dispose(); }
     }, 30_000);
 
-    test(`${route} handleAsync ${member} rejects with the direct error without editing`, async () => {
+    test(`${route} handleAsync ${member} rejects invalid arguments without editing`, async () => {
       const file = await directMutationDeck(await deck());
       const { api, view } = await openAsyncEditor(route, false, file);
       const direct = openPresentation(file);
@@ -358,10 +359,11 @@ for (const route of ['worker', 'in-thread'] as const) {
         const access = await api.handleAsync();
         const { slideId, shapeId, storyId } = await story(api);
         const { invalid } = directMutationCases(slideId, shapeId, storyId)[member];
-        const error = directMutationError(() => Reflect.apply(direct[member], direct, invalid));
         const before = await access.version();
         await act(async () => {
-          await expectDirectError(Reflect.apply(access[member], access, invalid), error);
+          const rejected = Reflect.apply(access[member], access, invalid);
+          if (member === 'addPicture') await expectAdmissionError(rejected, 'target-changed');
+          else await expectDirectError(rejected, directMutationError(() => Reflect.apply(direct[member], direct, invalid)));
         });
         expect(await access.version()).toBe(before);
       } finally { direct.dispose(); view.unmount(); }
@@ -378,15 +380,53 @@ for (const route of ['worker', 'in-thread'] as const) {
       const { invalid: missingSlide } = directMutationCases(slideId, shapeId, storyId).addPicture;
       const before = await access.version();
       await act(async () => {
-        const invalid = Object.values(invalidPictureDrafts()).map((draft) => [slideId, draft]);
-        for (const args of [...invalid, missingSlide]) {
-          const error = directMutationError(() => Reflect.apply(direct.addPicture, direct, args));
+        for (const [label, draft] of Object.entries(invalidPictureDrafts())) {
           const posted = postedWorkerMessageCount();
-          await expectDirectError(Reflect.apply(access.addPicture, access, args), error);
+          const args = [slideId, label === 'XML-invalid name'
+            ? { ...draft, rect: Object.assign(Object.create({}), draft.rect) }
+            : draft];
+          const rejected = Reflect.apply(access.addPicture, access, args);
+          if (label === 'XML-invalid name') {
+            const error = directMutationError(() => Reflect.apply(direct.addPicture, direct, args));
+            expect(error.message).toBe('invalid text: character U+0000 cannot be stored in a PPTX file');
+            await expectDirectError(rejected, error);
+          } else await expect(rejected).rejects.toThrow();
           expect(postedWorkerMessageCount()).toBe(posted);
         }
+        const posted = postedWorkerMessageCount();
+        await expectAdmissionError(Reflect.apply(access.addPicture, access, missingSlide), 'target-changed');
+        expect(postedWorkerMessageCount()).toBe(posted);
       });
       expect(await access.version()).toBe(before);
+    } finally { direct.dispose(); view.unmount(); }
+  }, 30_000);
+
+  test(`${route} handleAsync addPicture accepts class and cross-realm rectangles`, async () => {
+    const file = await deck();
+    const clientId = 7811;
+    const { api, view } = await openAsyncEditor(route, false, file, undefined, clientId);
+    const direct = openPresentation(file, { clientId });
+    try {
+      const access = await api.handleAsync();
+      const { slideId, shapeId, storyId } = await story(api);
+      const [, draft] = directMutationCases(slideId, shapeId, storyId).addPicture.valid;
+      class Rectangle {
+        x = 200000;
+        y = 200000;
+        width = 1500000;
+        height = 900000;
+      }
+      const rects = [new Rectangle(), runInNewContext('({ x: 200000, y: 200000, width: 1500000, height: 900000 })') as Rectangle];
+      await act(async () => {
+        for (const rect of rects) {
+          expect(await access.addPicture(slideId, { ...draft, rect }))
+            .toEqual(direct.addPicture(slideId, { ...draft, rect }));
+        }
+      });
+      expect(await access.snapshot()).toEqual(direct.snapshot());
+      direct.dispose();
+      expect(() => direct.addPicture(slideId, { ...draft, get rect(): never { throw new Error('rectangle accessed'); } }))
+        .toThrow('presentation handle is disposed');
     } finally { direct.dispose(); view.unmount(); }
   }, 30_000);
 
@@ -403,42 +443,52 @@ for (const route of ['worker', 'in-thread'] as const) {
       await act(async () => { await access.setSlideLayout(slideId, nextLayout, [[shapeId, '8']]); });
       if ('client' in opened) expect(opened.client.state.slides[0]?.layoutPartPath).toBe(nextLayout);
       expect(api.commands.getState('insertSlide')).toMatchObject({ enabled: true, value: nextLayout });
+      if ('client' in opened) {
+        await act(async () => { expect(await api.commands.execute('undo', null)).toMatchObject({ ok: true }); });
+        expect(opened.client.state.slides[0]?.layoutPartPath).toBe(originalLayout);
+        await act(async () => { expect(await api.commands.execute('redo', null)).toMatchObject({ ok: true }); });
+        expect(opened.client.state.slides[0]?.layoutPartPath).toBe(nextLayout);
+      }
       await act(async () => { expect(await api.commands.execute('insertSlide', {})).toMatchObject({ ok: true }); });
       expect((await access.snapshot()).slides.slice(0, 2).map((slide) => slide.layoutPartPath)).toEqual([nextLayout, nextLayout]);
     } finally { view.unmount(); }
   }, 30_000);
 
-  test(`${route} refused handleAsync insertText preserves the typing undo group`, async () => {
-    const { api, view } = await openAsyncEditor(route);
-    const captureClock = spyOn(Date, 'now').mockReturnValue(Date.now());
-    const inputClock = spyOn(performance, 'now').mockReturnValue(performance.now());
+  test(`${route} handleAsync setSlideLayout validates mapping entries without JSON serialization`, async () => {
+    const file = await directMutationDeck(await deck());
+    const { api, view } = await openAsyncEditor(route, false, file);
+    const direct = openPresentation(file);
     try {
       const access = await api.handleAsync();
-      const { shapeId, storyId, text } = await story(api);
-      const type = (letter: string) => {
-        if (route === 'worker') {
-          view.getByRole('textbox', { name: 'Slide text' }).dispatchEvent(new InputEvent('beforeinput',
-            { inputType: 'insertText', data: letter, bubbles: true, cancelable: true }));
-        } else {
-          fireEvent.keyDown(view.getByRole('application'), { key: letter });
-        }
-      };
+      const { slideId, shapeId } = await story(api);
+      const nextLayout = 'ppt/slideLayouts/slideLayout2.xml';
       await act(async () => {
-        expect(await api.selectText({ slide: 1, shapeId, storyId, start: 0, end: 0 })).toBe(true);
-        type('a');
-        await api.flushPendingInput();
-        await expect(access.insertText(storyId, 1, 'X', { fontSizePt: -1 })).rejects.toThrow();
-        type('b');
-        await api.flushPendingInput();
+        for (const entry of [undefined, () => [shapeId, '8']]) {
+          const args = [slideId, nextLayout, [entry]];
+          const error = directMutationError(() => Reflect.apply(direct.setSlideLayout, direct, args));
+          expect(error).toBeInstanceOf(TypeError);
+          const posted = postedWorkerMessageCount();
+          await expectDirectError(Reflect.apply(access.setSlideLayout, access, args), error);
+          expect(postedWorkerMessageCount()).toBe(posted);
+        }
+        const mapping = Object.assign([[shapeId, '8']] as Array<[string, string]>, {
+          toJSON() { throw new Error('mapping serialized'); },
+        });
+        await access.setSlideLayout(slideId, nextLayout, mapping);
       });
-      expect((await story(api)).text).toBe('ab' + text);
-      await act(async () => { expect(await api.commands.execute('undo', null)).toMatchObject({ ok: true }); });
-      expect((await story(api)).text).toBe(text);
-    } finally {
-      inputClock.mockRestore();
-      captureClock.mockRestore();
-      view.unmount();
-    }
+      expect((await access.snapshot()).slides[0]?.layoutPartPath).toBe(nextLayout);
+    } finally { direct.dispose(); view.unmount(); }
+  }, 30_000);
+
+  test(`${route} handleAsync insertText rejects read-only before copying a circular style`, async () => {
+    const { api, view } = await openAsyncEditor(route, true);
+    try {
+      const access = await api.handleAsync();
+      const { storyId } = await story(api);
+      const style: { bold: boolean; cycle?: unknown } = { bold: true };
+      style.cycle = style;
+      await expectAdmissionError(access.insertText(storyId, 0, 'Styled', style), 'read-only');
+    } finally { view.unmount(); }
   }, 30_000);
 
   test(`${route} handleAsync insertText copies the style at call time`, async () => {
@@ -880,6 +930,25 @@ test('in-thread handleAsync preserves the typed proposal picture media limit', a
     await expect(proposal).rejects.toMatchObject({ totalBytes, limitBytes });
     expect(await access.listProposals()).toHaveLength(0);
   } finally { view.unmount(); }
+}, 30_000);
+
+test('worker handleAsync refuses a picture for a missing slide while text input is pending', async () => {
+  const { api, commands, view } = await open();
+  try {
+    const access = await api.handleAsync();
+    const { shapeId, storyId, slideId } = await story(api);
+    const [, draft] = directMutationCases(slideId, shapeId, storyId).addPicture.valid;
+    await act(async () => { expect(await api.selectText({ slide: 1, shapeId, storyId, start: 0, end: 0 })).toBe(true); });
+    replyControl.hold();
+    act(() => { typeText(view.getByRole('textbox', { name: 'Slide text' }), 'a'); });
+    await waitFor(() => expect(replyControl.count()).toBeGreaterThan(0));
+    const refusal = expectAdmissionError(access.addPicture('missing-slide', draft), 'target-changed');
+    await act(async () => {
+      replyControl.release();
+      await refusal;
+    });
+    expect(commands.some((command) => command.kind === 'invoke' && command.payload.method === 'addPicture')).toBe(false);
+  } finally { replyControl.release(); view.unmount(); }
 }, 30_000);
 
 test('worker handleAsync starts browser font installation while registration is pending', async () => {

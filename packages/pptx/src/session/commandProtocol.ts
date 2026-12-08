@@ -213,7 +213,6 @@ export interface PresentationCommandOutcome {
   status: 'applied' | 'noop' | 'refused' | 'cancelled';
   reason?: PresentationCommandRefusalReason;
   staleProposalTargets?: string[];
-  mutationError?: { name: string; message: string; type?: 'type' | 'range' | 'syntax'; cause?: string };
   committed: boolean;
 }
 

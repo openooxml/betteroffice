@@ -884,7 +884,7 @@ impl Document {
     }
 
     pub fn insert_text_json(&self, args: &str) -> Result<String, EngineError> {
-        self.command_edit(args, |args| self.insert_text(args))
+        json(self.insert_text(parse_args(args)?)?)
     }
 
     pub fn insert_text_profiled_json(&self, args: &str) -> Result<String, EngineError> {
@@ -1006,19 +1006,21 @@ impl Document {
     }
 
     pub fn insert_paragraph_break_json(&self, args: &str) -> Result<String, EngineError> {
-        self.command_edit(args, |args: ParagraphBreakArgs| {
+        let args: ParagraphBreakArgs = parse_args(args)?;
+        json(
             self.session
                 .insert_paragraph_break(&local_context(), &args.story_id, args.index)
-                .map_err(message_error)
-        })
+                .map_err(message_error)?,
+        )
     }
 
     pub fn set_story_paragraphs_json(&self, args: &str) -> Result<String, EngineError> {
-        self.command_edit(args, |args: SetStoryParagraphsArgs| {
+        let args: SetStoryParagraphsArgs = parse_args(args)?;
+        json(
             self.session
                 .set_story_paragraphs(&local_context(), &args.story_id, &args.paragraphs)
-                .map_err(message_error)
-        })
+                .map_err(message_error)?,
+        )
     }
 
     pub fn insert_table_row_json(&self, args: &str) -> Result<String, EngineError> {
@@ -1126,16 +1128,16 @@ impl Document {
     }
 
     pub fn set_slide_layout_json(&self, args: &str) -> Result<String, EngineError> {
-        self.command_edit(args, |args: SetSlideLayoutArgs| {
-            self.session
-                .set_slide_layout(
-                    &local_context(),
-                    &args.slide_id,
-                    &args.layout_part_path,
-                    &args.mapping,
-                )
-                .map_err(message_error)
-        })
+        let args: SetSlideLayoutArgs = parse_args(args)?;
+        self.session
+            .set_slide_layout(
+                &local_context(),
+                &args.slide_id,
+                &args.layout_part_path,
+                &args.mapping,
+            )
+            .map_err(message_error)?;
+        json(())
     }
 
     pub fn set_slide_notes_json(&self, args: &str) -> Result<String, EngineError> {
@@ -1156,7 +1158,7 @@ impl Document {
     }
 
     pub fn add_text_box_json(&self, args: &str) -> Result<String, EngineError> {
-        self.command_edit(args, |args| self.add_text_box(args))
+        json(self.add_text_box(parse_args(args)?)?)
     }
 
     pub fn add_text_box_profiled_json(&self, args: &str) -> Result<String, EngineError> {
@@ -1165,36 +1167,39 @@ impl Document {
     }
 
     pub fn add_shape_json(&self, args: &str) -> Result<String, EngineError> {
-        self.command_edit(args, |args: AddShapeArgs| {
+        let args: AddShapeArgs = parse_args(args)?;
+        json(
             self.session
                 .add_shape(&local_context(), &args.slide_id, &args.draft)
-                .map_err(message_error)
-        })
+                .map_err(message_error)?,
+        )
     }
 
     pub fn add_line_json(&self, args: &str) -> Result<String, EngineError> {
-        self.command_edit(args, |args: AddLineArgs| {
+        let args: AddLineArgs = parse_args(args)?;
+        json(
             self.session
                 .add_line(&local_context(), &args.slide_id, &args.draft)
-                .map_err(message_error)
-        })
+                .map_err(message_error)?,
+        )
     }
 
     pub fn add_picture_json(&self, args: &str) -> Result<String, EngineError> {
-        self.command_edit(args, |args: AddPictureArgs| {
-            let media_bytes = base64::engine::general_purpose::STANDARD
-                .decode(&args.media_base64)
-                .map_err(|error| message_error(format!("invalid image data: {error}")))?;
-            let draft = PictureDraft {
-                name: args.name,
-                rect: args.rect,
-                content_type: args.content_type,
-                media_bytes,
-            };
+        let args: AddPictureArgs = parse_args(args)?;
+        let media_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&args.media_base64)
+            .map_err(|error| message_error(format!("invalid image data: {error}")))?;
+        let draft = PictureDraft {
+            name: args.name,
+            rect: args.rect,
+            content_type: args.content_type,
+            media_bytes,
+        };
+        json(
             self.session
                 .add_picture(&local_context(), &args.slide_id, &draft)
-                .map_err(message_error)
-        })
+                .map_err(message_error)?,
+        )
     }
 
     pub fn remove_shape_json(&self, args: &str) -> Result<String, EngineError> {
@@ -1389,23 +1394,6 @@ impl Document {
 }
 
 impl Document {
-    fn command_edit<A: serde::de::DeserializeOwned, R: Serialize>(
-        &self,
-        args: &str,
-        operation: impl FnOnce(A) -> Result<R, EngineError>,
-    ) -> Result<String, EngineError> {
-        let result = if let Some(args) = args
-            .strip_prefix("{\"isolatedEdit\":")
-            .and_then(|args| args.strip_suffix('}'))
-        {
-            let args = parse_args(args)?;
-            self.session.with_isolated_undo(|| operation(args))?
-        } else {
-            operation(parse_args(args)?)?
-        };
-        json(result)
-    }
-
     fn oversized(&self) -> Result<String, EngineError> {
         outcome_json::<()>(&Err(oversized_request(self.session.version()))).map_err(message_error)
     }

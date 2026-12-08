@@ -804,9 +804,7 @@ export {};
 import { type PresentationHandle } from '../wasm/loader';
 import type { PresentationCommandMutation } from './commandProtocol';
 /** @internal */
-export declare function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => {
-    value: unknown;
-} | null) | null;
+export declare function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => unknown) | null;
 
 // ---- session/commandProtocol.d.ts ----
 import type { FontDecoderMethods } from '../../../../shared/office-session/fontDecoder';

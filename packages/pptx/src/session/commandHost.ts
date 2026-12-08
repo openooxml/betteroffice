@@ -128,10 +128,11 @@ export function registerPresentationCommandHandlers(
     anchor: PptxCaretAnchor;
     focus: PptxCaretAnchor;
   };
+  type DirectMutationError = { name: string; message: string; type?: 'type' | 'range' | 'syntax'; cause?: string };
   type Admission =
     | { kind: 'observer'; enabled: boolean }
     | { kind: 'invoke'; run(): unknown; result?: unknown; method: string; receipt?: PresentationHistoryReceipt;
-      error?: PresentationCommandOutcome['mutationError'] }
+      error?: DirectMutationError }
     | { kind: 'remote'; bytes?: readonly ArrayBuffer[]; pipe?: PipeCommandPayload<PptxPresenceCursor>; receipt?: PresentationHistoryReceipt }
     | { kind: 'batch'; request: PptxEditRequest; result?: PptxEditResult; receipt?: PresentationHistoryReceipt }
     | { kind: 'font'; font: { family: string; bytes: ArrayBuffer; bold?: boolean; italic?: boolean }; fallback: boolean; fontId?: number }
@@ -226,6 +227,7 @@ export function registerPresentationCommandHandlers(
   const projection = createPresentationCommandProjection();
   let retainedBasis: { version: string; seq: number } | undefined;
   const outcomes = new Map<number, PresentationCommandOutcome>();
+  const mutationErrors = new WeakMap<PresentationCommandOutcome, DirectMutationError>();
   const sharedReasons = new Map<number, string>();
   const mutations = new Map<number, Mutation>();
   const storyMutations = new Map<string, Map<number, Mutation>>();
@@ -497,7 +499,7 @@ export function registerPresentationCommandHandlers(
       }
       const appeared = selectAppeared ? metadata.slides.find((slide) => !previous.has(slide.id)) : undefined;
       if (appeared) activeSlideId = appeared.id;
-    }
+    } else if (selectAppeared) refreshMetadata();
     const content = opened.readCommandContent({ slideIds: [...dirty].filter((id) => revisions.has(id)) });
     if (!content.ok) throw new Error(`Presentation history read refused: ${content.failure.message}`);
     for (const id of dirty) {
@@ -1557,8 +1559,7 @@ export function registerPresentationCommandHandlers(
       clearMarks();
       return true;
     }
-    const isolated = admitted.kind === 'invoke' && isDirectMutation(admitted.method);
-    if (command.kind !== 'selectAtPoint' && !isolated) pointerRange = undefined;
+    if (command.kind !== 'selectAtPoint') pointerRange = undefined;
     if (admitted.kind === 'history') {
       if (!(admitted.direction === 'undo' ? opened.canUndo() : opened.canRedo())) return false;
       opened.addUndoBoundary();
@@ -1572,7 +1573,7 @@ export function registerPresentationCommandHandlers(
       clearMarks();
       return true;
     }
-    if (admitted.kind !== 'text' && !isolated) closeTyping();
+    if (admitted.kind !== 'text') closeTyping();
     if (admitted.kind === 'activation') {
       clearMarks();
       activeSlideId = admitted.slideId;
@@ -1590,23 +1591,18 @@ export function registerPresentationCommandHandlers(
       const selected = selection ? anchor(selection) : null;
       const object = objectSelection;
       const before = opened.version();
-      if (!isolated) opened.addUndoBoundary();
+      opened.addUndoBoundary();
       try {
         admitted.result = admitted.run();
       } catch (error) {
-        if (!isolated || !(error instanceof Error) || isEngineTrap(error) || before !== opened.version()) throw error;
+        if (!isDirectMutation(admitted.method) || !(error instanceof Error) || isEngineTrap(error) || before !== opened.version()) throw error;
         const type = error instanceof TypeError ? 'type' : error instanceof RangeError ? 'range'
           : error instanceof SyntaxError ? 'syntax' : undefined;
         admitted.error = { name: error.name, message: error.message, type,
           ...('cause' in error && typeof error.cause === 'string' ? { cause: error.cause } : {}) };
-        return false;
       }
-      if (!isolated) opened.addUndoBoundary();
-      if (before === opened.version()) return false;
-      if (isolated) {
-        typing = undefined;
-        pointerRange = undefined;
-      }
+      opened.addUndoBoundary();
+      if (admitted.error || before === opened.version()) return false;
       if (admitted.method === 'setSlideLayout') refreshMetadata();
       admitted.receipt = { applied: true, changedSlideIds: [...revisions.keys()], deckSizeChanged: false,
         slideOrderChanged: ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'acceptProposal'].includes(admitted.method) };
@@ -1783,23 +1779,28 @@ export function registerPresentationCommandHandlers(
     presentation();
     if (command.kind !== 'activateSlide') refreshTopology();
     if (!matches(command) || !Number.isSafeInteger(command.seq) || command.seq < 1) return ack();
+    function reply(outcome: PresentationCommandOutcome): TransferResult<PresentationCommandAck> {
+      const result = ack([{ ...outcome }]);
+      const error = mutationErrors.get(outcome);
+      if (error) result.value.mutationResult = { seq: outcome.seq, error };
+      return result;
+    }
     const cached = outcomes.get(command.seq);
-    if (cached) return ack([{ ...cached }]);
+    if (cached) return reply(cached);
     if (command.seq <= throughSeq) return ack([{ seq: command.seq, status: 'refused',
       reason: 'stale-basis', committed: false }]);
     if (command.seq !== throughSeq + 1) return ack();
-    const refuse = (reason: PresentationCommandRefusalReason, staleProposalTargets?: string[],
-      mutationError?: PresentationCommandOutcome['mutationError']) => {
+    const refuse = (reason: PresentationCommandRefusalReason, staleProposalTargets?: string[], error?: DirectMutationError) => {
       if (command.kind === 'compositionCommit' && composition &&
         composition.id === command.payload?.compositionId) composition = undefined;
       const outcome: PresentationCommandOutcome = { seq: command.seq,
         status: reason === 'dependency-refused' ? 'cancelled' : 'refused',
-        reason, committed: false, ...(staleProposalTargets ? { staleProposalTargets } : {}),
-        ...(mutationError ? { mutationError } : {}) };
+        reason, committed: false, ...(staleProposalTargets ? { staleProposalTargets } : {}) };
       throughSeq = command.seq;
       outcomes.set(command.seq, outcome);
+      if (error) mutationErrors.set(outcome, error);
       trim();
-      return ack([outcome]);
+      return reply(outcome);
     };
     const admitted = admit(command);
     if (typeof admitted === 'string') return refuse(admitted);

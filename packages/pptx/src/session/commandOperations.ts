@@ -2,7 +2,6 @@ import { isDirectMutation, prepareDirectMutation } from '../../../../shared/pptx
 import type { PptxEditStep } from '../edits';
 import type { ProposalEdit } from '../proposals';
 import { presentationMetadata, type PresentationHandle } from '../wasm/loader';
-import { presentationContexts } from '../wasm/presentationContext';
 import type { PresentationCommandMutation } from './commandProtocol';
 import { findTopLevelShape } from './commandShapes';
 
@@ -11,9 +10,7 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
   if (!mutation || !Array.isArray(mutation.args)) return null;
   if (isDirectMutation(mutation.method)) return () => {
     const direct = prepareDirectMutation(mutation)!;
-    const operation = () => Reflect.apply(handle[direct.method], handle, direct.args);
-    const context = presentationContexts.get(handle);
-    return context ? context.runIsolatedEdit(operation) : operation();
+    return Reflect.apply(handle[direct.method], handle, direct.args);
   };
   return prepareOperation(handle, mutation);
 }

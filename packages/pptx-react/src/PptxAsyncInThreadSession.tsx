@@ -10,8 +10,9 @@ export function PptxAsyncInThreadSession(props: PptxAsyncEditorInternalProps) {
   const [api, setApi] = useState<PptxAsyncEditorApi | null>(null);
   const readOnly = useRef(props.readOnly);
   readOnly.current = props.readOnly;
-  const ready = useCallback((value: PptxEditorApi) => {
-    setApi(createInThreadAsyncEditorApi(value, () => Boolean(readOnly.current), (bytes) => callbacks.current.onSave?.(bytes)));
+  const ready = useCallback((value: PptxEditorApi, requireActive: () => void) => {
+    setApi(createInThreadAsyncEditorApi(value, () => Boolean(readOnly.current), requireActive,
+      (bytes) => callbacks.current.onSave?.(bytes)));
   }, []);
   const collaborationIdentity = useMemo(() => ({}), [Boolean(props.collaboration), props.collaboration?.roomId]);
   const onReplica = useMemo(() => asyncCollaboration(props.collaboration)?.onReplica, [props.collaboration?.onReplica]);
