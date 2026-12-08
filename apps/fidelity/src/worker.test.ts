@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { numberedFixture } from './fixtures/numbered';
 import worker, { type Env } from './worker';
 import * as entry from './worker';
 
@@ -135,8 +136,12 @@ test('large image requests are gated by the deployed manifest before contacting 
     `large/${sha}/123-2/docx/${token}/`,
     `${current}?list-type=2`,
   ];
-  const published = { commit: sha, run_url: 'https://github.com/openooxml/betteroffice/actions/runs/123/attempts/2',
-    images: { docx: { 3: { token, pages: 1 } } } };
+  const formats = Object.fromEntries(Object.entries(numberedFixture.formats).map(([format, columns]) => {
+    const { similarity, pages, reference_pages, timing_ms, status } = columns;
+    return [format, { similarity, pages, reference_pages, timing_ms, status }];
+  }));
+  const published = { schema: 1, commit: sha, run_url: 'https://github.com/openooxml/betteroffice/actions/runs/123/attempts/2',
+    formats, images: { docx: { 3: { token, pages: 1 } } } };
   let manifest: unknown = published;
   const reads: string[] = [];
   const store = Object.fromEntries([...refused, current, reference].map((key) => [key, object('png')]));
@@ -160,15 +165,17 @@ test('large image requests are gated by the deployed manifest before contacting 
   }
   expect(reads).toEqual([current, reference]);
   expect(await (await get(`/${current}`, env, { method: 'HEAD' })).text()).toBe('');
-  manifest = { ...published, run_url: published.run_url.replace('/attempts/2', '/attempts/1') };
+  manifest = { ...published, schema: 2, formats: numberedFixture.formats, run_url: published.run_url.replace('/attempts/2', '/attempts/1') };
   expect((await get(`/${current}`, env)).status).toBe(404);
   expect((await get(`/${previous}`, env)).status).toBe(200);
   for (const run_url of [undefined, published.run_url.replace('/attempts/2', ''), `${published.run_url}?x=1`]) {
     manifest = { ...published, run_url };
     expect((await get(`/${current}`, env)).status).toBe(404);
   }
-  manifest = { commit: sha };
-  expect((await get(`/${current}`, env)).status).toBe(404);
+  for (const schema of [2, 3]) {
+    manifest = { ...published, schema };
+    expect((await get(`/${current}`, env)).status).toBe(404);
+  }
   expect(reads).toEqual([current, reference, current, previous]);
 });
 

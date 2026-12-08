@@ -38,6 +38,11 @@ on:
         default: false
         required: false
         type: boolean
+      renumber_run:
+        description: Earlier private run ID to export as numbered results
+        default: ''
+        required: false
+        type: string
       report_only:
         description: Keep the results in this run's artifacts; never commit the README or publish renders
         default: false
@@ -80,7 +85,7 @@ defaults:
 
 jobs:
   prepare:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.renumber_run == ''
     runs-on: ubuntu-24.04
     environment: &private-environment
       name: "${{ inputs.private_corpus && 'private-corpus' || '' }}"
@@ -262,7 +267,7 @@ jobs:
         run: cd "$RUNNER_TEMP" && QUALITY_PRIVATE_LOGS="$RUNNER_TEMP/private-store-logs" node "$GITHUB_WORKSPACE/scripts/office-quality/private-step.mjs" keep-logs -- node "$GITHUB_WORKSPACE/scripts/office-quality/private-store.mjs" put --optional logs-prepare private-logs
 
   libreoffice-archive:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.renumber_run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 130
     outputs:
@@ -620,7 +625,7 @@ jobs:
           retention-days: 7
 
   docx-large-synthetic:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.renumber_run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -1751,7 +1756,7 @@ jobs:
   publish:
     needs: [prepare, measure, docx-benchmark, xlsx-benchmark, pptx-benchmark, xlsx-fidelity, roundtrip-a, roundtrip-b, timing]
     if: >-
-      !cancelled() && github.ref == 'refs/heads/main' &&
+      !cancelled() && github.ref == 'refs/heads/main' && inputs.renumber_run == '' &&
       needs.prepare.result == 'success' && needs.measure.result == 'success' && needs.roundtrip-a.result == 'success' &&
       (needs.prepare.outputs.roundtrip-shards-b == '[]' || needs.roundtrip-b.result == 'success') &&
       (!contains(fromJSON(needs.prepare.outputs.formats), 'docx') || needs.docx-benchmark.result == 'success') &&
@@ -1900,7 +1905,7 @@ jobs:
         id: numbered
         if: inputs.private_corpus
         continue-on-error: true
-        env:
+        env: &numbering
           BENCHMARK_NUMBERING_KEY: ${{ secrets.BENCHMARK_NUMBERING_KEY }}
           PRIVATE_R2_READ_SECRET: ${{ secrets.PRIVATE_R2_READ_SECRET }}
           QUALITY_REPORT: ${{ runner.temp }}/fidelity-report/report.json
@@ -2075,3 +2080,42 @@ jobs:
         run: |
           echo 'numbered rows failed'
           exit 1
+
+  renumber:
+    if: github.ref == 'refs/heads/main' && inputs.private_corpus && inputs.renumber_run != ''
+    runs-on: ubuntu-latest
+    environment: *private-environment
+    timeout-minutes: 20
+    env:
+      QUALITY_RENUMBER_RUN: ${{ inputs.renumber_run }}
+    steps:
+      - name: Validate the archived run ID
+        run: '[[ "$QUALITY_RENUMBER_RUN" =~ ^[1-9][0-9]{0,19}$ ]]'
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24"
+
+      - name: Fetch the archived private report
+        env: *private-read
+        run: |
+          export GITHUB_RUN_ID="$QUALITY_RENUMBER_RUN"
+          node scripts/office-quality/private-step.mjs fetch-reports -- node scripts/office-quality/private-store.mjs get visual-fidelity "$RUNNER_TEMP/fidelity-report"
+
+      - name: Number the archived per-document results
+        env: *numbering
+        run: node scripts/office-quality/private-step.mjs numbered -- node scripts/office-quality/numbered.mjs
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: visual-fidelity-numbered
+          path: |
+            ${{ runner.temp }}/fidelity-numbered/numbered.json
+            ${{ runner.temp }}/fidelity-numbered/large-set-numbered.json
+          if-no-files-found: error
+          retention-days: 30

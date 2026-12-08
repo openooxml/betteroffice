@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
+import { parseCompactNumbered } from '../../../scripts/office-quality/numbered-data.mjs';
+import { numberedFixture } from './fixtures/numbered';
 import { numberedDocumentIdentity, selectNumberedDocument, selectNumberedRows } from './large';
 import { sitemap } from './site';
 
@@ -42,6 +44,14 @@ test('the large-set page sorts all six columns and filters by values without ren
   expect(rows({ key: 'n', direction: 'ascending', status: 'scored', min: 0.6, max: 0.6 })).toEqual([3]);
   expect(rows({ key: 'n', direction: 'ascending', min: 0.6 })).toEqual([1, 3, 4]);
   expect(rows({ key: 'n', direction: 'ascending', max: 0.6 })).toEqual([3]);
+});
+
+test('schema 2 preserves the numbered page anchors, filters and BetterOffice row values', () => {
+  const { formats } = parseCompactNumbered(JSON.stringify(numberedFixture));
+  const workbook = selectNumberedDocument('xlsx', formats.xlsx, '#xlsx-0008');
+  expect(workbook).toMatchObject({ name: 'XLSX 0008', row: { n: 8, pages: 1, status: 'scored' } });
+  const failures = selectNumberedRows(formats.docx, { key: 'n', direction: 'ascending', status: 'render/capture' });
+  expect(failures.map(({ n }) => n)).toEqual([17, 34]);
 });
 
 test('the private aggregate and numbered page is built and discoverable from the index', async () => {

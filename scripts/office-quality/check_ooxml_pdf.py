@@ -11,6 +11,72 @@ import pypdfium2 as pdfium
 from pypdfium2.raw import FPDFBitmap_BGR
 
 
+def _characters(text):
+    characters = []
+    space = False
+    for index, char in enumerate(text):
+        if char.isspace():
+            space = True
+        else:
+            characters.append((char, space, index))
+            space = False
+    return characters
+
+
+def _scale_ink_box(box, scale):
+    x0, y0, x1, y1, min_dark = box
+    return x0 * scale, y0 * scale, x1 * scale, y1 * scale, min_dark
+
+
+def check_words(expected, actual, max_added_spaces, max_joined_words=0):
+    expected_chars = _characters(expected)
+    actual_chars = _characters(actual)
+    expected_plain = "".join(char for char, _, _ in expected_chars)
+    actual_plain = "".join(char for char, _, _ in actual_chars)
+    if expected_plain != actual_plain:
+        offset = next(
+            (
+                index
+                for index, (left, right) in enumerate(zip(expected_plain, actual_plain))
+                if left != right
+            ),
+            min(len(expected_plain), len(actual_plain)),
+        )
+        raise ValueError(
+            f"text differs at offset {offset}: "
+            f"expected {expected_plain[offset:offset + 30]!r} "
+            f"got {actual_plain[offset:offset + 30]!r}"
+        )
+    added = 0
+    joined = 0
+    added_examples = []
+    joined_examples = []
+    for (_, expected_space, expected_index), (_, actual_space, actual_index) in zip(
+        expected_chars, actual_chars
+    ):
+        if expected_space and not actual_space:
+            joined += 1
+            if len(joined_examples) < 3:
+                joined_examples.append(
+                    expected[max(0, expected_index - 10):expected_index + 10]
+                )
+        elif actual_space and not expected_space:
+            added += 1
+            if len(added_examples) < 3:
+                added_examples.append(actual[max(0, actual_index - 10):actual_index + 10])
+    if joined > max_joined_words:
+        raise ValueError(
+            f"text has {joined} joined words, exceeding max_joined_words={max_joined_words}: "
+            + ", ".join(repr(example) for example in joined_examples)
+        )
+    if added > max_added_spaces:
+        raise ValueError(
+            f"text has {added} added spaces, exceeding max_added_spaces={max_added_spaces}: "
+            + ", ".join(repr(example) for example in added_examples)
+        )
+    return added, joined, added_examples
+
+
 def _check_native(bitmap, native_path, floor):
     ppm = native_path.read_bytes()
     header = re.match(rb"P6\s+([0-9]+)\s+([0-9]+)\s+255\s", ppm)
@@ -56,6 +122,20 @@ def check(pdf_path):
     expected_ink = fixture.get("ink", [[] for _ in expected_pages])
     if not isinstance(expected_ink, list) or len(expected_ink) != len(expected_pages):
         raise ValueError(f"expected ink boxes for each of {len(expected_pages)} pages")
+    text_whitespace = fixture.get("text_whitespace")
+    if text_whitespace is not None and text_whitespace != "words":
+        raise ValueError('text_whitespace must be "words"')
+    max_added_spaces = fixture.get("max_added_spaces", 0)
+    if type(max_added_spaces) is not int or max_added_spaces < 0:
+        raise ValueError("max_added_spaces must be a non-negative int")
+    max_joined_words = fixture.get("max_joined_words", 0)
+    if type(max_joined_words) is not int or max_joined_words < 0:
+        raise ValueError("max_joined_words must be a non-negative int")
+    unordered_text_pages = fixture.get("unordered_text_pages", [])
+    if not isinstance(unordered_text_pages, list) or any(
+        type(page) is not int or page < 1 for page in unordered_text_pages
+    ):
+        raise ValueError("unordered_text_pages must be a list of page numbers from 1")
     native = None
     if "native" in fixture:
         if len(expected_pages) != 1:
@@ -65,6 +145,9 @@ def check(pdf_path):
             raise ValueError("native similarity floor must be between 0 and 1")
         native = pdf_path.parent / fixture["native"], floor
     checked = 0
+    total_added = 0
+    total_joined = 0
+    added_examples = []
     with closing(pdfium.PdfDocument(str(pdf_path))) as document:
         if len(document) != len(expected_pages):
             raise ValueError(f"expected {len(expected_pages)} pages, got {len(document)}")
@@ -72,23 +155,44 @@ def check(pdf_path):
             with closing(document[index]) as page:
                 if expected_text is not None or expected_words is not None:
                     with closing(page.get_textpage()) as textpage:
-                        actual_words = textpage.get_text_range().split()
+                        actual_raw = textpage.get_text_range()
                 if expected_text is not None:
-                    actual_text = " ".join(actual_words)
                     expected = expected_text[index]
-                    if not isinstance(expected, str) or actual_text != " ".join(expected.split()):
+                    if not isinstance(expected, str):
+                        actual_text = " ".join(actual_raw.split())
                         raise ValueError(f"page {index + 1} text: expected {expected!r}, got {actual_text!r}")
+                    if index + 1 in unordered_text_pages:
+                        if sorted(actual_raw.split()) != sorted(expected.split()):
+                            raise ValueError(f"page {index + 1} text: words differ from {expected!r} in any order")
+                    elif text_whitespace == "words":
+                        try:
+                            added, joined, examples = check_words(
+                                expected, actual_raw, max_added_spaces, max_joined_words
+                            )
+                        except ValueError as error:
+                            raise ValueError(f"page {index + 1} {error}") from error
+                        total_added += added
+                        total_joined += joined
+                        for example in examples:
+                            if len(added_examples) < 3:
+                                added_examples.append(example)
+                    else:
+                        actual_text = " ".join(actual_raw.split())
+                        if actual_text != " ".join(expected.split()):
+                            raise ValueError(f"page {index + 1} text: expected {expected!r}, got {actual_text!r}")
                 if expected_words is not None:
                     expected = expected_words[index]
                     if not isinstance(expected, list) or any(
                         not isinstance(word, str) or word.split() != [word] for word in expected
                     ):
                         raise ValueError(f"page {index + 1} words: expected a list of words")
-                    missing = list((Counter(expected) - Counter(actual_words)).elements())
+                    missing = list((Counter(expected) - Counter(actual_raw.split())).elements())
                     if missing:
-                        raise ValueError(f"page {index + 1} words: missing {missing!r} in {actual_words!r}")
+                        raise ValueError(f"page {index + 1} words: missing {missing!r} in {actual_raw.split()!r}")
                 bitmap = page.render(scale=1, force_bitmap_format=FPDFBitmap_BGR)
                 with closing(bitmap):
+                    page_width = bitmap.width
+                    page_height = bitmap.height
                     if native is not None:
                         _check_native(bitmap, *native)
                     for x, y, expected in probes:
@@ -99,20 +203,31 @@ def check(pdf_path):
                         if any(abs(a - b) > 6 for a, b in zip(actual, expected, strict=True)):
                             raise ValueError(f"page {index + 1} at ({x}, {y}): expected {expected}, got {actual}")
                         checked += 1
-                    for x0, y0, x1, y1, min_dark in expected_ink[index]:
-                        box = (x0, y0, x1, y1)
-                        if not (0 <= x0 < x1 <= bitmap.width and 0 <= y0 < y1 <= bitmap.height):
-                            raise ValueError(f"page {index + 1} ink box {box} is outside the bitmap or empty")
-                        if type(min_dark) not in (int, float) or not (1 <= min_dark < float("inf")):
-                            raise ValueError(f"page {index + 1} ink box {box}: min_dark must be at least 1 and finite")
-                        dark = 0
-                        for y in range(y0, y1):
-                            for x in range(x0, x1):
-                                offset = y * bitmap.stride + x * 3
-                                dark += max(bitmap.buffer[offset:offset + 3]) < 128
-                        if dark < min_dark:
-                            raise ValueError(f"page {index + 1} ink box {box}: expected at least {min_dark} dark pixels, got {dark}")
-                        checked += 1
+                if expected_ink[index]:
+                    ink_bitmap = page.render(scale=4, force_bitmap_format=FPDFBitmap_BGR)
+                    with closing(ink_bitmap):
+                        for ink_box in expected_ink[index]:
+                            box = tuple(ink_box[:4])
+                            raw_x0, raw_y0, raw_x1, raw_y1, raw_min_dark = ink_box
+                            if not (0 <= raw_x0 < raw_x1 <= page_width and 0 <= raw_y0 < raw_y1 <= page_height):
+                                raise ValueError(f"page {index + 1} ink box {box} is outside the bitmap or empty")
+                            if type(raw_min_dark) not in (int, float) or not (1 <= raw_min_dark < float("inf")):
+                                raise ValueError(f"page {index + 1} ink box {box}: min_dark must be at least 1 and finite")
+                            x0, y0, x1, y1, min_dark = _scale_ink_box(ink_box, 4)
+                            x1 = min(x1, ink_bitmap.width)
+                            y1 = min(y1, ink_bitmap.height)
+                            dark = 0
+                            for y in range(y0, y1):
+                                for x in range(x0, x1):
+                                    offset = y * ink_bitmap.stride + x * 3
+                                    dark += max(ink_bitmap.buffer[offset:offset + 3]) < 128
+                            if dark < min_dark:
+                                raise ValueError(f"page {index + 1} ink box {box}: expected at least {min_dark} dark pixels, got {dark}")
+                            checked += 1
+    if text_whitespace == "words" and expected_text is not None:
+        print(f"{pdf_path.name} added_spaces={total_added} joined={total_joined}")
+        for example in added_examples:
+            print(f"{pdf_path.name} added_space example: {example!r}")
     return len(expected_pages), checked
 
 
