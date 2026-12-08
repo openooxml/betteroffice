@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type PointerEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type PointerEvent, type RefObject } from 'react';
 import {
   commandMotion, navigateConfirmedSelection, setPeerlessGestureActive, peerlessInputReference,
   peerlessKnownState, peerlessSelectionInTableCell, type PeerlessViewStore,
@@ -17,7 +17,7 @@ export function usePeerlessTextSelection(store: PeerlessViewStore | null, {
     lastX: number; lastY: number; dragging: boolean; inFlight?: boolean;
     queued?: PointerEvent<HTMLElement> } | null>(null);
   const recent = useRef<{ time: number; x: number; y: number; target: string; count: number } | null>(null);
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     const current = gesture.current;
     if (store) setPeerlessGestureActive(store, 'text', false);
     gesture.current = null;

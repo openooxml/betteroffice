@@ -911,6 +911,7 @@ pub fn parse_vml_text_box(picture: &XmlElement) -> Option<TextBox> {
             fill_type: "solid".to_owned(),
             color: Some(color),
             gradient: None,
+            pattern: None,
         })
     };
     let outline = if off(shape.attribute(None, "stroked"))
@@ -1740,6 +1741,7 @@ mod tests {
             content: vec![crate::inline::RunContent::HorizontalRule {
                 rule: Box::new(rule.clone()),
             }],
+            direction_scopes: Vec::new(),
         };
         let mut context =
             crate::serializer::SerializerContext::new(&crate::serializer::SerializerDeterminism {
@@ -1797,6 +1799,7 @@ mod tests {
             content: vec![crate::inline::RunContent::HorizontalRule {
                 rule: Box::new(rule.clone()),
             }],
+            direction_scopes: Vec::new(),
         };
         let mut context =
             crate::serializer::SerializerContext::new(&crate::serializer::SerializerDeterminism {

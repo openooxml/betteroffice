@@ -8,6 +8,7 @@ import type { Translations } from '@betteroffice/xlsx-i18n';
 import type { XlsxCommandStore } from './commands/types';
 import type { XlsxShortcuts } from './commands/shortcuts';
 import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
+import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 import type { XlsxEditorPluginProps } from './plugins/types';
 import { LEGACY_SYNC_API } from './runtimeOptions';
 import type { XlsxProposalRequest, XlsxProposalResult, XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
@@ -30,7 +31,7 @@ export interface XlsxPointPosition {
  * with {@link XlsxCommandAdmissionError}: `input-failed` while a refused entry
  * waits for correction or earlier input failed, `gesture-active` during a chart
  * drag, and `document-replaced` when the workbook is replaced meanwhile.
- * @deprecated Removed in 0.6.0. Use XlsxAsyncEditorApi.
+ * @deprecated Removed in 0.7.0. Use XlsxAsyncEditorApi.
  */
 export interface XlsxEditorApi {
   flushPendingInput: () => Promise<void>;
@@ -83,7 +84,7 @@ export interface XlsxEditorApi {
   applyEdits: (request: XlsxEditRequest) => Promise<XlsxEditResult>;
 }
 
-/** @deprecated Removed in 0.6.0. Use XlsxAsyncEditorApi. */
+/** @deprecated Removed in 0.7.0. Use XlsxAsyncEditorApi. */
 export interface XlsxWorkerViewerApi extends Omit<
   XlsxEditorApi, 'handle' | 'save' | 'selectCells' | 'version' | 'readCells' |
   'findText' | 'validateEdits' | 'applyEdits'
@@ -120,7 +121,7 @@ interface XlsxHostProps {
   downloadOnSave?: boolean;
   /** Initial scale, clamped to the supported zoom range. Defaults to 1. */
   initialZoom?: number;
-  /** Rendered while a supplied file is opening. */
+  /** Shown while a supplied file opens. Until the editor's code has loaded it is shown in normal flow, as before. Once the editor has mounted it is shown over the grid area, in an overlay whose size does not affect the editor's layout; there it is not interactive by default: pointer input passes through it to the grid, and a control inside it that re-enables pointer input takes that input instead of the grid. */
   loadingIndicator?: React.ReactNode;
   /** Inline style overrides for the editor root. */
   style?: React.CSSProperties;
@@ -131,10 +132,20 @@ export interface XlsxInThreadEditorProps extends XlsxEditorPluginProps, XlsxHost
   /** Load bundled workbook fonts. Defaults to true. */
   defaultFonts?: boolean;
   /**
-   * Where fonts with no bundled metric-compatible face are fetched from. Defaults to `'bunny'`
-   * (fonts.bunny.net); `'off'` never fetches.
+   * Where fonts with no bundled metric-compatible face are fetched from. Defaults to the page-wide
+   * value from `configureFontCdn`, or `'bunny'` when unset. Use `'off'` to disable these requests.
    */
   remoteFonts?: RemoteFontProvider;
+  /**
+   * Called when a cell needs a face the editor does not have. The bytes are used for that family,
+   * before bundled or remote faces; null falls back to them. Not called when `defaultFonts`
+   * is false; changing the function does not reopen, nor ask again for a face already
+   * answered. Faces are registered by family for the whole page, so editors on one page must
+   * serve the same bytes for a family.
+   */
+  loadFontFace?: (request: FontFaceRequest) => Promise<ArrayBuffer | null>;
+  /** The font menu's families; absent, the menu lists the default families. */
+  fontFamilies?: readonly string[];
   /** @deprecated False selects the in-thread engine. */
   experimentalWorkerOpen?: false;
   onError?: (error: Error) => void;
@@ -188,9 +199,9 @@ export interface XlsxInThreadEditorProps extends XlsxEditorPluginProps, XlsxHost
   onShortcutIssue?: (issue: ShortcutIssue) => void;
 }
 
-/** @deprecated Removed in 0.6.0. Use XlsxAsyncEditorProps. */
+/** @deprecated Removed in 0.7.0. Use XlsxAsyncEditorProps. */
 export type XlsxWorkerViewerProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'readOnly' | 'collaboration' | 'experimentalWorkerOpen' | keyof XlsxHostProps> & {
-  /** @deprecated Removed in 0.6.0. Omit for the async editor. */
+  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
   [LEGACY_SYNC_API]: true;
   readOnly: true;
   collaboration?: undefined;
@@ -199,23 +210,23 @@ export type XlsxWorkerViewerProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'r
   onReady?: (api: XlsxWorkerViewerApi) => void | (() => void);
 };
 
-/** @deprecated Removed in 0.6.0. Use XlsxAsyncEditorProps. */
+/** @deprecated Removed in 0.7.0. Use XlsxAsyncEditorProps. */
 export type XlsxWorkerEditorProps = Omit<XlsxWorkerViewerProps, 'onReady' | 'readOnly'> & {
   readOnly?: false;
   onReady?: (api: XlsxWorkerEditorApi) => void | (() => void);
 };
 
 export type XlsxAsyncEditorProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'experimentalWorkerOpen'> & {
-  /** @deprecated Removed in 0.6.0. Omit for the async editor. */
+  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
   [LEGACY_SYNC_API]?: false;
   /** @deprecated False selects the in-thread engine. */
   experimentalWorkerOpen?: boolean;
   onReady?: (api: XlsxAsyncEditorApi) => void | (() => void);
 };
 
-/** @deprecated Removed in 0.6.0. Use XlsxAsyncEditorProps. */
+/** @deprecated Removed in 0.7.0. Use XlsxAsyncEditorProps. */
 export type XlsxLegacyEditorProps = Omit<XlsxInThreadEditorProps, keyof XlsxHostProps> & {
-  /** @deprecated Removed in 0.6.0. Omit for the async editor. */
+  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
   [LEGACY_SYNC_API]: true;
 };
 

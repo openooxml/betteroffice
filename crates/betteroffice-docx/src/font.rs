@@ -1,3 +1,5 @@
+#[cfg(any(feature = "fonts", feature = "raster"))]
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 #[cfg(feature = "fonts")]
 use std::collections::HashSet;
@@ -5,9 +7,11 @@ use std::sync::PoisonError;
 
 #[cfg(feature = "fonts")]
 use betteroffice_fonts::{FontManager, LastResortOffice};
-#[cfg(all(feature = "fonts", feature = "raster"))]
+#[cfg(feature = "raster")]
+use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
+#[cfg(feature = "raster")]
 use docx_layout::display_list::{DisplayList, Primitive};
-#[cfg(feature = "fonts")]
+#[cfg(any(feature = "fonts", feature = "raster"))]
 use docx_layout::measure_blocks::FontRequirement;
 use ooxml_text::FontStore;
 
@@ -21,12 +25,29 @@ pub(crate) struct FontRegistry {
     pub(crate) glyphs: docx_raster::GlyphCache,
     embedded: HashMap<String, usize>,
     application: HashMap<String, usize>,
+    #[cfg(feature = "raster")]
+    substituted: HashMap<String, Substituted>,
     #[cfg(feature = "fonts")]
     resolved: HashSet<(String, Vec<String>)>,
     #[cfg(feature = "fonts")]
     views: HashMap<(ooxml_text::FontId, String), ooxml_text::FontId>,
+    /// Faces each chain key draws its family with: the family's embedded and
+    /// application faces and the face the font manager resolves it to.
+    #[cfg(feature = "fonts")]
+    own: HashSet<(String, ooxml_text::FontId)>,
     registrations: usize,
 }
+
+/// The stand-in a chain key draws instead of the family it names.
+#[cfg(feature = "raster")]
+pub(crate) struct Substituted {
+    requested: String,
+    used: String,
+    reason: SubstitutionReason,
+}
+
+#[cfg(feature = "raster")]
+pub(crate) type BackstopFonts = HashMap<String, (ooxml_text::FontId, Substituted)>;
 
 impl FontRegistry {
     fn register(
@@ -68,6 +89,10 @@ impl FontRegistry {
     }
 
     fn insert(&mut self, key: String, id: ooxml_text::FontId, priority: u8) -> u32 {
+        #[cfg(feature = "fonts")]
+        if priority < 2 {
+            self.own.insert((key.clone(), id));
+        }
         let chain = self.chains.entry(key.clone()).or_default();
         if priority == 2 && chain.contains(&id) {
             return id.to_u32();
@@ -129,6 +154,7 @@ impl FontRegistry {
                 &request.scripts,
                 LastResortOffice::Word,
             );
+            let primary = manager.resolves_family_face(family, request.bold, request.italic);
             let own = (!request.scripts.is_empty()).then(|| {
                 manager.resolve(
                     family,
@@ -140,6 +166,7 @@ impl FontRegistry {
             });
             let mut deferred = None;
             let mut scripts = Vec::new();
+            let mut head = None;
             for (index, face) in faces.into_iter().enumerate() {
                 let base = self.register_bytes(&face.load()?)?;
                 let script = own.as_ref().is_some_and(|own| {
@@ -152,7 +179,11 @@ impl FontRegistry {
                 if script {
                     scripts.push(base);
                 } else {
+                    head.get_or_insert_with(|| face.family.clone());
                     let id = self.measured_as(base, face.measure_as.as_deref().unwrap_or(family));
+                    if primary && index == 0 {
+                        self.own.insert((key.clone(), id));
+                    }
                     if glyph == Some(index) {
                         deferred = Some(id);
                     } else {
@@ -163,14 +194,135 @@ impl FontRegistry {
             for id in deferred.into_iter().chain(scripts) {
                 self.insert(key.clone(), id, 2);
             }
+            #[cfg(feature = "raster")]
+            if let Some(used) = head {
+                self.note_substitution(&key, family, &used);
+            }
             self.resolved.insert(resolved_key);
         }
         Ok(())
     }
+
+    #[cfg(all(feature = "fonts", feature = "raster"))]
+    /// Records that `key` draws `used` for `requested` when `used` is another family.
+    fn note_substitution(&mut self, key: &str, requested: &str, used: &str) {
+        if requested.trim().eq_ignore_ascii_case(used) {
+            return;
+        }
+        let reason = if betteroffice_fonts::resolve_metric_compat_family(requested)
+            .is_some_and(|family| family.eq_ignore_ascii_case(used))
+        {
+            SubstitutionReason::MetricCompatible
+        } else {
+            SubstitutionReason::Fallback
+        };
+        self.substituted
+            .entry(key.to_owned())
+            .or_insert_with(|| Substituted {
+                requested: requested.trim().to_owned(),
+                used: used.to_owned(),
+                reason,
+            });
+    }
+
+    #[cfg(feature = "raster")]
+    pub(crate) fn backstop(
+        &self,
+        needs: &[FontRequirement],
+        policy: FontPolicy,
+        aliases: &mut BackstopFonts,
+    ) {
+        if policy == FontPolicy::Strict {
+            return;
+        }
+        for need in needs {
+            let family = if need.family.trim().is_empty() {
+                DEFAULT_LAYOUT_FAMILY
+            } else {
+                need.family.as_str()
+            };
+            if family.eq_ignore_ascii_case(ooxml_text::BASE_LATIN_FAMILY) {
+                continue;
+            }
+            let key = chain_key(family, need.bold, need.italic);
+            if self.chains.get(&key).is_some_and(|chain| !chain.is_empty()) {
+                continue;
+            }
+            aliases.entry(key).or_insert_with(|| {
+                (
+                    ooxml_text::FontId::base_latin(need.bold, need.italic),
+                    Substituted {
+                        requested: family.trim().to_owned(),
+                        used: ooxml_text::BASE_LATIN_FAMILY.to_owned(),
+                        reason: SubstitutionReason::Fallback,
+                    },
+                )
+            });
+        }
+    }
+
+    /// The stand-ins behind `runs`, the text runs per chain key, unless a caller supplied the family.
+    #[cfg(feature = "raster")]
+    pub(crate) fn substitutions(
+        &self,
+        runs: &BTreeMap<String, u32>,
+        aliases: &BackstopFonts,
+    ) -> Vec<FontSubstitution> {
+        let mut merged: BTreeMap<(String, String), FontSubstitution> = BTreeMap::new();
+        for (key, runs) in runs {
+            let supplied = self.embedded.get(key).copied().unwrap_or(0)
+                + self.application.get(key).copied().unwrap_or(0);
+            let stand_in = aliases
+                .get(key)
+                .map(|(_, stand_in)| stand_in)
+                .or_else(|| self.substituted.get(key));
+            let Some(stand_in) = stand_in.filter(|_| supplied == 0) else {
+                continue;
+            };
+            merged
+                .entry((stand_in.requested.to_lowercase(), stand_in.used.clone()))
+                .and_modify(|entry| entry.runs = entry.runs.saturating_add(*runs))
+                .or_insert_with(|| FontSubstitution {
+                    requested: stand_in.requested.clone(),
+                    used: stand_in.used.clone(),
+                    reason: stand_in.reason,
+                    runs: *runs,
+                });
+        }
+        merged.into_values().collect()
+    }
+
+    /// Every chain as layout reads it, plus the face of the tracked paragraph
+    /// mark when `requirements` name the default family and its chain starts
+    /// with that family's own face.
+    #[cfg(feature = "fonts")]
+    pub(crate) fn layout_chains(
+        &self,
+        requirements: &[FontRequirement],
+    ) -> BTreeMap<String, Vec<u32>> {
+        let mut chains: BTreeMap<String, Vec<u32>> = self
+            .chains
+            .iter()
+            .map(|(key, ids)| (key.clone(), ids.iter().map(|id| id.to_u32()).collect()))
+            .collect();
+        let key = chain_key(DEFAULT_LAYOUT_FAMILY, false, false);
+        let named = requirements.iter().any(|requirement| {
+            chain_key(&requirement.family, requirement.bold, requirement.italic) == key
+        });
+        if let Some(&head) = self.chains.get(&key).and_then(|chain| chain.first())
+            && named
+            && self.own.contains(&(key, head))
+        {
+            chains.insert(
+                docx_layout::display_list::PARAGRAPH_MARK_FACE.to_owned(),
+                vec![head.to_u32()],
+            );
+        }
+        chains
+    }
 }
 
 /// The family layout measures a run with when it names none.
-#[cfg(feature = "fonts")]
 const DEFAULT_LAYOUT_FAMILY: &str = "Calibri";
 
 fn chain_key(family: &str, bold: bool, italic: bool) -> String {
@@ -213,8 +365,10 @@ pub(crate) fn measurement_widths(input: &docx_layout::types::Input) -> Result<Ve
         .into_iter()
         .map(|section| {
             let columns = section.columns.unwrap_or_else(default_columns);
-            let count =
-                (columns.count.max(1.0) as usize).max(columns.columns.as_ref().map_or(0, Vec::len));
+            let count = columns
+                .column_count()
+                .max(columns.columns.as_ref().map_or(0, Vec::len))
+                .min(docx_layout::types::MAX_COLUMNS);
             let paginator = docx_layout::page_flow::Paginator::new(
                 section.page_size,
                 section.margins,
@@ -275,34 +429,66 @@ impl Document {
         Ok(())
     }
 
-    #[cfg(all(feature = "fonts", feature = "raster"))]
-    pub(crate) fn prepare_display_fonts(&self, display: &DisplayList, page: usize) -> Result<()> {
+    /// Resolves, or backstops, the fonts `page` draws. With `count_runs`, returns the
+    /// stand-ins of the page's own text runs, read under the same lock.
+    #[cfg(feature = "raster")]
+    pub(crate) fn prepare_display_fonts(
+        &self,
+        fonts: &mut FontRegistry,
+        display: &DisplayList,
+        page: usize,
+        policy: FontPolicy,
+        count_runs: bool,
+        aliases: &mut BackstopFonts,
+    ) -> Result<Vec<FontSubstitution>> {
         let Some(page) = display.pages.get(page) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
-        let mut requests = Vec::new();
-        let mut collect = |primitives: &[Primitive]| {
-            requests.extend(primitives.iter().filter_map(|primitive| match primitive {
+        let mut groups: Vec<&[Primitive]> = vec![&page.primitives];
+        groups.extend(
+            [&page.header, &page.footer]
+                .into_iter()
+                .flatten()
+                .map(|parts| parts.primitives.as_slice()),
+        );
+        groups.extend(
+            page.note_areas
+                .iter()
+                .map(|area| area.primitives.as_slice()),
+        );
+        let requests: Vec<_> = groups
+            .into_iter()
+            .flatten()
+            .filter_map(|primitive| match primitive {
                 Primitive::Text(run) => text_requirement(run),
                 _ => None,
-            }));
-        };
-        collect(&page.primitives);
-        for parts in [&page.header, &page.footer].into_iter().flatten() {
-            collect(&parts.primitives);
+            })
+            .collect();
+        #[cfg(feature = "fonts")]
+        fonts.resolve(&self.font_manager, &requests)?;
+        fonts.backstop(&requests, policy, aliases);
+        let mut runs = BTreeMap::new();
+        if count_runs {
+            for request in &requests {
+                *runs.entry(request.key.clone()).or_insert(0) += 1;
+            }
         }
-        for area in &page.note_areas {
-            collect(&area.primitives);
-        }
-        self.fonts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .resolve(&self.font_manager, &requests)
+        Ok(fonts.substitutions(&runs, aliases))
     }
 }
 
-#[cfg(all(feature = "fonts", feature = "raster"))]
-fn text_requirement(run: &docx_layout::display_list::TextRunPrimitive) -> Option<FontRequirement> {
+/// The text runs per chain key of `needs`.
+#[cfg(feature = "raster")]
+pub(crate) fn run_counts(needs: &[FontRequirement]) -> BTreeMap<String, u32> {
+    needs
+        .iter()
+        .map(|need| (chain_key(&need.family, need.bold, need.italic), need.runs))
+        .collect()
+}
+
+/// The family and style a text run's font shorthand names first.
+#[cfg(feature = "raster")]
+fn text_face(run: &docx_layout::display_list::TextRunPrimitive) -> Option<(String, bool, bool)> {
     let (style, family) = run.font.split_once("px")?;
     let family = family
         .trim()
@@ -316,17 +502,24 @@ fn text_requirement(run: &docx_layout::display_list::TextRunPrimitive) -> Option
     let italic = style
         .split_whitespace()
         .any(|word| matches!(word, "italic" | "oblique"));
+    Some((family.to_owned(), bold, italic))
+}
+
+#[cfg(feature = "raster")]
+fn text_requirement(run: &docx_layout::display_list::TextRunPrimitive) -> Option<FontRequirement> {
+    let (family, bold, italic) = text_face(run)?;
     Some(FontRequirement {
-        key: chain_key(family, bold, italic),
-        family: family.to_owned(),
+        key: chain_key(&family, bold, italic),
+        family,
         bold,
         italic,
         scripts: text_scripts(run),
         characters: Default::default(),
+        runs: 0,
     })
 }
 
-#[cfg(all(feature = "fonts", feature = "raster"))]
+#[cfg(feature = "raster")]
 fn text_scripts(run: &docx_layout::display_list::TextRunPrimitive) -> Vec<String> {
     let own = ooxml_text::paragraph_scripts_with_han_fallback([run.text.as_str()], false);
     let Some(paragraph) = run.scripts.as_deref().filter(|scripts| !scripts.is_empty()) else {
@@ -365,6 +558,7 @@ mod tests {
             italic: false,
             scripts: Vec::new(),
             characters: Default::default(),
+            runs: 0,
         };
         let mut empty = FontRegistry::default();
         empty.resolve(&manager, &[requirement("")]).unwrap();
@@ -405,6 +599,7 @@ mod tests {
                     italic,
                     scripts: scripts.clone(),
                     characters: Default::default(),
+                    runs: 0,
                 }],
             )
             .unwrap();

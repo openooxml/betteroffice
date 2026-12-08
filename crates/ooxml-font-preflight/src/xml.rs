@@ -251,6 +251,8 @@ fn name(namespace: u8, local: &[u8]) -> &'static str {
         #[cfg(feature = "xlsx")]
         (b's', b"rPh") => "s:rPh",
         #[cfg(feature = "xlsx")]
+        (b's', b"rFont") => "s:rFont",
+        #[cfg(feature = "xlsx")]
         (b's', b"sst") => "s:sst",
         #[cfg(feature = "xlsx")]
         (b's', b"si") => "s:si",
@@ -593,6 +595,15 @@ fn namespace(uri: &[u8]) -> u8 {
 
 #[inline(never)]
 pub(crate) fn parse(bytes: &[u8], nodes: &mut usize) -> Result<Node, PreflightError> {
+    parse_with_depth(bytes, nodes, 128)
+}
+
+#[inline(never)]
+pub(crate) fn parse_with_depth(
+    bytes: &[u8],
+    nodes: &mut usize,
+    max_depth: usize,
+) -> Result<Node, PreflightError> {
     std::str::from_utf8(bytes).map_err(|_| PreflightError::Xml)?;
     let mut reader = Reader::from_reader(bytes);
     reader.config_mut().expand_empty_elements = true;
@@ -604,7 +615,7 @@ pub(crate) fn parse(bytes: &[u8], nodes: &mut usize) -> Result<Node, PreflightEr
         match reader.read_event().map_err(|_| PreflightError::Xml)? {
             Event::Start(start) => {
                 *nodes = nodes.checked_sub(1).ok_or(PreflightError::Limit)?;
-                if stack.len() > 128 {
+                if stack.len() > max_depth {
                     return Err(PreflightError::Limit);
                 }
                 let scope = history.len();

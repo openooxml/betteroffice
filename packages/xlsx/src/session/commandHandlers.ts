@@ -2,7 +2,7 @@ import type { PipeCommandPayload } from '../../../../shared/collaboration-pipe/p
 import type { AwarenessCursor } from '../collaboration/types';
 import { DEFAULT_MAX_FRAME_BYTES, XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../collaboration/validation';
 import { SessionFailure } from '../../../../shared/office-session/types';
-import type { XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget } from '../edits';
+import type { XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget, XlsxValidationResult } from '../edits';
 import { StaleProposalError, type CapturedFormat, type CellPoint, type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import {
   validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
@@ -20,7 +20,38 @@ export const workbookAdmissionBudget = { cells: 100_000 };
 const MAX_VALIDATION_TEXT = 1_048_576;
 const MAX_VALIDATION_BYTES = 16 * 1024 * 1024;
 
-export function translateWorkbookSheetIds<T>(value: T, from: string[], to: string[], strict = false): T {
+export function translateWorkbookSheetIds<T>(value: T, from: string[], to: string[], strict?: boolean): T;
+export function translateWorkbookSheetIds<T extends XlsxEditResult | XlsxValidationResult>(
+  value: XlsxEditRequest, from: string[], to: string[], read: (request: XlsxEditRequest) => T,
+): T;
+export function translateWorkbookSheetIds(
+  value: unknown, from: string[], to: string[],
+  strict: boolean | ((request: XlsxEditRequest) => XlsxEditResult | XlsxValidationResult) = false,
+): unknown {
+  if (typeof strict === 'function') {
+    const request = value as XlsxEditRequest;
+    const steps = request.steps.map((step) => {
+      if (typeof step?.target?.sheetId !== 'string') return step;
+      const { sheetId } = step.target;
+      let translated = to[from.indexOf(sheetId)];
+      if (translated === undefined) {
+        translated = sheetId;
+        while (to.includes(translated)) translated += '#';
+      }
+      return { ...step, target: { ...step.target, sheetId: translated } };
+    });
+    const result = strict({ ...request, steps });
+    if (!result.ok && result.failure.code === 'missing-target' && result.failure.stepIndex !== undefined) {
+      const { stepIndex, target } = result.failure;
+      const original = request.steps[stepIndex]?.target?.sheetId;
+      const translated = steps[stepIndex]?.target?.sheetId;
+      if (target && original !== undefined && translated !== undefined && !from.includes(original)) {
+        const message = translated === original ? result.failure.message : `no sheet has the id ${JSON.stringify(original)}`;
+        return { ...result, failure: { ...result.failure, message, target: { ...target, sheetId: original } } };
+      }
+    }
+    return translateWorkbookSheetIds(result, to, from);
+  }
   const sheetId = (id: string) => {
     const translated = to[from.indexOf(id)];
     if (strict && translated === undefined) throw new WorkbookCommandRefusal('target-sheet-missing');
@@ -34,7 +65,7 @@ export function translateWorkbookSheetIds<T>(value: T, from: string[], to: strin
       (key === 'sheetIds' || key === 'changedSheets') && Array.isArray(field) ? field.map(sheetId) :
       translate(field)]));
   };
-  return translate(value) as T;
+  return translate(value);
 }
 
 function column(col: number): string {
@@ -125,7 +156,10 @@ function checkedBatch(handle: WorkbookHandle, state: WorkbookCommandState, steps
   const flush = () => {
     if (chunk.length === 0) return;
     const result = handle.validateEdits({ expectVersion, steps: chunk });
-    if (!result.ok) throw new WorkbookCommandRefusal(result.failure.code, result);
+    if (!result.ok) {
+      if (isTableHeaderRefusal(result.failure.message)) throw structuralRefusal(result.failure.message);
+      throw new WorkbookCommandRefusal(result.failure.code, result);
+    }
     chunk = [];
     cells = text = 0;
     bytes = requestBytes;
@@ -329,9 +363,10 @@ function resolveReplayOp(handle: WorkbookHandle, state: WorkbookCommandState, co
   return op;
 }
 
-function preflight(handle: WorkbookHandle, state: WorkbookCommandState, op: WorkbookReplayOp): void {
+function preflight(handle: WorkbookHandle, state: WorkbookCommandState, op: WorkbookReplayOp, layoutBatch: boolean): void {
   switch (op.method) {
     case 'applyEdits':
+      if (layoutBatch) break;
       if (op.args[0].expectVersion !== handle.version()) throw new WorkbookCommandRefusal('stale-version');
       for (const step of op.args[0].steps) resolveCommandTarget(handle, step.target, state.sheetIds);
       op.args[0] = translateWorkbookSheetIds(op.args[0], state.sheetIds, handle.sheetInfo().sheetIds);
@@ -411,12 +446,17 @@ export interface WorkbookStructuralRefusalResult {
   failure: { code: 'unsupported'; cause: WorkbookStructuralRefusalCause; message: string };
 }
 
+function isTableHeaderRefusal(message: string): boolean {
+  return message.startsWith('table header edit is unsupported: ');
+}
+
 /** Reads the cause from a structural refusal the engine raised. */
 export function structuralRefusalCause(message: string): WorkbookStructuralRefusalCause {
   if (/^(?:chart |anchor \d+ of )/.test(message) || message === 'range move cannot safely preserve charts' ||
     message === 'fill cannot safely preserve charts anchored in the filled range') return 'chart';
   if (message === 'range move cannot safely preserve Excel tables' ||
-    message === 'fill cannot safely preserve Excel tables') return 'table';
+    message === 'fill cannot safely preserve Excel tables' ||
+    isTableHeaderRefusal(message)) return 'table';
   if (/^cannot move sheet \d+ tracks: table .+ covers the moved tracks$/.test(message)) return 'table';
   if (message === 'fill cannot safely preserve hyperlinks' ||
     message === 'fill cannot safely preserve comments' ||
@@ -444,6 +484,7 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
     return new WorkbookCommandRefusal('stale-proposal', { cells: error.cells, targets: error.targets });
   }
   if (!(error instanceof Error) || isEngineTrap(error)) return undefined;
+  if (isTableHeaderRefusal(error.message)) return structuralRefusal(error.message);
   if (/^(?:[A-Z]+[1-9]\d* is locked on protected sheet |sheet [\s\S]+ is protected$)/.test(error.message)) {
     return new WorkbookCommandRefusal('locked-target', { ok: false, failure: { code: 'locked-target', message: error.message } });
   }
@@ -517,6 +558,7 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   }
   if ((method === 'applyOps' && /^bad ops: /.test(error.message)) ||
     (method === 'resizeChart' && /^bad chart resize args: /.test(error.message)) ||
+    (method === 'patchRangeStyle' && /^bad style args: /.test(error.message)) ||
     (method === 'applyFormat' && /^bad format args: /.test(error.message)) ||
     (method === 'editCells' && /^bad edit args: /.test(error.message)) ||
     (method === 'moveRange' && /^bad (?:move range args|range|move destination): /.test(error.message)) ||
@@ -557,6 +599,7 @@ export interface WorkbookCommandState {
   editState?: WorkbookEditState;
   info?: SheetInfo;
   editableSheets?: boolean[];
+  hiddenSheets?: boolean[];
   formattingDirty?: boolean;
   mergesDirty?: boolean;
   catalogDirty?: boolean;
@@ -591,6 +634,7 @@ export function projectEditState(handle: WorkbookHandle, state: WorkbookCommandS
     const catalog = handle.readCells({ ranges: [] });
     if (!catalog.ok) throw new Error(catalog.failure.message);
     state.editableSheets = catalog.sheets.map((sheet) => sheet.editable);
+    state.hiddenSheets = catalog.sheets.map((sheet) => sheet.visibility === 'hidden' || sheet.visibility === 'veryHidden');
   }
   const history = handle.historyState();
   const selected = JSON.stringify(state.selection);
@@ -615,7 +659,8 @@ export function projectEditState(handle: WorkbookHandle, state: WorkbookCommandS
   const next: WorkbookEditState = { canUndo: history.canUndo, canRedo: history.canRedo,
     formatting, formattingAvailable, selectionEditable, mergedRanges: mergedRanges ?? [],
     calculation: handle.calculationStatus(),
-    sheets: catalogChanged ? state.sheetIds.map((id, index) => ({ id, index, name: info.sheetNames[index] })) : previous!.sheets,
+    sheets: catalogChanged ? state.sheetIds.map((id, index) => ({ id, index, name: info.sheetNames[index],
+      ...(state.hiddenSheets?.[index] ? { hidden: true as const } : {}) })) : previous!.sheets,
     activeSheet: info.activeSheet, readOnly: state.readOnly,
     ...(state.historyReset ? { historyReset: true } : {}) };
   const changed: Partial<WorkbookEditState> = {};
@@ -721,7 +766,9 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
     return { seq: command.seq, status: 'applied', committed: false, result };
   }
   const op = resolveReplayOp(handle, state, command);
-  preflight(handle, state, op);
+  const layoutBatch = op.method === 'applyEdits' && Array.prototype.some.call(op.args[0].steps, (step: XlsxEditStep) =>
+    !['setCellInputs', 'setCellValues', 'setFormulas', 'setNumberFormat', 'patchStyle', 'replaceText'].includes(step.op));
+  preflight(handle, state, op, layoutBatch);
   if (op.method === 'setActiveSheet' && command.payload.selection &&
     state.sheetIds[op.args[0]] !== command.payload.selection.sheetId) throw new WorkbookCommandRefusal('invalid-command');
   const before = handle.version();
@@ -734,7 +781,10 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
   let result: ReturnType<typeof applyWorkbookReplayOp>;
   try {
     if (op.calculation) handle.setCalculationContext(op.calculation);
-    result = applyWorkbookReplayOp(handle, op);
+    result = layoutBatch && op.method === 'applyEdits'
+      ? translateWorkbookSheetIds(op.args[0], state.sheetIds, handle.sheetInfo().sheetIds,
+        (request) => handle.applyEdits(request))
+      : applyWorkbookReplayOp(handle, op);
   } catch (error) {
     const refusal = classifyRefusal(error, op.method);
     if (refusal && handle.version() === before) {
@@ -751,6 +801,8 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
     }
     const refused = result as Extract<ReturnType<WorkbookHandle['applyEdits']>, { ok: false }>;
     if (op.calculation) handle.setCalculationContext(state.calculation);
+    if (layoutBatch) return { seq: command.seq, status: 'refused', reason: refused.failure.code,
+      committed: false, affectedSeqs: [command.seq], result: refused };
     throw new WorkbookCommandRefusal(refused.failure.code, refused);
   }
   if (op.calculation) state.calculation = { ...op.calculation };
@@ -791,10 +843,19 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
         ['setCell', 'patchRangeStyle', 'setRangeNumberFormat', 'applyRangeFormat', 'restoreColStyles'].includes(type));
       state.mergesDirty = movesCells || types.some((type) => ['mergeCells', 'unmergeCells'].includes(type));
       state.catalogDirty = types.some((type) => ['addSheet', 'removeSheet', 'moveSheet', 'renameSheet'].includes(type));
+    } else if (op.method === 'applyEdits') {
+      const batch = result as ReturnType<WorkbookHandle['applyEdits']>;
+      if (layoutBatch && batch.ok) {
+        const layoutChanged = batch.receipts.some((receipt) => receipt.changed && receipt.changedCells.length === 0);
+        if (layoutChanged) state.mergesDirty = state.catalogDirty = true;
+      }
+      if (Array.prototype.some.call(op.args[0].steps, (step: XlsxEditStep) =>
+        step.op === 'patchStyle' || step.op === 'setNumberFormat')) {
+        state.formattingDirty = true;
+      }
     } else if (op.method === 'patchRangeStyle' || op.method === 'setNumberFormat' ||
       op.method === 'applyFormat' || op.method === 'acceptProposal' || op.method === 'moveRange' ||
-      op.method === 'fillRange' ||
-      op.method === 'applyEdits' && op.args[0].steps.some((step) => step.op === 'patchStyle' || step.op === 'setNumberFormat')) {
+      op.method === 'fillRange') {
       state.formattingDirty = true;
     }
     if (beforeSheetIds.length !== state.sheetIds.length || beforeSheetIds.some((id, index) => id !== state.sheetIds[index])) {
@@ -825,7 +886,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
     JSON.stringify(beforeSelection) !== JSON.stringify(state.selection) :
     op.method === 'propose' || op.method === 'acceptProposal' || op.method === 'rejectProposal' && result === true;
   return { seq: command.seq, status: committed || stateChanged ? 'applied' : 'noop', committed,
-    ...(result === undefined ? {} : { result: translateWorkbookSheetIds(result, info.sheetIds, state.sheetIds) }) };
+    ...(result === undefined ? {} : { result: layoutBatch ? result : translateWorkbookSheetIds(result, info.sheetIds, state.sheetIds) }) };
 }
 
 export function applyWorkbookCommand(

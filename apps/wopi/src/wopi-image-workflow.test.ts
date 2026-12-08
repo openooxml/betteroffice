@@ -19,6 +19,7 @@ type Step = {
 };
 type Job = {
   if?: string;
+  "runs-on"?: string;
   uses?: string;
   needs?: string | string[];
   outputs?: Record<string, string>;
@@ -61,6 +62,7 @@ const EXPECTED_PATHS = [
   "Cargo.lock",
   "package.json",
   "Cargo.toml",
+  "rust-toolchain.toml",
   ".dockerignore",
   ".github/workflows/wopi-image.yml",
 ];
@@ -69,7 +71,7 @@ const RELEASE_CONTEXT_IF =
 const PUBLISH_IF =
   "${{ inputs.publish && inputs.sha != '' && github.repository == 'openooxml/betteroffice' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.repository.fork == false && vars.WOPI_IMAGE_PUBLISH == 'true' }}";
 const RELEASE_WOPI_IF =
-  "needs.release.result == 'success' && needs.release.outputs.published == 'true' && " +
+  "!cancelled() && needs.release.result == 'success' && needs.release.outputs.published == 'true' && " +
   RELEASE_CONTEXT_IF + " && vars.WOPI_IMAGE_PUBLISH == 'true'";
 const VERSION_IMAGE = "ghcr.io/openooxml/betteroffice-wopi:0.1.0";
 
@@ -165,6 +167,14 @@ describe("wopi-image workflow", () => {
     expect(smoke!.run).toMatch(/-v\s+"\$[A-Za-z_]+:\/data"/);
     expect(JSON.stringify(build)).not.toContain("packages: write");
     expect(JSON.stringify(build)).not.toContain("ghcr.io");
+  });
+
+  test("keeps the build GitHub-hosted by default and on forks, with an override for other runs", () => {
+    const workflow = loadWorkflow(wopiWorkflowPath);
+    expect(workflow.jobs.build!["runs-on"]).toBe(
+      "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.BO_CI_WOPI_RUNNER || 'ubuntu-latest' }}",
+    );
+    expect(workflow.jobs.publish!["runs-on"]).toBe("ubuntu-latest");
   });
 
   test("publishes multi-arch to ghcr only behind the repository variable", () => {
@@ -338,8 +348,11 @@ describe("release workflow WOPI image job", () => {
     const needs = Array.isArray(caller.needs) ? caller.needs : [caller.needs];
     expect(needs).toContain("release");
     expect(workflow.jobs.release!.outputs).toEqual({
-      publishing: "${{ steps.pending.outputs.publishing }}",
+      publishing: "${{ needs.plan.outputs.publishing }}",
+      native: "${{ needs.plan.outputs.native }}",
+      python: "${{ needs.plan.outputs.python }}",
       published: "${{ steps.changesets.outputs.published }}",
+      held: "${{ steps.npm-targets.outputs.held }}",
     });
     expect(caller.if).toBe(RELEASE_WOPI_IF);
     expect(caller.if).not.toContain("||");

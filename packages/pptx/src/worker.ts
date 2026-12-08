@@ -6,7 +6,7 @@ export {
 /** @internal */
 export type { EffectiveTextStyle, SelectionTextFormatting } from './textFormatting';
 /** @internal */
-export { presentationStoryFormatting } from './wasm/loader';
+export { presentationMetadata, presentationStoryFormatting } from './wasm/loader';
 /** @internal */
 export { browserFrameImages } from './render/browserFrameImages';
 export { decodeBrowserPresentationImage } from './render/browserImage';
@@ -41,6 +41,7 @@ export type {
   PresentationSessionMethods,
   PresentationSessionOpenOptions,
   PresentationSessionState,
+  PresentationSlideLayoutSummary,
   PresentationSlideSummary,
 } from './session/methods';
 /** @internal */
@@ -52,7 +53,9 @@ export type { PptxWorkerSession, PptxWorkerSessionOptions } from './session/comm
 /** @internal */
 export { presentationSharedInputs } from './session/commandSharedInput';
 /** @internal */
-export { CommandOutcomeUnknown, PptxResourceLimitError, PRESENTATION_COMMAND_ADMISSION, PRESENTATION_COMMAND_METHODS, PRESENTATION_COMMAND_MUTATIONS } from './session/commandProtocol';
+export { CommandOutcomeUnknown, PptxResourceLimitError, PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_ADMISSION, PRESENTATION_COMMAND_METHODS, PRESENTATION_COMMAND_MUTATIONS } from './session/commandProtocol';
+/** @internal */
+export { prepareCommandOperation } from './session/commandOperations';
 /** @internal */
 export { frameAssetIds } from './session/frame';
 /** @internal */
@@ -72,7 +75,7 @@ export type {
   PresentationCommandOutcome, PresentationCommandPayloads, PresentationCommandReadResult,
   PresentationCommandRefusalReason, PresentationCommandSaveResult, PresentationCommandSelection,
   PresentationCommandSelected, PresentationCommandObjectSelection, PresentationCommandObjectTarget,
-  PresentationCommandSelectionReference, PresentationCommandTextInput,
+  PresentationCommandResizeHandle, PresentationCommandSelectionReference, PresentationCommandTextInput,
   PresentationCommandThumbnailRequest, PresentationCommandThumbnailResult, PresentationCommandToolbarContext,
 } from './session/commandProtocol';
 

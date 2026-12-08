@@ -7,7 +7,7 @@ import { deferReply, isHostMessage, transferable } from '../../../../shared/offi
 import { canvasUnavailable } from '../render/png';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
 import { SessionFailure, type MethodHandlers, type MethodPolicy } from '../../../../shared/office-session/types';
-import type { XlsxEditRefusal } from '../edits';
+import type { XlsxEditRefusal, XlsxEditStep } from '../edits';
 import type { XlsxExportOptions, XlsxExportResult, XlsxStructuredContent } from '../exports';
 import { wasmAssetUrl } from '../wasm/asset';
 import {
@@ -20,6 +20,7 @@ import {
 import type { XlsxPngTarget } from '../wasm/pngTarget';
 import { workbookPngFonts } from '../wasm/pngDisplayList';
 import { localNowSerial } from './calculationClock';
+import { settledDisplayListJson } from './settledFrame';
 import { createWorkbookCommandState, projectEditState, translateWorkbookSheetIds, type WorkbookCommandState } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
 import { isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
@@ -296,7 +297,7 @@ export function createWorkbookSessionHost(
           const result = applyWorkbookReplayOp(speculative, op);
           if (workbookReplayRefused(result)) throw new WorkbookPreviewRefusal(result);
         }
-        const buffer = encoder.encode(workbookDisplayListJson(speculative, viewport, sheet)).buffer;
+        const buffer = encoder.encode(settledDisplayListJson(() => workbookDisplayListJson(speculative, viewport, sheet))).buffer;
         return transferable({ displayList: buffer, version: speculative.version(), epoch: 0,
           sequence, sheet, viewport, mergedRanges: speculative.visibleMergedRanges(sheet, viewport) }, [buffer]);
       } finally { speculative.dispose(); }
@@ -386,7 +387,7 @@ export function createWorkbookSessionHost(
       if (checkpoint.epoch !== recovery.epoch || checkpoint.version !== recovery.revision ||
         checkpoint.throughSeq !== recovery.throughSeq) throw new TypeError('Workbook recovery envelope mismatch');
       if (isCollaborativeWorkbookRecovery(recovery.engine)) throw new Error('Recovery is unavailable for collaborative workbooks');
-      if (input.fontCdn) setFontCdnConfiguration(input.fontCdn);
+      setFontCdnConfiguration(input.fontCdn);
       enginePng = input.png;
       await (options.initWasm ?? initWasm)(input.wasm, { png: input.png });
       if (disposed) throw new Error('Workbook session is disposed');
@@ -426,7 +427,7 @@ export function createWorkbookSessionHost(
       retainedHydration = retainPeerHydration;
       let wasm = input.wasm;
       if (retainPeerHydration && wasm instanceof ArrayBuffer) wasm = await WebAssembly.compile(wasm);
-      if (input.fontCdn) setFontCdnConfiguration(input.fontCdn);
+      setFontCdnConfiguration(input.fontCdn);
       enginePng = input.png;
       await (options.initWasm ?? initWasm)(wasm, { png: input.png });
       wasm ??= options.wasmModule?.();
@@ -529,8 +530,17 @@ export function createWorkbookSessionHost(
     listDefinedNames: (_, request) => workbook().listDefinedNames(request),
     readCells: (_, request) => orderedRequest(request, (resolved) => workbook().readCells(resolved)),
     findText: (_, request) => orderedRequest(request, (resolved) => workbook().findText(resolved)),
-    validateEdits: (_, request) => request.expectVersion !== workbook().version()
-      ? workbook().validateEdits(request) : orderedRequest(request, (resolved) => workbook().validateEdits(resolved)),
+    validateEdits(_, request) {
+      const opened = workbook();
+      if (request.expectVersion !== opened.version()) return opened.validateEdits(request);
+      if (commands?.throughSeq && Array.isArray(request.steps) && Array.prototype.some.call(request.steps, (step: XlsxEditStep) =>
+        ['setColumnWidth', 'setRowHeight', 'setColumnsHidden', 'setRowsHidden', 'setFreezePanes',
+          'mergeCells', 'unmergeCells', 'setAutoFilter'].includes(step?.op))) {
+        return translateWorkbookSheetIds(request, commands.sheetIds, opened.sheetInfo().sheetIds,
+          (resolved) => opened.validateEdits(resolved));
+      }
+      return orderedRequest(request, (resolved) => opened.validateEdits(resolved));
+    },
     applyEdits(_, request) {
       if (commands?.throughSeq) throw new Error('Workbook command sessions require command batches');
       commandHost?.validateDirectEdits();
@@ -603,6 +613,7 @@ export function createWorkbookSessionHost(
     sheets: () => sheets({ ...workbook().sheetInfo(),
       ...(commands?.throughSeq ? { sheetIds: commands.sheetIds } : {}) }),
     calculationStatus: () => workbook().calculationStatus(),
+    mediaBytes: (_, assetId) => transferBytes(workbook().mediaBytes(assetId)),
     renderPng: (_, target, pngOptions = {}) => renderPng(target, pngOptions),
     renderPngFonts: (_, target, pngOptions = {}) => workbookPngFonts(workbook(), target, { ...pngOptions, fonts: undefined }),
     exportStructured: (_, options) => exported(options),

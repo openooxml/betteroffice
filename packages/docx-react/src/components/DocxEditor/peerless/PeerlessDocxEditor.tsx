@@ -6,6 +6,7 @@ import { useWorkerRulerControls } from './workerPropertyControls';
 import { useWorkerPropertyDialogs } from './useWorkerPropertyDialogs';
 import { useWorkerQuery } from './useWorkerQuery';
 import { bodyEdgeY } from './pagePoint';
+import { popupWithLink } from './linkPopup';
 import { useCommentSidebarItems } from '../../../hooks/useCommentSidebarItems';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -28,10 +29,10 @@ import {
   type YrsResidentFontRegistration,
 } from '@betteroffice/docx/yrs';
 import { createDocxCommandConnection, discardCommandPresentation, SessionFailure, type DocxCommandCheckpoint } from '@betteroffice/docx/worker';
-import type { DocxEditorProps, DocxEditorRef } from '../../DocxEditor';
+import type { DocxEditorProps, DocxEditorRef, DocxEditorSaveInfo } from '../../DocxEditor';
 import { createPeerlessShellController } from './shellController';
 import { registerTableActionExecutor } from './browserHarness';
-import { frameGeometry, type PreparedFrameGeometry } from './commandPageGeometry';
+import { frameGeometry, keptFrameObjects, type PreparedFrameGeometry } from './commandPageGeometry';
 import { createDocxPluginHost, type DocxPluginHost } from '../../../plugins/createDocxPluginHost';
 import { usePluginReservations } from '../../../plugins/reservations';
 import { DocxCommandProvider } from '../../../commands/DocxCommandProvider';
@@ -51,9 +52,9 @@ import { workerRevisionCallbacks, workerRevisionRequest } from './workerRevision
 import { PluginDock } from '../../../plugins/PluginPanels';
 import { useIsDark } from '../hooks/useIsDark';
 import { copyWorkerSelection, createClipboardPrefetch, writeClipboardCapture, type ClipboardCapture, isPasteFragmentAllowed } from './clipboard';
-import { submitPasteFragment } from './inputAdmission';
+import { submitInputIntent, submitPasteFragment, type PeerlessAdmissionResult, type PeerlessQueuedCut } from './inputAdmission';
 import { DocxCutRefusedError } from '../internals/cutRefused';
-import type { DocxClipboardFragment, DocxReservationsPayload } from '@betteroffice/docx/yrs';
+import type { DocxClipboardFragment, DocxCommandSelection, DocxReservationsPayload } from '@betteroffice/docx/yrs';
 import { useWorkerFileIO } from './useWorkerFileIO';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { yrsSelectionState } from '../hooks/useSelectionTracker';
@@ -66,6 +67,7 @@ import { decodeSvgMedia, type SvgMediaDecode } from './svgMedia';
 import { useWorkerContextMenu } from './useWorkerContextMenu';
 import { useWorkerComments, WorkerCommentButton } from './useWorkerComments';
 import { useControllableBoolean } from '../hooks/useControllableBoolean';
+import { useInitialPageFit } from '../hooks/useInitialPageFit';
 import { useWorkerNavigation } from './useWorkerNavigation';
 import { MirrorLinkRouteContext, useMirrorLinkRoute } from '../mirrorLinkRoute';
 import { createWorkerSearch } from './workerSearch';
@@ -84,6 +86,7 @@ import { fontEnvironmentForRegistrations, prepareWorkerFontEnvironment, uncovere
 import type { Document } from '@betteroffice/docx/types/document';
 import type { DocxFontEnvironment } from '@betteroffice/docx/yrs';
 import { PeerlessPagedEditor } from './PeerlessPagedEditor';
+import type { PeerlessPasteRecorder } from './PeerlessInput';
 import type { PeerlessPropertyIntent } from './inputEvents';
 import { useWorkerCollaboration } from './useWorkerCollaboration';
 import { geometryMatchesDocument, type PeerlessFrameGeometry, type PeerlessViewIdentity } from './viewStore';
@@ -115,13 +118,17 @@ function typingKey({ key, ctrlKey, metaKey, altKey }: React.KeyboardEvent): bool
   return key.length === 1 || key === 'Enter' || key === 'Backspace' || key === 'Delete' || key === 'Process' || key === 'Dead';
 }
 
+function fontEnvironmentSignature(fonts: DocxEditorProps['fonts'], fill: DocxEditorProps['preloadFontScripts']): string {
+  return JSON.stringify([fonts ?? [], [...new Set(fill)].sort()]);
+}
+
 export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function PeerlessDocxEditor(props, ref) {
   const errorHandler = useRef(props.onError);
   errorHandler.current = props.onError;
   const reportRecoverableError = useCallback((error: Error) => { errorHandler.current?.(error, { recoverable: true }); }, []);
   const recoverableProps = { ...props, onError: reportRecoverableError };
   const {
-  initialZoom = 1,
+  initialZoom,
   readOnly = false,
   className,
   style,
@@ -151,6 +158,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const loadDocument = useCallback((document: ParsedDocument) => load(null, document), [load]);
   const host = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
+  const documentInput = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [hostWidth, setHostWidth] = useState(0);
   const hostObserver = useRef<ResizeObserver | null>(null);
@@ -169,7 +177,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const releaseResident = useRef<(() => void) | null>(null);
   const openContext = useRef<{ signal: AbortSignal; getRasterScale?: () => number } | null>(null);
   const sourceComments = useRef<NonNullable<DocxEditorProps['comments']>>([]);
-  const [zoom, setZoom] = useState(() => clampZoom(initialZoom));
+  const [zoom, setZoom] = useState(() => clampZoom(initialZoom ?? 1));
   const { t } = useTranslation();
   const [tableGridlines, setTableGridlines] = useState(props.showTableGridlines === true);
   const [dragSelecting, setDragSelecting] = useState(false);
@@ -196,9 +204,14 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     if (!worker.current) return Promise.reject(new Error('The document worker is not ready'));
     return worker.current.documentReadAt(request, token);
   }, []);
-  const save = useCallback(async () => {
+  const save = useCallback(async (onSaveReport: (info: DocxEditorSaveInfo | undefined) => void) => {
     if (!worker.current) throw new Error('The document worker is not ready');
-    return (await worker.current.save(props.comments ? { comments: [...props.comments], commentsSource: 'host' } : { comments: [...sourceComments.current] })).bytes;
+    const request = {
+      comments: [...(props.comments ?? sourceComments.current)],
+      commentsSource: props.comments ? 'host' as const : undefined,
+      onSaveReport,
+    };
+    return (await worker.current.save(request)).bytes;
   }, [props.comments]);
   const printCaptures = useRef(new Set<ReturnType<typeof createWorkerPrintCapture>>());
   const print = useCallback(async (preview = false) => {
@@ -234,6 +247,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   }, [props.onPrint, reportRecoverableError]);
   const prepareFontFamily = useRef<(family: string) => Promise<DocxFontEnvironment>>(async () => { throw new Error('Worker fonts are unavailable'); });
   const pickedFonts = useRef(new WeakMap<DocxFontEnvironment, { source: object; requirements: ResidentFontRequirement[];
+    signature: string; provider: DocxEditorProps['measurementFontProvider']; whole: boolean;
     covers?: (requirements: ResidentFontRequirement[]) => boolean }>());
   const [commentsOpen, setCommentsOpen] = useControllableBoolean(props.commentsSidebarOpen, props.onCommentsSidebarOpenChange);
   const [expandedSidebarItem, setExpandedSidebarItem] = useState<string | null>(null);
@@ -253,7 +267,14 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     fontEnvironmentApplied: (environment: DocxFontEnvironment) => {
       const picked = pickedFonts.current.get(environment);
       const opened = fontSource.current;
-      if (picked && opened === picked.source) { opened.requirements = picked.requirements; opened.covers = picked.covers; }
+      if (picked && opened === picked.source) {
+        opened.requirements = picked.requirements;
+        opened.covers = picked.covers;
+        opened.signature = picked.signature;
+        opened.provider = picked.provider;
+        if (picked.whole) opened.wholeFaces = 'sent';
+        updateFontEnvironment();
+      }
     } };
   const revealParagraph = useRef<ReturnType<typeof useWorkerNavigation>['revealParagraph']>(async () => false);
   const createOwned = () => {
@@ -296,6 +317,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         (view) => commit(() => pluginHost.workerChanged(workerDocumentVersion(view)))) },
       workerNavigation: pluginGeometry.navigation,
       workerRefusal: (error) => workerReadRefusal(controller, error),
+      documentInput: () => documentInput.current, editorRoot: () => container.current,
     });
     const lifetime = createDeferredRelease(() => {
       loadRequest.current?.reject(new Error('Editor was closed')); loadRequest.current = null;
@@ -419,10 +441,12 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       const surface = host.current?.querySelector('[data-docx-worker-editor]');
       return surface ? [surface] : [];
     }, (focused) => pluginHost.focusChanged(focused));
-    pluginHost.setFocusCheck(tracker.recheck);
+    const input = trackFocus(() => documentInput.current ? [documentInput.current] : [], (focused) => pluginHost.inputFocusChanged(focused));
+    pluginHost.setFocusCheck(() => { tracker.recheck(); input.recheck(); });
     return () => {
       pluginHost.setFocusCheck(null);
       tracker();
+      input();
     };
   }, [pluginHost, managedPlugins]);
   const activations = useSyncExternalStore(pluginHost.subscribe, pluginHost.activations, pluginHost.activations);
@@ -487,8 +511,11 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     if (!owned.lifetime.acquire()) renewOwned(createOwned());
     return owned.lifetime.release;
   }, [owned]);
+  const readyFor = shellState.readyFor;
+  useEffect(() => { if (readyFor) controller.announceReady(readyFor); }, [controller, readyFor]);
   const identity = useRef<PeerlessViewIdentity | null>(null);
   const retained = useRef<RetainedFrame | null>(null);
+  const retainedObjects = useRef<PeerlessFrameGeometry['objects']>(undefined);
   const pageIndexes = useRef(new Map<string, number>());
   const prepared = useRef(new WeakMap<DocxCommandFrame, PreparedFrameGeometry>());
   const geometrySources = useRef(new WeakMap<PeerlessFrameGeometry, PreparedFrameGeometry>());
@@ -497,6 +524,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     requirements: ResidentFontRequirement[]; signature: string | null; provider: DocxEditorProps['measurementFontProvider'];
     covers?: (requirements: ResidentFontRequirement[]) => boolean;
     initialRequirements: ResidentFontRequirement[]; initialCovers?: (requirements: ResidentFontRequirement[]) => boolean;
+    initialSignature: string;
     /** Set once the engine refused a sliced face: later environments carry whole faces, the next one even if covered. */
     wholeFaces: false | 'pending' | 'sent' } | null>(null);
   const fontAbort = useRef<AbortController | null>(null);
@@ -505,11 +533,13 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     { pending: false, pick: null, read: -Infinity });
   const refreshFonts = useRef(() => {});
   const settings = useRef({ readOnly: effectiveReadOnly, workerLimitBytes: memoryBudget?.workerLimitBytes, measurementFontProvider,
-    theme: props.theme, showHiddenText: props.showHiddenText ?? false, showTableGridlines: tableGridlines, previewFirstPage: props.previewFirstPage, mediaTokens: props.mediaTokens, fonts: props.fonts, reportFonts: !!props.onFontsLoaded });
+    theme: props.theme, showHiddenText: props.showHiddenText ?? false, showTableGridlines: tableGridlines, previewFirstPage: props.previewFirstPage, mediaTokens: props.mediaTokens, fonts: props.fonts, reportFonts: !!props.onFontsLoaded,
+    preloadFontScripts: props.preloadFontScripts });
   useLayoutEffect(() => {
     settings.current = { readOnly: effectiveReadOnly, workerLimitBytes: memoryBudget?.workerLimitBytes, measurementFontProvider,
-      theme: props.theme, showHiddenText: props.showHiddenText ?? false, showTableGridlines: tableGridlines, previewFirstPage: props.previewFirstPage, mediaTokens: props.mediaTokens, fonts: props.fonts, reportFonts: !!props.onFontsLoaded };
-  }, [effectiveReadOnly, memoryBudget?.workerLimitBytes, measurementFontProvider, props.theme, props.showHiddenText, tableGridlines, props.previewFirstPage, props.mediaTokens, props.fonts, props.onFontsLoaded]);
+      theme: props.theme, showHiddenText: props.showHiddenText ?? false, showTableGridlines: tableGridlines, previewFirstPage: props.previewFirstPage, mediaTokens: props.mediaTokens, fonts: props.fonts, reportFonts: !!props.onFontsLoaded,
+      preloadFontScripts: props.preloadFontScripts };
+  }, [effectiveReadOnly, memoryBudget?.workerLimitBytes, measurementFontProvider, props.theme, props.showHiddenText, tableGridlines, props.previewFirstPage, props.mediaTokens, props.fonts, props.onFontsLoaded, props.preloadFontScripts]);
   type Ticket = ReturnType<PeerlessEditSessionBinding['session']['submit']>;
   const active = useRef<{
     binding: PeerlessEditSessionBinding;
@@ -537,7 +567,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   }, [prepareSave]);
   const sourceGeneration = useMemo(() => ({}), [documentBuffer, parsedDocument, replaced ? replacement : null]);
   const [loaded, setLoaded] = useState<{ generation: object; source: Uint8Array } | null>(null);
-  const reportError = useCallback((error: Error) => { workerCollaboration.retire(); controller.fail(error); errorHandler.current?.(error); }, [controller, workerCollaboration.retire]);
+  const reportError = useCallback((error: Error, recoveryFailed?: boolean) => { workerCollaboration.retire(); controller.fail(error, recoveryFailed); errorHandler.current?.(error); }, [controller, workerCollaboration.retire]);
   const reportShellError = useCallback((error: Error) => { pluginHost.checkFocus(); reportError(error); }, [reportError, pluginHost]);
   const [previewJob, setPreviewJob] = useState<WorkerPreviewJob | null>(null);
   const onPreviewPresented = useCallback((frame: WorkerPreviewJob['frame']) => {
@@ -594,6 +624,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     const fontStyles = new Map<number, Pick<ResidentFontRequirement, 'family' | 'bold' | 'italic'>>();
     let nextFontId = 0;
     let measurement: ReturnType<typeof createRustMeasureSource> | undefined;
+    let initialFill: DocxEditorProps['preloadFontScripts'];
     let initialFrame: DocxCommandFrame | undefined;
     let svgImages: SvgMediaDecode | undefined;
     let disposed = false;
@@ -625,7 +656,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     try {
       await client.prewarm();
       signal.throwIfAborted();
-      const measure = async (metadata: Document) => {
+      const measure = async (metadata: Document, cut: boolean) => {
         const theme = settings.current.theme ?? metadata.package.theme;
         const themeColors = Object.fromEntries(Object.entries(theme?.colorScheme ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
         const environment = { themeColors, showHiddenText: settings.current.showHiddenText, showTableGridlines: settings.current.showTableGridlines };
@@ -633,6 +664,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
           defaultTabStopTwips: metadata.package.settings?.defaultTabStop ?? null, mediaTokens: settings.current.mediaTokens === true });
         const requirements = JSON.parse(await client.fontRequirements(JSON.stringify(layout))) as ResidentFontRequirement[];
         signal.throwIfAborted();
+        if (!measurement) initialFill = settings.current.preloadFontScripts;
         measurement ??= createRustMeasureSource({
           runtime: client.fontRuntime,
           engine: {
@@ -651,6 +683,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
           },
           bundled: settings.current.measurementFontProvider,
           progressive: true,
+          fill: initialFill,
         });
         measurement.setCompat(metadata.package.settings?.compatibilityFlags);
         const embeddedFaces = await extractEmbeddedFontFaces(metadata);
@@ -658,7 +691,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         measurement.setEmbeddedFaces(embeddedFaces);
         await measurement.prepareFontRequirements(requirements);
         signal.throwIfAborted();
-        const config = measurement.measurementConfigForRequirements(requirements);
+        const config = measurement.measurementConfigForRequirements(requirements, cut ? [] : requirements);
         if (!config) throw new Error('DOCX command fonts are not ready');
         layout.measurement = {
           ...config,
@@ -670,8 +703,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         return { environment, layout, requirements, config, progressive };
       };
       let measuring: Promise<unknown> = Promise.resolve();
-      const measured = (metadata: Document) => {
-        const turn = measuring.then(() => measure(metadata));
+      const measured = (metadata: Document, cut = false) => {
+        const turn = measuring.then(() => measure(metadata, cut));
         measuring = turn.catch(() => {});
         return turn;
       };
@@ -723,7 +756,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
           previewed = await withinPreviewBudget(async (live) => {
             const cut = await client.openSourceCut({ bytes: input, cut: PREVIEW_CUT, heapLimitBytes: settings.current.workerLimitBytes });
             signal.throwIfAborted();
-            return cut !== null && live() && await showPreview(await measured(cut), live);
+            return cut !== null && live() && await showPreview(await measured(cut, true), live);
           }) !== false;
         } catch (error) { previewed = true; previewFailed(error); }
       }
@@ -787,11 +820,12 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       const families = [...new Set([...requirements.map(item => item.family),
         ...(metadata.package.fontTable?.fonts ?? []).map(font => font.name)])];
       const covers = measurement?.coverageCheck(requirements);
+      const initialSignature = fontEnvironmentSignature(undefined, initialFill);
       fontSource.current = { document: metadata, layoutInput: JSON.stringify(layout), families, requirements,
         initial: fontEnvironmentForRegistrations(fonts, config.fontChains, requirements, families, fontStyles, progressive),
-        signature: settings.current.fonts === undefined && !settings.current.reportFonts ? '[]' : null,
+        signature: settings.current.fonts === undefined && !settings.current.reportFonts ? initialSignature : null,
         provider: settings.current.measurementFontProvider,
-        covers, initialRequirements: requirements, initialCovers: covers, wholeFaces: wholeFacesRequested ? 'pending' : false };
+        covers, initialRequirements: requirements, initialCovers: covers, initialSignature, wholeFaces: wholeFacesRequested ? 'pending' : false };
       openedSource = fontSource.current;
       if (wholeFacesRequested) refreshFonts.current();
       controller.fontChoices(families);
@@ -801,6 +835,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         epoch: connection.initial.epoch,
       };
       retained.current = null;
+      retainedObjects.current = undefined;
       pageIndexes.current = new Map();
       prepared.current = new WeakMap();
       geometrySources.current = new WeakMap();
@@ -881,8 +916,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       if (requirementsChanged) fontRefresh.current.pending = true;
       return;
     }
-    const signature = JSON.stringify(settings.current.fonts ?? []);
-    const provider = settings.current.measurementFontProvider;
+    const { fonts, measurementFontProvider: provider, preloadFontScripts: fill } = settings.current;
+    const signature = fontEnvironmentSignature(fonts, opened.wholeFaces ? undefined : fill);
     if (requirementsChanged) fontRefresh.current.pending = false;
     else {
       if (fontJob.current?.signature === signature && fontJob.current.provider === provider) return;
@@ -893,7 +928,6 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     fontAbort.current = abort;
     const job = { signature, provider };
     fontJob.current = job;
-    const fonts = settings.current.fonts;
     const isCurrent = () => !abort.signal.aborted && active.current === current && fontSource.current === opened && worker.current === client;
     const settle = () => {
       if (fontJob.current !== job) return;
@@ -908,7 +942,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       let requirements = opened.requirements;
       const whole = opened.wholeFaces;
       let covers = opened.covers;
-      if (!requirementsChanged && !whole && opened.signature === null && !fonts?.length && provider === opened.provider) {
+      if (!requirementsChanged && !whole && opened.signature === null && provider === opened.provider &&
+        signature === opened.initialSignature) {
         payload = structuredClone(opened.initial);
         requirements = opened.initialRequirements;
         covers = opened.initialCovers;
@@ -923,8 +958,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         if (!uncovered) { settle(); return; }
         requirements = uncovered;
         const embedded = await extractEmbeddedFontFaces(opened.document);
-        payload = await prepareWorkerFontEnvironment({ fonts, provider, runtime: client.fontRuntime, embedded, requirements, families: opened.families,
-          progressive: !whole,
+        payload = await prepareWorkerFontEnvironment({ fonts, provider, runtime: client.fontRuntime, embedded, requirements, own: next, families: opened.families,
+          progressive: !whole, fill: whole ? undefined : fill,
           compat: opened.document.package.settings?.compatibilityFlags, signal: abort.signal, onCoverage: check => { covers = check; } });
       }
       if (!isCurrent()) return;
@@ -933,7 +968,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
           payload.faces.length = 0;
           const accepted = outcome.status !== 'refused' && outcome.status !== 'cancelled';
           if (accepted && active.current === current && fontSource.current === opened && worker.current === client) {
-            opened.signature = signature; opened.provider = provider; opened.requirements = requirements; opened.covers = covers; opened.initial.faces.length = 0;
+            opened.signature = whole ? fontEnvironmentSignature(fonts, undefined) : signature;
+            opened.provider = provider; opened.requirements = requirements; opened.covers = covers; opened.initial.faces.length = 0;
             if (whole) opened.wholeFaces = 'sent';
           }
           if (!isCurrent()) return;
@@ -970,28 +1006,37 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     fontAbort.current = abort;
     const refresh = fontRefresh.current;
     refresh.pick = abort.signal;
+    let prepared = false;
     try {
       await current.binding.admission.whenCompositionSettled?.();
       await current.binding.session.flush();
       abort.signal.throwIfAborted();
       const requirements = JSON.parse(await client.fontRequirements(opened.layoutInput)) as ResidentFontRequirement[];
+      const own = [...requirements];
       for (const bold of [false, true]) for (const italic of [false, true]) {
         const key = `${family.toLowerCase()}|${bold ? 1 : 0}|${italic ? 1 : 0}`;
         if (!requirements.some(entry => entry.key === key)) requirements.push({ key, family, bold, italic });
       }
       const embedded = await extractEmbeddedFontFaces(opened.document);
       let covers: ((requirements: ResidentFontRequirement[]) => boolean) | undefined;
-      const payload = await prepareWorkerFontEnvironment({ fonts: settings.current.fonts,
-        runtime: client.fontRuntime, progressive: opened.wholeFaces === false,
-        provider: settings.current.measurementFontProvider, embedded, requirements, families: [...opened.families, family],
+      const { fonts, measurementFontProvider: provider, preloadFontScripts } = settings.current;
+      const whole = opened.wholeFaces !== false;
+      const fill = whole ? undefined : preloadFontScripts;
+      const payload = await prepareWorkerFontEnvironment({ fonts,
+        runtime: client.fontRuntime, progressive: !whole, fill,
+        provider, embedded, requirements, own, families: [...opened.families, family],
         compat: opened.document.package.settings?.compatibilityFlags, signal: abort.signal, onCoverage: check => { covers = check; } });
       if (active.current !== current || fontSource.current !== opened || worker.current !== client) throw new Error('Document was replaced');
       abort.signal.throwIfAborted();
-      pickedFonts.current.set(payload, { source: opened, requirements, covers });
+      pickedFonts.current.set(payload, { source: opened, requirements, covers, signature: fontEnvironmentSignature(fonts, fill), provider, whole });
+      prepared = true;
       return payload;
     } finally {
       if (refresh.pick === abort.signal) {
         refresh.pick = null;
+        if (!prepared && !fontJob.current && active.current === current && fontSource.current === opened && worker.current === client) {
+          updateFontEnvironment();
+        }
         if (refresh.pending && !fontJob.current) { refresh.pending = false; refreshFonts.current(); }
       }
     }
@@ -1021,7 +1066,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   }, []);
   useLayoutEffect(updateReadOnly, [effectiveReadOnly, updateReadOnly]);
   useLayoutEffect(updateRenderEnvironment, [props.theme, props.showHiddenText, tableGridlines, reservations, updateRenderEnvironment]);
-  useLayoutEffect(updateFontEnvironment, [props.fonts, measurementFontProvider, props.onFontsLoaded, updateFontEnvironment]);
+  useLayoutEffect(updateFontEnvironment, [props.fonts, measurementFontProvider, props.onFontsLoaded, props.preloadFontScripts, updateFontEnvironment]);
   useLayoutEffect(() => () => {
     active.current?.clipboard?.dispose(); active.current = null; fontAbort.current?.abort(); fontJob.current = null; fontSource.current = null;
     clearTimeout(fontRefresh.current.timer); fontRefresh.current.pending = false;
@@ -1056,10 +1101,12 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       if (!next) return undefined;
       const caret = residentCaretSnapshotForFrame(frame.payload.caret, next);
       if (!caret) return undefined;
-      const geometry = frameGeometry({ frame, retained: next, caret, identity: identity.current }, rasterScale);
+      const keptObjects = keptFrameObjects(retainedObjects.current, frame, next);
+      const geometry = frameGeometry({ frame, retained: next, caret, identity: identity.current, keptObjects }, rasterScale);
       retained.current = next;
+      retainedObjects.current = geometry.objects;
       pageIndexes.current = new Map(next.pages.map(({ pageId, pageIndex }) => [pageId.toString(), pageIndex]));
-      const source = { frame, retained: next, caret, identity: identity.current, geometry };
+      const source = { frame, retained: next, caret, identity: identity.current, keptObjects, geometry };
       prepared.current.set(frame, source);
       geometrySources.current.set(geometry, source);
       return geometry;
@@ -1098,7 +1145,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     releaseWorkerPreview(previewJob.client);
   }, [shellState.status, previewJob]);
   const clipboardReplay = useRef<{ capture: ClipboardCapture; written: boolean } | null>(null);
-  const onClipboard = useCallback(async (cut: boolean, data?: DataTransfer | null) => {
+  const onClipboard = useCallback(async (cut: boolean, data?: DataTransfer | null, queuedCut?: PeerlessQueuedCut) => {
     const current = active.current;
     if (!current) return;
     if (data && clipboardReplay.current) {
@@ -1106,8 +1153,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       return;
     }
     try {
-      const copied = await copyWorkerSelection({ binding: current.binding, cut, data, prefetched: current.clipboard?.take(),
-        isCurrent: () => active.current === current,
+      const copied = await copyWorkerSelection({ binding: current.binding, cut, data, prefetched: current.clipboard?.take(), queuedCut,
+        isCurrent: () => active.current === current && (!queuedCut || queuedCut.isCurrent()),
         readCapture: () => current.clipboard!.read(),
         writeNative: (capture) => {
           const input = host.current?.querySelector('.paged-editor__input');
@@ -1120,7 +1167,10 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
           return completed && replay.written;
         },
         readSelection: (selection) => controller.read({ kind: 'rawSelectionInfo', selection }),
-        readClipboardSlice: (selection, cells) => controller.read({ kind: 'clipboardSlice', selection, cells }),
+        readClipboardSlice: async (selection, cells) => {
+          const request = { kind: 'clipboardSlice' as const, selection, cells };
+          return queuedCut ? (await read<'clipboardSlice'>(request)).value : controller.read(request);
+        },
         write: (text) => navigator.clipboard.writeText(text),
         writeSlice: async (text, html) => {
           if (typeof ClipboardItem === 'undefined' || !navigator.clipboard.write) throw new Error('ClipboardItem unavailable');
@@ -1134,16 +1184,27 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       if (error instanceof DocxCutRefusedError) toast(t('editor.cutRefused'));
       reportRecoverableError(error instanceof Error ? error : new Error(String(error)));
     }
-  }, [controller, props.onCopy, props.onCut, reportRecoverableError, t]);
+  }, [controller, props.onCopy, props.onCut, read, reportRecoverableError, t]);
   const notifyPasteRefused = useCallback(() => { toast(t('editor.pasteFailed')); }, [t]);
+  const pasteRecorder = useRef<PeerlessPasteRecorder | null>(null);
   const onPasteFragment = useCallback((fragment: DocxClipboardFragment, inputTime: number): boolean => {
     const current = active.current;
     if (!current) return false;
     if (!isPasteFragmentAllowed(controller.commands.store, fragment)) return false;
-    submitPasteFragment(current.binding.admission, fragment, { inputTime, source: 'paste', fence: true }, notifyPasteRefused);
+    const submission = submitPasteFragment(current.binding.admission, fragment, { inputTime, source: 'paste', fence: true }, notifyPasteRefused);
+    pasteRecorder.current?.(fragment, submission);
     props.onPaste?.();
     return true;
   }, [controller, notifyPasteRefused, props.onPaste]);
+  const onReplacePasteFragment = useCallback((fragment: DocxClipboardFragment, selection: DocxCommandSelection, variant?: 'plain' | 'merge'): PeerlessAdmissionResult | false => {
+    const current = active.current;
+    if (!current) return false;
+    if (!isPasteFragmentAllowed(controller.commands.store, fragment)) return false;
+    return submitInputIntent(current.binding.admission, { kind: 'replacePasteFragment', payload: {
+      fragment, selection, ...(variant === 'plain' ? { plain: true as const } : variant === 'merge' ? { merge: true as const } : {}),
+    } },
+      { inputTime: performance.now(), source: 'paste', fence: true });
+  }, [controller]);
   const selectionAnchor = useCallback(() => {
     const frame = controller.getSnapshot().view?.geometry;
     const rect = frame?.selectionRects[0];
@@ -1174,7 +1235,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const contextMenu = useWorkerContextMenu({ binding: () => active.current?.binding ?? null,
     environment: controller.environment, commands: controller.commands.store, clipboard: onClipboard,
     submit: controller.submit, onWrapImage: (handle, wrap) => propertyDialogs.applyImageWrap(wrap, handle),
-    onPaste: props.onPaste, onPasteRefused: notifyPasteRefused, onError: reportRecoverableError, beginAddComment: workerComments.beginAddComment, focusEditor: focus });
+    onPaste: props.onPaste, onPasteRefused: notifyPasteRefused, recordPaste: (fragment, submission) => pasteRecorder.current?.(fragment, submission), onError: reportRecoverableError, beginAddComment: workerComments.beginAddComment, focusEditor: focus });
   inputCommand.current = contextMenu.input;
   useLayoutEffect(() => {
     active.current?.clipboard?.dispose();
@@ -1241,7 +1302,10 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       if (href.startsWith('#')) {
         const story = region.kind === 'body' ? 'body' : selection.focus.story;
         await navigation.scrollToBookmark(href.slice(1), story);
-      } else setHyperlinkPopup(data);
+      } else {
+        const link = await propertyDialogs.readLinkAtCaret().catch(() => null);
+        if (gesture === linkGesture.current) setHyperlinkPopup(popupWithLink(data, link));
+      }
     }).catch(error => reportRecoverableError(error instanceof Error ? error : new Error(String(error))));
     return true;
   };
@@ -1412,8 +1476,13 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       if (unresolved.length) throw new Error(`Accept all could not resolve revisions ${unresolved.map(item => item.review!.change.revisionId).join(', ')}`);
     })().catch(reportRecoverableError);
   }, [reviewItems, controller, reportRecoverableError]);
-  const outlineWidth = navigation.showOutline ? OUTLINE_RESERVED_SPACE : props.showOutlineButton !== false ? OUTLINE_BUTTON_RESERVED_SPACE : 20;
-  const minLayoutWidth = pageWidth * zoom + 2 * outlineWidth + sidebarWidth;
+  const showOutlineButton = props.showOutlineButton ?? true;
+  const outlineWidth = navigation.showOutline ? OUTLINE_RESERVED_SPACE : showOutlineButton ? OUTLINE_BUTTON_RESERVED_SPACE : 20;
+  const fitted = useInitialPageFit(scroller, initialZoom,
+    documentReady && pages.length ? pageWidth : 0,
+    { showOutlineButton, reserveRuler: !!props.showRuler && (showOutlineButton || !readOnly) }, zoom, setZoom);
+  const pageFitInsets = navigation.showOutline ? undefined : fitted;
+  const minLayoutWidth = pageWidth * zoom + (pageFitInsets ? pageFitInsets.left + pageFitInsets.right : 2 * outlineWidth) + sidebarWidth;
   useLayoutEffect(() => { pluginHost.geometryChanged(); }, [pluginHost, minLayoutWidth, documentShift, outlineWidth, zoom]);
   return <DocxCommandProvider commands={controller.commands.store}>
     <DocxEditorShell i18n={props.i18n} isDark={isDark} onEditorError={reportShellError}
@@ -1421,8 +1490,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       className={className} containerStyle={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%', minHeight: 0, minWidth: 0, backgroundColor: 'var(--doc-bg)', ...style }}
       mainContentStyle={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}
       editorContainerStyle={{ flex: 1, minHeight: 0, minWidth: 0, overflowX: 'auto', overflowY: 'auto', overscrollBehavior: 'contain', position: 'relative', overflowAnchor: 'none' }}
-      showRuler={props.showRuler ?? false} readOnlyProp={readOnly} showOutline={navigation.showOutline} showOutlineButton={props.showOutlineButton ?? true}
-      sidebarOpen={sidebarOpen} documentShift={documentShift} minLayoutWidth={minLayoutWidth} editorScrollLeft={navigation.pageInfo.scrollLeft} expandedSidebarItem={expandedSidebarItem}
+      showRuler={props.showRuler ?? false} readOnlyProp={readOnly} showOutline={navigation.showOutline} showOutlineButton={showOutlineButton}
+      sidebarOpen={sidebarOpen} documentShift={documentShift} minLayoutWidth={minLayoutWidth} pageFitInsets={pageFitInsets} editorScrollLeft={navigation.pageInfo.scrollLeft} expandedSidebarItem={expandedSidebarItem}
       trackedChanges={trackedChanges?.entries ?? []} onScrollContainerMouseDown={ignore} onEditorBgMouseDown={(event) => {
         if (event.target !== event.currentTarget) return;
         event.preventDefault(); focus();
@@ -1493,10 +1562,10 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         }}
         onEdit={(displayText, href) => { void propertyDialogs.applyPopupLink(displayText, href, hyperlinkPopup?.tooltip).then(applied => { if (applied) setHyperlinkPopup(null); }); }}
         onRemove={() => { void propertyDialogs.removeLinkAtCaret().then(applied => { if (applied) { setHyperlinkPopup(null); toast(t('editor.linkRemoved')); } }); }} />
-      {shellState.status === 'failed' && shellState.error ? <ParseError message={shellState.error.message} /> : sessionOptions ? (
-        <MirrorLinkRouteContext.Provider value={mirrorLinkRoute}><PeerlessPagedEditor sessionOptions={sessionOptions} zoom={zoom} onReady={onReady} autoFocus={!effectiveReadOnly}
+      {shellState.status === 'failed' && shellState.error ? <ParseError message={shellState.error.message} recoveryFailed={shellState.recoveryFailed} /> : sessionOptions ? (
+        <MirrorLinkRouteContext.Provider value={mirrorLinkRoute}><PeerlessPagedEditor sessionOptions={sessionOptions} zoom={zoom} fitToWidth={!!fitted} onReady={onReady} autoFocus={!effectiveReadOnly} inputRef={documentInput}
           overlay={workerCollaboration.overlay(displayWindow)}
-          displayWindow={displayWindow} onDisplayWindowChange={showWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} highlights={searchState.highlights} onNavigateCell={controller.navigateCell} onPartPoint={onPartPoint} onDragSelectionChange={dragSelection} pictures={pictureMoves} tables={tableResize}
+          displayWindow={displayWindow} onDisplayWindowChange={showWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} pasteOptions={props.pasteOptions !== false && (props.mode ?? shellState.mode) !== 'suggesting'} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder} highlights={searchState.highlights} onNavigateCell={controller.navigateCell} onPartPoint={onPartPoint} onDragSelectionChange={dragSelection} pictures={pictureMoves} tables={tableResize}
           pageMirror={props.pageMirror} unbuiltPageMirror={props.unbuiltPageMirror} readPageTexts={readPageTexts} mirrorReadBlocked={mirrorReadBlocked} scrollToPage={navigation.scrollToPage} pageOverlays={<>{partChrome}<WorkerContentControls controller={controller} onError={reportRecoverableError} /></>} /></MirrorLinkRouteContext.Provider>
       ) : hasSource ? null : placeholder ?? <DefaultPlaceholder />}
     </div>} />

@@ -19,16 +19,18 @@
 
 mod unit_matches;
 
+use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, allocate_paragraph_id_where, format_paragraph_id, parse_paragraph_id,
 };
-use docx_parse::paragraph_patch::{InheritanceStateV1, LegacyParagraphV1, ParagraphPatchV1};
-use docx_parse::serializer::S13TablePatch;
+use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1};
+use docx_parse::serializer::{ParagraphPatchSource, S13TablePatch};
 use ooxml_opc::PackageBytes;
 use yrs::branch::Branch;
 use yrs::types::text::YChange;
@@ -41,8 +43,8 @@ use yrs::{
 use crate::bridge::run_size_provenance::ParagraphSizes;
 use crate::format::KeptReason;
 use crate::{
-    EditCtx, EditResult, EditingDoc, KIND_KEY, PARA_ID, ParagraphId, STORIES, StoryId, map_string,
-    pilcrows, story_ref,
+    EditCtx, EditError, EditResult, EditingDoc, KIND_KEY, PARA_ID, ParagraphId, STORIES, StoryId,
+    map_string, pilcrows, story_ref,
 };
 
 /// Pilcrow key: a Word paragraph ID the session allocated.
@@ -58,16 +60,19 @@ pub(crate) const PARAGRAPH_IDS: &str = "paragraphIds";
 pub(crate) const SOURCE_PARAGRAPH_IDS: &str = "sourceParagraphIds";
 /// Root map holding the opening generation.
 pub(crate) const SESSION: &str = "session";
-const GENERATION: &str = "generation";
+pub(crate) const GENERATION: &str = "generation";
 
-/// A new opening generation: 128 bits, unique per call.
-fn fresh_generation() -> String {
-    let [high, low] = entropy();
+fn fresh_generation(document: &EditingDoc) -> String {
+    let [high, low] = draw_entropy(Some(document));
     format!("{high:016x}{low:016x}")
 }
 
-#[cfg(all(feature = "wasm", target_arch = "wasm32"))]
 pub(crate) fn entropy() -> [u64; 2] {
+    draw_entropy(None)
+}
+
+#[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+fn draw_entropy(_document: Option<&EditingDoc>) -> [u64; 2] {
     platform_random().unwrap_or_else(|| [fallback_draw(), fallback_draw()])
 }
 
@@ -104,8 +109,49 @@ pub(crate) fn platform_random<const N: usize>() -> Option<[u64; N]> {
     }))
 }
 
-#[cfg(not(all(feature = "wasm", target_arch = "wasm32")))]
-pub(crate) fn entropy() -> [u64; 2] {
+#[cfg(all(
+    target_family = "wasm",
+    target_os = "unknown",
+    not(all(feature = "wasm", target_arch = "wasm32"))
+))]
+fn draw_entropy(document: Option<&EditingDoc>) -> [u64; 2] {
+    static DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let counter = DRAWS.fetch_add(1, Ordering::Relaxed);
+    bare_wasm_entropy(counter, document)
+}
+
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        not(all(feature = "wasm", target_arch = "wasm32"))
+    )
+))]
+fn bare_wasm_entropy(counter: u64, document: Option<&EditingDoc>) -> [u64; 2] {
+    use crate::batch::splitmix64;
+    let draw = splitmix64(counter);
+    let bytes_hash = document.map_or(0, EditingDoc::opening_package_hash);
+    [splitmix64(draw), splitmix64(draw ^ 1 ^ bytes_hash)]
+}
+
+#[cfg(any(
+    test,
+    all(
+        target_family = "wasm",
+        target_os = "unknown",
+        not(all(feature = "wasm", target_arch = "wasm32"))
+    )
+))]
+fn digest_prefix(digest: &str) -> u64 {
+    u64::from_str_radix(&digest[..16], 16).expect("package digest is SHA-256")
+}
+
+#[cfg(not(any(
+    all(feature = "wasm", target_arch = "wasm32"),
+    all(target_family = "wasm", target_os = "unknown")
+)))]
+fn draw_entropy(_document: Option<&EditingDoc>) -> [u64; 2] {
     use std::hash::{BuildHasher, Hasher};
     static OPENINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let opening = OPENINGS.fetch_add(1, Ordering::Relaxed);
@@ -462,6 +508,8 @@ pub(crate) struct SourceIndex {
     package_sha256: String,
     #[serde(skip, default = "empty_package_bytes")]
     bytes: PackageBytes,
+    #[serde(skip)]
+    pub(crate) parse_limits: docx_parse::ParseLimits,
     occupied: BTreeSet<u32>,
     /// Story parts in package order.
     parts: Vec<SourcePart>,
@@ -502,6 +550,7 @@ type SeededUnitDigests = BTreeMap<String, Option<(String, [u8; 32])>>;
 struct SeedStates {
     stories: HashMap<String, Arc<StoryState>>,
     patch_table_styles: crate::seed::PatchTableStyles,
+    raw_marks: Option<Vec<(usize, crate::ResolvedRawMark)>>,
 }
 
 fn empty_package_bytes() -> PackageBytes {
@@ -613,51 +662,23 @@ impl SourceIndex {
         self.bytes.clone()
     }
 
-    /// Whether any of `ordinals` in `part` is a paragraph [`rewriting_loses_source_runs`]; an
-    /// unreadable part or paragraph counts as one.
-    fn rewrite_loses_source_runs(
-        &self,
-        part: &SourcePart,
-        ordinals: &[u32],
-        loses: fn(&str) -> bool,
-    ) -> bool {
-        if ordinals.is_empty() {
-            return false;
-        }
-        let read = || -> Option<String> {
-            let package = ooxml_opc::RetainedPackage::from_bytes(self.bytes()).ok()?;
-            let position = package.parts().position(|(path, _)| path == part.path())?;
-            String::from_utf8(package.read(position).ok()?).ok()
-        };
-        let Some(xml) = read() else {
-            return true;
-        };
-        ordinals.iter().any(|&ordinal| {
-            let Some(start) = part
-                .occurrence(ordinal)
-                .map(|occurrence| occurrence.tag.start)
-            else {
-                return true;
-            };
-            docx_parse::serializer::element_span(&xml[start..], &[])
-                .is_none_or(|span| loses(&xml[start..][span]))
-        })
+    pub(crate) fn story_part_paths(&self) -> impl Iterator<Item = &str> {
+        self.parts.iter().map(SourcePart::path)
+    }
+
+    pub(crate) fn body_part_path(&self) -> Option<&str> {
+        self.roots
+            .get("body")
+            .map(|story| story.part_uri.trim_start_matches('/'))
     }
 
     fn part_xml(&self, part: &SourcePart) -> Option<String> {
         let package = ooxml_opc::RetainedPackage::from_bytes(self.bytes()).ok()?;
         let position = package.parts().position(|(path, _)| path == part.path())?;
-        String::from_utf8(package.read(position).ok()?).ok()
-    }
-
-    fn paragraph_xml(&self, part: &SourcePart, ordinal: u32) -> Option<String> {
-        let package = ooxml_opc::RetainedPackage::from_bytes(self.bytes()).ok()?;
-        let position = package.parts().position(|(path, _)| path == part.path())?;
-        let xml = String::from_utf8(package.read(position).ok()?).ok()?;
-        let start = part.occurrence(ordinal)?.tag.start;
-        let paragraph = &xml[start..];
-        let span = docx_parse::serializer::element_span(paragraph, &[])?;
-        Some(paragraph[span].to_owned())
+        let xml = package.read(position).ok()?;
+        #[cfg(test)]
+        PART_XML_READS.with(|count| count.set(count.get() + 1));
+        String::from_utf8(xml).ok()
     }
 
     pub(crate) fn run_size_source(&self, key: &str, story: &str) -> Option<Arc<ParagraphSizes>> {
@@ -829,6 +850,7 @@ impl SourceIndex {
         Self {
             package_sha256,
             bytes,
+            parse_limits: docx_parse::ParseLimits::default(),
             occupied,
             parts,
             roots,
@@ -852,18 +874,24 @@ impl SourceIndex {
         self.parts.iter().find(|part| part.uri == uri)
     }
 
-    fn simple_table(&self, index: usize, ordinal: u32) -> bool {
+    fn simple_table<'a>(
+        &self,
+        index: usize,
+        ordinal: u32,
+        load_xml: impl FnOnce() -> Option<&'a str>,
+    ) -> bool {
         let part = &self.parts[index];
         part.simple_tables
-            .get_or_init(|| self.simple_table_paragraphs(part).unwrap_or_default())
+            .get_or_init(|| {
+                load_xml()
+                    .and_then(|xml| Self::simple_table_paragraphs(part, xml))
+                    .unwrap_or_default()
+            })
             .contains(&ordinal)
     }
 
-    fn simple_table_paragraphs(&self, part: &SourcePart) -> Option<BTreeSet<u32>> {
-        let package = ooxml_opc::RetainedPackage::from_bytes(self.bytes()).ok()?;
-        let position = package.parts().position(|(path, _)| path == part.path())?;
-        let xml = String::from_utf8(package.read(position).ok()?).ok()?;
-        let spans = docx_parse::paragraph_identity::simple_table_spans(&xml)?;
+    fn simple_table_paragraphs(part: &SourcePart, xml: &str) -> Option<BTreeSet<u32>> {
+        let spans = docx_parse::paragraph_identity::simple_table_spans(xml)?;
         Some(
             part.occurrences
                 .iter()
@@ -944,7 +972,7 @@ impl SourceIndex {
 
     /// Every story as seeded; see [`StoryState`].
     fn seed_states(&self) -> &HashMap<String, Arc<StoryState>> {
-        self.seed_states_or(|| self.reseeded())
+        self.seed_states_or(|| self.reseeded(false))
     }
 
     /// [`Self::seed_states`], taken from `seeded` when not yet known: what a session's stories
@@ -969,21 +997,19 @@ impl SourceIndex {
             .get_or_init(|| crate::seed::package_digest(&self.bytes) == self.package_sha256)
     }
 
-    fn reseeded(&self) -> SeedStates {
+    fn reseeded(&self, selective: bool) -> SeedStates {
         #[cfg(test)]
         self.reseed_calls.fetch_add(1, Ordering::Relaxed);
         let scratch = EditingDoc::new(0);
-        if crate::seed::seed_stories(&scratch, &self.bytes).is_err() {
+        if crate::seed::seed_stories_with_limits(&scratch, &self.bytes, &self.parse_limits).is_err()
+        {
             return SeedStates::default();
         }
         let txn = scratch.yrs_doc().transact();
-        SeedStates {
-            stories: story_states_within(&scratch, &txn, None).unwrap_or_default(),
-            patch_table_styles: scratch
-                .source_metadata()
-                .map(|metadata| metadata.patch_table_styles().clone())
-                .unwrap_or_default(),
-        }
+        let stories = story_states_within(&scratch, &txn, None).unwrap_or_default();
+        let mut seeded = scratch.live_save_seed_states(stories);
+        seeded.raw_marks = selective.then(|| scratch.save_raw_marks(&txn));
+        seeded
     }
 
     pub(crate) fn patch_table_styles(&self) -> &crate::seed::PatchTableStyles {
@@ -1170,6 +1196,27 @@ impl std::ops::Deref for UnitState {
 impl UnitState {
     fn same_projection(&self, other: &Self) -> bool {
         self.projection.same_projection(&other.projection)
+    }
+
+    fn same_except_runs(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.blocks == other.blocks
+            && self
+                .retained_digest()
+                .is_some_and(|digest| Some(digest) == other.retained_digest())
+    }
+
+    fn retained_digest(&self) -> Option<[u8; 32]> {
+        let mut digest = UnitDigest::default();
+        let mut bytes = Vec::new();
+        let mut section = Vec::new();
+        for segment in self.segments.as_ref()? {
+            if !matches!(segment.content, crate::SegmentContent::Text(_)) {
+                segment_canonical(segment, &mut bytes, &mut section);
+                digest.segment(&bytes);
+            }
+        }
+        Some(digest.finish())
     }
 
     fn from_projection(
@@ -1424,12 +1471,19 @@ fn ordered_map<'a>(entries: impl Iterator<Item = (&'a String, &'a Any)>) -> serd
     )
 }
 
+/// The pilcrow key that is display state, no part of what a save compares or writes.
+const DISPLAY_ONLY: &str = crate::list_definitions::LIST_LEVEL_INDENTS;
+
 /// `segment` as the `[content, attributes]` value a unit keeps for a block embed, map keys sorted.
 fn segment_value(segment: &crate::StorySegment) -> serde_json::Value {
     let content = match &segment.content {
         crate::SegmentContent::Text(text) => serde_json::json!({ "text": text }),
         crate::SegmentContent::Pilcrow(properties) => {
-            serde_json::json!({ "pilcrow": ordered_map(properties.values.iter()) })
+            let saved = properties
+                .values
+                .iter()
+                .filter(|(key, _)| key.as_str() != DISPLAY_ONLY);
+            serde_json::json!({ "pilcrow": ordered_map(saved) })
         }
         crate::SegmentContent::OtherEmbed { kind, payload } => {
             serde_json::json!({ "embed": kind, "payload": ordered_map(payload.iter()) })
@@ -1498,7 +1552,7 @@ fn segment_canonical(segment: &crate::StorySegment, entry: &mut Vec<u8>, section
         }
         crate::SegmentContent::Pilcrow(properties) => {
             entry.extend_from_slice(b"[{\"pilcrow\":");
-            write_canonical_map(entry, properties.values.iter(), &[]);
+            write_canonical_map(entry, properties.values.iter(), &[DISPLAY_ONLY]);
             let end = entry.len();
             entry.push(b'}');
             write_canonical_attributes(entry, segment);
@@ -1506,7 +1560,12 @@ fn segment_canonical(segment: &crate::StorySegment, entry: &mut Vec<u8>, section
             write_canonical_map(
                 section,
                 properties.values.iter(),
-                &["sectPr", "_sectionProperties", "sectionBreakType"],
+                &[
+                    "sectPr",
+                    "_sectionProperties",
+                    "sectionBreakType",
+                    DISPLAY_ONLY,
+                ],
             );
             section.extend_from_slice(&entry[end..]);
         }
@@ -1678,6 +1737,9 @@ thread_local! {
         std::cell::Cell::new(0)
     };
     static UNIT_PROJECTIONS: std::cell::Cell<usize> = const {
+        std::cell::Cell::new(0)
+    };
+    static PART_XML_READS: std::cell::Cell<usize> = const {
         std::cell::Cell::new(0)
     };
     pub(crate) static RUN_SIZE_FINGERPRINTS: std::cell::Cell<usize> = const {
@@ -2154,7 +2216,7 @@ impl<'a> StoryFingerprint<'a> {
 pub(crate) fn assert_seed_states_match_a_reseed(doc: &EditingDoc, label: &str) {
     let source = doc.source_index().expect(label);
     let seeded = source.seed_states();
-    let reseeded = source.reseeded().stories;
+    let reseeded = source.reseeded(false).stories;
     assert_eq!(seeded.len(), reseeded.len(), "{label}");
     for (story, was) in &reseeded {
         let is = &seeded[story];
@@ -2580,6 +2642,46 @@ pub(crate) struct Seen {
 
 pub(crate) type SeenCell = Arc<Mutex<Option<Seen>>>;
 
+/// The keys and Word paragraph IDs of a [`Seen`].
+#[derive(Clone)]
+pub(crate) struct SeenIds {
+    ids: HashSet<u32>,
+    keys: HashSet<String>,
+}
+
+impl EditingDoc {
+    pub(crate) fn checkpoint_seen_ids(&self, budget: usize) -> EditResult<Option<SeenIds>> {
+        let seen = self.seen.lock().unwrap();
+        let Some(seen) = seen.as_ref() else {
+            return Ok(None);
+        };
+        let entries = seen
+            .ids
+            .len()
+            .saturating_mul(size_of::<u32>())
+            .saturating_add(seen.keys.len().saturating_mul(size_of::<String>()));
+        let bytes = seen
+            .keys
+            .iter()
+            .fold(entries, |bytes, key| bytes.saturating_add(key.len()));
+        if bytes > budget {
+            return Err(EditError::InvalidUpdate(format!(
+                "checkpoint identities exceed {budget} bytes"
+            )));
+        }
+        Ok(Some(seen.reserved()))
+    }
+
+    /// Reserves another replica's seen identities here too.
+    pub(crate) fn reserve_seen(&self, seen: &SeenIds) {
+        let txn = self.yrs_doc().transact();
+        self.with_seen(&txn, |own| {
+            own.ids.extend(&seen.ids);
+            own.keys.extend(seen.keys.iter().cloned());
+        });
+    }
+}
+
 impl Seen {
     pub(crate) fn scan<T: ReadTxn>(txn: &T) -> Self {
         let mut seen = Self::default();
@@ -2603,6 +2705,13 @@ impl Seen {
     pub(crate) fn inherit(&mut self, other: &Self) {
         self.ids.extend(&other.ids);
         self.keys.extend(other.keys.iter().cloned());
+    }
+
+    fn reserved(&self) -> SeenIds {
+        SeenIds {
+            ids: self.ids.clone(),
+            keys: self.keys.clone(),
+        }
     }
 
     fn add(&mut self, pilcrow: &Pilcrow) {
@@ -2716,13 +2825,13 @@ impl IdAllocator {
     }
 
     /// The next `clientId:counter` key no paragraph has carried.
-    pub(crate) fn session_key(&mut self, doc: &EditingDoc) -> String {
+    pub(crate) fn session_key<T: ReadTxn>(&mut self, doc: &EditingDoc, txn: &T) -> String {
         let mut guard = self.seen.lock().unwrap();
         let seen = guard
             .as_mut()
             .expect("IdAllocator::new builds the seen identities");
         loop {
-            let key = doc.next_id();
+            let key = doc.next_id(txn);
             if seen.keys.insert(key.clone()) {
                 return key;
             }
@@ -3192,18 +3301,40 @@ impl EditingDoc {
 
     /// Starts a new opening of this document: writes its generation into
     /// replicated state, identical on every replica that syncs it, so session
-    /// anchors from any other opening never resolve here, even one seeded
-    /// alike by the same client. Every path that establishes a document
+    /// anchors are scoped to that opening. Every path that establishes a document
     /// session calls it; `generation` fixes the value, as a deterministic
     /// shared seed needs, and is otherwise freshly minted. System-origin and
     /// outside undo.
+    ///
+    /// On bare Wasm, fresh instances can share session IDs and version tokens for identical packages or openings without a retained source package (unsourced documents, previews, peer bootstraps).
     pub fn begin_opening(&self, generation: Option<&str>) {
+        self.clear_edit_provenance();
         self.save_story_states.lock().unwrap().clear();
-        let generation = generation.map_or_else(fresh_generation, str::to_owned);
+        self.projection.lock().unwrap().reset_opening();
+        let generation = generation.map_or_else(|| fresh_generation(self), str::to_owned);
         let mut txn = self.transact_for(&EditCtx::system(""));
         txn.get_map(SESSION)
             .expect("session root is declared by EditingDoc::new")
             .insert(&mut txn, GENERATION, generation);
+    }
+
+    #[cfg(any(
+        test,
+        all(
+            target_family = "wasm",
+            target_os = "unknown",
+            not(all(feature = "wasm", target_arch = "wasm32"))
+        )
+    ))]
+    pub(crate) fn opening_package_hash(&self) -> u64 {
+        match self.source.lock().unwrap().as_ref() {
+            Some(SourcePackage::Ready(index)) => digest_prefix(index.package_digest()),
+            Some(SourcePackage::Pending(bytes, digest)) => digest.as_deref().map_or_else(
+                || digest_prefix(&crate::seed::package_digest(bytes)),
+                digest_prefix,
+            ),
+            None => 0,
+        }
     }
 
     /// Whether an opening has written this document's generation.
@@ -3828,16 +3959,25 @@ impl EditingDoc {
     pub fn story_paragraph_ids(&self, story_id: &str) -> EditResult<Vec<Option<String>>> {
         let source = self.source_index();
         let txn = self.yrs_doc().transact();
-        let story = match story_ref(&txn, story_id) {
+        self.story_paragraph_ids_in(&txn, story_id, source.as_deref())
+    }
+
+    pub(crate) fn story_paragraph_ids_in<T: ReadTxn>(
+        &self,
+        txn: &T,
+        story_id: &str,
+        source: Option<&SourceIndex>,
+    ) -> EditResult<Vec<Option<String>>> {
+        let story = match story_ref(txn, story_id) {
             Ok(story) => story,
             Err(crate::EditError::CellHasNoStory(_)) => return Ok(vec![None]),
             Err(error) => return Err(error),
         };
-        Ok(pilcrows(&story, &txn)
+        Ok(pilcrows(&story, txn)
             .into_iter()
             .map(|(_, map)| {
-                Pilcrow::read(story_id, map, &txn)
-                    .saved_id(source.as_deref())
+                Pilcrow::read(story_id, map, txn)
+                    .saved_id(source)
                     .map(|(id, _)| id)
             })
             .collect())
@@ -4012,6 +4152,37 @@ impl EditingDoc {
         }
     }
 
+    fn save_raw_marks(&self, txn: &Transaction<'_>) -> Vec<(usize, crate::ResolvedRawMark)> {
+        let mut indexes = HashMap::new();
+        let mut marks: Vec<_> = self
+            .resolve_raw_marks_in(txn)
+            .into_iter()
+            .filter_map(|mut mark| {
+                let index = indexes
+                    .entry(mark.story.clone())
+                    .or_insert_with(|| {
+                        self.build_story_indexes_in(&mark.story, txn)
+                            .ok()
+                            .map(|(_, paragraphs)| paragraphs)
+                    })
+                    .as_ref()?;
+                let (unit, start) = index.unit_at(mark.offset);
+                mark.offset -= start;
+                Some((unit, mark))
+            })
+            .collect();
+        marks.sort_unstable_by(|(left_unit, left), (right_unit, right)| {
+            (&left.story, left_unit, left.offset, left.ordinal, &left.xml).cmp(&(
+                &right.story,
+                right_unit,
+                right.offset,
+                right.ordinal,
+                &right.xml,
+            ))
+        });
+        marks
+    }
+
     fn live_save_seed_states(&self, stories: HashMap<String, Arc<StoryState>>) -> SeedStates {
         SeedStates {
             stories,
@@ -4019,6 +4190,7 @@ impl EditingDoc {
                 .source_metadata()
                 .map(|metadata| metadata.patch_table_styles().clone())
                 .unwrap_or_default(),
+            raw_marks: None,
         }
     }
 
@@ -4323,6 +4495,98 @@ impl EditingDoc {
     /// exactly what it gave as seeded (see [`StoryState`]), so that its source
     /// bytes are what a save would write, IDs aside.
     pub fn paragraph_save_plan(&self) -> ParagraphSavePlan {
+        self.paragraph_save_plan_with_local_provenance(false, &mut 0)
+    }
+
+    pub(crate) fn capture_comparison_save_seed(&self) {
+        if let Some(source) = self.source_index() {
+            let txn = self.yrs_doc().transact();
+            source.seed_states_or(|| {
+                let stories = story_states_within(self, &txn, None).unwrap_or_default();
+                let mut seeded = self.live_save_seed_states(stories);
+                seeded.raw_marks = Some(self.save_raw_marks(&txn));
+                seeded
+            });
+        }
+    }
+
+    pub(crate) fn matches_selective_save_seed(
+        &self,
+        source: &SourceIndex,
+        selected: &BTreeSet<String>,
+    ) -> bool {
+        let seed = source.seed_states.get_or_init(|| source.reseeded(true));
+        let Some(raw_marks) = &seed.raw_marks else {
+            return false;
+        };
+        let seeded = &seed.stories;
+        let txn = self.yrs_doc().transact();
+        let Some(live) = story_states_within(self, &txn, None) else {
+            return false;
+        };
+        seeded.contains_key("body")
+            && live.len() == seeded.len()
+            && *raw_marks == self.save_raw_marks(&txn)
+            && seeded.iter().all(|(story, was)| {
+                let Some(now) = live.get(story) else {
+                    return false;
+                };
+                if story != "body" {
+                    return was.same_projection(now);
+                }
+                was.root == now.root
+                    && was.comments == now.comments
+                    && was.units.len() == now.units.len()
+                    && was.units.iter().zip(&now.units).all(|(was, now)| {
+                        was.same_projection(now)
+                            || (was.key.as_ref().is_some_and(|key| selected.contains(key))
+                                && was.same_except_runs(now))
+                    })
+            })
+    }
+
+    /// Source ordinals of the paragraphs seeded into `story`.
+    pub(crate) fn seeded_ordinals(&self, story: &str) -> BTreeSet<u32> {
+        let Some(source) = self.source_index() else {
+            return BTreeSet::new();
+        };
+        source
+            .seed_states()
+            .get(story)
+            .map_or_else(BTreeSet::new, |state| {
+                state
+                    .units
+                    .iter()
+                    .filter_map(|unit| match source.view_of(unit.key.as_deref()?)? {
+                        ((_, ordinal), 0) => Some(ordinal),
+                        _ => None,
+                    })
+                    .collect()
+            })
+    }
+
+    pub(crate) fn first_unseeded_story(&self) -> Option<String> {
+        let source = self.source_index()?;
+        let seeded = source.seed_states();
+        let txn = self.doc.transact();
+        let stories = txn.get_map(crate::STORIES)?;
+        crate::live_stories(&stories, &txn)
+            .map(|(id, _)| id)
+            .filter(|id| !seeded.contains_key(*id))
+            .min()
+            .map(str::to_owned)
+    }
+
+    #[doc(hidden)]
+    pub fn paragraph_save_plan_from_records(&self) -> ParagraphSavePlan {
+        self.paragraph_save_plan_with_local_provenance(true, &mut 0)
+    }
+
+    pub(crate) fn paragraph_save_plan_with_local_provenance(
+        &self,
+        use_local_provenance: bool,
+        provenance_net: &mut u32,
+    ) -> ParagraphSavePlan {
         let Some(source) = self.source_index() else {
             return ParagraphSavePlan::default();
         };
@@ -4369,6 +4633,11 @@ impl EditingDoc {
             touched_parts: Vec::new(),
         };
         let metadata = self.source_metadata();
+        let provenance = if use_local_provenance {
+            self.provenance_snapshot()
+        } else {
+            crate::provenance::Provenance::default()
+        };
         let seeded = if let Some(ready) = ready {
             ready
         } else {
@@ -4376,6 +4645,29 @@ impl EditingDoc {
         };
         let seeded_units = ready_units.unwrap_or_else(|| units_by_key(seeded));
         let live_units = units_by_key(&live);
+        let mut equal_output: HashMap<usize, Vec<_>> = HashMap::new();
+        for key in provenance.equal_output_candidates() {
+            let Some(((index, ordinal), 0)) = source.view_of(key) else {
+                continue;
+            };
+            if !source.parts[index].as_written {
+                continue;
+            }
+            let Some((&(story, was), &(live_story, now))) =
+                seeded_units.get(key).zip(live_units.get(key))
+            else {
+                continue;
+            };
+            if story == live_story
+                && was.same_projection(now)
+                && let Some(proof) = provenance.prove(self, &txn, story, key)
+            {
+                equal_output
+                    .entry(index)
+                    .or_default()
+                    .push((ordinal, proof));
+            }
+        }
         let stories_of = |states: &HashMap<String, Arc<StoryState>>, part: &SourcePart| {
             part_stories(states, part)
                 .into_iter()
@@ -4386,47 +4678,163 @@ impl EditingDoc {
             if seeded.is_empty() {
                 continue;
             }
-            if let Some((mut spliced, stale)) = spliced_part(&source, index, seeded, &live, &by_key)
+            let patch_source = OnceCell::new();
+            let load_source = || {
+                patch_source
+                    .get_or_init(|| source.part_xml(part).map(ParagraphPatchSource::new))
+                    .as_ref()
+            };
+            let load_xml = || load_source().map(ParagraphPatchSource::as_str);
+            let mut patched_equal = Vec::new();
+            if let Some((mut spliced, stale)) =
+                spliced_part(&source, index, seeded, &live, &by_key, load_xml)
             {
                 let same_stories = part_stories(seeded, part)
                     .keys()
                     .eq(part_stories(&live, part).keys());
                 if part.as_written {
-                    for &ordinal in &spliced.changed {
-                        let key = &part.backed[&ordinal][0];
-                        let (story, was) = seeded_units[key.as_str()];
-                        let (_, now) = live_units[key.as_str()];
+                    let inline_tail = ends_with_inline_tail(seeded, part);
+                    let source_at = |ordinal| {
+                        let start = part.occurrence(ordinal)?.tag.start;
+                        Some((load_source()?, start))
+                    };
+                    let source_paragraph = |ordinal| {
+                        let (source, start) = source_at(ordinal)?;
+                        source.paragraph_xml(start)
+                    };
+                    let rewrite_loses_source_runs = |ordinals: &[u32], loses: fn(&str) -> bool| {
+                        ordinals
+                            .iter()
+                            .any(|&ordinal| source_paragraph(ordinal).is_none_or(loses))
+                    };
+                    let mut part_provenance_net = 0;
+                    let equal =
+                        equal_output
+                            .get(&index)
+                            .into_iter()
+                            .flatten()
+                            .filter(|(ordinal, _)| {
+                                spliced
+                                    .paragraphs
+                                    .binary_search_by_key(ordinal, |(at, _)| *at)
+                                    .is_ok()
+                            });
+                    let mut equal_patches = Vec::new();
+                    for (ordinal, equal) in spliced
+                        .changed
+                        .iter()
+                        .map(|&ordinal| (ordinal, None))
+                        .chain(equal.map(|(ordinal, proof)| (*ordinal, Some(proof))))
+                    {
+                        let mut unavailable = || {
+                            if equal.is_none() {
+                                spliced
+                                    .legacy_paragraphs
+                                    .push(crate::paragraph_patch_plan::unproven_paragraph(ordinal));
+                            }
+                        };
+                        let Some(key) = part.backed.get(&ordinal).and_then(|keys| keys.first())
+                        else {
+                            unavailable();
+                            continue;
+                        };
+                        let Some((&(story, was), &(live_story, now))) = seeded_units
+                            .get(key.as_str())
+                            .zip(live_units.get(key.as_str()))
+                        else {
+                            unavailable();
+                            continue;
+                        };
+                        let recorded = provenance.has_records(key);
+                        let checked = if equal.is_none() && recorded {
+                            let proof = provenance
+                                .prove(self, &txn, live_story, key)
+                                .filter(|_| story == live_story);
+                            if proof.is_none() {
+                                self.mark_provenance_key(&txn, key);
+                            }
+                            proof
+                        } else {
+                            None
+                        };
                         if let Some(metadata) = &metadata {
                             metadata.prepare_patch_table_styles(story, &source);
                         }
-                        let source_paragraph = || source.paragraph_xml(part, ordinal);
+                        let paragraph = || source_paragraph(ordinal);
                         let context = crate::paragraph_patch_plan::PatchContext {
                             ordinal,
+                            package_depth: self.package_depth.get(),
                             session_key: key,
                             story,
                             metadata: metadata.as_deref(),
-                            source_paragraph: Some(&source_paragraph),
+                            source_paragraph: Some(&paragraph),
                             source: Some(&source),
+                            stale_inheritance: stale.iter().any(|cell| {
+                                story
+                                    .strip_prefix(cell.as_str())
+                                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+                            }),
                             seeded_markers: &was.markers,
                             live_markers: &now.markers,
                         };
-                        if same_stories && formatting_alone(was, now) {
+                        let Some(seeded) = was.segments.as_deref() else {
+                            unavailable();
+                            continue;
+                        };
+                        let Some(live) = now
+                            .segments
+                            .as_deref()
+                            .or_else(|| was.same_projection(now).then_some(seeded))
+                        else {
+                            unavailable();
+                            continue;
+                        };
+                        let recorded_patch = equal.or(checked.as_ref()).and_then(|proof| {
+                            crate::paragraph_patch_plan::diff_recorded_paragraph(
+                                seeded,
+                                live,
+                                context,
+                                proof,
+                                || source_at(ordinal),
+                            )
+                            .ok()
+                            .filter(|(patch, _)| {
+                                !inline_tail
+                                    || patch.run_edits.is_empty()
+                                    || !rewrite_loses_source_runs(
+                                        &[ordinal],
+                                        reformatting_loses_fields,
+                                    )
+                            })
+                        });
+                        if same_stories && equal.is_none() && formatting_alone(was, now) {
                             spliced.format_only.push(ordinal);
                         }
-                        match crate::paragraph_patch_plan::diff_paragraph_v1(
-                            was.segments.as_deref().expect("seeded segments retained"),
-                            now.segments.as_deref().expect("changed segments retained"),
-                            context,
-                        ) {
-                            Ok(mut patch) => {
-                                if stale.iter().any(|cell| {
-                                    story.strip_prefix(cell.as_str()).is_some_and(|rest| {
-                                        rest.is_empty() || rest.starts_with(':')
-                                    })
-                                }) {
-                                    patch.inheritance = InheritanceStateV1::Unknown;
+                        let patch = match recorded_patch {
+                            Some((patch, _))
+                                if equal.is_some()
+                                    && patch.text_edits.is_empty()
+                                    && patch.run_edits.is_empty()
+                                    && patch.para_deltas.is_empty() =>
+                            {
+                                continue;
+                            }
+                            Some((patch, used_base)) => {
+                                part_provenance_net += u32::from(used_base);
+                                Ok(patch)
+                            }
+                            None if equal.is_some() => continue,
+                            None => crate::paragraph_patch_plan::diff_paragraph_v1(
+                                seeded, live, context,
+                            ),
+                        };
+                        match patch {
+                            Ok(patch) => {
+                                if equal.is_some() {
+                                    equal_patches.push(patch);
+                                } else {
+                                    spliced.paragraph_patches.push(patch);
                                 }
-                                spliced.paragraph_patches.push(patch);
                             }
                             Err(legacy) => spliced.legacy_paragraphs.push(legacy),
                         }
@@ -4448,17 +4856,22 @@ impl EditingDoc {
                         && spliced.removed.is_empty()
                         && spliced.table_patches.is_empty();
                     if formatting_alone
-                        || !ends_with_inline_tail(seeded, part)
-                        || (!source.rewrite_loses_source_runs(
-                            part,
-                            &rewritten,
-                            rewriting_loses_source_runs,
-                        ) && !source.rewrite_loses_source_runs(
-                            part,
-                            &reformatted,
-                            reformatting_loses_fields,
-                        ))
+                        || !inline_tail
+                        || (!rewrite_loses_source_runs(&rewritten, rewriting_loses_source_runs)
+                            && !rewrite_loses_source_runs(&reformatted, reformatting_loses_fields))
                     {
+                        for patch in equal_patches {
+                            patched_equal.push(patch.ordinal);
+                            spliced.changed.push(patch.ordinal);
+                            spliced.paragraph_patches.push(patch);
+                        }
+                        if !patched_equal.is_empty() {
+                            spliced.changed.sort_unstable();
+                            spliced
+                                .paragraph_patches
+                                .sort_unstable_by_key(|patch| patch.ordinal);
+                        }
+                        *provenance_net += part_provenance_net;
                         plan.spliced_parts.push(spliced);
                     }
                 } else {
@@ -4469,10 +4882,15 @@ impl EditingDoc {
                         .filter(|ordinal| !spliced.section_only.contains(ordinal))
                         .collect();
                     let formatting = formatted.iter().all(|ordinal| {
-                        let key = &part.backed[ordinal][0];
-                        let (_, was) = seeded_units[key.as_str()];
-                        let (_, now) = live_units[key.as_str()];
-                        formatting_alone(was, now)
+                        part.backed
+                            .get(ordinal)
+                            .and_then(|keys| keys.first())
+                            .is_some_and(|key| {
+                                seeded_units
+                                    .get(key.as_str())
+                                    .zip(live_units.get(key.as_str()))
+                                    .is_some_and(|((_, was), (_, now))| formatting_alone(was, now))
+                            })
                     });
                     if formatting && same_stories {
                         spliced.format_only = formatted;
@@ -4491,7 +4909,7 @@ impl EditingDoc {
                     }
                 }
             }
-            if stories_of(seeded, part) != stories_of(&live, part) {
+            if !patched_equal.is_empty() || stories_of(seeded, part) != stories_of(&live, part) {
                 let mut touched: Vec<u32> = part
                     .backed
                     .iter()
@@ -4508,6 +4926,7 @@ impl EditingDoc {
                     })
                     .map(|(ordinal, _)| *ordinal)
                     .collect();
+                touched.extend(patched_equal);
                 crate::sort::sort(&mut touched);
                 plan.touched_parts.push((part.path().to_owned(), touched));
                 continue;
@@ -4596,15 +5015,16 @@ fn part_stories<'a>(
         .collect()
 }
 
-fn separator_paragraphs(source: &SourceIndex, part: &SourcePart) -> Option<Vec<u32>> {
+fn separator_paragraphs<'a>(
+    part: &SourcePart,
+    load_xml: impl FnOnce() -> Option<&'a str>,
+) -> Option<Vec<u32>> {
     let note_name = match part.kind {
         SourceStoryKind::Footnote => "w:footnote",
         SourceStoryKind::Endnote => "w:endnote",
         _ => return Some(Vec::new()),
     };
-    let package = ooxml_opc::RetainedPackage::from_bytes(source.bytes()).ok()?;
-    let position = package.parts().position(|(path, _)| path == part.path())?;
-    let xml = String::from_utf8(package.read(position).ok()?).ok()?;
+    let xml = load_xml()?;
     let limits = docx_parse::xml::ParseLimits::default();
     let mut budget = docx_parse::xml::ParseBudget::new(&limits);
     let document = docx_parse::xml::parse_xml(xml.as_bytes(), part.path(), &mut budget).ok()?;
@@ -4615,7 +5035,7 @@ fn separator_paragraphs(source: &SourceIndex, part: &SourcePart) -> Option<Vec<u
         {
             continue;
         }
-        let span = docx_parse::serializer::element_span(&xml, &[index as u32])?;
+        let span = docx_parse::serializer::element_span(xml, &[index as u32])?;
         ordinals.extend(
             part.occurrences
                 .iter()
@@ -4708,6 +5128,7 @@ fn admit_row_splices(
     before: &BTreeMap<&String, &StoryState>,
     after: &BTreeMap<&String, &StoryState>,
     edits: &mut RowSplices,
+    simple_table: impl Fn(u32) -> bool,
 ) -> Option<()> {
     let (source, index, patch_tables) = origin;
     if was.blocks == now.blocks {
@@ -4759,7 +5180,7 @@ fn admit_row_splices(
                             .as_deref()
                             .and_then(|key| source.view_of(key))
                             .is_some_and(|((part, ordinal), _)| {
-                                part == index && source.simple_table(index, ordinal)
+                                part == index && simple_table(ordinal)
                             })
                     })
                 })
@@ -4893,12 +5314,13 @@ fn admit_row_splices(
 /// hold, each the only view of its source paragraph. Removed source paragraphs held no block
 /// embeds, and a paragraph the source lacks holds none and sits next to a source paragraph of
 /// its story with no block embed between them, unless it is an empty editor-only one.
-fn spliced_part(
+fn spliced_part<'a>(
     source: &SourceIndex,
     index: usize,
     seeded: &HashMap<String, Arc<StoryState>>,
     live: &HashMap<String, Arc<StoryState>>,
     by_key: &HashMap<&str, &Pilcrow>,
+    load_xml: impl Fn() -> Option<&'a str>,
 ) -> Option<(SplicedPart, HashSet<String>)> {
     let part = &source.parts[index];
     if part.kind == SourceStoryKind::Comment || part.backed.values().any(|views| views.len() != 1) {
@@ -4906,6 +5328,7 @@ fn spliced_part(
     }
     let before = part_stories(seeded, part);
     let after = part_stories(live, part);
+    let simple_table = |ordinal| source.simple_table(index, ordinal, &load_xml);
     let admit = |patch_tables| {
         let mut rows = RowSplices::default();
         for (story, seed) in &before {
@@ -4920,6 +5343,7 @@ fn spliced_part(
                     &before,
                     &after,
                     &mut rows,
+                    simple_table,
                 )?;
             }
         }
@@ -5121,7 +5545,7 @@ fn spliced_part(
         return None;
     }
     paragraphs.extend(
-        separator_paragraphs(source, part)?
+        separator_paragraphs(part, load_xml)?
             .into_iter()
             .map(|ordinal| (ordinal, occurrence_owner(part, ordinal))),
     );
@@ -5204,14 +5628,32 @@ fn last_block_paragraph(
     ordinals.into_iter().max()
 }
 
+fn find_tag_end(tag: &str) -> Option<usize> {
+    if matches!(tag.as_bytes().get(1), Some(b'!' | b'?')) {
+        return tag.find('>');
+    }
+    let mut quote = None;
+    for (offset, byte) in tag.bytes().enumerate().skip(1) {
+        match (quote, byte) {
+            (None, b'\'' | b'"') => quote = Some(byte),
+            (Some(current), byte) if current == byte => quote = None,
+            (None, b'>') => return Some(offset),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Whether a run formatting patch of `xml`, one source paragraph, would drop field characters:
 /// the patch writer flattens a field nested in another field's result and field characters
 /// inside a hyperlink, as in a table of contents entry.
 fn reformatting_loses_fields(xml: &str) -> bool {
     let mut hyperlinks = 0usize;
     let mut fields = 0usize;
-    for tag in xml.split('<').skip(1) {
-        let tag = tag.split('>').next().unwrap_or_default();
+    let mut tags = xml.match_indices('<').map(|(start, _)| start).peekable();
+    while let Some(start) = tags.next() {
+        let tag = &xml[start..tags.peek().copied().unwrap_or(xml.len())];
+        let tag = &tag[1..find_tag_end(tag).unwrap_or(tag.len())];
         let closing = tag.starts_with('/');
         let name = tag
             .trim_start_matches('/')
@@ -5324,7 +5766,7 @@ fn cell_control_spans(xml: &str) -> Option<Vec<std::ops::Range<usize>>> {
             at = start + rest.find(close)? + close.len();
             continue;
         }
-        let end = start + rest.find('>')?;
+        let end = start + find_tag_end(rest)?;
         let tag = &xml[start + 1..end];
         at = end + 1;
         let name = tag
@@ -5362,7 +5804,7 @@ fn source_rewrite_loss(xml: &str, content_controls: bool) -> Option<KeptReason> 
                 continue 'scan;
             }
         }
-        let Some(end) = rest.find('>') else {
+        let Some(end) = find_tag_end(rest) else {
             return Some(KeptReason::Unreadable);
         };
         let tag = &rest[1..end];
@@ -5491,8 +5933,24 @@ mod tests {
         EditCtx::local("", DATE)
     }
 
-    fn save_seed_session() -> crate::session::EditSessionCore {
-        let bytes = ooxml_opc::rezip_parts(&[
+    #[test]
+    fn r2_checkpoint_seen_ids_cap() {
+        use crate::MAX_UPDATE_BYTES;
+
+        let doc = EditingDoc::new(1);
+        let base = crate::checkpoint::base_bytes(&doc);
+        doc.with_seen(&doc.yrs_doc().transact(), |seen| {
+            seen.keys.insert("x".repeat(MAX_UPDATE_BYTES));
+        });
+        assert!(matches!(
+            doc.checkpoint(&base),
+            Err(crate::EditError::InvalidUpdate(message))
+                if message == format!("checkpoint identities exceed {MAX_UPDATE_BYTES} bytes")
+        ));
+    }
+
+    fn save_seed_package(body: &str) -> Vec<u8> {
+        ooxml_opc::rezip_parts(&[
             (
                 "[Content_Types].xml".to_owned(),
                 br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_vec(),
@@ -5503,10 +5961,15 @@ mod tests {
             ),
             (
                 "word/document.xml".to_owned(),
-                br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body><w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r></w:p></w:body></w:document>"#.to_vec(),
+                format!(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>{body}</w:body></w:document>"#).into_bytes(),
             ),
         ])
-        .unwrap();
+        .unwrap()
+    }
+
+    fn save_seed_session() -> crate::session::EditSessionCore {
+        let bytes =
+            save_seed_package(r#"<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r></w:p>"#);
         let session =
             crate::session::EditSessionCore::new(41, crate::session::Host::deterministic());
         session.open_docx(&bytes, true, None, None).unwrap();
@@ -5557,6 +6020,48 @@ mod tests {
             ooxml_opc::RetainedPackage::new(Arc::from(package)).unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn cell_control_spans_include_tags_with_quoted_greater_than() {
+        for (double, single) in [("ab", "cd"), ("a>b", "c>d")] {
+            let control = format!(
+                r#"<w:sdt><w:sdtPr><w:alias w:val="{double}" w:other='{single}'/></w:sdtPr><w:sdtContent><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:sdtContent></w:sdt>"#
+            );
+            let xml = format!("<w:tr>{control}</w:tr>");
+            let start = "<w:tr>".len();
+            let spans = cell_control_spans(&xml).unwrap();
+            assert_eq!(spans.len(), 1);
+            assert_eq!(spans[0], start..start + control.len());
+        }
+    }
+
+    #[test]
+    fn source_rewrite_loss_reads_attributes_after_quoted_greater_than() {
+        for (double, single) in [("ab", "cd"), ("a>b", "c>d")] {
+            for (kind, expected) in [("page", Some(KeptReason::Break)), ("textWrapping", None)] {
+                let xml = format!(
+                    r#"<w:p><w:r><w:br w:label="{double}" w:other='{single}' w:type="{kind}"/></w:r></w:p>"#
+                );
+                assert_eq!(source_rewrite_loss(&xml, false), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn reformatting_loses_fields_reads_past_quoted_greater_than() {
+        for (double, single) in [("ab", "cd"), ("a>b", "c>d")] {
+            let link = format!(r#"<w:hyperlink w:tooltip="{double}" w:other='{single}'/>"#);
+            let field = format!(
+                r#"<w:r><w:fldChar w:label="{double}" w:other='{single}' w:fldCharType="begin"/></w:r>"#
+            );
+            let xml = format!("<w:p>{link}{field}</w:p>");
+            assert!(!reformatting_loses_fields(&xml));
+
+            let first = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
+            let xml = format!("<w:p>{first}{field}</w:p>");
+            assert!(reformatting_loses_fields(&xml));
+        }
     }
 
     #[test]
@@ -5732,6 +6237,38 @@ mod tests {
         doc.paragraph_save_plan();
         STORY_FINGERPRINTS.with(|count| assert_eq!(count.get(), 1));
         save_plans_agree(&doc);
+    }
+
+    #[test]
+    fn save_plans_read_the_source_part_once_for_multiple_ambiguous_replacements() {
+        let body: String = (1..=3)
+            .map(|id| {
+                format!(
+                    r#"<w:p w14:paraId="{id:08X}"><w:r><w:t>k</w:t></w:r><w:r><w:t>AB</w:t></w:r><w:r><w:t>z</w:t></w:r></w:p>"#
+                )
+            })
+            .collect();
+        let doc = EditingDoc::new(41);
+        crate::seed_from_docx(&doc, &save_seed_package(&body)).unwrap();
+        for start in [0, 5, 10] {
+            doc.replace_range(&ctx(), StoryRange::new("body", start, start + 4), "kBAz")
+                .unwrap();
+        }
+
+        for use_local_provenance in [true, false] {
+            let mut provenance_net = 0;
+            PART_XML_READS.with(|count| count.set(0));
+            let plan = doc.paragraph_save_plan_with_local_provenance(
+                use_local_provenance,
+                &mut provenance_net,
+            );
+            PART_XML_READS.with(|count| assert_eq!(count.get(), 1));
+            assert_eq!(provenance_net, if use_local_provenance { 3 } else { 0 });
+            let part = &plan.spliced_parts[0];
+            assert_eq!(part.part, "word/document.xml");
+            assert_eq!(part.paragraph_patches.len(), 3);
+            assert!(part.legacy_paragraphs.is_empty());
+        }
     }
 
     #[test]
@@ -8646,6 +9183,38 @@ mod tests {
         assert_eq!(identity.origin, ParagraphOrigin::Authored);
         assert_eq!(identity.id_origin, Some(ParagraphIdOrigin::Authored));
         assert!(identity.ooxml_para_id.is_some());
+    }
+
+    #[test]
+    fn bare_wasm_opening_distinguishes_seeded_packages_at_the_same_counter() {
+        let open = |text| {
+            let bytes = save_seed_package(&format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"));
+            let document = EditingDoc::new(1);
+            crate::seed_from_docx(&document, &bytes).unwrap();
+            document
+        };
+        let hello = open("Hello");
+        let sorry = open("Sorry");
+        let hello_hash = hello.opening_package_hash();
+        let sorry_hash = sorry.opening_package_hash();
+        assert_ne!(hello_hash, 0);
+        assert_ne!(sorry_hash, 0);
+        assert_ne!(hello_hash, sorry_hash);
+
+        assert_ne!(
+            bare_wasm_entropy(0, Some(&hello)),
+            bare_wasm_entropy(0, Some(&sorry))
+        );
+        let nonce = |document: &EditingDoc, entropy| {
+            crate::batch::mix_nonce(
+                document.client_id(),
+                0,
+                document.bare_wasm_version_entropy(entropy),
+                0,
+            )
+        };
+        assert_ne!(nonce(&hello, 0), nonce(&sorry, 0));
+        assert_ne!(nonce(&hello, hello_hash), nonce(&sorry, sorry_hash));
     }
 
     #[test]

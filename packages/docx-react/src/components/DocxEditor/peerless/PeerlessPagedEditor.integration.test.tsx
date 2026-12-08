@@ -4,7 +4,7 @@ import type {
   DocxCommandAck, DocxCommandEnvelope, DocxCommandFrame, DocxCommandConnection,
 } from '@betteroffice/docx/worker';
 import {
-  applyFrameDeltaOwned, buildMirrorPage, displayPageRevision, FRAME_DELTA_VERSION,
+  applyFrameDeltaOwned, buildMirrorPage, canvasPageLength, displayPageRevision, FRAME_DELTA_VERSION,
   type DecodedFrameDelta, type DisplayPage, type FramePageOperation,
 } from '@betteroffice/docx/layout/render';
 import type { PeerlessEditSessionBinding, UsePeerlessEditSessionOptions } from '../hooks/usePeerlessEditSession';
@@ -22,6 +22,13 @@ if (ownsDom) GlobalRegistrator.register();
 const restoreCompositionEvent = installCompositionEventPolyfill();
 const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
 const restorers: (() => void)[] = [];
+
+function fireTimedPointer(target: Element, type: 'pointerdown' | 'pointerup', point: PointerEventInit, timeStamp: number) {
+  const event = new PointerEvent(type, { ...point, bubbles: true, cancelable: true, composed: true });
+  Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+  fireEvent(target, event);
+}
+
 const caretAt = (target: HTMLElement | CSSStyleDeclaration | null | undefined) => {
   const style = target && 'style' in target ? target.style : target;
   const match = /^translate\((-?[\d.]+)px, (-?[\d.]+)px\)$/.exec(style?.transform ?? '');
@@ -40,7 +47,7 @@ afterAll(async () => {
 const identity = { session: 'integration', incarnation: 1, epoch: 1 };
 const page = { pageId: '1', pageIndex: 0 };
 
-function frame(revision: number, coverage: number, text = ''): DocxCommandFrame {
+function frame(revision: number, coverage: number, text = '', rasterScale = 1): DocxCommandFrame {
   const bytes = new ArrayBuffer(88);
   const data = new DataView(bytes);
   new Uint8Array(bytes).set([0x46, 0x44, 0x56, 0x31]);
@@ -58,7 +65,7 @@ function frame(revision: number, coverage: number, text = ''): DocxCommandFrame 
   return { revision, coversThroughSeq: coverage, payload: {
     frame: bytes, layoutRevision: revision, caret: { frameEpoch: revision, caretRect: null },
     stagedPresentation: { frameEpoch: revision, pages: [{ page, frameEpoch: revision,
-      bitmap: { width: 200, height: 40, close: mock(() => {}) } as unknown as ImageBitmap,
+      bitmap: { width: Math.ceil(200 * rasterScale), height: Math.ceil(40 * rasterScale), close: mock(() => {}) } as unknown as ImageBitmap,
       backgrounds: [{ id: 'background', rect,
         bitmap: { width: 200, height: 40, close: mock(() => {}) } as unknown as ImageBitmap }],
     }] },
@@ -75,6 +82,11 @@ function frame(revision: number, coverage: number, text = ''): DocxCommandFrame 
     },
     echoGlyphSets: [testEchoGlyphSet],
   } };
+}
+
+function pageSizeAtScale(rasterScale: number) {
+  const scale = { rasterScale, unitScale: rasterScale };
+  return { width: canvasPageLength(200, scale), height: canvasPageLength(40, scale) };
 }
 
 async function mount(selection = false, accessible = false, table = false,
@@ -120,16 +132,16 @@ async function mount(selection = false, accessible = false, table = false,
   };
   const sessionOptions: UsePeerlessEditSessionOptions = {
     source: Uint8Array.of(1), openConnection: async () => connection, canvasForPage: () => canvas,
-    prepareGeometry: prepare ?? function (candidate) {
+    prepareGeometry: prepare ?? function (candidate, rasterScale = 1) {
       return { identity, coversThroughSeq: candidate.coversThroughSeq, frameEpoch: candidate.revision,
-        layoutRevision: candidate.payload.layoutRevision,
+        layoutRevision: candidate.payload.layoutRevision, rasterScale,
         pages: accessible ? Array.from({ length: 20 }, (_, pageIndex) => ({
           page: { pageId: String(pageIndex + 1), pageIndex },
           bounds: { x: 0, y: pageIndex * 64, width: 200, height: 40 }, transform: [1, 0, 0, 1, 0, 0] as const,
           displayPage: { pageIndex, width: 200, height: 40, primitives: [{
             kind: 'text' as const, text: `Readable page ${pageIndex + 1}`, x: 0, baselineY: 14, width: 100, font: '12px Arial', color: '#000',
           }] },
-        })) : [{ page, bounds: { x: 0, y: 0, width: 200, height: 40 }, transform: [1, 0, 0, 1, 0, 0] }],
+        })) : [{ page, bounds: { x: 0, y: 0, ...pageSizeAtScale(rasterScale) }, transform: [1, 0, 0, 1, 0, 0] }],
         caret: { x: caretX(candidate.revision), y: 0, width: 1, height: 20 },
         selectionRects: selection ? [{ x: 0, y: 0, width: 10, height: 20 }] : [],
       };
@@ -385,6 +397,64 @@ test('hit-test warm-up pauses until 150 ms after the last scroll', async () => {
   expect(editor.hitTestRegions).toHaveBeenCalledTimes(3);
 });
 
+test('a page canvas shows its backing pixels unfiltered', async () => {
+  const editor = await mount();
+  await waitFor(() => { expect(editor.container.querySelector('[data-page-id="1"] canvas')).toBe(editor.canvas); });
+  expect(editor.canvas.style.getPropertyValue('image-rendering')).toBe('pixelated');
+});
+
+test('a rescaled page canvas uses browser filtering until its matching bitmap arrives', async () => {
+  const editor = await mount();
+  const imageRendering = () => editor.canvas.style.getPropertyValue('image-rendering');
+  expect(imageRendering()).toBe('pixelated');
+  const zoom = 1.333;
+  const sessionOptions: UsePeerlessEditSessionOptions = { ...editor.sessionOptions,
+    rescaleGeometry: (geometry, rasterScale) => ({ ...geometry, rasterScale, pages: geometry.pages.map((item) => ({
+      ...item, bounds: { ...item.bounds, ...pageSizeAtScale(rasterScale) },
+    })) }),
+  };
+  editor.rerender(<PeerlessPagedEditor zoom={zoom} sessionOptions={sessionOptions} />);
+
+  const rasterScale = zoom * (window.devicePixelRatio || 1);
+  expect(editor.binding.viewStore.getSnapshot().geometry?.rasterScale).toBe(rasterScale);
+  expect(editor.canvas.width).toBe(200);
+  expect(imageRendering()).toBe('');
+
+  editor.present(frame(2, 0, '', rasterScale));
+  expect(editor.canvas.width).toBe(Math.ceil(200 * rasterScale));
+  expect(editor.canvas.height).toBe(Math.ceil(40 * rasterScale));
+  expect(imageRendering()).toBe('pixelated');
+});
+
+test('a page canvas uses browser filtering during visual viewport pinch zoom', async () => {
+  const originalViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+  const viewport = Object.assign(new EventTarget(), { scale: 1 });
+  const addListener = spyOn(viewport, 'addEventListener');
+  const removeListener = spyOn(viewport, 'removeEventListener');
+  Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+  restorers.push(() => {
+    if (originalViewport) Object.defineProperty(window, 'visualViewport', originalViewport);
+    else Reflect.deleteProperty(window, 'visualViewport');
+    addListener.mockRestore();
+    removeListener.mockRestore();
+  });
+  const editor = await mount();
+  const imageRendering = () => editor.canvas.style.getPropertyValue('image-rendering');
+  expect(imageRendering()).toBe('pixelated');
+
+  viewport.scale = 1.5;
+  act(() => { viewport.dispatchEvent(new Event('resize')); });
+  expect(imageRendering()).toBe('');
+
+  viewport.scale = 1;
+  act(() => { viewport.dispatchEvent(new Event('resize')); });
+  expect(imageRendering()).toBe('pixelated');
+  const listener = addListener.mock.calls.find(([type]) => type === 'resize')?.[1];
+  expect(listener).toBeDefined();
+  editor.unmount();
+  expect(removeListener).toHaveBeenCalledWith('resize', listener);
+});
+
 test('peerless accessibility exposes retained offscreen pages without allocating their canvases', async () => {
   const editor = await mount(false, true);
   await waitFor(() => expect(editor.getByText('Readable page 13')).toBeTruthy());
@@ -483,25 +553,59 @@ test('refused_ime_retains_recoverable_draft', async () => {
   expect(editor.textarea.value).toBe('');
 });
 
-test('active_composition_paints_its_preedit_at_the_caret_until_it_commits', async () => {
+test('a_refused_composition_step_keeps_the_composed_text_recoverable', async () => {
+  // A collaborator's edit deleted or split what the step before typed; the worker refuses the step without writing.
   const editor = await mount();
-  const shown = () => editor.queryByTestId('docx-preedit');
   preedit(editor.textarea, 'compositionstart');
-  expect(shown()).toBeNull();
   preedit(editor.textarea, 'compositionupdate', 'ㅎ');
-  expect(shown()?.textContent).toBe('ㅎ');
-  preedit(editor.textarea, 'compositionupdate', '한');
-  expect(shown()?.textContent).toBe('한');
-  expect([shown()!.style.left, shown()!.style.top, shown()!.style.lineHeight]).toEqual(['10px', '0px', '20px']);
-  expect(editor.commands).toEqual([]);
-  preedit(editor.textarea, 'compositionend', '한');
-  expect(shown()).toBeNull();
   await waitFor(() => { expect(editor.commands).toHaveLength(1); });
-  expect(editor.commands[0]!.payload).toMatchObject({ text: '한' });
+  preedit(editor.textarea, 'compositionupdate', '한');
+  await waitFor(() => { expect(editor.commands).toHaveLength(2); });
+  preedit(editor.textarea, 'compositionend', '한');
+  await editor.acknowledge(0, 'applied');
+  const step = editor.commands[1]!;
+  await editor.acknowledge(1, 'refused', { outcomes: [{ seq: step.seq, status: 'refused', reason: 'replaced-text-mismatch' }] });
+  expect(editor.commands).toHaveLength(2);
+  await waitFor(() => {
+    const recovered = editor.queryByRole('textbox', { name: 'Recoverable document text' }) as HTMLTextAreaElement | null;
+    expect(recovered?.value).toBe('한');
+  });
+  expect(editor.binding.admission.getSnapshot().compositionSlot).toBeNull();
+});
+
+test('composition_steps_are_typed_into_the_document_and_the_caret_shows_once_a_frame_covers_them', async () => {
+  const editor = await mount();
+  const caret = () => editor.container.querySelector<HTMLElement>('[data-docx-caret]');
+  expect(caret()).not.toBeNull();
+  preedit(editor.textarea, 'compositionstart');
+  expect(caret()).toBeNull();
+  preedit(editor.textarea, 'compositionupdate', 'ㅎ');
+  await waitFor(() => { expect(editor.commands).toHaveLength(1); });
+  preedit(editor.textarea, 'compositionupdate', '한');
+  await waitFor(() => { expect(editor.commands).toHaveLength(2); });
+  expect(editor.commands.map(({ kind, payload }) => [kind, payload]) as unknown[]).toEqual([
+    ['replaceSelection', { text: 'ㅎ', selection: {
+      anchor: { story: 'body', paraId: 'worker', offset: 0 }, focus: { story: 'body', paraId: 'worker', offset: 0 },
+    } }],
+    ['insertText', { text: '한', replaceBefore: 'ㅎ' }],
+  ]);
+  expect(editor.commands[1]!.afterSeq).toBe(editor.commands[0]!.seq);
+  expect(editor.commands[0]!.inputTime).toBeDefined();
+  expect(editor.commands[1]!.inputTime).toBe(editor.commands[0]!.inputTime);
+  expect(editor.queryByTestId('docx-preedit')).toBeNull();
+  expect(caret()).toBeNull();
+  await editor.acknowledge(0, 'applied');
+  editor.present(frame(2, editor.commands[0]!.seq));
+  expect(caretAt(caret())?.left).toBe('10px');
+  preedit(editor.textarea, 'compositionend', '한');
+  await editor.acknowledge(1, 'applied');
+  expect(editor.commands).toHaveLength(2);
+  expect(editor.binding.admission.getSnapshot().compositionSlot).toBeNull();
+  expect(editor.queryByRole('textbox', { name: 'Recoverable document text' })).toBeNull();
 });
 
 for (const backward of [false, true]) {
-  test(`range_composition_paints_its_preedit_at_the_selection_start_${backward ? 'backward' : 'forward'}`, async () => {
+  test(`range_composition_types_its_first_step_over_the_selection_${backward ? 'backward' : 'forward'}`, async () => {
     const editor = await mount(true, false, false, candidate => ({
       identity, coversThroughSeq: candidate.coversThroughSeq, frameEpoch: candidate.revision,
       layoutRevision: candidate.payload.layoutRevision,
@@ -516,16 +620,15 @@ for (const backward of [false, true]) {
     await editor.acknowledge(0, 'applied', { selection });
     editor.present(frame(2, editor.commands[0]!.seq));
     expect(editor.binding.viewStore.getSnapshot().workerSelection).toEqual(selection);
-    const shown = () => editor.queryByTestId('docx-preedit');
     preedit(editor.textarea, 'compositionstart');
     preedit(editor.textarea, 'compositionupdate', 'あ');
-    expect(shown()?.textContent).toBe('あ');
-    expect([shown()!.style.left, shown()!.style.top, shown()!.style.lineHeight]).toEqual(['10px', '0px', '20px']);
-    preedit(editor.textarea, 'compositionend', 'あ');
-    expect(shown()).toBeNull();
     await waitFor(() => { expect(editor.commands).toHaveLength(2); });
     expect(editor.commands[1]!.kind).toBe('replaceSelection');
     expect(editor.commands[1]!.payload).toEqual({ text: 'あ', selection });
+    expect(editor.queryByTestId('docx-preedit')).toBeNull();
+    preedit(editor.textarea, 'compositionend', 'あ');
+    await editor.acknowledge(1, 'applied');
+    expect(editor.commands).toHaveLength(2);
   });
 }
 
@@ -551,7 +654,7 @@ test('synthetic_composition_payload_commits_and_recovers_through_paged_editor', 
   expect(editor.commands[1]!.kind).toBe('insertText');
 });
 
-test('delayed_composition_refusal_retains_draft_and_paints_the_preedit_once_its_predecessor_is_presented', async () => {
+test('delayed_composition_refusal_retains_draft_and_types_the_next_composition_after_its_predecessor', async () => {
   const editor = await mount(true);
   preedit(editor.textarea, 'compositionstart');
   preedit(editor.textarea, 'compositionupdate', '先');
@@ -568,45 +671,50 @@ test('delayed_composition_refusal_retains_draft_and_paints_the_preedit_once_its_
   expect(editor.binding.viewStore.getSnapshot().geometry?.frameEpoch).toBe(2);
   expect(editor.binding.admission.getSnapshot().compositionSlot).not.toBeNull();
   expect(editor.textarea.value).toBe('未確定');
-  expect(editor.commands).toHaveLength(1);
-  expect(overlays(editor.container)).toEqual(['docx-preedit:未確定']);
+  expect(editor.commands).toHaveLength(2);
+  expect(editor.commands[1]).toMatchObject({ kind: 'replaceSelection', payload: { text: '未確定' }, afterSeq: editor.commands[0]!.seq });
+  expect(overlays(editor.container)).toEqual([]);
 });
 
-test('composition_after_an_unpresented_commit_waits_for_its_frame', async () => {
+test('composition_after_an_unpresented_commit_types_after_it_and_shows_the_caret_once_a_frame_covers_it', async () => {
   const editor = await mount(false, false, false, undefined, (revision) => revision === 1 ? 10 : 30);
-  const shown = () => editor.queryByTestId('docx-preedit');
+  const caret = () => editor.container.querySelector<HTMLElement>('[data-docx-caret]');
   preedit(editor.textarea, 'compositionstart');
   preedit(editor.textarea, 'compositionupdate', '先');
   preedit(editor.textarea, 'compositionend', '先');
   await waitFor(() => { expect(editor.commands).toHaveLength(1); });
   preedit(editor.textarea, 'compositionstart');
   preedit(editor.textarea, 'compositionupdate', '未');
-  expect(shown()).toBeNull();
+  await waitFor(() => { expect(editor.commands).toHaveLength(2); });
+  expect(editor.commands[1]).toMatchObject({ kind: 'replaceSelection', payload: { text: '未' }, afterSeq: editor.commands[0]!.seq });
+  expect(editor.queryByTestId('docx-preedit')).toBeNull();
+  expect(caret()).toBeNull();
   await editor.acknowledge(0, 'applied');
-  expect(shown()).toBeNull();
-  editor.present(frame(2, editor.commands[0]!.seq));
-  expect(shown()?.textContent).toBe('未');
-  expect(shown()!.style.left).toBe('30px');
+  await editor.acknowledge(1, 'applied');
+  expect(caret()).toBeNull();
+  editor.present(frame(2, editor.commands[1]!.seq));
+  expect(caretAt(caret())?.left).toBe('30px');
 });
 
-test('composition_after_typing_held_behind_an_inflight_insert_waits_for_its_frame', async () => {
+test('composition_after_typing_held_behind_an_inflight_insert_types_after_it', async () => {
   const editor = await mount(false, false, false, undefined, (revision) => revision === 1 ? 10 : 30);
-  const shown = () => editor.queryByTestId('docx-preedit');
+  const caret = () => editor.container.querySelector<HTMLElement>('[data-docx-caret]');
   beforeinput(editor.textarea, 'insertText', 'x');
   await waitFor(() => { expect(editor.commands).toHaveLength(1); });
   beforeinput(editor.textarea, 'insertText', 'y');
   preedit(editor.textarea, 'compositionstart');
   preedit(editor.textarea, 'compositionupdate', '未');
   expect(editor.commands).toHaveLength(1);
-  expect(shown()).toBeNull();
   await editor.acknowledge(0, 'applied');
-  await waitFor(() => { expect(editor.commands).toHaveLength(2); });
+  await waitFor(() => { expect(editor.commands).toHaveLength(3); });
   expect(editor.commands[1]!.payload).toEqual({ text: 'y' });
-  expect(shown()).toBeNull();
+  expect(editor.commands[2]).toMatchObject({ kind: 'replaceSelection', payload: { text: '未' }, afterSeq: editor.commands[1]!.seq });
+  expect(editor.queryByTestId('docx-preedit')).toBeNull();
+  expect(caret()).toBeNull();
   await editor.acknowledge(1, 'applied');
-  editor.present(frame(2, editor.commands[1]!.seq));
-  expect(shown()?.textContent).toBe('未');
-  expect(shown()!.style.left).toBe('30px');
+  await editor.acknowledge(2, 'applied');
+  editor.present(frame(2, editor.commands[2]!.seq));
+  expect(caretAt(caret())?.left).toBe('30px');
 });
 
 test('recoverable_drafts_remain_until_individually_dismissed', async () => {
@@ -635,7 +743,7 @@ test('recoverable_drafts_remain_until_individually_dismissed', async () => {
   expect(editor.commands).toHaveLength(3);
 });
 
-test('composition_commits_as_one_replace_selection_through_paged_editor', async () => {
+test('composition_steps_then_commit_without_retyping_through_paged_editor', async () => {
   const begin = spyOn(composition, 'beginComposition');
   const update = spyOn(composition, 'updateComposition');
   const end = spyOn(composition, 'endComposition');
@@ -647,20 +755,20 @@ test('composition_commits_as_one_replace_selection_through_paged_editor', async 
   preedit(editor.textarea, 'compositionupdate', '日本語');
   fireEvent.input(editor.textarea, { inputType: 'insertCompositionText', isComposing: true,
     target: { value: '日本語' } });
-  await waitFor(() => { expect(editor.commands).toHaveLength(1); });
+  await waitFor(() => { expect(editor.commands).toHaveLength(3); });
   preedit(editor.textarea, 'compositionend', '日本語');
   beforeinput(editor.textarea, 'insertFromComposition', '日本語');
   fireEvent.input(editor.textarea, { inputType: 'insertFromComposition', target: { value: '日本語' } });
   fireEvent.blur(editor.textarea);
-  await waitFor(() => { expect(editor.commands).toHaveLength(2); });
-  expect(editor.commands.map((command) => command.kind)).toEqual(['insertText', 'replaceSelection']);
-  expect(editor.commands[1]!.payload).toEqual({ text: '日本語' });
+  for (let index = 0; index < 3; index += 1) await editor.acknowledge(index, 'applied');
+  expect(editor.commands.map(({ kind, payload }) => [kind, payload]) as unknown[]).toEqual([
+    ['insertText', { text: 'x' }], ['replaceSelection', { text: 'に' }], ['insertText', { text: '日本語', replaceBefore: 'に' }],
+  ]);
   expect(editor.commands[1]!.afterSeq).toBe(editor.commands[0]!.seq);
+  expect(editor.commands[2]!.afterSeq).toBe(editor.commands[1]!.seq);
   expect(begin).toHaveBeenCalledTimes(1);
   expect(update).toHaveBeenCalled();
   expect(end).toHaveBeenCalledTimes(1);
-  await editor.acknowledge(0, 'applied');
-  await editor.acknowledge(1, 'applied');
   expect(editor.queryByRole('textbox', { name: 'Recoverable document text' })).toBeNull();
 });
 
@@ -690,8 +798,9 @@ test('worker_frame_installs_through_frame_presentation_and_retires_echo', async 
   expect(editor.binding.viewStore.getSnapshot().geometry?.frameEpoch).toBe(2);
   expect(editor.container.querySelector('[data-page-id="1"] canvas')).toBe(editor.canvas);
   expect(editor.textarea.value).toBe('未確定');
-  expect(editor.commands).toHaveLength(1);
-  expect(overlays(editor.container)).toEqual(['docx-preedit:未確定']);
+  await waitFor(() => { expect(editor.commands).toHaveLength(2); });
+  expect(editor.commands[1]).toMatchObject({ kind: 'replaceSelection', payload: { text: '未確定' } });
+  expect(overlays(editor.container)).toEqual([]);
 });
 
 test('worker caret blinks on the hybrid interval only while the input is focused', async () => {
@@ -1323,8 +1432,8 @@ test('touch presses allow native panning without selecting or focusing the input
   const editor = await mount();
   const { host, capture } = pointerHost(editor.container);
   const surface = editor.canvas.parentElement!;
-  expect(host.style.touchAction).toBe('pan-x pan-y');
-  expect(surface.style.touchAction).toBe('pan-x pan-y');
+  expect(host.style.touchAction).toBe('manipulation');
+  expect(surface.style.touchAction).toBe('manipulation');
   const down = new PointerEvent('pointerdown', { pointerId: 1, pointerType: 'touch', isPrimary: true,
     button: 0, buttons: 1, clientX: 50, clientY: 10, bubbles: true, cancelable: true });
   fireEvent(surface, down);
@@ -1362,7 +1471,7 @@ for (const end of ['up', 'cancel', 'lost-capture'] as const) {
     act(() => { jest.advanceTimersByTime(499); });
     expect(editor.binding.admission.getSnapshot().originalUnackedIntents).toBe(0);
     expect(capture).not.toHaveBeenCalled();
-    expect(host.style.touchAction).toBe('pan-x pan-y');
+    expect(host.style.touchAction).toBe('manipulation');
     act(() => { jest.advanceTimersByTime(1); });
     expect(capture).toHaveBeenCalledWith(1);
     expect(host.style.touchAction).toBe('none');
@@ -1374,7 +1483,7 @@ for (const end of ['up', 'cancel', 'lost-capture'] as const) {
     else if (end === 'cancel') fireEvent.pointerCancel(host, point);
     else fireEvent.lostPointerCapture(host, point);
     expect(release).toHaveBeenCalledWith(1);
-    expect(host.style.touchAction).toBe('pan-x pan-y');
+    expect(host.style.touchAction).toBe('manipulation');
     fireEvent.pointerMove(host, { ...point, buttons: 1, clientX: 90 });
     jest.useRealTimers();
     await waitFor(() => expect(editor.commands).toHaveLength(2));
@@ -1398,7 +1507,7 @@ test('a touch long press keeps selecting when capture transfers from the canvas 
   fireEvent.pointerMove(host, { ...point, buttons: 1, clientX: 80 });
   fireEvent.pointerUp(host, { ...point, clientX: 80 });
   expect(release).toHaveBeenCalledWith(1);
-  expect(host.style.touchAction).toBe('pan-x pan-y');
+  expect(host.style.touchAction).toBe('manipulation');
   fireEvent.pointerMove(host, { ...point, buttons: 1, clientX: 90 });
   jest.useRealTimers();
   await waitFor(() => expect(editor.commands).toHaveLength(2));
@@ -1420,7 +1529,7 @@ test('a touch swipe cancels long press and keeps native scrolling', async () => 
   expect(move.defaultPrevented).toBe(false);
   fireEvent.pointerUp(host, { ...point, clientX: 80 });
   expect(capture).not.toHaveBeenCalled();
-  expect(host.style.touchAction).toBe('pan-x pan-y');
+  expect(host.style.touchAction).toBe('manipulation');
   expect(editor.binding.admission.getSnapshot().originalUnackedIntents).toBe(0);
   expect(editor.commands).toEqual([]);
 });
@@ -1428,10 +1537,11 @@ test('a touch swipe cancels long press and keeps native scrolling', async () => 
 test('touch taps seven pixels apart select a word then a paragraph', async () => {
   const editor = await mount();
   const { host } = pointerHost(editor.container);
-  for (const clientX of [50, 57, 64]) {
+  for (const [index, clientX] of [50, 57, 64].entries()) {
     const point = { pointerId: 1, pointerType: 'touch', isPrimary: true, button: 0, clientX, clientY: 10 };
-    fireEvent.pointerDown(host, { ...point, buttons: 1 });
-    fireEvent.pointerUp(host, point);
+    const timeStamp = (index + 1) * 100;
+    fireTimedPointer(host, 'pointerdown', { ...point, buttons: 1 }, timeStamp);
+    fireTimedPointer(host, 'pointerup', point, timeStamp);
   }
   await waitFor(() => expect(editor.commands).toHaveLength(3));
   expect(editor.commands).toMatchObject([
@@ -1505,9 +1615,12 @@ for (const pointerType of ['mouse', 'touch']) {
       pageOverlays: <button type="button">Close header editing</button>,
     });
     const { host } = pointerHost(editor.container);
+    let timeStamp = 100;
     const press = (target: Element) => {
-      fireEvent.pointerDown(target, { pointerId: 1, pointerType, isPrimary: true, button: 0, clientX: 50, clientY: 10 });
-      fireEvent.pointerUp(target, { pointerId: 1, pointerType, isPrimary: true, button: 0, clientX: 50, clientY: 10 });
+      const point = { pointerId: 1, pointerType, isPrimary: true, button: 0, clientX: 50, clientY: 10 };
+      fireTimedPointer(target, 'pointerdown', point, timeStamp);
+      fireTimedPointer(target, 'pointerup', point, timeStamp);
+      timeStamp += 100;
     };
     press(host);
     press(host);
@@ -1641,6 +1754,43 @@ for (const end of ['unmount', 'source change'] as const) {
     await waitFor(() => expect(dragging.mock.calls).toEqual([[true], [false]]));
   });
 }
+
+const settleSends = () => act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 10)); });
+
+for (const clicks of [2, 3]) {
+  test(`a drag after a ${clicks === 2 ? 'double' : 'triple'} click extends the snapped selection instead of selecting again`, async () => {
+    const editor = await dragEditor();
+    for (let press = 0; press < clicks; press += 1) {
+      fireTimedPointer(editor.host, 'pointerdown', editor.point, (press + 1) * 100);
+      if (press < clicks - 1) fireEvent.pointerUp(editor.host, { ...editor.point, buttons: 0 });
+      await editor.acknowledge(press, 'noop');
+    }
+    fireEvent.pointerMove(editor.host, { ...editor.point, clientX: 180 });
+    await waitFor(() => expect(editor.commands.at(-1)).toMatchObject({ kind: 'extendSelection', payload: { x: 60 } }));
+    fireEvent.pointerUp(editor.host, { ...editor.point, clientX: 180, buttons: 0 });
+    await settleSends();
+    expect(editor.commands.map(({ kind, payload }) => [kind, (payload as { clickCount: number }).clickCount]))
+      .toEqual([...Array.from({ length: clicks }, (_, press) => ['selectPoint', press + 1]), ['extendSelection', 1]]);
+  });
+}
+
+test('a Shift press on text and its drag extend from the worker anchor with the latest point', async () => {
+  const editor = await dragEditor();
+  fireEvent.pointerDown(editor.host, { ...editor.point, shiftKey: true });
+  await editor.acknowledge(0, 'noop');
+  expect(editor.commands[0]).toMatchObject({ kind: 'selectPoint', payload: { x: 20, clickCount: 1, modifiers: { shift: true } } });
+  fireEvent.pointerMove(editor.host, { ...editor.point, shiftKey: true, clientX: 140 });
+  fireEvent.pointerMove(editor.host, { ...editor.point, shiftKey: true, clientX: 180 });
+  fireEvent.pointerUp(editor.host, { ...editor.point, clientX: 180, buttons: 0 });
+  for (let index = 1; ; index += 1) {
+    await settleSends();
+    if (index >= editor.commands.length) break;
+    await editor.acknowledge(index, 'noop');
+  }
+  expect(editor.commands.length).toBeGreaterThan(1);
+  expect(editor.commands.slice(1).map(({ kind }) => kind)).toEqual(editor.commands.slice(1).map(() => 'extendSelection'));
+  expect(editor.commands.at(-1)!.payload).toMatchObject({ x: 60 });
+});
 
 const waitForMirror = (assertion: () => void) => waitFor(assertion);
 

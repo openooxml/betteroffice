@@ -1,6 +1,7 @@
-import { PRESENTATION_COMMAND_MUTATIONS } from '@betteroffice/pptx/worker';
+import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
 import type { PptxFontFace } from '@betteroffice/pptx';
 import type { PptxAsyncCollaborationOptions, PptxContentCollaborationOptions, PptxEditorApi } from './PptxEditor';
+import { checkProposalPictureMedia } from './worker/peerlessObjectCommands';
 import { PptxCommandAdmissionError } from './commands/createPptxCommandStore';
 import type { PptxAsyncEditorApi, PptxAsyncEditorAccess } from './worker/createPeerlessEditorApi';
 
@@ -17,46 +18,58 @@ export function asyncCollaboration(options?: PptxAsyncCollaborationOptions): Ppt
   } : null) };
 }
 
-export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () => boolean): PptxAsyncEditorApi {
+export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () => boolean,
+  saved?: (bytes: Uint8Array) => void): PptxAsyncEditorApi {
   const handle = api.handle;
   async function read<T>(operation: () => T): Promise<T> {
     await api.flushPendingInput();
     return operation();
   }
-  async function mutate<T>(operation: () => T): Promise<T> {
-    return read(() => {
-      if (readOnly()) throw new PptxCommandAdmissionError('read-only');
-      const value = operation();
-      api.refresh();
-      return value;
-    });
+  function requireWritable(): void {
+    if (readOnly()) throw new PptxCommandAdmissionError('read-only');
   }
-  const accessMethods = ['snapshot', 'story', 'searchText', 'listProposals', 'comments', 'previewProposal',
-    'layoutSlide', 'layoutProposalSlide', 'layoutProposalDiffSlide', 'layoutProposalDiffSlideById', 'proposalSlideStrip', 'encodeStateVector', 'encodeStateAsUpdate',
-    'exportStructured', 'exportMarkdown'] as const;
-  const operations = Object.fromEntries([...accessMethods, ...PRESENTATION_COMMAND_MUTATIONS].map((method) => [
-    method, (...args: unknown[]) => {
-      const invoke = () => Reflect.apply(handle[method], handle, args);
-      return (PRESENTATION_COMMAND_MUTATIONS as readonly string[]).includes(method) ? mutate(invoke) : read(invoke);
-    },
+  const mutate = (mutation: PresentationCommandMutation) => read(() => {
+    requireWritable();
+    checkProposalPictureMedia(mutation);
+    const operation = prepareCommandOperation(handle, mutation);
+    if (!operation) throw new PptxCommandAdmissionError('invalid-arguments');
+    handle.addUndoBoundary();
+    const value = operation();
+    handle.addUndoBoundary();
+    api.refresh();
+    return value;
+  });
+  const operations = Object.fromEntries(PRESENTATION_COMMAND_ACCESS_METHODS.map((method) => [
+    method, (...args: unknown[]) => read(() => Reflect.apply(handle[method], handle, args)),
   ]));
-  const register = (face: PptxFontFace, fallback: boolean) => mutate(() =>
-    fallback ? handle.registerFallbackFont(face) : handle.registerFont(face));
-  const access = Object.freeze({ ...operations,
+  const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [
+    method, (...args: unknown[]) => mutate({ method, args } as PresentationCommandMutation),
+  ]));
+  const register = (face: PptxFontFace, fallback: boolean) => read(() => {
+    requireWritable();
+    if (typeof face?.family === 'string' && !/[^\s\u0085]/u.test(face.family)) {
+      throw new PptxCommandAdmissionError('invalid-arguments');
+    }
+    const id = fallback ? handle.registerFallbackFont(face) : handle.registerFont(face);
+    api.refresh();
+    return id;
+  });
+  const access = Object.freeze({ ...operations, ...mutations,
     version: api.version, readContent: api.readContent, findText: api.findText,
     validateEdits: api.validateEdits, applyEdits: api.applyEdits,
     registerFont: (face: PptxFontFace) => register(face, false),
     registerFallbackFont: (face: PptxFontFace) => register(face, true),
   }) as PptxAsyncEditorAccess;
   const navigate = (slide: number) => read(() => api.goToSlide(slide));
+  const save = () => read(() => { const bytes = api.save(); saved?.(bytes); return bytes; });
   return {
     commands: api.commands,
     get hydrated() { return true; },
     failure: undefined,
     whenHydrated: api.flushPendingInput,
     handleAsync: () => read(() => access),
-    save: () => read(api.save),
-    saveAsync: () => read(api.save),
+    save,
+    saveAsync: save,
     recoverySave: () => read(() => ({ bytes: api.save(), recovery: true as const, throughSeq: 0, version: handle.version() })),
     flushPendingInput: api.flushPendingInput,
     version: api.version,

@@ -171,6 +171,11 @@ export interface DocxPluginSelection {
 export interface DocxPluginSnapshot {
   /** @experimental Focus inside the document surface. */
   focused: boolean;
+  /**
+   * @experimental Focus on the document's text input itself; false while focus is in other editor
+   * UI inside the document surface, such as a content control, a menu or a dialog.
+   */
+  inputFocused: boolean;
   /** @experimental The editor's resolved locale tag. */
   locale: string;
   /** The open document; changes when a document replaces it. */
@@ -272,7 +277,7 @@ export interface DocxPluginGeometry {
    * {@link getAnchorGeometry} of every target, in order; it never answers `pending` and never
    * rejects. Selection targets wait for mapping or a display range for up to two seconds, then
    * answer `layout-unavailable`. Other targets await worker-only reads, batched in one tick; the
-   * hybrid editor, removed in 0.6.0, answers them right away, with `layout-unavailable` while reading.
+   * hybrid editor, removed in 0.7.0, answers them right away, with `layout-unavailable` while reading.
    * A target whose read failed answers `read-failed` and is read again only when this method asks
    * for it, so retry with backoff.
    * Answers come from the layout current when the reads land, so a newer layout gives its own
@@ -377,6 +382,11 @@ export interface DocxPluginContext<S> {
   onCleanup(cleanup: (reason: PluginCleanupReason) => MaybePromise<void>): void;
   /** Runs an event-handler action with a fresh context, isolating its failure. */
   run(action: (context: DocxPluginContext<S>) => MaybePromise<void>): Promise<void>;
+  /**
+   * @experimental Moves focus to the document's text input without changing the selection or
+   * scrolling. `{ ok: true }` means the input has focus now; otherwise a refusal. Never throws.
+   */
+  focusDocument(): { ok: true } | DocxPluginRefusal;
 }
 
 export interface DocxPluginPanel<S> {

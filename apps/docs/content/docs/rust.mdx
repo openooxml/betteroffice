@@ -164,9 +164,33 @@ controls with its version and fills plain- and rich-text ones through
 `setContentControlText` steps of `apply_edits`; the `Document` facade has no
 fill.
 
-Comparing two DOCX files into tracked changes is available from the
-JavaScript package's `compareDocx`. The native Rust and Python APIs do not
-offer it; it is planned for when edited sessions save natively.
+A live `EditingDoc`, or the `EditSessionCore` that wraps it, saves natively with
+`save_docx`: unchanged parts and paragraphs keep their source bytes, edited body
+paragraphs are spliced in, and an unedited session returns its source bytes. Tracked
+insertions and deletions in body paragraphs are written. Edits it cannot write yet, such
+as formatting revisions, tracked move ranges, comments, tables, headers, notes and sections,
+return `SessionSaveError::Unsupported`; the JavaScript `saveYrsDocx` saves those.
+
+`Document` takes the same edits. `version`, `validate_edits` and `apply_edits` run
+version-checked `EditRequest` batches, `accept_change` and `reject_change` resolve
+tracked changes by `ChangeTarget`, and a suggesting `EditCtx` on
+`replace_paragraph_text_with` records tracked changes. A batch the native save cannot
+write is refused with `Error::SessionSave` and changes nothing; once `model_mut` is
+borrowed, these edits return `Error::SessionConflict`.
+
+`Document::open_collaborative(bytes, client_id)` opens a Yrs replica: replicas opened from
+the same bytes share one base, `encode_state_vector_v1`, `encode_state_as_update_v1` and
+`encode_diff_v1` encode the session, and `apply_update_v1` adopts a peer's update only if
+it integrates completely and the native save can write the result. Otherwise it returns the
+error and changes nothing.
+
+`compare_docx(original, revised, &CompareOptions::new(author, date))` compares two
+DOCX files into tracked changes. The native writer refuses comparisons that require writing
+unsourced tabs or body stories with comment ranges. JavaScript `compareDocx` can redline
+these cases.
+It returns `CompareResult::Compared` with the redlined bytes, changes and diagnostics, or
+`CompareResult::Refused` with diagnostics, including a comparison the native save cannot
+write yet. Python does not offer it.
 
 PPTX edits can also run as version-checked batches. `Presentation::read_content`
 and `find_text` return story text with the session version, and `apply_edits`
@@ -238,14 +262,16 @@ Supply a creation timestamp when adding a comment. Coordinates use EMUs.
 
 ## Fonts
 
-The DOCX, PPTX, XLSX and VSDX crates resolve each face from the fonts embedded in
-the document, then the faces you register with `register_font` or pass in
-`OpenOptions::fonts`, then the bundled packs, then a last resort. The packs are
+The DOCX and PPTX crates look for a face among the fonts embedded in
+the document first, then among the faces you register with `register_font` or pass in
+`OpenOptions::fonts`, and only then in the bundled packs and their last-resort face. The XLSX
+crate does the same without the first step: a workbook embeds no fonts. The packs are
 embedded through default features: `fonts-latin` (4.6 MB), `fonts-intl` (2.2 MB)
-and `fonts-cjk` (26.7 MB). Turn off default features to leave them out:
+and `fonts-cjk` (26.7 MB). Turn off default features to leave them out, and name
+the features you keep; `raster` is PNG rendering:
 
-```toml
-betteroffice-docx = { version = "0.5", default-features = false, features = ["fonts-latin"] }
+```bash
+cargo add betteroffice-docx --no-default-features --features raster,fonts-latin
 ```
 
 `open_with_options` reads the packs from a local directory or a provider you
@@ -267,14 +293,23 @@ let document = Document::open_with_options(&docx_bytes, &options)?;
 
 ## Rendering
 
-XLSX includes PNG rendering by default. `render_sheet` measures and draws cell
+PNG rendering is the `raster` feature, which the DOCX, PPTX and XLSX crates
+enable by default. `render_sheet` measures and draws cell
 text with the face resolved for each font family, with Carlito as the last
-resort. Enable the `raster` feature for native DOCX and PPTX PNG rendering:
+resort. With default features turned off, enable `raster` by name, together
+with a font pack:
 
 ```bash
-cargo add betteroffice-docx --features raster
-cargo add betteroffice-pptx --features raster
+cargo add betteroffice-docx --no-default-features --features raster,fonts-latin
+cargo add betteroffice-pptx --no-default-features --features raster,fonts-latin
 ```
+
+A PNG render never fails for a missing font. It draws the stand-in face and lists
+each one in `substitutions`, with the family requested, the face used, a
+`reason` and the number of text `runs`. `RenderOptions { fonts: FontPolicy::Strict, .. }`
+fails the render instead, and `fonts_used()` on `Document`, `Presentation` and
+`Workbook` lists the families and scripts a file needs so you can register them first.
+Native builds fall back to a built-in Latin face; WebAssembly builds have none.
 
 `render_slide` returns a display list and hit-test metadata. With the `raster` feature enabled, `render_png`
 produces PNG bytes and reads embedded images from the presentation. SVG pictures
@@ -290,7 +325,7 @@ XML. The ZIP container is rebuilt, so the complete file may differ byte for byte
 
 | Crate | What it is |
 | --- | --- |
-| `betteroffice-docx` | Typed native API for opening, editing, laying out, and saving DOCX documents. |
+| `betteroffice-docx` | Typed native API for opening, editing, collaborating on, laying out, and saving DOCX documents. |
 | `betteroffice-xlsx` | Typed native API for opening, editing, collaborating, calculating, rendering, and saving XLSX workbooks, including version-checked atomic cell batches and anchored JSON and Markdown export. |
 | `betteroffice-pptx` | Typed native API for opening, editing, collaborating on, and rendering PPTX presentations. |
 
@@ -309,6 +344,7 @@ XML. The ZIP container is rebuilt, so the complete file may differ byte for byte
 | `betteroffice-drawingml` | The DrawingML colors, themes, shape models, and preset geometry shared by all three formats. |
 | `betteroffice-metafile` | Bounded EMF, EMF+ and WMF replay into vector drawings and SVG. |
 | `betteroffice-ooxml-raster` | The tiny-skia helpers the raster backends share: PNG encoding, colors, paths, and glyph outlines. For native builds. |
+| `betteroffice-ooxml-pdf` | A format-neutral PDF page model and writer: paths, clips, transparency groups and deterministic output. No engine exports through it yet. |
 | `betteroffice-docx-parse` | WordprocessingML parsing, typed relationship models, and the typed document model. |
 | `betteroffice-docx-layout` | DOCX pagination, line flow, tables, floats, notes, and display lists. |
 | `betteroffice-docx-edit` | CRDT editing and history for DOCX. |

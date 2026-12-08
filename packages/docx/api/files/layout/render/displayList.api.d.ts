@@ -452,6 +452,8 @@ export interface GlyphRunPrimitive extends DocAttrs {
     /** Canvas-only glyph stand-in text for the fillText fallback. */
     paintText?: string;
     glyphs: PositionedGlyph[];
+    /** Regular face painted heavier when a requested bold face is unavailable. */
+    syntheticBold?: boolean;
     echo?: {
         x: number;
         right: number;
@@ -462,6 +464,8 @@ export interface GlyphRunPrimitive extends DocAttrs {
         position?: number;
         scale?: number;
         canEmpty?: boolean;
+        /** East Asian auto-spacing the paragraph turns off: bit 1 against Latin letters, bit 2 against digits. */
+        autoSpaceOff?: number;
         /** Unstretched width of a line that justification stretches to `right`. */
         stretch?: number;
         /** Width a centered line centers in from `x`. */
@@ -622,6 +626,8 @@ export type ShapePathCommand = {
 };
 export interface ShapePrimitive extends DocAttrs {
     kind: 'shape';
+    /** @internal Preset name of a connector, so the painter can draw its corrected route. */
+    shapeType?: string;
     x: number;
     y: number;
     w: number;

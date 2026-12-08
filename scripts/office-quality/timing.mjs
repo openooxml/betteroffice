@@ -86,6 +86,8 @@ function validateChannel(result) {
 }
 
 const mean = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
+export const completedTiming = (sample) => CHANNELS.every((channel) => sample.timings[channel].status === 'ok');
+export const documentMeanMs = (sample, channel) => mean(sample.timings[channel].elapsed_ms);
 const median = (values) => {
   const sorted = [...values].sort((a, b) => a - b);
   const middle = sorted.length >> 1;
@@ -118,27 +120,37 @@ export function pairedRatio(ours, theirs, seed) {
 }
 
 export function summarizeTiming(format, samples) {
-  const common = samples.filter((sample) => CHANNELS.every((channel) => sample.timings[channel].status === 'ok'));
-  const perDocument = (channel, statistic) => common.map((sample) => statistic(sample.timings[channel].elapsed_ms));
+  const common = samples.filter(completedTiming);
+  const medians = (channel) => common.map((sample) => median(sample.timings[channel].elapsed_ms));
   const channels = Object.fromEntries(CHANNELS.map((channel) => {
     const rounds = Array.from({ length: ROUNDS }, (_, round) =>
       common.length ? mean(common.map((sample) => sample.timings[channel].elapsed_ms[round])) : null);
     const finite = rounds.filter((value) => value !== null);
     return [channel, {
       successful: samples.filter((sample) => sample.timings[channel].status === 'ok').length,
-      mean_ms: common.length ? mean(perDocument(channel, mean)) : null,
-      median_ms: common.length ? median(perDocument(channel, median)) : null,
+      mean_ms: common.length ? mean(common.map((sample) => documentMeanMs(sample, channel))) : null,
+      median_ms: common.length ? median(medians(channel)) : null,
       round_means_ms: rounds,
       round_spread: finite.length ? (Math.max(...finite) - Math.min(...finite)) / mean(finite) : null,
     }];
   }));
-  const ratio = (channel) => pairedRatio(perDocument(channel, median), perDocument('libreoffice', median), `${SEED}\0${format}\0${channel}`);
+  const ratio = (channel) => pairedRatio(medians(channel), medians('libreoffice'), `${SEED}\0${format}\0${channel}`);
   return { format, total: samples.length, common: common.length,
     notes_not_converged: common.filter((sample) => sample.notes_not_converged === true).length, channels,
     ratio_to_libreoffice: { published: ratio('published'), commit: ratio('commit') } };
 }
 
-export function mergeTiming(plan, report, parts, planHash) {
+const IMAGE_VERSION = /^[0-9]{8}\.[0-9]{1,5}(?:\.[0-9]{1,3})?$/;
+const publishable = (value) => typeof value === 'string' && IMAGE_VERSION.test(value);
+
+function runnerOf(format, runner, hosted) {
+  const { processors, image_version } = runner;
+  if (publishable(image_version) || (!hosted && image_version === 'local')) return { processors, image_version };
+  console.warn(`${format} timing runner.image_version is not publishable; left out of the merged report`);
+  return { processors };
+}
+
+export function mergeTiming(plan, report, parts, planHash, { hosted = process.env.GITHUB_ACTIONS === 'true' } = {}) {
   const formats = timingFormats(plan);
   if (!Array.isArray(parts) || parts.length !== formats.length) fail('missing or unexpected format reports');
   const result = {};
@@ -152,7 +164,8 @@ export function mergeTiming(plan, report, parts, planHash) {
         Object.keys(config.builds ?? {}).length !== 2 ||
         config.builds.published?.source_sha !== publishedSource(plan, format) ||
         config.builds.commit?.source_sha !== plan.source_sha ||
-        !Number.isInteger(part.runner?.processors) || part.runner.processors < 1)
+        !Number.isInteger(part.runner?.processors) || part.runner.processors < 1 ||
+        (hosted && !publishable(part.runner.image_version)))
       fail(`invalid ${format} identity`);
     const office = format === 'xlsx' ? report.xlsx_benchmark : report[`${format}_benchmark`];
     if (office && (office.libreoffice_version !== config.libreoffice_version ||
@@ -171,7 +184,8 @@ export function mergeTiming(plan, report, parts, planHash) {
       if (typeof row.notes_not_converged !== 'boolean') fail(`unexpected ${format} sample`);
       for (const channel of CHANNELS) validateChannel(row.timings[channel]);
     });
-    result[format] = { ...config, runner: part.runner, summary: summarizeTiming(format, part.samples), samples: part.samples };
+    result[format] = { ...config, runner: runnerOf(format, part.runner, hosted), summary: summarizeTiming(format, part.samples),
+      samples: part.samples };
   }
   return { ...report, timing_benchmark: result };
 }

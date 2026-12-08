@@ -2,13 +2,29 @@ name: Release
 
 # Pending changesets → open/update a "chore: release" PR (version bumps +
 # CHANGELOGs). No pending changesets → run the gate and publish packages.
+# The schedule and a canary dispatch run only the canary jobs.
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
   workflow_dispatch:
+    inputs:
+      rehearse:
+        description: Build and load-check every native package and Python binding without publishing.
+        type: boolean
+        default: false
+      canary:
+        description: Build an npm canary from this main commit once its CI passed, instead of releasing.
+        type: boolean
+        default: false
+      dry_run:
+        description: With canary, pack and install-check the canary without publishing it.
+        type: boolean
+        default: true
 
 concurrency:
-  group: release
+  group: ${{ (github.event_name == 'schedule' || inputs.canary == true) && format('release-canary-{0}', github.run_id) || (github.ref == 'refs/heads/main' && inputs.rehearse != true && 'release' || format('release-rehearsal-{0}', github.ref)) }}
   cancel-in-progress: false
 
 defaults:
@@ -16,14 +32,230 @@ defaults:
     shell: bash
 
 jobs:
+  plan:
+    name: Plan release
+    if: github.event_name != 'schedule' && inputs.canary != true && (github.ref == 'refs/heads/main' || inputs.rehearse == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      publishing: ${{ inputs.rehearse == true && 'true' || steps.pending.outputs.publishing }}
+      native: ${{ steps.bindings.outputs.native }}
+      python: ${{ steps.bindings.outputs.python }}
+      skip_native: ${{ steps.bindings.outputs.skip_native }}
+      skip_python: ${{ steps.bindings.outputs.skip_python }}
+    steps:
+      - name: Check the release ref
+        env:
+          REHEARSE: ${{ inputs.rehearse == true }}
+        run: |
+          if [ "$REHEARSE" = true ] || [ "$GITHUB_REF" = refs/heads/main ]; then
+            exit 0
+          fi
+          echo "::error::A release must run from refs/heads/main."
+          exit 1
+
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Detect pending changesets
+        id: pending
+        run: |
+          changesets=$(find .changeset -maxdepth 1 -name '*.md' ! -name 'README.md')
+          echo "publishing=$([ -z "$changesets" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Note skipped tests
+        env:
+          SKIP_TESTS: ${{ vars.RELEASE_SKIP_TESTS }}
+          PUBLISHING: ${{ steps.pending.outputs.publishing }}
+          REHEARSE: ${{ inputs.rehearse == true }}
+        run: |
+          if [ "$(printf '%s' "$SKIP_TESTS" | tr '[:upper:]' '[:lower:]')" = true ] && [ "$PUBLISHING" = true ] && [ "$REHEARSE" != true ]; then
+            printf '::warning::RELEASE_SKIP_%s is true, so this release skips its type check and tests.\n' TESTS
+          fi
+
+      - name: Select bindings
+        id: bindings
+        env:
+          REHEARSE: ${{ inputs.rehearse == true }}
+          PUBLISHING: ${{ steps.pending.outputs.publishing }}
+          RELEASE_SKIP_NATIVE: ${{ vars.RELEASE_SKIP_NATIVE }}
+          RELEASE_SKIP_PYTHON: ${{ vars.RELEASE_SKIP_PYTHON }}
+        run: |
+          native='[]'
+          python='[]'
+          skip_native=false
+          skip_python=false
+          if [ "$REHEARSE" = true ]; then
+            native=$(node --input-type=module -e 'import { NATIVE_FORMATS } from "./scripts/native-bindings.mjs"; console.log(JSON.stringify(NATIVE_FORMATS))')
+            python=$(node --input-type=module -e 'import { FONT_PACK_NAMES, PYTHON_BINDING_NAMES } from "./scripts/python-bindings.mjs"; console.log(JSON.stringify([...FONT_PACK_NAMES, ...PYTHON_BINDING_NAMES]))')
+          else
+            if [ "$(printf '%s' "$RELEASE_SKIP_NATIVE" | tr '[:upper:]' '[:lower:]')" = true ]; then
+              skip_native=true
+            elif [ "$PUBLISHING" = true ]; then
+              native=$(node scripts/native-bindings.mjs --pending)
+            fi
+            if [ "$(printf '%s' "$RELEASE_SKIP_PYTHON" | tr '[:upper:]' '[:lower:]')" = true ]; then
+              skip_python=true
+            elif [ "$PUBLISHING" = true ]; then
+              python=$(node scripts/python-bindings.mjs --pending)
+            fi
+          fi
+          {
+            echo "native=$native"
+            echo "python=$python"
+            echo "skip_native=$skip_native"
+            echo "skip_python=$skip_python"
+          } >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Test release
+    needs: plan
+    if: needs.plan.outputs.publishing == 'true' && vars.RELEASE_SKIP_TESTS != 'true' && github.ref == 'refs/heads/main' && inputs.rehearse != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    permissions:
+      contents: read
+    env:
+      # Incremental state is never reused across CI runs and only grows target/.
+      CARGO_INCREMENTAL: "0"
+      # Keep Cargo's own target/ in the checkout, where scripts and caches expect it.
+      MBX_TARGET_VIEWS: "0"
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        id: mbx
+        continue-on-error: true
+        with:
+          version: 1.31.0
+          github-cache-mode: objects
+          cache-links: false
+          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+          cache-generation: release-test-v1
+
+      - name: Route Cargo through mbx
+        if: steps.mbx.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mbx setup --yes
+          shims="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+          test -x "$shims/cargo"
+          echo "$shims" >> "$GITHUB_PATH"
+
+      - uses: ./.github/actions/wasm-toolchain
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.15.0
+
+      - name: Type check
+        run: bun run typecheck:packages
+
+      - name: Test
+        run: bun run test
+
+  native-build:
+    name: Build native ${{ matrix.binding }}
+    needs: plan
+    if: needs.plan.outputs.publishing == 'true' && needs.plan.outputs.native != '[]' && needs.plan.outputs.skip_native != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        binding: ${{ fromJSON(needs.plan.outputs.native) }}
+    uses: ./.github/workflows/native-dist.yml
+    with:
+      binding: ${{ matrix.binding }}
+      sha: ${{ github.sha }}
+    permissions:
+      contents: read
+
+  native-build-retry:
+    name: Retry native ${{ matrix.binding }}
+    needs: [plan, native-build]
+    if: ${{ !cancelled() && (needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        binding: ${{ fromJSON(needs.plan.outputs.native) }}
+    uses: ./.github/workflows/native-dist.yml
+    with:
+      binding: ${{ matrix.binding }}
+      sha: ${{ github.sha }}
+    permissions:
+      contents: read
+
+  python-build:
+    name: Build Python ${{ matrix.binding }}
+    needs: plan
+    if: needs.plan.outputs.publishing == 'true' && needs.plan.outputs.python != '[]' && needs.plan.outputs.skip_python != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        binding: ${{ fromJSON(needs.plan.outputs.python) }}
+    uses: ./.github/workflows/python-dist.yml
+    with:
+      binding: ${{ matrix.binding }}
+      sha: ${{ github.sha }}
+    permissions:
+      contents: read
+
+  python-build-retry:
+    name: Retry Python ${{ matrix.binding }}
+    needs: [plan, python-build]
+    if: ${{ !cancelled() && (needs.python-build.result == 'failure' || needs.python-build.result == 'cancelled') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        binding: ${{ fromJSON(needs.plan.outputs.python) }}
+    uses: ./.github/workflows/python-dist.yml
+    with:
+      binding: ${{ matrix.binding }}
+      sha: ${{ github.sha }}
+    permissions:
+      contents: read
+
   release:
-    if: github.ref == 'refs/heads/main'
+    needs: [plan, test, native-build, native-build-retry, python-build, python-build-retry]
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.rehearse != true &&
+      github.event_name != 'schedule' && inputs.canary != true &&
+      needs.plan.result == 'success' &&
+      (needs.test.result == 'success' || needs.test.result == 'skipped') &&
+      (needs.native-build.result == 'success' ||
+      ((needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') && needs.native-build-retry.result == 'success') ||
+      needs.native-build.result == 'skipped') &&
+      (needs.python-build.result == 'success' ||
+      ((needs.python-build.result == 'failure' || needs.python-build.result == 'cancelled') && needs.python-build-retry.result == 'success') ||
+      needs.python-build.result == 'skipped') }}
     name: Release
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     outputs:
-      publishing: ${{ steps.pending.outputs.publishing }}
+      publishing: ${{ needs.plan.outputs.publishing }}
+      native: ${{ needs.plan.outputs.native }}
+      python: ${{ needs.plan.outputs.python }}
       published: ${{ steps.changesets.outputs.published }}
+      held: ${{ steps.npm-targets.outputs.held }}
     permissions:
       contents: write
       pull-requests: write
@@ -52,41 +284,33 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Detect pending changesets
-        id: pending
-        run: |
-          changesets=$(find .changeset -maxdepth 1 -name '*.md' ! -name 'README.md')
-          echo "publishing=$([ -z "$changesets" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         with:
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/wasm-toolchain
-        if: steps.pending.outputs.publishing == 'true'
+        if: needs.plan.outputs.publishing == 'true'
 
       - uses: taiki-e/install-action@v2
-        if: steps.pending.outputs.publishing == 'true'
+        if: needs.plan.outputs.publishing == 'true'
         with:
           tool: wasm-pack@0.15.0
 
-      - name: Type check
-        if: steps.pending.outputs.publishing == 'true'
-        run: bun run typecheck:packages
-
-      - name: Test
-        if: steps.pending.outputs.publishing == 'true'
-        run: bun run test
+      - name: Check the publisher files match main
+        if: needs.plan.outputs.publishing == 'true'
+        run: bash scripts/check-publisher-files.sh
 
       - name: Build packages
-        if: steps.pending.outputs.publishing == 'true'
+        if: needs.plan.outputs.publishing == 'true'
         run: bun run build:packages
 
       - name: Detect crates.io bootstrap token
         id: crates-bootstrap
-        if: steps.pending.outputs.publishing == 'true' && vars.RELEASE_SKIP_CRATES != 'true'
+        if: needs.plan.outputs.publishing == 'true' && vars.RELEASE_SKIP_CRATES != 'true'
         env:
           TOKEN: ${{ secrets.CRATES_IO_BOOTSTRAP_TOKEN }}
         run: |
@@ -100,14 +324,14 @@ jobs:
 
       - name: Authenticate to crates.io
         id: crates-auth
-        if: steps.pending.outputs.publishing == 'true' && vars.RELEASE_SKIP_CRATES != 'true'
-        uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1
+        if: needs.plan.outputs.publishing == 'true' && vars.RELEASE_SKIP_CRATES != 'true'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
         continue-on-error: ${{ steps.crates-bootstrap.outputs.enabled == 'true' }}
 
       # Both registries are checked before the first upload: a guard that fails
       # after the crates publish leaves the release half-published.
       - name: Check crates.io publish targets
-        if: steps.pending.outputs.publishing == 'true' && vars.RELEASE_SKIP_CRATES != 'true'
+        if: needs.plan.outputs.publishing == 'true' && vars.RELEASE_SKIP_CRATES != 'true'
         env:
           CRATES_IO_BOOTSTRAP_TOKEN: ${{ secrets.CRATES_IO_BOOTSTRAP_TOKEN }}
         run: node scripts/check-publish-targets.mjs --crates
@@ -116,19 +340,20 @@ jobs:
       # runs no `version` command: these manifests carry the versions it publishes.
       # It reads name and version, which the pin below leaves alone.
       - name: Check npm publish targets
-        if: steps.pending.outputs.publishing == 'true'
+        id: npm-targets
+        if: needs.plan.outputs.publishing == 'true'
         env:
-          RELEASE_SKIP_NATIVE: ${{ vars.RELEASE_SKIP_NATIVE }}
+          RELEASE_SKIP_NATIVE: ${{ needs.plan.outputs.skip_native }}
         run: node scripts/check-publish-targets.mjs --npm
 
       # A peer range a bump leaves turns its dependents major, and a fixed group
       # carries that to every member: refuse a release PR nobody asked to be major.
       - name: Check the release plan for unrequested major bumps
-        if: steps.pending.outputs.publishing != 'true'
+        if: needs.plan.outputs.publishing != 'true'
         run: node scripts/check-publish-targets.mjs --plan
 
       - name: Publish Rust crates
-        if: steps.pending.outputs.publishing == 'true' && vars.RELEASE_SKIP_CRATES != 'true'
+        if: needs.plan.outputs.publishing == 'true' && vars.RELEASE_SKIP_CRATES != 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
           CRATES_IO_BOOTSTRAP_TOKEN: ${{ secrets.CRATES_IO_BOOTSTRAP_TOKEN }}
@@ -136,9 +361,23 @@ jobs:
 
       # changesets does not rewrite the workspace: protocol here, so pin it to
       # concrete versions before publish (ephemeral checkout; source is unchanged).
+      - name: Note the npm fallback token
+        if: needs.plan.outputs.publishing == 'true'
+        env:
+          FALLBACK: ${{ secrets.NPM_FALLBACK_TOKEN != '' }}
+        run: |
+          if [ "$FALLBACK" = true ]; then echo "npm fallback token present: publishing may use it"; fi
+
       - name: Pin workspace deps for npm publish
-        if: steps.pending.outputs.publishing == 'true'
+        if: needs.plan.outputs.publishing == 'true'
         run: bun scripts/rewrite-workspace-deps.ts
+
+      # Pack the pinned manifests before marking them private for Changesets.
+      - name: Pack and hold packages published after the release
+        if: needs.plan.outputs.publishing == 'true' && steps.npm-targets.outputs.held != '' && steps.npm-targets.outputs.held != '[]'
+        env:
+          HELD_NPM_PACKAGES: ${{ steps.npm-targets.outputs.held }}
+        run: node scripts/held-npm-packages.mjs --pack "$RUNNER_TEMP/held-npm"
 
       - name: Release PR or publish
         id: changesets
@@ -150,16 +389,29 @@ jobs:
           commit: "chore: release"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # No npm token: auth is OIDC Trusted Publishing (configured per
-          # package after the first manual publish creates it). id-token: write
-          # above authorizes the exchange and signs provenance.
+          # Auth is OIDC Trusted Publishing (configured per package after the
+          # first manual publish creates it). id-token: write above authorizes
+          # the exchange and signs provenance. npm uses NPM_FALLBACK_TOKEN only
+          # for a package whose exchange fails; it is unset unless publishing.
+          NODE_AUTH_TOKEN: ${{ needs.plan.outputs.publishing == 'true' && secrets.NPM_FALLBACK_TOKEN || '' }}
           NPM_CONFIG_PROVENANCE: "true"
+
+      - name: Upload held npm tarballs
+        if: needs.plan.outputs.publishing == 'true' && steps.npm-targets.outputs.held != '' && steps.npm-targets.outputs.held != '[]'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: held-npm
+          path: ${{ runner.temp }}/held-npm
+          if-no-files-found: error
+          overwrite: true
 
       # Also after a failed publish: it names what the set is missing. Reports
       # only: deploy and the native and Python jobs still run after a miss.
       - name: Verify npm and CDN publish targets
-        if: "always() && steps.pending.outputs.publishing == 'true'"
+        if: "always() && needs.plan.outputs.publishing == 'true'"
         continue-on-error: true
+        env:
+          HELD_NPM_PACKAGES: ${{ steps.npm-targets.outputs.held }}
         run: node scripts/check-publish-targets.mjs --verify-published
 
       # GITHUB_TOKEN releases don't fire `on: release`, so dispatch directly.
@@ -171,12 +423,17 @@ jobs:
 
   python-bindings:
     name: Python release train
-    needs: release
-    if: needs.release.result == 'success' && needs.release.outputs.publishing == 'true' && vars.RELEASE_SKIP_PYTHON != 'true'
+    needs: [plan, release, python-build, python-build-retry]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publishing == 'true' &&
+      needs.plan.outputs.skip_python != 'true' &&
+      (needs.python-build.result == 'success' ||
+      ((needs.python-build.result == 'failure' || needs.python-build.result == 'cancelled') && needs.python-build-retry.result == 'success') ||
+      (needs.python-build.result == 'skipped' && needs.plan.outputs.python == '[]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      publish: ${{ steps.registry.outputs.publish }}
+      publish: ${{ needs.release.outputs.python }}
     permissions:
       contents: read
     steps:
@@ -194,123 +451,143 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@v7.0.1
-
-      - id: registry
-        run: |
-          publish=$(node scripts/python-bindings.mjs --pending)
-          echo "publish=$publish" >> "$GITHUB_OUTPUT"
-
   # A PyPI Trusted Publisher is scoped to the file that runs the upload, and every
   # publisher here names publish-python-binding.yml, so the release dispatches that
   # workflow instead of uploading. The dispatch carries this run's commit, because
   # main moves; the wait is what makes a failed upload fail the release.
   python-pypi:
     name: Publish Python bindings
-    needs: python-bindings
-    if: needs.python-bindings.outputs.publish != '[]'
+    needs: [release, python-bindings]
+    if: >-
+      !cancelled() && needs.release.result == 'success' &&
+      needs.python-bindings.result == 'success' &&
+      needs.python-bindings.outputs.publish != '[]'
     runs-on: ubuntu-latest
-    # Covers the font packs' worst case, 15 (wheel) + 5 + 15 (publish), then the
-    # bindings': 45 (wheels) + 5 + 15 (publish).
-    timeout-minutes: 110
+    timeout-minutes: 165
     permissions:
+      contents: read
       actions: write # dispatch publish-python-binding.yml
     steps:
+      - name: Check out the release commit
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
       - name: Dispatch a publish per binding, then wait for each
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           PUBLISH: ${{ needs.python-bindings.outputs.publish }}
           SHA: ${{ github.sha }}
+          CHECK_PUBLISHER_FILES: scripts/check-publisher-files.sh
         run: |
-          status=0
-          publish() {
-            runs=""
-            for binding in "$@"; do
-              # From API version 2026-03-10 the dispatch returns the created run's id,
-              # so the wait below watches exactly the runs this job started.
-              if run=$(gh api --method POST -H "X-GitHub-Api-Version: 2026-03-10" \
-                "repos/$GH_REPO/actions/workflows/publish-python-binding.yml/dispatches" \
-                -f ref=main -f "inputs[binding]=$binding" -f "inputs[sha]=$SHA" \
-                -F "inputs[dry_run]=false" --jq '.workflow_run_id') && [ -n "$run" ]; then
-                runs="$runs $binding:$run"
-              else
-                echo "::error::Dispatching the publish of betteroffice-$binding failed."
-                status=1
-              fi
-            done
-
-            for entry in $runs; do
-              binding=${entry%%:*}
-              run=${entry#*:}
-              if ! gh run watch "$run" --exit-status; then
-                echo "::error::betteroffice-$binding did not publish: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$run"
-                status=1
-              fi
-            done
-          }
-
-          packs=$(echo "$PUBLISH" | jq -r '.[] | select(startswith("fonts-"))')
-          formats=$(echo "$PUBLISH" | jq -r '.[] | select(startswith("fonts-") | not)')
+          packs=$(jq -r '.[] | select(startswith("fonts-"))' <<< "$PUBLISH")
+          formats=$(jq -r '.[] | select(startswith("fonts-") | not)' <<< "$PUBLISH")
           # shellcheck disable=SC2086 # binding names contain no spaces
-          publish $packs
-          if [ $status -ne 0 ] && [ -n "$formats" ]; then
-            echo "::error::A font pack did not publish, so no format binding was dispatched: every betteroffice-<format> wheel requires betteroffice-fonts-latin, -intl and -cjk at the versions this commit pins."
-            echo "::error::A missing PyPI project needs its pending publisher (environment pypi-fonts-<pack>): RELEASING.md, \"Font pack wheels\". Rerun the release once it exists."
+          if ! bash scripts/dispatch-publishers.sh publish-python-binding.yml 55 betteroffice-%s $packs; then
+            if [ -n "$formats" ]; then
+              echo "::error::A font pack did not publish, so no format binding was dispatched: every betteroffice-<format> wheel requires betteroffice-fonts-latin, -intl and -cjk at the versions this commit pins."
+              echo "::error::A missing PyPI project needs its pending publisher (environment pypi-fonts-<pack>): RELEASING.md, \"Font pack wheels\". Rerun the release once it exists."
+            fi
             exit 1
           fi
           # shellcheck disable=SC2086 # binding names contain no spaces
-          publish $formats
-          exit $status
+          bash scripts/dispatch-publishers.sh publish-python-binding.yml 100 betteroffice-%s $formats
 
   # npm Trusted Publishers name publish-native.yml, so dispatch it with this run's
   # commit and wait. Repository roots are private so changeset publish leaves
   # them to that workflow.
   native-npm:
     name: Publish native packages
-    needs: release
-    if: needs.release.result == 'success' && needs.release.outputs.publishing == 'true' && vars.RELEASE_SKIP_NATIVE != 'true'
+    needs: [plan, release, native-build, native-build-retry]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publishing == 'true' &&
+      needs.plan.outputs.skip_native != 'true' &&
+      (needs.native-build.result == 'success' ||
+      ((needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') && needs.native-build-retry.result == 'success') ||
+      (needs.native-build.result == 'skipped' && needs.plan.outputs.native == '[]')) }}
     runs-on: ubuntu-latest
-    # Covers native-dist (45 minutes) and publishing (15 minutes) with dispatch overhead.
-    timeout-minutes: 75
+    # Covers native-dist (75 minutes on the Intel Mac, then 15 for the smoke tests), publishing (15 minutes) and runner queueing.
+    timeout-minutes: 135
     permissions:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7.0.1
+      - name: Check out the release commit
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
 
       - name: Dispatch a publish per format, then wait for each
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          PUBLISH: ${{ needs.release.outputs.native }}
           SHA: ${{ github.sha }}
+          CHECK_PUBLISHER_FILES: scripts/check-publisher-files.sh
+          NATIVE_BINDINGS: scripts/native-bindings.mjs
         run: |
           set -euo pipefail
-          pending=$(node scripts/native-bindings.mjs --pending)
-          bindings=$(printf '%s' "$pending" | jq -er '.[]' || [ "$pending" = '[]' ])
-          status=0
-          runs=""
-          for binding in $bindings; do
-            if run=$(gh api --method POST -H "X-GitHub-Api-Version: 2026-03-10" \
-              "repos/$GH_REPO/actions/workflows/publish-native.yml/dispatches" \
-              -f ref=main -f "inputs[binding]=$binding" -f "inputs[sha]=$SHA" \
-              -F "inputs[dry_run]=false" --jq '.workflow_run_id') && [ -n "$run" ]; then
-              runs="$runs $binding:$run"
-            else
-              echo "::error::Dispatching @betteroffice/$binding-native failed."
-              status=1
-            fi
-          done
+          built=$(jq -ec 'if type == "array" then . else error end' <<< "$PUBLISH")
+          bindings=""
+          if [ "$built" != '[]' ]; then
+            pending=$(node "$NATIVE_BINDINGS" --pending)
+            bindings=$(jq -nr --argjson built "$built" --argjson pending "$pending" '$built[] | select(. as $b | $pending | index($b))')
+          fi
+          # shellcheck disable=SC2086 # binding names contain no spaces
+          bash scripts/dispatch-publishers.sh publish-native.yml 125 '@betteroffice/%s-native' $bindings
 
-          for entry in $runs; do
-            binding=${entry%%:*}
-            run=${entry#*:}
-            if ! gh run watch "$run" --exit-status; then
-              echo "::error::@betteroffice/$binding-native did not publish: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$run"
-              status=1
-            fi
-          done
-          exit $status
+  held-npm:
+    name: Publish packages that need the native packages
+    needs: [plan, release, native-npm]
+    # If the plan skipped native publishing, check npm for the required versions.
+    if: >-
+      !cancelled() && needs.release.result == 'success' && needs.release.outputs.publishing == 'true' &&
+      needs.release.outputs.held != '' && needs.release.outputs.held != '[]' &&
+      (needs.native-npm.result == 'success' ||
+      (needs.native-npm.result == 'skipped' && needs.plan.outputs.skip_native == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: held-npm
+          path: ${{ runner.temp }}/held-npm
+
+      - name: Note the npm fallback token
+        env:
+          FALLBACK: ${{ secrets.NPM_FALLBACK_TOKEN != '' }}
+        run: |
+          if [ "$FALLBACK" = true ]; then echo "npm fallback token present: publishing may use it"; fi
+
+      - name: Publish held packages and create releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HELD_NPM_PACKAGES: ${{ needs.release.outputs.held }}
+          NATIVE_NPM_RESULT: ${{ needs.native-npm.result }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_FALLBACK_TOKEN }}
+        run: node scripts/held-npm-packages.mjs --publish "$RUNNER_TEMP/held-npm"
 
   # Runs only when this run published and WOPI_IMAGE_PUBLISH opts in; without
   # that variable the WOPI image is never pushed. It dispatches and does not wait:
@@ -318,7 +595,12 @@ jobs:
   wopi-image:
     name: Start the WOPI image publish
     needs: release
-    if: needs.release.result == 'success' && needs.release.outputs.published == 'true' && github.repository == 'openooxml/betteroffice' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.fork == false && startsWith(github.workflow_ref, format('{0}/.github/workflows/release.yml@refs/heads/main', github.repository)) && vars.WOPI_IMAGE_PUBLISH == 'true'
+    if: >-
+      !cancelled() && needs.release.result == 'success' && needs.release.outputs.published == 'true' &&
+      github.repository == 'openooxml/betteroffice' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' && github.event.repository.fork == false &&
+      startsWith(github.workflow_ref, format('{0}/.github/workflows/release.yml@refs/heads/main', github.repository)) &&
+      vars.WOPI_IMAGE_PUBLISH == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -333,3 +615,188 @@ jobs:
           gh api --method POST -H "X-GitHub-Api-Version: 2026-03-10" \
             "repos/$GH_REPO/actions/workflows/wopi-image.yml/dispatches" \
             -f ref=main -F "inputs[publish]=true" -f "inputs[sha]=$SHA"
+
+  canary:
+    name: Canary
+    if: >-
+      github.repository == 'openooxml/betteroffice' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'schedule' && vars.CANARY_RELEASE == 'true') ||
+      (github.event_name == 'workflow_dispatch' && inputs.canary == true))
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      publish: ${{ steps.still-idle.outputs.idle }}
+      dry_run: ${{ steps.still-idle.outputs.dry_run }}
+    permissions:
+      contents: read
+      actions: read # read this commit's CI result and any running release
+    env:
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run != false || inputs.rehearse == true) }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+
+      # Provenance names this run's commit, so the canary is built from no other,
+      # and only while it is main's head: a rerun of an older run builds nothing.
+      - name: Check that this commit is main's head and its CI passed
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: node scripts/canary-release.mjs check-commit "$SHA"
+
+      - name: Check that no release is running
+        id: idle
+        if: steps.commit.outputs.green == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: node scripts/canary-release.mjs check-idle "$RUN_ID"
+
+      - uses: oven-sh/setup-bun@v2
+        if: steps.idle.outputs.idle == 'true'
+        with:
+          bun-version: "1.4.3"
+
+      - name: Install dependencies
+        if: steps.idle.outputs.idle == 'true'
+        run: bun install --frozen-lockfile
+
+      - name: Version the canary
+        id: prepare
+        if: steps.idle.outputs.idle == 'true'
+        run: node scripts/canary-release.mjs prepare "$RUNNER_TEMP/canary"
+
+      # A dry run still builds a commit that already has a canary.
+      - name: Compare with the published canary
+        id: published
+        if: steps.prepare.outputs.count != '' && steps.prepare.outputs.count != '0'
+        env:
+          SHA: ${{ github.sha }}
+        run: node scripts/canary-release.mjs published "$RUNNER_TEMP/canary" "$SHA"
+
+      - uses: ./.github/actions/rust-toolchain
+        if: steps.published.outputs.build == 'true'
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.published.outputs.build == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: ./.github/actions/wasm-toolchain
+        if: steps.published.outputs.build == 'true'
+
+      - uses: taiki-e/install-action@v2
+        if: steps.published.outputs.build == 'true'
+        with:
+          tool: wasm-pack@0.15.0
+
+      - name: Build packages
+        if: steps.published.outputs.build == 'true'
+        run: bun run build:packages
+
+      - name: Pin and pack the canary
+        if: steps.published.outputs.build == 'true'
+        env:
+          SHA: ${{ github.sha }}
+        run: node scripts/canary-release.mjs pack "$RUNNER_TEMP/canary" "$SHA"
+
+      - name: Install the canary tarballs in an empty project
+        if: steps.published.outputs.build == 'true'
+        env:
+          SHA: ${{ github.sha }}
+        run: node scripts/canary-release.mjs verify "$RUNNER_TEMP/canary" "$SHA"
+
+      - name: Upload the canary tarballs
+        if: steps.published.outputs.build == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: npm-canary
+          path: ${{ runner.temp }}/canary
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Check again that no release is running
+        id: still-idle
+        if: steps.published.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          node scripts/canary-release.mjs check-idle "$RUN_ID"
+          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+
+  canary-publish:
+    name: Publish the canary
+    needs: canary
+    if: needs.canary.outputs.publish == 'true' && (github.event_name != 'schedule' || vars.CANARY_RELEASE == 'true')
+    runs-on: ubuntu-latest
+    # The 110-minute watches run in parallel, leaving 40 minutes for setup, dispatch, cleanup, both gates and the final publish.
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: write
+      id-token: write # OIDC Trusted Publishing and provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Node 24 ships npm >= 11.5.1, required for OIDC publishing. No registry-url:
+      # npm reaches the public registry by default and the job writes no .npmrc.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-canary
+          path: ${{ runner.temp }}/canary
+
+      # A retry of this job alone runs these checks again, and a run older than the
+      # newest release run publishes nothing, so a retry never moves the tag back.
+      - name: Check that this commit is still main's head and no release is running
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: node scripts/canary-release.mjs check-publish "$SHA" "$RUN_ID"
+
+      - name: Dispatch native canaries
+        id: native
+        if: steps.gate.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          DRY_RUN: ${{ needs.canary.outputs.dry_run }}
+          CHECK_PUBLISHER_FILES: scripts/check-publisher-files.sh
+        run: |
+          CANARY_VERSIONS=$(node scripts/canary-release.mjs native-versions "$RUNNER_TEMP/canary")
+          export CANARY_VERSIONS
+          bash scripts/dispatch-publishers.sh publish-native.yml 110 '@betteroffice/%s-native' docx xlsx pptx
+
+      - name: Check again after the native canaries
+        id: final-gate
+        if: steps.native.outcome == 'success' && needs.canary.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: node scripts/canary-release.mjs check-publish "$SHA" "$RUN_ID" "$RUNNER_TEMP/canary"
+
+      - name: Publish the canary
+        if: steps.native.outcome == 'success' && steps.final-gate.outputs.go == 'true' && needs.canary.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NPM_CONFIG_PROVENANCE: "true"
+          SHA: ${{ github.sha }}
+        run: node scripts/canary-release.mjs publish "$RUNNER_TEMP/canary" "$SHA"

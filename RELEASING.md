@@ -59,8 +59,9 @@ error fails the release instead of guessing a crate is new.
 
 ## Initial npm release of a new package
 
-`release.yml` authenticates to npm with OIDC Trusted Publishing and carries no
-`NPM_TOKEN` fallback. Trusted Publishing can only be configured on a package
+`release.yml` authenticates to npm with OIDC Trusted Publishing. When the
+optional `NPM_FALLBACK_TOKEN` secret is set, npm uses it only for a package whose
+OIDC exchange fails (see "npm fallback token"). Trusted Publishing can only be configured on a package
 that already exists, so **a brand-new package name cannot be published by the
 workflow** — its first version must be pushed by hand.
 
@@ -97,32 +98,122 @@ versions it reads are the ones about to be published: the publish path runs only
 when no changesets are pending, and `changesets/action` runs no `version`
 command then.
 
+## npm fallback token
+
+For a package that has no Trusted Publisher yet, create a granular access token
+on npmjs.com with "Read and write (publish and stage)", "Bypass two-factor
+authentication", only the packages that need it, and a short expiry. Add it as
+the repository secret `NPM_FALLBACK_TOKEN`. The npm publish steps of
+`release.yml` and `publish-native.yml` pass it as `NODE_AUTH_TOKEN`; npm still
+tries OIDC first and uses the token only where the exchange fails. Delete the
+secret after the release and add the missing Trusted Publishers.
+
+## Canary releases
+
+`release.yml` schedules npm canaries daily at 03:17 UTC (`17 3 * * *`). The
+schedule runs when `CANARY_RELEASE` is `true`, and publishing requires green CI
+on main's head and no release in progress. A scheduled run is a no-op when
+every package in the plan already has a canary built from main's current head.
+An empty snapshot plan also skips the build. Publishing updates the `canary`
+dist-tag and leaves `latest` in place. The native platform packages publish
+before their roots, and all three roots publish before agents.
+
+- Install with `npm install @betteroffice/docx@canary`.
+- To dispatch a canary at any time, run **Release** on main with `canary`
+  checked. With `dry_run` (on by default), the workflow packages the canary for
+  validation and dispatches the native workflows for their packed install checks.
+
+**Which version a canary carries.** Changesets calculates base versions from
+pending patch, minor and major changesets.
+The canary appends `-canary.<UTC timestamp>` using `snapshot.useCalculatedVersion`
+and `snapshot.prereleaseTemplate` (`{tag}.{datetime}`) in `.changeset/config.json`.
+Packages with no calculated bump use their current base version. Each of the
+two published fixed groups shares a version based on its highest bump. One
+contains the twelve docx, xlsx and pptx packages (each format's core, `-react`,
+`-i18n` and `-native`). The other contains the four
+`@betteroffice/fonts{,-cjk,-intl,-latin}` packages.
+The `@betteroffice/vsdx{,-react,-i18n}` packages are private and get no canary.
+Other packages such as `@betteroffice/agents` are versioned individually.
+With `updateInternalDependencies` set to `patch`, a package gets at least a
+patch bump when a new internal runtime dependency version leaves its declared
+range, as when the format group moves from `0.6.1` to `0.7.0` and leaves the
+`^0.6.1` range used by `@betteroffice/agents`. A minor bump takes the format
+group from `0.6.1` to `0.7.0-canary.<timestamp>`, and a major bump takes it to
+`1.0.0-canary.<timestamp>`.
+
 ## Native packages
 
-`@betteroffice/{docx,pptx,xlsx}-native` are three roots with five platform packages
-each (macOS arm64/x64, GNU Linux arm64/x64, Windows x64): 18 npm names.
+`@betteroffice/{docx,pptx,xlsx}-native` are three roots with eight platform packages
+each (macOS arm64/x64, GNU Linux arm64/x64, musl Linux arm64/x64, Windows
+arm64/x64): 27 npm names.
 Each root joins its core's fixed Changesets group. `version-packages.mjs` syncs
 the platform manifests and the Cargo version.
 Repository roots are private so `changeset publish` skips them. The dispatch-only
 `publish-native.yml` drops `private` and uploads with OIDC Trusted Publishing in
-environment `npm-<format>`, refusing `NPM_TOKEN`.
+environment `npm-<format>`, refusing `NPM_TOKEN` and falling back to
+`NPM_FALLBACK_TOKEN` when it is set.
 After a successful npm release, `release.yml`'s `native-npm` job dispatches that
 workflow for formats whose root version is missing and waits for every run.
-`RELEASE_SKIP_NATIVE=true` disables this job.
+The release holds packages that need a native version missing from npm. The
+`held-npm` job publishes their tarballs after the required native versions appear.
+`RELEASE_SKIP_NATIVE=true` disables native publishing and leaves held packages
+unpublished while the required versions are missing.
 
-Trusted Publishing cannot create a package. Publish all 18 names by hand first,
-repeating these steps for `docx`, `pptx` and `xlsx`:
+Trusted Publishing cannot create a package: each of these names has to be on npm
+before the release that publishes it. Unless `RELEASE_SKIP_NATIVE` is `true`,
+read ignoring case as the workflow reads it, `scripts/check-publish-targets.mjs --npm`
+fails the release before anything is published while one of them is not on npm.
 
-1. Run `publish-native.yml` with `dry_run=true` at the release commit. Download its
-   five `<format>-native.*` artifacts into `bindings/<format>-native/artifacts`
-   and the `<format>-native-loader` artifact's `index.js` into
-   `bindings/<format>-native` in a clean checkout of that commit.
-2. Run `bun install --frozen-lockfile`, then `bunx napi artifacts --cwd bindings/<format>-native`.
-3. From `bindings/<format>-native`, run `npm pkg delete private`, then
-   `npm publish --access public --provenance=false`. Its `prepublishOnly` publishes the five platform packages first.
-4. Configure all six names' Trusted Publisher: owner `openooxml`, repository
+### A new format
+
+Publish all nine names of the format by hand first:
+
+1. Run `publish-native.yml` with `dry_run=true` at the release commit. In a clean
+   checkout of that commit, download its eight `<format>-native.*` artifacts into
+   `bindings/<format>-native/artifacts` and the whole `<format>-native-loader`
+   artifact, `index.js` and `dist/`, into `bindings/<format>-native`.
+2. Run `bun install --frozen-lockfile`, then `bunx napi artifacts --cwd bindings/<format>-native`,
+   then `bun scripts/rewrite-workspace-deps.ts` from the repository root.
+3. From `bindings/<format>-native`, run `npm pkg delete private`, then check
+   `npm pack --dry-run`: it must list `index.js`, `index.d.ts` and every `dist/`
+   file the manifest's `exports` names, and no dependency in `package.json` may
+   start with `workspace:`.
+4. Run `npm publish --access public --provenance=false`. Its `prepublishOnly` publishes the eight platform packages first.
+5. Throw the checkout away: steps 2 and 3 rewrote its manifests.
+6. Configure all nine names' Trusted Publisher: owner `openooxml`, repository
    `betteroffice`, workflow `publish-native.yml`, environment `npm-<format>`.
    Restrict each `npm-<format>` environment to the main branch.
+   Allow a direct `npm publish` in each: a configuration created after
+   2026-09-03 allows only `npm stage publish` unless that is chosen.
+   Create it no earlier than two days before the release: npm lets a new
+   configuration expire unless it publishes successfully within two days.
+
+### A new platform for existing roots
+
+A new target adds one name per format. Reserve each before the release that
+first publishes it; that release publishes the real version.
+
+1. Outside the checkout, make one directory per name with a `README.md` and a
+   `package.json`: the name, version `0.0.0`, a description that says it is a
+   placeholder, and the `license`, `repository`, `publishConfig`, `os`, `cpu`
+   and `libc` of `bindings/<format>-native/npm/<platform>/package.json`. No
+   `main` and no `files`: there is no binary yet.
+2. Check that `npm pack --dry-run` lists only `package.json` and `README.md`.
+3. Run `npm publish --access public --provenance=false` in each directory.
+4. Configure each name's Trusted Publisher as in step 6 above.
+
+Not verified:
+
+- That `--provenance=false` on the command line wins over a `publishConfig` that
+  asks for provenance. npm documents `provenance=false` in `publishConfig`, in
+  `.npmrc` and as `NPM_CONFIG_PROVENANCE=false`.
+- What the native publish does when a platform version is already on npm, whether
+  it pins the roots' optional dependencies exactly, and under which tag it publishes.
+- That the release's publish through Trusted Publishing goes through over a
+  placeholder, and that `latest` then moves from `0.0.0` to the released version.
+  The two font names reserved this way show only that a first publish at `0.0.0`
+  leaves `latest` there.
+- That every name the release publishes has its Trusted Publisher configured.
 
 ## Python bindings
 

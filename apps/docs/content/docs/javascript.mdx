@@ -25,7 +25,7 @@ import "@betteroffice/docx-react/styles.css";
 `documentBuffer` accepts an `ArrayBuffer`, `Uint8Array`, `Blob`, or `File`.
 `file` and `fileName` are aliases of `documentBuffer` and `documentName`; when
 both names are set, `documentBuffer` and `documentName` win.
-`DocxEditor` reads asynchronously by default; deprecated `legacySyncApi` keeps the synchronous API and is removed in 0.6.0. `collaboration` runs on the default editor too. See [Migrating to 0.5](./migrating-to-0-5).
+`DocxEditor` reads asynchronously by default; deprecated `legacySyncApi` keeps the synchronous API and is removed in 0.7.0. `collaboration` runs on the default editor too. See [Migrating to 0.5](./migrating-to-0-5).
 Without `onSave`, File > Save downloads the edited bytes. Configure
 [fonts](./packages#fonts) before mounting the DOCX editor for consistent text
 measurement and pagination.
@@ -40,14 +40,15 @@ import { PptxEditor } from "@betteroffice/pptx-react";
 <PptxEditor file={bytes} fonts={[{ family: "Inter", bytes: fontBytes }]} />;
 ```
 
-`PptxEditor` requires at least one font face in `fonts` before it can lay out text.
+`fonts` is required and may be an empty array: by default `PptxEditor` loads bundled faces for
+the document families that `fonts` does not supply (`defaultFonts`, on unless you pass `false`).
 `onDocumentChange({ version })` fires
 alongside `onChange` after a committed edit; `downloadOnSave` (default: true
 only without `onSave`), `initialZoom`, `loadingIndicator` and `style` match
 `DocxEditor`, and a `collaboration.clientId` is generated when omitted.
 Both default to the worker-owned async editor, whose `onReady` API answers reads
 and exports with promises; deprecated `legacySyncApi` keeps the synchronous API
-and is removed in 0.6.0. See [Migrating to 0.5](./migrating-to-0-5).
+and is removed in 0.7.0. See [Migrating to 0.5](./migrating-to-0-5).
 
 ## Compose the DOCX toolbar
 
@@ -88,7 +89,8 @@ parts outside the editor inside `<DocxCommandProvider commands={commands}>`, wit
 `commands` captured from the ref (it may be `null` until the editor mounts).
 Controls keep their active and `'mixed'` states, shortcuts, and read-only,
 viewing and suggesting restrictions. `EditorToolbar.Review` also includes comments
-and tracked-change controls.
+and tracked-change controls, and `EditorToolbar.InsertMenu` the menu bar's Insert
+menu.
 A disabled command always states why
 (`disabledReason.code` and a localized `message`), and `execute(id, args)` checks
 availability again after preceding input, resolving to `{ ok: true, status }`
@@ -197,6 +199,59 @@ host chrome are outside. `focus-change` carries `focused`. `snapshot.locale`
 contains the canonical `i18n._lang` (`en` by default); `locale-change` carries
 `locale`. The load snapshot includes both fields. These signals are on by default
 for installed plugins.
+
+**Input focus and focus return (experimental).** `snapshot.inputFocused` is true
+only while the document's text input itself has focus. It is false while a menu,
+Find, a dialog or a content control holds focus, even where `focused` stays true.
+No event fires for a focus-only change. Read it from `context.snapshot` in
+`render`, where a change shows on the next commit, not from a retained context or
+in an event handler, where it can be stale during a focus transfer.
+`context.focusDocument()` moves focus back to the text input without changing the
+selection or scrolling, also in a read-only editor. It never throws. The call is
+admitted while focus is in the plugin's own UI or during its own user action; a
+background callback that runs while the plugin's UI has focus is admitted too.
+`{ ok: true }` means the input has focus now. A refusal does not mean the input
+lacks focus, and a refusal after an attempted focus does not put focus back:
+`unsupported-policy` when focus is neither in the plugin's UI nor in its user
+action, while an editor dialog is open (an open color picker counts), or when the
+input cannot take focus; `document-replaced`, `plugin-unavailable` or `aborted`
+for an expired context. `inputFocused` is tracked in the in-thread editor and the
+worker editor, but `focusDocument()` works only in the worker editor; the
+in-thread editor always refuses it with `unsupported-policy`.
+
+**Mini toolbar (experimental).** `@betteroffice/docx-react/mini-toolbar` ships a
+first-party plugin: a small toolbar above a settled text selection in the body,
+with bold, italic, underline, strikethrough, clear formatting and paste as plain
+text, or the `items` you list, in your order. It is off unless you add it, and its
+buttons stay disabled without the grant. It shows once a non-collapsed selection
+in the body has settled, while the document's text input or the toolbar itself
+has focus, in editing or suggesting mode only. It hides while the selection
+changes, as on typing, and when focus moves elsewhere, such as into a menu, a
+dialog or a content control. A pointer press anywhere outside the toolbar, mouse,
+pen or touch, dismisses it for the current selection, also when that press keeps
+the selection, as on an editor toolbar menu; it comes back once the selection
+changes and settles. A press inside it keeps it. `Alt+F10` (its command
+`plugin:betteroffice.mini-toolbar/focus`) moves focus into it; it is never a Tab
+stop. Escape there dismisses it for that selection and returns focus to the
+document. When it hides while it holds focus, it hands focus back to the document
+and hides. Where the editor refuses the hand-back (the in-thread editor, or a
+dialog open over the editor), Escape and Tab keep their browser behaviour and
+focus falls to the page:
+
+```tsx
+import { DocxEditor } from "@betteroffice/docx-react";
+import { DOCX_MINI_TOOLBAR_ID, docxMiniToolbar } from "@betteroffice/docx-react/mini-toolbar";
+
+const miniToolbar = docxMiniToolbar({ items: ["clearFormatting", "pasteAsPlainText"] });
+
+<DocxEditor
+  documentBuffer={bytes}
+  plugins={[miniToolbar]}
+  pluginGrants={{
+    [DOCX_MINI_TOOLBAR_ID]: { document: "write", commands: ["clearFormatting", "pasteAsPlainText"] },
+  }}
+/>;
+```
 
 `geometry.viewport` is the scroller's visible client box intersected with the
 editor root, in overlay-layer pixels. Its `y` changes as the pages scroll.
@@ -337,7 +392,7 @@ the set's `version`.
 rejects or answers `pending`. Only the default editor awaits reads: targets
 asked in one tick share one worker read, and `getAnchorGeometry` answers
 `pending` while a target's read is in flight. The `legacySyncApi` editor, removed in
-0.6.0, answers right away, and still `layout-unavailable` while its own reads
+0.7.0, answers right away, and still `layout-unavailable` while its own reads
 are in flight. A read the worker fails answers `read-failed` on both methods and
 renders overlays again once; only `readAnchorGeometries` reads that target
 again, so retry it with backoff. Answers come from the layout current when the
@@ -887,8 +942,7 @@ a batch against that version: every step commits in one transaction and one undo
 step, or the batch returns a typed refusal and nothing changes.
 
 ```ts
-import { repackDocx } from "@betteroffice/docx/docx";
-import { createYrsSession, yrsToDocument } from "@betteroffice/docx/yrs";
+import { createYrsSession, saveYrsDocx } from "@betteroffice/docx/yrs";
 
 const session = await createYrsSession();
 session.openDocx(bytes, true);
@@ -905,7 +959,7 @@ const result = session.applyEdits({
 });
 if (!result.ok) console.warn(result.failure.code);
 
-const saved = await repackDocx(yrsToDocument(session, session.materializeDocx()!));
+const { bytes: saved } = await saveYrsDocx(session);
 ```
 
 Offsets are UTF-16 positions in the paragraph text, where each inline atom (hard
@@ -1047,16 +1101,35 @@ formats and patch styles. Targets name a sheet id from the current catalog and a
 A1 range or zero-based corners; value matrices and guards match the target
 exactly. Guards compare a cell's value, formula or display text before the
 batch, and steps may combine content with formatting on the same cells but not
-write one property twice. `findText` searches display text exactly and
-case-sensitively. Volatile functions see only `calculation.nowSerial`. Versions
-and sheet ids belong to one session. Batches do not insert or delete rows,
-columns or sheets, merge cells or move charts, and refuse writes to merged-cell
-followers, array-formula cells and locked cells of protected sheets. Formats on
+write one property twice. `findText` searches display text, ignoring case unless `matchCase` is set,
+and skips hidden sheets when neither `sheetIds` nor `range` is given. Volatile functions see only `calculation.nowSerial`. Versions
+and sheet ids belong to one session. Cell writes refuse merged-cell
+followers, array-formula cells and locked cells of protected sheets. Cell formats on
 a protected sheet need its protection to allow formatting cells. The React editor's
 `onReady` API exposes the same operations, plus `save()`, which returns the bytes
 and calls `onSave` without downloading. They commit pending drafts, nudges and
 pastes first, and reject with `XlsxCommandAdmissionError` when that input
 cannot be written or the workbook is replaced meanwhile.
+
+Layout steps use the same version and history rules, report the changed sheet and
+return an empty `changedCells` list. All take a `target`. An `expect` guard
+returns `invalid-step`. A stale version, missing sheet, read-only editor, two steps
+writing the same layout property, or an engine limit can also refuse the batch.
+Dimension and visibility edits to the same row or column conflict. Merges and
+unmerges also conflict with content edits to the same cells.
+
+- `setColumnWidth` applies `width` in character units to every target column. Pass `null` to reset. Values outside 0–255 or non-finite values return `invalid-step`. Protected sheets require permission to format columns.
+- `setRowHeight` applies `height` in points to every target row. Pass `null` to reset. Values outside 0–409.5 or non-finite values return `invalid-step`. Protected sheets require permission to format rows.
+- `setColumnsHidden` applies the boolean `hidden` to every target column. Protected sheets require permission to format columns.
+- `setRowsHidden` applies the boolean `hidden` to every target row. Protected sheets require permission to format rows.
+- `setFreezePanes` freezes `rows` and `columns` on the target sheet, including protected sheets. Use any valid range on that sheet and pass two zeroes to unfreeze. Counts must be whole numbers below the corresponding grid size, or the step returns `invalid-step`.
+- `mergeCells` merges the target, or merges each row separately with `across: true`. A merge needs at least two cells. A partial overlap with an existing merge or any overlap with a table returns `invalid-step`. Protected sheets return `locked-target`.
+- `unmergeCells` removes every merge fully contained in the target. A partial overlap returns `invalid-step`. Protected sheets return `locked-target`.
+- `setAutoFilter` sets the filter to the target range with `enabled: true`. Pass `false` and any valid range on the sheet to remove it. A range that overlaps a table or cannot preserve the current filter settings returns `invalid-step`. Protected sheets require permission to use AutoFilter.
+
+Missing sheet permissions return `locked-target`. Layout edits the workbook
+cannot represent, including unsupported changes in collaboration, return
+`unsupported`.
 
 `WorkbookHandle.isProposalStale(id)` checks a pending proposal with the engine's
 acceptance guards, including cell styles and dependent previews. It leaves the

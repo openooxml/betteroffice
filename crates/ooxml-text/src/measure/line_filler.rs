@@ -44,6 +44,7 @@ use super::floats;
 use super::input::{CompatIn, FloatSegmentIn, FloatZoneIn, RunIn, SpacingIn, TabStopIn};
 use super::prepare::{
     CharAdv, PreparedField, PreparedImage, PreparedRun, PreparedTab, PreparedText, ShapedSegment,
+    TextContent,
 };
 use super::{
     GlyphRunHead, GlyphRunWriter, MAX_LINES, MeasureError, ParagraphExtentOut, TypesetBidiSliceOut,
@@ -79,9 +80,14 @@ pub(super) struct FillParams<'a> {
     /// The paragraph mark's own face and size, used for a line that ends up
     /// carrying no font-bearing run. `None` falls back to a synthetic box.
     pub mark_font: Option<(FontId, f32)>,
+    pub(super) has_list_marker: bool,
+    pub(super) in_table_cell: bool,
+    pub(super) marker_ascent: Option<f32>,
     pub compat: &'a CompatIn,
     /// Custom tab stops (`attrs.tabs`), positions in twips.
     pub tabs: &'a [TabStopIn],
+    /// Default tab stop interval (`w:defaultTabStop`) in twips.
+    pub default_tab_twips: f32,
     /// `indent.left` in px — tab stops are content-area-relative, so the
     /// indent is added back when converting line x to grid coordinates.
     pub indent_left_px: f32,
@@ -116,11 +122,13 @@ struct LineState {
     word_room: Option<f32>,
     max_font_size_pt: f32,
     max_font: Option<FontId>,
-    max_ascent: f32,
-    max_descent: f32,
-    max_below_baseline: f32,
+    font_extents: FontExtents,
+    max_plain_space_start_size_pt: f32,
+    max_visible_size_pt: f32,
     /// Tallest inline-image footprint on the line.
     max_image_height_px: f32,
+    math_ascent_px: f32,
+    math_depth_px: f32,
     available: f32,
     /// Float margin from the content left edge.
     left_offset: f32,
@@ -129,6 +137,31 @@ struct LineState {
     /// Split strips from centered floating exclusions.
     segment_zones: Option<Vec<FloatSegmentIn>>,
     contributions: Vec<LineContribution>,
+}
+
+#[derive(Default)]
+struct FontExtents {
+    ascent: f32,
+    descent: f32,
+    below_baseline: f32,
+}
+
+impl FontExtents {
+    fn include(&mut self, line: wm::LineBox, shift: f32) {
+        self.ascent = self.ascent.max((line.ascent + shift).max(0.0));
+        self.descent = self.descent.max((line.descent - shift).max(0.0));
+        self.below_baseline = self
+            .below_baseline
+            .max((line.descent + line.leading - shift).max(0.0));
+    }
+
+    fn line_box(&self) -> wm::LineBox {
+        wm::LineBox {
+            ascent: self.ascent,
+            descent: self.descent,
+            leading: self.below_baseline - self.descent,
+        }
+    }
 }
 
 /// One advance-bearing piece of the current line, recorded in logical order.
@@ -263,10 +296,12 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
             word_room: None,
             max_font_size_pt: p.default_font_size_pt,
             max_font: None,
-            max_ascent: 0.0,
-            max_descent: 0.0,
-            max_below_baseline: 0.0,
+            font_extents: FontExtents::default(),
+            max_plain_space_start_size_pt: 0.0,
+            max_visible_size_pt: 0.0,
             max_image_height_px: 0.0,
+            math_ascent_px: 0.0,
+            math_depth_px: 0.0,
             available: first_available,
             left_offset: first_margins.text_left(),
             right_offset: first_margins.right,
@@ -299,25 +334,50 @@ pub(super) fn fill(p: FillParams) -> Result<ParagraphExtentOut, MeasureError> {
     })
 }
 
+fn center_grid_line(mut line: wm::LineBox, grid_surplus: f32) -> wm::LineBox {
+    let shift = (grid_surplus / 2.0).min(line.leading).max(0.0);
+    line.ascent += shift;
+    line.leading -= shift;
+    line
+}
+
+fn marker_ascent_raise(
+    marker_ascent: Option<f32>,
+    content: wm::LineBox,
+    rule: wm::LineSpacingRule,
+    line_height: f32,
+) -> f32 {
+    let Some(ascent) = marker_ascent.filter(|&ascent| ascent > content.ascent) else {
+        return 0.0;
+    };
+    match rule {
+        wm::LineSpacingRule::Auto { .. } => ascent - content.ascent,
+        wm::LineSpacingRule::AtLeast { .. } => {
+            (wm::LineBox { ascent, ..content }.height() - line_height).max(0.0)
+        }
+        wm::LineSpacingRule::Exact { .. } => 0.0,
+    }
+}
+
 /// Measures an empty or whitespace-only paragraph as one zero-width line at
 /// the ruled height of `font` at `size_pt`, floored at
 /// [`WORD_SINGLE_LINE_FLOOR`] × the font size under every rule but `exact`.
 /// When `snap_pitch_px` is set and the rule is `auto`, the content box is
 /// first rounded up to a whole number of grid rows, so the rule's multiple
 /// scales the quantized pitch (a pinned `exact`/`atLeast` height never
-/// snaps).
+/// snaps). After spacing, the baseline shifts by up to half the grid surplus.
 ///
 /// `floats` carries the zone list and the paragraph's absolute Y. The line has
 /// no width to narrow, so only a `fullWidthBlock` band moves it, and it drops
 /// below any band its box reaches.
 pub(super) fn empty_paragraph_extent(
     store: &crate::font_store::FontStore,
-    font: FontId,
-    size_pt: f32,
+    (font, size_pt): (FontId, f32),
     spacing: Option<&SpacingIn>,
     compat: &CompatIn,
     snap_pitch_px: Option<f32>,
     floats: (&[FloatZoneIn], f32),
+    marker_ascent: Option<f32>,
 ) -> Result<ParagraphExtentOut, MeasureError> {
     let metrics = store
         .metrics(font)
@@ -327,15 +387,24 @@ pub(super) fn empty_paragraph_extent(
     let rule = rule_from_spacing(spacing);
     // Pinned boxes (`exact` fixed, `atLeast` author-floored) never snap;
     // only automatically-determined heights do.
-    let auto_rule = matches!(rule, wm::LineSpacingRule::Auto { .. });
-    let content = match snap_pitch_px.filter(|_| auto_rule) {
+    let snap_pitch_px = snap_pitch_px.filter(|_| matches!(rule, wm::LineSpacingRule::Auto { .. }));
+    let snapped = match snap_pitch_px {
         Some(pitch) => wm::snap_line_box(content, pitch),
         None => content,
     };
-    let ruled = wm::apply_spacing_rule(content, &rule);
-    let mut line_height = ruled.height();
-    if floor_applies(&rule) {
-        line_height = line_height.max(size_px * WORD_SINGLE_LINE_FLOOR);
+    let mut ruled = wm::apply_spacing_rule(snapped, &rule);
+    let ruled_height = ruled.height();
+    let mut line_height = if floor_applies(&rule) {
+        ruled_height.max(size_px * WORD_SINGLE_LINE_FLOOR)
+    } else {
+        ruled_height
+    };
+    ruled.leading += line_height - ruled_height;
+    let mut ruled = center_grid_line(ruled, snapped.height() - content.height());
+    if snap_pitch_px.is_none() {
+        let raise = marker_ascent_raise(marker_ascent, content, rule, ruled_height);
+        ruled.ascent += raise;
+        line_height = line_height.max(ruled_height + raise);
     }
 
     let (zones, paragraph_y_offset) = floats;
@@ -368,6 +437,7 @@ pub(super) fn empty_paragraph_extent(
             segments: None,
             float_skip_before,
             marker_tab_offset: None,
+            inline_list_marker: None,
             run_advances: None,
             cluster_advances: None,
             bidi_slices: None,
@@ -415,7 +485,10 @@ impl Filler<'_> {
         if self.cur.width > 0.0 && self.cur.width + img.width > self.cur.available + WRAP_SLACK_PX {
             self.start_new_line(ri, 0)?;
         }
-        if img.height > self.cur.max_image_height_px {
+        if let Some(depth) = img.depth {
+            self.cur.math_ascent_px = self.cur.math_ascent_px.max(img.height - depth);
+            self.cur.math_depth_px = self.cur.math_depth_px.max(depth);
+        } else if img.height > self.cur.max_image_height_px {
             self.cur.max_image_height_px = img.height;
         }
         self.record_atomic(ri, 0, 1, img.width, img.bidi_level);
@@ -535,12 +608,25 @@ impl Filler<'_> {
                 0.0
             }
             + line_x;
-        tabs::calculate_tab_width(
+        let full_width = if is_first_line {
+            self.p.first_line_width
+        } else {
+            self.p.body_width
+        };
+        let line_edge_is_paragraph_edge = self.cur.left_offset == 0.0
+            && self.cur.right_offset == 0.0
+            && self.cur.available == full_width
+            && self.cur.segment_zones.as_deref().is_none_or(
+                |segments| matches!(segments, [segment] if segment.available_width == full_width),
+            );
+        tabs::calculate_line_tab_width(
             content_x,
             self.p.tabs,
             tabs::px_to_twips(self.p.indent_left_px),
             following,
             self.cur.available - self.cur.width,
+            line_edge_is_paragraph_edge,
+            self.p.default_tab_twips,
         )
     }
 
@@ -701,21 +787,18 @@ impl Filler<'_> {
             self.cur.max_font_size_pt = font_size_pt;
             self.cur.max_font = Some(font);
         }
-        if let Ok(metrics) = self.p.store.metrics(font) {
-            let line = wm::single_line_box(metrics, pt_to_px(font_size_pt), &self.compat);
-            self.cur.max_ascent = self
-                .cur
-                .max_ascent
-                .max((line.ascent + baseline_shift_px).max(0.0));
-            self.cur.max_descent = self
-                .cur
-                .max_descent
-                .max((line.descent - baseline_shift_px).max(0.0));
-            self.cur.max_below_baseline = self
-                .cur
-                .max_below_baseline
-                .max((line.descent + line.leading - baseline_shift_px).max(0.0));
+        if let Some(line) = self.font_box(font_size_pt, font) {
+            self.cur.font_extents.include(line, baseline_shift_px);
         }
+    }
+
+    fn font_box(&self, size_pt: f32, font: FontId) -> Option<wm::LineBox> {
+        let metrics = self.p.store.metrics(font).ok()?;
+        Some(wm::single_line_box(
+            metrics,
+            pt_to_px(size_pt),
+            &self.compat,
+        ))
     }
 
     /// Records an unbreakable run (tab, field, image) as a single
@@ -742,7 +825,26 @@ impl Filler<'_> {
     }
 
     fn record_text_clusters(&mut self, run_index: u32, chars: &[CharAdv], spacing: f32) {
+        // Plain spaces within one run share a font size.
+        if let Some(first) = chars.first()
+            && first.content.only_plain_spaces
+            && self
+                .cur
+                .contributions
+                .last()
+                .is_none_or(|part| part.run_index != run_index)
+        {
+            self.cur.max_plain_space_start_size_pt = self
+                .cur
+                .max_plain_space_start_size_pt
+                .max(first.font_size_pt);
+        }
         for cluster in chars {
+            if cluster.content.has_visible_text
+                && cluster.font_size_pt > self.cur.max_visible_size_pt
+            {
+                self.cur.max_visible_size_pt = cluster.font_size_pt;
+            }
             if cluster.is_space {
                 self.cur.space_width += cluster.advance_with_spacing(spacing).max(0.0);
             }
@@ -765,6 +867,109 @@ impl Filler<'_> {
                 is_fit_space: cluster.is_fit_space,
             });
         }
+    }
+
+    fn line_runs(&self) -> impl Iterator<Item = (usize, &PreparedRun)> {
+        let first = self.cur.head_run as usize;
+        let last = self.cur.tail_run as usize;
+        self.p.prepared[first..self.p.prepared.len().min(last + 1)]
+            .iter()
+            .enumerate()
+            .map(move |(offset, run)| (first + offset, run))
+    }
+
+    fn line_clusters<'a>(&self, index: usize, text: &'a PreparedText) -> &'a [CharAdv] {
+        let clusters = &text.chars;
+        let start = if index == self.cur.head_run as usize {
+            clusters.partition_point(|c| c.utf16_offset < self.cur.head_char)
+        } else {
+            0
+        };
+        let end = if index == self.cur.tail_run as usize {
+            clusters.partition_point(|c| c.utf16_offset < self.cur.tail_char)
+        } else {
+            clusters.len()
+        };
+        &clusters[start..end]
+    }
+
+    fn visible_size_for_space_filter(&self) -> Option<f32> {
+        let mut visible_height = 0.0_f32;
+        let mut whitespace_height = 0.0_f32;
+        let mut observe = |content: TextContent, size_pt, font| {
+            if content.has_nbsp {
+                return false;
+            }
+            if content.has_visible_text || content.has_other_whitespace {
+                let height = self
+                    .font_box(size_pt, font)
+                    .map_or(0.0, |line| line.height());
+                if content.has_visible_text {
+                    visible_height = visible_height.max(height);
+                }
+                if content.has_other_whitespace {
+                    whitespace_height = whitespace_height.max(height);
+                }
+            }
+            true
+        };
+        for (index, run) in self.line_runs() {
+            match run {
+                PreparedRun::Text(text) => {
+                    for c in self.line_clusters(index, text) {
+                        if !observe(c.content, c.font_size_pt, c.metrics_font) {
+                            return None;
+                        }
+                    }
+                }
+                PreparedRun::Hidden { .. } => {}
+                PreparedRun::LineBreak
+                | PreparedRun::Field(_)
+                | PreparedRun::Tab(_)
+                | PreparedRun::InlineImage(_)
+                | PreparedRun::OwnLineImage(_)
+                | PreparedRun::SkippedImage { .. } => return None,
+            }
+        }
+        (whitespace_height <= visible_height).then_some(self.cur.max_visible_size_pt)
+    }
+
+    fn filtered_content_box(&self) -> Option<wm::LineBox> {
+        if self.p.in_table_cell
+            || (self.lines.is_empty() && self.p.has_list_marker)
+            || !matches!(self.rule, wm::LineSpacingRule::Auto { .. })
+            || self.cur.max_visible_size_pt == 0.0
+            || self.cur.max_plain_space_start_size_pt <= self.cur.max_visible_size_pt
+        {
+            return None;
+        }
+        let visible_size = self.visible_size_for_space_filter()?;
+        let mut extents = FontExtents::default();
+        let mut include = |size_pt, font, shift| {
+            if let Some(line) = self.font_box(size_pt, font) {
+                extents.include(line, shift);
+            }
+        };
+        for (index, run) in self.line_runs() {
+            match run {
+                PreparedRun::Text(text) if text.chars.is_empty() => {
+                    include(text.font_size_pt, text.metrics_font, text.baseline_shift_px);
+                }
+                PreparedRun::Text(text) => {
+                    let clusters = self.line_clusters(index, text);
+                    if clusters.iter().all(|c| c.content.only_plain_spaces)
+                        && clusters.iter().any(|c| c.font_size_pt > visible_size)
+                    {
+                        continue;
+                    }
+                    for c in clusters {
+                        include(c.font_size_pt, c.metrics_font, c.baseline_shift_px);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(extents.line_box())
     }
 
     /// Whether the current line may snap: the paragraph carries an active
@@ -856,19 +1061,24 @@ impl Filler<'_> {
             )));
         }
         let size_px = pt_to_px(self.cur.max_font_size_pt);
-        let content = match self.cur.max_font {
-            Some(_) => wm::LineBox {
-                ascent: self.cur.max_ascent,
-                descent: self.cur.max_descent,
-                leading: self.cur.max_below_baseline - self.cur.max_descent,
-            },
+        let mut content = match self.cur.max_font {
+            Some(_) => self
+                .filtered_content_box()
+                .unwrap_or_else(|| self.cur.font_extents.line_box()),
             None => self.markless_box(size_px),
         };
-        let content = self.snap_content_box(content);
-        let ruled = wm::apply_spacing_rule(content, &self.rule);
+        if self.cur.math_ascent_px > content.ascent {
+            content.ascent = self.cur.math_ascent_px;
+        }
+        if self.cur.math_depth_px > content.descent {
+            content.descent = self.cur.math_depth_px;
+        }
+        let snapped = self.snap_content_box(content);
+        let ruled = wm::apply_spacing_rule(snapped, &self.rule);
+        let mut text_line_height = ruled.height();
+        let ruled = center_grid_line(ruled, snapped.height() - content.height());
         let mut ascent = ruled.ascent;
         let mut descent = ruled.descent;
-        let text_line_height = ruled.height();
         let mut line_height = text_line_height;
 
         // An image dictates the whole box, so it buffers from the content
@@ -891,22 +1101,35 @@ impl Filler<'_> {
                 // image: the paragraph mark buys no descent under it, only the
                 // room a multiple (`auto`) rule adds to the mark's line, below.
                 let added = if matches!(self.rule, wm::LineSpacingRule::Auto { .. }) {
-                    (text_line_height - content.height()).max(0.0)
+                    (text_line_height - snapped.height()).max(0.0)
                 } else {
                     0.0
                 };
-                descent = 0.0;
-                line_height = image_h + added;
+                descent = self.cur.math_depth_px;
+                line_height = image_h + descent + added;
                 ascent = image_h;
             } else {
                 line_height = image_h + buffer;
                 ascent = image_h;
             }
+            content.ascent = content.ascent.max(ascent);
+            content.descent = descent;
+            content.leading = 0.0;
             // The grid snaps the final box of an `auto`-ruled line,
             // whatever grew it (`line_may_snap` still gates pinned rules
             // out). Ascent/descent stay put so the extra lands below the
             // descent.
             line_height = self.snap_line_height(line_height);
+        }
+
+        if self.lines.is_empty() && !self.line_may_snap() {
+            content.ascent = content.ascent.max(self.cur.max_image_height_px);
+            let raise = marker_ascent_raise(self.p.marker_ascent, content, self.rule, line_height);
+            if raise > 0.0 {
+                ascent += raise;
+                line_height += raise;
+                text_line_height += raise;
+            }
         }
 
         self.clear_full_width_bands(line_height);
@@ -938,6 +1161,7 @@ impl Filler<'_> {
             segments,
             float_skip_before,
             marker_tab_offset: None,
+            inline_list_marker: None,
             run_advances: metadata.run_advances,
             cluster_advances: metadata.cluster_advances,
             bidi_slices: metadata.bidi_slices,
@@ -1089,10 +1313,12 @@ impl Filler<'_> {
             word_room: None,
             max_font_size_pt: self.p.default_font_size_pt,
             max_font: None,
-            max_ascent: 0.0,
-            max_descent: 0.0,
-            max_below_baseline: 0.0,
+            font_extents: FontExtents::default(),
+            max_plain_space_start_size_pt: 0.0,
+            max_visible_size_pt: 0.0,
             max_image_height_px: 0.0,
+            math_ascent_px: 0.0,
+            math_depth_px: 0.0,
             available,
             left_offset: margins.text_left(),
             right_offset: margins.right,
@@ -1520,6 +1746,7 @@ mod tests {
                     advance: 10.0,
                     is_space: false,
                     is_fit_space: false,
+                    content: TextContent::from_chars("a".chars()),
                     level: 0,
                     logical_order: 0,
                     font_size_pt: 12.0,
@@ -1533,6 +1760,7 @@ mod tests {
                     advance: 10.0,
                     is_space: false,
                     is_fit_space: false,
+                    content: TextContent::from_chars("😀".chars()),
                     level: 0,
                     logical_order: 1,
                     font_size_pt: 12.0,
@@ -1546,6 +1774,7 @@ mod tests {
                     advance: 10.0,
                     is_space: false,
                     is_fit_space: false,
+                    content: TextContent::from_chars("b".chars()),
                     level: 0,
                     logical_order: 2,
                     font_size_pt: 12.0,
@@ -1582,8 +1811,12 @@ mod tests {
             first_line_width: width,
             default_font_size_pt: 12.0,
             mark_font: None,
+            has_list_marker: false,
+            in_table_cell: false,
+            marker_ascent: None,
             compat: &compat,
             tabs: &[],
+            default_tab_twips: tabs::DEFAULT_TAB_INTERVAL_TWIPS,
             indent_left_px: 0.0,
             first_line_offset_px: 0.0,
             zones: &[],
@@ -1610,6 +1843,7 @@ mod tests {
                     advance,
                     is_space: text == " ",
                     is_fit_space: text == " ",
+                    content: TextContent::from_chars(text.chars()),
                     level: 0,
                     logical_order: index as u32,
                     font_size_pt: 12.0,
@@ -1746,5 +1980,32 @@ mod tests {
         let lines = fill_at(5.0, std::slice::from_ref(&run));
         let spans: Vec<(u32, u32)> = lines.iter().map(|l| (l.head_char, l.tail_char)).collect();
         assert_eq!(spans, vec![(0, 1), (1, 3), (3, 4)]);
+    }
+
+    #[test]
+    fn inline_math_and_taller_picture_preserves_equation_depth() {
+        let runs = [
+            PreparedRun::InlineImage(PreparedImage {
+                width: 30.0,
+                height: 30.0,
+                dist_top: 0.0,
+                dist_bottom: 0.0,
+                depth: Some(12.0),
+                bidi_level: 0,
+            }),
+            PreparedRun::InlineImage(PreparedImage {
+                width: 40.0,
+                height: 80.0,
+                dist_top: 0.0,
+                dist_bottom: 0.0,
+                depth: None,
+                bidi_level: 0,
+            }),
+        ];
+        let lines = fill_at(200.0, &runs);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].ascent, 80.0);
+        assert_eq!(lines[0].descent, 12.0);
+        assert!(lines[0].line_height >= 92.0);
     }
 }

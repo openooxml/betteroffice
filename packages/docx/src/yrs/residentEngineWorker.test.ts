@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from '../docx/rezip/parts';
@@ -7,6 +8,7 @@ import { encodeDisplayListFrameExtras, loadRustDisplayListQueryEngine, loadedRus
 import { createResidentEngineSession, type ResidentEngineSession } from './residentEngineSession';
 import type { ResidentSaveRecord } from './residentSave';
 import { syntheticDocx } from './__fixtures__/previewChain';
+import { structureKeptDocx } from './__fixtures__/structureKeptDocx';
 import { isLayoutMetaV1, type LayoutMetaV1 } from './layoutMeta';
 import type { Layout } from '../layout/pagination';
 import { proposalRevisionPreview } from './proposals';
@@ -34,6 +36,7 @@ import type {
   DocxCommandConnection,
   DocxCommandHooksFactory,
   DocxCommandInitRequest,
+  DocxCommandPayloads,
 } from './residentCommandProtocol';
 import type { ResidentScheduler, SchedulerMessage } from './residentScheduler';
 import type { DecodedFrameDelta, FramePageOperation } from '../layout/render/frameDelta';
@@ -56,6 +59,7 @@ import {
   type ResidentProposalOperation,
 } from './residentEngineWorkerProtocol';
 import type { EchoGlyphProvider } from './residentCommandViewProjection';
+import type { SharedOutlineFaces } from './residentProgressiveFonts';
 import { saveWarmupPolicy } from './saveWarmupPolicy';
 import {
   SAVE_SEED_MAX_GROWTH,
@@ -67,6 +71,11 @@ import {
 
 let startWorker: (scope: unknown, canvas: unknown, harness: unknown, clock: unknown, fetch: unknown, decode: unknown, schedule: unknown, unschedule: unknown) => void;
 const retireWorkerTimers: (() => void)[] = [];
+
+interface WorkerEditCaches {
+  fontRequirements: { version: string; layoutInput: string; requirementsJson: string } | null;
+  completedLayout: { extras: string; layoutJson: string; headersFootersJson: string | undefined } | null;
+}
 
 afterEach(() => {
   for (const retire of retireWorkerTimers.splice(0)) retire();
@@ -174,7 +183,8 @@ beforeAll(async () => {
             loader: 'js',
           }));
           build.onLoad({ filter: /\/residentEngineWorker\.ts$/ }, ({ path }) => ({
-            contents: `${readFileSync(path, 'utf8')}\ntestHarness.installCommands = setResidentCommandHooksFactory; testHarness.pendingPages = pendingOffscreenPageIds; testHarness.saveWarmupState = () => ({ attempts: typeof saveWarmupAttempts === 'undefined' ? 0 : saveWarmupAttempts, active: typeof saveWarmup !== 'undefined' && saveWarmup !== null, finished: typeof saveWarmupFinished !== 'undefined' && saveWarmupFinished, record: editorSaves, saveDelayMs: typeof saveWarmupStats === 'undefined' ? null : saveWarmupStats.saveDelayMs });`,
+            contents: `${readFileSync(path, 'utf8')}\ntestHarness.installCommands = setResidentCommandHooksFactory; testHarness.pendingPages = pendingOffscreenPageIds; testHarness.saveWarmupState = () => ({ attempts: typeof saveWarmupAttempts === 'undefined' ? 0 : saveWarmupAttempts, active: typeof saveWarmup !== 'undefined' && saveWarmup !== null, finished: typeof saveWarmupFinished !== 'undefined' && saveWarmupFinished, record: editorSaves, saveDelayMs: typeof saveWarmupStats === 'undefined' ? null : saveWarmupStats.saveDelayMs }); testHarness.editCaches = () => ({ fontRequirements, completedLayout }); testHarness.seedEditCaches = (caches) => { fontRequirements = caches.fontRequirements; completedLayout = caches.completedLayout; };
+              testHarness.outlineFaces = () => sharedOutlineFaces;`,
             loader: 'ts',
           }));
           build.onResolve({ filter: /.*/ }, ({ path, importer }) =>
@@ -284,6 +294,9 @@ function worker() {
     }),
     setEngineKind: null as ((kind: 'wasm' | 'native') => void) | null,
     saveWarmupState: null as (() => { attempts: number; active: boolean; finished: boolean; record: ResidentSaveRecord; saveDelayMs: number | null }) | null,
+    editCaches: null as (() => WorkerEditCaches) | null,
+    seedEditCaches: null as ((caches: WorkerEditCaches) => void) | null,
+    outlineFaces: null as (() => SharedOutlineFaces) | null,
     async preloadFrom(source: Promise<WebAssembly.Module | null>): Promise<void> {
       await harness.preload((await source) ?? undefined);
     },
@@ -644,6 +657,12 @@ async function commandWorker(options: { heapLimitBytes?: number } = {}) {
     };
     return {
       preflight(command) {
+        if (command.kind === 'setFontEnvironment') {
+          return { status: 'ready', prepared: {
+            command: { ...command, kind: 'setFontEnvironment', payload: command.payload as DocxCommandPayloads['setFontEnvironment'] },
+            selection, range: null,
+          } };
+        }
         if (command.kind !== 'insertText' || !('text' in command.payload)) {
           return { status: 'refused', reason: 'invalid-payload' };
         }
@@ -655,6 +674,7 @@ async function commandWorker(options: { heapLimitBytes?: number } = {}) {
         };
       },
       apply({ command }) {
+        if (command.kind === 'setFontEnvironment') return { status: 'noop' };
         if (command.kind !== 'insertText') throw new Error('Unexpected test command');
         if (command.payload.text === 'throw') throw new Error('command apply failed');
         w.harness.commandText += command.payload.text;
@@ -686,6 +706,64 @@ function commandEnvelope(seq: number, text = '!'): DocxCommandEnvelope {
   };
 }
 
+test('replacing worker fonts with no sliced faces releases decoded outlines', async () => {
+  const { client, w } = await commandWorker();
+  try {
+    const source = { ref: { format: 1, index: 'index.json', indexSha256: '0'.repeat(64) }, urls: {} };
+    await client.commandInit({ ...COMMAND_INIT, layoutInput: '{}', fonts: [Uint8Array.of(1, 2)],
+      fontRegistrationSlots: { fontChains: {} }, progressiveFonts: [{ slot: 0, source }] });
+    const cached = w.harness.outlineFaces!();
+    cached.set('decoded face', Promise.resolve({ revision: 2,
+      bytes: () => Uint8Array.of(1, 2, 3).buffer, ensureGlyphs: async () => 2, complete: () => false }));
+    const ack = await client.edit({ ...commandEnvelope(1), kind: 'setFontEnvironment', payload: { faces: [], chains: {}, families: [] } });
+    expect(ack.outcomes).toMatchObject([{ status: 'noop' }]);
+    expect(cached.size).toBe(0);
+    expect(w.harness.outlineFaces!().size).toBe(0);
+  } finally { client.destroy(); }
+});
+
+test('a decode trap after replacing fonts is terminal even when another slice failed first', async () => {
+  const { client, w, replies } = await commandWorker();
+  const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+  const skeleton = Uint8Array.of(1);
+  const core = Uint8Array.of(2);
+  const entry = (file: string, bytes: Uint8Array) => ({ file, encodedLength: 1, byteLength: 1, sha256: hash(bytes) });
+  const index = new TextEncoder().encode(JSON.stringify({ format: 1, skeleton: entry('skeleton.bin', skeleton),
+    core: entry('core.bin', core), chunks: [] }));
+  const assets = new Map([['index.json', index], ['skeleton.bin', skeleton], ['core.bin', core]]);
+  const source = { ref: { format: 1, index: 'index.json', indexSha256: hash(index) },
+    urls: Object.fromEntries([...assets.keys()].map(file => [file, `https://worker-fill-trap.example/${file}`])) };
+  let skeletonFailed!: () => void;
+  let coreDecoded!: () => void;
+  let releaseCore!: () => void;
+  const failed = new Promise<void>(resolve => { skeletonFailed = resolve; });
+  const decoded = new Promise<void>(resolve => { coreDecoded = resolve; });
+  const release = new Promise<void>(resolve => { releaseCore = resolve; });
+  w.harness.fetchImage = async (input) => {
+    const file = new URL(input).pathname.slice(1);
+    if (file === 'core.bin') await release;
+    return new Response(assets.get(file));
+  };
+  w.harness.decodePackedFontFace.mockImplementation(bytes => {
+    if (bytes[0] === 1) {
+      skeletonFailed();
+      throw new Error('invalid skeleton');
+    }
+    coreDecoded();
+    throw new WebAssembly.RuntimeError('unreachable');
+  });
+  try {
+    await client.commandInit({ ...COMMAND_INIT, layoutInput: '{}', fonts: [Uint8Array.of(1, 2)],
+      fontRegistrationSlots: { fontChains: {} }, progressiveFonts: [{ slot: 0, source, fill: true }] });
+    await failed;
+    await client.edit({ ...commandEnvelope(1), kind: 'setFontEnvironment', payload: { faces: [], chains: {}, families: [] } });
+    releaseCore();
+    await decoded;
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(replies).toContainEqual(expect.objectContaining({ id: 0, ok: false, terminal: true }));
+  } finally { releaseCore(); client.destroy(); }
+});
+
 test('font decoding initializes the resident engine before open and transfers font and payload', async () => {
   const w = worker();
   const bytes = new Uint8Array([1, 2, 3]).buffer;
@@ -705,7 +783,7 @@ test('font decoding initializes the resident engine before open and transfers fo
   expect(w.harness.sessionsCreated).toBe(0);
 });
 
-test('selection noop sends its retained echo context before building the deferred frame', async () => {
+test('selection noop answers in one message whose frame carries the echo context, with no earlier context beside it', async () => {
   const arm = await commandWorker();
   const { client, w } = arm;
   const at = { story: 'body', paraId: 'p', offset: 1 };
@@ -733,7 +811,9 @@ test('selection noop sends its retained echo context before building the deferre
   w.harness.projectEchoContext = ({ layout }) => {
     projected.push(layout.frame.frameEpoch);
     return { page, frameEpoch: layout.frame.frameEpoch, layoutRevision: 1, serializedBytes: 100, text: 'ab',
-      styleRuns: [], boundaries: [], damage: [], selection: { anchorGrapheme: 1, focusGrapheme: 1 },
+      styleRuns: [], boundaries: [], selection: { anchorGrapheme: 1, focusGrapheme: 1 },
+      damage: [{ page, rect: { x: 0, y: 0, width: 100, height: 20 },
+        backgroundId: `${layout.frame.frameEpoch}:1:echo`, omittedPrimitiveIds: [] }],
       transform: [1, 0, 0, 1, 0, 0], shaping: 'simple-ltr', glyphs: {
         glyphSet: 'set', fontId: 1, size: 12, color: '#000', x: 0, y: 14, next: '', right: 100,
         device: { x: 0, y: 0, width: 100, height: 20 }, pixelRatio: 1,
@@ -742,37 +822,120 @@ test('selection noop sends its retained echo context before building the deferre
   try {
     const initial = await client.commandInit(COMMAND_INIT);
     projected.length = 0;
-    let ackSent = false;
     let builds = 0;
     const build = w.harness.session.buildDisplayListFrame;
     w.harness.session.buildDisplayListFrame = (...args: Parameters<typeof build>) => {
-      expect(ackSent).toBe(true);
       builds += 1;
       return build(...args);
     };
     w.harness.session.buildDisplayPagesFrame = (pages: number[]) => {
-      expect(ackSent).toBe(true);
       builds += 1;
       const { docEpoch, layoutEpoch } = w.harness.delta!;
       w.delta(pages.map(index => index + 1), false, 100, 1);
       Object.assign(w.harness.delta!, { docEpoch, layoutEpoch });
       return new Uint8Array([w.harness.delta!.frameEpoch]);
     };
+    const answered: DocxEngineWorkerResponse[] = [];
     const post = w.scope.postMessage;
     w.scope.postMessage = (response, transfer) => {
-      if (response.ok && response.commandAck) {
-        expect(projected).toEqual([initial.frame.revision]);
-        ackSent = true;
-      }
+      if (response.ok && (response.commandAck || response.commandFrame)) answered.push(response);
       post(response, transfer);
     };
-    const pushed = new Promise<DocxCommandFrame>(resolve => client.onFrame(resolve));
     const ack = await client.edit({ ...commandEnvelope(1), kind: 'selectPoint', payload: {} });
-    expect(ack.frame).toBeUndefined();
-    expect(ack.echoContext).toMatchObject({ frameEpoch: initial.frame.revision, selection: { focusGrapheme: 1 } });
-    expect((await pushed).coversThroughSeq).toBe(1);
+    expect(answered).toHaveLength(1);
+    expect(projected[0]).toBe(initial.frame.revision);
+    expect(ack.frame?.coversThroughSeq).toBe(1);
+    expect(ack.frame!.payload.echoContext).toMatchObject({ frameEpoch: initial.frame.revision, selection: { focusGrapheme: 1 } });
+    expect(ack.echoContext).toBeUndefined();
     expect(builds).toBe(1);
   } finally { client.destroy(); }
+});
+
+async function selectionStepWorker() {
+  const arm = await commandWorker();
+  const { w } = arm;
+  const at = (seq: number) => ({ story: 'body', paraId: 'p', offset: seq % 2 });
+  Object.assign(w.harness.session.geometryReader, {
+    version: () => w.harness.session.proposalEngine.version(),
+    hasStory: (story: string) => story === 'body',
+    paragraphSpans: () => [{ paraId: 'p', length: 2 }],
+    locateParagraph: () => ({ start: 0, end: 2 }),
+    storySegments: () => [
+      { kind: 'text', text: 'ab', attributes: {} },
+      { kind: 'pilcrow', paraId: 'p', properties: {}, attributes: {} },
+    ],
+  });
+  const state: DocxEditState = { readOnly: false, toolbar: null, effectiveFormatting: null, storedMarks: null,
+    canUndo: false, canRedo: false, hyperlink: null, tableContext: null };
+  let selected = { anchor: at(0), focus: at(0) };
+  w.harness.installCommands!(() => ({
+    preflight: command => ({ status: 'ready', prepared: {
+      command: { ...command, kind: 'select', payload: { selection: { anchor: at(command.seq), focus: at(command.seq) } } },
+      selection: { anchor: at(command.seq), focus: at(command.seq) }, range: null,
+    } }),
+    apply: ({ command }) => {
+      selected = { anchor: at(command.seq), focus: at(command.seq) };
+      return { status: 'noop' };
+    },
+    selection: () => selected, editState: () => state,
+  }));
+  const initial = await arm.client.commandInit(COMMAND_INIT);
+  w.harness.session.buildDisplayPagesFrame = (pages: number[]) => {
+    const { docEpoch, layoutEpoch } = w.harness.delta!;
+    w.delta(pages.map(index => index + 1), false, 100, 1);
+    Object.assign(w.harness.delta!, { docEpoch, layoutEpoch });
+    return new Uint8Array([w.harness.delta!.frameEpoch]);
+  };
+  const step = (seq: number) => arm.client.edit({ ...commandEnvelope(seq), kind: 'extendSelection', payload: {
+    page: { pageId: '1', pageIndex: 0 }, x: 20, y: 10, frameEpoch: initial.frame.revision, layoutRevision: 1,
+    clickCount: 1, modifiers: { shift: false, alt: false, ctrl: false, meta: false },
+  } });
+  return { ...arm, step, settle: () => new Promise<void>(resolve => setTimeout(resolve, 50)) };
+}
+
+test('a drag selection step leaves the scheduler stamps, earlier stamped work and the layout caches alone', async () => {
+  const arm = await selectionStepWorker();
+  const { w } = arm;
+  try {
+    await arm.settle();
+    const scheduler = w.harness.scheduler!;
+    const caches: WorkerEditCaches = {
+      fontRequirements: { version: 'v', layoutInput: '{}', requirementsJson: '[]' },
+      completedLayout: { extras: '{}', layoutJson: '{}', headersFootersJson: undefined },
+    };
+    w.harness.seedEditCaches!(caches);
+    const stamps = { version: scheduler.version, generation: scheduler.generation };
+    await arm.step(1);
+    await arm.settle();
+    expect(w.harness.messages.at(-1)).not.toMatchObject({ mutates: true });
+    expect({ version: scheduler.version, generation: scheduler.generation }).toEqual(stamps);
+    const outcome = new Promise<'ran' | 'cancelled'>((resolve) => scheduler.schedule({
+      kind: 'pageBuild', version: stamps.version, generation: stamps.generation,
+      onStale: () => 'cancel', cancel: () => resolve('cancelled'),
+      run: () => { resolve('ran'); return 'done'; },
+    }));
+    expect(await outcome).toBe('ran');
+    expect(w.harness.editCaches!()).toEqual(caches);
+  } finally { arm.client.destroy(); }
+});
+
+test('a drag selection step answers main with one message carrying the selection and no frame geometry', async () => {
+  const arm = await selectionStepWorker();
+  try {
+    await arm.settle();
+    for (const seq of [1, 2, 3]) {
+      const before = arm.replies.length;
+      await arm.step(seq);
+      await arm.settle();
+      const answered = arm.replies.slice(before).filter(reply => !(reply.ok && reply.progress !== undefined));
+      expect(answered.map(reply => reply.ok && reply.commandFrame ? 'commandFrame' : reply.ok && reply.commandAck ? 'commandAck' : 'other'),
+        `replies to selection step ${seq}`).toHaveLength(1);
+      const [only] = answered;
+      expect(JSON.stringify(only)).toContain('"selection"');
+      expect(Object.keys(only!.ok && only!.commandFrame ? only!.commandFrame.frame.payload : {})).not.toContain('geometry');
+      expect(only!.ok && only!.commandAck?.frame?.payload.geometry).toBeFalsy();
+    }
+  } finally { arm.client.destroy(); }
 });
 
 test('command raster scale sizes the initial bitmaps before presentation', async () => {
@@ -998,6 +1161,37 @@ async function nativeCommandWorker(withHeader = false, withImage = false) {
   });
   return { w, engines, init, snapshot, get updateListeners() { return updateListeners; } };
 }
+
+test('worker save reports kept paragraphs and omits the report after undo', async () => {
+  await preloadEditWasm(new Uint8Array(readFileSync(resolve(
+    import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm'
+  ))));
+  await preloadOpcWasm(new Uint8Array(readFileSync(resolve(
+    import.meta.dir, '../wasm/generated/opc/ooxml_opc_bg.wasm'
+  ))));
+  const engine = await createResidentEngineSession();
+  const w = worker();
+  w.harness.createSession = async () => engine;
+  try {
+    expect(await w.send({ type: 'open', bytes: structureKeptDocx().buffer })).toMatchObject({ ok: true });
+    const target = engine.geometryReader.paragraphs('body').find(paragraph => paragraph.text.startsWith('Target'))!;
+    engine.clearFormatting({ story: 'body', start: { paraId: target.paraId, offset: 0 }, end: { paraId: target.paraId, offset: 6 } });
+    expect(await w.send({ type: 'save', comments: [] })).toMatchObject({
+      ok: true,
+      saved: expect.any(ArrayBuffer),
+      saveReport: { keptUnchanged: { structure: 1, paragraphs: [expect.objectContaining({
+        part: 'word/document.xml', ordinal: 1, text: 'TargetPlace', scope: 'paragraph', dropped: ['w:smartTag'],
+      })] } },
+    });
+
+    expect(engine.undo()).toBe(true);
+    const saved = await w.send({ type: 'save', comments: [] });
+    expect(saved).toMatchObject({ ok: true, saved: expect.any(ArrayBuffer) });
+    expect(saved).not.toHaveProperty('saveReport');
+  } finally {
+    engine.destroy();
+  }
+}, 15_000);
 
 test('d0_replacement_command_edit_saves_native_package_and_reopens', async () => {
   const { w, engines, init, snapshot } = await nativeCommandWorker();

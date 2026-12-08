@@ -1,6 +1,9 @@
 import type { FontDecoder } from './decode';
+import { absoluteHref } from './assetHref';
 import { chunkEntries, parseSkeleton, textChunks, type SliceSkeleton } from './slices';
 import { sha256 } from './sha256';
+import { checkImplicitSliceCooldown, loadImplicitFontAsset } from './fontCdn';
+import { isImplicitFontCdnError, reportImplicitCdnFailure, type FontCdnReporter } from '../../../shared/fontCdnDiagnostics';
 
 /**
  * A sliced face that loads its outlines as they are needed. Its layout tables
@@ -25,13 +28,23 @@ export interface ProgressiveFontFace {
   ensureText(text: string): Promise<number>;
   /** The chunks `ensureText` needs for this text. */
   chunksOf(text: string): number[];
+  /** @internal The chunks that hold these glyph ids' outlines, which `ensureGlyphs` loads; chunk 0 is the core, loaded from the start. */
+  chunksOfGlyphs(glyphIds: Iterable<number>): number[];
   /** The chunks `bytes` holds right now; it grows as chunks load. */
   loadedChunks(): ReadonlySet<number>;
+  /** @internal Every outline chunk the face has, for loading it whole a few chunks at a time. */
+  chunks(): readonly number[];
+  /** @internal Loads these chunks' outlines; resolves with a revision that includes them, or rejects if one fails to load. */
+  ensureChunks(chunks: Iterable<number>): Promise<number>;
   /** Calls `listener` with each new revision; returns an unsubscribe. */
   onUpdate(listener: (revision: number) => void): () => void;
   /** Whether every outline is loaded. */
   complete(): boolean;
 }
+
+type SliceAssetUrl = ((file: string) => Promise<URL>) & {
+  implicitCdn?(file: string): boolean;
+};
 
 /**
  * Where a sliced face's files are and how to decode them: what a font loader
@@ -43,8 +56,12 @@ export interface SliceLocation {
   /** The asset base the files resolve against; part of the shared face's identity. */
   base: string;
   /** The URL of a pack file by its manifest path. */
-  url(file: string): Promise<URL>;
+  url: SliceAssetUrl;
   timeoutMs?: number;
+  /** @internal Snapshot the asset URLs for one open and its outline loads. */
+  prepareUrls?(): Promise<Pick<SliceLocation, 'base' | 'url' | 'timeoutMs'> & Partial<Pick<SliceLocation, 'decode'>>>;
+  /** @internal */
+  loadWholeForExport?(): Promise<ArrayBuffer>;
   /** @internal */
   requestTimeoutMs?(url: URL): number | undefined;
   /** Decompresses a zstd file to at most `maxOutput` bytes. */
@@ -85,7 +102,7 @@ export interface SliceTransport {
   /** The bytes of a pack file by its manifest path. */
   read(file: string): Promise<ArrayBuffer>;
   /** Where `read` fetches a pack file from, for another realm to fetch the same files. */
-  url?(file: string): Promise<URL>;
+  url?: SliceAssetUrl;
   /** The fetch timeout `read` uses, which another realm reading the same files keeps. */
   timeoutMs?: number;
   /** Decompresses a zstd file to at most `maxOutput` bytes. */
@@ -97,26 +114,13 @@ export interface SliceSource {
   ref: SliceRef;
   /** Absolute URL of the index, skeleton, core and every chunk by manifest path. */
   urls: Record<string, string>;
+  implicitCdnFiles?: string[];
   /** The fetch timeout of the realm that opened the face. */
   timeoutMs?: number;
 }
 
 const opened = new WeakMap<ProgressiveFontFace, [SliceRef, SliceIndex, SliceTransport]>();
 const sources = new WeakMap<ProgressiveFontFace, Promise<SliceSource>>();
-
-function parses(href: string, base?: string): URL | undefined {
-  try {
-    return new URL(href, base);
-  } catch {
-    return undefined;
-  }
-}
-
-function absoluteHref(url: URL): string {
-  const { href } = url;
-  if (parses(href)) return href;
-  return parses(href, globalThis.location?.href)?.href ?? href;
-}
 
 /** @internal The files of a face `openProgressiveFace` opened with a transport that names URLs. */
 export function sliceSourceOf(face: ProgressiveFontFace): Promise<SliceSource> | undefined {
@@ -128,37 +132,75 @@ export function sliceSourceOf(face: ProgressiveFontFace): Promise<SliceSource> |
   if (source === undefined) {
     source = (async () => {
       const urls: Record<string, string> = {};
-      for (const { file } of [{ file: ref.index }, index.skeleton, index.core, ...index.chunks]) urls[file] = absoluteHref(await url(file));
-      return { ref, urls, ...(timeoutMs === undefined ? {} : { timeoutMs }) };
+      const implicitCdnFiles: string[] = [];
+      for (const { file } of [{ file: ref.index }, index.skeleton, index.core, ...index.chunks]) {
+        urls[file] = absoluteHref((await url(file)).href);
+        if (url.implicitCdn?.(file)) implicitCdnFiles.push(file);
+      }
+      return {
+        ref, urls,
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        ...(implicitCdnFiles.length === 0 ? {} : { implicitCdnFiles }),
+      };
     })();
     sources.set(face, source);
   }
   return source;
 }
 
-async function readFile(transport: SliceTransport, entry: SliceFile): Promise<Uint8Array> {
-  const encoded = await transport.read(entry.file);
-  if (encoded.byteLength !== entry.encodedLength) {
-    throw new Error(`Font slice ${entry.file} has ${encoded.byteLength} encoded bytes; expected ${entry.encodedLength}`);
+async function readChecked<T>(
+  transport: SliceTransport, file: string, validate: (bytes: ArrayBuffer) => Promise<T>,
+  checkCooldown?: (url: URL) => void,
+): Promise<T> {
+  if (!transport.url?.implicitCdn?.(file)) return validate(await transport.read(file));
+  const url = new URL((await transport.url(file)).href);
+  return loadImplicitFontAsset(file, url, 'cjk', (bytes, check) => check(() => validate(bytes)),
+    checkCooldown && (() => checkCooldown(url)));
+}
+
+async function reportSliceFailure<T>(pending: Promise<T>, report: FontCdnReporter): Promise<T> {
+  try { return await pending; }
+  catch (error) {
+    if (isImplicitFontCdnError(error)) report(error);
+    throw error;
   }
-  const decoded = await transport.decode(encoded, entry.byteLength);
-  if (decoded.byteLength !== entry.byteLength) {
-    throw new Error(`Font slice ${entry.file} has ${decoded.byteLength} bytes; expected ${entry.byteLength}`);
-  }
-  if (await sha256(decoded) !== entry.sha256) throw new Error(`Font slice ${entry.file} SHA-256 mismatch`);
-  return new Uint8Array(decoded);
+}
+
+function readFile(transport: SliceTransport, entry: SliceFile): Promise<Uint8Array> {
+  return readChecked(transport, entry.file, async (encoded) => {
+    if (encoded.byteLength !== entry.encodedLength) {
+      throw new Error(`Font slice ${entry.file} has ${encoded.byteLength} encoded bytes; expected ${entry.encodedLength}`);
+    }
+    const decoded = await transport.decode(encoded, entry.byteLength);
+    if (decoded.byteLength !== entry.byteLength) {
+      throw new Error(`Font slice ${entry.file} has ${decoded.byteLength} bytes; expected ${entry.byteLength}`);
+    }
+    if (await sha256(decoded) !== entry.sha256) throw new Error(`Font slice ${entry.file} SHA-256 mismatch`);
+    return new Uint8Array(decoded);
+  });
 }
 
 /** @internal Loads a sliced face's index, skeleton and core; chunks follow on demand. */
-export async function openProgressiveFace(ref: SliceRef, transport: SliceTransport): Promise<ProgressiveFontFace> {
+export function openProgressiveFace(ref: SliceRef, transport: SliceTransport): Promise<ProgressiveFontFace>;
+export async function openProgressiveFace(
+  ref: SliceRef, transport: SliceTransport & { reportCdnFailure?: FontCdnReporter },
+): Promise<ProgressiveFontFace> {
   if (ref.format !== 1) throw new Error(`Unsupported font slice format ${ref.format}`);
-  const indexBytes = await transport.read(ref.index);
-  if (await sha256(indexBytes) !== ref.indexSha256) throw new Error(`Font slice index ${ref.index} SHA-256 mismatch`);
-  const index = JSON.parse(new TextDecoder().decode(indexBytes)) as SliceIndex;
-  if (index.format !== 1) throw new Error(`Unsupported font slice index format in ${ref.index}`);
-  const [skeletonBytes, core] = await Promise.all([readFile(transport, index.skeleton), readFile(transport, index.core)]);
+  const report = transport.reportCdnFailure ?? reportImplicitCdnFailure;
+  const index = await reportSliceFailure(readChecked(transport, ref.index, async (indexBytes) => {
+    if (await sha256(indexBytes) !== ref.indexSha256) throw new Error(`Font slice index ${ref.index} SHA-256 mismatch`);
+    const index = JSON.parse(new TextDecoder().decode(indexBytes)) as SliceIndex;
+    if (index.format !== 1) throw new Error(`Unsupported font slice index format in ${ref.index}`);
+    return index;
+  }, checkImplicitSliceCooldown), report);
+  const skeletonFile = readFile(transport, index.skeleton);
+  const sequential = transport.url?.implicitCdn?.(index.skeleton.file) || transport.url?.implicitCdn?.(index.core.file);
+  const [skeletonBytes, core] = await reportSliceFailure(Promise.all([
+    skeletonFile, sequential ? skeletonFile.then(() => readFile(transport, index.core)) : readFile(transport, index.core),
+  ]), report);
   const skeleton: SliceSkeleton = parseSkeleton(skeletonBytes);
   const files = new Map<number, SliceFile>(index.chunks.map((chunk) => [chunk.id!, chunk]));
+  const chunkIds: readonly number[] = Object.freeze([...files.keys()]);
   const outlines = new Map<number, Uint8Array>();
   const loaded = new Set<number>([0]);
   const pending = new Map<number, Promise<void>>();
@@ -208,8 +250,20 @@ export async function openProgressiveFace(ref: SliceRef, transport: SliceTranspo
     const results = await Promise.allSettled(wanted.map(load));
     const failure = results.find((result) => result.status === 'rejected');
     const next = publish();
-    if (failure) throw (failure as PromiseRejectedResult).reason;
+    if (failure?.status === 'rejected') {
+      if (isImplicitFontCdnError(failure.reason)) report(failure.reason);
+      throw failure.reason;
+    }
     return next;
+  };
+
+  const chunksOfGlyphs = (glyphIds: Iterable<number>): number[] => {
+    const chunks = new Set<number>();
+    for (const glyph of glyphIds) {
+      const chunk = skeleton.chunkOfGlyph(glyph);
+      if (chunk !== undefined) chunks.add(chunk);
+    }
+    return [...chunks];
   };
 
   const face: ProgressiveFontFace = {
@@ -220,13 +274,9 @@ export async function openProgressiveFace(ref: SliceRef, transport: SliceTranspo
       return skeleton.reassemble(outlines);
     },
     ensureGlyphs(glyphIds) {
-      const chunks: number[] = [];
-      for (const glyph of glyphIds) {
-        const chunk = skeleton.chunkOfGlyph(glyph);
-        if (chunk !== undefined) chunks.push(chunk);
-      }
-      return ensure(chunks);
+      return ensure(chunksOfGlyphs(glyphIds));
     },
+    chunksOfGlyphs,
     prefetch(text) {
       void ensure(textChunks(text, skeleton.chunkOfCodepoint)).catch(() => {});
     },
@@ -235,6 +285,8 @@ export async function openProgressiveFace(ref: SliceRef, transport: SliceTranspo
     },
     chunksOf: (text) => textChunks(text, skeleton.chunkOfCodepoint),
     loadedChunks: () => loaded,
+    chunks: () => chunkIds,
+    ensureChunks: (chunks) => ensure(chunks),
     onUpdate(listener) {
       listeners.add(listener);
       return () => {

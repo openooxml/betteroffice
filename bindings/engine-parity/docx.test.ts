@@ -128,6 +128,7 @@ let repeatingFixture: Uint8Array;
 let effectFixture: Uint8Array;
 let embeddedFontFixture: Uint8Array;
 let pageTotalFixture: Uint8Array;
+let rawMarkFixture: Uint8Array;
 
 const SECOND_RUN = '<w:r><w:t xml:space="preserve">Second body paragraph, alpha again.</w:t></w:r>';
 
@@ -179,6 +180,13 @@ function effectParts(): Record<string, string> {
   return { 'word/document.xml': patched('word/document.xml', FINAL_RUN, '<w:r><w:rPr><w:effect w:val="shimmer"/></w:rPr><w:t>Final paragraph.</w:t></w:r>') };
 }
 
+const KEPT_MARKS_FINAL = '<w:r><w:t xml:space="preserve">Final </w:t></w:r><w:customXmlInsRangeStart w:id="7" w:author="Grace"/><w:r><w:t>paragraph</w:t></w:r>' +
+  '<w:customXmlInsRangeEnd w:id="7"/><w:r><w:t>.</w:t></w:r><w:subDoc r:id="rIdImage"/>';
+
+function rawMarkParts(): Record<string, string> {
+  return { 'word/document.xml': patched('word/document.xml', FINAL_RUN, KEPT_MARKS_FINAL) };
+}
+
 const PAGE_FIELD = '<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>';
 
 function pageTotalParts(): Record<string, string> {
@@ -214,6 +222,7 @@ beforeAll(async () => {
   effectFixture = await buildFixture(effectParts());
   embeddedFontFixture = await buildFixture(embeddedFontParts());
   pageTotalFixture = await buildFixture(pageTotalParts());
+  rawMarkFixture = await buildFixture(rawMarkParts());
 });
 
 // version() is "{nonce:016x}-{epoch}"; mint_nonce in crates/docx-edit/src/batch.rs mixes host entropy and the clock.
@@ -1199,6 +1208,20 @@ const rows: Row<Docx>[] = [
     setup: ({ session: s }: Docx) => addedComment(s),
     call: ({ session: s }, commentId) => s.resolve_comment(commentId),
   }),
+  defineRow({
+    method: 'EditSession.resolve_raw_marks',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(rawMarkFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const before = JSON.parse(f.resolve_raw_marks()) as unknown[];
+      if (before.length !== 3) throw new Error(`the kept marks resolved to ${before.length} entries, not 3`);
+      f.insert_text('body', paraId(f, 'Final'), 0, 'X');
+      return { before, after: JSON.parse(f.resolve_raw_marks()) as unknown[], paragraphs: f.paragraphs('body') };
+    },
+  }),
   { method: 'EditSession.list_comments', call: ({ session: s }) => s.list_comments() },
   { method: 'EditSession.set_content_control_value', mutates: true, call: ({ session: s }) => s.set_content_control_value('8', JSON.stringify('Grace Hopper')) },
   defineRow({
@@ -1292,6 +1315,7 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.read_stories_json', call: ({ session: s }) => s.read_stories_json(JSON.stringify({ view: 'accepted' })) },
   { method: 'EditSession.paragraphs', call: ({ session: s }) => s.paragraphs('body') },
   { method: 'EditSession.story_segments', call: ({ session: s }) => s.story_segments('body') },
+  { method: 'EditSession.paragraph_segments', call: ({ session: s }) => [s.paragraph_segments('body', paraId(s, 'First body')), s.paragraph_segments('body', 'missing')] },
   { method: 'EditSession.paragraph_spans', call: ({ session: s }) => s.paragraph_spans('body') },
   { method: 'EditSession.story_len', call: ({ session: s }) => s.story_len('body') },
   { method: 'EditSession.has_story', call: ({ session: s }) => [s.has_story('body'), s.has_story('missing')] },
@@ -2304,6 +2328,13 @@ const rows: Row<Docx>[] = [
       ]);
     },
   },
+  {
+    method: 'field_run_digest',
+    call: ({ engine }) => [
+      engine.field_run_digest(JSON.stringify({ type: 'complexField', instruction: 'PAGE', fieldType: 'PAGE', fieldCode: [], fieldResult: [] })),
+      engine.field_run_digest('{"type":"simpleField"}') ?? null,
+    ],
+  },
   { method: 'render_docx_markdown_json', call: ({ engine }) => engine.render_docx_markdown_json(structuredContent(engine), '{}') },
   defineRow({
     method: 'render_docx_markdown_with_pages_json',
@@ -2480,6 +2511,17 @@ const rows: Row<Docx>[] = [
     mutates: true,
     call: ({ session: s }) => ({ result: s.set_style_language('Normal', JSON.stringify({ lang: 'de-DE' })), after: s.style_languages_json() }),
   },
+  {
+    method: 'EditSession.ensure_list_definition',
+    mutates: true,
+    call: ({ session: s }) => s.ensure_list_definition('body', paraId(s, 'Second body'), 'bullet'),
+  },
+  defineRow({
+    method: 'EditSession.ensure_list_definition_after',
+    mutates: true,
+    setup: ({ session: s }: Docx) => s.set_paragraph_attrs(...span(s, 'First body', 0, 0), s.ensure_list_definition('body', paraId(s, 'First body'), 'bullet')),
+    call: ({ session: s }) => s.ensure_list_definition_after('body', paraId(s, 'Controls'), 'bullet', paraId(s, 'First body')),
+  }),
   defineRow({
     method: 'EditSession.edit_text_resident',
     mutates: true,
@@ -2488,6 +2530,19 @@ const rows: Row<Docx>[] = [
       const id = paraId(s, 'Second body');
       const at = textAt(s, 'Second body', 0);
       return { receipt: s.edit_text_resident('body', id, at, id, at, 'Resident '), after: s.paragraphs('body') };
+    },
+  }),
+  defineRow({
+    method: 'EditSession.edit_text_resident_marked',
+    mutates: true,
+    setup: ({ session: s }: Docx) => layout(s),
+    call: ({ session: s }) => {
+      const id = paraId(s, 'Second body');
+      const at = textAt(s, 'Second body', 0);
+      // a delta that sets nothing changes nothing; a bold one types the text bold as one edit
+      const declined = s.edit_text_resident_marked('body', id, at, id, at, 'Plain ', '{}');
+      const receipt = s.edit_text_resident_marked('body', id, at, id, at, 'Bold ', JSON.stringify({ bold: true }));
+      return { declined, receipt, after: s.paragraphs('body') };
     },
   }),
   {
@@ -3152,6 +3207,16 @@ const rows: Row<Docx>[] = [
     call: ({ session: s }) => s.next_paragraph_style('body', '7FFFFFFF', 0),
   },
   {
+    method: 'EditSession.paragraph_style_numbers',
+    call: ({ session: s }) => ['Parity heading', 'First body'].map((prefix) => s.paragraph_style_numbers('body', paraId(s, prefix))),
+  },
+  {
+    method: 'EditSession.paragraph_style_numbers',
+    name: 'EditSession.paragraph_style_numbers (unknown paragraph)',
+    throws: { name: 'string', reason: 'a paragraph id the story does not hold is refused' },
+    call: ({ session: s }) => s.paragraph_style_numbers('body', '7FFFFFFF'),
+  },
+  {
     method: 'EditSession.paragraph_unit',
     call: ({ session: s }) => [...['Parity heading', 'First body', 'Final'].map((prefix) => paraId(s, prefix)), '7FFFFFFF'].map((id) => s.paragraph_unit('body', id)),
   },
@@ -3222,9 +3287,21 @@ const rows: Row<Docx>[] = [
   }),
   { method: 'EditSession.decode_font', call: ({ session: s }) => s.decode_font(fontBytes) },
   defineRow({
+    method: 'EditSession.echo_faces_json',
+    setup: ({ fresh }: Docx) => ({ bare: fresh(), ...residentRegions(fresh) }),
+    // display positions across the first lines, a few of them on no text run
+    call: (_, { bare, session: s }) => ({
+      before: bare.echo_faces_json(0, 'Ab가', 0, 40),
+      faces: Array.from({ length: 24 }, (_, index) => s.echo_faces_json(index * 3, 'Ab가 ', 0, 60)),
+    }),
+  }),
+  defineRow({
     method: 'EditSession.echo_glyph_set_json',
     setup: ({ session: s }: Docx) => s.register_measure_font(fontBytes),
-    call: ({ session: s }, font) => ({ kerned: s.echo_glyph_set_json(font, 12, true, 'Parity AV'), plain: s.echo_glyph_set_json(font, 12, false, 'Parity AV') }),
+    call: ({ session: s }, font) => ({
+      kerned: s.echo_glyph_set_json(font, 12, true, 'Parity AV'), plain: s.echo_glyph_set_json(font, 12, false, 'Parity AV'),
+      language: s.echo_glyph_set_json(font, 12, true, 'Parity AV', 'ko-KR'), grown: s.echo_glyph_set_json(font, 12, true, 'Parity AV!', null, 9),
+    }),
   }),
   defineRow({
     method: 'EditSession.outline_glyph_json',
@@ -3365,6 +3442,19 @@ const rows: Row<Docx>[] = [
     method: 'EditSession.patch_style_languages_xml',
     setup: ({ session: s }: Docx) => s.set_style_language('Normal', JSON.stringify({ lang: 'de-DE' })),
     call: ({ session: s }) => s.patch_style_languages_xml(new TextDecoder().decode(fixtureEntries['word/styles.xml'])),
+  }),
+  defineRow({
+    method: 'EditSession.created_list_definitions_json',
+    setup: ({ session: s }: Docx) => s.ensure_list_definition('body', paraId(s, 'Second body'), 'numbered'),
+    call: ({ session: s }) => s.created_list_definitions_json(),
+  }),
+  defineRow({
+    method: 'EditSession.list_definition_keys_in_use_json',
+    setup: ({ session: s }: Docx) => {
+      s.ensure_list_definition('body', paraId(s, 'Second body'), 'bullet');
+      s.set_paragraph_attrs(...span(s, 'Second body', 0, 0), s.ensure_list_definition('body', paraId(s, 'Second body'), 'numbered'));
+    },
+    call: ({ session: s }) => s.list_definition_keys_in_use_json(),
   }),
   defineRow({
     method: 'hit_test_regions_by_handle',
@@ -3586,6 +3676,7 @@ const rows: Row<Docx>[] = [
 
 const HEAP = 'heap accounting of the calling thread; the native and wasm allocators differ by design';
 const OBSERVER = 'a JS callback crosses the napi and wasm-bindgen boundaries differently; what the observer delivers is compared through the drain_update_event and has_pending_update rows';
+const PROVENANCE_TRANSFER = 'provenance transfer is exercised on both engines by packages/docx/src/yrs/paragraphPatchSave.test.ts';
 const exclusions: Exclusion[] = [
   { method: 'set_wasm_heap_limit', reason: HEAP },
   { method: 'set_wasm_heap_counting', reason: HEAP },
@@ -3598,12 +3689,17 @@ const exclusions: Exclusion[] = [
   { method: 'EditSession.apply_input_profiled', reason: 'profiling twin of apply_input; only its timings differ' },
   { method: 'EditSession.apply_delete_profiled', reason: 'profiling twin of apply_delete; only its timings differ' },
   { method: 'EditSession.apply_input_profile_json', reason: 'wall-clock stage timings, different on every run' },
+  { method: 'EditSession.work_counts', reason: 'internal test counters measure work per session' },
   { method: 'EditSession.free', reason: 'releases the object; the harness frees every session itself' },
   { method: 'RetainedLayoutMeta.free', reason: 'releases the object; nothing to compare' },
   { method: 'RunInheritance.free', reason: 'releases the object; nothing to compare' },
   { method: 'EditSession.set_update_observer', reason: OBSERVER },
   { method: 'EditSession.clear_update_observer', reason: OBSERVER },
   { method: 'EditSession.take_base_latin_miss', reason: 'a read-and-reset font-cache flag, not a document result' },
+  { method: 'EditSession.apply_local_update_with_provenance', reason: PROVENANCE_TRANSFER },
+  { method: 'EditSession.bootstrap_peer_with_provenance', reason: PROVENANCE_TRANSFER },
+  { method: 'EditSession.encode_edit_provenance_for_transfer', reason: PROVENANCE_TRANSFER },
+  { method: 'EditSession.paragraph_save_plan_with_local_provenance', reason: 'compared against the base plan on both engines in bindings/docx-native/engine.test.ts' },
 ];
 
 const knownDifferences: KnownDifference[] = [];
@@ -3619,10 +3715,16 @@ const notYetCovered: string[] = [
 ];
 
 const NO_RASTERIZER = 'the wasm build carries no rasterizer; wasm draws PNG targets through the canvas in packages/docx/src/wasm/enginePng.ts';
+const PROJECTION_DIAGNOSTIC = 'WASM projection diagnostic for the parity harness without a native binding yet';
+const NATIVE_SAVE_DIAGNOSTIC = 'WASM diagnostic for the native session save parity test without a native binding yet';
 const oneEngineOnly: OneEngineOnly[] = [
+  { name: 'EditSession.project_document_json', side: 'wasm', reason: 'PARKED', note: PROJECTION_DIAGNOSTIC },
+  { name: 'EditSession.project_story_json', side: 'wasm', reason: 'PARKED', note: PROJECTION_DIAGNOSTIC },
+  { name: 'EditSession.save_docx_native', side: 'wasm', reason: 'PARKED', note: NATIVE_SAVE_DIAGNOSTIC },
   { name: 'EditSession.renderPngTarget', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: 'EditSession.renderPngTargetReport', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: '__napiBindingTarget', side: 'native', reason: 'BUILD_METADATA', note: 'napi-rs build target marker' },
+  { name: 'compare_docx_native', side: 'wasm', reason: 'PARKED', note: 'standalone WASM diagnostic bridge that returns the native compare result with its saved redline, for the native compare parity test' },
 ];
 
 function docxSurfaces() {

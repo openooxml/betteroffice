@@ -2,6 +2,12 @@
 #![allow(dead_code)]
 
 use betteroffice_docx::Document;
+use ooxml_fidelity::{Loss, PackageComparison, compare_packages};
+
+pub const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+pub const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
+pub const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+pub const VML: &str = "urn:schemas-microsoft-com:vml";
 
 pub type Parts = Vec<ooxml_fidelity::Part>;
 
@@ -64,4 +70,39 @@ pub fn with_part(package: &[u8], part: &str, edit: impl Fn(String) -> String) ->
         }
     }
     ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+/// The generated save-fidelity fixture (`scripts/create-docx-fidelity-fixture.ts`).
+pub fn fidelity_docx() -> Vec<u8> {
+    include_bytes!("../fixtures/fidelity.docx").to_vec()
+}
+
+pub fn compare(before: &[u8], after: &[u8]) -> PackageComparison {
+    compare_packages(&parts_of(before), &parts_of(after)).unwrap()
+}
+
+#[track_caller]
+pub fn assert_only_parts_changed(before: &[u8], after: &[u8], changed: &[&str]) {
+    ooxml_fidelity::assert_only_parts_changed(&parts_of(before), &parts_of(after), changed);
+}
+
+/// The census losses a save from the model has on the fidelity fixture, in census order.
+pub fn pinned_structure_losses() -> Vec<Loss> {
+    let loss = |namespace: &str, local: &str, before, after| Loss {
+        namespace: namespace.to_owned(),
+        local: local.to_owned(),
+        before,
+        after,
+    };
+    vec![
+        loss(W14, "solidFill", 1, 0),
+        loss(W14, "srgbClr", 1, 0),
+        loss(W14, "textFill", 1, 0),
+        loss(MC, "AlternateContent", 1, 0),
+        loss(MC, "Choice", 1, 0),
+        loss(MC, "Fallback", 1, 0),
+        loss(W, "pict", 1, 0),
+        loss(VML, "imagedata", 2, 1),
+        loss(VML, "shape", 2, 1),
+    ]
 }

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -155,6 +155,7 @@ impl EditingDoc {
         entropy: u64,
     ) -> Result<PeerBootstrapSource, PeerMetadataError> {
         self.require_empty_peer()?;
+        self.clear_edit_provenance();
         let PeerMetadata {
             mut source,
             index,
@@ -173,6 +174,102 @@ impl EditingDoc {
             source: retained_source,
             digest: source_digest,
         })
+    }
+
+    /// Joins this empty replica to `seeded`. A reserved seed without its own blocks
+    /// supplies the client ID and any indexed parse limits for seeding `source`.
+    // Used by betteroffice-docx; not part of the stable API.
+    #[doc(hidden)]
+    pub fn join_seeded(
+        &self,
+        seeded: &EditingDoc,
+        source: PackageBytes,
+        entropy: u64,
+    ) -> Result<(), PeerMetadataError> {
+        self.require_empty_peer()?;
+        if seeded.client_id >= crate::SEED_CLIENT_START && seeded.own_clock() == 0 {
+            let index = seeded.source_index();
+            if index
+                .as_ref()
+                .is_some_and(|index| index.bytes().as_ref() != source.as_ref())
+            {
+                return Err(PeerMetadataError::SourceMismatch);
+            }
+            let limits = index.map_or_else(docx_parse::ParseLimits::default, |index| {
+                index.parse_limits.clone()
+            });
+            self.join_source(seeded.client_id, &source, &limits, entropy)?;
+        } else {
+            let seed_clients = self.checked_seed_clients(seeded)?;
+            let state = seeded.encode_state_as_update_v1();
+            let metadata = seeded.encode_peer_metadata()?;
+            let bootstrap = self.prepare_peer_bootstrap(&state, &metadata, Some(source))?;
+            self.install_peer_bootstrap(bootstrap, entropy)?;
+            let written = self
+                .source_metadata()
+                .map(|source| source.read().comment_writes.snapshot())
+                .unwrap_or_default();
+            self.load_state_v1(&state)
+                .map_err(|error| PeerMetadataError::InvalidState(error.to_string()))?;
+            self.rebase_comment_writes(written);
+            self.joined_seed_clients.get_or_init(|| seed_clients);
+        }
+        Ok(())
+    }
+
+    fn checked_seed_clients(&self, seed: &EditingDoc) -> Result<BTreeSet<u64>, PeerMetadataError> {
+        let clients: BTreeSet<_> = seed
+            .yrs_doc()
+            .transact()
+            .state_vector()
+            .iter()
+            .filter(|(_, clock)| **clock != 0)
+            .map(|(client, _)| client.get())
+            .collect();
+        if clients.contains(&self.yrs_doc().client_id().get()) {
+            return Err(PeerMetadataError::InvalidState(
+                "the replica's client ID is already in the seed".to_owned(),
+            ));
+        }
+        Ok(clients)
+    }
+
+    fn join_source(
+        &self,
+        seed_client: u64,
+        source: &[u8],
+        limits: &docx_parse::ParseLimits,
+        entropy: u64,
+    ) -> Result<(), PeerMetadataError> {
+        let seeded = Self::new(seed_client);
+        crate::seed::seed_stories_with_limits(&seeded, source, limits)
+            .map_err(PeerMetadataError::InvalidState)?;
+        let index = seeded
+            .source_index()
+            .ok_or(PeerMetadataError::MissingSource)?;
+        seeded.begin_opening(Some(&index.package_digest()[..32]));
+        let seed_clients = self.checked_seed_clients(&seeded)?;
+        seeded.capture_comparison_save_seed();
+        let mut metadata = seeded
+            .metadata
+            .lock()
+            .unwrap()
+            .take()
+            .and_then(Arc::into_inner)
+            .ok_or(PeerMetadataError::MissingSource)?;
+        let written = metadata.read().comment_writes.snapshot();
+        self.apply_verbatim_v1(&seeded.encode_state_as_update_v1())
+            .map_err(|error| PeerMetadataError::InvalidState(error.to_string()))?;
+        self.retain_source(SourcePackage::Ready(index));
+        *self.media.lock().unwrap() = seeded.media.lock().unwrap().take();
+        self.set_media_sources(seeded.media_sources());
+        self.package_depth.set(seeded.package_depth.get());
+        metadata.watch_comments(self);
+        self.install_source(metadata, entropy);
+        self.rebase_comment_writes(written);
+        self.mark_seeded();
+        self.joined_seed_clients.get_or_init(|| seed_clients);
+        Ok(())
     }
 }
 
@@ -1470,10 +1567,10 @@ mod tests {
             let worker = worker(&source, &digest, 7).unwrap();
             let state = worker.encode_state_as_update_v1();
             let metadata = worker.encode_peer_metadata().unwrap();
-            let (envelope, parts, media) =
+            let (envelope, parts, media, depth) =
                 seed::parse_docx_package_with_media(source.clone(), digest.clone()).unwrap();
             let (mut expected_source, index, _) =
-                seed::replica_source(envelope, parts, source.clone(), digest).unwrap();
+                seed::replica_source(envelope, parts, source.clone(), digest, depth).unwrap();
             let baseline = EditingDoc::new(19);
             expected_source.watch_comments(&baseline);
             baseline.install_source(expected_source, 17);
@@ -1561,10 +1658,10 @@ mod tests {
         );
         let state = worker.encode_state_as_update_v1();
         let metadata = worker.encode_peer_metadata().unwrap();
-        let (envelope, parts, media) =
+        let (envelope, parts, media, depth) =
             seed::parse_docx_package_with_media(source.clone(), digest.clone()).unwrap();
         let (mut expected_source, index, _) =
-            seed::replica_source(envelope, parts, source.clone(), digest).unwrap();
+            seed::replica_source(envelope, parts, source.clone(), digest, depth).unwrap();
         let baseline = EditingDoc::new(19);
         expected_source.watch_comments(&baseline);
         baseline.install_source(expected_source, 17);
@@ -1797,10 +1894,10 @@ mod tests {
         let worker = worker(&source, &digest, 7).unwrap();
         let metadata = worker.encode_peer_metadata().unwrap();
         let state = worker.encode_state_as_update_v1();
-        let (envelope, parts, media) =
+        let (envelope, parts, media, depth) =
             seed::parse_docx_package_with_media(source.clone(), digest.clone()).unwrap();
         let (mut expected_source, index, _) =
-            seed::replica_source(envelope, parts, source.clone(), digest).unwrap();
+            seed::replica_source(envelope, parts, source.clone(), digest, depth).unwrap();
         let baseline = EditingDoc::new(19);
         expected_source.watch_comments(&baseline);
         baseline.install_source(expected_source, 17);
@@ -2140,7 +2237,7 @@ mod tests {
         for path in paths {
             let source: PackageBytes = std::fs::read(&path).unwrap().into();
             let digest = seed::package_digest(&source);
-            let (envelope, parts, media) =
+            let (envelope, parts, media, depth) =
                 match seed::parse_docx_package_with_media(source.clone(), digest.clone()) {
                     Ok(parsed) => parsed,
                     Err(error) => {
@@ -2152,7 +2249,7 @@ mod tests {
             let state = worker.encode_state_as_update_v1();
             let metadata = worker.encode_peer_metadata().unwrap();
             let (mut expected_source, index, _) =
-                seed::replica_source(envelope, parts, source.clone(), digest).unwrap();
+                seed::replica_source(envelope, parts, source.clone(), digest, depth).unwrap();
             let baseline = EditingDoc::new(19);
             expected_source.watch_comments(&baseline);
             baseline.install_source(expected_source, 17);
@@ -2190,7 +2287,7 @@ mod tests {
     }
 
     fn worker(bytes: &PackageBytes, digest: &str, client: u64) -> Result<EditingDoc, String> {
-        let (envelope, parts, media) =
+        let (envelope, parts, media, depth) =
             seed::parse_docx_package_with_media(bytes.clone(), digest.to_owned())?;
         let document = EditingDoc::new(client);
         seed::seed_parsed_docx(
@@ -2203,6 +2300,8 @@ mod tests {
                 table: &media,
                 layout_tokens: true,
             },
+            depth,
+            &docx_parse::ParseLimits::default(),
         )?;
         document.install_media(media);
         document.begin_opening(Some("peer-bootstrap-test"));
@@ -2368,10 +2467,10 @@ mod tests {
             "{label}: export warmed save cache"
         );
         let decoded = decode(&encoded, bytes.clone(), digest).unwrap();
-        let (envelope, parts, media) =
+        let (envelope, parts, media, depth) =
             seed::parse_docx_package_with_media(bytes.clone(), digest.to_owned()).unwrap();
         let (source, expected_index, _) =
-            seed::replica_source(envelope, parts, bytes.clone(), digest.to_owned()).unwrap();
+            seed::replica_source(envelope, parts, bytes.clone(), digest.to_owned(), depth).unwrap();
         assert_source_fields(&decoded.source, &decoded.index);
         assert_fields(
             &canonical(serde_json::to_value(&decoded.source).unwrap()),

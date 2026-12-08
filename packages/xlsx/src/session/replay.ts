@@ -123,20 +123,26 @@ function optionalFields(
   return Object.entries(fields).every(([key, valid]) => value[key] === undefined || valid(value[key]));
 }
 
+function strictOptionalFields(value: unknown, fields: Record<string, (field: unknown) => boolean>): boolean {
+  return record(value) && Object.keys(value).every((key) => Object.prototype.hasOwnProperty.call(fields, key)) &&
+    optionalFields(value, fields);
+}
+
 function oneOf(values: readonly string[]): (value: unknown) => boolean {
   return (value) => typeof value === 'string' && values.includes(value);
 }
 
 function style(value: unknown): boolean {
-  return record(value) && optionalFields(value, {
+  return strictOptionalFields(value, {
     bold: (field) => typeof field === 'boolean',
     italic: (field) => typeof field === 'boolean',
+    underline: (field) => typeof field === 'boolean',
     strikethrough: (field) => typeof field === 'boolean',
     fontFamily: (field) => typeof field === 'string',
     fontSize: finite,
     textColor: (field) => typeof field === 'string',
     fillColor: (field) => typeof field === 'string',
-    border: (field) => record(field) && optionalFields(field, {
+    border: (field) => strictOptionalFields(field, {
       preset: oneOf(['all', 'inner', 'horizontal', 'vertical', 'outer', 'left', 'top', 'right', 'bottom', 'none']),
       style: oneOf(['solid', 'dashed', 'dotted', 'double']),
       color: (color) => typeof color === 'string',
@@ -145,7 +151,7 @@ function style(value: unknown): boolean {
     verticalAlignment: oneOf(['top', 'middle', 'bottom']),
     textWrapping: oneOf(['overflow', 'wrap', 'clip']),
     clear: (field) => Array.isArray(field) && Array.from(field).every(oneOf([
-      'bold', 'italic', 'strikethrough', 'fontFamily', 'fontSize', 'textColor', 'fillColor',
+      'bold', 'italic', 'underline', 'strikethrough', 'fontFamily', 'fontSize', 'textColor', 'fillColor',
       'borders', 'horizontalAlignment', 'verticalAlignment', 'textWrapping',
     ])),
   });
@@ -200,6 +206,14 @@ function editRequest(value: unknown): boolean {
       case 'setFormulas': return matrix(step.formulas);
       case 'setNumberFormat': return numberFormat(step.format);
       case 'patchStyle': return style(step.patch);
+      case 'setColumnWidth': return step.width === null || typeof step.width === 'number';
+      case 'setRowHeight': return step.height === null || typeof step.height === 'number';
+      case 'setColumnsHidden':
+      case 'setRowsHidden': return typeof step.hidden === 'boolean';
+      case 'setFreezePanes': return typeof step.rows === 'number' && typeof step.columns === 'number';
+      case 'mergeCells': return step.across === undefined || typeof step.across === 'boolean';
+      case 'unmergeCells': return true;
+      case 'setAutoFilter': return typeof step.enabled === 'boolean';
       case 'replaceText': return typeof step.query === 'string' && step.query.length > 0 &&
         typeof step.replacement === 'string' &&
         optionalFields(step, {

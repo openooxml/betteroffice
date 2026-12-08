@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import JSZip from 'jszip';
 import { createFontProvider, resolveGlyphFallbackFace, resolveScriptFallbackFace } from '@betteroffice/fonts';
 import type {
   PresentationHandle,
+  PptxFontFace,
   ShapePrimitive,
   SlidePrimitive,
   StorySnapshot,
@@ -12,6 +14,13 @@ import type {
 } from '../index';
 import { initWasm, openPresentation, paintSlide, StaleProposalError } from '../index';
 import { PptxDocument, PptxRenderer } from './engine';
+import {
+  openPresentationPeerDeck,
+  openPresentationReplayBaseline,
+  PresentationPeerError,
+  presentationPeerHydration,
+  registerPresentationPeerFonts,
+} from './loader';
 
 const root = resolve(import.meta.dir, '../../../..');
 let handle: PresentationHandle;
@@ -601,15 +610,8 @@ describe('PPTX wasm boundary', () => {
   });
 
   test('save with fonts fits edited autofit text in a renderer of its own', async () => {
-    const zip = new JSZip();
-    const ns = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
-    const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-    zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>');
-    zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`);
-    zip.file('ppt/presentation.xml', `<p:presentation ${ns}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`);
-    zip.file('ppt/_rels/presentation.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/slide" Target="slides/slide1.xml"/></Relationships>`);
-    zip.file('ppt/slides/slide1.xml', `<p:sld ${ns}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="100000" y="100000"/><a:ext cx="2476500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="2400"><a:latin typeface="Liberation Sans"/></a:rPr><a:t>Start</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
-    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    const shapeXml = '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="100000" y="100000"/><a:ext cx="2476500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="2400"><a:latin typeface="Liberation Sans"/></a:rPr><a:t>Start</a:t></a:r></a:p></p:txBody></p:sp>';
+    const bytes = await singleSlideFixture(shapeXml);
     const slide = async (saved: Uint8Array) => (await JSZip.loadAsync(saved)).file('ppt/slides/slide1.xml')!.async('string');
     const edit = (target: PresentationHandle) => {
       const story = firstStory(target.snapshot().slides[0].shapes);
@@ -630,6 +632,87 @@ describe('PPTX wasm boundary', () => {
     } finally {
       bare.dispose();
       loaded.dispose();
+    }
+  });
+
+  test('added text box autofit and textInsets fit on save with fonts', async () => {
+    const fonts = [{ family: 'Liberation Sans', bytes: fontBytes }];
+    const source = openPresentation(fixture, { clientId: 9303 });
+    try {
+      const slide = source.insertSlide(source.snapshot().slides.length);
+      const hero = source.addTextBox(slide.slideId, {
+        name: 'Autofit Hero',
+        rect: { x: 100_000, y: 100_000, width: 3_800_000, height: 96 * 9_525 },
+        text: '62%',
+        style: { fontFamily: 'Liberation Sans', fontSizePt: 88, bold: true },
+        autofit: 'normal',
+        textInsets: { left: 0, top: 0, right: 0, bottom: 0 },
+      });
+      const fixed = source.addTextBox(slide.slideId, {
+        name: 'Fixed Label',
+        rect: { x: 100_000, y: 1_200_000, width: 40 * 9_525, height: 32 * 9_525 },
+        text: '02',
+        style: { fontFamily: 'Liberation Sans', fontSizePt: 14 },
+        autofit: 'none',
+        textInsets: { left: 0, right: 0 },
+      });
+      const slides = source.snapshot().slides;
+      const shapes = slides[slides.length - 1]!.shapes;
+      expect(shapes.find((s) => s.id === hero.shapeId)?.autofit).toBe('normal');
+      expect(shapes.find((s) => s.id === hero.shapeId)?.textInsets).toEqual({
+        left: 0, top: 0, right: 0, bottom: 0,
+      });
+      expect(shapes.find((s) => s.id === fixed.shapeId)?.autofit).toBe('none');
+      expect(shapes.find((s) => s.id === fixed.shapeId)?.textInsets).toEqual({ left: 0, right: 0 });
+
+      const lastSlideXml = async (bytes: Uint8Array) => {
+        const zip = await JSZip.loadAsync(bytes);
+        const slideFiles = Object.keys(zip.files)
+          .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+          .sort((a, b) => Number(a.match(/\d+/)![0]) - Number(b.match(/\d+/)![0]));
+        return zip.file(slideFiles[slideFiles.length - 1]!)!.async('string');
+      };
+
+      const plain = await lastSlideXml(source.save());
+      expect(plain).toContain('<a:bodyPr bIns="0" lIns="0" rIns="0" tIns="0"><a:normAutofit/></a:bodyPr>');
+      expect(plain).toContain('<a:bodyPr lIns="0" rIns="0"><a:noAutofit/></a:bodyPr>');
+
+      const fitted = await lastSlideXml(source.save({ fonts }));
+      const scaleMatch = fitted.match(/<a:normAutofit fontScale="(\d+)"/);
+      expect(scaleMatch).not.toBeNull();
+      expect(Number(scaleMatch![1])).toBeLessThan(100_000);
+      expect(fitted).toContain('<a:bodyPr lIns="0" rIns="0"><a:noAutofit/></a:bodyPr>');
+    } finally {
+      source.dispose();
+    }
+  });
+
+  test('added text box autofit and textInsets survive reopening', async () => {
+    const source = openPresentation(await singleSlideFixture(''));
+    try {
+      const slideId = source.snapshot().slides[0]!.id;
+      const boxes = [
+        { name: 'Normal autofit', autofit: 'normal', textInsets: { left: 0, top: 9_525, right: 19_050, bottom: 28_575 } },
+        { name: 'Explicit no autofit', autofit: 'none', textInsets: { left: 38_100 } },
+      ] as const;
+      for (const box of boxes) {
+        source.addTextBox(slideId, {
+          ...box,
+          rect: { x: 100_000, y: 200_000, width: 3_000_000, height: 500_000 },
+          text: 'Saved text',
+          style: {},
+        });
+      }
+
+      const reopened = openPresentation(source.save());
+      try {
+        const shapes = reopened.snapshot().slides[0]!.shapes;
+        expect(shapes.map(({ name, autofit, textInsets }) => ({ name, autofit, textInsets }))).toEqual([...boxes]);
+      } finally {
+        reopened.dispose();
+      }
+    } finally {
+      source.dispose();
     }
   });
 
@@ -749,6 +832,18 @@ describe('PPTX wasm boundary', () => {
     reopened.dispose();
   });
 });
+
+function singleSlideFixture(shapeXml: string): Promise<Uint8Array> {
+  const zip = new JSZip();
+  const ns = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>');
+  zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`);
+  zip.file('ppt/presentation.xml', `<p:presentation ${ns}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`);
+  zip.file('ppt/_rels/presentation.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/slide" Target="slides/slide1.xml"/></Relationships>`);
+  zip.file('ppt/slides/slide1.xml', `<p:sld ${ns}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${shapeXml}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
+  return zip.generateAsync({ type: 'uint8array' });
+}
 
 function shapeSnapshot(shapeId: string) {
   return shapeSnapshotFrom(handle, shapeId);
@@ -1025,6 +1120,93 @@ test('zero registered fonts render every slide with text and shapes', () => {
       line.runs.some((run) => run.text.length > 0 && run.width > 0 && run.glyphs.some((glyph) => glyph.advance > 0))
     ))).toBe(true);
   } finally { source.dispose(); }
+});
+
+const missingFontFace = { family: 'Liberation Sans' } as PptxFontFace;
+const missingFontBytes = 'font face "Liberation Sans" has no `bytes`: pass a Uint8Array of the decoded font file';
+
+test('a font face without bytes is refused by name, not inside the wasm binding', () => {
+  for (const register of [
+    () => openPresentation(fixture, { fonts: [missingFontFace] }).dispose(),
+    () => openPresentation(fixture, { fallbackFonts: [missingFontFace] }).dispose(),
+    () => handle.registerFont(missingFontFace),
+  ]) {
+    expect(register).toThrow(TypeError);
+    expect(register).toThrow(missingFontBytes);
+  }
+});
+
+test('a font face carrying a non-byte payload is named instead of reaching the wasm binding', () => {
+  const face = { family: 'Liberation Sans', bytes: { length: 4 } } as unknown as PptxFontFace;
+  const open = () => openPresentation(fixture, { fonts: [face] }).dispose();
+  expect(open).toThrow(TypeError);
+  expect(open).toThrow(missingFontBytes);
+});
+
+test('registerFallbackFont names a face with missing bytes', () => {
+  const register = () => handle.registerFallbackFont(missingFontFace);
+  expect(register).toThrow(TypeError);
+  expect(register).toThrow(missingFontBytes);
+});
+
+test('save names a face with missing bytes', () => {
+  const save = () => handle.save({ fonts: [missingFontFace] });
+  expect(save).toThrow(TypeError);
+  expect(save).toThrow(missingFontBytes);
+});
+
+test('peer open reports the family of a face with missing bytes', async () => {
+  const baseline = openPresentationReplayBaseline(fixture, { clientId: 5801 });
+  try {
+    await registerPresentationPeerFonts(baseline);
+    const identity = presentationPeerHydration(baseline);
+    const open = () => openPresentationPeerDeck(fixture, identity, { fonts: [missingFontFace] }).dispose();
+    expect(open).toThrow(PresentationPeerError);
+    expect(open).toThrow('Liberation Sans');
+  } finally { baseline.dispose(); }
+});
+
+test('openPresentation accepts a font view from another realm', () => {
+  const bytes: Uint8Array = runInNewContext('new Uint8Array(buffer, offset, length)', {
+    buffer: fontBytes.buffer,
+    offset: fontBytes.byteOffset,
+    length: fontBytes.byteLength,
+  });
+  expect(bytes instanceof Uint8Array).toBe(false);
+  openPresentation(fixture, { fonts: [{ family: 'Liberation Sans', bytes }] }).dispose();
+});
+
+test('openPresentation accepts an Int8Array font view', () => {
+  const padded = new Uint8Array(fontBytes.byteLength + 2);
+  padded.set(fontBytes, 1);
+  const bytes = new Int8Array(padded.buffer, 1, fontBytes.byteLength) as unknown as Uint8Array;
+  openPresentation(fixture, { fonts: [{ family: 'Liberation Sans', bytes }] }).dispose();
+});
+
+test('openPresentation reads a font face bytes getter once', () => {
+  let reads = 0;
+  const face = {
+    family: 'Liberation Sans',
+    get bytes() {
+      reads += 1;
+      return fontBytes;
+    },
+  };
+  openPresentation(fixture, { fonts: [face] }).dispose();
+  expect(reads).toBe(1);
+});
+
+test('an object posing as a buffer by its tag is named, not read as bytes', () => {
+  const bytes = { [Symbol.toStringTag]: 'ArrayBuffer', length: 4 };
+  const open = () => openPresentation(fixture, { fonts: [{ family: 'Liberation Sans', bytes } as unknown as PptxFontFace] }).dispose();
+  expect(open).toThrow(TypeError);
+  expect(open).toThrow(missingFontBytes);
+});
+
+test('openPresentation accepts a font buffer whose tag was changed', () => {
+  const buffer = new Uint8Array(fontBytes).buffer;
+  Object.defineProperty(buffer, Symbol.toStringTag, { value: 'TaggedBuffer' });
+  openPresentation(fixture, { fonts: [{ family: 'Liberation Sans', bytes: buffer as unknown as Uint8Array }] }).dispose();
 });
 
 test('Selawik mixed scripts draw through coverage and CJK fallbacks without missing glyphs', async () => {
@@ -1376,5 +1558,104 @@ test.each(['front', 'back', 'forward', 'backward'] as const)('reorderShape %s pr
     source.bringShapeToFront(slide.id, slide.shapes[0]!.id);
     expect(source.listProposals()[0]!.staleTargets).toEqual([shape.id]);
     expect(() => source.acceptProposal(stale.id)).toThrow(StaleProposalError);
+  } finally { source.dispose(); }
+});
+
+test('adds native lines and dashed/arrowed strokes with zero-axis resize, proposals, and round-trip parity', async () => {
+  const source = openPresentation(fixture, {
+    clientId: 9410,
+    fonts: [{ family: 'Liberation Sans', bytes: fontBytes }],
+  });
+  try {
+    const before = source.snapshot();
+    const slideId = before.slides[0]!.id;
+
+    const line = source.addLine(slideId, {
+      name: 'Connector',
+      from: { x: 4_000_000, y: 1_500_000 },
+      to: { x: 1_000_000, y: 1_500_000 },
+      stroke: {
+        color: '#2563EB',
+        widthPt: 2,
+        dash: 'dashDot',
+        headEnd: { type: 'oval', width: 'sm', length: 'sm' },
+        tailEnd: { type: 'triangle', width: 'med', length: 'lg' },
+      },
+    });
+    const lineSnap = shapeSnapshotFrom(source, line.shapeId);
+    expect([lineSnap.x, lineSnap.y, lineSnap.width, lineSnap.height, lineSnap.flipH, lineSnap.flipV])
+      .toEqual([1_000_000, 1_500_000, 3_000_000, 0, true, false]);
+    expect(lineSnap.outline?.style).toBe('dashDot');
+    expect(lineSnap.outline?.headEnd?.type).toBe('oval');
+    expect(lineSnap.outline?.tailEnd?.type).toBe('triangle');
+
+    // Zero-axis connector resize keeps zero height instead of rejecting it.
+    source.resizeShape(slideId, line.shapeId, 3_500_000, 0);
+    expect(shapeSnapshotFrom(source, line.shapeId)).toMatchObject({ width: 3_500_000, height: 0 });
+    source.setShapeRect(slideId, line.shapeId, { x: 1_000_000, y: 1_500_000, width: 3_000_000, height: 0 });
+    expect(shapeSnapshotFrom(source, line.shapeId)).toMatchObject({ width: 3_000_000, height: 0 });
+
+    const box = source.addShape(slideId, {
+      name: 'Styled Box',
+      geometry: 'roundRect',
+      rect: { x: 500_000, y: 500_000, width: 2_200_000, height: 900_000 },
+      fill: '#EEF2FF',
+    });
+    source.setShapeStroke(slideId, box.shapeId, {
+      color: '#4F46E5',
+      widthPt: 1.5,
+      dash: 'lgDash',
+      tailEnd: { type: 'diamond', width: 'med', length: 'med' },
+    });
+    const boxSnap = shapeSnapshotFrom(source, box.shapeId);
+    expect(boxSnap.outline?.style).toBe('lgDash');
+    expect(boxSnap.outline?.tailEnd?.type).toBe('diamond');
+
+    const frame = source.layoutSlide(0);
+    const renderedLine = frame.primitives.find(
+      (primitive): primitive is ShapePrimitive => primitive.kind === 'shape' && primitive.shapeId === line.shapeId
+    );
+    expect(renderedLine?.stroke?.dashed).toBe(true);
+    expect(renderedLine?.stroke?.dashStyle).toBe('dashDot');
+    expect(renderedLine?.stroke?.headEnd?.kind).toBe('oval');
+    expect(renderedLine?.stroke?.tailEnd?.kind).toBe('triangle');
+
+    const proposal = source.propose('diagram-agent', 'Add flow edge', [
+      {
+        type: 'addLine',
+        ref: 'edge',
+        slideId,
+        draft: {
+          name: 'Proposed Edge',
+          from: { x: 1_000_000, y: 2_000_000 },
+          to: { x: 3_000_000, y: 3_000_000 },
+          geometry: 'bentConnector3',
+          stroke: { color: '#059669', widthPt: 1.5, dash: 'dot', tailEnd: { type: 'stealth' } },
+        },
+      },
+    ]);
+    const accepted = source.acceptProposal(proposal.id);
+    expect(accepted.applied).toBe(true);
+
+    const saved = source.save();
+    const slideXml = await (await JSZip.loadAsync(saved)).file('ppt/slides/slide1.xml')!.async('string');
+    expect(slideXml).toContain('<p:cxnSp>');
+
+    const reopened = openPresentation(saved, { clientId: 9411 });
+    try {
+      const reopenedSlide = reopened.snapshot().slides[0]!;
+      const savedLine = reopenedSlide.shapes.find((shape) => shape.name === 'Connector')!;
+      expect([savedLine.flipH, savedLine.flipV, savedLine.width, savedLine.height]).toEqual([true, false, 3_000_000, 0]);
+      expect(savedLine.outline?.style).toBe('dashDot');
+      expect(savedLine.outline?.headEnd?.type).toBe('oval');
+      expect(savedLine.outline?.tailEnd?.type).toBe('triangle');
+      const savedBox = reopenedSlide.shapes.find((shape) => shape.name === 'Styled Box')!;
+      expect(savedBox.outline?.style).toBe('lgDash');
+      expect(savedBox.outline?.tailEnd?.type).toBe('diamond');
+      const savedEdge = reopenedSlide.shapes.find((shape) => shape.name === 'Proposed Edge')!;
+      expect(savedEdge.geometry).toBe('bentConnector3');
+      expect(savedEdge.outline?.style).toBe('dot');
+      expect(savedEdge.outline?.tailEnd?.type).toBe('stealth');
+    } finally { reopened.dispose(); }
   } finally { source.dispose(); }
 });

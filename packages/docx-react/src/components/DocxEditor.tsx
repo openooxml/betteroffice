@@ -39,7 +39,7 @@ import type {
   YrsSession,
   YrsStoryRange,
 } from '@betteroffice/docx/yrs';
-import type { BundledFontProvider } from '@betteroffice/docx/layout';
+import type { BundledFontProvider, FontScript } from '@betteroffice/docx/layout';
 import {
   createYrsSidebarProjection,
   extractTrackedChangesFromYrs,
@@ -132,6 +132,7 @@ import {
 import { useFloatingCommentBtn } from './DocxEditor/hooks/useFloatingCommentBtn';
 import { useActiveEditor } from './DocxEditor/hooks/useActiveEditor';
 import { useScrollPageInfo } from './DocxEditor/hooks/useScrollPageInfo';
+import { useInitialPageFit } from './DocxEditor/hooks/useInitialPageFit';
 import { DocxEditorOverlays } from './DocxEditor/DocxEditorOverlays';
 import { DocxEditorDialogs } from './DocxEditor/DocxEditorDialogs';
 import { DocxEditorToolbar } from './DocxEditor/DocxEditorToolbar';
@@ -156,7 +157,7 @@ import { OUTLINE_BUTTON_RESERVED_SPACE, OUTLINE_RESERVED_SPACE } from './Documen
 import { RULER_WIDTH } from './ui/VerticalRuler';
 import { minLayoutWidth } from './DocxEditor/minLayoutWidth';
 import { useCommentSidebarItems, type CommentCallbacks } from '../hooks/useCommentSidebarItems';
-import { decideReviewChange, TrackedChangesContext, useReviewPeers, type TrackedChangesOptions } from './sidebar/trackedChanges';
+import { reviewRevisionIds, TrackedChangesContext, useReviewPeers, type TrackedChangesOptions } from './sidebar/trackedChanges';
 import { TrackedChangesReview } from './sidebar/TrackedChangesReview';
 import { useCanvasReviewGeometry } from './sidebar/canvasReviewGeometry';
 import type { ReactSidebarItem } from '../plugin-api/types';
@@ -196,6 +197,8 @@ import type { RenderedDomContext } from '../plugin-api/types';
 
 export type { DocxParagraphMatch } from '@betteroffice/docx/yrs';
 import type { DocxParagraphMatch } from '@betteroffice/docx/yrs';
+export type { DocxRevision } from './DocxEditor/revisionGroups';
+import type { DocxRevision } from './DocxEditor/revisionGroups';
 
 /** What a save reports beside its bytes. */
 export interface DocxEditorSaveInfo {
@@ -320,18 +323,24 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
   showRuler?: boolean;
   /** Unit for ruler display (default: 'inch') */
   rulerUnit?: 'inch' | 'cm';
-  /** Initial zoom level, clamped to 0.1 (10%) through 5 (500%) (default: 1.0) */
+  /** Initial zoom, clamped to 0.1–5. Defaults to 100% or fits wide pages to the container. */
   initialZoom?: number;
   /** Whether to show hidden (vanished) text in the layout (default: false) */
   showHiddenText?: boolean;
   /**
    * Whether to show dashed, view-only guides at table cell edges without a border (default: false).
    * The `tableGridlines` command toggles them; they are never saved, printed or exported.
-   * Worker-only editor only.
    */
   showTableGridlines?: boolean;
   /** Whether the editor is read-only. When true, hides toolbar and rulers */
   readOnly?: boolean;
+  /**
+   * Whether to show the paste options control after a paste that carried
+   * formatting, letting the user re-apply that paste with merged or
+   * text-only formatting as part of the same undo step (default: true).
+   * Set false to never show it; the Ctrl shortcut that opens it is off too.
+   */
+  pasteOptions?: boolean;
   /**
    * Experimental: paint a display-only preview of a document's first pages
    * before the whole document is opened, then hand them over to it. The editor
@@ -339,6 +348,14 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    * with collaboration. Default false.
    */
   previewFirstPage?: boolean;
+  /**
+   * Scripts whose bundled fallback face loads whole in the background once the document is open, so text typed in
+   * them later draws without waiting for its outlines, e.g. `['cjk-kr']`. The face is registered even when the
+   * document has no such text yet, so opening it also waits for the face's first slices (about 440 KB for Korean);
+   * layout is unchanged. Only sliced faces load this way (the CJK faces of `@betteroffice/fonts-cjk`), at the cost
+   * of their whole download (about 3.6 MB for Korean); other scripts are skipped. Worker-only editor only.
+   */
+  preloadFontScripts?: readonly FontScript[];
   /**
    * Accessible page DOM in the worker-only editor. `'full'` (default) places each line where
    * it is painted; `'text'` keeps only readable text, links and tables, which costs less but
@@ -492,6 +509,12 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    */
   onFirstPagePainted?: () => void;
   /**
+   * onReady is called once per document after its first page has painted, on a later turn, with
+   * the api the ref exposes, and never after the editor has unmounted or the file has changed.
+   * A `previewFirstPage` preview does not count as that paint.
+   */
+  onReady?: (api: DocxEditorRef) => void;
+  /**
    * Unmanaged overlay content, drawn under managed plugin overlays.
    * @deprecated Contribute an `overlay` through `plugins` instead.
    */
@@ -531,13 +554,13 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
 }
 
 export interface DocxAsyncEditorProps extends Omit<DocxEditorBaseProps, 'onChange'> {
-  /** @deprecated Removed in 0.6.0. Omit for the async editor. */
+  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
   [LEGACY_SYNC_API_PROP]?: false;
   onChange?: undefined;
 }
 
 export interface DocxLegacyEditorProps extends DocxEditorBaseProps {
-  /** @deprecated Enables the sync hybrid runtime, removed in 0.6.0. */
+  /** @deprecated Enables the sync hybrid runtime, removed in 0.7.0. */
   [LEGACY_SYNC_API_PROP]: true;
 }
 
@@ -569,6 +592,11 @@ export interface DocxEditorRef {
    * edit targets and `expectVersion` from this result.
    */
   readParagraphs: (request: DocxReadParagraphsRequest) => Promise<DocxReadParagraphsResult>;
+  /**
+   * Flushes pending input, then reads the pending tracked changes, one entry per revision id.
+   * Revisions owned by host proposals are left out.
+   */
+  readRevisions: () => Promise<{ revisions: DocxRevision[] }>;
   /** Reads paragraph identities from the current document. */
   getParagraphIdentities: () => Promise<DocxParagraphIdentitySnapshot>;
   /** Resolves paragraph anchors in input order at the current version. */
@@ -784,7 +812,7 @@ export interface DocxEditorRef {
   /** Selects and reveals a comment's anchored range, returning false when it no longer exists. */
   scrollToComment: (commentId: number) => Promise<boolean>;
   /** Selects and reveals a revision's range, returning false when it no longer exists. */
-  scrollToChange: (revisionId: number) => Promise<boolean>;
+  scrollToChange: (revisionId: string | number) => Promise<boolean>;
   /** Inserts an anchored comment after pending input commits. Returns null in viewer sessions. */
   insertComment: (options: DocxCommentInsertion) => Promise<number | null>;
   /** Adds a reply to an existing comment. Returns null in viewer sessions. */
@@ -963,8 +991,9 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     marginGuideColor: _marginGuideColor,
     showRuler = false,
     rulerUnit = 'inch',
-    initialZoom = 1.0,
+    initialZoom,
     showHiddenText = false,
+    showTableGridlines,
     readOnly: readOnlyProp = false,
     previewFirstPage = false,
     allowHostProposals = false,
@@ -1000,6 +1029,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     onCommentsSidebarOpenChange,
     onRenderedDomContextReady,
     onFirstPagePainted,
+    onReady,
     pluginOverlays,
     pluginSidebarItems,
     pluginRenderedDomContext,
@@ -1037,7 +1067,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   const [state, setState] = useState<EditorState>({
     isLoading: !!documentBuffer,
     parseError: null,
-    zoom: clampZoom(initialZoom),
+    zoom: clampZoom(initialZoom ?? 1),
     paragraphIndentLeft: 0,
     paragraphIndentRight: 0,
     paragraphFirstLineIndent: 0,
@@ -1296,16 +1326,27 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     replacedListsRef.current.add(canvasRenderer.displayList);
   }
   const firstPagePendingRef = useRef(true);
+  const readyPendingRef = useRef(true);
+  const [readyRequest, setReadyRequest] = useState<{ generation: number; session: YrsSession } | null>(null);
   const firstPageGenerationRef = useRef(0);
   const onFirstPagePaintedRef = useRef(onFirstPagePainted);
+  const onReadyRef = useRef(onReady);
+  const publicRef = useRef<DocxEditorRef>(null);
+  const setPublicRef = useCallback((api: DocxEditorRef | null) => {
+    publicRef.current = api;
+    if (typeof ref === 'function') return ref(api);
+    if (ref) ref.current = api;
+  }, [ref]);
   useLayoutEffect(() => {
     shownListRef.current = canvasRenderer.displayList;
     onFirstPagePaintedRef.current = onFirstPagePainted;
+    onReadyRef.current = onReady;
   });
   const resetForNewDocument = useCallback(() => {
     beginPluginLoadRef.current();
     if (shownListRef.current) replacedListsRef.current.add(shownListRef.current);
     firstPagePendingRef.current = true;
+    readyPendingRef.current = true;
     firstPageGenerationRef.current += 1;
     resetEditorState();
     setViewerCommentRanges(new Map());
@@ -1453,31 +1494,49 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     []
   );
   useEffect(() => {
+    if (opening || !readyRequest) return;
+    const { generation, session } = readyRequest;
+    const timer = setTimeout(() => {
+      setReadyRequest((current) => (current === readyRequest ? null : current));
+      if (generation !== firstPageGenerationRef.current || session !== coreSessionRef.current ||
+        !publicRef.current) return;
+      try {
+        onReadyRef.current?.(publicRef.current);
+      } catch (error) {
+        console.error('[DocxEditor] onReady threw', error);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [opening, readyRequest]);
+  useEffect(() => {
     const offPresented = onPresented((displayList, options) => {
       const shown = shownRef.current;
       if (displayList !== shown.displayList) return;
       if (shown.engine) notifyFramePresented(shown.engine);
-      if (
-        firstPagePendingRef.current &&
-        !awaitingDocument() &&
-        !replacedListsRef.current.has(displayList) &&
-        shown.displayList?.pages.some((page) => page.unbuilt !== true)
-      ) {
-        firstPagePendingRef.current = false;
-        // The callback of the document whose pages presented, not of one committed since.
-        const callback = onFirstPagePaintedRef.current;
-        const generation = firstPageGenerationRef.current;
-        const fire = () => {
-          if (generation !== firstPageGenerationRef.current) return;
-          try {
-            callback?.();
-          } catch (error) {
-            console.error('[DocxEditor] onFirstPagePainted threw', error);
-          }
-        };
-        if (options?.worker) requestAnimationFrame(() => requestAnimationFrame(fire));
-        else fire();
-      }
+      if ((!firstPagePendingRef.current && !readyPendingRef.current) || awaitingDocument() ||
+        replacedListsRef.current.has(displayList) ||
+        !shown.displayList?.pages.some((page) => page.unbuilt !== true)) return;
+
+      const callback = firstPagePendingRef.current ? onFirstPagePaintedRef.current : undefined;
+      firstPagePendingRef.current = false;
+      const session = shown.engine as YrsSession | null;
+      const readySession = readyPendingRef.current && session && session === coreSessionRef.current &&
+        session.isDisplayOnly?.() !== true ? session : null;
+      if (readySession) readyPendingRef.current = false;
+      const generation = firstPageGenerationRef.current;
+      const fire = () => {
+        if (generation !== firstPageGenerationRef.current) return;
+        try {
+          callback?.();
+        } catch (error) {
+          console.error('[DocxEditor] onFirstPagePainted threw', error);
+        }
+        if (readySession && onReadyRef.current && generation === firstPageGenerationRef.current) {
+          setReadyRequest({ generation, session: readySession });
+        }
+      };
+      if (options?.worker) requestAnimationFrame(() => requestAnimationFrame(fire));
+      else fire();
     });
     // Pages of the opening session that fail to paint fail the load, as its render errors do.
     const offFailed = onReplayFailed((displayList, error) => {
@@ -1593,7 +1652,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     openPageSetup: () => handleOpenPageSetup(),
     openWatermark: () => handleOpenWatermark(),
     refreshTrackedChanges: (session) => refreshTrackedChanges(session),
-  });
+  }, showTableGridlines);
   const commandController = commands.controller;
   const runBridgeCommand = useCallback(
     (command: Parameters<PagedEditorCommandBridge['command']>[0]) =>
@@ -2154,7 +2213,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   useDocxEditorRefApi({
     experimentalWorkerOpen: workerOpen,
     viewerSession,
-    ref,
+    ref: setPublicRef,
     document: history.state,
     documentFromYrs: yrsCore.documentFromYrs,
     historyStateRef,
@@ -2484,8 +2543,13 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     ? Math.round(Math.max(...sectionPageWidths) / 15)
     : DEFAULT_PAGE_WIDTH;
 
+  const fitted = useInitialPageFit(scrollContainerRef, initialZoom,
+    docBody ? maxPageWidthPx : 0, { showOutlineButton, reserveRuler: showRuler && (showOutlineButton || !readOnlyProp) },
+    state.zoom, handleZoomChange);
+  const pageFitInsets = showOutline ? undefined : fitted;
   const layoutMinWidth = minLayoutWidth({
-    outlineLeftAllowance,
+    outlineLeftAllowance: pageFitInsets?.left ?? outlineLeftAllowance,
+    outlineRightAllowance: pageFitInsets?.right,
     maxPageWidthPx,
     zoom: state.zoom,
     sidebarOpen,
@@ -2723,6 +2787,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
         showOutlineButton={showOutlineButton}
         sidebarOpen={sidebarOpen}
         minLayoutWidth={layoutMinWidth}
+        pageFitInsets={pageFitInsets}
         editorScrollLeft={editorScrollLeft}
         expandedSidebarItem={expandedSidebarItem}
         trackedChanges={trackedChanges}
@@ -2789,6 +2854,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
             }}
             sidebarOpen={sidebarOpen}
             zoom={state.zoom}
+            fitToWidth={!!fitted}
             interactive={!readOnly && yrsCore.replicaReady}
             fontFamilies={fontAliases}
           >
@@ -2888,8 +2954,9 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
                     activeId={reviewItems.some((item) => item.id === expandedSidebarItem) ? expandedSidebarItem : null}
                     setActive={setExpandedSidebarItem} select={(item) => pagedEditorRef.current?.setSelection(item.anchorPos)}
                     readOnly={readOnly}
-                    acceptAll={() => reviewItems.forEach((item) => decideReviewChange(item.review!.change,
-                      stableCallbacks.onAcceptChangeById, stableCallbacks.onAcceptChange))}>
+                    acceptAll={() => void commands.acceptReviewChanges(
+                      reviewItems.flatMap((item) => reviewRevisionIds(item.review!.change))
+                    )}>
                     {node}
                   </TrackedChangesReview>
                 ),

@@ -59,10 +59,14 @@ function validProgressiveSpecs(specs: unknown, faces: readonly DocxFontFace[]): 
     const source = spec.source;
     if (!source || typeof source !== 'object' || !source.ref || typeof source.ref !== 'object') return false;
     const { ref, urls, timeoutMs } = source;
+    const implicitCdnFiles = 'implicitCdnFiles' in source ? source.implicitCdnFiles : undefined;
     return Number.isSafeInteger(ref.format) && text(ref.index) && hex(ref.indexSha256) &&
       !!urls && typeof urls === 'object' && !Array.isArray(urls) && Object.keys(urls).length <= 4096 &&
       validSliceUrls(urls) &&
-      (timeoutMs === undefined || (Number.isSafeInteger(timeoutMs) && timeoutMs > 0));
+      (implicitCdnFiles === undefined || (Array.isArray(implicitCdnFiles) && implicitCdnFiles.length <= 4096 &&
+        implicitCdnFiles.every((file) => typeof file === 'string' && Object.prototype.hasOwnProperty.call(urls, file)))) &&
+      (timeoutMs === undefined || (Number.isSafeInteger(timeoutMs) && timeoutMs > 0)) &&
+      (spec.fill === undefined || typeof spec.fill === 'boolean');
   });
 }
 
@@ -93,7 +97,7 @@ const FALLBACK_SCRIPT_TEXT = /[\u0590-\u06ff\u0750-\u077f\u0870-\u08ff\u1100-\u1
  * Commands that can bring back or reveal text, or change the fonts runs use, without naming
  * either. A remote merge can also integrate updates held back for a missing dependency.
  */
-const FONT_RESHAPING_COMMANDS = new Set(['pasteFragment', 'undo', 'redo', 'toggleMark', 'formatSelection', 'formatRange',
+const FONT_RESHAPING_COMMANDS = new Set(['pasteFragment', 'replacePasteFragment', 'undo', 'redo', 'toggleMark', 'formatSelection', 'formatRange',
   'clearFormatting', 'applyParagraphStyle', 'acceptRevision', 'rejectRevision', 'setProposalStates', 'applyRemoteUpdate',
   'applyRemoteUpdateChunks', 'collabPipe']);
 

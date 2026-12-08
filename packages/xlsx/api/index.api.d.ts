@@ -462,6 +462,27 @@ export interface TextWrap {
     maxLines?: number;
 }
 /**
+ * A span of a text command's text in a font of its own. `start` and `end`
+ * count UTF-16 code units, half-open; the runs of a command are sorted and do
+ * not overlap. A property left out takes the command's own, and text no run
+ * covers paints in the command's font.
+ */
+export interface TextRun {
+    start: number;
+    end: number;
+    fontFamily?: string;
+    /** Font size in points. */
+    fontSize?: number;
+    bold?: boolean;
+    italic?: boolean;
+    underline?: boolean;
+    underlineStyle?: 'single' | 'double' | 'singleAccounting' | 'doubleAccounting';
+    strike?: boolean;
+    /** resolved font color (`#rrggbb`). */
+    color?: string;
+    baseline?: 'superscript' | 'subscript';
+}
+/**
  * Paint a text run clipped to the cell box: `clip` is the cell rect and
  * `align` places the run within it. A run without `wrap` is one line.
  */
@@ -503,6 +524,8 @@ export interface TextCmd {
     rotationValign?: 'top' | 'center' | 'bottom';
     stacked?: boolean;
     wrap?: TextWrap;
+    /** Spans of `text` in fonts of their own; absent when the cell has no source runs, does not paint its stored text as it is, or its row has no room for the runs' layout. */
+    runs?: TextRun[];
 }
 export interface NumberFormatLayout {
     left: number;
@@ -629,6 +652,8 @@ export interface DisplayList {
     charts?: ChartRegion[];
     /** The cell budget omitted the bottom of this viewport. */
     truncated?: boolean;
+    /** Visible cells whose conditional formats this frame left undecided; until a later frame of the same view decides them, each paints its result from before the last direct edit of one cell or recalculation, or no conditional format. */
+    conditionalPending?: number;
 }
 
 // ---- edits.d.ts ----
@@ -731,6 +756,39 @@ export type XlsxEditOperation = {
     op: 'patchStyle';
     target: XlsxRangeTarget;
     patch: RangeStylePatch;
+} | {
+    op: 'setColumnWidth';
+    target: XlsxRangeTarget;
+    width: number | null;
+} | {
+    op: 'setRowHeight';
+    target: XlsxRangeTarget;
+    height: number | null;
+} | {
+    op: 'setColumnsHidden';
+    target: XlsxRangeTarget;
+    hidden: boolean;
+} | {
+    op: 'setRowsHidden';
+    target: XlsxRangeTarget;
+    hidden: boolean;
+} | {
+    /** Uses the target's sheet; the range does not position the pane. */
+    op: 'setFreezePanes';
+    target: XlsxRangeTarget;
+    rows: number;
+    columns: number;
+} | {
+    op: 'mergeCells';
+    target: XlsxRangeTarget;
+    across?: boolean;
+} | {
+    op: 'unmergeCells';
+    target: XlsxRangeTarget;
+} | {
+    op: 'setAutoFilter';
+    target: XlsxRangeTarget;
+    enabled: boolean;
 } | {
     /**
      * Literal replacement in each cell's entered text inside `target`, case-insensitive
@@ -1236,7 +1294,7 @@ export * from './workerSession';
 export { WorkbookPeerHydrationError } from './session/peerHydrationError';
 /** @experimental */
 export { WorkbookEditPeerFailedError } from './session/editPeer';
-export type { Rect, TextAlign, FillRectCmd, PatternFillCmd, PatternType, LineCmd, GeometryPathCommand, PathStroke, PathCmd, TextCmd, TextWrap, ImageCmd, ImageCrop, DrawCmd, DisplayList, GridMeta, HyperlinkRegion, ChartRegion, ChartA11yAttrs, } from './display-list/types';
+export type { Rect, TextAlign, FillRectCmd, PatternFillCmd, PatternType, LineCmd, GeometryPathCommand, PathStroke, PathCmd, TextCmd, TextWrap, TextRun, ImageCmd, ImageCrop, DrawCmd, DisplayList, GridMeta, HyperlinkRegion, ChartRegion, ChartA11yAttrs, } from './display-list/types';
 export type { TrackOffsets, ViewportState, VisibleRange, VisibleCells } from './viewport/index';
 export { trackCount, totalExtent, visibleRange, visibleCells, clampScroll, uniformOffsets, } from './viewport/index';
 export type { CellAddr, Selection, CellRange, Direction, SelectionLimits, SelectionData, SelectionHidden, SelectionMerges, MoveOpts, KeyInput, SelectionAction, } from './selection/index';
@@ -1933,6 +1991,8 @@ export interface WorkbookSheetSummary {
     id: string;
     index: number;
     name: string;
+    /** In a command session's edit state: the sheet is hidden or very hidden, and Excel shows no tab for it. */
+    hidden?: true;
 }
 /**
  * Workbook projection; version counts applied batches.
@@ -2000,6 +2060,8 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
     captureFormat(sheet: number, range: string): CapturedFormat;
     sheets(): WorkbookSheetSummary[];
     calculationStatus(): CalculationStatus;
+    /** The image part an `image` draw command names by `assetId`. */
+    mediaBytes(assetId: string): ArrayBuffer;
     renderPng(target: XlsxPngTarget, options?: WorkbookPngOptions): ArrayBuffer;
     /**
      * The fonts `renderPng` would paint for the same target. The editors use it to forward the faces they paint with; not public until every format has it.
@@ -2041,6 +2103,7 @@ export declare const WORKBOOK_SESSION_METHODS: {
     captureFormat: true;
     sheets: true;
     calculationStatus: true;
+    mediaBytes: true;
     renderPng: true;
     renderPngFonts: true;
     exportStructured: true;
@@ -2788,6 +2851,8 @@ export type CommandLane = 'input' | 'collab' | 'background';
 export type SubmitOptions<X> = {
     lane?: CommandLane;
     after?: CommandTicket;
+    /** Keep this command unsent until its dependency settles. */
+    waitForAfter?: boolean;
     expectVersion?: boolean;
     inputTime?: number;
     lastInputTime?: number;
@@ -3104,14 +3169,12 @@ export declare function copyDecodedFace(face: {
 
 // ---- shared/office-session/fontPreflight.d.ts ----
 export type PreflightWasmInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
-/** @experimental */
 export interface FontPreflightFace {
     family: string;
     bold: boolean;
     italic: boolean;
     scripts: string[];
 }
-/** @experimental */
 export interface FontPreflight {
     faces: FontPreflightFace[];
     /** False when some font rules could not be resolved. */
@@ -4053,7 +4116,7 @@ export type BorderStyle = 'solid' | 'dashed' | 'dotted' | 'double';
 export type HorizontalAlignment = 'left' | 'center' | 'right';
 export type VerticalAlignment = 'top' | 'middle' | 'bottom';
 export type TextWrapping = 'overflow' | 'wrap' | 'clip';
-export type StyleProperty = 'bold' | 'italic' | 'strikethrough' | 'fontFamily' | 'fontSize' | 'textColor' | 'fillColor' | 'borders' | 'horizontalAlignment' | 'verticalAlignment' | 'textWrapping';
+export type StyleProperty = 'bold' | 'italic' | 'underline' | 'strikethrough' | 'fontFamily' | 'fontSize' | 'textColor' | 'fillColor' | 'borders' | 'horizontalAlignment' | 'verticalAlignment' | 'textWrapping';
 export interface BorderPatch {
     preset?: BorderPreset;
     style?: BorderStyle;
@@ -4062,6 +4125,7 @@ export interface BorderPatch {
 export interface RangeStylePatch {
     bold?: boolean;
     italic?: boolean;
+    underline?: boolean;
     strikethrough?: boolean;
     fontFamily?: string;
     fontSize?: number;
@@ -4702,9 +4766,9 @@ export declare const preflightWasmState: {
     memory(): WebAssembly.Memory | undefined;
     preload(input?: PreflightWasmInput): Promise<void>;
 };
-/** @experimental Load the font preflight wasm on demand. Idempotent. */
+/** Load the font preflight wasm on demand. Idempotent. */
 export declare function preloadPreflightWasm(input?: PreflightWasmInput): Promise<void>;
-/** @experimental Font faces for the active sheet's A1:T50 region, without opening the engine. */
+/** Font faces for the active sheet's A1:T50 region, without opening the engine. */
 export declare function fontPreflight(bytes: Uint8Array): Promise<FontPreflight>;
 
 // ---- workerSession.d.ts ----

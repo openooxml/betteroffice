@@ -336,7 +336,7 @@ export type PptxEditStep = {
 } | {
     op: 'setSlideBackground';
     target: PptxSlideTarget;
-    /** A solid or gradient fill; `null` removes the slide's own background. */
+    /** A solid, gradient, or pattern fill. `null` removes the slide's own background. */
     background: ShapeFill | null;
     /** The effective background, as `snapshot()` reports it. */
     expect?: {
@@ -495,7 +495,7 @@ export { PptxExportError } from './structuredExport';
 export type { ExportCompletion, ExportDiagnostic, ExportSeverity, MarkdownAnchor, PptxAnchor, PptxAnchorScope, PptxExportComment, PptxExportDiagnostic, PptxExportDiagnosticCode, PptxExportFailure, PptxExportFailureCode, PptxExportList, PptxExportMark, PptxExportNotes, PptxExportObject, PptxExportObjectKind, PptxExportOptions, PptxExportParagraph, PptxExportRefusal, PptxExportResult, PptxExportRun, PptxExportShape, PptxExportShapeKind, PptxExportSlide, PptxExportStory, PptxExportTable, PptxExportTableCell, PptxMarkdownContent, PptxMarkdownOptions, PptxSourceProvenance, PptxStructuredContent, PptxTextSpan, } from './structuredExport';
 export type { InspectPresentationOptions, OpenPresentationOptions, SavePresentationOptions, PresentationHandle, UndoCaptureMode, WasmInitInput, } from './wasm/loader';
 export type { EditSuccess, OperationFailure, OperationRefusal, PptxEditFailure, PptxEditFailureCode, PptxEditHistory, PptxEditPreview, PptxEditReceipt, PptxEditRefusal, PptxEditRequest, PptxEditResult, PptxEditSource, PptxEditStep, PptxEditTarget, PptxFindMatch, PptxFindRequest, PptxFindResult, PptxFindScope, PptxParagraphText, PptxReadRequest, PptxReadResult, PptxShapeTarget, PptxSlideTarget, PptxStoryTarget, PptxStoryText, PptxTextField, PptxTextGuard, PptxTextRange, PptxTextTarget, PptxValidationResult, ValidationSuccess, } from './edits';
-export type { BlipEffect, CaretStop, ColorTransform, ColorValue, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, EditProfile, GeometryPathCommand, HistoryProfile, HistoryResult, HitTestResult, ImageEffect, ImageCrop, ImagePrimitive, InheritedGeometry, LayoutProfile, Paint, ParagraphAlignment, ParagraphSnapshot, PictureDraft, PlaceholderPrimitive, PositionedGlyph, PositionedTextLine, PositionedTextRun, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, PrimitiveTransform, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt, ShapeGradient, ShapeKind, ShapeLineEnd, ShapeOutline, ShapePrimitive, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, ShapeAltText, TextLanguage, TextLink, TextLinkTarget, TableGrid, TableGridCell, ChartData, ChartDataSeries, SlideDisplayList, SlidePrimitive, SlideReceipt, SlideSnapshot, SlideLayoutSnapshot, HeaderFooterSettings, SlideHeaderFooterText, SlideDateText, SlideHeaderFooter, StorySnapshot, Stroke, StrokeEnd, TextBoxPrimitive, TextReceipt, TextParagraphDraft, TextRunSnapshot, TextStyle, TextStylePatch, TextStyleSnapshot, TransformReceipt, TableReceipt, UpdateEvent, } from './types';
+export type { BlipEffect, CaretStop, ColorTransform, ColorValue, CommentFlavor, CommentReceipt, CommentSnapshot, ConnectorGeometry, DeckSnapshot, EditProfile, GeometryPathCommand, HistoryProfile, HistoryResult, HitTestResult, ImageEffect, ImageCrop, ImagePrimitive, InheritedGeometry, LayoutProfile, LineDraft, LineEndSize, LineEndType, Paint, ParagraphAlignment, ParagraphSnapshot, PatternFill, PictureDraft, PlaceholderPrimitive, PositionedGlyph, PositionedTextLine, PositionedTextRun, PresetLineDash, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, PrimitiveTransform, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt, ShapeGradient, ShapeKind, ShapeLineEnd, ShapeOutline, ShapePoint, ShapePrimitive, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, ShapeAltText, StrokeLineEnd, TextLanguage, TextLink, TextLinkTarget, TableGrid, TableGridCell, ChartData, ChartDataSeries, SlideDisplayList, SlidePrimitive, SlideReceipt, SlideSnapshot, SlideLayoutSnapshot, HeaderFooterSettings, SlideHeaderFooterText, SlideDateText, SlideHeaderFooter, StorySnapshot, Stroke, StrokeEnd, TextAutofitMode, TextBoxPrimitive, TextInsets, TextReceipt, TextParagraphDraft, TextRunSnapshot, TextStyle, TextStylePatch, TextStyleSnapshot, TransformReceipt, TableReceipt, UpdateEvent, } from './types';
 /** @internal */
 export { metafileImageBytes } from './render/image';
 /** @internal */
@@ -510,7 +510,7 @@ export { fontPreflight, preloadPreflightWasm } from './wasm/preflight';
 export type { FontPreflight, FontPreflightFace } from './wasm/preflight';
 
 // ---- proposals.d.ts ----
-import type { DeckSnapshot, ParagraphAlignment, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeFill, ShapeRect, ShapeSnapshot, ShapeStroke, SlideDisplayList, TextParagraphDraft, TextStyleSnapshot } from './types';
+import type { DeckSnapshot, LineDraft, ParagraphAlignment, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeFill, ShapeRect, ShapeSnapshot, ShapeStroke, SlideDisplayList, TextParagraphDraft, TextStyleSnapshot } from './types';
 export type ProposalEdit = {
     type: 'addTextBox';
     ref?: string;
@@ -521,6 +521,11 @@ export type ProposalEdit = {
     ref?: string;
     slideId: string;
     draft: PresetShapeDraft;
+} | {
+    type: 'addLine';
+    ref?: string;
+    slideId: string;
+    draft: LineDraft;
 } | {
     type: 'addPicture';
     ref?: string;
@@ -979,6 +984,12 @@ export interface PresentationSlideSummary {
     name: string | null;
     layoutPartPath: string | null;
 }
+export interface PresentationSlideLayoutSummary {
+    partPath: string;
+    name: string | null;
+    layoutType: string | null;
+    masterPartPath?: string | null;
+}
 /**
  * Presentation projection; version counts applied batches and size is in EMU.
  * @experimental
@@ -1134,6 +1145,7 @@ export declare const PRESENTATION_REPLAY_MUTATORS: {
     setSlideLayout: true;
     addTextBox: true;
     addShape: true;
+    addLine: true;
     addPicture: true;
     removeShape: true;
     moveShape: true;
@@ -1686,14 +1698,12 @@ export declare function copyDecodedFace(face: {
 
 // ---- shared/office-session/fontPreflight.d.ts ----
 export type PreflightWasmInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
-/** @experimental */
 export interface FontPreflightFace {
     family: string;
     bold: boolean;
     italic: boolean;
     scripts: string[];
 }
-/** @experimental */
 export interface FontPreflight {
     faces: FontPreflightFace[];
     /** False when some font rules could not be resolved. */
@@ -2414,11 +2424,17 @@ export interface ShapeGradient {
         color: ColorValue;
     }>;
 }
+export interface PatternFill {
+    preset: string;
+    fg: ColorValue;
+    bg: ColorValue;
+}
 /** An authored fill as the deck stores it. */
 export interface ShapeFill {
     type: string;
     color?: ColorValue;
     gradient?: ShapeGradient;
+    pattern?: PatternFill;
 }
 export interface ShapeLineEnd {
     type: string;
@@ -2478,6 +2494,8 @@ export interface ShapeSnapshot {
     /** Hides this shape and its descendants; omitted when false. */
     hidden?: boolean;
     textBox?: boolean;
+    autofit?: TextAutofitMode;
+    textInsets?: TextInsets;
     aspectRatioLocked?: boolean;
     geometry: string;
     adjustValues: Record<string, number>;
@@ -2615,11 +2633,41 @@ export interface TextReceipt {
     end: number;
     text: string;
 }
+export type TextAutofitMode = 'normal' | 'none';
+/** Text body margins (`a:bodyPr/@lIns`, `tIns`, `rIns`, `bIns`), in EMU. */
+export interface TextInsets {
+    left?: number;
+    top?: number;
+    right?: number;
+    bottom?: number;
+}
 export interface ShapeDraft {
     name: string;
     rect: ShapeRect;
     text: string;
     style: TextStyle;
+    autofit?: TextAutofitMode;
+    textInsets?: TextInsets;
+}
+export interface ShapePoint {
+    x: number;
+    y: number;
+}
+export type PresetLineDash = 'solid' | 'dot' | 'dash' | 'lgDash' | 'dashDot' | 'lgDashDot' | 'lgDashDotDot' | 'sysDash' | 'sysDot' | 'sysDashDot' | 'sysDashDotDot';
+export type LineEndType = 'none' | 'triangle' | 'stealth' | 'diamond' | 'oval' | 'arrow';
+export type LineEndSize = 'sm' | 'med' | 'lg';
+export interface StrokeLineEnd {
+    type: LineEndType;
+    width?: LineEndSize | null;
+    length?: LineEndSize | null;
+}
+export type ConnectorGeometry = 'line' | 'straightConnector1' | 'bentConnector2' | 'bentConnector3' | 'bentConnector4' | 'bentConnector5' | 'curvedConnector2' | 'curvedConnector3' | 'curvedConnector4' | 'curvedConnector5';
+export interface LineDraft {
+    name?: string;
+    from: ShapePoint;
+    to: ShapePoint;
+    geometry?: ConnectorGeometry;
+    stroke?: ShapeStroke;
 }
 export interface PresetShapeDraft {
     name: string;
@@ -2638,6 +2686,9 @@ export interface PictureDraft {
 export interface ShapeStroke {
     color?: string;
     widthPt?: number;
+    dash?: PresetLineDash;
+    headEnd?: StrokeLineEnd;
+    tailEnd?: StrokeLineEnd;
 }
 export interface ShapeFillReceipt {
     slideId: string;
@@ -2739,6 +2790,7 @@ export interface Stroke {
     color: string;
     width: number;
     dashed?: boolean;
+    dashStyle?: string;
     paint?: Paint;
     join?: 'round' | 'bevel' | 'miter';
     headEnd?: StrokeEnd;
@@ -2889,6 +2941,7 @@ export interface PositionedTextLine {
 export interface TextBoxPrimitive extends PrimitiveBase {
     kind: 'textBox';
     storyId?: string;
+    placeholderType?: string;
     anchor: 'top' | 'center' | 'bottom';
     paragraphs: Array<{
         align?: 'left' | 'center' | 'right' | 'justify';
@@ -3048,6 +3101,15 @@ export {};
 /* eslint-disable */
 export interface DecodedFontFace { font: Uint8Array; payload?: Uint8Array; }
 
+export interface ShapeRectPreviewRequest {
+    slideId: string;
+    shapeId: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
 
 export class PptxDocument {
     private constructor();
@@ -3055,6 +3117,7 @@ export class PptxDocument {
     [Symbol.dispose](): void;
     acceptProposalJson(args: string): string;
     addCommentJson(args: string): string;
+    addLineJson(args: string): string;
     addPictureJson(args: string): string;
     addShapeJson(args: string): string;
     addTextBoxJson(args: string): string;
@@ -3220,6 +3283,7 @@ export class PptxRenderer {
      */
     layoutSlideProfiledJson(document: PptxDocument, slide_index: number): string;
     constructor();
+    previewShapeRectJson(document: PptxDocument, request: ShapeRectPreviewRequest): string;
     registerFallbackFont(family: string, bold: boolean, italic: boolean, bytes: Uint8Array): number;
     registerFont(family: string, bold: boolean, italic: boolean, bytes: Uint8Array): number;
     /**
@@ -3293,6 +3357,7 @@ export interface InitOutput {
     readonly parsePptxJsonWithoutMedia: (a: number, b: number) => [number, number, number, number];
     readonly pptxdocument_acceptProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_addCommentJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_addLineJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_addPictureJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_addShapeJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_addTextBoxJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -3396,6 +3461,7 @@ export interface InitOutput {
     readonly pptxrenderer_layoutSlideJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxrenderer_layoutSlideProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxrenderer_new: () => number;
+    readonly pptxrenderer_previewShapeRectJson: (a: number, b: number, c: any) => [number, number, number, number];
     readonly pptxrenderer_registerFallbackFont: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
     readonly pptxrenderer_registerFont: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
     readonly pptxrenderer_requestedFontFacesJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
@@ -3440,7 +3506,7 @@ import type { PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxMark
 import type { Proposal, ProposalAcceptance, ProposalDiffSlide, ProposalEdit, ProposalPreview, ProposalStripEntry } from '../proposals';
 import type { PptxEditRequest, PptxEditResult, PptxFindRequest, PptxFindResult, PptxReadRequest, PptxReadResult, PptxTextField, PptxValidationResult } from '../edits';
 import type { CollaborationReplica, CollaborationUpdateOrigin } from '../collaboration/types';
-import type { CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, HistoryProfile, HistoryResult, HitTestResult, ParagraphAlignment, PictureDraft, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideDisplayList, SlideReceipt, StorySnapshot, TextReceipt, TextParagraphDraft, TextStyle, TextStylePatch, TransformReceipt, TableReceipt } from '../types';
+import type { CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, HistoryProfile, HistoryResult, HitTestResult, LineDraft, ParagraphAlignment, PictureDraft, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideDisplayList, SlideReceipt, StorySnapshot, TextReceipt, TextParagraphDraft, TextStyle, TextStylePatch, TransformReceipt, TableReceipt } from '../types';
 export type WasmInitInput = InitInput | Promise<InitInput>;
 export interface InspectPresentationOptions {
     includeMedia?: boolean;
@@ -3600,8 +3666,12 @@ export interface PresentationHandle extends CollaborationReplica {
     deleteTableColumn(slideId: string, shapeId: string, index: number): TableReceipt;
     /** Throws the refusal the matching table edit would throw, without changing the deck. */
     checkTableEdit(method: 'insertTableRow' | 'deleteTableRow' | 'insertTableColumn' | 'deleteTableColumn', slideId: string, shapeId: string, index: number, position?: 'before' | 'after', cells?: readonly string[], width?: 'split' | 'copy'): void;
-    insertSlide(index: number, layoutPartPath?: string): SlideReceipt;
-    insertSlideProfiled(index: number, layoutPartPath?: string): Profiled<SlideReceipt>;
+    insertSlide(index: number, layoutPartPath?: string, options?: {
+        instantiatePlaceholders?: boolean;
+    }): SlideReceipt;
+    insertSlideProfiled(index: number, layoutPartPath?: string, options?: {
+        instantiatePlaceholders?: boolean;
+    }): Profiled<SlideReceipt>;
     duplicateSlide(slideId: string, toIndex: number): SlideReceipt;
     deleteSlide(slideId: string): SlideReceipt;
     moveSlide(slideId: string, toIndex: number): SlideReceipt;
@@ -3611,6 +3681,7 @@ export interface PresentationHandle extends CollaborationReplica {
     addTextBox(slideId: string, draft: ShapeDraft): ShapeReceipt;
     addTextBoxProfiled(slideId: string, draft: ShapeDraft): Profiled<ShapeReceipt>;
     addShape(slideId: string, draft: PresetShapeDraft): ShapeReceipt;
+    addLine(slideId: string, draft: LineDraft): ShapeReceipt;
     addPicture(slideId: string, draft: PictureDraft): ShapeReceipt;
     setShapeFill(slideId: string, shapeId: string, color: string | null): ShapeFillReceipt;
     setShapeStroke(slideId: string, shapeId: string, stroke: ShapeStroke): ShapeStrokeReceipt;
@@ -3676,7 +3747,7 @@ export declare class PresentationPeerError extends Error {
     readonly code: string;
     constructor(code: string, message: string);
 }
-declare const replayMethods: readonly ["insertText", "deleteText", "formatText", "setStoryParagraphs", "insertParagraphBreak", "setParagraphAlignment", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "insertSlide", "duplicateSlide", "deleteSlide", "moveSlide", "setSlideNotes", "setSlideLayout", "addTextBox", "addShape", "addPicture", "removeShape", "moveShape", "resizeShape", "setShapeRect", "setShapeFill", "setShapeStroke", "setShapeAdjust", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "applyEdits", "addUndoBoundary", "undo", "redo"];
+declare const replayMethods: readonly ["insertText", "deleteText", "formatText", "setStoryParagraphs", "insertParagraphBreak", "setParagraphAlignment", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "insertSlide", "duplicateSlide", "deleteSlide", "moveSlide", "setSlideNotes", "setSlideLayout", "addTextBox", "addShape", "addLine", "addPicture", "removeShape", "moveShape", "resizeShape", "setShapeRect", "setShapeFill", "setShapeStroke", "setShapeAdjust", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "applyEdits", "addUndoBoundary", "undo", "redo"];
 /** @internal */
 export type PresentationReplayOp = {
     [K in typeof replayMethods[number]]: {
@@ -3733,6 +3804,12 @@ type PresentationMetadata = {
         name: string | null;
         layoutPartPath: string | null;
     }[];
+    layouts?: {
+        partPath: string;
+        name: string | null;
+        layoutType: string | null;
+        masterPartPath?: string | null;
+    }[];
     size: {
         width: number;
         height: number;
@@ -3748,11 +3825,15 @@ export declare function presentationDeleteTextJoiningParagraphs(handle: Presenta
 export declare function presentationMetadata(handle: PresentationHandle): PresentationMetadata;
 /** @experimental */
 export declare function presentationDisplayListJson(handle: PresentationHandle, slideIndex: number): string;
+/** @internal Renders one tentative shape rectangle without changing the presentation. */
+export declare function presentationShapeRectPreview(handle: PresentationHandle, slideId: string, shapeId: string, rect: ShapeRect): SlideDisplayList;
 export declare function isProposalsAvailable(): boolean;
 export declare function initWasm(input?: WasmInitInput): Promise<void>;
 export declare function isWasmAvailable(): boolean;
 export declare function wasmVersion(): string;
 export declare function inspectPresentation(bytes: Uint8Array, options?: InspectPresentationOptions): unknown;
+/** @internal */
+export declare function inspectPresentationLayouts(bytes: Uint8Array): ReturnType<PresentationHandle['layouts']>;
 /**
  * Exports PPTX bytes as structured content whose anchors address the returned snapshot. No
  * session, DOM or font is involved. Throws `PptxExportError` for refused options and an `Error`
@@ -3799,7 +3880,7 @@ export declare const preflightWasmState: {
     memory(): WebAssembly.Memory | undefined;
     preload(input?: PreflightWasmInput): Promise<void>;
 };
-/** @experimental Load the font preflight wasm on demand. Idempotent. */
+/** Load the font preflight wasm on demand. Idempotent. */
 export declare function preloadPreflightWasm(input?: PreflightWasmInput): Promise<void>;
-/** @experimental Font faces for a zero-based slide index. Defaults to the first slide. */
+/** Font faces for a zero-based slide index. Defaults to the first slide. */
 export declare function fontPreflight(bytes: Uint8Array, activeSlide?: number): Promise<FontPreflight>;

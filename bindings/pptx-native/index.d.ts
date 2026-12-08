@@ -83,6 +83,7 @@ export declare class PptxDocument {
   addTextBoxJson(args: string): string
   addTextBoxProfiledJson(args: string): string
   addShapeJson(args: string): string
+  addLineJson(args: string): string
   addPictureJson(args: string): string
   removeShapeJson(args: string): string
   bringShapeToFrontJson(args: string): string
@@ -133,6 +134,7 @@ export declare class PptxRenderer {
   layoutProposalSlideJson(document: PptxDocument, id: string, slideIndex: number): string
   layoutProposalDiffSlideByIdJson(document: PptxDocument, id: string, slideId: string): string
   layoutProposalDiffSlideJson(document: PptxDocument, id: string, slideIndex: number): string
+  previewShapeRectJson(document: PptxDocument, request: ShapeRectPreviewRequest): string
 }
 
 export declare function compileSlideJson(slideJson: string): string
@@ -168,3 +170,12 @@ export declare function parsePptxJsonWithoutMedia(data: Uint8Array): string
 export declare function rendererVersion(): string
 
 export declare function renderPptxMarkdownJson(content: string, options: string): string
+
+export interface ShapeRectPreviewRequest {
+  slideId: string
+  shapeId: string
+  x: number
+  y: number
+  width: number
+  height: number
+}

@@ -21,7 +21,7 @@ change, but check [hosting](#hosting).
 
 ## Keep the previous behaviour
 
-Two deprecated props opt out until 0.6.0, when they are removed. They do not
+Two deprecated props opt out until 0.7.0, when they are removed. They do not
 mean the same thing in every package:
 
 | Package | `legacySyncApi` | `experimentalWorkerOpen={false}` |
@@ -111,9 +111,9 @@ replacement, so destructuring (`const { saveAsync } = api`) throws too.
 | Throws | Use instead |
 | --- | --- |
 | `saveAsync` | `save()` |
-| `flush`, `flushPendingInput` | `commands.execute("save", null)` |
+| `flush`, `flushPendingInput` | `version()` waits for pending input. |
 | `undo`, `redo` | `commands.execute("undo", null)`, `commands.execute("redo", null)` |
-| `refreshProposals` | `commands.execute("proposalsPanel", { open: true })` |
+| `refreshProposals` | Proposals refresh automatically. Read the list with `commands.getState("proposalAccept")`. |
 | `handle` | `commands` |
 | `cell`, `cellAsync`, `rangeCells`, `rangeCellsAsync`, `readCellsSync` | `readCells(request)` |
 | `editCell`, `editCellAsync` | `applyEdits(request)` |

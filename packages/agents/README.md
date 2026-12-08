@@ -12,7 +12,7 @@ No model provider, API key or agent framework is required.
 bun add @betteroffice/agents
 ```
 
-Requires Node.js 22 or later.
+Requires Node.js 22.12 or later.
 
 ## Usage
 
@@ -109,10 +109,9 @@ proposal operations in attached mode. DOCX editor decisions expire refs and save
 matches in touched paragraphs, including rejections that leave visible text unchanged.
 Using an expired target throws `STALE_TARGET`; grep again for fresh targets. Matches
 in untouched paragraphs stay valid. Editor decisions expire search cursors as user
-edits do. XLSX attached proposals use engine acceptance guards, including cell styles and
-dependent previews, so unrelated user edits need not stale a proposal. Stale
+edits do. XLSX proposals become stale after any workbook change. Stale
 acceptance throws `STALE_TARGET` and leaves the proposal pending without writing
-cells. Headless XLSX retains whole-workbook proposal staleness.
+cells.
 
 XLSX accept receipt diagnostic counts come from engine acceptance: `changedCells`
 counts reported dependent addresses, `cycleCells` is 0, `limitedCells` counts
@@ -122,17 +121,17 @@ calculation-status addresses, `truncated` reflects the calculation budget, and
 DOCX pending proposals are live tracked changes in the shared editor session.
 Editor save includes them as tracked changes; agent read, grep and default export
 project the original text. Export with a proposal ID projects that proposal as
-accepted. Attached acceptance settles outside undo history; tracked acceptance
-retains the proposal's revision IDs, author and timestamp. Once the editor accepts
-or rejects any engine record in an agent proposal group, the editor owns the rest
+accepted. Direct acceptance is one local undo step; direct tracked acceptance
+uses the proposal's author and the supplied `date`, defaulting to now.
+A `date` is refused only with an editor edit peer (`AcceptDateUnsupportedError`).
+Once the editor accepts or rejects any engine record in an agent proposal group, the editor owns the rest
 of that group. Agent accept, tracked accept, reject, discard and proposal-limit
 eviction throw `ProposalDecidedInEditorError` with code `PROPOSAL_DECIDED_IN_EDITOR`,
 without changing or withdrawing records, through both direct sessions and async
 peers. `details.records` names each decided record's `id` and `state`. List and
-review include per-record `records` and a derived `status`: pending while any record
-is proposed, then accepted if any was accepted, otherwise rejected. Any attached accept
-`date` option throws `AcceptDateUnsupportedError` with code
-`ACCEPT_DATE_UNSUPPORTED`. Headless tracked acceptance still honors `date`.
+review include per-record `records`. The `status` is accepted after direct acceptance;
+otherwise it is pending while any record is proposed, then accepted if any was accepted,
+or rejected.
 
 Proposals over or next to existing tracked changes can throw
 `TrackedRevisionConflictError` with code `TRACKED_REVISION_CONFLICT`. Its
@@ -160,7 +159,7 @@ beside a tracked run retains its existing behavior.
 | `office_verify` | Save and reopen in memory; for DOCX also compare the saved package with the original (parts, element counts, fields, drawings, relationships). |
 | `office_export` | Write accepted edits or a pending proposal to a new file. |
 | `office_close` | Release an open document and its proposals. |
-| `docx_edit` | DOCX: atomic direct edits of paragraph styles, bold/italic/underline, paragraphs, table rows, cell merges, comments (add, reply, resolve or reopen) and page setup with `insert_section_break` and `set_section`; `runFormat: 'anchor'` copies the first plain run on insertion. `set_runs {paragraph, revision, runs:[{run,text}]}` replaces listed runs while keeping formatting; empty text deletes. |
+| `docx_edit` | DOCX: atomic direct edits of paragraph styles, bold/italic/underline, paragraphs, table rows, cell merges, comments (add, reply, resolve or reopen) and page setup with `insert_section_break` and `set_section`; inserted paragraphs take `text` or formatted `runs:[{text,bold?,italic?,underline?}]`, and `runFormat: 'anchor'` copies the first plain run on insertion. `set_runs {paragraph, revision, runs:[{run,text}]}` replaces listed runs while keeping formatting; empty text deletes. |
 | `xlsx_outline`, `xlsx_read_range` | XLSX: sheets, used ranges, tables and defined names; range reads with a version. |
 | `xlsx_write_range`, `xlsx_format`, `xlsx_sort` | XLSX: versioned value and formula writes, formatting and sorting. |
 | `xlsx_list_defined_names`, `xlsx_edit_defined_names` | XLSX: list complete names with pagination; set or delete workbook and sheet scoped names atomically, including hidden flags. |

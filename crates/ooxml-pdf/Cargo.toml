@@ -1,0 +1,25 @@
+[package]
+name = "betteroffice-ooxml-pdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish = ["crates-io"]
+description = "Format-neutral PDF page model and writer API for BetterOffice engines."
+readme = "README.md"
+keywords = ["ooxml", "pdf", "rendering"]
+categories = ["rendering", "graphics"]
+
+[lib]
+name = "ooxml_pdf"
+
+[dependencies]
+pdf-writer = "=0.15.0"
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+
+[dev-dependencies]
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+tiny-skia = "0.12"

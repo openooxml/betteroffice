@@ -4,7 +4,7 @@ use ooxml_drawingml::{Theme, resolve_color_value_to_hex_with_theme};
 use pptx_parse::{RunProperties, TextBody};
 use yrs::branch::{Branch, BranchPtr};
 use yrs::types::Attrs;
-use yrs::types::text::YChange;
+use yrs::types::text::{Diff, YChange};
 use yrs::updates::{decoder::Decode, encoder::Encode};
 use yrs::{
     Any, Assoc, IndexedSequence, Map, MapPrelim, MapRef, Out, ReadTxn, StickyIndex, Text,
@@ -139,7 +139,7 @@ pub(crate) fn seed_story(
             if !run.text.is_empty() {
                 let style = style_from_run_properties(&run.properties, theme);
                 let index = story.len(txn);
-                insert_styled_text(&story, txn, index, &run.text, &style, false);
+                insert_styled_text(&story, txn, index, &run.text, &style, false, None);
             }
         }
         let bullet_json = paragraph
@@ -171,7 +171,7 @@ pub(crate) fn seed_plain_story(
 ) -> TextRef {
     let story = stories.insert(txn, story_id, TextPrelim::new(""));
     if !text.is_empty() {
-        insert_styled_text(&story, txn, 0, text, style, false);
+        insert_styled_text(&story, txn, 0, text, style, false, None);
     }
     append_pilcrow(&story, txn, paragraph_id, None, 0, None);
     story
@@ -242,6 +242,9 @@ pub(crate) fn import_source_numbering_restarts(
     Ok(())
 }
 
+/// A paragraph's own properties, kept on the pilcrow that ends it.
+const PARAGRAPH_PROPERTY_KEYS: [&str; 4] = ["alignment", "level", "bulletJson", "preservedXml"];
+
 fn append_pilcrow(
     story: &TextRef,
     txn: &mut TransactionMut<'_>,
@@ -280,6 +283,14 @@ fn styled_characters<'a>(
 ) -> Vec<(char, &'a TextStyle)> {
     runs.flat_map(|(text, style)| text.chars().map(move |character| (character, style)))
         .collect()
+}
+
+enum TextInsertion<'a> {
+    Typing,
+    WithEastAsian {
+        family: Option<&'a str>,
+        inherit_strike: bool,
+    },
 }
 
 fn paragraph_offsets(story: &StorySnapshot) -> Vec<u32> {
@@ -523,7 +534,14 @@ impl DeckSession {
                     self.remove_replacement_paragraph(context, story_id, marker, suffix == 0)?;
                 }
             }
-            let current = self.story(story_id)?;
+            let (current, east_asian_fonts) = {
+                let txn = self.doc.transact();
+                let story = story_ref(&txn, story_id)?;
+                (
+                    snapshot_story(&story, &txn, story_id)?,
+                    story_east_asian_fonts(&story, &txn),
+                )
+            };
             if current.paragraphs.len() != new_count {
                 return Err(EditError::InvalidState(
                     "story replacement produced an unexpected paragraph count".into(),
@@ -555,45 +573,82 @@ impl DeckSession {
                 if old == *draft {
                     continue;
                 }
-                let text_prefix = old.iter().zip(draft).take_while(|(a, b)| a == b).count();
-                let text_suffix = old
+                let text_prefix = old
+                    .iter()
+                    .zip(draft)
+                    .take_while(|(a, b)| a.0 == b.0)
+                    .count();
+                let text_suffix = old[text_prefix..]
+                    .iter()
+                    .rev()
+                    .zip(draft[text_prefix..].iter().rev())
+                    .take_while(|(a, b)| a.0 == b.0)
+                    .count();
+                let styled_prefix = old[..text_prefix]
+                    .iter()
+                    .zip(draft)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let styled_suffix = old[old.len() - text_suffix..]
                     .iter()
                     .rev()
                     .zip(draft.iter().rev())
-                    .take(old.len().min(draft.len()) - text_prefix)
                     .take_while(|(a, b)| a == b)
                     .count();
                 let mut offset = starts[index]
-                    + old[..text_prefix]
+                    + old[..styled_prefix]
                         .iter()
                         .map(|(character, _)| character.len_utf16() as u32)
                         .sum::<u32>();
-                let removed = old[text_prefix..old.len() - text_suffix]
+                let old_middle = &old[styled_prefix..old.len() - styled_suffix];
+                let middle = &draft[styled_prefix..draft.len() - styled_suffix];
+                let removed = old_middle
                     .iter()
                     .map(|(character, _)| character.len_utf16() as u32)
                     .sum::<u32>();
+                let old_fonts: Vec<_> = paragraph
+                    .runs
+                    .iter()
+                    .zip(&east_asian_fonts[index])
+                    .flat_map(|(run, family)| {
+                        std::iter::repeat_n(family.as_deref(), run.text.chars().count())
+                    })
+                    .collect();
                 if removed > 0 {
                     self.delete_text(context, story_id, offset, offset + removed)?;
                 }
-                let middle = &draft[text_prefix..draft.len() - text_suffix];
+                let replacement_font = |position: usize| {
+                    let target = styled_prefix + position;
+                    let source = if target < text_prefix {
+                        target
+                    } else if target >= draft.len() - text_suffix {
+                        old.len() - (draft.len() - target)
+                    } else {
+                        return None;
+                    };
+                    old_fonts[source]
+                        .filter(|_| old[source].1.font_family == draft[target].1.font_family)
+                };
                 let mut cursor = 0;
                 while cursor < middle.len() {
                     let style = middle[cursor].1;
+                    let font = replacement_font(cursor);
                     let count = middle[cursor..]
                         .iter()
-                        .take_while(|(_, candidate)| *candidate == style)
+                        .enumerate()
+                        .take_while(|(index, (_, candidate))| {
+                            *candidate == style && replacement_font(cursor + *index) == font
+                        })
                         .count();
                     let text: String = middle[cursor..cursor + count]
                         .iter()
                         .map(|(character, _)| *character)
                         .collect();
-                    self.insert_text_with_strike_inheritance(
-                        context,
-                        story_id,
-                        offset,
-                        &text,
-                        (style, false),
-                    )?;
+                    let mode = TextInsertion::WithEastAsian {
+                        family: font,
+                        inherit_strike: false,
+                    };
+                    self.insert_text_with_style(context, story_id, offset, &text, (style, mode))?;
                     offset += text.encode_utf16().count() as u32;
                     cursor += count;
                 }
@@ -659,6 +714,14 @@ impl DeckSession {
     }
 
     fn source_paragraph_xml(&self, story_id: &str) -> EditResult<Vec<String>> {
+        self.source_paragraph_xml_from_snapshot(&self.snapshot()?, story_id)
+    }
+
+    fn source_paragraph_xml_from_snapshot(
+        &self,
+        snapshot: &crate::DeckSnapshot,
+        story_id: &str,
+    ) -> EditResult<Vec<String>> {
         fn find_shape<'a>(
             shapes: &'a [crate::ShapeSnapshot],
             story_id: &str,
@@ -671,11 +734,11 @@ impl DeckSession {
                 }
             })
         }
-        for slide in self.snapshot()?.slides {
+        for slide in &snapshot.slides {
             let Some(shape) = find_shape(&slide.shapes, story_id) else {
                 continue;
             };
-            let Some(part) = slide.source_part_path else {
+            let Some(part) = &slide.source_part_path else {
                 return Ok(Vec::new());
             };
             let Some((_, path)) = shape.id.rsplit_once(":shape:") else {
@@ -690,7 +753,7 @@ impl DeckSession {
                 Some([row, cell]) => pptx_parse::TextTarget::TableCell { row, cell },
                 None => crate::save::text_target(story_id, &shape.id)?,
             };
-            return pptx_parse::text_paragraph_xml(&self.package, &part, &path, &target)
+            return pptx_parse::text_paragraph_xml(&self.package, part, &path, &target)
                 .map_err(|error| EditError::Write(error.to_string()));
         }
         Ok(Vec::new())
@@ -704,18 +767,54 @@ impl DeckSession {
         text: &str,
         style: &TextStyle,
     ) -> EditResult<TextReceipt> {
-        self.insert_text_with_strike_inheritance(context, story_id, index, text, (style, true))
+        self.insert_text_with_style(
+            context,
+            story_id,
+            index,
+            text,
+            (style, TextInsertion::Typing),
+        )
     }
 
-    fn insert_text_with_strike_inheritance(
+    pub(crate) fn replace_text(
+        &self,
+        context: &crate::EditCtx,
+        story_id: &str,
+        start: u32,
+        end: u32,
+        text: &str,
+        style: &TextStyle,
+    ) -> EditResult<()> {
+        let family = if start < end && !text.is_empty() {
+            let txn = self.doc.transact();
+            let diffs = story_ref(&txn, story_id)?.diff(&txn, YChange::identity);
+            font_at(&diffs, start)
+                .filter(|(latin, _)| *latin == style.font_family.as_deref())
+                .and_then(|(_, east_asian)| east_asian)
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        self.delete_text(context, story_id, start, end)?;
+        if !text.is_empty() {
+            let mode = TextInsertion::WithEastAsian {
+                family: family.as_deref(),
+                inherit_strike: true,
+            };
+            self.insert_text_with_style(context, story_id, start, text, (style, mode))?;
+        }
+        Ok(())
+    }
+
+    fn insert_text_with_style(
         &self,
         context: &crate::EditCtx,
         story_id: &str,
         index: u32,
         text: &str,
-        insertion: (&TextStyle, bool),
+        insertion: (&TextStyle, TextInsertion<'_>),
     ) -> EditResult<TextReceipt> {
-        let (style, inherit_strike) = insertion;
+        let (style, mode) = insertion;
         validate_xml_text(text)?;
         validate_style_values(
             style.font_family.as_deref(),
@@ -743,14 +842,32 @@ impl DeckSession {
         }
         if !text.is_empty() {
             let mut style = style.clone();
-            let clear_strike = style.strike.as_deref() == Some("noStrike")
-                && !inherited_strikes[paragraph_markers(&story, &txn)
+            let diffs = story.diff(&txn, YChange::identity);
+            let clear_strike = style.strike.as_deref() == Some("noStrike") && {
+                let paragraph = markers_in(&diffs)
                     .iter()
                     .position(|(offset, _)| *offset >= index)
-                    .unwrap()];
+                    .unwrap();
+                !inherited_strikes[paragraph]
+                    && strike_beside(&diffs, index).as_deref() != Some("noStrike")
+            };
             if clear_strike {
                 style.strike = None;
             }
+            let (east_asian, inherit_strike) = match mode {
+                TextInsertion::Typing => (
+                    inserted_east_asian_font(
+                        font_at(&diffs, index.saturating_sub(1)),
+                        style.font_family.as_deref(),
+                        || uses_east_asian_slot(text),
+                    ),
+                    true,
+                ),
+                TextInsertion::WithEastAsian {
+                    family,
+                    inherit_strike,
+                } => (family, inherit_strike),
+            };
             insert_styled_text(
                 &story,
                 &mut txn,
@@ -758,6 +875,7 @@ impl DeckSession {
                 text,
                 &style,
                 inherit_strike && !clear_strike,
+                east_asian,
             );
         }
         let length = text.encode_utf16().count() as u32;
@@ -940,6 +1058,14 @@ impl DeckSession {
                     story.format(&mut txn, segment_start, segment_end - segment_start, attrs);
                 }
             }
+            if let Some(family) = patch.font_family.as_deref() {
+                let segment_text = text_in_range(&story, &txn, segment_start, segment_end);
+                if uses_east_asian_slot(&segment_text) {
+                    let attrs =
+                        Attrs::from([(Arc::from(EAST_ASIAN_FONT_FAMILY), Any::from(family))]);
+                    story.format(&mut txn, segment_start, segment_end - segment_start, attrs);
+                }
+            }
         }
         Ok(TextReceipt {
             story_id: story_id.to_owned(),
@@ -989,8 +1115,9 @@ impl DeckSession {
         story_id: &str,
         index: u32,
     ) -> EditResult<TextReceipt> {
-        let fields = crate::target::field_paragraphs(&self.package, &self.snapshot()?, story_id);
-        let (story, has_fields, inherited) = {
+        let snapshot = self.snapshot()?;
+        let fields = crate::target::field_paragraphs(&self.package, &snapshot, story_id);
+        let (story, has_fields, properties, own_xml, inherited) = {
             let txn = self.doc.transact();
             let story = self.story_mut(&txn, story_id)?;
             let final_pilcrow = final_pilcrow_index(&story, &txn)?;
@@ -1020,9 +1147,26 @@ impl DeckSession {
             } else {
                 let sources = serde_json::to_string(&sources)
                     .map_err(|error| EditError::Json(error.to_string()))?;
-                Some((marker, properties, sources))
+                Some((marker, properties.clone(), sources))
             };
-            (story, has_fields, inherited)
+            // A properties-only template keeps source run languages and links out of new text.
+            let own_xml = map_string(&properties, &txn, "preservedXml")
+                .or_else(|| sources.first().and_then(|source| source.xml.clone()))
+                .or_else(|| {
+                    let stored = crate::table::storage_key(&txn, story_id).ok()?;
+                    let prefix = format!("para:{stored}:");
+                    let source_index = |id: &str| id.strip_prefix(&prefix)?.parse::<usize>().ok();
+                    let index = match sources.first() {
+                        Some(source) => source_index(&source.id),
+                        None => source_index(&map_string(&properties, &txn, PARA_ID)?),
+                    }?;
+                    self.source_paragraph_xml_from_snapshot(&snapshot, story_id)
+                        .ok()?
+                        .into_iter()
+                        .nth(index)
+                })
+                .and_then(|xml| pptx_parse::paragraph_properties_template(&xml).ok());
+            (story, has_fields, properties, own_xml, inherited)
         };
         let paragraph_id = self.next_id("para");
         let mut txn = self.transact_for(context);
@@ -1038,9 +1182,19 @@ impl DeckSession {
         if has_fields {
             pilcrow.insert(&mut txn, "hasFields", true);
         }
+        // The new pilcrow ends the leading half: it takes the paragraph's own
+        // properties, as the marker keeps them for the trailing half.
+        for key in PARAGRAPH_PROPERTY_KEYS {
+            if let Some(Out::Any(value)) = properties.get(&txn, key) {
+                pilcrow.insert(&mut txn, key, value);
+            }
+        }
+        if let Some(xml) = own_xml {
+            pilcrow.insert(&mut txn, "preservedXml", xml);
+        }
         if let Some((marker, properties, sources)) = inherited {
             for target in [marker, pilcrow] {
-                for key in ["alignment", "level", "bulletJson", "preservedXml"] {
+                for key in PARAGRAPH_PROPERTY_KEYS {
                     match properties.get(&txn, key) {
                         Some(Out::Any(value)) => {
                             target.insert(&mut txn, key, value);
@@ -1154,12 +1308,17 @@ pub(crate) fn validate_story<T: ReadTxn>(
     let mut offset = 0;
     let mut pilcrows = Vec::new();
     for diff in story.diff(txn, YChange::identity) {
-        if let Some(kern) = diff.attributes.as_ref().and_then(|attrs| attrs.get("kern"))
-            && !valid_kern(kern)
-        {
-            return Err(EditError::InvalidState(format!(
-                "story {story_id} has a kern threshold outside 0-4000pt"
-            )));
+        if let Some(attrs) = diff.attributes.as_deref() {
+            if let Some(kern) = attrs.get("kern")
+                && !valid_kern(kern)
+            {
+                return Err(EditError::InvalidState(format!(
+                    "story {story_id} has a kern threshold outside 0-4000pt"
+                )));
+            }
+            if let Some(Any::String(family)) = attrs.get(EAST_ASIAN_FONT_FAMILY) {
+                validate_xml_text(family)?;
+            }
         }
         let length = out_len(&diff.insert);
         if let Out::YMap(map) = diff.insert {
@@ -1409,16 +1568,41 @@ fn selected_pilcrows<T: ReadTxn>(
 }
 
 fn paragraph_markers<T: ReadTxn>(story: &TextRef, txn: &T) -> Vec<(u32, MapRef)> {
+    markers_in(&story.diff(txn, YChange::identity))
+}
+
+fn markers_in(diffs: &[Diff<YChange>]) -> Vec<(u32, MapRef)> {
     let mut markers = Vec::new();
     let mut offset = 0;
-    for diff in story.diff(txn, YChange::identity) {
+    for diff in diffs {
+        if let Out::YMap(map) = &diff.insert {
+            markers.push((offset, map.clone()));
+        }
+        offset += out_len(&diff.insert);
+    }
+    markers
+}
+
+/// The literal strike of the run text typed at `index` joins: the text before the
+/// caret in its paragraph, else the text after it.
+fn strike_beside(diffs: &[Diff<YChange>], index: u32) -> Option<String> {
+    let mut offset = 0;
+    for diff in diffs {
         let length = out_len(&diff.insert);
-        if let Out::YMap(map) = diff.insert {
-            markers.push((offset, map));
+        if index <= offset + length {
+            if matches!(diff.insert, Out::Any(Any::String(_))) {
+                return diff
+                    .attributes
+                    .as_deref()
+                    .and_then(|attrs| any_string(attrs.get("strike")));
+            }
+            if index == offset {
+                return None;
+            }
         }
         offset += length;
     }
-    markers
+    None
 }
 
 fn source_paragraphs<T: ReadTxn>(map: &MapRef, txn: &T) -> Vec<ParagraphSource> {
@@ -1611,6 +1795,80 @@ fn text_in_range<T: ReadTxn>(story: &TextRef, txn: &T, start: u32, end: u32) -> 
     output
 }
 
+const EAST_ASIAN_FONT_FAMILY: &str = "eastAsianFontFamily";
+
+pub(crate) fn uses_east_asian_slot(text: &str) -> bool {
+    !text.is_ascii()
+        && ooxml_text::font_slot_characters(text, false, false).any(|(_, slot)| slot == 2)
+}
+
+pub(crate) fn story_east_asian_fonts_by_id<T: ReadTxn>(
+    txn: &T,
+    story_id: &str,
+) -> EditResult<Vec<Vec<Option<String>>>> {
+    let story = story_ref(txn, story_id)?;
+    Ok(story_east_asian_fonts(&story, txn))
+}
+
+pub(crate) fn story_east_asian_fonts<T: ReadTxn>(
+    story: &TextRef,
+    txn: &T,
+) -> Vec<Vec<Option<String>>> {
+    let mut paragraphs = Vec::new();
+    let mut runs = Vec::new();
+    for diff in story.diff(txn, YChange::identity) {
+        match diff.insert {
+            Out::Any(Any::String(_)) => runs.push(
+                diff.attributes
+                    .as_deref()
+                    .and_then(|attrs| any_string(attrs.get(EAST_ASIAN_FONT_FAMILY))),
+            ),
+            Out::YMap(map) => {
+                if runs.is_empty() && map_string(&map, txn, "emptyStyleJson").is_some() {
+                    runs.push(None);
+                }
+                paragraphs.push(std::mem::take(&mut runs));
+            }
+            _ => {}
+        }
+    }
+    paragraphs
+}
+
+fn font_at(diffs: &[Diff<YChange>], index: u32) -> Option<(Option<&str>, Option<&str>)> {
+    let mut offset = 0;
+    for diff in diffs {
+        let length = out_len(&diff.insert);
+        if index < offset + length {
+            if matches!(diff.insert, Out::Any(Any::String(_))) {
+                let attrs = diff.attributes.as_deref();
+                let font = |key| match attrs.and_then(|attrs| attrs.get(key)) {
+                    Some(Any::String(value)) => Some(value.as_ref()),
+                    _ => None,
+                };
+                return Some((font("fontFamily"), font(EAST_ASIAN_FONT_FAMILY)));
+            }
+            return None;
+        }
+        offset += length;
+    }
+    None
+}
+
+fn inserted_east_asian_font<'a>(
+    anchor: Option<(Option<&str>, Option<&'a str>)>,
+    family: Option<&'a str>,
+    uses_east_asian: impl FnOnce() -> bool,
+) -> Option<&'a str> {
+    let family = family?;
+    let (anchor_latin, anchor_east_asian) = anchor?;
+    if anchor_latin == Some(family) {
+        anchor_east_asian
+    } else {
+        uses_east_asian().then_some(family)
+    }
+}
+
 pub(crate) fn insert_styled_text(
     story: &TextRef,
     txn: &mut TransactionMut<'_>,
@@ -1618,6 +1876,7 @@ pub(crate) fn insert_styled_text(
     text: &str,
     style: &TextStyle,
     inherit_strike: bool,
+    east_asian_font_family: Option<&str>,
 ) {
     story.insert(txn, index, text);
     let length = text.encode_utf16().count() as u32;
@@ -1627,6 +1886,13 @@ pub(crate) fn insert_styled_text(
         }
         story.format(txn, index, length, Attrs::from([(Arc::from(key), value)]));
     }
+    let east_asian = east_asian_font_family.map(Any::from).unwrap_or(Any::Null);
+    story.format(
+        txn,
+        index,
+        length,
+        Attrs::from([(Arc::from(EAST_ASIAN_FONT_FAMILY), east_asian)]),
+    );
 }
 
 fn style_values(style: &TextStyle) -> [(&'static str, Any); 11] {

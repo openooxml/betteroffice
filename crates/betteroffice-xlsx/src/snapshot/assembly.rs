@@ -92,7 +92,9 @@ impl Lineage {
             version_nonce,
             committed_changes,
             chart_cache: _,
+            conditional_cache: _,
             source_part_hashes: _,
+            calculated_now: _,
         } = workbook;
         workbook.require_snapshot_standalone()?;
         if *edited_since_open
@@ -1994,6 +1996,7 @@ impl WorkbookSnapshotBuilder {
             .take()
             .ok_or_else(|| error("snapshot model builder is missing"))?;
         let full_precision = model_builder.full_precision_setting();
+        let iterate = model_builder.iterate_setting();
         let mut model = model_builder.finish()?;
         if model.styles.snapshot_field_counts() != style_counts
             || model.sheets.get(header.active_sheet.0 as usize).is_none()
@@ -2023,12 +2026,14 @@ impl WorkbookSnapshotBuilder {
             .map(SourceBuilder::finish)
             .transpose()
             .map_err(error)?;
-        if full_precision.is_none() {
-            model.full_precision = match authority.full_precision_setting() {
-                Some(precision) => precision,
-                None => crate::snapshot::source_full_precision(source_container.as_ref())?,
-            };
-        }
+        let source_bytes = source_container.as_ref().map(|source| source.as_bytes());
+        let (full_precision, iterate) = crate::snapshot::restore_calculation_settings(
+            source_bytes,
+            full_precision.or(authority.full_precision_setting()),
+            iterate.or(authority.iterate_setting()),
+        )?;
+        model.full_precision = full_precision;
+        model.iterate = iterate;
         if authority
             .full_precision_setting()
             .is_some_and(|precision| precision != model.full_precision)
@@ -2036,6 +2041,10 @@ impl WorkbookSnapshotBuilder {
             return Err(error("snapshot calculation precision differs"));
         }
         authority.restore_full_precision(model.full_precision);
+        authority.restore_iterate(model.iterate);
+        if authority.reads_builtin_number_formats() {
+            model.styles.read_builtin_number_formats();
+        }
         if !model.styles.has_xf_xml_markers()
             && let Some(source) = &source_container
             && let Some(styles) = super::source_style_xml_markers(source.as_bytes())
@@ -2053,7 +2062,10 @@ impl WorkbookSnapshotBuilder {
             let source = source_container
                 .as_ref()
                 .ok_or_else(|| error("snapshot source container is missing"))?;
-            Some(PackageSlot::deferred(source.clone(), facts))
+            let mut package = PackageSlot::from_snapshot(source.clone(), facts, &model.styles)?;
+            package
+                .record_unchecked_calculation(&preserved.origins, &header.last_calculation.changed);
+            Some(package)
         } else {
             None
         };
@@ -2129,7 +2141,9 @@ impl WorkbookSnapshotBuilder {
             version_nonce,
             committed_changes,
             chart_cache: Mutex::new(ChartCache::default()),
+            conditional_cache: Mutex::default(),
             source_part_hashes: Mutex::new(BTreeMap::new()),
+            calculated_now: None,
         });
         Ok(())
     }

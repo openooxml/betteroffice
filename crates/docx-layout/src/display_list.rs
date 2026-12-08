@@ -989,6 +989,9 @@ pub struct GlyphRunPrimitive {
     pub small_caps: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
+    /// Requested bold painted from a regular face without changing its advance.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub synthetic_bold: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_shadow: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1016,6 +1019,10 @@ pub struct EchoRunFacts {
     pub primary_font: bool,
     #[serde(default, skip_serializing_if = "echo_zero")]
     pub letter_spacing: f64,
+    /// East Asian auto-spacing the paragraph turns off: bit 1 `w:autoSpaceDE` (against Latin
+    /// letters), bit 2 `w:autoSpaceDN` (against digits). Both default to on.
+    #[serde(default, skip_serializing_if = "echo_no_bits")]
+    pub auto_space_off: u8,
     #[serde(default, skip_serializing_if = "echo_zero")]
     pub position: f64,
     #[serde(default = "echo_scale", skip_serializing_if = "echo_default_scale")]
@@ -1040,6 +1047,10 @@ fn echo_coordinate<S: serde::Serializer>(value: &f64, serializer: S) -> Result<S
 
 fn echo_zero(value: &f64) -> bool {
     *value == 0.0
+}
+
+fn echo_no_bits(value: &u8) -> bool {
+    *value == 0
 }
 
 fn echo_primary() -> bool {
@@ -1604,7 +1615,7 @@ impl<'de> Deserialize<'de> for BuildInput {
     where
         D: serde::Deserializer<'de>,
     {
-        let wire = BuildInputWire::deserialize(deserializer)?;
+        let mut wire = BuildInputWire::deserialize(deserializer)?;
         let headers_footers = wire
             .headers_footers
             .clone()
@@ -1613,10 +1624,25 @@ impl<'de> Deserialize<'de> for BuildInput {
             .map_err(serde::de::Error::custom)?;
         let headers_footers_content = wire
             .headers_footers
+            .take()
             .map(|v| serde_json::to_string(&v).and_then(|s| serde_json::from_str(&s)))
             .transpose()
             .map_err(serde::de::Error::custom)?;
-        Ok(Self {
+        Ok(Self::from_wire(
+            wire,
+            headers_footers,
+            headers_footers_content,
+        ))
+    }
+}
+
+impl BuildInput {
+    fn from_wire(
+        wire: BuildInputWire,
+        headers_footers: Option<crate::hf_bands::HeadersFootersIn>,
+        headers_footers_content: Option<HeadersFootersContentIn>,
+    ) -> Self {
+        Self {
             defer_stale_block_pruning: false,
             #[cfg(any(test, feature = "test-support"))]
             stale_block_pruning_passes: 0,
@@ -1632,7 +1658,7 @@ impl<'de> Deserialize<'de> for BuildInput {
             comment_authors: wire.comment_authors,
             comment_threads: wire.comment_threads,
             unreadable: Vec::new(),
-        })
+        }
     }
 }
 
@@ -2066,6 +2092,8 @@ struct RevisionInfoIn {
     author: Option<String>,
     #[serde(default)]
     date: Option<String>,
+    #[serde(default)]
+    change_bar_only: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -2192,6 +2220,10 @@ struct ImageRunIn {
     inline_shape: Option<Value>,
     #[serde(default)]
     inline_chart: Option<Value>,
+    #[serde(default)]
+    inline_math: Option<ooxml_text::math::MathLayout>,
+    #[serde(default)]
+    baseline_depth: Option<f64>,
     #[serde(default)]
     is_insertion: Option<bool>,
     #[serde(default)]
@@ -2626,7 +2658,6 @@ pub(crate) struct ShapeBlockIn {
     sdt_groups: Vec<SdtGroupIn>,
     pub(crate) id: Value,
     #[serde(default)]
-    #[allow(dead_code)]
     shape_type: Option<String>,
     #[serde(default)]
     geometry_path: Vec<ShapePathCommand>,
@@ -2990,7 +3021,7 @@ struct ShapeFillIn {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ShapeStrokeIn {
+pub(super) struct ShapeStrokeIn {
     #[serde(default)]
     color: Option<String>,
     #[serde(default)]
@@ -3013,6 +3044,16 @@ struct ShapeStrokeIn {
     head_end: Option<Value>,
     #[serde(default)]
     tail_end: Option<Value>,
+}
+
+impl ShapeStrokeIn {
+    fn painted(&self) -> Option<(&str, f64)> {
+        let width = self.width.unwrap_or(1.0);
+        if width <= 0.0 {
+            return None;
+        }
+        Some((self.color.as_deref().unwrap_or("#000000"), width))
+    }
 }
 
 #[derive(Deserialize)]
@@ -3175,6 +3216,8 @@ pub(crate) struct LineIn {
     /// Extra first-line px after a marker overruns its hanging indent.
     #[serde(default)]
     marker_tab_offset: Option<f64>,
+    #[serde(default)]
+    inline_list_marker: Option<ooxml_text::measure::InlineListMarker<f64>>,
     #[serde(default)]
     run_advances: Vec<TypesetRunAdvanceIn>,
     #[serde(default)]
@@ -3428,8 +3471,17 @@ impl NoteItemIn {
 
     /// Whether the item shows the note's opening, where its label and backlink are.
     fn shows_start(&self) -> bool {
-        self.window()
-            .is_none_or(|window| window.block_start == 0 && window.line_start == 0)
+        crate::types::NoteWindow::shows_start(self.window())
+    }
+
+    /// Whether the region lists the item's backlink metadata.
+    fn has_backlink(&self) -> bool {
+        note_item_has_backlink(
+            self.window(),
+            self.anchor_doc_start,
+            self.anchor_doc_end,
+            self.display_label.as_deref(),
+        )
     }
 }
 
@@ -3552,6 +3604,24 @@ pub(crate) struct TableFragmentIn {
     pub(crate) carried_from_prev: Option<bool>,
     #[serde(default)]
     pub(crate) carried_to_next: Option<bool>,
+}
+
+impl TableFragmentIn {
+    fn cell_window(&self, g: &GridCell) -> Option<&crate::types::CellClip> {
+        self.cell_clips
+            .as_ref()?
+            .iter()
+            .find(|clip| clip.row == g.row_index && clip.cell == g.cell_index)
+    }
+
+    fn cell_row_cuts(&self, g: &GridCell) -> (bool, bool) {
+        let cell_end = g.row_index + g.row_span;
+        (
+            g.row_index < self.row_start
+                || (g.row_index == self.row_start && self.clip_top.unwrap_or(0.0) > 0.0),
+            cell_end > self.row_end || (cell_end == self.row_end && self.clip_bottom.is_some()),
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -3719,6 +3789,9 @@ fn block_key(id: &Value) -> Cow<'_, str> {
 const DEFAULT_FONT_PT: f64 = 11.0;
 pub(crate) const DEFAULT_FONT_FAMILY: &str = "Calibri";
 
+const PARAGRAPH_MARK_GLYPH_GAP: f64 = 2.0;
+const PARAGRAPH_MARK_GLYPH_WIDTH: f64 = 8.0;
+
 fn font_px_of(fmt: &RunFormattingIn) -> f64 {
     fmt.font_size.unwrap_or(DEFAULT_FONT_PT) * 96.0 / 72.0
 }
@@ -3852,37 +3925,57 @@ struct MarkerPaint<'a> {
     color: &'a str,
     rtl: bool,
     scripts: &'a [String],
+    inline: Option<&'a ooxml_text::measure::InlineListMarker<f64>>,
 }
 
 impl MarkerPaint<'_> {
     /// Paints `text` at `x` and returns its advance; `slot` fixes the fallback text width.
     fn emit(&self, prims: &mut Vec<Primitive>, text: &str, x: f64, slot: Option<f64>) -> f64 {
         let start = prims.len();
-        let shaped = !self.rtl
-            && bidi_char_levels(text, base_bidi_direction(false))
-                .iter()
-                .all(|level| level % 2 == 0)
-            && self.ctx.shape.is_some_and(|shape| {
-                try_emit_glyph_runs(
+        let shaped = if let Some(marker) = self.inline.filter(|marker| slot == Some(marker.width)) {
+            self.ctx.shape.is_some_and(|shape| {
+                emit_inline_list_marker_glyphs(
                     prims,
-                    shape,
-                    text,
+                    shape.store,
+                    marker,
                     self.format,
-                    None,
-                    None,
                     x,
                     self.baseline,
-                    &None,
-                    0,
-                    None,
-                    None,
                     self.attrs,
                     self.color,
-                    &None,
-                    ooxml_text::AutoSpace::from_options(Some(false), Some(false)),
                 )
-            });
+            })
+        } else {
+            let exact_width = self.inline.and(slot);
+            !self.rtl
+                && bidi_char_levels(text, base_bidi_direction(false))
+                    .iter()
+                    .all(|level| level % 2 == 0)
+                && self.ctx.shape.is_some_and(|shape| {
+                    try_emit_glyph_runs(
+                        prims,
+                        shape,
+                        text,
+                        self.format,
+                        None,
+                        None,
+                        x,
+                        self.baseline,
+                        &None,
+                        0,
+                        exact_width,
+                        None,
+                        self.attrs,
+                        self.color,
+                        &None,
+                        ooxml_text::AutoSpace::from_options(Some(false), Some(false)),
+                    )
+                })
+        };
         if shaped {
+            if let Some(width) = self.inline.and(slot) {
+                return width;
+            }
             let end = prims[start..]
                 .iter()
                 .filter_map(|primitive| match primitive {
@@ -3897,13 +3990,22 @@ impl MarkerPaint<'_> {
             return end.map_or(0.0, |end| (end - x).max(0.0));
         }
         let width = slot.unwrap_or_else(|| fallback_text_width(text, self.format, DEFAULT_FONT_PT));
+        let paint_width = px(if self.inline.is_some() {
+            round3(x + width) - round3(x)
+        } else {
+            width
+        });
         prims.push(Primitive::Text(TextRunPrimitive {
             text: text.to_owned(),
             paint_text: text_paint_override(self.ctx.shape, text, self.format).map(Box::new),
             x: px(x),
             baseline_y: px(self.baseline),
-            width: px(width),
-            paint_clip: None,
+            width: paint_width.clone(),
+            paint_clip: self.inline.map(|_| ClipRect {
+                x: Some(px(x)),
+                w: Some(paint_width),
+                ..ClipRect::default()
+            }),
             font: resolved_css_font(self.ctx.shape, text, self.format),
             scripts: boxed_scripts(self.scripts),
             color: self.color.to_owned(),
@@ -4589,6 +4691,7 @@ fn emit_text_watermark(
             all_caps: false,
             small_caps: false,
             hidden: false,
+            synthetic_bold: false,
             text_shadow: None,
             text_outline: false,
             emphasis_mark: None,
@@ -5218,7 +5321,12 @@ pub(crate) struct ShapeFonts<'a> {
     store: &'a ooxml_text::FontStore,
     chains: HashMap<String, ShapeFontChain>,
     coverage_only: bool,
+    paragraph_mark: Option<ooxml_text::FontId>,
 }
+
+/// The `fontChains` key whose one id is the face the tracked paragraph mark is
+/// shaped with. Without it the mark is a text item.
+pub const PARAGRAPH_MARK_FACE: &str = "@betteroffice/fonts/paragraph-mark";
 
 type FontResolver =
     fn(&ooxml_text::FontStore, &[ooxml_text::FontId], char) -> Option<ooxml_text::FontId>;
@@ -5334,22 +5442,30 @@ impl<'a> ShapeFonts<'a> {
     /// don't belong to `store` fail at shape time and route their run back to
     /// the `TextRunPrimitive` fallback.
     fn build(input: &BuildInput, store: &'a ooxml_text::FontStore) -> Option<ShapeFonts<'a>> {
-        if input.font_chains.is_empty() {
+        Self::from_chains(&input.font_chains, store)
+    }
+
+    fn from_chains(
+        font_chains: &HashMap<String, Vec<u32>>,
+        store: &'a ooxml_text::FontStore,
+    ) -> Option<ShapeFonts<'a>> {
+        if font_chains.is_empty() {
             return None;
         }
-        let coverage_only: HashSet<_> = input
-            .font_chains
+        let coverage_only: HashSet<_> = font_chains
             .get("@betteroffice/fonts/coverage")
             .into_iter()
             .flatten()
             .copied()
             .collect();
-        let symbols_shape = input
-            .font_chains
-            .contains_key("@betteroffice/fonts/coverage-symbols");
-        let chains = input
-            .font_chains
+        let symbols_shape = font_chains.contains_key("@betteroffice/fonts/coverage-symbols");
+        let paragraph_mark = match font_chains.get(PARAGRAPH_MARK_FACE) {
+            Some(ids) if ids.len() == 1 => Some(ooxml_text::FontId::from_u32(ids[0])),
+            _ => None,
+        };
+        let chains = font_chains
             .iter()
+            .filter(|(k, _)| k.as_str() != PARAGRAPH_MARK_FACE)
             .map(|(k, ids)| {
                 (
                     k.clone(),
@@ -5367,6 +5483,7 @@ impl<'a> ShapeFonts<'a> {
             store,
             chains,
             coverage_only: !coverage_only.is_empty(),
+            paragraph_mark,
         })
     }
 
@@ -5382,6 +5499,31 @@ impl<'a> ShapeFonts<'a> {
         );
         self.chains.get(&key)
     }
+}
+
+/// The face the display list shapes each character of `text` with in a glyph run of `family`
+/// (the default family when `None`), `bold` and `italic`, from the display input's
+/// `font_chains`: the face [`try_emit_glyph_runs`] resolves it to. `None` where the run has no
+/// usable chain and would paint as a text primitive instead.
+pub fn display_character_faces(
+    store: &ooxml_text::FontStore,
+    font_chains: &HashMap<String, Vec<u32>>,
+    family: Option<&str>,
+    bold: bool,
+    italic: bool,
+    text: &str,
+) -> Option<Vec<Option<ooxml_text::FontId>>> {
+    let fonts = ShapeFonts::from_chains(font_chains, store)?;
+    let family = family.unwrap_or(DEFAULT_FONT_FAMILY);
+    let chain = fonts.chain_for(family, bold, italic)?;
+    if chain.ids.is_empty() || chain.ids.iter().any(|&id| store.metrics(id).is_err()) {
+        return None;
+    }
+    Some(
+        text.chars()
+            .map(|ch| chain.resolve_with_style(store, ch, bold, italic, family))
+            .collect(),
+    )
 }
 
 fn text_paint_override(
@@ -5738,8 +5880,9 @@ fn emit_column_separators(prims: &mut Vec<Primitive>, page: &PageIn) {
         return;
     }
 
-    let width = (content_width - (columns.count - 1) as f64 * columns.gap) / columns.count as f64;
-    for index in 0..columns.count - 1 {
+    let count = columns.count.min(crate::types::MAX_COLUMNS);
+    let width = (content_width - (count - 1) as f64 * columns.gap) / count as f64;
+    for index in 0..count - 1 {
         let x = page.margins.left
             + (index + 1) as f64 * width
             + index as f64 * columns.gap
@@ -5777,7 +5920,7 @@ fn page_content_geometry(page: &PageIn) -> (DisplayBounds, Vec<DisplayBounds>) {
     let Some(columns) = &page.columns else {
         return (content.clone(), vec![content]);
     };
-    let count = columns.count.clamp(1, 45);
+    let count = columns.count.clamp(1, crate::types::MAX_COLUMNS);
     if columns.equal_width == Some(false) && !columns.columns.is_empty() {
         let bounds = crate::page_flow::unequal_column_rectangles(
             content_width,
@@ -6166,12 +6309,7 @@ fn emit_note_regions(page: &PageIn, ctx: &RenderCtx<'_>) -> Vec<NoteRegion> {
             notes: area
                 .notes
                 .iter()
-                .filter(|note| {
-                    note.shows_start()
-                        && (note.anchor_doc_start.is_some()
-                            || note.anchor_doc_end.is_some()
-                            || note.display_label.is_some())
-                })
+                .filter(|note| note.has_backlink())
                 .map(|note| NoteRegionNote {
                     id: note.id,
                     anchor_doc_start: note.anchor_doc_start,
@@ -6188,6 +6326,71 @@ fn emit_note_regions(page: &PageIn, ctx: &RenderCtx<'_>) -> Vec<NoteRegion> {
         });
     }
     regions
+}
+
+/// Only notes whose opening the page shows, carrying anchor or label data, get backlink
+/// metadata in their region.
+fn note_item_has_backlink(
+    window: Option<crate::types::NoteWindow>,
+    anchor_doc_start: Option<i64>,
+    anchor_doc_end: Option<i64>,
+    label: Option<&str>,
+) -> bool {
+    crate::types::NoteWindow::shows_start(window)
+        && (anchor_doc_start.is_some() || anchor_doc_end.is_some() || label.is_some())
+}
+
+/// Rewrites the backlink anchors of `page`'s note regions to those `layout_page`'s note
+/// areas carry, as building the page from `layout_page` would emit them. Nothing else in a
+/// region reads where a note's reference sits, so after an edit that only moved references,
+/// the rewritten page is the page a rebuild would produce.
+///
+/// Returns `None`, leaving the page untouched, when its regions do not list `layout_page`'s
+/// backlinks one for one (by area, order and note id); otherwise whether an anchor changed.
+/// An unbuilt page shows no regions and has nothing to rewrite.
+#[doc(hidden)]
+pub fn refresh_note_region_anchors(
+    page: &mut DisplayPage,
+    layout_page: &crate::types::Page,
+) -> Option<bool> {
+    if page.unbuilt {
+        return Some(false);
+    }
+    let areas = layout_page.note_areas.as_deref().unwrap_or_default();
+    if areas.len() != page.note_areas.len() {
+        return None;
+    }
+    fn backlinks(
+        area: &crate::types::NoteAreaContract,
+    ) -> impl Iterator<Item = &crate::types::NoteLayoutItemContract> {
+        area.notes.iter().flatten().filter(|note| {
+            note_item_has_backlink(
+                crate::types::NoteWindow::of(note),
+                note.anchor_doc_start,
+                note.anchor_doc_end,
+                note.display_label.as_deref(),
+            )
+        })
+    }
+    for (area, region) in areas.iter().zip(&page.note_areas) {
+        if backlinks(area).count() != region.notes.len()
+            || backlinks(area)
+                .zip(&region.notes)
+                .any(|(note, shown)| note.id != shown.id)
+        {
+            return None;
+        }
+    }
+    let mut changed = false;
+    for (area, region) in areas.iter().zip(&mut page.note_areas) {
+        for (note, shown) in backlinks(area).zip(&mut region.notes) {
+            changed |= shown.anchor_doc_start != note.anchor_doc_start
+                || shown.anchor_doc_end != note.anchor_doc_end;
+            shown.anchor_doc_start = note.anchor_doc_start;
+            shown.anchor_doc_end = note.anchor_doc_end;
+        }
+    }
+    Some(changed)
 }
 
 fn measured_block_height(measured: &MeasuredBlockIn) -> f64 {
@@ -7263,7 +7466,6 @@ pub(crate) fn emit_paragraph_fragment(
     let total_lines = measure.lines.len();
     let carried_from_prev = frag.carried_from_prev == Some(true);
     let alignment = attrs.and_then(|a| a.alignment.as_deref());
-    // A visible list marker occupies the first-line hanging indent.
     let has_list_marker = attrs
         .and_then(|a| a.list_marker.as_deref())
         .is_some_and(|m| !m.is_empty())
@@ -7273,6 +7475,11 @@ pub(crate) fn emit_paragraph_fragment(
 
     let mut line_top = origin_y;
     let mut changed_lines: Vec<(f64, f64, bool)> = Vec::new();
+    let mut pmark_position = None;
+    let mut shows_pmark_line = false;
+    let show_pilcrow = attrs
+        .and_then(|attrs| attrs.p_pr_ins.as_ref().or(attrs.p_pr_del.as_ref()))
+        .is_some_and(|revision| !revision.change_bar_only);
     let scripts = paragraph_scripts(&block.runs);
     let texts = RunTexts::new(block.runs.len());
     for idx in frag.from_line..frag.to_line.min(total_lines) {
@@ -7284,7 +7491,7 @@ pub(crate) fn emit_paragraph_fragment(
         let is_last_line = idx + 1 == total_lines;
         let line_stamp_from = prims.len();
 
-        emit_line(
+        let (end_x, baseline) = emit_line(
             prims,
             block,
             line,
@@ -7319,6 +7526,10 @@ pub(crate) fn emit_paragraph_fragment(
         changed |= is_first_line && attrs.and_then(|a| a.p_pr_change) == Some(true);
         let ends_paragraph = is_last_line && frag.carried_to_next != Some(true);
         let pmark_line = ends_paragraph && pmark_revision.is_some();
+        shows_pmark_line |= pmark_line;
+        if pmark_line && show_pilcrow {
+            pmark_position = Some((end_x, baseline));
+        }
         changed_lines.push((line_top, line_top + line.line_height, changed || pmark_line));
         if changed || pmark_line {
             let spacing = attrs.and_then(|a| a.spacing.as_ref());
@@ -7347,7 +7558,7 @@ pub(crate) fn emit_paragraph_fragment(
         let bar_count = bars.len();
         for (index, (top, bottom)) in bars.into_iter().enumerate() {
             let mut bar_attrs = block_ref.attrs();
-            if index + 1 == bar_count {
+            if shows_pmark_line && index + 1 == bar_count {
                 bar_attrs.structural_revision = pmark_revision.clone().map(Box::new);
             }
             prims.push(change_bar(bar_x, top, bottom, bar_attrs));
@@ -7365,6 +7576,75 @@ pub(crate) fn emit_paragraph_fragment(
         );
     }
 
+    // The tracked-change pilcrow marks the paragraph's end, so only the final
+    // fragment gets it; earlier fragments get the margin bar alone.
+    if let (Some(rev), Some((end_x, baseline))) = (pmark_revision, pmark_position) {
+        let mut glyph_attrs = block_ref.attrs();
+        glyph_attrs.structural_revision = Some(Box::new(rev.clone()));
+        let glyph_x = end_x + PARAGRAPH_MARK_GLYPH_GAP;
+        let color = if rev.kind == StructuralRevisionKind::Del {
+            "#c62828"
+        } else {
+            "#2e7d32"
+        };
+        let shaped = ctx.shape.is_some_and(|shape| {
+            emit_paragraph_mark_glyph_run(
+                prims,
+                shape,
+                glyph_x,
+                baseline,
+                &glyph_attrs,
+                color,
+            )
+        });
+        if !shaped {
+            prims.push(Primitive::Text(TextRunPrimitive {
+                text: "¶".to_string(),
+                paint_text: None,
+                x: px(glyph_x),
+                baseline_y: px(baseline),
+                width: px(PARAGRAPH_MARK_GLYPH_WIDTH),
+                paint_clip: None,
+                font: resolved_css_font(ctx.shape, "¶", &RunFormattingIn::default()),
+                scripts: None,
+                color: color.to_string(),
+                letter_spacing: None,
+                word_spacing: None,
+                rtl: None,
+                opacity: None,
+                rotation_deg: None,
+                horizontal_scale: None,
+                substitute_scale: text_substitute_scale(
+                    ctx.shape,
+                    "¶",
+                    &RunFormattingIn::default(),
+                    0,
+                    false,
+                ),
+                all_caps: false,
+                small_caps: false,
+                hidden: false,
+                text_shadow: None,
+                text_outline: false,
+                emphasis_mark: None,
+                text_effect: None,
+                attrs: glyph_attrs.clone(),
+            }));
+        }
+        if rev.kind == StructuralRevisionKind::Del {
+            prims.push(Primitive::Decoration(DecorationPrimitive {
+                deco: DecoKind::Strike,
+                x: px(glyph_x),
+                y: px(baseline - (font_px_of(&RunFormattingIn::default()) * 0.3).round()),
+                w: px(PARAGRAPH_MARK_GLYPH_WIDTH),
+                h: px(1.0),
+                color: color.to_string(),
+                dashed: false,
+                dotted: false,
+                attrs: glyph_attrs,
+            }));
+        }
+    }
     // stamp the paragraph's stable paraId AND (for mirror-surfaced fragments) its
     // measured line window on every primitive it emitted, so the a11y mirror can
     // group the wrapper and expose `data-para-id` / `data-from-line` /
@@ -7403,6 +7683,79 @@ pub(crate) fn emit_paragraph_fragment(
     }
 }
 
+/// Shape the tracked paragraph mark in the default run formatting with the face
+/// the input names under [`PARAGRAPH_MARK_FACE`] alone into a glyph run
+/// `PARAGRAPH_MARK_GLYPH_WIDTH` wide, or return `false`, touching nothing, when
+/// it names none or that face does not draw the pilcrow as one glyph.
+fn emit_paragraph_mark_glyph_run(
+    prims: &mut Vec<Primitive>,
+    shape: &ShapeFonts<'_>,
+    x: f64,
+    baseline: f64,
+    attrs: &DocAttrs,
+    color: &str,
+) -> bool {
+    let Some(font) = shape.paragraph_mark else {
+        return false;
+    };
+    if shape.store.metrics(font).is_err() || shape.store.backstop_style(font).is_some() {
+        return false;
+    }
+    let fmt = RunFormattingIn::default();
+    let size_px = effective_font_px_of(&fmt);
+    let Ok(glyphs) = ooxml_text::shape::shape_with_word_features(
+        shape.store,
+        font,
+        "¶",
+        size_px as f32,
+        &kern_features_of(&fmt, size_px),
+        shape_direction_for_level(0),
+        attrs.lang.as_deref(),
+    ) else {
+        return false;
+    };
+    let Some(glyph) = paragraph_mark_glyph(&glyphs) else {
+        return false;
+    };
+    let advance = f64::from(glyph.x_advance);
+    let placed = vec![PlacedGlyph {
+        id: glyph.glyph_id,
+        x: round3(x + f64::from(glyph.x_offset)),
+        y: round3(baseline - f64::from(glyph.y_offset)),
+        cluster: glyph.cluster,
+        advance: round3(round3(advance) + PARAGRAPH_MARK_GLYPH_WIDTH - advance),
+        logical_order: None,
+        bidi_level: Some(0),
+    }];
+    let mut attrs = attrs.clone();
+    attrs.doc_start = None;
+    attrs.doc_end = None;
+    prims.push(Primitive::GlyphRun(glyph_run_primitive(
+        shape.store,
+        font,
+        size_px,
+        "¶".to_owned(),
+        placed,
+        None,
+        &fmt,
+        color,
+        &None,
+        0,
+        attrs,
+        &None,
+    )));
+    true
+}
+
+/// The one glyph a face shaped the paragraph mark into, when it is one glyph
+/// the face draws.
+fn paragraph_mark_glyph(glyphs: &[ooxml_text::ShapedGlyph]) -> Option<&ooxml_text::ShapedGlyph> {
+    match glyphs {
+        [glyph] if glyph.glyph_id != 0 => Some(glyph),
+        _ => None,
+    }
+}
+
 /// Everything one line needs beyond its own measure: the fragment box it sits
 /// in, the paragraph's indents, its position within the paragraph, and the
 /// direction and alignment that place its content.
@@ -7419,7 +7772,7 @@ struct LineGeom<'a> {
     is_rtl: bool,
     alignment: Option<&'a str>,
     frag_pm_start: Option<i64>,
-    /// Whether the first line reserves the hanging indent for a list marker.
+    /// Whether the paragraph has a visible list marker.
     has_list_marker: bool,
     /// A trailing explicit line break allows the closing line to justify.
     para_ends_with_line_break: bool,
@@ -7798,13 +8151,16 @@ pub(crate) fn line_text_insets(
     first_line: f64,
     is_first_line: bool,
     has_list_marker: bool,
-    overrun: f64,
+    marker_advance: f64,
 ) -> (f64, f64) {
+    if is_first_line && has_list_marker && hanging == 0.0 {
+        return (indent_left, first_line + marker_advance);
+    }
     if indent_left < 0.0 || hanging < 0.0 || first_line < 0.0 {
         let text_indent = if !is_first_line {
             0.0
         } else if has_list_marker && hanging > 0.0 {
-            overrun
+            marker_advance
         } else {
             first_line - hanging
         };
@@ -7817,7 +8173,7 @@ pub(crate) fn line_text_insets(
     if is_first_line {
         if indent_left > 0.0 && has_hanging {
             text_indent = if has_list_marker {
-                (hanging - indent_left).max(0.0) + overrun
+                (hanging - indent_left).max(0.0) + marker_advance
             } else {
                 -hanging
             };
@@ -7846,7 +8202,7 @@ fn emit_line<'a>(
     ctx: &RenderCtx<'_>,
     scripts: &[String],
     texts: &RunTexts<'a>,
-) {
+) -> (f64, f64) {
     let echo_start = prims.len();
     let segments = resolve_line_segments(&block.runs, line, texts);
     let attrs = block.attrs.as_ref();
@@ -7873,21 +8229,26 @@ fn emit_line<'a>(
         .map(|items| items.iter().map(LinePaintItem::width).sum::<f64>());
 
     // The first line carries the hanging or first-line shift.
-    let has_hanging = geom.hanging > 0.0;
     let overrun = if geom.is_first_line
         && geom.has_list_marker
         && geom.indent_left > 0.0
-        && has_hanging
+        && geom.hanging > 0.0
         && !geom.is_rtl
     {
         line.marker_tab_offset.unwrap_or(0.0)
     } else {
         0.0
     };
+    let inline_marker = line
+        .inline_list_marker
+        .as_ref()
+        .filter(|_| geom.is_first_line && geom.has_list_marker && geom.hanging == 0.0);
+    let inline_advance = inline_marker.map_or(0.0, |marker| marker.advance);
+    let rtl_inline = geom.is_rtl && inline_marker.is_some();
     let (pad_left, text_indent) = line_text_insets(
         geom.indent_left,
         geom.hanging,
-        geom.first_line,
+        if rtl_inline { 0.0 } else { geom.first_line },
         geom.is_first_line,
         geom.has_list_marker,
         overrun,
@@ -7895,9 +8256,14 @@ fn emit_line<'a>(
 
     let left_offset = line.left_offset.unwrap_or(0.0);
     let right_offset = line.right_offset.unwrap_or(0.0);
-    let usable_width =
-        (geom.frag_width - pad_left - text_indent - geom.indent_right - left_offset - right_offset)
-            .max(0.0);
+    let trailing_indent = if rtl_inline {
+        geom.indent_right + geom.first_line
+    } else {
+        geom.indent_right
+    };
+    let band_width =
+        geom.frag_width - pad_left - text_indent - trailing_indent - left_offset - right_offset;
+    let usable_width = (band_width - inline_advance).max(0.0);
 
     // distribute the measured line width over runs whose advance we don't know
     // individually: fixed-width runs (tabs, inline images) subtract first, the
@@ -7963,21 +8329,65 @@ fn emit_line<'a>(
     let effective_line_width =
         authoritative_width.unwrap_or(pool_width + fixed_width + field_fixed);
 
-    // Justified lines already fill the width, so they take no alignment shift.
+    // Distribute justification slack across U+0020 clusters.
+    let justified = geom.alignment == Some("justify")
+        && ooxml_text::line_is_justified(
+            geom.is_last_line,
+            geom.para_ends_with_line_break,
+            &ooxml_text::CompatFlags::default(),
+        );
+    let mut word_space_px: Option<Number> = None;
+    let mut word_space_extra = 0.0_f64;
+    let mut stretch = 0.0;
+    if justified && (pool_estimate > 0.0 || authoritative_items.is_some()) {
+        let slack = (usable_width - effective_line_width).max(0.0);
+        if slack > 0.0 {
+            let mut space_count = 0usize;
+            if let Some(items) = &authoritative_items {
+                space_count = items
+                    .iter()
+                    .map(|item| match item {
+                        LinePaintItem::Text(text) => {
+                            text.text.chars().filter(|&ch| ch == ' ').count()
+                        }
+                        _ => 0,
+                    })
+                    .sum();
+            } else {
+                for seg in &segments {
+                    let text = match seg.run {
+                        RunIn::Text(_) => seg.text.clone(),
+                        // a field with a supplied per-page width is fixed-width, so
+                        // it's out of the text pool and never absorbs justify slack
+                        RunIn::Field(f) if ctx.field_width(seg.pm_start).is_none() => {
+                            field_text(f, ctx)
+                        }
+                        _ => continue,
+                    };
+                    space_count += text.chars().filter(|&ch| ch == ' ').count();
+                }
+            }
+            if space_count > 0 {
+                stretch = slack;
+                word_space_extra = slack / space_count as f64;
+                word_space_px = Some(px(word_space_extra));
+            }
+        }
+    }
+
+    let band_slack = band_width - (inline_advance + effective_line_width + stretch);
     let align_shift = match geom.alignment {
-        Some("center") => ((usable_width - effective_line_width) / 2.0).max(0.0),
-        Some("right") => (usable_width - effective_line_width).max(0.0),
-        None if geom.is_rtl => (usable_width - effective_line_width).max(0.0),
+        Some("center") => (band_slack / 2.0).max(0.0),
+        Some("right") => band_slack.max(0.0),
+        None if geom.is_rtl => band_slack.max(0.0),
+        Some("justify") if rtl_inline => band_slack.max(0.0),
         _ => 0.0,
     };
-    // suppress the stretch shift on the paragraph's un-stretched closing line
-    let align_shift = if geom.alignment == Some("justify") && !geom.is_last_line {
-        0.0
-    } else {
-        align_shift
-    };
-
-    let echo_x = geom.frag_x + pad_left + text_indent + left_offset;
+    let echo_x = geom.frag_x
+        + pad_left
+        + text_indent
+        + left_offset
+        + if rtl_inline { 0.0 } else { inline_advance };
     let mut pen_x = echo_x + align_shift;
     let line_bottom = geom.line_top + line.line_height;
     // Word hangs the baseline off the box top: whatever the spacing rule adds
@@ -7985,8 +8395,7 @@ fn emit_line<'a>(
     let baseline = geom.line_top + line.ascent;
 
     // Numbering is not part of the story text, so materialize the precomputed
-    // marker as its own first-line primitive. The hanging-indent slot is its
-    // authoritative horizontal extent; body text already begins after it.
+    // marker as its own first-line primitive.
     if geom.is_first_line
         && let Some(marker) = attrs
             .and_then(|attrs| attrs.list_marker.as_deref())
@@ -7996,22 +8405,42 @@ fn emit_line<'a>(
         let mut marker_format = RunFormattingIn::default();
         marker_format.bold = attrs.and_then(|attrs| attrs.list_marker_bold);
         marker_format.italic = attrs.and_then(|attrs| attrs.list_marker_italic);
-        marker_format.font_family = attrs.and_then(|attrs| {
-            attrs
+        if let Some(shape) = inline_marker.and_then(|marker| marker.shape.as_deref()) {
+            marker_format.font_family = Some(shape.family.clone());
+            marker_format.font_size = Some(f64::from(shape.size_pt));
+        } else if let Some(attrs) = attrs {
+            let first_text = inline_marker.and_then(|_| {
+                block.runs.iter().find_map(|run| match run {
+                    RunIn::Text(text) => Some(&text.fmt),
+                    _ => None,
+                })
+            });
+            marker_format.font_family = attrs
                 .list_marker_font_family
                 .clone()
-                .or_else(|| attrs.default_font_family.clone())
-        });
-        marker_format.font_size =
-            attrs.and_then(|attrs| attrs.list_marker_font_size.or(attrs.default_font_size));
-        let slot_width = if overrun > 0.0 {
+                .or_else(|| first_text.and_then(|fmt| fmt.font_family.clone()))
+                .or_else(|| attrs.default_font_family.clone());
+            marker_format.font_size = attrs
+                .list_marker_font_size
+                .or_else(|| first_text.and_then(|fmt| fmt.font_size))
+                .or(attrs.default_font_size);
+        }
+        let slot_width = if let Some(marker) = inline_marker {
+            marker.width
+        } else if overrun > 0.0 {
             geom.hanging + overrun
         } else if geom.hanging > 0.0 {
             geom.hanging
         } else {
             font_px_of(&marker_format)
         };
-        let marker_x = if geom.is_rtl {
+        let marker_x = if let Some(marker) = inline_marker {
+            if geom.is_rtl {
+                pen_x + effective_line_width + stretch + marker.advance - marker.width
+            } else {
+                pen_x - marker.advance
+            }
+        } else if geom.is_rtl {
             pen_x + effective_line_width
         } else {
             pen_x - slot_width
@@ -8045,6 +8474,12 @@ fn emit_line<'a>(
             && !(list_is_bullet == Some(false) && symbol_face))
             .then_some(true);
         marker_attrs.list_marker_revision = marker_revision;
+        if inline_marker.is_some() {
+            marker_attrs.font_features = primitive_features(
+                &[*b"liga", *b"clig", *b"calt"]
+                    .map(|tag| ooxml_text::ShapeFeature { tag, value: 1 }),
+            );
+        }
         let previous_len = attrs
             .and_then(|attrs| attrs.list_marker_previous_len)
             .map(|len| {
@@ -8061,17 +8496,31 @@ fn emit_line<'a>(
             color,
             rtl: geom.is_rtl,
             scripts,
+            inline: inline_marker,
         };
         if let Some(split) = previous_len {
             let (previous, current) = marker.split_at(split);
+            let (previous_slot, current_slot) = if inline_marker.is_some() {
+                let previous_width = fallback_text_width(previous, &marker_format, DEFAULT_FONT_PT);
+                let current_width = fallback_text_width(current, &marker_format, DEFAULT_FONT_PT);
+                let combined = previous_width + current_width;
+                let previous_width = if combined > 0.0 {
+                    slot_width * (previous_width / combined)
+                } else {
+                    0.0
+                };
+                (Some(previous_width), Some(slot_width - previous_width))
+            } else {
+                (None, None)
+            };
             let (previous_x, previous_width, current_x, current_width) = if geom.is_rtl {
-                let current_width = paint.emit(prims, current, marker_x, None);
+                let current_width = paint.emit(prims, current, marker_x, current_slot);
                 let previous_x = marker_x + current_width;
-                let previous_width = paint.emit(prims, previous, previous_x, None);
+                let previous_width = paint.emit(prims, previous, previous_x, previous_slot);
                 (previous_x, previous_width, marker_x, current_width)
             } else {
-                let previous_width = paint.emit(prims, previous, marker_x, None);
-                paint.emit(prims, current, marker_x + previous_width, None);
+                let previous_width = paint.emit(prims, previous, marker_x, previous_slot);
+                paint.emit(prims, current, marker_x + previous_width, current_slot);
                 (
                     marker_x,
                     previous_width,
@@ -8119,61 +8568,23 @@ fn emit_line<'a>(
             } else {
                 (DecoKind::Strike, baseline - (font_px * 0.3).round())
             };
+            let rule_width = inline_marker.map_or(slot_width, |marker| marker.advance);
+            let rule_x = if geom.is_rtl {
+                marker_x + slot_width - rule_width
+            } else {
+                marker_x
+            };
             prims.push(Primitive::Decoration(DecorationPrimitive {
                 deco,
-                x: px(marker_x),
+                x: px(rule_x),
                 y: px(y),
-                w: px(slot_width),
+                w: px(rule_width),
                 h: px(thickness),
                 color: color.to_owned(),
                 dashed: false,
                 dotted: false,
                 attrs: marker_attrs,
             }));
-        }
-    }
-
-    // Distribute justification slack across U+0020 clusters.
-    let justified = geom.alignment == Some("justify")
-        && ooxml_text::line_is_justified(
-            geom.is_last_line,
-            geom.para_ends_with_line_break,
-            &ooxml_text::CompatFlags::default(),
-        );
-    let mut word_space_px: Option<Number> = None;
-    let mut word_space_extra = 0.0_f64;
-    if justified && (pool_estimate > 0.0 || authoritative_items.is_some()) {
-        let slack = (usable_width - effective_line_width).max(0.0);
-        if slack > 0.0 {
-            let mut space_count = 0usize;
-            if let Some(items) = &authoritative_items {
-                space_count = items
-                    .iter()
-                    .map(|item| match item {
-                        LinePaintItem::Text(text) => {
-                            text.text.chars().filter(|&ch| ch == ' ').count()
-                        }
-                        _ => 0,
-                    })
-                    .sum();
-            } else {
-                for seg in &segments {
-                    let text = match seg.run {
-                        RunIn::Text(_) => seg.text.clone(),
-                        // a field with a supplied per-page width is fixed-width, so
-                        // it's out of the text pool and never absorbs justify slack
-                        RunIn::Field(f) if ctx.field_width(seg.pm_start).is_none() => {
-                            field_text(f, ctx)
-                        }
-                        _ => continue,
-                    };
-                    space_count += text.chars().filter(|&ch| ch == ' ').count();
-                }
-            }
-            if space_count > 0 {
-                word_space_extra = slack / space_count as f64;
-                word_space_px = Some(px(word_space_extra));
-            }
         }
     }
 
@@ -8476,10 +8887,19 @@ fn emit_line<'a>(
                 } else {
                     baseline - layout_height
                 };
+                if let Some(math) = imr.inline_math.as_ref() {
+                    let mut math_attrs = block_ref.attrs();
+                    math_attrs.doc_start = *pm_start;
+                    math_attrs.doc_end = *pm_end;
+                    math_attrs.logical_order = *logical_order;
+                    math_attrs.bidi_level = logical_order.map(|_| *level);
+                    emit_math(prims, math, pen_x, baseline, &math_attrs);
+                    pen_x += math.width as f64;
+                    continue;
+                }
                 if let Some(inline_value) = imr.inline_shape.as_ref()
-                    && let Some(shape_block) = serde_json::to_string(&inline_value)
-                        .ok()
-                        .and_then(|s| serde_json::from_str::<ShapeBlockIn>(&s).ok())
+                    && let Some(shape_block) =
+                        serde_json::from_value::<ShapeBlockIn>(inline_value.clone()).ok()
                 {
                     let stamp_from = prims.len();
                     let fragment = ShapeFragmentIn {
@@ -8618,7 +9038,11 @@ fn emit_line<'a>(
             prims.push(Primitive::Text(TextRunPrimitive {
                 text: String::new(),
                 paint_text: None,
-                x: px(geom.frag_x + pad_left + text_indent + left_offset),
+                x: px(if inline_marker.is_some() {
+                    pen_x
+                } else {
+                    echo_x
+                }),
                 baseline_y: px(baseline),
                 width: px(0.0),
                 paint_clip: None,
@@ -8671,6 +9095,7 @@ fn emit_line<'a>(
             }
         }
     }
+    (pen_x, baseline)
 }
 
 fn tab_leader_for(attrs: Option<&ParaAttrsIn>, current_x_px: f64) -> Option<String> {
@@ -9306,12 +9731,86 @@ fn glyph_run_primitive(
         all_caps: fmt.all_caps == Some(true),
         small_caps: fmt.small_caps == Some(true),
         hidden: fmt.hidden == Some(true),
+        synthetic_bold: fmt.bold == Some(true) && !store.face_is_bold(font).unwrap_or(false),
         text_shadow: text_shadow_of(fmt),
         text_outline: fmt.text_outline == Some(true),
         emphasis_mark: fmt.emphasis_mark.clone(),
         text_effect: fmt.text_effect.clone(),
         attrs,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_inline_list_marker_glyphs(
+    prims: &mut Vec<Primitive>,
+    store: &ooxml_text::FontStore,
+    marker: &ooxml_text::measure::InlineListMarker<f64>,
+    fmt: &RunFormattingIn,
+    x: f64,
+    baseline: f64,
+    attrs: &DocAttrs,
+    color: &str,
+) -> bool {
+    let Some(shape) = marker
+        .shape
+        .as_deref()
+        .filter(|shape| !shape.runs.is_empty())
+    else {
+        return false;
+    };
+    let font_id = ooxml_text::FontId::from_u32;
+    if shape
+        .runs
+        .iter()
+        .any(|run| store.metrics(font_id(run.font_id)).is_err())
+    {
+        return false;
+    }
+    let levels: Vec<_> = shape.runs.iter().map(|run| run.level).collect();
+    let size_px = f64::from(shape.size_pt * 96.0 / 72.0);
+    let mut pen = x;
+    let right = x + marker.width;
+    for index in ooxml_text::visual_order_for_levels(&levels) {
+        let run = &shape.runs[index];
+        let glyphs = run
+            .glyphs
+            .iter()
+            .map(|glyph| {
+                let next = pen + f64::from(glyph.x_advance);
+                let placed = PlacedGlyph {
+                    id: glyph.glyph_id,
+                    x: round3(pen + f64::from(glyph.x_offset)),
+                    y: round3(baseline - f64::from(glyph.y_offset)),
+                    cluster: glyph.cluster,
+                    advance: round3(round3(next.min(right)) - round3(pen.min(right))),
+                    logical_order: None,
+                    bidi_level: None,
+                };
+                pen = next;
+                placed
+            })
+            .collect();
+        let mut primitive = glyph_run_primitive(
+            store,
+            font_id(run.font_id),
+            size_px,
+            run.text.clone(),
+            glyphs,
+            None,
+            fmt,
+            color,
+            &None,
+            run.level,
+            attrs.clone(),
+            &None,
+        );
+        primitive
+            .attrs
+            .font_features
+            .clone_from(&attrs.font_features);
+        prims.push(Primitive::GlyphRun(primitive));
+    }
+    true
 }
 
 /// Shape one styled text slice into [`GlyphRunPrimitive`]s and push them, or
@@ -9592,6 +10091,7 @@ fn try_emit_glyph_runs(
             kerning: fmt.kerning_min_pt.unwrap_or(0.0),
             primary_font: echo_font_route && chain.ids.first() == Some(&font),
             letter_spacing: fmt.letter_spacing.unwrap_or(0.0),
+            auto_space_off: u8::from(!auto_space.latin) | (u8::from(!auto_space.numeric) << 1),
             position: fmt.position_px.unwrap_or(0.0),
             scale: fmt.horizontal_scale.unwrap_or(100.0),
             can_empty: false,
@@ -9986,6 +10486,82 @@ fn page_border_primitive(
         bottom: page_border_side(pb.bottom.as_ref()),
         left: page_border_side(pb.left.as_ref()),
     })
+}
+
+/// Paints a laid-out equation as text runs and rule bars around `baseline`.
+fn emit_math(
+    prims: &mut Vec<Primitive>,
+    math: &ooxml_text::math::MathLayout,
+    x: f64,
+    baseline: f64,
+    attrs: &DocAttrs,
+) {
+    use ooxml_text::math::MathItem;
+    for item in &math.items {
+        match item {
+            MathItem::Glyph {
+                text,
+                x: gx,
+                y: gy,
+                size,
+                width,
+                italic,
+                bold,
+            } => {
+                let fmt = RunFormattingIn {
+                    font_family: Some("Cambria Math".to_string()),
+                    font_size: Some(f64::from(*size) * 0.75),
+                    italic: Some(*italic),
+                    bold: Some(*bold),
+                    ..RunFormattingIn::default()
+                };
+                prims.push(Primitive::Text(TextRunPrimitive {
+                    text: text.clone(),
+                    paint_text: None,
+                    x: px(x + f64::from(*gx)),
+                    baseline_y: px(baseline + f64::from(*gy)),
+                    width: px(f64::from(*width)),
+                    paint_clip: None,
+                    font: css_font(&fmt),
+                    scripts: None,
+                    color: "#000000".to_string(),
+                    letter_spacing: None,
+                    word_spacing: None,
+                    rtl: None,
+                    opacity: None,
+                    rotation_deg: None,
+                    horizontal_scale: None,
+                    substitute_scale: None,
+                    all_caps: false,
+                    small_caps: false,
+                    hidden: false,
+                    text_shadow: None,
+                    text_outline: false,
+                    emphasis_mark: None,
+                    text_effect: None,
+                    attrs: attrs.clone(),
+                }));
+            }
+            MathItem::Rule { x: rx, y: ry, w, h } => {
+                let y = baseline + f64::from(*ry) + f64::from(*h) / 2.0;
+                prims.push(Primitive::Line(LinePrimitive {
+                    x1: px(x + f64::from(*rx)),
+                    y1: px(y),
+                    x2: px(x + f64::from(*rx) + f64::from(*w)),
+                    y2: px(y),
+                    stroke_width: px(f64::from(*h)),
+                    color: "#000000".to_string(),
+                    dash: None,
+                    role: None,
+                    border_style: None,
+                    secondary_color: None,
+                    opacity: None,
+                    border_owner: None,
+                    attrs: DocAttrs::default(),
+                }));
+            }
+        }
+    }
 }
 
 fn emit_horizontal_rule(
@@ -10463,6 +11039,23 @@ fn shape_text_bounds(frag: &ShapeFragmentIn, block: &ShapeBlockIn) -> ClipRect {
     }
 }
 
+pub(super) fn shape_text_insets(
+    properties: Option<&Value>,
+    stroke: Option<&ShapeStrokeIn>,
+) -> [f64; 4] {
+    let margins = properties.and_then(|properties| properties.get("margins"));
+    let half_line = stroke
+        .and_then(ShapeStrokeIn::painted)
+        .map_or(0.0, |(_, width)| width / 2.0);
+    ["left", "right", "top", "bottom"].map(|side| {
+        margins
+            .and_then(|margins| margins.get(side))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            + half_line
+    })
+}
+
 fn emit_shape_fragment_with_clip(
     prims: &mut Vec<Primitive>,
     frag: &ShapeFragmentIn,
@@ -10510,10 +11103,19 @@ fn emit_shape_fragment_with_clip(
         .and_then(Value::as_str)
         .map(str::to_string);
     attrs.fill_paint = shape_fill_paint(block.fill.as_ref()).map(Box::new);
-    attrs.stroke_paint = shape_stroke_paint(block.stroke.as_ref()).map(Box::new);
+    let stroke = shape_stroke(block.stroke.as_ref());
+    attrs.stroke_paint = stroke
+        .as_ref()
+        .and_then(|_| shape_stroke_paint(block.stroke.as_ref()))
+        .map(Box::new);
     attrs.effects = block.effects.clone();
     attrs.effect_extent = block.effect_extent.clone().map(Box::new);
     attrs.drawing_scene = block.scene.clone().map(Box::new);
+    attrs.image_shape_type = block
+        .shape_type
+        .as_deref()
+        .filter(|name| ooxml_drawingml::is_corrected_connector_preset(name))
+        .map(str::to_owned);
     attrs.text_body_properties = block.text_body_properties.clone().map(Box::new);
 
     let decorative = block.decorative.unwrap_or_else(|| {
@@ -10527,33 +11129,15 @@ fn emit_shape_fragment_with_clip(
         h: px(frag.height),
         geometry_path: scale_shape_path(&block.geometry_path, frag),
         fill: shape_fill_color(block.fill.as_ref()),
-        stroke: shape_stroke(block.stroke.as_ref()),
+        stroke,
         transform: shape_transform(block.transform.as_ref()),
         decorative,
         attrs,
     }));
 
     if !block.inner_text.is_empty() {
-        let body_margins = block
-            .text_body_properties
-            .as_ref()
-            .and_then(|properties| properties.get("margins"));
-        let margin_left = body_margins
-            .and_then(|margins| margins.get("left"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let margin_right = body_margins
-            .and_then(|margins| margins.get("right"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let margin_top = body_margins
-            .and_then(|margins| margins.get("top"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let margin_bottom = body_margins
-            .and_then(|margins| margins.get("bottom"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
+        let [margin_left, margin_right, margin_top, margin_bottom] =
+            shape_text_insets(block.text_body_properties.as_ref(), block.stroke.as_ref());
         let mut flow = crate::header_footer::HeaderFooterFlow::default();
         let tops: Vec<f64> = block
             .inner_text
@@ -10896,15 +11480,9 @@ fn shape_stroke_paint(stroke: Option<&ShapeStrokeIn>) -> Option<Value> {
 
 fn shape_stroke(stroke: Option<&ShapeStrokeIn>) -> Option<ShapeStrokePrimitive> {
     let stroke = stroke?;
-    let width = stroke.width.unwrap_or(1.0);
-    if width <= 0.0 {
-        return None;
-    }
+    let (color, width) = stroke.painted()?;
     Some(ShapeStrokePrimitive {
-        color: stroke
-            .color
-            .clone()
-            .unwrap_or_else(|| "#000000".to_string()),
+        color: color.to_owned(),
         width: px(width),
         dash: stroke
             .dash
@@ -11036,6 +11614,7 @@ fn plot_chart_from(chart: &ChartIn) -> PlotChart<'_> {
         },
         fill: None,
         plot_layout: None,
+        user_shapes: &[],
     }
 }
 
@@ -11961,11 +12540,7 @@ impl TablePaintPlan {
         paint: &CellPaint,
     ) -> (f64, f64, f64) {
         let cy = frag.y + paint.cell_y;
-        if let Some(clip) = frag.cell_clips.as_ref().and_then(|clips| {
-            clips
-                .iter()
-                .find(|clip| clip.row == g.row_index && clip.cell == g.cell_index)
-        }) {
+        if let Some(clip) = frag.cell_window(g) {
             (
                 cy - clip.top,
                 cy.max(self.cell_clip_top(g)),
@@ -11974,6 +12549,27 @@ impl TablePaintPlan {
         } else {
             (cy, self.cell_clip_top(g), self.clip_bottom_y)
         }
+    }
+
+    fn is_header_row(&self, block: &TableBlockIn, row_index: usize) -> bool {
+        row_index < self.semantic_header_count || block.rows[row_index].is_header == Some(true)
+    }
+
+    fn places_cell_shapes(
+        &self,
+        frag: &TableFragmentIn,
+        block: &TableBlockIn,
+        measure: &TableExtentIn,
+        g: &GridCell,
+        frame: &CellContentFrame,
+        nested: bool,
+    ) -> bool {
+        !nested
+            && frag.width >= table_total_width(measure)
+            && !self.is_header_row(block, g.row_index)
+            && frag.cell_window(g).is_none()
+            && frag.cell_row_cuts(g) == (false, false)
+            && frame.rotation == 0.0
     }
 }
 
@@ -11997,6 +12593,17 @@ pub(crate) fn emit_table_fragment(
     block: &TableBlockIn,
     measure: &TableExtentIn,
     ctx: &RenderCtx<'_>,
+) {
+    emit_table_fragment_inner(prims, frag, block, measure, ctx, false);
+}
+
+fn emit_table_fragment_inner(
+    prims: &mut Vec<Primitive>,
+    frag: &TableFragmentIn,
+    block: &TableBlockIn,
+    measure: &TableExtentIn,
+    ctx: &RenderCtx<'_>,
+    nested: bool,
 ) {
     let stamp_from = prims.len();
     let table_id = block_key(&frag.block_id);
@@ -12083,8 +12690,7 @@ pub(crate) fn emit_table_fragment(
         // Grid position stamped on every primitive inside this cell. A vertical
         // merge continuation keeps the anchor cell's row and column and flags
         // itself so consumers know it is a re-paint.
-        let is_header = p.g.row_index < semantic_header_count
-            || block.rows[p.g.row_index].is_header == Some(true);
+        let is_header = plan.is_header_row(block, p.g.row_index);
         let row_headers = semantic_header_count > 0 && block.first_column == Some(true);
         let is_row_header = row_headers
             && !is_header
@@ -12117,8 +12723,7 @@ pub(crate) fn emit_table_fragment(
                 .then(|| {
                     grid.iter().find(|cell| {
                         cell.column_index == 0
-                            && cell.row_index >= semantic_header_count
-                            && block.rows[cell.row_index].is_header != Some(true)
+                            && !plan.is_header_row(block, cell.row_index)
                             && block.rows[cell.row_index].cells[cell.cell_index].merge_continuation
                                 != Some(true)
                             && p.g.row_index >= cell.row_index
@@ -12421,11 +13026,7 @@ pub(crate) fn emit_table_fragment(
         }
 
         let content_stamp_from = prims.len();
-        let cell_window = frag.cell_clips.as_ref().and_then(|clips| {
-            clips
-                .iter()
-                .find(|clip| clip.row == g.row_index && clip.cell == g.cell_index)
-        });
+        let cell_window = frag.cell_window(g);
         let windowed_lines = cell_window.is_some();
         let (content_y, content_clip_top, content_clip_bottom) =
             plan.cell_content_window(frag, g, paint);
@@ -12469,6 +13070,8 @@ pub(crate) fn emit_table_fragment(
         };
         if let Some((frame, cell_measure)) = content_frame {
             let content_cuts = frame.content_cuts(frag, g);
+            let place_cell_shapes =
+                plan.places_cell_shapes(frag, block, measure, g, &frame, nested);
             emit_cell_content(
                 prims,
                 cell,
@@ -12480,6 +13083,7 @@ pub(crate) fn emit_table_fragment(
                 p.selectable,
                 &cell_ref,
                 &block_ref,
+                place_cell_shapes,
             );
         }
         let clip_id = format!(
@@ -12635,10 +13239,7 @@ struct CellContentFrame {
 
 impl CellContentFrame {
     fn content_cuts(&self, frag: &TableFragmentIn, g: &GridCell) -> (bool, bool) {
-        let starts_before = g.row_index < frag.row_start
-            || (g.row_index == frag.row_start && frag.clip_top.unwrap_or(0.0) > 0.0);
-        let ends_after = g.row_index + g.row_span > frag.row_end
-            || (g.row_index + g.row_span == frag.row_end && frag.clip_bottom.is_some());
+        let (starts_before, ends_after) = frag.cell_row_cuts(g);
         (
             starts_before && self.content_top < self.clip_top_y - 1e-6,
             ends_after && self.content_end > self.clip_bottom_y + 1e-6,
@@ -12839,6 +13440,85 @@ fn cell_content_frame<'m>(
     ))
 }
 
+struct CellShape<'a> {
+    index: usize,
+    block: &'a ShapeBlockIn,
+    fragment: ShapeFragmentIn,
+    behind: bool,
+}
+
+fn cell_floating_shapes<'a>(
+    cell: &'a TableCellIn,
+    measure: &TableCellExtentIn,
+    frame: &CellContentFrame,
+    selectable: bool,
+) -> Vec<CellShape<'a>> {
+    let mut shapes = Vec::new();
+    let mut next_block = 0;
+    for (index, (block, extent)) in cell.blocks.iter().zip(&measure.blocks).enumerate() {
+        let (BlockIn::Shape(shape), MeasureIn::Shape(extent)) = (block, extent) else {
+            continue;
+        };
+        let position = shape.position.as_ref();
+        let wrap = shape.wrap_type.as_deref();
+        if !crate::anchor::is_cell_shape_anchor(position, wrap) || shape.inner_text.is_empty() {
+            continue;
+        }
+        if next_block <= index {
+            next_block = index + 1;
+            while let Some(BlockIn::Shape(shape)) = cell.blocks.get(next_block)
+                && (shape.position.is_some()
+                    || shape
+                        .wrap_type
+                        .as_deref()
+                        .is_some_and(|wrap| wrap != "inline"))
+            {
+                next_block += 1;
+            }
+        }
+        if let (Some(BlockIn::Paragraph(paragraph)), Some(MeasureIn::Paragraph(_))) =
+            (cell.blocks.get(next_block), measure.blocks.get(next_block))
+            && let (Some(start), Some(end), Some(shape_start), Some(shape_end)) = (
+                paragraph.pm_start,
+                paragraph.pm_end,
+                shape.pm_start,
+                shape.pm_end,
+            )
+            && start < shape_start
+            && shape_start < shape_end
+            && shape_end < end
+        {
+            let mut fragment = cell_shape_fragment(shape, extent, selectable);
+            (fragment.x, fragment.y) = crate::anchor::cell_shape_position(
+                position,
+                (frame.content_x, frame.content_width),
+                frame.block_tops[next_block],
+                (fragment.width, fragment.height),
+            );
+            fragment.y += frame.content_top;
+            let (x, y, width, height) = frame.physical;
+            if fragment.x >= x + width
+                || fragment.y >= y + height
+                || fragment.x + fragment.width <= x
+                || fragment.y + fragment.height <= y
+            {
+                continue;
+            }
+            shapes.push(CellShape {
+                index,
+                block: shape,
+                fragment,
+                behind: shape
+                    .behind_doc
+                    .or_else(|| position.and_then(|p| p.behind_doc))
+                    == Some(true)
+                    || wrap == Some("behind"),
+            });
+        }
+    }
+    shapes
+}
+
 /// Paints a cell's content into its [`CellContentFrame`].
 #[allow(clippy::too_many_arguments)]
 fn emit_cell_content(
@@ -12852,6 +13532,7 @@ fn emit_cell_content(
     selectable: bool,
     cell_ref: &TableCellRef,
     block_ref: &BlockRef,
+    place_cell_shapes: bool,
 ) {
     let stamp_from = prims.len();
     let CellContentFrame {
@@ -12871,8 +13552,30 @@ fn emit_cell_content(
     let reserved_from = ctx
         .reservations
         .map_or(0, |reserved| reserved.borrow().len());
+    let shapes = if place_cell_shapes {
+        cell_floating_shapes(cell, cell_measure, &frame, selectable)
+    } else {
+        Vec::new()
+    };
+    let mut floating_shapes = shapes.iter().peekable();
+    let paint_shapes = |prims: &mut Vec<Primitive>, behind| {
+        let start = prims.len();
+        for shape in shapes.iter().filter(|shape| shape.behind == behind) {
+            emit_shape_fragment(prims, &shape.fragment, shape.block, ctx);
+        }
+        postprocess_cell_primitives(
+            prims,
+            start,
+            cull_top_y,
+            cull_bottom_y,
+            windowed_lines,
+            selectable,
+            Some(cell_ref),
+        );
+    };
 
     // Behind-document floats paint below cell content.
+    paint_shapes(prims, true);
     emit_cell_floating_images(
         prims,
         cell,
@@ -12889,6 +13592,9 @@ fn emit_cell_content(
         let Some(m) = cell_measure.blocks.get(i) else {
             continue;
         };
+        if floating_shapes.next_if(|shape| shape.index == i).is_some() {
+            continue;
+        }
         if let BlockIn::Shape(shape) = cell_block
             && crate::cell_layout::cell_overlay_drawing(
                 shape.position.is_some(),
@@ -12985,7 +13691,7 @@ fn emit_cell_content(
                 carried_to_next: None,
             };
             let before = prims.len();
-            emit_table_fragment(prims, &synthetic, tb, tm, ctx);
+            emit_table_fragment_inner(prims, &synthetic, tb, tm, ctx, true);
             // Preserve the nested table's own inner `cell` refs so the mirror can
             // surface its table semantics; only clip to the outer cell fragment
             // and strip doc positions on a vmerge continuation repaint.
@@ -13070,24 +13776,9 @@ fn emit_cell_content(
                 Some(cell_ref),
             );
         } else if let (BlockIn::Shape(sb), MeasureIn::Shape(sm)) = (cell_block, m) {
-            let shape_y = content_top + block_tops[i];
-            let synthetic = ShapeFragmentIn {
-                block_id: sb.id.clone(),
-                x: content_x,
-                y: shape_y,
-                width: if sm.width > 0.0 { sm.width } else { sb.width },
-                height: if sm.height > 0.0 {
-                    sm.height
-                } else {
-                    sb.height
-                },
-                doc_start: if selectable { sb.doc_start } else { None },
-                doc_end: if selectable { sb.doc_end } else { None },
-                pm_start: if selectable { sb.pm_start } else { None },
-                pm_end: if selectable { sb.pm_end } else { None },
-                is_anchored: None,
-                z_index: None,
-            };
+            let mut synthetic = cell_shape_fragment(sb, sm, selectable);
+            synthetic.x = content_x;
+            synthetic.y = content_top + block_tops[i];
             let before = prims.len();
             emit_shape_fragment(prims, &synthetic, sb, ctx);
             postprocess_cell_primitives(
@@ -13142,6 +13833,7 @@ fn emit_cell_content(
         selectable,
         false,
     );
+    paint_shapes(prims, false);
     if windowed_lines {
         let mut index = stamp_from;
         while index < prims.len() {
@@ -13163,6 +13855,26 @@ fn emit_cell_content(
         (cull_top_y, cull_bottom_y),
         rotated.then_some((physical, rotation)),
     );
+}
+
+fn cell_shape_fragment(sb: &ShapeBlockIn, sm: &BoxExtentIn, selectable: bool) -> ShapeFragmentIn {
+    ShapeFragmentIn {
+        block_id: sb.id.clone(),
+        x: 0.0,
+        y: 0.0,
+        width: if sm.width > 0.0 { sm.width } else { sb.width },
+        height: if sm.height > 0.0 {
+            sm.height
+        } else {
+            sb.height
+        },
+        doc_start: if selectable { sb.doc_start } else { None },
+        doc_end: if selectable { sb.doc_end } else { None },
+        pm_start: if selectable { sb.pm_start } else { None },
+        pm_end: if selectable { sb.pm_end } else { None },
+        is_anchored: None,
+        z_index: None,
+    }
 }
 
 /// Keeps a selectable paint's new reservation rects inside the cull band,
@@ -13371,25 +14083,29 @@ fn postprocess_cell_primitives(
     selectable: bool,
     cell_ref: Option<&TableCellRef>,
 ) {
-    let mut k = start;
-    while k < prims.len() {
+    let mut write = start;
+    for read in start..prims.len() {
+        let primitive = &mut prims[read];
         let (top, bottom) = if windowed_lines {
-            primitive_painted_v_extent(&prims[k])
+            primitive_painted_v_extent(primitive)
         } else {
-            primitive_v_extent(&prims[k])
+            primitive_v_extent(primitive)
         };
         if bottom < clip_top_y || top > clip_bottom_y {
-            prims.remove(k);
-        } else {
-            if !selectable {
-                strip_doc_positions(&mut prims[k]);
-            }
-            if let Some(cell_ref) = cell_ref {
-                set_cell_ref(&mut prims[k], cell_ref);
-            }
-            k += 1;
+            continue;
         }
+        if !selectable {
+            strip_doc_positions(primitive);
+        }
+        if let Some(cell_ref) = cell_ref {
+            set_cell_ref(primitive, cell_ref);
+        }
+        if read != write {
+            prims.swap(read, write);
+        }
+        write += 1;
     }
+    prims.truncate(write);
 }
 
 /// Resolves a cell-anchored floating image to a cell-content-relative origin.
@@ -13662,6 +14378,12 @@ fn visit_table_fragment(
         let repeated_header = inherited.0 || (plan.carried && g.row_index < plan.header_row_count);
         let continuation =
             inherited.1 || !paint.selectable || (row_split && g.row_index == frag.row_start);
+        let shapes = if plan.places_cell_shapes(frag, block, measure, g, &frame, !path.is_empty()) {
+            cell_floating_shapes(cell, cell_measure, &frame, paint.selectable)
+        } else {
+            Vec::new()
+        };
+        let mut shapes = shapes.iter().peekable();
         for (index, (cell_block, cell_block_measure)) in
             cell.blocks.iter().zip(&cell_measure.blocks).enumerate()
         {
@@ -13730,6 +14452,11 @@ fn visit_table_fragment(
                         MeasureIn::Shape(extent) | MeasureIn::Chart(extent) => extent.height,
                         MeasureIn::Unsupported => 0.0,
                     };
+                    let (y, height) = shapes
+                        .next_if(|shape| shape.index == index)
+                        .map_or((y, height), |shape| {
+                            (shape.fragment.y, shape.fragment.height)
+                        });
                     shown(y, height).map(|_| ShownPart::Whole)
                 }
             };
@@ -13973,6 +14700,29 @@ pub fn build_display_list_value_with_fonts(
         .map_err(|e| format!("parse: {e}"))
         .and_then(|s| serde_json::from_str(&s).map_err(|e| format!("parse: {e}")))?;
     Ok(build_display_list(&parsed, fonts))
+}
+
+pub(crate) fn build_display_list_from_layout(
+    mut wire: Value,
+    fonts: &ooxml_text::FontStore,
+) -> Result<DisplayList, String> {
+    normalize_integral_json_numbers(&mut wire);
+    let mut wire: BuildInputWire =
+        serde_json::from_value(wire).map_err(|error| format!("parse: {error}"))?;
+    let headers = wire.headers_footers.take();
+    let bands = headers
+        .clone()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| format!("parse: {error}"))?;
+    let content = headers
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| format!("parse: {error}"))?;
+    Ok(build_display_list(
+        &BuildInput::from_wire(wire, bands, content),
+        fonts,
+    ))
 }
 
 /// Build from the pagination arena already retained by the editing engine.
@@ -14496,6 +15246,8 @@ fn refresh_paragraph_positions(
                 if let crate::types::Run::Image(source) = source {
                     run.inline_shape = transcoder.convert(&source.inline_shape)?;
                     run.inline_chart = transcoder.convert(&source.inline_chart)?;
+                    run.inline_math = source.inline_math.as_deref().cloned();
+                    run.baseline_depth = source.baseline_depth;
                 }
             }
             RunIn::LineBreak(run) => (run.pm_start, run.pm_end) = (start, end),
@@ -15629,10 +16381,26 @@ mod tests {
             store: &store,
             chains: HashMap::new(),
             coverage_only: false,
+            paragraph_mark: None,
         };
         let fmt = RunFormattingIn::default();
         assert!(painted_text_width(&fonts, first, "\u{2060}", &fmt, 0, false, false).is_none());
         assert!(painted_text_width(&fonts, first, "\u{2060}", &fmt, 0, false, true).is_some());
+    }
+
+    #[test]
+    fn a_paragraph_mark_takes_exactly_one_drawn_glyph() {
+        let glyph = |glyph_id| ooxml_text::ShapedGlyph {
+            glyph_id,
+            cluster: 0,
+            x_advance: 8.0,
+            x_offset: 0.0,
+            y_offset: 0.0,
+        };
+        assert_eq!(paragraph_mark_glyph(&[glyph(116)]), Some(&glyph(116)));
+        assert_eq!(paragraph_mark_glyph(&[]), None);
+        assert_eq!(paragraph_mark_glyph(&[glyph(0)]), None);
+        assert_eq!(paragraph_mark_glyph(&[glyph(116), glyph(117)]), None);
     }
 
     #[test]
@@ -15773,6 +16541,7 @@ mod tests {
                 ),
             )]),
             coverage_only: false,
+            paragraph_mark: None,
         };
         let fmt = RunFormattingIn {
             bold: Some(true),
@@ -18666,6 +19435,87 @@ mod tests {
     }
 
     #[test]
+    fn textbox_outline_insets_match_measurement_and_paint() {
+        use crate::measure_blocks::{MeasurementConfig, measure_block};
+        use crate::types::LayoutBlock;
+
+        let render = |stroke: Value| {
+            let mut block: LayoutBlock = serde_json::from_value(json!({
+                "kind": "shape", "id": "box", "shapeType": "textBox",
+                "width": 41, "height": 64, "geometryPath": [], "children": [],
+                "stroke": stroke,
+                "textBodyProperties": {"margins": {"left": 3, "right": 5, "top": 7, "bottom": 9}},
+                "innerText": [{"id": "box-text", "runs": [{"kind": "text", "text": "AB", "fontSize": 12}]}]
+            }))
+            .unwrap();
+            let measure = measure_block(&mut block, 300.0, &MeasurementConfig::default()).unwrap();
+            let measure = serde_json::to_value(measure).unwrap();
+            let lines = measure["innerMeasures"][0]["lines"]
+                .as_array()
+                .unwrap()
+                .len();
+            let input = json!({
+                "measured": [{"block": block, "measure": measure}],
+                "options": {},
+                "layout": {"pages": [{
+                    "number": 1, "size": {"w": 300, "h": 400},
+                    "margins": {"left": 20, "right": 20, "top": 20, "bottom": 20},
+                    "fragments": [{"kind": "shape", "blockId": "box", "x": 20, "y": 30, "width": 41, "height": 64}]
+                }]}
+            });
+            let display: Value =
+                serde_json::from_str(&build_display_list_json(&input.to_string()).unwrap())
+                    .unwrap();
+            let primitives = display["pages"][0]["primitives"].as_array().unwrap();
+            let shape = primitives
+                .iter()
+                .find(|prim| prim["kind"] == "shape")
+                .unwrap();
+            let text = primitives
+                .iter()
+                .find(|prim| prim["kind"] == "text")
+                .unwrap();
+            (
+                lines,
+                text["x"].as_f64().unwrap(),
+                text["baselineY"].as_f64().unwrap(),
+                shape["stroke"]["width"].as_f64(),
+                shape["stroke"]["color"].as_str().map(str::to_owned),
+                !shape["strokePaint"].is_null(),
+            )
+        };
+
+        let baseline = render(Value::Null);
+        let (_, text_x, baseline_y, ..) = baseline;
+        assert_eq!(baseline, (1, 23.0, baseline_y, None, None, false));
+        assert_eq!(render(json!({"color": "#000000", "width": 0})), baseline);
+        for stroke in [json!({"width": 4}), json!({"color": "#000000", "width": 4})] {
+            assert_eq!(
+                render(stroke),
+                (
+                    2,
+                    text_x + 2.0,
+                    num_f64(&px(baseline_y + 2.0)),
+                    Some(4.0),
+                    Some("#000000".to_owned()),
+                    true,
+                )
+            );
+        }
+        assert_eq!(
+            render(json!({"color": "#000000"})),
+            (
+                1,
+                text_x + 0.5,
+                num_f64(&px(baseline_y + 0.5)),
+                Some(1.0),
+                Some("#000000".to_owned()),
+                true,
+            )
+        );
+    }
+
+    #[test]
     fn inline_shape_paints_native_geometry_children_and_paint() {
         let inline_shape = json!({
             "id": "shape:inline-test",
@@ -19457,6 +20307,132 @@ mod tests {
         );
     }
 
+    fn postprocess_cell_primitives_reference(
+        prims: &mut Vec<Primitive>,
+        start: usize,
+        clip_top_y: f64,
+        clip_bottom_y: f64,
+        windowed_lines: bool,
+        selectable: bool,
+        cell_ref: Option<&TableCellRef>,
+    ) {
+        let mut k = start;
+        while k < prims.len() {
+            let (top, bottom) = if windowed_lines {
+                primitive_painted_v_extent(&prims[k])
+            } else {
+                primitive_v_extent(&prims[k])
+            };
+            if bottom < clip_top_y || top > clip_bottom_y {
+                prims.remove(k);
+            } else {
+                if !selectable {
+                    strip_doc_positions(&mut prims[k]);
+                }
+                if let Some(cell_ref) = cell_ref {
+                    set_cell_ref(&mut prims[k], cell_ref);
+                }
+                k += 1;
+            }
+        }
+    }
+
+    fn cell_test_rect(y: f64, doc_start: i64) -> Primitive {
+        Primitive::Rect(RectPrimitive {
+            x: px(0.0),
+            y: px(y),
+            w: px(10.0),
+            h: px(4.0),
+            fill: "#000000".to_owned(),
+            attrs: DocAttrs {
+                doc_start: Some(doc_start),
+                doc_end: Some(doc_start + 1),
+                para_id: Some(doc_start.to_string()),
+                ..DocAttrs::default()
+            },
+        })
+    }
+
+    fn assert_cell_postprocess_matches_reference(prims: &[Primitive], start: usize) {
+        let cell: TableCellRef = serde_json::from_value(serde_json::json!({
+            "row": 2, "col": 3, "rowSpan": 1, "colSpan": 1,
+        }))
+        .unwrap();
+        for windowed_lines in [false, true] {
+            for selectable in [false, true] {
+                for cell_ref in [None, Some(&cell)] {
+                    let mut actual = prims.to_vec();
+                    let mut expected = prims.to_vec();
+                    postprocess_cell_primitives(
+                        &mut actual,
+                        start,
+                        10.0,
+                        30.0,
+                        windowed_lines,
+                        selectable,
+                        cell_ref,
+                    );
+                    postprocess_cell_primitives_reference(
+                        &mut expected,
+                        start,
+                        10.0,
+                        30.0,
+                        windowed_lines,
+                        selectable,
+                        cell_ref,
+                    );
+                    assert_eq!(
+                        actual, expected,
+                        "windowed_lines={windowed_lines}, selectable={selectable}, cell_ref={cell_ref:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cell_primitives_clipped_on_both_sides() {
+        let line = Primitive::Line(LinePrimitive {
+            x1: px(0.0),
+            y1: px(8.0),
+            x2: px(10.0),
+            y2: px(8.0),
+            stroke_width: px(4.0),
+            ..LinePrimitive::contract_defaults()
+        });
+        let prims = [
+            cell_test_rect(0.0, 0),
+            cell_test_rect(20.0, 1),
+            cell_test_rect(2.0, 2),
+            cell_test_rect(13.0, 3),
+            cell_test_rect(35.0, 4),
+            line,
+            cell_test_rect(6.0, 5),
+            cell_test_rect(30.0, 6),
+            cell_test_rect(40.0, 7),
+        ];
+        assert_cell_postprocess_matches_reference(&prims, 2);
+    }
+
+    #[test]
+    fn cell_primitives_unclipped() {
+        let prims = [cell_test_rect(15.0, 0), cell_test_rect(20.0, 1)];
+        assert_cell_postprocess_matches_reference(&prims, 0);
+    }
+
+    #[test]
+    fn cell_primitives_all_clipped() {
+        let prims = [cell_test_rect(0.0, 0), cell_test_rect(35.0, 1)];
+        assert_cell_postprocess_matches_reference(&prims, 0);
+    }
+
+    #[test]
+    fn cell_primitives_single_kept_or_clipped() {
+        for y in [15.0, 35.0] {
+            assert_cell_postprocess_matches_reference(&[cell_test_rect(y, 0)], 0);
+        }
+    }
+
     #[test]
     fn rotated_cell_content_turns_the_chart_frame_with_its_primitives() {
         let attrs = DocAttrs {
@@ -19553,5 +20529,48 @@ mod tests {
                 "{rotation}"
             );
         }
+    }
+
+    #[test]
+    fn grouped_connector_serializes_without_an_owned_doc_start() {
+        let input = serde_json::json!({
+            "measured": [{"block": {"kind": "shape", "id": "group", "shapeType": "rect",
+                "width": 80, "height": 30, "children": [{"id": "group:child:0",
+                    "shapeType": "bentConnector2", "x": 15, "y": 15, "width": 70, "height": 20,
+                    "geometryPath": [{"type": "move", "x": 0, "y": 0},
+                        {"type": "line", "x": 1, "y": 0}],
+                    "stroke": {"color": "#000000", "width": 1}}]},
+                "measure": {"kind": "shape", "width": 80, "height": 30}}],
+            "options": {}, "layout": {"pages": [{"size": {"w": 800, "h": 1000},
+                "margins": {"top": 96, "right": 96, "bottom": 96, "left": 96},
+                "fragments": [{"kind": "shape", "blockId": "group", "x": 100, "y": 35,
+                    "width": 80, "height": 30, "docStart": 10, "docEnd": 11}]}]}
+        });
+        let mut list = build_display_list_value_with_fonts(
+            &input.to_string(),
+            &ooxml_text::FontStore::default(),
+        )
+        .unwrap();
+        let page = serde_json::to_value(&list.pages[0]).unwrap();
+        let child = page["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["blockKey"] == "group:child:0")
+            .unwrap();
+        assert!(child.get("docStart").is_none());
+        assert_eq!(crate::hit::hit_test(&list, 0, 150.0, 50.0), Some(10));
+
+        list.pages[0].header = Some(HfRegion {
+            r_id: "rIdHeader".to_owned(),
+            kind: HfKind::Header,
+            y: px(0.0),
+            height: px(80.0),
+            primitives: Vec::new(),
+        });
+        let hit = crate::hit::hit_test_regions(&list, 0, 150.0, 50.0).unwrap();
+        assert_eq!(hit.region, crate::hit::HitRegion::Body);
+        assert_eq!(hit.target, crate::hit::HoverTarget::Image);
+        assert_eq!(hit.pos, Some(10));
     }
 }

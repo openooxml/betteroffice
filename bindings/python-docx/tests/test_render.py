@@ -112,6 +112,30 @@ def test_rendering_uses_the_bundled_fonts_without_registration(
     assert len(png) == len(png.bytes) > 1000
 
 
+def test_arabic_in_arial_uses_naskh_glyphs(minimal_bytes: bytes) -> None:
+    document = Document.open(minimal_bytes)
+
+    def glyphs(family: str) -> list[int]:
+        envelope = {
+            "measured": [{
+                "block": {"kind": "paragraph", "id": 1, "pmStart": 0, "pmEnd": 7, "runs": [{
+                    "kind": "text", "text": "مرحبا", "pmStart": 1, "pmEnd": 6,
+                    "fontFamily": family, "fontSize": 12,
+                }]},
+                "measure": {"kind": "paragraph", "lines": [], "totalHeight": 0},
+            }],
+            "options": {"pageSize": {"w": 816, "h": 1056},
+                        "margins": {"top": 96, "right": 96, "bottom": 96, "left": 96}},
+        }
+        page = document.layout(envelope).display_list.to_dict()["pages"][0]
+        return [glyph["id"] for item in page["primitives"] if item["kind"] == "glyphRun"
+                for glyph in item["glyphs"]]
+
+    naskh = glyphs("Noto Naskh Arabic")
+    assert naskh
+    assert glyphs("Arial") == naskh
+
+
 @pytest.mark.without_font_packs
 def test_rendering_text_needs_the_family_registered(
     minimal_bytes: bytes, layout_input: "dict[str, Any]", font_bytes: bytes
@@ -129,6 +153,13 @@ def test_rendering_text_needs_the_family_registered(
     assert png.bytes[:8] == PNG_MAGIC
     assert len(png) == len(png.bytes) > 1000
     assert png.skipped_images == 0
+
+
+@pytest.mark.without_font_packs
+def test_render_png_needs_the_family_registered(minimal_bytes: bytes) -> None:
+    document = Document.open(minimal_bytes)
+    with pytest.raises(RenderError, match="missing font chain"):
+        document.render_png({"page": 0})
 
 
 def test_a_rendered_page_can_be_written(
@@ -428,3 +459,36 @@ def test_a_display_list_keeps_its_json_for_every_reader(
         display_list.write(target)
         assert target.read_bytes() == display_list.json.encode()
         assert display_list.json is text
+
+
+def _mark_kinds(display_list: DisplayList) -> "list[str]":
+    return [
+        primitive["kind"]
+        for page in display_list.to_dict()["pages"]
+        for primitive in page["primitives"]
+        if primitive["kind"] in ("text", "glyphRun")
+        and (primitive.get("structuralRevision") or {}).get("scope") == "pmark"
+    ]
+
+
+@pytest.mark.parametrize(("default_family", "expected"), [(None, "glyphRun"), ("Arial", "text")])
+def test_a_tracked_paragraph_mark_keeps_its_kind_once_its_page_is_rendered(
+    minimal_bytes: bytes,
+    layout_input: "dict[str, Any]",
+    default_family: "str | None",
+    expected: str,
+) -> None:
+    envelope = json.loads(json.dumps(layout_input))
+    revision = {"revisionId": 1, "author": "Ada", "date": "2026-01-01T00:00:00Z"}
+    envelope["measured"][0]["block"]["attrs"]["pPrIns"] = revision
+    if default_family is not None:
+        for measured in envelope["measured"]:
+            measured["block"]["attrs"]["defaultFontFamily"] = default_family
+            for run in measured["block"]["runs"]:
+                run["fontFamily"] = default_family
+    document = Document.open(minimal_bytes)
+    first = document.layout(envelope).display_list
+    document.render_display_list_png(first, 0)
+    second = document.layout(envelope).display_list
+
+    assert (_mark_kinds(first), _mark_kinds(second)) == ([expected], [expected])

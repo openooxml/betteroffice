@@ -6,6 +6,8 @@ Compare DOCX, PPTX, and XLSX renders against Microsoft Office. Inputs and genera
 
 SSIM is the mean page-penalized grayscale score at 150 DPI, without resampling or alignment correction. DOCX uses recorded page bounds with at most a one-pixel edge adjustment. Missing or extra pages are penalized. Exact page counts are the documents whose rendered page count equals the reference; absolute page error sums the per-document difference. BetterOffice browser renders use pinned CDN fonts; native DOCX and LibreOffice share bundled fonts in CI. XLSX uses recorded print ranges and scale; its score measures range rendering, not automatic print pagination. Means cover successful comparisons only; failed or missing comparisons have no score. Compare coverage alongside SSIM because the channels may score different subsets.
 
+A rendered page that differs from the reference page at the same index by more than one pixel on either axis scores zero. The document stays in the average so the wrong-size page counts against the engine that produced it. BetterOffice and LibreOffice use the same rule.
+
 ## Private DOCX layout gate
 
 `node scripts/office-quality/private-ssim.mjs --source <docx> --reference-pdf <word.pdf> --reference-dir <dir> --package-root packages/docx --react-root packages/docx-react --fonts-dist packages/fonts/dist --out <dir> [--baseline <score.json>]` scores a local document against its Word PDF without leaving the machine: page-penalized and text-aligned SSIM at 150 DPI, page and break agreement, and the first diverging page; it exits 1 when a baseline comparison regresses.
@@ -24,7 +26,6 @@ python3 -m venv .source/office-quality/venv
 QUALITY_PYTHON=.source/office-quality/venv/bin/python \
 QUALITY_OUTPUT=.source/office-quality/run \
   node scripts/office-quality/run.mjs
-node scripts/office-quality/readme.mjs .source/office-quality/run/report.json
 ```
 
 The runner compares the latest npm releases with the checked-out source using pinned CDN fonts. Commit source changes first and choose an empty output directory. The single [`office-quality` collection](https://corpus.betteroffice.dev/collections/office-quality.json) contains all three formats, including PPTArena. Set `QUALITY_FORMAT=docx`, `pptx`, or `xlsx` to measure one format, `QUALITY_COLLECTION=<id>` to measure another collection, or `QUALITY_SAMPLES='["betteroffice-demo"]'` for explicit samples. `QUALITY_CORPUS_ORIGIN` points every step at another corpus origin with the same layout (https, or http on a loopback host for a local mirror); sample metadata must link assets under that origin. Runs support up to 8,000 samples.
@@ -53,15 +54,38 @@ gh workflow run visual-fidelity.yml --ref main -f branch=main
 
 Keep `--ref main`; set `branch` to the repository branch to measure. The optional `samples` input selects explicit samples. A preparation job freezes the source revision, package versions, each published package's npm `gitHead`, and corpus metadata. DOCX, PPTX, and XLSX then evaluate in parallel in measure shards: `measure-shards.mjs` estimates each document's capture time from its reference page count (DOCX 10 s + 2.2 s per page, PPTX 5 s + 1.1 s, XLSX 4 s + 1 s, both channels, fitted on the showcase run) and gives each format as many shards as its total needs at 45 minutes per shard, balancing the longest documents first. The showcase collection keeps one shard per format; the full corpus needs about 24 DOCX, 7 PPTX and 7 XLSX shards. Each shard runs in its own 90-minute job and uploads `visual-fidelity-report-<format>-<shard>`; the final job requires every planned shard and checks that each holds exactly its planned documents. Each browser capture retains its 600-second deadline. Two independent native build jobs feed the DOCX benchmark jobs, with whole documents distributed by reference page count. The DOCX, PPTX, XLSX fidelity and XLSX calculation benchmark jobs are sized the same way by `shards.mjs`: an estimated cost per document (DOCX 10 s + 0.6 s per page, PPTX 6 s + 1.5 s per slide, XLSX fidelity 1 s + 1.5 s per rendered page, XLSX calculation 4 s + 0.005 s per result cell; fitted on the showcase run with margin, and for PPTX and XLSX at least as high as the run's time divided per page or per document, whichever is larger) sets the shard count so that no shard is planned above 60 minutes of its 90-minute job, never fewer than before (four, PPTX one), so the showcase collection keeps its shards. Planning prints each job's shard count and planned minutes per shard in the step summary, each benchmark job ends by printing its wall time next to its planned minutes, and a single document planned above the budget stops the run in planning. Every timed competitor for a document runs sequentially on the same worker; browser capture and compilation run on other workers.
 
-The final job requires every selected format and sample, combines the original comparisons, and updates the [README scores](../../README.md#benchmarks) as `openooxml-bot[bot]`. Only a run on the default `office-quality` collection with no `samples` list, no `corpus_origin` and `report_only` off updates the README; every other run leaves it untouched. Unchanged results create no commit; a changed branch head requires a rerun. Runs are manual only. Score JSON, generated Markdown and `aggregate.json` are retained for 30 days; per-format reports and optional commit PNGs are transferred as seven-day artifacts.
+The final job requires every selected format and sample and combines the original comparisons. Public runs publish their generated section in the run summary and artifact. Runs are manual only. Score JSON, generated Markdown and `aggregate.json` are retained for 30 days; per-format reports and optional commit PNGs are transferred as seven-day artifacts.
 
-`private_corpus` marks a run on a corpus that must stay private: public output is then aggregates only. The run refuses a `samples` list and render publishing, runs every corpus-reading script through `private-step.mjs` (which writes the script's output to a log under `$RUNNER_TEMP/private-logs` and prints only its exit code), skips the asset cache, uploads no per-document artifact, and neither publishes renders nor commits the README; the only artifact is `section.md` with `aggregate.json`.
+`private_corpus` uploads `section.md` and `aggregate.json` in `visual-fidelity`. It also publishes numbered commit results for each format in the Actions step summaries and in the `visual-fidelity-numbered` artifact for 30 days. The run summary links to the run attempt. Numbered results omit document names, paths, and sample IDs. A reader with a named public benchmark document can match its values at the same commit to identify it in the private set, revealing nothing about any other private document, and setting `DETAIL` to `'coarse'` in `numbered.mjs` reduces the chance of a match. Private runs refuse `samples` lists and the public `publish_renders` mode, skip the asset cache, and use `private-step.mjs` to keep detailed script output in private logs.
+
+The numbering key needs no setup. By default it is derived from the private-store read credential. To use a dedicated key, run `openssl rand -hex 32 | gh secret set BENCHMARK_NUMBERING_KEY -R openooxml/betteroffice`. A blank dedicated key uses the default. A dedicated key with fewer than 32 characters after trimming whitespace skips numbered results. Changing the credential when it supplies the key, or changing the dedicated secret, reshuffles the numbers. Numbers are stable only while the key and the document set stay the same. Adding a document can shift later ranks in its format. Without either key, the run publishes aggregates only.
+
+To refresh the large-set numbers, dispatch **Benchmarks** with your private `collection` slug.
+
+```sh
+gh workflow run visual-fidelity.yml --ref main -f private_corpus=true -f publish_readme=true -f publish_renders=false -f collection=YOUR_COLLECTION
+```
+
+The README chart uses the benchmark table from the last [**Deploy**](../../.github/workflows/deploy.yml). Deploy after the README update lands to refresh the chart.
+
+With `publish_readme=true`, the run commits the refreshed README benchmark section and `scripts/office-quality/large-set.json` and `scripts/office-quality/large-set-numbered.json` as `openooxml-bot[bot]`. Set `readme_pr=true` to open a pull request instead. Confirm that the bot app has `Pull requests: write` before using this option. Unchanged results create no commit. Rerun if branch changes conflict with the update.
+
+If README publishing fails, download `aggregate.json` from the run's `visual-fidelity` artifact and `large-set-numbered.json` from the same attempt's `visual-fidelity-numbered` artifact. Use the UTC date from the `prepare` job's "Record the run date" step and the base Actions run URL and attempt number from the run page. From the repository root, render and validate the pair before copying the compact file into place.
+
+```sh
+QUALITY_LARGE_SET_SUMMARY=scripts/office-quality/large-set.json \
+QUALITY_LARGE_SET_NUMBERED=large-set-numbered.json \
+node scripts/office-quality/readme.mjs --as large aggregate.json --date YYYY-MM-DD --run-url RUN_URL --run-attempt ATTEMPT README.md &&
+cp large-set-numbered.json scripts/office-quality/large-set-numbered.json
+```
+
+Commit `README.md` together with both refreshed JSON files in `scripts/office-quality`.
 
 A private run also takes `max_parallel` (default 12): the most benchmark jobs it holds at once, so pull request CI keeps the rest of the plan's concurrent jobs (20 on GitHub's free plan). Planning gives each matrix the run uses one slot, then hands out the rest one at a time to the matrix with the most planned runner-minutes per slot, never more slots than it has jobs, so the longest matrix finishes as early as the cap allows. The step summary prints each matrix's slots, runner-minutes and projected wall time, and the run's projected wall. For the full private collection (419 benchmark-matrix jobs) the projection is about 9.1 hours at 12, 8.1 at 13, 7.5 at 14 and 6.9 at 16; the default of 12 leaves 8 of the free plan's 20 concurrent jobs to pull request CI, and a run dispatched in a quiet window can take more; a value below the number of matrices the plan runs stops the run in planning. Public runs are not bounded.
 
 `report_only` keeps a run's results in its artifacts: the README is not committed, and a dispatch that also asks for `publish_renders` fails before planning. `aggregate.json` holds per-format counts and means only (sample counts, SSIM with scored/total and page agreement per channel, mean render and recalculation times, recalculation and roundtrip counts), with no sample names, URLs or hashes; it is uploaded by every run. It also counts failures per format by area (render, timing, recalc, parse, roundtrip, probe), channel and stage, without their messages. `failures.json` groups the same failures into clusters by reason, largest first, each with its documents. A reason is the failure message with sample names, source hashes, URLs, file paths, other hashes and numbers removed, so the same cause on many documents forms one cluster. `failures.json` names documents, so private runs keep it in the private bucket only.
 
-A private run reads the corpus from the `betteroffice-corpus-private` R2 bucket and keeps everything per-document in that bucket. Its jobs use the `private-corpus` GitHub environment (main branch only, no deployment records), whose secrets are `PRIVATE_R2_ENDPOINT` (`https://<account>.r2.cloudflarestorage.com`), a bucket-scoped read key pair `PRIVATE_R2_READ_KEY_ID`/`PRIVATE_R2_READ_SECRET` and a bucket-scoped read-write pair `PRIVATE_R2_WRITE_KEY_ID`/`PRIVATE_R2_WRITE_SECRET`. Without them every private step fails before reading anything. A private run measures only main: it checks out the commit the workflow was dispatched from and refuses another `branch`, so the bucket keys only ever reach code already on main. Requests are signed in-repo with AWS Signature Version 4 (`sigv4.mjs`, checked against the AWS test suite), and only requests to that bucket carry a signature. The bucket uses the public corpus layout, with metadata URLs of the form `<PRIVATE_R2_ENDPOINT>/betteroffice-corpus-private/<sample>/<file>`. Jobs hand the plan, per-shard reports, diagnostics and private logs to each other through `private-store.mjs`, which keeps one signed, hash-checked `runs/<run id>/<name>.tar.gz` per artifact name the public run would upload; re-running failed jobs replaces their bundles. The reconciled `report.json` lands at `runs/<run id>/visual-fidelity.tar.gz`.
+A private run reads the corpus from the `betteroffice-corpus-private` R2 bucket and keeps document identities, full reports and diagnostics there. Its jobs use the `private-corpus` GitHub environment (main branch only, no deployment records), whose secrets are `PRIVATE_R2_ENDPOINT` (`https://<account>.r2.cloudflarestorage.com`), a bucket-scoped read key pair `PRIVATE_R2_READ_KEY_ID`/`PRIVATE_R2_READ_SECRET` and a bucket-scoped read-write pair `PRIVATE_R2_WRITE_KEY_ID`/`PRIVATE_R2_WRITE_SECRET`. Without them every private step fails before reading anything. A private run measures only main: it checks out the commit the workflow was dispatched from and refuses another `branch`, so the bucket keys only ever reach code already on main. Requests are signed in-repo with AWS Signature Version 4 (`sigv4.mjs`, checked against the AWS test suite), and only requests to that bucket carry a signature. The bucket uses the public corpus layout, with metadata URLs of the form `<PRIVATE_R2_ENDPOINT>/betteroffice-corpus-private/<sample>/<file>`. Jobs hand the plan, per-shard reports, diagnostics and private logs to each other through `private-store.mjs`, which keeps one signed, hash-checked `runs/<run id>/<name>.tar.gz` per artifact name the public run would upload; re-running failed jobs replaces their bundles. The reconciled `report.json` lands at `runs/<run id>/visual-fidelity.tar.gz`.
 
 ## Native DOCX and LibreOffice
 
@@ -75,7 +99,7 @@ The native DOCX harness builds the layout request from the parsed package in Rus
 
 The driver discards one warmup per engine/document, then starts five fresh processes per engine, rotating execution order. Timings include process startup and file I/O; validation, scoring, installation, and builds are outside the timer. OS file caches remain warm. The row is an arithmetic mean of per-document means, using only documents that complete every trial in all three engines. Per-engine timing coverage and the common subset are recorded in the report artifacts. A failed trial removes that document from all three aggregate means; it never becomes a zero or a partial average. There are no speedup thresholds or cached timing results. Hosted-runner timing varies, so compare columns within the same run rather than treating small changes between runs as regressions.
 
-Private corpus runs measure time in a separate `timing` job instead, because the benchmark shards run many documents at once. Each format with documents gets one runner, which times a seeded sample of at most 200 documents (XLSX: workbooks with an Excel calculation reference) one after another. The sample is the 200 lowest SHA-256 ranks of the seed, format and sample id, so it does not depend on corpus order. There are three rounds over the whole sample; within each round every document gets one warmup and one timed fresh process per engine, with the engine order rotated per document and round. A document counts only when every engine succeeds in every round. In private runs, `Render time (avg)` and `Recalc time (avg)` show this job's arithmetic mean of per-document means and are left out when no timing report exists. `aggregate.json` adds the medians of per-document medians, the per-round means with their relative spread, and the geometric mean of each BetterOffice build's per-document ratio to LibreOffice with a seeded 95% bootstrap interval. The reconciler refuses a timing report whose sample, rounds, builds, plan or LibreOffice release differ from the run's.
+Private corpus runs measure time in a separate `timing` job instead, because the benchmark shards run many documents at once. Each format with documents gets one runner, which times a seeded sample of at most 200 documents (XLSX: workbooks with an Excel calculation reference) one after another. The sample is the 200 lowest SHA-256 ranks of the seed, format and sample id, so it does not depend on corpus order. There are three rounds over the whole sample; within each round every document gets one warmup and one timed fresh process per engine, with the engine order rotated per document and round. A document counts only when every engine succeeds in every round. The private run's `section.md` uses the timing job's arithmetic mean of per-document means and omits the time rows when no timing report exists. The README writer takes DOCX and PPTX `Render time (avg)` and XLSX `Recalc time (avg)` from `timing.channels[engine].mean_ms` in `aggregate.json` when the format has a timing report. Otherwise, render time uses `render_ms[engine]` and recalculation time uses `recalc[engine].mean_ms`. If the aggregate has no XLSX recalculation results, the writer carries forward the recalculation summary from the checked-out `scripts/office-quality/large-set.json`. `aggregate.json` adds the medians of per-document medians, the per-round means with their relative spread, and the geometric mean of each BetterOffice build's per-document ratio to LibreOffice with a seeded 95% bootstrap interval. The reconciler refuses a timing report whose sample, rounds, builds, plan or LibreOffice release differ from the run's.
 
 The current source's bundled fonts are frozen once and shared by both native builds and LibreOffice. Linux workers use a Fontconfig configuration restricted to that bundle, including its Word-family aliases. Build metadata records source/binary/host hashes, Rust version and optimization settings; reports record fonts, LibreOffice build, runner image, architecture, and comparison-library versions. Local macOS LibreOffice uses system font discovery and reports that distinction.
 
@@ -118,10 +142,24 @@ Bucket-scoped Object Read & Write access to `betteroffice-fidelity` is sufficien
 written last, so it never points at an incomplete upload. Every published SHA is kept.
 
 Missing format reports or incomplete render artifacts prevent publication. An R2 upload failure
-also stops the final job before the README update. [`apps/fidelity`](../../apps/fidelity)
-serves the benchmarks site: an overview that charts
-`report.json` with the README's aggregation rules, and a viewer that shows those renders next to
-the public Office references, so a page can be compared by swiping or by a difference blend.
+also stops the final job before the README update. The [public render viewer](https://benchmarks.betteroffice.dev/compare)
+shows those renders next to the public Office references using a swipe divider or a difference blend.
+
+### Large-set page images
+
+Private runs can publish paired BetterOffice and Office PNGs when `publish_large_images=true`
+and the repository variable `BENCHMARK_LARGE_IMAGES` is `true`. The checked-in
+`large-images-scope.json` defaults to `none`. Use `all` or `allow-list` to opt in,
+and list stable tokens by format for an allow-list. Set `max_width_px` to a positive integer
+to cap image width or leave it `null` for the original width. A redeploy applies scope
+withdrawals to the current manifest. The benchmarks site serves images for the commit,
+run ID, and attempt in the deployed manifest. Each upload uses keys under
+`large/<sha>/<run-id>-<attempt>/`. Reruns must complete all measurement shards in the
+same attempt before attaching their images to the manifest.
+
+Set an object lifecycle rule in the `betteroffice-fidelity` R2 bucket to expire objects
+under `large/` after N days. Allow enough time for the next private run and site deploy
+(for example, 30 days). The action never deletes objects. Each full attempt can add about 15 GB.
 
 ## Office references
 
@@ -135,6 +173,9 @@ Requires macOS and desktop Word, PowerPoint, or Excel. Office exports a PDF, whi
 The extension selects the app. Output includes `reference.pdf`, numbered PNGs at 150 DPI, and `result.json` with source hashes, Office/macOS versions, font names, UTC timestamps, and export status. The timeout defaults to 120 seconds; override it with `--timeout`.
 
 For XLSX comparisons, add `--xlsx-profile /path/to/profile.json`. The profile specifies `scale_percent`, `margin_pt`, and `pages` with zero-based `sheet` indices and A1 `range` values. Each range must fit one page. The demo's nine-page profile is stored in its metadata under `reference.capture_profile`. This measures worksheet range rendering, not automatic print pagination. The print API ignores frozen panes; the screen-range fallback rejects them. Print settings apply only to the temporary workbook, leaving source bytes unchanged.
+
+Set `BO_XLSX_PAGINATE=1` for `run.mjs` to capture physical pages from each XLSX sample's first visible sheet.
+The native companion writes 150 DPI `page_####.png` files and `result.json` in each sample's `commit-paginated` directory.
 
 ## macOS permissions
 
@@ -154,7 +195,7 @@ Add `&pptxWorker=arial`, `bundled` or `none` to a PPTX capture URL to render thr
 
 `reference.py` exports no Visio references and the benchmark run covers DOCX, PPTX, and XLSX only, so captured VSDX pages have no baseline to score against. `apps/demo/public/betteroffice-demo.vsdx` is a committed diagram to capture. Pages composite onto white because Visio pages carry no painted background.
 
-DOCX references record each PDF page's physical and raster bounds. The capture profile permits a one-pixel canvas extent difference on each axis, adding white space or clipping at the right/bottom edge without moving or resampling rendered content. Larger differences fail; extra renderer pages retain their native bounds. Captures record the original and output dimensions for each page.
+DOCX references record each PDF page's physical and raster bounds. The capture profile permits a one-pixel canvas extent difference on each axis, adding white space or clipping at the right/bottom edge without moving or resampling rendered content. Pages with larger differences and extra renderer pages retain their native bounds. Captures record the original and output dimensions for each page.
 
 For DOCX and XLSX, load the reference profile before running the capture command. Collection runs do this automatically:
 
@@ -169,7 +210,7 @@ export QUALITY_CAPTURE_CONFIG="$(jq -c '.capture_profile // null' .source/office
 open .source/office-quality/example/diff/index.html
 ```
 
-Inputs may be PDFs or directories of `page_0001.png`, etc. The comparator checks available source hashes, render status, page counts, and DPI, then writes `score.json` and an HTML image diff. SSIM uses grayscale pixels at 150 DPI; missing or extra pages reduce the score. Dimensions must match unless `--resize` is explicitly requested. The benchmark does not resize or align captures.
+Inputs may be PDFs or directories of `page_0001.png`, etc. The comparator checks available source hashes, render status, page counts, and DPI, then writes `score.json` and an HTML image diff. For differences of up to one pixel per axis, the comparator pads or crops the rendered page at the right or bottom edge. Larger differences score zero and the gallery shows the two pages at their original sizes. For local comparisons, `--resize` explicitly resamples pages to match the reference dimensions.
 
 ## Public corpus
 
@@ -196,6 +237,12 @@ bunx wrangler r2 object put betteroffice-corpus/<key> --file <local-file> --remo
 
 ## Spreadsheet calculations
 
+The 2026-12-07 large-set recalculation accuracy measurement cleared formula caches in the 667-workbook cohort and compared the recalculated results with Excel's saved values. It matched numbers to 15 significant digits and required exact matches for text, booleans, and errors. Volatile and nondeterministic cells were set apart, and the cohort and exclusions were reported as aggregate counts. Runs with Excel calculation references score against those references.
+
+The sequential timing job ran a seeded sample of 200 workbooks from that cohort on one machine. The mean times cover the 199 workbooks timed by both engines in all three rounds. Each round had one warm-up and one measured pass per workbook and engine, with engine order rotated. Wall time includes process startup, XLSX import, recalculation, and XLSX export.
+
+The README rows show accuracy percentages and average times. The summary in `large-set.json` records its own source commit in `formats.xlsx.recalc.source_commit` and its measurement date in `formats.xlsx.recalc.measured`. The measurement and its source commit can predate the benchmark run and its commit until recalculation is measured again.
+
 XLSX calculation accuracy compares independently recomputed formula results against Microsoft Excel references. The corpus references are captured on macOS with `xlsx_calc_reference.py`: formula caches and declared array-result caches are cleared, automatic calculation is enabled, and two full dependency rebuilds must produce identical values. Volatile, external-data, and macro-bearing inputs require a separate controlled oracle and are rejected by this capture tool. Original corpus workbooks remain unchanged. References record the source and prepared-input hashes, Excel version, worksheet identities, and result cells; empty reference outputs are recorded but excluded from scoring.
 
 The [Sheetpedia calculation manifest](https://corpus.betteroffice.dev/datasets/sheetpedia/calculation.json) records the published Excel reference coverage.
@@ -204,7 +251,7 @@ The corpus stores the exact cache-cleared XLSX that Excel evaluated, with its ha
 
 The benchmark gives the same prepared XLSX to the compiled BetterOffice published and commit versions and LibreOffice Calc. The numeric comparison accepts an absolute difference of at most the larger of `1e-9` and `1e-12 × max(|expected|, |actual|)`. Text, booleans, and Excel error codes must match exactly by type and value. Accuracy is the fraction of reference result cells that match, including declared array outputs. Missing results and failed workbook calculations count as incorrect; unsupported formulas cannot earn credit from imported caches. Per-workbook results and up to 100 mismatches per channel are retained in the artifacts. Reference coverage, workbooks without formulas, and workbooks without calculation references are reported separately in `xlsx_benchmark.reference_coverage`.
 
-Recalculation timing measures the complete native CLI operation: process startup, XLSX import, recalculation, and XLSX export. Both BetterOffice builds use the same harness, compiler, and release profile. Each workbook runs once for warmup and five times for measurement, rotating engine order. The displayed arithmetic means cover the same workbooks for which every engine matches every reference result on every trial. A note under the XLSX table gives the number of workbooks and formula results, the workbooks each engine matches completely, and the workbooks left out for lack of an Excel calculation reference. Raw timings and accuracy remain available for other workbooks; they do not contribute to that speed comparison. Budgeted shards balance the workload by reference result count and run alongside rendering.
+The recalculation shards time the complete native CLI operation from process startup through XLSX import, recalculation, and export. Both BetterOffice builds use the same harness, compiler, and release profile. Each workbook runs once for warmup and five times for measurement, rotating engine order. The shard timing means cover the same workbooks for which every engine matches every reference result on every trial. The run report's XLSX table note gives the number of workbooks and formula results, the workbooks each engine matches completely, and the workbooks left out for lack of an Excel calculation reference. Raw timings and accuracy remain available for other workbooks; they do not contribute to that speed comparison. Budgeted shards balance the workload by reference result count and run alongside rendering.
 
 ## LibreOffice presentations
 
@@ -217,7 +264,7 @@ Budgeted independent workers (at least four) render every selected XLSX, includi
 
 Each recorded range is exported separately through `calc_pdf_Export`. A temporary copy selects its worksheet, hides the others, and applies the reference's print area, fixed scale, landscape paper size, margins, gridlines, and empty headers/footers and print titles. Source cells, formulas, and cached values are retained. LibreOffice may recalculate on import. [Print ranges](https://help.libreoffice.org/latest/en-GB/text/scalc/guide/printranges.html) constrain the export; whole-sheet export and fit-to-page scaling are disabled. Recorded Letter, Legal, A3 and A4 paper dimensions are supported; an unknown size fails explicitly.
 
-Each range must produce exactly one PDF page at the recorded physical dimensions. Overflow, a missing range, or a larger raster-size mismatch fails the workbook comparison and reduces scored/total. Raster rounding permits at most one pixel of right/bottom edge adjustment; no resizing or alignment correction is applied. SSIM averages successful workbook comparisons only, so compare coverage too.
+Capture requires exactly one PDF page per recorded range at the recorded physical dimensions and checks the reference PNG against the profile. The rendered PNG must match the reference after at most one pixel of right/bottom edge adjustment per axis. A failed capture reduces scored/total. Successful captures use the shared SSIM comparator.
 
 The final reconciler requires every XLSX render shard, including explicit failures, and matching plan, source, font and LibreOffice identities. It rejects a different LibreOffice build between fidelity and recalculation. `xlsx-fidelity-diagnostics-*` retains the prepared range workbooks, PDF exports, PNGs, logs and source/prepared hashes for seven days. No generated assets are committed.
 

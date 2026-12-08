@@ -1,7 +1,7 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import * as fontManager from '@betteroffice/fonts';
 import { DEFAULT_COMPATIBILITY_FLAGS } from '../../docx/settingsParser';
-import { configureDefaultFonts, IMPLICIT_FONT_COVERAGE, IMPLICIT_SYMBOL_SHAPING, resolveDefaultFontProvider } from './defaultFontProvider';
+import { configureDefaultFonts, IMPLICIT_FONT_COVERAGE, IMPLICIT_SYMBOL_SHAPING, PARAGRAPH_MARK_FACE, resolveDefaultFontProvider } from './defaultFontProvider';
 import type { EmbeddedFaceInput } from './fontRegistry';
 import {
   createRustMeasureSource,
@@ -190,7 +190,7 @@ test('a private-use character in a carried family keeps the shaping it has witho
     const without = await measurementConfig(requirements, false);
     const fallback = await measurementConfig(requirements, undefined);
     expect(fallback.config).toEqual(without.config);
-    expect(Object.keys(fallback.config!.fontChains).sort()).toEqual([IMPLICIT_FONT_COVERAGE, regular.key].sort());
+    expect(Object.keys(fallback.config!.fontChains).sort()).toEqual([IMPLICIT_FONT_COVERAGE, PARAGRAPH_MARK_FACE, regular.key].sort());
   } finally { warn.mockRestore(); }
 });
 
@@ -255,6 +255,7 @@ test('unconfigured measurement lazily resolves faces through the fonts manager',
     expect(source.measurementConfigForRequirements([regular])?.fontChains).toEqual({
       [regular.key]: [7],
       [IMPLICIT_FONT_COVERAGE]: [7],
+      [PARAGRAPH_MARK_FACE]: [7],
     });
   } finally { create.mockRestore(); }
 });
@@ -278,6 +279,7 @@ for (const configured of ['module', 'loader', 'explicit'] as const) {
       await source.prepareFontRequirements([regular]);
       expect(source.measurementConfigForRequirements([regular])?.fontChains).toEqual({
         [regular.key]: [9],
+        [PARAGRAPH_MARK_FACE]: [9],
       });
       expect(registerFont).toHaveBeenCalledWith(new Uint8Array(data));
       expect(create).not.toHaveBeenCalled();
@@ -311,6 +313,7 @@ for (const configured of ['default', 'configured', 'explicit'] as const) {
       expect(source.measurementConfigForRequirements([regular])?.fontChains).toEqual({
         [regular.key]: [1, 2],
         ...(configured === 'default' && { [IMPLICIT_FONT_COVERAGE]: [1, 2] }),
+        [PARAGRAPH_MARK_FACE]: [1],
       });
       expect(create).toHaveBeenCalledTimes(configured === 'default' ? 1 : 0);
     } finally { create.mockRestore(); }
@@ -339,6 +342,7 @@ test('a failed default manager load settles to approximate metrics and retries',
     expect(source.measurementConfigForRequirements([regular])?.fontChains).toEqual({
       [regular.key]: [3],
       [IMPLICIT_FONT_COVERAGE]: [3],
+      [PARAGRAPH_MARK_FACE]: [3],
     });
     expect(create).toHaveBeenCalledTimes(2);
     expect(warn).toHaveBeenCalledTimes(2);
@@ -369,6 +373,7 @@ test('a failed default manager face remains retryable', async () => {
     expect(source.measurementConfigForRequirements([regular])?.fontChains).toEqual({
       [regular.key]: [5],
       [IMPLICIT_FONT_COVERAGE]: [5],
+      [PARAGRAPH_MARK_FACE]: [5],
     });
     expect(create).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledTimes(1);
@@ -533,7 +538,7 @@ test('the shared read of an implicit script fallback passes the same presence ch
   } finally { create.mockRestore(); warn.mockRestore(); }
 });
 
-test('Simplified and Traditional Arabic runs chain Noto Naskh Arabic as their Arabic fallback', async () => {
+test('Arabic runs in Arial and Arabic families chain Noto Naskh Arabic', async () => {
   const registered: Uint8Array[] = [];
   const source = createRustMeasureSource({
     bundled: fontManager.createFontProvider(),
@@ -555,12 +560,62 @@ test('Simplified and Traditional Arabic runs chain Noto Naskh Arabic as their Ar
   const sans = fontManager.BUNDLED_FONTS.filter((face) => face.family === 'Noto Sans Arabic').map((face) => face.byteLength);
   for (const requirement of requirements) {
     const lengths = chains[requirement.key]!.map((id) => registered[id]!.byteLength);
-    if (requirement.family.endsWith('Arabic')) {
-      expect(lengths).toContain(naskh);
-      for (const face of sans) expect(lengths).not.toContain(face);
-    } else {
-      expect(lengths).not.toContain(naskh);
-      expect(sans.some((face) => lengths.includes(face))).toBe(true);
-    }
+    expect(lengths).toContain(naskh);
+    for (const face of sans) expect(lengths).not.toContain(face);
   }
+});
+
+test('fill scripts register their sliced faces outside every chain and mark them to load whole in the worker', async () => {
+  const { decodeFontFace } = await import('../../../../fonts/src/decode');
+  const runtime = {
+    decoder: (bytes: ArrayBuffer, options: { dict?: ArrayBuffer; codec?: 'zstd' | 'brotli'; maxOutput?: number }) =>
+      decodeFontFace(bytes, options.dict, { codec: options.codec, maxOutput: options.maxOutput }),
+  } as Parameters<typeof createRustMeasureSource>[0]['runtime'];
+  const cjk = fontManager.createFontProvider({ baseUrl: new URL('../../../../fonts-cjk/assets/', import.meta.url) }, runtime)
+    .resolveScriptFallback('cjk-kr', false, false)!;
+  expect(cjk.slices).toBeDefined();
+  const provider = { ...providerFor(Uint8Array.of(1, 2).buffer), resolveScriptFallback: (script: string) => script === 'cjk-kr' ? cjk : undefined };
+  const [filled, plain] = [true, false].map((fill) => {
+    const registered: number[] = [];
+    const source = createRustMeasureSource({
+      bundled: provider, progressive: true, standIns: false, runtime, ...(fill ? { fill: ['cjk-kr'] as const } : {}),
+      engine: { registerFont: (bytes) => registered.push(bytes.byteLength) - 1, clearFonts() {} },
+    });
+    return { source, registered };
+  });
+  for (const { source } of [filled!, plain!]) await source.prepareFontRequirements([regular]);
+  const chains = filled!.source.measurementConfigForRequirements([regular])!.fontChains;
+  expect(chains).toEqual(plain!.source.measurementConfigForRequirements([regular])!.fontChains);
+  const specs = await filled!.source.progressiveFonts!();
+  expect(specs.map((spec) => spec.fill)).toEqual([true]);
+  expect(Object.values(chains).flat()).not.toContain(specs[0]!.slot);
+  expect(filled!.registered).toHaveLength(plain!.registered.length + 1);
+  expect(await plain!.source.progressiveFonts!()).toEqual([]);
+  filled!.source.clear();
+  expect(await filled!.source.progressiveFonts!()).toEqual([]);
+});
+
+test('fill scripts never load a face whole: a fallback that is not sliced, or whose slices do not open, is skipped', async () => {
+  let whole = 0;
+  const load = async () => {
+    whole += 1;
+    return Uint8Array.of(5, 6).buffer;
+  };
+  const fallbacks: Record<string, (() => Promise<ArrayBuffer>) & { slices?: object }> = {
+    arabic: load,
+    'cjk-kr': Object.assign(async () => load(), { slices: {} }),
+  };
+  const [filled, plain] = [true, false].map((fill) => {
+    const registered: number[] = [];
+    const source = createRustMeasureSource({
+      bundled: { ...providerFor(Uint8Array.of(1, 2).buffer), resolveScriptFallback: (script: string) => fallbacks[script] },
+      progressive: true, standIns: false, ...(fill ? { fill: ['arabic', 'cjk-kr'] as const } : {}),
+      engine: { registerFont: (bytes) => registered.push(bytes.byteLength) - 1, clearFonts() {} },
+    });
+    return { source, registered };
+  });
+  for (const { source } of [filled!, plain!]) await source.prepareFontRequirements([regular]);
+  expect(whole).toBe(0);
+  expect(filled!.registered).toEqual(plain!.registered);
+  expect(await filled!.source.progressiveFonts!()).toEqual([]);
 });

@@ -24,6 +24,7 @@ import type { InitInput } from './generated/xlsx_wasm.js';
 import { copyDecodedFace, fontBytes, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
 import { warnSaveWarnings, type SaveResult, type SaveWarning } from '../../../../shared/office-session/saveWarnings';
+import { cellScriptFontRequests } from '../../../../shared/office-session/xlsxScriptFonts';
 
 export const decodeFontFace: FontDecoder = async (bytes, { codec, dict, maxOutput }) => {
   await initWasm();
@@ -34,7 +35,7 @@ import { wasmAssetUrl } from './asset';
 import { packagedWasmError, packagedWasmInput } from '../../../../shared/office-session/readWasmAsset';
 import { pngFontReaders, workbookPngFonts } from './pngDisplayList';
 import { renderPng as renderEnginePng, type XlsxPngEngine } from './enginePng';
-import { pngDisplayList, resolvePngTarget, type ResolvedPngTarget } from './pngResolve';
+import { pngDisplayList, resolvePngTarget } from './pngResolve';
 import type { XlsxPngFont, XlsxPngOptions, XlsxPngTarget } from './pngTarget';
 import { canvasPngAvailable, sheetFonts } from '../render/png';
 export type { XlsxFontFace, XlsxPngFont, XlsxPngOptions, XlsxPngTarget, XlsxRangeAddress, XlsxSheetRef } from './pngTarget';
@@ -199,6 +200,7 @@ export type TextWrapping = 'overflow' | 'wrap' | 'clip';
 export type StyleProperty =
   | 'bold'
   | 'italic'
+  | 'underline'
   | 'strikethrough'
   | 'fontFamily'
   | 'fontSize'
@@ -218,6 +220,7 @@ export interface BorderPatch {
 export interface RangeStylePatch {
   bold?: boolean;
   italic?: boolean;
+  underline?: boolean;
   strikethrough?: boolean;
   fontFamily?: string;
   fontSize?: number;
@@ -1125,8 +1128,9 @@ function wrapWorkbookDocument(
     return wasmCall(() => JSON.parse(operation()) as T, drainUpdates);
   }
 
-  function pngEngine(): XlsxPngEngine {
+  function pngEngine(reportedFontCdnErrors?: Set<Error>): XlsxPngEngine {
     return {
+      reportedFontCdnErrors,
       doc: doc as unknown as XlsxPngEngine['doc'],
       onSheet: (sheet, read) => {
         const active = parseJson<SheetInfo>(() => doc.sheetInfoJson()).activeSheet;
@@ -1413,13 +1417,13 @@ function wrapWorkbookDocument(
       return parseJson(() => doc.historyStateJson());
     },
     renderPng(target: XlsxPngTarget, options: XlsxPngOptions = {}): Promise<Uint8Array> {
-      let resolved: ResolvedPngTarget;
       try {
-        resolved = resolvePngTarget(target, options, parseJson<SheetInfo>(() => doc.sheetInfoJson()).sheetNames);
+        const resolved = resolvePngTarget(target, options, parseJson<SheetInfo>(() => doc.sheetInfoJson()).sheetNames);
+        const reported = Object.getOwnPropertyDescriptor(target, Symbol.for('@betteroffice/xlsx/reportedFontCdnErrors'))?.value as Set<Error> | undefined;
+        return renderEnginePng(pngEngine(reported), resolved, options).catch((error: unknown) => Promise.reject(toError(error)));
       } catch (error) {
         return Promise.reject(error);
       }
-      return renderEnginePng(pngEngine(), resolved, options).catch((error: unknown) => Promise.reject(toError(error)));
     },
     renderPngFonts: (target: XlsxPngTarget, options: XlsxPngOptions = {}): XlsxPngFont[] => workbookPngFonts(handle, target, options),
     save(): Uint8Array {
@@ -1523,13 +1527,13 @@ function wrapWorkbookDocument(
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
-      return parseJson(() => doc.validateEditsJson(JSON.stringify(request)));
+      return parseJson(() => doc.validateEditsJson(editRequestJson(request)));
     },
     applyEdits(request: XlsxEditRequest): XlsxEditResult {
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
-      return parseJson(() => doc.applyEditsJson(JSON.stringify(request)), true);
+      return parseJson(() => doc.applyEditsJson(editRequestJson(request)), true);
     },
     exportStructured(options: XlsxExportOptions = {}): XlsxExportResult<XlsxStructuredContent> {
       return parseJson(() => doc.exportStructuredJson(JSON.stringify(options)));
@@ -1573,8 +1577,12 @@ function wrapWorkbookDocument(
     }
     return json;
   });
-  pngFontReaders.set(handle, (target, options) => sheetFonts(pngDisplayList(pngEngine(),
-    resolvePngTarget(target, options, parseJson<SheetInfo>(() => doc.sheetInfoJson()).sheetNames), options).list));
+  pngFontReaders.set(handle, (target, options) => {
+    const resolved = resolvePngTarget(target, options, parseJson<SheetInfo>(() => doc.sheetInfoJson()).sheetNames);
+    const { list } = pngDisplayList(pngEngine(), resolved, options);
+    const useBundledScriptFonts = engineKind === 'wasm' && cellScriptFontRequests(list, 'png').length > 0;
+    return useBundledScriptFonts ? [] : sheetFonts(list);
+  });
   recoveryReaders.set(handle, (throughSeq, preserveHistory) => wasmCall(() => doc.recoveryCheckpoint(throughSeq, preserveHistory)));
   peerHydrationReaders.set(handle, () => wasmCall(() => (doc as PeerDocument).peerHydrationJson()));
   peerVersionAdopters.set(handle, (version) => wasmCall(() => (doc as PeerDocument).adoptPeerVersion(version)));
@@ -1643,6 +1651,23 @@ function validateCalculationContext(context: unknown): void {
   ) {
     throw new TypeError('randSeed must be an integer from 0 to 4294967295');
   }
+}
+
+function editRequestJson(request: XlsxEditRequest): string {
+  const requestSteps = request?.steps;
+  if (!Array.isArray(requestSteps) || !Array.prototype.some.call(requestSteps, (step: XlsxEditRequest['steps'][number]) => {
+    const op = step?.op;
+    return op === 'setColumnWidth' || op === 'setRowHeight' || op === 'setFreezePanes';
+  })) {
+    return JSON.stringify(request);
+  }
+  const steps = new Set(requestSteps);
+  return JSON.stringify(request, function (this: XlsxEditRequest['steps'][number], key, value: unknown) {
+    const layoutNumber = steps.has(this) && (
+      this.op === 'setColumnWidth' && key === 'width' || this.op === 'setRowHeight' && key === 'height' ||
+      this.op === 'setFreezePanes' && (key === 'rows' || key === 'columns'));
+    return layoutNumber && typeof value === 'number' && !Number.isFinite(value) ? -1 : value;
+  });
 }
 
 function validateCalculationOverride(calculation: unknown): void {

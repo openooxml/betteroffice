@@ -4,7 +4,6 @@ from typing import TypedDict, Any, Callable, Literal, final, overload
 class PngTarget(TypedDict):
     slide: int | str
 
-
 from .render import HitTestResult, PresentationInspection, ProposalDiffSlide
 
 __version__: str
@@ -65,6 +64,12 @@ class Stroke:
     def color(self) -> str | None: ...
     @property
     def width_pt(self) -> float | None: ...
+    @property
+    def dash(self) -> str | None: ...
+    @property
+    def head_end(self) -> dict[str, str] | None: ...
+    @property
+    def tail_end(self) -> dict[str, str] | None: ...
 
 @final
 class TextRun:
@@ -154,6 +159,10 @@ class Shape:
     def placeholder(self) -> str | None: ...
     @property
     def media_path(self) -> str | None: ...
+    @property
+    def autofit(self) -> Literal['normal', 'none'] | None: ...
+    @property
+    def text_insets(self) -> dict[str, int] | None: ...
     @property
     def stories(self) -> list[Story]: ...
     @property
@@ -461,7 +470,9 @@ class Presentation:
     def slide(self, slide: int | str) -> Slide: ...
     def story(self, story_id: str) -> Story: ...
     def media(self) -> list[Media]: ...
-    def insert_slide(self, index: int, *, layout: str | None = ...) -> SlideEdit: ...
+    def insert_slide(
+        self, index: int, *, layout: str | None = ..., placeholders: bool = ...
+    ) -> SlideEdit: ...
     def delete_slide(self, slide: int | str) -> SlideEdit: ...
     def move_slide(self, slide: int | str, index: int) -> SlideEdit: ...
     def add_text_box(
@@ -485,6 +496,8 @@ class Presentation:
         baseline_pct: float | None = ...,
         kern_pt: float | None = ...,
         caps: Literal['none', 'small', 'all'] | None = ...,
+        autofit: Literal['normal', 'none'] | None = ...,
+        text_insets: dict[str, Any] | None = ...,
     ) -> ShapeEdit: ...
     def add_shape(
         self,
@@ -498,6 +511,22 @@ class Presentation:
         fill: str | None = ...,
         name: str | None = ...,
     ) -> ShapeEdit: ...
+    def add_line(
+        self,
+        slide: int | str,
+        *,
+        from_x: int,
+        from_y: int,
+        to_x: int,
+        to_y: int,
+        geometry: str | None = ...,
+        name: str | None = ...,
+        color: str | None = ...,
+        width_pt: float | None = ...,
+        dash: str | None = ...,
+        head_end: dict[str, Any] | None = ...,
+        tail_end: dict[str, Any] | None = ...,
+    ) -> ShapeEdit: ...
     def set_shape_fill(
         self, slide: int | str, shape_id: str, color: str | None
     ) -> FillEdit: ...
@@ -508,6 +537,9 @@ class Presentation:
         *,
         color: str | None = ...,
         width_pt: float | None = ...,
+        dash: str | None = ...,
+        head_end: dict[str, Any] | None = ...,
+        tail_end: dict[str, Any] | None = ...,
     ) -> StrokeEdit: ...
     def set_shape_adjust(
         self, slide: int | str, shape_id: str, adjustments: dict[str, float]

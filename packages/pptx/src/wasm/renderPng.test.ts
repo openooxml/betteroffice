@@ -96,6 +96,48 @@ describe('PresentationHandle.renderPng', () => {
     } finally { handle.dispose(); }
   });
 
+  test('a face handed to an export without bytes is refused by name', async () => {
+    stubBrowser();
+    const handle = openPresentation(fixture, { clientId: 7109 });
+    try {
+      const face = { family: 'Liberation Sans' } as unknown as { family: string; bytes: Uint8Array };
+      await expect(handle.renderPng({ slide: 0 }, { fonts: [face] }))
+        .rejects.toThrow('font face "Liberation Sans" has no `bytes`: pass a Uint8Array of the decoded font file');
+    } finally { handle.dispose(); }
+  });
+
+  test('exports slide text with a supplied ArrayBuffer face', async () => {
+    const browser = stubBrowser();
+    const bytes = await Bun.file(new URL('../../../fonts/assets/ComicRelief-Regular.ttf', import.meta.url)).arrayBuffer();
+    const handle = openPresentation(fixture, { clientId: 7112 });
+    try {
+      const png = await handle.renderPng({ slide: 0 }, { fonts: [{ family: 'Arial', bytes: bytes as unknown as Uint8Array }] });
+      if (native) expect(isPng(png)).toBe(true);
+      else {
+        expect(new TextDecoder().decode(png)).toBe('png');
+        expect(browser.sources).toContainEqual(new Uint8Array(bytes));
+      }
+    } finally { handle.dispose(); }
+  });
+
+  test('reads a supplied face bytes getter once per export', async () => {
+    stubBrowser();
+    const handle = openPresentation(fixture, { clientId: 7113 });
+    const bytes = new Int8Array(font.buffer, font.byteOffset, font.byteLength) as unknown as Uint8Array;
+    let reads = 0;
+    const face = {
+      family: 'Arial',
+      get bytes() {
+        reads += 1;
+        return bytes;
+      },
+    };
+    try {
+      await handle.renderPng({ slide: 0 }, { fonts: [face] });
+      expect(reads).toBe(1);
+    } finally { handle.dispose(); }
+  });
+
   test('refuses targets the native renderer refuses, with the same messages', async () => {
     stubBrowser();
     const handle = openPresentation(fixture, { clientId: 7102 });

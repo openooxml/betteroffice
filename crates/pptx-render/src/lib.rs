@@ -290,7 +290,9 @@ fn geometry_path(
         .iter()
         .map(|(key, value)| (key.clone(), f64::from(*value)))
         .collect();
-    match ooxml_drawingml::preset_geometry_to_path(geometry, &adjustments, aspect_ratio) {
+    match ooxml_drawingml::connector_geometry_for_rendering(geometry, &adjustments)
+        .or_else(|| ooxml_drawingml::preset_geometry_to_path(geometry, &adjustments, aspect_ratio))
+    {
         Some(path) => (path, false),
         None => (
             ooxml_drawingml::preset_geometry_to_path("rect", &Default::default(), aspect_ratio)
@@ -329,6 +331,8 @@ fn composed_chart(base: ShapeBase, chart: &ChartSpace) -> Primitive {
             object_id: text.object_id,
             shape_id: None,
             story_id: None,
+            placeholder_type: None,
+            placeholder_prompt: None,
             x: text.x as f32,
             y: (text.baseline_y - text.font.size_px) as f32,
             w: text.width as f32,
@@ -386,6 +390,8 @@ fn text_primitive(
         object_id,
         shape_id: None,
         story_id: None,
+        placeholder_type: None,
+        placeholder_prompt: None,
         x: rect.x,
         y: rect.y,
         w: rect.w,
@@ -435,6 +441,7 @@ impl From<ComposedStroke> for Stroke {
             color: stroke.color_hex,
             width: stroke.width_px,
             dashed: stroke.dash,
+            dash_style: None,
             paint: None,
             join: stroke.join,
             head_end: None,

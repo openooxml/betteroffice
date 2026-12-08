@@ -245,44 +245,37 @@ describe('a line break and a comment reference inside a tracked change', () => {
     expectCommentResolves(second);
   });
 
-  for (const [change, tag, side] of [[MOVE_FROM, 'del', 'deletion'], [MOVE_TO, 'ins', 'insertion']] as const) {
-    it(`a comment reference inside a tracked ${change.tag} is saved inside the same ${side} as its text`, async () => {
+  for (const change of [MOVE_FROM, MOVE_TO]) {
+    it(`a comment reference inside a tracked ${change.tag} stays with its text`, async () => {
       const text = textFor(change);
       const source = paragraph(`${COMMENTED}${tracked(change, `${text('left')}${COMMENT_REFERENCE}${text('right')}`)}`);
       const saved = await typedAndSaved(docx(source), 'X');
       const xml = part(saved, 'word/document.xml');
-      const wrappers = [...xml.matchAll(new RegExp(`<w:${tag}\\b([^>]*[^/])>([\\s\\S]*?)</w:${tag}>`, 'g'))]
-        .map(([, attributes, inner]) => ({
-          revision: ['id', 'author', 'date'].map(name => attributes!.match(new RegExp(`w:${name}="([^"]*)"`))?.[1]),
-          inner: inner!,
-        }));
-      expect(wrappers.length).toBeGreaterThan(0);
-      expect(wrappers[0]!.revision.every(value => value !== undefined)).toBe(true);
-      for (const { revision } of wrappers) expect(revision).toEqual(wrappers[0]!.revision);
-      const inner = wrappers.map(wrapper => wrapper.inner).join('');
-      expect(render(inner)).toBe('left[ref 5]right');
-      expect(count(inner, /<w:commentReference\b/g)).toBe(1);
+      const wrapper = trackedContent(xml, change);
+      expect(wrapper.wrappers).toBeGreaterThan(0);
+      expect(wrapper.content).toBe('left[ref 5]right');
+      expect(count(wrapper.raw, /<w:commentReference\b/g)).toBe(1);
       expect(count(xml, /<w:commentReference\b/g)).toBe(1);
-      expect(count(xml, /<w:(moveFrom|moveTo)\b/g)).toBe(0);
+      expect(count(xml, /<w:(ins|del)\b/g)).toBe(0);
       expect(render(body(xml))).toBe(`X${render(source)}`);
       expectCommentResolves(saved);
     });
   }
 
   const moveMarkup = (change: Change, kind: string, id: string, text: string) =>
-    `<w:${kind}RangeStart w:id="${id}" w:name="move1" w:author="${change.author}" w:date="${change.date}"/>${tracked(change, t(text))}<w:${kind}RangeEnd w:id="${id}"/>`;
+    `<w:${kind}RangeStart w:id="${id}" w:name="move1" w:author="${change.author}" w:date="${change.date}"/>${tracked(change, textFor(change)(text))}<w:${kind}RangeEnd w:id="${id}"/>`;
   const halfOfMove = (paraId: string, change: Change, kind: string, id: string, text: string) =>
     `<w:p w14:paraId="${paraId}" w14:textId="${paraId}">${t('Head ')}${moveMarkup(change, kind, id, text)}${t(' tail')}</w:p>`;
   const savedParagraphs = (xml: string) => body(xml).match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
 
   const HALVES = [
-    { change: MOVE_FROM, kind: 'moveFrom', id: '50', paraId: '1A2B3C02', saved: 'del', side: 'deletion', half: 'move source' },
-    { change: MOVE_TO, kind: 'moveTo', id: '51', paraId: '1A2B3C03', saved: 'ins', side: 'insertion', half: 'move destination' },
+    { change: MOVE_FROM, kind: 'moveFrom', id: '50', paraId: '1A2B3C02', half: 'move source' },
+    { change: MOVE_TO, kind: 'moveTo', id: '51', paraId: '1A2B3C03', half: 'move destination' },
   ] as const;
 
   for (const [index, edited] of HALVES.entries()) {
     const other = HALVES[1 - index]!;
-    it(`a rewritten move half is saved as a tracked ${edited.side} and the other half keeps its move markup (${edited.half} paragraph edited)`, async () => {
+    it(`both halves keep their move markup after editing the ${edited.half} paragraph`, async () => {
       const source = HALVES.map(half => halfOfMove(half.paraId, half.change, half.kind, half.id, 'moved')).join('');
       const session = await opened(docx(source));
       const { paraId } = session.paragraphs('body')[index]!;
@@ -292,11 +285,11 @@ describe('a line break and a comment reference inside a tracked change', () => {
       expect(paragraphs).toHaveLength(2);
 
       const rewritten = paragraphs[index]!;
-      const wrapper = trackedContent(rewritten, { ...edited.change, tag: edited.saved });
+      const wrapper = trackedContent(rewritten, edited.change);
       expect(wrapper.wrappers).toBeGreaterThan(0);
       expect(wrapper.content).toBe('moved');
-      expect(count(rewritten, /<w:(moveFrom|moveTo)\b/g)).toBe(0);
-      expect(count(rewritten, /<w:(moveFrom|moveTo)Range(Start|End)\b/g)).toBe(0);
+      expect(count(rewritten, /<w:(moveFrom|moveTo)Range(Start|End)\b/g)).toBe(2);
+      expect(count(rewritten, /<w:(ins|del)\b/g)).toBe(0);
       expect(render(rewritten)).toBe('XHead moved tail');
 
       const kept = paragraphs[1 - index]!;

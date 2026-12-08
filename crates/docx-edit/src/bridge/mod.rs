@@ -53,8 +53,9 @@ use yrs::types::text::YChange;
 use yrs::{Any, Map, MapRef, OffsetKind, Out, ReadTxn, Text, Transact};
 
 use super::{COMMENTS, DEL, EditError, EditingDoc, INS, decode_anchor, is_pilcrow, story_ref};
+use crate::list_definitions::{effective_list_state, resolve_list_identity, written_numbering};
 use crate::list_marker::{ListState, compute_list_marker};
-use crate::seed::synthesized_cell_width;
+use crate::seed::{RAW_INLINE_KIND, synthesized_cell_width};
 use crate::sticky_positions::sticky_offset;
 
 pub(crate) mod group_pictures;
@@ -68,6 +69,7 @@ pub use group_pictures::GroupPictureSources;
 pub(crate) mod run_size_provenance;
 mod shapes;
 pub use shapes::ShapeStyles;
+pub(crate) use shapes::inline_wrap;
 
 pub use reservations::{Reservation, ReservationKind, ReservationSide, Reservations};
 
@@ -178,6 +180,34 @@ pub(crate) fn revision_authors(env: &RenderEnv, doc: &EditingDoc) -> Vec<String>
     }
 }
 
+fn math_run_size(omml: &str) -> Option<f64> {
+    let limits = docx_parse::xml::ParseLimits::default();
+    let document = docx_parse::xml::parse_xml(
+        omml.as_bytes(),
+        "math.xml",
+        &mut docx_parse::xml::ParseBudget::new(&limits),
+    )
+    .ok()?;
+    let mut nodes = vec![document.root()?];
+    while let Some(node) = nodes.pop() {
+        if node.local_name() == "rPr" {
+            for size in node.children_by_local_name("sz") {
+                let half = size.attributes.iter().find_map(|(key, value)| {
+                    (key.rsplit(':').next() == Some("val"))
+                        .then(|| value.parse::<f64>().ok())
+                        .flatten()
+                });
+                if let Some(half) = half.filter(|value| value.is_finite() && *value > 0.0) {
+                    return Some(half / 2.0);
+                }
+            }
+        }
+        let children: Vec<_> = node.child_elements().collect();
+        nodes.extend(children.into_iter().rev());
+    }
+    None
+}
+
 pub(crate) fn package_font_theme(
     package: &ooxml_opc::RetainedPackage,
 ) -> Option<docx_parse::Theme> {
@@ -200,6 +230,13 @@ pub(crate) fn source_font_theme(doc: &EditingDoc) -> Option<docx_parse::Theme> {
         return Some(index.render_theme().clone());
     }
     package_font_theme(doc.media_table()?.retained_package())
+}
+
+pub(crate) fn group_picture_sources(doc: &EditingDoc, env: &RenderEnv) -> GroupPictureSources {
+    doc.source_index()
+        .map(|index| index.group_picture_sources())
+        .or_else(|| doc.source_metadata()?.preview_shape_sources.clone())
+        .unwrap_or_else(|| env.group_pictures.clone())
 }
 
 pub(crate) fn parse_font_theme(value: Value) -> Result<docx_parse::Theme, serde_json::Error> {
@@ -341,6 +378,11 @@ pub enum BridgeError {
 impl fmt::Display for BridgeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Edit(EditError::InvalidUpdate(message))
+                if docx_parse::nesting::nesting_depth_part(message).is_some() =>
+            {
+                f.write_str(message)
+            }
             Self::Edit(error) => error.fmt(f),
             Self::WrongOffsetKind => write!(f, "render bridge requires OffsetKind::Utf16"),
             Self::UnterminatedStory(story) => {
@@ -513,10 +555,7 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
         } else {
             env.media.clone()
         },
-        group_pictures: doc
-            .source_index()
-            .map(|index| index.group_picture_sources())
-            .unwrap_or_else(|| env.group_pictures.clone()),
+        group_pictures: group_picture_sources(doc, env),
         shape_styles: shapes::ShapeStyles::new(doc),
         revision_authors: revision_authors(env, doc),
         ..env.clone()
@@ -535,10 +574,9 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
             .run_revision_stories()
             .any(|story| story == "body" || story.starts_with("body:"))
     }));
-    let numbering = source.as_ref().map(|source| source.numbering());
-    let mut list_state = ListState::new(numbering);
-    local.block(story_id == "body" && list_state.first_picture_bullet().is_some());
     let txn = doc.yrs_doc().transact();
+    let mut list_state = effective_list_state(source.as_deref(), &txn);
+    local.block(story_id == "body" && list_state.first_picture_bullet().is_some());
     local.block(
         txn.get_map(COMMENTS)
             .is_some_and(|comments| comments.len(&txn) != 0),
@@ -1471,7 +1509,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     pending_hidden_field_blocks.append(&mut hidden_field_result_blocks(field, txn));
                 }
                 if joins_field_code_paragraphs(story_id)
-                    && let Some(join) = field_code_join(field, txn)
+                    && let Some(join) = field_code_join(field, txn, env.shape_styles.package_depth)
                     && !env.revision_hidden(attributes)
                     && pending_code_join
                         .as_ref()
@@ -1497,7 +1535,14 @@ fn walk_story_chunks<T: ReadTxn>(
                         fallback: Some(if hidden {
                             String::new()
                         } else {
-                            shared_map_string(field, txn, "displayText").unwrap_or_default()
+                            revealed_field_text(
+                                || shared_map_string(field, txn, "fieldData"),
+                                shared_any(field, txn, "resultProjection").is_some(),
+                                env,
+                            )
+                            .unwrap_or_else(|| {
+                                shared_map_string(field, txn, "displayText").unwrap_or_default()
+                            })
                         }),
                         source: field_join
                             .as_ref()
@@ -1615,11 +1660,19 @@ fn walk_story_chunks<T: ReadTxn>(
                 let text = shared_map_string(math, txn, "plainText")
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| "[equation]".to_owned());
+                let omml = shared_map_string(math, txn, "ommlXml").unwrap_or_default();
+                let display = shared_map_string(math, txn, "display").as_deref() == Some("block");
+                let font_size = math_run_size(&omml);
                 paragraph_runs.push(RawRun {
-                    kind: RawRunKind::Text(text),
+                    kind: RawRunKind::Math {
+                        omml,
+                        display,
+                        fallback: text,
+                    },
                     formatting: RunFormatting {
                         italic: Some(true),
                         font_family: Some("Cambria Math".to_owned()),
+                        font_size,
                         hidden: mark_bool(attributes, "hidden"),
                         // Sentinel consumed by `stamp_logical_order`: a
                         // math fallback run gets no logical order.
@@ -1670,7 +1723,8 @@ fn walk_story_chunks<T: ReadTxn>(
                     paragraph_pm_start + 1 + u64::from(pm_offset),
                     env,
                     story_id,
-                ) else {
+                )?
+                else {
                     return Err(BridgeError::UnsupportedEmbed {
                         story: story_id.to_owned(),
                         index: story_index,
@@ -1715,6 +1769,8 @@ fn walk_story_chunks<T: ReadTxn>(
                         hyperlink: formatting.hyperlink.clone(),
                         inline_shape: Some(Box::new(block)),
                         inline_chart: None,
+                        inline_math: None,
+                        baseline_depth: None,
                         horizontal_rule: None,
                         is_insertion: formatting.is_insertion,
                         is_deletion: formatting.is_deletion,
@@ -1779,7 +1835,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     paragraph_pm_start + 1 + u64::from(paragraph_pm_units),
                     env,
                     story_id,
-                ) {
+                )? {
                     paragraph_drawings.push(DrawingMarker {
                         pm_offset: paragraph_pm_units,
                         story_index,
@@ -1822,7 +1878,8 @@ fn walk_story_chunks<T: ReadTxn>(
                     &values,
                     Some(paragraph_pm_start + 1 + u64::from(pm_offset)),
                     env,
-                ) else {
+                )?
+                else {
                     return Err(BridgeError::UnsupportedEmbed {
                         story: story_id.to_owned(),
                         index: story_index,
@@ -1846,6 +1903,13 @@ fn walk_story_chunks<T: ReadTxn>(
                         provenance.as_ref(),
                     ),
                 });
+                story_index += 1;
+                paragraph_pm_units += 1;
+                at_block_boundary = false;
+            }
+            Out::YMap(raw)
+                if shared_map_string(raw, txn, "_kind").as_deref() == Some(RAW_INLINE_KIND) =>
+            {
                 story_index += 1;
                 paragraph_pm_units += 1;
                 at_block_boundary = false;
@@ -1988,28 +2052,43 @@ pub fn yrsDocToLayoutBlocks(
     yrs_doc_to_layout_blocks(doc, story_id, env)
 }
 
+fn drawing_payload(json: &str, depth: usize) -> Result<Option<Value>, BridgeError> {
+    match docx_parse::json::reparse_scanned_model(json, depth) {
+        Ok(value) => Ok(Some(value)),
+        Err(error @ docx_parse::ParseError::ResourceLimit { .. }) => {
+            Err(EditError::InvalidUpdate(error.to_string()).into())
+        }
+        Err(_) => Ok(None),
+    }
+}
+
 /// The display-only shape a legacy VML text box carries next to its verbatim markup.
 fn opaque_text_box(
     values: &HashMap<String, Any>,
     pm_start: u64,
     env: &RenderEnv,
     story_id: &str,
-) -> Option<ShapeBlock> {
+) -> Result<Option<ShapeBlock>, BridgeError> {
     // Pictures shown as runs already hold the drawing's source position.
     if !opaque_image_previews(values).is_empty() {
-        return None;
+        return Ok(None);
     }
     let Some(Any::String(source)) = values.get("textBoxJson") else {
-        return None;
+        return Ok(None);
     };
-    let value = serde_json::from_str::<Value>(&env.media.tokenized_json(source)).ok()?;
+    let source = env
+        .media
+        .tokenized_json(source, env.shape_styles.package_depth);
+    let Some(value) = drawing_payload(&source, env.shape_styles.package_depth)? else {
+        return Ok(None);
+    };
     if value.get("hidden").and_then(Value::as_bool) == Some(true) {
-        return None;
+        return Ok(None);
     }
     let projected =
         group_pictures::project(&value, story_id, &env.group_pictures, env.media_tokens);
     let rendered = projected.unwrap_or_else(|| group_pictures::raw_projection(&value));
-    shapes::lower_shape_json(&rendered, pm_start, env)
+    Ok(shapes::lower_shape_json(&rendered, pm_start, env))
 }
 
 fn opaque_image_previews(values: &HashMap<String, Any>) -> Vec<&HashMap<String, Any>> {
@@ -2023,37 +2102,45 @@ fn opaque_image_previews(values: &HashMap<String, Any>) -> Vec<&HashMap<String, 
     previews
 }
 
+fn revealed_field_text(
+    source: impl FnOnce() -> Option<String>,
+    projected_children: bool,
+    env: &RenderEnv,
+) -> Option<String> {
+    if !env.show_hidden_text {
+        return None;
+    }
+    let value =
+        docx_parse::json::reparse_scanned_model(&source()?, env.shape_styles.package_depth).ok()?;
+    crate::seed::nested_field_display_text(&value, projected_children)
+}
+
 /// The paragraph a field's paragraph joins because the field's code hides its mark, and the
 /// paragraphs in between, which the code hides whole; bound at seed time.
 fn field_code_join<T: ReadTxn>(
     field: &MapRef,
     txn: &T,
+    depth: usize,
 ) -> Option<(Vec<FieldCodeParagraph>, String)> {
     let target = shared_map_string(field, txn, "fieldCodeTarget")?;
-    let data = shared_map_string(field, txn, "fieldData")
-        .and_then(|data| serde_json::from_str::<Value>(&data).ok());
-    let code = data
-        .as_ref()
-        .and_then(|data| data.get("structuredCode"))
-        .and_then(|code| code.get("blocks"))
-        .and_then(Value::as_array);
+    let fields: Vec<Vec<CodeField>> = match shared_any(field, txn, "fieldCodeFields") {
+        Some(Any::Array(paragraphs)) => paragraphs
+            .iter()
+            .map(|fields| match fields {
+                Any::Array(fields) => fields.iter().filter_map(any_code_field).collect(),
+                _ => Vec::new(),
+            })
+            .collect(),
+        _ => copied_code_fields(field, txn, depth),
+    };
+    let mut fields = fields.into_iter();
     let hidden = match shared_any(field, txn, "fieldCodeMarks") {
         Some(Any::Array(ids)) => ids
             .iter()
             .filter_map(any_str)
-            .enumerate()
-            .map(|(index, id)| {
-                let mut fields = Vec::new();
-                if let Some(content) = code
-                    .and_then(|blocks| blocks.get(index))
-                    .and_then(|block| block.get("content"))
-                {
-                    nested_code_fields(content, &mut fields);
-                }
-                FieldCodeParagraph {
-                    id: id.to_owned(),
-                    fields,
-                }
+            .map(|id| FieldCodeParagraph {
+                id: id.to_owned(),
+                fields: fields.next().unwrap_or_default(),
             })
             .collect(),
         _ => Vec::new(),
@@ -2061,16 +2148,63 @@ fn field_code_join<T: ReadTxn>(
     Some((hidden, target))
 }
 
-fn nested_code_fields(value: &Value, fields: &mut Vec<Value>) {
+/// The fields of each hidden code paragraph, read from the copies of those paragraphs a field's
+/// data holds when its code paragraphs were bound without their fields.
+fn copied_code_fields<T: ReadTxn>(field: &MapRef, txn: &T, depth: usize) -> Vec<Vec<CodeField>> {
+    let data = shared_map_string(field, txn, "fieldData")
+        .and_then(|data| docx_parse::json::reparse_scanned_model::<Value>(&data, depth).ok());
+    let copies = data
+        .as_ref()
+        .and_then(|data| data.get("structuredCode"))
+        .and_then(|code| code.get("blocks"))
+        .and_then(Value::as_array);
+    copies
+        .into_iter()
+        .flatten()
+        .map(|block| {
+            let mut fields = Vec::new();
+            if let Some(content) = block.get("content") {
+                nested_code_fields(content, &mut fields);
+            }
+            fields
+        })
+        .collect()
+}
+
+/// A field's kind and instruction, as the seeds record each field of a hidden code paragraph.
+pub(crate) type CodeField = (String, String);
+
+/// The kind and instruction of a field value, or `None` for anything else.
+fn code_field(value: &Value) -> Option<CodeField> {
+    let kind = value
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|kind| matches!(*kind, "simpleField" | "complexField"))?;
+    let instruction = value.get("instruction").and_then(Value::as_str);
+    Some((kind.to_owned(), instruction.unwrap_or_default().to_owned()))
+}
+
+/// A field's kind and instruction as `fieldCodeFields` stores them.
+fn any_code_field(value: &Any) -> Option<CodeField> {
     match value {
-        Value::Object(object)
-            if matches!(
-                object.get("type").and_then(Value::as_str),
-                Some("simpleField" | "complexField")
-            ) =>
-        {
-            fields.push(value.clone());
-        }
+        Any::Array(parts) => match &parts[..] {
+            [kind, instruction] => {
+                Some((any_str(kind)?.to_owned(), any_str(instruction)?.to_owned()))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The kind and instruction of each field a code paragraph's content holds, outermost first,
+/// in order.
+pub(crate) fn nested_code_fields(value: &Value, fields: &mut Vec<CodeField>) {
+    if let Some(field) = code_field(value) {
+        fields.push(field);
+        return;
+    }
+    match value {
         Value::Object(object) => {
             if let Some(content) = object
                 .get("structuredChildren")
@@ -2095,12 +2229,14 @@ fn joins_field_code_paragraphs(story_id: &str) -> bool {
     story_id.starts_with("hf:")
 }
 
+/// A hidden code paragraph and the fields it held when the field was bound.
 struct FieldCodeParagraph {
     id: String,
-    fields: Vec<Value>,
+    fields: Vec<CodeField>,
 }
 
 impl FieldCodeParagraph {
+    /// Whether the paragraph shows nothing but the fields it held when the field was bound.
     fn allows(&self, runs: &[RawRun], env: &RenderEnv) -> bool {
         let mut fields = self.fields.iter();
         runs.iter()
@@ -2109,9 +2245,13 @@ impl FieldCodeParagraph {
                 RawRunKind::Field {
                     source: Some(source),
                     ..
-                } => serde_json::from_str::<Value>(source)
-                    .ok()
-                    .is_some_and(|source| fields.any(|field| *field == source)),
+                } => docx_parse::json::reparse_scanned_model::<Value>(
+                    source,
+                    env.shape_styles.package_depth,
+                )
+                .ok()
+                .and_then(|source| code_field(&source))
+                .is_some_and(|source| fields.any(|field| *field == source)),
                 _ => false,
             })
     }
@@ -2888,6 +3028,8 @@ fn lower_image_values(
         hyperlink: None,
         inline_shape: None,
         inline_chart: None,
+        inline_math: None,
+        baseline_depth: None,
         horizontal_rule: map_bool(values, "horizontalRule").filter(|rule| *rule),
         is_insertion: formatting.is_insertion,
         is_deletion: formatting.is_deletion,
@@ -2960,7 +3102,10 @@ fn preset_geometry(shape_type: &str) -> Option<Vec<Value>> {
     })
 }
 
-fn shape_fill(values: &std::collections::HashMap<String, Any>) -> Option<Value> {
+fn shape_fill(
+    values: &std::collections::HashMap<String, Any>,
+    depth: usize,
+) -> Result<Value, BridgeError> {
     let fill_type = map_string(values, "fillType").unwrap_or_else(|| "solid".to_owned());
     let color = map_string(values, "fillColor");
     let mut fill = JsonMap::new();
@@ -2976,13 +3121,12 @@ fn shape_fill(values: &std::collections::HashMap<String, Any>) -> Option<Value> 
             fill.insert("gradientAngle".to_owned(), Value::from(value));
         }
         if let Some(stops) = map_string(values, "gradientStops")
-            .and_then(|value| serde_json::from_str::<Value>(&value).ok())
-            .filter(Value::is_array)
+            && let Some(stops) = drawing_payload(&stops, depth)?.filter(Value::is_array)
         {
             fill.insert("gradientStops".to_owned(), stops);
         }
     }
-    Some(Value::Object(fill))
+    Ok(Value::Object(fill))
 }
 
 fn shape_stroke(values: &std::collections::HashMap<String, Any>) -> Option<Value> {
@@ -3037,35 +3181,39 @@ fn lower_shape_block<T: ReadTxn>(
     pm_start: u64,
     env: &RenderEnv,
     story_id: &str,
-) -> Option<(ShapeBlock, bool, Option<DrawingProvenance>)> {
+) -> Result<Option<(ShapeBlock, bool, Option<DrawingProvenance>)>, BridgeError> {
     let values = shared_values(shape, txn);
-    if let Some((block, text_box, provenance)) = values
-        .get("shapeJson")
-        .and_then(|value| match value {
-            Any::String(source) => Some(env.media.tokenized_json(source)),
-            _ => None,
-        })
-        .and_then(|value| serde_json::from_str::<Value>(&value).ok())
-        .and_then(|value| {
-            let provenance = shape_drawing_provenance(&value);
-            let projected =
-                group_pictures::project(&value, story_id, &env.group_pictures, env.media_tokens);
-            let rendered = projected.unwrap_or_else(|| group_pictures::raw_projection(&value));
-            let text_box = rendered.get("textBox").and_then(Value::as_bool) == Some(true)
-                || rendered.get("shapeType").and_then(Value::as_str) == Some("textBox");
-            shapes::lower_shape_json(&rendered, pm_start, env)
-                .map(|block| (block, text_box, provenance))
-        })
-    {
-        return Some((block, text_box, provenance));
+    let value = match values.get("shapeJson") {
+        Some(Any::String(source)) => {
+            let source = env
+                .media
+                .tokenized_json(source, env.shape_styles.package_depth);
+            drawing_payload(&source, env.shape_styles.package_depth)?
+        }
+        _ => None,
+    };
+    if let Some((block, text_box, provenance)) = value.and_then(|value| {
+        let provenance = shape_drawing_provenance(&value);
+        let projected =
+            group_pictures::project(&value, story_id, &env.group_pictures, env.media_tokens);
+        let rendered = projected.unwrap_or_else(|| group_pictures::raw_projection(&value));
+        let text_box = rendered.get("textBox").and_then(Value::as_bool) == Some(true)
+            || rendered.get("shapeType").and_then(Value::as_str) == Some("textBox");
+        shapes::lower_shape_json(&rendered, pm_start, env)
+            .map(|block| (block, text_box, provenance))
+    }) {
+        return Ok(Some((block, text_box, provenance)));
     }
     let shape_type = map_string(&values, "shapeType").unwrap_or_else(|| "rect".to_owned());
-    let geometry_path = values
+    let Some(geometry_path) = values
         .get("geometryPath")
         .and_then(any_json)
         .and_then(|value| value.as_array().cloned())
         .filter(|value| !value.is_empty())
-        .or_else(|| preset_geometry(&shape_type))?;
+        .or_else(|| preset_geometry(&shape_type))
+    else {
+        return Ok(None);
+    };
     let (width, height) = constrain_to_page(
         map_number(&values, "width")
             .filter(|value| *value != 0.0)
@@ -3076,13 +3224,13 @@ fn lower_shape_block<T: ReadTxn>(
         env,
     );
     let text_box = map_bool(&values, "textBox") == Some(true) || shape_type == "textBox";
-    Some((
+    Ok(Some((
         ShapeBlock {
             sdt_groups: None,
             id: BlockId::Str(format!("shape:{pm_start}")),
             shape_type,
             geometry_path,
-            fill: shape_fill(&values),
+            fill: Some(shape_fill(&values, env.shape_styles.package_depth)?),
             stroke: shape_stroke(&values),
             transform: shape_transform(&values),
             width,
@@ -3112,7 +3260,7 @@ fn lower_shape_block<T: ReadTxn>(
         },
         text_box,
         None,
-    ))
+    )))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3279,7 +3427,7 @@ fn chart_drawing_anchored(chart: &Value) -> bool {
             .get("wrap")
             .and_then(|wrap| wrap.get("type"))
             .and_then(Value::as_str)
-            .is_some_and(|wrap_type| wrap_type != "inline")
+            .is_some_and(|wrap_type| !inline_wrap(Some(wrap_type)))
 }
 
 /// Replaces `+mj-*` and `+mn-*` typefaces in a chart's layout copy with the
@@ -3307,9 +3455,13 @@ fn lower_chart_block(
     values: &std::collections::HashMap<String, Any>,
     pm_start: Option<u64>,
     env: &RenderEnv,
-) -> Option<ChartBlock> {
-    let mut chart = map_string(values, "chartJson")
-        .and_then(|value| serde_json::from_str::<Value>(&value).ok())?;
+) -> Result<Option<ChartBlock>, BridgeError> {
+    let Some(json) = map_string(values, "chartJson") else {
+        return Ok(None);
+    };
+    let Some(mut chart) = drawing_payload(&json, env.shape_styles.package_depth)? else {
+        return Ok(None);
+    };
     resolve_chart_theme_fonts(&mut chart, env.font_theme.as_ref());
     let (width, height) = constrain_to_page(
         map_number(values, "width")
@@ -3320,7 +3472,7 @@ fn lower_chart_block(
             .unwrap_or(220.0),
         env,
     );
-    Some(ChartBlock {
+    Ok(Some(ChartBlock {
         sdt_groups: None,
         id: BlockId::Str(
             pm_start
@@ -3339,7 +3491,7 @@ fn lower_chart_block(
         doc_end: pm_start.map(|start| (start + 1) as f64),
         pm_start: pm_start.map(|start| start as f64),
         pm_end: pm_start.map(|start| (start + 1) as f64),
-    })
+    }))
 }
 
 fn repeating_sdt_item(raw: Option<&str>) -> Option<bool> {
@@ -3633,9 +3785,18 @@ fn lower_inline_sdt_values(
                         raw_type: (field_type != mapped_type).then_some(field_type),
                         instruction,
                         fallback: Some(
-                            payload
-                                .and_then(|payload| map_string(payload, "displayText"))
-                                .unwrap_or_default(),
+                            revealed_field_text(
+                                || payload.and_then(|payload| map_string(payload, "fieldData")),
+                                payload.is_some_and(|payload| {
+                                    payload.contains_key("resultProjection")
+                                }),
+                                env,
+                            )
+                            .unwrap_or_else(|| {
+                                payload
+                                    .and_then(|payload| map_string(payload, "displayText"))
+                                    .unwrap_or_default()
+                            }),
                         ),
                         source: payload.and_then(|payload| map_string(payload, "fieldData")),
                         locked: payload
@@ -3660,11 +3821,24 @@ fn lower_inline_sdt_values(
                     .and_then(|payload| map_string(payload, "plainText"))
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| "[equation]".to_owned());
+                let omml = payload
+                    .and_then(|payload| map_string(payload, "ommlXml"))
+                    .unwrap_or_default();
+                let display = payload
+                    .and_then(|payload| map_string(payload, "display"))
+                    .as_deref()
+                    == Some("block");
+                let font_size = math_run_size(&omml).or(formatting.font_size);
                 runs.push(RawRun {
-                    kind: RawRunKind::Text(text),
+                    kind: RawRunKind::Math {
+                        omml,
+                        display,
+                        fallback: text,
+                    },
                     formatting: RunFormatting {
                         italic: Some(true),
                         font_family: Some("Cambria Math".to_owned()),
+                        font_size,
                         logical_order: Some(u64::MAX),
                         is_insertion: formatting.is_insertion,
                         is_deletion: formatting.is_deletion,
@@ -3951,6 +4125,13 @@ enum RawRunKind {
         nested_sequences: Vec<String>,
     },
     Reserved(docx_layout::types::ReservedRun),
+    /// OMML equation, resolved to an inline image or its plain text once the
+    /// paragraph's default font size is known.
+    Math {
+        omml: String,
+        display: bool,
+        fallback: String,
+    },
 }
 
 /// One run before coalescing and before its position is made absolute.
@@ -4379,6 +4560,8 @@ fn inline_drawing_run(drawing: DrawingMarker, show_hidden_text: bool) -> RawRun 
         hyperlink: formatting.hyperlink.clone(),
         inline_shape,
         inline_chart,
+        inline_math: None,
+        baseline_depth: None,
         horizontal_rule: None,
         is_insertion: formatting.is_insertion,
         is_deletion: formatting.is_deletion,
@@ -4760,6 +4943,19 @@ fn flush_paragraph<T: ReadTxn>(
             );
         }
         apply_run_defaults(&mut run.formatting, &defaults);
+        if let RawRunKind::Math {
+            omml,
+            display,
+            fallback,
+        } = &mut run.kind
+        {
+            run.kind = lower_math_kind(
+                omml,
+                *display,
+                std::mem::take(fallback),
+                run.formatting.font_size,
+            );
+        }
     }
     if toc_entry {
         clamp_toc_auxiliary_sizes(&mut raw_runs, defaults.font_size);
@@ -5143,6 +5339,13 @@ fn raw_run_to_layout(raw: RawRun, paragraph_pm_start: u64) -> Run {
         RawRunKind::HorizontalRule(_) => Run::Text(TextRun {
             fmt: raw.formatting,
             text: "\u{200b}".to_owned(),
+            pm_start,
+            pm_end,
+            inline_sdt_widget: raw.inline_sdt_widget,
+        }),
+        RawRunKind::Math { fallback, .. } => Run::Text(TextRun {
+            fmt: raw.formatting,
+            text: fallback,
             pm_start,
             pm_end,
             inline_sdt_widget: raw.inline_sdt_widget,
@@ -5620,7 +5823,7 @@ fn lower_paragraph_attrs(
     result.doc_grid_pitch_px = env
         .doc_grid_pitch_px
         .filter(|pitch| pitch.is_finite() && *pitch > 0.0);
-    lower_paragraph_indent(values, &mut result);
+    lower_paragraph_indent(values, list_state, &mut result);
     lower_paragraph_tabs(values, &mut result);
 
     result.has_source_content = true_property(values, "hasSourceContent");
@@ -5652,12 +5855,7 @@ fn lower_paragraph_attrs(
         .get("shading")
         .and_then(|shading| resolve_paragraph_shading(shading, env));
 
-    if let Some(Any::Map(num_pr)) = values.get("numPr") {
-        result.num_pr = Some(ListNumPr {
-            num_id: map_number(num_pr, "numId"),
-            ilvl: map_number(num_pr, "ilvl"),
-        });
-    }
+    result.num_pr = written_numbering(values).map(|(num_id, ilvl)| ListNumPr { num_id, ilvl });
     result.p_pr_ins = values
         .get("pPrIns")
         .filter(|value| !is_nullish(value))
@@ -5674,6 +5872,9 @@ fn lower_paragraph_attrs(
             attribute(pilcrow_attributes, DEL)
                 .and_then(|value| paragraph_revision_value(value, env))
         });
+    for revision in result.p_pr_ins.iter_mut().chain(result.p_pr_del.iter_mut()) {
+        revision["changeBarOnly"] = Value::Bool(true);
+    }
     let property_changes = match values.get("pPrChange") {
         Some(Any::Array(changes)) => &changes[..],
         _ => &[],
@@ -5740,7 +5941,7 @@ fn lower_paragraph_attrs(
     result.list_marker_hidden = true_property(values, "listMarkerHidden");
     result.list_marker_font_family = value_string(values.get("listMarkerFontFamily"));
     if let Some(fonts) = result.num_pr.as_ref().and_then(|properties| {
-        list_state.marker_fonts(properties.num_id?, properties.ilvl.unwrap_or(0.0))
+        list_state.marker_fonts(values, properties.num_id?, properties.ilvl.unwrap_or(0.0))
     }) && result
         .list_marker_font_family
         .as_deref()
@@ -5997,7 +6198,16 @@ fn lower_paragraph_spacing(
     }
 }
 
-fn lower_paragraph_indent(values: &BTreeMap<String, Any>, result: &mut ParagraphAttrs) {
+/// The indent of the paragraph with `values`. A paragraph on a list with no left indent of its own
+/// takes the indent of Word's default lists. One put on its list in this session instead takes
+/// what it has no value of its own for from the definition of its list level, and the default
+/// where the definition gives none or the paragraph states that indent in character units, which
+/// layout does not read.
+fn lower_paragraph_indent(
+    values: &BTreeMap<String, Any>,
+    list_state: &ListState,
+    result: &mut ParagraphAttrs,
+) {
     let indent_map = values.get("indent").and_then(any_map);
     let mut left = value_number(values.get("indentLeft"))
         .or_else(|| indent_map.and_then(|map| map_number(map, "left")));
@@ -6011,14 +6221,34 @@ fn lower_paragraph_indent(values: &BTreeMap<String, Any>, result: &mut Paragraph
         .or_else(|| indent_map.and_then(|map| map_bool(map, "hanging")))
         .unwrap_or(false);
 
-    if let Some(Any::Map(num_pr)) = values.get("numPr") {
-        let num_id = map_number(num_pr, "numId").unwrap_or(0.0);
-        if num_id != 0.0 && left.is_none() {
-            let level = map_number(num_pr, "ilvl").unwrap_or(0.0);
-            left = Some((level + 1.0) * 720.0);
-            if first_line.is_none() {
-                first_line = Some(-360.0);
-                hanging = true;
+    let joined = true_property(values, crate::list_definitions::LIST_LEVEL_INDENTS).is_some();
+    if let (Some(list), None, false) = (resolve_list_identity(values), left, joined) {
+        left = Some((list.level() + 1.0) * 720.0);
+        if first_line.is_none() {
+            first_line = Some(-360.0);
+            hanging = true;
+        }
+    } else if let (Some(list), true) = (resolve_list_identity(values), joined) {
+        let original = values.get("_originalFormatting").and_then(any_map);
+        let in_characters = |key: &str| {
+            [
+                values.get(key),
+                original.and_then(|original| original.get(key)),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|value| !matches!(value, Any::Null))
+        };
+        let (level_left, level_first) = list_state.level_indent(values);
+        let level_left = level_left.filter(|_| !in_characters("indentLeftChars"));
+        let level_first = level_first.filter(|_| !in_characters("indentFirstLineChars"));
+        let own_left = left.is_some();
+        left = left.or(level_left).or(Some((list.level() + 1.0) * 720.0));
+        if first_line.is_none() {
+            let default = (!own_left && level_left.is_none()).then_some((-360.0, true));
+            if let Some((first, hangs)) = level_first.or(default) {
+                first_line = Some(first);
+                hanging = hangs;
             }
         }
     }
@@ -6071,6 +6301,52 @@ fn lower_paragraph_tabs(values: &BTreeMap<String, Any>, result: &mut ParagraphAt
     if !tabs.is_empty() {
         result.tabs = Some(tabs);
     }
+}
+
+fn lower_math_kind(
+    omml: &str,
+    display: bool,
+    fallback: String,
+    size_pt: Option<f64>,
+) -> RawRunKind {
+    let size = match size_pt {
+        Some(v) if v.is_finite() && v > 0.0 && v <= 1638.0 => v as f32,
+        Some(_) => return RawRunKind::Text(fallback),
+        None => 10.0,
+    };
+    let Some(layout) = ooxml_text::math::layout_omml(omml, size, display)
+        .filter(|layout| !layout.items.is_empty())
+    else {
+        return RawRunKind::Text(fallback);
+    };
+    let (width, height, depth) = (
+        f64::from(layout.width),
+        f64::from(layout.ascent + layout.depth),
+        f64::from(layout.depth),
+    );
+    if !width.is_finite()
+        || !height.is_finite()
+        || !depth.is_finite()
+        || width < 0.0
+        || height < 0.0
+        || depth < 0.0
+    {
+        return RawRunKind::Text(fallback);
+    }
+    let Ok(image) = serde_json::from_value::<ImageRun>(serde_json::json!({
+        "src": "",
+        "width": width,
+        "height": height,
+        "wrapType": "inline",
+        "displayMode": "inline",
+    })) else {
+        return RawRunKind::Text(fallback);
+    };
+    RawRunKind::Image(ImageRun {
+        inline_math: Some(Box::new(layout)),
+        baseline_depth: Some(depth),
+        ..image
+    })
 }
 
 fn paragraph_default_font_size(values: &BTreeMap<String, Any>) -> f64 {
@@ -6677,6 +6953,24 @@ fn half_points_to_pixels(half_points: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn math_size_reads_xml_attributes() {
+        assert_eq!(
+            super::math_run_size("<m:oMath><m:r><w:rPr><w:sz w:val='48'/></w:rPr></m:r></m:oMath>"),
+            Some(24.0)
+        );
+        assert_eq!(
+            super::math_run_size(
+                "<m:oMath><m:r><x:rPr><x:sz\n x:val=\"20\"/></x:rPr></m:r></m:oMath>"
+            ),
+            Some(10.0)
+        );
+        assert_eq!(
+            super::math_run_size("<m:oMath><w:sz w:val='48'/></m:oMath>"),
+            None
+        );
+    }
+
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -6691,6 +6985,51 @@ mod tests {
     fn yrs_attrs(value: Value) -> Attrs {
         let value = crate::seed::any_from_value(value).unwrap();
         attrs_from_any(Some(&value))
+    }
+
+    #[test]
+    fn a_field_without_nested_results_renders_its_stored_label_in_both_modes() {
+        let result = json!([{"type": "run", "content": [{"type": "text", "text": 42}]}]);
+        let field = json!({
+            "type": "simpleField", "instruction": "QUOTE", "fieldType": "QUOTE",
+            "content": result, "structuredResult": {"inline": result}
+        });
+        let doc = EditingDoc::new(63);
+        doc.create_story("body", "", "Normal", "left").unwrap();
+        doc.apply_raw_ops(
+            "body",
+            vec![RawOp::InsertEmbed {
+                index: 0,
+                kind: "field".to_owned(),
+                payload: vec![
+                    ("instruction".to_owned(), Any::from("QUOTE")),
+                    ("fieldType".to_owned(), Any::from("QUOTE")),
+                    ("displayText".to_owned(), Any::from("42")),
+                    ("fieldData".to_owned(), Any::from(field.to_string())),
+                ],
+                attrs: Attrs::new(),
+            }],
+            &EditCtx::local("", DATE),
+        )
+        .unwrap();
+        for show_hidden_text in [false, true] {
+            let blocks = yrs_doc_to_layout_blocks(
+                &doc,
+                "body",
+                &RenderEnv {
+                    show_hidden_text,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let LayoutBlock::Paragraph(paragraph) = &blocks[0] else {
+                panic!("expected paragraph");
+            };
+            let [Run::Field(field)] = paragraph.runs.as_slice() else {
+                panic!("expected field");
+            };
+            assert_eq!(field.fallback.as_deref(), Some("42"), "{show_hidden_text}");
+        }
     }
 
     #[test]
@@ -6718,7 +7057,7 @@ mod tests {
             "chartJson".to_owned(),
             Any::from(chart.to_string()),
         )]);
-        let block = lower_chart_block(&values, None, &env).unwrap();
+        let block = lower_chart_block(&values, None, &env).unwrap().unwrap();
         assert_eq!(block.chart["text"]["font"], json!("Theme Minor"));
         assert_eq!(block.chart["titleText"]["font"], json!("Theme Major"));
         assert_eq!(block.chart["legend"]["text"]["font"], json!("Georgia"));
@@ -8903,7 +9242,7 @@ mod tests {
                     "listMarkerRevisionColor": "#D13438",
                     "defaultTabStopTwips": 720.0,
                     "defaultFontSize": 10.0,
-                    "pPrIns": { "revisionId": 2.0, "author": "Bob", "date": DATE }
+                    "pPrIns": { "revisionId": 2.0, "author": "Bob", "date": DATE, "changeBarOnly": true }
                 },
                 "pmStart": 0.0, "pmEnd": 12.0
             },

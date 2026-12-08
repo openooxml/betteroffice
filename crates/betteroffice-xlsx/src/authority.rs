@@ -4,7 +4,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::sheet_json::{decode_charts, decode_hyperlinks};
+use crate::sheet_json::{
+    check_chart_state_size, check_hyperlink_state_size, decode_charts, decode_hyperlinks,
+    encode_charts, encode_hyperlinks,
+};
+use crate::workbook::hidden_sizes::{
+    AuthoredDimensions, HiddenSizes, LocalDimensions, dimension_changes,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use xlsx_model::{
@@ -34,6 +40,8 @@ mod auto_filters;
 #[cfg(test)]
 mod cascade_composition_tests;
 mod conditional_formats;
+#[cfg(test)]
+mod declared_number_format_tests;
 mod defined_names;
 #[cfg(test)]
 mod fingerprint_composition_tests;
@@ -81,9 +89,12 @@ const FREEZE_PANE_SCHEMA_VERSION: i64 = 4;
 const HYPERLINK_SCHEMA_VERSION: i64 = 5;
 const CHARTS_SCHEMA_VERSION: i64 = 6;
 const SHEET_APPEND_SCHEMA_VERSION: i64 = 7;
-const SCHEMA_VERSION: i64 = SHEET_APPEND_SCHEMA_VERSION;
+const NUMBER_FORMATS_SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = NUMBER_FORMATS_SCHEMA_VERSION;
 /// The newest schema a fingerprint can tell apart. Schema 7 changed nothing a
 /// fingerprint hashes, so a state at it pairs with the same base as one at 6.
+/// Schema 8 moves only the current fingerprint of a workbook declaring its own
+/// entry for a builtin id, under [`NUMBER_FORMATS_FINGERPRINT_DOMAIN`].
 const FINGERPRINT_SCHEMA_VERSION: i64 = CHARTS_SCHEMA_VERSION;
 /// What a seed writes first. Its later writes keep the identifiers a schema 6
 /// bootstrap gave them, so such a replica receives the current version as the
@@ -236,6 +247,7 @@ struct WorkbookBase {
     bootstrap_client_id: u64,
     date_system: DateSystem,
     full_precision: Option<bool>,
+    iterate: bool,
     defined_names: Vec<DefinedName>,
     fingerprint: String,
     fingerprints: Fingerprints,
@@ -309,10 +321,17 @@ impl WorkbookBase {
             Ok(fingerprints)
         })?;
         let (fingerprint, bootstrap_client_id, fingerprints) = builder.finish(fingerprints)?;
+        let declared = declares_builtin_number_formats(&model.styles);
+        let (fingerprint, bootstrap_client_id) = if declared {
+            number_formats_fingerprint(&fingerprint)
+        } else {
+            (fingerprint, bootstrap_client_id)
+        };
         Ok(Self {
             bootstrap_client_id,
             date_system: model.date_system,
             full_precision: Some(model.full_precision),
+            iterate: model.iterate,
             defined_names: model.defined_names.clone(),
             fingerprint,
             fingerprints,
@@ -542,6 +561,7 @@ impl WorkbookBase {
             bootstrap_client_id,
             date_system: model.date_system,
             full_precision: Some(model.full_precision),
+            iterate: model.iterate,
             defined_names: model.defined_names.clone(),
             fingerprint,
             fingerprints: fingerprints.into(),
@@ -581,8 +601,23 @@ impl WorkbookBase {
     }
 
     fn accepts_fingerprint(&self, version: i64, fingerprint: &str) -> bool {
+        if version >= NUMBER_FORMATS_SCHEMA_VERSION && declares_builtin_number_formats(&self.styles)
+        {
+            return fingerprint == self.fingerprint;
+        }
         self.fingerprints
             .accepts(version.min(FINGERPRINT_SCHEMA_VERSION), fingerprint)
+    }
+
+    /// The fingerprint a state reading the workbook's own entries for builtin
+    /// ids as the builtins carries: the current one, hashed without
+    /// [`NUMBER_FORMATS_FINGERPRINT_DOMAIN`].
+    fn builtin_reading_fingerprint(&self) -> Option<String> {
+        let fingerprints = &self.fingerprints;
+        if fingerprints.accepts(FINGERPRINT_SCHEMA_VERSION, &self.fingerprint) {
+            return Some(self.fingerprint.clone());
+        }
+        fingerprints.first(FINGERPRINT_SCHEMA_VERSION)
     }
 
     fn workbook(&self) -> WorkbookModel {
@@ -590,6 +625,7 @@ impl WorkbookBase {
             sheets: Vec::new(),
             date_system: self.date_system,
             full_precision: self.full_precision.unwrap_or(true),
+            iterate: self.iterate,
             defined_names: self.defined_names.clone(),
             shared_strings: self.shared_strings.clone(),
             styles: self.styles.clone(),
@@ -679,6 +715,10 @@ pub(crate) struct WorkbookStructure {
 }
 
 impl WorkbookStructure {
+    pub(crate) fn generation(&self) -> i64 {
+        self.generation
+    }
+
     /// Whether a collaborating replica may move from this structure to `next`.
     /// Sheet-local layout is free, sheets may join or leave the appended tail,
     /// and every other structural identity stays pinned.
@@ -853,6 +893,7 @@ pub(crate) struct StagedUpdate {
 
 pub(crate) struct StagedLocalUpdate {
     pub(crate) model: WorkbookModel,
+    pub(crate) hidden_sizes: LocalDimensions,
     pub(crate) state_bytes: usize,
     pub(crate) state_vector_entries: usize,
     pub(crate) structure: WorkbookStructure,
@@ -865,6 +906,12 @@ struct CarriedState {
     base: Arc<WorkbookBase>,
     next_sheet_id: u64,
     sheet_order: Option<SheetOrderEntry>,
+}
+
+struct ReplicaOverlay<'a> {
+    model: &'a WorkbookModel,
+    keys: &'a [String],
+    hidden_sizes: &'a mut LocalDimensions,
 }
 
 /// Which history an adopted local update enters.
@@ -1038,7 +1085,8 @@ impl WorkbookAuthority {
         }
         let mut writer = Writer::new();
         base.bootstrap_client_id.write(&mut writer);
-        snapshot::CalculationSettings(base.date_system, base.full_precision).write(&mut writer);
+        snapshot::CalculationSettings(base.date_system, base.full_precision, base.iterate)
+            .write(&mut writer);
         base.defined_names.write(&mut writer);
         base.fingerprint.write(&mut writer);
         base.fingerprints.write(&mut writer);
@@ -1134,6 +1182,16 @@ impl WorkbookAuthority {
         self.base.full_precision
     }
 
+    pub(crate) fn iterate_setting(&self) -> Option<bool> {
+        self.base.iterate.then_some(true)
+    }
+
+    pub(crate) fn restore_iterate(&mut self, iterate: bool) {
+        if self.base.iterate != iterate {
+            Arc::make_mut(&mut self.base).iterate = iterate;
+        }
+    }
+
     /// `row_styles` reads the row defaults that follow the Yrs state; a state
     /// releases before them encoded ends there.
     pub(crate) fn restore_recovery_state(
@@ -1151,11 +1209,13 @@ impl WorkbookAuthority {
         }
         let mut reader = Reader::new(bytes);
         let bootstrap_client_id = Codec::read(&mut reader)?;
-        let snapshot::CalculationSettings(date_system, full_precision) = Codec::read(&mut reader)?;
+        let snapshot::CalculationSettings(date_system, full_precision, iterate) =
+            Codec::read(&mut reader)?;
         let mut base = WorkbookBase {
             bootstrap_client_id,
             date_system,
             full_precision,
+            iterate,
             defined_names: Codec::read(&mut reader)?,
             fingerprint: Codec::read(&mut reader)?,
             fingerprints: Codec::read(&mut reader)?,
@@ -1289,6 +1349,20 @@ impl WorkbookAuthority {
             .map(|(authority, _, _)| authority)
     }
 
+    pub(crate) fn check_source_admission(model: &WorkbookModel) -> Result<(), String> {
+        let (key, payload) = cell_format_entry(&CellFormat::default())?;
+        decode_cell_format_entry(&key, &payload)?;
+        for entry in source_style_entries(&model.styles, style_entry) {
+            let (key, payload) = entry?;
+            decode_cell_format_entry(&key, &payload)?;
+        }
+        for sheet in &model.sheets {
+            check_hyperlink_state_size(&encode_hyperlinks(&sheet.hyperlinks)?)?;
+            check_chart_state_size(&encode_charts(&sheet.charts)?)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn from_source_with_projection(
         model: &WorkbookModel,
         client_id: Option<u64>,
@@ -1388,6 +1462,45 @@ impl WorkbookAuthority {
         self.base.auto_filters.get(index)?.as_ref()
     }
 
+    pub(crate) fn keeps_table_headers(&self, model: &WorkbookModel) -> Result<bool, String> {
+        if self.base.tables.iter().all(|table| table.header_rows == 0) {
+            return Ok(true);
+        }
+        let txn = self.doc.transact();
+        let order = txn.get_array(SHEET_ORDER).ok_or("missing sheet order")?;
+        let keys = sheet_keys(&order, &txn)?;
+        let sheets = txn.get_map(SHEETS).ok_or("missing sheet map")?;
+        for table in self
+            .base
+            .tables
+            .iter()
+            .filter(|table| table.header_rows != 0)
+        {
+            let sheet = keys
+                .get(table.sheet.0 as usize)
+                .and_then(|key| sheets.get(&txn, key))
+                .and_then(|sheet| sheet.cast::<MapRef>().ok())
+                .ok_or("missing table worksheet")?;
+            let contents = nested_map(&sheet, &txn, CONTENTS)?;
+            let projected = model.sheet(table.sheet).ok_or("missing table worksheet")?;
+            for col in table.range.start.col..=table.range.end.col {
+                let at = CellRef::new(table.range.start.row, col);
+                let before = match contents.get(&txn, &cell_key(at)) {
+                    Some(Out::Any(value)) => Some(content_from_any(&value)?),
+                    Some(_) => return Err("table header content is not an atomic value".into()),
+                    None => None,
+                };
+                let after = projected
+                    .cell(at)
+                    .filter(|cell| cell.formula.is_some() || cell.value != CellValue::Empty);
+                if !authored_content_equal(before.as_ref(), after) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// What a sheet's rules read as with no overlay.
     fn baseline_rules<T: ReadTxn>(
         &self,
@@ -1410,6 +1523,13 @@ impl WorkbookAuthority {
         keys: &[String],
     ) -> Result<Vec<DefinedName>, AuthorityError> {
         dormant_names(&self.doc.transact(), keys).map_err(AuthorityError::InvalidState)
+    }
+
+    /// Whether this state reads the workbook's own entries for builtin ids as
+    /// the builtins.
+    pub(crate) fn reads_builtin_number_formats(&self) -> bool {
+        self.schema_version()
+            .is_ok_and(|version| reads_builtins(version, &self.base.styles))
     }
 
     pub(crate) fn inherit_xf_xml_markers(&mut self, source: &Stylesheet) {
@@ -1464,11 +1584,13 @@ impl WorkbookAuthority {
     }
 
     fn count_plain_style_cells(&self) -> Result<u64, String> {
+        let version = self.schema_version()?;
         let txn = self.doc.transact();
         let cell_formats = txn
             .get_map(CELL_FORMATS)
             .ok_or_else(|| "missing cell format catalog".to_string())?;
-        let (_, indices) = materialize_cell_formats(&cell_formats, &txn, &self.base.styles)?;
+        let (_, indices) =
+            materialize_cell_formats(&cell_formats, &txn, &self.base.styles, version)?;
         let order = txn
             .get_array(SHEET_ORDER)
             .ok_or_else(|| "missing sheet order".to_string())?;
@@ -1566,7 +1688,7 @@ impl WorkbookAuthority {
         styles: &Stylesheet,
         encode_update: bool,
     ) -> Result<Option<Vec<u8>>, AuthorityError> {
-        self.apply_ops_with_merge_edits(ops, origin, styles, encode_update, false)
+        self.apply_ops_with_merge_edits(ops, origin, styles, encode_update, false, None)
     }
 
     fn apply_ops_with_merge_edits(
@@ -1576,6 +1698,7 @@ impl WorkbookAuthority {
         styles: &Stylesheet,
         encode_update: bool,
         collaborative: bool,
+        replica: Option<ReplicaOverlay<'_>>,
     ) -> Result<Option<Vec<u8>>, AuthorityError> {
         let state_vector =
             encode_update.then(|| (self.doc.transact().state_vector(), self.snapshot_revision()));
@@ -1610,7 +1733,26 @@ impl WorkbookAuthority {
             FAST_SET_CELL_COUNT.set(FAST_SET_CELL_COUNT.get() + 1);
             return Ok(self.encode_ops_update(state_vector));
         }
-        let mut model = self.materialize()?;
+        let (mut model, structure) = self
+            .materialize_internal(false)
+            .map_err(AuthorityError::InvalidState)?;
+        let dimensions = replica.as_ref().map(|_| dimension_changes(ops));
+        if let (Some(replica), Some(dimensions)) = (&replica, &dimensions) {
+            for &index in dimensions.keys() {
+                let Some(key) = structure.sheet_keys.get(index) else {
+                    continue;
+                };
+                let prior = if replica.keys.get(index) == Some(key) {
+                    Some(index)
+                } else {
+                    replica.keys.iter().position(|prior| prior == key)
+                };
+                if let Some(prior) = prior.and_then(|index| replica.model.sheets.get(index)) {
+                    model.sheets[index].hidden_row_heights = prior.hidden_row_heights.clone();
+                    model.sheets[index].hidden_col_widths = prior.hidden_col_widths.clone();
+                }
+            }
+        }
         let plain_cell_baseline = if let [Op::SetCell { sheet, at, .. }] = ops {
             let was_plain = model
                 .sheet(*sheet)
@@ -1643,19 +1785,26 @@ impl WorkbookAuthority {
                 _ => None,
             })
             .collect::<HashMap<_, _>>();
-        let mut batch = xlsx_ops::InPlaceBatch::without_inverse(&mut model);
+        let mut rewritten = HashSet::new();
+        let mut batch = xlsx_ops::InPlaceBatch::without_inverse(&mut model)
+            .with_cell_restoration(matches!(origin, SyncOrigin::Undo | SyncOrigin::Redo));
         for op in ops {
-            batch.apply(op).map_err(|error| {
-                AuthorityError::InvalidState(format!(
-                    "cannot apply local operation to authored state: {error}"
-                ))
-            })?;
+            batch
+                .apply_with_inverse(op, |inverse| {
+                    for restored in inverse {
+                        if let Op::RestoreTableColumn { formulas, .. } = restored {
+                            rewritten.extend(formulas.iter().map(|(sheet, at, _)| (*sheet, *at)));
+                        }
+                    }
+                })
+                .map_err(|error| {
+                    AuthorityError::InvalidState(format!(
+                        "cannot apply local operation to authored state: {error}"
+                    ))
+                })?;
         }
         if !collaborative && self.base.defined_names != model.defined_names {
             Arc::make_mut(&mut self.base).defined_names = model.defined_names.clone();
-        }
-        if self.base.tables != model.tables {
-            Arc::make_mut(&mut self.base).tables = model.tables.clone();
         }
         let plain_style_cells =
             if let (Some(count), [Op::SetCell { cell, .. }]) = (plain_cell_baseline, ops) {
@@ -1669,8 +1818,26 @@ impl WorkbookAuthority {
             } else {
                 None
             };
-        self.sync_model(&model, ops, origin, &authored_styles, collaborative)
-            .map_err(AuthorityError::InvalidState)?;
+        self.sync_model(
+            &model,
+            ops,
+            origin,
+            &authored_styles,
+            &rewritten,
+            collaborative,
+        )
+        .map_err(AuthorityError::InvalidState)?;
+        if let (Some(replica), Some(dimensions)) = (replica, dimensions) {
+            for (index, changes) in dimensions {
+                let sizes = HiddenSizes::take(&mut model.sheets[index]);
+                replica
+                    .hidden_sizes
+                    .insert(index, AuthoredDimensions { sizes, changes });
+            }
+        }
+        if !collaborative && self.base.tables != model.tables {
+            Arc::make_mut(&mut self.base).tables = model.tables.clone();
+        }
         if let [Op::SetCell { at, cell, .. }] = ops
             && at.row < MAX_ROWS
             && at.col < MAX_COLS
@@ -1701,13 +1868,17 @@ impl WorkbookAuthority {
         let [Op::SetCell { sheet, at, cell }] = ops else {
             return None;
         };
+        if xlsx_ops::table_header_at(&self.base.tables, *sheet, *at).is_some() {
+            return None;
+        }
         let count = self.plain_style_cells.load(Ordering::Relaxed);
+        let version = self.schema_version().ok()?;
         if !self.projection_valid.load(Ordering::Relaxed)
             || count == u64::MAX
             || at.row >= MAX_ROWS
             || at.col >= MAX_COLS
             || matches!(cell.value, CellValue::Number { value } if !value.is_finite())
-            || self.schema_version().ok()? != SCHEMA_VERSION
+            || version != current_schema_version(&self.base.styles)
             || !self.has_current_base_fingerprint()
         {
             return None;
@@ -1715,7 +1886,7 @@ impl WorkbookAuthority {
         let txn = self.doc.transact();
         let cell_formats = txn.get_map(CELL_FORMATS)?;
         let (mut styles, indices) =
-            materialize_cell_formats(&cell_formats, &txn, &self.base.styles).ok()?;
+            materialize_cell_formats(&cell_formats, &txn, &self.base.styles, version).ok()?;
         let plain = (count != 0).then(|| styles.plain_xf());
         styles.bind_plain_xf();
         let order = txn.get_array(SHEET_ORDER)?;
@@ -1799,10 +1970,11 @@ impl WorkbookAuthority {
             _ => return None,
         };
         let plain_style_cells = self.plain_style_cells.load(Ordering::Relaxed);
+        let version = self.schema_version().ok()?;
         if !matches!(origin, SyncOrigin::User | SyncOrigin::Agent)
             || !self.projection_valid.load(Ordering::Relaxed)
             || plain_style_cells == u64::MAX
-            || self.schema_version().ok()? != SCHEMA_VERSION
+            || version != current_schema_version(&self.base.styles)
             || !self.has_current_base_fingerprint()
             || range.start.row > range.end.row
             || range.start.col > range.end.col
@@ -1817,7 +1989,7 @@ impl WorkbookAuthority {
         let txn = self.doc.transact();
         let cell_formats = txn.get_map(CELL_FORMATS)?;
         let (mut stylesheet, indices) =
-            materialize_cell_formats(&cell_formats, &txn, &self.base.styles).ok()?;
+            materialize_cell_formats(&cell_formats, &txn, &self.base.styles, version).ok()?;
         let plain = (plain_style_cells != 0).then(|| stylesheet.plain_xf());
         stylesheet.bind_plain_xf();
         let order = txn.get_array(SHEET_ORDER)?;
@@ -1883,7 +2055,8 @@ impl WorkbookAuthority {
         for (key, payload) in &formats {
             catalog.insert(key.clone(), decode_cell_format_entry(key, payload).ok()?);
         }
-        let (_, next_indices) = materialize_cell_format_catalog(catalog, &self.base.styles).ok()?;
+        let (_, next_indices) =
+            materialize_cell_format_catalog(catalog, &self.base.styles, version).ok()?;
         let mut cells = Vec::new();
         let mut next_plain = 0;
         for row in range.start.row..=range.end.row {
@@ -2057,9 +2230,9 @@ impl WorkbookAuthority {
                 .is_some_and(|fingerprint| fingerprint_reading(&fingerprint).as_written())
     }
 
-    /// Points each sheet's conditional formats back at the source's where a
-    /// release before italic wrote them without it, so the state reads as the
-    /// source does.
+    /// Points each sheet's conditional formats back at the source's where an
+    /// earlier release wrote them without italic or a bare fill, so the state
+    /// reads as the source does.
     fn keep_source_italic(&self, source: &Self) -> Result<(), String> {
         let mut txn = self.doc.transact_mut_with(HYDRATE_ORIGIN);
         let source_txn = source.doc.transact();
@@ -2105,7 +2278,9 @@ impl WorkbookAuthority {
     /// writers still reference.
     fn keep_released_source_formats(&self, source: &Self) -> Result<(), String> {
         use snapshot::ReleasedLayout;
-        let base = &self.base.styles;
+        let base = styles_read_at(&self.base.styles, self.schema_version()?);
+        let base = &*base;
+        let renamed = keys_as_read(&self.base.styles, base)?;
         let mut sources = HashMap::new();
         for index in 0..base.cell_xfs.len() {
             let index =
@@ -2151,6 +2326,7 @@ impl WorkbookAuthority {
                     .as_ref()
                     .and_then(|styles| styles.get(&source_txn, cell))
                     .and_then(|value| value.cast::<String>().ok())
+                    .map(|own| renamed.get(&own).cloned().unwrap_or(own))
                     .filter(|own| *own != restored);
                 let Some((own, (format, _))) =
                     own.and_then(|own| sources.get(&own).map(|source| (own, source)))
@@ -2401,31 +2577,25 @@ impl WorkbookAuthority {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn stage_local_ops_v1(
         &self,
         ops: &[Op],
         origin: SyncOrigin,
         styles: &Stylesheet,
     ) -> Result<StagedLocalUpdate, AuthorityError> {
-        self.stage_local_ops_from_validated_v1(
-            ops,
-            origin,
-            styles,
-            &self.encode_state_as_update_v1(),
-            self.projection_valid.load(Ordering::Relaxed),
-            true,
-        )
+        self.stage_ops_v1(ops, origin, styles, None, true, None)
     }
 
-    /// [`Self::stage_local_ops_v1`] from this replica's already-encoded state.
-    pub(crate) fn stage_local_ops_from_v1(
+    pub(crate) fn stage_replica_ops_v1(
         &self,
         ops: &[Op],
         origin: SyncOrigin,
         styles: &Stylesheet,
-        baseline: &[u8],
+        baseline: Option<&[u8]>,
+        replica: (&WorkbookModel, &[String]),
     ) -> Result<StagedLocalUpdate, AuthorityError> {
-        self.stage_local_ops_from_validated_v1(ops, origin, styles, baseline, false, true)
+        self.stage_ops_v1(ops, origin, styles, baseline, true, Some(replica))
     }
 
     pub(crate) fn stage_standalone_ops_v1(
@@ -2434,6 +2604,18 @@ impl WorkbookAuthority {
         origin: SyncOrigin,
         styles: &Stylesheet,
         baseline: Option<&[u8]>,
+    ) -> Result<StagedLocalUpdate, AuthorityError> {
+        self.stage_ops_v1(ops, origin, styles, baseline, false, None)
+    }
+
+    fn stage_ops_v1(
+        &self,
+        ops: &[Op],
+        origin: SyncOrigin,
+        styles: &Stylesheet,
+        baseline: Option<&[u8]>,
+        collaborative: bool,
+        replica: Option<(&WorkbookModel, &[String])>,
     ) -> Result<StagedLocalUpdate, AuthorityError> {
         let projection_valid = baseline.is_none() && self.projection_valid.load(Ordering::Relaxed);
         let encoded;
@@ -2444,25 +2626,6 @@ impl WorkbookAuthority {
                 &encoded
             }
         };
-        self.stage_local_ops_from_validated_v1(
-            ops,
-            origin,
-            styles,
-            baseline,
-            projection_valid,
-            false,
-        )
-    }
-
-    fn stage_local_ops_from_validated_v1(
-        &self,
-        ops: &[Op],
-        origin: SyncOrigin,
-        styles: &Stylesheet,
-        baseline: &[u8],
-        projection_valid: bool,
-        collaborative: bool,
-    ) -> Result<StagedLocalUpdate, AuthorityError> {
         let staged_doc = Doc::with_client_id(self.client_id());
         hydrate_local_doc(&staged_doc, baseline).map_err(AuthorityError::InvalidState)?;
         let mut staged = self.hydrated_alike(staged_doc);
@@ -2477,8 +2640,14 @@ impl WorkbookAuthority {
             .store(projection_valid, Ordering::Relaxed);
         // `apply_ops` already encoded the same diff: the staged doc is the
         // hydrated baseline, so its pre-op state vector is this replica's own.
+        let mut hidden_sizes = BTreeMap::new();
+        let replica = replica.map(|(model, keys)| ReplicaOverlay {
+            model,
+            keys,
+            hidden_sizes: &mut hidden_sizes,
+        });
         let update = staged
-            .apply_ops_with_merge_edits(ops, origin, styles, true, collaborative)?
+            .apply_ops_with_merge_edits(ops, origin, styles, true, collaborative, replica)?
             .unwrap_or_else(|| Update::EMPTY_V1.to_vec());
         let state = staged.encode_state_as_update_v1();
         let state_vector_entries = staged.doc.transact().state_vector().len();
@@ -2487,6 +2656,7 @@ impl WorkbookAuthority {
             .map_err(AuthorityError::InvalidState)?;
         Ok(StagedLocalUpdate {
             model,
+            hidden_sizes,
             state_bytes: state.len(),
             state_vector_entries,
             structure,
@@ -2630,6 +2800,21 @@ impl WorkbookAuthority {
             undo_stack: self.undo_stack.clone(),
             redo_stack: self.redo_stack.clone(),
         }
+    }
+
+    pub(crate) fn fork_history(&self) -> Result<Self, AuthorityError> {
+        let mut options = Options::with_guid_and_client_id(self.doc.guid(), self.doc.client_id());
+        options.skip_gc = true;
+        let doc = Doc::with_options(options);
+        hydrate_local_doc(&doc, &self.encode_state_as_update_v1())
+            .map_err(AuthorityError::InvalidState)?;
+        let mut fork = self.hydrated_alike(doc);
+        fork.snapshot_revision
+            .store(self.snapshot_revision(), Ordering::Relaxed);
+        fork.history = self.history.clone();
+        fork.undo_stack = self.undo_stack.clone();
+        fork.redo_stack = self.redo_stack.clone();
+        Ok(fork)
     }
 
     pub(crate) fn restore(
@@ -2900,14 +3085,27 @@ impl WorkbookAuthority {
 
     /// `source` is the replica adopting this state, whose cells hold the
     /// formats a state persisted before format facets keyed only by its
-    /// reading of them.
+    /// reading of them. A state reading the workbook's own entries for builtin
+    /// ids as the builtins keeps that reading: it moves no further than the
+    /// last schema made with it.
     fn upgrade_schema_from(&self, source: Option<&Doc>) -> Result<bool, String> {
         let version = self.schema_version()?;
         validate_schema_version(version)?;
         self.deduplicate_sheet_order()?;
+        let builtins = reads_builtins(version, &self.base.styles);
+        let (target, base_fingerprint) = if builtins {
+            let fingerprint = self
+                .base
+                .builtin_reading_fingerprint()
+                .ok_or_else(|| "missing workbook base fingerprint".to_string())?;
+            (SHEET_APPEND_SCHEMA_VERSION, fingerprint)
+        } else {
+            let target = current_schema_version(&self.base.styles).max(version);
+            (target, self.base.fingerprint.clone())
+        };
         let fingerprint = self.state_fingerprint();
-        let current = fingerprint.as_deref() == Some(self.base.fingerprint.as_str());
-        if version == SCHEMA_VERSION && current {
+        let current = fingerprint.as_deref() == Some(base_fingerprint.as_str());
+        if version == target && current {
             return Ok(false);
         }
         let (model, structure) = self.materialize_internal(false)?;
@@ -2930,9 +3128,11 @@ impl WorkbookAuthority {
         }
         let mut txn = self.doc.transact_mut_with(HYDRATE_ORIGIN);
         if !current && fingerprint.as_deref().is_some_and(released_fingerprint) {
+            let styles = styles_read_at(&self.base.styles, version);
             migrate_pre_facet_formats(
                 &mut txn,
-                &self.base.styles,
+                &styles,
+                &keys_as_read(&self.base.styles, &styles)?,
                 source,
                 fingerprint_reading(fingerprint.as_deref().unwrap_or_default()),
             )?;
@@ -2971,8 +3171,8 @@ impl WorkbookAuthority {
         let meta = txn
             .get_map(META)
             .ok_or_else(|| "missing workbook metadata".to_string())?;
-        meta.try_update(&mut txn, BASE_FINGERPRINT, self.base.fingerprint.as_str());
-        meta.try_update(&mut txn, "schemaVersion", SCHEMA_VERSION);
+        meta.try_update(&mut txn, BASE_FINGERPRINT, base_fingerprint.as_str());
+        meta.try_update(&mut txn, "schemaVersion", target);
         Ok(true)
     }
 
@@ -3052,7 +3252,7 @@ impl WorkbookAuthority {
             .get_map(CELL_FORMATS)
             .ok_or_else(|| "missing cell format catalog".to_string())?;
         let (styles, style_indices) =
-            materialize_cell_formats(&cell_formats, &txn, &self.base.styles)?;
+            materialize_cell_formats(&cell_formats, &txn, &self.base.styles, version)?;
 
         let order = txn
             .get_array(SHEET_ORDER)
@@ -3257,6 +3457,7 @@ impl WorkbookAuthority {
         ops: &[Op],
         origin: SyncOrigin,
         authored_styles: &HashMap<(u32, CellRef), Option<u32>>,
+        rewritten: &HashSet<(SheetId, CellRef)>,
         collaborative: bool,
     ) -> Result<(), String> {
         let current_keys = self.current_sheet_keys()?;
@@ -3324,6 +3525,11 @@ impl WorkbookAuthority {
         let mut auto_filters = BTreeSet::new();
         let mut chart_anchors = BTreeSet::new();
         if !full_sync {
+            authored_cells.extend(
+                rewritten
+                    .iter()
+                    .filter_map(|(sheet, at)| Some((keys.get(sheet.0 as usize)?.clone(), *at))),
+            );
             let targets = targeted_sheet_keys(&current_keys, &keys, ops)?;
             for (op, target) in ops.iter().zip(targets) {
                 match (op, target) {
@@ -3867,7 +4073,7 @@ fn observe_projection(doc: &Doc, revision: Arc<AtomicU64>) -> Arc<AtomicBool> {
 /// base order and a replica mints `replica:...`, so a legacy state whose sheets
 /// were reordered still reads its own fallback features rather than whichever
 /// sheet now sits at that position.
-fn base_sheet_index(key: &str) -> Option<usize> {
+pub(crate) fn base_sheet_index(key: &str) -> Option<usize> {
     key.strip_prefix("sheet:")?.parse().ok()
 }
 
@@ -3907,6 +4113,7 @@ pub(crate) fn is_structural_op(op: &Op) -> bool {
             | Op::DeleteDefinedName { .. }
             | Op::SetDefinedNames { .. }
             | Op::SetTables { .. }
+            | Op::RestoreTableColumn { .. }
     )
 }
 
@@ -3932,6 +4139,17 @@ fn seed(
 }
 
 type FormatEntryWriter = fn(&Stylesheet, u32) -> Result<(String, String), String>;
+
+fn source_style_entries(
+    styles: &Stylesheet,
+    entry: FormatEntryWriter,
+) -> impl Iterator<Item = Result<(String, String), String>> + '_ {
+    (0..styles.cell_xfs.len()).map(move |index| {
+        let index =
+            u32::try_from(index).map_err(|_| "cell format table is too large".to_string())?;
+        entry(styles, index)
+    })
+}
 
 #[cfg(test)]
 fn seed_with_format_entries(
@@ -3965,10 +4183,8 @@ fn seed_in_chunks(
     let (key, payload) = cell_format_entry(&CellFormat::default())?;
     cell_formats.try_update(&mut txn, key, payload);
     let mut style_keys = Vec::with_capacity(model.styles.cell_xfs.len());
-    for index in 0..model.styles.cell_xfs.len() {
-        let index =
-            u32::try_from(index).map_err(|_| "cell format table is too large".to_string())?;
-        let (key, payload) = entry(&model.styles, index)?;
+    for entry in source_style_entries(&model.styles, entry) {
+        let (key, payload) = entry?;
         style_keys.push(key.clone());
         cell_formats.try_update(&mut txn, key, payload);
     }
@@ -4015,7 +4231,11 @@ fn seed_in_chunks(
     #[cfg(not(test))]
     let marked = true;
     if marked {
-        meta.insert(&mut txn, "schemaVersion", SCHEMA_VERSION);
+        meta.insert(
+            &mut txn,
+            "schemaVersion",
+            current_schema_version(&base.styles),
+        );
     }
     let update = txn.encode_update_v1();
     drop(txn);
@@ -4958,6 +5178,7 @@ fn requires_full_semantic_sync(op: &Op) -> bool {
             | Op::RenameSheet { .. }
             | Op::RestoreSheet { .. }
             | Op::SetTables { .. }
+            | Op::RestoreTableColumn { .. }
     )
 }
 
@@ -5003,6 +5224,7 @@ fn targeted_sheet_keys(
             }
             Op::SetDefinedNames { .. }
             | Op::SetTables { .. }
+            | Op::RestoreTableColumn { .. }
             | Op::SetDefinedName { .. }
             | Op::DeleteDefinedName { .. } => targets.push(None),
             op => {
@@ -5090,7 +5312,8 @@ fn op_sheet(op: &Op) -> Option<SheetId> {
         | Op::SetDefinedName { .. }
         | Op::DeleteDefinedName { .. }
         | Op::SetDefinedNames { .. }
-        | Op::SetTables { .. } => None,
+        | Op::SetTables { .. }
+        | Op::RestoreTableColumn { .. } => None,
     }
 }
 
@@ -5232,8 +5455,7 @@ fn sync_sheet_frame(
         sheet_map.try_update(txn, COL_STYLES, Any::Array(columns.into()));
     }
     sheet_map.try_update(txn, FREEZE_PANE, freeze_pane_to_any(sheet.freeze_pane));
-    let hyperlinks = serde_json::to_string(&sheet.hyperlinks)
-        .map_err(|error| format!("cannot encode sheet hyperlinks: {error}"))?;
+    let hyperlinks = encode_hyperlinks(&sheet.hyperlinks)?;
     sheet_map.try_update(txn, HYPERLINKS, hyperlinks);
     clear_hyperlink_edits(sheet_map, txn);
     if !collaborative && (sheet.auto_filter.is_some() || sheet_map.get(txn, AUTO_FILTER).is_some())
@@ -5250,8 +5472,7 @@ fn sync_sheet_frame(
             .map_err(|error| format!("cannot encode sheet conditional formats: {error}"))?;
         sheet_map.try_update(txn, CONDITIONAL_FORMATS, conditional_formats);
     }
-    let charts = serde_json::to_string(&sheet.charts)
-        .map_err(|error| format!("cannot encode sheet charts: {error}"))?;
+    let charts = encode_charts(&sheet.charts)?;
     sheet_map.try_update(txn, CHARTS, charts);
     sheet_map.try_update(txn, MERGES, merges_to_any(&sheet.merges));
     clear_merge_edits(sheet_map, txn);
@@ -5390,8 +5611,9 @@ fn materialize_cell_formats<T: ReadTxn>(
     map: &MapRef,
     txn: &T,
     base: &Stylesheet,
+    version: i64,
 ) -> Result<(Stylesheet, BTreeMap<String, Option<u32>>), String> {
-    materialize_cell_format_catalog(read_cell_format_catalog(map, txn)?, base)
+    materialize_cell_format_catalog(read_cell_format_catalog(map, txn)?, base, version)
 }
 
 fn decode_cell_format_entry(key: &str, payload: &str) -> Result<StoredCellFormat, String> {
@@ -5424,14 +5646,17 @@ fn read_cell_format_catalog<T: ReadTxn>(
 fn materialize_cell_format_catalog(
     catalog: BTreeMap<String, StoredCellFormat>,
     base: &Stylesheet,
+    version: i64,
 ) -> Result<(Stylesheet, BTreeMap<String, Option<u32>>), String> {
-    let mut styles = base.clone();
+    let mut styles = styles_read_at(base, version).into_owned();
     styles.preserve_style_identity();
     let mut known = BTreeMap::new();
     for index in 0..base.cell_xfs.len() {
         let index =
             u32::try_from(index).map_err(|_| "cell format table is too large".to_string())?;
-        known.entry(style_key(base, index)?).or_insert(Some(index));
+        known
+            .entry(style_key(&styles, index)?)
+            .or_insert(Some(index));
     }
     let mut indices = BTreeMap::new();
     for (key, stored) in catalog {
@@ -5548,6 +5773,16 @@ fn remap_styles<'a>(
                     formulas: restored,
                 })
             }
+            Op::RestoreTableColumn { cell, .. } => {
+                let style = resolve(cell.style)?;
+                (style != cell.style).then(|| {
+                    let mut rewritten = op.clone();
+                    if let Op::RestoreTableColumn { cell, .. } = &mut rewritten {
+                        cell.style = style;
+                    }
+                    rewritten
+                })
+            }
             _ => None,
         };
         if let Some(rewritten) = rewritten {
@@ -5598,12 +5833,7 @@ fn style_needs_plain(
 }
 
 fn style_entry(stylesheet: &Stylesheet, index: u32) -> Result<(String, String), String> {
-    let (source_xf, derived_from) = stylesheet.format_source(index);
-    stored_format_entry(&StoredCellFormat {
-        format: stylesheet.cell_format(Some(index)),
-        source_xf,
-        derived_from,
-    })
+    stored_format_entry(&StoredCellFormat::from_style(stylesheet, Some(index)))
 }
 
 fn cell_format_entry(format: &CellFormat) -> Result<(String, String), String> {
@@ -5640,12 +5870,13 @@ fn pre_facet_format(format: &CellFormat) -> CellFormat {
 }
 
 /// Moves cells keyed by a release before format facets onto the formats of
-/// `styles`. A cell takes its counterpart's format in `source` when that
-/// reads the same, and otherwise the first one that does, as such a release
-/// resolved it.
+/// `styles`. A cell takes its counterpart's format in `source`, keyed through
+/// `renamed`, when that reads the same, and otherwise the first one that does,
+/// as such a release resolved it.
 fn migrate_pre_facet_formats(
     txn: &mut TransactionMut<'_>,
     styles: &Stylesheet,
+    renamed: &HashMap<String, String>,
     source: Option<&Doc>,
     reading: FingerprintReading,
 ) -> Result<(), String> {
@@ -5716,7 +5947,8 @@ fn migrate_pre_facet_formats(
                 .as_ref()
                 .zip(source.as_ref())
                 .and_then(|(styles, source)| styles.get(source, &cell))
-                .and_then(|value| value.cast::<String>().ok());
+                .and_then(|value| value.cast::<String>().ok())
+                .map(|key| renamed.get(&key).cloned().unwrap_or(key));
             let target = match counterpart {
                 Some(counterpart) if readings.get(&counterpart) == Some(released_reading) => {
                     counterpart
@@ -6792,6 +7024,79 @@ const PATTERN_FILLS_FINGERPRINT_DOMAIN: &[u8] = b"betteroffice-xlsx-yrs-v7-patte
 /// its writer read the fills and borders as written.
 const PATTERN_FILLS_FINGERPRINT_TAG: &str = "pattern-fills:";
 
+/// The domain the current fingerprint of styles declaring their own entry for
+/// a builtin id is hashed again under. States before schema 8 read those
+/// entries as the builtins and pair with the fingerprints hashed without it.
+const NUMBER_FORMATS_FINGERPRINT_DOMAIN: &[u8] = b"betteroffice-xlsx-yrs-v8-number-formats";
+
+/// Whether `styles` declares its own entry for a builtin id other than General.
+fn declares_builtin_number_formats(styles: &Stylesheet) -> bool {
+    styles.num_fmts.iter().any(|(id, _)| (1..164).contains(id))
+}
+
+/// The schema a seed of `styles` writes: schema 8 only where `styles` declares
+/// its own entry for a builtin id.
+fn current_schema_version(styles: &Stylesheet) -> i64 {
+    if declares_builtin_number_formats(styles) {
+        NUMBER_FORMATS_SCHEMA_VERSION
+    } else {
+        SHEET_APPEND_SCHEMA_VERSION
+    }
+}
+
+/// Whether a state at `version` reads the entries `styles` declares for
+/// builtin ids as the builtins, as states before schema 8 were made.
+fn reads_builtins(version: i64, styles: &Stylesheet) -> bool {
+    version < NUMBER_FORMATS_SCHEMA_VERSION && declares_builtin_number_formats(styles)
+}
+
+/// `styles` as a state at `version` reads them.
+fn styles_read_at(styles: &Stylesheet, version: i64) -> Cow<'_, Stylesheet> {
+    if !reads_builtins(version, styles) {
+        return Cow::Borrowed(styles);
+    }
+    let mut styles = styles.clone();
+    styles.read_builtin_number_formats();
+    Cow::Owned(styles)
+}
+
+/// Each key `written` gives a cell format, mapped to the key `read`, the same
+/// table as a state reads it, gives that format where the two differ.
+fn keys_as_read(
+    written: &Stylesheet,
+    read: &Stylesheet,
+) -> Result<HashMap<String, String>, String> {
+    let mut keys = HashMap::new();
+    if std::ptr::eq(written, read) {
+        return Ok(keys);
+    }
+    for index in 0..read.cell_xfs.len() {
+        let index =
+            u32::try_from(index).map_err(|_| "cell format table is too large".to_string())?;
+        let (key, _) = style_entry(written, index)?;
+        let (own, _) = style_entry(read, index)?;
+        if key != own {
+            keys.insert(key, own);
+        }
+    }
+    Ok(keys)
+}
+
+/// `fingerprint` hashed again under [`NUMBER_FORMATS_FINGERPRINT_DOMAIN`],
+/// keeping its reading's tag, and the bootstrap client it seeds.
+fn number_formats_fingerprint(fingerprint: &str) -> (String, u64) {
+    let mut hasher = Sha256::new();
+    hasher.update(NUMBER_FORMATS_FINGERPRINT_DOMAIN);
+    hasher.update(fingerprint.as_bytes());
+    let digest = hasher.finalize();
+    let mut head = [0; 8];
+    head.copy_from_slice(&digest[..8]);
+    (
+        fingerprint_text(fingerprint_reading(fingerprint), format!("{digest:x}")),
+        client_id_of_digest(u64::from_be_bytes(head)),
+    )
+}
+
 /// Whether releases before patterned fills read `styles` as written.
 pub(crate) fn released_styles(styles: &Stylesheet) -> bool {
     use snapshot::ReleasedLayout;
@@ -7546,7 +7851,7 @@ impl WorkbookAuthority {
             .get_map(CELL_FORMATS)
             .ok_or_else(|| "missing cell format catalog".to_string())?;
         let (styles, style_indices) =
-            materialize_cell_formats(&cell_formats, &txn, &self.base.styles)?;
+            materialize_cell_formats(&cell_formats, &txn, &self.base.styles, version)?;
 
         let order = txn
             .get_array(SHEET_ORDER)
@@ -9487,7 +9792,7 @@ mod tests {
     #[test]
     fn singleton_set_cell_legacy_schema_matches_full_materialization() {
         let model = rich_model();
-        for version in MIN_SUPPORTED_SCHEMA_VERSION..SCHEMA_VERSION {
+        for version in MIN_SUPPORTED_SCHEMA_VERSION..current_schema_version(&model.styles) {
             let bytes = legacy_update(&model, version, true);
             let mut fast = authority_from_update(&model, &bytes, 73);
             let mut oracle = authority_from_update(&model, &bytes, 73);
@@ -10023,7 +10328,10 @@ mod tests {
             authority
                 .apply_staged_update_v1(&staged.commit_update)
                 .unwrap();
-            assert_eq!(authority.schema_version().unwrap(), SCHEMA_VERSION);
+            assert_eq!(
+                authority.schema_version().unwrap(),
+                current_schema_version(&model.styles)
+            );
             assert_eq!(authority.strict_materialize().unwrap().0, model);
         }
     }
@@ -10039,7 +10347,10 @@ mod tests {
             authority
                 .apply_staged_update_v1(&staged.commit_update)
                 .unwrap();
-            assert_eq!(authority.schema_version().unwrap(), SCHEMA_VERSION);
+            assert_eq!(
+                authority.schema_version().unwrap(),
+                current_schema_version(&model.styles)
+            );
             assert_eq!(authority.strict_materialize().unwrap().0, model);
         }
     }
@@ -10111,7 +10422,7 @@ mod tests {
     fn a_charted_workbook_pairs_with_a_legacy_fingerprint() {
         let mut model = WorkbookModel::default();
         model.sheets.push(charted("Report", "Report!$A$1"));
-        for version in MIN_SUPPORTED_SCHEMA_VERSION..SCHEMA_VERSION {
+        for version in MIN_SUPPORTED_SCHEMA_VERSION..current_schema_version(&model.styles) {
             let update = legacy_update(&model, version, true);
             let authority = authority_from_update(&model, &update, 130 + version as u64);
             let materialized = authority.materialize().unwrap();
@@ -10289,12 +10600,18 @@ mod tests {
         let current = WorkbookAuthority::from_model_with_client_id(&model, 301).unwrap();
         let previous = schema_six_replica(&model, &current.base);
         assert_eq!(doc_schema_version(&previous), 6);
-        assert_eq!(current.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(
+            current.schema_version().unwrap(),
+            current_schema_version(&model.styles)
+        );
         let known = previous.transact().state_vector();
         let diff = current.doc.transact().encode_diff_v1(&known);
         assert!(diff.len() < 64);
         hydrate_doc(&previous, &diff).unwrap();
-        assert_eq!(doc_schema_version(&previous), SCHEMA_VERSION);
+        assert_eq!(
+            doc_schema_version(&previous),
+            current_schema_version(&model.styles)
+        );
         assert_eq!(
             previous.transact().state_vector(),
             current.doc.transact().state_vector()
@@ -10315,7 +10632,10 @@ mod tests {
         current
             .apply_staged_update_v1(&staged.commit_update)
             .unwrap();
-        assert_eq!(current.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(
+            current.schema_version().unwrap(),
+            current_schema_version(&model.styles)
+        );
     }
 
     #[test]
@@ -10514,8 +10834,100 @@ mod tests {
         };
         assert_eq!(
             error,
-            "unsupported schema version 8; supported versions are 3 through 7"
+            "unsupported schema version 9; supported versions are 3 through 8"
         );
+    }
+
+    #[test]
+    fn a_state_written_by_this_release_carries_schema_8() {
+        assert_eq!(SCHEMA_VERSION, 8);
+        let model = declared_number_format_model(41);
+        let authority = WorkbookAuthority::from_model_with_client_id(&model, 111).unwrap();
+        assert_eq!(authority.schema_version().unwrap(), 8);
+        let unaffected = WorkbookAuthority::from_model_with_client_id(&rich_model(), 114).unwrap();
+        assert_eq!(unaffected.schema_version(), Ok(7));
+    }
+
+    #[test]
+    fn a_schema_9_state_is_refused_up_to_schema_8() {
+        let model = rich_model();
+        let authority = WorkbookAuthority::from_model_with_client_id(&model, 112).unwrap();
+        {
+            let mut txn = authority.doc.transact_mut_with("test:unknown-schema");
+            let meta = txn.get_map(META).unwrap();
+            meta.try_update(&mut txn, "schemaVersion", 9_i64);
+        }
+        let AuthorityError::InvalidState(error) = authority.materialize().unwrap_err() else {
+            panic!("expected invalid state");
+        };
+        assert_eq!(
+            error,
+            "unsupported schema version 9; supported versions are 3 through 8"
+        );
+    }
+
+    const MINUS_ACCOUNTING: &str = r#"_-* #,##0_-;\-* #,##0_-;_-* "-"_-;_-@_-"#;
+
+    /// A1 holds -1234 under number format `id`, which the workbook declares as
+    /// an accounting code with a minus sign.
+    fn declared_number_format_model(id: u16) -> WorkbookModel {
+        let mut model = WorkbookModel {
+            sheets: vec![Sheet::new("Data")],
+            ..WorkbookModel::default()
+        };
+        model.styles.num_fmts.push((id, MINUS_ACCOUNTING.into()));
+        model.styles.cell_xfs.push(Xf {
+            num_fmt_id: Some(id),
+            ..Xf::default()
+        });
+        model.sheets[0].set_cell(
+            CellRef::new(0, 0),
+            Cell {
+                value: CellValue::Number { value: -1234.0 },
+                style: Some(0),
+                ..Cell::default()
+            },
+        );
+        model
+    }
+
+    #[test]
+    fn a_new_seed_stores_a_declared_builtin_id_as_the_workbooks_own_code() {
+        let model = declared_number_format_model(41);
+        let authority = WorkbookAuthority::from_model_with_client_id(&model, 113).unwrap();
+        let txn = authority.doc.transact();
+        let catalog = txn.get_map(CELL_FORMATS).unwrap();
+        let formats = catalog
+            .iter(&txn)
+            .map(|(_, value)| {
+                let payload = value.cast::<String>().unwrap();
+                serde_json::from_str::<StoredCellFormat>(&payload)
+                    .unwrap()
+                    .format
+                    .number_format
+            })
+            .collect::<Vec<_>>();
+        let custom = xlsx_model::NumberFormat::Custom {
+            pattern: MINUS_ACCOUNTING.into(),
+        };
+        assert!(formats.contains(&custom), "{formats:?}");
+        let builtin = xlsx_model::NumberFormat::Builtin { id: 41 };
+        assert!(!formats.contains(&builtin), "{formats:?}");
+    }
+
+    #[test]
+    fn only_a_declared_builtin_id_moves_the_base_fingerprint() {
+        let released = |model: &WorkbookModel| {
+            fingerprint_model_with_domain_oracle(model, 6, true, true, FACETS_FINGERPRINT_DOMAIN)
+                .unwrap()
+                .0
+        };
+        let custom = declared_number_format_model(164);
+        let base = WorkbookBase::from_model(&custom).unwrap();
+        assert_eq!(base.fingerprint, released(&custom));
+        let declared = declared_number_format_model(41);
+        let base = WorkbookBase::from_model(&declared).unwrap();
+        assert_ne!(base.fingerprint, released(&declared));
     }
 
     fn charted(name: &str, formula: &str) -> Sheet {
@@ -10639,7 +11051,10 @@ mod tests {
             let mut authority = WorkbookAuthority::from_model_with_client_id(&model, 119).unwrap();
             let mut oracle =
                 WorkbookAuthority::from_source_oracle(&model, Some(119), &[], None, &[]).unwrap();
-            assert_eq!(authority.schema_version().unwrap(), SCHEMA_VERSION);
+            assert_eq!(
+                authority.schema_version().unwrap(),
+                current_schema_version(&model.styles)
+            );
             assert_eq!(authority.base.fingerprint, oracle.base.fingerprint);
             assert_eq!(
                 authority.base.bootstrap_client_id,
@@ -10655,7 +11070,10 @@ mod tests {
                 panic!("schema six snapshot refused")
             };
             assert_eq!(resumed.encode_state_as_update_v1(), state);
-            assert_eq!(resumed.schema_version().unwrap(), SCHEMA_VERSION);
+            assert_eq!(
+                resumed.schema_version().unwrap(),
+                current_schema_version(&model.styles)
+            );
             let ops = [Op::SetCell {
                 sheet: SheetId(0),
                 at: CellRef::new(20, 0),
@@ -10690,7 +11108,10 @@ mod tests {
                             .all(|key| !key.starts_with("merge:") && key != "mergeEdits")
                     );
                 }
-                assert_eq!(current.schema_version().unwrap(), SCHEMA_VERSION);
+                assert_eq!(
+                    current.schema_version().unwrap(),
+                    current_schema_version(&model.styles)
+                );
             }
             assert_eq!(
                 authority.encode_state_as_update_v1(),
@@ -11205,7 +11626,10 @@ mod tests {
             let mut authority = WorkbookAuthority::from_model_with_client_id(&model, 229).unwrap();
             let mut oracle =
                 WorkbookAuthority::from_source_oracle(&model, Some(229), &[], None, &[]).unwrap();
-            assert_eq!(authority.schema_version().unwrap(), SCHEMA_VERSION);
+            assert_eq!(
+                authority.schema_version().unwrap(),
+                current_schema_version(&model.styles)
+            );
             assert_eq!(authority.base.fingerprint, oracle.base.fingerprint);
             assert_eq!(
                 authority.base.bootstrap_client_id,
@@ -11221,7 +11645,10 @@ mod tests {
                 panic!("schema six snapshot refused")
             };
             assert_eq!(resumed.encode_state_as_update_v1(), state);
-            assert_eq!(resumed.schema_version().unwrap(), SCHEMA_VERSION);
+            assert_eq!(
+                resumed.schema_version().unwrap(),
+                current_schema_version(&model.styles)
+            );
             let ops = [Op::SetCell {
                 sheet: SheetId(0),
                 at: CellRef::new(20, 0),
@@ -11256,7 +11683,10 @@ mod tests {
                             .all(|key| !key.starts_with("hyperlink:") && key != "hyperlinkEdits")
                     );
                 }
-                assert_eq!(current.schema_version().unwrap(), SCHEMA_VERSION);
+                assert_eq!(
+                    current.schema_version().unwrap(),
+                    current_schema_version(&model.styles)
+                );
             }
             assert_eq!(
                 authority.encode_state_as_update_v1(),
@@ -12694,7 +13124,11 @@ mod tests {
                 )
                 .unwrap();
             }
-            meta.insert(&mut txn, "schemaVersion", SCHEMA_VERSION);
+            meta.insert(
+                &mut txn,
+                "schemaVersion",
+                current_schema_version(&base.styles),
+            );
         }
         doc.transact()
             .encode_state_as_update_v1(&StateVector::default())

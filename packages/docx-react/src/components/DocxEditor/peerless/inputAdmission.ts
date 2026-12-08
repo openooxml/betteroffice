@@ -37,9 +37,16 @@ export type PeerlessAdmissionTarget =
   | { kind: 'worker-selection'; snapshot: ReturnType<PeerlessViewStore['getSnapshot']>; suggesting?: YrsAuthor };
 
 /** @internal */
+export interface PeerlessQueuedCut {
+  isCurrent(): boolean;
+  deleteSelection(selection: DocxCommandSelection): Promise<boolean>;
+}
+
+/** @internal */
 export interface PeerlessAdmissionOptions extends Omit<SubmitOptions<PeerlessEchoIntent>, 'after' | 'echo'> {
   source?: 'typing' | 'paste' | 'formatting' | 'selection' | 'composition';
   tabDirection?: 'forward' | 'backward';
+  shiftDelete?: { isCurrent(): boolean; cut(queuedCut: PeerlessQueuedCut): Promise<void> };
   onSubmitted?(ticket: CommandTicket): void;
   hostProposal?: boolean;
 }
@@ -48,7 +55,9 @@ export interface PeerlessAdmissionOptions extends Omit<SubmitOptions<PeerlessEch
 export type PeerlessAdmissionResult =
   | { status: 'submitted'; ticket: CommandTicket; echoEnabled: boolean }
   | { status: 'held'; slot: number; echoEnabled: false; released: Promise<PeerlessAdmissionResult> }
-  | { status: 'ignored'; reason: 'read-only' | 'empty-composition' };
+  | { status: 'ignored'; reason: 'read-only' | 'empty-composition';
+    /** The step that removes what a cancelled composition typed. */
+    removal?: CommandTicket };
 
 /** @internal */
 export interface PeerlessInputAdmission {
@@ -60,10 +69,18 @@ export interface PeerlessInputAdmission {
   setReadOnly(readOnly: boolean): CommandTicket;
   setSuggesting?(author: string | null): void;
   subscribeReadOnly(listener: () => void): () => void;
-  reserveComposition(): { slot: number; target: PeerlessAdmissionTarget };
+  /** `inputTime` is when the composition started; every step of it is stamped with it, so it undoes as one edit. */
+  reserveComposition(inputTime?: number): { slot: number; target: PeerlessAdmissionTarget };
+  /**
+   * Types the composition's text into the document as it is composed: the first step at the reserved target, each
+   * later one over the text the step before it typed. Undefined when the document already shows `text`.
+   */
+  composeText(slot: number, text: string, inputTime?: number): PeerlessAdmissionResult | undefined;
+  /** Ends the composition with `commit`'s text in the document, or with none for a cancelled composition. */
   settleComposition(
     slot: number,
-    commit: { text: string; target: PeerlessAdmissionTarget } | null
+    commit: { text: string; target: PeerlessAdmissionTarget } | null,
+    inputTime?: number
   ): PeerlessAdmissionResult;
   dispose(): void;
 }
@@ -73,6 +90,7 @@ export interface PeerlessInputAdmissionOptions {
   session: DocxWorkerEditSession<PeerlessEchoIntent>;
   viewStore: PeerlessViewStore;
   echoPainter: PeerlessEchoPainter;
+  onDeferredPasteChoice?(ack: Promise<unknown>): void;
 }
 
 export async function flushAdmittedInput(binding: {
@@ -101,6 +119,9 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   let echoFence: { ticket?: CommandTicket; outcome?: TicketOutcome; tickets: Array<{ ticket?: CommandTicket; settled?: boolean; dropped?: boolean }> } | undefined;
   let attachingEcho = false;
   let compositionSlot: number | null = null;
+  /** The text the composition's steps have typed into the document, and the last step's ticket. */
+  let composed: { target: PeerlessAdmissionTarget; text: string; ticket?: CommandTicket; startTime?: number;
+    failed?: CommandTicket; modeRemoval?: CommandTicket } | null = null;
   let nextSlot = 0;
   let nextTicket = 0;
   let disposed = false;
@@ -117,6 +138,27 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     if (echoDisabledReason === reason) return;
     echoDisabledReason = reason;
     echoPainter.disable(reason);
+  };
+  // Text sent without echo is not in the painter's draft. Later text echoes only on a context that
+  // covers it, or the echo would leave it out until the engine frame. Text that does not apply
+  // leaves nothing to cover.
+  const unechoed = new Map<CommandTicket, number | undefined>();
+  const markUnechoed = (ticket: CommandTicket) => {
+    unechoed.set(ticket, ticket.seq);
+    void ticket.ack.then((outcome) => {
+      if (!unechoed.has(ticket)) return;
+      if (outcome.status === 'applied' && outcome.seq !== undefined) unechoed.set(ticket, outcome.seq);
+      else unechoed.delete(ticket);
+    }, () => { unechoed.delete(ticket); });
+  };
+  const coversUnechoed = () => {
+    const through = echoPainter.contextThroughSeq;
+    for (const [ticket, known] of unechoed) {
+      const seq = ticket.seq ?? known;
+      if (seq === undefined || through === undefined || seq > through) return false;
+      unechoed.delete(ticket);
+    }
+    return true;
   };
   const count = () => {
     originalUnackedIntents += 1;
@@ -186,7 +228,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   const defer = (
     after: CommandTicket | undefined,
     waitForSelection: boolean,
-    send: (predecessor: CommandTicket | undefined, goalX?: number) => CommandTicket | undefined,
+    send: (predecessor: CommandTicket | undefined, goalX?: number) => CommandTicket | undefined | Promise<CommandTicket | undefined>,
     verticalDirection?: 'up' | 'down',
     barrier = false,
     recover?: () => CommandTicket | undefined
@@ -223,7 +265,10 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       if (failed && !recover) return cancel('dependency-refused');
       const goalX = verticalDirection ? await geometryGoal(value.ticket, verticalDirection) : undefined;
       if (disposed) return cancel();
-      backing = failed ? recover!() : send(value.ticket, goalX);
+      const sent = failed ? recover!() : send(value.ticket, goalX);
+      const resolved = sent instanceof Promise ? await sent : sent;
+      if (disposed) return cancel();
+      backing = resolved;
       resolveReady({ ticket: backing });
       if (backing) {
         void backing.ack.then(resolveAck, rejectAck);
@@ -248,7 +293,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   ): PeerlessAdmissionResult => {
     if (disposed) throw disposedError();
     const environment = intent.kind === 'setRenderEnvironment' || intent.kind === 'setFontEnvironment';
-    const { source, tabDirection, onSubmitted, hostProposal, ...metadata } = options;
+    const { source, tabDirection, shiftDelete, onSubmitted, hostProposal, ...metadata } = options;
     const granted = isProposal(intent) && hostProposal === true;
     if (readOnly() && !environment && (!isSelection(intent) || deletionExtension) && !granted) {
       if (counted) releaseCount();
@@ -281,21 +326,23 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const fence = tabDirection !== undefined || 'suggesting' in intent.payload || metadata.fence || isSelection(intent) || !isText(intent) ||
         intent.kind === 'paragraphBreak' || intent.kind === 'lineBreak' || intent.kind === 'replaceSelection' ||
         source === 'paste' || source === 'composition';
-      if (fence) {
+      const fenceEcho = fence || shiftDelete !== undefined;
+      if (fenceEcho) {
         echoFence = source === 'composition' ? undefined : { tickets: [] };
         if (echoDisabledReason !== 'intent-cap') disableEcho('fence');
       }
       barrier = echoFence;
-      if (!fence && echoDisabledReason === 'fence' && barrier) {
+      if (!fenceEcho && echoDisabledReason === 'fence' && barrier) {
         echoTicket = {};
         barrier.tickets.push(echoTicket);
       }
       const after = target?.kind === 'predecessor' ? target.ticket : tail;
-      const preview = !echoDisabledReason && isText(intent) ? echoPainter.preview(intent) : undefined;
+      const preview = !echoDisabledReason && isText(intent) && coversUnechoed() ? echoPainter.preview(intent) : undefined;
       const echo = preview ? { ...preview, originalIntentCount: 1 } : undefined;
       const vertical = intent.kind === 'navigate' && (intent.payload.direction === 'up' || intent.payload.direction === 'down')
         ? intent.payload.direction : undefined;
-      const send = (predecessor: CommandTicket | undefined, goalX?: number, recoverTab = false) => {
+      const send = (predecessor: CommandTicket | undefined, goalX?: number,
+        { recoverTab = false, cutSelection }: { recoverTab?: boolean; cutSelection?: DocxCommandSelection } = {}) => {
         const selection = workerSelection();
         if (tabDirection && latestEditState()?.tableContext) {
           const suggesting = 'suggesting' in intent.payload ? intent.payload.suggesting : undefined;
@@ -320,6 +367,10 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
           } else if (tabDirection === 'backward') return;
         }
         if (deletionExtension && !isCollapsed(selection)) return predecessor;
+        if (cutSelection) {
+          const suggesting = 'suggesting' in intent.payload ? intent.payload.suggesting : undefined;
+          intent = { kind: 'replaceSelection', payload: { text: '', selection: cutSelection, ...(suggesting ? { suggesting } : {}) } };
+        }
         if (intent.kind === 'navigate' && 'goalX' in intent.payload) {
           verticalGoal = hasImplicitVerticalGoal(intent) ? goalX : intent.payload.goalX;
           goalX = verticalGoal;
@@ -337,9 +388,10 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
             ? { ...intent.payload, goalX }
             : target?.kind === 'worker-selection' && target.snapshot.workerSelection && isText(intent)
               ? { ...intent.payload, selection: target.snapshot.workerSelection } : intent.payload;
+        const commandFence = !!fence || cutSelection !== undefined;
         const ticket = session.submit(intent.kind, payload, {
-          ...metadata, after: dependencyOf(predecessor), fence: !!fence,
-          coalesceKey: fence ? undefined : metadata.coalesceKey ?? intent.kind,
+          ...metadata, after: dependencyOf(predecessor), fence: commandFence,
+          coalesceKey: commandFence ? undefined : metadata.coalesceKey ?? intent.kind,
           echo,
         });
         if (echoTicket) echoTicket.ticket = ticket;
@@ -349,12 +401,32 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         }
         return ticket;
       };
-      const waitForSelection = tabDirection !== undefined || intent.kind === 'formatRange' || isRevision(intent) || deletionExtension || vertical !== undefined;
-      const ticket = deletionExtension || vertical || (after && (waitForSelection || deferred.has(after))) ||
+      const sendShiftDelete = shiftDelete && ((predecessor: CommandTicket | undefined) => {
+        const isCurrent = () => !disposed && !readOnly() && shiftDelete.isCurrent();
+        if (!isCurrent()) return predecessor;
+        const selection = workerSelection();
+        if (!latestEditState()?.tableContext?.hasMultiCellSelection && (!selection || isCollapsed(selection))) {
+          return selection ? send(predecessor) : predecessor;
+        }
+        let deletion = predecessor;
+        return shiftDelete.cut({ isCurrent, async deleteSelection(selection) {
+          if (!isCurrent()) return false;
+          const ticket = send(predecessor, undefined, { cutSelection: selection });
+          if (!ticket) return false;
+          const outcome = await ticket.ack;
+          if (outcome.status === 'applied' || outcome.status === 'noop') deletion = ticket;
+          return outcome.status === 'applied' && outcome.committed !== false;
+        } }).then(() => deletion);
+      });
+      const waitForSelection = shiftDelete !== undefined || tabDirection !== undefined || intent.kind === 'formatRange' ||
+        isRevision(intent) || deletionExtension || vertical !== undefined;
+      const ticket = sendShiftDelete || deletionExtension || vertical || (after && (waitForSelection || deferred.has(after))) ||
         (intent.kind === 'formatRange' && !workerSelection())
-        ? defer(after, waitForSelection, send, vertical, false, tabDirection ? () => send(undefined, undefined, true) : undefined)
+        ? defer(after, waitForSelection, sendShiftDelete ?? send, vertical, false,
+          tabDirection ? () => send(undefined, undefined, { recoverTab: true }) : undefined)
         : send(after) ?? defer(after, false, () => undefined);
-      if (fence && barrier) barrier.ticket = ticket;
+      if (fenceEcho && barrier) barrier.ticket = ticket;
+      if (isText(intent) && !echo && !echoTicket && (!fenceEcho || source === 'composition')) markUnechoed(ticket);
       track(ticket, isRevision(intent), tabDirection !== undefined);
       if (echoTicket) {
         const entry = echoTicket;
@@ -379,6 +451,31 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       if (!counted) releaseCount();
       throw error;
     }
+  };
+  const compose = (
+    current: NonNullable<typeof composed>, text: string, inputTime: number | undefined
+  ): PeerlessAdmissionResult | undefined => {
+    if (text === current.text || current.failed) return undefined;
+    const intent: AdmissionIntent = current.text
+      ? { kind: 'insertText', payload: { text, replaceBefore: current.text } }
+      : { kind: 'replaceSelection', payload: { text } };
+    const target: PeerlessAdmissionTarget = current.ticket
+      ? { kind: 'predecessor', ticket: current.ticket, suggesting: current.target.suggesting } : current.target;
+    const start = current.startTime;
+    const result = submit(intent, {
+      source: 'composition', fence: true,
+      ...(start === undefined ? {} : { inputTime: start, lastInputTime: Math.max(start, inputTime ?? start) }),
+    }, false, target);
+    if (result.status === 'submitted') {
+      current.ticket = result.ticket;
+      current.text = text;
+      current.modeRemoval = undefined;
+      const fail = () => { current.failed ??= result.ticket; };
+      void result.ticket.ack.then((outcome) => {
+        if (outcome.status === 'refused' || outcome.status === 'cancelled' || outcome.committed === false) fail();
+      }, fail);
+    }
+    return result;
   };
   const resumeEcho = (throughSeq: number) => {
     const barrier = echoFence;
@@ -445,6 +542,10 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     setReadOnly(value) {
       if (disposed) throw disposedError();
       viewStore.setProvisionalCaret(null);
+      if (value && composed?.text) {
+        const removal = compose(composed, '', undefined);
+        if (removal?.status === 'submitted') composed.modeRemoval = removal.ticket;
+      }
       const send = () => session.submit('setReadOnly', { readOnly: value }, { fence: true });
       const ticket = tail && deferred.has(tail) ? defer(tail, false, send, undefined, true) : send();
       echoFence = undefined;
@@ -468,7 +569,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       modeListeners.add(listener);
       return () => { modeListeners.delete(listener); };
     },
-    reserveComposition() {
+    reserveComposition(inputTime) {
       if (disposed) throw disposedError();
       if (compositionSlot !== null) throw new Error('Composition is already active');
       viewStore.setProvisionalCaret(null);
@@ -478,23 +579,37 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const target: PeerlessAdmissionTarget = tail
         ? { kind: 'predecessor', ticket: tail, suggesting: suggesting === null ? undefined : { name: suggesting, date: new Date().toISOString() } }
         : { kind: 'worker-selection', snapshot: viewStore.getSnapshot(), suggesting: suggesting === null ? undefined : { name: suggesting, date: new Date().toISOString() } };
+      composed = { target, text: '', ...(inputTime === undefined ? {} : { startTime: inputTime }) };
       const fence = () => { void session.flush().catch(() => {}); return undefined; };
       if (tail && deferred.has(tail)) defer(tail, false, fence, undefined, true);
       else fence();
       if (echoDisabledReason !== 'intent-cap') disableEcho('fence');
       return { slot: compositionSlot, target };
     },
-    settleComposition(slot, commit) {
+    composeText(slot, text, inputTime) {
       if (disposed) throw disposedError();
-      if (slot !== compositionSlot) throw new Error('Composition slot is not active');
+      if (slot !== compositionSlot || !composed) throw new Error('Composition slot is not active');
+      return compose(composed, text, inputTime);
+    },
+    settleComposition(slot, commit, inputTime) {
+      if (disposed) throw disposedError();
+      if (slot !== compositionSlot || !composed) throw new Error('Composition slot is not active');
+      const current = composed;
       compositionSlot = null;
+      composed = null;
       let failed = false;
       let failure: unknown;
       let result: PeerlessAdmissionResult = { status: 'ignored', reason: 'empty-composition' };
       try {
-        if (commit?.text) result = submit({ kind: 'replaceSelection', payload: { text: commit.text } },
-          { source: 'composition', fence: true }, false, commit.target);
+        const text = commit?.text ?? '';
+        const sent = compose(current, text, inputTime);
+        if (text) result = sent ?? { status: 'submitted', ticket: current.failed ?? current.ticket!, echoEnabled: false };
+        else {
+          const removal = sent?.status === 'submitted' ? sent.ticket : current.modeRemoval ?? current.failed;
+          if (removal) result = { status: 'ignored', reason: 'empty-composition', removal };
+        }
       } catch (error) { failed = true; failure = error; }
+      if (current.failed && tail === current.ticket) tail = undefined;
       const compositionFailed = failed;
       for (const entry of held.splice(0)) {
         if (!failed) {
@@ -525,17 +640,24 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       modeListeners.clear();
       tail = undefined;
       compositionSlot = null;
+      composed = null;
       originalUnackedIntents = 0;
       admissions.delete(admission);
     },
   };
-  admissions.set(admission, (intent, options, deletionExtension) => submit(intent, options, false, undefined, deletionExtension));
+  admissions.set(admission, (intent, options, deletionExtension) => {
+    const result = submit(intent, options, false, undefined, deletionExtension);
+    if (intent.kind === 'replacePasteFragment' && (result.status === 'held' || (result.status === 'submitted' && deferred.has(result.ticket)))) {
+      _options.onDeferredPasteChoice?.(appliedTicket(result));
+    }
+    return result;
+  });
   return admission;
 }
 
 /**
- * Submits a clipboard fragment paste and calls `onRefused` when the worker refuses it, so a paste
- * that does not land is never silent.
+ * Submits a clipboard fragment paste, returns its submission and calls `onRefused` when the worker
+ * refuses it, so a paste that does not land is never silent.
  * @internal
  */
 export function submitPasteFragment(
@@ -543,7 +665,7 @@ export function submitPasteFragment(
   fragment: DocxClipboardFragment,
   options: PeerlessAdmissionOptions,
   onRefused: () => void
-): void {
+): PeerlessAdmissionResult {
   const watch = (result: PeerlessAdmissionResult): void => {
     if (result.status === 'submitted') {
       void result.ticket.ack.then((outcome) => { if (outcome.status === 'refused') onRefused(); }, () => {});
@@ -551,7 +673,22 @@ export function submitPasteFragment(
       void result.released.then(watch, () => {});
     }
   };
-  watch(admitIntent(admission, { kind: 'pasteFragment', payload: { fragment } }, options));
+  const submission = admitIntent(admission, { kind: 'pasteFragment', payload: { fragment } }, options);
+  watch(submission);
+  return submission;
+}
+
+/**
+ * The submission's ticket once the worker applied it, or null when it was refused, cancelled, ignored or a no-op;
+ * a held submission counts as applied when its released admission is.
+ * @internal
+ */
+export function appliedTicket(submission: PeerlessAdmissionResult): Promise<CommandTicket | null> {
+  if (submission.status === 'submitted') {
+    return submission.ticket.ack.then((outcome) => outcome.status === 'applied' ? submission.ticket : null, () => null);
+  }
+  if (submission.status === 'held') return submission.released.then(appliedTicket, () => null);
+  return Promise.resolve(null);
 }
 
 /** @internal */
@@ -584,6 +721,15 @@ export function admitInputIntents(
   }
 }
 
+/** @internal Submits one input intent and returns its admission, for callers that act on the outcome. */
+export function submitInputIntent(
+  admission: PeerlessInputAdmission,
+  intent: PeerlessInputIntent,
+  options: PeerlessAdmissionOptions
+): PeerlessAdmissionResult {
+  return submitAdmission(admission, intent, options);
+}
+
 /** @internal */
 export function submitFormattingIntent(
   _admission: PeerlessInputAdmission,
@@ -599,6 +745,7 @@ type AdmissionIntent = PeerlessInputIntent | PeerlessFormattingIntent;
 const SUGGESTED = {
   insertText: true, replaceSelection: true, deleteBackward: true, deleteForward: true, paragraphBreak: true, lineBreak: true,
   pasteFragment: true,
+  replacePasteFragment: true,
   applyEdits: true, replaceMatches: true, insertImage: true, insertTable: true, insertPageBreak: true, insertSectionBreak: true,
   toggleMark: true, formatRange: true, clearFormatting: true, setParagraphAttrs: true, applyParagraphStyle: true,
   formatSelection: true, toggleStrike: true, toggleList: true, changeIndent: true, navigateCell: true,

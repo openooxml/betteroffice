@@ -1,5 +1,6 @@
 import type {
   DeckSnapshot,
+  LineDraft,
   ParagraphAlignment,
   ShapeDraft,
   PresetShapeDraft,
@@ -16,6 +17,7 @@ import type {
 export type ProposalEdit =
   | { type: 'addTextBox'; ref?: string; slideId: string; draft: ShapeDraft }
   | { type: 'addShape'; ref?: string; slideId: string; draft: PresetShapeDraft }
+  | { type: 'addLine'; ref?: string; slideId: string; draft: LineDraft }
   | { type: 'addPicture'; ref?: string; slideId: string; draft: PictureDraft }
   | { type: 'removeShape'; slideId: string; shapeId: string }
   | { type: 'reorderShape'; slideId: string; shapeId: string; to: 'front' | 'back' | 'forward' | 'backward' }

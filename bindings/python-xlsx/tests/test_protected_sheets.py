@@ -6,14 +6,15 @@ import pytest
 import betteroffice_xlsx as bo
 
 
-def protect_budget(data):
+def protect_budget(data, attributes='sheet="1"'):
     source = zipfile.ZipFile(io.BytesIO(data))
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as target:
         for item in source.infolist():
             part = source.read(item.filename)
             if item.filename == "xl/worksheets/sheet1.xml":
-                part = part.replace(b"</sheetData>", b'</sheetData><sheetProtection sheet="1"/>', 1)
+                protection = f"</sheetData><sheetProtection {attributes}/>".encode()
+                part = part.replace(b"</sheetData>", protection, 1)
                 assert b"sheetProtection" in part
             target.writestr(item, part)
     return output.getvalue()
@@ -32,6 +33,18 @@ def test_locked_cells_on_a_protected_sheet_refuse_edits(sample_bytes):
     assert wb["Budget"].formula("D3") == "B3+C3"
     assert wb["Budget"]["D3"] == pytest.approx(157.0)
     assert wb.set("Summary", "A1", "open").applied is True
+
+
+def test_a_protected_sheet_refuses_row_inserts_unless_its_protection_allows_them(sample_bytes):
+    insert = [{"type": "insertRows", "sheet": 0, "at": 1, "count": 1}]
+    wb = bo.Workbook.open(protect_budget(sample_bytes))
+    version = wb.version()
+    refused = r'^sheet "Budget" is protected against inserting rows$'
+    with pytest.raises(bo.XlsxError, match=refused):
+        wb.apply_ops(insert)
+    assert wb.version() == version
+    allowed = bo.Workbook.open(protect_budget(sample_bytes, 'sheet="1" insertRows="0"'))
+    assert allowed.apply_ops(insert).applied is True
 
 
 def test_an_unprotected_sheet_takes_the_same_edit(sample_bytes):

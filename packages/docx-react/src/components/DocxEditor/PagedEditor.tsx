@@ -15,9 +15,11 @@
  */
 
 import { withYrsSelectionCause, type DocxClipboardFragment } from '@betteroffice/docx/yrs';
-import React, { useEffect, useRef, useState, useCallback, useMemo, useId, forwardRef, memo } from 'react';
+import React, { useContext, useEffect, useRef, useState, useCallback, useMemo, useId, useSyncExternalStore, forwardRef, memo } from 'react';
 import type { CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
+import { docxCommandController } from '../../commands/createDocxCommandStore';
+import { DocxCommandContext } from '../../commands/DocxCommandProvider';
 
 // Internal components
 import {
@@ -132,6 +134,7 @@ import { HyperlinkPopup, type HyperlinkPopupData } from '../ui/HyperlinkPopup';
 import {
   applyYrsToolbarFormatting,
   currentYrsToolbarSelection,
+  selectedYrsToolbarCells,
   storedYrsToolbarFormatting,
   withStoredYrsFormatting,
   type FormattingAction,
@@ -659,10 +662,19 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
     const yrsInputRef = useRef<YrsInputRef>(null);
 
     const proposalPreview = useRevisionPreview(yrsCore.session);
+    const commands = useContext(DocxCommandContext);
+    const subscribeGridlines = useCallback((listener: () => void) => {
+      const release = commands && docxCommandController(commands)?.hold('tableGridlines');
+      const unsubscribe = commands?.subscribe(listener);
+      return () => { unsubscribe?.(); release?.(); };
+    }, [commands]);
+    const readGridlines = useCallback(() => commands?.getState('tableGridlines').active === true, [commands]);
+    const showTableGridlines = useSyncExternalStore(subscribeGridlines, readGridlines, readGridlines);
     const yrsRenderEnv = useMemo<YrsRenderEnv>(() => {
       return {
         ...documentRenderEnv(document, _theme?.colorScheme ?? {}),
         showHiddenText,
+        showTableGridlines,
         ...(proposalPreview.revisionPreview
           ? { revisionPreview: proposalPreview.revisionPreview }
           : {}),
@@ -673,6 +685,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       _theme?.colorScheme,
       document?.package.settings?.defaultTabStop,
       showHiddenText,
+      showTableGridlines,
       proposalPreview,
       reservations,
       reservationSets,
@@ -1173,7 +1186,11 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             }
             return syncYrsInputState(true);
           }
-          if (selection && !selection.context.hasSelection) {
+          if (
+            selection &&
+            !selection.context.hasSelection &&
+            !selectedYrsToolbarCells(yrsCore.session, selection.range)
+          ) {
             const storedAction = storedYrsToolbarFormatting(selection.context, action);
             if (storedAction) {
               yrsInputRef.current?.applyStoredFormatting(storedAction);
@@ -1304,19 +1321,20 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             let range = existing?.range ?? selected;
             const collapsed =
               range.start.paraId === range.end.paraId && range.start.offset === range.end.offset;
-            if ((collapsed || existing) && command.displayText) {
+            const displayText = command.displayText || (collapsed ? command.href : undefined);
+            if ((collapsed || existing) && displayText) {
               const at = { story: range.story, ...range.start };
               const insertedRange = {
                 story: at.story,
                 start: { paraId: at.paraId, offset: at.offset },
-                end: { paraId: at.paraId, offset: at.offset + command.displayText.length },
+                end: { paraId: at.paraId, offset: at.offset + displayText.length },
               };
               if (existing) {
-                const receipt = session.replaceRange(range, command.displayText, structuralAuthor);
+                const receipt = session.replaceRange(range, displayText, structuralAuthor);
                 range = receipt.range ?? insertedRange;
               } else {
                 range =
-                  session.insertText(at, command.displayText, structuralAuthor).range ??
+                  session.insertText(at, displayText, structuralAuthor).range ??
                   insertedRange;
               }
             }
