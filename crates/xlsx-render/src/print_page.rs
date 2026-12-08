@@ -258,9 +258,10 @@ mod tests {
     use super::*;
     use crate::{
         Align, ChartRegion, FieldContext, HyperlinkRegion, PrintPageHeaderFooter, RunUnderline,
-        render_print_header_footer,
+        TextRunBaseline, render_print_header_footer,
     };
-    use xlsx_model::styles::Theme;
+    use xlsx_model::styles::{Font, Stylesheet, Xf};
+    use xlsx_model::workbook::Sheet;
 
     fn page() -> PrintPage {
         PrintPage {
@@ -638,21 +639,45 @@ mod tests {
     }
 
     fn page_with_header_footer(xml: &str, page_index: usize) -> (DisplayList, [[String; 3]; 2]) {
-        let page = PrintPage {
-            paper: PaperSize::LETTER,
-            content_origin_pt: (36.0, 60.0),
-            ..page()
-        };
-        let margins = Margins {
+        render_header_footer(
+            xml,
+            page_index,
+            header_footer_margins(),
+            &Stylesheet::default(),
+        )
+    }
+
+    fn header_footer_margins() -> Margins {
+        Margins {
             left: 36.0,
             right: 48.0,
             top: 60.0,
             bottom: 60.0,
             header: 24.0,
             footer: 24.0,
+        }
+    }
+
+    fn render_header_footer(
+        xml: &str,
+        page_index: usize,
+        margins: Margins,
+        styles: &Stylesheet,
+    ) -> (DisplayList, [[String; 3]; 2]) {
+        let page = PrintPage {
+            paper: PaperSize::LETTER,
+            content_origin_pt: (36.0, margins.top),
+            ..page()
         };
         let paper_px = paper_size_pixels(page.paper, 96);
         let source = xlsx_parse::parse_header_footer(xml.as_bytes()).unwrap();
+        let metrics = crate::geometry::print_metrics_for_sheet(
+            &Sheet::new("Summary"),
+            styles,
+            72.0,
+            |_, _, _, _| Ok::<_, ()>((7.0, 7.0, 2.0)),
+        )
+        .unwrap();
         let (header_footer, sections) = render_print_header_footer(
             &page,
             paper_px,
@@ -670,7 +695,8 @@ mod tests {
                     file_path: "reports/".into(),
                     sheet_name: "Summary".into(),
                 },
-                theme: &Theme::default(),
+                theme: &styles.theme,
+                metrics: &metrics,
             },
         );
         let frame = compose_print_page(
@@ -684,6 +710,172 @@ mod tests {
             },
         );
         (frame, sections)
+    }
+
+    const HEADER_AND_FOOTER: &str = concat!(
+        "<headerFooter><oddHeader>Header</oddHeader>",
+        "<oddFooter>Footer</oddFooter></headerFooter>",
+    );
+
+    #[test]
+    fn zero_header_and_footer_margins_anchor_glyph_boxes_at_the_paper_edges() {
+        let margins = Margins {
+            header: 0.0,
+            footer: 0.0,
+            ..header_footer_margins()
+        };
+        let (frame, _) = render_header_footer(HEADER_AND_FOOTER, 0, margins, &Stylesheet::default());
+        let [header, footer] = &frame.commands[1..] else {
+            panic!("expected a header and footer");
+        };
+        assert!(glyph_box(header).0.abs() < 0.001);
+        assert!((glyph_box(footer).1 - frame.height).abs() < 0.001);
+    }
+
+    #[test]
+    fn header_and_footer_can_draw_inside_the_body_margins() {
+        let margins = Margins {
+            top: 0.0,
+            footer: 72.0,
+            ..header_footer_margins()
+        };
+        let (frame, _) = render_header_footer(HEADER_AND_FOOTER, 0, margins, &Stylesheet::default());
+        assert_eq!(frame.commands.len(), 3);
+        for command in &frame.commands[1..] {
+            let DrawCmd::Text { clip, .. } = command else {
+                panic!("expected text");
+            };
+            assert_eq!(
+                *clip,
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: frame.width,
+                    h: frame.height,
+                }
+            );
+            let (top, bottom) = glyph_box(command);
+            assert!(top >= clip.y && bottom <= clip.y + clip.h);
+        }
+    }
+
+    #[test]
+    fn mixed_line_sizes_use_the_wrapped_print_pitch() {
+        for middle in ["&amp;30Large", "Small &amp;30Large"] {
+            let xml = format!(
+                "<headerFooter scaleWithDoc=\"0\"><oddHeader>&amp;10Small\n{middle}\n&amp;10Small</oddHeader></headerFooter>"
+            );
+            let (frame, _) = page_with_header_footer(&xml, 0);
+            let [first, second, third] = &frame.commands[1..] else {
+                panic!("expected three lines");
+            };
+            for (line, next, size) in [(first, second, 10.0), (second, third, 30.0)] {
+                let (top, bottom) = glyph_box(line);
+                let (next_top, _) = glyph_box(next);
+                assert!(next_top >= bottom);
+                let pitch = crate::wrapped_line_height(size, Some(72.0));
+                assert!((next_top - top - pitch).abs() < 0.001);
+            }
+        }
+    }
+
+    fn glyph_box(command: &DrawCmd) -> (f32, f32) {
+        let DrawCmd::Text {
+            y,
+            font_size,
+            text,
+            runs,
+            ..
+        } = command
+        else {
+            panic!("expected text");
+        };
+        let (_, size) = crate::text_runs::size_range(*font_size, text, runs);
+        let em = size * crate::geometry::PX_PER_PT as f32;
+        (*y - em * crate::ASCENT_RATIO, *y + em * crate::DESCENT_RATIO)
+    }
+
+    #[test]
+    fn missing_and_blank_run_fonts_inherit_the_normal_font() {
+        let mut styles = Stylesheet::default();
+        styles.fonts.push(Font::default());
+        styles.fonts.push(Font {
+            name: Some("Arial".into()),
+            size_pt: Some(10.0),
+            ..Font::default()
+        });
+        styles.cell_xfs.push(Xf {
+            font: Some(1),
+            ..Xf::default()
+        });
+        let (frame, _) = render_header_footer(
+            concat!(
+                r#"<headerFooter scaleWithDoc="0"><oddHeader>&amp;LDefault&amp;R&amp;"   ,Bold"Blank"#,
+                "</oddHeader></headerFooter>",
+            ),
+            0,
+            header_footer_margins(),
+            &styles,
+        );
+        for command in &frame.commands[1..] {
+            let DrawCmd::Text {
+                font_size,
+                font_family,
+                runs,
+                ..
+            } = command
+            else {
+                panic!("expected text");
+            };
+            let run = runs.first();
+            assert_eq!(
+                run.and_then(|run| run.font_family.as_deref())
+                    .or(font_family.as_deref()),
+                Some("Arial")
+            );
+            assert_eq!(run.and_then(|run| run.font_size).unwrap_or(*font_size), 10.0);
+        }
+        assert_eq!(frame.commands.len(), 3);
+    }
+
+    #[test]
+    fn draws_aligned_lines_with_utf16_run_spans() {
+        let (frame, _) = page_with_header_footer(
+            concat!(
+                r#"<headerFooter><oddHeader>&amp;C😀&amp;"Arial,Italic"&amp;E&amp;S&amp;XWide&amp;YLow"#,
+                "</oddHeader></headerFooter>",
+            ),
+            0,
+        );
+        let [DrawCmd::Text {
+            text,
+            x,
+            align,
+            runs,
+            ..
+        }] = &frame.commands[1..]
+        else {
+            panic!("expected one text command");
+        };
+        assert_eq!(
+            (text.as_ref(), *x, *align),
+            ("😀WideLow", 400.0, Align::Center)
+        );
+        let [first, second, third] = runs.as_slice() else {
+            panic!("expected three runs");
+        };
+        assert_eq!((first.start, first.end), (0, 2));
+        assert_eq!((second.start, second.end), (2, 6));
+        assert_eq!((third.start, third.end), (6, 9));
+        assert_eq!(second.font_family.as_deref(), Some("Arial"));
+        assert_eq!(second.italic, Some(true));
+        assert_eq!(second.underline_style, Some(RunUnderline::Double));
+        assert_eq!(second.strike, Some(true));
+        assert_eq!(second.baseline, Some(TextRunBaseline::Superscript));
+        assert_eq!(third.baseline, Some(TextRunBaseline::Subscript));
+        let pieces = crate::run_pieces(&frame.commands[1]).unwrap();
+        assert_eq!(pieces.len(), 3);
+        assert_eq!(pieces[1].font_family.as_deref(), Some("Arial"));
     }
 
     #[test]
@@ -716,14 +908,15 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            let mut expected = vec![label, page_number, "/", "3", "Summary"];
+            let center = format!("{page_number}/3");
+            let mut expected = vec![label, center.as_str(), "Summary"];
             expected.extend(footer.into_iter().filter(|text| !text.is_empty()));
             assert_eq!(texts, expected);
         }
     }
 
     #[test]
-    fn anchors_sections_in_the_margins_and_clips_outside_the_body() {
+    fn anchors_sections_in_the_margins_and_clips_to_the_paper() {
         let (frame, _) = page_with_header_footer(
             concat!(
                 "<headerFooter><oddHeader>&amp;LLeft&amp;CCenter&amp;RRight</oddHeader>",
@@ -734,7 +927,7 @@ mod tests {
         assert_eq!(frame.commands.len(), 7);
         for (index, command) in frame.commands[1..].iter().enumerate() {
             let DrawCmd::Text {
-                x, y, align, clip, ..
+                x, align, clip, ..
             } = command
             else {
                 panic!("expected text, got {command:?}");
@@ -747,12 +940,12 @@ mod tests {
                     (752.0, Align::Right),
                 ][index % 3]
             );
-            assert_eq!((clip.x, clip.w, clip.h), (0.0, 816.0, 80.0));
+            assert_eq!((clip.x, clip.y, clip.w, clip.h), (0.0, 0.0, 816.0, 1056.0));
+            let (top, bottom) = glyph_box(command);
             if index < 3 {
-                assert_eq!((*y, clip.y), (32.0, 0.0));
+                assert!((top - 32.0).abs() < 0.001);
             } else {
-                assert!((976.0..1024.0).contains(y));
-                assert_eq!(clip.y, 976.0);
+                assert!((bottom - 1024.0).abs() < 0.001);
             }
         }
     }
@@ -778,11 +971,11 @@ mod tests {
             })
             .collect();
         assert_eq!(positions.len(), 6);
-        assert_eq!(positions[0], (48.0, 32.0));
+        assert_eq!(positions[0].0, 48.0);
         assert_eq!(positions[1].0, 48.0);
         assert!(positions[1].1 > positions[0].1);
-        assert_eq!(positions[2], (408.0, 32.0));
-        assert_eq!(positions[3], (768.0, 32.0));
+        assert_eq!(positions[2].0, 408.0);
+        assert_eq!(positions[3].0, 768.0);
         assert!(positions[4].1 < positions[5].1);
     }
 
@@ -793,26 +986,20 @@ mod tests {
                 r#"<headerFooter scaleWithDoc="{scale_with_doc}"><oddHeader>&amp;L&amp;"Arial,Bold Italic"&amp;20&amp;E&amp;S&amp;Kff00a9Text</oddHeader></headerFooter>"#
             );
             let (frame, _) = page_with_header_footer(&xml, 0);
-            let DrawCmd::Text {
-                text,
-                font_size,
-                font_family,
-                bold,
-                italic,
-                underline,
-                underline_style,
-                strike,
-                color,
-                ..
-            } = &frame.commands[1]
-            else {
+            let DrawCmd::Text { text, runs, .. } = &frame.commands[1] else {
                 panic!("expected a formatted run");
             };
-            assert_eq!((text.as_ref(), *font_size), ("Text", size));
-            assert_eq!(font_family.as_deref(), Some("Arial"));
-            assert!(*bold && *italic && *underline && *strike);
-            assert_eq!(*underline_style, Some(RunUnderline::Double));
-            assert_eq!(color.as_ref(), "#ff00a9");
+            let [run] = runs.as_slice() else {
+                panic!("expected one run");
+            };
+            assert_eq!((text.as_ref(), run.font_size), ("Text", Some(size)));
+            assert_eq!(run.font_family.as_deref(), Some("Arial"));
+            assert_eq!(run.bold, Some(true));
+            assert_eq!(run.italic, Some(true));
+            assert_eq!(run.underline, Some(true));
+            assert_eq!(run.strike, Some(true));
+            assert_eq!(run.underline_style, Some(RunUnderline::Double));
+            assert_eq!(run.color.as_deref(), Some("#ff00a9"));
         }
     }
 

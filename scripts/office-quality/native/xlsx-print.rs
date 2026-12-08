@@ -1,12 +1,13 @@
 use std::collections::HashSet;
 use std::fs;
-use std::path::{MAIN_SEPARATOR, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 use betteroffice_fonts::{FontManager, LastResortOffice, OpenOptions, resolve_digit_advance};
 use betteroffice_xlsx::{CellRange, CellRef, MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, SheetId, Workbook};
 use ooxml_text::{FontStore, paragraph_scripts_with_han_fallback, shape};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use xlsx_parse::SheetPageSetup;
 use xlsx_raster::RasterFonts;
 use xlsx_render::geometry::print_metrics_for_sheet;
 use xlsx_render::{
@@ -61,6 +62,15 @@ fn main() {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse()?;
+    let timestamp = match std::env::var("BO_XLSX_PRINT_DATE") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => "1970-01-01T00:00:00Z".to_owned(),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err("BO_XLSX_PRINT_DATE must be valid UTF-8".into());
+        }
+    };
+    let (date, time) = print_date_time(&timestamp)
+        .ok_or("BO_XLSX_PRINT_DATE must be a valid ISO date or date-time")?;
     let bytes = fs::read(&args.input)?;
     let workbook = Workbook::open_for_read(&bytes)?;
     let parts = ooxml_opc::unzip_parts(&bytes)?;
@@ -125,20 +135,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         |input| (paginate(&input), input.margins, input.headings),
     );
     let pages = pages?;
-    let timestamp = match std::env::var("BO_XLSX_PRINT_DATE") {
-        Ok(value) => value,
-        Err(std::env::VarError::NotPresent) => "1970-01-01T00:00:00Z".to_owned(),
-        Err(error) => return Err(error.into()),
-    };
-    let (date, time) = print_date_time(&timestamp)
-        .ok_or("BO_XLSX_PRINT_DATE must use ISO date or date-time format")?;
-    let first_page_number = if setup.use_first_page_number {
-        setup.first_page_number.unwrap_or(1).max(1)
-    } else {
-        1
-    };
     let mut fields = FieldContext {
-        page_number: first_page_number,
+        page_number: printed_page_number(&setup, 0)?,
         page_count: u32::try_from(pages.len())?,
         date: date.to_owned(),
         time: time.to_owned(),
@@ -146,14 +144,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .input
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-        file_path: args
-            .input
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .map_or_else(String::new, |path| {
-                let path = path.to_string_lossy();
-                format!("{}{MAIN_SEPARATOR}", path.trim_end_matches(MAIN_SEPARATOR))
-            }),
+        file_path: print_directory(&args.input),
         sheet_name: sheet.name.clone(),
     };
 
@@ -193,7 +184,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             )
             .into());
         }
-        fields.page_number = first_page_number.saturating_add(u32::try_from(index)?);
+        fields.page_number = printed_page_number(&setup, u32::try_from(index)?)?;
         let (header_footer_commands, [header, footer]) = header_footer
             .as_ref()
             .map(|source| {
@@ -207,6 +198,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         page_index: index,
                         fields: &fields,
                         theme: &styles.theme,
+                        metrics: &metrics,
                     },
                 )
             })
@@ -273,29 +265,82 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn printed_page_number(setup: &SheetPageSetup, index: u32) -> Result<u32, String> {
+    let first = if setup.use_first_page_number {
+        setup.first_page_number.unwrap_or(1)
+    } else {
+        1
+    };
+    first
+        .checked_add(index)
+        .ok_or_else(|| format!("page number {first} + {index} exceeds {}", u32::MAX))
+}
+
+fn print_directory(input: &Path) -> String {
+    let absolute = fs::canonicalize(input);
+    absolute
+        .as_deref()
+        .unwrap_or(input)
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map_or_else(String::new, |path| {
+            let path = path.to_string_lossy();
+            format!("{}{MAIN_SEPARATOR}", path.trim_end_matches(MAIN_SEPARATOR))
+        })
+}
+
 fn print_date_time(timestamp: &str) -> Option<(&str, &str)> {
-    let (date, time) = timestamp
+    let (date, clock) = timestamp
         .split_once(['T', 't'])
         .unwrap_or((timestamp, "00:00:00"));
-    let time = time.split(['Z', 'z', '+', '-', '.', ',']).next()?;
+    let suffix_start = clock.find(['Z', 'z', '+', '-', '.', ',']).unwrap_or(clock.len());
+    let (time, suffix) = clock.split_at(suffix_start);
     let (year, month_day) = date.split_once('-')?;
     let (month, day) = month_day.split_once('-')?;
     let (hour, minute_second) = time.split_once(':')?;
     let (minute, second) = minute_second
         .split_once(':')
         .unwrap_or((minute_second, "00"));
-    let digits = |part: &str, width| {
+    let digits = |part: &str, width: usize| {
         (part.len() == width && part.bytes().all(|byte| byte.is_ascii_digit()))
             .then(|| part.parse::<u16>().ok())
             .flatten()
     };
-    digits(year, 4)?;
-    ((1..=12).contains(&digits(month, 2)?)
-        && (1..=31).contains(&digits(day, 2)?)
-        && digits(hour, 2)? < 24
-        && digits(minute, 2)? < 60
-        && digits(second, 2)? <= 60)
-        .then_some((date, time))
+    let year = digits(year, 4)?;
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match digits(month, 2)? {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=days).contains(&digits(day, 2)?)
+        || digits(hour, 2)? >= 24
+        || digits(minute, 2)? >= 60
+        || digits(second, 2)? > 60
+    {
+        return None;
+    }
+    let zone = if let Some(fraction) = suffix.strip_prefix(['.', ',']) {
+        let length = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        if length == 0 {
+            return None;
+        }
+        &fraction[length..]
+    } else {
+        suffix
+    };
+    if !matches!(zone, "" | "Z" | "z") {
+        let offset = zone.strip_prefix(['+', '-'])?;
+        let (hours, minutes) = offset.split_at_checked(2)?;
+        if digits(hours, 2)? >= 24
+            || (!minutes.is_empty() && digits(minutes.strip_prefix(':').unwrap_or(minutes), 2)? >= 60)
+        {
+            return None;
+        }
+    }
+    Some((date, time))
 }
 
 fn repeated_size(tracks: &[f64], band: Option<(u32, u32)>) -> f64 {
@@ -404,5 +449,65 @@ impl PageFonts {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn printed_page_numbers_can_start_at_zero() {
+        let setup = xlsx_parse::parse_page_setup(
+            br#"<worksheet><pageSetup firstPageNumber="0" useFirstPageNumber="1"/></worksheet>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (printed_page_number(&setup, 0), printed_page_number(&setup, 1)),
+            (Ok(0), Ok(1))
+        );
+    }
+
+    #[test]
+    fn printed_page_numbers_past_the_largest_start_number_are_an_error() {
+        let setup = SheetPageSetup {
+            first_page_number: Some(u32::MAX),
+            use_first_page_number: true,
+            ..SheetPageSetup::default()
+        };
+        assert_eq!(printed_page_number(&setup, 0), Ok(u32::MAX));
+        assert!(printed_page_number(&setup, 1).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_print_dates_and_timestamp_suffixes() {
+        for invalid in [
+            "2025-02-29",
+            "2026-04-31",
+            "2026-12-08T09:15:00Zjunk",
+            "2026-12-08T09:15:00+24:00",
+            "2026-12-08T09:15:00.Z",
+        ] {
+            assert_eq!(print_date_time(invalid), None, "{invalid}");
+        }
+        assert_eq!(print_date_time("2024-02-29"), Some(("2024-02-29", "00:00:00")));
+        assert_eq!(
+            print_date_time("2026-12-08T09:15:00.123+01:00"),
+            Some(("2026-12-08", "09:15:00")),
+        );
+    }
+
+    #[test]
+    fn file_path_field_uses_the_absolute_directory_when_available() {
+        let input = Path::new("Cargo.toml");
+        let absolute = fs::canonicalize(input).unwrap();
+        assert_eq!(
+            print_directory(input),
+            format!("{}{MAIN_SEPARATOR}", absolute.parent().unwrap().display()),
+        );
+        assert_eq!(
+            print_directory(&input.join("missing.xlsx")),
+            format!("Cargo.toml{MAIN_SEPARATOR}"),
+        );
     }
 }

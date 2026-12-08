@@ -4,10 +4,10 @@ use xlsx_model::styles::{Color, Theme};
 use xlsx_parse::{HeaderFooterPair, SheetHeaderFooter};
 
 use crate::{
-    ASCENT_RATIO, Align, DESCENT_RATIO, DrawCmd, FONT_SIZE_PT, FieldContext, HeaderFooterAnchor,
-    HeaderFooterLine, HeaderFooterMargins, HeaderFooterRaw, HeaderFooterSet, Margins, PrintPage,
-    Rect, RunText, RunUnderline, TEXT_COLOR, TextValign, Underline, header_footer_for_page,
-    place_header_footer, resolve_fields, section_lines,
+    ASCENT_RATIO, DESCENT_RATIO, DrawCmd, FieldContext, HeaderFooterAnchor, HeaderFooterLine,
+    HeaderFooterMargins, HeaderFooterRaw, HeaderFooterSet, Margins, PrintMetrics, PrintPage, Rect,
+    RunText, RunUnderline, TEXT_COLOR, TextRun, TextRunBaseline, TextValign, Underline, geometry,
+    header_footer_for_page, place_header_footer, resolve_fields, section_lines, wrapped_line_height,
 };
 
 pub struct PrintPageHeaderFooter<'a> {
@@ -15,6 +15,7 @@ pub struct PrintPageHeaderFooter<'a> {
     pub page_index: usize,
     pub fields: &'a FieldContext,
     pub theme: &'a Theme,
+    pub metrics: &'a PrintMetrics,
 }
 
 /// Returns page commands and `[header, footer]` text in left, center, right order.
@@ -55,35 +56,25 @@ pub fn render_print_header_footer(
         h: pixels(paper.1).min(paper_px.1 as f32),
         ..Rect::default()
     };
-    let header_clip = Rect {
-        h: pixels(margins.top).clamp(0.0, paper_clip.h),
-        ..paper_clip
-    };
-    let footer_top = pixels(paper.1 - margins.bottom).clamp(0.0, paper_clip.h);
-    let footer_clip = Rect {
-        y: footer_top,
-        h: paper_clip.h - footer_top,
-        ..paper_clip
-    };
-    let font_scale = frames.font_scale * f64::from(dpi) / 96.0;
+    let font_scale = (frames.font_scale * f64::from(dpi) / 96.0) as f32;
     let mut commands = Vec::new();
     let sections = [
-        (variant.header.as_deref(), frames.header, header_clip),
-        (variant.footer.as_deref(), frames.footer, footer_clip),
+        (variant.header.as_deref(), frames.header),
+        (variant.footer.as_deref(), frames.footer),
     ]
-    .map(|(raw, frame, clip)| {
+    .map(|(raw, frame)| {
         let Some(raw) = raw else {
             return Default::default();
         };
         let [left, center, right] = section_lines(raw);
         [(left, frame.left), (center, frame.center), (right, frame.right)].map(|(lines, anchor)| {
             render_section(
-                &resolve_fields(&lines, input.fields),
+                &lines,
                 &anchor,
-                clip,
+                paper_clip,
                 pixels,
                 font_scale,
-                input.theme,
+                &input,
                 &mut commands,
             )
         })
@@ -103,92 +94,90 @@ fn render_section(
     anchor: &HeaderFooterAnchor,
     clip: Rect,
     pixels: impl Fn(f64) -> f32,
-    font_scale: f64,
-    theme: &Theme,
+    font_scale: f32,
+    input: &PrintPageHeaderFooter<'_>,
     commands: &mut Vec<DrawCmd>,
 ) -> String {
-    let default_size = f64::from(FONT_SIZE_PT);
-    let lines: Vec<Vec<_>> = lines
-        .iter()
-        .map(|line| {
-            line.runs
-                .iter()
-                .filter_map(|run| match &run.text {
-                    RunText::Literal(text) if !text.is_empty() => {
-                        let size = run.size_pt.unwrap_or(default_size) * font_scale;
-                        let width = crate::wrap::estimate_text_width(text, size);
-                        Some((run, text.as_str(), size as f32, width))
-                    }
-                    _ => None,
-                })
-                .collect()
-        })
-        .collect();
-    let text = lines
-        .iter()
-        .map(|line| {
-            line.iter()
-                .map(|&(_, text, _, _)| text)
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    if text.is_empty() || clip.w <= 0.0 || clip.h <= 0.0 {
-        return text;
-    }
-
+    let default_size = input.metrics.font_size_pt;
+    let font_family: Arc<str> = input.metrics.font_family.as_str().into();
+    let print_dpi = Some(f64::from(input.metrics.dpi));
+    let (x, y) = (pixels(anchor.x), pixels(anchor.y));
+    let section_start = commands.len();
+    let mut section_text = String::new();
     let mut top = 0.0;
-    let baselines: Vec<_> = lines
-        .iter()
-        .map(|line| {
-            let size = line
-                .iter()
-                .map(|&(_, _, size, _)| size)
-                .reduce(f32::max)
-                .unwrap_or((default_size * font_scale) as f32);
-            let height = size * crate::geometry::PX_PER_PT as f32;
-            let baseline = top + height * ASCENT_RATIO;
-            top += height;
-            (baseline, height * DESCENT_RATIO)
-        })
-        .collect();
-    let anchor_y = pixels(anchor.y);
-    let origin_y = if anchor.valign == TextValign::Bottom {
-        let (baseline, descent) = baselines[baselines.len() - 1];
-        baseline + descent
-    } else {
-        baselines[0].0
-    };
-    let anchor_x = pixels(anchor.x);
-    let anchor_offset = |width| match anchor.align {
-        Align::Left => 0.0,
-        Align::Center => width / 2.0,
-        Align::Right => width,
-    };
-    for (line, (baseline, _)) in lines.into_iter().zip(baselines) {
-        let line_width: f32 = line.iter().map(|&(_, _, _, width)| width).sum();
-        let mut advance = 0.0;
-        for (run, text, font_size, width) in line {
-            commands.push(DrawCmd::Text {
-                x: anchor_x + advance - anchor_offset(line_width - width),
-                y: anchor_y + (baseline - origin_y),
-                text: text.into(),
-                font_size,
+    let mut last_bottom = 0.0;
+    for (index, line) in resolve_fields(lines, input.fields).into_iter().enumerate() {
+        let mut text = String::new();
+        let mut offset = 0;
+        let mut runs = Vec::new();
+        let mut line_size = 0.0_f32;
+        for run in line.runs {
+            let RunText::Literal(literal) = run.text else {
+                continue;
+            };
+            if literal.is_empty() {
+                continue;
+            }
+            let size = run.size_pt.map(|size| size as f32);
+            line_size = line_size.max(size.unwrap_or(default_size));
+            let end = offset + literal.encode_utf16().count() as u32;
+            text.push_str(&literal);
+            runs.push(TextRun {
+                start: offset,
+                end,
+                font_family: run
+                    .font_name
+                    .as_deref()
+                    .filter(|name| !name.trim().is_empty())
+                    .map(Arc::from),
+                font_size: size.map(|size| size * font_scale),
                 color: run
                     .color
                     .as_deref()
-                    .and_then(|code| resolve_color(code, theme))
-                    .unwrap_or_else(|| TEXT_COLOR.into()),
+                    .and_then(|code| resolve_color(code, input.theme)),
+                bold: Some(run.bold),
+                italic: Some(run.italic),
+                underline: Some(run.underline != Underline::None),
+                underline_style: (run.underline == Underline::Double).then_some(RunUnderline::Double),
+                strike: Some(run.strikethrough),
+                baseline: if run.superscript {
+                    Some(TextRunBaseline::Superscript)
+                } else if run.subscript {
+                    Some(TextRunBaseline::Subscript)
+                } else {
+                    None
+                },
+            });
+            offset = end;
+        }
+        if index != 0 {
+            section_text.push('\n');
+        }
+        section_text.push_str(&text);
+        if text.is_empty() {
+            line_size = default_size;
+        }
+        let em = line_size * font_scale * geometry::PX_PER_PT as f32;
+        let baseline = top + em * ASCENT_RATIO;
+        last_bottom = baseline + em * DESCENT_RATIO;
+        top += wrapped_line_height(line_size, print_dpi) * font_scale;
+        if !text.is_empty() && clip.w > 0.0 && clip.h > 0.0 {
+            commands.push(DrawCmd::Text {
+                x,
+                y: baseline,
+                text: text.into(),
+                font_size: default_size * font_scale,
+                color: TEXT_COLOR.into(),
                 clip,
                 align: anchor.align,
-                bold: run.bold,
-                italic: run.italic,
-                underline: run.underline != Underline::None,
-                underline_style: (run.underline == Underline::Double).then_some(RunUnderline::Double),
-                strike: run.strikethrough,
+                bold: false,
+                italic: false,
+                underline: false,
+                underline_style: None,
+                strike: false,
                 highlight: None,
                 dashed_underline: false,
-                font_family: run.font_name.as_deref().map(Arc::from),
+                font_family: Some(font_family.clone()),
                 number_format: None,
                 ghost: false,
                 chart: false,
@@ -197,12 +186,21 @@ fn render_section(
                 rotation_valign: None,
                 stacked: false,
                 wrap: None,
-                runs: Vec::new(),
+                runs,
             });
-            advance += width;
         }
     }
-    text
+    let origin = if anchor.valign == TextValign::Bottom {
+        last_bottom
+    } else {
+        0.0
+    };
+    for command in &mut commands[section_start..] {
+        if let DrawCmd::Text { y: baseline, .. } = command {
+            *baseline = y + (*baseline - origin);
+        }
+    }
+    section_text
 }
 
 fn resolve_color(code: &str, theme: &Theme) -> Option<Arc<str>> {
