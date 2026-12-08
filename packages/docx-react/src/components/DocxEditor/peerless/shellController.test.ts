@@ -3,6 +3,7 @@ import { createPeerlessShellController, LEGACY_SYNC_API_PROP } from './shellCont
 import { createPeerlessViewStore, type PeerlessViewSnapshot } from './viewStore';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import { PLAIN_CONTEXT } from '../../../commands/testing';
+import type { DocxCommandResult } from '../../../commands/types';
 import { admitIntent, createInputAdmission } from './inputAdmission';
 import type { DocxWorkerEditSession } from '@betteroffice/docx/worker';
 import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
@@ -504,6 +505,51 @@ test('readRevisions flushes worker input and groups the worker revision sites', 
     sites: [{ kind: 'deletion', range, preview: 'beta' }, { kind: 'insertion', range, preview: 'BETA' }] }] });
   expect(flush).toHaveBeenCalledTimes(1);
   expect(read).toHaveBeenCalledWith({ kind: 'readRevisions' });
+});
+
+test.each(['reviewAccept', 'reviewReject'] as const)('onReady can execute %s by a freshly read revision id', async (command) => {
+  const { controller, binding, viewStore, read } = fixture(-1);
+  const range = { story: 'body', start: { paraId: 'p', offset: 0 }, end: { paraId: 'p', offset: 3 } };
+  const sites = [{ revisionId: '123:4', kind: 'insertion', author: 'Ann', date: null, preview: 'New', range }];
+  read.mockImplementation((async () => ({ status: 'ok', version: '0', value: sites })) as never);
+  const submit = mock(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'applied' }) } }));
+  binding.commands = { submit } as never;
+  let decision: Promise<DocxCommandResult> | undefined;
+  controller.update({ read: read as never, focus() {}, zoom: 1, onReady(api) {
+    decision = api.readRevisions().then(({ revisions }) => api.commands.execute(command, { revisionId: revisions[0]!.id }));
+  } });
+  announceLikeTheEditor(controller);
+  controller.opening();
+  controller.attach(binding);
+  paintFirstPage(viewStore, 2);
+  await laterTurn();
+  expect(controller.trackedChanges()).toBeNull();
+  expect(await decision).toEqual({ ok: true, status: 'executed' });
+  expect(submit).toHaveBeenCalledWith(
+    { kind: command === 'reviewAccept' ? 'acceptRevision' : 'rejectRevision', payload: { revisionId: '123:4' } },
+    { fence: true }
+  );
+});
+
+test('a revision id read from a previous document is refused after replacement', async () => {
+  const { controller, binding, read } = fixture();
+  const next = fixture();
+  const range = { story: 'body', start: { paraId: 'p', offset: 0 }, end: { paraId: 'p', offset: 3 } };
+  const sites = [{ revisionId: '123:4', kind: 'insertion', author: 'Ann', date: null, preview: 'New', range }];
+  read.mockImplementationOnce((async () => ({ status: 'ok', version: '0', value: sites })) as never);
+  const submit = mock(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'applied' }) } }));
+  next.binding.commands = { submit } as never;
+  controller.opening('first');
+  controller.attach(binding);
+  const { revisions: [revision] } = await controller.ref.readRevisions();
+  const args = { revisionId: revision!.id };
+  expect(controller.ref.commands.getState('reviewAccept', args)).toMatchObject({ enabled: true });
+
+  controller.opening('second');
+  controller.attach(next.binding);
+  expect(await controller.ref.commands.execute('reviewAccept', args))
+    .toMatchObject({ ok: false, failure: { code: 'revision-not-found' } });
+  expect(submit).not.toHaveBeenCalled();
 });
 
 test('scrollToChange matches a string revision id exactly and reports unknown ids', async () => {

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { parseLargeSet } from '../../shared/large-set';
 import { mergeReports } from './merge.mjs';
+import { compactNumbered, numberReport } from './numbered.mjs';
 import { aggregateReport, renderLargeSection, renderSection, updateReadme } from './readme.mjs';
 
 const row = (label: string, published: string, current: string) =>
@@ -907,9 +908,14 @@ test('the large set writer saves the commit and run attempt in a reproducible su
     const path = join(dir, 'README.md');
     const runUrl = 'https://github.com/openooxml/betteroffice/actions/runs/123';
     await writeFile(path, shell(renderSection(report())));
-    await writeFile(join(dir, 'aggregate.json'), JSON.stringify({ ...merged(fullReport()), run_url: RUN }));
+    const input = fullReport();
+    await writeFile(join(dir, 'aggregate.json'), JSON.stringify({ ...merged(input), run_url: RUN }));
+    const numbered = compactNumbered(numberReport({ ...input, timing_benchmark: undefined }, 'synthetic-key', { runUrl, runAttempt: '2' }));
+    const numberedText = JSON.stringify(numbered);
+    await writeFile(join(dir, 'large-set-numbered.json'), numberedText);
     ok(cli(['--as', 'large', 'aggregate.json', '--run-url', runUrl, '--run-attempt', '2', '--date', DATE, 'README.md'], dir, true, {
       QUALITY_LARGE_SET_SUMMARY: 'large-set.json',
+      QUALITY_LARGE_SET_NUMBERED: 'large-set-numbered.json',
     }));
     const readme = await readFile(path, 'utf8');
     const stored = await readFile(join(dir, 'large-set.json'), 'utf8');
@@ -926,6 +932,28 @@ test('the large set writer saves the commit and run attempt in a reproducible su
     }
     expect(readme).toContain(`\n${GENERATED_BY}, run [123](${runUrl}).*\n`);
     expect(aggregate.formats.xlsx.recalc.published).toBeDefined();
+    expect(await readFile(join(dir, 'large-set-numbered.json'), 'utf8')).toBe(numberedText);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the large set CLI refuses either output path on its own before writing', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'readme-summary-'));
+  try {
+    const readme = shell(renderSection(report()));
+    await writeFile(join(dir, 'README.md'), readme);
+    await writeFile(join(dir, 'aggregate.json'), JSON.stringify(merged(fullReport())));
+    await writeFile(join(dir, 'large-set.json'), 'old aggregate');
+    await writeFile(join(dir, 'large-set-numbered.json'), 'old numbered data');
+    for (const [summary, numbered] of [['large-set.json', ''], ['', 'large-set-numbered.json']]) {
+      refused(cli(['--as', 'large', 'aggregate.json', '--date', DATE, 'README.md'], dir, true, {
+        QUALITY_LARGE_SET_SUMMARY: summary, QUALITY_LARGE_SET_NUMBERED: numbered,
+      }), 'QUALITY_LARGE_SET_SUMMARY and QUALITY_LARGE_SET_NUMBERED must be set together');
+      expect(await readFile(join(dir, 'README.md'), 'utf8')).toBe(readme);
+      expect(await readFile(join(dir, 'large-set.json'), 'utf8')).toBe('old aggregate');
+      expect(await readFile(join(dir, 'large-set-numbered.json'), 'utf8')).toBe('old numbered data');
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -942,15 +970,20 @@ test.each(['carried', 'replaced'])('the committed recalculation summary is %s in
     await writeFile(join(dir, 'README.md'), readme);
     const date = '2026-12-08';
     const replace = mode === 'replaced';
-    const aggregate = merged(replace ? xlsxReport() : later());
+    const input = replace ? xlsxReport() : later();
+    const run = { runUrl: RUN, runAttempt: '1' };
+    const aggregate = { ...merged(input), run_url: run.runUrl, run_attempt: run.runAttempt };
     const oldRecalc = JSON.parse(committed).formats.xlsx.recalc;
     if (replace) Object.assign(aggregate.formats.xlsx.recalc, { measured: date, source_commit: aggregate.commit });
     else expect(aggregate.formats.xlsx.recalc).toBeUndefined();
     const expected = replace ? aggregate.formats.xlsx.recalc : oldRecalc;
     await writeFile(join(dir, 'aggregate.json'), JSON.stringify(aggregate));
+    const numbered = compactNumbered(numberReport(input, 'synthetic-key', run));
+    await writeFile(join(dir, 'large-set-numbered.json'), JSON.stringify(numbered));
 
     ok(cli(['--as', 'large', 'aggregate.json', '--date', date, 'README.md'], dir, true, {
       QUALITY_LARGE_SET_SUMMARY: 'large-set.json',
+      QUALITY_LARGE_SET_NUMBERED: 'large-set-numbered.json',
     }));
 
     const updated = await readFile(join(dir, 'README.md'), 'utf8');
@@ -998,10 +1031,16 @@ test('the large set summary writer rejects timing and missing reference override
     const path = join(dir, 'README.md');
     const readme = shell(renderSection(report()));
     await writeFile(path, readme);
-    await writeFile(join(dir, 'aggregate.json'), JSON.stringify(merged(fullReport())));
+    const input = fullReport();
+    const run = { runUrl: RUN, runAttempt: '1' };
+    const aggregate = { ...merged(input), run_url: run.runUrl, run_attempt: run.runAttempt };
+    await writeFile(join(dir, 'aggregate.json'), JSON.stringify(aggregate));
+    const numbered = compactNumbered(numberReport({ ...input, timing_benchmark: undefined }, 'synthetic-key', run));
+    await writeFile(join(dir, 'large-set-numbered.json'), JSON.stringify(numbered));
     for (const flag of ['--timing-sample-size=200', '--missing-reference=1']) {
       refused(cli(['--as', 'large', 'aggregate.json', '--date', DATE, flag, 'README.md'], dir, true, {
         QUALITY_LARGE_SET_SUMMARY: 'large-set.json',
+        QUALITY_LARGE_SET_NUMBERED: 'large-set-numbered.json',
       }), `${flag.split('=')[0]} cannot be used with QUALITY_LARGE_SET_SUMMARY`);
     }
     expect(await readFile(path, 'utf8')).toBe(readme);
