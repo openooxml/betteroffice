@@ -21,7 +21,7 @@ export function asyncCollaboration(options?: PptxAsyncCollaborationOptions): Ppt
 export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () => boolean,
   saved?: (bytes: Uint8Array) => void): PptxAsyncEditorApi {
   const handle = api.handle;
-  async function read<T>(operation: () => T): Promise<T> {
+  async function read<T>(operation: () => T | PromiseLike<T>): Promise<T> {
     await api.flushPendingInput();
     return operation();
   }
@@ -41,10 +41,10 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
   });
   const operations = Object.fromEntries(PRESENTATION_COMMAND_ACCESS_METHODS.map((method) => [
     method, (...args: unknown[]) => read(() => Reflect.apply(handle[method], handle, args)),
-  ]));
+  ])) as Pick<PptxAsyncEditorAccess, (typeof PRESENTATION_COMMAND_ACCESS_METHODS)[number]>;
   const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [
     method, (...args: unknown[]) => mutate({ method, args } as PresentationCommandMutation),
-  ]));
+  ])) as Pick<PptxAsyncEditorAccess, (typeof PRESENTATION_COMMAND_MUTATIONS)[number]>;
   const register = (face: PptxFontFace, fallback: boolean) => read(() => {
     requireWritable();
     if (typeof face?.family === 'string' && !/[^\s\u0085]/u.test(face.family)) {
@@ -54,13 +54,13 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
     api.refresh();
     return id;
   });
-  const access = Object.freeze({ ...operations, ...mutations,
+  const access: PptxAsyncEditorAccess = Object.freeze({ ...operations, ...mutations,
     version: api.version, readContent: api.readContent, findText: api.findText,
     validateEdits: api.validateEdits, applyEdits: api.applyEdits,
     renderPng: (...args: Parameters<PptxAsyncEditorAccess['renderPng']>) => read(() => handle.renderPng(...args)),
     registerFont: (face: PptxFontFace) => register(face, false),
     registerFallbackFont: (face: PptxFontFace) => register(face, true),
-  }) as PptxAsyncEditorAccess;
+  });
   const navigate = (slide: number) => read(() => api.goToSlide(slide));
   const save = () => read(() => { const bytes = api.save(); saved?.(bytes); return bytes; });
   return {

@@ -169,7 +169,7 @@ test('late SVG replies after timeout or disposal close once and drop', async () 
 test('a failed session host closes every transferred SVG bitmap still in flight', () => {
   fakeImages();
   const incoming = new Set<(message: unknown) => void>();
-  const hostPost = mock((_message: unknown) => {});
+  const hostPost = mock((_message: unknown, _transfer?: Transferable[]) => {});
   createPresentationSessionHost({
     post: hostPost,
     listen(listener) { incoming.add(listener); return () => { incoming.delete(listener); }; },
@@ -177,7 +177,7 @@ test('a failed session host closes every transferred SVG bitmap still in flight'
   });
   const send = (message: unknown) => { for (const listener of [...incoming]) listener(message); };
   send({ kind: 'malformed' });
-  expect(hostPost).toHaveBeenCalledWith(expect.objectContaining({ kind: 'failure', code: 'message' }));
+  expect(hostPost).toHaveBeenCalledWith(expect.objectContaining({ kind: 'failure', code: 'message' }), undefined);
   for (const id of [1, 2]) {
     const bitmap = new Bitmap(600, 600);
     send({ protocol: 1, kind: 'svg-decoded', id, assetId: 'picture', bitmap, scale: { x: 1, y: 1 } });
