@@ -254,9 +254,7 @@ impl<'a, 'r> Painter<'a, 'r> {
     pub(super) fn warn_unmapped_text(&mut self) {
         if !self.warned_unmapped_text {
             self.warned_unmapped_text = true;
-            self.warn(PdfWarningKind::Other(
-                "text of a run could not be mapped".into(),
-            ));
+            self.warn(PdfWarningKind::TextUnmapped);
         }
     }
 

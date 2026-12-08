@@ -93,6 +93,7 @@ impl Document {
                 kind: PdfWarningKind::FontSubstituted,
             });
         }
+        let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
         for (index, page) in list
             .pages
             .iter()
@@ -100,7 +101,6 @@ impl Document {
             .filter(|(index, _)| options.selects(*index))
         {
             let mut aliases = aliases.clone();
-            let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
             let page_report = self.prepare_display_fonts(
                 &mut fonts,
                 list,

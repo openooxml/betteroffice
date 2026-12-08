@@ -12,7 +12,8 @@ pub struct PdfOptions {
 }
 
 impl PdfOptions {
-    /// Selects zero-based pages in document order. The default exports every page.
+    /// Selects pages by zero-based index (as `PngTarget::page`); duplicates are collapsed and pages are exported in document order whatever the given order.
+    /// An empty selection or an index at or past the page count makes `export_pdf` fail with `ExportFailureCode::InvalidOptions`. The default exports every page.
     pub fn pages(mut self, pages: impl IntoIterator<Item = u32>) -> Self {
         self.pages = Some(pages.into_iter().collect());
         self
@@ -56,9 +57,12 @@ impl PdfOptions {
         if let Some(page) = self.pages.as_ref().and_then(BTreeSet::last)
             && *page as usize >= count
         {
-            return Err(crate::Error::Render(format!(
-                "page {page} is out of range for {count} pages"
-            )));
+            return Err(crate::structured::ExportFailure {
+                code: crate::structured::ExportFailureCode::InvalidOptions,
+                target: None,
+                message: format!("page {page} is out of range for {count} pages"),
+            }
+            .into());
         }
         Ok(())
     }
@@ -100,17 +104,34 @@ pub struct PdfWarning {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum PdfWarningKind {
+    /// A text shadow was dropped.
     TextShadowDropped,
+    /// A visual effect was dropped.
     EffectDropped,
+    /// A picture was rasterized.
     PictureRasterized,
+    /// Image decoding failed and a gray placeholder was drawn.
     ImageUndecodable,
+    /// A font was substituted.
     FontSubstituted,
+    /// The font collection index was ignored.
     FontCollectionIndexIgnored,
+    /// The font's variation coordinates were ignored.
     FontVariationIgnored,
+    /// A font was embedded in full.
     FontEmbeddedWhole,
+    /// A link used an unsupported URI scheme.
     LinkSchemeRejected,
+    /// A referenced named destination was missing.
     DestinationMissing { name: String },
-    Other(String),
+    /// Vertical text could not be written.
+    VerticalTextUnsupported,
+    /// A drawing operation could not be written.
+    OpUnsupported,
+    /// Text of a run could not be mapped.
+    TextUnmapped,
+    /// Another recoverable issue was reported.
+    Other,
 }
 
 impl PdfWarningKind {
@@ -118,11 +139,13 @@ impl PdfWarningKind {
         match kind {
             WarningKind::FontCollectionIndexIgnored { .. } => Self::FontCollectionIndexIgnored,
             WarningKind::FontVariationIgnored { .. } => Self::FontVariationIgnored,
-            WarningKind::FontEmbeddedWhole { .. } => Self::FontEmbeddedWhole,
             WarningKind::ImageUndecodable { .. } => Self::ImageUndecodable,
             WarningKind::LinkSchemeRejected => Self::LinkSchemeRejected,
             WarningKind::DestinationMissing { name } => Self::DestinationMissing { name },
-            other => Self::Other(format!("{other:?}")),
+            WarningKind::FontEmbeddedWhole { .. } => Self::FontEmbeddedWhole,
+            WarningKind::VerticalTextUnsupported => Self::VerticalTextUnsupported,
+            WarningKind::OpUnsupported => Self::OpUnsupported,
+            _ => Self::Other,
         }
     }
 }

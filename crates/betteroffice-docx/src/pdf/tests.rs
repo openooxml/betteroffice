@@ -353,7 +353,9 @@ fn empty_page_selection_is_invalid() {
     ));
     assert!(matches!(
         PdfOptions::default().pages([1]).validate(1),
-        Err(Error::Render(message)) if message == "page 1 is out of range for 1 pages"
+        Err(Error::Export(failure))
+            if failure.code == crate::structured::ExportFailureCode::InvalidOptions
+                && failure.message == "page 1 is out of range for 1 pages"
     ));
 }
 
@@ -666,7 +668,7 @@ fn overlapping_glyph_clusters_drop_text_and_warn_once_per_page() {
         resources.warnings,
         [0, 1].map(|page| super::PdfWarning {
             page: Some(page),
-            kind: super::PdfWarningKind::Other("text of a run could not be mapped".into()),
+            kind: super::PdfWarningKind::TextUnmapped,
         })
     );
 }
@@ -701,7 +703,7 @@ fn rtl_glyph_clusters_follow_drawing_order() {
         resources.warnings,
         [super::PdfWarning {
             page: Some(0),
-            kind: super::PdfWarningKind::Other("text of a run could not be mapped".into()),
+            kind: super::PdfWarningKind::TextUnmapped,
         }]
     );
     assert_eq!(placed[1].text, "éx");
