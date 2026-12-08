@@ -1,20 +1,20 @@
 use std::collections::{HashMap, HashSet};
 
-use docx_layout::display_list::{
-    DecorationPrimitive, DisplayBorderStyle, DisplayPage, DocAttrs, LinePrimitive,
-    PageBorderPrimitive, PageBorderZOrder, Primitive, TableCellRef,
-};
-use docx_layout::text_placement::{FontChains, FontSpecCache};
-use ooxml_pdf::{Artifact, ArtifactKind, GlyphRun, LinkTarget, Metadata, Op, Page};
+use ooxml_pdf::{Artifact, ArtifactKind, GlyphRun, LinkTarget, Op, Page};
 use ooxml_text::{FontId, FontStore};
 
 use super::budget::MAX_IMAGE_CACHE_BYTES;
 use super::geometry::{BoxPx, PT, clip, fill, line, number, optional, paint, stroke};
 use super::pictures::{PagePictures, Picture, PictureKey};
-use super::{PdfWarning, PdfWarningKind};
-use crate::{Error, Result};
+use super::{PdfAdapterError as Error, PdfWarning, PdfWarningKind, Result};
+use crate::display_list::{
+    DecorationPrimitive, DisplayBorderStyle, DisplayPage, DocAttrs, LinePrimitive,
+    PageBorderPrimitive, PageBorderZOrder, Primitive, TableCellRef,
+};
+use crate::text_placement::{FontChains, FontSpecCache};
 
-pub(super) struct AgreementRun {
+#[doc(hidden)]
+pub struct AgreementRun {
     pub baseline: f32,
     pub top: f32,
     pub bottom: f32,
@@ -34,6 +34,7 @@ pub(super) struct Resources<'a> {
     pub pictures: HashMap<PictureKey, Picture>,
     pub image_bytes_left: u64,
     pub registered_images: Option<&'a HashMap<String, Vec<u8>>>,
+    pub raster: Option<&'a mut dyn super::PictureRaster>,
     pub agreement: Vec<Vec<AgreementRun>>,
     pub text_counts: Vec<[usize; 4]>,
     pub collect_agreement: bool,
@@ -44,8 +45,8 @@ pub(super) struct Resources<'a> {
 impl<'a> Resources<'a> {
     pub(super) fn new(
         lang: Option<String>,
-        metadata: Option<Metadata>,
         registered_images: Option<&'a HashMap<String, Vec<u8>>>,
+        raster: Option<&'a mut dyn super::PictureRaster>,
     ) -> Self {
         Self {
             document: ooxml_pdf::Document {
@@ -54,13 +55,14 @@ impl<'a> Resources<'a> {
                 images: Vec::new(),
                 outline: Vec::new(),
                 lang,
-                metadata,
+                metadata: None,
             },
             warnings: Vec::new(),
             fonts: HashMap::new(),
             pictures: HashMap::new(),
             image_bytes_left: MAX_IMAGE_CACHE_BYTES,
             registered_images,
+            raster,
             agreement: Vec::new(),
             text_counts: Vec::new(),
             collect_agreement: false,
@@ -251,6 +253,9 @@ impl<'a, 'r> Painter<'a, 'r> {
         chains: &'a FontChains,
         resources: &'a mut Resources<'r>,
     ) -> Self {
+        if let Some(raster) = &mut resources.raster {
+            raster.begin_page();
+        }
         Self {
             resources,
             fonts,
@@ -1166,3 +1171,7 @@ mod tests {
         next.primitive(&primitive, Scope::Body, 0, None).unwrap();
     }
 }
+
+
+
+

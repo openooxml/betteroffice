@@ -85,6 +85,9 @@ pub mod types;
 mod utf16_index;
 mod whole_number;
 
+#[cfg(feature = "pdf")]
+pub mod pdf;
+
 pub mod break_policy;
 pub mod cell_layout;
 pub mod column_balancing;
