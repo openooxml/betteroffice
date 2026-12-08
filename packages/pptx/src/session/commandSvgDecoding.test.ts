@@ -80,7 +80,7 @@ test('SVG page decoding rasterizes at device placement size and exposes liveness
     const clamped = decoder.decode('clamped', svg, 33_554_432, { ...size, width: 8192, height: 4096 }, deadline);
     deliver(event(posted[1]!));
     const large = await clamped;
-    expect([large?.width, large?.height]).toEqual([4096, 2048]);
+    expect([large?.width, large?.height]).toEqual([4096, 4096]);
     large?.close();
     const overBudget = decoder.decode('over-budget', svg, 1_048_576, { ...size, width: 8192, height: 8192 }, deadline);
     deliver(event(posted[2]!));
@@ -97,6 +97,25 @@ test('SVG page decoding rasterizes at device placement size and exposes liveness
     expect(replies[3]?.transfer).toEqual([]);
     expect(opens).toHaveBeenCalledTimes(3);
     for (const bitmap of bitmaps) expect(bitmap.close).toHaveBeenCalledTimes(1);
+  } finally { stop(); decoder.dispose(); }
+});
+
+test('SVG decoding clamps cropped picture dimensions independently', async () => {
+  const { drawImage } = fakeImages();
+  const { decoder, posted } = bridge();
+  let deliver!: (message: unknown) => void;
+  const stop = withCommandSvgDecoding({
+    post(message) { decoder.receive(message); },
+    listen(listener) { deliver = listener; return () => {}; }, onError: () => () => {}, close() {},
+  }).listen(() => {});
+  try {
+    const deadline = Date.now() + 20_000;
+    for (const [width, height] of [[4_000_000, 400], [8000, 800]] as const) {
+      const result = decoder.decode('picture', svg, 33_554_432, { ...size, width, height }, deadline);
+      deliver({ protocol: 1, kind: 'event', name: 'svg-decode', payload: posted.at(-1)! });
+      (await result)?.close();
+    }
+    expect(drawImage.mock.calls.map(([, , , width, height]) => [width, height])).toEqual([[4096, 400], [4096, 800]]);
   } finally { stop(); decoder.dispose(); }
 });
 

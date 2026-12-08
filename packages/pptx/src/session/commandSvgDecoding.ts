@@ -94,9 +94,8 @@ async function replyWithBitmap(transport: SessionTransport, request: SvgDecodeRe
       const sized = naturalWidth > 0 && naturalHeight > 0;
       const targetWidth = Math.max(size.width, sized ? naturalWidth * size.tileScaleX : 0);
       const targetHeight = Math.max(size.height, sized ? naturalHeight * size.tileScaleY : 0);
-      const factor = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(targetWidth, targetHeight));
-      let width = Math.max(1, Math.ceil(targetWidth * factor));
-      let height = Math.max(1, Math.ceil(targetHeight * factor));
+      let width = Math.max(1, Math.ceil(Math.min(targetWidth, MAX_IMAGE_DIMENSION)));
+      let height = Math.max(1, Math.ceil(Math.min(targetHeight, MAX_IMAGE_DIMENSION)));
       if (width * height > pixels) {
         const budgetScale = Math.min(Math.sqrt(pixels / (width * height)), pixels / Math.max(width, height));
         width = Math.max(1, Math.floor(width * budgetScale));
