@@ -5,6 +5,7 @@ pub mod chart;
 pub mod display_list;
 mod fmath;
 pub mod geometry;
+mod header_footer_layout;
 pub mod hit;
 pub mod number_format;
 mod paginate;
@@ -46,6 +47,12 @@ pub use display_list::{
     PathStroke, Rect, TextRun, TextRunBaseline, TextValign, TextWrap, border_dash, scaled,
 };
 pub use geometry::{GridGeometry, PrintMetrics, autofit_relevant};
+pub use header_footer_layout::{
+    FieldContext, HeaderFooterAnchor, HeaderFooterFrame, HeaderFooterFrames, HeaderFooterLine,
+    HeaderFooterMargins, HeaderFooterRaw, HeaderFooterRun, HeaderFooterSet, RunText, Underline,
+    header_footer_for_page, parse_header_footer_runs, place_header_footer, resolve_fields,
+    section_lines,
+};
 pub use hit::chart_at_point;
 pub use number_format::{NumberFormatLayout, paint_number_format};
 pub use paginate::{
