@@ -269,7 +269,7 @@ describe('Canvas2D text', () => {
   it('fits a number by its count of digits when the layout carries the fit rule', () => {
     // Excel for Mac shows 12345678 whole in an unsized 53 pt column of Verdana 10, whose 8.48 px digit counts as 6 pt,
     // and 1.2E+07 in a 52 pt one: every character of a General counts as a digit, the narrow ones too.
-    const shown = (points: number, fit?: { digit: number; width: number }) => {
+    const shown = (points: number, fit?: { digit: number; width: number; room: number }) => {
       const column = points * (96 / 72);
       const fills: string[] = [];
       const context = {
@@ -288,9 +288,11 @@ describe('Canvas2D text', () => {
       }, 1);
       return fills;
     };
-    const fit = (points: number) => ({ digit: 6 * (96 / 72), width: (points - 5) * (96 / 72) });
+    const fit = (points: number) => ({ digit: 6 * (96 / 72), width: (points - 5) * (96 / 72), room: points * (96 / 72) });
     expect(shown(53, fit(53))).toEqual(['12345678']);
     expect(shown(52, fit(52))).toEqual(['1.2E+07']);
+    // A count that fits still falls back when the drawn digits would leave the cell's room.
+    expect(shown(53, { ...fit(53), room: 66 })).toEqual(['1.23E+07']);
     expect(shown(53)).not.toEqual(['12345678']);
   });
 

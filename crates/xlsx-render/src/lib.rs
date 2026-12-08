@@ -3296,17 +3296,75 @@ mod tests {
             ("Tahoma", 10.0),
         ]
         .into_iter()
-        .map(|(name, size_pt)| (name, general_number_in_column(name, size_pt, None)))
+        .map(|(name, size_pt)| {
+            let (column_pt, shown, start) =
+                general_number_in_font(name, size_pt, size_pt, false, None);
+            (name, column_pt, shown, start >= 0.0)
+        })
         .collect();
         let whole = String::from("12345678");
         assert_eq!(
             shown,
             [
-                ("Calibri", (53.0, whole.clone())),
-                ("Aptos", (53.0, whole.clone())),
-                ("Verdana", (53.0, whole.clone())),
-                ("Tahoma", (45.0, whole)),
+                ("Calibri", 53.0, whole.clone(), true),
+                ("Aptos", 53.0, whole.clone(), true),
+                ("Verdana", 53.0, whole.clone(), true),
+                ("Tahoma", 45.0, whole, true),
             ]
+        );
+    }
+
+    #[test]
+    fn a_counted_number_drawn_wider_than_its_cell_is_not_cut_off() {
+        let mut wb = Workbook::default();
+        wb.styles.fonts = vec![Font {
+            name: Some("Tahoma".into()),
+            size_pt: Some(10.0),
+            ..Font::default()
+        }];
+        wb.styles.cell_xfs.push(Xf {
+            font: Some(0),
+            num_fmt_id: Some(1),
+            ..Xf::default()
+        });
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.col_widths.insert(0, 16.0);
+        let mut cell = num_cell(123_456_789_012_345.0);
+        cell.style = Some(0);
+        sheet.set_cell(CellRef::new(0, 0), cell);
+        wb.sheets.push(sheet);
+        let vp = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        };
+        let dl = build_display_list(&wb, SheetId(0), &vp).unwrap();
+        let Some(DrawCmd::Text {
+            text,
+            number_format: Some(layout),
+            align,
+            ..
+        }) = dl
+            .commands
+            .iter()
+            .find(|c| matches!(c, DrawCmd::Text { .. }))
+        else {
+            panic!("missing numeric layout")
+        };
+        let digit = (0.5464 * 10.0 * geometry::PX_PER_PT) as f32;
+        let mut runs = Vec::new();
+        paint_number_format(
+            text,
+            layout,
+            *align,
+            |s| s.chars().count() as f32 * digit,
+            |run, x| runs.push((run.to_string(), x)),
+        );
+        assert!(
+            runs.iter()
+                .all(|(run, x)| *x >= 0.0 && run.chars().all(|c| c == '#')),
+            "{runs:?}"
         );
     }
 
