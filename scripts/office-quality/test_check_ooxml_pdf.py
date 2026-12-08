@@ -2,16 +2,85 @@ import json
 import tempfile
 import unittest
 from contextlib import closing
+from ctypes import POINTER, cast
 from unittest import mock
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import pypdfium2 as pdfium
+from pypdfium2 import raw
 
 from check_ooxml_pdf import _scale_ink_box, check, check_words
 
 
 class CheckOoxmlPdfTests(unittest.TestCase):
+    def test_checks_link_count_and_uri_for_each_page(self):
+        navigation = [cast(address, raw.FPDF_LINK) for address in (1, 2)]
+
+        def enumerate_link(_page, _position, link):
+            if not navigation:
+                return 0
+            cast(link, POINTER(raw.FPDF_LINK))[0] = navigation.pop(0)
+            return 1
+
+        uri = b"https://example.test/\0"
+
+        def get_uri(_document, _action, buffer, _length):
+            if buffer is not None:
+                buffer.raw = uri
+            return len(uri)
+
+        document = self.mock_document(1)
+        with patch.object(raw, 'FPDFLink_Enumerate', side_effect=enumerate_link), patch.object(
+            raw, 'FPDFLink_GetAction', side_effect=[None, Mock()]
+        ), patch.object(raw, 'FPDFAction_GetType', return_value=raw.PDFACTION_URI), patch.object(
+            raw, 'FPDFAction_GetURIPath', side_effect=get_uri
+        ):
+            self.check_navigation(document, {'links': [[None, 'https://example.test/']]})
+        with patch.object(raw, 'FPDFLink_Enumerate', return_value=0):
+            with self.assertRaisesRegex(ValueError, 'page 1 links:'):
+                self.check_navigation(document, {'links': [['https://example.test/']]})
+
+    def test_checks_outline_titles_in_toc_order(self):
+        document = self.mock_document(1)
+        titles = ['Intro', '章', 'End']
+        document.get_toc.return_value = [Mock(get_title=Mock(return_value=title)) for title in titles]
+        self.check_navigation(document, {'outline': titles})
+        with self.assertRaisesRegex(ValueError, 'outline:'):
+            self.check_navigation(document, {'outline': list(reversed(titles))})
+
+    def test_checks_unicode_page_labels_via_pdfium(self):
+        document = self.mock_document(2)
+        labels = ['1', '付録']
+
+        def get_label(handle, index, buffer, length):
+            self.assertIs(handle, document.raw)
+            label = (labels[index] + '\0').encode('utf-16-le')
+            self.assertEqual(length, len(label) if buffer is not None else 0)
+            if buffer is not None:
+                buffer.raw = label
+            return len(label)
+
+        with patch.object(raw, 'FPDF_GetPageLabel', side_effect=get_label):
+            self.check_navigation(document, {'page_labels': labels})
+            with self.assertRaisesRegex(ValueError, 'page 2 label:'):
+                self.check_navigation(document, {'page_labels': ['1', 'Appendix']})
+
+    def mock_document(self, pages):
+        document = MagicMock()
+        document.__len__.return_value = pages
+        document.__getitem__.return_value = Mock()
+        return document
+
+    def check_navigation(self, document, expectations):
+        with tempfile.TemporaryDirectory() as temporary, patch(
+            'check_ooxml_pdf.pdfium.PdfDocument', return_value=document
+        ):
+            path = Path(temporary) / 'navigation.pdf'
+            fixture = {'pages': [[] for _ in range(len(document))], **expectations}
+            path.with_suffix('.json').write_text(json.dumps(fixture), encoding='utf-8')
+            self.assertEqual(check(path), (len(document), 0))
+
     def test_unordered_text_pages(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'blank.pdf'
