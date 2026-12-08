@@ -62,3 +62,18 @@ test('awaits one read and decode per asset across overlapping loads', async () =
   } finally { pictures.dispose(); }
   expect(close).toHaveBeenCalledTimes(2);
 });
+
+test('disposing settles overlapping loads for an in-flight read', async () => {
+  stubDecoder(mock(async () => ({ width: 1, height: 1, close() {} })));
+  const read = mock((_assetId: string) => new Promise<Uint8Array>(() => {}));
+  const pictures = createSheetPictures(read);
+  const assetId = 'stalled.png';
+  const first = pictures.loadAll([assetId]);
+  const second = pictures.loadAll([assetId]);
+  pictures.dispose();
+
+  expect(read.mock.calls).toEqual([[assetId]]);
+  const loaded = Promise.all([first, second]).then((resolvers) => resolvers.map((resolve) => resolve(assetId)));
+  const pending = new Promise((resolve) => setTimeout(() => resolve('still loading'), 0));
+  expect(await Promise.race([loaded, pending])).toEqual([null, null]);
+});

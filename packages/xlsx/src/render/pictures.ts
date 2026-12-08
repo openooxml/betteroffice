@@ -19,9 +19,9 @@ export function createSheetPictures(
   const images = new Map<string, ImageBitmap>();
   const requests = new Map<string, Promise<void> | 'retry' | 'failed'>();
   const queue = new Map<string, { type: string; retried: boolean; complete: () => void }>();
+  const activeReads = new Set<() => void>();
   let bitmapBytes = 0;
   let reservedBytes = 0;
-  let activeReads = 0;
   let repaintPending = false;
   let disposed = false;
 
@@ -86,11 +86,11 @@ export function createSheetPictures(
 
   function drainReads(): void {
     for (const [assetId, { type, retried, complete }] of queue) {
-      if (disposed || activeReads >= MAX_CONCURRENT_READS) break;
+      if (disposed || activeReads.size >= MAX_CONCURRENT_READS) break;
       queue.delete(assetId);
-      activeReads++;
+      activeReads.add(complete);
       void load(assetId, type, retried).finally(() => {
-        activeReads--;
+        activeReads.delete(complete);
         complete();
         drainReads();
       });
@@ -128,6 +128,8 @@ export function createSheetPictures(
     },
     dispose() {
       disposed = true;
+      for (const complete of activeReads) complete();
+      activeReads.clear();
       for (const { complete } of queue.values()) complete();
       queue.clear();
       requests.clear();

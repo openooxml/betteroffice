@@ -1,6 +1,7 @@
 import { PngExportError } from '../../../../shared/office-session/pngExportError';
 import { fontUnavailable, installPngFaces, pngFontKey, pngFontSet, type PngFontFace, type PngRunFont } from '../../../../shared/office-session/pngFonts';
 import { textScripts } from '../../../../shared/office-session/textScripts';
+import { untilAborted } from './untilAborted';
 import { textWithNumberFormatParts } from '../../../../shared/office-session/xlsxTextRuns';
 import type { DisplayList, TextCmd } from '../display-list/types';
 import { MAX_PNG_PIXELS, MAX_PNG_SIDE } from '../wasm/pngResolve';
@@ -55,7 +56,7 @@ export async function displayListToPng(
     if (pictures) {
       for (const cmd of list.commands) if (cmd.op === 'image') assetIds.push(cmd.assetId);
     }
-    const resolveImage = pictures && assetIds.length ? await pictures.loadAll(assetIds) : undefined;
+    const resolveImage = pictures && assetIds.length ? await untilAborted(pictures.loadAll(assetIds), options.signal) : undefined;
     options.signal?.throwIfAborted();
     paintDisplayList(ctx, withFaces(list, faces.families), dpr, undefined, { resolveImage });
     ctx.save();
