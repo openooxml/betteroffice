@@ -536,10 +536,11 @@ export declare function createBrowserFrameImages(decode: (bytes: Uint8Array, err
 
 // ---- render/browserImage.d.ts ----
 /** @internal */
+export declare const MAX_BITMAP_PIXELS = 33554432;
+/** @internal */
 export declare const MAX_SVG_BYTES = 4194304;
 /** @internal */
 export declare const MAX_IMAGE_DIMENSION = 4096;
-type BrowserImage = ImageBitmap | HTMLImageElement | HTMLCanvasElement | OffscreenCanvas;
 export interface PresentationImageDecodeOptions {
     maxDimension?: number;
 }
@@ -556,9 +557,11 @@ export declare function needsElementDecode(blob: Blob): boolean;
 /** @internal */
 export declare function isSvgImage(bytes: Uint8Array): boolean;
 /** @internal */
-export declare function decodeSvgImage(bytes: Uint8Array, signal: AbortSignal): Promise<BrowserImage>;
+export declare function decodeSvgImage(bytes: Uint8Array, signal: AbortSignal): Promise<HTMLImageElement>;
 export declare function decodeBrowserPresentationImage(bytes: Uint8Array, errorMessage: string, options?: PresentationImageDecodeOptions): Promise<CanvasImageSource>;
 export declare function decodeBrowserImageBlob(blob: Blob, errorMessage: string, options?: PresentationImageDecodeOptions): Promise<CanvasImageSource>;
+/** @internal */
+export declare function rasterizeImage(source: CanvasImageSource, width: number, height: number): OffscreenCanvas | HTMLCanvasElement | undefined;
 /**
  * A metafile's display bytes: `resolve`'s replay of it, unless the browser
  * path already draws it (a plain bitmap wrapper). Other images are unchanged.
@@ -567,7 +570,6 @@ export declare function decodeBrowserImageBlob(blob: Blob, errorMessage: string,
 export declare function metafileImageBytes(bytes: Uint8Array, resolve?: () => Uint8Array | undefined): Uint8Array;
 /** @internal */
 export declare function isVectorMetafile(bytes: Uint8Array): boolean;
-export {};
 
 // ---- render/canvas.d.ts ----
 import type { ImageEffect, SlideDisplayList } from '../types';
@@ -1557,7 +1559,9 @@ export declare function takePresentationFontWorker(source: Uint8Array | ArrayBuf
 export {};
 
 // ---- session/frame.d.ts ----
-import type { SlideDisplayList } from '../types';
+import type { ImagePrimitive, SlideDisplayList, SlidePrimitive } from '../types';
+/** @internal */
+export declare function frameImages(primitives: readonly SlidePrimitive[]): IterableIterator<ImagePrimitive>;
 export declare function frameAssetIds(displayList: SlideDisplayList): Set<string>;
 
 // ---- session/methods.d.ts ----
