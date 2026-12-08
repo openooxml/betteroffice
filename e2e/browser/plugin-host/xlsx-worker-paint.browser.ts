@@ -2,7 +2,7 @@ import { expect, test } from 'playwright/test';
 import type { DisplayList } from '../../../packages/xlsx/src/display-list/types';
 import { pinnedEvaluate } from '../pinned-evaluate';
 import { compareXlsxPixels } from './xlsx-frame-capture';
-import type { XlsxPaintFixture } from './xlsx-worker-paint-harness';
+import type { XlsxPaintFixture } from './xlsx-worker-paint-types';
 
 const fixtures: XlsxPaintFixture[] = ['charts', 'sample', 'showcase', 'picture', 'rtl'];
 const fractionalZoom = 1.25;
@@ -42,6 +42,16 @@ function checkComparisons() {
   expect(compareXlsxPixels(page, main, { list, scale: 2 }), 'difference by the integer edge fails').toEqual({
     differingPixels: 2, maxChannelDelta: 100, unexpectedPixels: 1, firstUnexpected: { x: 5, y: 4 },
   });
+  for (const [label, x, y] of [['beside the straddled pixel', 3, 3], ['past the edge end', 2, 7]] as const) {
+    const changed = { ...main, data: main.data.slice() };
+    changed.data[pixel(x, y)] = 0;
+    expect(compareXlsxPixels(changed, main, { list, scale: 2 }), label).toEqual({
+      differingPixels: 1, maxChannelDelta: 255, unexpectedPixels: 1, firstUnexpected: { x, y },
+    });
+  }
+  expect(compareXlsxPixels(shifted, main, { list, scale: 2 }), 'one-device-pixel shift across the edge').toEqual({
+    differingPixels: 2, maxChannelDelta: 255, unexpectedPixels: 1, firstUnexpected: { x: 3, y: 3 },
+  });
 }
 
 test('xlsx worker editor frames match OffscreenCanvas on the page and in a dedicated worker', async ({ browser, baseURL }) => {
@@ -77,9 +87,13 @@ test('xlsx worker editor frames match OffscreenCanvas on the page and in a dedic
             if (fixture === 'sample') expect(result.merges).toBeGreaterThan(0);
             if (fixture === 'picture') {
               expect(result.pictureRgba).toEqual([35, 141, 97, 255]);
-              expect(result.hasCalibri).toBe(true);
+              expect(result.fontFamily).toBe('Calibri');
+              expect(result.glyphDiff).toBeGreaterThan(0);
             }
-            if (fixture === 'rtl') expect(result.hasRtlText).toBe(true);
+            if (fixture === 'rtl') {
+              expect(result.fontFamily).toBe('bo-xlsx-editor-Noto Sans Hebrew');
+              expect(result.glyphDiff).toBeGreaterThan(0);
+            }
           });
         }
         await pinnedEvaluate(page, async () => (await window.__xlsxWorkerPaint).close());

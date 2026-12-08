@@ -18,7 +18,7 @@ if [[ -n ${CMP_BO_REFS:-} ]]; then
       echo "Invalid BetterOffice arm: $entry" >&2
       exit 1
     fi
-    refs[$name]=$(git rev-parse --verify --end-of-options "${entry#*=}^{commit}")
+    refs[$name]=${entry#*=}
     names+=("$name")
   done
   if [[ ! ${CMP_ARMS+x} ]]; then
@@ -34,7 +34,6 @@ for arm in "${arms[@]}"; do
   fi
   if [[ $arm == main2 && ! ${refs[main2]+set} && ${refs[main]+set} ]]; then
     refs[main2]=${refs[main]}
-    names+=(main2)
   fi
   if [[ $arm != bo-xlsx && $arm != univer-sheets && ! ${refs[$arm]+set} ]]; then
     echo "No build ref for arm: $arm" >&2
@@ -44,13 +43,21 @@ done
 
 ( while sleep 30; do echo .; done ) & HB=$!
 worktree=
+remove_worktree() {
+  if ! git -C "$ROOT" worktree remove --force "$worktree"; then
+    rm -rf -- "$worktree" && git -C "$ROOT" worktree prune --expire now || return 1
+  fi
+  worktree=
+}
 cleanup() {
   kill "$HB" 2>/dev/null || true
   if [[ -n $worktree ]]; then
-    git -C "$ROOT" worktree remove --force "$worktree" || true
+    remove_worktree || true
   fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 echo "host $(hostname) nproc $(nproc) load $(cut -d' ' -f1-3 /proc/loadavg) start $(date -u +%FT%TZ)" | tee "$OUT/machine.txt"
 rm -rf "$DIST"
 mkdir -p "$DIST/assets"
@@ -68,8 +75,9 @@ if [[ ,$CMP_ARMS, == *,bo-xlsx,* && ! ${refs[bo-xlsx]+set} ]]; then
   build_bo "$ROOT" ""
 fi
 bo_shas=()
-for name in "${names[@]}"; do
-  sha=${refs[$name]}
+for name in "${arms[@]}"; do
+  [[ ${refs[$name]+set} ]] || continue
+  sha=$(git rev-parse --verify --end-of-options "${refs[$name]}^{commit}")
   if [[ ${built[$sha]+set} ]]; then
     cp "$DIST/${built[$sha]}.html" "$DIST/$name.html"
   else
@@ -84,8 +92,7 @@ for name in "${names[@]}"; do
     build_bo "$worktree" "-$name" --assetsDir "assets/$name"
     mv "$harness/dist/bo-xlsx.html" "$DIST/$name.html"
     mv "$harness/dist/assets/$name" "$DIST/assets/"
-    git worktree remove --force "$worktree"
-    worktree=
+    remove_worktree
     built[$sha]=$name
   fi
   bo_shas+=("$name=$sha")

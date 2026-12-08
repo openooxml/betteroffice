@@ -28,11 +28,15 @@ if (!Number.isFinite(injectMs) || injectMs < 0) throw new Error('CMP_INJECT_MS m
 if (arms.some((arm) => !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(arm)) || new Set(arms).size !== arms.length) {
   throw new Error('CMP_ARMS must list distinct arm names');
 }
+if (injectMs > 0 && (!injectArms.length || injectArms.some((arm) => !arms.includes(arm)))) {
+  throw new Error('CMP_INJECT_ARMS must select at least one arm from CMP_ARMS');
+}
 const budgetMs = Number(env.CMP_WB_BUDGET_MS ?? 55 * 60_000);
 const edge = env.CMP_EDGE === '1' ? JSON.parse(readFileSync(resolve(gen, 'edge.json'), 'utf8')) : null;
 const colName = (c) => { let s = ''; for (c += 1; c; c = Math.floor((c - 1) / 26)) s = String.fromCharCode(65 + ((c - 1) % 26)) + s; return s; };
 const viewport = { width: 1180, height: 760 };
 const OPEN_CEIL = 60_000, KEY_CEIL = 30_000, RECALC_CEIL = 30_000, JUMP_CEIL = 30_000, SCROLL_CEIL = 3000;
+const SCROLL_MS = 5000, WHEEL_MS = 50, WHEEL_DELTA = 100;
 const P = { x: 400, y: 400 };
 const MARKER = '--cmp-sheets-bench';
 
@@ -189,11 +193,11 @@ const evaluate = (page, fn, arg, ms = 5000) => within(page.evaluate(fn, arg), ms
 
 const TRACE_START = 'cmp-bench-start';
 const TRACE_END = 'cmp-bench-end';
-const traceNames = new Set(['RunTask', 'HandlePostMessage', 'RunMicrotasks', TRACE_START, TRACE_END]);
+const traceNames = new Set(['RunTask', 'HandlePostMessage', 'RunMicrotasks', TRACE_START]);
 
-async function startWindow(browser, page, arm) {
+async function startWindow(browser, page, arm, scrollAxis = null) {
   const ms = injectArms.includes(arm) ? injectMs : 0;
-  if (!trace && !ms) return null;
+  if (!trace && !ms && !scrollAxis) return null;
   const cdp = trace ? await browser.newBrowserCDPSession() : null;
   const events = [];
   let complete;
@@ -209,34 +213,43 @@ async function startWindow(browser, page, arm) {
       transferMode: 'ReportEvents',
     });
   }
-  const startEpoch = await evaluate(page, ({ ms, mark }) => {
+  const duration = scrollAxis ? SCROLL_MS : null;
+  const startEpoch = await evaluate(page, ({ ms, mark, axis, duration, typingLimit }) => {
+    if (axis) window.cmp.rafStart(axis);
+    const start = window.cmp.traceMark(mark);
     if (ms) {
+      const deadline = start - performance.timeOrigin + (duration ?? typingLimit);
       let request;
       function spin() {
-        const until = performance.now() + ms;
+        const now = performance.now();
+        if (now >= deadline) return;
+        const until = Math.min(now + ms, deadline);
         while (performance.now() < until) {}
-        request = requestAnimationFrame(spin);
+        if (performance.now() < deadline) request = requestAnimationFrame(spin);
       }
       request = requestAnimationFrame(spin);
       window.cmpStopInjection = () => cancelAnimationFrame(request);
     }
-    return mark ? window.cmp.traceMark(mark) : null;
-  }, { ms, mark: cdp ? TRACE_START : null });
+    return start;
+  }, { ms, mark: TRACE_START, axis: scrollAxis, duration, typingLimit: edits * (KEY_CEIL + 3000) });
   return {
-    async end() {
-      await evaluate(page, (mark) => {
+    startEpoch,
+    endEpoch: duration === null ? null : startEpoch + duration,
+    async stop() {
+      return evaluate(page, (mark) => {
+        const end = window.cmp.traceMark(mark);
         window.cmpStopInjection?.();
         delete window.cmpStopInjection;
-        if (mark) window.cmp.traceMark(mark);
-      }, cdp ? TRACE_END : null, 30_000);
+        return end;
+      }, TRACE_END, 30_000);
     },
-    async collect() {
+    async collect(endEpoch) {
       if (!cdp) return null;
       try {
         await cdp.send('Tracing.end');
         const { dataLossOccurred } = await within(complete, 30_000, 'tracingComplete');
         if (dataLossOccurred) throw new Error('incomplete trace');
-        return { events, startEpoch };
+        return { events, startEpoch, endEpoch };
       } finally {
         await cdp.detach().catch(() => {});
       }
@@ -246,12 +259,10 @@ async function startWindow(browser, page, arm) {
 
 function traceStats(recording, frames = []) {
   if (!recording) return null;
-  const { events, startEpoch } = recording;
+  const { events, startEpoch, endEpoch } = recording;
   const start = events.find((e) => e.name === TRACE_START);
-  const end = events.find((e) => e.name === TRACE_END);
-  if (!start || !end || start.pid !== end.pid || start.tid !== end.tid) {
-    throw new Error('missing renderer main-thread trace markers');
-  }
+  if (!start) throw new Error('missing renderer main-thread trace start');
+  const end = start.ts + (endEpoch - startEpoch) * 1000;
 
   const scopes = [];
   const stack = [];
@@ -263,59 +274,86 @@ function traceStats(recording, frames = []) {
       if (begin && traceNames.has(begin.name)) scopes.push({ ...begin, dur: e.ts - begin.ts });
     }
   }
-  const sum = (spans, from, to) => spans.reduce((ms, [a, b]) => ms + Math.max(0, Math.min(to, b) - Math.max(from, a)), 0) / 1000;
-  const spans = (name) => scopes.filter((e) => e.name === name && e.dur > 0).map((e) => [e.ts, e.ts + e.dur]);
-  const tasks = [];
-  for (const [a, b] of spans('RunTask').sort(([a], [b]) => a - b)) {
-    const last = tasks.at(-1);
-    if (last && last[1] >= a) last[1] = Math.max(last[1], b);
-    else tasks.push([a, b]);
+  for (const begin of stack) {
+    if (begin.ts < end && traceNames.has(begin.name)) scopes.push({ ...begin, dur: end - begin.ts });
   }
+  const sum = (spans, from, to) => spans.reduce((ms, [a, b]) => ms + Math.max(0, Math.min(to, b) - Math.max(from, a)), 0) / 1000;
+  function mergedSpans(name) {
+    const merged = [];
+    for (const { ts, dur } of scopes.filter((e) => e.name === name && e.dur > 0)) {
+      const last = merged.at(-1);
+      if (last && last[1] >= ts) last[1] = Math.max(last[1], ts + dur);
+      else merged.push([ts, ts + dur]);
+    }
+    return merged;
+  }
+  scopes.sort((a, b) => a.ts - b.ts);
+  const tasks = mergedSpans('RunTask');
   if (!tasks.length) throw new Error('missing renderer main-thread RunTask events');
-  const ticks = frames.map((f) => start.ts + (f.ts - startEpoch) * 1000).filter((t) => t >= start.ts && t <= end.ts);
+  const presentations = frames.filter((f) => f.ts > startEpoch && f.ts < endEpoch)
+    .map((f) => start.ts + (f.ts - startEpoch) * 1000);
+  const ticks = [start.ts, ...presentations, end];
   return {
-    busyMs: sum(tasks, start.ts, end.ts),
+    busyMs: sum(tasks, start.ts, end),
     busyPerFrameP95: pct(ticks.slice(1).map((t, i) => sum(tasks, ticks[i], t)), 95),
-    handlePostMessageMs: sum(spans('HandlePostMessage'), start.ts, end.ts),
-    runMicrotasksMs: sum(spans('RunMicrotasks'), start.ts, end.ts),
+    handlePostMessageMs: sum(mergedSpans('HandlePostMessage'), start.ts, end),
+    runMicrotasksMs: sum(mergedSpans('RunMicrotasks'), start.ts, end),
   };
 }
 
-async function scrollTimings(frames, wheels, crop) {
+function scrollTimings(frames, wheels, positions) {
   const lastWheel = wheels.at(-1);
   const deadline = lastWheel + SCROLL_CEIL;
-  let previous = before(frames, wheels[0]);
+  const baseline = positions[0]?.position;
+  const baselineFrame = before(frames, wheels[0]);
   let lastChange = null;
+  let endAt = null;
   let nextWheel = 0;
+  let position = 0;
   const samples = wheels.map(() => null);
-  for (const frame of frames) {
-    if (frame.ts < wheels[0]) continue;
-    if (frame.ts > deadline) break;
-    const delta = previous ? await diff(previous, frame, crop) : null;
-    previous = frame;
-    if (!delta || delta.n < 6 || delta.bw < 3 || delta.bh < 4) continue;
-    lastChange = frame.ts;
-    while (nextWheel < wheels.length && wheels[nextWheel] <= frame.ts) {
-      const ms = frame.ts - wheels[nextWheel];
-      if (ms <= SCROLL_CEIL) samples[nextWheel] = +ms.toFixed(1);
-      nextWheel++;
+  if (baselineFrame && baseline && baseline.painted != null && Math.abs(baseline.offset - baseline.painted) <= 1) {
+    const paints = positions.flatMap(({ at, position }) => position?.painted == null ? []
+      : [{ at: position.paintedAt ?? at, offset: position.painted }]);
+    let previousOffset = baseline.painted;
+    if (baseline.painted >= baseline.max - 1) endAt = baselineFrame.ts;
+    for (const frame of frames) {
+      if (frame.ts < wheels[0]) continue;
+      if (frame.ts > deadline) break;
+      while (paints[position + 1]?.at <= frame.ts) position++;
+      const painted = paints[position].offset;
+      if (painted === previousOffset) continue;
+      previousOffset = painted;
+      lastChange = frame.ts;
+      if (painted >= baseline.max - 1 && endAt == null) endAt = frame.ts;
+      while (nextWheel < wheels.length && wheels[nextWheel] <= frame.ts &&
+        painted >= Math.min(baseline.max, baseline.offset + (nextWheel + 1) * WHEEL_DELTA) - 1) {
+        const ms = frame.ts - wheels[nextWheel];
+        if (ms <= SCROLL_CEIL) samples[nextWheel] = +ms.toFixed(1);
+        nextWheel++;
+      }
     }
   }
-  const settleMs = Math.max(0, (lastChange ?? lastWheel) - lastWheel);
-  const latencies = samples.map((ms) => ms ?? Infinity);
+  const atEnd = endAt != null;
+  const latencies = samples.flatMap((ms, i) => atEnd && wheels[i] > endAt ? [] : [ms ?? Infinity]);
+  const finalWheelAtEnd = atEnd && endAt < lastWheel;
+  let settle = timedOut({ atEnd });
+  if ((samples.at(-1) != null || finalWheelAtEnd) && (lastChange ?? endAt) <= deadline - 500) {
+    settle = { ms: lastChange >= lastWheel ? +(lastChange - lastWheel).toFixed(1) : null, atEnd };
+  }
   return {
-    settle: !previous || settleMs > SCROLL_CEIL - 500 ? timedOut() : { ms: +settleMs.toFixed(1) },
+    settle,
     toPresent: {
       samples,
       p50: scrollPercentile(latencies, 50),
       p95: scrollPercentile(latencies, 95),
-      missed: samples.filter((ms) => ms === null).length,
+      missed: latencies.filter((ms) => ms === Infinity).length,
+      atEnd: samples.length - latencies.length,
     },
   };
 }
 function scrollPercentile(latencies, p) {
   const ms = pct(latencies, p);
-  return ms === Infinity ? timedOut() : { ms };
+  return ms == null ? null : ms === Infinity ? timedOut() : { ms };
 }
 
 function processes() {
@@ -487,23 +525,27 @@ async function measureSession(browser, arm, wb, rep, measured) {
     await evaluate(page, (r) => window.cmp.scrollToRow(r), Math.floor(rows / 2), 30_000).catch((e) => session.errors.push(`scrollToRow: ${String(e).slice(0, 120)}`));
   }
   await sleep(1000);
-  const scrollWindow = await startWindow(browser, page, arm);
-  await evaluate(page, () => window.cmp.rafStart());
-  const scrollStart = Date.now();
-  const wheels = [];
+  const baseline = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 85 })
+    .then(({ data }) => ({ ts: Date.now(), data }), () => null);
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: P.x, y: P.y }).catch(() => {});
-  for (let i = 0; i < 100; i++) {
-    wheels.push(Date.now());
-    cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: P.x, y: P.y, ...(edge?.[wb]?.axis === 'x' ? { deltaX: 100, deltaY: 0 } : { deltaX: 0, deltaY: 100 }) }).catch(() => {});
-    await sleep(Math.max(0, scrollStart + (i + 1) * 50 - Date.now()));
+  frames.length = 0;
+  const axis = edge?.[wb]?.axis === 'x' ? 'x' : 'y';
+  const scrollWindow = await startWindow(browser, page, arm, axis);
+  const { startEpoch: scrollStart, endEpoch: scrollEnd } = scrollWindow;
+  const wheels = [];
+  for (let scheduled = scrollStart; scheduled < scrollEnd && Date.now() < scrollEnd; scheduled += WHEEL_MS) {
+    wheels.push(Math.max(scrollStart, Date.now()));
+    cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: P.x, y: P.y,
+      deltaX: axis === 'x' ? WHEEL_DELTA : 0, deltaY: axis === 'y' ? WHEEL_DELTA : 0 }).catch(() => {});
+    const wait = scheduled + WHEEL_MS - Date.now();
+    if (wait > 0) await sleep(wait);
   }
-  const scrollEnd = Date.now();
-  await scrollWindow?.end();
-  await sleep(Math.max(0, wheels.at(-1) + SCROLL_CEIL - Date.now()));
+  await sleep(Math.max(0, scrollEnd - Date.now()));
+  const scrollTrace = await scrollWindow.collect(scrollEnd).catch((e) => { session.errors.push(`scroll trace: ${e.message}`); });
+  await sleep(Math.max(0, (wheels.at(-1) ?? scrollEnd) + SCROLL_CEIL - Date.now()));
   const raf = await evaluate(page, () => window.cmp.rafStop(), null, 30_000).catch(() => []);
   const longtasks = await evaluate(page, () => window.cmp.longtasks).catch(() => []);
-  const scrollFrames = [openFrames.at(-1), ...frames.splice(0)].filter(Boolean);
-  const scrollTrace = await scrollWindow?.collect().catch((e) => { session.errors.push(`scroll trace: ${e.message}`); });
+  const scrollFrames = [baseline, ...frames.splice(0)].filter(Boolean);
   if (rep === 1 || smoke) await page.screenshot({ path: resolve(output, 'shots', `${arm}-${id}-scrolled.png`) }).catch(() => {});
 
   // Edits: click a mid-sheet cell, 5 digits at 100 ms, Enter.
@@ -531,9 +573,9 @@ async function measureSession(browser, arm, wb, rep, measured) {
     if (chainCheck && cell && cell.col < 8 && committed) modified.set(`${cell.row}:${cell.col}`, typed);
     editLog.push({ k, point, cell, a1, typed, keys: sent, enter, committed, value: committed ? typed : value, settledAt: Date.now() });
   }
-  await typingWindow?.end();
+  const typingEnd = await typingWindow?.stop();
+  const typingTrace = await typingWindow?.collect(typingEnd).catch((e) => { session.errors.push(`typing trace: ${e.message}`); });
   const editFrames = [scrollFrames.at(-1), ...frames.splice(0)].filter(Boolean);
-  const typingTrace = await typingWindow?.collect().catch((e) => { session.errors.push(`typing trace: ${e.message}`); });
 
   let jumpKey = null, jumpRow = null, jumpFrames = editFrames, recalcStart = null, recalcFrames = editFrames, a1Before, newA1, expected, setResult, jLast = null, correct = false, valueMs = null;
   if (chainCheck) {
@@ -591,7 +633,8 @@ async function measureSession(browser, arm, wb, rep, measured) {
 
   const inWindow = scrollFrames.filter((f) => f.ts >= scrollStart && f.ts <= scrollEnd);
   const frameGaps = inWindow.slice(1).map((f, i) => f.ts - inWindow[i].ts);
-  const rafGaps = raf.slice(1).map((t, i) => t - raf[i]).filter((_, i) => raf[i + 1] <= scrollEnd);
+  const rafWindow = raf.filter(({ at }) => at >= scrollStart && at <= scrollEnd);
+  const rafGaps = rafWindow.slice(1).map(({ at }, i) => at - rafWindow[i].at);
   let blank = 0;
   const blankRatios = [];
   for (const f of inWindow) {
@@ -599,15 +642,19 @@ async function measureSession(browser, arm, wb, rep, measured) {
     blankRatios.push(+ink.light.toFixed(4));
     if (ink.light < 0.01) blank++;
   }
-  const scrollTasks = longtasks.filter(([start]) => start >= scrollStart && start <= scrollEnd);
+  const scrollTasks = longtasks.flatMap(([start, duration]) => {
+    const from = Math.max(start, scrollStart);
+    const to = Math.min(start + duration, scrollEnd);
+    return to > from ? [[from, to - from]] : [];
+  });
   session.scroll = {
     durationMs: scrollEnd - scrollStart, frames: inWindow.length, fps: +(inWindow.length / ((scrollEnd - scrollStart) / 1000)).toFixed(1),
     frameGapP50: pct(frameGaps, 50), frameGapP95: pct(frameGaps, 95),
     rafP50: pct(rafGaps, 50), rafP95: pct(rafGaps, 95), rafOver50: rafGaps.filter((g) => g > 50).length, rafCount: rafGaps.length,
     longtasks: taskStats(scrollTasks), blankFrames: blank, lightRatios: blankRatios,
-    ...await scrollTimings(scrollFrames, wheels, gridInner),
+    ...scrollTimings(scrollFrames, wheels, raf),
   };
-  for (const [phase, recording, presentations] of [['scroll', scrollTrace, inWindow], ['typing', typingTrace, []]]) {
+  for (const [phase, recording, presentations] of [['scroll', scrollTrace, inWindow], ['typing', typingTrace, editFrames]]) {
     if (!recording) continue;
     try {
       (session.trace ??= {})[phase] = traceStats(recording, presentations);

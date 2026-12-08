@@ -1,11 +1,25 @@
 import type { DisplayList, Rect, TextCmd } from '../../../packages/xlsx/src/display-list/types';
 import { paintDisplayList, type PictureSource } from '../../../packages/xlsx/src/render/canvas2d';
-import type { WorkerPaintResult } from '../../../packages/xlsx-react/src/worker/PeerlessWorkerPaintSource';
+import { fontString } from '../../../packages/xlsx/src/render/fontString';
 import type { ScriptFontDisplayList } from '../../../shared/office-session/xlsxScriptFonts';
 import { runPieces, textWithNumberFormatParts } from '../../../shared/office-session/xlsxTextRuns';
 
 type FontRegistration = [family: string, source: string | ArrayBuffer, descriptors?: FontFaceDescriptors];
 export type XlsxRgba = Pick<ImageData, 'width' | 'height' | 'data'>;
+
+interface CapturedFrame {
+  displayList: DisplayList;
+  mergedRanges: readonly unknown[];
+  provisional?: true;
+  request: {
+    dpr: number;
+    zoom: number;
+    sheet: number;
+    width: number;
+    height: number;
+    viewport: { x: number; y: number; width: number; height: number };
+  };
+}
 
 export interface XlsxFrameReplay {
   width: number;
@@ -20,7 +34,7 @@ export interface XlsxFrameReplay {
 
 declare global {
   interface Window {
-    __captureXlsxFrame?: (canvas: HTMLCanvasElement, frame: WorkerPaintResult | null, list: ScriptFontDisplayList,
+    __captureXlsxFrame?: (canvas: HTMLCanvasElement, frame: CapturedFrame | null, list: ScriptFontDisplayList,
       context: CanvasRenderingContext2D, resolveImage: (assetId: string) => PictureSource | null) => void;
   }
 }
@@ -38,7 +52,7 @@ function scriptFontsFor(list: ScriptFontDisplayList): XlsxFrameReplay['scriptFon
     if (command.op !== 'text') continue;
     for (const text of runPieces(command)?.map((piece) => piece.cmd) ?? [command]) {
       const fallbacks = families(text);
-      if (fallbacks?.length) entries.set(scriptKey(text), fallbacks);
+      if (fallbacks?.length) entries.set(scriptKey(text), [...fallbacks]);
     }
   }
   return [...entries];
@@ -46,6 +60,7 @@ function scriptFontsFor(list: ScriptFontDisplayList): XlsxFrameReplay['scriptFon
 
 export function installXlsxFrameCapture() {
   const registrations = new WeakMap<FontFace, FontRegistration>();
+  const fontEntries = () => [...(document.fonts as unknown as Iterable<FontFace>)];
   const NativeFontFace = window.FontFace;
   const previousCapture = window.__captureXlsxFrame;
   window.FontFace = new Proxy(NativeFontFace, {
@@ -54,17 +69,20 @@ export function installXlsxFrameCapture() {
       const face = Reflect.construct(target, args, newTarget) as FontFace;
       const bytes = ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength).slice().buffer
         : typeof source === 'string' ? source : source.slice(0);
-      registrations.set(face, [family, bytes, descriptors]);
+      registrations.set(face, [family, bytes, descriptors && { ...descriptors }]);
       return face;
     },
   });
 
   const paints = new WeakMap<HTMLCanvasElement, {
-    frame: WorkerPaintResult;
+    frame: CapturedFrame;
     list: ScriptFontDisplayList;
     context: CanvasRenderingContext2D;
     images: Map<string, ImageBitmap>;
     picturesReady: boolean;
+    fontsLoaded: boolean;
+    faces: { face: FontFace; status: FontFaceLoadStatus; registration?: FontRegistration }[];
+    scriptFonts: XlsxFrameReplay['scriptFonts'];
   }>();
   window.__captureXlsxFrame = (canvas, frame, list, context, resolveImage) => {
     if (!frame || list.commands !== frame.displayList.commands) throw new Error('Canvas paint differs from source.painted');
@@ -76,30 +94,39 @@ export function installXlsxFrameCapture() {
       if (image instanceof ImageBitmap) images.set(command.assetId, image);
       else picturesReady = false;
     }
-    paints.set(canvas, { frame, list, context, images, picturesReady });
+    const faces = fontEntries().map((face) => ({ face, status: face.status, registration: registrations.get(face) }));
+    paints.set(canvas, { frame, list, context, images, picturesReady, faces, scriptFonts: scriptFontsFor(list),
+      fontsLoaded: document.fonts.status === 'loaded' });
   };
 
   return {
     latest: (canvas: HTMLCanvasElement) => paints.get(canvas),
     snapshot(canvas: HTMLCanvasElement) {
       const paint = paints.get(canvas);
-      if (!paint?.picturesReady || canvas.dataset.defaultFonts !== 'settled' || document.fonts.status !== 'loaded') {
+      if (!paint?.picturesReady || !paint.fontsLoaded || canvas.dataset.defaultFonts !== 'settled' || document.fonts.status !== 'loaded') {
         throw new Error('The XLSX canvas has no settled frame');
       }
-      const fonts: FontRegistration[] = [];
-      for (const face of document.fonts as unknown as Iterable<FontFace>) {
-        const registration = registrations.get(face);
-        if (!registration || face.status !== 'loaded') throw new Error(`Cannot replay the page font ${face.family}`);
-        fonts.push(registration);
+      const currentFaces = fontEntries();
+      if (currentFaces.length !== paint.faces.length || paint.faces.some(({ face, status }, i) =>
+        face !== currentFaces[i] || status !== face.status)) {
+        throw new Error('Document fonts changed after the XLSX canvas painted');
       }
-      const { frame, list, context, images } = paint;
+      const fonts = paint.faces.map(({ face, status, registration }) => {
+        if (!registration || status !== 'loaded') throw new Error(`Cannot replay the page font ${face.family}`);
+        return registration;
+      });
+      const { frame, context, images, scriptFonts } = paint;
       const { width, height } = canvas;
       const replay: XlsxFrameReplay = {
         width, height, scale: frame.request.dpr * frame.request.zoom,
         attributes: context.getContextAttributes(), displayListJson: JSON.stringify(frame.displayList),
-        scriptFonts: scriptFontsFor(list), images: [...images], fonts,
+        scriptFonts, images: [...images], fonts,
       };
-      return { frame, replay, page: context.getImageData(0, 0, width, height) };
+      const families = new Map(scriptFonts);
+      return {
+        frame, replay, page: context.getImageData(0, 0, width, height),
+        fontFor: (command: TextCmd) => fontString(command, (cmd) => families.get(scriptKey(cmd))),
+      };
     },
     dispose() {
       window.FontFace = NativeFontFace;
@@ -125,20 +152,16 @@ function fractionalClipMask(list: DisplayList, scale: number, width: number, hei
   const mask = new Uint8Array(width * height);
   const edges = new Set<string>();
   const mark = (vertical: boolean, fixed: number, start: number, end: number) => {
-    if (Math.abs(fixed - Math.round(fixed)) < 1e-6) return;
+    if (Number.isInteger(fixed)) return;
     const key = `${vertical}/${fixed}/${start}/${end}`;
     if (edges.has(key)) return;
     edges.add(key);
     const acrossMax = vertical ? width : height;
     const alongMax = vertical ? height : width;
-    for (let across = Math.max(0, Math.ceil(fixed - 1.5)); across < acrossMax && across <= fixed + 0.5; across++) {
-      for (let along = Math.max(0, Math.ceil(start - 1.5)); along < alongMax && along <= end + 0.5; along++) {
-        const distanceAcross = across + 0.5 - fixed;
-        const distanceAlong = Math.max(start - along - 0.5, along + 0.5 - end, 0);
-        if (distanceAcross ** 2 + distanceAlong ** 2 <= 1) {
-          mask[vertical ? along * width + across : across * width + along] = 1;
-        }
-      }
+    const across = Math.floor(fixed);
+    if (across < 0 || across >= acrossMax) return;
+    for (let along = Math.max(0, Math.floor(start)); along < Math.min(alongMax, Math.ceil(end)); along++) {
+      mask[vertical ? along * width + across : across * width + along] = 1;
     }
   };
   const add = ({ x, y, w, h }: Rect) => {

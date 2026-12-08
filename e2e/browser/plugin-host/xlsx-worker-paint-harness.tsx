@@ -1,23 +1,25 @@
 import { createRoot } from 'react-dom/client';
 import JSZip from 'jszip';
-import { XlsxEditor, type XlsxAsyncEditorApi } from '@betteroffice/xlsx-react';
+import type { XlsxAsyncEditorApi } from '@betteroffice/xlsx-react';
+import { XlsxEditor } from '../../../packages/xlsx-react/src/XlsxEditor';
 import chartsUrl from '../../../packages/xlsx/test-fixtures/charts.xlsx?url';
 import sampleUrl from '../../../packages/xlsx/test-fixtures/sample.xlsx?url';
 import showcaseUrl from '../../../apps/demo/public/showcase.xlsx?url';
-import carlitoUrl from '../../../packages/fonts/assets/Carlito-Regular.ttf?url';
+import syntheticFontUrl from '../../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.ttf?url';
 import type { FontFaceLoader } from '../../../shared/fontFaceRequest';
 import { pngFontsWorkbook } from '../../xlsx-png-fonts';
 import { compareXlsxPixels, installXlsxFrameCapture, replayXlsxFrame, type XlsxFrameReplay, type XlsxRgba } from './xlsx-frame-capture';
 import type { XlsxWorkerPaintReply } from './xlsx-worker-paint-worker';
+import type { XlsxPaintFixture } from './xlsx-worker-paint-types';
 
 const fixtureUrls = { charts: chartsUrl, sample: sampleUrl, showcase: showcaseUrl };
 const officeRels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const relationships = (id: string, type: string, target: string) =>
   `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="${id}" Type="${officeRels}/${type}" Target="${target}"/></Relationships>`;
-const rtlText = 'שלום 123';
+const rtlText = 'ש 123';
+const hebrewFamily = 'bo-xlsx-editor-Noto Sans Hebrew';
+const calibriGlyph = 'A';
 const pictureColor = '#238d61';
-
-export type XlsxPaintFixture = keyof typeof fixtureUrls | 'picture' | 'rtl';
 
 async function solidPng() {
   const canvas = new OffscreenCanvas(8, 8);
@@ -35,7 +37,7 @@ async function syntheticWorkbook(fixture: 'picture' | 'rtl') {
     zip.file(path, sheet.replace('<cols>', '<sheetViews><sheetView workbookViewId="0" rightToLeft="1"/></sheetViews><cols>')
       .replace('日本語 नमस्ते', rtlText));
   } else {
-    zip.file(path, sheet.replace('日本語 नमस्ते', 'Anchored picture')
+    zip.file(path, sheet.replace('ABCABC', calibriGlyph).replace('日本語 नमस्ते', 'anchored picture')
       .replace('<worksheet ', `<worksheet xmlns:r="${officeRels}" `)
       .replace('</worksheet>', '<drawing r:id="rIdDrawing"/></worksheet>'));
     const types = await zip.file('[Content_Types].xml')!.async('string');
@@ -95,9 +97,9 @@ async function mount(fixture: XlsxPaintFixture) {
   const capture = installXlsxFrameCapture();
   const file = await loadWorkbook(fixture);
   let loadFontFace: FontFaceLoader | undefined;
-  if (fixture === 'picture') {
-    const response = await fetch(carlitoUrl);
-    if (!response.ok) throw new Error(`Carlito fetch failed: ${response.status}`);
+  if (fixture === 'picture' || fixture === 'rtl') {
+    const response = await fetch(syntheticFontUrl);
+    if (!response.ok) throw new Error(`Synthetic font fetch failed: ${response.status}`);
     const bytes = await response.arrayBuffer();
     loadFontFace = async ({ family, bold, italic }) =>
       family.trim().toLowerCase() === 'calibri' && !bold && !italic ? bytes : null;
@@ -139,33 +141,37 @@ async function mount(fixture: XlsxPaintFixture) {
       scroll.scrollTo(0, top);
       if (scroll.scrollLeft !== 0 || scroll.scrollTop !== top) throw new Error(`${fixture} could not scroll to 0,${top}`);
       await waitForPaint(zoom, 0, top / zoom);
-      const { frame, replay, page } = capture.snapshot(canvas);
+      const { frame, replay, page, fontFor } = capture.snapshot(canvas);
       const { displayList, request } = frame;
       const picture = displayList.commands.find((command) => command.op === 'image');
       const picturePixel = picture && ((Math.floor((picture.y + picture.h / 2) * replay.scale) * replay.width +
         Math.floor((picture.x + picture.w / 2) * replay.scale)) * 4);
+      const glyph = fixture === 'picture' ? calibriGlyph : fixture === 'rtl' ? rtlText : null;
+      const family = fixture === 'rtl' ? hebrewFamily : 'Calibri';
+      const command = displayList.commands.find((cmd) => cmd.op === 'text' && cmd.text === glyph);
+      const fontFamily = command?.op === 'text' && replay.fonts.some(([name]) => name === family) &&
+        fontFor(command).includes(`"${family}"`) ? family : null;
+      const clip = { list: displayList, scale: replay.scale };
       const main = replayXlsxFrame(replay);
       worker ??= new Worker(new URL('./xlsx-worker-paint-worker.ts', import.meta.url), { type: 'module' });
       const offThread = await paintInWorker(worker, replay);
+      const glyphDiff = fontFamily ? compareXlsxPixels(page, await paintInWorker(worker, {
+        ...replay, fonts: replay.fonts.filter(([name]) => name !== fontFamily),
+      }), clip).unexpectedPixels : 0;
       return {
         dpr: request.dpr, zoom: request.zoom, viewport: request.viewport,
         frozenChart: Boolean(displayList.grid?.frozenRows && displayList.grid.frozenCols &&
           displayList.charts?.some((chart) => !chart.placeholder)),
         merges: frame.mergedRanges.length,
         hasText: displayList.commands.some((command) => command.op === 'text' && command.text.length > 0),
-        hasRtlText: displayList.commands.some((command) => command.op === 'text' && command.text === rtlText),
-        hasCalibri: replay.fonts.some(([family]) => family.trim().toLowerCase() === 'calibri'),
+        fontFamily, glyphDiff,
         pictureRgba: picturePixel === undefined ? [] : [...page.data.slice(picturePixel, picturePixel + 4)],
-        page: compareXlsxPixels(page, main, { list: displayList, scale: replay.scale }),
+        page: compareXlsxPixels(page, main, clip),
         worker: compareXlsxPixels(main, offThread),
       };
     },
     close() { worker?.terminate(); root.unmount(); capture.dispose(); },
   };
-}
-
-declare global {
-  interface Window { __xlsxWorkerPaint: ReturnType<typeof mount> }
 }
 
 const fixture = new URLSearchParams(location.search).get('fixture') as XlsxPaintFixture;

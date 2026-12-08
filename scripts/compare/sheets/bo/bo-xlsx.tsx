@@ -1,9 +1,19 @@
 import { createRoot } from 'react-dom/client';
-import { XlsxEditor, defineXlsxPlugin, type XlsxPluginContext, type XlsxPluginError } from '@betteroffice/xlsx-react';
+import { XlsxEditor, defineXlsxPlugin, type XlsxPluginContext, type XlsxPluginError, type XlsxPluginLayout } from '@betteroffice/xlsx-react';
 import { errors, expose, rectOf, workbookName } from '../common/probe';
 
 let context: XlsxPluginContext<null> | null = null;
-const plugin = defineXlsxPlugin({ id: 'cmp', createState: () => null, initialize(value) { context = value; } });
+let layout: XlsxPluginLayout | null = null;
+let paintedAt: number | undefined;
+const plugin = defineXlsxPlugin({
+  id: 'cmp', createState: () => null,
+  initialize(value) { context = value; },
+  onEvent(_context, event) {
+    if (event.type !== 'layout-change') return;
+    layout = event.layout;
+    paintedAt = performance.timeOrigin + performance.now();
+  },
+});
 async function use<T>(action: (current: XlsxPluginContext<null>) => Promise<T>): Promise<T> {
   if (!context) throw new Error('plugin unavailable');
   let out!: T;
@@ -22,6 +32,14 @@ const scroll = () => document.querySelector('[data-testid="xlsx-scroll"]');
 
 expose(location.pathname.split('/').pop()?.replace(/\.html$/, '') || 'bo-xlsx', t0, {
   gridRect: () => { const element = scroll(); return element ? rectOf(element) : null; },
+  scrollPosition(axis) {
+    const element = scroll();
+    if (!element) return null;
+    const painted = layout ? layout.viewport[axis] * layout.zoom : null;
+    return axis === 'x'
+      ? { offset: element.scrollLeft, painted, paintedAt, max: element.scrollWidth - element.clientWidth }
+      : { offset: element.scrollTop, painted, paintedAt, max: element.scrollHeight - element.clientHeight };
+  },
   active: () => use(async (current) => current.snapshot.selection.cells?.anchor ?? null),
   read: (a1) => use(async (current) => {
     const result = await current.read.readCells({ ranges: [A1(a1, current.snapshot.selection.sheetId)] });

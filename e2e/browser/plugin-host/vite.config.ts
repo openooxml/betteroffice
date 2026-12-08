@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import { docxFontsPlugin } from '../../../scripts/office-quality/renderer.mjs';
 
@@ -7,6 +7,12 @@ const root = resolve(import.meta.dirname, '../../..');
 const fromReact = createRequire(resolve(root, 'packages/docx-react/package.json'));
 const tailwind = fromReact('tailwindcss');
 const autoprefixer = fromReact('autoprefixer');
+const paintCapture = '?xlsx-paint';
+const paintCaptureImports = new Map([
+  ['xlsx-worker-paint-harness.tsx', '../../../packages/xlsx-react/src/XlsxEditor'],
+  [`XlsxEditor.tsx${paintCapture}`, './worker/XlsxWorkerEditor'],
+  [`XlsxWorkerEditor.tsx${paintCapture}`, './XlsxPeerlessWorkerEditor'],
+]);
 
 const sourceSessionWorker: Plugin = {
   name: 'source-session-worker',
@@ -22,7 +28,7 @@ const sourceSessionWorker: Plugin = {
 /** Serves the plugin-host harnesses against the package sources. */
 export default defineConfig({
   root: import.meta.dirname,
-  optimizeDeps: { entries: ['*.html'] },
+  optimizeDeps: { entries: ['*.html', '!xlsx-worker-paint.html'] },
   define: { 'globalThis.__DOCX_PEERLESS_HARNESS__': JSON.stringify(process.env.DOCX_PEERLESS_HARNESS === '1') },
   plugins: [
     sourceSessionWorker,
@@ -30,9 +36,14 @@ export default defineConfig({
     {
       name: 'main-document-load-probe',
       enforce: 'pre',
+      resolveId(source, importer) {
+        if (importer && paintCaptureImports.get(basename(importer)) === source) {
+          return `${resolve(dirname(importer), `${source}.tsx`)}${paintCapture}`;
+        }
+      },
       transform(source, id) {
         const file = id.split('?')[0];
-        if (file.endsWith('/xlsx-react/src/worker/XlsxPeerlessWorkerEditor.tsx')) {
+        if (id.endsWith(`/xlsx-react/src/worker/XlsxPeerlessWorkerEditor.tsx${paintCapture}`)) {
           const paint = 'paintDisplayList(context, list, request.dpr * request.zoom, undefined, { resolveImage })';
           const callback = `(list) => ${paint}`;
           if (!source.includes(callback)) this.error('Update the XLSX worker frame capture for publish()');
