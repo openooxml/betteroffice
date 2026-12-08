@@ -514,13 +514,9 @@ export function buildCompositeRaster<C extends SlideRasterCanvas, L extends Rast
   const paint = options.paintSlide;
   const factor = dpr * scale;
   const width = Math.ceil(list.width * scale * dpr); const height = Math.ceil(list.height * scale * dpr);
-  const index = pool.canvases.findIndex(({ canvas }) => canvas.width === width && canvas.height === height);
-  const previous = pool.canvases.splice(index < 0 ? pool.canvases.length - 1 : index, 1)[0]?.canvas;
-  const canvas = previous ?? factory(width, height);
-  if (!previous || canvas.width !== width || canvas.height !== height) {
-    if ('style' in canvas) options.sizeCanvasForSlide(canvas, list, dpr, scale);
-    else { canvas.width = width; canvas.height = height; }
-  }
+  const canvas = factory(width, height);
+  if ('style' in canvas) options.sizeCanvasForSlide(canvas, list, dpr, scale);
+  else { canvas.width = width; canvas.height = height; }
   const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
   if (!ctx) { zero(canvas); throw new Error('Slide canvas is unavailable'); }
   let scratch: C | undefined;
@@ -540,7 +536,6 @@ export function buildCompositeRaster<C extends SlideRasterCanvas, L extends Rast
     ctx.save();
     try {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
-      if (previous) ctx.clearRect(0, 0, width, height);
       await paint(guardedContext(ctx, current), { ...list, primitives: [] }, dpr, scale);
       if (!current()) return;
       for (const { primitive, parents } of rasterLayers(list.primitives)) {
@@ -552,6 +547,7 @@ export function buildCompositeRaster<C extends SlideRasterCanvas, L extends Rast
         const layer = scratch ??= factory(width, height);
         if (needsCanvas) pool.activeComposites.add(discardScratch);
         if (needsCanvas || layer.width < width || layer.height < height) {
+          if (layer.height > height) layer.height = height;
           if (layer.width !== width) layer.width = width;
           if (layer.height !== height) layer.height = height;
         }
@@ -582,8 +578,7 @@ export function buildCompositeRaster<C extends SlideRasterCanvas, L extends Rast
       this.cancelled = cancelled = true;
       remove();
       discardScratch();
-      if (ready && !pool.disposed && pool.canvases.length < 2) pool.canvases.push({ canvas, background: '', layers: [] });
-      else zero(canvas);
+      zero(canvas);
       if (!painting) releaseMedia();
     },
   };

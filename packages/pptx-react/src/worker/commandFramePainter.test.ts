@@ -248,6 +248,8 @@ describe('command frame scratch raster', () => {
       expect(surface(authoritative).pixels).toEqual(surface(raster.canvas).pixels);
 
       target.value.dispose(); second.value.dispose();
+      expect([authoritative.width, authoritative.height]).toEqual([0, 0]);
+      expect([secondRaster.width, secondRaster.height]).toEqual([0, 0]);
     } finally { images.dispose(); }
   });
 
