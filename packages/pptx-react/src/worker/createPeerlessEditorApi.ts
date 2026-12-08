@@ -1,5 +1,5 @@
 import { PRESENTATION_COMMAND_MUTATIONS, hitGeometry, indexGeometry, PptxWorkerUnsupportedError } from '@betteroffice/pptx/worker';
-import { StaleProposalError, type PptxEditRefusal, type PptxFontFace } from '@betteroffice/pptx';
+import { StaleProposalError, type PptxEditRefusal, type PptxFontFace, type PresentationHandle } from '@betteroffice/pptx';
 import type {
   PresentationCommandAccessMethods, PresentationCommandMutationMethods, PresentationCommandMutation,
   PresentationCommandAccessMethod,
@@ -20,6 +20,7 @@ export type PptxAsyncEditorAccess = {
   [K in PresentationCommandAccessMethod]: (...args: Parameters<PresentationCommandAccessMethods[K]>) => Promise<ReturnType<PresentationCommandAccessMethods[K]>>;
 } & { [K in keyof PresentationCommandMutationMethods]: (...args: Parameters<PresentationCommandMutationMethods[K]>) => Promise<ReturnType<PresentationCommandMutationMethods[K]>>
 } & Pick<PptxWorkerEditorApi, 'version' | 'readContent' | 'findText' | 'validateEdits' | 'applyEdits'> & {
+  renderPng: PresentationHandle['renderPng'];
   registerFont(face: PptxFontFace): Promise<number>;
   registerFallbackFont(face: PptxFontFace): Promise<number>;
 };
@@ -209,6 +210,8 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     readCommandContent: (request) => read('readCommandContent', request),
     layouts: () => read('layouts'),
     metafileSvg: (path) => read('metafileSvg', path),
+    renderPng: (target, options) => fenced(() => run.client.renderPng?.(target, options) ??
+      Promise.reject(new PptxWorkerUnsupportedError('renderPng'))),
     ...mutations,
     version: api.version, readContent: api.readContent, applyEdits: api.applyEdits,
     registerFont: (face) => register(face, false), registerFallbackFont: (face) => register(face, true),
