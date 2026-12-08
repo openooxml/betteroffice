@@ -171,6 +171,8 @@ fn writes_two_pages_with_their_own_media_boxes_and_model_coordinates() {
         "/Count 2",
         "/MediaBox [0 0 120 80]",
         "/MediaBox [0 0 70 90]",
+        "/CropBox [0 0 120 80]",
+        "/CropBox [0 0 70 90]",
     ] {
         assert!(position(&output.bytes, value.as_bytes()).is_some());
     }
