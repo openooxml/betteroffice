@@ -84,13 +84,13 @@ export function createLocalEchoPainter(
       held?.release();
       frame = view.confirmed;
       held = retainCommandFrameRaster(frame, factor, true);
-      if (held?.raster.plate) damaged = [];
+      damaged = [];
       unsubscribe = subscribeRaster();
     }
     const raster = held?.raster;
     if (!raster?.ready) return null;
     const active = view.activeLine;
-    if (raster.plate && view.echo && active && (!plate || plate.active.box !== active.box || plate.active.line !== active.line)) {
+    if (view.echo && active && (!plate || plate.active.box !== active.box || plate.active.line !== active.line)) {
       releasePlate(plate);
       const bounds = activeBounds(active);
       const right = Math.ceil((bounds.x + bounds.width) * factor) / factor;
@@ -108,21 +108,15 @@ export function createLocalEchoPainter(
     const raster = held?.raster;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (raster && !raster.plate && view.echo) {
+    for (const bounds of damaged) {
+      const x = Math.max(0, Math.floor(bounds.x * factor));
+      const y = Math.max(0, Math.floor(bounds.y * factor));
+      const width = Math.min(canvas.width, Math.ceil((bounds.x + bounds.width) * factor)) - x;
+      const height = Math.min(canvas.height, Math.ceil((bounds.y + bounds.height) * factor)) - y;
+      if (!raster || width <= 0 || height <= 0) continue;
       invalidateCommandFrameCanvas(canvas);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(raster.canvas, 0, 0);
-    } else {
-      for (const bounds of damaged) {
-        const x = Math.max(0, Math.floor(bounds.x * factor));
-        const y = Math.max(0, Math.floor(bounds.y * factor));
-        const width = Math.min(canvas.width, Math.ceil((bounds.x + bounds.width) * factor)) - x;
-        const height = Math.min(canvas.height, Math.ceil((bounds.y + bounds.height) * factor)) - y;
-        if (!raster || width <= 0 || height <= 0) continue;
-        invalidateCommandFrameCanvas(canvas);
-        ctx.clearRect(x, y, width, height);
-        ctx.drawImage(raster.canvas, x, y, width, height, x, y, width, height);
-      }
+      ctx.clearRect(x, y, width, height);
+      ctx.drawImage(raster.canvas, x, y, width, height, x, y, width, height);
     }
     damaged = [];
     ctx.restore();

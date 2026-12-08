@@ -66,30 +66,33 @@ interface PooledLayer {
 interface PooledRaster<C extends SlideRasterCanvas> {
   canvas: C;
   background: string;
-  layers: readonly PooledLayer[] | undefined;
+  layers: readonly PooledLayer[];
 }
 
 export interface RasterPool<C extends SlideRasterCanvas> {
   canvases: PooledRaster<C>[];
-  scratch?: C;
-  scratchWork?: Promise<void>;
+  composites: C[];
+  activeComposites: Set<() => void>;
   disposed: boolean;
 }
 
-export interface SlideRaster<C extends SlideRasterCanvas> {
+export interface SlideComposite<C extends SlideRasterCanvas> {
   canvas: C;
   factor: number;
-  readonly damage?: RasterRect;
   readonly ready: boolean;
-  plate?(active: RasterActiveLine, bounds: RasterRect): {
+}
+
+export interface SlideRaster<C extends SlideRasterCanvas> extends SlideComposite<C> {
+  readonly damage?: RasterRect;
+  plate(active: RasterActiveLine, bounds: RasterRect): {
     background: C;
     foreground: C;
   };
   subscribe(listener: () => void): () => void;
 }
 
-export interface RasterEntry<C extends SlideRasterCanvas> {
-  raster: SlideRaster<C>;
+export interface RasterEntry<C extends SlideRasterCanvas, R extends SlideComposite<C> = SlideRaster<C>> {
+  raster: R;
   ready: Promise<void>;
   references: number;
   cancelled: boolean;
@@ -128,7 +131,7 @@ export function createSlideRasterImages<C extends SlideRasterCanvas, L extends R
 }) {
   const images = options.images();
   const reused = options.reuse ? sharedRasterImages.get(options.reuse) : undefined;
-  const pool: RasterPool<C> = { canvases: [], disposed: false };
+  const pool: RasterPool<C> = { canvases: [], composites: [], activeComposites: new Set(), disposed: false };
   const media = new Map<string, { bytes: Uint8Array; version: number }>();
   const assets = new Map<string, PinnedAsset>();
   const frames = new Map<RasterFrame<L>, { resolve: RasterImageResolver;
@@ -224,15 +227,18 @@ export function createSlideRasterImages<C extends SlideRasterCanvas, L extends R
     trim() {
       for (const entry of pool.canvases) zero(entry.canvas);
       pool.canvases.length = 0;
+      for (const canvas of pool.composites) zero(canvas);
+      pool.composites.length = 0;
       images.trim?.();
     },
     dispose() {
       if (disposed) return;
       disposed = pool.disposed = true;
+      for (const discard of pool.activeComposites) discard();
       for (const entry of pool.canvases) zero(entry.canvas);
       pool.canvases.length = 0;
-      if (pool.scratch) zero(pool.scratch);
-      pool.scratch = undefined;
+      for (const canvas of pool.composites) zero(canvas);
+      pool.composites.length = 0;
       images.dispose(); finish();
     },
   };
@@ -280,7 +286,16 @@ interface RasterLayerSource {
   box?: RasterTextBox;
 }
 
-interface SizedRasterLayer extends RasterLayerSource, RasterSize { bounds: RasterRect }
+function layerContext(ctx: CanvasRenderingContext2D, current: () => boolean, parents: readonly RasterPrimitive[],
+  bounds: RasterRect, factor: number, size?: RasterSize): CanvasRenderingContext2D {
+  return guardedContext(ctx, current, () => {
+    ctx.setTransform(factor, 0, 0, factor, -bounds.x * factor, -bounds.y * factor);
+    for (const parent of parents) {
+      applyPrimitiveTransform(ctx, parent);
+      ctx.beginPath(); ctx.rect(parent.x, parent.y, parent.w, parent.h); ctx.clip();
+    }
+  }, size);
+}
 
 function rasterLayers(primitives: readonly RasterPrimitive[], parents: readonly RasterPrimitive[] = [],
   layers: RasterLayerSource[] = []): RasterLayerSource[] {
@@ -336,42 +351,32 @@ export async function paintRasterDirect<L extends RasterDisplayList>(
   } finally { ctx.restore(); }
 }
 
+interface RasterBuildOptions<L extends RasterDisplayList> {
+  paintSlide(ctx: CanvasRenderingContext2D, list: L, dpr: number, scale: number, options?: RasterPaintOptions): Promise<void>;
+  sizeCanvasForSlide(canvas: HTMLCanvasElement, list: L, dpr: number, scale: number): void;
+}
+
 export function buildRaster<C extends SlideRasterCanvas, L extends RasterDisplayList>(
   factory: (width: number, height: number) => C, list: L, dpr: number, scale: number, media: MediaLease,
   byKey: Map<string, RasterTile<C>>, pool: RasterPool<C>, jobs: Promise<void>[], remove: () => void,
-  options: {
-    retainLayers: boolean;
-    paintSlide(ctx: CanvasRenderingContext2D, list: L, dpr: number, scale: number, options?: RasterPaintOptions): Promise<void>;
-    sizeCanvasForSlide(canvas: HTMLCanvasElement, list: L, dpr: number, scale: number): void;
-  },
+  options: RasterBuildOptions<L>,
 ): RasterEntry<C> {
-  jobs.push(media.ready);
   const paint = options.paintSlide;
   const factor = dpr * scale;
   const width = Math.ceil(list.width * scale * dpr); const height = Math.ceil(list.height * scale * dpr);
-  const layers = rasterLayers(list.primitives).flatMap((layer): SizedRasterLayer[] => {
-    const bounds = layerBounds(layer.primitive, layer.parents, factor, list);
-    return bounds ? [{ ...layer, bounds, width: Math.ceil(bounds.width * factor), height: Math.ceil(bounds.height * factor) }] : [];
-  });
-  const retainLayers = options.retainLayers && layers.length <= 400 &&
-    layers.reduce((bytes, layer) => bytes + layer.width * layer.height * 4, 0) <= 48 * 1024 * 1024;
   const index = pool.canvases.findIndex(({ canvas }) => canvas.width === width && canvas.height === height);
   const previous = pool.canvases.splice(index < 0 ? pool.canvases.length - 1 : index, 1)[0];
   const authoritative = previous?.canvas ?? factory(width, height);
   const sized = authoritative.width === width && authoritative.height === height;
   if (!previous || !sized) {
     if ('style' in authoritative) options.sizeCanvasForSlide(authoritative, list, dpr, scale);
-    else {
-      if (authoritative.width !== width) authoritative.width = width;
-      if (authoritative.height !== height) authoritative.height = height;
-    }
+    else { authoritative.width = width; authoritative.height = height; }
   }
   const background = JSON.stringify([list.width, list.height, factor, list.background]);
   const ctx = authoritative.getContext('2d') as CanvasRenderingContext2D | null;
   if (!ctx) { zero(authoritative); throw new Error('Slide canvas is unavailable'); }
   const ordered: RasterLayer<C>[] = [];
   const held = new Map<RasterTile<C>, string>();
-  const assets = new Map<string, ReturnType<MediaLease['retainAsset']>>();
   const listeners = new Set<() => void>();
   let cancelled = false;
   let ready = false;
@@ -379,33 +384,22 @@ export function buildRaster<C extends SlideRasterCanvas, L extends RasterDisplay
   let releasedMedia = false;
   const releaseMedia = () => { if (!releasedMedia) { releasedMedia = true; media.release(); } };
   const current = () => !cancelled;
-  const scratchAvailable = () => !pool.disposed;
-  const scratchCurrent = () => current() && scratchAvailable();
-  let paintingScratch = false;
-  const releaseAssets = () => {
-    for (const asset of assets.values()) asset.release();
-    assets.clear();
-  };
-  const stash = () => {
-    if (!pool.disposed && pool.canvases.length < 2) pool.canvases.push({ canvas: authoritative, background,
-      layers: retainLayers ? ordered.map(({ tile, bounds }) => ({ id: tile.id, bounds })) : undefined });
-    else zero(authoritative);
-  };
   let recycled = false;
   const recycle = () => {
     if (recycled || !ready || cancelled) return;
     recycled = true;
-    stash();
+    if (!pool.disposed && pool.canvases.length < 2) pool.canvases.push({ canvas: authoritative, background,
+      layers: ordered.map(({ tile, bounds }) => ({ id: tile.id, bounds })) });
+    else zero(authoritative);
   };
   const release = () => {
     if (cancelled) return;
     cancelled = true;
     remove();
     listeners.clear();
-    if (!recycled) {
-      if (ready) stash();
-      else zero(authoritative);
-    }
+    if (!recycled && ready && !pool.disposed && pool.canvases.length < 2) pool.canvases.push({ canvas: authoritative, background,
+      layers: ordered.map(({ tile, bounds }) => ({ id: tile.id, bounds })) });
+    else if (!recycled) zero(authoritative);
     for (const [tile, key] of held) if (--tile.references === 0) {
       tile.cancelled = true;
       tile.releaseMedia?.();
@@ -413,65 +407,32 @@ export function buildRaster<C extends SlideRasterCanvas, L extends RasterDisplay
       zero(tile.canvas);
     }
     held.clear();
-    if (!paintingScratch) releaseAssets();
     releaseMedia();
   };
 
-  function paintLayer(context: CanvasRenderingContext2D, { primitive, bounds, parents }: SizedRasterLayer,
-    live: () => boolean, resolveImage: RasterImageResolver, size?: RasterSize): Promise<void> {
-    const proxy = guardedContext(context, live, () => {
-      context.setTransform(factor, 0, 0, factor, -bounds.x * factor, -bounds.y * factor);
-      for (const parent of parents) {
-        applyPrimitiveTransform(context, parent);
-        context.beginPath(); context.rect(parent.x, parent.y, parent.w, parent.h); context.clip();
-      }
-    }, size);
-    return paint(proxy, { ...list, background: undefined, primitives: [primitive] }, dpr, scale, { resolveImage });
-  }
-
-  async function paintScratchLayers(target: CanvasRenderingContext2D): Promise<void> {
-    paintingScratch = true;
-    try {
-      for (const layer of layers) {
-        if (!scratchCurrent()) return;
-        const { bounds, width, height } = layer;
-        const scratch = pool.scratch ??= factory(width, height);
-        if (scratch.width < width) scratch.width = width;
-        if (scratch.height < height) scratch.height = height;
-        const context = scratch.getContext('2d') as CanvasRenderingContext2D | null;
-        if (!context) throw new Error('Slide canvas is unavailable');
-        context.save();
-        try {
-          context.clearRect(0, 0, width, height);
-          context.beginPath(); context.rect(0, 0, width, height); context.clip(); context.beginPath();
-          await paintLayer(context, layer, scratchAvailable, (id) => (assets.get(id) ?? media).resolve(id), { width, height });
-        } finally { context.restore(); }
-        if (!scratchCurrent()) return;
-        target.drawImage(scratch, 0, 0, width, height, bounds.x * factor, bounds.y * factor, width, height);
-      }
-    } finally { paintingScratch = false; releaseAssets(); }
-  }
-
-  function add(layer: SizedRasterLayer): void {
-    const { primitive, parentsKey, box, bounds, width, height } = layer;
+  function add(primitive: RasterPrimitive, parents: readonly RasterPrimitive[], parentsKey: string, box?: RasterTextBox): void {
+    const bounds = layerBounds(primitive, parents, factor, list);
+    if (!bounds) return;
     const content = primitive.kind === 'textBox' ? { ...primitive, paragraphs: [] } : primitive;
     const key = `[${JSON.stringify(content)},${parentsKey},${JSON.stringify(factor)},${JSON.stringify(bounds)},${
       JSON.stringify(primitive.kind === 'image' && primitive.assetId ? media.version(primitive.assetId) ?? null : null)}]`;
     let tile = byKey.get(key);
     if (!tile) {
-      const canvas = factory(width, height);
-      if (canvas.width !== width) canvas.width = width;
-      if (canvas.height !== height) canvas.height = height;
+      const canvas = factory(Math.ceil(bounds.width * factor), Math.ceil(bounds.height * factor));
+      canvas.width = Math.ceil(bounds.width * factor);
+      canvas.height = Math.ceil(bounds.height * factor);
       const context = canvas.getContext('2d') as CanvasRenderingContext2D | null;
       if (!context) { zero(canvas); throw new Error('Slide canvas is unavailable'); }
       const imageMedia = primitive.kind === 'image' && primitive.assetId ? media.retainAsset(primitive.assetId) : undefined;
       let painting = false;
       const item: RasterTile<C> = { id: ++tileSequence, canvas, references: 0, cancelled: false, ready: Promise.resolve(),
         releaseMedia() { if (!painting) imageMedia?.release(); } };
+      const proxy = layerContext(context, () => !item.cancelled, parents, bounds, factor);
       const paintTile = () => {
         if (item.cancelled) return;
         painting = true;
-        return paintLayer(context, layer, () => !item.cancelled, (assetId) => (imageMedia ?? media).resolve(assetId));
+        return paint(proxy, { ...list, background: undefined, primitives: [primitive] }, dpr, scale,
+          { resolveImage: (assetId) => (imageMedia ?? media).resolve(assetId) });
       };
       try {
         item.ready = imageMedia ? imageMedia.ready.then(paintTile).finally(() => imageMedia.release()) : Promise.resolve(paintTile());
@@ -489,7 +450,7 @@ export function buildRaster<C extends SlideRasterCanvas, L extends RasterDisplay
   const raster: SlideRaster<C> = {
     canvas: authoritative, factor, get damage() { return damageRect; }, get ready() { return ready && current(); },
     subscribe(listener) { if (!cancelled) listeners.add(listener); return () => { listeners.delete(listener); }; },
-    plate: retainLayers ? (active, bounds) => {
+    plate(active, bounds) {
       const background = factory(Math.ceil(bounds.width * factor), Math.ceil(bounds.height * factor));
       const foreground = factory(Math.ceil(bounds.width * factor), Math.ceil(bounds.height * factor));
       background.width = foreground.width = Math.ceil(bounds.width * factor);
@@ -512,54 +473,117 @@ export function buildRaster<C extends SlideRasterCanvas, L extends RasterDisplay
         }
         return { background, foreground };
       } catch (error) { zero(background); zero(foreground); throw error; }
-    } : undefined,
+    },
   };
   try {
-    if (retainLayers) {
-      for (const layer of layers) add(layer);
-    } else {
-      for (const { primitive } of layers) {
-        if (primitive.kind !== 'image' || !primitive.assetId || assets.has(primitive.assetId)) continue;
-        const asset = media.retainAsset(primitive.assetId);
-        assets.set(primitive.assetId, asset);
-        jobs.push(asset.ready);
-      }
-    }
+    for (const layer of rasterLayers(list.primitives)) add(layer.primitive, layer.parents, layer.parentsKey, layer.box);
   } catch (error) { release(); throw error; }
-  const live = retainLayers ? current : scratchCurrent;
   const completion = Promise.allSettled(jobs).then(async (results) => {
     for (const result of results) if (result.status === 'rejected') throw result.reason;
-    if (!live()) return;
-    const previousLayers = retainLayers && sized && previous?.background === background ? previous.layers : undefined;
-    const damage = previousLayers && rasterDamage(previousLayers, ordered, factor);
-    damageRect = previousLayers ? damage : { x: 0, y: 0, width, height };
-    if (!previousLayers || damage) {
+    if (!current()) return;
+    const incremental = previous && sized && previous.background === background;
+    const damage = incremental ? rasterDamage(previous.layers, ordered, factor) : undefined;
+    damageRect = incremental ? damage : { x: 0, y: 0, width, height };
+    if (!incremental || damage) {
       ctx.save();
       try {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         if (damage) { ctx.beginPath(); ctx.rect(damage.x, damage.y, damage.width, damage.height); ctx.clip(); }
         if (previous) ctx.clearRect(0, 0, authoritative.width, authoritative.height);
-        await paint(guardedContext(ctx, live), { ...list, primitives: [] }, dpr, scale);
-        if (!live()) return;
-        if (retainLayers) {
-          for (const layer of ordered) {
-            if (!damage || intersectsDamage(layer.bounds, damage, factor)) {
-              ctx.drawImage(layer.tile.canvas, layer.bounds.x * factor, layer.bounds.y * factor);
-            }
+        await paint(guardedContext(ctx, current), { ...list, primitives: [] }, dpr, scale);
+        if (!current()) return;
+        for (const layer of ordered) {
+          if (!damage || intersectsDamage(layer.bounds, damage, factor)) {
+            ctx.drawImage(layer.tile.canvas, layer.bounds.x * factor, layer.bounds.y * factor);
           }
-        } else if (layers.length) {
-          const work = (pool.scratchWork ?? Promise.resolve()).then(() => paintScratchLayers(ctx));
-          pool.scratchWork = work.catch(() => {});
-          await work;
-          if (!live()) return;
         }
       } finally { ctx.restore(); }
     }
     ready = true;
     for (const listener of listeners) listener();
-  }).finally(() => { layers.length = 0; releaseAssets(); releaseMedia(); });
+  }).finally(releaseMedia);
   return { raster, ready: completion, references: 0, cancelled: false, recycle,
     release() { this.cancelled = true; release(); } };
+}
+
+export function buildCompositeRaster<C extends SlideRasterCanvas, L extends RasterDisplayList>(
+  factory: (width: number, height: number) => C, list: L, dpr: number, scale: number, media: MediaLease,
+  pool: RasterPool<C>, jobs: Promise<void>[], remove: () => void, options: RasterBuildOptions<L>,
+): RasterEntry<C, SlideComposite<C>> {
+  const paint = options.paintSlide;
+  const factor = dpr * scale;
+  const width = Math.ceil(list.width * scale * dpr); const height = Math.ceil(list.height * scale * dpr);
+  const index = pool.composites.findIndex((canvas) => canvas.width === width && canvas.height === height);
+  const previous = pool.composites.splice(index < 0 ? pool.composites.length - 1 : index, 1)[0];
+  const canvas = previous ?? factory(width, height);
+  if (!previous || canvas.width !== width || canvas.height !== height) {
+    if ('style' in canvas) options.sizeCanvasForSlide(canvas, list, dpr, scale);
+    else { canvas.width = width; canvas.height = height; }
+  }
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
+  if (!ctx) { zero(canvas); throw new Error('Slide canvas is unavailable'); }
+  let scratch: C | undefined;
+  let painting = false;
+  let ready = false;
+  let cancelled = false;
+  let releasedMedia = false;
+  const current = () => !cancelled && !pool.disposed;
+  const releaseMedia = () => { if (!releasedMedia) { releasedMedia = true; media.release(); } };
+  const discardScratch = () => {
+    pool.activeComposites.delete(discardScratch);
+    if (scratch) { zero(scratch); scratch = undefined; }
+  };
+  const completion = Promise.allSettled(jobs).then(async (results) => {
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+    if (!current()) return;
+    ctx.save();
+    try {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (previous) ctx.clearRect(0, 0, width, height);
+      await paint(guardedContext(ctx, current), { ...list, primitives: [] }, dpr, scale);
+      if (!current()) return;
+      for (const { primitive, parents } of rasterLayers(list.primitives)) {
+        if (!current()) return;
+        const bounds = layerBounds(primitive, parents, factor, list);
+        if (!bounds) continue;
+        const width = Math.ceil(bounds.width * factor); const height = Math.ceil(bounds.height * factor);
+        const needsCanvas = !scratch;
+        const layer = scratch ??= factory(width, height);
+        if (needsCanvas) pool.activeComposites.add(discardScratch);
+        if (layer.width < width) layer.width = width;
+        if (layer.height < height) layer.height = height;
+        const context = layer.getContext('2d') as CanvasRenderingContext2D | null;
+        if (!context) throw new Error('Slide canvas is unavailable');
+        const reset = typeof context.reset === 'function';
+        if (reset) context.reset();
+        else {
+          context.save();
+          context.clearRect(0, 0, layer.width, layer.height);
+        }
+        context.beginPath(); context.rect(0, 0, width, height); context.clip(); context.beginPath();
+        painting = true;
+        await paint(layerContext(context, current, parents, bounds, factor, { width, height }),
+          { ...list, background: undefined, primitives: [primitive] }, dpr, scale, { resolveImage: media.resolve });
+        painting = false;
+        if (!current()) return;
+        if (!reset) context.restore();
+        ctx.drawImage(layer, 0, 0, width, height, bounds.x * factor, bounds.y * factor, width, height);
+      }
+    } finally { ctx.restore(); }
+    ready = current();
+  }).finally(() => { discardScratch(); releaseMedia(); });
+  return { raster: { canvas, factor, get ready() { return ready && current(); } },
+    ready: completion, references: 0, cancelled: false,
+    release() {
+      if (cancelled) return;
+      this.cancelled = cancelled = true;
+      remove();
+      discardScratch();
+      if (ready && !pool.disposed && pool.composites.length < 2) pool.composites.push(canvas);
+      else zero(canvas);
+      if (!painting) releaseMedia();
+    },
+  };
 }
 
 export function rasterDamage<C extends SlideRasterCanvas>(previous: readonly PooledLayer[], next: readonly RasterLayer<C>[], factor: number): RasterRect | undefined {

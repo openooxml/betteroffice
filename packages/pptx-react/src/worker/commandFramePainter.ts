@@ -1,9 +1,10 @@
-import { frameAssetIds, browserFrameImages } from '@betteroffice/pptx/worker';
+import { frameAssetIds, browserFrameImages, prepareTextFamilies } from '@betteroffice/pptx/worker';
 import { paintSlide, sizeCanvasForSlide } from '@betteroffice/pptx';
-import type { PaintFontCoverage } from '@betteroffice/pptx';
+import type { PaintFontCoverage, PaintSlideOptions } from '@betteroffice/pptx';
 import type { SlideDisplayList } from '@betteroffice/pptx';
 import type { PresentationCommandFrame } from '@betteroffice/pptx/worker';
-import { buildRaster, createSlideRasterImages, slideRasterCache, zero, type MediaLease } from '../../../../shared/office-session/render/pptxSlideRaster';
+import { buildCompositeRaster, buildRaster, createSlideRasterImages, slideRasterCache, zero,
+  type MediaLease, type RasterEntry, type SlideComposite } from '../../../../shared/office-session/render/pptxSlideRaster';
 import { invalidateCommandFrameCanvas, rasters, lease, type CommandFrameLease, type CommandFrameRaster } from './commandFrameRasters';
 import type { PeerlessConfirmedFrame, PeerlessPaintCheckpoint, PeerlessViewPainters, PeerlessViewSnapshot } from './peerlessViewStore';
 
@@ -17,7 +18,9 @@ export function createCommandFrameImages(options: { maxDimension?: number; reuse
     images: () => browserFrameImages({ maxDimension: options.maxDimension }), frameAssetIds, reuse: options.reuse });
 }
 export type CommandFrameImages = ReturnType<typeof createCommandFrameImages>;
-const scratchRasters = new WeakMap<CommandFrameImages, typeof rasters>();
+type CommandFrameComposite = SlideComposite<HTMLCanvasElement>;
+type FrameRasters<R extends CommandFrameComposite> = WeakMap<PeerlessConfirmedFrame, Map<number, RasterEntry<HTMLCanvasElement, R>>>;
+const composites = new WeakMap<CommandFrameImages, FrameRasters<CommandFrameComposite>>();
 
 export interface CommandFramePainterOptions {
   scale?: number;
@@ -47,17 +50,16 @@ export function createCommandFramePainter(
   const scale = options.scale ?? 1;
   const dpr = options.dpr ?? canvas.ownerDocument.defaultView?.devicePixelRatio ?? 1;
   const images = options.images ?? createCommandFrameImages();
-  const retainLayers = options.retainLayers ?? true;
-  let rasterCache = rasters;
-  if (!retainLayers) {
-    rasterCache = scratchRasters.get(images) ?? new WeakMap();
-    scratchRasters.set(images, rasterCache);
+  const compositeCache: FrameRasters<CommandFrameComposite> | undefined =
+    options.retainLayers === false ? composites.get(images) ?? new WeakMap() : undefined;
+  if (compositeCache) {
+    composites.set(images, compositeCache);
   }
   let disposed = false;
   let paintId = 0;
-  let displayed: CommandFrameLease | undefined;
+  let displayed: CommandFrameLease<CommandFrameComposite> | undefined;
   let activeMedia: MediaLease | undefined;
-  let pending: { lease: CommandFrameLease; frame: PeerlessConfirmedFrame; view: PeerlessViewSnapshot;
+  let pending: { lease: CommandFrameLease<CommandFrameComposite>; frame: PeerlessConfirmedFrame; view: PeerlessViewSnapshot;
     media: PresentationCommandFrame['media']; cancel(): void } | undefined;
   const checkpoints = new Set<() => void>();
   let completion = Promise.resolve(false);
@@ -126,23 +128,27 @@ export function createCommandFramePainter(
       const nextMedia = images.pin(frame, suppliedMedia);
       activeMedia?.release();
       activeMedia = nextMedia;
-      let byFactor = rasterCache.get(frame);
-      if (!byFactor) { byFactor = new Map(); rasterCache.set(frame, byFactor); }
       const factor = scale * dpr;
-      let entry = byFactor.get(factor);
-      if (!entry) {
+      const factory = () => canvas.ownerDocument.createElement('canvas');
+      const fontCoverage = options.fontCoverage;
+      function cachedRaster<R extends CommandFrameComposite>(
+        cache: FrameRasters<R>,
+        build: (heldMedia: MediaLease, jobs: Promise<void>[], remove: () => void) => RasterEntry<HTMLCanvasElement, R>,
+      ): RasterEntry<HTMLCanvasElement, R> {
+        let byFactor = cache.get(frame);
+        if (!byFactor) { byFactor = new Map(); cache.set(frame, byFactor); }
+        let entry = byFactor.get(factor);
+        if (entry) return entry;
         const heldMedia = nextMedia.retain();
-        const jobs: Promise<void>[] = [];
+        const jobs = [heldMedia.ready];
         try {
-          const { byKey, pool } = slideRasterCache<HTMLCanvasElement>(images);
-          entry = buildRaster(() => canvas.ownerDocument.createElement('canvas'), frame.displayList, dpr, scale, heldMedia, byKey,
-            pool, jobs, () => {
+          entry = build(heldMedia, jobs, () => {
             if (byFactor!.get(factor) !== entry) return;
             byFactor!.delete(factor);
-            if (!byFactor!.size) rasterCache.delete(frame);
-          }, { retainLayers, sizeCanvasForSlide, paintSlide: (context, list: SlideDisplayList, ratio, zoom, paint) =>
-            paintSlide(context, list, ratio, zoom, { ...paint, fontCoverage: options.fontCoverage }) });
+            if (!byFactor!.size) cache.delete(frame);
+          });
           byFactor.set(factor, entry);
+          return entry;
         } catch (error) {
           activeMedia?.release(); activeMedia = undefined;
           heldMedia.release();
@@ -150,6 +156,25 @@ export function createCommandFramePainter(
           throw error;
         }
       }
+      const retained = compositeCache ? undefined : cachedRaster(rasters, (heldMedia, jobs, remove) => {
+        const { byKey, pool } = slideRasterCache<HTMLCanvasElement>(images);
+        return buildRaster(factory, frame.displayList, dpr, scale, heldMedia, byKey, pool, jobs, remove,
+          { sizeCanvasForSlide, paintSlide: (context, list: SlideDisplayList, ratio, zoom, paint) =>
+            paintSlide(context, list, ratio, zoom, { ...paint, fontCoverage }) });
+      });
+      const entry = retained ?? cachedRaster(compositeCache!, (heldMedia, jobs, remove) => {
+        const { pool } = slideRasterCache<HTMLCanvasElement>(images);
+        let fontFamily: PaintSlideOptions['fontFamily'];
+        if (fontCoverage) jobs.push(prepareTextFamilies(frame.displayList, fontCoverage).then((families) => {
+          fontFamily = ({ family, bold, italic }) => {
+            const prepared = families(family, bold, italic);
+            return prepared === family ? undefined : prepared;
+          };
+        }));
+        return buildCompositeRaster(factory, frame.displayList, dpr, scale, heldMedia, pool, jobs, remove,
+          { sizeCanvasForSlide, paintSlide: (context, list: SlideDisplayList, ratio, zoom, paint) =>
+            paintSlide(context, list, ratio, zoom, { ...paint, fontFamily }) });
+      });
       const candidate = lease(entry);
       let settle!: (painted: boolean) => void;
       let reject!: (error: unknown) => void;
@@ -167,10 +192,10 @@ export function createCommandFramePainter(
       } };
       pending = job;
       void candidate.ready.then(async () => {
-        if (!valid() || finished || !candidate.raster.ready) { job.cancel(); return; }
+        if (!valid() || finished || (compositeCache && !candidate.raster.ready)) { job.cancel(); return; }
         if (options.beforeCommit) await options.beforeCommit(valid);
         if (!valid() || finished) { job.cancel(); return; }
-        const composed = options.compose?.(candidate.raster, frame, view);
+        const composed = retained && options.compose?.(retained.raster, frame, view);
         try {
           if (!valid() || finished) { job.cancel(); return; }
           invalidateCommandFrameCanvas(canvas);

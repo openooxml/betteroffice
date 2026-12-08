@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import * as pptx from '@betteroffice/pptx';
 import type { ShapePrimitive, SlideDisplayList, TextBoxPrimitive } from '@betteroffice/pptx';
 import { commandFrameRaster, createCommandFrameImages, createCommandFramePainter,
@@ -12,12 +12,13 @@ if (ownsDom) GlobalRegistrator.register();
 afterAll(() => { if (ownsDom) GlobalRegistrator.unregister(); });
 
 interface Draw { source: HTMLCanvasElement; clip: PeerlessRect; sourceRect: number[]; destination: number[] }
-interface Surface { pixels: string[]; draws: Draw[]; clears: PeerlessRect[]; sizes: [number, number][] }
+interface Surface { pixels: string[]; draws: Draw[]; clears: PeerlessRect[]; sizes: [number, number][]; fonts: unknown[] }
 interface State { sx: number; sy: number; tx: number; ty: number; clip: PeerlessRect; fillStyle: string }
 let surfaces: Map<HTMLCanvasElement, Surface>;
 let restorers: (() => void)[];
 let painters: ReturnType<typeof createCommandFramePainter>[];
 let trackPixels: boolean;
+let nativeReset: ReturnType<typeof mock<() => void>> | undefined;
 let revision = 0;
 
 function intersection(a: PeerlessRect, b: PeerlessRect): PeerlessRect {
@@ -28,12 +29,12 @@ function intersection(a: PeerlessRect, b: PeerlessRect): PeerlessRect {
 
 function surface(canvas: HTMLCanvasElement): Surface {
   let value = surfaces.get(canvas);
-  if (!value) { value = { pixels: [], draws: [], clears: [], sizes: [] }; surfaces.set(canvas, value); }
+  if (!value) { value = { pixels: [], draws: [], clears: [], sizes: [], fonts: [] }; surfaces.set(canvas, value); }
   return value;
 }
 
 beforeEach(() => {
-  surfaces = new Map(); restorers = []; painters = []; trackPixels = true;
+  surfaces = new Map(); restorers = []; painters = []; trackPixels = true; nativeReset = undefined;
   const contexts = new Map<HTMLCanvasElement, CanvasRenderingContext2D>();
   const resets = new Map<HTMLCanvasElement, () => void>();
   const getContext = spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
@@ -61,6 +62,9 @@ beforeEach(() => {
     const methods: Record<string, unknown> = { canvas,
       save() { stack.push({ ...state, clip: { ...state.clip } }); },
       restore() { state = stack.pop() ?? state; },
+      getTransform() { return { a: state.sx, d: state.sy, b: 0, c: 0, e: state.tx, f: state.ty }; },
+      resetTransform() { Object.assign(state, { sx: 1, sy: 1, tx: 0, ty: 0 }); },
+      filter: 'none',
       setTransform(sx: number, _b: number, _c: number, sy: number, tx: number, ty: number) {
         Object.assign(state, { sx, sy, tx, ty });
       },
@@ -85,7 +89,10 @@ beforeEach(() => {
         const bounds = rect(x, y, width, height);
         target.clears.push(intersection(bounds, state.clip)); write(bounds, () => '');
       },
-      fillText(text: string, x: number, y: number) { write(rect(x, y - 6, text.length * 4, 6), () => `${state.fillStyle}:${text}`); },
+      fillText(text: string, x: number, y: number) {
+        target.fonts.push(methods.font);
+        write(rect(x, y - 6, text.length * 4, 6), () => `${state.fillStyle}:${text}`);
+      },
       measureText(text: string) { return { width: text.length * 4 }; },
       drawImage(source: HTMLCanvasElement, ...args: number[]) {
         const [sx, sy, sw, sh, dx, dy, dw, dh] = args.length === 8 ? args
@@ -97,6 +104,14 @@ beforeEach(() => {
           Math.floor(sx + (x - bounds.x) * sw / bounds.width)] || undefined);
       },
     };
+    if (nativeReset) {
+      const reset = nativeReset;
+      methods.reset = () => {
+        reset();
+        state = initial(); stack = []; path = undefined;
+        target.pixels.fill('');
+      };
+    }
     context = new Proxy(methods, {
       get: (object, key) => key === 'fillStyle' ? state.fillStyle : Reflect.get(object, key),
       set(object, key, value: unknown) {
@@ -172,11 +187,16 @@ function painter(options: Parameters<typeof createCommandFramePainter>[1] = {}) 
   return { canvas, value };
 }
 
-async function paint(target: ReturnType<typeof painter>, displayList: SlideDisplayList, factor = 1, slideId = 'slide') {
+async function present(target: ReturnType<typeof painter>, displayList: SlideDisplayList, slideId = 'slide') {
   const confirmed = frame(displayList);
   confirmed.frame.slideId = slideId;
   target.value.paintFrame(confirmed, view(confirmed));
   expect(await target.value.whenPainted()).toBe(true);
+  return confirmed;
+}
+
+async function paint(target: ReturnType<typeof painter>, displayList: SlideDisplayList, factor = 1, slideId = 'slide') {
+  const confirmed = await present(target, displayList, slideId);
   return { confirmed, raster: commandFrameRaster(confirmed, factor)! };
 }
 
@@ -210,13 +230,14 @@ describe('command frame scratch raster', () => {
 
       allocations.mockClear();
       const another = frame({ ...displayList, primitives: [shape()] });
-      const scratchSize = [scratch.width, scratch.height];
+      expect([scratch.width, scratch.height]).toEqual([0, 0]);
       second.value.paintFrame(another, view(another));
       expect(await second.value.whenPainted()).toBe(true);
-      expect(allocations.mock.calls.filter(([tag]) => tag === 'canvas')).toHaveLength(1);
+      expect(allocations.mock.calls.filter(([tag]) => tag === 'canvas')).toHaveLength(2);
       const secondRaster = surface(second.canvas).draws[0].source;
-      expect(surface(secondRaster).draws[0].source).toBe(scratch);
-      expect([scratch.width, scratch.height]).toEqual(scratchSize);
+      const secondScratch = surface(secondRaster).draws[0].source;
+      expect(secondScratch).not.toBe(scratch);
+      expect([secondScratch.width, secondScratch.height]).toEqual([0, 0]);
 
       retained.value.paintFrame(confirmed, view(confirmed));
       expect(await retained.value.whenPainted()).toBe(true);
@@ -227,13 +248,122 @@ describe('command frame scratch raster', () => {
       expect(surface(authoritative).pixels).toEqual(surface(raster.canvas).pixels);
 
       target.value.dispose(); second.value.dispose();
-      expect(scratch.width).toBeGreaterThan(0);
-      images.dispose();
-      expect([scratch.width, scratch.height]).toEqual([0, 0]);
     } finally { images.dispose(); }
   });
 
-  test.each(['layer', 'byte'])('exceeding the %s limit uses full damage and skips plates', async (limit) => {
+  test.each(['reset', 'save/restore'])('growing scratch with %s matches differently sized tiles', async (mode) => {
+    if (mode === 'reset') nativeReset = mock(() => {});
+    const displayList = { ...list(), primitives: [
+      shape(4, 4), { ...shape(35, 25, 3), w: 70, h: 38 }, shape(50, 30, 4),
+      { ...shape(85, 25, 5), w: 45, h: 25, fill: { kind: 'solid' as const, color: '#0000ff' } },
+    ] };
+    const target = painter({ retainLayers: false });
+    await present(target, displayList);
+    const authoritative = surface(target.canvas).draws[0].source;
+    const draws = surface(authoritative).draws;
+    const scratch = draws[0].source;
+    expect(draws.every(({ source }) => source === scratch)).toBe(true);
+    expect(surface(scratch).sizes).toContainEqual([74, 42]);
+    if (nativeReset) expect(nativeReset).toHaveBeenCalledTimes(4);
+    await expectFull(target, displayList);
+  });
+
+  test.each(['async', 'sync'])('a %s throw discards a clipped and tinted scratch before the next build', async (failure) => {
+    const target = painter({ retainLayers: false });
+    const first = shape(4, 4);
+    const following = { ...shape(35, 25, 3), w: 70, h: 38 };
+    const paintSlide = pptx.paintSlide;
+    const error = new Error('layer failed');
+    let failedScratch: HTMLCanvasElement | undefined;
+    const spy = spyOn(pptx, 'paintSlide').mockImplementation((...args) => {
+      const [ctx, displayList] = args;
+      if (displayList.primitives[0]?.objectId !== first.objectId) return paintSlide(...args);
+      failedScratch = ctx.canvas;
+      ctx.setTransform(1, 0, 0, 1, 2, 2);
+      ctx.beginPath(); ctx.rect(0, 0, 1, 1); ctx.clip();
+      ctx.fillStyle = '#008000'; ctx.fillRect(0, 0, 1, 1);
+      ctx.save();
+      if (failure === 'sync') throw error;
+      return Promise.reject(error);
+    });
+    restorers.push(() => spy.mockRestore());
+    const confirmed = frame({ ...list(), primitives: [first, following] });
+    target.value.paintFrame(confirmed, view(confirmed));
+    await expect(target.value.whenPainted()).rejects.toThrow('layer failed');
+    expect(failedScratch).toBeDefined();
+    expect([failedScratch!.width, failedScratch!.height]).toEqual([0, 0]);
+    const next = { ...list(), primitives: [following] };
+    await present(target, next);
+    const authoritative = surface(target.canvas).draws[0].source;
+    expect(surface(authoritative).draws[0].source).not.toBe(failedScratch);
+    await expectFull(target, next);
+  });
+
+  test('cancelling during layer paint clears scratch before a new build', async () => {
+    const target = painter({ retainLayers: false });
+    let start!: (canvas: HTMLCanvasElement) => void; let resume!: () => void;
+    const started = new Promise<HTMLCanvasElement>((resolve) => { start = resolve; });
+    const blocked = new Promise<void>((resolve) => { resume = resolve; });
+    const original = pptx.paintSlide;
+    const spy = spyOn(pptx, 'paintSlide').mockImplementation(async (...args) => {
+      if (args[1].primitives[0]?.objectId === 7) { start(args[0].canvas); await blocked; }
+      await original(...args);
+    });
+    restorers.push(() => spy.mockRestore());
+    try {
+      const confirmed = frame({ ...list(), primitives: [shape(4, 4, 7)] });
+      target.value.paintFrame(confirmed, view(confirmed));
+      const completion = target.value.whenPainted();
+      const scratch = await started;
+      target.value.cancel();
+      expect([scratch.width, scratch.height]).toEqual([0, 0]);
+      const next = list('new');
+      await present(target, next);
+      resume();
+      expect(await completion).toBe(false);
+      await expectFull(target, next);
+    } finally { resume(); }
+  });
+
+  test.each(['Arial', 'Prepared'])('batches slide coverage and paints with %s or its alias', async (family) => {
+    const prepare = mock(async (_family: string, _text: string) => family);
+    const target = painter({ retainLayers: false, fontCoverage: { prepare } });
+    const text = box();
+    for (const line of text.lines) Object.assign(line.runs[0], { paintFontFamily: 'Alias' });
+    await present(target, { ...list(), primitives: [text] });
+    expect(prepare.mock.calls).toEqual([['Arial', 'a\nsteady\nlast']]);
+    const authoritative = surface(target.canvas).draws[0].source;
+    const scratch = surface(authoritative).draws[0].source;
+    const font = family === 'Arial' ? '8px Alias, Arial' : '8px Prepared';
+    expect(surface(scratch).fonts).toEqual([font, font, font]);
+  });
+
+  test('a shadow at the slide edge uses the tile size after a larger layer', async () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+    Object.defineProperty(globalThis, 'OffscreenCanvas', { value: undefined, configurable: true });
+    restorers.push(() => {
+      if (previous) Object.defineProperty(globalThis, 'OffscreenCanvas', previous);
+      else Reflect.deleteProperty(globalThis, 'OffscreenCanvas');
+    });
+    const displayList = { ...list(), primitives: [
+      { ...shape(10, 10), w: 100, h: 45 },
+      { ...shape(154, 80, 3), shadow: { color: '#000000', dx: 3, dy: 2, blur: 2 } },
+    ] };
+    const scratchPainter = painter({ retainLayers: false });
+    const retainedPainter = painter();
+    await present(scratchPainter, displayList);
+    const authoritative = surface(scratchPainter.canvas).draws[0].source;
+    const scratch = surface(authoritative).draws[1].source;
+    const { raster } = await paint(retainedPainter, displayList);
+    const tile = surface(raster.canvas).draws[1].source;
+    expect(surface(tile).draws).toHaveLength(1);
+    expect(surface(scratch).draws.map(({ sourceRect, destination }) => ({ sourceRect, destination })))
+      .toEqual(surface(tile).draws.map(({ sourceRect, destination }) => ({ sourceRect, destination })));
+  });
+});
+
+describe('command frame incremental raster', () => {
+  test.each(['layer', 'byte'])('stage keeps tiles, plates and incremental damage above the former %s limit', async (limit) => {
     const target = painter();
     const displayList = list();
     if (limit === 'layer') {
@@ -243,36 +373,17 @@ describe('command frame scratch raster', () => {
       displayList.width = displayList.height = 2048;
       displayList.primitives = Array.from({ length: 4 }, (_, index) => ({ ...shape(0, 0, index), w: 2048, h: 2048 }));
     }
-    const boundary = await paint(target, { ...displayList, primitives: displayList.primitives.slice(0, -1) });
-    expect(boundary.raster.plate).toBeDefined();
     const { raster } = await paint(target, displayList);
-    expect(raster.plate).toBeUndefined();
+    expect(raster.plate).toBeDefined();
     const draws = surface(raster.canvas).draws;
     expect(draws).toHaveLength(displayList.primitives.length);
-    expect(new Set(draws.map(({ source }) => source)).size).toBe(1);
+    expect(new Set(draws.map(({ source }) => source)).size).toBe(displayList.primitives.length);
     await paint(target, displayList);
     const next = await paint(target, displayList);
     expect(next.raster.canvas).toBe(raster.canvas);
-    expect(next.raster.damage).toEqual({ x: 0, y: 0, width: displayList.width, height: displayList.height });
+    expect(next.raster.damage).toBeUndefined();
   });
 
-  test('local echo repaints the confirmed frame when a plate is unavailable', async () => {
-    const target = painter(); const displayList = list(); const text = box();
-    displayList.primitives = [text, ...Array.from({ length: 398 }, (_, index) => shape(110, 80, index + 2))];
-    const { confirmed, raster } = await paint(target, displayList);
-    const line = text.lines[0];
-    const bounds = { x: line.x, y: line.y, width: line.width, height: line.height };
-    target.canvas.getContext('2d')!.clearRect(0, 0, 160, 120);
-    const echo = createLocalEchoPainter(target.canvas, { dpr: 1 });
-    try {
-      echo.paintEcho({ ...view(confirmed), activeLine: { box: text, line, transforms: [text], text: 'a' },
-        echo: { text: 'b', sequences: [1], bounds, caretPosition: 2, insertionOffset: 1, insertionStyle: line.runs[0] } });
-      expect(surface(target.canvas).pixels).toEqual(surface(raster.canvas).pixels);
-    } finally { echo.dispose(); }
-  });
-});
-
-describe('command frame incremental raster', () => {
   test('typing alternates two full-slide canvases and draws only the changed line', async () => {
     const target = painter(); const canvases: HTMLCanvasElement[] = [];
     for (const text of ['a', 'ab', 'abc', 'abcd']) {

@@ -3,4 +3,4 @@
 "@betteroffice/pptx-react": patch
 ---
 
-Reduce canvas allocations when rendering slide thumbnails and exporting PNGs, and limit how much canvas memory complex slides retain during editing.
+Stop allocating a canvas per text line and shape when painting slide thumbnails and exporting PNGs in the async editor.
