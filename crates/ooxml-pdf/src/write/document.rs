@@ -277,8 +277,14 @@ impl<'doc> ResourceWriter<'_, 'doc> {
         target: &'doc LinkTarget,
         matrix: [f64; 6],
     ) -> Result<(), PdfError> {
-        self.navigation
-            .links(rects, target, matrix, self.next, self.page_index, self.budget)
+        self.navigation.links(
+            rects,
+            target,
+            matrix,
+            self.next,
+            self.page_index,
+            self.budget,
+        )
     }
 
     pub(super) fn destination(
