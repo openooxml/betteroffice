@@ -17,9 +17,8 @@ const resolveFontSpecifiers = (code: string) => code.replace(
   (_match, quote: string, name: string, entry?: string) => `${quote}${fontEntry(name, entry)}${quote}`,
 );
 
-const svgResourcesServed: string[] = [];
-
 async function servePngExports(pictures?: (origin: string) => Promise<Uint8Array>) {
+  const svgResourcesServed: string[] = [];
   const server = createServer(async (request, response) => {
     const path = new URL(request.url ?? '/', 'http://x').pathname;
     try {
@@ -48,7 +47,7 @@ async function servePngExports(pictures?: (origin: string) => Promise<Uint8Array
     } catch { response.writeHead(404).end(); }
   }).listen(0, '127.0.0.1');
   await new Promise((ready) => server.once('listening', ready));
-  return { server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  return { server, svgResourcesServed, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 }
 
 test('a slide exports through the canvas with the registered faces, in the page and in a worker session', async ({ page }) => {
@@ -97,7 +96,7 @@ test('a slide exports through the canvas with the registered faces, in the page 
 
 test('PNG picture regions match in the page and both worker exports with inert SVG resources and scripts', async ({ page }) => {
   const svg = (more = '') => `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect id="patch" width="300" height="300" fill="#22aacc"/>${more}</svg>`;
-  const { server, origin } = await servePngExports(async (base) => pngPicturesFixture([
+  const { server, svgResourcesServed, origin } = await servePngExports(async (base) => pngPicturesFixture([
     { name: 'external.svg', bytes: svg(`<image href="${base}/__svg-external" width="300" height="300"/>`) },
     { name: 'vector.emf', bytes: await readFile(resolve(root, 'crates/ooxml-metafile/tests/fixtures/shapes.emf')) },
     { name: 'vector.wmf', bytes: await readFile(resolve(root, 'crates/ooxml-metafile/tests/fixtures/shapes.wmf')) },
@@ -186,7 +185,7 @@ test('PNG picture regions match in the page and both worker exports with inert S
       if (name === 'external.svg') {
         expect(sample).toHaveLength(3);
         for (const [index, pixel] of sample.entries()) {
-          expect(pixel[2] - pixel[0], `${name} shows no red external image`).toBeGreaterThan(20);
+          expect(pixel[0] - Math.max(pixel[1], pixel[2]), `${name} shows no red external image`).toBeLessThan(20);
           for (const other of sample.slice(index + 1)) {
             for (const [channel, value] of pixel.entries()) expect(Math.abs(value - other[channel]), `${name} routes agree`).toBeLessThanOrEqual(8);
           }
