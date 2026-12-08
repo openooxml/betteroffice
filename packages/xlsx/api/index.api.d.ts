@@ -2243,6 +2243,7 @@ export declare const workbookSessionInternals: WeakMap<WorkbookSession, {
     preview?(viewport: Viewport, sheet: number, ops: readonly WorkbookReplayOp[]): Promise<WorkbookFrame>;
 }>;
 export declare function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | undefined;
+export declare function hasLayoutEdit(request: XlsxEditRequest): boolean;
 export declare function validateWorkbookReplayEnvelope(value: unknown): asserts value is WorkbookReplayEnvelope;
 export declare function workbookReplayRefused(result: unknown): boolean;
 export declare function applyWorkbookReplayOp(handle: WorkbookHandle, op: WorkbookReplayOp): WorkbookReplayReply['result'];
