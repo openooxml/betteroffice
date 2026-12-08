@@ -12,7 +12,32 @@ pub struct NumberFormatLayout {
     pub general: Option<f64>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub overflow: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<NumberFit>,
 }
+
+/// Excel's fit test on screen, for a regular cell in the normal font: the text fits in
+/// `width` px when a General value's characters, each `digit` px, or another
+/// format's ASCII digits at `digit` px and its other characters as measured,
+/// take at most that.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NumberFit {
+    pub digit: f32,
+    pub width: f32,
+}
+
+impl NumberFit {
+    fn width_of(self, text: &str, general: bool, measure: &mut impl FnMut(&str) -> f32) -> f32 {
+        if general {
+            return text.chars().count() as f32 * self.digit;
+        }
+        let rest: String = text.chars().filter(|c| !c.is_ascii_digit()).collect();
+        (text.len() - rest.len()) as f32 * self.digit + measure(&rest)
+    }
+}
+
+/// Slack for float sums of digits that fill a fit's width exactly.
+const FIT_SLACK_PX: f32 = 0.01;
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -25,24 +50,39 @@ pub fn paint_number_format(
     mut measure: impl FnMut(&str) -> f32,
     mut paint: impl FnMut(&str, f32),
 ) {
+    let budget = layout
+        .fit
+        .map_or(layout.width, |fit| fit.width + FIT_SLACK_PX);
+    let general = layout.general.is_some();
     let mut cursor = 0;
     let mut fixed = 0.0;
+    let mut counted = 0.0;
     let mut has_fill = false;
+    let mut add = |segment: &str| {
+        let width = measure(segment);
+        fixed += width;
+        counted += layout
+            .fit
+            .map_or(width, |fit| fit.width_of(segment, general, &mut measure));
+    };
     for part in &layout.parts {
-        fixed += measure(&text[cursor..part.offset]);
+        add(&text[cursor..part.offset]);
         if part.kind == FormatPartKind::Padding {
-            fixed += measure(part.character.encode_utf8(&mut [0; 4]));
+            add(part.character.encode_utf8(&mut [0; 4]));
             cursor = part.offset + 1;
         } else {
             has_fill = true;
             cursor = part.offset;
         }
     }
-    fixed += measure(&text[cursor..]);
-    if layout.overflow && fixed > layout.width {
-        let fitted = layout
-            .general
-            .and_then(|value| xlsx_model::numfmt::fit_general(value, layout.width, &mut measure));
+    add(&text[cursor..]);
+    if layout.overflow && counted > budget {
+        let fitted = layout.general.and_then(|value| match layout.fit {
+            Some(fit) => xlsx_model::numfmt::fit_general(value, budget, |candidate| {
+                fit.width_of(candidate, true, &mut measure)
+            }),
+            None => xlsx_model::numfmt::fit_general(value, budget, &mut measure),
+        });
         let fitted = fitted.unwrap_or_else(|| {
             let advance = measure("#");
             let count = if advance > 0.0 && layout.width > 0.0 {
@@ -120,6 +160,7 @@ mod tests {
                 parts: formatted.layout.clone(),
                 general: None,
                 overflow: true,
+                fit: None,
             };
             let mut runs = Vec::new();
             paint_number_format(
@@ -158,6 +199,7 @@ mod tests {
                 parts: Vec::new(),
                 general,
                 overflow: true,
+                fit: None,
             };
             let mut runs = Vec::new();
             paint_number_format(

@@ -487,6 +487,10 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
                 number_format: number_format.map(|mut layout| {
                     layout.left *= factor;
                     layout.width *= factor;
+                    if let Some(fit) = &mut layout.fit {
+                        fit.digit *= factor;
+                        fit.width *= factor;
+                    }
                     layout
                 }),
                 ghost,

@@ -537,6 +537,15 @@ export interface NumberFormatLayout {
     }[];
     general?: number;
     overflow?: boolean;
+    /**
+     * Excel's fit test on screen: the text fits when its ASCII digits, each `digit`
+     * px, and its other characters as measured take at most `width` px. Absent,
+     * the measured text must fit `width` above.
+     */
+    fit?: {
+        digit: number;
+        width: number;
+    };
 }
 /** Fractions of an image discarded from each edge; absent edges are `0`. */
 export interface ImageCrop {

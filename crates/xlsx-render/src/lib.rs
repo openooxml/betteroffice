@@ -46,7 +46,7 @@ pub use display_list::{
 };
 pub use geometry::{GridGeometry, PrintMetrics, autofit_relevant};
 pub use hit::chart_at_point;
-pub use number_format::{NumberFormatLayout, paint_number_format};
+pub use number_format::{NumberFit, NumberFormatLayout, paint_number_format};
 pub use region::{viewport_for_range, viewport_for_used_range, viewport_for_used_range_within};
 pub use text_runs::{TextPiece, has_right_to_left, run_pieces, wrap_run_lines};
 
@@ -1343,6 +1343,17 @@ where
                     _ => None,
                 },
                 overflow: matches!(cell.value, CellValue::Number { .. }),
+                fit: match cell.value {
+                    CellValue::Number { .. }
+                        if print.is_none() && !bold && in_normal_font(font, styles) =>
+                    {
+                        Some(NumberFit {
+                            digit: geom.column_digit_pt() * 96.0 / 72.0,
+                            width: cell_box.w - 5.0 * 96.0 / 72.0 - left_indent - right_indent,
+                        })
+                    }
+                    _ => None,
+                },
             });
         let (rotation_deg, stacked) = if hyperlink_only {
             (None, false)
@@ -1429,6 +1440,7 @@ where
             let number_format = number_format.map(|mut layout| {
                 layout.left = 0.0;
                 layout.width = rotated_available_length(text_box.w, text_box.h, deg, size);
+                layout.fit = None;
                 layout
             });
             (
@@ -2410,6 +2422,17 @@ struct ResolvedFont {
     underline_style: Option<RunUnderline>,
     strike: bool,
     color: Option<Arc<str>>,
+}
+
+/// whether a cell draws in the normal font's face and size, the font a
+/// column's width in characters counts.
+fn in_normal_font(font: Option<&ResolvedFont>, styles: &Stylesheet) -> bool {
+    let normal = geometry::normal_font(styles);
+    let face = |name: Option<&str>| name.map(|name| name.trim().to_ascii_lowercase());
+    let family = font.and_then(|font| font.family.as_deref());
+    let size = |size_pt: Option<f64>| size_pt.unwrap_or(f64::from(FONT_SIZE_PT));
+    (family.is_none() || face(family) == face(normal.and_then(|font| font.name.as_deref())))
+        && size(font.and_then(|font| font.size_pt)) == size(normal.and_then(|font| font.size_pt))
 }
 
 #[derive(Clone)]
