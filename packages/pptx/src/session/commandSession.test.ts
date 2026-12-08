@@ -212,6 +212,37 @@ test('worker inspects source layouts once after posting the open reply without a
   } finally { inspect.mockRestore(); await rpc.dispose(); host.dispose(); }
 });
 
+test('worker fails the session on an idle source layout trap before any layout read', async () => {
+  const host = await engineHost();
+  const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(
+    host.transport, { methods: PRESENTATION_COMMAND_METHODS });
+  const trap = new Error('BetterOffice engine memory budget exceeded');
+  let inspected!: () => void;
+  const inspection = new Promise<void>((resolve) => { inspected = resolve; });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts').mockImplementation(() => { inspected(); throw trap; });
+  try {
+    const source = await deck();
+    await rpc.call.openCommandEditor(source.slice().buffer, { ...host.options, defaultFonts: false });
+    await inspection;
+    await expect(rpc.call.accessCommandEditor({ ...identity, seq: 0 }, 'snapshot', []))
+      .rejects.toMatchObject({ name: 'SessionFailure', code: 'trap', message: trap.message });
+    expect(rpc.failure).toMatchObject({ code: 'trap', message: trap.message });
+  } finally { inspect.mockRestore(); await rpc.dispose(); host.dispose(); }
+});
+
+test('worker layout reads preserve the inspection error name and code', async () => {
+  const error = Object.assign(new TypeError('Invalid layout source'), { code: 'invalid-source' });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts').mockImplementation(() => { throw error; });
+  try {
+    const host = await open();
+    try {
+      await expect(host.rpc.call.accessCommandEditor(host.fence(0), 'layouts', []))
+        .rejects.toMatchObject({ name: error.name, code: error.code, message: error.message });
+      expect((await host.read()).stories).not.toHaveLength(0);
+    } finally { await host.dispose(); }
+  } finally { inspect.mockRestore(); }
+});
+
 test('font decoder RPC works before document open and preserves payload and decode errors', async () => {
   const host = await engineHost();
   const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(host.transport,

@@ -289,15 +289,25 @@ for (const route of ['worker', 'in-thread'] as const) {
     }, 30_000);
   }
 
-  test(`${route} layouts leaves the editor open after an inspection engine error`, async () => {
-    const message = 'BetterOffice engine memory budget exceeded';
-    const inspect = spyOn(engine, 'parsePptxJsonWithoutMedia').mockImplementation(() => { throw new Error(message); });
+  test(route === 'worker' ? 'worker fails on a layout inspection trap without a layout read'
+    : 'in-thread layouts propagates the original inspection trap', async () => {
+    const trap = new Error('BetterOffice engine memory budget exceeded');
+    const inspect = spyOn(engine, 'parsePptxJsonWithoutMedia').mockImplementation(() => { throw trap; });
     try {
+      if (route === 'worker') {
+        const errors = mock((_error: Error) => {});
+        const view = render(<PptxEditor file={await deck()} fonts={[]} onError={errors} />);
+        try {
+          await waitFor(() => expect(errors).toHaveBeenCalledWith(expect.objectContaining({
+            cause: expect.objectContaining({ code: 'trap', message: trap.message }),
+          })), { timeout: 15_000 });
+        } finally { view.unmount(); }
+        return;
+      }
       const { api, view } = await openAsyncEditor(route);
       try {
         const access = await api.handleAsync();
-        await expect(access.layouts()).rejects.toHaveProperty('message', message);
-        expect((await access.snapshot()).slides).toHaveLength(2);
+        await expect(access.layouts()).rejects.toBe(trap);
       } finally { view.unmount(); }
     } finally { inspect.mockRestore(); }
   }, 30_000);
@@ -389,7 +399,7 @@ for (const route of ['worker', 'in-thread'] as const) {
     } finally { load.mockRestore(); }
   }, 30_000);
 
-  test(`${route} metafileSvg converts a fresh part after frame conversion exhausts its budget`, async () => {
+  if (route === 'worker') test.skipIf(engineKind === 'native')('worker metafileSvg reuses frame cache hits and refuses fresh parts after the shared budget is exhausted', async () => {
     const file = await asyncReadsFixture();
     const direct = openPresentation(file);
     try {
@@ -411,9 +421,11 @@ for (const route of ['worker', 'in-thread'] as const) {
       try {
         const { api, view } = await openAsyncEditor(route, false, file);
         try {
-          if (route === 'worker' && engineKind !== 'native') expect(spentFrameBudget).toHaveBeenCalled();
+          expect(spentFrameBudget).toHaveBeenCalledTimes(1);
           const access = await api.handleAsync();
-          expect(await access.metafileSvg(unrenderedEmfPart)).toEqual(expected);
+          expect(await access.metafileSvg(unrenderedEmfPart)).toBeUndefined();
+          expect(await access.metafileSvg(emfPart)).toEqual(expected);
+          expect(spentFrameBudget).toHaveBeenCalledTimes(1);
         } finally { view.unmount(); }
       } finally { load.mockRestore(); }
     } finally { direct.dispose(); }

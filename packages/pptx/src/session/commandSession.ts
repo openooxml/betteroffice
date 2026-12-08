@@ -125,7 +125,7 @@ export function createPptxWorkerSession(
     if (failure) throw failure;
   }
 
-  function perform<T>(operation: () => Promise<T>, checkEngineTrap = true): Promise<T> {
+  function perform<T>(operation: () => Promise<T>): Promise<T> {
     const entry: { promise?: Promise<unknown> } = {};
     inflight.add(entry);
     const pending = (async () => {
@@ -135,7 +135,7 @@ export function createPptxWorkerSession(
         current();
         return value;
       } catch (error) {
-        if (error instanceof SessionFailure || (checkEngineTrap && isWorkerEngineTrap(error)) ||
+        if (error instanceof SessionFailure || isWorkerEngineTrap(error) ||
           error instanceof Error && error.name === 'CommandOutcomeUnknown') fail(error);
         throw failure ?? error;
       } finally {
@@ -184,7 +184,7 @@ export function createPptxWorkerSession(
       read: (request) => perform(() => opened.read(request)),
       save: () => perform(() => opened.save()),
       renderPng: (target, options) => perform(() => opened.renderPng!(target, options)),
-      access: (method, ...args) => perform(() => opened.access!(method, ...args), method !== 'layouts'),
+      access: (method, ...args) => perform(() => opened.access!(method, ...args)),
       takeRecoveryUpdate: () => opened.takeRecoveryUpdate?.(),
       pendingIntents: () => opened.pendingIntents?.() ?? [],
       checkpoint: (options) => perform(() => opened.checkpoint!(options)),

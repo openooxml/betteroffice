@@ -42,21 +42,17 @@ export function createMetafileSvg(
   load: MetafileSvgModuleLoader = () => commandMetafileSvgModule.load(),
   now: () => number = Date.now,
 ) {
-  type Converter = InstanceType<MetafileSvgModule['MetafileConverter']>;
-  let loaded: { module: MetafileSvgModule; frameConverter: Converter; readConverter?: Converter } | undefined;
+  let converter: InstanceType<MetafileSvgModule['MetafileConverter']> | undefined;
   let loading: Promise<void> | undefined;
   let attempts = 0;
   let retryAt: number | undefined;
-  const frameCache = new Map<string, Uint8Array | undefined>();
-  const readCache = new Map<string, Uint8Array | undefined>();
+  const cache = new Map<string, Uint8Array | { error: unknown } | undefined>();
   return {
     start(): Promise<void> {
       if (loading && (retryAt === undefined || now() < retryAt)) return loading;
       const delay = RETRY_DELAYS_MS[attempts++];
       retryAt = undefined;
-      loading = Promise.resolve().then(load).then((module) => {
-        loaded = { module, frameConverter: new module.MetafileConverter() };
-      }).catch((error) => {
+      loading = Promise.resolve().then(load).then((loaded) => { converter = new loaded.MetafileConverter(); }).catch((error) => {
         if (delay !== undefined) retryAt = now() + delay;
         throw error;
       });
@@ -66,21 +62,24 @@ export function createMetafileSvg(
       if (retryAt !== undefined) return Math.max(0, retryAt - now());
       return loading ? undefined : 0;
     },
-    ready(): boolean { return loaded !== undefined; },
-    convert(assetId: string, bytes: Uint8Array, explicit = false): Uint8Array | undefined {
-      if (!loaded || bytes.byteLength > MAX_SOURCE_BYTES) return undefined;
-      const cache = explicit ? readCache : frameCache;
+    ready(): boolean { return converter !== undefined; },
+    convert(assetId: string, bytes: Uint8Array): Uint8Array | undefined {
+      if (!converter || bytes.byteLength > MAX_SOURCE_BYTES) return undefined;
       const key = contentKey(assetId, bytes);
-      if (cache.has(key)) return cache.get(key);
+      if (cache.has(key)) {
+        const cached = cache.get(key);
+        if (cached && 'error' in cached) throw cached.error;
+        return cached;
+      }
       let svg: Uint8Array | undefined;
       try {
-        const converter = explicit
-          ? (loaded.readConverter ??= new loaded.module.MetafileConverter())
-          : loaded.frameConverter;
         const output = converter.toSvg(bytes);
         if (output) svg = new Uint8Array(output);
       } catch (error) {
-        if (explicit && isEngineTrap(error)) throw error;
+        if (isEngineTrap(error)) {
+          cache.set(key, { error });
+          throw error;
+        }
       }
       cache.set(key, svg);
       return svg;

@@ -14,7 +14,7 @@ import { setFontCdnConfiguration, type FontCdnConfiguration } from '../../../../
 import { fontCdnCacheKey } from '../../../../shared/office-session/fontCdnRuntime';
 import { slicedFacesSupported } from '../../../../shared/office-session/render/pptxSlicedFonts';
 import { extendTextRange, graphemeBoundaries, textRangeAt } from '../../../../shared/textSelection';
-import { SessionFailure, type MethodHandlers, type MethodPolicies } from '../../../../shared/office-session/types';
+import { SessionFailure, type MethodHandlers, type MethodPolicies, type SessionScheduler } from '../../../../shared/office-session/types';
 import type { PptxEditRequest, PptxEditResult, PptxStoryTarget, PptxStoryText, PptxTextField } from '../edits';
 import { StaleProposalError, type ProposalDiffSlide } from '../proposals';
 import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, typingStyle } from '../textFormatting';
@@ -157,7 +157,7 @@ export function registerPresentationCommandHandlers(
   let offUpdates: (() => void) | undefined;
   const pendingUpdates: NonNullable<PresentationCommandAck['updates']> = [];
   let handle: PresentationHandle | undefined;
-  type SourceLayouts = { layouts: ReturnType<PresentationHandle['layouts']> } | { errorMessage: string };
+  type SourceLayouts = { layouts: ReturnType<PresentationHandle['layouts']> } | { error: unknown };
   let sourceLayouts: Promise<SourceLayouts> | undefined;
   let identity: PresentationCommandIdentity | undefined;
   let metadata: ReturnType<typeof presentationMetadata> | undefined;
@@ -229,10 +229,16 @@ export function registerPresentationCommandHandlers(
   const revisions = new Map<string, number>();
   const sentMedia = new Set<string>();
   const pendingMetafiles = new Set<string>();
-  const metafiles: ReturnType<typeof createMetafileSvg> = engineKind === 'native' ? {
+  const metafileConverter: ReturnType<typeof createMetafileSvg> = engineKind === 'native' ? {
     start: async () => {}, ready: () => true, retryIn: () => undefined,
     convert: (assetId: string, _bytes: Uint8Array) => presentation().metafileSvg(assetId),
   } : createMetafileSvg();
+  const metafiles = engineKind === 'native' ? metafileConverter : {
+    ...metafileConverter,
+    convert(assetId: string, bytes: Uint8Array) {
+      try { return metafileConverter.convert(assetId, bytes); } catch { return undefined; }
+    },
+  };
   let metafileLoad: Promise<void> | undefined;
   let metafileTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -279,7 +285,7 @@ export function registerPresentationCommandHandlers(
     if (!metafiles.ready()) await loadMetafiles();
     if (disposed) return undefined;
     try {
-      const svg = metafiles.convert(partPath, source, true);
+      const svg = metafileConverter.convert(partPath, source);
       if (!svg) return undefined;
       const bytes = new Uint8Array(svg);
       return transferable(bytes, [bytes.buffer]);
@@ -1881,7 +1887,7 @@ export function registerPresentationCommandHandlers(
       if (!slicedFonts) return [];
       return deferReply(slicedFonts.wholeFonts(have).then((faces) => transferable(faces, faces.map((face) => face.bytes))));
     },
-    async openCommandEditor(_, bytes, input) {
+    async openCommandEditor(this: { scheduler: SessionScheduler }, _, bytes, input) {
       if (disposed) throw new Error('Presentation command session is disposed');
       if (handle || opening) throw new Error('Presentation command session is already open');
       if (!input || typeof input.session !== 'string' || !input.session ||
@@ -1977,12 +1983,28 @@ export function registerPresentationCommandHandlers(
           recoveryEngine: engineVersion(), ...(recoveryUpdate ? { recoveryUpdate } : {}),
           ...(fonts ? { defaultFonts: fonts } : {}) },
           [...result.transfer, ...(recoveryUpdate ? [recoveryUpdate] : [])]);
+        const { scheduler } = this;
         sourceLayouts = new Promise((resolve) => {
-          setTimeout(() => {
-            if (disposed) { resolve({ errorMessage: 'Presentation command session is disposed' }); return; }
-            try { resolve({ layouts: inspectPresentationLayouts(source) }); }
-            catch (error) { resolve({ errorMessage: error instanceof Error ? error.message : String(error) }); }
-          }, 0);
+          let pendingSource: Uint8Array | undefined = source;
+          const cancel = () => {
+            pendingSource = undefined;
+            resolve({ error: new Error('Presentation command session is disposed') });
+          };
+          scheduler.schedule({
+            kind: 'source-layouts', version: scheduler.version, generation: scheduler.generation,
+            onStale: () => 'continue', cancel,
+            run() {
+              const bytes = pendingSource;
+              pendingSource = undefined;
+              if (!bytes || disposed) { cancel(); return 'done'; }
+              try { resolve({ layouts: inspectPresentationLayouts(bytes) }); }
+              catch (error) {
+                resolve({ error });
+                if (isEngineTrap(error)) throw error;
+              }
+              return 'done';
+            },
+          });
         });
         return reply;
       } catch (error) {
@@ -2090,7 +2112,7 @@ export function registerPresentationCommandHandlers(
         case 'validateEdits': return readOnly ? { ok: false as const, version,
           failure: { code: 'read-only' as const, message: 'The editor is read-only' } } : opened.validateEdits(args[0] as PptxEditRequest);
         case 'layouts': return deferReply(sourceLayouts!.then((result) => {
-          if ('errorMessage' in result) return Promise.reject(result.errorMessage);
+          if ('error' in result) throw result.error;
           return result.layouts;
         }));
         case 'metafileSvg':
