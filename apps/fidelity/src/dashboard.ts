@@ -16,8 +16,8 @@ import {
 import { renderLargeSet } from './large-set';
 import { FRAME_MS, type Latency, e2eUrl, parseLatestE2e, percentile, summarizeLatency } from './latency';
 import { sameOrigin } from './origin';
-import { parseLatest, reportUrl } from './report';
 import {
+  type DocumentRow,
   ENGINES,
   type Engine,
   FORMATS,
@@ -44,7 +44,6 @@ const NOUNS: Record<Format, [string, string]> = {
   xlsx: ['workbook', 'workbooks'],
 };
 
-/** The page compares the latest release with LibreOffice; per-commit scores stay in the README. */
 const OURS: Engine = 'published';
 const SHOWN: Engine[] = [OURS, 'libreoffice'];
 
@@ -79,7 +78,8 @@ function compareHref(id: string): string {
   return url.pathname + url.search;
 }
 
-const open = (id: string) => window.location.assign(compareHref(id));
+const documentHref = (row: DocumentRow) => row.anchor ? `/large#${row.anchor}` : compareHref(row.id);
+const openDocument = (row: DocumentRow) => window.location.assign(documentHref(row));
 
 function when(iso: string | null): string {
   if (!iso) return '';
@@ -99,7 +99,7 @@ interface EngineView {
 function views(summary: Summary, format: Format): Record<Engine, EngineView> {
   return {
     commit: { label: 'BetterOffice', sub: short(summary.commit), cls: 'c-commit' },
-    published: { label: 'BetterOffice', sub: `v${summary.versions[format]}`, cls: 'c-ours' },
+    published: { label: 'BetterOffice', sub: summary.largeSet ? summary.versions[format] : `v${summary.versions[format]}`, cls: 'c-ours' },
     libreoffice: { label: 'LibreOffice', sub: summary.libreoffice ?? '', cls: 'c-libreoffice' },
   };
 }
@@ -431,7 +431,7 @@ function scoreboard(summary: Summary): HTMLElement {
         },
         formatLabel(format),
         h('span', {}, TITLES[format]),
-        h('small', { class: 'text-[12.5px] font-normal text-dim' }, `${plural(entry.documents, NOUNS[format])} · release v${entry.version}`)
+        h('small', { class: 'text-[12.5px] font-normal text-dim' }, `${plural(entry.documents, NOUNS[format])} · ${summary.largeSet ? 'commit' : 'release'} ${engine[OURS].sub}`)
       )
     );
     for (const metric of metrics(summary, format)) {
@@ -600,7 +600,8 @@ function chart(build: (width: number) => Element, label: string): HTMLElement {
 
 function similarity(summary: Summary, entry: FormatSummary): HTMLElement {
   const engine = views(summary, entry.format);
-  const series: SwarmSeries[] = SHOWN.filter((key) => entry.fidelity[key]).map((key) => ({
+  const series: SwarmSeries[] = SHOWN.filter((key) => entry.fidelity[key] &&
+    (!summary.largeSet || entry.rows.some((row) => row.ssim[key] !== null))).map((key) => ({
     key,
     cls: engine[key].cls,
     label: engine[key].label,
@@ -616,23 +617,24 @@ function similarity(summary: Summary, entry: FormatSummary): HTMLElement {
     return tipCard(
       id,
       series.map((item) => [item.cls, `${item.label} ${item.sub}`, row.ssim[item.key as Engine] === null ? 'no score' : ssimText(row.ssim[item.key as Engine])]),
-      `${delta}click to compare pages`
+      `${delta}${summary.largeSet ? 'click to open large-set results' : 'click to compare pages'}`
     );
   };
   const mean = entry.fidelity[OURS]?.mean ?? null;
   const other = entry.fidelity.libreoffice?.mean ?? null;
-  const caption =
+  const scoreDescription =
     entry.format === 'xlsx'
-      ? 'SSIM over the recorded print ranges against Excel, one dot per workbook. Click a dot to open its pages.'
-      : `Page-penalized SSIM against ${OFFICE[entry.format]}, one dot per ${NOUNS[entry.format][0]}. Click a dot to open its pages.`;
+      ? 'SSIM over the recorded print ranges against Excel, one dot per workbook.'
+      : `Page-penalized SSIM against ${OFFICE[entry.format]}, one dot per ${NOUNS[entry.format][0]}.`;
+  const action = summary.largeSet ? 'Click a dot to open its large-set results.' : 'Click a dot to open its pages.';
   return panel(
     'Visual similarity',
-    caption,
+    `${scoreDescription} ${action}`,
     mean === null
       ? null
       : stat(
           ssimText(mean),
-          other === null ? `mean of v${entry.version}` : `${signed(change(mean, other))} vs LibreOffice`,
+          other === null ? `mean of ${engine[OURS].sub}` : `${signed(change(mean, other))} vs LibreOffice`,
           other === null || change(mean, other) >= 0 ? 'up' : 'down'
         ),
     chart(
@@ -641,7 +643,7 @@ function similarity(summary: Summary, entry: FormatSummary): HTMLElement {
           entry.rows.map((row) => ({ id: row.id, values: row.ssim })),
           series,
           width,
-          { format: ssimText, onPick: open, describe }
+          { format: ssimText, onPick: (id) => openDocument(byId.get(id)!), describe }
         ),
       `Similarity to ${OFFICE[entry.format]} per ${NOUNS[entry.format][0]}. ${series
         .map((item) => `${item.label} ${item.sub}: mean ${ssimText(entry.fidelity[item.key as Engine]?.mean)}`)
@@ -656,10 +658,12 @@ function pagination(summary: Summary, entry: FormatSummary): HTMLElement {
   const rows = [...entry.rows].sort(
     (left, right) => (left.referencePages ?? 0) - (right.referencePages ?? 0) || left.id.localeCompare(right.id)
   );
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const shown = SHOWN.filter((key) => entry.fidelity[key]?.paged &&
+    (!summary.largeSet || rows.some((row) => row.pages[key] !== null)));
   const blocks = h('div', { class: WAFFLES });
-  for (const key of SHOWN) {
-    const fidelity = entry.fidelity[key];
-    if (!fidelity?.paged) continue;
+  for (const key of shown) {
+    const fidelity = entry.fidelity[key]!;
     const cells = rows.map((row) => {
       const pages = row.pages[key];
       const offset = pages === null || row.referencePages === null ? null : pages - row.referencePages;
@@ -678,7 +682,7 @@ function pagination(summary: Summary, entry: FormatSummary): HTMLElement {
                 pages === null ? 'no score' : `${plural(pages, ['page', 'pages'])}${offset ? ` (${offset > 0 ? '+' : '−'}${Math.abs(offset)})` : ''}`,
               ],
             ],
-            'click to compare pages'
+            summary.largeSet ? 'click to open large-set results' : 'click to compare pages'
           ),
       };
     });
@@ -686,7 +690,7 @@ function pagination(summary: Summary, entry: FormatSummary): HTMLElement {
       waffleBlock(
         engine[key],
         labelled(
-          waffle(cells, columns(rows.length), open),
+          waffle(cells, columns(rows.length), (id) => openDocument(byId.get(id)!)),
           `${engine[key].label} ${engine[key].sub}: ${fidelity.exact} of ${fidelity.paged} page counts exact`
         ),
         `${fidelity.exact}/${fidelity.paged}`,
@@ -699,7 +703,7 @@ function pagination(summary: Summary, entry: FormatSummary): HTMLElement {
   return panel(
     'Page count',
     'Rendered page count against Word, one square per document, shortest first.',
-    stat(`${ours.exact}/${ours.paged}`, `exact in v${entry.version}`, ours.exact >= (entry.fidelity.libreoffice?.exact ?? 0) ? 'up' : 'down'),
+    stat(`${ours.exact}/${ours.paged}`, `exact in ${engine[OURS].sub}`, ours.exact >= (entry.fidelity.libreoffice?.exact ?? 0) ? 'up' : 'down'),
     h(
       'div',
       {},
@@ -744,21 +748,21 @@ function renderTimes(summary: Summary, entry: FormatSummary): HTMLElement | null
   const render = entry.render;
   if (!render?.common) return null;
   const engine = views(summary, entry.format);
-  const common = entry.rows.filter((row) => ENGINES.every((key) => row.renderMs[key] !== null));
+  const shown = summary.largeSet && !entry.rows.some((row) => row.renderMs.libreoffice !== null) ? [OURS] : SHOWN;
+  const compared = summary.largeSet ? shown : ENGINES;
+  const rows = entry.rows.filter((row) => compared.every((key) => (row.renderMs[key] ?? 0) > 0));
+  const series = shown.map((key) => ({
+    cls: engine[key].cls,
+    label: `${engine[key].label} ${engine[key].sub}`,
+    values: rows.map((row) => row.renderMs[key]!),
+  }));
   const ratio = speedup(render.engines[OURS].meanMs, render.engines.libreoffice.meanMs);
   const unit = entry.format === 'pptx' ? 'slide' : 'page';
   return panel(
     `${unit === 'slide' ? 'Slide' : 'Page'} render time`,
     `Native CLI, first ${unit} at 96 DPI, over the ${render.common} ${NOUNS[entry.format][1]} every engine rendered.`,
     ratio ? stat(`${(ratio >= 1 ? ratio : 1 / ratio).toFixed(1)}×`, `${ratio >= 1 ? 'faster' : 'slower'} than LibreOffice`, ratio >= 1 ? 'up' : 'down') : null,
-    lines(
-      SHOWN.map((key) => ({
-        cls: engine[key].cls,
-        label: `${engine[key].label} ${engine[key].sub}`,
-        values: common.map((row) => row.renderMs[key]!),
-      })),
-      { noun: NOUNS[entry.format][1] }
-    )
+    lines(summary.largeSet ? series.filter((line) => line.values.length) : series, { noun: NOUNS[entry.format][1] })
   );
 }
 
@@ -769,6 +773,8 @@ function formulas(summary: Summary, entry: FormatSummary): HTMLElement | null {
   const rows = entry.rows
     .filter((row) => ENGINES.every((key) => row.recalc[key] !== null))
     .sort((left, right) => right.recalc[OURS]!.total - left.recalc[OURS]!.total || left.id.localeCompare(right.id));
+  const accuracyRows = calc.accuracyRows?.slice().sort((left, right) => right.cells - left.cells);
+  const workbooks = accuracyRows?.length ?? rows.length;
   const bars = h(
     'div',
     { class: 'mb-6.5 grid gap-3' },
@@ -791,14 +797,25 @@ function formulas(summary: Summary, entry: FormatSummary): HTMLElement | null {
     })
   );
   const blocks = h('div', { class: WAFFLES });
-  for (const key of SHOWN) {
-    const cells = rows.map((row) => {
+  blocks.hidden = workbooks === 0;
+  const state = (correct: number, total: number) => {
+    const share = total ? correct / total : 0;
+    return share === 1 ? 'exact' : share >= 0.99 ? 'high' : share >= 0.9 ? 'near' : 'far';
+  };
+  for (const key of workbooks ? SHOWN : []) {
+    const cells = accuracyRows ? accuracyRows.map((row) => {
+      const correct = key === 'libreoffice' ? row.libreoffice_correct : row.betteroffice_correct;
+      return {
+        state: state(correct, row.cells),
+        describe: () => tipCard('Workbook', [
+          [engine[key].cls, `${thousands(row.cells)} cells`, `${headlineText(correct, row.cells)} matching`],
+        ]),
+      };
+    }) : rows.map((row) => {
       const result = row.recalc[key]!;
-      const share = result.total ? result.correct / result.total : 0;
-      const state = !result.ok ? 'none' : share === 1 ? 'exact' : share >= 0.99 ? 'high' : share >= 0.9 ? 'near' : 'far';
       return {
         id: row.id,
-        state,
+        state: result.ok ? state(result.correct, result.total) : 'none',
         describe: () =>
           tipCard(
             row.id,
@@ -817,37 +834,35 @@ function formulas(summary: Summary, entry: FormatSummary): HTMLElement | null {
       waffleBlock(
         engine[key],
         labelled(
-          waffle(cells, columns(rows.length, 3.2), open),
-          `${engine[key].label} ${engine[key].sub}: ${calc.engines[key].perfect} of ${rows.length} workbooks recalculate perfectly`
+          waffle(cells, columns(workbooks, 3.2), accuracyRows ? undefined : (id) => window.location.assign(compareHref(id))),
+          `${engine[key].label} ${engine[key].sub}: ${calc.engines[key].perfect} of ${workbooks} workbooks recalculate perfectly`
         ),
         String(calc.engines[key].perfect),
         'perfect',
-        `of ${plural(rows.length, NOUNS.xlsx)}`
+        `of ${plural(workbooks, NOUNS.xlsx)}`
       )
     );
   }
   const ours = calc.engines[OURS];
+  const states = stateKey([
+    ['exact', 'all match'],
+    ['high', '≥ 99%'],
+    ['near', '≥ 90%'],
+    ['far', 'below 90%'],
+    ['none', 'failed'],
+  ]);
+  states.hidden = blocks.hidden;
   return panel(
     'Formula accuracy',
-    'Result cells matching Excel after a full recalculation, one square per workbook, largest first.',
+    workbooks
+      ? 'Result cells matching Excel after a full recalculation, one square per workbook, largest first.'
+      : 'Result cells matching Excel after a full recalculation in the large set.',
     stat(
       headlineText(ours.correct, ours.total),
       `${thousands(ours.correct)} of ${thousands(ours.total)} match`,
       ours.correct >= calc.engines.libreoffice.correct ? 'up' : 'down'
     ),
-    h(
-      'div',
-      {},
-      bars,
-      blocks,
-      stateKey([
-        ['exact', 'all match'],
-        ['high', '≥ 99%'],
-        ['near', '≥ 90%'],
-        ['far', 'below 90%'],
-        ['none', 'failed'],
-      ])
-    ),
+    h('div', {}, bars, blocks, states),
     true
   );
 }
@@ -859,24 +874,29 @@ function recalcTimes(summary: Summary, entry: FormatSummary): HTMLElement | null
   const common = entry.rows.filter((row) =>
     ENGINES.every((key) => row.recalc[key]?.ok && row.recalc[key]!.correct === row.recalc[key]!.total && row.recalc[key]!.ms !== null)
   );
+  const timingRows = calc.timingRows;
   const ratio = speedup(calc.engines[OURS].meanMs, calc.engines.libreoffice.meanMs);
+  const timingNote = summary.largeSet && timingRows?.length ? ' The chart uses a separate timing run at the same commit.' : '';
   return panel(
     'Recalculation time',
-    `Native CLI, over the ${calc.common} workbooks every engine recalculates perfectly.`,
+    `Native CLI, over the ${calc.common} workbooks ${summary.largeSet ? 'timed by both engines' : 'every engine recalculates perfectly'}.${timingNote}`,
     ratio ? stat(`${(ratio >= 1 ? ratio : 1 / ratio).toFixed(1)}×`, `${ratio >= 1 ? 'faster' : 'slower'} than LibreOffice`, ratio >= 1 ? 'up' : 'down') : null,
     lines(
-      SHOWN.map((key) => ({
+      ((timingRows?.length ?? common.length) ? SHOWN : []).map((key) => ({
         cls: engine[key].cls,
         label: `${engine[key].label} ${engine[key].sub}`,
-        values: common.map((row) => row.recalc[key]!.ms!),
+        values: timingRows
+          ? timingRows.map((row) => key === 'libreoffice' ? row.libreoffice_ms : row.betteroffice_ms)
+          : common.map((row) => row.recalc[key]!.ms!),
       })),
       { noun: 'workbooks' }
     )
   );
 }
 
-function movers(entry: FormatSummary, wide: boolean): HTMLElement {
-  const version = `v${entry.version}`;
+function movers(summary: Summary, entry: FormatSummary, wide: boolean): HTMLElement {
+  const version = views(summary, entry.format)[OURS].sub;
+  const comparison = !summary.largeSet || entry.rows.some((row) => row.ssim.libreoffice !== null);
   const scored = entry.rows.filter((row) => row.ssim[OURS] !== null);
   const values = scored.flatMap((row) => [row.ssim[OURS]!, row.ssim.libreoffice ?? row.ssim[OURS]!]);
   const low = Math.min(...values);
@@ -890,8 +910,9 @@ function movers(entry: FormatSummary, wide: boolean): HTMLElement {
   const failed = entry.rows.filter((row) => row.ssim[OURS] === null);
   const item = (row: (typeof scored)[number]) => {
     const delta = row.ssim.libreoffice === null ? null : change(row.ssim[OURS]!, row.ssim.libreoffice);
-    const bell = dumbbell(row.ssim.libreoffice, row.ssim[OURS]!, low, high);
-    bell.classList.add('max-md:hidden');
+    const bell = comparison ? dumbbell(row.ssim.libreoffice, row.ssim[OURS]!, low, high) : null;
+    bell?.classList.add('max-md:hidden');
+    if (summary.largeSet) bell?.classList.add('max-w-full');
     const tone = delta === null ? 'text-dim' : delta >= 0 ? 'text-acc' : 'text-fg';
     return h(
       'li',
@@ -899,14 +920,19 @@ function movers(entry: FormatSummary, wide: boolean): HTMLElement {
       h(
         'a',
         {
-          href: compareHref(row.id),
-          class:
-            '-mx-2.5 grid grid-cols-[minmax(0,1fr)_58px_76px] items-center gap-3 px-2.5 py-2 text-[13px] hover:bg-surface md:grid-cols-[minmax(0,1fr)_84px_58px_76px]',
+          href: documentHref(row),
+          class: `-mx-2.5 grid items-center gap-3 px-2.5 py-2 text-[13px] hover:bg-surface ${summary.largeSet
+            ? comparison
+              ? 'grid-cols-[minmax(max-content,1fr)_58px_76px] md:grid-cols-[minmax(max-content,1fr)_minmax(0,84px)_58px_76px]'
+              : 'grid-cols-[minmax(max-content,1fr)_58px]'
+            : comparison
+              ? 'grid-cols-[minmax(0,1fr)_58px_76px] md:grid-cols-[minmax(0,1fr)_84px_58px_76px]'
+              : 'grid-cols-[minmax(0,1fr)_58px]'}`,
         },
-        h('span', { class: `truncate ${MONO} text-[12.5px]` }, row.id),
+        h('span', { class: `${summary.largeSet ? 'whitespace-nowrap' : 'truncate'} ${MONO} text-[12.5px]` }, row.id),
         bell,
         h('b', { class: `text-right ${MONO} text-[12.5px] font-medium` }, ssimText(row.ssim[OURS])),
-        h('span', { class: `text-right ${MONO} text-[11.5px] ${tone}` }, delta === null ? 'no LO score' : signed(delta))
+        comparison && h('span', { class: `text-right ${MONO} text-[11.5px] ${tone}` }, delta === null ? 'no LO score' : signed(delta))
       )
     );
   };
@@ -915,15 +941,15 @@ function movers(entry: FormatSummary, wide: boolean): HTMLElement {
   const note = failed.length ? `${plural(failed.length, NOUNS[entry.format])} did not score in ${version}.` : '';
   return panel(
     'Notable documents',
-    'Largest leads over LibreOffice and lowest scores. Each row opens the page viewer.',
+    `${comparison ? 'Largest leads over LibreOffice and lowest scores.' : 'Lowest scores in the large set.'} Each row opens ${summary.largeSet ? 'its results' : 'the page viewer'}.`,
     null,
     h(
       'div',
       {},
       h(
         'div',
-        { class: wide ? 'grid grid-cols-1 gap-5 md:grid-cols-2 md:gap-8' : 'grid grid-cols-1 gap-[22px]' },
-        column('Largest leads over LibreOffice', leads),
+        { class: wide && comparison ? 'grid grid-cols-1 gap-5 md:grid-cols-2 md:gap-8' : 'grid grid-cols-1 gap-[22px]' },
+        comparison && column('Largest leads over LibreOffice', leads),
         column(`Lowest in ${version}`, lowest)
       ),
       note
@@ -933,7 +959,7 @@ function movers(entry: FormatSummary, wide: boolean): HTMLElement {
             note,
             ...failed
               .slice(0, 6)
-              .flatMap((row) => [' ', h('a', { class: 'font-mono text-ink underline', href: compareHref(row.id) }, row.id)])
+              .flatMap((row) => [' ', h('a', { class: 'font-mono text-ink underline', href: documentHref(row) }, row.id)])
           )
         : null
     ),
@@ -958,7 +984,7 @@ function formatSection(summary: Summary, format: Format, n: number, total: numbe
   const recalc = recalcTimes(summary, entry);
   if (recalc) panels.append(recalc);
   const halves = [...panels.children].filter((node) => !node.classList.contains('col-span-full')).length;
-  panels.append(movers(entry, halves % 2 === 0));
+  panels.append(movers(summary, entry, halves % 2 === 0));
   return h(
     'section',
     { class: SECTION, id: format },
@@ -1180,6 +1206,13 @@ function methodSection(
     ? [...new Set(FORMATS.flatMap((format) => summary.formats[format].reference?.versions ?? []))].sort(compareVersions)
     : [];
   const office = versions.length ? ` ${versions[0]}${versions.length > 1 ? `–${versions.at(-1)}` : ''}` : '';
+  const publicReport = !!reportHref && !summary?.largeSet;
+  const corpus = publicReport ? 'The corpus and its references are public.' : 'The large set is shown by document number.';
+  const matchRule = publicReport
+    ? 'Numbers match within 1e-9, or 1e-12 relative; text, booleans and errors must match exactly.'
+    : summary?.largeSet?.recalcMatchRule;
+  const formulas = ['Caches are cleared and each workbook is recalculated from scratch.', matchRule, 'Missing results count as wrong.']
+    .filter(Boolean).join(' ');
   const card = (title: string, body: string) =>
     h(
       'article',
@@ -1193,7 +1226,7 @@ function methodSection(
     ['Benchmarks workflow', `${REPO}/actions/workflows/visual-fidelity.yml`],
     ['End-to-end suite', `${REPO}/blob/main/e2e/README.md`],
   ];
-  if (reportHref) links.push(['Raw report.json', reportHref]);
+  if (reportHref) links.push([publicReport ? 'Raw report.json' : 'Raw large-summary.json', reportHref]);
   if (latency) links.push(['Raw e2e results', e2eUrl(latency.commit, FORMATS.find((format) => latency.formats[format])!)]);
   return h(
     'section',
@@ -1202,10 +1235,10 @@ function methodSection(
     h(
       'div',
       { class: 'grid grid-cols-1 gap-7 pt-2 md:grid-cols-3 lg:grid-cols-5' },
-      card('Ground truth', `Microsoft Word, PowerPoint and Excel${office} on macOS exported every reference page to PDF, rasterized at 150 DPI. The corpus and its references are public.`),
+      card('Ground truth', `Microsoft Word, PowerPoint and Excel${office} on macOS exported every reference page to PDF, rasterized at 150 DPI. ${corpus}`),
       card('Visual similarity', 'Mean page-penalized grayscale SSIM at 150 DPI, without resampling or alignment, of the BetterOffice browser renderer. Missing or extra pages lower the score. Failed renders get no score, so read coverage next to the mean.'),
       card('Speed', `Native command-line builds time the whole job in five fresh processes after a warmup: start, import, fonts, layout, rasterize and write. They measure the Rust rasterizer at 96 DPI, not the browser renderer scored for similarity. LibreOffice ${lo} runs its prebuilt CLI with an isolated profile. Means cover the documents every engine handled.`),
-      card('Formulas', 'Caches are cleared and each workbook is recalculated from scratch. Numbers match within 1e-9, or 1e-12 relative; text, booleans and errors must match exactly. Missing results count as wrong.'),
+      card('Formulas', formulas),
       card('Latency', `The end-to-end suite times every SDK call from invocation to result ${published ? 'on a GitHub-hosted runner' : 'on the machine that recorded it'}. Repeated calls see different document state, so these are observations, not benchmark trials.`)
     ),
     h(
@@ -1222,12 +1255,14 @@ async function json(url: string): Promise<unknown> {
   return response.json();
 }
 
-async function benchmarks(): Promise<{ summary: Summary; publishedAt: string | null; href: string }> {
+async function benchmarks(): Promise<{ summary: Summary; href: string }> {
   const override = local('report');
-  if (override) return { summary: summarize(await json(override)), publishedAt: null, href: override };
-  const manifest = parseLatest(await json('/renders/latest.json'));
-  const href = reportUrl(manifest.sha);
-  return { summary: summarize(await json(href)), publishedAt: manifest.publishedAt, href };
+  if (override) return { summary: summarize(await json(override)), href: override };
+  const href = '/large-summary.json';
+  const summary = await json(href) as Summary;
+  if (!summary?.largeSet || !FORMATS.every((format) => Array.isArray(summary.formats?.[format]?.rows)))
+    throw new Error('Malformed benchmark report');
+  return { summary, href };
 }
 
 async function endToEnd(): Promise<Latency | null> {
@@ -1243,7 +1278,7 @@ async function endToEnd(): Promise<Latency | null> {
 }
 
 const day = (iso: string) =>
-  new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 
 function fail(message: string): void {
   const notice = empty(
@@ -1267,9 +1302,12 @@ async function boot(): Promise<void> {
   const present = loaded ? FORMATS.filter((format) => loaded.summary.formats[format].documents > 0) : [];
   const sectionTotal = loaded ? present.length + 3 : 2;
   if (loaded) {
-    const { summary, publishedAt, href } = loaded;
+    const { summary } = loaded;
     const total = present.reduce((sum, format) => sum + summary.formats[format].documents, 0);
-    const releases = present.map((format) => `${format.toUpperCase()} ${summary.versions[format]}`).join(' · ');
+    const releases = summary.largeSet ? short(summary.commit) :
+      present.map((format) => `${format.toUpperCase()} ${summary.versions[format]}`).join(' · ');
+    if (!summary.largeSet)
+      find('hero').querySelector('p')!.textContent = 'Public set: per-document results and renders';
     const span = (versions: string[]) =>
       versions.length > 1 ? `${versions[0]}–${versions.at(-1)}` : (versions[0] ?? '');
     const references = present.map((format) => summary.formats[format].reference).filter((entry) => entry !== null);
@@ -1287,10 +1325,10 @@ async function boot(): Promise<void> {
     );
     const facts: [string, Node | string][] = [
       ['Documents', thousands(total)],
-      ['Release', h('a', { class: LINK, href: 'https://www.npmjs.com/org/betteroffice' }, releases)],
+      [summary.largeSet ? 'Commit' : 'Release', h('a', { class: LINK, href: summary.largeSet ? `${REPO}/commit/${summary.commit}` : 'https://www.npmjs.com/org/betteroffice' }, releases)],
       ...(references.length ? ([['Reference', office]] as [string, Node][]) : []),
       ...(summary.libreoffice ? ([['Baseline', `LibreOffice ${summary.libreoffice}`]] as [string, string][]) : []),
-      ['Updated', local('report') ? 'Loaded report' : publishedAt ? day(publishedAt) : '—'],
+      ['Updated', summary.largeSet ? day(summary.largeSet.runDate) : 'Loaded report'],
       ['Method', h('a', { class: LINK, href: METHOD }, 'How it’s measured')],
     ];
     find('facts').replaceChildren(
@@ -1310,7 +1348,7 @@ async function boot(): Promise<void> {
         sectionTotal,
         'Scoreboard',
         'Scoreboard',
-        'The latest release against LibreOffice. Scores and shares fill from 0 to 1, times and page errors to the larger value. The dot marks the better result.'
+        `${summary.largeSet ? 'The measured commit' : 'The latest release'} against LibreOffice. Scores and shares fill from 0 to 1, times and page errors to the larger value. The dot marks the better result.`
       ),
       scoreboard(summary)
     );
