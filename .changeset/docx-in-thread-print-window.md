@@ -2,4 +2,4 @@
 "@betteroffice/docx-react": patch
 ---
 
-A blocked print window now reports a recoverable error in the in-thread editor, matching the worker route. The host page is no longer printed when the popup is blocked.
+Worker route: `scrollToParagraph` honours the highlight flash options; save and open return the documented command statuses, and find/replace pre-fill plain selected text. In-thread route: a blocked print window reports a recoverable error instead of printing the host page.
