@@ -13,22 +13,37 @@ shift 3
 
 visible_seconds=${DISPATCH_VISIBLE_SECONDS:-120}
 visible_interval=${DISPATCH_VISIBLE_INTERVAL_SECONDS:-3}
-http_not_found='HTTP 404([^[:alnum:]]|$)'
+http_not_found='^gh: .* \(HTTP 404\)$'
+http_server_error='^gh: .* \(HTTP 5[0-9][0-9]\)$'
+
+watch_dir=$(mktemp -d)
+trap 'rm -rf "$watch_dir"' EXIT
 
 pause_for_visibility() {
   local remaining=$(($1 - SECONDS))
   if [ "$remaining" -le 0 ]; then return 1; fi
-  sleep "$((remaining < visible_interval ? remaining : visible_interval))"
+  sleep "$((remaining < visible_interval ? remaining : visible_interval))" &
+  wait "$!"
 }
 
 wait_for_run() {
-  local run=$1 label=$2 deadline=$((SECONDS + visible_seconds)) remaining response
+  local run=$1 label=$2 deadline=$((SECONDS + visible_seconds)) output remaining response error
+  if ! [[ "$run" =~ ^[0-9]+$ ]]; then
+    echo "::error::Could not read $label (run $run): Expected a numeric run ID."
+    return 1
+  fi
+  output="$watch_dir/visibility-$run"
   while (( (remaining = deadline - SECONDS) > 0 )); do
-    if response=$(timeout "${remaining}s" gh api "repos/$GH_REPO/actions/runs/$run" --jq '.id // empty' 2>&1); then
-      if [ -n "$response" ]; then return 0; fi
-    elif [[ ! "$response" =~ $http_not_found ]]; then
-      echo "::error::Could not read $label (run $run): ${response:-gh api failed without an error message.}"
-      return 1
+    timeout -k 5s "${remaining}s" gh api "repos/$GH_REPO/actions/runs/$run" --jq '.id // empty' > "$output" 2> "$output.err" &
+    if wait "$!"; then
+      response=$(<"$output")
+      if [ "$response" = "$run" ]; then return 0; fi
+    else
+      error=$(<"$output.err")
+      if ! [[ "${error##*$'\n'}" =~ $http_not_found ]]; then
+        echo "::error::Could not read $label (run $run): ${error:-gh api failed without an error message.}"
+        return 1
+      fi
     fi
     pause_for_visibility "$deadline" || break
   done
@@ -88,10 +103,6 @@ if [ -n "${CANARY_VERSIONS:-}" ]; then
     for entry in "$@"; do
       run=${entry%%:*}
       label=${entry#*:}
-      if [ -n "${watch_dir:-}" ] && [ -f "$watch_dir/invisible-$run" ]; then continue; fi
-      if [ -z "${watch_dir:-}" ] || [ ! -f "$watch_dir/visible-$run" ]; then
-        wait_for_run "$run" "$label" || continue
-      fi
       conclusion=$(timeout -k 5s 10s gh run view "$run" --json status,conclusion \
         --jq 'if .status == "completed" then .conclusion else "" end') || conclusion=
       if [ -n "$conclusion" ]; then
@@ -114,13 +125,13 @@ if [ -n "${CANARY_VERSIONS:-}" ]; then
   }
 
   recover_canaries() {
-    local known_runs=' ' entry found run label recovered response remaining deadline=$((SECONDS + visible_seconds))
+    local known_runs=' ' entry found run label recovered response result error remaining deadline=$((SECONDS + visible_seconds))
     for entry in "$@"; do
       known_runs+="${entry%%:*} "
     done
     while (( (remaining = deadline - SECONDS) > 0 )); do
-      if response=$(timeout "$((remaining < 15 ? remaining : 15))s" gh api --paginate \
-        "repos/$GH_REPO/actions/workflows/$workflow/runs?event=workflow_dispatch&branch=main&per_page=100" 2>&1); then
+      if response=$(timeout -k 5s "$((remaining < 15 ? remaining : 15))s" gh api --paginate \
+        "repos/$GH_REPO/actions/workflows/$workflow/runs?event=workflow_dispatch&branch=main&per_page=100" 2> "$watch_dir/recovery.err"); then
         found=$(jq -r --arg parent "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" --arg sha "$SHA" '
           .workflow_runs[]
           | select(.actor.login == "github-actions[bot]")
@@ -137,9 +148,13 @@ if [ -n "${CANARY_VERSIONS:-}" ]; then
           if [ "$label" = "$unconfirmed_label" ]; then recovered=true; fi
         done <<< "$found"
         if [ "$recovered" = true ]; then return; fi
-      elif [[ ! "$response" =~ $http_not_found ]]; then
-        echo "::warning::Could not recover a workflow run for $unconfirmed_label: ${response:-gh api failed without an error message.}"
-        return
+      else
+        result=$?
+        error=$(<"$watch_dir/recovery.err")
+        if [ "$result" -ne 124 ] && ! [[ "${error##*$'\n'}" =~ $http_server_error ]]; then
+          echo "::warning::Could not recover a workflow run for $unconfirmed_label: ${error:-gh api failed without an error message.}"
+          return
+        fi
       fi
       pause_for_visibility "$deadline" || break
     done
@@ -170,10 +185,12 @@ if [ -n "${CANARY_VERSIONS:-}" ]; then
     for watcher in ${watchers[@]+"${watchers[@]}"}; do
       kill "$watcher" 2>/dev/null || true
     done
+    for watcher in ${watchers[@]+"${watchers[@]}"}; do
+      wait "$watcher" || true
+    done
     watchers=()
   }
 
-  watch_dir=$(mktemp -d) || abort_canaries
   watchers=()
   trap 'stop_canary_watches; rm -rf "$watch_dir"' EXIT
   mkfifo "$watch_dir/results" || abort_canaries
@@ -187,12 +204,10 @@ if [ -n "${CANARY_VERSIONS:-}" ]; then
       previous_pid=${!:-}
       trap 'if [ "${!:-}" != "$previous_pid" ]; then kill "$!" 2>/dev/null || true; fi; exit 0' TERM
       if wait_for_run "$run" "$label" 3>&- 4>&-; then
-        : > "$watch_dir/visible-$run"
         timeout -k 5s "${minutes}m" gh run watch "$run" --exit-status >&2 3>&- 4>&- &
         result=0
         wait "$!" || result=$?
       else
-        : > "$watch_dir/invisible-$run"
         result=unavailable
       fi
       printf '%s:%s:%s\n' "$run" "$result" "$label" >&4
@@ -233,7 +248,7 @@ for entry in "${runs[@]}"; do
   label=${entry#*:}
   (
     wait_for_run "$run" "$label" || exit 1
-    timeout "${minutes}m" gh run watch "$run" --exit-status || {
+    timeout -k 5s "${minutes}m" gh run watch "$run" --exit-status || {
       if [ "$?" -eq 124 ]; then
         gh run cancel "$run" || true
       fi

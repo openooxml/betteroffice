@@ -74,7 +74,7 @@ function dispatch({ failDispatchAt = 0, failing = 0, timedOut = 0, failCheckAt =
       ].join('\n'),
       { mode: 0o755 }
     );
-    writeFileSync(join(directory, 'timeout'), '#!/bin/sh\nshift\nexec "$@"\n', { mode: 0o755 });
+    writeFileSync(join(directory, 'timeout'), '#!/bin/sh\n[ "$1:$2" = -k:5s ] || exit 2\nshift 3\nexec "$@"\n', { mode: 0o755 });
     const check = join(directory, 'check-publisher-files.sh');
     writeFileSync(check, [
       `echo check-publisher-files >> "${log}"`,
