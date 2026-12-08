@@ -714,7 +714,7 @@ describe('worker editor font props', () => {
     const heavy = { ...normal, weight: 700, file: 'Carlito-Bold.ttf.zst' } as const;
     const japanese = { ...normal, family: 'Noto Sans JP', file: 'NotoSansJP-Regular.otf.zst', script: 'cjk-jp' } as const;
     const load = mock(async () => bytes.slice().buffer);
-    const resolve = mock((family: string) => family === 'Calibri' || family === 'MS Gothic' ? load : undefined);
+    const resolve = mock((family: string, _bold?: boolean, _italic?: boolean) => family === 'Calibri' || family === 'MS Gothic' ? load : undefined);
     const create = mock((_options?: unknown): FontProvider => ({
       resolve, resolveFamily: () => undefined, resolveScriptFallback: () => undefined, resolveLastResort: () => load,
     }));
@@ -1095,7 +1095,7 @@ describe('worker editor font props', () => {
       const decodeFontFace = spyOn(host.session.call, 'decodeFontFace').mockResolvedValue({
         font: bytes.slice().buffer, payload: bytes.slice().buffer,
       });
-      browser.fetch.mockImplementation(async () => new Response(bytes));
+      browser.fetch.mockImplementation((async () => new Response(bytes)) as unknown as typeof fetch);
       source.resolve.mockReturnValue(mock(async () => {
         const response = await fetch('./Carlito-Regular.ttf.zst');
         const { font } = await host.session.call.decodeFontFace(await response.arrayBuffer(), { codec: 'zstd' });
