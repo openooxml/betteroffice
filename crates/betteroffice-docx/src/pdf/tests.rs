@@ -434,10 +434,12 @@ fn ellipse_placeholder_stroke_is_inset_and_clipped() {
     );
     oval["w"] = json!(1);
     let output = paint_display(&display_page(vec![oval]), &mut resources).unwrap();
-    let [Op::FillPath {
-        paint: ooxml_pdf::Paint::Solid(color),
-        ..
-    }] = &output.ops[2..3]
+    let [
+        Op::FillPath {
+            paint: ooxml_pdf::Paint::Solid(color),
+            ..
+        },
+    ] = &output.ops[2..3]
     else {
         panic!("expected a solid oval placeholder");
     };

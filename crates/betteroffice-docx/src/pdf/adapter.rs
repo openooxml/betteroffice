@@ -200,12 +200,7 @@ impl<'a, 'r> Painter<'a, 'r> {
                 } else {
                     next_start
                 };
-                (
-                    start,
-                    attrs.doc_start.is_some(),
-                    attrs.logical_order,
-                    index,
-                )
+                (start, attrs.doc_start.is_some(), attrs.logical_order, index)
             })
             .collect();
         order.sort_unstable();
