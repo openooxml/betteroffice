@@ -215,9 +215,15 @@ pub enum EditOperation {
         height: Option<f64>,
     },
     #[serde(rename = "setColumnsHidden")]
-    SetColumnsHidden { target: RangeTarget, hidden: bool },
+    SetColumnsHidden {
+        target: RangeTarget,
+        hidden: bool,
+    },
     #[serde(rename = "setRowsHidden")]
-    SetRowsHidden { target: RangeTarget, hidden: bool },
+    SetRowsHidden {
+        target: RangeTarget,
+        hidden: bool,
+    },
     /// The range only identifies the sheet.
     #[serde(rename = "setFreezePanes")]
     SetFreezePanes {
@@ -232,9 +238,14 @@ pub enum EditOperation {
         across: bool,
     },
     #[serde(rename = "unmergeCells")]
-    UnmergeCells { target: RangeTarget },
+    UnmergeCells {
+        target: RangeTarget,
+    },
     #[serde(rename = "setAutoFilter")]
-    SetAutoFilter { target: RangeTarget, enabled: bool },
+    SetAutoFilter {
+        target: RangeTarget,
+        enabled: bool,
+    },
     /// Literal replacement in each cell's entered text inside `target`, case-insensitive
     /// unless `match_case`; the result is entered as if typed, as `setCellInputs` does.
     ///
@@ -800,7 +811,10 @@ fn validate_structure_sheet_name(name: &str) -> Result<()> {
                 | '\u{feff}'
         )
     };
-    if utf16_units(name) > 31 || name.eq_ignore_ascii_case("History") || name.chars().all(whitespace) {
+    if utf16_units(name) > 31
+        || name.eq_ignore_ascii_case("History")
+        || name.chars().all(whitespace)
+    {
         return Err(Error::InvalidOperation(format!(
             "invalid sheet name: {name:?}"
         )));
@@ -1720,8 +1734,8 @@ impl Workbook {
         allow_protected: bool,
     ) -> std::result::Result<(RangeTarget, Op), EditFailure> {
         use EditOperation::{
-            AddSheet, DeleteColumns, DeleteRows, InsertColumns, InsertRows, MoveSheet,
-            RemoveSheet, RenameSheet,
+            AddSheet, DeleteColumns, DeleteRows, InsertColumns, InsertRows, MoveSheet, RemoveSheet,
+            RenameSheet,
         };
 
         let keys = self.sheet_keys();
@@ -1739,13 +1753,23 @@ impl Workbook {
                 (count + 1..)
                     .map(|number| format!("Sheet{number}"))
                     .find(|name| {
-                        !self.model.sheets.iter().any(|sheet| sheet.name.eq_ignore_ascii_case(name))
+                        !self
+                            .model
+                            .sheets
+                            .iter()
+                            .any(|sheet| sheet.name.eq_ignore_ascii_case(name))
                     })
                     .expect("there is an unused default sheet name")
             });
             validate_structure_sheet_name(&name)
                 .map_err(|error| invalid(error.to_string(), target))?;
-            return Ok((target.clone(), Op::AddSheet { index: index as usize, name }));
+            return Ok((
+                target.clone(),
+                Op::AddSheet {
+                    index: index as usize,
+                    name,
+                },
+            ));
         }
         let resolved = self.resolve_target(&keys, target)?;
         let Resolved { sheet, range } = resolved;
@@ -1836,12 +1860,12 @@ impl Workbook {
         allow_protected: bool,
     ) -> Result<Option<PreparedOps>> {
         let active = match op {
-            Op::RemoveSheet { index } if index == self.active_sheet().0 as usize => {
-                self.visible_sheet_neighbor(index).map(|next| ActiveSheetHistory {
+            Op::RemoveSheet { index } if index == self.active_sheet().0 as usize => self
+                .visible_sheet_neighbor(index)
+                .map(|next| ActiveSheetHistory {
                     before: SheetId(index as u32),
                     after: SheetId((next - usize::from(next > index)) as u32),
-                })
-            }
+                }),
             _ => None,
         };
         let mut ops = vec![op];
@@ -1852,7 +1876,8 @@ impl Workbook {
                 HiddenSizes::take(sheet);
             }
         }
-        let staged = self.stage_ops(&mut ops, FormulaEntry::Introduced, preview, allow_protected)?;
+        let staged =
+            self.stage_ops(&mut ops, FormulaEntry::Introduced, preview, allow_protected)?;
         if !staged.auxiliary_changed && self.model == staged.apply.model {
             if staged.axes != self.preserved.axes || staged.origins != self.preserved.origins {
                 self.validate_alternate_projection(&self.model, &staged.origins, &staged.axes)?;
@@ -1889,18 +1914,24 @@ impl Workbook {
         let version = self.version();
         let refuse = |problem| Ok(Err(refusal(version.clone(), problem)));
         if request.steps.len() != 1 {
-            return refuse(failure(
-                EditFailureCode::InvalidStep,
-                "a structure edit must be the only step in its request".to_owned(),
-                None,
-            ).at(index as u32));
+            return refuse(
+                failure(
+                    EditFailureCode::InvalidStep,
+                    "a structure edit must be the only step in its request".to_owned(),
+                    None,
+                )
+                .at(index as u32),
+            );
         }
         if request.history == EditHistory::None {
-            return refuse(failure(
-                EditFailureCode::InvalidStep,
-                "structure edits must be recorded in history".to_owned(),
-                None,
-            ).at(0));
+            return refuse(
+                failure(
+                    EditFailureCode::InvalidStep,
+                    "structure edits must be recorded in history".to_owned(),
+                    None,
+                )
+                .at(0),
+            );
         }
         if request.expect_version != version {
             return refuse(failure(
@@ -1918,11 +1949,14 @@ impl Workbook {
         }
         let step = &request.steps[index];
         if step.expect.is_some() {
-            return refuse(failure(
-                EditFailureCode::InvalidStep,
-                "structure edits take no expect guards".to_owned(),
-                None,
-            ).at(0));
+            return refuse(
+                failure(
+                    EditFailureCode::InvalidStep,
+                    "structure edits take no expect guards".to_owned(),
+                    None,
+                )
+                .at(0),
+            );
         }
         let (target, op) = match self.structure_op(&step.operation, allow_protected) {
             Ok(resolved) => resolved,
@@ -2307,18 +2341,24 @@ impl Workbook {
         request: &EditRequest,
         allow_protected: bool,
     ) -> Result<ValidationOutcome> {
-        if let Some(index) = request.steps.iter().position(|step| step.operation.is_structure()) {
-            return Ok(self.plan_structure(request, index, allow_protected)?.map(|plan| EditValidation {
-                base_version: self.version(),
-                would_apply: plan.prepared.is_some(),
-                previews: vec![EditPreview {
-                    step_index: 0,
-                    target: plan.target,
-                    would_change: plan.prepared.is_some(),
-                    changed_cell_count: 0,
-                    replace: None,
-                }],
-            }));
+        if let Some(index) = request
+            .steps
+            .iter()
+            .position(|step| step.operation.is_structure())
+        {
+            return Ok(self
+                .plan_structure(request, index, allow_protected)?
+                .map(|plan| EditValidation {
+                    base_version: self.version(),
+                    would_apply: plan.prepared.is_some(),
+                    previews: vec![EditPreview {
+                        step_index: 0,
+                        target: plan.target,
+                        would_change: plan.prepared.is_some(),
+                        changed_cell_count: 0,
+                        replace: None,
+                    }],
+                }));
         }
         let mut plan = match self.plan(request, allow_protected)? {
             Ok(plan) => plan,
@@ -2372,7 +2412,11 @@ impl Workbook {
         request: &EditRequest,
         allow_protected: bool,
     ) -> Result<EditOutcome> {
-        if let Some(index) = request.steps.iter().position(|step| step.operation.is_structure()) {
+        if let Some(index) = request
+            .steps
+            .iter()
+            .position(|step| step.operation.is_structure())
+        {
             return self.apply_structure(request, index, allow_protected);
         }
         let plan = match self.plan(request, allow_protected)? {
