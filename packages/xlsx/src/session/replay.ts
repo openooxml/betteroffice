@@ -221,8 +221,7 @@ function editRequest(value: unknown): boolean {
       Object.keys(field).every((key) => key === 'nowSerial') &&
       optionalFields(field, { nowSerial: finite }),
   }) && Array.from(value.steps).every((step) => {
-    if (!record(step)) return false;
-    if (isStructureEditOp(step.op) && !optionalFields(step, { expect: editGuard })) return false;
+    if (!record(step) || !optionalFields(step, { expect: editGuard })) return false;
     switch (step.op) {
       case 'insertRows':
       case 'insertColumns': return target(step.target) && typeof step.position === 'string';
@@ -233,8 +232,16 @@ function editRequest(value: unknown): boolean {
       case 'removeSheet': return typeof step.sheetId === 'string';
       case 'moveSheet': return typeof step.sheetId === 'string' && integer(step.index);
       case 'renameSheet': return typeof step.sheetId === 'string' && typeof step.name === 'string';
+      case 'removeConditionalFormat':
+        return typeof step.sheetId === 'string' && typeof step.ruleId === 'string';
+      case 'setDefinedName':
+      case 'deleteDefinedName':
+        return typeof step.name === 'string' &&
+          (step.scope === undefined || step.scope === null || typeof step.scope === 'string') &&
+          (step.op === 'deleteDefinedName' || typeof step.refersTo === 'string' &&
+            (step.hidden === undefined || step.hidden === null || typeof step.hidden === 'boolean'));
     }
-    if (!target(step.target) || !optionalFields(step, { expect: editGuard })) return false;
+    if (!target(step.target)) return false;
     switch (step.op) {
       case 'setCellInputs': return matrix(step.inputs);
       case 'setCellValues': return Array.isArray(step.values) && Array.from(step.values).every(
@@ -251,6 +258,17 @@ function editRequest(value: unknown): boolean {
       case 'mergeCells': return step.across === undefined || typeof step.across === 'boolean';
       case 'unmergeCells': return true;
       case 'setAutoFilter': return typeof step.enabled === 'boolean';
+      case 'addConditionalFormat': {
+        const { rule } = step;
+        return record(rule) && typeof rule.type === 'string' && strings(rule.formulas) &&
+          optionalFields(rule, { operator: (field) => field === null || typeof field === 'string' }) &&
+          record(rule.format) && optionalFields(rule.format, {
+            fontColor: (field) => field === null || typeof field === 'string',
+            fill: (field) => field === null || typeof field === 'string',
+            bold: (field) => field === null || typeof field === 'boolean',
+            italic: (field) => field === null || typeof field === 'boolean',
+          });
+      }
       case 'replaceText': return typeof step.query === 'string' && step.query.length > 0 &&
         typeof step.replacement === 'string' &&
         optionalFields(step, {

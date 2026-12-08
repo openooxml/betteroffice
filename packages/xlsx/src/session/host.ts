@@ -23,7 +23,7 @@ import { localNowSerial } from './calculationClock';
 import { settledDisplayListJson } from './settledFrame';
 import { createWorkbookCommandState, projectEditState, translateStructureEditResult, translateWorkbookSheetIds, withStructureEditTargets, type WorkbookCommandState } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
-import { isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
+import { hasConditionalFormatOrNameEdit, isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
 import {
   WORKBOOK_SESSION_POLICIES,
   type WorkbookPngOptions,
@@ -534,13 +534,21 @@ export function createWorkbookSessionHost(
     findText: (_, request) => orderedRequest(request, (resolved) => workbook().findText(resolved)),
     validateEdits(_, request) {
       const opened = workbook();
-      if (request.expectVersion !== opened.version()) return opened.validateEdits(request);
-      if (commands && findStructureEdit(request)) {
-        return withStructureEditTargets(request, commands.sheetIds, opened.sheetInfo().sheetIds,
+      const currentVersion = opened.version();
+      const commandState = commands;
+      const formatOrNameEdit = hasConditionalFormatOrNameEdit(request.steps);
+      if (commandState?.readOnly && formatOrNameEdit) {
+        return { ok: false, version: currentVersion,
+          failure: { code: 'read-only', message: 'The editor is read-only' } };
+      }
+      if (request.expectVersion !== currentVersion) return opened.validateEdits(request);
+      if (commandState && findStructureEdit(request)) {
+        return withStructureEditTargets(request, commandState.sheetIds, opened.sheetInfo().sheetIds,
           (resolved) => opened.validateEdits(resolved));
       }
-      if (commands && (commands.throughSeq || commands.sheetRevision) && hasLayoutEdit(request)) {
-        return translateWorkbookSheetIds(request, commands.sheetIds, opened.sheetInfo().sheetIds,
+      if (commandState && (formatOrNameEdit ||
+        (commandState.throughSeq || commandState.sheetRevision) && hasLayoutEdit(request))) {
+        return translateWorkbookSheetIds(request, commandState.sheetIds, opened.sheetInfo().sheetIds,
           (resolved) => opened.validateEdits(resolved));
       }
       return orderedRequest(request, (resolved) => opened.validateEdits(resolved));
@@ -549,14 +557,17 @@ export function createWorkbookSessionHost(
       if (commands?.throughSeq) throw new Error('Workbook command sessions require command batches');
       commandHost?.validateDirectEdits();
       const opened = workbook();
+      const currentVersion = opened.version();
+      const formatOrNameEdit = hasConditionalFormatOrNameEdit(request.steps);
       const step = findStructureEdit(request);
       const structure = step && commands ? { step, beforeSheetIds: [...commands.sheetIds],
         beforeEngineIds: opened.sheetInfo().sheetIds } : undefined;
-      const currentCatalog = (structure || commands?.sheetRevision) && request.expectVersion === opened.version();
+      const currentCatalog = commands && (structure || commands.sheetRevision || formatOrNameEdit) &&
+        request.expectVersion === currentVersion;
       const result = !currentCatalog ? opened.applyEdits(request)
         : structure ? withStructureEditTargets(request, structure.beforeSheetIds, structure.beforeEngineIds,
           (resolved) => opened.applyEdits(resolved))
-        : commands && hasLayoutEdit(request)
+        : commands && (formatOrNameEdit || hasLayoutEdit(request))
           ? translateWorkbookSheetIds(request, commands.sheetIds, opened.sheetInfo().sheetIds,
             (resolved) => opened.applyEdits(resolved))
           : orderedRequest(request, (resolved) => opened.applyEdits(resolved));

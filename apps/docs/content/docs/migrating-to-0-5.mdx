@@ -117,6 +117,10 @@ replacement, so destructuring (`const { saveAsync } = api`) throws too.
 | `handle` | `commands` |
 | `cell`, `cellAsync`, `rangeCells`, `rangeCellsAsync`, `readCellsSync` | `readCells(request)` |
 | `editCell`, `editCellAsync` | `applyEdits(request)` |
+| `handle.applyOps` with `addConditionalFormat` | Use an `addConditionalFormat` step in `applyEdits` and read `ruleId` from its receipt. |
+| `handle.applyOps` with `removeConditionalFormat` | Use a `removeConditionalFormat` step with `sheetId` and `ruleId`. |
+| `handle.applyOps` with `setDefinedName` | Use `setDefinedName` as the sole step. Pass a catalog sheet ID for a sheet scope. |
+| `handle.applyOps` with `deleteDefinedName` | Use `deleteDefinedName` as the sole step. Pass a catalog sheet ID for a sheet scope. |
 | `selectCells`, `selectCellsAsync`, `clearSelection` | plugin `navigation.selectCells` |
 | `getPositionAtPoint` | plugin `geometry.getPositionAtPoint` |
 

@@ -505,7 +505,16 @@ impl Workbook {
             SheetLock::NotWorksheet => return self.sheet_write_refusal(target.sheet),
             // A replace checks the cells it rewrites.
             _ if matches!(operation, EditOperation::ReplaceText { .. }) => return None,
-            SheetLock::Protected { .. } if allow_protected => return None,
+            SheetLock::Protected { .. }
+                if allow_protected
+                    && !matches!(
+                        operation,
+                        EditOperation::AddConditionalFormat { .. }
+                            | EditOperation::RemoveConditionalFormat { .. }
+                    ) =>
+            {
+                return None;
+            }
             SheetLock::Protected { format_cells } => format_cells,
         };
         match operation {
@@ -534,7 +543,11 @@ impl Workbook {
             EditOperation::SetAutoFilter { .. } => {
                 self.layout_protection_refusal(target.sheet, "autoFilter")
             }
-            EditOperation::SetFreezePanes { .. } => None,
+            EditOperation::SetFreezePanes { .. }
+            | EditOperation::SetDefinedName { .. }
+            | EditOperation::DeleteDefinedName { .. } => None,
+            EditOperation::AddConditionalFormat { .. }
+            | EditOperation::RemoveConditionalFormat { .. } => self.sheet_write_refusal(target.sheet),
             _ => unreachable!("structure steps use their own planner"),
         }
     }

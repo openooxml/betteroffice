@@ -1102,7 +1102,7 @@ describe('workbook commands', () => {
     } finally { await session.dispose(); }
   });
 
-  for (const direct of [true, false]) test(`${direct ? 'direct' : 'command'} worker no-op structure receipts use session sheet ids`, async () => {
+  for (const direct of [true, false]) test(`${direct ? 'direct' : 'command'} worker reuses added sheet ids across edit batches`, async () => {
     const session = await createTestWorkbookSession(bytes);
     try {
       const apply = async (seq: number, steps: Parameters<wasm.WorkbookHandle['applyEdits']>[0]['steps']) => {
@@ -1120,6 +1120,18 @@ describe('workbook commands', () => {
         .toMatchObject({ ok: true, applied: false, receipts: [{ target, changed: false }] });
       expect(await apply(3, [{ op: 'renameSheet', sheetId, name: 'Front' }]))
         .toMatchObject({ ok: true, applied: false, receipts: [{ target, changed: false }] });
+      const anchor = { sheetId, range: { kind: 'a1' as const, a1: 'A1' } };
+      const format = await apply(4, [{ op: 'addConditionalFormat', target: anchor,
+        rule: { type: 'expression', formulas: ['1'], format: { bold: true } } }]) as XlsxEditResult;
+      if (!format.ok) throw new Error(format.failure.message);
+      expect(format.receipts[0].target).toEqual(anchor);
+      const { ruleId } = format.receipts[0];
+      if (!ruleId) throw new Error('Expected a committed rule ID');
+      expect(await apply(5, [{ op: 'removeConditionalFormat', sheetId, ruleId }]))
+        .toMatchObject({ ok: true, applied: true, receipts: [{ target: anchor }] });
+      expect(await apply(6, [{ op: 'setDefinedName', name: 'BatchRate', refersTo: '7', scope: sheetId }]))
+        .toMatchObject({ ok: true, applied: true, receipts: [{ target: anchor }] });
+      expect((await session.call.listDefinedNames({ scope: 0 })).items.map(({ name }) => name)).toContain('BatchRate');
     } finally { await session.dispose(); }
   });
 
