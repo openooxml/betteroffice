@@ -21,7 +21,12 @@ def _characters(text):
     return characters
 
 
-def check_words(expected, actual, max_added_spaces):
+def _scale_ink_box(box, scale):
+    x0, y0, x1, y1, min_dark = box
+    return x0 * scale, y0 * scale, x1 * scale, y1 * scale, min_dark
+
+
+def check_words(expected, actual, max_added_spaces, max_joined_words=0):
     expected_chars = _characters(expected)
     actual_chars = _characters(actual)
     expected_plain = "".join(char for char, _, _ in expected_chars)
@@ -57,9 +62,9 @@ def check_words(expected, actual, max_added_spaces):
             added += 1
             if len(added_examples) < 3:
                 added_examples.append(actual[max(0, actual_index - 10):actual_index + 10])
-    if joined:
+    if joined > max_joined_words:
         raise ValueError(
-            f"text has {joined} joined words: "
+            f"text has {joined} joined words, exceeding max_joined_words={max_joined_words}: "
             + ", ".join(repr(example) for example in joined_examples)
         )
     if added > max_added_spaces:
@@ -88,6 +93,9 @@ def check(pdf_path):
     max_added_spaces = fixture.get("max_added_spaces", 0)
     if type(max_added_spaces) is not int or max_added_spaces < 0:
         raise ValueError("max_added_spaces must be a non-negative int")
+    max_joined_words = fixture.get("max_joined_words", 0)
+    if type(max_joined_words) is not int or max_joined_words < 0:
+        raise ValueError("max_joined_words must be a non-negative int")
     checked = 0
     total_added = 0
     total_joined = 0
@@ -107,7 +115,7 @@ def check(pdf_path):
                     if text_whitespace == "words":
                         try:
                             added, joined, examples = check_words(
-                                expected, actual_raw, max_added_spaces
+                                expected, actual_raw, max_added_spaces, max_joined_words
                             )
                         except ValueError as error:
                             raise ValueError(f"page {index + 1} {error}") from error
@@ -130,17 +138,20 @@ def check(pdf_path):
                         if any(abs(a - b) > 6 for a, b in zip(actual, expected, strict=True)):
                             raise ValueError(f"page {index + 1} at ({x}, {y}): expected {expected}, got {actual}")
                         checked += 1
-                    for x0, y0, x1, y1, min_dark in expected_ink[index]:
-                        box = (x0, y0, x1, y1)
-                        if not (0 <= x0 < x1 <= bitmap.width and 0 <= y0 < y1 <= bitmap.height):
+                ink_bitmap = page.render(scale=4, force_bitmap_format=FPDFBitmap_BGR)
+                with closing(ink_bitmap):
+                    for ink_box in expected_ink[index]:
+                        x0, y0, x1, y1, min_dark = _scale_ink_box(ink_box, 4)
+                        box = tuple(ink_box[:4])
+                        if not (0 <= x0 < x1 <= ink_bitmap.width and 0 <= y0 < y1 <= ink_bitmap.height):
                             raise ValueError(f"page {index + 1} ink box {box} is outside the bitmap or empty")
                         if type(min_dark) not in (int, float) or not (1 <= min_dark < float("inf")):
                             raise ValueError(f"page {index + 1} ink box {box}: min_dark must be at least 1 and finite")
                         dark = 0
                         for y in range(y0, y1):
                             for x in range(x0, x1):
-                                offset = y * bitmap.stride + x * 3
-                                dark += max(bitmap.buffer[offset:offset + 3]) < 128
+                                offset = y * ink_bitmap.stride + x * 3
+                                dark += max(ink_bitmap.buffer[offset:offset + 3]) < 128
                         if dark < min_dark:
                             raise ValueError(f"page {index + 1} ink box {box}: expected at least {min_dark} dark pixels, got {dark}")
                         checked += 1

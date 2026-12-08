@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pypdfium2 as pdfium
 
-from check_ooxml_pdf import check, check_words
+from check_ooxml_pdf import _scale_ink_box, check, check_words
 
 
 class CheckOoxmlPdfTests(unittest.TestCase):
@@ -48,6 +48,34 @@ class CheckOoxmlPdfTests(unittest.TestCase):
                         encoding='utf-8',
                     )
                     with self.assertRaisesRegex(ValueError, 'text_whitespace'):
+                        check(path)
+
+    def test_ink_box_scales_coordinates_but_not_min_dark(self):
+        self.assertEqual(_scale_ink_box((188, 108, 194, 127, 1), 4), (752, 432, 776, 508, 1))
+
+    def test_words_joined_bounded(self):
+        self.assertEqual(check_words('a b', 'ab', 0, 1), (0, 1, []))
+        with self.assertRaisesRegex(ValueError, '2 joined words'):
+            check_words('a b c', 'abc', 0, 1)
+
+    def test_max_joined_words_key(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'blank.pdf'
+            with closing(pdfium.PdfDocument.new()) as document:
+                document.new_page(12, 12).close()
+                document.save(str(path))
+            path.with_suffix('.json').write_text(
+                json.dumps({'pages': [[]], 'text': [''], 'text_whitespace': 'words', 'max_joined_words': 2}),
+                encoding='utf-8',
+            )
+            self.assertEqual(check(path), (1, 0))
+            for value in [-1, 1.5, '1', True]:
+                with self.subTest(value=value):
+                    path.with_suffix('.json').write_text(
+                        json.dumps({'pages': [[]], 'max_joined_words': value}),
+                        encoding='utf-8',
+                    )
+                    with self.assertRaisesRegex(ValueError, 'max_joined_words must be a non-negative int'):
                         check(path)
 
     def test_rejects_invalid_ink_minimum(self):
