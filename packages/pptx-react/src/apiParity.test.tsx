@@ -282,7 +282,9 @@ for (const route of ['worker', 'in-thread'] as const) {
         const { api, view } = await openAsyncEditor(route, false, source, update);
         try {
           const access = await api.handleAsync();
-          await expect(access.layouts()).rejects.toHaveProperty('message', (expected as Error).message);
+          await expect(access.layouts()).rejects.toMatchObject({
+            name: (expected as Error).name, message: (expected as Error).message,
+          });
           expect(await access.snapshot()).toEqual(direct.snapshot());
         } finally { view.unmount(); }
       } finally { direct.dispose(); }

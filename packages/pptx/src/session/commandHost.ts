@@ -158,7 +158,7 @@ export function registerPresentationCommandHandlers(
   const pendingUpdates: NonNullable<PresentationCommandAck['updates']> = [];
   let handle: PresentationHandle | undefined;
   type SourceLayouts = { layouts: ReturnType<PresentationHandle['layouts']> } | { error: unknown };
-  let sourceLayouts: Promise<SourceLayouts> | undefined;
+  let sourceLayouts: ReturnType<typeof prepareSourceLayouts> | undefined;
   let identity: PresentationCommandIdentity | undefined;
   let metadata: ReturnType<typeof presentationMetadata> | undefined;
   let metadataVersion = '';
@@ -1857,6 +1857,39 @@ export function registerPresentationCommandHandlers(
     }
   }
 
+  function prepareSourceLayouts(pendingSource: Uint8Array | undefined, scheduler: SessionScheduler) {
+    let settle!: (result: SourceLayouts) => void;
+    const result = new Promise<SourceLayouts>((resolve) => { settle = resolve; });
+    const cancel = () => {
+      if (!pendingSource) return;
+      pendingSource = undefined;
+      settle({ error: new Error('Presentation command session is disposed') });
+    };
+    let started = false;
+    return {
+      result, cancel,
+      start() {
+        if (started || !pendingSource) return;
+        started = true;
+        scheduler.schedule({
+          kind: 'source-layouts', version: scheduler.version, generation: scheduler.generation,
+          onStale: () => 'continue', cancel,
+          run() {
+            const bytes = pendingSource;
+            pendingSource = undefined;
+            if (!bytes) return 'done';
+            try { settle({ layouts: inspectPresentationLayouts(bytes) }); }
+            catch (error) {
+              settle({ error });
+              if (isEngineTrap(error)) throw error;
+            }
+            return 'done';
+          },
+        });
+      },
+    };
+  }
+
   const handlers = {
     async decodeFontFace(_, bytes, input, wasm) {
       if (disposed) throw new Error('Presentation command session is disposed');
@@ -1983,29 +2016,8 @@ export function registerPresentationCommandHandlers(
           recoveryEngine: engineVersion(), ...(recoveryUpdate ? { recoveryUpdate } : {}),
           ...(fonts ? { defaultFonts: fonts } : {}) },
           [...result.transfer, ...(recoveryUpdate ? [recoveryUpdate] : [])]);
-        const { scheduler } = this;
-        sourceLayouts = new Promise((resolve) => {
-          let pendingSource: Uint8Array | undefined = source;
-          const cancel = () => {
-            pendingSource = undefined;
-            resolve({ error: new Error('Presentation command session is disposed') });
-          };
-          scheduler.schedule({
-            kind: 'source-layouts', version: scheduler.version, generation: scheduler.generation,
-            onStale: () => 'continue', cancel,
-            run() {
-              const bytes = pendingSource;
-              pendingSource = undefined;
-              if (!bytes || disposed) { cancel(); return 'done'; }
-              try { resolve({ layouts: inspectPresentationLayouts(bytes) }); }
-              catch (error) {
-                resolve({ error });
-                if (isEngineTrap(error)) throw error;
-              }
-              return 'done';
-            },
-          });
-        });
+        sourceLayouts = prepareSourceLayouts(source, this.scheduler);
+        sourceLayouts.start();
         return reply;
       } catch (error) {
         dispose();
@@ -2111,10 +2123,14 @@ export function registerPresentationCommandHandlers(
       switch (method) {
         case 'validateEdits': return readOnly ? { ok: false as const, version,
           failure: { code: 'read-only' as const, message: 'The editor is read-only' } } : opened.validateEdits(args[0] as PptxEditRequest);
-        case 'layouts': return deferReply(sourceLayouts!.then((result) => {
-          if ('error' in result) throw result.error;
-          return result.layouts;
-        }));
+        case 'layouts': {
+          const inspection = sourceLayouts!;
+          inspection.start();
+          return deferReply(inspection.result.then((result) => {
+            if ('error' in result) throw result.error;
+            return result.layouts;
+          }));
+        }
         case 'metafileSvg':
           if (engineKind !== 'native') return deferReply(readMetafileSvg(opened, args[0] as string));
           break;
@@ -2158,6 +2174,8 @@ export function registerPresentationCommandHandlers(
     slicedFonts?.dispose();
     if (disposed) return;
     disposed = true;
+    sourceLayouts?.cancel();
+    sourceLayouts = undefined;
     if (fontTimer !== undefined) clearTimeout(fontTimer);
     if (metafileTimer !== undefined) clearTimeout(metafileTimer);
     pendingMetafiles.clear();
@@ -2172,7 +2190,6 @@ export function registerPresentationCommandHandlers(
     pipe?.dispose(); pipe = undefined;
     offUpdates?.(); offUpdates = undefined; pendingUpdates.length = 0;
     handle = undefined;
-    sourceLayouts = undefined;
     metadata = undefined;
     slideIndices.clear();
     composition = undefined;
