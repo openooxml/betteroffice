@@ -3045,7 +3045,6 @@ impl Workbook {
             StagedApply::new(model, inverse),
             options,
             moved_answers,
-            CommitHistory::Separate,
         )?;
         self.commit_ops(prepared, options, moved_answers, mark)
     }
@@ -3202,7 +3201,6 @@ impl Workbook {
         staged: StagedApply,
         options: CalculationOptions,
         moved_answers: &[(SheetId, CellRef, CellRef, String)],
-        history: CommitHistory,
     ) -> Result<PreparedOps> {
         // replicas holding stale results converge only through the full
         // recalculation every one of them runs on each exchange
@@ -3214,7 +3212,8 @@ impl Workbook {
         let reached = reached_sheets(&ops);
         let active_sheet = self.active_sheet_after_ops(&ops);
         let rewritten = rewritten_formulas(&staged.inverse);
-        let mut prepared = self.prepare_commit(ops, staged, SyncOrigin::User, history, None)?;
+        let mut prepared =
+            self.prepare_commit(ops, staged, SyncOrigin::User, CommitHistory::Separate, None)?;
         let inputs = CalculationInputs::of(&self.model, &reached);
         let scope = scope.confirmed(&inputs, &prepared.model);
         let staged_calculation =

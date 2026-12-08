@@ -546,7 +546,7 @@ export function createWorkbookSessionHost(
       const opened = workbook();
       const step = findStructureEdit(request);
       const structure = step && commands ? { step, beforeSheetIds: [...commands.sheetIds],
-        beforeEngineIds: opened.sheetInfo().sheetIds, undoDepth: opened.historyState().undoDepth } : undefined;
+        beforeEngineIds: opened.sheetInfo().sheetIds } : undefined;
       const currentCatalog = (structure || commands?.sheetRevision) && request.expectVersion === opened.version();
       const result = !currentCatalog ? opened.applyEdits(request)
         : structure ? withStructureEditTargets(request, structure.beforeSheetIds, structure.beforeEngineIds,
@@ -556,11 +556,14 @@ export function createWorkbookSessionHost(
         commandHost?.synchronizeDirectEdits(result.version, structure);
         version += 1;
         dirty = true;
-        host.emit('changed', { version, dirty });
-        if (structure && commands) {
-          return translateStructureEditResult(result, structure.beforeSheetIds, structure.beforeEngineIds,
-            commands.sheetIds, opened.sheetInfo().sheetIds);
-        }
+        const sheetInfo = structure && commands?.info;
+        host.emit('changed', { version, dirty, ...(sheetInfo && commands ? {
+          sheets: sheets({ ...sheetInfo, sheetIds: commands.sheetIds }), activeSheet: sheetInfo.activeSheet,
+        } : {}) });
+      }
+      if (structure && commands && result.ok) {
+        return translateStructureEditResult(result, structure.beforeSheetIds, structure.beforeEngineIds,
+          commands.sheetIds, opened.sheetInfo().sheetIds);
       }
       return result;
     },

@@ -180,7 +180,7 @@ fn recorded_updates(workbook: &Workbook) -> (Arc<Mutex<Vec<UpdateOrigin>>>, Upda
     (events, subscription)
 }
 
-fn structure_refusal(workbook: &mut Workbook, request: &EditRequest, code: EditFailureCode) {
+fn structure_refusal(workbook: &mut Workbook, request: &EditRequest, code: EditFailureCode) -> EditRefusal {
     let version = workbook.version();
     let history = workbook.history_state();
     let preview = workbook.validate_edits(request).unwrap().unwrap_err();
@@ -188,6 +188,7 @@ fn structure_refusal(workbook: &mut Workbook, request: &EditRequest, code: EditF
     assert_eq!(workbook.apply_edits(request).unwrap().unwrap_err(), preview);
     assert_eq!(workbook.version(), version);
     assert_eq!(workbook.history_state(), history);
+    preview
 }
 
 fn refuse_structure(workbook: &mut Workbook, step: Value, code: EditFailureCode) {
@@ -381,6 +382,84 @@ fn mixed_structure_step_precedes_stale_version() {
     assert_eq!(workbook.apply_edits(&request).unwrap().unwrap_err(), refused);
     request.expect_version = workbook.version();
     assert_eq!(workbook.validate_edits(&request).unwrap().unwrap_err(), refused);
+}
+
+#[test]
+fn structure_history_refusal_preserves_undo_and_save() {
+    let mut workbook = standalone();
+    let original_version = workbook.version();
+    let before = Workbook::open(&workbook.save().unwrap()).unwrap();
+    applied(&mut workbook, json!([inputs("sheet:0", "C2", json!([["edited"]]))]));
+    for version in [workbook.version(), original_version] {
+        let request = request(&version, json!({"history":"none", "steps":[
+            {"op":"insertRows", "target":target("sheet:0", "A1"), "position":"above"}
+        ]}));
+        let refusal = structure_refusal(&mut workbook, &request, EditFailureCode::InvalidStep);
+        assert_eq!(refusal.failure.step_index, Some(0));
+        assert_eq!(
+            refusal.failure.message,
+            "structure edits must be recorded in history"
+        );
+    }
+    assert_eq!(input(&workbook, 0, "C2"), "edited");
+    assert!(workbook.undo(CalculationOptions::default()).unwrap().applied);
+    let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+    assert_eq!(saved.model(), before.model());
+}
+
+#[test]
+fn mixed_structure_requests_check_size_and_decode_first() {
+    let mut workbook = standalone();
+    let mixed = |step| json!({"expectVersion":"old", "steps":[
+        inputs("sheet:0", "A1", json!([["x"]])), step
+    ]});
+    let oversized = mixed(json!({"op":"addSheet", "name":"x".repeat(MAX_REQUEST_BYTES)})).to_string();
+    let preview = workbook.validate_edits_json(&oversized).unwrap();
+    assert_eq!(workbook.apply_edits_json(&oversized).unwrap(), preview);
+    let refusal: Value = serde_json::from_str(&preview).unwrap();
+    assert_eq!(refusal["failure"]["code"], "limit-exceeded");
+
+    let malformed = mixed(json!({"op":"addSheet", "index":-1})).to_string();
+    assert!(matches!(
+        workbook.validate_edits_json(&malformed),
+        Err(Error::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        workbook.apply_edits_json(&malformed),
+        Err(Error::InvalidRequest(_))
+    ));
+}
+
+#[test]
+fn oversized_structure_indices_are_invalid_steps() {
+    let mut workbook = standalone();
+    for index in [5_000_000_000_u64, 9_007_199_254_740_991] {
+        for step in [
+            json!({"op":"addSheet", "index":index}),
+            json!({"op":"moveSheet", "sheetId":"sheet:0", "index":index}),
+        ] {
+            refuse_structure(&mut workbook, step, EditFailureCode::InvalidStep);
+        }
+    }
+}
+
+#[test]
+fn calculation_apply_refuses_protection_override_for_all_steps() {
+    let mut workbook = standalone();
+    for step in [
+        inputs("sheet:2", "A1", json!([["x"]])),
+        json!({"op":"renameSheet", "sheetId":"sheet:2", "name":"New"}),
+    ] {
+        let request = json!({"expectVersion":workbook.version(), "source":"agent",
+            "protectedSheets":"allow", "steps":[step]}).to_string();
+        let error = workbook
+            .apply_edits_json_with_calculation(&request, CalculationOptions::default())
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::InvalidRequest(message) if message.contains("unknown field `protectedSheets`")
+        ));
+    }
 }
 
 #[test]

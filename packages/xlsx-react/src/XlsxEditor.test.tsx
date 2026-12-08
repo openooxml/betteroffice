@@ -39,6 +39,7 @@ import type {
 import type { RenderResult } from '@testing-library/react';
 import { isMacPlatform } from './commands/descriptors';
 import { useXlsxCommands } from './commands/hooks';
+import { PeerlessWorkerCommandRefusal } from './commands/peerlessWorkerInputCoordinator';
 import type {
   XlsxCommandArgs,
   XlsxCommandId,
@@ -5161,12 +5162,13 @@ describe('async editor host props', () => {
     async function withStructureEditor(
       sheets: Parameters<typeof hostProposalWorkbook>[0],
       run: (api: XlsxAsyncEditorApi, active: (name: string) => Promise<void>) => Promise<void>,
+      readOnly = false,
     ) {
       const file = await hostProposalWorkbook(sheets);
       const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
         createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
       let api!: XlsxAsyncEditorApi;
-      const props = { file, showToolbar: false, defaultFonts: false,
+      const props = { file, showToolbar: false, defaultFonts: false, readOnly,
         onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
       const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
         : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
@@ -5231,7 +5233,7 @@ describe('async editor host props', () => {
       });
     });
 
-    it(`enforces name rules, sole-step priority and history through the ${route} route`, async () => {
+    it(`enforces name rules and sole-step priority through the ${route} route`, async () => {
       await withStructureEditor([{ name: 'Data' }, { name: 'Other' }], async (api) => {
         const catalog = await api.readCells({ ranges: [] });
         if (!catalog.ok) throw new Error(catalog.failure.message);
@@ -5248,33 +5250,95 @@ describe('async editor host props', () => {
             await refuse({ expectVersion: version, steps: [step] }, { stepIndex: 0 });
           }
         }
-        const steps: XlsxEditStep[] = [{ op: 'replaceText', target, query: '', replacement: 'x' }, { op: 'addSheet' }];
+        const steps: XlsxEditStep[] = [{ op: 'replaceText', target, query: 'missing', replacement: 'x' }, { op: 'addSheet' }];
         for (const expectVersion of [version, 'old']) {
-          await refuse({ expectVersion, steps }, { stepIndex: 1, message: 'a structure edit must be the only step in its request' });
+          await refuse({ expectVersion, history: 'none', steps },
+            { stepIndex: 1, message: 'a structure edit must be the only step in its request' });
         }
-        await act(async () => {
-          expect(await api.applyEdits({ expectVersion: version, history: 'none',
-            steps: [{ op: 'renameSheet', sheetId, name: '😀'.repeat(15) + 'a' }] })).toMatchObject({ ok: true, applied: true });
-        });
-        expect(api.commands.getState('undo').enabled).toBe(false);
       });
+    });
+
+    it(`preserves undo and save after refusing unrecorded structure through the ${route} route`, async () => {
+      await withStructureEditor(undefined, async (api) => {
+        const catalog = await api.readCells({ ranges: [] });
+        if (!catalog.ok) throw new Error(catalog.failure.message);
+        const target = { sheetId: catalog.sheets[0].sheetId, range: { kind: 'a1' as const, a1: 'B3' } };
+        const before = await api.readCells({ ranges: [target] });
+        await act(async () => {
+          expect(await api.applyEdits({ expectVersion: catalog.version,
+            steps: [{ op: 'setCellInputs', target, inputs: [['edited']] }] })).toMatchObject({ ok: true, applied: true });
+        });
+        for (const expectVersion of [await api.version(), catalog.version]) {
+          const request: XlsxEditRequest = { expectVersion, history: 'none',
+            steps: [{ op: 'insertRows', target, position: 'above' }] };
+          const preview = await api.validateEdits(request);
+          expect(preview).toMatchObject({ ok: false, failure: { code: 'invalid-step', stepIndex: 0,
+            message: 'structure edits must be recorded in history' } });
+          await act(async () => { expect(await api.applyEdits(request)).toEqual(preview); });
+        }
+        await act(async () => { expect(await api.commands.execute('undo', null)).toMatchObject({ ok: true }); });
+        const undone = await api.readCells({ ranges: [target] });
+        if (!before.ok || !undone.ok) throw new Error('Expected cell reads');
+        expect(undone.ranges).toEqual(before.ranges);
+        const saved = openWorkbook(await api.save());
+        try { expect(saved.cell(0, 2, 1).input).toBe('100'); } finally { saved.dispose(); }
+      });
+    });
+
+    it(`refuses mixed structure batches on a read-only ${route} editor`, async () => {
+      await withStructureEditor(undefined, async (api) => {
+        const request: XlsxEditRequest = { expectVersion: await api.version(),
+          steps: [{ op: 'addSheet' }, { op: 'addSheet' }] };
+        const preview = await api.validateEdits(request);
+        expect(preview).toMatchObject({ ok: false, failure: { code: 'read-only' } });
+        await act(async () => { expect(await api.applyEdits(request)).toEqual(preview); });
+      }, true);
     });
 
     it(`rejects malformed structure numbers through the ${route} route`, async () => {
       await withStructureEditor(undefined, async (api) => {
         const version = await api.version();
+        const malformed = async (result: Promise<unknown>) => {
+          await expect(result).rejects.toBeInstanceOf(Error);
+          await expect(result).rejects.toMatchObject({ name: 'Error', message: expect.stringMatching(/^malformed request:/) });
+        };
+        const refuse = async (request: XlsxEditRequest) => {
+          await malformed(api.validateEdits(request));
+          await act(async () => {
+            const application = api.applyEdits(request);
+            if (worker) {
+              await expect(application).rejects.toBeInstanceOf(PeerlessWorkerCommandRefusal);
+              await expect(application).rejects.toMatchObject({ code: 'edit-unsupported', status: { reason: 'invalid-command' } });
+            } else {
+              await malformed(application);
+            }
+          });
+        };
         for (const number of [null, '0', -1, 1.5, Number.NaN]) {
           for (const step of [{ op: 'addSheet', index: number }, { op: 'moveSheet', sheetId: 'sheet:0', index: number },
             { op: 'deleteRows', target: { sheetId: 'sheet:0', range: { kind: 'rowCol',
               start: { row: number, col: 0 }, end: { row: 1, col: 1 } } } },
             { op: 'deleteColumns', target: { sheetId: 'sheet:0', range: { kind: 'rowCol',
               start: { row: 0, col: 0 }, end: { row: 1, col: number } } } }]) {
-            const request = { expectVersion: version, steps: [step] } as unknown as XlsxEditRequest;
-            await expect(api.validateEdits(request)).rejects.toThrow();
-            await act(async () => { await expect(api.applyEdits(request)).rejects.toThrow(); });
+            await refuse({ expectVersion: version, steps: [step] } as unknown as XlsxEditRequest);
           }
         }
+        await refuse({ expectVersion: version, steps: [{ op: 'addSheet', index: -1 }, { op: 'addSheet' }] });
         expect(await api.version()).toBe(version);
+      });
+    });
+
+    it(`refuses oversized sheet indices as invalid steps through the ${route} route`, async () => {
+      await withStructureEditor(undefined, async (api) => {
+        const catalog = await api.readCells({ ranges: [] });
+        if (!catalog.ok) throw new Error(catalog.failure.message);
+        for (const step of [{ op: 'addSheet', index: 5_000_000_000 },
+          { op: 'moveSheet', sheetId: catalog.sheets[0].sheetId, index: Number.MAX_SAFE_INTEGER }] as const) {
+          const request: XlsxEditRequest = { expectVersion: catalog.version, steps: [step] };
+          const preview = await api.validateEdits(request);
+          expect(preview).toMatchObject({ ok: false, failure: { code: 'invalid-step', stepIndex: 0 } });
+          await act(async () => { expect(await api.applyEdits(request)).toEqual(preview); });
+        }
       });
     });
 
@@ -5290,7 +5354,7 @@ describe('async editor host props', () => {
           if (!catalog.ok) throw new Error(catalog.failure.message);
           const { sheetId } = result.receipts[0];
           expect(catalog.sheets[catalogIndex]).toMatchObject({ name, sheetId });
-          expect(sheetId).toBeDefined();
+          if (!sheetId) throw new Error('Expected an added sheet ID');
           return { name, version: result.version, target: { sheetId, range: { kind: 'a1' as const, a1: 'A1' } } };
         };
         const history = async (id: 'undo' | 'redo') => {
@@ -5450,6 +5514,7 @@ describe('async editor host props', () => {
             if (step.op === 'addSheet') {
               const added = (await catalog()).at(-1)!;
               const { sheetId } = result.receipts[0];
+              if (!sheetId) throw new Error('Expected an added sheet ID');
               expect(sheetId).toBe(added.sheetId);
               expect(await apply({ expectVersion: result.version, steps: [
                 { op: 'setCellInputs', target: target('A1', sheetId), inputs: [['new']] },

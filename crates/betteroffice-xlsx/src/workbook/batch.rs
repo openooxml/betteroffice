@@ -247,7 +247,7 @@ pub enum EditOperation {
             deserialize_with = "optional_sheet_index",
             skip_serializing_if = "Option::is_none"
         )]
-        index: Option<usize>,
+        index: Option<u64>,
     },
     RemoveSheet {
         #[serde(rename = "sheetId", with = "sheet_operation_target")]
@@ -256,7 +256,7 @@ pub enum EditOperation {
     MoveSheet {
         #[serde(rename = "sheetId", with = "sheet_operation_target")]
         target: RangeTarget,
-        index: usize,
+        index: u64,
     },
     RenameSheet {
         #[serde(rename = "sheetId", with = "sheet_operation_target")]
@@ -305,8 +305,8 @@ impl EditOperation {
 
 fn optional_sheet_index<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<usize>, D::Error> {
-    usize::deserialize(deserializer).map(Some)
+) -> std::result::Result<Option<u64>, D::Error> {
+    u64::deserialize(deserializer).map(Some)
 }
 
 mod sheet_operation_target {
@@ -722,15 +722,6 @@ fn validate_structure_sheet_name(name: &str) -> Result<()> {
         )));
     }
     validate_sheet_name(name)
-}
-
-impl From<EditHistory> for CommitHistory {
-    fn from(history: EditHistory) -> Self {
-        match history {
-            EditHistory::Separate => Self::Separate,
-            EditHistory::None => Self::None,
-        }
-    }
 }
 
 fn structure_failure(error: &Error) -> Option<EditFailureCode> {
@@ -1437,8 +1428,8 @@ impl Workbook {
         };
         let target = operation.target();
         if let AddSheet { name, index, .. } = operation {
-            let index = index.unwrap_or(count);
-            if index > count {
+            let index = index.unwrap_or(count as u64);
+            if index > count as u64 {
                 return Err(invalid(format!("sheet index {index} out of range"), target));
             }
             let name = name.clone().unwrap_or_else(|| {
@@ -1451,7 +1442,7 @@ impl Workbook {
             });
             validate_structure_sheet_name(&name)
                 .map_err(|error| invalid(error.to_string(), target))?;
-            return Ok((target.clone(), Op::AddSheet { index, name }));
+            return Ok((target.clone(), Op::AddSheet { index: index as usize, name }));
         }
         let resolved = self.resolve_target(&keys, target)?;
         let Resolved { sheet, range } = resolved;
@@ -1514,12 +1505,12 @@ impl Workbook {
                 Op::RemoveSheet { index }
             }
             MoveSheet { index, .. } => {
-                if *index >= count {
+                if *index >= count as u64 {
                     return Err(invalid(format!("sheet index {index} out of range"), target));
                 }
                 Op::MoveSheet {
                     from: sheet.0 as usize,
-                    to: *index,
+                    to: *index as usize,
                 }
             }
             RenameSheet { name, .. } => {
@@ -1539,7 +1530,6 @@ impl Workbook {
         &self,
         op: Op,
         options: CalculationOptions,
-        history: EditHistory,
         allow_protected: bool,
     ) -> Result<Option<PreparedOps>> {
         let active = match op {
@@ -1566,12 +1556,10 @@ impl Workbook {
             }
             return Ok(None);
         }
-        let mut prepared = self.prepare_ops(ops, staged.apply, options, &[], history.into())?;
+        let mut prepared = self.prepare_ops(ops, staged.apply, options, &[])?;
         if let Some(active) = active {
             prepared.active_sheet = Some(active.after);
-            if history == EditHistory::Separate {
-                prepared.active_sheet_history = Some(active);
-            }
+            prepared.active_sheet_history = Some(active);
         }
         self.validate_prepared_alternate_preview(&prepared.commit.model, &prepared.commit.ops)?;
         if let Some(update) = prepared.commit.update() {
@@ -1604,6 +1592,13 @@ impl Workbook {
                 None,
             ).at(index as u32));
         }
+        if request.history == EditHistory::None {
+            return refuse(failure(
+                EditFailureCode::InvalidStep,
+                "structure edits must be recorded in history".to_owned(),
+                None,
+            ).at(0));
+        }
         if request.expect_version != version {
             return refuse(failure(
                 EditFailureCode::StaleVersion,
@@ -1633,7 +1628,7 @@ impl Workbook {
         let options = CalculationOptions {
             now_serial: request.calculation.now_serial,
         };
-        match self.prepare_structure(op, options, request.history, allow_protected) {
+        match self.prepare_structure(op, options, allow_protected) {
             Ok(prepared) => Ok(Ok(StructurePlan { target, prepared })),
             Err(error) => match structure_failure(&error) {
                 Some(code) => refuse(failure(code, error.to_string(), Some(target)).at(0)),
@@ -1887,11 +1882,15 @@ impl Workbook {
         for chunk in per_op.into_iter().rev() {
             inverse.extend(chunk);
         }
+        let history = match request.history {
+            EditHistory::Separate => CommitHistory::Separate,
+            EditHistory::None => CommitHistory::None,
+        };
         let prepared = match self.prepare_commit(
             staged_ops,
             StagedApply::new(preview, inverse),
             SyncOrigin::User,
-            request.history.into(),
+            history,
             Some(&baseline),
         ) {
             Ok(prepared) => prepared,

@@ -10,7 +10,7 @@ import {
   type WorkbookCommandSelection, type WorkbookEditState, type WorkbookFormatTokenResult, type WorkbookWireAck,
 } from './commandProtocol';
 import { resolveWorkbookToolbar } from './commandToolbar';
-import { applyWorkbookReplayOp, findStructureEdit, mixedStructureEditRefusal, workbookReplayRefused, type WorkbookReplayMethod, type WorkbookReplayOp } from './replay';
+import { applyWorkbookReplayOp, findStructureEdit, workbookReplayRefused, type WorkbookReplayMethod, type WorkbookReplayOp } from './replay';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
 
 const STATUS_CACHE_SIZE = 256;
@@ -727,10 +727,6 @@ export function translateStructureEditResult(result: XlsxEditResult, beforeSheet
 
 function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, command: WorkbookCommand,
   applyPipe?: (payload: PipeCommandPayload<AwarenessCursor>) => void): CommandStatus {
-  if (command.kind === 'applyEdits' && Array.isArray(command.payload?.args) && command.payload.args.length === 1) {
-    const refused = mixedStructureEditRefusal(command.payload.args[0], () => handle.version());
-    if (refused) throw new WorkbookCommandRefusal(refused.failure.code, refused);
-  }
   validateWorkbookCommandPayload(command, state.pipeFrameBytes);
   if (command.frame && command.frame.sheet >= handle.sheetCount()) throw new WorkbookCommandRefusal('missing-target');
   if (command.kind === 'collabPipe') {

@@ -42,6 +42,7 @@ describe('xlsx edit batches', () => {
       if (!added.ok) throw new Error(added.failure.message);
       const sheetId = added.receipts[0].sheetId;
       expect(sheetId).toBe('sheet:0');
+      if (!sheetId) throw new Error('Expected an added sheet ID');
       expect(handle.applyEdits(batch(handle, [{
         op: 'setCellInputs', target: target('A1', sheetId), inputs: [['new sheet']],
       }]))).toMatchObject({ ok: true, applied: true });

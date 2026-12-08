@@ -1036,6 +1036,8 @@ describe('workbook commands', () => {
         steps: [{ op: 'addSheet' as const, name: 'Front', index: 0 }] };
       const addition = direct ? await session.call.applyEdits(request)
         : (await session.submit(command(session, 1, 'applyEdits', { args: [request] }))).result;
+      expect(session.state.sheets[0]).toMatchObject({ id: 'command-sheet:2', name: 'Front' });
+      expect(session.state.sheets[session.state.activeSheet].id).toBe(selected.sheetId);
       const catalog = await session.call.readCells({ ranges: [] });
       if (!catalog.ok) throw new Error(catalog.failure.message);
       const [front, original] = catalog.sheets;
@@ -1051,15 +1053,73 @@ describe('workbook commands', () => {
     } finally { await session.dispose(); }
   });
 
-  test('oversized addSheet is limited in validation and refused at worker admission', async () => {
+  test('mixed structure batches respect request size and worker admission', async () => {
     const session = await createTestWorkbookSession(bytes);
+    const handle = wasm.openWorkbook(bytes);
     try {
       const request = { expectVersion: session.confirmedBasis.version,
-        steps: [{ op: 'addSheet' as const, name: 'x'.repeat(17 * 1024 * 1024) }] };
-      expect(await session.call.validateEdits(request)).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
+        steps: [{ op: 'addSheet' as const, name: 'x'.repeat(17 * 1024 * 1024) }, { op: 'addSheet' as const }] };
+      for (const route of [handle, session.call]) {
+        const preview = await route.validateEdits(request);
+        expect(preview).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
+        expect(await route.applyEdits(request)).toEqual(preview);
+      }
       expect(await session.submit(command(session, 1, 'applyEdits', { args: [request] })))
         .toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
       expect(session.confirmedBasis.version).toBe(request.expectVersion);
+    } finally { handle.dispose(); await session.dispose(); }
+  });
+
+  test('mixed structure batches respect worker calculation validation and read-only state', async () => {
+    const { handle, session } = await trackedSession({ nowSerial: 0, randSeed: 0 });
+    try {
+      const request = { expectVersion: session.confirmedBasis.version,
+        steps: [{ op: 'addSheet' as const }, { op: 'addSheet' as const }] };
+      const malformed = { ...request, calculation: { nowSerial: NaN } };
+      expect(() => handle.validateEdits(malformed)).toThrow(TypeError);
+      expect(() => handle.applyEdits(malformed)).toThrow(TypeError);
+      expect(await session.submit(command(session, 1, 'applyEdits', { args: [malformed] })))
+        .toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
+      expect(await session.submit(command(session, 2, 'applyEdits', { args: [
+        { ...request, steps: [{ op: 'addSheet', index: -1 }, request.steps[1]] },
+      ] }))).toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
+      await session.submit(command(session, 3, 'setReadOnly', { readOnly: true }));
+      expect(await session.submit(command(session, 4, 'applyEdits', { args: [request] })))
+        .toMatchObject({ status: 'refused', reason: 'read-only', committed: false });
+    } finally { await session.dispose(); }
+  });
+
+  test('worker command admission refuses protection overrides for all steps', async () => {
+    const session = await createTestWorkbookSession(protectedBytes);
+    try {
+      const cell = { op: 'setCellInputs', target: selected, inputs: [['edited']] };
+      const structure = { op: 'renameSheet', sheetId: selected.sheetId, name: 'New' };
+      for (const [index, steps] of [[cell], [structure], [cell, structure]].entries()) {
+        const request = { expectVersion: session.confirmedBasis.version, source: 'agent', protectedSheets: 'allow', steps };
+        expect(await session.submit(command(session, index + 1, 'applyEdits', { args: [request] })))
+          .toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
+      }
+    } finally { await session.dispose(); }
+  });
+
+  for (const direct of [true, false]) test(`${direct ? 'direct' : 'command'} worker no-op structure receipts use session sheet ids`, async () => {
+    const session = await createTestWorkbookSession(bytes);
+    try {
+      const apply = async (seq: number, steps: Parameters<wasm.WorkbookHandle['applyEdits']>[0]['steps']) => {
+        const request = { expectVersion: await session.call.version(), steps };
+        return direct ? session.call.applyEdits(request)
+          : (await session.submit(command(session, seq, 'applyEdits', { args: [request] }))).result;
+      };
+      const added = await apply(1, [{ op: 'addSheet', index: 0, name: 'Front' }]) as XlsxEditResult;
+      if (!added.ok) throw new Error(added.failure.message);
+      const { sheetId } = added.receipts[0];
+      expect(sheetId).toBe('command-sheet:2');
+      if (!sheetId) throw new Error('Expected an added sheet ID');
+      const target = { sheetId, range: { kind: 'a1' as const, a1: 'A1:XFD1048576' } };
+      expect(await apply(2, [{ op: 'moveSheet', sheetId, index: 0 }]))
+        .toMatchObject({ ok: true, applied: false, receipts: [{ target, changed: false }] });
+      expect(await apply(3, [{ op: 'renameSheet', sheetId, name: 'Front' }]))
+        .toMatchObject({ ok: true, applied: false, receipts: [{ target, changed: false }] });
     } finally { await session.dispose(); }
   });
 

@@ -1,5 +1,5 @@
 import type { MethodPolicies } from '../../../../shared/office-session';
-import type { XlsxEditRefusal, XlsxEditRequest, XlsxEditStep } from '../edits';
+import type { XlsxEditRequest, XlsxEditStep } from '../edits';
 import type { StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
@@ -188,7 +188,7 @@ const STRUCTURE_EDIT_OPS = new Set([
   'addSheet', 'removeSheet', 'moveSheet', 'renameSheet',
 ]);
 
-export function isStructureEditOp(op: unknown): boolean {
+function isStructureEditOp(op: unknown): boolean {
   return typeof op === 'string' && STRUCTURE_EDIT_OPS.has(op);
 }
 
@@ -196,15 +196,6 @@ export function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | unde
   return Array.isArray(request?.steps)
     ? Array.prototype.find.call(request.steps, (step: XlsxEditStep) => isStructureEditOp(step?.op))
     : undefined;
-}
-
-export function mixedStructureEditRefusal(request: unknown, version: () => string): XlsxEditRefusal | undefined {
-  if (!record(request) || !Array.isArray(request.steps) || request.steps.length < 2) return undefined;
-  const stepIndex = Array.prototype.findIndex.call(request.steps, (step: unknown) => record(step) && isStructureEditOp(step.op));
-  if (stepIndex < 0) return undefined;
-  return { ok: false, version: version(), failure: {
-    code: 'invalid-step', stepIndex, message: 'a structure edit must be the only step in its request',
-  } };
 }
 
 function editGuard(field: unknown): boolean {

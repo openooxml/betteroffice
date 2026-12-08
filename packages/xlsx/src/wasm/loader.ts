@@ -52,7 +52,6 @@ import type {
   XlsxReadResult,
   XlsxValidationResult,
 } from '../edits';
-import { mixedStructureEditRefusal } from '../session/replay';
 import type {
   XlsxExportOptions,
   XlsxExportResult,
@@ -1525,16 +1524,12 @@ function wrapWorkbookDocument(
       return parseJson(() => doc.findTextJson(JSON.stringify(request)));
     },
     validateEdits(request: XlsxEditRequest): XlsxValidationResult {
-      const refused = mixedStructureEditRefusal(request, () => handle.version());
-      if (refused) return refused;
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
       return parseJson(() => doc.validateEditsJson(JSON.stringify(request)));
     },
     applyEdits(request: XlsxEditRequest): XlsxEditResult {
-      const refused = mixedStructureEditRefusal(request, () => handle.version());
-      if (refused) return refused;
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }

@@ -279,18 +279,16 @@ export function createWorkbookCommandHost(options: {
       if (failure) throw failure;
     },
     synchronizeDirectEdits(engineVersion: string, structure?: {
-      step: XlsxEditStep; beforeSheetIds: string[]; beforeEngineIds: string[]; undoDepth: number;
+      step: XlsxEditStep; beforeSheetIds: string[]; beforeEngineIds: string[];
     }): { revision: number; versions: [number, string][]; refusedSeqs: number[] } {
       if (structure) {
-        const { step, beforeSheetIds, beforeEngineIds, undoDepth } = structure;
+        const { step, beforeSheetIds, beforeEngineIds } = structure;
         const before = structuredClone(state.selection);
         synchronizeStructureEditCatalog(handle, state, step, beforeSheetIds, beforeEngineIds);
-        const afterDepth = handle.historyState().undoDepth;
-        if (afterDepth > undoDepth) {
-          state.historySelections.length = Math.min(state.historySelections.length, afterDepth);
-          state.historySelections[afterDepth] = { before, after: structuredClone(state.selection),
-            beforeSheets: beforeSheetIds, afterSheets: [...state.sheetIds] };
-        }
+        const depth = handle.historyState().undoDepth;
+        state.historySelections.length = Math.min(state.historySelections.length, depth);
+        state.historySelections[depth] = { before, after: structuredClone(state.selection),
+          beforeSheets: beforeSheetIds, afterSheets: [...state.sheetIds] };
       }
       revision += 1;
       directRevisions += 1;
