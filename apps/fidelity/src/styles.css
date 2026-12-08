@@ -52,8 +52,11 @@
     --faint: var(--bo-faint);
     --line: var(--bo-line-soft);
     --line-2: var(--bo-line);
+    --ours: var(--bo-acc);
+    --lo: var(--bo-dim);
     --grid: var(--bo-line-soft);
     --grid-strong: var(--bo-line);
+    --track: var(--bo-line-soft);
     --hover: var(--bo-surface);
     --over-frame: color-mix(in srgb, var(--bo-fg) 4%, transparent);
     --shadow: 0 10px 30px rgb(0 0 0 / 0.14);
