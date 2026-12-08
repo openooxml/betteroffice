@@ -274,7 +274,7 @@ function holdSelectionRead(worker: InProcessResidentWorker) {
   const started = new Promise<void>(resolve => { markRead = resolve; });
   const send = worker.postMessage.bind(worker);
   const post = spyOn(worker, 'postMessage').mockImplementation((request, transfer) => {
-    if (request.type === 'documentRead' && request.read.kind === 'rawSelectionInfo') {
+    if (!sendRead && request.type === 'documentRead' && request.read.kind === 'rawSelectionInfo') {
       sendRead = () => send(request, transfer);
       markRead();
     } else send(request, transfer);
@@ -356,6 +356,18 @@ for (const route of ['worker', 'in-thread'] as const) {
   }, 30_000);
 
   if (route === 'worker') {
+    const openFind = (api: Editor) => act(async () => {
+      expect(await api.commands.execute('find', null)).toEqual({ ok: true, status: 'opened' });
+    });
+
+    const collapseSelection = (api: Editor, view: ReturnType<typeof render>) => act(async () => {
+      const input = view.getByRole('textbox', { name: 'Document input' });
+      fireEvent.keyDown(input, { key: 'ArrowLeft', code: 'ArrowLeft' });
+      fireEvent.keyUp(input, { key: 'ArrowLeft', code: 'ArrowLeft' });
+      await api.flushPendingInput();
+      expect(await api.readSelectionInfo()).toMatchObject({ selectedText: '' });
+    });
+
     test('worker find reads the non-collapsed selection once and only on command', async () => {
       const { api, view, worker } = await mountCommands();
       const post = spyOn(worker!, 'postMessage');
@@ -396,6 +408,56 @@ for (const route of ['worker', 'in-thread'] as const) {
       } finally { read.release(); }
     }, 30_000);
 
+    test('worker find ignores a selection read that resolves after a later replace', async () => {
+      const { api, view, worker } = await mountCommands();
+      await selectAll(api);
+      const read = holdSelectionRead(worker!);
+      try {
+        let command!: Promise<DocxCommandResult>;
+        await act(async () => {
+          command = api.commands.execute('find', null);
+          expect(await Promise.race([read.started.then(() => 'reading'), command.then(() => 'opened')])).toBe('reading');
+        });
+        expect(view.queryByRole('textbox', { name: 'Find text' })).toBeNull();
+
+        await collapseSelection(api, view);
+        await act(async () => {
+          expect(await api.commands.execute('replace', null)).toEqual({ ok: true, status: 'opened' });
+        });
+        expect(view.queryByRole('textbox', { name: 'Replace text' })).not.toBeNull();
+        expect(findQuery(view).value).toBe('');
+
+        await act(async () => {
+          read.release();
+          expect(await command).toEqual({ ok: true, status: 'opened' });
+        });
+        expect(view.queryByRole('textbox', { name: 'Replace text' })).not.toBeNull();
+        expect(findQuery(view).value).toBe('');
+      } finally { read.release(); }
+    }, 30_000);
+
+    test('worker find ignores a selection read that resolves after the dialog is closed', async () => {
+      const { api, view, worker } = await mountCommands();
+      await openFind(api);
+      await selectAll(api);
+      const read = holdSelectionRead(worker!);
+      try {
+        let command!: Promise<DocxCommandResult>;
+        await act(async () => {
+          command = api.commands.execute('find', null);
+          expect(await Promise.race([read.started.then(() => 'reading'), command.then(() => 'opened')])).toBe('reading');
+        });
+        fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+        expect(view.queryByRole('textbox', { name: 'Find text' })).toBeNull();
+
+        await act(async () => {
+          read.release();
+          expect(await command).toEqual({ ok: true, status: 'opened' });
+        });
+        expect(view.queryByRole('textbox', { name: 'Find text' })).toBeNull();
+      } finally { read.release(); }
+    }, 30_000);
+
     test('worker find does not open on a replacement document after its selection read', async () => {
       const { api, view, worker, editor, ready } = await mountCommands();
       const replacement = await pagedDocx(2);
@@ -417,16 +479,33 @@ for (const route of ['worker', 'in-thread'] as const) {
       } finally { read.release(); }
     }, 30_000);
 
-    test('worker find preserves the last query when reopened with a collapsed caret', async () => {
+    test('worker find keeps the last selection query when reopened with a collapsed caret', async () => {
       const { api, view } = await mountCommands();
-      const open = () => act(async () => {
-        expect(await api.commands.execute('find', null)).toEqual({ ok: true, status: 'opened' });
-      });
-      await open();
-      fireEvent.change(findQuery(view), { target: { value: 'Previous query' } });
+      await selectAll(api);
+      await openFind(api);
+      expect(findQuery(view).value).toBe('Page 1');
+      fireEvent.change(findQuery(view), { target: { value: 'Typed query' } });
+      expect(findQuery(view).value).toBe('Typed query');
       fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
-      await open();
-      expect(findQuery(view).value).toBe('Previous query');
+
+      await collapseSelection(api, view);
+      await openFind(api);
+      expect(findQuery(view).value).toBe('Page 1');
+    }, 30_000);
+
+    test('worker find forgets the last query on a new document', async () => {
+      const { api, view, editor, ready } = await mountCommands();
+      const replacement = await pagedDocx(2);
+      await selectAll(api);
+      await openFind(api);
+      expect(findQuery(view).value).toBe('Page 1');
+      fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+
+      view.rerender(editor(replacement));
+      await waitFor(() => expect(ready).toHaveBeenCalledTimes(2), { timeout: 20_000 });
+      expect(await api.readSelectionInfo()).toMatchObject({ selectedText: '' });
+      await openFind(api);
+      expect(findQuery(view).value).toBe('');
     }, 30_000);
   }
 
