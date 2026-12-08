@@ -151,7 +151,10 @@ fn image_fixture(directory: &FilePath) -> Result<(), Box<dyn Error>> {
         source: ImageSource::Rgba8 {
             width: 2,
             height: 2,
-            pixels: [20, 30, 40, 255, 255, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 128].into(),
+            pixels: [
+                20, 30, 40, 255, 255, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 128,
+            ]
+            .into(),
         },
     });
     write_fixture(
@@ -223,7 +226,14 @@ fn text_fixture(
         reading_index: 0,
     })]);
     doc.fonts.push(font);
-    write_fixture(directory, name, &doc, &[(8, 8, WHITE)], Some(text), Some(ink))
+    write_fixture(
+        directory,
+        name,
+        &doc,
+        &[(8, 8, WHITE)],
+        Some(text),
+        Some(ink),
+    )
 }
 
 fn fixture_document(ops: Vec<Op>) -> Document {

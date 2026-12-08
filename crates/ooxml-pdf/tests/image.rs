@@ -239,9 +239,11 @@ fn jpeg_adobe_cmyk_and_ycck_decode_arrays() {
         let mut adobe = *b"Adobe\x00\x64\x00\x00\x00\x00\x00";
         adobe[11] = transform;
         let output = assert_jpeg(&with_segments(&jpeg, &[(0xee, &adobe)]), "/DeviceCMYK");
-        assert!(image_streams(&output.bytes)[0]
-            .dict
-            .contains("/Decode [1 0 1 0 1 0 1 0]"));
+        assert!(
+            image_streams(&output.bytes)[0]
+                .dict
+                .contains("/Decode [1 0 1 0 1 0 1 0]")
+        );
     }
 }
 
@@ -327,7 +329,11 @@ fn assert_flate_or_placeholder(output: &PdfOutput) {
         assert_eq!(output.warnings, vec![warning(0, 0)]);
     } else {
         assert!(output.warnings.is_empty());
-        assert!(images.iter().all(|stream| stream.dict.contains("/FlateDecode")));
+        assert!(
+            images
+                .iter()
+                .all(|stream| stream.dict.contains("/FlateDecode"))
+        );
     }
 }
 
@@ -433,16 +439,22 @@ fn png_color_metadata_preserves_raw_device_samples() {
     let mut iccp = b"Test profile\0\0".to_vec();
     iccp.extend(zlib(&profile));
     let gamma = 100_000u32.to_be_bytes();
-    let chromaticity: Vec<_> = [31_270u32, 32_900, 64_000, 33_000, 30_000, 60_000, 15_000, 6_000]
-        .into_iter()
-        .flat_map(u32::to_be_bytes)
-        .collect();
+    let chromaticity: Vec<_> = [
+        31_270u32, 32_900, 64_000, 33_000, 30_000, 60_000, 15_000, 6_000,
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
     let png = png(
         1,
         1,
         8,
         2,
-        &[(b"gAMA", &gamma), (b"cHRM", &chromaticity), (b"iCCP", &iccp)],
+        &[
+            (b"gAMA", &gamma),
+            (b"cHRM", &chromaticity),
+            (b"iCCP", &iccp),
+        ],
         &[0, 16, 99, 212],
     );
     assert_rgb(&encoded(png), &[16, 99, 212], None);
@@ -460,9 +472,8 @@ fn gif_uses_first_animation_frame() {
     let mut bytes = Vec::new();
     {
         let mut gif = GifEncoder::new(&mut bytes);
-        let frames = [[241, 53, 12, 255], [3, 92, 83, 255]].map(|pixel| {
-            Frame::new(RgbaImage::from_raw(1, 1, pixel.to_vec()).unwrap())
-        });
+        let frames = [[241, 53, 12, 255], [3, 92, 83, 255]]
+            .map(|pixel| Frame::new(RgbaImage::from_raw(1, 1, pixel.to_vec()).unwrap()));
         gif.encode_frames(frames).unwrap();
     }
     assert_rgb(&encoded(bytes), &[241, 53, 12], None);
@@ -519,7 +530,11 @@ fn apng_uses_first_animation_frame_even_after_default_image() {
 fn apng_partial_first_frame_uses_the_transparent_canvas() {
     let mut bytes = png_header(2, 1, 8, 6);
     png_chunk(&mut bytes, b"acTL", &[0, 0, 0, 1, 0, 0, 0, 0]);
-    png_chunk(&mut bytes, b"IDAT", &zlib(&[0, 13, 61, 93, 255, 13, 61, 93, 255]));
+    png_chunk(
+        &mut bytes,
+        b"IDAT",
+        &zlib(&[0, 13, 61, 93, 255, 13, 61, 93, 255]),
+    );
     let mut control = apng_frame(0);
     control[15] = 1;
     control[25] = 1;
@@ -611,9 +626,7 @@ fn images_deduplicate_across_ids_pages_and_forms() {
         pixels: [13, 61, 93, 255, 13, 61, 93, 255].into(),
     };
     let mut doc = document(source());
-    doc.images.push(ImageData {
-        source: source(),
-    });
+    doc.images.push(ImageData { source: source() });
     doc.pages[0].ops.push(image_op(0, 1.0));
     doc.pages[0].ops.push(Op::Group {
         opacity: 1.0,
@@ -641,7 +654,9 @@ fn rgba_dedup_keeps_distinct_dimensions() {
         pixels: [13, 61, 93, 255, 13, 61, 93, 255].into(),
     };
     let mut doc = document(source(2, 1));
-    doc.images.push(ImageData { source: source(1, 2) });
+    doc.images.push(ImageData {
+        source: source(1, 2),
+    });
     doc.pages[0].ops.push(image_op(1, 1.0));
     let output = render(&doc);
     let images = image_streams(&output.bytes);

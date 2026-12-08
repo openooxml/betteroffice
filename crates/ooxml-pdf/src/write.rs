@@ -78,7 +78,10 @@ impl MemoryBudget {
 
     fn reserve(&self, bytes: u64) -> Result<MemoryReservation<'_>, PdfError> {
         self.charge(bytes)?;
-        Ok(MemoryReservation { budget: self, bytes })
+        Ok(MemoryReservation {
+            budget: self,
+            bytes,
+        })
     }
 
     fn remaining(&self) -> u64 {

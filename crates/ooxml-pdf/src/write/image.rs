@@ -138,7 +138,12 @@ pub(super) fn embed(
             {
                 return Ok(None);
             }
-            Some(raster(dimensions, pixels, Orientation::NoTransforms, budget)?)
+            Some(raster(
+                dimensions,
+                pixels,
+                Orientation::NoTransforms,
+                budget,
+            )?)
         }
     };
     raster.map(|raster| writer.raster(raster)).transpose()
@@ -238,9 +243,14 @@ impl ImageWriter<'_> {
         let mask = raster
             .alpha
             .map(|alpha| {
-                self.pixels(raster.dimensions, &alpha.bytes, Filter::FlateDecode, |stream| {
-                    stream.pair(Name(b"ColorSpace"), Name(b"DeviceGray"));
-                })
+                self.pixels(
+                    raster.dimensions,
+                    &alpha.bytes,
+                    Filter::FlateDecode,
+                    |stream| {
+                        stream.pair(Name(b"ColorSpace"), Name(b"DeviceGray"));
+                    },
+                )
             })
             .transpose()?;
         let object = self.pixels(
@@ -297,7 +307,10 @@ fn compress_channels<'a, const N: usize>(
         let mut samples = [0; 3072];
         for block in pixels.chunks(4096) {
             let len = block.len() / 4 * N;
-            for (pixel, output) in block.chunks_exact(4).zip(samples[..len].chunks_exact_mut(N)) {
+            for (pixel, output) in block
+                .chunks_exact(4)
+                .zip(samples[..len].chunks_exact_mut(N))
+            {
                 for (value, channel) in output.iter_mut().zip(channels) {
                     *value = pixel[channel];
                 }
@@ -352,7 +365,10 @@ fn decode<'a>(bytes: &[u8], budget: &'a MemoryBudget) -> Result<Option<Raster<'a
             return Ok(None);
         };
         let [a, b, c, d, e, f, g, h, ..] = *header;
-        let dimensions = (u32::from_be_bytes([a, b, c, d]), u32::from_be_bytes([e, f, g, h]));
+        let dimensions = (
+            u32::from_be_bytes([a, b, c, d]),
+            u32::from_be_bytes([e, f, g, h]),
+        );
         if rgba_size(dimensions).is_none() {
             return Ok(None);
         }
@@ -413,7 +429,13 @@ fn read_rgba(
     };
     let _native = budget.reserve(native_bytes)?;
     let available = extra.min(budget.remaining());
-    if decoded(decoder.set_limits(limits(available)), available < extra, budget)?.is_none() {
+    if decoded(
+        decoder.set_limits(limits(available)),
+        available < extra,
+        budget,
+    )?
+    .is_none()
+    {
         return Ok(None);
     }
     let orientation = if format == ImageFormat::Jpeg {
@@ -421,7 +443,11 @@ fn read_rgba(
     } else {
         Orientation::NoTransforms
     };
-    let Some(image) = decoded(DynamicImage::from_decoder(decoder), available < extra, budget)?
+    let Some(image) = decoded(
+        DynamicImage::from_decoder(decoder),
+        available < extra,
+        budget,
+    )?
     else {
         return Ok(None);
     };
@@ -454,7 +480,11 @@ impl<'a> Iterator for PngChunks<'a> {
         let (data, trailer) = bytes.split_at_checked(length)?;
         let checksum = u32::from_be_bytes(*trailer.first_chunk()?);
         self.0 = &trailer[4..];
-        Some(PngChunk { kind, data, checksum })
+        Some(PngChunk {
+            kind,
+            data,
+            checksum,
+        })
     }
 }
 
@@ -613,7 +643,9 @@ impl<'a> IccChunks<'a> {
             && !chunk.is_empty()
         {
             self.total = *total;
-            self.invalid |= self.chunks[usize::from(*sequence - 1)].replace(chunk).is_some();
+            self.invalid |= self.chunks[usize::from(*sequence - 1)]
+                .replace(chunk)
+                .is_some();
         } else {
             self.invalid = true;
         }
@@ -667,8 +699,7 @@ fn jpeg<'a>(bytes: &'a [u8], icc: &mut IccChunks<'a>) -> Option<Jpeg<'a>> {
                 if frame.is_some() || segment.len() != 6 + 3 * usize::from(components) {
                     return None;
                 }
-                if !matches!(marker, 0xc0..=0xc2) || bits != 8 || !matches!(components, 1 | 3 | 4)
-                {
+                if !matches!(marker, 0xc0..=0xc2) || bits != 8 || !matches!(components, 1 | 3 | 4) {
                     return Some(Jpeg::Decode);
                 }
                 frame = Some((dimensions, components));
@@ -676,8 +707,7 @@ fn jpeg<'a>(bytes: &'a [u8], icc: &mut IccChunks<'a>) -> Option<Jpeg<'a>> {
             0xda => {
                 let (_, components) = frame?;
                 let count = *segment.first()?;
-                if count == 0 || count > components || segment.len() != 4 + 2 * usize::from(count)
-                {
+                if count == 0 || count > components || segment.len() != 4 + 2 * usize::from(count) {
                     return None;
                 }
                 saw_scan = true;
