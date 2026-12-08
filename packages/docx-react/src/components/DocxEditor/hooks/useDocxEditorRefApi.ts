@@ -842,7 +842,8 @@ export function useDocxEditorRefApi({
       readRevisions: async () => {
         if (held() && readWorkerDocument) {
           await flush();
-          return { revisions: groupRevisions((await readWorkerDocument({ kind: 'readRevisions' })).value) };
+          const { version, value } = await readWorkerDocument({ kind: 'readRevisions' });
+          return { version, revisions: groupRevisions(value) };
         }
         const { session } = await mainSession();
         const owned = new Set(
@@ -853,7 +854,7 @@ export function useDocxEditorRefApi({
             for (const revisionId of proposal.revisionIds) owned.add(revisionId);
           }
         }
-        return { revisions: groupRevisions(session.listRevisions(), owned) };
+        return { version: session.version(), revisions: groupRevisions(session.listRevisions(), owned) };
       },
       getParagraphIdentities: () => {
         const main = async () =>
