@@ -6,9 +6,10 @@ use pdf_writer::{Date, Dict, Filter, Finish, Name, Pdf, Rect, Ref, TextStr};
 
 use crate::font::FontSet;
 use crate::hash::DocumentId;
-use crate::page::{Document, FontId, Metadata};
+use crate::page::{Document, FontId, ImageId, Metadata};
 
 use super::content::{self, Resource, Stream};
+use super::image::{self, ImageSet};
 use super::{
     MemoryBudget, PdfError, PdfOutput, Warning, WarningKind, WriteOptions, canonical_number,
 };
@@ -46,6 +47,7 @@ pub(super) fn serialize(
     let mut next = 3i32;
     let mut kids = Vec::new();
     let mut fonts = FontSet::new(&doc.fonts);
+    let mut images = ImageSet::new(&doc.images);
     let mut font_resources = Vec::new();
     let mut digest = DocumentId::new();
     let mut warnings = Vec::new();
@@ -56,9 +58,26 @@ pub(super) fn serialize(
     check_output(pdf.as_bytes().len())?;
 
     for (index, page) in doc.pages.iter().enumerate() {
-        let before_page = budget.retained.get();
-        let content = content::render(page, &mut fonts, &budget)?;
-        let uncompressed_size = budget.retained.get() - before_page;
+        let content = content::render(page, &mut fonts, &budget, &mut |id| {
+            images.get(id, |source| {
+                let start = pdf.as_bytes().len();
+                let image = image::embed(source, &mut pdf, &mut next, &budget)?;
+                if image.is_some() {
+                    check_output(pdf.as_bytes().len())?;
+                    digest.update(&pdf.as_bytes()[start..]);
+                }
+                Ok(image)
+            })
+        })?;
+        let uncompressed_size = content.stream.text.len() as u64
+            + content
+                .resources
+                .iter()
+                .map(|resource| match resource {
+                    Resource::Form { stream, .. } => stream.text.len() as u64,
+                    Resource::Alpha { .. } => 0,
+                })
+                .sum::<u64>();
         let id = Ref::new(next);
         let stream_id = Ref::new(next.checked_add(1).ok_or_else(too_many_objects)?);
         let first_resource = next.checked_add(2).ok_or_else(too_many_objects)?;
@@ -71,12 +90,18 @@ pub(super) fn serialize(
         if content.unsupported {
             warnings.push(unsupported(Some(index as u32)));
         }
+        warnings.extend(content.bad_images.iter().map(|&image| Warning {
+            page: Some(index as u32),
+            kind: WarningKind::ImageUndecodable {
+                image: ImageId(image),
+            },
+        }));
 
         let [width, height] = [page.width, page.height].map(canonical_number);
         let bounds = Rect::new(0.0, 0.0, width, height);
         let mut writer = pdf.page(id);
         writer.parent(tree).media_box(bounds).contents(stream_id);
-        if !content.resources.is_empty() {
+        if !content.resources.is_empty() || !content.stream.images.is_empty() {
             transparency_group(&mut writer, false);
         }
         write_resources(
@@ -186,7 +211,7 @@ pub(super) fn serialize(
     Ok(PdfOutput { bytes, warnings })
 }
 
-fn too_many_objects() -> PdfError {
+pub(super) fn too_many_objects() -> PdfError {
     PdfError::InvalidDocument("too many PDF objects".into())
 }
 
@@ -240,19 +265,25 @@ fn write_resources(
             .copied()
             .filter(|&index| matches!(resources[index], Resource::Form { .. }) == forms)
             .peekable();
-        if entries.peek().is_some() {
+        if entries.peek().is_some() || forms && !stream.images.is_empty() {
             let mut category = dictionary.insert(key).dict();
             for index in entries {
                 let name = resources[index].name(index);
                 category.pair(Name(name.as_bytes()), resource_id(first, index));
+            }
+            if forms {
+                for &image in &stream.images {
+                    let name = format!("Im{image}");
+                    category.pair(Name(name.as_bytes()), Ref::new(image));
+                }
             }
         }
     }
     Ok(())
 }
 
-struct Compressed<'a> {
-    bytes: Vec<u8>,
+pub(super) struct Compressed<'a> {
+    pub(super) bytes: Vec<u8>,
     budget: &'a MemoryBudget,
 }
 
@@ -277,13 +308,19 @@ impl Drop for Compressed<'_> {
 }
 
 fn deflate<'a>(bytes: &[u8], budget: &'a MemoryBudget) -> Result<Compressed<'a>, PdfError> {
+    compress(budget, |encoder| encoder.write_all(bytes))
+}
+
+pub(super) fn compress<'a>(
+    budget: &'a MemoryBudget,
+    encode: impl FnOnce(&mut ZlibEncoder<Compressed<'a>>) -> io::Result<()>,
+) -> Result<Compressed<'a>, PdfError> {
     let sink = Compressed {
         bytes: Vec::new(),
         budget,
     };
     let mut encoder = ZlibEncoder::new(sink, Compression::new(6));
-    encoder
-        .write_all(bytes)
+    encode(&mut encoder)
         .and_then(|()| encoder.finish())
         .map_err(|_| budget.exceeded())
 }

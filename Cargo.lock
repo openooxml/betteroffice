@@ -347,6 +347,7 @@ name = "betteroffice-ooxml-pdf"
 version = "0.6.0"
 dependencies = [
  "flate2",
+ "image",
  "pdf-writer",
 ]
 
