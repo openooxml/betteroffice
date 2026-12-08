@@ -4051,7 +4051,7 @@ test('a worker editor without plugins tracks no focus and commits nothing when i
 });
 
 test('worker initializes with Word tracked changes and resets the appearance in place', async () => {
-  const view = render(<DocxEditor {...peerlessProps} trackedChangeAppearance="word" />);
+  const view = render(<DocxEditor {...peerlessProps} trackedChanges={{ appearance: 'word' }} />);
   await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
   const opened = requests.find((request) => request.type === 'commandInit');
   if (opened?.type !== 'commandInit') throw new Error('Worker did not initialize');

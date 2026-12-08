@@ -327,8 +327,6 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
   initialZoom?: number;
   /** Whether to show hidden (vanished) text in the layout (default: false) */
   showHiddenText?: boolean;
-  /** Paint tracked changes like Word's All Markup view when set to `'word'`. Defaults to `'default'`. */
-  trackedChangeAppearance?: 'default' | 'word';
   /**
    * Whether to show dashed, view-only guides at table cell edges without a border (default: false).
    * The `tableGridlines` command toggles them; they are never saved, printed or exported.
@@ -995,7 +993,6 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     rulerUnit = 'inch',
     initialZoom,
     showHiddenText = false,
-    trackedChangeAppearance,
     showTableGridlines,
     readOnly: readOnlyProp = false,
     previewFirstPage = false,
@@ -2893,7 +2890,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
               inputQueries={viewerSession ? undefined : canvasRenderer.inputQueries}
               viewerDocumentRead={viewerSession ? canvasRenderer.readWorkerDocument : undefined}
               showHiddenText={showHiddenText}
-              trackedChangeAppearance={trackedChangeAppearance}
+              revisionAppearance={trackedChangesOptions?.appearance ?? 'default'}
               isSuggesting={editingMode === 'suggesting'}
               author={author}
               measurementFontProvider={measurementFontProvider}

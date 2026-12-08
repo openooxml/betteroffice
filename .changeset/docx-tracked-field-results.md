@@ -4,4 +4,4 @@
 "@betteroffice/rust-crates": patch
 ---
 
-Set `trackedChangeAppearance` to `'word'` for Word’s All Markup view with author colors, underlined insertions, struck deletions, and margin change bars. The default appearance is unchanged.
+Set `trackedChanges.appearance` to `'word'` for Word’s All Markup view with author colors, underlined insertions, struck deletions, and margin change bars. Defaults to `'default'`.

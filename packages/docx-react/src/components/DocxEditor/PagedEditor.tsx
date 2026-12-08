@@ -130,6 +130,7 @@ import {
 import { useLayoutTriggers } from './hooks/useLayoutTriggers';
 import { useRevisionPreview } from './hooks/useRevisionPreview';
 import { TableInsertButton } from './overlays/TableInsertButton';
+import type { TrackedChangesOptions } from '../sidebar/trackedChanges';
 import { HyperlinkPopup, type HyperlinkPopupData } from '../ui/HyperlinkPopup';
 import {
   applyYrsToolbarFormatting,
@@ -257,7 +258,7 @@ export interface PagedEditorProps {
   zoom?: number;
   /** Reveal hidden text in the layout instead of hiding it. */
   showHiddenText?: boolean;
-  trackedChangeAppearance?: 'default' | 'word';
+  revisionAppearance?: TrackedChangesOptions['appearance'];
   /** Callback when Yrs content changes. */
   onYrsContentChange?: () => void;
   /** Callback when the native Yrs undo/redo availability changes. */
@@ -578,7 +579,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       pageGap = DEFAULT_PAGE_GAP,
       zoom = 1,
       showHiddenText = false,
-      trackedChangeAppearance,
+      revisionAppearance = 'default',
       onYrsContentChange,
       onYrsHistoryChange,
       onSelectionChange,
@@ -676,7 +677,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       return {
         ...documentRenderEnv(document, _theme?.colorScheme ?? {}),
         showHiddenText,
-        ...(trackedChangeAppearance === 'word' ? { trackedChangeAppearance } : {}),
+        ...(revisionAppearance === 'word' ? { trackedChangeAppearance: revisionAppearance } : {}),
         showTableGridlines,
         ...(proposalPreview.revisionPreview
           ? { revisionPreview: proposalPreview.revisionPreview }
@@ -688,7 +689,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       _theme?.colorScheme,
       document?.package.settings?.defaultTabStop,
       showHiddenText,
-      trackedChangeAppearance,
+      revisionAppearance,
       showTableGridlines,
       proposalPreview,
       reservations,
