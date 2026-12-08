@@ -78,7 +78,7 @@ fn model(document: &Document, options: &PdfOptions) -> ooxml_pdf::Document {
     document
         .with_pdf_display_list(options, |list, aliases, report| {
             document
-                .pdf_model(list, options, aliases, report)
+                .pdf_model(list, options, aliases, report, false)
                 .map(|(model, ..)| model)
         })
         .unwrap()
@@ -309,7 +309,13 @@ fn non_finite_supplied_glyph_is_a_render_error() {
     };
     run.glyphs[0].y = f64::INFINITY;
     assert!(matches!(
-        document.pdf_model(&list, &PdfOptions::default(), Default::default(), Vec::new()),
+        document.pdf_model(
+            &list,
+            &PdfOptions::default(),
+            Default::default(),
+            Vec::new(),
+            false,
+        ),
         Err(Error::Render(message)) if message.contains("non-finite")
     ));
 }
@@ -919,6 +925,61 @@ fn leader_stamps_without_source_have_one_empty_cluster() {
 }
 
 #[cfg(feature = "raster")]
+#[test]
+fn empty_or_whitespace_glyph_run_is_not_unmapped_and_has_no_ink() {
+    let mut resources = Resources::new(None, None, None);
+    resources.collect_agreement = true;
+    let output = paint_display(
+        &display_page(vec![glyph("", 0), glyph(" ", 0), glyph("  ", 0)]),
+        &mut resources,
+    )
+    .unwrap();
+    assert_eq!(runs(&output.ops).count(), 3);
+    assert!(resources.warnings.is_empty());
+    assert_eq!(resources.unmapped_runs, 0);
+    assert!(resources.unmapped_pages.is_empty());
+    assert_eq!(resources.agreement.len(), 1);
+    assert!(resources.agreement[0].iter().all(|entry| entry.ink.is_none()));
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn agreement_recording_requires_opt_in() {
+    let mut resources = Resources::new(None, None, None);
+    paint_display(&display_page(vec![glyph("a", 0)]), &mut resources).unwrap();
+    assert!(resources.agreement.is_empty());
+    resources.collect_agreement = true;
+    paint_display(&display_page(vec![glyph("a", 0)]), &mut resources).unwrap();
+    assert_eq!(resources.agreement.len(), 1);
+    assert_eq!(resources.agreement[0].len(), 1);
+    assert_eq!(resources.agreement[0][0].text, "a");
+    assert!(resources.agreement[0][0].ink.is_some());
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn leader_agreement_matches_pdf_text() {
+    let mut mapped = text_run("...", BASE_LATIN);
+    mapped["leaderGlyphs"] = json!({"glyph": ".", "count": 3, "advance": 4});
+    let mut unmapped = text_run("\t", BASE_LATIN);
+    unmapped["leaderGlyphs"] = json!({"glyph": ".", "count": 1, "advance": 4});
+    let mut resources = Resources::new(None, None, None);
+    resources.collect_agreement = true;
+    let output = paint_display(&display_page(vec![mapped, unmapped]), &mut resources).unwrap();
+    let pdf_text: String = runs(&output.ops).map(|run| run.text.as_str()).collect();
+    assert_eq!(pdf_text, "...");
+    assert!(resources.warnings.is_empty());
+    assert_eq!(resources.unmapped_runs, 0);
+    assert_eq!(resources.agreement.len(), 1);
+    let texts: Vec<_> = resources.agreement[0]
+        .iter()
+        .map(|entry| entry.text.as_str())
+        .collect();
+    assert_eq!(texts, ["...", ""]);
+    assert!(resources.agreement[0].iter().all(|entry| entry.ink.is_some()));
+}
+
+#[cfg(feature = "raster")]
 fn written_page(page: &crate::DisplayPage) -> (ooxml_pdf::Page, usize) {
     let mut resources = Resources::new(None, None, None);
     let painted = paint_display(page, &mut resources).unwrap();
@@ -1134,6 +1195,7 @@ fn display_only_font_substitutions_match_the_raster_report() {
             &PdfOptions::default(),
             Default::default(),
             Vec::new(),
+            false,
         )
         .unwrap();
     assert!(warnings.contains(&super::PdfWarning {

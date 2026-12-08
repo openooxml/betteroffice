@@ -23,13 +23,35 @@ fn open(bytes: &[u8]) -> betteroffice_docx::Result<Document> {
     }
 }
 
-fn collect(path: &Path, files: &mut Vec<PathBuf>) {
+fn collect(
+    path: &Path,
+    root: &Path,
+    index: usize,
+    files: &mut Vec<(PathBuf, String)>,
+    failed: &mut bool,
+) {
     if path.is_file() {
         if path
             .extension()
             .is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("docx"))
         {
-            files.push(path.to_path_buf());
+            let relative = path.strip_prefix(root).unwrap_or(path);
+            let relative = if relative.as_os_str().is_empty() {
+                path.file_name().unwrap_or_default()
+            } else {
+                relative.as_os_str()
+            };
+            let relative = relative.to_string_lossy();
+            let relative = if relative
+                .get(relative.len().saturating_sub(5)..)
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".docx"))
+            {
+                &relative[..relative.len() - 5]
+            } else {
+                &relative
+            };
+            let name = format!("{index}__{}", relative.replace('/', "__"));
+            files.push((path.to_path_buf(), name));
         }
         return;
     }
@@ -37,11 +59,18 @@ fn collect(path: &Path, files: &mut Vec<PathBuf>) {
         Ok(entries) => entries,
         Err(error) => {
             eprintln!("{}: {error}", path.display());
+            *failed = true;
             return;
         }
     };
-    for entry in entries.flatten() {
-        collect(&entry.path(), files);
+    for entry in entries {
+        match entry {
+            Ok(entry) => collect(&entry.path(), root, index, files, failed),
+            Err(error) => {
+                eprintln!("{}: {error}", path.display());
+                *failed = true;
+            }
+        }
     }
 }
 
@@ -60,21 +89,19 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let mut files = Vec::new();
-    for input in inputs {
-        collect(input, &mut files);
+    let mut failed = false;
+    for (index, input) in inputs.iter().enumerate() {
+        collect(input, input, index, &mut files, &mut failed);
     }
     files.sort();
-    let mut failed = false;
     let (mut total_pages, mut total_runs, mut total_pages_unmapped) = (0usize, 0usize, 0usize);
-    for path in &files {
-        let name = path
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_default();
+    let (mut open_failures, mut exported) = (0usize, 0usize);
+    for (path, name) in &files {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
                 eprintln!("{name}: read failed: {error}");
+                failed = true;
                 continue;
             }
         };
@@ -82,6 +109,7 @@ fn main() -> ExitCode {
             Ok(document) => document,
             Err(error) => {
                 eprintln!("{name}: open failed: {error}");
+                open_failures += 1;
                 continue;
             }
         };
@@ -110,14 +138,16 @@ fn main() -> ExitCode {
             continue;
         }
         println!("{name} pages={pages} unmapped_runs={runs} unmapped_pages={unmapped_pages}");
+        exported += 1;
         total_pages += pages;
         total_runs += runs;
         total_pages_unmapped += unmapped_pages;
     }
+    println!("open_failures={open_failures}");
     println!(
         "total pages={total_pages} unmapped_runs={total_runs} unmapped_pages={total_pages_unmapped}"
     );
-    if failed {
+    if failed || exported == 0 {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

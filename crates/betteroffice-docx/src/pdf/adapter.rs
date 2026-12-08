@@ -29,7 +29,8 @@ pub(super) struct Resources<'a> {
     pub pictures: HashMap<PictureKey, Picture>,
     pub image_bytes_left: u64,
     pub registered_images: Option<&'a HashMap<String, Vec<u8>>>,
-    pub agreement: Vec<AgreementRun>,
+    pub agreement: Vec<Vec<AgreementRun>>,
+    pub collect_agreement: bool,
     pub unmapped_runs: usize,
     pub unmapped_pages: HashSet<u32>,
 }
@@ -55,6 +56,7 @@ impl<'a> Resources<'a> {
             image_bytes_left: MAX_IMAGE_CACHE_BYTES,
             registered_images,
             agreement: Vec::new(),
+            collect_agreement: false,
             unmapped_runs: 0,
             unmapped_pages: HashSet::new(),
         }
@@ -289,6 +291,9 @@ impl<'a, 'r> Painter<'a, 'r> {
         baseline: f32,
         inked: bool,
     ) {
+        if !self.resources.collect_agreement {
+            return;
+        }
         let ink = inked.then(|| {
             let x0 = (frame.x * PT).floor().max(0.0) as i64;
             let y0 = (frame.y * PT).floor().max(0.0) as i64;
@@ -304,7 +309,11 @@ impl<'a, 'r> Painter<'a, 'r> {
         if text.is_none() && ink.is_none() {
             return;
         }
-        self.resources.agreement.push(AgreementRun {
+        let page = self.page as usize;
+        if self.resources.agreement.len() <= page {
+            self.resources.agreement.resize_with(page + 1, Vec::new);
+        }
+        self.resources.agreement[page].push(AgreementRun {
             page: self.page,
             reading,
             baseline,

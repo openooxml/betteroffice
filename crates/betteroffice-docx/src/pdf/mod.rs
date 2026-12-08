@@ -37,7 +37,7 @@ impl Document {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             self.with_pdf_display_list(options, |list, aliases, report| {
                 let (document, _, agreement, unmapped_runs, unmapped_pages) =
-                    self.pdf_model(list, options, aliases, report)?;
+                    self.pdf_model(list, options, aliases, report, true)?;
                 let output =
                     ooxml_pdf::write(&document, &options.write_options()).map_err(pdf_error)?;
                 Ok((output.bytes, agreement, unmapped_runs, unmapped_pages))
@@ -50,7 +50,7 @@ impl Document {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             self.with_pdf_display_list(options, |list, aliases, report| {
                 let (document, mut warnings, ..) =
-                    self.pdf_model(list, options, aliases, report)?;
+                    self.pdf_model(list, options, aliases, report, false)?;
                 let output =
                     ooxml_pdf::write(&document, &options.write_options()).map_err(pdf_error)?;
                 let pages: Vec<_> = (0..list.pages.len())
@@ -101,6 +101,7 @@ impl Document {
         options: &PdfOptions,
         aliases: BackstopFonts,
         report: Vec<FontSubstitution>,
+        collect_agreement: bool,
     ) -> Result<PdfModel> {
         options.validate(list.pages.len())?;
         #[cfg(feature = "raster")]
@@ -112,6 +113,7 @@ impl Document {
             options.metadata(),
             registered_images,
         );
+        resources.collect_agreement = collect_agreement;
         if !report.is_empty() {
             resources.warnings.push(PdfWarning {
                 page: None,
@@ -157,14 +159,14 @@ impl Document {
             .enumerate()
             .filter(|(index, _)| options.selects(*index))
         {
-            let entries: Vec<_> = resources
+            let entries: &[adapter::AgreementRun] = resources
                 .agreement
-                .iter()
-                .filter(|entry| entry.page == index as u32)
-                .collect();
+                .get(index)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let mut text = String::new();
             let mut baseline = None;
-            for entry in &entries {
+            for entry in entries {
                 if baseline.is_some_and(|previous| previous != entry.baseline) {
                     text.push('\n');
                 }

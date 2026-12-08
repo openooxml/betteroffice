@@ -145,7 +145,14 @@ impl Painter<'_, '_> {
         };
         let painted = segments.iter().any(|segment| !segment.glyphs.is_empty());
         let frame = transformed_bounds(frame, transform_value)?.intersect(visible);
-        self.emit_text(EmitText {
+        let drawn = match leader {
+            Some(leader) => leader
+                .glyph
+                .as_deref()
+                .is_some_and(|glyph| glyph.chars().any(|character| !character.is_whitespace())),
+            None => run.text.chars().any(|character| !character.is_whitespace()),
+        };
+        let pdf_text = self.emit_text(EmitText {
             segments,
             text: &run.text,
             baseline,
@@ -156,10 +163,14 @@ impl Painter<'_, '_> {
         })?;
         self.record_agreement(
             reading_index,
-            leader.is_none().then_some(run.text.as_str()),
+            if leader.is_some() {
+                (!pdf_text.is_empty()).then_some(pdf_text.as_str())
+            } else {
+                Some(run.text.as_str())
+            },
             frame,
             baseline,
-            painted && dark_ink(&run.color, opacity),
+            painted && drawn && dark_ink(&run.color, opacity),
         );
         Ok(Some(frame))
     }
@@ -224,7 +235,9 @@ impl Painter<'_, '_> {
             Some(run.text.as_str()),
             frame,
             baseline,
-            painted && dark_ink(&run.color, opacity),
+            painted
+                && run.text.chars().any(|character| !character.is_whitespace())
+                && dark_ink(&run.color, opacity),
         );
         Ok(Some(frame))
     }
@@ -278,7 +291,7 @@ impl Painter<'_, '_> {
         Ok(id_in_pdf)
     }
 
-    fn emit_text(&mut self, emit: EmitText<'_>) -> Result<()> {
+    fn emit_text(&mut self, emit: EmitText<'_>) -> Result<String> {
         let EmitText {
             segments,
             text,
@@ -288,6 +301,7 @@ impl Painter<'_, '_> {
             reading_index,
             opacity,
         } = emit;
+        let mut written = String::new();
         for segment in segments {
             let Some(first) = segment.glyphs.first() else {
                 continue;
@@ -368,7 +382,9 @@ impl Painter<'_, '_> {
                     }
                 }
                 None => {
-                    self.note_unmapped_text(is_leader);
+                    if text.chars().any(|character| !character.is_whitespace()) {
+                        self.note_unmapped_text(is_leader);
+                    }
                     (
                         vec![Cluster {
                             glyphs: 0..glyph_count,
@@ -379,6 +395,7 @@ impl Painter<'_, '_> {
                     )
                 }
             };
+            written.push_str(&run_text);
             let mut color = rgba(&segment.fill, if segment.bold { 1.0 } else { opacity })?;
             let mut group_alpha = 1.0;
             let mode = if segment.bold {
@@ -422,7 +439,7 @@ impl Painter<'_, '_> {
                 self.ops.push(Op::PopState);
             }
         }
-        Ok(())
+        Ok(written)
     }
 }
 
