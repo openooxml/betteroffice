@@ -3,10 +3,11 @@ use std::fmt::{self, Write};
 
 use crate::font::FontSet;
 use crate::page::{
-    Cluster, Color, FillRule, Glyph, GlyphRun, LineCap, LineJoin, Op, Page, Paint, Path, PathSeg,
-    Point, Stroke, TextMode,
+    Cluster, Color, FillRule, Glyph, GlyphRun, ImageId, LineCap, LineJoin, Op, Page, Paint, Path,
+    PathSeg, Point, Stroke, TextMode,
 };
 
+use super::image::ImageRef;
 use super::{MemoryBudget, PdfError, canonical_number};
 
 /// The uncompressed content and resources for one page.
@@ -14,6 +15,7 @@ pub(super) struct PageContent {
     pub(super) stream: Stream,
     pub(super) resources: Vec<Resource>,
     pub(super) unsupported: bool,
+    pub(super) bad_images: BTreeSet<u32>,
 }
 
 /// A page or form stream and the resources it references directly.
@@ -22,6 +24,7 @@ pub(super) struct Stream {
     pub(super) text: String,
     pub(super) resources: BTreeSet<usize>,
     pub(super) fonts: BTreeSet<u32>,
+    pub(super) images: BTreeSet<i32>,
 }
 
 /// A numbered resource in order of first use on the page.
@@ -50,10 +53,12 @@ impl Resource {
 /// Accumulates resource references and warnings for a page.
 struct Renderer<'a, 'fonts> {
     fonts: &'a mut FontSet<'fonts>,
+    image: &'a mut dyn FnMut(ImageId) -> Result<Option<ImageRef>, PdfError>,
     resources: Vec<Resource>,
     alpha_indices: BTreeMap<(Option<u32>, Option<u32>), usize>,
     page_size: [f64; 2],
     unsupported: bool,
+    bad_images: BTreeSet<u32>,
 }
 
 /// A stream sink that charges the memory budget as operators are written.
@@ -162,6 +167,7 @@ pub(super) fn render(
     page: &Page,
     fonts: &mut FontSet<'_>,
     budget: &MemoryBudget,
+    image: &mut impl FnMut(ImageId) -> Result<Option<ImageRef>, PdfError>,
 ) -> Result<PageContent, PdfError> {
     let mut stream = Stream::default();
     Operators {
@@ -174,16 +180,19 @@ pub(super) fn render(
     ))?;
     let mut renderer = Renderer {
         fonts,
+        image,
         resources: Vec::new(),
         alpha_indices: BTreeMap::new(),
         page_size: [f64::from(page.width), f64::from(page.height)],
         unsupported: false,
+        bad_images: BTreeSet::new(),
     };
     renderer.ops(&page.ops, &mut stream, budget, Some(PageToLocal::IDENTITY))?;
     Ok(PageContent {
         stream,
         resources: renderer.resources,
         unsupported: renderer.unsupported,
+        bad_images: renderer.bad_images,
     })
 }
 
@@ -354,7 +363,37 @@ impl Renderer<'_, '_> {
                 Op::GlyphRun(run) => {
                     self.text(&mut out, &mut stream.resources, &mut stream.fonts, run)?;
                 }
-                Op::Image { .. } | Op::Link { .. } | Op::Dest { .. } => {
+                Op::Image {
+                    image,
+                    rect,
+                    opacity,
+                    ..
+                } => {
+                    if *opacity <= 0.0 {
+                        continue;
+                    }
+                    let [x, y, width, height] =
+                        [rect.x, rect.y, rect.width, rect.height].map(canonical_number);
+                    out.emit(format_args!("q\n"))?;
+                    if *opacity < 1.0 {
+                        self.set_alpha(&mut out, &mut stream.resources, Some(*opacity), None)?;
+                    }
+                    if let Some(reference) = (self.image)(*image)? {
+                        stream.images.insert(reference.object);
+                        let top = f64::from(y) + f64::from(height);
+                        let flip = canonical_number(-height);
+                        out.emit(format_args!("{width} 0 0 {flip} {x} {top} cm\n"))?;
+                        if let Some([a, b, c, d, e, f]) = reference.transform() {
+                            out.emit(format_args!("{a} {b} {c} {d} {e} {f} cm\n"))?;
+                        }
+                        out.emit(format_args!("/Im{} Do\n", reference.object))?;
+                    } else {
+                        self.bad_images.insert(image.0);
+                        out.emit(format_args!("0.75 g\n{x} {y} {width} {height} re\nf\n"))?;
+                    }
+                    out.emit(format_args!("Q\n"))?;
+                }
+                Op::Link { .. } | Op::Dest { .. } => {
                     self.unsupported = true;
                 }
             }
