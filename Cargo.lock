@@ -101,7 +101,7 @@ dependencies = [
 name = "betteroffice-docx"
 version = "0.6.0"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "betteroffice-docx-edit",
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
