@@ -11,8 +11,8 @@ import type { DocxEngineWorkerRequest, DocxEngineWorkerResponse } from '../../pa
 import type { DocxFontEnvironment } from '../../packages/docx/src/yrs/residentFontEnvironment';
 
 const deltaLimit = 32;
-const pixelTolerance = 0.005;
-const controlTileSize = 40;
+const tileSize = 40;
+const tileMismatchLimit = 8;
 const dpr = 1;
 const zoom = 1;
 const scale = dpr * zoom;
@@ -40,7 +40,7 @@ interface PageCapture {
 
 declare global {
   interface Window {
-    __docxNativePixelCapture?: () => Promise<PageCapture> | undefined;
+    __docxNativePixelCapture?: (checkOnly?: boolean) => Promise<PageCapture> | undefined;
   }
 }
 
@@ -55,6 +55,11 @@ async function observeWorker(page: Page) {
     };
     const staged = new WeakMap<ImageBitmap, StagedPage>();
     const installed = new WeakMap<HTMLCanvasElement, StagedPage>();
+    let unsupported: Error | undefined;
+    function rejectUnsupported(message: string): never {
+      unsupported = new Error(`DOCX native pixel parity does not support ${message}`);
+      throw unsupported;
+    }
     CanvasRenderingContext2D.prototype.drawImage = new Proxy(CanvasRenderingContext2D.prototype.drawImage, {
       apply(draw, context: CanvasRenderingContext2D, args) {
         Reflect.apply(draw, context, args);
@@ -69,25 +74,31 @@ async function observeWorker(page: Page) {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options);
         let fontInputs: FontInputs | undefined;
-        let pendingFonts: FontInputs | undefined;
+        const pendingFonts: FontInputs[] = [];
+        let firstPageMatch: StagedPage | undefined;
         const history = new Map<number, ArrayBuffer[]>();
         this.postMessage = new Proxy(this.postMessage, {
           apply(send, worker, args) {
             const request = args[0] as DocxEngineWorkerRequest;
             if (request?.type === 'commandInit') {
-              const { fonts, fontRegistrationSlots, extras } = request.request;
+              const { fonts, fontRegistrationSlots, extras, progressiveFonts } = request.request;
+              if (progressiveFonts?.length) rejectUnsupported('progressive fonts in commandInit');
+              pendingFonts.length = 0;
+              firstPageMatch = undefined;
+              history.clear();
               fontInputs = structuredClone({
                 fonts, chains: typeof fontRegistrationSlots === 'object'
                   ? fontRegistrationSlots.fontChains : JSON.parse(extras).fontChains,
               });
             }
             if (request?.type === 'edit' && request.command.kind === 'setFontEnvironment') {
-              const { faces, chains } = request.command.payload as DocxFontEnvironment;
-              pendingFonts = structuredClone({
+              const { faces, chains, progressive } = request.command.payload as DocxFontEnvironment;
+              if (progressive?.length) rejectUnsupported('font outline updates through setFontEnvironment');
+              pendingFonts.push(structuredClone({
                 fonts: faces.map(face => 'substituteOf' in face
                   ? { substituteOf: face.substituteOf, family: face.family } : face.data),
                 chains,
-              });
+              }));
             }
             return Reflect.apply(send, worker, args);
           },
@@ -95,7 +106,7 @@ async function observeWorker(page: Page) {
         this.addEventListener('message', (event: MessageEvent<DocxEngineWorkerResponse>) => {
           const message = event.data;
           if (!message?.ok) return;
-          if (message.fontEnvironmentEvent?.phase === 'ready') fontInputs = pendingFonts;
+          if (message.fontEnvironmentEvent?.phase === 'ready') fontInputs = pendingFonts.shift();
           const frame = message.commandInitial?.frame ?? message.commandAck?.frame ?? message.commandFrame?.frame;
           if (!frame || !fontInputs) return;
           const previous = frame.baseRevision === undefined ? [] : history.get(frame.baseRevision);
@@ -105,10 +116,15 @@ async function observeWorker(page: Page) {
           history.set(frame.revision, deltas);
           const firstPage = stagedPresentation?.pages.find(item => item.page.pageIndex === 0);
           if (firstPage) {
-            staged.set(firstPage.bitmap, {
+            firstPageMatch = {
               pageId: firstPage.page.pageId, revision: frame.revision,
               provisional: Boolean(layoutProvisional), deltas, fontInputs,
-            });
+            };
+            staged.set(firstPage.bitmap, firstPageMatch);
+          } else if (stagedPresentation && !layoutProvisional && firstPageMatch) {
+            firstPageMatch.revision = frame.revision;
+            firstPageMatch.deltas = deltas;
+            firstPageMatch.provisional = false;
           }
         }, true);
       }
@@ -123,7 +139,9 @@ async function observeWorker(page: Page) {
       });
     }
 
-    window.__docxNativePixelCapture = () => {
+    window.__docxNativePixelCapture = (checkOnly) => {
+      if (unsupported) throw unsupported;
+      if (checkOnly) return;
       const canvas = document.querySelector<HTMLCanvasElement>(selector);
       const match = canvas && installed.get(canvas);
       if (!canvas || !match || match.provisional ||
@@ -151,6 +169,11 @@ async function displayedPage(page: Page, name: string, buffer: Buffer) {
   await page.locator('input[type=file]').last().setInputFiles({
     name, mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer,
   });
+  const firstCanvas = await page.waitForFunction((selector) => {
+    window.__docxNativePixelCapture?.(true);
+    return document.querySelector(selector) !== null;
+  }, documentCanvas, { timeout: 60_000 });
+  await firstCanvas.dispose();
   await expect(page.locator(documentCanvas)).toBeVisible({ timeout: 60_000 });
   const zoomControl = page.getByRole('combobox', { name: /Zoom/ });
   if ((await zoomControl.innerText()).trim() !== '100%') {
@@ -219,66 +242,102 @@ function pagePrimitives(page: DisplayPage) {
   ];
 }
 
+interface PixelRegion {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
 function textFallbackRegions(page: DisplayPage, { width, height }: Raster) {
   const mask = new Uint8Array(width * height);
-  const regions = { text: 1, chart: 2 };
+  const chartLabels: (PixelRegion & { text: string })[] = [];
   for (const run of pagePrimitives(page)) {
-    if (run.kind !== 'text' || !run.text) continue;
+    if (run.kind !== 'text' || (!run.text && !run.chart)) continue;
     const box = textRunRect(run);
+    const angle = (run.rotationDeg ?? 0) * Math.PI / 180;
+    const cos = Math.abs(Math.cos(angle));
+    const sin = Math.abs(Math.sin(angle));
+    const cx = box.x + box.w / 2;
+    const cy = box.y + box.h / 2;
+    const halfWidth = (box.w * cos + box.h * sin) / 2;
+    const halfHeight = (box.w * sin + box.h * cos) / 2;
+    const bounds = {
+      left: Math.floor(cx - halfWidth), right: Math.ceil(cx + halfWidth),
+      top: Math.floor(cy - halfHeight), bottom: Math.ceil(cy + halfHeight),
+    };
+    if (run.chart) chartLabels.push({ ...bounds, text: run.text });
     const pad = Math.ceil(box.h / 4);
-    const left = Math.max(0, Math.floor(box.x) - pad);
-    const right = Math.min(width, Math.ceil(box.x + box.w) + pad);
-    const top = Math.max(0, Math.floor(box.y) - pad);
-    const bottom = Math.min(height, Math.ceil(box.y + box.h) + pad);
+    const left = Math.max(0, bounds.left - pad);
+    const right = Math.min(width, bounds.right + pad);
+    const top = Math.max(0, bounds.top - pad);
+    const bottom = Math.min(height, bounds.bottom + pad);
     for (let y = top; y < bottom; y++) {
       for (let x = left; x < right; x++) {
         const pixel = y * width + x;
-        mask[pixel] = Math.max(mask[pixel]!, run.chart ? regions.chart : regions.text);
+        mask[pixel] = Math.max(mask[pixel]!, run.chart ? 2 : 1);
       }
     }
   }
-  return mask;
+  return { mask, chartLabels };
 }
 
-function compare(expected: Raster, actual: Raster, textFallback?: Uint8Array, tileSize?: number) {
+function compare(expected: Raster, actual: Raster, mask: Uint8Array) {
   const { width, height } = expected;
   expect([actual.width, actual.height]).toEqual([width, height]);
-  const counts = () => ({ pixels: 0, over32: 0, maxDelta: 0 });
-  const outsideText = counts();
-  const text = counts();
-  const chartLabels = counts();
-  const tileWidth = tileSize ?? width;
-  const tileHeight = tileSize ?? height;
-  let worstTile = counts();
-  for (let top = 0; top < height; top += tileHeight) {
-    const bottom = Math.min(height, top + tileHeight);
-    for (let left = 0; left < width; left += tileWidth) {
-      const right = Math.min(width, left + tileWidth);
-      const tile = counts();
-      const groups = [tile, text, chartLabels];
+  const outsideText = { pixels: 0, over32: 0, maxDelta: 0, expectedInk: 0, actualInk: 0 };
+  let textPixels = 0;
+  let chartPixels = 0;
+  let failedTiles = 0;
+  let worstTile = { left: 0, top: 0, over32: 0 };
+  for (let top = 0; top < height; top += tileSize) {
+    const bottom = Math.min(height, top + tileSize);
+    for (let left = 0; left < width; left += tileSize) {
+      const right = Math.min(width, left + tileSize);
+      let over32 = 0;
       for (let y = top; y < bottom; y++) {
         for (let x = left; x < right; x++) {
           const pixel = y * width + x;
-          const delta = pixelDelta(expected.rgba, actual.rgba, pixel * 4);
-          const result = groups[textFallback?.[pixel] ?? 0]!;
-          result.pixels += 1;
-          if (delta > deltaLimit) result.over32 += 1;
-          result.maxDelta = Math.max(result.maxDelta, delta);
+          if (mask[pixel]) {
+            if (mask[pixel] === 2) chartPixels += 1;
+            else textPixels += 1;
+            continue;
+          }
+          const offset = pixel * 4;
+          const delta = pixelDelta(expected.rgba, actual.rgba, offset);
+          outsideText.pixels += 1;
+          if (hasInk(expected.rgba, offset)) outsideText.expectedInk += 1;
+          if (hasInk(actual.rgba, offset)) outsideText.actualInk += 1;
+          if (delta > deltaLimit) over32 += 1;
+          outsideText.maxDelta = Math.max(outsideText.maxDelta, delta);
         }
       }
-      outsideText.pixels += tile.pixels;
-      outsideText.over32 += tile.over32;
-      outsideText.maxDelta = Math.max(outsideText.maxDelta, tile.maxDelta);
-      if (tile.pixels && (!worstTile.pixels || tile.over32 / tile.pixels > worstTile.over32 / worstTile.pixels)) {
-        worstTile = tile;
-      }
+      outsideText.over32 += over32;
+      if (over32 > tileMismatchLimit) failedTiles += 1;
+      if (over32 > worstTile.over32) worstTile = { left, top, over32 };
     }
   }
   return {
-    outsideText, textFallback: text, chartLabels,
-    worstTile: tileSize ? worstTile : undefined,
-    passed: worstTile.pixels > 0 && worstTile.over32 <= worstTile.pixels * pixelTolerance,
+    outsideText, textFallback: { pixels: textPixels }, chartLabels: { pixels: chartPixels },
+    failedTiles, worstTile, passed: failedTiles === 0,
   };
+}
+
+function hasInk(rgba: Raster['rgba'], offset: number) {
+  return overWhiteChannel(rgba, offset, 0) < 255 || overWhiteChannel(rgba, offset, 1) < 255 ||
+    overWhiteChannel(rgba, offset, 2) < 255;
+}
+
+function regionInk({ width, height, rgba }: Raster, region: PixelRegion) {
+  const right = Math.min(width, region.right);
+  const bottom = Math.min(height, region.bottom);
+  let ink = 0;
+  for (let y = Math.max(0, region.top); y < bottom; y++) {
+    for (let x = Math.max(0, region.left); x < right; x++) {
+      if (hasInk(rgba, (y * width + x) * 4)) ink += 1;
+    }
+  }
+  return ink;
 }
 
 function pixelDelta(before: Raster['rgba'], after: Raster['rgba'], offset: number) {
@@ -293,8 +352,8 @@ function overWhiteChannel(rgba: Raster['rgba'], offset: number, channel: number)
   return 255 - Math.round((255 - rgba[offset + channel]!) * rgba[offset + 3]! / 255);
 }
 
-function expectRejectedControl(before: Raster, after: Raster, label: string) {
-  const { worstTile, passed } = compare(before, after, undefined, controlTileSize);
+function expectRejectedControl(displayed: Raster, modifiedNative: Raster, mask: Uint8Array, label: string) {
+  const { worstTile, passed } = compare(displayed, modifiedNative, mask);
   expect.soft(passed, `${label}: ${JSON.stringify(worstTile)}`).toBe(false);
 }
 
@@ -307,7 +366,7 @@ function shiftedRight({ width, height, rgba }: Raster): Raster {
   return { width, height, rgba: shifted };
 }
 
-async function recolorRectangle(page: Page, list: DisplayList, chart: boolean) {
+function rectangleControl(list: DisplayList, chart: boolean, { width, height }: Raster, mask: Uint8Array) {
   const recolored = structuredClone(list);
   const firstPage = recolored.pages[0]!;
   if (chart) {
@@ -317,28 +376,17 @@ async function recolorRectangle(page: Page, list: DisplayList, chart: boolean) {
     background.fill = '#ff00ff';
     return recolored;
   }
-  const rectangles = pagePrimitives(firstPage)
-    .filter(primitive => primitive.kind === 'rect')
-    .filter(rectangle => rectangle.w > 0 && rectangle.h > 0 && (rectangle.opacity ?? 1) > 0)
-    .sort((a, b) => b.w * b.h - a.w * a.h);
-  const paint = await page.evaluate((fills) => {
-    const context = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true })!;
-    for (const [index, fill] of fills.entries()) {
-      context.clearRect(0, 0, 1, 1);
-      context.fillStyle = 'transparent';
-      context.fillStyle = fill;
-      context.fillRect(0, 0, 1, 1);
-      const [r, g, b, alpha] = context.getImageData(0, 0, 1, 1).data;
-      if (!alpha) continue;
-      return { index, color: r! + g! + b! >= 384 ? '#000000' : '#ffffff' };
+  for (let top = 0; top + tileSize <= height; top += tileSize) {
+    tiles: for (let left = 0; left + tileSize <= width; left += tileSize) {
+      for (let y = top; y < top + tileSize; y++) {
+        const offset = y * width + left;
+        if (mask.subarray(offset, offset + tileSize).some(Boolean)) continue tiles;
+      }
+      firstPage.primitives.push({ kind: 'rect', x: left, y: top, w: tileSize, h: tileSize, fill: '#ff00ff' });
+      return recolored;
     }
-  }, rectangles.map(rectangle => rectangle.fill));
-  if (paint) {
-    rectangles[paint.index]!.fill = paint.color;
-  } else {
-    firstPage.primitives.push({ kind: 'rect', x: 16, y: 16, w: 40, h: 40, fill: '#ff00ff' });
   }
-  return recolored;
+  throw new Error('DOCX rectangle control requires an unmasked 40x40 tile');
 }
 
 async function chartDocument() {
@@ -384,6 +432,13 @@ test('DOCX worker page pixels match the native raster of the displayed list', as
     try {
       const { list, raster: displayed, fontInputs } = await displayedPage(page, name, bytes);
       session.open_docx(bytes, true);
+      for (const primitive of list.pages.flatMap(pagePrimitives)) {
+        const source = primitive.kind === 'image' ? primitive.relId
+          : primitive.kind === 'shape' ? primitive.fillPaint?.pictureSrc : undefined;
+        if (source && (/^data:image\/svg\+xml[;,]/i.test(source) || session.media_type(source) === 'image/svg+xml')) {
+          throw new Error(`${name}: DOCX native pixel parity does not support image/svg+xml`);
+        }
+      }
       const registered = registerCommandFonts({
         registerFont: bytes => session.register_measure_font(session.decode_font(bytes)),
         registerSubstituteFont: (base, family) => session.register_substitute_measure_font(base, family),
@@ -402,14 +457,28 @@ test('DOCX worker page pixels match the native raster of the displayed list', as
       const render = (displayList: DisplayList) => decodePng(page, session.renderPngTarget(
         JSON.stringify({ ...displayList, fontChains }), '{"page":0}', JSON.stringify({ scale }),
       ));
-      const mask = textFallbackRegions(list.pages[0]!, displayed);
+      const { mask, chartLabels } = textFallbackRegions(list.pages[0]!, displayed);
       const native = await render(list);
       const result = compare(displayed, native, mask);
-      console.log(`DOCX NATIVE PIXELS ${name} same list ${JSON.stringify(result)}`);
-      expect.soft(result.passed, `${name} same list: ${JSON.stringify(result.outsideText)}`).toBe(true);
-      expectRejectedControl(native, shiftedRight(native), `${name} shifted one pixel right`);
-      const recolored = await recolorRectangle(page, list, chart);
-      expectRejectedControl(native, await render(recolored), `${name} recolored rectangle`);
+      const labelInk = chartLabels.map(region => ({
+        text: region.text, displayedInk: regionInk(displayed, region), nativeInk: regionInk(native, region),
+      }));
+      console.log(`DOCX NATIVE PIXELS ${name} same list ${JSON.stringify({ ...result, labelInk })}`);
+      expect.soft(result.passed, `${name} same list: ${JSON.stringify(result.worstTile)}`).toBe(true);
+      const { pixels, expectedInk, actualInk } = result.outsideText;
+      expect.soft(mask.length - pixels, `${name} masked pixels`).toBeLessThanOrEqual(mask.length * 0.25);
+      expect.soft(expectedInk, `${name} displayed ink outside the mask`).toBeGreaterThanOrEqual(500);
+      expect.soft(actualInk, `${name} native ink outside the mask`).toBeGreaterThanOrEqual(500);
+      expect.soft(Math.abs(expectedInk - actualInk), `${name} ink difference outside the mask`)
+        .toBeLessThanOrEqual(Math.max(expectedInk, actualInk) * 0.1);
+      if (chart) expect.soft(labelInk.length, `${name} chart label count`).toBeGreaterThan(0);
+      for (const label of labelInk) {
+        expect.soft(label.displayedInk, `${name} displayed chart label ${label.text}`).toBeGreaterThanOrEqual(10);
+        expect.soft(label.nativeInk, `${name} native chart label ${label.text}`).toBeGreaterThanOrEqual(10);
+      }
+      expectRejectedControl(displayed, shiftedRight(native), mask, `${name} shifted native one pixel right`);
+      const modified = await render(rectangleControl(list, chart, displayed, mask));
+      expectRejectedControl(displayed, modified, mask, `${name} modified native rectangle`);
     } finally {
       session.free();
       await page.close();

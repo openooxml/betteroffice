@@ -1147,7 +1147,7 @@ jobs:
 
   render-parity:
     name: Render parity
-    needs: native-build
+    needs: [native-build, native-parity]
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 60
     steps:
@@ -1162,18 +1162,33 @@ jobs:
           name: ${{ needs.native-build.outputs.artifact-name }}
           path: .
 
-      - name: Verify the native build artifact
+      - name: Download the WASM and font outputs
+        id: wasm
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.native-parity.outputs.artifact-name != ''
+        continue-on-error: true
+        with:
+          name: ${{ needs.native-parity.outputs.artifact-name }}
+          path: .
+
+      - name: Verify the build artifacts
         env:
           NATIVE_DOWNLOAD: ${{ steps.native.outcome }}
+          WASM_DOWNLOAD: ${{ steps.wasm.outcome }}
         run: |
-          if [[ "$NATIVE_DOWNLOAD" != success || ! -s native-bindings.sha ]]; then
-            echo '::error::native-bindings artifact or commit file is missing. Rerun its build job.'
-            exit 1
-          fi
-          if [[ "$(cat native-bindings.sha)" != "$GITHUB_SHA" ]]; then
-            echo "::error::native-bindings artifact commit does not match $GITHUB_SHA."
-            exit 1
-          fi
+          verify() {
+            local artifact=$1 download=$2
+            if [[ "$download" != success || ! -s "$artifact.sha" ]]; then
+              echo "::error::$artifact artifact or commit file is missing. Rerun its build job."
+              exit 1
+            fi
+            if [[ "$(cat "$artifact.sha")" != "$GITHUB_SHA" ]]; then
+              echo "::error::$artifact artifact commit does not match $GITHUB_SHA."
+              exit 1
+            fi
+          }
+          verify native-bindings "$NATIVE_DOWNLOAD"
+          verify native-wasm "$WASM_DOWNLOAD"
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -1183,26 +1198,34 @@ jobs:
         with:
           node-version: "24"
 
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          targets: wasm32-unknown-unknown
-
-      - uses: ./.github/actions/wasm-toolchain
-
-      - uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12
-        with:
-          tool: wasm-pack@0.15.0
-
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
       - name: Build the desktop app and its editor packages
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         run: |
-          bun run build:fonts
-          bun run build:docx
-          bun run build:xlsx
-          bun run build:pptx
+          (cd packages/docx && bunx tsup && bun scripts/copy-assets.ts)
+          (cd packages/xlsx && bunx tsup)
+          (cd packages/pptx && bunx tsup)
+          for format in docx xlsx pptx; do
+            bun run --filter "@betteroffice/$format-i18n" build
+            bun run --filter "@betteroffice/$format-react" build
+          done
           bun run --filter @betteroffice/desktop build
+
+      - name: Resolve the Playwright version
+        id: playwright
+        run: |
+          version="$(bunx playwright --version | awk '{print $2}')"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Playwright browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
 
       - name: Install headless Chromium
         run: bunx playwright install chromium
