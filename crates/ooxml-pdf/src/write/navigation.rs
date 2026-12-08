@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, btree_map};
 use std::iter::Enumerate;
 use std::slice;
 
-use pdf_writer::{Dict, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
+use pdf_writer::{Dict, Finish, Name, Null, Pdf, Rect, Ref, Str, TextStr};
 
 use crate::hash::DocumentId;
 use crate::page::{Document, LinkTarget, OutlineItem, Page, Point, Rect as ModelRect};
@@ -223,7 +223,11 @@ impl<'budget> NavigationWriter<'_, 'budget> {
             }
         };
         let action_bytes = action.map_or(0, |(_, _, value)| string_cost(value) + 96);
-        let geometry_bytes = if link.geometry.quad.is_some() { 704 } else { 288 };
+        let geometry_bytes = if link.geometry.quad.is_some() {
+            704
+        } else {
+            288
+        };
         self.budget.check(geometry_bytes + action_bytes)?;
         let start = self.pdf.as_bytes().len();
         let [left, bottom, right, top] = link.geometry.bounds;
@@ -231,10 +235,7 @@ impl<'budget> NavigationWriter<'_, 'budget> {
         annotation.pair(Name(b"Type"), Name(b"Annot"));
         annotation.pair(Name(b"Subtype"), Name(b"Link"));
         annotation.pair(Name(b"Rect"), Rect::new(left, bottom, right, top));
-        annotation
-            .insert(Name(b"Border"))
-            .array()
-            .items([0, 0, 0]);
+        annotation.insert(Name(b"Border")).array().items([0, 0, 0]);
         if let Some(quad) = link.geometry.quad {
             annotation.insert(Name(b"QuadPoints")).array().items(quad);
         }
@@ -271,12 +272,13 @@ impl<'budget> NavigationWriter<'_, 'budget> {
                 let [left, top] = dest.point;
                 let mut xyz = names.push().array();
                 xyz.item(dest.page).item(Name(b"XYZ")).item(left).item(top);
-                xyz.push().null();
+                xyz.push().primitive(Null);
             }
             names.finish();
             let [first, last] = name_limits(first, last)?;
             if !root {
-                self.budget.check(estimated + string_cost(first) + string_cost(last))?;
+                self.budget
+                    .check(estimated + string_cost(first) + string_cost(last))?;
                 write_name_limits(&mut node, first, last);
             }
             node.finish();
@@ -301,7 +303,8 @@ impl<'budget> NavigationWriter<'_, 'budget> {
             last = Some(child.last);
         }
         let [first, last] = name_limits(first, last)?;
-        self.budget.check(128 + children as u64 * 24 + string_cost(first) + string_cost(last))?;
+        self.budget
+            .check(128 + children as u64 * 24 + string_cost(first) + string_cost(last))?;
         let start = self.pdf.as_bytes().len();
         let mut node = self.pdf.indirect(id).dict();
         node.insert(Name(b"Kids")).array().items(kids);
@@ -403,7 +406,9 @@ impl<'budget> NavigationWriter<'_, 'budget> {
         parent: Ref,
         owner: Option<OutlineNode<'doc>>,
     ) -> Result<OutlineLevel<'doc, 'budget>, PdfError> {
-        let storage = self.budget.reserve(size_of::<OutlineLevel<'_, '_>>() as u64)?;
+        let storage = self
+            .budget
+            .reserve(size_of::<OutlineLevel<'_, '_>>() as u64)?;
         let first = reserve_ids(self.next, items.len())?;
         Ok(OutlineLevel {
             items: items.iter().enumerate(),
@@ -426,7 +431,8 @@ impl<'budget> NavigationWriter<'_, 'budget> {
         if !has_dest {
             missing_destination(&node.item.dest, None, self.budget, warnings)?;
         }
-        self.budget.check(256 + string_cost(&node.item.title) + string_cost(&node.item.dest))?;
+        self.budget
+            .check(256 + string_cost(&node.item.title) + string_cost(&node.item.dest))?;
         let start = self.pdf.as_bytes().len();
         let mut item = self.pdf.indirect(node.id).dict();
         item.pair(Name(b"Title"), TextStr(&node.item.title));

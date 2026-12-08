@@ -8,8 +8,8 @@ use std::path::Path as FilePath;
 
 use ooxml_pdf::{
     Affine, Cluster, Color, Document, FillRule, Font, FontId, Glyph, GlyphRun, GradientStop,
-    ImageData, ImageId, ImageSource, LinearGradient, LinkTarget, Op, OutlineItem, Page, Paint, Path,
-    PathSeg, Point, RadialGradient, Rect, TextMode, WriteOptions, write,
+    ImageData, ImageId, ImageSource, LinearGradient, LinkTarget, Op, OutlineItem, Page, Paint,
+    Path, PathSeg, Point, RadialGradient, Rect, TextMode, WriteOptions, write,
 };
 use tiny_skia::{PathBuilder, Pixmap, PixmapPaint, Shader, SpreadMode, Transform};
 
@@ -589,7 +589,7 @@ fn navigation_fixture(directory: &FilePath) -> Result<(), Box<dyn Error>> {
             },
             Op::Link {
                 rects: vec![rect, Rect { y: 26.0, ..rect }],
-                target: LinkTarget::Uri("https://example.test/".into()),
+                target: LinkTarget::Uri(r"https://example.test/a(b)\c?q=é".into()),
             },
             Op::Link {
                 rects: vec![Rect { y: 40.0, ..rect }],
@@ -645,7 +645,10 @@ fn navigation_fixture(directory: &FilePath) -> Result<(), Box<dyn Error>> {
         &doc,
         r#"{
   "pages": [[], [], [], [], []],
-  "links": [["https://example.test/", "https://example.test/", null], [], [], [], ["mailto:reader@example.test"]],
+  "links": [
+    ["https://example.test/a(b)\\c?q=é", "https://example.test/a(b)\\c?q=é", null],
+    [], [], [], ["mailto:reader@example.test"]
+  ],
   "outline": ["Introduction", "Contents", "付録"],
   "page_labels": ["Intro", "Intro", "3", "4", "付録"]
 }

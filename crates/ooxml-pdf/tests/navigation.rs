@@ -136,6 +136,38 @@ fn writes_link_rectangles_in_page_space_with_quads_and_actions() -> TestResult {
 }
 
 #[test]
+fn writes_uri_strings_without_changing_their_bytes() -> TestResult {
+    let ascii = r"https://example.com/a(b)\c)";
+    let unicode = r"https://example.com/a(b)\c?q=é";
+    let doc = document(vec![
+        link(LinkTarget::Uri(ascii.into())),
+        link(LinkTarget::Uri(unicode.into())),
+    ]);
+    let output = write(&doc, &WriteOptions::default())?;
+    assert!(has(
+        &output.bytes,
+        r"/URI (https://example.com/a\(b\)\\c\))"
+    ));
+    let hex = output
+        .bytes
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| {
+            line.trim_ascii_start()
+                .strip_prefix(b"/URI <")?
+                .strip_suffix(b">")
+        })
+        .ok_or_else(|| missing("hexadecimal URI string"))?;
+    let (pairs, remainder) = hex.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    let decoded = pairs
+        .iter()
+        .map(|pair| Ok(u8::from_str_radix(std::str::from_utf8(pair)?, 16)?))
+        .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+    assert_eq!(decoded, unicode.as_bytes());
+    Ok(())
+}
+
+#[test]
 fn rejects_disallowed_uri_schemes() {
     for uri in [
         "javascript:alert(1)",
@@ -155,6 +187,23 @@ fn rejects_disallowed_uri_schemes() {
 }
 
 #[test]
+fn rejects_ascii_controls_in_uris() {
+    for byte in (0..=0x1f_u8).chain([0x7f]) {
+        let uri = format!("https://example.com/a{}b", char::from(byte));
+        assert!(
+            matches!(
+                write(
+                    &document(vec![link(LinkTarget::Uri(uri))]),
+                    &WriteOptions::default()
+                ),
+                Err(PdfError::InvalidDocument(_))
+            ),
+            "accepted control byte {byte:#04x}"
+        );
+    }
+}
+
+#[test]
 fn writes_sorted_destinations_and_keeps_the_first_duplicate() -> TestResult {
     let mut doc = document(vec![
         dest("z", 1.0, 2.0),
@@ -169,7 +218,12 @@ fn writes_sorted_destinations_and_keeps_the_first_duplicate() -> TestResult {
     doc.pages.push(page(vec![dest("a", 50.0, 60.0)]));
     let output = write(&doc, &WriteOptions::default())?;
     assert_eq!(output.warnings.len(), 1);
-    assert!(output.warnings.iter().any(|warning| warning.page == Some(1)));
+    assert!(
+        output
+            .warnings
+            .iter()
+            .any(|warning| warning.page == Some(1))
+    );
     let pdf = String::from_utf8_lossy(&output.bytes);
     let (page, _) = object_with(&pdf, "/Type /Page\n")?;
     let (_, catalog) = object_with(&pdf, "/Type /Catalog")?;
@@ -297,13 +351,22 @@ fn writes_deep_outlines_without_recursing_on_the_input() -> TestResult {
 #[test]
 fn writes_only_page_label_transitions_with_absolute_decimal_numbers() -> TestResult {
     let doc = Document {
-        pages: [None, Some("A"), Some("A"), None, None, Some("B"), Some(""), None]
-            .into_iter()
-            .map(|label| Page {
-                label: label.map(str::to_owned),
-                ..page(Vec::new())
-            })
-            .collect(),
+        pages: [
+            None,
+            Some("A"),
+            Some("A"),
+            None,
+            None,
+            Some("B"),
+            Some(""),
+            None,
+        ]
+        .into_iter()
+        .map(|label| Page {
+            label: label.map(str::to_owned),
+            ..page(Vec::new())
+        })
+        .collect(),
         ..Document::default()
     };
     let output = write(&doc, &WriteOptions::default())?;
@@ -421,7 +484,10 @@ fn stops_under_a_small_memory_budget_for_links_and_outlines() {
         outline: outline.clone(),
         ..document(vec![dest("start", 0.0, 0.0)])
     };
-    let combined = Document { outline, ..doc.clone() };
+    let combined = Document {
+        outline,
+        ..doc.clone()
+    };
     let limit = 4096;
     for doc in [doc, outlines_only, combined] {
         assert_eq!(

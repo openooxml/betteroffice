@@ -52,7 +52,7 @@ def _link_uris(document, page):
         buffer = create_string_buffer(length)
         if not length or raw.FPDFAction_GetURIPath(document.raw, action, buffer, length) != length:
             raise ValueError("could not read link URI")
-        yield buffer.raw[:-1].decode("utf-8")
+        yield buffer.raw[:-1]
 
 
 def _page_label(document, index):
@@ -123,9 +123,13 @@ def check(pdf_path):
         for index, probes in enumerate(expected_pages):
             with closing(document[index]) as page:
                 if expected_links is not None:
+                    expected = [
+                        uri.encode("utf-8") if uri is not None else None
+                        for uri in expected_links[index]
+                    ]
                     links = list(_link_uris(document, page))
-                    if links != expected_links[index]:
-                        raise ValueError(f"page {index + 1} links: expected {expected_links[index]!r}, got {links!r}")
+                    if links != expected:
+                        raise ValueError(f"page {index + 1} links: expected {expected!r}, got {links!r}")
                 if expected_labels is not None:
                     label = _page_label(document, index)
                     if label != expected_labels[index]:

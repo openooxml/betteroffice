@@ -154,14 +154,21 @@ fn ops(
                 )?;
             }
             Op::Link { rects, target } => {
-                if let LinkTarget::Uri(uri) = target
-                    && !uri.split_once(':').is_some_and(|(scheme, _)| {
+                if let LinkTarget::Uri(uri) = target {
+                    if !uri.split_once(':').is_some_and(|(scheme, _)| {
                         ["http", "https", "mailto"]
                             .iter()
                             .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
-                    })
-                {
-                    return Err(PdfError::InvalidDocument("unsupported link URI scheme".into()));
+                    }) {
+                        return Err(PdfError::InvalidDocument(
+                            "unsupported link URI scheme".into(),
+                        ));
+                    }
+                    if uri.bytes().any(|byte| byte.is_ascii_control()) {
+                        return Err(PdfError::InvalidDocument(
+                            "link URI contains a control character".into(),
+                        ));
+                    }
                 }
                 for &rect in rects {
                     validate_rect(rect)?;
