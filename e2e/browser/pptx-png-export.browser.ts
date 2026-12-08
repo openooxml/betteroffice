@@ -17,10 +17,17 @@ const resolveFontSpecifiers = (code: string) => code.replace(
   (_match, quote: string, name: string, entry?: string) => `${quote}${fontEntry(name, entry)}${quote}`,
 );
 
+const svgResourcesServed: string[] = [];
+
 async function servePngExports(pictures?: (origin: string) => Promise<Uint8Array>) {
   const server = createServer(async (request, response) => {
     const path = new URL(request.url ?? '/', 'http://x').pathname;
     try {
+      if (path.startsWith('/__svg-')) {
+        svgResourcesServed.push(path);
+        return response.writeHead(200, { 'content-type': 'image/svg+xml' })
+          .end('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect width="300" height="300" fill="red"/></svg>');
+      }
       if (path === '/') {
         return response.writeHead(200, { 'content-type': 'text/html' })
           .end(`<!doctype html><title>png</title><script type="importmap">${JSON.stringify({ imports })}</script>`);
@@ -155,6 +162,8 @@ test('PNG picture regions match in the page and both worker exports with inert S
       } finally { direct.dispose(); await Promise.all([session.dispose(), editor.dispose()]); }
     });
     expect(result.map(({ name }) => name).sort()).toEqual(['external.svg', 'malformed.svg', 'plain.svg', 'script.svg', 'truncated.emf', 'vector.emf', 'vector.wmf']);
+    expect(svgRequests).toEqual([]);
+    expect(svgResourcesServed).toEqual([]);
     const plain = result.find(({ name }) => name === 'plain.svg')!.sample;
     expect(plain).toHaveLength(3);
     for (const [index, pixel] of plain.entries()) {
@@ -168,13 +177,21 @@ test('PNG picture regions match in the page and both worker exports with inert S
         if (name === 'malformed.svg' || name === 'truncated.emf') expect(share, name).toBe(0);
         else expect(share, name).toBeGreaterThan(0.02);
       }
-      if (name === 'script.svg' || name === 'external.svg') {
+      if (name === 'script.svg') {
         expect(sample).toHaveLength(plain.length);
         for (const [route, pixel] of sample.entries()) {
           for (const [channel, value] of pixel.entries()) expect(Math.abs(value - plain[route][channel]), `${name} matches plain.svg`).toBeLessThanOrEqual(8);
         }
       }
+      if (name === 'external.svg') {
+        expect(sample).toHaveLength(3);
+        for (const [index, pixel] of sample.entries()) {
+          expect(pixel[2] - pixel[0], `${name} shows no red external image`).toBeGreaterThan(20);
+          for (const other of sample.slice(index + 1)) {
+            for (const [channel, value] of pixel.entries()) expect(Math.abs(value - other[channel]), `${name} routes agree`).toBeLessThanOrEqual(8);
+          }
+        }
+      }
     }
-    expect(svgRequests).toEqual([]);
   } finally { server.close(); }
 });
