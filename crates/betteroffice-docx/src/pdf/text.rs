@@ -143,7 +143,9 @@ impl Painter<'_, '_> {
                     .unwrap_or(u8::from(run.rtl == Some(true))),
             ),
         };
-        let painted = segments.iter().any(|segment| !segment.glyphs.is_empty());
+        let painted = segments
+            .iter()
+            .any(|segment| segment.glyphs.iter().any(|glyph| glyph.id != 0));
         let unclipped = transformed_bounds(frame, transform_value)?;
         let frame = unclipped.intersect(visible);
         let height_clipped = unclipped.h - frame.h > 0.01;
@@ -228,7 +230,9 @@ impl Painter<'_, '_> {
             .attrs
             .bidi_level
             .unwrap_or(u8::from(run.rtl == Some(true)));
-        let painted = segments.iter().any(|segment| !segment.glyphs.is_empty());
+        let painted = segments
+            .iter()
+            .any(|segment| segment.glyphs.iter().any(|glyph| glyph.id != 0));
         let unclipped = transformed_bounds(frame, transform_value)?;
         let frame = unclipped.intersect(visible);
         let height_clipped = unclipped.h - frame.h > 0.01;

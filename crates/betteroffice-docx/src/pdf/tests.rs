@@ -1469,6 +1469,7 @@ fn rtl_notdef_segment_keeps_agreement_text() {
             .collect::<String>(),
         "a"
     );
+    assert!(resources.agreement[0].iter().all(|entry| entry.ink.is_none()));
 }
 
 #[cfg(feature = "raster")]
