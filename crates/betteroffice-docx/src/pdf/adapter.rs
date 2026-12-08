@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use docx_layout::display_list::{
     DecorationPrimitive, DisplayBorderStyle, DisplayPage, DocAttrs, LinePrimitive,
-    PageBorderPrimitive, PageBorderZOrder, Primitive,
+    PageBorderPrimitive, PageBorderZOrder, Primitive, TableCellRef,
 };
 use docx_layout::text_placement::{FontChains, FontSpecCache};
-use ooxml_pdf::{Artifact, ArtifactKind, LinkTarget, Metadata, Op, Page};
+use ooxml_pdf::{Artifact, ArtifactKind, GlyphRun, LinkTarget, Metadata, Op, Page};
 use ooxml_text::{FontId, FontStore};
 
 use super::budget::MAX_IMAGE_CACHE_BYTES;
@@ -61,6 +61,55 @@ impl<'a> Resources<'a> {
     }
 }
 
+#[derive(Clone, PartialEq)]
+enum ScopeKey {
+    Body,
+    HeaderFooter(String),
+    Notes(bool),
+}
+
+#[derive(Clone)]
+struct GlyphCandidate {
+    op: usize,
+    doc_start: Option<i64>,
+    doc_end: Option<i64>,
+    source_utf16: i64,
+    scope: ScopeKey,
+    artifact: Option<ArtifactKind>,
+    clip: Option<[f32; 4]>,
+    context: Vec<Op>,
+    cell: Option<Box<TableCellRef>>,
+    line_index: Option<u64>,
+    fragment_doc_start: Option<i64>,
+    para_id: Option<String>,
+    blocked: bool,
+    separator_before: bool,
+    separator_after: bool,
+}
+
+#[derive(Clone)]
+struct GapInfo {
+    text: String,
+    doc_start: Option<i64>,
+    doc_end: Option<i64>,
+    scope: ScopeKey,
+    artifact: Option<ArtifactKind>,
+    clip: Option<[f32; 4]>,
+    blocked: bool,
+}
+
+#[derive(Clone)]
+enum MergeItem {
+    Glyph(usize),
+    Gap(GapInfo),
+}
+
+enum MergeEvent {
+    Glyph(usize),
+    Gap(GapInfo),
+    Barrier,
+}
+
 pub(super) struct Painter<'a, 'r> {
     pub resources: &'a mut Resources<'r>,
     pub fonts: &'a FontStore,
@@ -76,6 +125,8 @@ pub(super) struct Painter<'a, 'r> {
     warned_unmapped_text: bool,
     bounds: BoxPx,
     artifacts: Vec<Artifact>,
+    glyph_candidates: Vec<GlyphCandidate>,
+    merge_events: Vec<MergeEvent>,
 }
 
 #[derive(Clone, Copy)]
@@ -151,6 +202,7 @@ pub(super) fn paint_page(
         painter.page_border(border)?;
     }
     let rect = bounds.rect();
+    painter.merge_glyph_runs();
     painter.assign_reading_indices()?;
     Ok(Page {
         width: rect.width,
@@ -196,6 +248,8 @@ impl<'a, 'r> Painter<'a, 'r> {
             reading_runs: Vec::new(),
             paths_left: super::budget::page_path_segments(bounds.w, bounds.h),
             artifacts: Vec::new(),
+            glyph_candidates: Vec::new(),
+            merge_events: Vec::new(),
         }
     }
 
@@ -282,6 +336,366 @@ impl<'a, 'r> Painter<'a, 'r> {
         Ok(self
             .visible(primitive)?
             .map(|visible| [visible.x, visible.y, visible.w, visible.h]))
+    }
+
+    fn record_merge_event(
+        &mut self,
+        primitive: &Primitive,
+        scope: Scope<'_>,
+        artifact: Option<ArtifactKind>,
+        start: usize,
+    ) {
+        let scope = match scope {
+            Scope::Body => ScopeKey::Body,
+            Scope::HeaderFooter(id) => ScopeKey::HeaderFooter(id.to_owned()),
+            Scope::Notes(endnote) => ScopeKey::Notes(endnote),
+        };
+        let Primitive::GlyphRun(run) = primitive else {
+            self.merge_events.push(MergeEvent::Barrier);
+            return;
+        };
+        let clip = self.clip_key(primitive).ok().flatten();
+        let effects = run.text_shadow.is_some()
+            || run.text_outline
+            || run.emphasis_mark.is_some()
+            || run.text_effect.is_some()
+            || run.attrs.modern_effects.is_some()
+            || run.attrs.leader_glyphs.is_some()
+            || !run.attrs.effects.is_empty();
+        let linked_or_field = run.attrs.href.is_some()
+            || run.attrs.field.is_some()
+            || run.attrs.list_marker == Some(true);
+        if run.glyphs.is_empty() {
+            let clean = !run.text.is_empty()
+                && run.text
+                    .chars()
+                    .all(|ch| ch.is_whitespace() && !matches!(ch, '\n' | '\r' | '\t'))
+                && !effects
+                && !linked_or_field;
+            self.merge_events.push(if clean {
+                MergeEvent::Gap(GapInfo {
+                    text: run.text.clone(),
+                    doc_start: run.attrs.doc_start,
+                    doc_end: run.attrs.doc_end,
+                    scope,
+                    artifact,
+                    clip,
+                    blocked: false,
+                })
+            } else {
+                MergeEvent::Barrier
+            });
+            return;
+        }
+        let cores: Vec<usize> = (start..self.ops.len())
+            .filter(|&index| matches!(self.ops[index], Op::GlyphRun(_)))
+            .collect();
+        if cores.len() != 1 {
+            self.merge_events.push(MergeEvent::Barrier);
+            return;
+        }
+        let op = cores[0];
+        let context: Vec<Op> = self.ops[start..op]
+            .iter()
+            .filter(|op| matches!(op, Op::Clip { .. } | Op::Transform(_)))
+            .cloned()
+            .collect();
+        let empty_text = match &self.ops[op] {
+            Op::GlyphRun(emitted) => emitted.text.is_empty(),
+            _ => true,
+        };
+        let blocked = effects
+            || linked_or_field
+            || empty_text
+            || context.iter().any(|op| matches!(op, Op::Transform(_)))
+            || run.glyphs.iter().any(|glyph| glyph.id == 0);
+        let index = self.glyph_candidates.len();
+        self.glyph_candidates.push(GlyphCandidate {
+            op,
+            doc_start: run.attrs.doc_start,
+            doc_end: run.attrs.doc_end,
+            source_utf16: run.text.encode_utf16().count() as i64,
+            scope,
+            artifact,
+            clip,
+            context,
+            cell: run.attrs.cell.clone(),
+            line_index: run.attrs.line_index,
+            fragment_doc_start: run.attrs.fragment_doc_start,
+            para_id: run.attrs.para_id.clone(),
+            blocked,
+            separator_before: run.attrs.separator_before.is_some(),
+            separator_after: run.attrs.separator_after.is_some(),
+        });
+        self.merge_events.push(MergeEvent::Glyph(index));
+    }
+
+    fn merged_group_run(&self, items: &[MergeItem]) -> Option<GlyphRun> {
+        let candidates: Vec<&GlyphCandidate> = items
+            .iter()
+            .filter_map(|item| match item {
+                MergeItem::Glyph(index) => self.glyph_candidates.get(*index),
+                MergeItem::Gap(_) => None,
+            })
+            .collect();
+        if candidates.len() < 2
+            || candidates.iter().any(|candidate| candidate.blocked)
+            || candidates.iter().any(|candidate| candidate.separator_after)
+            || candidates[1..]
+                .iter()
+                .any(|candidate| candidate.separator_before)
+        {
+            return None;
+        }
+        let first = candidates[0];
+        if candidates.iter().any(|candidate| {
+            candidate.scope != first.scope
+                || candidate.artifact != first.artifact
+                || candidate.clip != first.clip
+                || candidate.context != first.context
+                || candidate.cell != first.cell
+                || candidate.line_index != first.line_index
+                || candidate.fragment_doc_start != first.fragment_doc_start
+                || candidate.para_id != first.para_id
+        }) {
+            return None;
+        }
+        let runs: Vec<&GlyphRun> = candidates
+            .iter()
+            .map(|candidate| match &self.ops[candidate.op] {
+                Op::GlyphRun(run) => Some(run),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let head = runs[0];
+        if runs.iter().any(|run| {
+            run.font != head.font
+                || run.size != head.size
+                || run.paint != head.paint
+                || run.mode != head.mode
+                || run.level != head.level
+                || run.origin.y != head.origin.y
+                || run.glyphs.is_empty()
+                || run.text.is_empty()
+        }) {
+            return None;
+        }
+        for run in &runs {
+            let mut end = 0;
+            for cluster in &run.clusters {
+                if cluster.glyphs.start != end
+                    || cluster.glyphs.end < end
+                    || cluster.text.start > cluster.text.end
+                    || cluster.text.end as usize > run.text.len()
+                {
+                    return None;
+                }
+                end = cluster.glyphs.end;
+            }
+            if end as usize != run.glyphs.len() {
+                return None;
+            }
+        }
+        let mut pieces: Vec<(i64, i64, i64, usize)> = Vec::new();
+        for (position, item) in items.iter().enumerate() {
+            let (start, end, utf16, text_len) = match item {
+                MergeItem::Glyph(index) => {
+                    let candidate = &self.glyph_candidates[*index];
+                    let run = runs[candidates
+                        .iter()
+                        .position(|entry| std::ptr::eq(*entry, candidate))
+                        .unwrap()];
+                    (
+                        candidate.doc_start?,
+                        candidate.doc_end?,
+                        candidate.source_utf16,
+                        run.text.len(),
+                    )
+                }
+                MergeItem::Gap(gap) => {
+                    if gap.blocked
+                        || gap.scope != first.scope
+                        || gap.artifact != first.artifact
+                        || gap.clip != first.clip
+                    {
+                        return None;
+                    }
+                    (
+                        gap.doc_start?,
+                        gap.doc_end?,
+                        gap.text.encode_utf16().count() as i64,
+                        gap.text.len(),
+                    )
+                }
+            };
+            if end <= start || end - start != utf16 {
+                return None;
+            }
+            pieces.push((start, end, text_len as i64, position));
+        }
+        let mut source_order = pieces.clone();
+        source_order.sort_by_key(|piece| piece.0);
+        if source_order
+            .windows(2)
+            .any(|pair| pair[1].0 != pair[0].1)
+        {
+            return None;
+        }
+        let candidate_starts: Vec<i64> = candidates
+            .iter()
+            .map(|candidate| candidate.doc_start.unwrap())
+            .collect();
+        let rtl = head.level % 2 == 1;
+        if candidate_starts
+            .windows(2)
+            .any(|pair| if rtl { pair[1] >= pair[0] } else { pair[1] <= pair[0] })
+        {
+            return None;
+        }
+        let mut byte_offsets = vec![0usize; items.len()];
+        let mut text = String::new();
+        for (_, _, _, position) in &source_order {
+            byte_offsets[*position] = text.len();
+            match &items[*position] {
+                MergeItem::Glyph(index) => {
+                    let candidate = &self.glyph_candidates[*index];
+                    let run = match &self.ops[candidate.op] {
+                        Op::GlyphRun(run) => run,
+                        _ => return None,
+                    };
+                    text.push_str(&run.text);
+                }
+                MergeItem::Gap(gap) => text.push_str(&gap.text),
+            }
+        }
+        let mut merged = head.clone();
+        merged.text = text;
+        merged.glyphs = Vec::new();
+        merged.clusters = Vec::new();
+        let mut glyph_offset = 0u32;
+        for (position, item) in items.iter().enumerate() {
+            let text_offset = u32::try_from(byte_offsets[position]).ok()?;
+            match item {
+                MergeItem::Gap(gap) => merged.clusters.push(ooxml_pdf::Cluster {
+                    glyphs: glyph_offset..glyph_offset,
+                    text: text_offset..text_offset + u32::try_from(gap.text.len()).ok()?,
+                }),
+                MergeItem::Glyph(index) => {
+                    let candidate = &self.glyph_candidates[*index];
+                    let run = match &self.ops[candidate.op] {
+                        Op::GlyphRun(run) => run,
+                        _ => return None,
+                    };
+                    for glyph in &run.glyphs {
+                        let mut glyph = glyph.clone();
+                        glyph.x = run.origin.x + glyph.x - head.origin.x;
+                        glyph.y = run.origin.y + glyph.y - head.origin.y;
+                        merged.glyphs.push(glyph);
+                    }
+                    for cluster in &run.clusters {
+                        merged.clusters.push(ooxml_pdf::Cluster {
+                            glyphs: cluster.glyphs.start + glyph_offset
+                                ..cluster.glyphs.end + glyph_offset,
+                            text: cluster.text.start + text_offset
+                                ..cluster.text.end + text_offset,
+                        });
+                    }
+                    glyph_offset += u32::try_from(run.glyphs.len()).ok()?;
+                }
+            }
+        }
+        Some(merged)
+    }
+
+    fn merge_glyph_runs(&mut self) {
+        let mut merged_runs: HashMap<usize, GlyphRun> = HashMap::new();
+        let mut skip: HashSet<usize> = HashSet::new();
+        let mut dropped_reading_ops: HashSet<usize> = HashSet::new();
+        let mut index = 0;
+        while index < self.merge_events.len() {
+            let MergeEvent::Glyph(first) = &self.merge_events[index] else {
+                index += 1;
+                continue;
+            };
+            let mut items = vec![MergeItem::Glyph(*first)];
+            let mut end = index;
+            loop {
+                let mut next = end + 1;
+                let mut tentative = items.clone();
+                if let Some(MergeEvent::Gap(gap)) = self.merge_events.get(next) {
+                    tentative.push(MergeItem::Gap(gap.clone()));
+                    next += 1;
+                }
+                let Some(MergeEvent::Glyph(candidate)) = self.merge_events.get(next) else {
+                    break;
+                };
+                tentative.push(MergeItem::Glyph(*candidate));
+                if self.merged_group_run(&tentative).is_none() {
+                    break;
+                }
+                items = tentative;
+                end = next;
+            }
+            if items
+                .iter()
+                .filter(|item| matches!(item, MergeItem::Glyph(_)))
+                .count()
+                >= 2
+                && let Some(merged) = self.merged_group_run(&items)
+            {
+                let ops: Vec<usize> = items
+                    .iter()
+                    .filter_map(|item| match item {
+                        MergeItem::Glyph(candidate) => {
+                            Some(self.glyph_candidates[*candidate].op)
+                        }
+                        MergeItem::Gap(_) => None,
+                    })
+                    .collect();
+                let (first_op, last_op) = (*ops.first().unwrap(), *ops.last().unwrap());
+                for op in (first_op + 1)..=last_op {
+                    skip.insert(op);
+                }
+                dropped_reading_ops.extend(ops[1..].iter().copied());
+                merged_runs.insert(first_op, merged);
+            }
+            index = end + 1;
+        }
+        if merged_runs.is_empty() {
+            return;
+        }
+        let mut kept_before = vec![0usize; self.ops.len() + 1];
+        for (index, _) in self.ops.iter().enumerate() {
+            kept_before[index + 1] = kept_before[index] + usize::from(!skip.contains(&index));
+        }
+        let mut remapped = vec![usize::MAX; self.ops.len()];
+        let old_ops = std::mem::take(&mut self.ops);
+        for (index, op) in old_ops.into_iter().enumerate() {
+            if skip.contains(&index) {
+                continue;
+            }
+            remapped[index] = self.ops.len();
+            self.ops.push(match merged_runs.remove(&index) {
+                Some(run) => Op::GlyphRun(run),
+                None => op,
+            });
+        }
+        self.artifacts.retain_mut(|artifact| {
+            let range = kept_before[artifact.ops.start]..kept_before[artifact.ops.end];
+            if range.is_empty() {
+                false
+            } else {
+                artifact.ops = range;
+                true
+            }
+        });
+        self.reading_runs
+            .retain(|(_, _, op)| !dropped_reading_ops.contains(op));
+        for (_, _, op) in &mut self.reading_runs {
+            if remapped[*op] != usize::MAX {
+                *op = remapped[*op];
+            }
+        }
     }
 
     fn assign_reading_indices(&mut self) -> Result<()> {
@@ -391,7 +805,10 @@ impl<'a, 'r> Painter<'a, 'r> {
         let group_clip = group.and_then(|group| group.clip.as_ref());
         let visible = match self.visible(primitive)? {
             Some(visible) => visible,
-            None if group_clip.is_some() => return Ok(()),
+            None if group_clip.is_some() => {
+                self.merge_events.push(MergeEvent::Barrier);
+                return Ok(());
+            }
             None => bounds,
         };
         let (own, hidden) = match primitive {
@@ -430,6 +847,7 @@ impl<'a, 'r> Painter<'a, 'r> {
             }
         };
         self.ops.push(Op::PopState);
+        self.record_merge_event(primitive, scope, artifact.clone(), start);
         let page_field = matches!(scope, Scope::HeaderFooter(_))
             && attrs.field.as_ref().is_some_and(|field| {
                 [&field.category, &field.r#type]

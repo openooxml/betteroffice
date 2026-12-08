@@ -948,6 +948,232 @@ fn adjacent_runs_with_the_same_cell_clip_share_one_clip() {
 }
 
 #[cfg(feature = "raster")]
+fn glyph_word(text: &str, doc_start: i64, x: f64) -> serde_json::Value {
+    let glyphs: Vec<_> = text
+        .char_indices()
+        .map(|(index, _)| {
+            json!({"id": 1, "x": x + index as f64 * 3.0, "y": 10, "cluster": index, "advance": 3})
+        })
+        .collect();
+    json!({
+        "kind": "glyphRun", "fontId": ooxml_text::FontId::base_latin(false, false).to_u32(),
+        "size": 12, "color": "#000000", "text": text, "docStart": doc_start,
+        "docEnd": doc_start + text.len() as i64, "lineIndex": 0, "glyphs": glyphs,
+    })
+}
+
+#[cfg(feature = "raster")]
+fn painted(primitives: Vec<serde_json::Value>) -> ooxml_pdf::Page {
+    let mut resources = Resources::new(None, None, None);
+    paint_display(&display_page(primitives), &mut resources).unwrap()
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn adjacent_glyph_runs_merge_into_one_run() {
+    let (page, _) = written_page(&display_page(vec![
+        glyph_word("ab", 0, 1.0),
+        glyph_word("cd", 2, 7.0),
+        glyph_word("ef", 4, 13.0),
+    ]));
+    let placed: Vec<_> = runs(&page.ops).collect();
+    assert_eq!(placed.len(), 1);
+    let run = placed[0];
+    assert_eq!(run.text, "abcdef");
+    assert_eq!(run.reading_index, 0);
+    assert_eq!(
+        run.glyphs
+            .iter()
+            .map(|glyph| (
+                (run.origin.x + glyph.x) / PT,
+                (run.origin.y + glyph.y) / PT,
+                glyph.advance / PT
+            ))
+            .collect::<Vec<_>>(),
+        [1.0, 4.0, 7.0, 10.0, 13.0, 16.0]
+            .into_iter()
+            .map(|x| (x, 10.0, 3.0))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        run.clusters,
+        (0..6)
+            .map(|index| ooxml_pdf::Cluster {
+                glyphs: index..index + 1,
+                text: index..index + 1,
+            })
+            .collect::<Vec<_>>()
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_for_different_font() {
+    let mut second = glyph_word("cd", 2, 7.0);
+    second["fontId"] = json!(ooxml_text::FontId::base_latin(true, false).to_u32());
+    assert_eq!(
+        runs(&painted(vec![glyph_word("ab", 0, 1.0), second]).ops).count(),
+        2
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_for_different_size() {
+    let mut second = glyph_word("cd", 2, 7.0);
+    second["size"] = json!(13);
+    assert_eq!(
+        runs(&painted(vec![glyph_word("ab", 0, 1.0), second]).ops).count(),
+        2
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_for_different_colour() {
+    let mut second = glyph_word("cd", 2, 7.0);
+    second["color"] = json!("#ff0000");
+    assert_eq!(
+        runs(&painted(vec![glyph_word("ab", 0, 1.0), second]).ops).count(),
+        2
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_for_different_baseline_or_line() {
+    let mut baseline = glyph_word("cd", 2, 7.0);
+    for glyph in baseline["glyphs"].as_array_mut().unwrap() {
+        glyph["y"] = json!(20);
+    }
+    assert_eq!(
+        runs(&painted(vec![glyph_word("ab", 0, 1.0), baseline]).ops).count(),
+        2
+    );
+    let mut line = glyph_word("cd", 2, 7.0);
+    line["lineIndex"] = json!(1);
+    assert_eq!(
+        runs(&painted(vec![glyph_word("ab", 0, 1.0), line]).ops).count(),
+        2
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_for_different_cell_or_clip() {
+    let cell = |col| json!({"row": 0, "col": col, "rowSpan": 1, "colSpan": 1});
+    let mut first = glyph_word("ab", 0, 1.0);
+    first["cell"] = cell(0);
+    let mut second = glyph_word("cd", 2, 7.0);
+    second["cell"] = cell(1);
+    assert_eq!(runs(&painted(vec![first, second]).ops).count(), 2);
+    let mut clipped = glyph_word("cd", 2, 7.0);
+    clipped["clipGroup"] = json!({"clip": {"x": 0, "y": 0, "w": 50, "h": 20}});
+    assert_eq!(
+        runs(&painted(vec![glyph_word("ab", 0, 1.0), clipped]).ops).count(),
+        2
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_for_different_transform() {
+    let mut second = glyph_word("cd", 2, 7.0);
+    second["rotationDeg"] = json!(45);
+    assert_eq!(
+        runs(&painted(vec![glyph_word("ab", 0, 1.0), second]).ops).count(),
+        2
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_for_different_level() {
+    let mut second = glyph_word("cd", 2, 7.0);
+    second["bidiLevel"] = json!(1);
+    second["rtl"] = json!(true);
+    assert_eq!(
+        runs(&painted(vec![glyph_word("ab", 0, 1.0), second]).ops).count(),
+        2
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_across_a_link() {
+    let mut second = glyph_word("cd", 2, 7.0);
+    second["href"] = json!(LINK);
+    assert_eq!(
+        runs(&painted(vec![glyph_word("ab", 0, 1.0), second]).ops).count(),
+        2
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_across_a_field_boundary() {
+    let mut second = glyph_word("cd", 2, 7.0);
+    second["field"] = json!({"type": "PAGE"});
+    assert_eq!(
+        runs(&painted(vec![glyph_word("ab", 0, 1.0), second]).ops).count(),
+        2
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_for_non_contiguous_source() {
+    assert_eq!(
+        runs(&painted(vec![glyph_word("ab", 0, 1.0), glyph_word("cd", 10, 7.0)]).ops).count(),
+        2
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_with_another_op_between() {
+    assert_eq!(
+        runs(
+            &painted(vec![
+                glyph_word("ab", 0, 1.0),
+                shape(10, 10),
+                glyph_word("cd", 2, 7.0),
+            ])
+            .ops
+        )
+        .count(),
+        2
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn glyphless_source_space_is_kept_in_the_merged_run() {
+    let mut space = glyph_word(" ", 5, 16.0);
+    space["glyphs"] = json!([]);
+    let (page, _) = written_page(&display_page(vec![
+        glyph_word("hello", 0, 1.0),
+        space,
+        glyph_word("world", 6, 19.0),
+    ]));
+    let placed: Vec<_> = runs(&page.ops).collect();
+    assert_eq!(placed.len(), 1);
+    assert_eq!(placed[0].text, "hello world");
+    assert!(placed[0].clusters.contains(&ooxml_pdf::Cluster {
+        glyphs: 5..5,
+        text: 5..6,
+    }));
+    assert_eq!(
+        placed[0]
+            .glyphs
+            .iter()
+            .map(|glyph| (placed[0].origin.x + glyph.x) / PT)
+            .collect::<Vec<_>>(),
+        [1.0, 4.0, 7.0, 10.0, 13.0, 19.0, 22.0, 25.0, 28.0, 31.0]
+    );
+}
+
+#[cfg(feature = "raster")]
 #[test]
 fn agreement_expected_text_drops_object_replacement_and_soft_hyphen() {
     let page = display_page(vec![glyph("a\u{fffc}\u{ad}b", 0)]);
