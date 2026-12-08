@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { configureFontCdn } from '@betteroffice/fonts';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { createHash } from 'node:crypto';
@@ -31,29 +31,40 @@ const chunkFile = (id: number) => index.chunks.find((chunk) => chunk.id === id)!
 
 const hits = new Map<string, number>();
 const failing = new Set<string>();
-let gate: Promise<void> | null = null;
+const residents: ResidentProgressiveFonts[] = [];
+let generation = 0;
+let assetBase: URL;
+let gate: ReturnType<typeof Promise.withResolvers<void>> | null = null;
 const server = Bun.serve({
   port: 0,
   async fetch(request) {
-    const file = decodeURIComponent(new URL(request.url).pathname.slice(1));
+    const path = new URL(request.url).pathname;
+    if (!path.startsWith(assetBase.pathname)) return new Response(null, { status: 410 });
+    const file = decodeURIComponent(path.slice(assetBase.pathname.length));
     hits.set(file, (hits.get(file) ?? 0) + 1);
     if (failing.delete(file)) return new Response('unavailable', { status: 503 });
-    if (gate && index.chunks.some((chunk) => chunk.file === file)) await gate;
+    if (gate && index.chunks.some((chunk) => chunk.file === file)) await gate.promise;
     return new Response(Bun.file(new URL(file, assets)));
   },
 });
 afterAll(() => server.stop(true));
+
+const files = [ref.index, index.skeleton.file, index.core.file, ...index.chunks.map((chunk) => chunk.file)];
+let spec: ProgressiveFontSpec;
+let filling: ProgressiveFontSpec;
 beforeEach(() => {
   hits.clear();
   failing.clear();
+  assetBase = new URL(`${++generation}/`, server.url);
+  spec = { slot: 0, source: { ref, urls: Object.fromEntries(files.map((file) => [file, new URL(file, assetBase).href])), timeoutMs: 5_000 } };
+  filling = { ...spec, fill: true };
+});
+afterEach(() => {
+  for (const resident of residents.splice(0)) resident.dispose();
+  gate?.resolve();
   gate = null;
 });
 
-const files = [ref.index, index.skeleton.file, index.core.file, ...index.chunks.map((chunk) => chunk.file)];
-const spec: ProgressiveFontSpec = {
-  slot: 0,
-  source: { ref, urls: Object.fromEntries(files.map((file) => [file, new URL(file, server.url).href])), timeoutMs: 5_000 },
-};
 const decode = async (encoded: ArrayBuffer, maxOutput: number) => (await decodeFontFace(encoded, undefined, { maxOutput })).font;
 
 const skeleton = new DataView(await decode(await Bun.file(new URL(index.skeleton.file, assets)).arrayBuffer(), 64 << 20));
@@ -63,12 +74,18 @@ const glyphIn = (chunk: number) => {
   throw new Error(`no glyph in chunk ${chunk}`);
 };
 
+function createResident(...args: ConstructorParameters<typeof ResidentProgressiveFonts>) {
+  const resident = new ResidentProgressiveFonts(...args);
+  residents.push(resident);
+  return resident;
+}
+
 function fonts(engine: (fontId: number, bytes: Uint8Array) => void = () => {},
   specs: ProgressiveFontSpec[] = [spec], ids: number[] = [10, 11], substituteOf: (number | undefined)[] = [undefined, 0],
   shared?: SharedOutlineFaces) {
   const logs: string[] = [];
   const updates: Array<{ fontId: number; length: number }> = [];
-  const resident = new ResidentProgressiveFonts(specs, ids, substituteOf, {
+  const resident = createResident(specs, ids, substituteOf, {
     updateFontOutlines(fontId, bytes) {
       engine(fontId, bytes);
       updates.push({ fontId, length: bytes.byteLength });
@@ -77,7 +94,6 @@ function fonts(engine: (fontId: number, bytes: Uint8Array) => void = () => {},
   return { resident, logs, updates };
 }
 
-const filling: ProgressiveFontSpec = { ...spec, fill: true };
 const chunkHits = () => index.chunks.filter((chunk) => hits.has(chunk.file)).length;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -182,7 +198,7 @@ test.each([false, true])('an unmarked face does not report another frame’s ins
       return loaded.size;
     },
   };
-  const resident = new ResidentProgressiveFonts([{ slot: 0, source }], [10], [], { updateFontOutlines() {} },
+  const resident = createResident([{ slot: 0, source }], [10], [], { updateFontOutlines() {} },
     decodeSynthetic, () => {}, async () => ({ openProgressiveFace: async () => face, readFontAsset: async () => new ArrayBuffer(0) }));
   try {
     const frame = resident.ensure(new Map([[10, new Set([unchangedGlyph])]]), timedOut ? 0 : undefined);
@@ -201,10 +217,7 @@ test.each([false, true])('an unmarked face does not report another frame’s ins
 
 test('a frame stops waiting at the guard, logs once, and repaints when the outlines arrive', async () => {
   const { resident, logs, updates } = fonts();
-  let release!: () => void;
-  gate = new Promise((resolve) => {
-    release = resolve;
-  });
+  const held = gate = Promise.withResolvers<void>();
   let repaints = 0;
   resident.onLateInstall(() => {
     repaints += 1;
@@ -213,7 +226,7 @@ test('a frame stops waiting at the guard, logs once, and repaints when the outli
   expect(await resident.ensure(new Map([[10, new Set([glyphIn(51)])]]), 30)).toEqual(new Set());
   expect(logs.filter((message) => message.includes('still loading after 30 ms'))).toHaveLength(1);
   expect(updates).toHaveLength(0);
-  release();
+  held.resolve();
   await resident.whenInstalled();
   expect(repaints).toBeGreaterThanOrEqual(1);
   expect(resident.lateInstalls).toBe(repaints);
@@ -228,7 +241,7 @@ test('frames arriving during the progressive module import share it before waiti
   let loads = 0;
   let updates = 0;
   let framesFinished = 0;
-  const resident = new ResidentProgressiveFonts([spec], [10, 11], [undefined, 0], {
+  const resident = createResident([spec], [10, 11], [undefined, 0], {
     updateFontOutlines() { updates++; },
   }, decode, () => {}, () => { loads++; return imported; });
   try {
@@ -357,17 +370,14 @@ test('slots registered with the same sliced face share one outline state and ins
 
 test('fonts that were replaced never install outlines that arrive later', async () => {
   const { resident, updates } = fonts();
-  let release!: () => void;
-  gate = new Promise((resolve) => {
-    release = resolve;
-  });
+  const held = gate = Promise.withResolvers<void>();
   let repaints = 0;
   resident.onLateInstall(() => {
     repaints += 1;
   });
   expect(await resident.ensure(new Map([[10, new Set([glyphIn(52)])]]), 20)).toEqual(new Set());
   resident.dispose();
-  release();
+  held.resolve();
   await resident.whenInstalled();
   expect(updates).toEqual([]);
   expect(repaints).toBe(0);
@@ -378,7 +388,7 @@ test('fonts that were replaced never install outlines that arrive later', async 
 test('a worker that cannot load the progressive module has the face reloaded whole instead of retrying', async () => {
   const logs: string[] = [];
   let loads = 0;
-  const resident = new ResidentProgressiveFonts([spec], [10, 11], [undefined, 0], {
+  const resident = createResident([spec], [10, 11], [undefined, 0], {
     updateFontOutlines() {
       throw new Error('no outlines expected');
     },
@@ -435,7 +445,7 @@ test.each(['core.bin', 'one.bin'])('a fill decoding %s still reports an engine t
   const trapped: Error[] = [];
   const logs: string[] = [];
   const targetBytes = new Uint8Array(assets.get(target)!);
-  const resident = new ResidentProgressiveFonts([{ slot: 0, source, fill: true }], [10], [], { updateFontOutlines() {} },
+  const resident = createResident([{ slot: 0, source, fill: true }], [10], [], { updateFontOutlines() {} },
     async (bytes) => {
       const matches = bytes.byteLength === targetBytes.byteLength &&
         new Uint8Array(bytes).every((byte, index) => byte === targetBytes[index]);
@@ -486,27 +496,23 @@ test('frames during a fill rebuild the face only for a glyph whose outline the e
   expect(updates).toHaveLength(1);
   // Each batch's chunks arrive only once the next frame has drawn, as over a slow network: a quiet stretch between
   // frames otherwise lets the fill load every batch and install the whole face.
-  let release = () => {};
-  const hold = () => {
-    gate = new Promise<void>((resolve) => { release = resolve; });
-  };
-  hold();
+  gate = Promise.withResolvers<void>();
   resident.scheduleFill();
   // Frames a quiet stretch apart let the fill load a batch between them; each draws only the installed glyph.
   while (chunkHits() < 17) {
     await sleep(FILL_QUIET_MS + 50);
     expect(await resident.ensure(new Map([[10, new Set([glyphIn(41)])]]))).toEqual(new Set());
-    const arrive = release;
-    hold();
-    arrive();
+    const held = gate;
+    gate = Promise.withResolvers<void>();
+    held.resolve();
   }
   expect(updates).toHaveLength(1);
   // A glyph the fill loaded but has not installed yet still reaches the engine before its frame paints.
   const loadedByFill = index.chunks.map((chunk) => chunk.id).find((id) => id !== 41)!;
   expect(await resident.ensure(new Map([[10, new Set([glyphIn(loadedByFill)])]]))).toEqual(new Set([10]));
   expect(updates).toHaveLength(2);
+  gate.resolve();
   gate = null;
-  release();
   await resident.whenFilled();
   expect(updates).toHaveLength(3);
   expect(await resident.ensure(new Map([[11, new Set([glyphIn(41), glyphIn(loadedByFill)])]]))).toEqual(new Set());
@@ -532,7 +538,7 @@ test('a face refused during its fill does not stop the next face from filling', 
   const release = Promise.withResolvers<void>();
   const refused: number[] = [];
   const filled: number[] = [];
-  const resident = new ResidentProgressiveFonts([
+  const resident = createResident([
     { slot: 0, source: first.source, fill: true }, { slot: 1, source: second.source, fill: true },
   ], [10, 20], [], {
     updateFontOutlines(id) { if (id === 10) throw new Error('tables differ'); },
@@ -588,7 +594,7 @@ test.each(['chunk URL', 'timeout'] as const)('a replacement uses the new outline
     },
   });
   const shared: SharedOutlineFaces = new Map();
-  const open = (source: ProgressiveFontSpec['source']) => new ResidentProgressiveFonts([{ slot: 0, source }], [10], [],
+  const open = (source: ProgressiveFontSpec['source']) => createResident([{ slot: 0, source }], [10], [],
     { updateFontOutlines() {} }, decodeSynthetic, () => {}, load, shared);
   const first = open(source);
   try {
@@ -619,7 +625,7 @@ test('slots with the same slice index retain and use their own outline sources',
     },
   });
   const shared: SharedOutlineFaces = new Map();
-  const open = (specs: ProgressiveFontSpec[]) => new ResidentProgressiveFonts(specs, specs.map(({ slot }) => 10 + slot), [],
+  const open = (specs: ProgressiveFontSpec[]) => createResident(specs, specs.map(({ slot }) => 10 + slot), [],
     { updateFontOutlines() {} }, decodeSynthetic, () => {}, load, shared);
   const previous = open([{ slot: 0, source: replacement }]);
   await previous.ensure(new Map([[10, new Set([1])]]));
@@ -671,7 +677,7 @@ test('default document fonts register and request only what the document draws',
     expect(requested.sort()).toEqual(urls(opening));
     requested.length = 0;
 
-    const resident = new ResidentProgressiveFonts(specs, registered.map((_, id) => id), [],
+    const resident = createResident(specs, registered.map((_, id) => id), [],
       { updateFontOutlines() {} }, decodeSynthetic, () => {});
     try {
       resident.scheduleFill();
@@ -691,7 +697,8 @@ test('default document fonts register and request only what the document draws',
 
 test('a tracked paragraph mark in Japanese text with no default face fetches no outline chunk and draws as text', async () => {
   await wasm.preloadLayoutWasm();
-  const slices = { ref, base: server.url.href, url: async (file: string) => new URL(file, server.url), decode, timeoutMs: 5_000 };
+  const base = assetBase;
+  const slices = { ref, base: base.href, url: async (file: string) => new URL(file, base), decode, timeoutMs: 5_000 };
   const loader = Object.assign(async (): Promise<ArrayBuffer> => {
     throw new Error('the whole face was requested');
   }, { slices });
@@ -727,7 +734,7 @@ test('a tracked paragraph mark in Japanese text with no default face fetches no 
       }] },
     }))).pages[0] as { primitives: Array<{ kind: string; text?: string; structuralRevision?: { scope?: string } }> };
     const ids = Array.from({ length: Math.max(...specs.map((spec) => spec.slot)) + 1 }, (_, id) => id);
-    const resident = new ResidentProgressiveFonts(specs, ids, [], { updateFontOutlines() {} }, decode, () => {});
+    const resident = createResident(specs, ids, [], { updateFontOutlines() {} }, decode, () => {});
     hits.clear();
     try {
       await resident.ensure(glyphsByFont(page));
