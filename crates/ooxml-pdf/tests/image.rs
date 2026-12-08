@@ -6,7 +6,7 @@ use image::codecs::{
 };
 use image::{ExtendedColorType, Frame, ImageEncoder, RgbaImage};
 use ooxml_pdf::{
-    Document, ImageData, ImageId, ImageSource, Op, Page, PdfError, PdfOutput, Rect, Warning,
+    Affine, Document, ImageData, ImageId, ImageSource, Op, Page, PdfError, PdfOutput, Rect, Warning,
     WarningKind, WriteOptions, write,
 };
 
@@ -116,7 +116,11 @@ fn warning(page: u32, image: u32) -> Warning {
 }
 
 fn assert_placeholder(doc: &Document) {
-    let output = render(doc);
+    assert_placeholder_with_options(doc, &WriteOptions::default());
+}
+
+fn assert_placeholder_with_options(doc: &Document, options: &WriteOptions) {
+    let output = write(doc, options).unwrap();
     assert_eq!(output.warnings, vec![warning(0, 0)]);
     assert!(image_streams(&output.bytes).is_empty());
     assert!(page_content(&output.bytes).contains("0.75 g\n7 11 40 20 re\nf"));
@@ -244,29 +248,100 @@ fn jpeg_adobe_cmyk_and_ycck_decode_arrays() {
                 .dict
                 .contains("/Decode [1 0 1 0 1 0 1 0]")
         );
+        assert!(
+            !image_streams(&output.bytes)[0]
+                .dict
+                .contains("/DecodeParms")
+        );
     }
+}
+
+#[test]
+fn jpeg_rgb_color_transform_follows_component_ids_and_adobe() {
+    let numbered = jpeg_frame(0xc0, 8, 3, 2, 3);
+    let mut rgb = numbered.clone();
+    let sof = find(&rgb, b"\xff\xc0").unwrap();
+    let sos = find(&rgb, b"\xff\xda").unwrap();
+    for (index, id) in b"RGB".iter().copied().enumerate() {
+        rgb[sof + 10 + 3 * index] = id;
+        rgb[sos + 5 + 2 * index] = id;
+    }
+    let adobe_rgb = b"Adobe\x00\x64\x00\x00\x00\x00\x00";
+    let adobe_ycbcr = b"Adobe\x00\x64\x00\x00\x00\x00\x01";
+    for (jpeg, raw_rgb) in [
+        (numbered.clone(), false),
+        (with_segments(&numbered, &[(0xee, adobe_rgb)]), true),
+        (with_segments(&numbered, &[(0xee, adobe_ycbcr)]), false),
+        (with_segments(&rgb, &[(0xee, adobe_ycbcr)]), false),
+        (rgb, true),
+    ] {
+        let output = assert_jpeg(&jpeg, "/DeviceRGB");
+        let images = image_streams(&output.bytes);
+        assert_eq!(images[0].dict.contains("/DecodeParms"), raw_rgb);
+        assert_eq!(images[0].dict.contains("/ColorTransform 0"), raw_rgb);
+    }
+}
+
+#[test]
+fn jpeg_rejects_short_adobe_markers_and_invalid_transforms() {
+    let adobe = b"Adobe\x00\x64\x00\x00\x00\x00\x00";
+    let jpeg = jpeg_frame(0xc0, 8, 3, 2, 3);
+    for length in 5..adobe.len() {
+        let jpeg = with_segments(&jpeg, &[(0xee, &adobe[..length])]);
+        assert_flate_or_placeholder(&render(&encoded(jpeg)));
+    }
+    for (channels, transform) in [(1, 0), (1, 1), (1, 2), (3, 2), (3, 3), (4, 1), (4, 3)] {
+        let mut adobe = *adobe;
+        adobe[11] = transform;
+        let jpeg = jpeg_frame(0xc0, 8, 3, 2, channels);
+        assert_flate_or_placeholder(&render(&encoded(with_segments(&jpeg, &[(0xee, &adobe)]))));
+    }
+}
+
+fn icc_header(space: &[u8; 4]) -> [u8; 128] {
+    let mut profile = [0; 128];
+    profile[..4].copy_from_slice(&128u32.to_be_bytes());
+    profile[16..20].copy_from_slice(space);
+    profile[36..40].copy_from_slice(b"acsp");
+    profile
+}
+
+fn icc_segment(sequence: u8, total: u8, profile: &[u8]) -> Vec<u8> {
+    let mut bytes = b"ICC_PROFILE\0".to_vec();
+    bytes.extend([sequence, total]);
+    bytes.extend(profile);
+    bytes
 }
 
 #[test]
 fn jpeg_icc_chunks_are_reassembled_or_ignored() {
     let jpeg = baseline_jpeg();
-    let abc = &b"ICC_PROFILE\0\x01\x02abc"[..];
-    let def = &b"ICC_PROFILE\0\x02\x02def"[..];
-    let profile = Some(&b"abcdef"[..]);
+    let header = icc_header(b"RGB ");
+    let first = icc_segment(1, 2, &header[..18]);
+    let second = icc_segment(2, 2, &header[18..]);
     for (parts, profile) in [
-        (vec![&b"ICC_PROFILE\0\x01\x01abcdef"[..]], profile),
-        (vec![def, abc], profile),
-        (vec![abc], None),
-        (vec![abc, &b"ICC_PROFILE\0\x02\x03def"[..]], None),
-        (vec![abc, &b"ICC_PROFILE\0\x01\x02def"[..]], None),
+        (vec![icc_segment(1, 1, &header)], Some(&header[..])),
+        (vec![second.clone(), first.clone()], Some(&header[..])),
+        (vec![icc_segment(1, 1, b"abcdef")], None),
+        (
+            vec![icc_segment(2, 2, b"def"), icc_segment(1, 2, b"abc")],
+            None,
+        ),
+        (vec![first.clone()], None),
+        (vec![first.clone(), icc_segment(2, 3, &header[18..])], None),
+        (vec![first.clone(), first, second], None),
     ] {
-        let segments: Vec<_> = parts.into_iter().map(|part| (0xe2, part)).collect();
+        let segments: Vec<_> = parts.iter().map(|part| (0xe2, part.as_slice())).collect();
         let space = if profile.is_some() {
             "/ICCBased"
         } else {
             "/DeviceRGB"
         };
         let output = assert_jpeg(&with_segments(&jpeg, &segments), space);
+        assert_eq!(
+            image_streams(&output.bytes)[0].dict.contains("/ICCBased"),
+            profile.is_some()
+        );
         let objects = streams(&output.bytes);
         let icc = objects.iter().find(|stream| stream.dict.contains("/N 3"));
         assert_eq!(icc.map(|stream| stream.data), profile);
@@ -274,6 +349,38 @@ fn jpeg_icc_chunks_are_reassembled_or_ignored() {
             assert!(icc.dict.contains("/Alternate /DeviceRGB"));
         }
     }
+}
+
+#[test]
+fn jpeg_icc_requires_matching_color_space() {
+    for (channels, incompatible, space) in [
+        (1, b"RGB ", "/DeviceGray"),
+        (3, b"CMYK", "/DeviceRGB"),
+    ] {
+        let jpeg = jpeg_frame(0xc0, 8, 3, 2, channels);
+        let profile = icc_segment(1, 1, &icc_header(incompatible));
+        let output = assert_jpeg(&with_segments(&jpeg, &[(0xe2, &profile)]), space);
+        assert!(!image_streams(&output.bytes)[0].dict.contains("/ICCBased"));
+    }
+}
+
+#[test]
+fn jpeg_icc_requires_signature_and_exact_declared_size() {
+    for (size, signature) in [(128u32, b"nope"), (127, b"acsp"), (129, b"acsp")] {
+        let mut header = icc_header(b"RGB ");
+        header[..4].copy_from_slice(&size.to_be_bytes());
+        header[36..40].copy_from_slice(signature);
+        let profile = icc_segment(1, 1, &header);
+        let jpeg = with_segments(&baseline_jpeg(), &[(0xe2, &profile)]);
+        let output = assert_jpeg(&jpeg, "/DeviceRGB");
+        assert!(!image_streams(&output.bytes)[0].dict.contains("/ICCBased"));
+    }
+}
+
+fn big_endian_exif(orientation: u8) -> [u8; 26] {
+    let mut exif = *b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\0\0\0\0\0\0\0";
+    exif[19] = orientation;
+    exif
 }
 
 #[test]
@@ -290,24 +397,133 @@ fn jpeg_exif_orientations_fill_the_placed_box() {
         "0 1 -1 0 1 0 cm\n",
     ];
     for (i, transform) in orientations.into_iter().enumerate() {
-        let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
-        exif.extend([(i + 1) as u8, 0, 0, 0, 0, 0, 0, 0]);
-        let output = assert_jpeg(&with_segments(&jpeg, &[(0xe1, &exif)]), "/DeviceRGB");
-        let images = image_streams(&output.bytes);
-        assert!(images[0].dict.contains("/Width 3"));
-        assert!(images[0].dict.contains("/Height 2"));
-        let content = page_content(&output.bytes);
-        let expected = format!("1 0 0 -1 0 80 cm\nq\n40 0 0 -20 7 31 cm\n{transform}/Im");
-        assert!(content.contains(&expected), "{content}");
+        let orientation = (i + 1) as u8;
+        let mut little_endian =
+            *b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\0\0\0\0\0\0\0\0";
+        little_endian[18] = orientation;
+        for header in [little_endian, big_endian_exif(orientation)] {
+            let mut exif = b"Exif\0\0".to_vec();
+            exif.extend(header);
+            let output = assert_jpeg(&with_segments(&jpeg, &[(0xe1, &exif)]), "/DeviceRGB");
+            let images = image_streams(&output.bytes);
+            assert!(images[0].dict.contains("/Width 3"));
+            assert!(images[0].dict.contains("/Height 2"));
+            let content = page_content(&output.bytes);
+            let expected = format!("1 0 0 -1 0 80 cm\nq\n40 0 0 -20 7 31 cm\n{transform}/Im");
+            assert!(content.contains(&expected), "{content}");
+        }
     }
 }
 
 #[test]
+fn jpeg_exif_ifd_offset_outside_app1_is_ignored() {
+    let mut header = big_endian_exif(6);
+    header[4..8].copy_from_slice(&u32::MAX.to_be_bytes());
+    let mut exif = b"Exif\0\0".to_vec();
+    exif.extend(header);
+    let jpeg = with_segments(&baseline_jpeg(), &[(0xe1, &exif)]);
+    let output = assert_jpeg(&jpeg, "/DeviceRGB");
+    assert!(page_content(&output.bytes).contains("40 0 0 -20 7 31 cm\n/Im"));
+}
+
+#[test]
 fn jpeg_unsupported_precision_and_sof_do_not_pass_through() {
-    for (marker, bits) in [(0xc1, 12), (0xc3, 8), (0xc9, 8), (0xca, 8), (0xcb, 8)] {
+    for (marker, bits) in [
+        (0xc1, 12),
+        (0xc3, 8),
+        (0xc5, 8),
+        (0xc6, 8),
+        (0xc7, 8),
+        (0xc9, 8),
+        (0xca, 8),
+        (0xcb, 8),
+        (0xcd, 8),
+        (0xce, 8),
+        (0xcf, 8),
+    ] {
         let output = render(&encoded(jpeg_frame(marker, bits, 3, 2, 3)));
         assert_flate_or_placeholder(&output);
     }
+}
+
+#[test]
+fn jpeg_rejects_invalid_frame_components_and_sampling() {
+    let jpeg = jpeg_frame(0xc0, 8, 3, 2, 3);
+    let sof = find(&jpeg, b"\xff\xc0").unwrap();
+    for sampling in [0x01, 0x10, 0x51, 0x15] {
+        let mut invalid = jpeg.clone();
+        invalid[sof + 11] = sampling;
+        assert_flate_or_placeholder(&render(&encoded(invalid)));
+    }
+    let mut duplicate_id = jpeg.clone();
+    duplicate_id[sof + 13] = duplicate_id[sof + 10];
+    assert_flate_or_placeholder(&render(&encoded(duplicate_id)));
+    assert_flate_or_placeholder(&render(&encoded(jpeg_frame(0xc0, 8, 3, 2, 2))));
+    let scan = find(&jpeg, b"\xff\xda").unwrap();
+    let mut duplicate_frame = jpeg.clone();
+    duplicate_frame.splice(scan..scan, jpeg[sof..sof + 19].iter().copied());
+    assert_flate_or_placeholder(&render(&encoded(duplicate_frame)));
+    assert_flate_or_placeholder(&render(&encoded(jpeg[2..].to_vec())));
+}
+
+#[test]
+fn jpeg_requires_quantization_and_huffman_tables_before_the_first_scan() {
+    let jpeg = jpeg_frame(0xc0, 8, 3, 2, 3);
+    let sof = find(&jpeg, b"\xff\xc0").unwrap();
+    let dht = find(&jpeg, b"\xff\xc4").unwrap();
+    let sos = find(&jpeg, b"\xff\xda").unwrap();
+    for range in [2..sof, dht..sos] {
+        let mut missing = jpeg.clone();
+        let tables: Vec<_> = missing.drain(range).collect();
+        assert_flate_or_placeholder(&render(&encoded(missing.clone())));
+        let eoi = missing.len() - 2;
+        missing.splice(eoi..eoi, tables);
+        assert_flate_or_placeholder(&render(&encoded(missing)));
+    }
+}
+
+#[test]
+fn jpeg_rejects_unknown_duplicate_and_empty_scan_components() {
+    let jpeg = jpeg_frame(0xc0, 8, 3, 2, 3);
+    let sos = find(&jpeg, b"\xff\xda").unwrap();
+    for ids in [&[1, 2, 5][..], &[1, 2, 2], &[]] {
+        let mut invalid = jpeg[..sos].to_vec();
+        jpeg_scan(&mut invalid, ids, [0, 63], 0x03);
+        invalid.extend([0xff, 0xd9]);
+        assert_flate_or_placeholder(&render(&encoded(invalid)));
+    }
+}
+
+#[test]
+fn jpeg_progressive_requires_every_component_to_appear_in_a_scan() {
+    let jpeg = jpeg_frame(0xc2, 8, 3, 2, 3);
+    let sos = find(&jpeg, b"\xff\xda").unwrap();
+    let mut incomplete = jpeg[..sos].to_vec();
+    jpeg_scan(&mut incomplete, &[1, 2], [0, 0], 0x3f);
+    jpeg_scan(&mut incomplete, &[1], [1, 63], 0x7f);
+    incomplete.extend([0xff, 0xd9]);
+    assert_flate_or_placeholder(&render(&encoded(incomplete)));
+}
+
+#[test]
+fn jpeg_rejects_unsupported_and_reserved_markers() {
+    let jpeg = jpeg_frame(0xc0, 8, 3, 2, 3);
+    let mut tem = jpeg[..2].to_vec();
+    tem.extend([0xff, 0x01]);
+    tem.extend(&jpeg[2..]);
+    assert_flate_or_placeholder(&render(&encoded(tem)));
+    for marker in [0x02, 0xbf, 0xc8, 0xcc, 0xdc, 0xde, 0xdf, 0xf0, 0xfd] {
+        let invalid = with_segments(&jpeg, &[(marker, &[0, 1])]);
+        assert_flate_or_placeholder(&render(&encoded(invalid)));
+    }
+}
+
+#[test]
+fn jpeg_rejects_scans_with_no_entropy_data() {
+    let jpeg = jpeg_frame(0xc0, 8, 3, 2, 3);
+    let mut missing = jpeg[..jpeg.len() - 3].to_vec();
+    missing.extend([0xff, 0xd0, 0xff, 0xd9]);
+    assert_flate_or_placeholder(&render(&encoded(missing)));
 }
 
 #[test]
@@ -462,9 +678,66 @@ fn png_color_metadata_preserves_raw_device_samples() {
 
 #[test]
 fn png_deflate_bomb_is_rejected_from_its_declared_size() {
-    let bytes = png(8192, 8192, 8, 6, &[], &vec![0; 128 * 1024]);
-    assert!(bytes.len() < 1024);
-    assert_placeholder(&encoded(bytes));
+    let bytes = zero_rgba_png(8192, 8192);
+    assert!(bytes.len() < 1024 * 1024);
+    let doc = encoded(bytes);
+    assert_placeholder(&doc);
+    assert_placeholder_with_options(&doc, &WriteOptions::default().max_memory(8192));
+}
+
+fn zero_rgba_png(width: u32, height: u32) -> Vec<u8> {
+    let row = vec![0; 1 + width as usize * 4];
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    for _ in 0..height {
+        encoder.write_all(&row).unwrap();
+    }
+    let mut bytes = png_header(width, height, 8, 6);
+    png_chunk(&mut bytes, b"IDAT", &encoder.finish().unwrap());
+    png_chunk(&mut bytes, b"IEND", &[]);
+    bytes
+}
+
+#[test]
+fn png_4096_rgba_decodes_with_default_options() {
+    let output = render(&encoded(zero_rgba_png(4096, 4096)));
+    assert!(output.warnings.is_empty());
+    let images = image_streams(&output.bytes);
+    assert_eq!(images.len(), 2);
+    assert!(images.iter().all(|image| {
+        image.dict.contains("/Width 4096") && image.dict.contains("/Height 4096")
+    }));
+}
+
+#[test]
+fn oversized_bmp_gif_and_webp_headers_are_placeholders_with_a_memory_budget() {
+    let mut bmp = Vec::new();
+    BmpEncoder::new(&mut bmp)
+        .encode(&[0; 3], 1, 1, ExtendedColorType::Rgb8)
+        .unwrap();
+    bmp[18..22].copy_from_slice(&10_000u32.to_le_bytes());
+    bmp[22..26].copy_from_slice(&10_000u32.to_le_bytes());
+
+    let mut gif = Vec::new();
+    GifEncoder::new(&mut gif)
+        .encode(&[0; 3], 1, 1, ExtendedColorType::Rgb8)
+        .unwrap();
+    gif[6..8].copy_from_slice(&10_000u16.to_le_bytes());
+    gif[8..10].copy_from_slice(&10_000u16.to_le_bytes());
+
+    let dimensions = 9999u32 | (9999 << 14);
+    let mut webp = b"RIFF\x12\0\0\0WEBPVP8L\x05\0\0\0\x2f".to_vec();
+    webp.extend(dimensions.to_le_bytes());
+    webp.push(0);
+
+    let options = WriteOptions::default().max_memory(128 * 1024 * 1024);
+    for bytes in [bmp, gif, webp] {
+        let mut reader = image::ImageReader::new(Cursor::new(&bytes))
+            .with_guessed_format()
+            .unwrap();
+        reader.no_limits();
+        assert_eq!(reader.into_dimensions().unwrap(), (10_000, 10_000));
+        assert_placeholder_with_options(&encoded(bytes), &options);
+    }
 }
 
 #[test]
@@ -546,18 +819,28 @@ fn apng_partial_first_frame_uses_the_transparent_canvas() {
     assert_rgb(&encoded(bytes), &[0, 0, 0, 241, 53, 12], Some(&[0, 160]));
 }
 
-fn tiff_directory(bytes: &mut Vec<u8>, offset: u32, next: u32, value: u8) {
-    let tags = [
+fn tiff_directory(
+    bytes: &mut Vec<u8>,
+    offset: u32,
+    next: u32,
+    value: u8,
+    orientation: Option<u16>,
+) {
+    let mut tags = vec![
         (256u16, 4u16, 1u32),
         (257, 4, 1),
         (258, 3, 8),
         (259, 3, 1),
         (262, 3, 1),
-        (273, 4, offset + 114),
+        (273, 4, 0),
         (277, 3, 1),
         (278, 4, 1),
         (279, 4, 1),
     ];
+    if let Some(orientation) = orientation {
+        tags.insert(6, (274, 3, u32::from(orientation)));
+    }
+    tags[5].2 = offset + 6 + 12 * tags.len() as u32;
     assert_eq!(bytes.len(), offset as usize);
     bytes.extend((tags.len() as u16).to_le_bytes());
     for (tag, kind, value) in tags {
@@ -573,9 +856,23 @@ fn tiff_directory(bytes: &mut Vec<u8>, offset: u32, next: u32, value: u8) {
 #[test]
 fn tiff_uses_first_page() {
     let mut bytes = b"II\x2a\0\x08\0\0\0".to_vec();
-    tiff_directory(&mut bytes, 8, 124, 37);
-    tiff_directory(&mut bytes, 124, 0, 219);
+    tiff_directory(&mut bytes, 8, 124, 37, None);
+    tiff_directory(&mut bytes, 124, 0, 219, None);
     assert_rgb(&encoded(bytes), &[37, 37, 37], None);
+}
+
+#[test]
+fn png_and_tiff_orientation_matches_rasterizers() {
+    let exif = big_endian_exif(6);
+    let png = png(2, 1, 8, 2, &[(b"eXIf", &exif)], &[0, 1, 2, 3, 4, 5, 6]);
+    let mut tiff = b"II\x2a\0\x08\0\0\0".to_vec();
+    tiff_directory(&mut tiff, 8, 0, 37, Some(6));
+    for bytes in [png, tiff] {
+        let output = render(&encoded(bytes));
+        assert!(output.warnings.is_empty());
+        let content = page_content(&output.bytes);
+        assert!(content.contains("40 0 0 -20 7 31 cm\n0 -1 1 0 0 1 cm\n/Im"));
+    }
 }
 
 #[test]
@@ -678,15 +975,43 @@ fn image_opacity_uses_nonstroking_alpha_and_skips_nonpositive_ops() {
 }
 
 #[test]
+fn images_with_zero_area_or_singular_ctms_are_not_embedded() {
+    let mut doc = encoded(baseline_jpeg());
+    let image = |rect| Op::Image {
+        image: ImageId(0),
+        rect,
+        opacity: 0.5,
+        alt: None,
+    };
+    doc.pages[0].ops = vec![
+        image(Rect { width: 0.0, ..RECT }),
+        image(Rect { height: -0.0, ..RECT }),
+        Op::Transform(Affine([1.0, 2.0, 2.0, 4.0, 0.0, 0.0])),
+        image(RECT),
+    ];
+    let output = render(&doc);
+    assert!(output.warnings.is_empty());
+    assert!(image_streams(&output.bytes).is_empty());
+    assert!(find(&output.bytes, b"/XObject").is_none());
+    let content = page_content(&output.bytes);
+    assert!(!content.contains(" Do\n"));
+    assert!(!content.contains(" gs\n"));
+}
+
+#[test]
 fn image_decode_respects_document_memory_budget() {
-    let png = png(256, 256, 8, 6, &[], &vec![0; 256 * (1 + 256 * 4)]);
+    let png = zero_rgba_png(256, 256);
     let mut jpeg = jpeg_frame(0xc9, 8, 3, 2, 3);
     jpeg.resize(128 * 1024, 0);
     let limit = 16_384;
-    for bytes in [png, jpeg] {
+    for bytes in [png.clone(), jpeg] {
         assert_eq!(
             write(&encoded(bytes), &WriteOptions::default().max_memory(limit)),
             Err(PdfError::MemoryBudgetExceeded { limit })
         );
     }
+    let limit = 256 * 256 * 4 + 768;
+    let output = write(&encoded(png), &WriteOptions::default().max_memory(limit)).unwrap();
+    assert!(output.warnings.is_empty());
+    assert_eq!(image_streams(&output.bytes).len(), 2);
 }
