@@ -127,6 +127,38 @@ test('projects schema 2 visual comparison scores, page counts, status and render
   expect(formats.xlsx.rows[1]?.renderMs.libreoffice).toBeNull();
 });
 
+test('uses aggregate render means when there are no sequential timings', () => {
+  const { formats } = largeSummary(aggregateFixture, numberedFixture);
+  for (const format of ['docx', 'pptx'] as const) {
+    const means = aggregateFixture.formats[format].render_ms;
+    expect(formats[format].render?.engines).toMatchObject({
+      published: { meanMs: means.commit },
+      libreoffice: { meanMs: means.libreoffice },
+    });
+    const paired = numberedFixture.formats[format].timing_ms.filter((ms) => ms !== null).length;
+    expect(formats[format].render?.common).toBe(paired);
+  }
+});
+
+test('falls back to aggregate XLSX timing and prefers separate recalc measurements when present', () => {
+  const timing = { ...slides.timing, timed_by_every_engine: 2 };
+  const recalc = {
+    ...workbook.recalc,
+    time: undefined,
+    commit: { ...workbook.recalc.commit, mean_ms: undefined },
+    libreoffice: { ...workbook.recalc.libreoffice, mean_ms: null },
+  };
+  const report = { ...aggregate, formats: { ...aggregate.formats, xlsx: { ...workbook, recalc, timing } } };
+  const { calculation } = largeSummary(report, numbered).formats.xlsx;
+  expect(calculation).toMatchObject({
+    common: 2, engines: { published: { meanMs: 10 }, libreoffice: { meanMs: 20 } },
+  });
+  const separate = { ...report, formats: { ...report.formats, xlsx: { ...workbook, timing } } };
+  expect(largeSummary(separate, numbered).formats.xlsx.calculation).toMatchObject({
+    common: 1, engines: { published: { meanMs: 15 }, libreoffice: { meanMs: 30 } },
+  });
+});
+
 test('uses the aggregate workbook count when there is no explicit recalc cohort', () => {
   const recalc = { ...workbook.recalc, cohort: undefined, workbooks: 3 };
   const report = { ...aggregate, formats: { ...aggregate.formats, xlsx: { ...workbook, recalc } } };
@@ -138,33 +170,36 @@ test('uses the aggregate workbook count when there is no explicit recalc cohort'
 test('keeps the formula squares anonymous and their headline metrics exact', () => {
   const workbooks = [
     { cells: 100, betteroffice_correct: 100, libreoffice_correct: 90 },
-    ...Array.from({ length: 666 }, () => ({ cells: 1, betteroffice_correct: 1, libreoffice_correct: 1 })),
+    { cells: 1, betteroffice_correct: 1, libreoffice_correct: 1 },
   ];
   const recalc = {
-    ...workbook.recalc, source_commit: commit, cohort: 667,
-    commit: { ...workbook.recalc.commit, total: 763, correct: 763, fully_matching: 667 },
-    libreoffice: { ...workbook.recalc.libreoffice, total: 763, correct: 753, fully_matching: 666 },
+    ...workbook.recalc, source_commit: commit,
+    commit: { ...workbook.recalc.commit, total: 101, correct: 101, fully_matching: 2 },
+    libreoffice: { ...workbook.recalc.libreoffice, total: 101, correct: 91, fully_matching: 1 },
   };
   const report = { ...aggregate, formats: { ...aggregate.formats, xlsx: { ...workbook, recalc } } };
   const block = {
     schema: 1, commit, measured: '2026-03-10', source: 'source-metadata', match_rule: 'test', rounding: 'test',
     totals: {
-      workbooks: 667, cells_compared: 763, betteroffice_correct: 763, libreoffice_correct: 753,
-      betteroffice_fully_correct: 667, libreoffice_fully_correct: 666,
+      workbooks: 2, cells_compared: 101, betteroffice_correct: 101, libreoffice_correct: 91,
+      betteroffice_fully_correct: 2, libreoffice_fully_correct: 1,
     },
     workbooks,
   };
   const summary = largeSummary(report, numbered, block);
   const xlsx = summary.formats.xlsx;
   expect(xlsx.calculation).toMatchObject({
-    workbooks: 667, common: 1,
+    workbooks: 2, common: 1,
     engines: {
-      published: { correct: 763, total: 763, perfect: 667, meanMs: 15 },
-      libreoffice: { correct: 753, total: 763, perfect: 666, meanMs: 30 },
+      published: { correct: 101, total: 101, perfect: 2, meanMs: 15 },
+      libreoffice: { correct: 91, total: 101, perfect: 1, meanMs: 30 },
     },
   });
   expect(xlsx.calculation?.accuracyRows).toEqual(workbooks);
   expect(xlsx.rows.map(({ id }) => id)).toEqual(['XLSX 0001', 'XLSX 0002']);
   expect(xlsx.rows.every((row) => row.recalc.published === null && row.recalc.libreoffice === null)).toBe(true);
   expect(JSON.stringify(summary)).not.toMatch(/source-metadata|private-source-id|internal-deck|Private presentation/);
+  expect(xlsx.calculation?.timingRows).toBeUndefined();
+  const timing = [{ betteroffice_ms: 2, libreoffice_ms: 13 }];
+  expect(largeSummary(report, numbered, { ...block, timing }).formats.xlsx.calculation?.timingRows).toEqual(timing);
 });

@@ -490,7 +490,7 @@ export interface WaffleCell {
 
 /** One square per item; hovering an item lights the same item in sibling waffles. */
 export function waffle(cells: WaffleCell[], columns: number, onPick?: (id: string) => void): HTMLElement {
-  const grid = h('div', { class: 'waffle', style: `--columns:${columns}${onPick ? '' : ';cursor:default'}` });
+  const grid = h('div', { class: 'waffle', style: `--columns:${columns}` });
   const byKey = new Map<string, WaffleCell>();
   cells.forEach((cell, index) => {
     const key = cell.id ?? String(index);

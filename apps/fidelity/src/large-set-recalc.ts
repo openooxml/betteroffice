@@ -6,8 +6,13 @@ export interface WorkbookAccuracy {
   libreoffice_correct: number;
 }
 
-const WORKBOOKS = 667;
+export interface WorkbookTiming {
+  betteroffice_ms: number;
+  libreoffice_ms: number;
+}
+
 const BLOCK_KEYS = ['schema', 'commit', 'measured', 'source', 'match_rule', 'rounding', 'totals', 'workbooks'] as const;
+const TIMED_BLOCK_KEYS = [...BLOCK_KEYS, 'timing'] as const;
 const TOTAL_KEYS = [
   'workbooks', 'cells_compared', 'betteroffice_correct', 'libreoffice_correct',
   'betteroffice_fully_correct', 'libreoffice_fully_correct',
@@ -22,6 +27,8 @@ function fields<K extends string>(value: unknown, keys: readonly K[]): value is 
 
 const count = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const positive = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0;
 
 function workbook(value: unknown): value is WorkbookAccuracy {
   if (!fields(value, ['cells', 'betteroffice_correct', 'libreoffice_correct'])) return false;
@@ -30,9 +37,16 @@ function workbook(value: unknown): value is WorkbookAccuracy {
     betteroffice_correct <= cells && libreoffice_correct <= cells;
 }
 
-export function validateLargeSetRecalc(value: unknown, aggregate: unknown): WorkbookAccuracy[] {
+function workbookTiming(value: unknown): value is WorkbookTiming {
+  return fields(value, ['betteroffice_ms', 'libreoffice_ms']) &&
+    positive(value.betteroffice_ms) && positive(value.libreoffice_ms);
+}
+
+export function validateLargeSetRecalc(value: unknown, aggregate: unknown): { workbooks: WorkbookAccuracy[]; timing?: WorkbookTiming[] } {
   const invalid = (reason: string): never => { throw new Error(`Invalid large-set-recalc.json ${reason}`); };
-  if (!fields(value, BLOCK_KEYS) || value.schema !== 1 ||
+  const block = record(value);
+  const hasTiming = !!block && Object.hasOwn(block, 'timing');
+  if (!fields(value, hasTiming ? TIMED_BLOCK_KEYS : BLOCK_KEYS) || value.schema !== 1 ||
       ![value.measured, value.source, value.match_rule, value.rounding].every((field) => typeof field === 'string' && field.length))
     return invalid('metadata');
 
@@ -43,12 +57,12 @@ export function validateLargeSetRecalc(value: unknown, aggregate: unknown): Work
     return invalid('commit');
 
   const { workbooks, totals } = value;
-  if (!Array.isArray(workbooks) || workbooks.length !== WORKBOOKS || workbooks.length !== recalc.cohort)
+  if (!Array.isArray(workbooks) || workbooks.length !== recalc.cohort)
     return invalid('cohort');
 
   const commit = record(recalc.commit);
   const libreoffice = record(recalc.libreoffice);
-  if (!fields(totals, TOTAL_KEYS) || totals.workbooks !== WORKBOOKS ||
+  if (!fields(totals, TOTAL_KEYS) || totals.workbooks !== workbooks.length ||
       !count(totals.cells_compared) || !count(totals.betteroffice_correct) || !count(totals.libreoffice_correct) ||
       totals.betteroffice_correct > totals.cells_compared || totals.libreoffice_correct > totals.cells_compared ||
       totals.cells_compared !== commit?.total || totals.cells_compared !== libreoffice?.total ||
@@ -61,5 +75,9 @@ export function validateLargeSetRecalc(value: unknown, aggregate: unknown): Work
   if (rows.filter((row) => row.betteroffice_correct === row.cells).length !== totals.betteroffice_fully_correct ||
       rows.filter((row) => row.libreoffice_correct === row.cells).length !== totals.libreoffice_fully_correct)
     return invalid('fully matching workbook counts');
-  return rows;
+  if (!hasTiming) return { workbooks: rows };
+  const timing = Array.isArray(value.timing) ? Array.from(value.timing) : null;
+  if (!timing || timing.length !== record(recalc.time)?.common || !timing.every(workbookTiming))
+    return invalid('timing');
+  return { workbooks: rows, timing };
 }

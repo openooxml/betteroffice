@@ -7,10 +7,50 @@ const aggregate = read('large-set.json');
 const block = read('large-set-recalc.json');
 
 test('accepts the unkeyed workbook rows and exact aggregate totals', () => {
-  const rows = validateLargeSetRecalc(block, aggregate);
+  const { workbooks: rows } = validateLargeSetRecalc(block, aggregate);
   expect(rows).toEqual(block.workbooks);
-  expect(rows).toHaveLength(667);
+  expect(rows).toHaveLength(block.totals.workbooks);
   expect(rows.reduce((total, row) => total + row.cells, 0)).not.toBe(block.totals.cells_compared);
+});
+
+const workbooks = [
+  { cells: 2, betteroffice_correct: 2, libreoffice_correct: 1 },
+  { cells: 2, betteroffice_correct: 1, libreoffice_correct: 2 },
+  { cells: 1, betteroffice_correct: 1, libreoffice_correct: 1 },
+];
+const smallBlock = {
+  schema: 1, commit: 'a'.repeat(40), measured: '2026-03-10', source: 'test', match_rule: 'test', rounding: 'test',
+  totals: {
+    workbooks: 3, cells_compared: 5, betteroffice_correct: 4, libreoffice_correct: 4,
+    betteroffice_fully_correct: 2, libreoffice_fully_correct: 2,
+  },
+  workbooks,
+};
+const smallRecalc = {
+  source_commit: smallBlock.commit, cohort: 3, time: { common: 2 },
+  commit: { total: 5, correct: 4, fully_matching: 2 },
+  libreoffice: { total: 5, correct: 4, fully_matching: 2 },
+};
+const smallAggregate = { commit: smallBlock.commit, formats: { xlsx: { recalc: smallRecalc } } };
+
+test('accepts workbook counts from the aggregate and the block totals', () => {
+  expect(validateLargeSetRecalc(smallBlock, smallAggregate)).toEqual({ workbooks });
+  const mismatched = { ...smallBlock, totals: { ...smallBlock.totals, workbooks: 2 } };
+  expect(() => validateLargeSetRecalc(mismatched, smallAggregate)).toThrow('totals');
+});
+
+test('validates unkeyed timing pairs against the separate timing cohort', () => {
+  const timing = [{ betteroffice_ms: 1.5, libreoffice_ms: 20 }, { betteroffice_ms: 4, libreoffice_ms: 11 }];
+  expect(validateLargeSetRecalc({ ...smallBlock, timing }, smallAggregate)).toEqual({ workbooks, timing });
+  for (const invalid of [
+    null, [], [timing[0]],
+    [timing[0], { ...timing[1], betteroffice_ms: 0 }],
+    [timing[0], { ...timing[1], libreoffice_ms: -10 }],
+    [timing[0], { ...timing[1], libreoffice_ms: Infinity }],
+    [timing[0], { ...timing[1], workbook: 'private-id' }],
+  ]) expect(() => validateLargeSetRecalc({ ...smallBlock, timing: invalid }, smallAggregate)).toThrow('timing');
+  const noTime = { ...smallAggregate, formats: { xlsx: { recalc: { ...smallRecalc, time: undefined } } } };
+  expect(() => validateLargeSetRecalc({ ...smallBlock, timing }, noTime)).toThrow('timing');
 });
 
 test('requires the recalc block to match the aggregate commit, cohort, and both engines', () => {

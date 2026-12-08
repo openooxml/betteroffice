@@ -661,7 +661,7 @@ function pagination(summary: Summary, entry: FormatSummary): HTMLElement {
   const byId = new Map(rows.map((row) => [row.id, row]));
   const shown = SHOWN.filter((key) => entry.fidelity[key]?.paged &&
     (!summary.largeSet || rows.some((row) => row.pages[key] !== null)));
-  const blocks = h('div', { class: summary.largeSet && shown.length === 1 ? 'grid' : WAFFLES });
+  const blocks = h('div', { class: WAFFLES });
   for (const key of shown) {
     const fidelity = entry.fidelity[key]!;
     const cells = rows.map((row) => {
@@ -748,14 +748,13 @@ function renderTimes(summary: Summary, entry: FormatSummary): HTMLElement | null
   const render = entry.render;
   if (!render?.common) return null;
   const engine = views(summary, entry.format);
-  const compared = summary.largeSet ? SHOWN : ENGINES;
-  const rows = summary.largeSet && !entry.rows.some((row) => row.renderMs.libreoffice !== null)
-    ? entry.rows
-    : entry.rows.filter((row) => compared.every((key) => row.renderMs[key] !== null));
-  const series = SHOWN.map((key) => ({
+  const shown = summary.largeSet && !entry.rows.some((row) => row.renderMs.libreoffice !== null) ? [OURS] : SHOWN;
+  const compared = summary.largeSet ? shown : ENGINES;
+  const rows = entry.rows.filter((row) => compared.every((key) => (row.renderMs[key] ?? 0) > 0));
+  const series = shown.map((key) => ({
     cls: engine[key].cls,
     label: `${engine[key].label} ${engine[key].sub}`,
-    values: rows.map((row) => row.renderMs[key]).filter((ms): ms is number => ms !== null && ms > 0),
+    values: rows.map((row) => row.renderMs[key]!),
   }));
   const ratio = speedup(render.engines[OURS].meanMs, render.engines.libreoffice.meanMs);
   const unit = entry.format === 'pptx' ? 'slide' : 'page';
@@ -875,16 +874,19 @@ function recalcTimes(summary: Summary, entry: FormatSummary): HTMLElement | null
   const common = entry.rows.filter((row) =>
     ENGINES.every((key) => row.recalc[key]?.ok && row.recalc[key]!.correct === row.recalc[key]!.total && row.recalc[key]!.ms !== null)
   );
+  const timingRows = calc.timingRows;
   const ratio = speedup(calc.engines[OURS].meanMs, calc.engines.libreoffice.meanMs);
   return panel(
     'Recalculation time',
     `Native CLI, over the ${calc.common} workbooks ${summary.largeSet ? 'timed by both engines' : 'every engine recalculates perfectly'}.`,
     ratio ? stat(`${(ratio >= 1 ? ratio : 1 / ratio).toFixed(1)}×`, `${ratio >= 1 ? 'faster' : 'slower'} than LibreOffice`, ratio >= 1 ? 'up' : 'down') : null,
     lines(
-      (common.length ? SHOWN : []).map((key) => ({
+      ((timingRows?.length ?? common.length) ? SHOWN : []).map((key) => ({
         cls: engine[key].cls,
         label: `${engine[key].label} ${engine[key].sub}`,
-        values: common.map((row) => row.recalc[key]!.ms!),
+        values: timingRows
+          ? timingRows.map((row) => key === 'libreoffice' ? row.libreoffice_ms : row.betteroffice_ms)
+          : common.map((row) => row.recalc[key]!.ms!),
       })),
       { noun: 'workbooks' }
     )

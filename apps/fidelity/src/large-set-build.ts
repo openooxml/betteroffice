@@ -58,6 +58,12 @@ export async function writeLargeSet(source: string, target: string, scopeFile: s
     } catch (error) {
       throw new Error(`Invalid ${recalcFile}`, { cause: error });
     }
+    if (recalc && typeof recalc === 'object' && 'commit' in recalc &&
+        typeof recalc.commit === 'string' && recalc.commit.length === 40 &&
+        /^[a-f0-9]{40}$/.test(recalc.commit) && recalc.commit !== aggregate.commit) {
+      console.warn(`Ignoring ${recalcFile} because its commit differs from large-set.json`);
+      recalc = undefined;
+    }
   }
   const summary = largeSummary(aggregate, numbered, recalc);
   const scope = validateLargeImagesScope(JSON.parse(await readFile(scopeFile, 'utf8')));

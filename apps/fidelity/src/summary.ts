@@ -1,4 +1,4 @@
-import type { WorkbookAccuracy } from './large-set-recalc';
+import type { WorkbookAccuracy, WorkbookTiming } from './large-set-recalc';
 
 export const FORMATS = ['docx', 'pptx', 'xlsx'] as const;
 export type Format = (typeof FORMATS)[number];
@@ -55,7 +55,13 @@ export interface FormatSummary {
   reference: { engine: string; versions: string[]; os: string[] } | null;
   fidelity: Partial<Record<Engine, Fidelity>>;
   render: { common: number; engines: Record<Engine, Timing> } | null;
-  calculation: { workbooks: number; common: number; engines: Record<Engine, Calculation>; accuracyRows?: WorkbookAccuracy[] } | null;
+  calculation: {
+    workbooks: number;
+    common: number;
+    engines: Record<Engine, Calculation>;
+    accuracyRows?: WorkbookAccuracy[];
+    timingRows?: WorkbookTiming[];
+  } | null;
   parsing: Record<Engine, { parsed: number; total: number }> | null;
   rows: DocumentRow[];
 }
