@@ -5435,6 +5435,7 @@ fn lower_run_formatting(attributes: Option<&Attrs>, env: &RenderEnv) -> RunForma
                             author,
                             date,
                             kind: docx_layout::display_list::RevisionKind::Format,
+                            revision_color: None,
                         });
                     }
                 }

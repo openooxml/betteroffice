@@ -1512,7 +1512,7 @@ function strokeSegment(
 
 async function drawImagePrimitive(
   ctx: CanvasRenderingContext2D,
-  image: ImagePrimitive & { revisionColor?: string },
+  image: ImagePrimitive,
   resolveImage: ImageResolver | undefined,
   onPictureUnavailable?: (relId: string) => void
 ): Promise<void> {
@@ -1553,22 +1553,24 @@ async function drawImagePrimitive(
     drawCroppedImage(ctx, source, frame, image.crop);
   }
   drawImageBorder(ctx, image, frame);
-  if (image.revisionColor && image.revision && image.revision.kind !== 'format') {
-    const inserted = image.revision.kind === 'ins';
+  const revision = image.revision;
+  const revisionColor = revision && 'revisionColor' in revision ? revision.revisionColor : undefined;
+  if (revision && typeof revisionColor === 'string' && revisionColor && revision.kind !== 'format') {
+    const inserted = revision.kind === 'ins';
     const y = inserted ? frame.y + frame.h + IMAGE_REVISION_UNDERLINE_GAP : frame.y + frame.h / 2;
-    ctx.strokeStyle = image.revisionColor;
+    ctx.strokeStyle = revisionColor;
     ctx.lineWidth = inserted ? 1 : 2;
     ctx.setLineDash([]);
     ctx.beginPath();
     ctx.moveTo(frame.x, y);
     ctx.lineTo(frame.x + frame.w, y);
     ctx.stroke();
-  } else if (image.revision && !image.revisionColor) {
-    ctx.strokeStyle = image.revision.kind === 'ins' ? 'rgb(46, 125, 50)' : 'rgb(198, 40, 40)';
+  } else if (revision && !revisionColor) {
+    ctx.strokeStyle = revision.kind === 'ins' ? 'rgb(46, 125, 50)' : 'rgb(198, 40, 40)';
     ctx.lineWidth = 2;
     ctx.setLineDash([]);
     ctx.strokeRect(frame.x, frame.y, frame.w, frame.h);
-    if (image.revision.kind === 'del') {
+    if (revision.kind === 'del') {
       ctx.beginPath();
       ctx.moveTo(frame.x, frame.y + frame.h);
       ctx.lineTo(frame.x + frame.w, frame.y);

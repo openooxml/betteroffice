@@ -3042,7 +3042,7 @@ fn paint_image_revision(
     let Some(revision) = &image.attrs.revision else {
         return Ok(());
     };
-    if let Some(color) = image.attrs.revision_color.as_deref() {
+    if let Some(color) = revision.revision_color.as_deref() {
         let (y, width) = match revision.kind {
             RevisionKind::Ins => (frame.y + frame.h + 3.0, 1.0),
             RevisionKind::Del => (frame.y + frame.h / 2.0, 2.0),

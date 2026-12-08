@@ -367,10 +367,6 @@ pub struct DocAttrs {
     pub note_ref: Option<Box<NoteRefMetadata>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<Box<Revision>>,
-    #[doc(hidden)]
-    #[allow(clippy::box_collection)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision_color: Option<Box<String>>,
     /// Synthetic numbering glyph emitted before the first line of a list
     /// paragraph. The mirror uses this to expose the stable list-marker class.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -826,6 +822,9 @@ pub struct Revision {
     pub date: String,
     pub revision_id: String,
     pub kind: RevisionKind,
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_color: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -4247,6 +4246,7 @@ fn run_revision(
         date: date.cloned().unwrap_or_default(),
         revision_id: revision_id.unwrap_or_default(),
         kind,
+        revision_color: None,
     })
 }
 
@@ -4776,7 +4776,7 @@ fn stamp_image_run_metadata(
     stamp_hyperlink_attrs(attrs, run.hyperlink.as_ref(), run.hlink_href.as_deref());
     attrs.logical_order = attrs.logical_order.or(logical_order);
     attrs.bidi_level = attrs.bidi_level.or(bidi_level);
-    if let Some(revision) = run_revision(
+    if let Some(mut revision) = run_revision(
         run.is_insertion,
         run.is_deletion,
         run.change_author.as_ref(),
@@ -4784,12 +4784,11 @@ fn stamp_image_run_metadata(
         run.change_revision_id.map(|id| id.to_string()),
     ) {
         if word_revisions && let Some(paint) = &run.revision_paint {
-            attrs.revision_color = paint
+            revision.revision_color = paint
                 .deletion_color
                 .as_ref()
                 .or(paint.insertion_color.as_ref())
-                .cloned()
-                .map(Box::new);
+                .cloned();
         }
         attrs.revision = Some(Box::new(revision));
     }

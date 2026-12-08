@@ -105,12 +105,12 @@ test.each(['data:image/x-emf;base64,AQAAAA==', 'rId7'])(
 
 test('Word picture strikes respect the outer clip without leaking it to later pictures', async () => {
   const recorder = recordingContext();
-  const picture: ImagePrimitive & { revisionColor: string } = {
+  const revision = { kind: 'del' as const, author: '', date: '', revisionId: '1', revisionColor: '#0078D4' };
+  const picture: ImagePrimitive = {
     ...image('ellipse'),
     clipGroup: { clip: { x: 15, y: 25, w: 80, h: 50 } },
     border: { width: 4, color: '#123456' },
-    revision: { kind: 'del', author: '', date: '', revisionId: '1' },
-    revisionColor: '#0078D4',
+    revision,
   };
   await drawPrimitive(recorder.ctx, picture, options);
   expect(recorder.images[0].clips).toEqual([
@@ -124,6 +124,7 @@ test('Word picture strikes respect the outer clip without leaking it to later pi
   expect(recorder.calls).not.toContainEqual(['strokeRect', 10, 20, 100, 80]);
   expect(recorder.calls).toContainEqual(['moveTo', 10, 60]);
   expect(recorder.calls).toContainEqual(['lineTo', 110, 60]);
+  expect(recorder.ctx.strokeStyle).toBe('#0078D4');
   await drawPrimitive(recorder.ctx, image(), options);
   expect(recorder.images[1].clips).toEqual([]);
   expect(recorder.depth()).toBe(0);
