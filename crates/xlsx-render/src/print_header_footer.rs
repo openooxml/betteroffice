@@ -68,7 +68,12 @@ pub fn render_print_header_footer(
             return Default::default();
         };
         let [left, center, right] = section_lines(raw);
-        [(left, frame.left), (center, frame.center), (right, frame.right)].map(|(lines, anchor)| {
+        [
+            (left, frame.left),
+            (center, frame.center),
+            (right, frame.right),
+        ]
+        .map(|(lines, anchor)| {
             render_section(
                 &lines,
                 &anchor,
@@ -143,7 +148,8 @@ fn render_section(
                 bold: Some(run.bold),
                 italic: Some(run.italic),
                 underline: Some(run.underline != Underline::None),
-                underline_style: (run.underline == Underline::Double).then_some(RunUnderline::Double),
+                underline_style: (run.underline == Underline::Double)
+                    .then_some(RunUnderline::Double),
                 strike: Some(run.strikethrough),
                 baseline: if run.superscript {
                     Some(TextRunBaseline::Superscript)

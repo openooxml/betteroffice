@@ -724,7 +724,8 @@ mod tests {
             footer: 0.0,
             ..header_footer_margins()
         };
-        let (frame, _) = render_header_footer(HEADER_AND_FOOTER, 0, margins, &Stylesheet::default());
+        let (frame, _) =
+            render_header_footer(HEADER_AND_FOOTER, 0, margins, &Stylesheet::default());
         let [header, footer] = &frame.commands[1..] else {
             panic!("expected a header and footer");
         };
@@ -739,7 +740,8 @@ mod tests {
             footer: 72.0,
             ..header_footer_margins()
         };
-        let (frame, _) = render_header_footer(HEADER_AND_FOOTER, 0, margins, &Stylesheet::default());
+        let (frame, _) =
+            render_header_footer(HEADER_AND_FOOTER, 0, margins, &Stylesheet::default());
         assert_eq!(frame.commands.len(), 3);
         for command in &frame.commands[1..] {
             let DrawCmd::Text { clip, .. } = command else {
@@ -794,7 +796,10 @@ mod tests {
         };
         let (_, size) = crate::text_runs::size_range(*font_size, text, runs);
         let em = size * crate::geometry::PX_PER_PT as f32;
-        (*y - em * crate::ASCENT_RATIO, *y + em * crate::DESCENT_RATIO)
+        (
+            *y - em * crate::ASCENT_RATIO,
+            *y + em * crate::DESCENT_RATIO,
+        )
     }
 
     #[test]
@@ -835,7 +840,10 @@ mod tests {
                     .or(font_family.as_deref()),
                 Some("Arial")
             );
-            assert_eq!(run.and_then(|run| run.font_size).unwrap_or(*font_size), 10.0);
+            assert_eq!(
+                run.and_then(|run| run.font_size).unwrap_or(*font_size),
+                10.0
+            );
         }
         assert_eq!(frame.commands.len(), 3);
     }
@@ -849,13 +857,15 @@ mod tests {
             ),
             0,
         );
-        let [DrawCmd::Text {
-            text,
-            x,
-            align,
-            runs,
-            ..
-        }] = &frame.commands[1..]
+        let [
+            DrawCmd::Text {
+                text,
+                x,
+                align,
+                runs,
+                ..
+            },
+        ] = &frame.commands[1..]
         else {
             panic!("expected one text command");
         };
@@ -899,7 +909,11 @@ mod tests {
             let (frame, [header_text, footer_text]) = page_with_header_footer(xml, index);
             assert_eq!(
                 header_text,
-                [label.to_owned(), format!("{page_number}/3"), "Summary".into()]
+                [
+                    label.to_owned(),
+                    format!("{page_number}/3"),
+                    "Summary".into()
+                ]
             );
             assert_eq!(footer_text, footer);
             let texts: Vec<_> = frame
@@ -928,10 +942,7 @@ mod tests {
         );
         assert_eq!(frame.commands.len(), 7);
         for (index, command) in frame.commands[1..].iter().enumerate() {
-            let DrawCmd::Text {
-                x, align, clip, ..
-            } = command
-            else {
+            let DrawCmd::Text { x, align, clip, .. } = command else {
                 panic!("expected text, got {command:?}");
             };
             assert_eq!(
