@@ -5,6 +5,7 @@ import platform
 import re
 import signal
 import subprocess
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -15,6 +16,7 @@ import skimage
 from PIL import Image, ImageStat
 
 from compare import Pages, compare
+from first_divergence import first_divergence, status_row
 from raster import RASTERIZER, open_pdf, render_page
 
 CHANNELS = ['published', 'commit', 'libreoffice']
@@ -238,6 +240,28 @@ def product_chains(chains_root, paths, sample):
     return chains
 
 
+def probe_divergence(binary, directory, manifest, chain, reference_count):
+    try:
+        with tempfile.TemporaryDirectory() as output:
+            output = Path(output)
+            command = [binary, directory / 'source.docx', output, manifest]
+            if chain is not None:
+                command.append(chain)
+            subprocess.run(command, timeout=180, check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            lines = json.loads((output / 'lines.json').read_text())
+            native_pages = len(lines['pages'])
+            if not native_pages:
+                raise ValueError('Missing probe pages')
+            references = [directory / 'reference' / f'page_{i:04d}.png'
+                          for i in range(1, reference_count + 1)]
+            images = [output / f'page_{i:04d}.png' for i in range(1, native_pages + 1)]
+            return dict(first_divergence=first_divergence(references, images, lines),
+                        native_pages=native_pages)
+    except Exception:
+        return dict(first_divergence=status_row(5), native_pages=None)
+
+
 def font_path_notes(paths, method):
     notes = {}
     for channel in CHANNELS[:2]:
@@ -296,6 +320,7 @@ def main():
         if build['source_sha'] != source or sha256(binary) != build['binary_sha256']:
             raise ValueError('Native executable does not match the frozen source')
         builds[channel], binaries[channel] = build, binary
+    probe = native / 'commit' / 'docx-native-lines'
     report = dict(schema_version=1, plan_sha256=job['plan_sha256'], shard=job['shard'], samples=[],
                   benchmark=dict(method=job['method'], trials=job['trials'], dpi=96,
                                  published_version=job['published_version'],
@@ -318,6 +343,8 @@ def main():
         print(f"DOCX shard {job['shard']}: {index + 1}/{len(job['samples'])} {sample['id']}", flush=True)
         chains = product_chains(chains_root, font_paths, sample) if chains_root else {}
         timings = measure_sample(sample, directory, binaries, manifest, soffice, job['trials'], index, chains=chains)
+        divergence = (probe_divergence(probe, directory, manifest, chains.get('commit'),
+                                       sample['metadata']['reference']['pages']) if probe.is_file() else {})
         for channel, path in chains.items():
             recorded = json.loads(path.read_text())
             timings[channel]['rejected_embedded'] = recorded['rejectedEmbedded']
@@ -325,7 +352,7 @@ def main():
         print(f"{sample['id']}: LibreOffice fidelity", flush=True)
         fidelity = libreoffice_fidelity(sample, directory, soffice, version)
         report['samples'].append(dict(id=sample['id'], source_sha256=sample['metadata']['source']['sha256'],
-                                      libreoffice=fidelity, timings=timings))
+                                      libreoffice=fidelity, timings=timings, **divergence))
         write_json(root / 'report.json', report)
         print(f"{sample['id']}: fidelity {fidelity['status']}, SSIM {fidelity.get('penalized_ssim', '—')}", flush=True)
     summarize_font_paths(report['samples'], job['method'], font_paths)

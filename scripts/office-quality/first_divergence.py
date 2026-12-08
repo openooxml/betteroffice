@@ -1,0 +1,268 @@
+import argparse
+from dataclasses import dataclass
+
+import numpy as np
+from PIL import Image, ImageDraw
+from scipy.ndimage import gaussian_filter1d, label
+
+PIXELS_PER_POINT = 150 / 72
+MAX_HEIGHT = int(40 * PIXELS_PER_POINT)
+BINS = 96
+MIN_SIMILARITY = 0.84
+NEXT_BODY_BANDS = 5
+ROW_FIELDS = ('status', 'page', 'side', 'category', 'script', 'offset_bucket',
+              'step_category', 'step_bucket')
+NON_BODY = (9, 10)
+
+
+@dataclass
+class Band:
+    top: int
+    bottom: int
+    left: int
+    right: int
+    descriptor: np.ndarray
+    category: int = 0
+    script: int = 0
+
+
+def gray_page(page):
+    if not isinstance(page, Image.Image):
+        with Image.open(page) as image:
+            return gray_page(image)
+    if 'A' in page.getbands() or 'transparency' in page.info:
+        white = Image.new('RGBA', page.size, 'white')
+        page = Image.alpha_composite(white, page.convert('RGBA'))
+    return np.asarray(page.convert('L'), dtype=np.int16)
+
+
+def ink_bands(page):
+    gray = gray_page(page)
+    ink = np.abs(np.diff(gray, axis=1, prepend=gray[:, :1])) >= 32
+    runs, _ = label(ink, structure=[[0, 1, 0], [0, 1, 0], [0, 1, 0]])
+    borders = np.bincount(runs.ravel()) > MAX_HEIGHT
+    borders[0] = False
+    ink &= ~borders[runs]
+    rows = np.flatnonzero(ink.sum(axis=1) >= 3)
+    if not rows.size:
+        return []
+    bins = np.arange(ink.shape[1]) * BINS // ink.shape[1]
+    bands = []
+    for group in np.split(rows, np.flatnonzero(np.diff(rows) > 2) + 1):
+        top, bottom = int(group[0]), int(group[-1]) + 1
+        if not 3 <= bottom - top <= MAX_HEIGHT:
+            continue
+        projection = ink[top:bottom].sum(axis=0)
+        if projection.sum() < 12:
+            continue
+        descriptor = gaussian_filter1d(np.bincount(bins, projection, minlength=BINS), 1.0)
+        descriptor /= np.linalg.norm(descriptor)
+        columns = np.flatnonzero(projection)
+        bands.append(Band(top, bottom, int(columns[0]), int(columns[-1]) + 1, descriptor))
+    return bands
+
+
+def annotate(bands, page):
+    for band in bands:
+        middle = (band.top + band.bottom) / 2
+        overlaps = (
+            (top, bottom, left, right, category, script)
+            for top, bottom, left, right, category, script, _ in page['lines']
+            if top <= band.bottom and bottom >= band.top and left <= band.right and right >= band.left
+        )
+        line = min(overlaps, key=lambda line: (
+            abs(middle - (line[0] + line[1]) / 2),
+            -(min(band.right, line[3]) - max(band.left, line[2])),
+        ), default=None)
+        if line is not None:
+            band.category, band.script = line[4:]
+
+
+def align(reference, ours):
+    if not reference or not ours:
+        return []
+    similarity = np.stack([band.descriptor for band in reference]) @ np.stack(
+        [band.descriptor for band in ours]).T
+    scores = np.zeros((len(reference) + 1, len(ours) + 1))
+    for i in range(len(reference) - 1, -1, -1):
+        matches = np.where(similarity[i] >= MIN_SIMILARITY,
+                           scores[i + 1, 1:] + similarity[i], 0)
+        scores[i, :-1] = np.maximum.accumulate(np.maximum(scores[i + 1, :-1], matches)[::-1])[::-1]
+    pairs = []
+    i = j = 0
+    while i < len(reference) and j < len(ours):
+        score = similarity[i, j]
+        if score >= MIN_SIMILARITY and scores[i, j] == scores[i + 1, j + 1] + score:
+            pairs.append((i, j))
+            i, j = i + 1, j + 1
+        elif scores[i, j] == scores[i, j + 1]:
+            j += 1
+        else:
+            i += 1
+    return pairs
+
+
+def read_pair(reference_pages, our_pages, layout, page):
+    reference = ink_bands(reference_pages[page]) if page < len(reference_pages) else []
+    ours = ink_bands(our_pages[page]) if page < len(our_pages) else []
+    if ours:
+        annotate(ours, layout[page])
+    matches = align(reference, ours)
+    reference_non_body = {i for i, j in matches if ours[j].category in NON_BODY}
+    return (reference, ours,
+            [i for i in range(len(reference)) if i not in reference_non_body],
+            [j for j, band in enumerate(ours) if band.category not in NON_BODY],
+            [(i, j) for i, j in matches if i not in reference_non_body])
+
+
+def first_match(band, candidates):
+    return next((other for other in candidates[:NEXT_BODY_BANDS]
+                 if band.descriptor @ other.descriptor >= MIN_SIMILARITY), None)
+
+
+def same_start(reference, ours):
+    pairs = list(zip(reference[:3], ours[:3]))
+    return bool(pairs) and all(a.descriptor @ b.descriptor >= MIN_SIMILARITY for a, b in pairs)
+
+
+def measure_offsets(reference, ours, matches):
+    previous = 0
+    step = step_category = None
+    for index, (i, j) in enumerate(matches):
+        offset = (ours[j].top - reference[i].top) / PIXELS_PER_POINT
+        jump = offset - previous
+        if step is None or abs(jump) > abs(step):
+            step = jump
+            step_category = 10 if index == 0 else ours[j].category
+        previous = offset
+    return (previous if matches else None), step_category, step
+
+
+def comparable(matched, possible):
+    return matched >= min(2, possible) and matched >= 0.6 * possible
+
+
+def _first_divergence(reference_pages, our_pages, lines):
+    if not len(reference_pages):
+        raise ValueError('Empty reference')
+    layout = lines['pages']
+    if len(layout) != len(our_pages):
+        raise ValueError('Inconsistent probe output')
+    matched = possible = 0
+    reference_ink = our_ink = False
+    result = dict(status=0)
+    for page in range(max(len(reference_pages), len(our_pages))):
+        reference, ours, word_body, our_body, matches = read_pair(reference_pages, our_pages, layout, page)
+        reference_ink |= bool(reference)
+        our_ink |= bool(ours)
+        matched += len(matches)
+        possible += min(len(word_body), len(our_body))
+        last_word, last_ours = matches[-1] if matches else (-1, -1)
+        word_tail = [reference[i] for i in word_body if i > last_word]
+        our_tail = [ours[j] for j in our_body if j > last_ours]
+        exhausted = page >= min(len(reference_pages), len(our_pages))
+        if not (word_tail or our_tail or exhausted):
+            continue
+        if not exhausted and (not possible or not comparable(matched, possible)):
+            if word_tail and our_tail:
+                continue
+            result = dict(status=4)
+            break
+        next_reference, next_ours, next_word_body, next_our_body, _ = read_pair(
+            reference_pages, our_pages, layout, page + 1)
+        reference_ink |= bool(next_reference)
+        our_ink |= bool(next_ours)
+        to_ours = first_match(word_tail[0], [next_ours[j] for j in next_our_body]) if word_tail else None
+        to_word = first_match(our_tail[0], [next_reference[i] for i in next_word_body]) if our_tail else None
+        if not (exhausted or to_ours or to_word) and same_start(
+                [next_reference[i] for i in next_word_body], [next_ours[j] for j in next_our_body]):
+            continue
+        if exhausted:
+            side = 1 if page >= len(our_pages) else 2
+        elif bool(to_ours) != bool(to_word):
+            side = 1 if to_ours else 2
+        else:
+            side = 1 if len(word_tail) >= len(our_tail) else 2
+        moved = to_ours if side == 1 else (our_tail[0] if our_tail else None)
+        offset, step_category, step = measure_offsets(reference, ours, matches)
+        result = dict(status=1 if (to_ours if side == 1 else to_word) else 2, page=page, side=side,
+                      category=moved.category if moved else 0, script=moved.script if moved else 0,
+                      offset=offset, step_category=step_category, step=step)
+        break
+    if not reference_ink and our_ink:
+        if not any(ink_bands(reference_pages[index]) for index in range(page + 2, len(reference_pages))):
+            raise ValueError('Empty reference')
+    if result['status'] == 0 and not comparable(matched, possible):
+        result = dict(status=4)
+    return result
+
+
+def bucket(points):
+    if points is None:
+        return None
+    magnitude = abs(points)
+    return sum(magnitude >= edge for edge in (2, 6, 14)) + (magnitude > 30)
+
+
+def status_row(status):
+    return dict.fromkeys(ROW_FIELDS) | dict(status=status)
+
+
+def first_divergence(reference_pages, our_pages, lines, scored_pages=None):
+    fine = _first_divergence(reference_pages, our_pages, lines)
+    row = status_row(fine['status'])
+    for key in ('page', 'side', 'category', 'script', 'step_category'):
+        row[key] = fine.get(key)
+    row['offset_bucket'] = bucket(fine.get('offset'))
+    row['step_bucket'] = bucket(fine.get('step'))
+    if scored_pages is not None and len(our_pages) != scored_pages:
+        row['status'] = 3
+    return row
+
+
+def _synthetic_page(rows, marks=None, shift=0):
+    image = Image.new('L', (550, 420), 255)
+    draw = ImageDraw.Draw(image)
+    lines = []
+    for index, shape in enumerate(rows):
+        y = 30 + 22 * index + shift
+        x = 35 + 46 * shape
+        for dx in (0, 7, 17, 26):
+            draw.rectangle((x + dx, y, x + dx + 3, y + 8), fill=0)
+        lines.append([y, y + 9, x, x + 30, (marks or {}).get(index, 1), 1, index])
+    return image, dict(width_px=image.width, height_px=image.height, lines=lines)
+
+
+def _self_test():
+    def compare(reference, ours):
+        return first_divergence([page[0] for page in reference], [page[0] for page in ours],
+                                {'pages': [page[1] for page in ours]})
+
+    common = _synthetic_page([0, 1, 2, 3])
+    long = _synthetic_page([1, 2, 3, 4])
+    short = _synthetic_page([1, 2, 3])
+    continued = _synthetic_page([4, 5, 6])
+    rest = _synthetic_page([5, 6])
+    left, right = [common, long, rest], [common, short, continued]
+    if compare(left, left) != status_row(0):
+        raise AssertionError('Identical pages')
+    for side, (ref, ours) in enumerate(((left, right), (right, left)), 1):
+        expected = dict(status=1, page=1, side=side, category=1, script=1,
+                        offset_bucket=0, step_category=10, step_bucket=0)
+        if compare(ref, ours) != expected:
+            raise AssertionError('Moved band')
+    if compare([_synthetic_page([3, 2, 1, 0])], [common]) != status_row(4):
+        raise AssertionError('Shuffled bands')
+    for ref in ([], [_synthetic_page([])]):
+        try:
+            compare(ref, [common])
+        except ValueError:
+            continue
+        raise AssertionError('Empty reference')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--self-test', action='store_true', required=True)
+    parser.parse_args()
+    _self_test()
