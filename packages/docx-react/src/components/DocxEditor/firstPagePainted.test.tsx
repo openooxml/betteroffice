@@ -470,7 +470,7 @@ for (const route of ['worker', 'in-thread'] as const) {
       return id;
     }) as unknown as typeof setTimeout);
     const clear = spyOn(globalThis, 'clearTimeout').mockImplementation((id) => {
-      if (!pending.delete(id as unknown as number)) cancel(id);
+      if (!pending.delete(id as unknown as number)) (cancel as (timer: unknown) => void)(id);
     });
     const tick = (ms: number) => act(() => {
       time += ms;
