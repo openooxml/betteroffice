@@ -333,7 +333,10 @@ function structuralValue(value: unknown, parents: Set<object>): unknown {
 function fontPropsKey({ fontSource, fontLoading, fonts, defaultFonts, remoteFonts, loadFontFace }: FontProps) {
   const source = typeof fontSource === 'object' && fontSource && 'resolve' in fontSource && typeof fontSource.resolve === 'function'
     ? ['provider', identity(fontSource)] : structuralValue(fontSource, new Set());
-  return JSON.stringify([source, structuralValue([fontLoading, fonts, defaultFonts, remoteFonts, loadFontFace], new Set())]);
+  return JSON.stringify([
+    source, structuralValue([fontLoading, fonts], new Set()), defaultFonts,
+    JSON.stringify(remoteFonts), loadFontFace && identity(loadFontFace),
+  ]);
 }
 
 function openFontEnvironment(props: FontProps): FontEnvironment | undefined {

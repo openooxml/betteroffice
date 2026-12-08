@@ -2,7 +2,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { createHash } from 'node:crypto';
 import type { AwarenessPeer, CollaborationAwareness, CollaborationReplica } from '@betteroffice/xlsx/collaboration';
 import { createAsyncCollaborationReplica } from '@betteroffice/xlsx/collaboration';
-import { Profiler, StrictMode } from 'react';
+import { Profiler, startTransition, StrictMode, Suspense } from 'react';
 import { flushSync } from 'react-dom';
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import * as xlsx from '@betteroffice/xlsx';
@@ -1067,6 +1067,67 @@ describe('worker editor font props', () => {
     expect(renderPng.mock.calls[0]?.[1]?.fonts).toBeUndefined();
     expect(source.create).not.toHaveBeenCalled();
   });
+
+  it('opens with legacy remoteFonts that serialize through toJSON', async () => {
+    const host = peerlessHarness();
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    const onError = mock((_error: Error) => {});
+    const cssUrl = 'https://fonts.example.test/x.css';
+    const remoteFonts = {
+      cssUrl,
+      toJSON() { return { cssUrl }; },
+      get unexpected() { throw new Error('Unexpected remoteFonts getter'); },
+    };
+    const view = render(host.asyncEditor({ remoteFonts, onReady, onError }));
+    await waitFor(async () => { await tick(); expect(onReady).toHaveBeenCalledTimes(1); }, MOUNTED);
+    expect(onError).not.toHaveBeenCalled();
+    expect(view.queryByTestId('xlsx-error')).toBeNull();
+  });
+
+  for (const [prop, original, changed] of [
+    ['fontLoading', { fontLoading: 'on-demand' }, { fontLoading: 'preload' }],
+    ['legacy remoteFonts', {}, { remoteFonts: 'google' }],
+  ] as const) {
+    it(`keeps the first open when a suspended transition changes font props (${prop})`, async () => {
+      const host = peerlessHarness();
+      fakeFontBrowser();
+      const source = bundledFonts();
+      workbookFonts(host);
+      const module = await import('../defaultFonts');
+      const createDefaultFontPainter = mock(module.createDefaultFontPainter);
+      const load = spyOn(defaultFontPainterModule, 'load').mockResolvedValue({ ...module, createDefaultFontPainter });
+      restorers.push(() => load.mockRestore());
+      const backend = deferred<WorkbookSession>();
+      host.open.mockReturnValue(backend.promise);
+      const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+      const suspension = deferred<void>();
+      const suspended = mock(() => {});
+      function Suspend(): never {
+        suspended();
+        throw suspension.promise;
+      }
+      const editor = (props: Partial<XlsxAsyncEditorProps>, suspend = false) => (
+        <Suspense fallback={<span>Suspended editor</span>}>
+          {host.asyncEditor({ remoteFonts: 'off', ...props, onReady })}
+          {suspend && <Suspend />}
+        </Suspense>
+      );
+      const view = render(editor(original));
+      await waitFor(() => expect(host.open).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        startTransition(() => view.rerender(editor(changed, true)));
+      });
+      expect(suspended).toHaveBeenCalled();
+      expect(onReady).not.toHaveBeenCalled();
+      await act(async () => backend.resolve(host.session));
+      await waitFor(async () => { await tick(); expect(onReady).toHaveBeenCalledTimes(1); }, MOUNTED);
+      expect(view.queryByText('Suspended editor')).toBeNull();
+      expect(host.open).toHaveBeenCalledTimes(1);
+      expect(host.session.markPresented).toHaveBeenCalled();
+      expect(createDefaultFontPainter.mock.calls.map(([, , options]) => options?.remoteFonts)).toEqual(['off']);
+      expect(source.preload).not.toHaveBeenCalled();
+    });
+  }
 
   it('applies legacy defaultFonts, remoteFonts and loadFontFace changes without reopening', async () => {
     const host = peerlessHarness();
