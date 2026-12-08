@@ -242,6 +242,9 @@ jobs:
       - name: Import every package entry in plain Node
         run: node scripts/check-node-import.mjs
 
+      - name: Install the packed command-line package in an empty project
+        run: bun run --filter '@betteroffice/cli' pack:smoke
+
       - name: Load the core package entries by require and import
         run: node scripts/check-node-require.mjs packages/docx packages/xlsx packages/pptx
 
@@ -1095,6 +1098,9 @@ jobs:
 
       - name: Test the agents package on the native engine
         run: bun test --isolate --preload ./scripts/native-engine-preload.ts packages/agents/
+
+      - name: Test the command-line package on the native engine
+        run: bun test --isolate --preload ./scripts/native-engine-preload.ts packages/cli/
 
       - name: Check native and wasm parity
         run: |
