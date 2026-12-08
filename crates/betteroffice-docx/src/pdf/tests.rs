@@ -421,9 +421,10 @@ fn ellipse_placeholder_stroke_is_inset_and_clipped() {
         .ops
         .windows(2)
         .find_map(|ops| match ops {
-            [Op::Clip { path: clip, .. }, Op::StrokePath { path: stroke, .. }] => {
-                Some((clip, stroke))
-            }
+            [
+                Op::Clip { path: clip, .. },
+                Op::StrokePath { path: stroke, .. },
+            ] => Some((clip, stroke)),
             _ => None,
         })
         .expect("expected an oval clip and inset stroke");
@@ -776,10 +777,7 @@ fn forbidden_embedding_returns_the_facade_font_error() {
     let mut bytes = ooxml_text::base_latin_face(false, false).to_vec();
     let table_count = usize::from(u16::from_be_bytes(bytes[4..6].try_into().unwrap()));
     let (records, _) = bytes[12..12 + table_count * 16].as_chunks::<16>();
-    let record = records
-        .iter()
-        .find(|entry| &entry[..4] == b"OS/2")
-        .unwrap();
+    let record = records.iter().find(|entry| &entry[..4] == b"OS/2").unwrap();
     let offset = u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize;
     bytes[offset + 8..offset + 10].copy_from_slice(&0x0002u16.to_be_bytes());
     let mut fonts = ooxml_text::FontStore::new();
