@@ -84,7 +84,7 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   print?(preview?: boolean): Promise<void>;
   currentPage?(): number;
   scrollToPage?(number: number): void;
-  scrollToParagraph?(paraId: string): Promise<boolean>;
+  scrollToParagraph?: DocxEditorRef['scrollToParagraph'];
   scrollToReviewTarget?(target: DocxReviewTarget): Promise<boolean>;
   comments?(): Comment[];
   hostComments?: Comment[];
@@ -996,7 +996,7 @@ export function createPeerlessShellController(initial: Options) {
     getCurrentPage: () => options.currentPage?.() ?? 1,
     getTotalPages: () => snapshot.view?.geometry?.pages.length ?? 0,
     scrollToPage: (number) => options.scrollToPage?.(number),
-    scrollToParagraph: (paraId) => options.scrollToParagraph?.(paraId) ?? Promise.resolve(false),
+    scrollToParagraph: (...args) => options.scrollToParagraph?.(...args) ?? Promise.resolve(false),
     scrollToComment: (commentId) => Number.isSafeInteger(commentId) ? revealReviewTarget({ kind: 'comment', id: commentId }) : Promise.resolve(false),
     scrollToChange: (revisionId) => revealReviewTarget({ kind: 'revision', revisionId: String(revisionId) }),
     focus: () => options.focus(),
@@ -1164,7 +1164,8 @@ export function createPeerlessShellController(initial: Options) {
       replace();
       reset('empty');
     },
-    dispose() { clearRevisionRead(); unsubscribe?.(); binding = null; batchResults.clear(); commentResults.clear(); appliedBatches.clear(); closed = true; publish(); commands.detach(commandBinding); listeners.clear(); shellListeners.clear(); changes.clear(); selections.clear(); },
+    dispose() { clearRevisionRead(); unsubscribe?.(); binding = null; batchResults.clear(); commentResults.clear(); appliedBatches.clear(); closed = true;
+      snapshot = { ...snapshot, status: 'empty', view: null, readyFor: null }; publish(); commands.detach(commandBinding); listeners.clear(); shellListeners.clear(); changes.clear(); selections.clear(); },
   };
 }
 

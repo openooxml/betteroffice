@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { createRef } from 'react';
 import JSZip from 'jszip';
 import type { DisplayList } from '@betteroffice/docx/layout/render';
+import { DEFAULT_PARAGRAPH_FLASH_COLOR, DEFAULT_PARAGRAPH_FLASH_DURATION_MS } from '@betteroffice/docx/utils';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -256,6 +257,102 @@ for (const route of ['worker', 'in-thread', 'capability fallback'] as const) {
     await waitFor(() => expect(state()?.active).toBe(false));
     await waitFor(() => expect(gridlines()).toBeNull(), { timeout: 20_000 });
   }, 90_000);
+}
+
+for (const route of ['worker', 'in-thread'] as const) {
+  test(`${route} paragraph navigation flashes with the requested color and duration`, async () => {
+    if (route === 'worker') await installPeerlessWorker();
+    const ref = createRef<Editor>();
+    const ready = mock(() => {});
+    const changed = mock(() => {});
+    const editor = (buffer: ArrayBuffer) => <DocxEditor ref={ref} documentBuffer={buffer}
+      experimentalWorkerOpen={route === 'in-thread' ? false : undefined} showToolbar={false}
+      onReady={ready} onDocumentChange={changed} />;
+    const initial = await pagedDocx(1, 2);
+    const replacement = await pagedDocx(2, 2);
+    const view = render(editor(initial));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+    changed.mockClear();
+    expect(await ref.current!.readParagraphs({ view: 'accepted' })).toMatchObject({
+      ok: true, paragraphs: [{ paraId: '00000001' }, { paraId: '00000002' }],
+    });
+
+    const durationMs = 2173;
+    const color = 'rgb(12, 34, 56)';
+    const overlays = () => view.container.querySelectorAll<HTMLElement>('[data-testid="canvas-paragraph-flash"]');
+    const fragment = () => overlays()[0]?.querySelector<HTMLElement>('.docx-canvas-paragraph-flash');
+    const scroll = (paraId: string, options?: Parameters<Editor['scrollToParagraph']>[1]) => act(async () => {
+      expect(await ref.current!.scrollToParagraph(paraId, options)).toBe(true);
+    });
+
+    await scroll('00000002');
+    expect(overlays()).toHaveLength(0);
+
+    const schedule = globalThis.setTimeout;
+    const cancel = globalThis.clearTimeout;
+    let time = 0;
+    let nextTimer = 0;
+    const pending = new Map<number, { run: () => void; at: number }>();
+    const timers = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, delay?: number, ...args: unknown[]) => {
+      if (delay !== durationMs && delay !== DEFAULT_PARAGRAPH_FLASH_DURATION_MS) return schedule(run, delay, ...args);
+      const id = --nextTimer;
+      pending.set(id, { run, at: time + delay });
+      return id;
+    }) as unknown as typeof setTimeout);
+    const clear = spyOn(globalThis, 'clearTimeout').mockImplementation((id) => {
+      if (!pending.delete(id as unknown as number)) cancel(id);
+    });
+    const tick = (ms: number) => act(() => {
+      time += ms;
+      for (const [id, { run, at }] of pending) {
+        if (at <= time && pending.delete(id)) run();
+      }
+    });
+    const flash = (paraId: string, flashColor = color) => scroll(paraId, { highlight: { color: flashColor, durationMs } });
+    try {
+      await flash('00000001');
+      expect(overlays()).toHaveLength(1);
+      expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe(color);
+      expect(overlays()[0]!.style.pointerEvents).toBe('none');
+      tick(durationMs - 1);
+      expect(overlays()).toHaveLength(1);
+      tick(1);
+      expect(overlays()).toHaveLength(0);
+
+      await scroll('00000002', { highlight: {} });
+      expect(overlays()).toHaveLength(1);
+      expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe(DEFAULT_PARAGRAPH_FLASH_COLOR);
+      tick(DEFAULT_PARAGRAPH_FLASH_DURATION_MS - 1);
+      expect(overlays()).toHaveLength(1);
+      tick(1);
+      expect(overlays()).toHaveLength(0);
+      expect(changed).not.toHaveBeenCalled();
+      if (route === 'worker') {
+        await flash('00000001');
+        await flash('00000002', 'red');
+        expect(overlays()).toHaveLength(1);
+        expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe('red');
+        expect(pending.size).toBe(1);
+        expect(changed).not.toHaveBeenCalled();
+
+        view.rerender(editor(replacement));
+        expect(overlays()).toHaveLength(0);
+        expect(pending.size).toBe(0);
+        await waitFor(() => expect(ready).toHaveBeenCalledTimes(2), { timeout: 20_000 });
+        changed.mockClear();
+        await flash('00000002');
+        expect(overlays()).toHaveLength(1);
+        view.unmount();
+        expect(overlays()).toHaveLength(0);
+        expect(pending.size).toBe(0);
+        expect(changed).not.toHaveBeenCalled();
+      }
+    } finally {
+      view.unmount();
+      clear.mockRestore();
+      timers.mockRestore();
+    }
+  }, 60_000);
 }
 
 test('in-thread onReady skips sources replaced or unmounted at first paint', async () => {
