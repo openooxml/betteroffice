@@ -349,6 +349,7 @@ dependencies = [
  "flate2",
  "image",
  "pdf-writer",
+ "tiny-skia",
 ]
 
 [[package]]
