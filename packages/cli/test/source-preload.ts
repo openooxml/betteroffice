@@ -3,19 +3,19 @@ import http from 'node:http';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
-import { resolve } from 'node:path';
 import tls from 'node:tls';
 
-const agents = resolve(import.meta.dir, '../../agents/src');
-plugin({
-  name: 'betteroffice-cli-source',
-  setup(build) {
-    build.onResolve({ filter: /^@betteroffice\/agents(?:\/render)?$/ }, ({ path }) => {
-      if (process.env.BETTEROFFICE_CLI_TEST_NO_AGENTS) throw new Error('The CLI loaded agents during startup.');
-      return { path: resolve(agents, path.endsWith('/render') ? 'render.ts' : 'index.ts') };
-    });
-  },
-});
+if (process.env.BETTEROFFICE_CLI_TEST_NO_AGENTS) {
+  plugin({
+    name: 'betteroffice-cli-no-agents',
+    setup(build) {
+      build.onLoad({ filter: /[\\/]packages[\\/]agents[\\/]src[\\/](?:index|render)\.ts$/ }, () => ({
+        contents: `throw new Error('The CLI loaded agents during startup.');`,
+        loader: 'ts',
+      }));
+    },
+  });
+}
 
 if (process.env.BETTEROFFICE_CLI_TEST_OFFLINE) {
   let attempts = 0;

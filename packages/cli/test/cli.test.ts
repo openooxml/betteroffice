@@ -13,6 +13,7 @@ import { prepareOutput, writeOutput } from '../src/io';
 
 const entry = resolve(import.meta.dir, '../src/cli.ts');
 const preload = resolve(import.meta.dir, 'source-preload.ts');
+const agentsEntry = JSON.stringify(resolve(import.meta.dir, '../../agents/src/index.ts'));
 const native = Reflect.get(globalThis, Symbol.for('betteroffice.testEngine')) === 'native';
 const expectedEngine = native ? 'native' : 'wasm';
 const pngSignature = '89504e470d0a1a0a';
@@ -78,6 +79,9 @@ function edited(args: string[], summary: string) {
 
 test('entry import, help and version leave the engine loader untouched', () => {
   const opts = { noAgents: true };
+  const eager = invoke([], { ...opts, evaluate: `import ${agentsEntry};` });
+  expect(eager.code).toBe(1);
+  expect(eager.stderr).toContain('The CLI loaded agents during startup.');
   const entryUrl = JSON.stringify(pathToFileURL(entry).href);
   const imported = ok(invoke([], { ...opts, evaluate: `await import(${entryUrl});` }));
   expect(imported.stdout).toBe('');
@@ -349,7 +353,7 @@ test('file extensions choose the engine, while an explicit format overrides the 
 
 test('explicit native and WASM requests succeed only when the chosen engine is available', async () => {
   const probe = ok(invoke([], { evaluate: `
-    const { engineInfo } = await import('@betteroffice/agents');
+    const { engineInfo } = await import(${agentsEntry});
     const available = {};
     for (const engine of ['native', 'wasm']) {
       try { available[engine] = (await engineInfo('docx', engine)).engine; }
