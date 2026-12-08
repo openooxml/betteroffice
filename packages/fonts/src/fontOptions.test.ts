@@ -138,6 +138,12 @@ test('rejects invalid configurations without changing previous defaults', () => 
   expect(normalizeFontOptions({})).toEqual(before);
 });
 
+test('rejects configuration with inherited options without changing defaults', () => {
+  const before = normalizeFontOptions({});
+  expectFontError(() => configureFonts(Object.create({ fontSource: 'backstop' })), 'InvalidFontOptions', 'options');
+  expect(normalizeFontOptions({})).toEqual(before);
+});
+
 const invalidOptions: [string, unknown, string][] = [
   ['unknown source', { fontSource: 'unknown' }, 'fontSource'],
   ['extra source key', { fontSource: { bundled: {}, other: true } }, 'fontSource.other'],
@@ -158,6 +164,7 @@ const invalidOptions: [string, unknown, string][] = [
   ['both src and data', { fonts: [{ ...arial, src: './arial.ttf' }] }, 'fonts[0]'],
   ['neither src nor data', { fonts: [{ family: 'Arial' }] }, 'fonts[0]'],
   ['invalid src', { fonts: [{ family: 'Arial', src: 7 }] }, 'fonts[0].src'],
+  ['URL prototype as src', { fonts: [{ family: 'Arial', src: URL.prototype }] }, 'fonts[0].src'],
   ['empty src', { fonts: [{ family: 'Arial', src: '' }] }, 'fonts[0].src'],
   ['whitespace-only src', { fonts: [{ family: 'Arial', src: ' \u0085\t' }] }, 'fonts[0].src'],
   ['invalid data', { fonts: [{ family: 'Arial', data: new Int8Array(1) }] }, 'fonts[0].data'],
@@ -192,6 +199,24 @@ test('accepts null-prototype options, aliases, and bundled source objects', () =
   });
 });
 
+test('accepts foreign plain options and bundled source objects', () => {
+  const options: FontOptions = runInNewContext('({ fontSource: { bundled: { packs: ["cjk"] } } })');
+  const source = { kind: 'bundled', packs: ['cjk'], profile: 'full' };
+  expect(normalizeFontOptions({ options }).source).toEqual(source);
+  configureFonts(options);
+  expect(normalizeFontOptions({}).source).toEqual(source);
+});
+
+test('reports throwing option accessors as invalid options', () => {
+  const thrown = Proxy.revocable({}, {});
+  thrown.revoke();
+  const options = { get fontSource(): FontSource { throw thrown.proxy; } };
+  expectFontError(() => configureFonts(options), 'InvalidFontOptions', 'options');
+  expectFontError(() => normalizeFontOptions({ options }), 'InvalidFontOptions', 'options');
+  expectFontError(() => normalizeFontOptions({ get options() { throw new Error('unreadable'); } }),
+    'InvalidFontOptions', 'options');
+});
+
 test('rejects detached buffers and views during validation', () => {
   const buffer = new ArrayBuffer(4);
   const view = new Uint8Array(buffer, 1, 2);
@@ -204,9 +229,25 @@ test('rejects detached buffers and views during validation', () => {
   }
 });
 
-test('accepts attached empty buffers and views', () => {
-  const fonts = [{ ...arial, data: new ArrayBuffer(0) }, { family: 'Georgia', data: new Uint8Array(0) }];
-  expect(normalizeFontOptions({ options: { fonts } }).faces).toHaveLength(2);
+test('rejects empty and forged font data during validation', () => {
+  for (const data of [
+    new ArrayBuffer(0), new Uint8Array(0), ArrayBuffer.prototype,
+    { [Symbol.toStringTag]: 'Uint8Array' }, { [Symbol.toStringTag]: 'ArrayBuffer' },
+  ]) {
+    const options = { fonts: [{ family: 'Arial', data }] } as FontOptions;
+    expectFontError(() => normalizeFontOptions({ options }), 'InvalidFontOptions', 'fonts[0].data');
+    expectFontError(() => configureFonts(options), 'InvalidFontOptions', 'fonts[0].data');
+  }
+});
+
+test.skipIf(!('resize' in ArrayBuffer.prototype))('rejects an out-of-bounds view over a shrunk buffer', () => {
+  const buffer = Reflect.construct(ArrayBuffer, [4, { maxByteLength: 4 }]) as ArrayBuffer & { resize(size: number): void };
+  const data = new Uint8Array(buffer, 2, 2);
+  buffer.resize(1);
+
+  const options = { fonts: [{ family: 'Arial', data }] };
+  expectFontError(() => normalizeFontOptions({ options }), 'InvalidFontOptions', 'fonts[0].data');
+  expectFontError(() => configureFonts(options), 'InvalidFontOptions', 'fonts[0].data');
 });
 
 test('accepts foreign buffers and offset views and copies them for workers', () => {

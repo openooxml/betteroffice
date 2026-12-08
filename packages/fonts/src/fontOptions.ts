@@ -44,6 +44,8 @@ export type FontWorkerOptions = {
 /** @internal */
 export type FontOptionsErrorCode = 'InvalidFontOptions' | 'UnsupportedProfile' | 'UnsupportedSource';
 
+const fontOptionsErrors = new WeakSet<FontOptionsError>();
+
 /**
  * Reports `InvalidFontOptions` for invalid values or combinations, including `src` with `'backstop'`.
  * `UnsupportedProfile` reports the bundled `'lean'` profile.
@@ -53,6 +55,7 @@ export class FontOptionsError extends Error {
   constructor(readonly code: FontOptionsErrorCode, message: string) {
     super(message);
     this.name = 'FontOptionsError';
+    fontOptionsErrors.add(this);
   }
 }
 
@@ -73,10 +76,12 @@ let configured = runtimeDefaults;
  * @throws {@link FontOptionsError} for invalid or unsupported options.
  */
 export function configureFonts(options: FontOptions): void {
-  if (!isObject(options)) invalid('options', options);
-  const resolved = resolveOptions(options, {}, true);
-  if (resolved.faces !== configured.faces) resolved.faces = resolved.faces.map(copyFace);
-  configured = resolved;
+  validateOptions(() => {
+    if (!isPlainObject(options)) invalid('options', options);
+    const resolved = resolveOptions(options, {}, true);
+    if (resolved.faces !== configured.faces) resolved.faces = resolved.faces.map(copyFace);
+    configured = resolved;
+  });
 }
 
 /** @internal */
@@ -95,27 +100,30 @@ export function resetFontOptionsForTests(): void {
  *
  * @throws {@link FontOptionsError} for invalid or unsupported options.
  */
-export function normalizeFontOptions({ options = {}, aliases = {}, aliasNames, browser = true }: {
+export function normalizeFontOptions(input: {
   options?: { fontSource?: FontSource; fontLoading?: FontLoading; fonts?: readonly FontDefinition[] };
   aliases?: { fontSource?: FontSource; fontLoading?: FontLoading; fonts?: readonly FontDefinition[] };
   aliasNames?: Partial<Record<keyof FontOptions, string>>;
   browser?: boolean;
 }): FontEnvironment {
-  if (!isPlainObject(options)) invalid('options', options);
-  if (!isPlainObject(aliases)) invalid('aliases', aliases);
-  if (typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production') {
-    for (const field of optionFields) {
-      if (aliases[field] === undefined) continue;
-      const name = aliasNames?.[field] ?? `aliases.${field}`;
-      if (warnedAliases.has(name)) continue;
-      warnedAliases.add(name);
-      const suffix = options[field] === undefined ? '' : ` (${field} wins when both are given)`;
-      console.warn(`${name} is deprecated; use ${field}${suffix}`);
+  return validateOptions(() => {
+    const { options = {}, aliases = {}, aliasNames, browser = true } = input;
+    if (!isPlainObject(options)) invalid('options', options);
+    if (!isPlainObject(aliases)) invalid('aliases', aliases);
+    if (typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production') {
+      for (const field of optionFields) {
+        if (aliases[field] === undefined) continue;
+        const name = aliasNames?.[field] ?? `aliases.${field}`;
+        if (warnedAliases.has(name)) continue;
+        warnedAliases.add(name);
+        const suffix = options[field] === undefined ? '' : ` (${field} wins when both are given)`;
+        console.warn(`${name} is deprecated; use ${field}${suffix}`);
+      }
     }
-  }
-  const resolved = resolveOptions(options, aliases, browser);
-  if (resolved.faces === configured.faces) resolved.faces = resolved.faces.map(copyFace);
-  return resolved;
+    const resolved = resolveOptions(options, aliases, browser);
+    if (resolved.faces === configured.faces) resolved.faces = resolved.faces.map(copyFace);
+    return resolved;
+  });
 }
 
 /**
@@ -136,6 +144,17 @@ export function toFontWorkerOptions({ source, loading, faces }: FontEnvironment)
 }
 
 type FontOptionsInput = NonNullable<Parameters<typeof normalizeFontOptions>[0]['options']>;
+
+function validateOptions<T>(validate: () => T): T {
+  try {
+    return validate();
+  } catch (error) {
+    if (fontOptionsErrors.has(error as FontOptionsError) && Object.getPrototypeOf(error) === FontOptionsError.prototype) {
+      throw error;
+    }
+    throw new FontOptionsError('InvalidFontOptions', 'Invalid options');
+  }
+}
 
 function resolveOptions(options: FontOptionsInput, aliases: FontOptionsInput, browser: boolean): FontEnvironment {
   const fontSource = options.fontSource === undefined ? aliases.fontSource : options.fontSource;
@@ -174,9 +193,9 @@ function isObject(value: unknown): value is Record<PropertyKey, unknown> {
 }
 
 function isPlainObject(value: unknown): value is Record<PropertyKey, unknown> {
-  if (!isObject(value)) return false;
+  if (!isObject(value) || Object.prototype.toString.call(value) !== '[object Object]') return false;
   const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
+  return prototype === null || Object.getPrototypeOf(prototype) === null;
 }
 
 function isProvider(value: unknown): value is FontProvider {
@@ -188,13 +207,26 @@ function isProvider(value: unknown): value is FontProvider {
 }
 
 function invalid(field: string, value: unknown): never {
-  const description = typeof value === 'string' ? JSON.stringify(value)
-    : typeof value === 'object' && value !== null ? Object.prototype.toString.call(value) : String(value);
+  let description: string;
+  try {
+    description = typeof value === 'string' ? JSON.stringify(value)
+      : typeof value === 'object' && value !== null ? Object.prototype.toString.call(value) : String(value);
+  } catch {
+    description = typeof value;
+  }
   throw new FontOptionsError('InvalidFontOptions', `Invalid ${field}: ${description}`);
 }
 
 function urlString(value: unknown, field: string): string {
-  const url = isObject(value) && Object.prototype.toString.call(value) === '[object URL]' ? value.href : value;
+  let url = value;
+  try {
+    if ((typeof URL !== 'undefined' && value instanceof URL)
+      || (typeof value === 'object' && value !== null && Object.prototype.toString.call(value) === '[object URL]')) {
+      url = (value as URL).href;
+    }
+  } catch {
+    return invalid(field, value);
+  }
   if (typeof url === 'string' && /[^\s\p{White_Space}]/u.test(url)) return url;
   return invalid(field, value);
 }
@@ -259,27 +291,27 @@ function faceKey(family: string, bold: boolean, italic: boolean): string {
   return `${name}|${bold}|${italic}`;
 }
 
-function isUint8Array(value: unknown): value is Uint8Array {
-  return Object.prototype.toString.call(value) === '[object Uint8Array]';
-}
+const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')?.get;
+const typedArrayTag = Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag)?.get;
+const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')?.get;
 
-function isArrayBuffer(value: unknown): value is ArrayBuffer {
-  return Object.prototype.toString.call(value) === '[object ArrayBuffer]';
-}
-
-function isDetached(buffer: ArrayBufferLike): boolean {
-  if ('detached' in buffer) return buffer.detached === true;
-  if (buffer.byteLength !== 0) return false;
+function byteLength(value: unknown): number | undefined {
   try {
-    new Uint8Array(buffer, 0, 0);
-    return false;
+    const tag = value instanceof Uint8Array ? '[object Uint8Array]'
+      : value instanceof ArrayBuffer ? '[object ArrayBuffer]' : Object.prototype.toString.call(value);
+    if (tag === '[object Uint8Array]') {
+      const length = typedArrayByteLength?.call(value);
+      return typedArrayTag?.call(value) === 'Uint8Array' ? length : undefined;
+    }
+    if (tag === '[object ArrayBuffer]') return arrayBufferByteLength?.call(value);
   } catch {
-    return true;
+    return undefined;
   }
 }
 
 function copyBytes(data: ArrayBuffer | Uint8Array): Uint8Array<ArrayBuffer> {
-  const bytes = isUint8Array(data) ? data : new Uint8Array(data);
+  const bytes = ArrayBuffer.isView(data) ? data : new Uint8Array(data);
   return new Uint8Array(bytes);
 }
 
@@ -307,8 +339,6 @@ function normalizeFace(value: unknown, field: string): AppFontFace {
     throw new FontOptionsError('InvalidFontOptions', `${field} must have exactly one of src and data`);
   }
   if (src !== undefined) return { ...face, src: urlString(src, `${field}.src`) };
-  const isView = isUint8Array(data);
-  if (!isView && !isArrayBuffer(data)) return invalid(`${field}.data`, data);
-  if (isDetached(isView ? data.buffer : data)) invalid(`${field}.data`, data);
-  return { ...face, data };
+  if (!byteLength(data)) return invalid(`${field}.data`, data);
+  return { ...face, data: data as ArrayBuffer | Uint8Array };
 }
