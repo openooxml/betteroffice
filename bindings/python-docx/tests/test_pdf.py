@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import re
 from contextlib import closing
@@ -17,6 +18,17 @@ def pdfium() -> Any:
 
         return pypdfium2
     return pytest.importorskip("pypdfium2")
+
+
+@pytest.fixture
+def checker(pdfium: Any) -> Any:
+    root = Path(__file__).resolve().parents[3]
+    path = root / "scripts" / "office-quality" / "check_ooxml_pdf.py"
+    spec = importlib.util.spec_from_file_location("check_ooxml_pdf", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 CELL_WORD = "Zebraquill"
@@ -106,7 +118,9 @@ def _page_count(pdfium: Any, data: bytes) -> int:
         return len(pdf)
 
 
-def test_export_pdf_known_answer(font_bytes: bytes, pdfium: Any) -> None:
+def test_export_pdf_known_answer(
+    font_bytes: bytes, pdfium: Any, checker: Any
+) -> None:
     document = _open(_known_document(), font_bytes)
     exported = document.export_pdf(title="Known Title", author="Known Author")
 
@@ -120,10 +134,8 @@ def test_export_pdf_known_answer(font_bytes: bytes, pdfium: Any) -> None:
                 text = textpage.get_text_range()
                 assert CELL_WORD in text
                 assert "Example link" in text
-    assert any(
-        warning.kind == "op_unsupported" and warning.page == 0
-        for warning in exported.warnings
-    )
+            assert list(checker._link_uris(pdf, page)) == [LINK_URI.encode()]
+    assert not any(warning.kind == "op_unsupported" for warning in exported.warnings)
 
 
 def test_export_pdf_page_selection(font_bytes: bytes, pdfium: Any) -> None:
