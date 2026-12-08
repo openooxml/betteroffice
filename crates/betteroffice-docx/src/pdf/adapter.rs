@@ -367,7 +367,8 @@ impl<'a, 'r> Painter<'a, 'r> {
             || run.attrs.list_marker == Some(true);
         if run.glyphs.is_empty() {
             let clean = !run.text.is_empty()
-                && run.text
+                && run
+                    .text
                     .chars()
                     .all(|ch| ch.is_whitespace() && !matches!(ch, '\n' | '\r' | '\t'))
                 && !effects
@@ -535,10 +536,7 @@ impl<'a, 'r> Painter<'a, 'r> {
         }
         let mut source_order = pieces.clone();
         source_order.sort_by_key(|piece| piece.0);
-        if source_order
-            .windows(2)
-            .any(|pair| pair[1].0 != pair[0].1)
-        {
+        if source_order.windows(2).any(|pair| pair[1].0 != pair[0].1) {
             return None;
         }
         let candidate_starts: Vec<i64> = candidates
@@ -546,10 +544,13 @@ impl<'a, 'r> Painter<'a, 'r> {
             .map(|candidate| candidate.doc_start.unwrap())
             .collect();
         let rtl = head.level % 2 == 1;
-        if candidate_starts
-            .windows(2)
-            .any(|pair| if rtl { pair[1] >= pair[0] } else { pair[1] <= pair[0] })
-        {
+        if candidate_starts.windows(2).any(|pair| {
+            if rtl {
+                pair[1] >= pair[0]
+            } else {
+                pair[1] <= pair[0]
+            }
+        }) {
             return None;
         }
         let mut byte_offsets = vec![0usize; items.len()];
@@ -596,8 +597,7 @@ impl<'a, 'r> Painter<'a, 'r> {
                         merged.clusters.push(ooxml_pdf::Cluster {
                             glyphs: cluster.glyphs.start + glyph_offset
                                 ..cluster.glyphs.end + glyph_offset,
-                            text: cluster.text.start + text_offset
-                                ..cluster.text.end + text_offset,
+                            text: cluster.text.start + text_offset..cluster.text.end + text_offset,
                         });
                     }
                     glyph_offset += u32::try_from(run.glyphs.len()).ok()?;
@@ -646,9 +646,7 @@ impl<'a, 'r> Painter<'a, 'r> {
                 let ops: Vec<usize> = items
                     .iter()
                     .filter_map(|item| match item {
-                        MergeItem::Glyph(candidate) => {
-                            Some(self.glyph_candidates[*candidate].op)
-                        }
+                        MergeItem::Glyph(candidate) => Some(self.glyph_candidates[*candidate].op),
                         MergeItem::Gap(_) => None,
                     })
                     .collect();
