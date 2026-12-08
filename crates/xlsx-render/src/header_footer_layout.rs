@@ -205,11 +205,13 @@ impl Section {
                 }
                 if !matches!(variant, "" | "-") {
                     style.font_style = Some(variant.to_owned());
-                    match variant {
-                        "Regular" => (style.bold, style.italic) = (false, false),
-                        "Bold" => (style.bold, style.italic) = (true, false),
-                        "Italic" => (style.bold, style.italic) = (false, true),
-                        "Bold Italic" => (style.bold, style.italic) = (true, true),
+                    match variant.to_ascii_lowercase().as_str() {
+                        "regular" => (style.bold, style.italic) = (false, false),
+                        "bold" => (style.bold, style.italic) = (true, false),
+                        "italic" | "oblique" => (style.bold, style.italic) = (false, true),
+                        "bold italic" | "bold oblique" => {
+                            (style.bold, style.italic) = (true, true)
+                        }
                         _ => {}
                     }
                 }
@@ -285,10 +287,9 @@ fn take_token<'a>(rest: &mut &'a str) -> Option<Token<'a>> {
         'C' => return Some(Token::Section(1)),
         'R' => return Some(Token::Section(2)),
         'P' => {
-            let Some(offset) = take_page_offset(rest) else {
-                return Some(Token::Literal(&input[..input.len() - rest.len()]));
-            };
-            Code::Field(RunText::PageNumber { offset })
+            Code::Field(RunText::PageNumber {
+                offset: take_page_offset(rest),
+            })
         }
         'N' => Code::Field(RunText::PageCount),
         'D' => Code::Field(RunText::Date),
@@ -352,17 +353,20 @@ fn is_color(color: &str) -> bool {
         )
 }
 
-fn take_page_offset(rest: &mut &str) -> Option<i64> {
+/// Takes a signed page offset; one outside `i64` stays in the text, as the parser shows it.
+fn take_page_offset(rest: &mut &str) -> i64 {
     let Some(digits) = rest.strip_prefix(['+', '-']) else {
-        return Some(0);
+        return 0;
     };
     let count = digits.bytes().take_while(u8::is_ascii_digit).count();
-    if count == 0 {
-        return Some(0);
-    }
     let (offset, tail) = rest.split_at(count + 1);
-    *rest = tail;
-    offset.parse().ok()
+    match offset.parse() {
+        Ok(offset) if count > 0 => {
+            *rest = tail;
+            offset
+        }
+        _ => 0,
+    }
 }
 
 /// Selects the variant for a zero-based page index, or `None` for blank.
@@ -604,11 +608,27 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(offsets, [2_147_483_648, -2_147_483_649, i64::MAX, i64::MIN]);
+        assert_eq!(
+            offsets,
+            [2_147_483_648, -2_147_483_649, i64::MAX, i64::MIN, 0, 0]
+        );
         assert_eq!(
             lines[0].runs.last().unwrap().text,
-            literal("&P+9223372036854775808&P-9223372036854775809")
+            literal("-9223372036854775809")
         );
+    }
+
+    #[test]
+    fn font_styles_match_case_insensitively_and_read_oblique_as_italic() {
+        for (raw, bold, italic) in [
+            ("&\"Arial,bold\"a", true, false),
+            ("&B&\"Arial,regular\"a", false, false),
+            ("&\"Helvetica,Oblique\"a", false, true),
+            ("&\"Helvetica,Bold Oblique\"a", true, true),
+        ] {
+            let run = &parse_header_footer_runs(raw)[0].runs[0];
+            assert_eq!((run.bold, run.italic), (bold, italic), "{raw}");
+        }
     }
 
     #[test]
