@@ -9,6 +9,7 @@ import { largeSummary } from './large-summary';
 const readmePath = new URL('../../../README.md', import.meta.url);
 const scopePath = new URL('../../../scripts/office-quality/large-images-scope.json', import.meta.url);
 const numberedFile = 'large-set-numbered.json';
+const recalcFile = 'large-set-recalc.json';
 const aggregateFields = ['schema_version', 'commit', 'source_sha', 'run_kind', 'run_date', 'run_url', 'run_attempt', 'formats'];
 const missing = (error: unknown) => error instanceof Error && 'code' in error && error.code === 'ENOENT';
 
@@ -46,7 +47,19 @@ export async function writeLargeSet(source: string, target: string, scopeFile: s
   });
   const numbered = parseCompactNumbered(numberedText);
   assertNumberedMatchesAggregate(numbered, aggregate);
-  const summary = largeSummary(aggregate, numbered);
+  const recalcText = await readFile(join(dirname(source), recalcFile), 'utf8').catch((error: unknown) => {
+    if (missing(error)) return undefined;
+    throw error;
+  });
+  let recalc: unknown;
+  if (recalcText !== undefined) {
+    try {
+      recalc = JSON.parse(recalcText);
+    } catch (error) {
+      throw new Error(`Invalid ${recalcFile}`, { cause: error });
+    }
+  }
+  const summary = largeSummary(aggregate, numbered, recalc);
   const scope = validateLargeImagesScope(JSON.parse(await readFile(scopeFile, 'utf8')));
   const deployed = filterLargeImages(numbered, scope);
   await mkdir(output, { recursive: true });

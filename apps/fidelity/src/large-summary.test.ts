@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { parseCompactNumbered } from '../../../scripts/office-quality/numbered-data.mjs';
+import { aggregateFixture, numberedFixture } from './fixtures/numbered';
 import { largeSummary } from './large-summary';
 
 const commit = 'abcdef01'.repeat(5);
@@ -100,6 +101,7 @@ test('serializes only numbered labels and the published row metrics', () => {
       ssim: { commit: null, published: 0.9, libreoffice: null },
       pages: { commit: null, published: 4, libreoffice: null },
       renderMs: { commit: null, published: 10, libreoffice: null },
+      status: { commit: null, published: 'scored', libreoffice: null },
       recalc: { commit: null, published: null, libreoffice: null },
       parsed: { commit: null, published: null, libreoffice: null },
     });
@@ -108,4 +110,61 @@ test('serializes only numbered labels and the published row metrics', () => {
   const serialized = JSON.stringify(summary);
   for (const value of [...Object.values(aggregate.documents[0]!), imageToken])
     expect(serialized).not.toContain(value);
+});
+
+test('projects schema 2 visual comparison scores, page counts, status and render timings', () => {
+  const { formats } = largeSummary(aggregateFixture, parseCompactNumbered(JSON.stringify(numberedFixture)));
+  expect(formats.docx.rows[1]).toMatchObject({
+    id: 'DOCX 0002', anchor: 'docx-0002',
+    ssim: { published: 0.975, libreoffice: 0.902 },
+    pages: { published: 2, libreoffice: 3 },
+    status: { published: 'scored', libreoffice: 'scored' },
+    renderMs: { published: 23, libreoffice: 54 },
+  });
+  expect(formats.docx.rows[12]).toMatchObject({ ssim: { libreoffice: null }, status: { libreoffice: 'render/compare' } });
+  expect(formats.pptx.rows[1]?.renderMs.libreoffice).toBe(54);
+  expect(formats.xlsx.rows[1]?.ssim.libreoffice).toBe(0.902);
+  expect(formats.xlsx.rows[1]?.renderMs.libreoffice).toBeNull();
+});
+
+test('uses the aggregate workbook count when there is no explicit recalc cohort', () => {
+  const recalc = { ...workbook.recalc, cohort: undefined, workbooks: 3 };
+  const report = { ...aggregate, formats: { ...aggregate.formats, xlsx: { ...workbook, recalc } } };
+  const { calculation } = largeSummary(report, numbered).formats.xlsx;
+  expect(calculation).toMatchObject({ workbooks: 3, common: 1 });
+  expect(calculation?.accuracyRows).toBeUndefined();
+});
+
+test('keeps the formula squares anonymous and their headline metrics exact', () => {
+  const workbooks = [
+    { cells: 100, betteroffice_correct: 100, libreoffice_correct: 90 },
+    ...Array.from({ length: 666 }, () => ({ cells: 1, betteroffice_correct: 1, libreoffice_correct: 1 })),
+  ];
+  const recalc = {
+    ...workbook.recalc, source_commit: commit, cohort: 667,
+    commit: { ...workbook.recalc.commit, total: 763, correct: 763, fully_matching: 667 },
+    libreoffice: { ...workbook.recalc.libreoffice, total: 763, correct: 753, fully_matching: 666 },
+  };
+  const report = { ...aggregate, formats: { ...aggregate.formats, xlsx: { ...workbook, recalc } } };
+  const block = {
+    schema: 1, commit, measured: '2026-03-10', source: 'source-metadata', match_rule: 'test', rounding: 'test',
+    totals: {
+      workbooks: 667, cells_compared: 763, betteroffice_correct: 763, libreoffice_correct: 753,
+      betteroffice_fully_correct: 667, libreoffice_fully_correct: 666,
+    },
+    workbooks,
+  };
+  const summary = largeSummary(report, numbered, block);
+  const xlsx = summary.formats.xlsx;
+  expect(xlsx.calculation).toMatchObject({
+    workbooks: 667, common: 1,
+    engines: {
+      published: { correct: 763, total: 763, perfect: 667, meanMs: 15 },
+      libreoffice: { correct: 753, total: 763, perfect: 666, meanMs: 30 },
+    },
+  });
+  expect(xlsx.calculation?.accuracyRows).toEqual(workbooks);
+  expect(xlsx.rows.map(({ id }) => id)).toEqual(['XLSX 0001', 'XLSX 0002']);
+  expect(xlsx.rows.every((row) => row.recalc.published === null && row.recalc.libreoffice === null)).toBe(true);
+  expect(JSON.stringify(summary)).not.toMatch(/source-metadata|private-source-id|internal-deck|Private presentation/);
 });

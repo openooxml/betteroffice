@@ -1,5 +1,6 @@
 import type { CompactNumbered } from '../../../scripts/office-quality/numbered-data.mjs';
 import { parseLargeSet } from '../../../shared/large-set';
+import { validateLargeSetRecalc } from './large-set-recalc';
 import { numberedDocumentIdentity } from './numbered-document';
 import type { DocumentRow, Fidelity, Format, FormatSummary, Summary } from './summary';
 
@@ -62,16 +63,19 @@ function formatSummary(entry: AggregateFormat, data: unknown, numbered: CompactN
   };
 
   const columns = numbered.formats[format];
-  const rows = columns.status.map((_, index): DocumentRow => {
+  const visual = numbered.schema === 2 ? numbered.formats[format] : null;
+  const rows = columns.status.map((status, index): DocumentRow => {
     const { name, id } = numberedDocumentIdentity(format, samples, index + 1);
     return {
       id: name,
       anchor: id,
       format,
       referencePages: columns.reference_pages[index] ?? null,
-      ssim: channels(columns.similarity[index] ?? null, null),
-      pages: channels(columns.pages[index] ?? null, null),
-      renderMs: channels(columns.timing_ms[index] ?? null, null),
+      ssim: channels(columns.similarity[index] ?? null, null, visual?.libreoffice_similarity[index] ?? null),
+      pages: channels(columns.pages[index] ?? null, null, visual?.libreoffice_pages[index] ?? null),
+      renderMs: channels(columns.timing_ms[index] ?? null, null,
+        format === 'xlsx' ? null : visual?.libreoffice_timing_ms[index] ?? null),
+      status: channels(status, null, visual?.libreoffice_status[index] ?? null),
       recalc: channels(null, null),
       parsed: channels(null, null),
     };
@@ -92,7 +96,7 @@ function formatSummary(entry: AggregateFormat, data: unknown, numbered: CompactN
         entry.libreoffice ? renderEngine('libreoffice') : undefined),
     } : null,
     calculation: entry.recalc ? {
-      workbooks: count(recalc.cohort),
+      workbooks: count(recalc.cohort ?? recalc.workbooks ?? record(recalc.commit).workbooks),
       common: count(record(recalc.time).common),
       engines: channels(calculationEngine('commit'), { correct: 0, total: 0, perfect: 0, meanMs: null },
         entry.libreoffice ? calculationEngine('libreoffice') : undefined),
@@ -103,13 +107,17 @@ function formatSummary(entry: AggregateFormat, data: unknown, numbered: CompactN
   };
 }
 
-export function largeSummary(aggregate: unknown, numbered: CompactNumbered): Summary {
+export function largeSummary(aggregate: unknown, numbered: CompactNumbered, recalc?: unknown): Summary {
   const validated = parseLargeSet(aggregate);
   if (!validated) throw new Error('Invalid large-set.json');
   const raw = record(record(aggregate).formats);
   const version = validated.commit;
   const formats = Object.fromEntries(validated.formats.map((entry) =>
     [entry.format, formatSummary(entry, raw[entry.format], numbered, version)])) as Summary['formats'];
+  if (recalc !== undefined) {
+    const accuracyRows = validateLargeSetRecalc(recalc, aggregate);
+    formats.xlsx.calculation!.accuracyRows = accuracyRows;
+  }
   const matchRule = record(record(raw.xlsx).recalc).match_rule;
   return {
     commit: numbered.commit,

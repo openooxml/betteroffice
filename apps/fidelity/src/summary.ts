@@ -1,3 +1,5 @@
+import type { WorkbookAccuracy } from './large-set-recalc';
+
 export const FORMATS = ['docx', 'pptx', 'xlsx'] as const;
 export type Format = (typeof FORMATS)[number];
 
@@ -41,6 +43,7 @@ export interface DocumentRow {
   ssim: Record<Engine, number | null>;
   pages: Record<Engine, number | null>;
   renderMs: Record<Engine, number | null>;
+  status?: Record<Engine, string | null>;
   recalc: Record<Engine, Recalc | null>;
   parsed: Record<Engine, boolean | null>;
 }
@@ -52,7 +55,7 @@ export interface FormatSummary {
   reference: { engine: string; versions: string[]; os: string[] } | null;
   fidelity: Partial<Record<Engine, Fidelity>>;
   render: { common: number; engines: Record<Engine, Timing> } | null;
-  calculation: { workbooks: number; common: number; engines: Record<Engine, Calculation> } | null;
+  calculation: { workbooks: number; common: number; engines: Record<Engine, Calculation>; accuracyRows?: WorkbookAccuracy[] } | null;
   parsing: Record<Engine, { parsed: number; total: number }> | null;
   rows: DocumentRow[];
 }
