@@ -392,19 +392,28 @@ fn gradient(value: &Value, bounds: BoxPx, fallback: &str, opacity: f32) -> Resul
         "linear" => {
             let (dy, dx) = property(value, "angle", 0.0)?.to_radians().sin_cos();
             let reach = dx.abs() * bounds.w / 2.0 + dy.abs() * bounds.h / 2.0;
+            let start = point(x - dx * reach, y - dy * reach);
+            let end = point(x + dx * reach, y + dy * reach);
+            if start == end {
+                return Err(Error::Render("invalid shape gradient".into()));
+            }
             Ok(Paint::Linear(LinearGradient {
-                start: point(x - dx * reach, y - dy * reach),
-                end: point(x + dx * reach, y + dy * reach),
+                start,
+                end,
                 stops,
             }))
         }
         "radial" | "rectangular" | "path" => {
             let center = point(x, y);
+            let end_radius = bounds.w.max(bounds.h) / 2.0 * PT;
+            if end_radius <= 0.0 {
+                return Err(Error::Render("invalid shape gradient".into()));
+            }
             Ok(Paint::Radial(RadialGradient {
                 start: center,
                 start_radius: 0.0,
                 end: center,
-                end_radius: bounds.w.max(bounds.h) / 2.0 * PT,
+                end_radius,
                 stops,
             }))
         }

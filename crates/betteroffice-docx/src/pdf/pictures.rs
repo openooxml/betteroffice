@@ -329,8 +329,17 @@ impl Painter<'_, '_> {
         } else {
             let source = input
                 .materialize()
-                .and_then(|bytes| self.picture_source(bytes));
-            if let Some((source, charge)) = source {
+                .and_then(|bytes| self.picture_source(bytes))
+                .and_then(|(source, charge)| {
+                    let len = match &source {
+                        ImageSource::Encoded(bytes) => bytes.len(),
+                        ImageSource::Rgba8 { pixels, .. } => pixels.len(),
+                        _ => return None,
+                    };
+                    let bytes_left = self.resources.image_bytes_left.checked_sub(len as u64)?;
+                    Some((source, charge, bytes_left))
+                });
+            if let Some((source, charge, bytes_left)) = source {
                 let id = u32::try_from(self.resources.document.images.len())
                     .map_err(|_| Error::ResourceLimit("too many PDF images".into()))?;
                 let picture = Picture {
@@ -338,6 +347,7 @@ impl Painter<'_, '_> {
                     rasterized: matches!(source, ImageSource::Rgba8 { .. }),
                     charge,
                 };
+                self.resources.image_bytes_left = bytes_left;
                 self.resources.document.images.push(ImageData { source });
                 self.resources.pictures.insert(key, picture);
                 Some(picture)

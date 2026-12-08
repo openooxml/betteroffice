@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use docx_layout::display_list::{
     DecorationPrimitive, DisplayBorderStyle, DisplayPage, DocAttrs, LinePrimitive,
@@ -8,6 +8,7 @@ use docx_layout::text_placement::{FontChains, FontSpecCache};
 use ooxml_pdf::{Artifact, ArtifactKind, LinkTarget, Metadata, Op, Page};
 use ooxml_text::{FontId, FontStore};
 
+use super::budget::MAX_IMAGE_CACHE_BYTES;
 use super::geometry::{BoxPx, clip, fill, line, number, optional, paint, stroke};
 use super::pictures::{PagePictures, Picture, PictureKey};
 use super::{PdfWarning, PdfWarningKind};
@@ -18,6 +19,7 @@ pub(super) struct Resources<'a> {
     pub warnings: Vec<PdfWarning>,
     pub fonts: HashMap<FontId, ooxml_pdf::FontId>,
     pub pictures: HashMap<PictureKey, Picture>,
+    pub image_bytes_left: u64,
     pub registered_images: Option<&'a HashMap<String, Vec<u8>>>,
 }
 
@@ -39,6 +41,7 @@ impl<'a> Resources<'a> {
             warnings: Vec::new(),
             fonts: HashMap::new(),
             pictures: HashMap::new(),
+            image_bytes_left: MAX_IMAGE_CACHE_BYTES,
             registered_images,
         }
     }
@@ -55,6 +58,7 @@ pub(super) struct Painter<'a, 'r> {
     pub reading_runs: Vec<(usize, usize, usize)>,
     paths_left: u64,
     page: u32,
+    missing_destinations: HashSet<String>,
     bounds: BoxPx,
     artifacts: Vec<Artifact>,
 }
@@ -168,6 +172,7 @@ impl<'a, 'r> Painter<'a, 'r> {
             chains,
             specs: FontSpecCache::default(),
             page,
+            missing_destinations: HashSet::new(),
             bounds,
             ops: Vec::new(),
             pictures: PagePictures::default(),
@@ -330,7 +335,15 @@ impl<'a, 'r> Painter<'a, 'r> {
 
     fn link(&mut self, href: &str, frame: BoxPx) {
         let href = href.trim();
-        if frame.w == 0.0 || frame.h == 0.0 || href.starts_with('#') {
+        if frame.w == 0.0 || frame.h == 0.0 {
+            return;
+        }
+        if let Some(name) = href.strip_prefix('#') {
+            if self.missing_destinations.insert(name.to_owned()) {
+                self.warn(PdfWarningKind::DestinationMissing {
+                    name: name.to_owned(),
+                });
+            }
             return;
         }
         let target = if href.split_once(':').is_some_and(|(scheme, _)| {

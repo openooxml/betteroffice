@@ -1,7 +1,7 @@
 #[cfg(feature = "raster")]
 pub(super) use docx_raster::{
-    MAX_DATA_URL_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, MAX_PAGE_GLYPHS, MAX_PAGE_IMAGE_BYTES,
-    MAX_PAGE_IMAGE_PIXELS,
+    MAX_DATA_URL_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_CACHE_BYTES, MAX_IMAGE_PIXELS, MAX_PAGE_GLYPHS,
+    MAX_PAGE_IMAGE_BYTES, MAX_PAGE_IMAGE_PIXELS,
 };
 #[cfg(feature = "raster")]
 use docx_raster::{
@@ -12,6 +12,8 @@ use docx_raster::{
 pub(super) const MAX_DATA_URL_BYTES: u64 = 33_554_432;
 #[cfg(not(feature = "raster"))]
 pub(super) use ooxml_drawingml::media::{MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS};
+#[cfg(not(feature = "raster"))]
+pub(super) const MAX_IMAGE_CACHE_BYTES: u64 = 268_435_456;
 #[cfg(not(feature = "raster"))]
 pub(super) const MAX_PAGE_GLYPHS: u64 = 1_000_000;
 #[cfg(not(feature = "raster"))]

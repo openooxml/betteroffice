@@ -390,14 +390,33 @@ fn shape_geometry_accepts_signed_dimensions_and_requires_a_drawable_path() {
 }
 
 #[test]
+fn degenerate_shape_gradients_return_a_render_error() {
+    let mut resources = Resources::new(None, None, None);
+    for (kind, w, h) in [("linear", 0, 10), ("radial", 0, 0), ("path", -10, -5)] {
+        let mut primitive = shape(w, h);
+        primitive["fillPaint"] = json!({"kind": "gradient", "gradientType": kind});
+        assert!(matches!(
+            paint_display(&display_page(vec![primitive]), &mut resources),
+            Err(Error::Render(message)) if message == "invalid shape gradient"
+        ));
+    }
+}
+
+#[test]
 fn link_whitespace_is_trimmed_and_internal_destinations_are_deferred() {
     let mut external = shape(10, 10);
     external["href"] = json!(format!("  {LINK}  "));
     external["field"] = json!({"type": "PAGE"});
     let mut internal = shape(10, 10);
     internal["href"] = json!(" #bookmark ");
+    let mut other = shape(10, 10);
+    other["href"] = json!("#other");
     let mut resources = Resources::new(None, None, None);
-    let output = paint_display(&display_page(vec![external, internal]), &mut resources).unwrap();
+    let output = paint_display(
+        &display_page(vec![external, internal.clone(), internal.clone(), other]),
+        &mut resources,
+    )
+    .unwrap();
     let links: Vec<_> = output
         .ops
         .iter()
@@ -408,7 +427,25 @@ fn link_whitespace_is_trimmed_and_internal_destinations_are_deferred() {
         .collect();
     assert_eq!(links, [&LinkTarget::Uri(LINK.to_owned())]);
     assert!(output.artifacts.is_empty());
-    assert!(resources.warnings.is_empty());
+
+    let next = paint_page(
+        &display_page(vec![internal.clone(), internal]),
+        1,
+        &Default::default(),
+        &Default::default(),
+        &mut resources,
+    )
+    .unwrap();
+    assert!(!next.ops.iter().any(|op| matches!(op, Op::Link { .. })));
+    assert_eq!(
+        resources.warnings,
+        [(0, "bookmark"), (0, "other"), (1, "bookmark")].map(|(page, name)| {
+            super::PdfWarning {
+                page: Some(page),
+                kind: super::PdfWarningKind::DestinationMissing { name: name.into() },
+            }
+        })
+    );
 }
 
 #[test]
@@ -579,7 +616,7 @@ fn reading_order_follows_the_story_with_watermark_after_body() {
 
 #[cfg(feature = "raster")]
 #[test]
-fn glyph_levels_and_cluster_ranges_are_valid() {
+fn rtl_glyph_clusters_follow_drawing_order() {
     let mut malformed = glyph("éx", 2);
     malformed["bidiLevel"] = json!(2);
     malformed["glyphs"]
@@ -589,6 +626,10 @@ fn glyph_levels_and_cluster_ranges_are_valid() {
     let mut valid = malformed.clone();
     valid["bidiLevel"] = json!(1);
     valid["rtl"] = json!(true);
+    valid["glyphs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": 4, "x": 4, "y": 10, "cluster": 0, "advance": 0}));
     malformed["glyphs"]
         .as_array_mut()
         .unwrap()
@@ -600,18 +641,38 @@ fn glyph_levels_and_cluster_ranges_are_valid() {
     assert!(placed[0].text.is_empty() && placed[0].clusters.is_empty());
     assert_eq!(placed[0].glyphs.len(), 3);
     assert_eq!(placed[1].text, "éx");
-    for run in placed {
-        let mut end = 0;
-        for cluster in &run.clusters {
-            assert!(cluster.text.start >= end);
-            assert!(
-                run.text
-                    .get(cluster.text.start as usize..cluster.text.end as usize)
-                    .is_some()
-            );
-            end = cluster.text.end;
-        }
-    }
+    assert_eq!(placed[1].level, 1);
+    assert_eq!(
+        placed[1]
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.id)
+            .collect::<Vec<_>>(),
+        [1, 2, 4]
+    );
+    assert_eq!(
+        placed[1].clusters,
+        [
+            ooxml_pdf::Cluster {
+                glyphs: 0..1,
+                text: 2..3,
+            },
+            ooxml_pdf::Cluster {
+                glyphs: 1..3,
+                text: 0..2,
+            },
+        ]
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn single_segment_text_is_limited_to_its_source_span() {
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&display_page(vec![glyph("éx", 2)]), &mut resources).unwrap();
+    let run = runs(&output.ops).next().unwrap();
+    assert_eq!(run.text, "x");
+    assert_eq!(run.clusters[0].text, 0..1);
 }
 
 #[cfg(feature = "raster")]
@@ -654,6 +715,65 @@ pub(super) fn png_pixel() -> Vec<u8> {
         .write_image_data(&[0, 0, 0, 255])
         .unwrap();
     bytes
+}
+
+#[test]
+fn retained_image_bytes_are_capped_across_pages() {
+    let png = png_pixel();
+    let encoded = inline_picture("image/png", &png);
+    let inputs = [
+        ("registered".to_owned(), png.len() as u64),
+        #[cfg(feature = "raster")]
+        (
+            inline_picture(
+                "image/svg+xml",
+                br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#,
+            ),
+            64,
+        ),
+    ];
+    let images = std::collections::HashMap::from([("registered".to_owned(), png)]);
+    let mut resources = Resources::new(None, None, Some(&images));
+    assert_eq!(
+        resources.image_bytes_left,
+        super::budget::MAX_IMAGE_CACHE_BYTES
+    );
+    resources.image_bytes_left = inputs.iter().map(|(_, bytes)| bytes).sum();
+    let fonts = Default::default();
+    let chains = Default::default();
+    for (index, (reference, _)) in inputs.iter().enumerate() {
+        let page = display_page(vec![image(reference, 10.0, 10.0)]);
+        let output = paint_page(&page, index as u32, &fonts, &chains, &mut resources).unwrap();
+        assert!(output.ops.iter().any(|op| matches!(op, Op::Image { .. })));
+    }
+    assert_eq!(resources.image_bytes_left, 0);
+
+    let page = display_page(vec![
+        image("registered", 10.0, 10.0),
+        image(&encoded, 10.0, 10.0),
+    ]);
+    let index = inputs.len() as u32;
+    let output = paint_page(&page, index, &fonts, &chains, &mut resources).unwrap();
+    assert_eq!(
+        output
+            .ops
+            .iter()
+            .filter(|op| matches!(op, Op::Image { .. }))
+            .count(),
+        1
+    );
+    assert!(output.ops.iter().any(|op| matches!(
+        op, Op::FillPath { paint: ooxml_pdf::Paint::Solid(color), .. }
+            if (color.r, color.g, color.b, color.a) == (242, 242, 242, 255)
+    )));
+    assert_eq!(resources.document.images.len(), inputs.len());
+    assert_eq!(
+        resources.warnings.last(),
+        Some(&super::PdfWarning {
+            page: Some(index),
+            kind: super::PdfWarningKind::ImageUndecodable,
+        })
+    );
 }
 
 #[test]
@@ -713,6 +833,23 @@ fn leader_stamps_without_source_have_no_clusters() {
     let run = runs(&output.ops).next().unwrap();
     assert!(!run.glyphs.is_empty());
     assert!(run.text.is_empty() && run.clusters.is_empty());
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn leader_level_defaults_to_the_leaders_direction() {
+    let mut leader = text_run(".", BASE_LATIN);
+    leader["rtl"] = json!(true);
+    leader["leaderGlyphs"] = json!({"glyph": ".", "count": 1, "advance": 4});
+    let mut rtl = leader.clone();
+    rtl["rtl"] = json!(false);
+    rtl["leaderGlyphs"]["rtl"] = json!(true);
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&display_page(vec![leader, rtl]), &mut resources).unwrap();
+    assert_eq!(
+        runs(&output.ops).map(|run| run.level).collect::<Vec<_>>(),
+        [0, 1]
+    );
 }
 
 #[cfg(feature = "raster")]

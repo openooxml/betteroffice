@@ -124,11 +124,11 @@ impl Painter<'_, '_> {
         let (baseline, rtl) = match leader {
             Some(leader) => (
                 optional(leader.baseline_y.as_ref(), baseline)?,
-                leader.rtl.or(run.rtl),
+                leader.rtl == Some(true),
             ),
-            None => (baseline, run.rtl),
+            None => (baseline, run.rtl == Some(true)),
         };
-        let level = run.attrs.bidi_level.unwrap_or(u8::from(rtl == Some(true)));
+        let level = run.attrs.bidi_level.unwrap_or(u8::from(rtl));
         self.emit_text(segments, &run.text, baseline, level, reading_index, opacity)?;
         Ok(Some(
             transformed_bounds(frame, transform_value)?.intersect(visible),
@@ -243,19 +243,12 @@ impl Painter<'_, '_> {
         reading_index: usize,
         opacity: f32,
     ) -> Result<()> {
-        let single = segments.len() == 1;
-        for mut segment in segments {
+        for segment in segments {
             let Some(first) = segment.glyphs.first() else {
                 continue;
             };
             let origin = point(first.x, baseline);
-            let range =
-                source_span(&segment, text).map(|range| if single { 0..text.len() } else { range });
-            if range.is_some() {
-                segment
-                    .glyphs
-                    .sort_by_key(|glyph| glyph.source.as_ref().map(|source| source.start));
-            }
+            let range = source_span(&segment, text);
             let scale = self
                 .fonts
                 .advance_scale(segment.font)
@@ -272,9 +265,12 @@ impl Painter<'_, '_> {
                         .map_err(|_| Error::ResourceLimit("PDF glyph source is too long".into()))?;
                     let end = u32::try_from(source.end - range.start)
                         .map_err(|_| Error::ResourceLimit("PDF glyph source is too long".into()))?;
-                    if let Some(cluster) = clusters.last_mut().filter(|last| start < last.text.end)
+                    if let Some(cluster) = clusters
+                        .last_mut()
+                        .filter(|last| start < last.text.end && last.text.start < end)
                     {
                         cluster.glyphs.end = index + 1;
+                        cluster.text.start = cluster.text.start.min(start);
                         cluster.text.end = cluster.text.end.max(end);
                     } else {
                         clusters.push(Cluster {
