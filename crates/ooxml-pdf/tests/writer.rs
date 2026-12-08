@@ -1,12 +1,11 @@
 use std::hash::Hash;
 use std::io::Read;
-use std::sync::Arc;
 
 use flate2::read::ZlibDecoder;
 use ooxml_pdf::{
-    Affine, Color, Dash, Document, FillRule, Font, FontId, GlyphRun, GradientStop, ImageId,
-    LineCap, LineJoin, LinearGradient, Metadata, Op, Page, Paint, Path, PathSeg, PdfError, Point,
-    Rect, Stroke, TextMode, Warning, WarningKind, WriteOptions, write,
+    Affine, Color, Dash, Document, FillRule, GradientStop, ImageId, LineCap, LineJoin,
+    LinearGradient, Metadata, Op, Page, Paint, Path, PathSeg, PdfError, Point, Rect, Stroke,
+    Warning, WarningKind, WriteOptions, write,
 };
 
 const RED: Color = Color {
@@ -400,25 +399,12 @@ fn gradients_warn_and_paint_the_first_stop() {
 }
 
 #[test]
-fn glyph_runs_and_document_features_warn_once_per_scope() {
-    let run = Op::GlyphRun(GlyphRun {
-        font: FontId(0),
-        size: 12.0,
-        origin: Point { x: 4.0, y: 20.0 },
-        glyphs: Vec::new(),
-        clusters: Vec::new(),
-        text: "a".into(),
-        level: 0,
-        paint: Paint::Solid(RED),
-        mode: TextMode::Fill,
-        reading_index: 0,
-    });
-    let mut doc = document(vec![run.clone(), run]);
-    doc.fonts.push(Font {
-        data: Arc::from(&[][..]),
-        index: 0,
-        coords: Vec::new(),
-    });
+fn unsupported_ops_and_document_features_warn_once_per_scope() {
+    let dest = Op::Dest {
+        name: "example".into(),
+        point: Point { x: 4.0, y: 20.0 },
+    };
+    let mut doc = document(vec![dest.clone(), dest]);
     doc.lang = Some("en".into());
     doc.pages[0].label = Some("A".into());
     let output = write(&doc, &WriteOptions::default()).unwrap();
@@ -429,7 +415,6 @@ fn glyph_runs_and_document_features_warn_once_per_scope() {
             kind: WarningKind::OpUnsupported
         }));
     }
-    assert!(!streams(&output.bytes)[0].contains("BT"));
 }
 
 #[test]
