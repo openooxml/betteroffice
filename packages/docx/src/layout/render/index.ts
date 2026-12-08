@@ -28,7 +28,7 @@ export {
   type GlyphCacheOptions,
   type GlyphOutline,
   type GlyphOutlineProvider,
-} from './glyphCache';
+} from '../../../../../shared/glyphCache';
 
 export { loadGlyphOutlineProvider } from './glyphOutlineWasm';
 
