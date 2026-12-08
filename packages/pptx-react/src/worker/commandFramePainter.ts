@@ -1,9 +1,9 @@
 import { frameAssetIds, browserFrameImages, prepareTextFamilies } from '@betteroffice/pptx/worker';
 import { paintSlide, sizeCanvasForSlide } from '@betteroffice/pptx';
-import type { PaintFontCoverage, PaintSlideOptions } from '@betteroffice/pptx';
+import type { PaintFontCoverage } from '@betteroffice/pptx';
 import type { SlideDisplayList } from '@betteroffice/pptx';
 import type { PresentationCommandFrame } from '@betteroffice/pptx/worker';
-import { buildCompositeRaster, buildRaster, createSlideRasterImages, slideRasterCache, zero,
+import { buildCompositeRaster, paintedLayerList, buildRaster, createSlideRasterImages, slideRasterCache, zero,
   type MediaLease, type RasterEntry, type SlideComposite } from '../../../../shared/office-session/render/pptxSlideRaster';
 import { invalidateCommandFrameCanvas, rasters, lease, type CommandFrameLease, type CommandFrameRaster } from './commandFrameRasters';
 import type { PeerlessConfirmedFrame, PeerlessPaintCheckpoint, PeerlessViewPainters, PeerlessViewSnapshot } from './peerlessViewStore';
@@ -164,16 +164,10 @@ export function createCommandFramePainter(
       });
       const entry = retained ?? cachedRaster(compositeCache!, (heldMedia, jobs, remove) => {
         const { pool } = slideRasterCache<HTMLCanvasElement>(images);
-        let fontFamily: PaintSlideOptions['fontFamily'];
-        if (fontCoverage) jobs.push(prepareTextFamilies(frame.displayList, fontCoverage).then((families) => {
-          fontFamily = ({ family, bold, italic }) => {
-            const prepared = families(family, bold, italic);
-            return prepared === family ? undefined : prepared;
-          };
-        }));
+        if (fontCoverage) jobs.push(prepareTextFamilies(paintedLayerList(frame.displayList, factor), fontCoverage).then(() => {}, () => {}));
         return buildCompositeRaster(factory, frame.displayList, dpr, scale, heldMedia, pool, jobs, remove,
           { sizeCanvasForSlide, paintSlide: (context, list: SlideDisplayList, ratio, zoom, paint) =>
-            paintSlide(context, list, ratio, zoom, { ...paint, fontFamily }) });
+            paintSlide(context, list, ratio, zoom, { ...paint, fontCoverage }) });
       });
       const candidate = lease(entry);
       let settle!: (painted: boolean) => void;
@@ -192,12 +186,13 @@ export function createCommandFramePainter(
       } };
       pending = job;
       void candidate.ready.then(async () => {
-        if (!valid() || finished || (compositeCache && !candidate.raster.ready)) { job.cancel(); return; }
+        const stale = () => !valid() || finished || (compositeCache && !candidate.raster.ready);
+        if (stale()) { job.cancel(); return; }
         if (options.beforeCommit) await options.beforeCommit(valid);
-        if (!valid() || finished) { job.cancel(); return; }
+        if (stale()) { job.cancel(); return; }
         const composed = retained && options.compose?.(retained.raster, frame, view);
         try {
-          if (!valid() || finished) { job.cancel(); return; }
+          if (stale()) { job.cancel(); return; }
           invalidateCommandFrameCanvas(canvas);
           sizeCanvasForSlide(canvas, frame.displayList, dpr, scale);
           ctx.save();

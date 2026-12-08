@@ -71,7 +71,6 @@ interface PooledRaster<C extends SlideRasterCanvas> {
 
 export interface RasterPool<C extends SlideRasterCanvas> {
   canvases: PooledRaster<C>[];
-  composites: C[];
   activeComposites: Set<() => void>;
   disposed: boolean;
 }
@@ -131,7 +130,7 @@ export function createSlideRasterImages<C extends SlideRasterCanvas, L extends R
 }) {
   const images = options.images();
   const reused = options.reuse ? sharedRasterImages.get(options.reuse) : undefined;
-  const pool: RasterPool<C> = { canvases: [], composites: [], activeComposites: new Set(), disposed: false };
+  const pool: RasterPool<C> = { canvases: [], activeComposites: new Set(), disposed: false };
   const media = new Map<string, { bytes: Uint8Array; version: number }>();
   const assets = new Map<string, PinnedAsset>();
   const frames = new Map<RasterFrame<L>, { resolve: RasterImageResolver;
@@ -227,8 +226,6 @@ export function createSlideRasterImages<C extends SlideRasterCanvas, L extends R
     trim() {
       for (const entry of pool.canvases) zero(entry.canvas);
       pool.canvases.length = 0;
-      for (const canvas of pool.composites) zero(canvas);
-      pool.composites.length = 0;
       images.trim?.();
     },
     dispose() {
@@ -237,8 +234,6 @@ export function createSlideRasterImages<C extends SlideRasterCanvas, L extends R
       for (const discard of pool.activeComposites) discard();
       for (const entry of pool.canvases) zero(entry.canvas);
       pool.canvases.length = 0;
-      for (const canvas of pool.composites) zero(canvas);
-      pool.composites.length = 0;
       images.dispose(); finish();
     },
   };
@@ -506,6 +501,12 @@ export function buildRaster<C extends SlideRasterCanvas, L extends RasterDisplay
     release() { this.cancelled = true; release(); } };
 }
 
+export function paintedLayerList<L extends RasterDisplayList>(list: L, factor: number): L {
+  return { ...list, primitives: rasterLayers(list.primitives)
+    .filter(({ primitive, parents }) => layerBounds(primitive, parents, factor, list))
+    .map(({ primitive }) => primitive) } as L;
+}
+
 export function buildCompositeRaster<C extends SlideRasterCanvas, L extends RasterDisplayList>(
   factory: (width: number, height: number) => C, list: L, dpr: number, scale: number, media: MediaLease,
   pool: RasterPool<C>, jobs: Promise<void>[], remove: () => void, options: RasterBuildOptions<L>,
@@ -513,8 +514,8 @@ export function buildCompositeRaster<C extends SlideRasterCanvas, L extends Rast
   const paint = options.paintSlide;
   const factor = dpr * scale;
   const width = Math.ceil(list.width * scale * dpr); const height = Math.ceil(list.height * scale * dpr);
-  const index = pool.composites.findIndex((canvas) => canvas.width === width && canvas.height === height);
-  const previous = pool.composites.splice(index < 0 ? pool.composites.length - 1 : index, 1)[0];
+  const index = pool.canvases.findIndex(({ canvas }) => canvas.width === width && canvas.height === height);
+  const previous = pool.canvases.splice(index < 0 ? pool.canvases.length - 1 : index, 1)[0]?.canvas;
   const canvas = previous ?? factory(width, height);
   if (!previous || canvas.width !== width || canvas.height !== height) {
     if ('style' in canvas) options.sizeCanvasForSlide(canvas, list, dpr, scale);
@@ -550,8 +551,10 @@ export function buildCompositeRaster<C extends SlideRasterCanvas, L extends Rast
         const needsCanvas = !scratch;
         const layer = scratch ??= factory(width, height);
         if (needsCanvas) pool.activeComposites.add(discardScratch);
-        if (layer.width < width) layer.width = width;
-        if (layer.height < height) layer.height = height;
+        if (needsCanvas || layer.width < width || layer.height < height) {
+          if (layer.width !== width) layer.width = width;
+          if (layer.height !== height) layer.height = height;
+        }
         const context = layer.getContext('2d') as CanvasRenderingContext2D | null;
         if (!context) throw new Error('Slide canvas is unavailable');
         const reset = typeof context.reset === 'function';
@@ -571,7 +574,7 @@ export function buildCompositeRaster<C extends SlideRasterCanvas, L extends Rast
       }
     } finally { ctx.restore(); }
     ready = current();
-  }).finally(() => { discardScratch(); releaseMedia(); });
+  }).catch((error) => { if (current()) throw error; }).finally(() => { discardScratch(); releaseMedia(); });
   return { raster: { canvas, factor, get ready() { return ready && current(); } },
     ready: completion, references: 0, cancelled: false,
     release() {
@@ -579,7 +582,7 @@ export function buildCompositeRaster<C extends SlideRasterCanvas, L extends Rast
       this.cancelled = cancelled = true;
       remove();
       discardScratch();
-      if (ready && !pool.disposed && pool.composites.length < 2) pool.composites.push(canvas);
+      if (ready && !pool.disposed && pool.canvases.length < 2) pool.canvases.push({ canvas, background: '', layers: [] });
       else zero(canvas);
       if (!painting) releaseMedia();
     },

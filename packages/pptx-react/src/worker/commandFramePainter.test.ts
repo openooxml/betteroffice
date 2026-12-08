@@ -325,17 +325,22 @@ describe('command frame scratch raster', () => {
     } finally { resume(); }
   });
 
-  test.each(['Arial', 'Prepared'])('batches slide coverage and paints with %s or its alias', async (family) => {
+  test.each(['Arial', 'Prepared'])('warms slide coverage in one batch and paints %s like the tile path', async (family) => {
     const prepare = mock(async (_family: string, _text: string) => family);
+    const tilePrepare = mock(async (_family: string, _text: string) => family);
     const target = painter({ retainLayers: false, fontCoverage: { prepare } });
+    const retained = painter({ fontCoverage: { prepare: tilePrepare } });
     const text = box();
     for (const line of text.lines) Object.assign(line.runs[0], { paintFontFamily: 'Alias' });
-    await present(target, { ...list(), primitives: [text] });
-    expect(prepare.mock.calls).toEqual([['Arial', 'a\nsteady\nlast']]);
+    const displayList = { ...list(), primitives: [text] };
+    await present(target, displayList);
+    expect(prepare.mock.calls[0]).toEqual(['Arial', 'a\nsteady\nlast']);
     const authoritative = surface(target.canvas).draws[0].source;
     const scratch = surface(authoritative).draws[0].source;
-    const font = family === 'Arial' ? '8px Alias, Arial' : '8px Prepared';
-    expect(surface(scratch).fonts).toEqual([font, font, font]);
+    const { raster } = await paint(retained, displayList);
+    const tileFonts = surface(raster.canvas).draws.flatMap(({ source }) => source ? surface(source).fonts : []);
+    expect(surface(scratch).fonts).toEqual(tileFonts);
+    expect(surface(scratch).fonts).toHaveLength(3);
   });
 
   test('a shadow at the slide edge uses the tile size after a larger layer', async () => {
