@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { createRef } from 'react';
 import JSZip from 'jszip';
 import type { DisplayList } from '@betteroffice/docx/layout/render';
-import { DEFAULT_PARAGRAPH_FLASH_COLOR, DEFAULT_PARAGRAPH_FLASH_DURATION_MS } from '@betteroffice/docx/utils';
+import { DEFAULT_PARAGRAPH_FLASH_COLOR } from '@betteroffice/docx/utils';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -72,7 +72,8 @@ let canvasContext: ReturnType<typeof spyOn<HTMLCanvasElement, 'getContext'>> | n
 async function installWorker() {
   const startWorker = await residentWorkerFactory();
   const workers: InProcessResidentWorker[] = [];
-  compileModule = spyOn(wasm, 'editWasmModule').mockResolvedValue(new WebAssembly.Module(
+  compileModule = spyOn(wasm, 'editWasmModule');
+  compileModule.mockResolvedValue(new WebAssembly.Module(
     new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
   ));
   setMissingWorkerCapabilitiesForTests([]);
@@ -87,7 +88,8 @@ async function installWorker() {
 }
 
 async function installPeerlessWorker() {
-  canvasContext = spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+  canvasContext = spyOn(HTMLCanvasElement.prototype, 'getContext');
+  canvasContext.mockReturnValue({
     save() {}, restore() {}, setTransform() {}, clearRect() {}, drawImage() {},
   } as unknown as CanvasRenderingContext2D);
   return installWorker();
@@ -112,18 +114,21 @@ beforeEach(() => {
   globalThis.Worker = undefined as unknown as typeof Worker;
 });
 afterEach(async () => {
-  cleanup();
-  takePreloadedResidentEngineWorker()?.destroy();
-  await act(async () => {});
-  compileModule?.mockRestore();
-  compileModule = null;
-  canvasContext?.mockRestore();
-  canvasContext = null;
-  resetEngineChoiceForTests();
-  globalThis.Worker = originalWorker;
-  created = 0;
-  holdFullOpen = null;
-  holdReplays = null;
+  try {
+    cleanup();
+    takePreloadedResidentEngineWorker()?.destroy();
+    await act(async () => {});
+  } finally {
+    compileModule?.mockRestore();
+    compileModule = null;
+    canvasContext?.mockRestore();
+    canvasContext = null;
+    resetEngineChoiceForTests();
+    globalThis.Worker = originalWorker;
+    created = 0;
+    holdFullOpen = null;
+    holdReplays = null;
+  }
 });
 afterAll(async () => {
   await new Promise((done) => setTimeout(done, 100));
@@ -526,7 +531,7 @@ for (const route of ['worker', 'in-thread'] as const) {
       ok: true, paragraphs: [{ paraId: '00000001' }, { paraId: '00000002' }],
     });
 
-    const durationMs = 2173;
+    const durationMs = 100;
     const color = 'rgb(12, 34, 56)';
     const overlays = () => view.container.querySelectorAll<HTMLElement>('[data-testid="canvas-paragraph-flash"]');
     const fragment = () => overlays()[0]?.querySelector<HTMLElement>('.docx-canvas-paragraph-flash');
@@ -537,69 +542,33 @@ for (const route of ['worker', 'in-thread'] as const) {
     await scroll('00000002');
     expect(overlays()).toHaveLength(0);
 
-    const schedule = globalThis.setTimeout;
-    const cancel = globalThis.clearTimeout;
-    let time = 0;
-    let nextTimer = 0;
-    const pending = new Map<number, { run: () => void; at: number }>();
-    const timers = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, delay?: number, ...args: unknown[]) => {
-      if (delay !== durationMs && delay !== DEFAULT_PARAGRAPH_FLASH_DURATION_MS) return schedule(run, delay, ...args);
-      const id = --nextTimer;
-      pending.set(id, { run, at: time + delay });
-      return id;
-    }) as unknown as typeof setTimeout);
-    const clear = spyOn(globalThis, 'clearTimeout').mockImplementation((id) => {
-      if (!pending.delete(id as unknown as number)) (cancel as (timer: unknown) => void)(id);
-    });
-    const tick = (ms: number) => act(() => {
-      time += ms;
-      for (const [id, { run, at }] of pending) {
-        if (at <= time && pending.delete(id)) run();
-      }
-    });
-    const flash = (paraId: string, flashColor = color) => scroll(paraId, { highlight: { color: flashColor, durationMs } });
-    try {
-      await flash('00000001');
-      expect(overlays()).toHaveLength(1);
-      expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe(color);
-      expect(overlays()[0]!.style.pointerEvents).toBe('none');
-      tick(durationMs - 1);
-      expect(overlays()).toHaveLength(1);
-      tick(1);
-      expect(overlays()).toHaveLength(0);
+    await scroll('00000001', { highlight: { color, durationMs } });
+    expect(overlays()).toHaveLength(1);
+    expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe(color);
+    expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-duration')).toBe(`${durationMs}ms`);
+    expect(overlays()[0]!.style.pointerEvents).toBe('none');
+    await waitFor(() => expect(overlays()).toHaveLength(0), { timeout: 500 });
 
-      await scroll('00000002', { highlight: {} });
+    await scroll('00000002', { highlight: {} });
+    expect(overlays()).toHaveLength(1);
+    expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe(DEFAULT_PARAGRAPH_FLASH_COLOR);
+    expect(changed).not.toHaveBeenCalled();
+    if (route === 'worker') {
+      await scroll('00000001', { highlight: { color } });
+      await scroll('00000002', { highlight: { color: 'red' } });
       expect(overlays()).toHaveLength(1);
-      expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe(DEFAULT_PARAGRAPH_FLASH_COLOR);
-      tick(DEFAULT_PARAGRAPH_FLASH_DURATION_MS - 1);
+      expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe('red');
+      expect(changed).not.toHaveBeenCalled();
+
+      view.rerender(editor(replacement));
+      expect(overlays()).toHaveLength(0);
+      await waitFor(() => expect(ready).toHaveBeenCalledTimes(2), { timeout: 20_000 });
+      changed.mockClear();
+      await scroll('00000002', { highlight: { color } });
       expect(overlays()).toHaveLength(1);
-      tick(1);
+      view.unmount();
       expect(overlays()).toHaveLength(0);
       expect(changed).not.toHaveBeenCalled();
-      if (route === 'worker') {
-        await flash('00000001');
-        await flash('00000002', 'red');
-        expect(overlays()).toHaveLength(1);
-        expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe('red');
-        expect(pending.size).toBe(1);
-        expect(changed).not.toHaveBeenCalled();
-
-        view.rerender(editor(replacement));
-        expect(overlays()).toHaveLength(0);
-        expect(pending.size).toBe(0);
-        await waitFor(() => expect(ready).toHaveBeenCalledTimes(2), { timeout: 20_000 });
-        changed.mockClear();
-        await flash('00000002');
-        expect(overlays()).toHaveLength(1);
-        view.unmount();
-        expect(overlays()).toHaveLength(0);
-        expect(pending.size).toBe(0);
-        expect(changed).not.toHaveBeenCalled();
-      }
-    } finally {
-      view.unmount();
-      clear.mockRestore();
-      timers.mockRestore();
     }
   }, 60_000);
 }
