@@ -4,7 +4,7 @@ import {
   configureFonts, FontOptionsError, normalizeFontOptions, toFontWorkerOptions,
   type FontDefinition, type FontOptions, type FontOptionsErrorCode, type FontPack, type FontProvider, type FontSource,
 } from './index';
-import { resetFontOptionsForTests } from './fontOptions';
+import { resetFontOptionsForTests, type FontEnvironment } from './fontOptions';
 
 const arial = { family: 'Arial', data: new ArrayBuffer(1) };
 
@@ -201,7 +201,7 @@ test('accepts null-prototype options, aliases, and bundled source objects', () =
 
 test('accepts foreign plain options and bundled source objects', () => {
   const options: FontOptions = runInNewContext('({ fontSource: { bundled: { packs: ["cjk"] } } })');
-  const source = { kind: 'bundled', packs: ['cjk'], profile: 'full' };
+  const source: FontEnvironment['source'] = { kind: 'bundled', packs: ['cjk'], profile: 'full' };
   expect(normalizeFontOptions({ options }).source).toEqual(source);
   configureFonts(options);
   expect(normalizeFontOptions({}).source).toEqual(source);
@@ -213,7 +213,7 @@ test('reports throwing option accessors as invalid options', () => {
   const options = { get fontSource(): FontSource { throw thrown.proxy; } };
   expectFontError(() => configureFonts(options), 'InvalidFontOptions', 'options');
   expectFontError(() => normalizeFontOptions({ options }), 'InvalidFontOptions', 'options');
-  expectFontError(() => normalizeFontOptions({ get options() { throw new Error('unreadable'); } }),
+  expectFontError(() => normalizeFontOptions({ get options(): FontOptions { throw new Error('unreadable'); } }),
     'InvalidFontOptions', 'options');
 });
 
