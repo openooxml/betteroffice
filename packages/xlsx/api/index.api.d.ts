@@ -778,6 +778,35 @@ export type XlsxEditOperation = {
     matchCase?: boolean;
     /** Defaults to `sheet`. `workbook` skips a hidden, very hidden or non-worksheet target. */
     within?: 'sheet' | 'workbook';
+} | {
+    op: 'insertRows';
+    target: XlsxRangeTarget;
+    position: 'above' | 'below';
+} | {
+    op: 'insertColumns';
+    target: XlsxRangeTarget;
+    position: 'left' | 'right';
+} | {
+    op: 'deleteRows';
+    target: XlsxRangeTarget;
+} | {
+    op: 'deleteColumns';
+    target: XlsxRangeTarget;
+} | {
+    op: 'addSheet';
+    name?: string;
+    index?: number;
+} | {
+    op: 'removeSheet';
+    sheetId: string;
+} | {
+    op: 'moveSheet';
+    sheetId: string;
+    index: number;
+} | {
+    op: 'renameSheet';
+    sheetId: string;
+    name: string;
 };
 export type XlsxEditStep = XlsxEditOperation & {
     expect?: {
@@ -836,6 +865,7 @@ export interface XlsxEditReceipt {
     /** Row-major. */
     changedCells: XlsxCellAddress[];
     replace?: XlsxReplaceStats;
+    sheetId?: string;
 }
 /** What one step would do; it cannot be committed later. */
 export interface XlsxEditPreview {
@@ -1980,6 +2010,8 @@ export interface WorkbookSessionEvents {
     changed: {
         version: number;
         dirty: boolean;
+        sheets?: WorkbookSheetSummary[];
+        activeSheet?: number;
     };
     collaborationUpdate: {
         update: Uint8Array;
@@ -2094,6 +2126,7 @@ export declare class WorkbookPeerHydrationError extends Error {
 
 // ---- session/replay.d.ts ----
 import type { MethodPolicies } from '../../../../shared/office-session';
+import type { XlsxEditRequest, XlsxEditStep } from '../edits';
 import type { StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
@@ -2176,6 +2209,7 @@ export declare const workbookSessionInternals: WeakMap<WorkbookSession, {
     initialCalculation?: WorkbookCalculationContext | null;
     preview?(viewport: Viewport, sheet: number, ops: readonly WorkbookReplayOp[]): Promise<WorkbookFrame>;
 }>;
+export declare function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | undefined;
 export declare function validateWorkbookReplayEnvelope(value: unknown): asserts value is WorkbookReplayEnvelope;
 export declare function workbookReplayRefused(result: unknown): boolean;
 export declare function applyWorkbookReplayOp(handle: WorkbookHandle, op: WorkbookReplayOp): WorkbookReplayReply['result'];
