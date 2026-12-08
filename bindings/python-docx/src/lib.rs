@@ -69,6 +69,13 @@ create_exception!(
     "The engine refused a structured export's or a content-control listing's options."
 );
 
+fn page_index(index: &Bound<'_, PyAny>, invalid: impl Fn() -> PyErr) -> PyResult<usize> {
+    if index.is_instance_of::<PyBool>() {
+        return Err(invalid());
+    }
+    index.extract::<usize>().map_err(|_| invalid())
+}
+
 fn png_target_index(target: &Bound<'_, PyAny>) -> PyResult<usize> {
     let invalid =
         || PyValueError::new_err("target must be a dict containing only a nonnegative page index");
@@ -76,11 +83,8 @@ fn png_target_index(target: &Bound<'_, PyAny>) -> PyResult<usize> {
     if target.len() != 1 {
         return Err(invalid());
     }
-    let index = target.get_item("page")?.ok_or_else(invalid)?;
-    if index.is_instance_of::<PyBool>() {
-        return Err(invalid());
-    }
-    index.extract::<usize>().map_err(|_| invalid())
+    let index = target.get_item("page")?.ok_or_else(|| invalid())?;
+    page_index(&index, invalid)
 }
 
 fn map_error(error: CoreError) -> PyErr {
@@ -1752,13 +1756,22 @@ impl PyDocument {
     fn export_pdf(
         &self,
         py: Python<'_>,
-        pages: Option<Vec<u32>>,
+        pages: Option<Vec<Bound<'_, PyAny>>>,
         title: Option<String>,
         author: Option<String>,
         max_bytes: Option<u64>,
     ) -> PyResult<PyPdfExport> {
         let mut options = PdfOptions::default();
         if let Some(pages) = pages {
+            let invalid =
+                || PyValueError::new_err("pages must contain only nonnegative page indexes");
+            let pages = pages
+                .iter()
+                .map(|page| {
+                    page_index(page, &invalid)
+                        .and_then(|index| u32::try_from(index).map_err(|_| invalid()))
+                })
+                .collect::<PyResult<Vec<u32>>>()?;
             options = options.pages(pages);
         }
         if let Some(title) = title {

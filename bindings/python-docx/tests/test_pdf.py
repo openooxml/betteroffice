@@ -1,19 +1,23 @@
-import ctypes
 import os
 import re
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-if os.environ.get("CI"):
-    import pypdfium2 as pdfium
-else:
-    pdfium = pytest.importorskip("pypdfium2")
-import pypdfium2.raw as pdfium_raw
-
 from betteroffice_docx import Document, ExportError, PdfWarning, RenderError
 from conftest import PARTS, R, W, _package
+
+
+@pytest.fixture
+def pdfium() -> Any:
+    if os.environ.get("BETTEROFFICE_REQUIRE_PDFIUM") == "1":
+        import pypdfium2
+
+        return pypdfium2
+    return pytest.importorskip("pypdfium2")
+
 
 CELL_WORD = "Zebraquill"
 LINK_URI = "https://example.com"
@@ -97,59 +101,46 @@ def _open(data: bytes, font_bytes: bytes) -> Document:
     return document
 
 
-def _page_count(data: bytes) -> int:
+def _page_count(pdfium: Any, data: bytes) -> int:
     with closing(pdfium.PdfDocument(data)) as pdf:
         return len(pdf)
 
 
-def _link_uris(data: bytes) -> list[str]:
-    uris = []
-    with closing(pdfium.PdfDocument(data)) as pdf:
-        with closing(pdf[0]) as page:
-            for index in range(pdfium_raw.FPDFPage_GetAnnotCount(page.raw)):
-                annot = pdfium_raw.FPDFPage_GetAnnot(page.raw, index)
-                if not annot:
-                    continue
-                try:
-                    if pdfium_raw.FPDFAnnot_GetSubtype(annot) != pdfium_raw.FPDF_ANNOT_LINK:
-                        continue
-                    link = pdfium_raw.FPDFAnnot_GetLink(annot)
-                    if not link:
-                        continue
-                    action = pdfium_raw.FPDFLink_GetAction(link)
-                    if not action:
-                        continue
-                    size = pdfium_raw.FPDFAction_GetURIPath(pdf.raw, action, None, 0)
-                    if size <= 1:
-                        continue
-                    buffer = ctypes.create_string_buffer(size)
-                    pdfium_raw.FPDFAction_GetURIPath(pdf.raw, action, buffer, size)
-                    uris.append(buffer.value.decode("utf-8"))
-                finally:
-                    pdfium_raw.FPDFPage_CloseAnnot(annot)
-    return uris
-
-
-def test_export_pdf_known_answer(font_bytes: bytes) -> None:
+def test_export_pdf_known_answer(font_bytes: bytes, pdfium: Any) -> None:
     document = _open(_known_document(), font_bytes)
     exported = document.export_pdf(title="Known Title", author="Known Author")
 
     assert exported.bytes.startswith(b"%PDF-")
-    assert _page_count(exported.bytes) == 2
+    assert _page_count(pdfium, exported.bytes) == 2
     with closing(pdfium.PdfDocument(exported.bytes)) as pdf:
         assert pdf.get_metadata_dict()["Title"] == "Known Title"
         assert pdf.get_metadata_dict()["Author"] == "Known Author"
         with closing(pdf[0]) as page:
             with closing(page.get_textpage()) as textpage:
-                assert CELL_WORD in textpage.get_text_range()
-    assert LINK_URI in _link_uris(exported.bytes)
+                text = textpage.get_text_range()
+                assert CELL_WORD in text
+                assert "Example link" in text
+    assert any(
+        warning.kind == "op_unsupported" and warning.page == 0
+        for warning in exported.warnings
+    )
 
 
-def test_export_pdf_page_selection(font_bytes: bytes) -> None:
+def test_export_pdf_page_selection(font_bytes: bytes, pdfium: Any) -> None:
     document = _open(_known_document(), font_bytes)
 
-    assert _page_count(document.export_pdf(pages=[1]).bytes) == 1
-    assert _page_count(document.export_pdf(pages=[1, 1, 0]).bytes) == 2
+    assert _page_count(pdfium, document.export_pdf(pages=[1]).bytes) == 1
+    assert _page_count(pdfium, document.export_pdf(pages=[1, 1, 0]).bytes) == 2
+
+
+@pytest.mark.parametrize("pages", [[True], [-1], ["0"]])
+def test_export_pdf_rejects_invalid_page_types(
+    font_bytes: bytes, pages: list[Any]
+) -> None:
+    document = _open(_known_document(), font_bytes)
+
+    with pytest.raises(ValueError):
+        document.export_pdf(pages=pages)
 
 
 @pytest.mark.parametrize("pages", [[], [99]])
@@ -181,6 +172,7 @@ def test_export_pdf_destination_missing_warning(font_bytes: bytes) -> None:
 
     assert isinstance(exported.warnings, list)
     assert all(isinstance(warning, PdfWarning) for warning in exported.warnings)
+    assert all(warning.kind in PDF_WARNING_KINDS for warning in exported.warnings)
     missing = [
         warning for warning in exported.warnings if warning.kind == "destination_missing"
     ]

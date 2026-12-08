@@ -768,6 +768,8 @@ jobs:
           done
 
       - name: Test
+        env:
+          BETTEROFFICE_REQUIRE_PDFIUM: "1"
         run: |
           for binding in $(node scripts/python-bindings.mjs --paths); do
             (cd "$binding" && pytest -q)
@@ -776,6 +778,7 @@ jobs:
       - name: Test DOCX at depth 128 in Python
         env:
           BETTEROFFICE_DOCX_TEST_NESTING_DEPTH: "128"
+          BETTEROFFICE_REQUIRE_PDFIUM: "1"
         run: |
           python -m pip install --find-links "$RUNNER_TEMP/font-packs" -e bindings/python-docx
           pytest -q bindings/python-docx/tests/test_deep_nesting.py
