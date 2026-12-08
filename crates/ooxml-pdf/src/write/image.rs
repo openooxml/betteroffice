@@ -13,7 +13,7 @@ use pdf_writer::{Dict, Filter, Name, Pdf, Ref};
 use crate::page::{ImageData, ImageId, ImageSource};
 
 use super::document::{Compressed, compress, too_many_objects};
-use super::{MemoryBudget, PdfError};
+use super::{MemoryBudget, MemoryReservation, PdfError};
 
 const MAX_IMAGE_PIXELS: u64 = 32 * 1024 * 1024;
 const MAX_IMAGE_DECODED_BYTES: u64 = 256 * 1024 * 1024;
@@ -119,10 +119,8 @@ pub(super) fn embed(
                     total: 0,
                     invalid: false,
                 };
-                match jpeg(bytes, &mut icc) {
-                    Some(Jpeg::Passthrough(jpeg)) => return writer.jpeg(jpeg, &icc).map(Some),
-                    Some(Jpeg::Decode) => {}
-                    None => return Ok(None),
+                if let Some(jpeg) = jpeg(bytes, &mut icc) {
+                    return writer.jpeg(jpeg, &icc).map(Some);
                 }
             }
             decode(bytes, budget)?
@@ -196,7 +194,7 @@ impl ImageWriter<'_> {
             _ => Name(b"DeviceCMYK"),
         };
         let profile = icc
-            .complete()
+            .profile(jpeg.components)
             .map(|chunks| self.icc(chunks, jpeg.components, alternate))
             .transpose()?;
         let object = self.pixels(jpeg.dimensions, jpeg.bytes, Filter::DctDecode, |stream| {
@@ -205,6 +203,12 @@ impl ImageWriter<'_> {
                 space.item(Name(b"ICCBased")).item(Ref::new(profile));
             } else {
                 stream.pair(Name(b"ColorSpace"), alternate);
+            }
+            if jpeg.raw_rgb {
+                stream
+                    .insert(Name(b"DecodeParms"))
+                    .dict()
+                    .pair(Name(b"ColorTransform"), 0);
             }
             if jpeg.inverted {
                 let mut decode = stream.insert(Name(b"Decode")).array();
@@ -221,11 +225,10 @@ impl ImageWriter<'_> {
 
     fn icc(
         &mut self,
-        chunks: &[Option<&[u8]>],
+        (chunks, length): (&[Option<&[u8]>], usize),
         components: u8,
         alternate: Name<'_>,
     ) -> Result<i32, PdfError> {
-        let length: usize = chunks.iter().flatten().map(|chunk| chunk.len()).sum();
         let _scratch = self.budget.reserve(length as u64)?;
         let mut profile = Vec::with_capacity(length);
         for chunk in chunks.iter().flatten() {
@@ -286,7 +289,9 @@ fn raster<'a>(
 ) -> Result<Raster<'a>, PdfError> {
     let rgb = compress_channels(pixels, [0, 1, 2], budget)?;
     let alpha = pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|pixel| pixel[3] < 255)
         .then(|| compress_channels(pixels, [3], budget))
         .transpose()?;
@@ -308,8 +313,10 @@ fn compress_channels<'a, const N: usize>(
         for block in pixels.chunks(4096) {
             let len = block.len() / 4 * N;
             for (pixel, output) in block
-                .chunks_exact(4)
-                .zip(samples[..len].chunks_exact_mut(N))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(samples[..len].as_chunks_mut::<N>().0)
             {
                 for (value, channel) in output.iter_mut().zip(channels) {
                     *value = pixel[channel];
@@ -346,7 +353,7 @@ fn decoded<T>(
 }
 
 fn decode<'a>(bytes: &[u8], budget: &'a MemoryBudget) -> Result<Option<Raster<'a>>, PdfError> {
-    let Ok(mut reader) = ImageReader::new(Cursor::new(bytes)).with_guessed_format() else {
+    let Ok(reader) = ImageReader::new(Cursor::new(bytes)).with_guessed_format() else {
         return Ok(None);
     };
     let Some(
@@ -369,11 +376,17 @@ fn decode<'a>(bytes: &[u8], budget: &'a MemoryBudget) -> Result<Option<Raster<'a
             u32::from_be_bytes([a, b, c, d]),
             u32::from_be_bytes([e, f, g, h]),
         );
-        if rgba_size(dimensions).is_none() {
+        let Some(rgba_bytes) = rgba_size(dimensions) else {
             return Ok(None);
+        };
+        if let Some(chunks) = after_png_thumbnail(bytes) {
+            return decode_apng(bytes, chunks, dimensions, rgba_bytes, budget);
         }
     }
     let jpeg_input_copy = if format == ImageFormat::Jpeg {
+        if jpeg_dimensions(bytes).and_then(rgba_size).is_none() {
+            return Ok(None);
+        }
         bytes.len() as u64
     } else {
         0
@@ -382,76 +395,87 @@ fn decode<'a>(bytes: &[u8], budget: &'a MemoryBudget) -> Result<Option<Raster<'a
         return Ok(None);
     };
     let input = budget.reserve(jpeg_input_copy)?;
-    let available = image_limit.min(budget.remaining());
-    let global_limit = available < image_limit;
-    reader.limits(limits(available));
-    let Some(dimensions) = decoded(reader.into_dimensions(), global_limit, budget)? else {
-        return Ok(None);
-    };
-    let Some(rgba_bytes) = rgba_size(dimensions) else {
-        return Ok(None);
-    };
-    let Some(extra) = image_limit.checked_sub(rgba_bytes) else {
-        return Ok(None);
-    };
-    let _rgba = budget.reserve(rgba_bytes)?;
-    if format == ImageFormat::Png
-        && let Some(chunks) = after_png_thumbnail(bytes)
-    {
-        return decode_apng(bytes, chunks, dimensions, rgba_bytes, budget);
-    }
-    let Some((pixels, orientation)) = read_rgba(bytes, format, extra, budget)? else {
+    let Some(image) = read_rgba(reader, format, image_limit, budget)? else {
         return Ok(None);
     };
     drop(input);
-    raster(dimensions, pixels.as_raw(), orientation, budget).map(Some)
+    raster(
+        image.pixels.dimensions(),
+        image.pixels.as_raw(),
+        image.orientation,
+        budget,
+    )
+    .map(Some)
 }
 
-fn read_rgba(
-    bytes: &[u8],
+struct DecodedImage<'a> {
+    pixels: RgbaImage,
+    orientation: Orientation,
+    memory: MemoryReservation<'a>,
+}
+
+fn read_rgba<'a>(
+    mut reader: ImageReader<Cursor<&[u8]>>,
     format: ImageFormat,
-    extra: u64,
-    budget: &MemoryBudget,
-) -> Result<Option<(RgbaImage, Orientation)>, PdfError> {
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-    let available = extra.min(budget.remaining());
-    reader.limits(limits(available));
-    let Some(mut decoder) = decoded(reader.into_decoder(), available < extra, budget)? else {
+    image_limit: u64,
+    budget: &'a MemoryBudget,
+) -> Result<Option<DecodedImage<'a>>, PdfError> {
+    let available = image_limit.min(budget.remaining());
+    if format == ImageFormat::Png {
+        reader.limits(limits(available));
+    } else {
+        reader.no_limits();
+    }
+    let Some(mut decoder) = decoded(
+        reader.into_decoder(),
+        format == ImageFormat::Png && available < image_limit,
+        budget,
+    )?
+    else {
         return Ok(None);
     };
-    let native_bytes = if decoder.color_type() == ColorType::Rgba8 {
+    let Some(rgba_bytes) = rgba_size(decoder.dimensions()) else {
+        return Ok(None);
+    };
+    let native_bytes = decoder.total_bytes();
+    let conversion_bytes = if decoder.color_type() == ColorType::Rgba8 {
         0
     } else {
-        decoder.total_bytes()
+        rgba_bytes
     };
-    let Some(extra) = extra.checked_sub(native_bytes) else {
+    if native_bytes.saturating_add(conversion_bytes) > image_limit {
         return Ok(None);
-    };
-    let _native = budget.reserve(native_bytes)?;
-    let available = extra.min(budget.remaining());
+    }
+    let conversion = budget.reserve(conversion_bytes)?;
+    let native = budget.reserve(native_bytes)?;
     if decoded(
         decoder.set_limits(limits(available)),
-        available < extra,
+        available < image_limit,
         budget,
     )?
     .is_none()
     {
         return Ok(None);
     }
-    let orientation = if format == ImageFormat::Jpeg {
+    let orientation = if matches!(
+        format,
+        ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::Tiff
+    ) {
         decoder.orientation().unwrap_or(Orientation::NoTransforms)
     } else {
         Orientation::NoTransforms
     };
-    let Some(image) = decoded(
-        DynamicImage::from_decoder(decoder),
-        available < extra,
-        budget,
-    )?
+    let Some(image) = decoded(DynamicImage::from_decoder(decoder), available < image_limit, budget)?
     else {
         return Ok(None);
     };
-    Ok(Some((image.into_rgba8(), orientation)))
+    let pixels = image.into_rgba8();
+    let memory = if conversion_bytes == 0 { native } else { conversion };
+    Ok(Some(DecodedImage {
+        pixels,
+        orientation,
+        memory,
+    }))
 }
 
 fn png_header(bytes: &[u8]) -> Option<&[u8; 13]> {
@@ -546,10 +570,14 @@ fn decode_apng<'a>(
         return Ok(None);
     };
     let partial = (width, height) != dimensions;
-    let frame_scratch = if partial { frame_bytes } else { 0 };
-    let palette = PngChunks(&bytes[PNG_SIGNATURE.len()..])
+    let canvas_scratch = if partial { rgba_bytes } else { 0 };
+    let properties = PngChunks(&bytes[PNG_SIGNATURE.len()..])
         .take_while(|chunk| chunk.kind != b"IDAT")
-        .filter(|chunk| matches!(chunk.kind, b"PLTE" | b"tRNS"));
+        .filter(|chunk| match chunk.kind {
+            b"PLTE" | b"tRNS" => true,
+            b"eXIf" => png_crc(chunk.kind, chunk.data) == chunk.checksum,
+            _ => false,
+        });
     let data = chunks
         .take_while(|chunk| !matches!(chunk.kind, b"fcTL" | b"IEND"))
         .filter(|chunk| chunk.kind == b"fdAT");
@@ -574,51 +602,57 @@ fn decode_apng<'a>(
     else {
         return Ok(None);
     };
-    let Some(length) = palette.clone().try_fold(length, |length, chunk| {
+    let Some(length) = properties.clone().try_fold(length, |length, chunk| {
         length.checked_add(chunk.data.len() as u64 + 12)
     }) else {
         return Ok(None);
     };
-    let Some(extra) = (MAX_IMAGE_DECODED_BYTES - rgba_bytes)
-        .checked_sub(frame_scratch)
+    let Some(image_limit) = MAX_IMAGE_DECODED_BYTES
+        .checked_sub(canvas_scratch)
         .and_then(|limit| limit.checked_sub(length))
     else {
         return Ok(None);
     };
-    let frame_memory = budget.reserve(frame_scratch)?;
+    if frame_bytes > image_limit {
+        return Ok(None);
+    }
+    let canvas_memory = budget.reserve(canvas_scratch)?;
     let png_memory = budget.reserve(length)?;
     let mut frame_png = Vec::with_capacity(length as usize);
     frame_png.extend_from_slice(PNG_SIGNATURE);
     header[..4].copy_from_slice(&width.to_be_bytes());
     header[4..8].copy_from_slice(&height.to_be_bytes());
     append_png_chunk(&mut frame_png, b"IHDR", &header);
-    for chunk in palette {
+    for chunk in properties {
         append_png_chunk(&mut frame_png, chunk.kind, chunk.data);
     }
     for chunk in data {
         append_png_chunk(&mut frame_png, b"IDAT", &chunk.data[4..]);
     }
     append_png_chunk(&mut frame_png, b"IEND", &[]);
-    let Some((mut pixels, orientation)) = read_rgba(&frame_png, ImageFormat::Png, extra, budget)?
+    let reader = ImageReader::with_format(Cursor::new(frame_png.as_slice()), ImageFormat::Png);
+    let Some(DecodedImage {
+        mut pixels,
+        orientation,
+        memory,
+    }) = read_rgba(reader, ImageFormat::Png, image_limit, budget)?
     else {
         return Ok(None);
     };
     drop(frame_png);
     drop(png_memory);
-    if partial {
+    let _memory = if partial {
         let mut canvas = RgbaImage::new(dimensions.0, dimensions.1);
         if canvas.copy_from(&pixels, x, y).is_err() {
             return Ok(None);
         }
         pixels = canvas;
-    }
-    drop(frame_memory);
+        drop(memory);
+        canvas_memory
+    } else {
+        memory
+    };
     raster(dimensions, pixels.as_raw(), orientation, budget).map(Some)
-}
-
-enum Jpeg<'a> {
-    Passthrough(JpegImage<'a>),
-    Decode,
 }
 
 struct JpegImage<'a> {
@@ -626,6 +660,7 @@ struct JpegImage<'a> {
     dimensions: Dimensions,
     components: u8,
     inverted: bool,
+    raw_rgb: bool,
     orientation: Orientation,
 }
 
@@ -651,19 +686,129 @@ impl<'a> IccChunks<'a> {
         }
     }
 
-    fn complete(&self) -> Option<&[Option<&'a [u8]>]> {
+    fn profile(&self, components: u8) -> Option<(&[Option<&'a [u8]>], usize)> {
         let chunks = &self.chunks[..usize::from(self.total)];
-        (!self.invalid && !chunks.is_empty() && chunks.iter().all(Option::is_some))
-            .then_some(chunks)
+        if self.invalid || !chunks.iter().all(Option::is_some) {
+            return None;
+        }
+        let length: usize = chunks.iter().flatten().map(|chunk| chunk.len()).sum();
+        if length < 128 {
+            return None;
+        }
+        let space = match components {
+            1 => b"GRAY",
+            3 => b"RGB ",
+            4 => b"CMYK",
+            _ => return None,
+        };
+        let mut header = [0; 40];
+        for (byte, value) in header
+            .iter_mut()
+            .zip(chunks.iter().flatten().flat_map(|chunk| chunk.iter()))
+        {
+            *byte = *value;
+        }
+        let size = u32::from_be_bytes(*header.first_chunk()?);
+        (size as usize == length && &header[16..20] == space && &header[36..40] == b"acsp")
+            .then_some((chunks, length))
     }
 }
 
-fn jpeg<'a>(bytes: &'a [u8], icc: &mut IccChunks<'a>) -> Option<Jpeg<'a>> {
+struct JpegFrame {
+    dimensions: Dimensions,
+    ids: [u8; 4],
+    components: u8,
+    progressive: bool,
+}
+
+impl JpegFrame {
+    fn parse(marker: u8, segment: &[u8]) -> Option<Self> {
+        let [bits, _, _, _, _, components] = *segment.first_chunk()?;
+        let dimensions = jpeg_frame_dimensions(segment)?;
+        rgba_size(dimensions)?;
+        if bits != 8 || !matches!(components, 1 | 3 | 4) {
+            return None;
+        }
+        let (channels, rest) = segment[6..].as_chunks::<3>();
+        if channels.len() != usize::from(components) || !rest.is_empty() {
+            return None;
+        }
+        let mut ids = [0; 4];
+        for (index, &[id, sampling, _]) in channels.iter().enumerate() {
+            if ids[..index].contains(&id)
+                || !(1..=4).contains(&(sampling >> 4))
+                || !(1..=4).contains(&(sampling & 0x0f))
+            {
+                return None;
+            }
+            ids[index] = id;
+        }
+        Some(Self {
+            dimensions,
+            ids,
+            components,
+            progressive: marker == 0xc2,
+        })
+    }
+
+    fn scan_components(&self, segment: &[u8]) -> Option<u8> {
+        let (&count, scan) = segment.split_first()?;
+        if count == 0 || count > self.components || scan.len() != 3 + 2 * usize::from(count) {
+            return None;
+        }
+        let ids = &self.ids[..usize::from(self.components)];
+        let mut scanned = 0;
+        for &[id, _] in scan[..2 * usize::from(count)].as_chunks::<2>().0 {
+            let bit = 1 << ids.iter().position(|&component| component == id)?;
+            if scanned & bit != 0 {
+                return None;
+            }
+            scanned |= bit;
+        }
+        Some(scanned)
+    }
+}
+
+fn jpeg_segment<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let length = usize::from(u16::from_be_bytes(*rest.first_chunk()?));
+    let segment = rest.get(2..length)?;
+    *rest = rest.get(length..)?;
+    Some(segment)
+}
+
+fn jpeg_frame_dimensions(segment: &[u8]) -> Option<Dimensions> {
+    let [_, hh, hl, wh, wl] = *segment.first_chunk()?;
+    Some((
+        u32::from(u16::from_be_bytes([wh, wl])),
+        u32::from(u16::from_be_bytes([hh, hl])),
+    ))
+}
+
+fn jpeg_dimensions(bytes: &[u8]) -> Option<Dimensions> {
+    let mut rest = bytes.strip_prefix(b"\xff\xd8")?;
+    loop {
+        let marker = jpeg_marker(&mut rest, false)?;
+        match marker {
+            0x01 => continue,
+            0xd0..=0xda => return None,
+            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
+                return jpeg_frame_dimensions(jpeg_segment(&mut rest)?);
+            }
+            _ => {
+                jpeg_segment(&mut rest)?;
+            }
+        }
+    }
+}
+
+fn jpeg<'a>(bytes: &'a [u8], icc: &mut IccChunks<'a>) -> Option<JpegImage<'a>> {
     let bytes = &bytes[..bytes.len().min(i32::MAX as usize)];
     let mut rest = bytes.strip_prefix(b"\xff\xd8")?;
-    let mut frame = None;
+    let mut frame: Option<JpegFrame> = None;
     let mut in_scan = false;
-    let mut saw_scan = false;
+    let mut scanned = 0;
+    let mut quantization = false;
+    let mut huffman = false;
     let mut orientation = None;
     let mut adobe = None;
     loop {
@@ -671,46 +816,49 @@ fn jpeg<'a>(bytes: &'a [u8], icc: &mut IccChunks<'a>) -> Option<Jpeg<'a>> {
         in_scan = false;
         match marker {
             0xd9 => {
-                let (dimensions, components) = frame?;
+                let JpegFrame {
+                    dimensions,
+                    ids,
+                    components,
+                    progressive,
+                } = frame?;
+                if scanned == 0 || progressive && scanned != (1 << components) - 1 {
+                    return None;
+                }
+                let raw_rgb = match (components, adobe) {
+                    (3, None) => ids[..3] == *b"RGB",
+                    (3, Some(0)) => true,
+                    (3, Some(1)) | (4, Some(0 | 2)) | (_, None) => false,
+                    _ => return None,
+                };
                 let end = bytes.len() - rest.len();
-                return saw_scan.then_some(Jpeg::Passthrough(JpegImage {
+                return Some(JpegImage {
                     bytes: &bytes[..end],
                     dimensions,
                     components,
-                    inverted: components == 4 && matches!(adobe, Some(0 | 2)),
+                    inverted: components == 4 && adobe.is_some(),
+                    raw_rgb,
                     orientation: orientation.unwrap_or(Orientation::NoTransforms),
-                }));
+                });
             }
-            0x01 => continue,
-            0xc0..=0xcf | 0xda..=0xfe => {}
+            0xc0..=0xc2 | 0xc4 | 0xda | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => {}
             _ => return None,
         }
-        let length = usize::from(u16::from_be_bytes(*rest.first_chunk()?));
-        let segment = rest.get(2..length)?;
-        rest = rest.get(length..)?;
+        let segment = jpeg_segment(&mut rest)?;
         match marker {
-            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
-                let [bits, hh, hl, wh, wl, components] = *segment.first_chunk()?;
-                let dimensions = (
-                    u32::from(u16::from_be_bytes([wh, wl])),
-                    u32::from(u16::from_be_bytes([hh, hl])),
-                );
-                rgba_size(dimensions)?;
-                if frame.is_some() || segment.len() != 6 + 3 * usize::from(components) {
+            0xc0..=0xc2 => {
+                if frame.is_some() {
                     return None;
                 }
-                if !matches!(marker, 0xc0..=0xc2) || bits != 8 || !matches!(components, 1 | 3 | 4) {
-                    return Some(Jpeg::Decode);
-                }
-                frame = Some((dimensions, components));
+                frame = Some(JpegFrame::parse(marker, segment)?);
             }
+            0xc4 => huffman |= !segment.is_empty(),
+            0xdb => quantization |= !segment.is_empty(),
             0xda => {
-                let (_, components) = frame?;
-                let count = *segment.first()?;
-                if count == 0 || count > components || segment.len() != 4 + 2 * usize::from(count) {
+                if !quantization || !huffman {
                     return None;
                 }
-                saw_scan = true;
+                scanned |= frame.as_ref()?.scan_components(segment)?;
                 in_scan = true;
             }
             0xe1 if orientation.is_none() => {
@@ -724,7 +872,11 @@ fn jpeg<'a>(bytes: &'a [u8], icc: &mut IccChunks<'a>) -> Option<Jpeg<'a>> {
                 }
             }
             0xee if segment.starts_with(b"Adobe") => {
-                adobe = segment.get(11).copied();
+                let transform = *segment.get(11)?;
+                if adobe.is_some_and(|previous| previous != transform) {
+                    return None;
+                }
+                adobe = Some(transform);
             }
             _ => {}
         }
@@ -763,8 +915,10 @@ mod tests {
 
     #[test]
     fn jpeg_scan_marker_skips_stuffing_and_restarts() {
-        let mut bytes = &b"\x91\xff\x00\xd9\xff\xd0\x80\xff\xff\xd9trailing"[..];
+        let mut bytes = &b"\xff\x00\xd9\xff\xd0\x80\xff\xd7\xff\xff\xd9trailing"[..];
         assert_eq!(jpeg_marker(&mut bytes, true), Some(0xd9));
         assert_eq!(bytes, b"trailing");
+        let mut restart_only = &b"\xff\xd0\xff\xd7\xff\xd9"[..];
+        assert_eq!(jpeg_marker(&mut restart_only, true), None);
     }
 }

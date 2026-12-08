@@ -369,7 +369,11 @@ impl Renderer<'_, '_> {
                     opacity,
                     ..
                 } => {
-                    if *opacity <= 0.0 {
+                    if *opacity <= 0.0
+                        || rect.width == 0.0
+                        || rect.height == 0.0
+                        || page_to_local.is_none()
+                    {
                         continue;
                     }
                     let [x, y, width, height] =
