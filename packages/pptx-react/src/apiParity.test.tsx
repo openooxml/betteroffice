@@ -942,11 +942,12 @@ test('worker handleAsync refuses a picture for a missing slide while text input 
     replyControl.hold();
     act(() => { typeText(view.getByRole('textbox', { name: 'Slide text' }), 'a'); });
     await waitFor(() => expect(replyControl.count()).toBeGreaterThan(0));
-    const refusal = expectAdmissionError(access.addPicture('missing-slide', draft), 'target-changed');
+    const refusal = access.addPicture('missing-slide', draft);
     await act(async () => {
       replyControl.release();
-      await refusal;
+      await refusal.catch(() => {});
     });
+    await expectAdmissionError(refusal, 'target-changed');
     expect(commands.some((command) => command.kind === 'invoke' && command.payload.method === 'addPicture')).toBe(false);
   } finally { replyControl.release(); view.unmount(); }
 }, 30_000);

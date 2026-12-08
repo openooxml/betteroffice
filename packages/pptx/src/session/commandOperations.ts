@@ -6,10 +6,18 @@ import { presentationMetadata, type PresentationHandle } from '../wasm/loader';
 import type { PresentationCommandMutation } from './commandProtocol';
 import { findTopLevelShape } from './commandShapes';
 
+type DirectMutation = Extract<PresentationCommandMutation, {
+  method: typeof isDirectMutation extends (method: string) => method is infer Method ? Method : never;
+}>;
+
+function isDirectCommandMutation(mutation: PresentationCommandMutation): mutation is DirectMutation {
+  return isDirectMutation(mutation.method);
+}
+
 /** @internal */
 export function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => unknown) | null {
   if (!mutation || !Array.isArray(mutation.args)) return null;
-  if (isDirectMutation(mutation.method)) return () => {
+  if (isDirectCommandMutation(mutation)) return () => {
     const direct = prepareDirectMutation(mutation)!;
     return Reflect.apply(handle[direct.method], handle, direct.args);
   };
@@ -22,7 +30,7 @@ function normalizeShapeColor(color: unknown): string | undefined {
   if (hex.length === 6 && /^[0-9a-f]{6}$/i.test(hex)) return `#${hex.toUpperCase()}`;
 }
 
-function prepareOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => unknown) | null {
+function prepareOperation(handle: PresentationHandle, mutation: Exclude<PresentationCommandMutation, DirectMutation>): (() => unknown) | null {
   if (mutation.args.length > (mutation.method === 'insertTableColumn' ? 6 : 5)) return null;
   const { method, args } = mutation;
   const snapshot = handle.snapshot();
