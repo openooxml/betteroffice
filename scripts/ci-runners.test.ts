@@ -490,8 +490,9 @@ describe('CI runner routing', () => {
       'taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12',
       'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
       'Test JavaScript-free WebAssembly',
+      'Check DOCX PDF text with PDFium',
     ]);
-    for (const step of features.steps.slice(-6)) {
+    for (const step of features.steps.slice(-7)) {
       expect(step.if, step.name).toBe("steps.ws.outputs.present == 'true'");
     }
   });

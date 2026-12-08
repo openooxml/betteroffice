@@ -2,54 +2,143 @@ import json
 import tempfile
 import unittest
 from contextlib import closing
+from unittest import mock
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import pypdfium2 as pdfium
 
-from check_ooxml_pdf import check
+from check_ooxml_pdf import _scale_ink_box, check, check_words
 
 
 class CheckOoxmlPdfTests(unittest.TestCase):
-    def test_requires_exact_normalized_text_when_words_are_also_expected(self):
+    def test_unordered_text_pages(self):
         with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / 'spaced_line.pdf'
+            path = Path(temporary) / 'blank.pdf'
             with closing(pdfium.PdfDocument.new()) as document:
                 document.new_page(12, 12).close()
                 document.save(str(path))
+            for value in [[0], 1, ['1']]:
+                with self.subTest(value=value):
+                    path.with_suffix('.json').write_text(
+                        json.dumps({'pages': [[]], 'text': [''], 'unordered_text_pages': value}),
+                        encoding='utf-8',
+                    )
+                    with self.assertRaisesRegex(ValueError, 'unordered_text_pages'):
+                        check(path)
             path.with_suffix('.json').write_text(
-                json.dumps({
-                    'pages': [[]],
-                    'text': ['Row 001 alpha'],
-                    'words': [['Row', '001', 'alpha']],
-                }),
+                json.dumps({'pages': [[]], 'text': ['a b'], 'unordered_text_pages': [1]}),
                 encoding='utf-8',
             )
-            with patch.object(pdfium.PdfTextPage, 'get_text_range', return_value='Row  001 alpha\r\n'):
-                self.assertEqual(check(path), (1, 0))
-            for extracted in ['Row001alpha', 'Row alpha 001', 'Row 001 alpha extra']:
-                with self.subTest(extracted=extracted):
-                    with patch.object(pdfium.PdfTextPage, 'get_text_range', return_value=extracted):
-                        with self.assertRaisesRegex(ValueError, 'page 1 text:'):
-                            check(path)
+            with self.assertRaisesRegex(ValueError, 'any order'):
+                check(path)
+            path.with_suffix('.json').write_text(
+                json.dumps({'pages': [[]], 'text': [''], 'unordered_text_pages': [1]}),
+                encoding='utf-8',
+            )
+            self.assertEqual(check(path), (1, 0))
 
-    def test_extracts_whole_words_without_requiring_exact_page_text(self):
+    def test_words_equal(self):
+        self.assertEqual(check_words('a b\nc', 'a  b c', 0), (0, 0, []))
+
+    def test_words_joined_fails(self):
+        with self.assertRaisesRegex(ValueError, '1 joined words'):
+            check_words('a b', 'ab', 0)
+
+    def test_words_added_spaces_counted_and_bounded(self):
+        added, joined, examples = check_words('ab', 'a b', 1)
+        self.assertEqual((added, joined), (1, 0))
+        self.assertEqual(len(examples), 1)
+        with self.assertRaisesRegex(ValueError, '1 added spaces'):
+            check_words('ab', 'a b', 0)
+
+    def test_words_text_mismatch_reports_offset(self):
+        with self.assertRaisesRegex(ValueError, 'offset 1'):
+            check_words('ab', 'ac', 0)
+
+    def test_text_whitespace_key(self):
         with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / 'table.pdf'
+            path = Path(temporary) / 'blank.pdf'
             with closing(pdfium.PdfDocument.new()) as document:
                 document.new_page(12, 12).close()
                 document.save(str(path))
             path.with_suffix('.json').write_text(
-                json.dumps({'pages': [[]], 'words': [['Row', 'Cell']]}),
+                json.dumps({'pages': [[]], 'text': [''], 'text_whitespace': 'words'}),
                 encoding='utf-8',
             )
-            with patch.object(pdfium.PdfTextPage, 'get_text_range', return_value='Row\r\nCell extra'):
+            self.assertEqual(check(path), (1, 0))
+            for value in ['ignore', 'all', 1]:
+                with self.subTest(value=value):
+                    path.with_suffix('.json').write_text(
+                        json.dumps(
+                            {'pages': [[]], 'text': [''], 'text_whitespace': value}
+                        ),
+                        encoding='utf-8',
+                    )
+                    with self.assertRaisesRegex(ValueError, 'text_whitespace'):
+                        check(path)
+
+    def test_ink_box_scales_coordinates_but_not_min_dark(self):
+        self.assertEqual(_scale_ink_box((188, 108, 194, 127, 1), 4), (752, 432, 776, 508, 1))
+
+    def test_ink_box_at_fractional_page_right_edge_is_clamped(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'blank.pdf'
+            with closing(pdfium.PdfDocument.new()) as document:
+                document.new_page(12.75, 12).close()
+                document.save(str(path))
+            path.with_suffix('.json').write_text(
+                json.dumps({'pages': [[]], 'ink': [[[0, 0, 13, 12, 1]]]}),
+                encoding='utf-8',
+            )
+            with self.assertRaisesRegex(ValueError, 'expected at least 1 dark pixels'):
+                check(path)
+
+    def test_no_4x_render_for_page_without_ink_boxes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'blank.pdf'
+            with closing(pdfium.PdfDocument.new()) as document:
+                document.new_page(12, 12).close()
+                document.save(str(path))
+            path.with_suffix('.json').write_text(
+                json.dumps({'pages': [[]]}),
+                encoding='utf-8',
+            )
+            original_render = pdfium.PdfPage.render
+            scales = []
+
+            def counting_render(page, *args, **kwargs):
+                scales.append(kwargs.get('scale', 1))
+                return original_render(page, *args, **kwargs)
+
+            with mock.patch.object(pdfium.PdfPage, 'render', counting_render):
                 self.assertEqual(check(path), (1, 0))
-            for extracted in ['R\r\now Cell', 'R ow Cell', 'Arrow Cell']:
-                with self.subTest(extracted=extracted):
-                    with patch.object(pdfium.PdfTextPage, 'get_text_range', return_value=extracted):
-                        with self.assertRaisesRegex(ValueError, r"missing \['Row'\]"):
-                            check(path)
+            self.assertEqual(scales, [1])
+
+    def test_words_joined_bounded(self):
+        self.assertEqual(check_words('a b', 'ab', 0, 1), (0, 1, []))
+        with self.assertRaisesRegex(ValueError, '2 joined words'):
+            check_words('a b c', 'abc', 0, 1)
+
+    def test_max_joined_words_key(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'blank.pdf'
+            with closing(pdfium.PdfDocument.new()) as document:
+                document.new_page(12, 12).close()
+                document.save(str(path))
+            path.with_suffix('.json').write_text(
+                json.dumps({'pages': [[]], 'text': [''], 'text_whitespace': 'words', 'max_joined_words': 2}),
+                encoding='utf-8',
+            )
+            self.assertEqual(check(path), (1, 0))
+            for value in [-1, 1.5, '1', True]:
+                with self.subTest(value=value):
+                    path.with_suffix('.json').write_text(
+                        json.dumps({'pages': [[]], 'max_joined_words': value}),
+                        encoding='utf-8',
+                    )
+                    with self.assertRaisesRegex(ValueError, 'max_joined_words must be a non-negative int'):
+                        check(path)
 
     def test_native_similarity_passes_and_fails_at_the_floor(self):
         bitmap = Mock(
@@ -99,3 +188,43 @@ class CheckOoxmlPdfTests(unittest.TestCase):
                     )
                     with self.assertRaisesRegex(ValueError, 'min_dark must be at least 1'):
                         check(path)
+
+    def test_requires_exact_normalized_text_when_words_are_also_expected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'spaced_line.pdf'
+            with closing(pdfium.PdfDocument.new()) as document:
+                document.new_page(12, 12).close()
+                document.save(str(path))
+            path.with_suffix('.json').write_text(
+                json.dumps({
+                    'pages': [[]],
+                    'text': ['Row 001 alpha'],
+                    'words': [['Row', '001', 'alpha']],
+                }),
+                encoding='utf-8',
+            )
+            with mock.patch.object(pdfium.PdfTextPage, 'get_text_range', return_value='Row  001 alpha\r\n'):
+                self.assertEqual(check(path), (1, 0))
+            for extracted in ['Row001alpha', 'Row alpha 001', 'Row 001 alpha extra']:
+                with self.subTest(extracted=extracted):
+                    with mock.patch.object(pdfium.PdfTextPage, 'get_text_range', return_value=extracted):
+                        with self.assertRaisesRegex(ValueError, 'page 1 text:'):
+                            check(path)
+
+    def test_extracts_whole_words_without_requiring_exact_page_text(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'table.pdf'
+            with closing(pdfium.PdfDocument.new()) as document:
+                document.new_page(12, 12).close()
+                document.save(str(path))
+            path.with_suffix('.json').write_text(
+                json.dumps({'pages': [[]], 'words': [['Row', 'Cell']]}),
+                encoding='utf-8',
+            )
+            with mock.patch.object(pdfium.PdfTextPage, 'get_text_range', return_value='Row\r\nCell extra'):
+                self.assertEqual(check(path), (1, 0))
+            for extracted in ['R\r\now Cell', 'R ow Cell', 'Arrow Cell']:
+                with self.subTest(extracted=extracted):
+                    with mock.patch.object(pdfium.PdfTextPage, 'get_text_range', return_value=extracted):
+                        with self.assertRaisesRegex(ValueError, r"missing \['Row'\]"):
+                            check(path)
