@@ -66,7 +66,9 @@ pub fn viewport_for_used_range_with_geometry(
         &mut viewport,
         geometry,
         sheet.charts.iter().map(|chart| chart.anchor),
-        sheet.freeze_pane.map_or((0, 0), |pane| (pane.rows, pane.cols)),
+        sheet
+            .freeze_pane
+            .map_or((0, 0), |pane| (pane.rows, pane.cols)),
         fits,
     );
     viewport.expect("used range initializes the viewport")

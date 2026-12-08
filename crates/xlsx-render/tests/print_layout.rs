@@ -44,11 +44,20 @@ fn fixture(
          {sheet_properties}<sheetFormatPr defaultRowHeight='15' customHeight='1'/><cols>"
     );
     for (col, width) in (1..).zip(widths) {
-        write!(worksheet, "<col min='{col}' max='{col}' width='{width}' customWidth='1'/>").unwrap();
+        write!(
+            worksheet,
+            "<col min='{col}' max='{col}' width='{width}' customWidth='1'/>"
+        )
+        .unwrap();
     }
     worksheet.push_str("</cols><sheetData>");
     for (row, height) in heights.iter().enumerate() {
-        write!(worksheet, "<row r='{}' ht='{height}' customHeight='1'>", row + 1).unwrap();
+        write!(
+            worksheet,
+            "<row r='{}' ht='{height}' customHeight='1'>",
+            row + 1
+        )
+        .unwrap();
         for col in 0..widths.len() {
             let address = CellRef::new(row as u32, col as u32).to_a1();
             write!(worksheet, "<c r='{address}'><v>1</v></c>").unwrap();
@@ -56,8 +65,11 @@ fn fixture(
         worksheet.push_str("</row>");
     }
     write!(worksheet, "</sheetData>{print_settings}</worksheet>").unwrap();
-    parts.iter_mut().find(|(name, _)| name == "xl/worksheets/sheet1.xml").unwrap().1 =
-        worksheet.into_bytes();
+    parts
+        .iter_mut()
+        .find(|(name, _)| name == "xl/worksheets/sheet1.xml")
+        .unwrap()
+        .1 = worksheet.into_bytes();
     parts
 }
 
@@ -103,7 +115,9 @@ fn geometry(parsed: &ParsedWorkbook) -> GridGeometry {
             font_ascent: 9.0,
             font_descent: 3.0,
         },
-        source_rows.as_ref().map(|(family, rows)| (*family, |row| rows.contains(&row))),
+        source_rows
+            .as_ref()
+            .map(|(family, rows)| (*family, |row| rows.contains(&row))),
     )
 }
 
@@ -111,8 +125,8 @@ fn pages(parts: Vec<(String, Vec<u8>)>, rows: u32, cols: u32) -> Vec<PrintPage> 
     let parsed = parse_workbook_with_package(&parts).unwrap();
     let geometry = geometry(&parsed);
     let setup = parsed.package.source_sheet_page_setup(0).unwrap();
-    let ranges = worksheet_print_ranges(&parsed.package, 0, &parsed.workbook.sheets[0], &geometry)
-        .unwrap();
+    let ranges =
+        worksheet_print_ranges(&parsed.package, 0, &parsed.workbook.sheets[0], &geometry).unwrap();
     let rows = track_sizes_pt((0..=rows).map(|row| geometry.row_y(row)));
     let cols = track_sizes_pt((0..=cols).map(|col| geometry.col_x(col)));
     with_print_layout_input(&setup, &ranges, &rows, &cols, 20, |input| {
@@ -148,7 +162,14 @@ fn manual_row_and_column_breaks_split_at_the_authored_tracks() {
 #[test]
 fn defined_print_area_limits_the_body() {
     // The defined name selects B2:C3, whose 120 by 60 points fit on one Letter page.
-    let parts = fixture(&[10; 4], &[30; 4], Some("Sheet1!$B$2:$C$3"), None, "", LETTER_MARGINS);
+    let parts = fixture(
+        &[10; 4],
+        &[30; 4],
+        Some("Sheet1!$B$2:$C$3"),
+        None,
+        "",
+        LETTER_MARGINS,
+    );
     assert_pages(&pages(parts, 4, 4), &["B2:C3"], None, None);
 }
 
@@ -266,7 +287,13 @@ fn default_print_extent_includes_shapes_and_pictures_beyond_data() {
         true,
         &[
             (2, 1, 6, 3, "<xdr:sp/>"),
-            (1, 3, 5, 6, "<xdr:pic><xdr:blipFill><a:blip r:embed='rIdImage'/></xdr:blipFill></xdr:pic>"),
+            (
+                1,
+                3,
+                5,
+                6,
+                "<xdr:pic><xdr:blipFill><a:blip r:embed='rIdImage'/></xdr:blipFill></xdr:pic>",
+            ),
         ],
     );
     assert_pages(&pages(parts, 6, 6), &["A1:F6"], None, None);
@@ -277,10 +304,22 @@ fn default_print_extent_excludes_hidden_drawings() {
     let parts = drawing_fixture(
         true,
         &[
-            (2, 1, 6, 3, "<xdr:sp><xdr:nvSpPr><xdr:cNvPr id='1' name='Shape' hidden='1'/></xdr:nvSpPr></xdr:sp>"),
-            (3, 3, 5, 5, "<xdr:graphicFrame><xdr:nvGraphicFramePr>\
+            (
+                2,
+                1,
+                6,
+                3,
+                "<xdr:sp><xdr:nvSpPr><xdr:cNvPr id='1' name='Shape' hidden='1'/></xdr:nvSpPr></xdr:sp>",
+            ),
+            (
+                3,
+                3,
+                5,
+                5,
+                "<xdr:graphicFrame><xdr:nvGraphicFramePr>\
              <xdr:cNvPr id='2' name='Chart' hidden='1'/></xdr:nvGraphicFramePr>\
-             <a:graphic><a:graphicData><c:chart r:id='rIdChart'/></a:graphicData></a:graphic></xdr:graphicFrame>"),
+             <a:graphic><a:graphicData><c:chart r:id='rIdChart'/></a:graphicData></a:graphic></xdr:graphicFrame>",
+            ),
         ],
     );
     assert_pages(&pages(parts, 6, 6), &["A1"], None, None);
@@ -303,14 +342,23 @@ fn chart_only_worksheet_uses_the_chart_extent() {
 
 fn drawing_fixture(data: bool, objects: &[(u32, u32, u32, u32, &str)]) -> Vec<(String, Vec<u8>)> {
     let mut parts = fixture(&[10; 6], &[], None, None, "", LETTER_MARGINS);
-    let sheet = &mut parts.iter_mut().find(|(name, _)| name == "xl/worksheets/sheet1.xml").unwrap().1;
+    let sheet = &mut parts
+        .iter_mut()
+        .find(|(name, _)| name == "xl/worksheets/sheet1.xml")
+        .unwrap()
+        .1;
     let mut rows = String::new();
     for row in 1..=6 {
-        let cell = if data && row == 1 { "<c r='A1'><v>1</v></c>" } else { "" };
+        let cell = if data && row == 1 {
+            "<c r='A1'><v>1</v></c>"
+        } else {
+            ""
+        };
         write!(rows, "<row r='{row}' ht='30' customHeight='1'>{cell}</row>").unwrap();
     }
     let drawing_ref = "<drawing xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships' r:id='rIdDrawing'/>";
-    *sheet = std::str::from_utf8(sheet).unwrap()
+    *sheet = std::str::from_utf8(sheet)
+        .unwrap()
         .replace("</sheetData>", &format!("{rows}</sheetData>"))
         .replace("</worksheet>", &format!("{drawing_ref}</worksheet>"))
         .into_bytes();
@@ -321,13 +369,15 @@ fn drawing_fixture(data: bool, objects: &[(u32, u32, u32, u32, &str)]) -> Vec<(S
          xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'>",
     );
     for (col, row, end_col, end_row, object) in objects {
-        write!(drawing,
+        write!(
+            drawing,
             "<xdr:twoCellAnchor><xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff>\
              <xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>\
              <xdr:to><xdr:col>{end_col}</xdr:col><xdr:colOff>0</xdr:colOff>\
              <xdr:row>{end_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>\
              {object}<xdr:clientData/></xdr:twoCellAnchor>"
-        ).unwrap();
+        )
+        .unwrap();
     }
     drawing.push_str("</xdr:wsDr>");
     parts.extend([
@@ -354,7 +404,9 @@ fn print_sheet_selection_skips_chart_dialog_and_hidden_sheets() {
         <sheet name='Dialog' sheetId='2' r:id='rId2'/>\
         <sheet name='Hidden' sheetId='3' state='hidden' r:id='rId3'/>\
         <sheet name='Visible' sheetId='4' r:id='rId4'/></sheets></workbook>";
-    let mut rels = String::from("<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>");
+    let mut rels = String::from(
+        "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>",
+    );
     let mut parts = vec![("xl/workbook.xml".into(), workbook.as_bytes().to_vec())];
     for (index, kind) in (1..).zip(["chartsheet", "dialogsheet", "worksheet", "worksheet"]) {
         let target = format!("{kind}s/sheet{index}.xml");
@@ -385,16 +437,12 @@ fn print_metrics_fall_back_for_empty_normal_font_and_zero_size() {
     let mut sheet = Sheet::new("Sheet1");
     for (declared, expected_height) in [(None, 15.0), (Some(0.0), 0.0), (Some(500.0), 409.0)] {
         sheet.format.default_row_height_pt = declared;
-        let metrics = print_metrics_for_sheet(
-            &sheet,
-            &workbook.styles,
-            72.0,
-            |family, size, _, _| {
+        let metrics =
+            print_metrics_for_sheet(&sheet, &workbook.styles, 72.0, |family, size, _, _| {
                 assert_eq!((family, size), ("Calibri", 11.0));
                 Ok::<_, ()>((5.6, 9.0, 3.0))
-            },
-        )
-        .unwrap();
+            })
+            .unwrap();
         assert!(metrics.is_valid());
         assert_eq!(metrics.default_row_height_pt, expected_height);
         assert_eq!(metrics.max_digit_width, 6.0);

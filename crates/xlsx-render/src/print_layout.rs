@@ -111,7 +111,8 @@ pub fn worksheet_print_ranges(
         (used, drawn) => used.or(drawn).unwrap_or_else(empty_sheet_range),
     };
     let id = xlsx_model::SheetId(u32::try_from(index).map_err(|error| error.to_string())?);
-    let mut ranges = parse_print_ranges(&package.original_workbook().defined_names, id, &sheet.name);
+    let mut ranges =
+        parse_print_ranges(&package.original_workbook().defined_names, id, &sheet.name);
     if ranges.print_area.is_empty() {
         ranges.print_area.push(extent);
     } else {

@@ -324,7 +324,11 @@ mod tests {
         for (command, (x, y, w, h, color)) in frame.commands[1..].iter().zip(expected) {
             assert_eq!(
                 *command,
-                fill((x + 1.0, y + 2.0, 50.0, 50.0), color, Some(Rect { x, y, w, h }))
+                fill(
+                    (x + 1.0, y + 2.0, 50.0, 50.0),
+                    color,
+                    Some(Rect { x, y, w, h })
+                )
             );
         }
     }
@@ -466,14 +470,29 @@ mod tests {
         };
         let frame = compose_body(DisplayList {
             commands: vec![
-                line((64.0 + 2.0 / 3.0, 0.0, 64.0 + 2.0 / 3.0, 48.0), 4.0 / 3.0, None),
-                line((0.0, 48.0 + 2.0 / 3.0, 64.0, 48.0 + 2.0 / 3.0), 4.0 / 3.0, None),
+                line(
+                    (64.0 + 2.0 / 3.0, 0.0, 64.0 + 2.0 / 3.0, 48.0),
+                    4.0 / 3.0,
+                    None,
+                ),
+                line(
+                    (0.0, 48.0 + 2.0 / 3.0, 64.0, 48.0 + 2.0 / 3.0),
+                    4.0 / 3.0,
+                    None,
+                ),
                 line((0.0, 48.0, 64.0, 48.0), 3.0, Some(1.0)),
             ],
             ..band("#444444")
         });
         for (index, command) in frame.commands[1..].iter().enumerate() {
-            let DrawCmd::Line { x1, y1, width, clip: Some(clip), .. } = command else {
+            let DrawCmd::Line {
+                x1,
+                y1,
+                width,
+                clip: Some(clip),
+                ..
+            } = command
+            else {
                 panic!("expected a clipped line");
             };
             if index == 0 {
@@ -491,8 +510,18 @@ mod tests {
             id: "chart".into(),
             label: "Sales".into(),
             placeholder: false,
-            rect: Rect { x: -8.0, y: 8.0, w: 80.0, h: 24.0 },
-            clip: Rect { x: 0.0, y: 8.0, w: 72.0, h: 24.0 },
+            rect: Rect {
+                x: -8.0,
+                y: 8.0,
+                w: 80.0,
+                h: 24.0,
+            },
+            clip: Rect {
+                x: 0.0,
+                y: 8.0,
+                w: 72.0,
+                h: 24.0,
+            },
             movable: true,
             resizable: false,
         };
@@ -511,11 +540,24 @@ mod tests {
             ..band("#444444")
         });
         assert_eq!(frame.hyperlinks, [link]);
-        assert_eq!(frame.charts, [ChartRegion {
-            rect: Rect { x: 24.0, y: 28.0, w: 40.0, h: 12.0 },
-            clip: Rect { x: 28.0, y: 28.0, w: 32.0, h: 12.0 },
-            ..chart
-        }]);
+        assert_eq!(
+            frame.charts,
+            [ChartRegion {
+                rect: Rect {
+                    x: 24.0,
+                    y: 28.0,
+                    w: 40.0,
+                    h: 12.0
+                },
+                clip: Rect {
+                    x: 28.0,
+                    y: 28.0,
+                    w: 32.0,
+                    h: 12.0
+                },
+                ..chart
+            }]
+        );
     }
 
     #[test]
@@ -524,9 +566,15 @@ mod tests {
             &page(),
             (97, 193),
             96,
-            Margins { right: 52.0, ..zero_margins() },
+            Margins {
+                right: 52.0,
+                ..zero_margins()
+            },
             PrintPageBands {
-                body: Some(DisplayList { truncated: true, ..band("#444444") }),
+                body: Some(DisplayList {
+                    truncated: true,
+                    ..band("#444444")
+                }),
                 repeated_size_pt: (24.0, 12.0),
                 ..Default::default()
             },
@@ -550,7 +598,11 @@ mod tests {
                 commands: vec![command],
                 ..band("#444444")
             });
-            let DrawCmd::Text { number_format: Some(layout), .. } = &frame.commands[1] else {
+            let DrawCmd::Text {
+                number_format: Some(layout),
+                ..
+            } = &frame.commands[1]
+            else {
                 panic!("expected formatted text");
             };
             assert_eq!(layout.left, expected);
