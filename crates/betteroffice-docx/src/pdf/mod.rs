@@ -20,12 +20,20 @@ use crate::{DisplayList, Document, Error, Result};
 use adapter::Resources;
 pub use options::{PdfExport, PdfOptions, PdfWarning, PdfWarningKind};
 
+#[doc(hidden)]
+pub type PdfAgreementData = (Vec<u8>, Vec<(String, Vec<[i64; 5]>)>, usize, usize);
+
+type PdfModel = (
+    ooxml_pdf::Document,
+    Vec<PdfWarning>,
+    Vec<(String, Vec<[i64; 5]>)>,
+    usize,
+    usize,
+);
+
 impl Document {
     #[doc(hidden)]
-    pub fn pdf_agreement_data(
-        &self,
-        options: &PdfOptions,
-    ) -> Result<(Vec<u8>, Vec<(String, Vec<[i64; 5]>)>, usize, usize)> {
+    pub fn pdf_agreement_data(&self, options: &PdfOptions) -> Result<PdfAgreementData> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             self.with_pdf_display_list(options, |list, aliases, report| {
                 let (document, _, agreement, unmapped_runs, unmapped_pages) =
@@ -93,13 +101,7 @@ impl Document {
         options: &PdfOptions,
         aliases: BackstopFonts,
         report: Vec<FontSubstitution>,
-    ) -> Result<(
-        ooxml_pdf::Document,
-        Vec<PdfWarning>,
-        Vec<(String, Vec<[i64; 5]>)>,
-        usize,
-        usize,
-    )> {
+    ) -> Result<PdfModel> {
         options.validate(list.pages.len())?;
         #[cfg(feature = "raster")]
         let registered_images = Some(&self.images.entries);
@@ -155,13 +157,20 @@ impl Document {
             .enumerate()
             .filter(|(index, _)| options.selects(*index))
         {
-            let mut entries: Vec<_> = resources
+            let entries: Vec<_> = resources
                 .agreement
                 .iter()
                 .filter(|entry| entry.page == index as u32)
                 .collect();
-            entries.sort_by_key(|entry| entry.reading);
-            let text = entries.iter().map(|entry| entry.text.as_str()).collect();
+            let mut text = String::new();
+            let mut baseline = None;
+            for entry in &entries {
+                if baseline.is_some_and(|previous| previous != entry.baseline) {
+                    text.push('\n');
+                }
+                text.extend(entry.text.chars().filter(|char| *char != '\u{ad}'));
+                baseline = Some(entry.baseline);
+            }
             let ink = entries.iter().filter_map(|entry| entry.ink).collect();
             agreement.push((text, ink));
         }

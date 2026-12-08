@@ -9,6 +9,67 @@ import pypdfium2 as pdfium
 from pypdfium2.raw import FPDFBitmap_BGR
 
 
+def _characters(text):
+    characters = []
+    space = False
+    for index, char in enumerate(text):
+        if char.isspace():
+            space = True
+        else:
+            characters.append((char, space, index))
+            space = False
+    return characters
+
+
+def check_words(expected, actual, max_added_spaces):
+    expected_chars = _characters(expected)
+    actual_chars = _characters(actual)
+    expected_plain = "".join(char for char, _, _ in expected_chars)
+    actual_plain = "".join(char for char, _, _ in actual_chars)
+    if expected_plain != actual_plain:
+        offset = next(
+            (
+                index
+                for index, (left, right) in enumerate(zip(expected_plain, actual_plain))
+                if left != right
+            ),
+            min(len(expected_plain), len(actual_plain)),
+        )
+        raise ValueError(
+            f"text differs at offset {offset}: "
+            f"expected {expected_plain[offset:offset + 30]!r} "
+            f"got {actual_plain[offset:offset + 30]!r}"
+        )
+    added = 0
+    joined = 0
+    added_examples = []
+    joined_examples = []
+    for (_, expected_space, expected_index), (_, actual_space, actual_index) in zip(
+        expected_chars, actual_chars
+    ):
+        if expected_space and not actual_space:
+            joined += 1
+            if len(joined_examples) < 3:
+                joined_examples.append(
+                    expected[max(0, expected_index - 10):expected_index + 10]
+                )
+        elif actual_space and not expected_space:
+            added += 1
+            if len(added_examples) < 3:
+                added_examples.append(actual[max(0, actual_index - 10):actual_index + 10])
+    if joined:
+        raise ValueError(
+            f"text has {joined} joined words: "
+            + ", ".join(repr(example) for example in joined_examples)
+        )
+    if added > max_added_spaces:
+        raise ValueError(
+            f"text has {added} added spaces, exceeding max_added_spaces={max_added_spaces}: "
+            + ", ".join(repr(example) for example in added_examples)
+        )
+    return added, joined, added_examples
+
+
 def check(pdf_path):
     """Check the page count, pixels at top-left coordinates, ink, and text."""
     fixture = json.loads(pdf_path.with_suffix(".json").read_text(encoding="utf-8"))
@@ -21,7 +82,16 @@ def check(pdf_path):
     expected_ink = fixture.get("ink", [[] for _ in expected_pages])
     if not isinstance(expected_ink, list) or len(expected_ink) != len(expected_pages):
         raise ValueError(f"expected ink boxes for each of {len(expected_pages)} pages")
+    text_whitespace = fixture.get("text_whitespace")
+    if text_whitespace is not None and text_whitespace != "words":
+        raise ValueError('text_whitespace must be "words"')
+    max_added_spaces = fixture.get("max_added_spaces", 0)
+    if type(max_added_spaces) is not int or max_added_spaces < 0:
+        raise ValueError("max_added_spaces must be a non-negative int")
     checked = 0
+    total_added = 0
+    total_joined = 0
+    added_examples = []
     with closing(pdfium.PdfDocument(str(pdf_path))) as document:
         if len(document) != len(expected_pages):
             raise ValueError(f"expected {len(expected_pages)} pages, got {len(document)}")
@@ -29,10 +99,27 @@ def check(pdf_path):
             with closing(document[index]) as page:
                 if expected_text is not None:
                     with closing(page.get_textpage()) as textpage:
-                        actual_text = " ".join(textpage.get_text_range().split())
+                        actual_raw = textpage.get_text_range()
                     expected = expected_text[index]
-                    if not isinstance(expected, str) or actual_text != " ".join(expected.split()):
+                    if not isinstance(expected, str):
+                        actual_text = " ".join(actual_raw.split())
                         raise ValueError(f"page {index + 1} text: expected {expected!r}, got {actual_text!r}")
+                    if text_whitespace == "words":
+                        try:
+                            added, joined, examples = check_words(
+                                expected, actual_raw, max_added_spaces
+                            )
+                        except ValueError as error:
+                            raise ValueError(f"page {index + 1} {error}") from error
+                        total_added += added
+                        total_joined += joined
+                        for example in examples:
+                            if len(added_examples) < 3:
+                                added_examples.append(example)
+                    else:
+                        actual_text = " ".join(actual_raw.split())
+                        if actual_text != " ".join(expected.split()):
+                            raise ValueError(f"page {index + 1} text: expected {expected!r}, got {actual_text!r}")
                 bitmap = page.render(scale=1, force_bitmap_format=FPDFBitmap_BGR)
                 with closing(bitmap):
                     for x, y, expected in probes:
@@ -57,6 +144,10 @@ def check(pdf_path):
                         if dark < min_dark:
                             raise ValueError(f"page {index + 1} ink box {box}: expected at least {min_dark} dark pixels, got {dark}")
                         checked += 1
+    if text_whitespace == "words" and expected_text is not None:
+        print(f"{pdf_path.name} added_spaces={total_added} joined={total_joined}")
+        for example in added_examples:
+            print(f"{pdf_path.name} added_space example: {example!r}")
     return len(expected_pages), checked
 
 

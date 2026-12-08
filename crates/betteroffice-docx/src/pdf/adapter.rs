@@ -17,6 +17,7 @@ use crate::{Error, Result};
 pub(super) struct AgreementRun {
     pub page: u32,
     pub reading: usize,
+    pub baseline: f32,
     pub text: String,
     pub ink: Option<[i64; 5]>,
 }
@@ -285,6 +286,7 @@ impl<'a, 'r> Painter<'a, 'r> {
         reading: usize,
         text: Option<&str>,
         frame: BoxPx,
+        baseline: f32,
         inked: bool,
     ) {
         let ink = inked.then(|| {
@@ -305,6 +307,7 @@ impl<'a, 'r> Painter<'a, 'r> {
         self.resources.agreement.push(AgreementRun {
             page: self.page,
             reading,
+            baseline,
             text: text.unwrap_or_default().to_owned(),
             ink,
         });

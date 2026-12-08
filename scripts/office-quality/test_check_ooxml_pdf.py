@@ -6,10 +6,50 @@ from pathlib import Path
 
 import pypdfium2 as pdfium
 
-from check_ooxml_pdf import check
+from check_ooxml_pdf import check, check_words
 
 
 class CheckOoxmlPdfTests(unittest.TestCase):
+    def test_words_equal(self):
+        self.assertEqual(check_words('a b\nc', 'a  b c', 0), (0, 0, []))
+
+    def test_words_joined_fails(self):
+        with self.assertRaisesRegex(ValueError, '1 joined words'):
+            check_words('a b', 'ab', 0)
+
+    def test_words_added_spaces_counted_and_bounded(self):
+        added, joined, examples = check_words('ab', 'a b', 1)
+        self.assertEqual((added, joined), (1, 0))
+        self.assertEqual(len(examples), 1)
+        with self.assertRaisesRegex(ValueError, '1 added spaces'):
+            check_words('ab', 'a b', 0)
+
+    def test_words_text_mismatch_reports_offset(self):
+        with self.assertRaisesRegex(ValueError, 'offset 1'):
+            check_words('ab', 'ac', 0)
+
+    def test_text_whitespace_key(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'blank.pdf'
+            with closing(pdfium.PdfDocument.new()) as document:
+                document.new_page(12, 12).close()
+                document.save(str(path))
+            path.with_suffix('.json').write_text(
+                json.dumps({'pages': [[]], 'text': [''], 'text_whitespace': 'words'}),
+                encoding='utf-8',
+            )
+            self.assertEqual(check(path), (1, 0))
+            for value in ['ignore', 'all', 1]:
+                with self.subTest(value=value):
+                    path.with_suffix('.json').write_text(
+                        json.dumps(
+                            {'pages': [[]], 'text': [''], 'text_whitespace': value}
+                        ),
+                        encoding='utf-8',
+                    )
+                    with self.assertRaisesRegex(ValueError, 'text_whitespace'):
+                        check(path)
+
     def test_rejects_invalid_ink_minimum(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'blank.pdf'

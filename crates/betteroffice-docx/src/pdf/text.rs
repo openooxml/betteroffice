@@ -24,6 +24,16 @@ struct Segment {
     glyphs: Vec<PlacementGlyph>,
 }
 
+struct EmitText<'a> {
+    segments: Vec<Segment>,
+    text: &'a str,
+    baseline: f32,
+    level: u8,
+    is_leader: bool,
+    reading_index: usize,
+    opacity: f32,
+}
+
 struct Placement<'a> {
     segments: Vec<Segment>,
     glyphs_left: &'a mut u64,
@@ -135,20 +145,21 @@ impl Painter<'_, '_> {
         };
         let painted = segments.iter().any(|segment| !segment.glyphs.is_empty());
         let frame = transformed_bounds(frame, transform_value)?.intersect(visible);
-        self.emit_text(
+        self.emit_text(EmitText {
             segments,
-            &run.text,
+            text: &run.text,
             baseline,
             level,
-            leader.is_some(),
+            is_leader: leader.is_some(),
             reading_index,
             opacity,
-        )?;
+        })?;
         self.record_agreement(
             reading_index,
             leader.is_none().then_some(run.text.as_str()),
             frame,
-            painted,
+            baseline,
+            painted && dark_ink(&run.color, opacity),
         );
         Ok(Some(frame))
     }
@@ -199,16 +210,22 @@ impl Painter<'_, '_> {
             .unwrap_or(u8::from(run.rtl == Some(true)));
         let painted = segments.iter().any(|segment| !segment.glyphs.is_empty());
         let frame = transformed_bounds(frame, transform_value)?.intersect(visible);
-        self.emit_text(
+        self.emit_text(EmitText {
             segments,
-            &run.text,
+            text: &run.text,
             baseline,
             level,
-            false,
+            is_leader: false,
             reading_index,
             opacity,
-        )?;
-        self.record_agreement(reading_index, Some(run.text.as_str()), frame, painted);
+        })?;
+        self.record_agreement(
+            reading_index,
+            Some(run.text.as_str()),
+            frame,
+            baseline,
+            painted && dark_ink(&run.color, opacity),
+        );
         Ok(Some(frame))
     }
 
@@ -261,25 +278,22 @@ impl Painter<'_, '_> {
         Ok(id_in_pdf)
     }
 
-    fn emit_text(
-        &mut self,
-        segments: Vec<Segment>,
-        text: &str,
-        baseline: f32,
-        level: u8,
-        is_leader: bool,
-        reading_index: usize,
-        opacity: f32,
-    ) -> Result<()> {
+    fn emit_text(&mut self, emit: EmitText<'_>) -> Result<()> {
+        let EmitText {
+            segments,
+            text,
+            baseline,
+            level,
+            is_leader,
+            reading_index,
+            opacity,
+        } = emit;
         for segment in segments {
             let Some(first) = segment.glyphs.first() else {
                 continue;
             };
             let origin = point(first.x, baseline);
-            let range = match source_span(&segment, text) {
-                Ok(range) => range,
-                Err(()) => None,
-            };
+            let range = source_span(&segment, text).unwrap_or_default();
             let scale = self
                 .fonts
                 .advance_scale(segment.font)
@@ -410,6 +424,11 @@ impl Painter<'_, '_> {
         }
         Ok(())
     }
+}
+
+fn dark_ink(color: &str, opacity: f32) -> bool {
+    opacity == 1.0
+        && matches!(rgba(color, 1.0), Ok(value) if value.r < 100 && value.g < 100 && value.b < 100)
 }
 
 fn source_span(segment: &Segment, text: &str) -> std::result::Result<Option<Range<usize>>, ()> {

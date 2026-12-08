@@ -98,6 +98,8 @@ fn main() -> ExitCode {
         let fixture = json!({
             "pages": vec![Vec::<i64>::new(); pages],
             "text": agreement.iter().map(|(text, _)| text.clone()).collect::<Vec<_>>(),
+            "text_whitespace": "words",
+            "max_added_spaces": 1000000,
             "ink": agreement.iter().map(|(_, ink)| ink.clone()).collect::<Vec<_>>(),
         });
         if let Err(error) = fs::write(output.join(format!("{name}.pdf")), &pdf)
