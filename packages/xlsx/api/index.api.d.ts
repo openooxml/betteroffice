@@ -538,9 +538,10 @@ export interface NumberFormatLayout {
     general?: number;
     overflow?: boolean;
     /**
-     * Excel's fit test on screen: the text fits when its ASCII digits, each `digit`
-     * px, and its other characters as measured take at most `width` px. Absent,
-     * the measured text must fit `width` above.
+     * Excel's fit test on screen, for a regular cell in the normal font: the text fits when
+     * a General value's characters, each `digit` px, or another format's ASCII digits
+     * at `digit` px and its other characters as measured, take at most `width` px.
+     * Absent, the measured text must fit `width` above.
      */
     fit?: {
         digit: number;
