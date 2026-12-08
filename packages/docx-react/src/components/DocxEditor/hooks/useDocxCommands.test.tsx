@@ -2,6 +2,8 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createRef } from 'react';
+import * as frameRender from '@betteroffice/docx/layout/render';
 import type { DisplayList } from '@betteroffice/docx/layout/render';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import {
@@ -12,6 +14,9 @@ import {
 } from '@betteroffice/docx/yrs';
 import { DocxCommandAdmissionError, docxCommandController } from '../../../commands/createDocxCommandStore';
 import type { DocxCommandResult } from '../../../commands/types';
+import { DocxEditor, type DocxEditorProps, type DocxEditorRef, type DocxErrorInfo } from '../../DocxEditor';
+import { pagedDocx } from '../__fixtures__/pagedDocx';
+import { resetEngineChoiceForTests } from '../internals/engineChoice';
 import type { PagedEditorRef } from '../PagedEditor';
 import { createYrsPositionProjection } from '../internals/yrsPositionProjection';
 import type { YrsInputRef } from '../YrsInput';
@@ -29,7 +34,7 @@ import { usePagedEditorCommandBridge, type PagedEditorCommandBridge } from './us
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
-const { act, cleanup, renderHook } = await import('@testing-library/react');
+const { act, cleanup, render, renderHook, waitFor } = await import('@testing-library/react');
 
 const quiet = console.error;
 const sessions: YrsSession[] = [];
@@ -46,6 +51,7 @@ beforeAll(async () => {
 afterEach(() => {
   cleanup();
   mock.restore();
+  resetEngineChoiceForTests();
   console.error = quiet;
   for (const session of sessions.splice(0)) session.destroy();
 });
@@ -743,6 +749,48 @@ describe('editor command binding', () => {
     expect(code(gone)).toBe('revision-not-found');
   });
 });
+
+async function mountInThreadPrint(props: Pick<DocxEditorProps, 'onError' | 'onPrint'>) {
+  const ref = createRef<DocxEditorRef>();
+  render(<DocxEditor {...props} ref={ref} experimentalWorkerOpen={false} documentBuffer={await pagedDocx(1)} />);
+  await waitFor(() => expect(ref.current?.commands.getState('print').enabled).toBe(true), { timeout: 10_000 });
+  return ref;
+}
+
+test('in-thread openPrintPreview prints the popup automatically', async () => {
+  const onPrint = mock(() => {});
+  const popup = { document: document.implementation.createHTMLDocument(), opener: null, closed: false,
+    focus() {}, print: mock(() => {}), close: mock(() => {}) };
+  const open = spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+  const hostPrint = spyOn(window, 'print').mockImplementation(() => {});
+  const canvas = document.createElement('canvas');
+  spyOn(canvas, 'toDataURL').mockReturnValue('data:image/png;base64,cGFnZQ==');
+  spyOn(frameRender, 'rasterizeDisplayListPages').mockResolvedValue([canvas]);
+  spyOn(HTMLImageElement.prototype, 'decode').mockResolvedValue(undefined);
+  const ref = await mountInThreadPrint({ onPrint });
+  await act(async () => { ref.current!.openPrintPreview(); });
+  expect(open).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(popup.print).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+  expect(popup.document.querySelector('button')).toBeNull();
+  expect(onPrint).toHaveBeenCalledTimes(1);
+  expect(hostPrint).not.toHaveBeenCalled();
+}, 20_000);
+
+for (const method of ['print', 'openPrintPreview'] as const) {
+  test(`in-thread ${method} reports a blocked print window as recoverable`, async () => {
+    const onError = mock((_error: Error, _info?: DocxErrorInfo) => {});
+    const onPrint = mock(() => {});
+    const ref = await mountInThreadPrint({ onError, onPrint });
+    const open = spyOn(window, 'open').mockReturnValue(null);
+    const hostPrint = spyOn(window, 'print').mockImplementation(() => {});
+    await act(async () => { ref.current![method](); });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls).toEqual([[new Error('Print window was blocked'), { recoverable: true }]]);
+    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+    expect(hostPrint).not.toHaveBeenCalled();
+    expect(onPrint).not.toHaveBeenCalled();
+  }, 20_000);
+}
 
 describe('editor command bridge', () => {
   test('viewer admission drains viewer input without replica waits or pending-replica state', async () => {
