@@ -2,9 +2,9 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import manifest from '../package.json';
-import { binaryOutput, formats, help, parseCommand } from './args';
-import { captureDiagnostics, paint, writeLine } from './diagnostics';
-import { failure } from './errors';
+import { binaryOutput, fileFormat, formats, help, helpJson, parseCommand, parseOptions, validateDocumentOptions } from './args';
+import { captureDiagnostics, paint, writeLine, writeStderr, writeStdout } from './diagnostics';
+import { CliError, failure, usage } from './errors';
 import { nameOf, prepareOutput, readBatch, readInput, writeOutput } from './io';
 import { oneLine, table, type Presentation } from './presentation';
 import { readDocument } from './read';
@@ -14,40 +14,54 @@ const loadAgents = () => import('@betteroffice/agents');
 type LoadAgents = typeof loadAgents;
 
 export async function run(args: string[], load: LoadAgents = loadAgents): Promise<number> {
-  const modeArgs = args.slice(0, args.includes('--') ? args.indexOf('--') : args.length);
-  const json = modeArgs.includes('--json');
-  const quiet = modeArgs.includes('--quiet');
-  const noColor = modeArgs.includes('--no-color');
-  const stdout = process.stdout;
+  let json = false;
+  let noColor = false;
   const stderr = process.stderr;
-  const print = (line: string) => writeLine(value => stdout.write(value), line);
-  const report = (line: string) => writeLine(value => stderr.write(value), line);
+  const print = (line: string) => writeLine(writeStdout, line);
+  const report = (line: string) => writeLine(writeStderr, line);
   const present = (result: Presentation) => print(json ? JSON.stringify(result.json) : result.human);
   try {
+    const { parsed, error, mode } = parseOptions(args);
+    json = mode.json;
+    noColor = mode.noColor;
+    const { quiet } = mode;
+    if (!parsed) usage(error);
+    const command = parseCommand(parsed);
+    if (command.action === 'help') {
+      const name = 'command' in command ? command.command : undefined;
+      present({ human: help(name), json: helpJson(name) });
+      return 0;
+    }
+    if (command.action === 'version') {
+      present({ human: manifest.version, json: { version: manifest.version } });
+      return 0;
+    }
     const { result, diagnostics } = await captureDiagnostics(async () => {
-      const command = parseCommand(args);
-      if (command.action === 'help') return { kind: 'plain', human: help('command' in command ? command.command : undefined) } as const;
-      if (command.action === 'version') return { kind: 'plain', human: manifest.version } as const;
-      const agents = await load();
       if (command.action === 'engines') {
+        const agents = await load();
         const items = [];
         for (const format of formats) items.push(await agents.engineInfo(format, command.engine));
         return { kind: 'read', json: { items }, human: table([['format', 'engine', 'version'], ...items.map(item => [item.format, item.engine, item.version])]) } as const;
       }
 
       const [file] = command.operands;
-      const input = await readInput(file);
-      const detected = agents.detectFormat(input.bytes) ?? undefined;
-      const format = command.format ?? detected;
       const options = command.values;
-      const output = format && binaryOutput(command.command)
+      const specified = command.format ?? fileFormat(file);
+      if (specified) validateDocumentOptions(command, specified);
+      const input = await readInput(file, { inPlace: options['in-place'] });
+      if (!specified && file !== '-') throw new CliError('UNSUPPORTED_FORMAT', 'Use a .docx, .xlsx, or .pptx file or specify --format.');
+      const agents = await load();
+      const format = specified ?? agents.detectFormat(input.bytes);
+      if (!format) throw new CliError('UNSUPPORTED_FORMAT', 'Expected a DOCX, XLSX, or PPTX package.');
+      if (!specified) validateDocumentOptions(command, format);
+      const output = binaryOutput(command.command)
         ? await prepareOutput(options['in-place'] ? file : options.output!, input.source,
-          { format, force: options.force, inPlace: options['in-place'], render: command.command === 'render' })
+          { format, inputPath: file, force: options.force, inPlace: options['in-place'], render: command.command === 'render' })
         : undefined;
       const batch = command.command === 'edit' ? await readBatch(options.edits!) : undefined;
       const name = nameOf(file);
       const engine = command.engine;
-      const document = command.command === 'render' && format === 'docx' && detected === format
+      const document = command.command === 'render' && format === 'docx'
         ? await agents.openDocx(input.bytes, { name, engine, renderer: (await import('@betteroffice/agents/render')).renderDocxPage })
         : await agents.openDocument(input.bytes, { name, engine, format });
       try {
@@ -61,7 +75,7 @@ export async function run(args: string[], load: LoadAgents = loadAgents): Promis
 
     if (result.kind === 'write') {
       if (result.output.path === '-') {
-        await new Promise<void>((resolve, reject) => stdout.write(result.bytes, error => error ? reject(error) : resolve()));
+        await new Promise<void>((resolve, reject) => writeStdout(result.bytes, error => error ? reject(error) : resolve()));
       } else {
         await writeOutput(result.output, result.bytes);
       }
@@ -72,13 +86,14 @@ export async function run(args: string[], load: LoadAgents = loadAgents): Promis
       }
     } else {
       if (!quiet) report(diagnostics);
-      if (result.kind === 'plain') print(result.human);
-      else present(result);
+      if (!quiet && !json && 'warning' in result && result.warning) report(result.warning);
+      present(result);
     }
     return 0;
   } catch (error) {
     const { code, message, details, exitCode } = failure(error);
-    if (json) report(JSON.stringify({ code, message, details }));
+    if (code === 'OUTPUT_SYMLINK') report(oneLine(message));
+    else if (json) report(JSON.stringify({ code, message, details }));
     else report(`${oneLine(message).replace(/ +/g, ' ').trim()} (${paint(code, 31, stderr, noColor)})`);
     return exitCode;
   }

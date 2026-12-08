@@ -33,7 +33,7 @@ function* slides(deck: Deck) {
 
 export function slideAt(deck: Deck, number: number) {
   const slide = number <= deck.overview().slides ? deck.outline({ offset: number - 1, limit: 1 }).slides[0] : undefined;
-  if (!slide) throw new CliError('UNKNOWN_SLIDE', `Slide ${number} does not exist.`);
+  if (!slide) usage(`Slide ${number} does not exist.`, 'UNKNOWN_SLIDE');
   return slide;
 }
 
@@ -78,7 +78,7 @@ function outline(document: OfficeDocument): Presentation {
 
 type TextWindow = { text: string; nextStart: number | null };
 
-function joinText(read: (start: number) => TextWindow) {
+export function joinText(read: (start: number) => TextWindow) {
   let start: number | null = 0;
   const chunks: string[] = [];
   while (start !== null) {
@@ -157,14 +157,24 @@ function read(document: OfficeDocument, ref: string): Presentation {
   return { json: { format: document.format, ref, text }, human: text };
 }
 
-async function text(document: OfficeDocument, args: DocumentArgs, accepted: boolean): Promise<Presentation> {
-  const exported = document.format === 'docx' && accepted
-    ? await document.exportMarkdown({ revisionView: 'accepted' })
+async function text(document: OfficeDocument, args: DocumentArgs): Promise<Presentation> {
+  const exported = document.format === 'docx'
+    ? await document.exportMarkdown({ revisionView: args.values.accepted ? 'accepted' : 'markup' })
     : await document.exportMarkdown();
   if (!exported.ok) throw new CliError(exported.failure.code, exported.failure.message, 1, exported.failure);
   const { markdown } = exported.content;
   const content = args.textFormat === 'txt' ? markdownToText(markdown) : markdown;
-  return { json: { format: args.textFormat, text: content }, human: content };
+  const json = { format: args.textFormat, text: content };
+  if (document.format !== 'xlsx') return { json, human: content };
+  const { truncated, diagnostics } = exported.content;
+  const reason = diagnostics.find(item => item.code === 'truncated')?.message
+    ?? diagnostics.find(item => /only part of this sheet|cell limit was reached/.test(item.message))?.message
+    ?? 'Workbook exceeds the Markdown export limits.';
+  return {
+    json: { ...json, truncated, diagnostics },
+    human: content,
+    warning: truncated ? `output truncated: ${oneLine(reason)}` : undefined,
+  };
 }
 
 type SearchHit = { ref: string; text: string; line: string; start?: number };
@@ -235,7 +245,7 @@ function grep(document: OfficeDocument, query: string, max: number, values: Valu
 }
 
 function review(document: OfficeDocument): Presentation {
-  if (document.format === 'xlsx') throw new CliError('UNSUPPORTED', 'Review is available for DOCX and PPTX files.');
+  if (document.format === 'xlsx') usage('Review is available for DOCX and PPTX files.', 'UNSUPPORTED');
   const revisions = document.format === 'docx' ? document.session.listRevisions().map(revision => ({
     id: revision.revisionId, kind: revision.kind, author: revision.author, date: revision.date, text: revision.preview,
   })) : [];
@@ -269,14 +279,11 @@ export async function readDocument(document: OfficeDocument, args: DocumentArgs,
   const [, operand] = args.operands;
   switch (args.command) {
     case 'outline': return outline(document);
-    case 'text': {
-      if (values.accepted && document.format !== 'docx') usage('--accepted requires a DOCX file.');
-      return text(document, args, !!values.accepted);
-    }
+    case 'text': return text(document, args);
     case 'grep': return grep(document, operand, args.max ?? Infinity, values);
     case 'read': return read(document, operand);
     case 'cells': {
-      if (document.format !== 'xlsx') throw new CliError('UNSUPPORTED', 'cells requires an XLSX file.');
+      if (document.format !== 'xlsx') usage('cells requires an XLSX file.', 'UNSUPPORTED');
       return cells(document, operand, !!values.csv);
     }
     case 'review': return review(document);

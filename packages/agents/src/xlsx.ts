@@ -25,7 +25,11 @@ type FormulaMoves = Parameters<typeof translateFormulasOn>[1];
 
 function translateAttachedFormulas(handle: WorkbookHandle, items: FormulaMoves) {
   if (!items.length) return [];
-  for (const translate of new Set([engines.getIfLoaded('xlsx')?.module.translateFormulasOn, translateFormulasOn])) {
+  for (const translate of new Set([
+    engines.getIfLoaded('xlsx')?.module.translateFormulasOn,
+    engines.getIfLoaded('xlsx', 'native')?.module.translateFormulasOn,
+    translateFormulasOn,
+  ])) {
     if (!translate) continue;
     try { return translate(handle, items); }
     catch (error) {

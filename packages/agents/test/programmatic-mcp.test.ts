@@ -47,7 +47,7 @@ test('direct handles and MCP share format checks, date handling and worksheet ta
     const direct = await doc.proposeAsync({ author, edits: [{ match: doc.grep({ query }).matches[0].match, newText }] });
     const date = '2026-04-12';
     const accepted = await call('office_accept', { document: report, proposal: proposal.id, tracked: true, date });
-    expect(await doc.accept(direct.id, { tracked: true, date })).toEqual(accepted);
+    expect(accepted).toEqual(await doc.accept(direct.id, { tracked: true, date }));
 
     const sheet = 'Sales';
     const edits = [{ range: 'B2', values: [[42]] }];

@@ -1,6 +1,7 @@
 export interface Presentation {
   json: unknown;
   human: string;
+  warning?: string;
 }
 
 export function table(rows: readonly (readonly string[])[]) {

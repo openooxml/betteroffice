@@ -1,9 +1,10 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import JSZip from 'jszip';
 import { cliEnv } from '../../agents/test/cli-env';
 import { commentFixture, fixture } from '../../agents/test/fixture';
 import { implicitFontWorkbook, pptxFixture } from '../../agents/test/format-fixtures';
@@ -17,7 +18,7 @@ const expectedEngine = native ? 'native' : 'wasm';
 const pngSignature = '89504e470d0a1a0a';
 const timeout = 60_000;
 
-type Settings = { stdin?: Uint8Array; noAgents?: boolean; env?: Record<string, string>; evaluate?: string };
+type Settings = { stdin?: Uint8Array; noAgents?: boolean; env?: Record<string, string>; evaluate?: string; auto?: boolean };
 
 function invoke(args: string[], settings: Settings = {}) {
   const result = Bun.spawnSync(
@@ -34,11 +35,14 @@ function invoke(args: string[], settings: Settings = {}) {
       stderr: 'pipe',
     },
   );
-  return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString(), bytes: result.stdout };
+  const stderr = result.stderr.toString();
+  const network = /\nBETTEROFFICE_CLI_TEST_NETWORK_ATTEMPTS=(\d+)\n$/.exec(stderr);
+  expect(network?.[1], stderr).toBe('0');
+  return { code: result.exitCode, stdout: result.stdout.toString(), stderr: stderr.slice(0, network!.index), bytes: result.stdout };
 }
 
 function run(args: string[], settings?: Settings) {
-  return invoke([...args, '--engine', expectedEngine], settings);
+  return invoke(settings?.auto ? args : [...args, '--engine', expectedEngine], settings);
 }
 
 function ok(result: ReturnType<typeof run>) {
@@ -69,7 +73,7 @@ async function withFile(format: string, bytes: Uint8Array, check: (file: string,
 function edited(args: string[], settings?: Settings) {
   const { stdout, stderr } = ok(run(args, settings));
   expect(stdout).toBe('');
-  expect(stderr.trim().split('\n')).toHaveLength(1);
+  expect(stderr.split('\n').filter(line => /^(?:Accepted|Applied|Rejected|Replaced|Set) /.test(line))).toHaveLength(1);
 }
 
 test('entry import, help and version leave the engine loader untouched', () => {
@@ -78,12 +82,26 @@ test('entry import, help and version leave the engine loader untouched', () => {
   const imported = ok(invoke([], { ...opts, evaluate: `await import(${entryUrl});` }));
   expect(imported.stdout).toBe('');
   expect(ok(invoke(['--version'], opts)).stdout.trim()).toBe(manifest.version);
+  expect(JSON.parse(ok(invoke(['--version', '--json'], opts)).stdout)).toEqual({ version: manifest.version });
   expect(ok(invoke(['-V'], opts)).stdout.trim()).toBe(manifest.version);
   expect(ok(invoke(['--help'], opts)).stdout).toContain('betteroffice <command> [options]');
   for (const command of ['outline', 'text', 'grep', 'read', 'cells', 'review', 'verify', 'replace', 'set', 'edit', 'accept', 'reject', 'render', 'engines', 'help']) {
     expect(ok(invoke([command, '-h'], opts)).stdout).toContain(`Example: betteroffice ${command}`);
   }
   expect(ok(invoke(['help', 'grep'], opts)).stdout).toContain('--max N');
+  expect(JSON.parse(ok(invoke(['help', 'grep', '--json'], opts)).stdout)).toEqual({
+    command: 'grep',
+    usage: 'betteroffice grep <file> <pattern> [options]',
+    options: expect.arrayContaining(['--max']),
+    examples: ['betteroffice grep budget.xlsx "Total" -i'],
+  });
+  expect(JSON.parse(ok(invoke(['help', '--json'], opts)).stdout)).toMatchObject({ command: null });
+  const missing = invoke(['replace', 'a.docx', 'old', 'new', '--author', '--json'], opts);
+  expect(missing.code).toBe(2);
+  expect(missing.stderr).not.toMatch(/^\{/);
+  const invalid = invoke(['outline', 'a.docx', '--json', '--unrecognized'], opts);
+  expect(invalid.code).toBe(2);
+  expect(JSON.parse(invalid.stderr)).toMatchObject({ code: 'USAGE' });
 }, timeout);
 
 const cases = [
@@ -98,12 +116,12 @@ for (const sample of cases) {
       const outline = readJson<{ format: string; items: Array<{ ref?: string; id?: string }> }>(['outline', file]);
       expect(outline.format).toBe(sample.format);
       expect(outline.items.length).toBeGreaterThan(0);
-      expect(ok(run(['outline', file])).stdout.trim()).not.toBe('');
+      expect(ok(run(['outline', file], { auto: true })).stdout.trim()).not.toBe('');
 
       const markdown = readJson<{ text: string; format: string }>(['text', file]);
       expect(markdown.format).toBe('md');
       expect(markdown.text).toContain(sample.text);
-      expect(ok(run(['text', file])).stdout).toContain(sample.text);
+      expect(ok(run(['text', file], { auto: true })).stdout).toContain(sample.text);
       expect(readJson<{ text: string }>(['text', file, '--format', 'txt']).text).toContain(sample.text);
 
       const search = readJson<{ matches: Array<{ ref: string; text: string }> }>(['grep', file, sample.pattern.toUpperCase(), '-i', '-F', '--max', '1']);
@@ -131,7 +149,7 @@ for (const sample of cases) {
       const edits = join(directory, 'edits.json');
       await writeFile(edits, JSON.stringify(batch));
       const editedFile = join(directory, `edited.${sample.format}`);
-      edited(['edit', file, '--edits', edits, '-o', editedFile]);
+      edited(['edit', file, '--edits', edits, '-o', editedFile], { auto: true });
       expect(readJson<{ ok: boolean }>(['verify', editedFile]).ok).toBe(true);
       if (sample.format === 'pptx') expect(ok(run(['review', editedFile])).stdout).toContain('Batch content');
       else expect(ok(run(['text', editedFile])).stdout).toContain('Batch content');
@@ -150,7 +168,13 @@ test('DOCX revisions and comments expose IDs and survive one-at-a-time and all d
     edited(['replace', file, 'draft', 'final', '--all', '--track', '--author', 'Legal', '-o', tracked]);
     const changes = readJson<{ items: Array<{ id: string; kind: string; author: string }> }>(['review', tracked]).items;
     expect(changes.some(item => item.kind === 'insertion' && item.author === 'Legal')).toBe(true);
-    expect(ok(run(['text', tracked, '--accepted'])).stdout).toContain('final');
+    const markup = ok(run(['text', tracked])).stdout;
+    const acceptedText = ok(run(['text', tracked, '--accepted'])).stdout;
+    expect(markup).toMatch(/<del\b/);
+    expect(markup).toMatch(/<ins\b/);
+    expect(acceptedText).toContain('final');
+    expect(acceptedText).not.toMatch(/<\/?(?:del|ins)\b/);
+    expect(markup).not.toBe(acceptedText);
     const one = join(directory, 'one.docx');
     edited(['accept', tracked, '--id', changes[0].id, '-o', one]);
     expect(readJson<{ items: Array<{ id: string }> }>(['review', one]).items.some(item => item.id === changes[0].id)).toBe(false);
@@ -168,6 +192,35 @@ test('DOCX revisions and comments expose IDs and survive one-at-a-time and all d
       .toContainEqual(expect.objectContaining({ kind: 'comment', text: 'Keep this note.' }));
     expect(run(['render', file, '-o', join(directory, 'scaled.png'), '--scale', '2']).code).toBe(2);
     expect(readJson<{ matches: unknown[] }>(['grep', file, 'draf[t]']).matches).toHaveLength(2);
+  });
+}, timeout);
+
+test('XLSX replacement preserves a full long cell and the single-match default', async () => {
+  const tail = 'x'.repeat(16000) + '😀 tail';
+  const original = 'cat cat ' + tail;
+  const zip = await JSZip.loadAsync(await implicitFontWorkbook());
+  const sheet = 'xl/worksheets/sheet1.xml';
+  zip.file(sheet, (await zip.file(sheet)!.async('string')).replace('>Item<', `>${original}<`));
+  await withFile('xlsx', await zip.generateAsync({ type: 'uint8array' }), async (file, directory) => {
+    for (const all of [false, true]) {
+      const target = join(directory, `long-${all}.xlsx`);
+      edited(['replace', file, 'cat', 'dog', '-o', target, ...(all ? ['--all'] : [])]);
+      const result = readJson<{ cells: Array<{ value: { value: string } }> }>(['cells', target, 'Sales!A1']);
+      expect(result.cells[0].value.value).toBe(`dog ${all ? 'dog' : 'cat'} ${tail}`);
+    }
+  });
+}, timeout);
+
+test('XLSX text reports the engine truncation and quiet suppresses its warning', async () => {
+  const zip = await JSZip.loadAsync(await implicitFontWorkbook());
+  const sheet = 'xl/worksheets/sheet1.xml';
+  zip.file(sheet, (await zip.file(sheet)!.async('string')).replace('</sheetData>', '<row r="201"><c r="A201" t="inlineStr"><is><t>Last row</t></is></c></row></sheetData>'));
+  await withFile('xlsx', await zip.generateAsync({ type: 'uint8array' }), async file => {
+    const plain = ok(run(['text', file]));
+    expect(plain.stdout).not.toContain('Last row');
+    expect(plain.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^output truncated: .+/)]);
+    expect(readJson<object>(['text', file])).toMatchObject({ truncated: true, diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'markdown-lossy' })]) });
+    expect(ok(run(['text', file, '--quiet'])).stderr).toBe('');
   });
 }, timeout);
 
@@ -210,6 +263,27 @@ test('file output is explicit, guarded, and clean after refusals and failed edit
     edited(['replace', target, 'final', 'done', '-o', target]);
     expect(ok(run(['grep', target, 'done'])).stdout).toContain('done');
 
+    const link = join(directory, 'linked.docx');
+    await symlink(file, link);
+    const dangling = join(directory, 'dangling.docx');
+    await symlink(join(directory, 'absent.docx'), dangling);
+    for (const args of [
+      ['replace', file, 'draft', 'final', '-o', link, '--force', '--json'],
+      ['replace', link, 'draft', 'final', '--in-place'],
+      ['replace', file, 'draft', 'final', '-o', dangling],
+      ['replace', dangling, 'draft', 'final', '--in-place'],
+    ]) {
+      const refused = run(args);
+      expect(refused.code).toBe(2);
+      expect(refused.stderr).toMatch(/^[^{].*symbolic link/i);
+    }
+    expect(await readlink(link)).toBe(file);
+    const alias = join(directory, 'alias');
+    await symlink(directory, alias, 'dir');
+    const aliased = run(['replace', file, 'draft', 'final', '-o', join(alias, 'literal [report]~.docx'), '--force', '--json']);
+    expect(aliased.code).toBe(2);
+    expect(JSON.parse(aliased.stderr).code).toBe('OUTPUT_ALIAS');
+
     const path = join(directory, 'loop.docx');
     await symlink(path, path);
     for (const badPath of [directory, path, join(directory, 'missing.docx')]) {
@@ -238,7 +312,102 @@ test('file output is explicit, guarded, and clean after refusals and failed edit
     const obstructedNames = await readdir(directory);
     await expect(writeOutput(prepared, await readFile(file))).rejects.toThrow();
     expect(await readdir(directory)).toEqual(obstructedNames);
+
+    const collisionPath = join(directory, 'race.docx');
+    const contenders = await Promise.all([
+      prepareOutput(collisionPath, file, { render: false, format: 'docx' }),
+      prepareOutput(collisionPath, file, { render: false, format: 'docx' }),
+    ]);
+    const racing = await Promise.allSettled(contenders.map((output, index) => writeOutput(output, Buffer.from(String(index)))));
+    const winner = racing.findIndex(result => result.status === 'fulfilled');
+    expect(winner).toBeGreaterThanOrEqual(0);
+    expect(racing[1 - winner]).toMatchObject({ status: 'rejected', reason: { code: 'OUTPUT_EXISTS', exitCode: 1 } });
+    expect(await readFile(collisionPath, 'utf8')).toBe(String(winner));
+    expect((await readdir(directory)).some(name => name.endsWith('.tmp'))).toBe(false);
   });
+}, timeout);
+
+test.skipIf(process.platform !== 'linux')('a renamed output directory leaves no staged file', async () => {
+  await withFile('docx', await fixture(), async (file, directory) => {
+    const parent = join(directory, 'destination');
+    const moved = join(directory, 'moved');
+    await mkdir(parent);
+    const evaluate = `
+      const { open, rename } = await import('node:fs/promises');
+      const { prepareOutput, writeOutput } = await import(${JSON.stringify(new URL('../src/io.ts', import.meta.url).href)});
+      const parent = ${JSON.stringify(parent)};
+      const output = await prepareOutput(parent + '/out.docx', ${JSON.stringify(file)}, { render: false, format: 'docx' });
+      const probe = await open(parent);
+      const prototype = Object.getPrototypeOf(probe);
+      const sync = prototype.sync;
+      await probe.close();
+      prototype.sync = async function () {
+        await rename(parent, ${JSON.stringify(moved)});
+        return sync.call(this);
+      };
+      try { await writeOutput(output, Buffer.from('new content')); }
+      catch { process.exitCode = 1; }
+    `;
+    const output = invoke([], { evaluate });
+    expect(output.code).toBe(1);
+    expect(await readdir(moved)).toEqual([]);
+  });
+}, timeout);
+
+test('file extensions choose the engine, while an explicit format overrides the path', async () => {
+  await withFile('DOCX', await fixture(), async (file, directory) => {
+    const alias = join(directory, 'bytes.bin');
+    await symlink(file, alias);
+    expect(readJson<{ format: string }>(['outline', file]).format).toBe('docx');
+    expect(readJson<{ format: string }>(['outline', alias, '--format', 'docx']).format).toBe('docx');
+    expect(JSON.parse(run(['outline', alias, '--json']).stderr).code).toBe('UNSUPPORTED_FORMAT');
+  });
+}, timeout);
+
+test('explicit native and WASM requests succeed only when the chosen engine is available', async () => {
+  const probe = ok(invoke([], { evaluate: `
+    const { engineInfo } = await import('@betteroffice/agents');
+    const available = {};
+    for (const engine of ['native', 'wasm']) {
+      try { available[engine] = (await engineInfo('docx', engine)).engine; }
+      catch (error) {
+        if (error.code !== 'ENGINE_UNAVAILABLE') throw error;
+        available[engine] = null;
+      }
+    }
+    console.log(JSON.stringify(available));
+  ` }));
+  const available = JSON.parse(probe.stdout);
+  await withFile('docx', await fixture(), async file => {
+    for (const engine of ['native', 'wasm']) {
+      const requested = invoke(['outline', file, '--json', '--engine', engine]);
+      if (available[engine]) {
+        expect(available[engine]).toBe(engine);
+        expect(JSON.parse(ok(requested).stdout).format).toBe('docx');
+      } else {
+        expect(requested.code).toBe(1);
+        expect(requested.stdout).toBe('');
+        expect(JSON.parse(requested.stderr).code).toBe('ENGINE_UNAVAILABLE');
+      }
+    }
+  });
+}, timeout);
+
+test('format-specific option errors exit 2 before producing output', async () => {
+  for (const sample of cases) {
+    await withFile(sample.format, await sample.input(), async (file, directory) => {
+      const png = join(directory, 'preview.png');
+      for (const scale of ['0.1', '3.01']) {
+        expect(run(['render', file, '-o', png, '--scale', scale]).code).toBe(2);
+      }
+      if (sample.format === 'docx') {
+        expect(run(['render', file, '-o', png, '--scale', '1']).code).toBe(2);
+      } else {
+        expect(run(['text', file, '--accepted']).code).toBe(2);
+        expect(run(['replace', file, sample.pattern, sample.replacement, '--track', '-o', join(directory, `changed.${sample.format}`)]).code).toBe(2);
+      }
+    });
+  }
 }, timeout);
 
 test('stdin sniffing, binary stdout, structured stderr and TTY handling', async () => {
@@ -254,6 +423,9 @@ test('stdin sniffing, binary stdout, structured stderr and TTY handling', async 
   expect(ok(run(['engines'])).stdout).toMatch(/format +engine +version/);
 
   await withFile('docx', bytes, async file => {
+    const conflict = run(['render', file, '--json', '-o', '-']);
+    expect(conflict.code).toBe(2);
+    expect(conflict.stdout).toBe('');
     const png = ok(run(['render', file, '--page', '1', '-o', '-', '--quiet']));
     expect(png.bytes.subarray(0, 8).toString('hex')).toBe(pngSignature);
 
@@ -280,6 +452,11 @@ test('library console and stdout are diverted and typed failures keep their exac
       async engineInfo(format) {
         console.log('console diagnostic');
         process.stdout.write('stdout diagnostic\\n');
+        setTimeout(() => {
+          console.warn('late console diagnostic');
+          process.stdout.write('late stdout diagnostic\\n');
+          process.emitWarning('late process warning');
+        }, 20);
         ${fail ? "throw Object.assign(new Error('Engine refusal.'), { code: 'REFUSAL', details: { id: 7 } });" : "return { format, engine: 'wasm', version: 'test' };"}
       }
     }));
@@ -288,6 +465,9 @@ test('library console and stdout are diverted and typed failures keep their exac
   expect(JSON.parse(noisy.stdout).items).toHaveLength(3);
   expect(noisy.stderr).toContain('console diagnostic');
   expect(noisy.stderr).toContain('stdout diagnostic');
+  expect(noisy.stderr).toContain('late stdout diagnostic');
+  expect(noisy.stderr).toContain('late console diagnostic');
+  expect(noisy.stderr).toContain('late process warning');
   expect(ok(invoke([], { evaluate: expression(['engines', '--json', '--quiet'], false) })).stderr).toBe('');
   const failed = invoke([], { evaluate: expression(['engines', '--json'], true) });
   expect(failed.code).toBe(1);

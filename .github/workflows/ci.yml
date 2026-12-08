@@ -1097,7 +1097,9 @@ jobs:
         run: bun test --isolate --preload ./scripts/native-engine-preload.ts packages/docx/ packages/docx-i18n/ packages/docx-react/
 
       - name: Test the agents package on the native engine
-        run: bun test --isolate --preload ./scripts/native-engine-preload.ts packages/agents/
+        run: |
+          bun test --isolate --preload ./scripts/native-engine-preload.ts packages/agents/
+          bun test --isolate packages/agents/test/programmatic-open.test.ts
 
       - name: Test the command-line package on the native engine
         run: bun test --isolate --preload ./scripts/native-engine-preload.ts packages/cli/

@@ -8,7 +8,7 @@ export function bindEngine<F extends OfficeFormat>(handle: object, engine: Engin
   bound.set(handle, engine);
 }
 
-export function boundEngine<F extends OfficeFormat>(handle: object, format: F): Engine<EngineModules[F]> | undefined {
+export function boundEngine<F extends OfficeFormat>(handle: object, _format: F): Engine<EngineModules[F]> | undefined {
   return bound.get(handle) as Engine<EngineModules[F]> | undefined;
 }
 

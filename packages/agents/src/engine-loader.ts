@@ -55,20 +55,27 @@ export function createEngineLoader(native: Importers | undefined, wasm: Importer
     return tasks[format] ??= resolve(format, choice).then(engine => {
       (loaded[choice] as Record<F, Engine<EngineModules[F]>>)[format] = engine;
       return engine;
+    }, error => {
+      delete tasks[format];
+      throw error;
     });
+  }
+
+  function getIfLoaded<F extends OfficeFormat>(format: F, choice?: EngineChoice): Engine<EngineModules[F]> | undefined {
+    return choice === undefined
+      ? loaded.auto[format] ?? loaded.native[format] ?? loaded.wasm[format]
+      : loaded[choice][format];
   }
 
   return {
     load<F extends OfficeFormat>(format: F, choice: EngineChoice = 'auto'): Promise<Engine<EngineModules[F]>> {
       return choice === 'auto' ? loadModule(format, choice) : initializeEngine(format, choice, () => loadModule(format, choice));
     },
-    get<F extends OfficeFormat>(format: F, choice: EngineChoice = 'auto'): Engine<EngineModules[F]> {
-      const ready = loaded[choice][format] as Engine<EngineModules[F]> | undefined;
+    get<F extends OfficeFormat>(format: F, choice?: EngineChoice): Engine<EngineModules[F]> {
+      const ready = getIfLoaded(format, choice);
       if (ready) return ready;
       throw new Error(`The ${format} engine has not loaded. Await open${format[0].toUpperCase()}${format.slice(1)} first.`);
     },
-    getIfLoaded<F extends OfficeFormat>(format: F, choice: EngineChoice = 'auto'): Engine<EngineModules[F]> | undefined {
-      return loaded[choice][format];
-    },
+    getIfLoaded,
   };
 }

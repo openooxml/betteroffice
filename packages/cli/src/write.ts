@@ -2,12 +2,12 @@ import type { DocxAgentBatchInput, OfficeDocument, PptxAgentBatch, XlsxScalar } 
 import type { DocumentArgs, Values } from './args';
 import { CliError, usage } from './errors';
 import type { EditBatch } from './io';
-import { sheetRange, sheetReference, slideAt } from './read';
+import { joinText, sheetRange, sheetReference, slideAt } from './read';
 
 type Workbook = Extract<OfficeDocument, { format: 'xlsx' }>;
 
 function unsupported(message: string): never {
-  throw new CliError('UNSUPPORTED', message);
+  usage(message, 'UNSUPPORTED');
 }
 
 function noMatch(): never {
@@ -17,22 +17,25 @@ function noMatch(): never {
 function replaceCells(book: Workbook, query: string, replacement: string, all: boolean) {
   const found = book.findReplace({ query, caseSensitive: true, limit: 1 });
   if (!found.matches?.length) noMatch();
-  if (all) return book.findReplace({ query, caseSensitive: true, replacement, version: found.version }).replacedCells ?? 0;
+  const replace = { query, caseSensitive: true, replacement, version: found.version };
   const { sheet, a1 } = found.matches[0];
-  const { cells: [cell] } = book.readCells({ sheet, range: a1, limit: 1 });
-  if (!cell.formula && cell.value.kind === 'text') {
-    const { text } = book.read(cell.ref, { field: 'value', length: 16000 });
-    const first = text.indexOf(query);
-    if (first >= 0 && text.indexOf(query, first + query.length) >= 0) {
-      book.writeRanges({ version: found.version, edits: [{ sheet, range: a1, values: [[text.replace(query, () => replacement)]] }] });
-      return 1;
+  if (!all) {
+    const { cells: [cell] } = book.readCells({ sheet, range: a1, limit: 1 });
+    if (!cell.formula && cell.value.kind === 'text') {
+      const text = joinText(start => book.read(cell.ref, { field: 'value', start, length: 16000 }));
+      const first = text.indexOf(query);
+      if (first >= 0 && text.indexOf(query, first + query.length) >= 0) {
+        book.writeRanges({ version: found.version, edits: [{ sheet, range: a1, values: [[text.replace(query, () => replacement)]] }] });
+        return 1;
+      }
     }
   }
-  return book.findReplace({ query, caseSensitive: true, replacement, version: found.version, sheet, range: a1 }).replacedCells ?? 0;
+  const receipt = book.findReplace(all ? replace : { ...replace, sheet, range: a1 });
+  if (!('replacedCells' in receipt)) throw new Error('Expected an XLSX replacement receipt.');
+  return receipt.replacedCells ?? 0;
 }
 
 async function replace(document: OfficeDocument, query: string, replacement: string, values: Values) {
-  if (values.track && document.format !== 'docx') unsupported('--track requires a DOCX file.');
   if (document.format === 'xlsx') {
     const count = replaceCells(document, query, replacement, !!values.all);
     return `Replaced text in ${count} cell${count === 1 ? '' : 's'}.`;
@@ -96,17 +99,12 @@ async function render(document: OfficeDocument, args: DocumentArgs, values: Valu
   const { page, slide, scale } = args;
   const { sheet, range } = values;
   if (document.format === 'docx') {
-    if (slide !== undefined || sheet !== undefined || range !== undefined) usage('Use --page for DOCX rendering.');
-    if (scale !== undefined) usage('--scale is not supported for DOCX.');
     return document.render(page ?? 1);
   }
   if (document.format === 'pptx') {
-    if (page !== undefined || sheet !== undefined || range !== undefined) usage('Use --slide for PPTX rendering.');
     return document.preview(slideAt(document, slide ?? 1).id, { scale });
   }
 
-  if (page !== undefined || slide !== undefined) usage('Use --sheet and --range for XLSX rendering.');
-  if (sheet === '' || range === '') usage('Supply a sheet name and an A1 range.');
   const target = sheet ?? document.list({ limit: 1 }).items[0]?.name;
   if (!target) throw new CliError('UNKNOWN_SHEET', 'Choose a sheet to render.');
   return document.previewRange({ sheet: target, range: sheetRange(document, target, range), scale });

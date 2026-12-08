@@ -1,3 +1,4 @@
+import { extname } from 'node:path';
 import { parseArgs } from 'node:util';
 import type { OfficeFormat } from '@betteroffice/agents';
 import { usage } from './errors';
@@ -56,10 +57,20 @@ const options = {
 } as const;
 
 function parse(args: string[]) {
+  return parseArgs({ args, options, allowPositionals: true, tokens: true });
+}
+
+function modes(values: Record<string, unknown>) {
+  return { json: values.json === true, quiet: values.quiet === true, noColor: values['no-color'] === true };
+}
+
+export function parseOptions(args: string[]) {
   try {
-    return parseArgs({ args, options, allowPositionals: true, tokens: true });
+    const parsed = parse(args);
+    return { parsed, error: undefined, mode: modes(parsed.values) } as const;
   } catch (error) {
-    usage(error instanceof Error ? error.message : 'Check the command options.');
+    const { values } = parseArgs({ args, options, allowPositionals: true, strict: false });
+    return { parsed: undefined, error: error instanceof Error ? error.message : 'Check the command options.', mode: modes(values) } as const;
   }
 }
 
@@ -102,6 +113,22 @@ export function help(command?: Command) {
   ].join('\n\n');
 }
 
+export function helpJson(command?: Command) {
+  const entry = command === undefined ? undefined : commands[command];
+  const syntax = entry?.[1];
+  return {
+    command: command ?? null,
+    usage: `betteroffice ${command ?? '<command>'}${syntax ? ` ${syntax}` : ''} [options]`,
+    options: [...globals, ...(entry?.[5] ?? []), ...(command === 'engines' || command === 'help' ? [] : ['format'])].map(flag => `--${flag}`),
+    examples: [`betteroffice ${entry?.[3] ?? 'outline report.docx'}`],
+  };
+}
+
+export function fileFormat(file: string) {
+  const extension = extname(file).slice(1).toLowerCase();
+  return formats.find(format => format === extension);
+}
+
 function positiveInteger(value: string | undefined, flag: string) {
   if (value === undefined) return undefined;
   const number = Number(value);
@@ -109,11 +136,10 @@ function positiveInteger(value: string | undefined, flag: string) {
   return number;
 }
 
-export function parseCommand(args: string[]) {
-  const { values, positionals: [name, ...operands], tokens } = parse(args);
+export function parseCommand({ values, positionals: [name, ...operands], tokens }: ReturnType<typeof parse>) {
   if (values.version) return { action: 'version' } as const;
   if (!name) {
-    if (args.length === 0 || values.help) return { action: 'help' } as const;
+    if (tokens.length === 0 || values.help) return { action: 'help' } as const;
     usage('Choose a command. Run betteroffice --help for the available commands.');
   }
   const command = commandName(name);
@@ -147,6 +173,7 @@ export function parseCommand(args: string[]) {
     if (values.output === undefined && !values['in-place']) usage('Supply -o PATH or --in-place.');
     if (values.output === '' || (values.output !== undefined && values['in-place'])) usage('Choose one output path or --in-place.');
     if (values['in-place'] && (file === '-' || command === 'render')) usage('--in-place requires a document file and a document edit.');
+    if (command === 'render' && values.output === '-' && values.json) usage('Choose a PNG file for render with --json.');
     if (values.output === '-' && process.stdout.isTTY) usage('Pipe -o - to a file or another command for binary output.', 'TTY_OUTPUT');
   } else if (values.output !== undefined || values['in-place'] || values.force) {
     usage(`${command} writes its result to stdout.`);
@@ -159,8 +186,26 @@ export function parseCommand(args: string[]) {
   const page = positiveInteger(values.page, '--page');
   const slide = positiveInteger(values.slide, '--slide');
   const scale = values.scale === undefined ? undefined : Number(values.scale);
-  if (scale !== undefined && (!Number.isFinite(scale) || scale <= 0)) usage('--scale requires a positive number.');
+  if (scale !== undefined && (!Number.isFinite(scale) || scale < 0.25 || scale > 3)) usage('--scale must be from 0.25 to 3.');
   return { action: 'document', command, operands, values, format, textFormat: textFormat ?? 'md', engine, max, page, slide, scale } as const;
 }
 
 export type DocumentArgs = Extract<ReturnType<typeof parseCommand>, { action: 'document' }>;
+
+export function validateDocumentOptions(args: DocumentArgs, format: OfficeFormat) {
+  const { command, values, page, slide, scale } = args;
+  const { sheet, range } = values;
+  if (values.track && format !== 'docx') usage('--track requires a DOCX file.');
+  if (values.accepted && format !== 'docx') usage('--accepted requires a DOCX file.');
+  if (command === 'render') {
+    if (format === 'docx') {
+      if (slide !== undefined || sheet !== undefined || range !== undefined) usage('Use --page for DOCX rendering.');
+      if (scale !== undefined) usage('--scale is not supported for DOCX.');
+    } else if (format === 'pptx') {
+      if (page !== undefined || sheet !== undefined || range !== undefined) usage('Use --slide for PPTX rendering.');
+    } else {
+      if (page !== undefined || slide !== undefined) usage('Use --sheet and --range for XLSX rendering.');
+      if (sheet === '' || range === '') usage('Supply a sheet name and an A1 range.');
+    }
+  }
+}

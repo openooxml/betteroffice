@@ -19,7 +19,7 @@ Run `node packages/cli/dist/cli.js --help` from the checkout. The package instal
 | Command | Example | Output |
 | --- | --- | --- |
 | `outline` | `betteroffice outline report.docx` | Indented headings, sheets, or slides |
-| `text` | `betteroffice text report.docx --format txt --accepted` | Markdown by default, or plain text with `--format txt`. `--accepted` selects the accepted DOCX revision view |
+| `text` | `betteroffice text report.docx --format txt --accepted` | Markdown by default, or plain text with `--format txt`. DOCX shows revision markup by default. `--accepted` selects the accepted view |
 | `grep` | `betteroffice grep budget.xlsx 'Total' -i --max 10` | Matching lines with refs. Use `-F` for literal text |
 | `read` | `betteroffice read deck.pptx slide:3` | Paragraph, table, range, or slide text. Use refs such as `p1`, `table:1`, or `'Q1!A1:D20'` |
 | `cells` | `betteroffice cells budget.xlsx 'Q1!A1:D20' --csv` | Aligned cell table, or CSV with `--csv` |
@@ -38,14 +38,14 @@ Run `node packages/cli/dist/cli.js --help` from the checkout. The package instal
 
 ## Files and output
 
-Write commands require `-o PATH` or `--in-place`. The input is overwritten only when you choose `--in-place` or name the input as the output. Use `--force` to overwrite a different existing file. Files are written through a synced temporary file in the destination directory and replaced on success. Paths are literal.
+Write commands require `-o PATH` or `--in-place`. The input is overwritten only when you choose `--in-place` or name the input as the output. Use `--force` to overwrite a different existing file. The CLI refuses symbolic links and alternate paths to the input as output destinations. Files are written through a synced temporary file in the destination directory. Paths are literal.
 
-Use `-` for a document on stdin. The CLI detects its format or checks the format supplied with `--format docx|xlsx|pptx`. Use `-o -` to pipe the resulting document or PNG to stdout. Binary stdout requires a pipe or redirection.
+File extensions select the document format. Override the extension with `--format docx|xlsx|pptx`. Use `-` for a document on stdin, where the format is detected unless you specify it. Use `-o -` to pipe the resulting document or PNG to stdout. Binary stdout requires a pipe or redirection. With `render --json`, supply a PNG output path.
 Place options before `--` when an operand begins with a hyphen.
 
-Read commands return one JSON object on stdout with `--json`. Outlines, reviews, and engine listings use `items`, searches use `matches`, cell ranges use `cells`, and text uses `text`. Verification returns `ok` and its checks. Write commands send summaries to stderr. Use `--quiet` to suppress summaries and engine diagnostics. Use `--no-color` or set `NO_COLOR` to disable terminal colour.
+Read commands return one JSON object on stdout with `--json`. Outlines, reviews, and engine listings use `items`, searches use `matches`, cell ranges use `cells`, and text uses `text`. XLSX text includes truncation diagnostics in JSON and reports truncation on stderr in plain mode. Verification returns `ok` and its checks. Write commands send summaries to stderr. Use `--quiet` to suppress summaries and engine diagnostics. Use `--no-color` or set `NO_COLOR` to disable terminal colour.
 
-Errors go to stderr. With `--json`, stderr contains a single error object with `code`, `message`, and `details` when available.
+Errors go to stderr. With `--json`, errors use `code`, `message`, and `details` when available. Symbolic-link output errors use plain text.
 
 | Exit code | Meaning |
 | --- | --- |

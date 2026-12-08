@@ -142,7 +142,7 @@ function scalar(value: XlsxScalar): XlsxCellValue {
   }
   if (typeof value === 'boolean') return { kind: 'bool', value };
   plainText(value);
-  if (value.length > 16000) throw new DocumentToolError('EDIT_LIMIT', 'Cell text must fit in 16000 characters.');
+  if (value.length > 32767 && [...value].length > 32767) throw new DocumentToolError('EDIT_LIMIT', 'Cell text must fit in 32767 characters.');
   return { kind: 'text', value };
 }
 
