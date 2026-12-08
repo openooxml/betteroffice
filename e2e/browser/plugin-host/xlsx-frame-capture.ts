@@ -1,4 +1,4 @@
-import type { DisplayList, Rect, TextCmd } from '../../../packages/xlsx/src/display-list/types';
+import type { DisplayList, DrawCmd, Rect, TextCmd } from '../../../packages/xlsx/src/display-list/types';
 import { paintDisplayList, type PictureSource } from '../../../packages/xlsx/src/render/canvas2d';
 import { fontString } from '../../../packages/xlsx/src/render/fontString';
 import type { ScriptFontDisplayList } from '../../../shared/office-session/xlsxScriptFonts';
@@ -180,7 +180,42 @@ function fractionalClipMask(list: DisplayList, scale: number, width: number, hei
   return mask;
 }
 
-export function compareXlsxPixels(a: XlsxRgba, b: XlsxRgba, clip?: { list: DisplayList; scale: number }) {
+function commandBounds(command: DrawCmd): Rect | undefined {
+  switch (command.op) {
+    case 'text': return command.clip ?? command.rotationBox;
+    case 'line': {
+      const pad = Math.max(command.width, command.rail ?? 0) / 2;
+      return { x: Math.min(command.x1, command.x2) - pad, y: Math.min(command.y1, command.y2) - pad,
+        w: Math.abs(command.x2 - command.x1) + 2 * pad, h: Math.abs(command.y2 - command.y1) + 2 * pad };
+    }
+    case 'path': {
+      let left = Infinity;
+      let top = Infinity;
+      let right = -Infinity;
+      let bottom = -Infinity;
+      const include = (x: number, y: number) => {
+        left = Math.min(left, x);
+        top = Math.min(top, y);
+        right = Math.max(right, x);
+        bottom = Math.max(bottom, y);
+      };
+      for (const segment of command.commands) {
+        if (segment.type === 'close') continue;
+        include(segment.x, segment.y);
+        if (segment.type === 'quad') include(segment.cpx, segment.cpy);
+        if (segment.type === 'cubic') {
+          include(segment.cp1x, segment.cp1y);
+          include(segment.cp2x, segment.cp2y);
+        }
+      }
+      const pad = (command.stroke?.width ?? 0) / 2;
+      return { x: left - pad, y: top - pad, w: right - left + 2 * pad, h: bottom - top + 2 * pad };
+    }
+    default: return command;
+  }
+}
+
+export function compareXlsxPixels(a: XlsxRgba, b: XlsxRgba, clip?: { list: DisplayList; scale: number; label?: string }) {
   if (a.width !== b.width || a.height !== b.height || a.data.length !== a.width * a.height * 4 ||
     b.data.length !== a.data.length) throw new Error('RGBA buffer sizes differ');
   const allowed = clip && fractionalClipMask(clip.list, clip.scale, a.width, a.height);
@@ -199,7 +234,19 @@ export function compareXlsxPixels(a: XlsxRgba, b: XlsxRgba, clip?: { list: Displ
     const pixel = offset / 4;
     if (allowed?.[pixel]) continue;
     unexpectedPixels++;
-    firstUnexpected ??= { x: pixel % a.width, y: Math.floor(pixel / a.width) };
+    const x = pixel % a.width;
+    const y = Math.floor(pixel / a.width);
+    firstUnexpected ??= { x, y };
+    if (clip?.label && unexpectedPixels <= 5) {
+      const covers = (rect: Rect) => rect.x * clip.scale < x + 1 && (rect.x + rect.w) * clip.scale > x &&
+        rect.y * clip.scale < y + 1 && (rect.y + rect.h) * clip.scale > y;
+      const commands = clip.list.commands.flatMap((command, index) => {
+        const bounds = commandBounds(command);
+        if (!bounds || !covers(bounds) || (command.clip && !covers(command.clip))) return [];
+        return [`${index}:${command.op}${command.op === 'text' ? ` ${JSON.stringify(command.text)}` : ''}`];
+      });
+      console.log(`${clip.label} unexpected pixel (${x}, ${y}) commands=${commands.join(', ') || 'none'}`);
+    }
   }
   return { differingPixels, maxChannelDelta, unexpectedPixels, firstUnexpected };
 }

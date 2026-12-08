@@ -96,12 +96,12 @@ test('xlsx worker editor frames match OffscreenCanvas on the page and in a dedic
             if (fixture === 'sample') expect(result.merges).toBeGreaterThan(0);
             if (fixture === 'picture') {
               expect(result.pictureRgba).toEqual([35, 141, 97, 255]);
-              expect(result.fontFamily).toBe('Calibri');
-              expect(result.glyphDiff).toBeGreaterThan(0);
+              expect(result.fontFamily).toBe('BetterOffice Paint Synthetic');
+              expect(result.glyphDiff, 'removing the synthetic face changes the worker glyphs').toBeGreaterThan(0);
             }
             if (fixture === 'rtl') {
               expect(result.fontFamily).toBe('bo-xlsx-editor-Noto Sans Hebrew');
-              expect(result.glyphDiff).toBeGreaterThan(0);
+              expect(result.glyphDiff, 'substituting bold Hebrew changes the worker glyphs').toBeGreaterThan(0);
             }
           });
         }

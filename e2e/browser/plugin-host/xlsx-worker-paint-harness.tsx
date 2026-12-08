@@ -6,6 +6,7 @@ import chartsUrl from '../../../packages/xlsx/test-fixtures/charts.xlsx?url';
 import sampleUrl from '../../../packages/xlsx/test-fixtures/sample.xlsx?url';
 import showcaseUrl from '../../../apps/demo/public/showcase.xlsx?url';
 import syntheticFontUrl from '../../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.ttf?url';
+import hebrewControlUrl from '../../../packages/fonts/assets/NotoSansHebrew-Bold.ttf?url';
 import type { FontFaceLoader } from '../../../shared/fontFaceRequest';
 import { pngFontsWorkbook } from '../../xlsx-png-fonts';
 import { compareXlsxPixels, installXlsxFrameCapture, replayXlsxFrame, type XlsxFrameReplay, type XlsxRgba } from './xlsx-frame-capture';
@@ -18,7 +19,8 @@ const relationships = (id: string, type: string, target: string) =>
   `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="${id}" Type="${officeRels}/${type}" Target="${target}"/></Relationships>`;
 const rtlText = 'ש 123';
 const hebrewFamily = 'bo-xlsx-editor-Noto Sans Hebrew';
-const calibriGlyph = 'A';
+const syntheticFamily = 'BetterOffice Paint Synthetic';
+const syntheticGlyph = 'A';
 const pictureColor = '#238d61';
 const stageTimeout = 30_000;
 
@@ -45,13 +47,16 @@ async function solidPng() {
 
 async function syntheticWorkbook(fixture: 'picture' | 'rtl') {
   const zip = await JSZip.loadAsync(await pngFontsWorkbook());
+  const stylesPath = 'xl/styles.xml';
+  const styles = await zip.file(stylesPath)!.async('string');
+  zip.file(stylesPath, styles.replace('<name val="Calibri"/>', `<name val="${syntheticFamily}"/>`));
   const path = 'xl/worksheets/sheet1.xml';
   const sheet = await zip.file(path)!.async('string');
   if (fixture === 'rtl') {
     zip.file(path, sheet.replace('<cols>', '<sheetViews><sheetView workbookViewId="0" rightToLeft="1"/></sheetViews><cols>')
       .replace('日本語 नमस्ते', rtlText));
   } else {
-    zip.file(path, sheet.replace('ABCABC', calibriGlyph).replace('日本語 नमस्ते', 'anchored picture')
+    zip.file(path, sheet.replace('ABCABC', syntheticGlyph).replace('日本語 नमस्ते', 'anchored picture')
       .replace('<worksheet ', `<worksheet xmlns:r="${officeRels}" `)
       .replace('</worksheet>', '<drawing r:id="rIdDrawing"/></worksheet>'));
     const types = await zip.file('[Content_Types].xml')!.async('string');
@@ -82,6 +87,12 @@ async function loadWorkbook(fixture: XlsxPaintFixture) {
   const response = await fetch(fixtureUrls[fixture]);
   if (!response.ok) throw new Error(`${fixture} fetch failed: ${response.status}`);
   return new Uint8Array(await response.arrayBuffer());
+}
+
+async function loadFontBytes(url: string) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Font fetch failed (${response.status}): ${url}`);
+  return response.arrayBuffer();
 }
 
 function paintInWorker(worker: Worker, replay: XlsxFrameReplay, stage: string): Promise<XlsxRgba> {
@@ -116,12 +127,11 @@ async function mount(fixture: XlsxPaintFixture) {
   const file = await loadWorkbook(fixture);
   let loadFontFace: FontFaceLoader | undefined;
   if (fixture === 'picture' || fixture === 'rtl') {
-    const response = await fetch(syntheticFontUrl);
-    if (!response.ok) throw new Error(`Synthetic font fetch failed: ${response.status}`);
-    const bytes = await response.arrayBuffer();
+    const bytes = await loadFontBytes(syntheticFontUrl);
     loadFontFace = async ({ family, bold, italic }) =>
-      family.trim().toLowerCase() === 'calibri' && !bold && !italic ? bytes : null;
+      family.trim().toLowerCase() === syntheticFamily.toLowerCase() && !bold && !italic ? bytes : null;
   }
+  const hebrewControl = fixture === 'rtl' ? await loadFontBytes(hebrewControlUrl) : undefined;
   const root = createRoot(document.getElementById('worker-paint-root')!);
   const editor = await new Promise<XlsxAsyncEditorApi>((resolve, reject) => {
     root.render(<XlsxEditor file={file} experimentalWorkerOpen readOnly showToolbar={false} loadFontFace={loadFontFace}
@@ -199,13 +209,14 @@ async function mount(fixture: XlsxPaintFixture) {
       const picture = displayList.commands.find((command) => command.op === 'image');
       const picturePixel = picture && ((Math.floor((picture.y + picture.h / 2) * replay.scale) * replay.width +
         Math.floor((picture.x + picture.w / 2) * replay.scale)) * 4);
-      const glyph = fixture === 'picture' ? calibriGlyph : fixture === 'rtl' ? rtlText : null;
-      const family = fixture === 'rtl' ? hebrewFamily : 'Calibri';
+      const glyph = fixture === 'picture' ? syntheticGlyph : fixture === 'rtl' ? rtlText : null;
+      const family = fixture === 'rtl' ? hebrewFamily : syntheticFamily;
       const command = displayList.commands.find((cmd) => cmd.op === 'text' && cmd.text === glyph);
       const fontFamily = command?.op === 'text' && replay.fonts.some(([name]) => name === family) &&
         fontFor(command).includes(`"${family}"`) ? family : null;
       const clip = { list: displayList, scale: replay.scale };
       const main = replayXlsxFrame(replay);
+      const pageComparison = compareXlsxPixels(page, main, fixture === 'charts' ? { ...clip, label: `${label} page vs main` } : clip);
       const workerStage = `${label} worker replay`;
       console.log(workerStage);
       try {
@@ -214,11 +225,16 @@ async function mount(fixture: XlsxPaintFixture) {
         throw new Error(`${workerStage}: module worker could not start: ${String(error)}`);
       }
       const offThread = await paintInWorker(worker, replay, workerStage);
-      const glyphStage = `${workerStage} without ${fontFamily}`;
-      if (fontFamily) console.log(glyphStage);
-      const glyphDiff = fontFamily ? compareXlsxPixels(page, await paintInWorker(worker, {
-        ...replay, fonts: replay.fonts.filter(([name]) => name !== fontFamily),
-      }, glyphStage), clip).unexpectedPixels : 0;
+      let glyphDiff = 0;
+      if (fontFamily) {
+        const fonts: XlsxFrameReplay['fonts'] = hebrewControl
+          ? replay.fonts.map(([name, source, descriptors]) => [name, name === fontFamily ? hebrewControl : source, descriptors])
+          : replay.fonts.filter(([name]) => name !== fontFamily);
+        const glyphStage = `${workerStage} ${hebrewControl ? 'with bold Hebrew control' : `without ${fontFamily}`}`;
+        console.log(glyphStage);
+        const control = await paintInWorker(worker, { ...replay, fonts }, glyphStage);
+        glyphDiff = compareXlsxPixels(offThread, control, clip).unexpectedPixels;
+      }
       return {
         dpr: request.dpr, zoom: request.zoom, viewport: request.viewport,
         frozenChart: Boolean(displayList.grid?.frozenRows && displayList.grid.frozenCols &&
@@ -227,7 +243,7 @@ async function mount(fixture: XlsxPaintFixture) {
         hasText: displayList.commands.some((command) => command.op === 'text' && command.text.length > 0),
         fontFamily, glyphDiff,
         pictureRgba: picturePixel === undefined ? [] : [...page.data.slice(picturePixel, picturePixel + 4)],
-        page: compareXlsxPixels(page, main, clip),
+        page: pageComparison,
         worker: compareXlsxPixels(main, offThread),
       };
     },
