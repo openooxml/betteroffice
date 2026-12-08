@@ -16,8 +16,13 @@ use crate::{Error, Result};
 
 pub(super) struct AgreementRun {
     pub baseline: f32,
+    pub top: f32,
+    pub bottom: f32,
     pub text: String,
     pub ink: Option<[i64; 5]>,
+    pub cell: Option<Box<TableCellRef>>,
+    pub list_marker: bool,
+    pub note_ref: bool,
 }
 
 pub(super) struct Resources<'a> {
@@ -822,6 +827,7 @@ impl<'a, 'r> Painter<'a, 'r> {
         frame: BoxPx,
         baseline: f32,
         inked: bool,
+        attrs: &DocAttrs,
     ) {
         if !self.resources.collect_agreement {
             return;
@@ -847,8 +853,13 @@ impl<'a, 'r> Painter<'a, 'r> {
         }
         self.resources.agreement[page].push(AgreementRun {
             baseline,
+            top: frame.y,
+            bottom: frame.y + frame.h,
             text: text.unwrap_or_default().to_owned(),
             ink,
+            cell: attrs.cell.clone(),
+            list_marker: attrs.list_marker == Some(true),
+            note_ref: attrs.note_ref.is_some(),
         });
     }
 

@@ -170,6 +170,7 @@ impl Painter<'_, '_> {
             frame,
             baseline,
             painted && drawn && dark_ink(&run.color, opacity),
+            &run.attrs,
         );
         Ok(Some(frame))
     }
@@ -243,6 +244,7 @@ impl Painter<'_, '_> {
             painted
                 && run.text.chars().any(|character| !character.is_whitespace())
                 && dark_ink(&run.color, opacity),
+            &run.attrs,
         );
         Ok(Some(frame))
     }

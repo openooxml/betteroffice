@@ -165,18 +165,35 @@ impl Document {
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             let mut text = String::new();
-            let mut baseline = None;
+            let mut previous: Option<&adapter::AgreementRun> = None;
             for entry in entries {
-                if baseline.is_some_and(|previous| previous != entry.baseline) {
-                    text.push('\n');
+                let filtered: String = entry
+                    .text
+                    .chars()
+                    .filter(|char| !matches!(char, '\u{ad}' | '\u{fffc}'))
+                    .collect();
+                if let Some(previous) = previous {
+                    let note_adjacent = (previous.note_ref || entry.note_ref)
+                        && previous.top < entry.bottom
+                        && entry.top < previous.bottom;
+                    if previous.baseline != entry.baseline && !note_adjacent {
+                        text.push('\n');
+                    } else if !filtered.is_empty()
+                        && !text.ends_with(|c: char| c.is_whitespace())
+                        && !filtered.starts_with(|c: char| c.is_whitespace())
+                        && (previous.list_marker
+                            || matches!(
+                                (&previous.cell, &entry.cell),
+                                (Some(prev_cell), Some(cell)) if prev_cell != cell
+                            ))
+                    {
+                        text.push(' ');
+                    }
                 }
-                text.extend(
-                    entry
-                        .text
-                        .chars()
-                        .filter(|char| !matches!(char, '\u{ad}' | '\u{fffc}')),
-                );
-                baseline = Some(entry.baseline);
+                text.push_str(&filtered);
+                if !filtered.is_empty() {
+                    previous = Some(entry);
+                }
             }
             let ink = entries.iter().filter_map(|entry| entry.ink).collect();
             agreement.push((text, ink));

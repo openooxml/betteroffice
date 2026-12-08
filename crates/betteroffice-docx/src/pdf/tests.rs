@@ -1352,6 +1352,60 @@ fn default_ignorable_text_is_not_unmapped() {
 }
 
 #[cfg(feature = "raster")]
+fn agreement_text(primitives: Vec<serde_json::Value>) -> String {
+    let page = display_page(primitives);
+    let list: DisplayList =
+        serde_json::from_value(json!({"pages": [serde_json::to_value(page).unwrap()]})).unwrap();
+    let document = document(false, false);
+    let (_, _, agreement, _, _) = document
+        .pdf_model(
+            &list,
+            &PdfOptions::default(),
+            Default::default(),
+            Vec::new(),
+            true,
+        )
+        .unwrap();
+    agreement[0].0.clone()
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn agreement_text_separates_adjacent_table_cells() {
+    let cell = |col| json!({"row": 0, "col": col, "rowSpan": 1, "colSpan": 1});
+    let mut left = glyph_word("Left", 0, 1.0);
+    left["cell"] = cell(0);
+    let mut right = glyph_word("Right", 4, 13.0);
+    right["cell"] = cell(1);
+    assert_eq!(agreement_text(vec![left, right]), "Left Right");
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn agreement_text_separates_list_marker_from_paragraph_text() {
+    let mut marker = glyph_word("1.", 0, 1.0);
+    marker["listMarker"] = json!(true);
+    let text = glyph_word("Direct", 2, 7.0);
+    assert_eq!(agreement_text(vec![marker, text]), "1. Direct");
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn agreement_text_keeps_note_reference_attached() {
+    let note = glyph_word("note", 0, 1.0);
+    let mut mark = glyph_word("1", 4, 13.0);
+    mark["noteRef"] = json!({"kind": "footnote", "id": 1});
+    for glyph in mark["glyphs"].as_array_mut().unwrap() {
+        glyph["y"] = json!(7);
+    }
+    let aside = glyph_word(" and an aside", 5, 16.0);
+    assert_eq!(
+        agreement_text(vec![note, mark, aside]),
+        "note1 and an aside"
+    );
+}
+
+#[cfg(feature = "raster")]
 #[test]
 fn agreement_expected_text_drops_object_replacement_and_soft_hyphen() {
     let page = display_page(vec![glyph("a\u{fffc}\u{ad}b", 0)]);
@@ -1711,4 +1765,20 @@ fn display_only_font_substitutions_match_the_raster_report() {
         page: Some(0),
         kind: super::PdfWarningKind::FontSubstituted,
     }));
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn agreement_text_breaks_before_a_note_mark_on_its_own_line() {
+    let aside = glyph_word("aside", 0, 1.0);
+    let mut mark = glyph_word("1", 5, 1.0);
+    mark["noteRef"] = json!({"kind": "footnote", "id": 1});
+    for glyph in mark["glyphs"].as_array_mut().unwrap() {
+        glyph["y"] = json!(60);
+    }
+    let mut body = glyph_word(" Note", 6, 7.0);
+    for glyph in body["glyphs"].as_array_mut().unwrap() {
+        glyph["y"] = json!(60);
+    }
+    assert_eq!(agreement_text(vec![aside, mark, body]), "aside\n1 Note");
 }
