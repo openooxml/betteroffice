@@ -31,7 +31,7 @@ const count = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const positiveCount = (value: unknown): value is number => count(value) && value >= 1;
 const metadataText = (value: unknown): value is string =>
-  typeof value === 'string' && value.length > 0 && !/[\\/]|\.(?:docx|xlsx|pptx|pdf|xls|csv)/i.test(value);
+  typeof value === 'string' && value.length > 0 && !/[\\/]|\.(?:docx?|xlsx?|pptx?|pdf|csv|od[tsp])\b/i.test(value);
 
 function workbook(value: unknown): value is WorkbookAccuracy {
   if (!fields(value, ['cells', 'betteroffice_correct', 'libreoffice_correct'])) return false;

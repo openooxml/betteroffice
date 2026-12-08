@@ -1,4 +1,4 @@
-import { largeSetRecalcTiming } from './large-set-recalc-timing.mjs';
+import { largeSetRecalcTiming } from '../scripts/office-quality/recalc-timing.mjs';
 
 const FORMATS = ['docx', 'pptx', 'xlsx'] as const;
 type Format = (typeof FORMATS)[number];

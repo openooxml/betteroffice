@@ -1,5 +1,5 @@
 import type { CompactNumbered } from '../../../scripts/office-quality/numbered-data.mjs';
-import { largeSetRecalcTiming } from '../../../shared/large-set-recalc-timing.mjs';
+import { largeSetRecalcTiming } from '../../../scripts/office-quality/recalc-timing.mjs';
 import { parseLargeSet } from '../../../shared/large-set';
 import { validateLargeSetRecalc } from './large-set-recalc';
 import { numberedDocumentIdentity } from './numbered-document';

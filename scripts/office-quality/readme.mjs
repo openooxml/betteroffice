@@ -2,7 +2,7 @@ import { lstat, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { largeSetRecalcTiming } from '../../shared/large-set-recalc-timing.mjs';
+import { largeSetRecalcTiming } from './recalc-timing.mjs';
 import { validateComparison } from './results.mjs';
 import { timingSummary } from './docx-benchmark.mjs';
 import { roundtripSummary } from './roundtrip.mjs';
