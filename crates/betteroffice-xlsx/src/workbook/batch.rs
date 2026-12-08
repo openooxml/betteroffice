@@ -27,11 +27,11 @@ use super::target::{
     CellTarget, FindRequest, RangeAddress, RangeTarget, ReadRequest, Resolved, cell_target,
 };
 use super::{
-    ActiveSheetHistory, FormulaEntry, HiddenSizes, PreparedOps, StagedApply, Workbook, authority_error,
-    calculation_result, cell_states_semantically_equal,
-    cell_write_is_unchanged, committed_formula, current_cell_state, edit_cell_state,
-    entered_formula, entered_text, typed_formula_fails, validate_cell_input_state,
-    validate_model_sheets, validate_op, validate_sheet_name, written_cell_style,
+    ActiveSheetHistory, FormulaEntry, HiddenSizes, PreparedOps, StagedApply, Workbook,
+    authority_error, calculation_result, cell_states_semantically_equal, cell_write_is_unchanged,
+    committed_formula, current_cell_state, edit_cell_state, entered_formula, entered_text,
+    typed_formula_fails, validate_cell_input_state, validate_model_sheets, validate_op,
+    validate_sheet_name, written_cell_style,
 };
 use crate::authority::{SyncOrigin, cell_format_fits};
 use crate::{CalculationOptions, CellAddress, Error, MutationResult, Result};
@@ -324,7 +324,9 @@ mod sheet_operation_target {
     ) -> std::result::Result<RangeTarget, D::Error> {
         Ok(RangeTarget {
             sheet_id: String::deserialize(deserializer)?,
-            range: RangeAddress::A1 { a1: "A1:XFD1048576".to_owned() },
+            range: RangeAddress::A1 {
+                a1: "A1:XFD1048576".to_owned(),
+            },
         })
     }
 }
@@ -698,11 +700,26 @@ fn empty_sheet_target() -> RangeTarget {
 }
 
 fn validate_structure_sheet_name(name: &str) -> Result<()> {
-    let whitespace = |ch| matches!(ch,
-        '\t'..='\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
-        | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}');
+    let whitespace = |ch| {
+        matches!(
+            ch,
+            '\t'..='\r'
+                | ' '
+                | '\u{a0}'
+                | '\u{1680}'
+                | '\u{2000}'..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+        )
+    };
     if utf16_units(name) > 31 || name.eq_ignore_ascii_case("History") || name.chars().all(whitespace) {
-        return Err(Error::InvalidOperation(format!("invalid sheet name: {name:?}")));
+        return Err(Error::InvalidOperation(format!(
+            "invalid sheet name: {name:?}"
+        )));
     }
     validate_sheet_name(name)
 }
@@ -1432,12 +1449,16 @@ impl Workbook {
                     })
                     .expect("there is an unused default sheet name")
             });
-            validate_structure_sheet_name(&name).map_err(|error| invalid(error.to_string(), target))?;
+            validate_structure_sheet_name(&name)
+                .map_err(|error| invalid(error.to_string(), target))?;
             return Ok((target.clone(), Op::AddSheet { index, name }));
         }
         let resolved = self.resolve_target(&keys, target)?;
         let Resolved { sheet, range } = resolved;
-        let sheet_step = matches!(operation, RemoveSheet { .. } | MoveSheet { .. } | RenameSheet { .. });
+        let sheet_step = matches!(
+            operation,
+            RemoveSheet { .. } | MoveSheet { .. } | RenameSheet { .. }
+        );
         if let Some((code, message)) = self.sheet_write_refusal(sheet)
             && (code == EditFailureCode::Unsupported || sheet_step && !allow_protected)
         {
@@ -1485,7 +1506,10 @@ impl Workbook {
             RemoveSheet { .. } => {
                 let index = sheet.0 as usize;
                 if self.visible_sheet_neighbor(index).is_none() {
-                    return Err(invalid("A workbook needs at least one sheet.".to_owned(), target));
+                    return Err(invalid(
+                        "A workbook needs at least one sheet.".to_owned(),
+                        target,
+                    ));
                 }
                 Op::RemoveSheet { index }
             }
@@ -1499,8 +1523,12 @@ impl Workbook {
                 }
             }
             RenameSheet { name, .. } => {
-                validate_structure_sheet_name(name).map_err(|error| invalid(error.to_string(), target))?;
-                Op::RenameSheet { sheet, name: name.clone() }
+                validate_structure_sheet_name(name)
+                    .map_err(|error| invalid(error.to_string(), target))?;
+                Op::RenameSheet {
+                    sheet,
+                    name: name.clone(),
+                }
             }
             _ => unreachable!("only targeted structure steps reach this planner"),
         };
@@ -1620,10 +1648,11 @@ impl Workbook {
         index: usize,
         allow_protected: bool,
     ) -> Result<EditOutcome> {
-        let StructurePlan { target, prepared } = match self.plan_structure(request, index, allow_protected)? {
-            Ok(plan) => plan,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
+        let StructurePlan { target, prepared } =
+            match self.plan_structure(request, index, allow_protected)? {
+                Ok(plan) => plan,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
         let base_version = self.version();
         let receipt = EditReceipt {
             step_index: 0,
@@ -1636,8 +1665,8 @@ impl Workbook {
         let mut calculation = EditCalculation::default();
         if let Some(prepared) = prepared {
             let op = prepared.commit.ops[0].clone();
-            let rewritten = if matches!(op, Op::RenameSheet { .. }) {
-                prepared.rewritten.iter().map(|(sheet, _)| sheet.0 as usize).collect()
+            let mut affected: BTreeSet<_> = if matches!(op, Op::RenameSheet { .. }) {
+                prepared.commit.sheets_changed_by_rename()
             } else {
                 BTreeSet::new()
             };
@@ -1647,23 +1676,20 @@ impl Workbook {
             let result = self.commit_ops(prepared, options, &[], &mut |_| {})?;
             let keys = self.sheet_keys();
             let edited = match op {
-                Op::AddSheet { index, .. } => Some(index),
-                Op::MoveSheet { to, .. } => Some(to),
+                Op::AddSheet { index, .. } => Some(SheetId(index as u32)),
+                Op::MoveSheet { to, .. } => Some(SheetId(to as u32)),
                 Op::InsertRows { sheet, .. }
                 | Op::InsertCols { sheet, .. }
                 | Op::DeleteRows { sheet, .. }
                 | Op::DeleteCols { sheet, .. }
-                | Op::RenameSheet { sheet, .. } => Some(sheet.0 as usize),
+                | Op::RenameSheet { sheet, .. } => Some(sheet),
                 _ => None,
             };
-            let affected: BTreeSet<_> = rewritten
-                .into_iter()
-                .chain(edited)
-                .chain(result.changed.iter().map(|address| address.sheet.0 as usize))
-                .collect();
+            affected.extend(edited);
+            affected.extend(result.changed.iter().map(|address| address.sheet));
             changed_sheets = affected
                 .into_iter()
-                .filter_map(|index| keys.get(index).cloned())
+                .filter_map(|sheet| keys.get(sheet.0 as usize).cloned())
                 .collect();
             calculation = structure_calculation(&keys, result);
         }

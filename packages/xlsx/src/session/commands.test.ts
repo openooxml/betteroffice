@@ -1063,6 +1063,24 @@ describe('workbook commands', () => {
     } finally { await session.dispose(); }
   });
 
+  test('direct worker and in-thread agent edits honor the protection override for structure steps', async () => {
+    const handle = wasm.openWorkbook(protectedBytes);
+    const session = await createTestWorkbookSession(protectedBytes);
+    try {
+      for (const route of [session.call, handle]) {
+        const request = { expectVersion: await route.version(), source: 'agent' as const,
+          steps: [{ op: 'insertRows' as const, target: selected, position: 'above' as const }] };
+        expect(await route.validateEdits(request)).toMatchObject({ ok: false, failure: { code: 'locked-target' } });
+        const allowed = { ...request, protectedSheets: 'allow' };
+        expect(await route.validateEdits(allowed)).toMatchObject({ ok: true, wouldApply: true });
+        expect(await route.applyEdits(allowed)).toMatchObject({ ok: true, applied: true });
+      }
+    } finally {
+      handle.dispose();
+      await session.dispose();
+    }
+  });
+
   test('ordered catalogs reads and batches use acknowledged sheet ids', async () => {
     const session = await createTestWorkbookSession(bytes);
     try {

@@ -547,7 +547,8 @@ export function createWorkbookSessionHost(
       const step = findStructureEdit(request);
       const structure = step && commands ? { step, beforeSheetIds: [...commands.sheetIds],
         beforeEngineIds: opened.sheetInfo().sheetIds, undoDepth: opened.historyState().undoDepth } : undefined;
-      const result = request.expectVersion !== opened.version() ? opened.applyEdits(request)
+      const currentCatalog = (structure || commands?.sheetRevision) && request.expectVersion === opened.version();
+      const result = !currentCatalog ? opened.applyEdits(request)
         : structure ? withStructureEditTargets(request, structure.beforeSheetIds, structure.beforeEngineIds,
           (resolved) => opened.applyEdits(resolved))
         : orderedRequest(request, (resolved) => opened.applyEdits(resolved));

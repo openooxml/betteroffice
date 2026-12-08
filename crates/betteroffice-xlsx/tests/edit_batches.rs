@@ -388,13 +388,13 @@ fn active_sheet_removal_history_survives_recovery() {
     let mut workbook = standalone();
     workbook.set_active_sheet(SheetId(1)).unwrap();
     applied(&mut workbook, json!([{"op":"removeSheet", "sheetId":"sheet:1"}]));
-    assert_eq!(workbook.sheet_names()[workbook.active_sheet().0 as usize], "Locked");
+    assert_eq!(workbook.sheet(workbook.active_sheet()).unwrap().name, "Locked");
     let checkpoint = workbook.recovery_checkpoint_with_history(1, None, true).unwrap();
     let (mut restored, ..) = Workbook::restore_recovery_checkpoint(&checkpoint).unwrap();
     assert!(restored.undo(CalculationOptions::default()).unwrap().applied);
-    assert_eq!(restored.sheet_names()[restored.active_sheet().0 as usize], "Totals");
+    assert_eq!(restored.sheet(restored.active_sheet()).unwrap().name, "Totals");
     assert!(restored.redo(CalculationOptions::default()).unwrap().applied);
-    assert_eq!(restored.sheet_names()[restored.active_sheet().0 as usize], "Locked");
+    assert_eq!(restored.sheet(restored.active_sheet()).unwrap().name, "Locked");
 }
 
 #[test]
@@ -471,6 +471,30 @@ fn rename_sheet_as_a_structure_step() {
     structure_step(step.clone(), Op::RenameSheet { sheet: SheetId(0), name: "New".into() });
     sheet_refusals(step);
     refuse_structure(&mut standalone(), json!({"op":"renameSheet", "sheetId":"sheet:0", "name":"Totals"}), EditFailureCode::InvalidStep);
+}
+
+#[test]
+fn rename_receipt_includes_sheets_with_rewritten_conditional_formulas() {
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Data"));
+    let mut dashboard = Sheet::new("Dashboard");
+    dashboard.conditional_formats.push(xlsx_model::workbook::ConditionalFormatting {
+        sqref: "A1".into(),
+        rules: vec![xlsx_model::workbook::ConditionalFormatRule {
+            id: "rule1".into(),
+            rule_type: "expression".into(),
+            operator: None,
+            formulas: vec!["Data!A1>0".into()],
+            priority: 1,
+            dxf_id: None,
+            format: Default::default(),
+            raw_xml: None,
+        }],
+    });
+    model.sheets.push(dashboard);
+    let mut workbook = Workbook::from_model(model).unwrap();
+    let result = applied(&mut workbook, json!([{"op":"renameSheet", "sheetId":"sheet:0", "name":"New"}]));
+    assert_eq!(result.changed_sheets, ["sheet:0", "sheet:1"]);
 }
 
 #[test]
