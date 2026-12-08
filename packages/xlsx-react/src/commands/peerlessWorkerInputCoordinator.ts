@@ -534,7 +534,7 @@ export function createPeerlessWorkerInputCoordinator(
                 if (lease !== cycle || blocked !== entry) return;
                 blocked = null;
                 pump();
-                if (!hasPending()) emit({ type: 'idle' });
+                if (lease === cycle && !failure && !retired && !suspended && !hasPending()) emit({ type: 'idle' });
               };
               void lease.wait(result).then(finish, (error) => {
                 entry.reject(error);
