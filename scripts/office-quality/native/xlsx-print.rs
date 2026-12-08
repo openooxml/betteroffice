@@ -522,8 +522,8 @@ mod tests {
             format!("{}{MAIN_SEPARATOR}", absolute.parent().unwrap().display()),
         );
         assert_eq!(
-            print_directory(&input.join("missing.xlsx")),
-            format!("Cargo.toml{MAIN_SEPARATOR}"),
+            print_directory(Path::new("missing-directory/book.xlsx")),
+            format!("missing-directory{MAIN_SEPARATOR}"),
         );
     }
 
