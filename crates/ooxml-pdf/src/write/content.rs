@@ -4,7 +4,8 @@ use std::ops::Range;
 
 use crate::font::FontSet;
 use crate::page::{
-    Cluster, Color, FillRule, GlyphRun, GradientStop, LineCap, LineJoin, Op, Page, Paint, Path, PathSeg, Stroke, TextMode,
+    Cluster, Color, FillRule, GlyphRun, GradientStop, LineCap, LineJoin, Op, Page, Paint, Path,
+    PathSeg, Stroke, TextMode,
 };
 
 use super::document::ResourceWriter;
