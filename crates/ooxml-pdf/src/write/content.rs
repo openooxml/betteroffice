@@ -508,7 +508,9 @@ fn ltr_text(
             index = next;
         }
         let end = run.clusters[index].glyphs.end as usize;
-        let next = visible.peek().map_or(run.clusters.len(), |&(index, _)| index);
+        let next = visible
+            .peek()
+            .map_or(run.clusters.len(), |&(index, _)| index);
         let marked = end - start > 1
             || next - first > 1
             || (first == 0 && leading.contains(char::is_whitespace))

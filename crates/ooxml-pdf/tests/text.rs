@@ -475,7 +475,11 @@ fn combining_mark_does_not_create_a_word_gap() {
             },
         ],
     );
-    let output = write(&document(font, vec![Op::GlyphRun(run)]), &WriteOptions::default()).unwrap();
+    let output = write(
+        &document(font, vec![Op::GlyphRun(run)]),
+        &WriteOptions::default(),
+    )
+    .unwrap();
     let stream = &content_streams(&output.bytes, 1)[0];
     assert!(stream.contains("/Span << /ActualText <FEFF00650301> >> BDC"));
     assert!(!stream.contains("03010020"));
@@ -578,7 +582,10 @@ fn rejects_overlapping_cluster_text_ranges_even_in_skipped_groups() {
         (direct, WriteOptions::default().max_bytes(0)),
         (skipped, WriteOptions::default()),
     ] {
-        assert!(matches!(write(&doc, &opts), Err(PdfError::InvalidDocument(_))));
+        assert!(matches!(
+            write(&doc, &opts),
+            Err(PdfError::InvalidDocument(_))
+        ));
     }
 }
 
