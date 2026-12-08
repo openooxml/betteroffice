@@ -45,7 +45,7 @@ Place options before `--` when an operand begins with a hyphen.
 
 Read commands return one JSON object on stdout with `--json`. Outlines, reviews, and engine listings use `items`, searches use `matches`, cell ranges use `cells`, and text uses `text`. XLSX text includes truncation diagnostics in JSON and reports truncation on stderr in plain mode. Verification returns `ok` and its checks. Write commands send summaries to stderr. Use `--quiet` to suppress summaries and engine diagnostics. Use `--no-color` or set `NO_COLOR` to disable terminal colour.
 
-Errors go to stderr. With `--json`, errors use `code`, `message`, and `details` when available. Symbolic-link output errors use plain text.
+Errors go to stderr. With `--json`, errors use `code`, `message`, and `details` when available.
 
 | Exit code | Meaning |
 | --- | --- |
