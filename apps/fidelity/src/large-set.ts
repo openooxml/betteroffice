@@ -50,12 +50,12 @@ export function renderLargeSet(value: unknown, linkToDetails = true): string {
   }).join('');
 
   const heading = linkToDetails
-    ? '<a href="/large" class="underline decoration-faint underline-offset-4 hover:decoration-fg">Large set: numbers only</a>'
+    ? 'Large-set results'
     : 'Aggregate results';
   return `<section class="wrap rule py-[clamp(3.5rem,7vw,6rem)]" id="large-set">
     <header class="mb-6">
       <h2 class="text-[clamp(1.75rem,3.4vw,2.75rem)] leading-[0.95] font-[560] tracking-[-0.045em]">${heading}</h2>
-      <p class="mt-2 max-w-[760px] text-sm text-ink">Documents of this set are private. They are shown as numbers only.</p>
+      <p class="mt-2 max-w-[760px] text-sm text-ink">Documents are listed by number.${linkToDetails ? ' <a href="/large" class="underline decoration-faint underline-offset-4 hover:decoration-fg">Per-document results</a>' : ''}</p>
       <p class="mt-2 text-sm text-ink">Commit ${commit} · ${escape(summary.runDate)}${run}</p>
     </header>
     <div class="grid grid-cols-1 gap-px border border-line-soft bg-line-soft">${cards}</div>

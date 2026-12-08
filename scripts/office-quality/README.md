@@ -56,7 +56,7 @@ Keep `--ref main`; set `branch` to the repository branch to measure. The optiona
 
 The final job requires every selected format and sample and combines the original comparisons. Public runs publish their generated section in the run summary and artifact. Runs are manual only. Score JSON, generated Markdown and `aggregate.json` are retained for 30 days; per-format reports and optional commit PNGs are transferred as seven-day artifacts.
 
-`private_corpus` uploads `section.md` and `aggregate.json` in `visual-fidelity`. It also publishes numbered commit results for each format in the Actions step summaries and in the `visual-fidelity-numbered` artifact for 30 days. The run summary links to the run attempt. Public results never include document names, paths, IDs, text, or images. A reader with a named public benchmark document can match its values at the same commit to identify it in the private set, revealing nothing about any other private document, and setting `DETAIL` to `'coarse'` in `numbered.mjs` reduces the chance of a match. Private runs refuse `samples` lists and render publishing, skip the asset cache, and use `private-step.mjs` to keep detailed script output in private logs.
+`private_corpus` uploads `section.md` and `aggregate.json` in `visual-fidelity`. It also publishes numbered commit results for each format in the Actions step summaries and in the `visual-fidelity-numbered` artifact for 30 days. The run summary links to the run attempt. Numbered results omit document names, paths, and sample IDs. A reader with a named public benchmark document can match its values at the same commit to identify it in the private set, revealing nothing about any other private document, and setting `DETAIL` to `'coarse'` in `numbered.mjs` reduces the chance of a match. Private runs refuse `samples` lists and the public `publish_renders` mode, skip the asset cache, and use `private-step.mjs` to keep detailed script output in private logs.
 
 The numbering key needs no setup. By default it is derived from the private-store read credential. To use a dedicated key, run `openssl rand -hex 32 | gh secret set BENCHMARK_NUMBERING_KEY -R openooxml/betteroffice`. A blank dedicated key uses the default. A dedicated key with fewer than 32 characters after trimming whitespace skips numbered results. Changing the credential when it supplies the key, or changing the dedicated secret, reshuffles the numbers. Numbers are stable only while the key and the document set stay the same. Adding a document can shift later ranks in its format. Without either key, the run publishes aggregates only.
 
@@ -142,10 +142,24 @@ Bucket-scoped Object Read & Write access to `betteroffice-fidelity` is sufficien
 written last, so it never points at an incomplete upload. Every published SHA is kept.
 
 Missing format reports or incomplete render artifacts prevent publication. An R2 upload failure
-also stops the final job before the README update. [`apps/fidelity`](../../apps/fidelity)
-serves the benchmarks site: an overview that charts
-`report.json` with the README's aggregation rules, and a viewer that shows those renders next to
-the public Office references, so a page can be compared by swiping or by a difference blend.
+also stops the final job before the README update. The [public render viewer](https://benchmarks.betteroffice.dev/compare)
+shows those renders next to the public Office references using a swipe divider or a difference blend.
+
+### Large-set page images
+
+Private runs can publish paired BetterOffice and Office PNGs when `publish_large_images=true`
+and the repository variable `BENCHMARK_LARGE_IMAGES` is `true`. The checked-in
+`large-images-scope.json` defaults to `none`. Use `all` or `allow-list` to opt in,
+and list stable tokens by format for an allow-list. Set `max_width_px` to a positive integer
+to cap image width or leave it `null` for the original width. A redeploy applies scope
+withdrawals to the current manifest. The benchmarks site serves images for the commit,
+run ID, and attempt in the deployed manifest. Each upload uses keys under
+`large/<sha>/<run-id>-<attempt>/`. Reruns must complete all measurement shards in the
+same attempt before attaching their images to the manifest.
+
+Set an object lifecycle rule in the `betteroffice-fidelity` R2 bucket to expire objects
+under `large/` after N days. Allow enough time for the next private run and site deploy
+(for example, 30 days). The action never deletes objects. Each full attempt can add about 15 GB.
 
 ## Office references
 
@@ -159,6 +173,9 @@ Requires macOS and desktop Word, PowerPoint, or Excel. Office exports a PDF, whi
 The extension selects the app. Output includes `reference.pdf`, numbered PNGs at 150 DPI, and `result.json` with source hashes, Office/macOS versions, font names, UTC timestamps, and export status. The timeout defaults to 120 seconds; override it with `--timeout`.
 
 For XLSX comparisons, add `--xlsx-profile /path/to/profile.json`. The profile specifies `scale_percent`, `margin_pt`, and `pages` with zero-based `sheet` indices and A1 `range` values. Each range must fit one page. The demo's nine-page profile is stored in its metadata under `reference.capture_profile`. This measures worksheet range rendering, not automatic print pagination. The print API ignores frozen panes; the screen-range fallback rejects them. Print settings apply only to the temporary workbook, leaving source bytes unchanged.
+
+Set `BO_XLSX_PAGINATE=1` for `run.mjs` to capture physical pages from each XLSX sample's first visible sheet.
+The native companion writes 150 DPI `page_####.png` files and `result.json` in each sample's `commit-paginated` directory.
 
 ## macOS permissions
 

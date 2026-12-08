@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -7,6 +8,8 @@ use ooxml_pdf::{
     Affine, Cluster, Color, Document, Font, FontId, Glyph, GlyphRun, LineCap, LineJoin, Op, Page,
     Paint, PdfError, Point, Stroke, TextMode, Warning, WarningKind, WriteOptions, write,
 };
+
+include!("support/fixture_font_metrics.rs");
 
 const LATIN: &str = "crates/base-latin/fonts/BetterOfficeBaseLatin-Regular.ttf";
 const KOREAN: &str = "crates/ooxml-text/tests/fonts/NotoSansKR-Subset.otf";
@@ -22,24 +25,8 @@ fn font(path: &str) -> Font {
     }
 }
 
-fn u16_at(data: &[u8], offset: usize) -> u16 {
-    u16::from_be_bytes(data[offset..offset + 2].try_into().unwrap())
-}
-
-fn u32_at(data: &[u8], offset: usize) -> u32 {
-    u32::from_be_bytes(data[offset..offset + 4].try_into().unwrap())
-}
-
 fn glyph_id(font: &Font, ch: char) -> u16 {
-    let data = &font.data;
-    let table = data[12..]
-        .as_chunks::<16>()
-        .0
-        .iter()
-        .take(usize::from(u16_at(data, 4)))
-        .find(|record| &record[..4] == b"cmap")
-        .unwrap();
-    let cmap = &data[u32_at(table, 8) as usize..];
+    let cmap = font_table(&font.data, b"cmap");
     let code = u32::from(ch);
     for index in 0..usize::from(u16_at(cmap, 2)) {
         let subtable = &cmap[u32_at(cmap, 8 + index * 8) as usize..];
@@ -155,6 +142,329 @@ fn content_streams(bytes: &[u8], count: usize) -> Vec<String> {
             content
         })
         .collect()
+}
+
+fn simple_run(
+    font: &Font,
+    text: &str,
+    positions: impl IntoIterator<Item = (f32, f32)>,
+) -> GlyphRun {
+    let glyphs = text
+        .chars()
+        .zip(positions)
+        .map(|(ch, (x, y))| glyph(font, ch, x, y))
+        .collect();
+    let clusters = text
+        .char_indices()
+        .enumerate()
+        .map(|(index, (start, ch))| Cluster {
+            glyphs: index as u32..index as u32 + 1,
+            text: start as u32..(start + ch.len_utf8()) as u32,
+        })
+        .collect();
+    run(text, glyphs, clusters)
+}
+
+fn written_widths(bytes: &[u8]) -> BTreeMap<u16, i32> {
+    let pdf = String::from_utf8_lossy(bytes);
+    let (_, widths) = pdf.split_once("/W [").unwrap();
+    let mut remaining = widths.trim_start();
+    let mut result = BTreeMap::new();
+    while !remaining.starts_with(']') {
+        let (first, group) = remaining.split_once('[').unwrap();
+        let (widths, rest) = group.split_once(']').unwrap();
+        let first = first.trim().parse::<u16>().unwrap();
+        for (index, width) in widths.split_whitespace().enumerate() {
+            result.insert(first + index as u16, width.parse().unwrap());
+        }
+        remaining = rest.trim_start();
+    }
+    result
+}
+
+fn tj_arrays(stream: &str) -> impl Iterator<Item = &str> {
+    stream
+        .lines()
+        .filter_map(|line| line.strip_prefix('[')?.strip_suffix("] TJ"))
+}
+
+fn array_glyphs(array: &str) -> impl Iterator<Item = (f64, u16)> + '_ {
+    array.split_inclusive('>').map(|item| {
+        let (adjustment, glyph) = item.split_once('<').unwrap();
+        let adjustment = adjustment.trim();
+        let adjustment = if adjustment.is_empty() {
+            0.0
+        } else {
+            let adjustment = adjustment.parse::<f64>().unwrap();
+            assert_ne!(adjustment, 0.0);
+            adjustment
+        };
+        let cid = u16::from_str_radix(glyph.trim_end_matches('>'), 16).unwrap();
+        (adjustment, cid)
+    })
+}
+
+fn shown_glyphs(stream: &str) -> impl Iterator<Item = (f64, u16)> + '_ {
+    tj_arrays(stream).flat_map(array_glyphs)
+}
+
+fn assert_glyph_positions(stream: &str, bytes: &[u8], run: &GlyphRun) {
+    let size = stream
+        .lines()
+        .find_map(|line| line.strip_prefix("/F0 ")?.strip_suffix(" Tf"))
+        .unwrap()
+        .parse::<f64>()
+        .unwrap();
+    let widths = written_widths(bytes);
+    let bound = 0.01 / 2.0 * size / 1000.0 + 1e-10;
+    let mut glyphs = run.glyphs.iter().enumerate();
+    let mut pen = None;
+    for line in stream.lines() {
+        if let Some(matrix) = line.strip_suffix(" Tm") {
+            let mut coordinates = matrix.split_whitespace().skip(4);
+            pen = Some([
+                coordinates.next().unwrap().parse::<f64>().unwrap(),
+                coordinates.next().unwrap().parse::<f64>().unwrap(),
+            ]);
+        }
+        for (adjustment, cid) in shown_glyphs(line) {
+            let (index, glyph) = glyphs.next().unwrap();
+            let [pen_x, pen_y] = pen.as_mut().unwrap();
+            *pen_x -= adjustment * size / 1000.0;
+            let x = f64::from(run.origin.x) + f64::from(glyph.x);
+            let y = f64::from(run.origin.y) + f64::from(glyph.y);
+            assert!(
+                (*pen_x - x).abs() <= bound,
+                "glyph {index}: {pen_x} vs {x} (bound {bound})"
+            );
+            assert_eq!(*pen_y, y, "glyph {index} baseline");
+            assert_eq!(cid, glyph.id);
+            *pen_x += f64::from(widths[&cid]) * size / 1000.0;
+        }
+    }
+    assert!(glyphs.next().is_none());
+}
+
+#[test]
+fn uses_one_text_matrix_and_no_adjustments_at_exact_advances() {
+    let font = font(LATIN);
+    let mut run = simple_run(&font, "Cell", [(0.0, 0.0); 4]);
+    let scale = 1.0 / 64.0;
+    run.size = 1000.0 * scale;
+    let glyph_ids = run.glyphs.iter().map(|glyph| glyph.id);
+    let metrics = horizontal_positions(&font.data, glyph_ids, 1000.0);
+    let mut x = 0.0;
+    for (glyph, &(_, _, width)) in run.glyphs.iter_mut().zip(&metrics) {
+        glyph.x = x;
+        glyph.advance = width.round() * scale;
+        x += glyph.advance;
+    }
+    let output = write(
+        &document(font, vec![Op::GlyphRun(run)]),
+        &WriteOptions::default(),
+    )
+    .unwrap();
+    let stream = &content_streams(&output.bytes, 1)[0];
+    assert_eq!(stream.matches(" Tm\n").count(), 1);
+    assert_eq!(stream.matches(" TJ\n").count(), 1);
+    let shown: Vec<_> = shown_glyphs(stream).collect();
+    let expected: Vec<_> = metrics.iter().map(|&(id, _, _)| (0.0, id)).collect();
+    assert_eq!(shown, expected);
+}
+
+#[test]
+fn positions_five_jittered_glyphs_with_one_text_matrix() {
+    let font = font(LATIN);
+    let run = simple_run(
+        &font,
+        "HHHHH",
+        [0.0, 14.1, 28.5, 43.0, 57.4].map(|x| (x, 0.0)),
+    );
+    let output = write(
+        &document(font, vec![Op::GlyphRun(run.clone())]),
+        &WriteOptions::default(),
+    )
+    .unwrap();
+    let stream = &content_streams(&output.bytes, 1)[0];
+    assert_eq!(stream.matches("BT\n").count(), 1);
+    assert_eq!(stream.matches(" Tm\n").count(), 1);
+    assert!(stream.contains("1 0 0 -1 4 30 Tm\n"));
+    let widths = written_widths(&output.bytes);
+    let size = f64::from(run.size);
+    let mut pen = f64::from(run.origin.x);
+    let shown: Vec<_> = shown_glyphs(stream).collect();
+    assert_eq!(shown.len(), run.glyphs.len());
+    for ((adjustment, cid), glyph) in shown.into_iter().zip(&run.glyphs) {
+        let x = f64::from(run.origin.x) + f64::from(glyph.x);
+        let expected = ((pen - x) * 1000.0 / size * 100.0).round() / 100.0;
+        assert_eq!(cid, glyph.id);
+        assert_eq!(adjustment, expected);
+        pen -= adjustment * size / 1000.0;
+        pen += f64::from(widths[&cid]) * size / 1000.0;
+    }
+}
+
+#[test]
+fn writes_integer_cid_widths_and_preserves_tj_positions() {
+    let font = font(LATIN);
+    let mut run = simple_run(&font, "eEњ", [(0.0, 0.0), (7.0, 0.0), (15.0, 0.0)]);
+    run.size = 12.0;
+    let glyph_ids = run.glyphs.iter().map(|glyph| glyph.id);
+    let metrics = horizontal_positions(&font.data, glyph_ids, 1000.0);
+    let expected: BTreeMap<_, _> = metrics
+        .into_iter()
+        .map(|(id, _, width)| (id, width.round() as i32))
+        .collect();
+    let output = write(
+        &document(font, vec![Op::GlyphRun(run.clone())]),
+        &WriteOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(written_widths(&output.bytes), expected);
+    assert!(String::from_utf8_lossy(&output.bytes).contains("/DW 1000\n"));
+    let stream = &content_streams(&output.bytes, 1)[0];
+    assert_eq!(stream.matches(" Tm\n").count(), 1);
+    assert_glyph_positions(stream, &output.bytes, &run);
+}
+
+#[test]
+fn starts_a_new_text_matrix_at_the_second_baseline_under_a_transform() {
+    let font = font(LATIN);
+    let run = simple_run(
+        &font,
+        "ABCD",
+        [(0.0, 0.0), (12.0, -0.0), (0.0, 24.0), (12.0, 24.0)],
+    );
+    let ops = vec![
+        Op::Transform(Affine([0.0, 1.0, -1.0, 0.25, 100.0, 0.0])),
+        Op::GlyphRun(run.clone()),
+    ];
+    let output = write(&document(font, ops), &WriteOptions::default()).unwrap();
+    let stream = &content_streams(&output.bytes, 1)[0];
+    assert!(stream.contains("0 1 -1 0.25 100 0 cm\n"));
+    assert_eq!(stream.matches("BT\n").count(), 1);
+    assert_eq!(stream.matches(" Tm\n").count(), 2);
+    assert!(stream.contains("1 0 0 -1 4 30 Tm\n"));
+    assert!(stream.contains("1 0 0 -1 4 54 Tm\n"));
+    assert_glyph_positions(stream, &output.bytes, &run);
+}
+
+#[test]
+fn preserves_the_text_matrix_through_an_actual_text_span() {
+    let font = font(LATIN);
+    let mut run = simple_run(
+        &font,
+        "AbcD",
+        [(0.0, 0.0), (14.0, 0.0), (24.0, 0.0), (34.0, 0.0)],
+    );
+    run.clusters.remove(2);
+    run.clusters[1] = Cluster {
+        glyphs: 1..3,
+        text: 1..3,
+    };
+    let [a, b, c, d] = std::array::from_fn(|index| run.glyphs[index].id);
+    let output = write(
+        &document(font, vec![Op::GlyphRun(run.clone())]),
+        &WriteOptions::default(),
+    )
+    .unwrap();
+    let stream = &content_streams(&output.bytes, 1)[0];
+    assert_eq!(stream.matches(" Tm\n").count(), 1);
+    let (before, span) = stream
+        .split_once("/Span << /ActualText <FEFF00620063> >> BDC\n")
+        .unwrap();
+    let (span, after) = span.split_once("EMC\n").unwrap();
+    let cids = |stream| shown_glyphs(stream).map(|(_, cid)| cid).collect::<Vec<_>>();
+    assert_eq!(cids(before), [a]);
+    assert_eq!(cids(span), [b, c]);
+    assert_eq!(cids(after), [d]);
+    assert_glyph_positions(stream, &output.bytes, &run);
+}
+
+#[test]
+fn keeps_large_gaps_in_both_directions_in_the_same_text_matrix() {
+    let font = font(LATIN);
+    let mut run = simple_run(&font, "ABC", [(0.0, 0.0), (90.0, 0.0), (4.0, 0.0)]);
+    run.level = 1;
+    let output = write(
+        &document(font, vec![Op::GlyphRun(run)]),
+        &WriteOptions::default(),
+    )
+    .unwrap();
+    let stream = &content_streams(&output.bytes, 1)[0];
+    assert_eq!(stream.matches(" Tm\n").count(), 1);
+    let adjustments: Vec<_> = shown_glyphs(stream)
+        .map(|(adjustment, _)| adjustment)
+        .collect();
+    assert_eq!(adjustments.len(), 3);
+    assert!(adjustments[1] < -3000.0);
+    assert!(adjustments[2] > 3000.0);
+}
+
+#[test]
+fn uses_a_fresh_text_matrix_for_a_tiny_font_size() {
+    assert_large_adjustment_uses_text_matrix(1e-36, 10.0);
+}
+
+#[test]
+fn uses_a_fresh_text_matrix_for_a_precision_losing_gap() {
+    assert_large_adjustment_uses_text_matrix(1.0, (1_u64 << 51) as f32);
+}
+
+fn assert_large_adjustment_uses_text_matrix(size: f32, second_x: f32) {
+    let font = font(LATIN);
+    let mut run = simple_run(&font, "HH", [(0.0, 0.0), (second_x, 0.0)]);
+    run.size = size;
+    run.origin.x = 0.0;
+    let output = write(
+        &document(font, vec![Op::GlyphRun(run.clone())]),
+        &WriteOptions::default(),
+    )
+    .unwrap();
+    let stream = &content_streams(&output.bytes, 1)[0];
+    for number in stream
+        .split(|ch: char| ch.is_ascii_whitespace() || matches!(ch, '[' | ']' | '>'))
+        .filter_map(|token| token.parse::<f64>().ok())
+    {
+        assert!(number.is_finite() && number.abs() < 1e30, "{number}");
+    }
+    assert_eq!(stream.matches(" Tm\n").count(), 2);
+    assert!(stream.contains(&format!("1 0 0 -1 {} 30 Tm\n", f64::from(second_x))));
+    assert_glyph_positions(stream, &output.bytes, &run);
+}
+
+#[test]
+fn splits_long_tj_arrays_without_accumulating_position_error() {
+    const GLYPH_COUNT: usize = 10_000;
+    const ADVANCE: f32 = 14.41;
+
+    let font = font(LATIN);
+    let mut run = simple_run(
+        &font,
+        &"H".repeat(GLYPH_COUNT),
+        (0..GLYPH_COUNT).map(|index| {
+            let jitter = ((index * 17 % 31) as f32 - 15.0) * 0.0137;
+            (index as f32 * ADVANCE + jitter, 0.0)
+        }),
+    );
+    run.size = 19.953;
+    for glyph in &mut run.glyphs {
+        glyph.advance = ADVANCE;
+    }
+    let output = write(
+        &document(font, vec![Op::GlyphRun(run.clone())]),
+        &WriteOptions::default(),
+    )
+    .unwrap();
+    let stream = &content_streams(&output.bytes, 1)[0];
+    assert_eq!(stream.matches(" Tm\n").count(), 1);
+    for array in tj_arrays(stream) {
+        let elements: usize = array_glyphs(array)
+            .map(|(adjustment, _)| 1 + usize::from(adjustment != 0.0))
+            .sum();
+        assert!(elements <= 4096, "TJ array contains {elements} elements");
+    }
+    assert_glyph_positions(stream, &output.bytes, &run);
 }
 
 #[test]
@@ -412,8 +722,9 @@ fn embeds_the_korean_cff_face_in_full() {
     assert!(pdf.contains("/Subtype /CIDFontType0"));
     assert!(pdf.contains("/Encoding /Identity-H"));
     let unicode = pdf.to_ascii_uppercase();
+    let shown: Vec<_> = shown_glyphs(&streams[0]).map(|(_, cid)| cid).collect();
+    assert_eq!(shown, [58_199, 48_123]);
     for (cid, text) in [(58_199, "D55C"), (48_123, "AE00")] {
-        assert!(streams[0].contains(&format!("[<{cid:04X}>] TJ\n")));
         assert!(unicode.contains(&format!("<{cid:04X}> <{text}>")));
     }
 }

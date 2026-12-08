@@ -1,6 +1,7 @@
 """Check color probes, ink at 72 dpi, and extracted text in synthetic OOXML PDFs."""
 
 import argparse
+from collections import Counter
 from contextlib import closing
 import json
 from pathlib import Path
@@ -84,6 +85,11 @@ def check(pdf_path):
         not isinstance(expected_text, list) or len(expected_text) != len(expected_pages)
     ):
         raise ValueError(f"expected text for each of {len(expected_pages)} pages")
+    expected_words = fixture.get("words")
+    if "words" in fixture and (
+        not isinstance(expected_words, list) or len(expected_words) != len(expected_pages)
+    ):
+        raise ValueError(f"expected word lists for each of {len(expected_pages)} pages")
     expected_ink = fixture.get("ink", [[] for _ in expected_pages])
     if not isinstance(expected_ink, list) or len(expected_ink) != len(expected_pages):
         raise ValueError(f"expected ink boxes for each of {len(expected_pages)} pages")
@@ -110,9 +116,10 @@ def check(pdf_path):
             raise ValueError(f"expected {len(expected_pages)} pages, got {len(document)}")
         for index, probes in enumerate(expected_pages):
             with closing(document[index]) as page:
-                if expected_text is not None:
+                if expected_text is not None or expected_words is not None:
                     with closing(page.get_textpage()) as textpage:
                         actual_raw = textpage.get_text_range()
+                if expected_text is not None:
                     expected = expected_text[index]
                     if not isinstance(expected, str):
                         actual_text = " ".join(actual_raw.split())
@@ -136,6 +143,15 @@ def check(pdf_path):
                         actual_text = " ".join(actual_raw.split())
                         if actual_text != " ".join(expected.split()):
                             raise ValueError(f"page {index + 1} text: expected {expected!r}, got {actual_text!r}")
+                if expected_words is not None:
+                    expected = expected_words[index]
+                    if not isinstance(expected, list) or any(
+                        not isinstance(word, str) or word.split() != [word] for word in expected
+                    ):
+                        raise ValueError(f"page {index + 1} words: expected a list of words")
+                    missing = list((Counter(expected) - Counter(actual_raw.split())).elements())
+                    if missing:
+                        raise ValueError(f"page {index + 1} words: missing {missing!r} in {actual_raw.split()!r}")
                 bitmap = page.render(scale=1, force_bitmap_format=FPDFBitmap_BGR)
                 with closing(bitmap):
                     page_width = bitmap.width

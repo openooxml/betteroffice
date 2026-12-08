@@ -57,7 +57,7 @@ test('renders counts, Office references and benchmark links on both large-set vi
   const index = renderLargeSet(headline);
   const details = renderLargeSet(headline, false);
   for (const html of [index, details]) {
-    expect(html).toContain('Documents of this set are private. They are shown as numbers only.');
+    expect(html).toContain('Documents are listed by number.');
     expect(html).toMatch(/<h3[^>]*>DOCX · 12 documents<\/h3>/);
     expect(html).toMatch(/<h3[^>]*>PPTX · 3 documents<\/h3>/);
     expect(html).toMatch(/<h3[^>]*>XLSX · 6 documents<\/h3>/);
@@ -104,7 +104,7 @@ test('renders the visible text of every README table cell from the committed agg
   expect(expected).toHaveLength(3);
   expect(cells(html)).toEqual(expected);
   expect(html).toContain('<a href="/large"');
-  expect(html).toContain('Large set: numbers only');
+  expect(html).toContain('Large-set results');
   expect(html).toContain(`href="${aggregate.run_url}/attempts/${aggregate.run_attempt}"`);
 });
 
@@ -143,14 +143,14 @@ test('renders only the README commit link in recalculation labels', () => {
   expect(injected).toContain(`>Recalc time (avg) (at &lt;a href=&quot;https://example.test/openooxml/betteroffice/commit/${source}&quot;&gt;1234abcd&lt;/a&gt;)</th>`);
 });
 
-test('renders the visible text of a carried README recalc row', () => {
+test('keeps a public recalculation row in the README and out of the site headline', () => {
   const carriedRow = '<tr><td>Recalc time (avg, public set)</td><td align="right">64&nbsp;ms</td><td align="right">405&nbsp;ms</td></tr>';
   const previous = [BEGIN, '### XLSX', '<table>', carriedRow, '</table>', END].join('\n');
   const { recalc, timing, ...untimed } = xlsx;
   const input = { ...fixture, formats: { ...formats, xlsx: untimed } };
   expect(renderLargeSection(input, { readme: previous })).toContain(carriedRow);
   const html = renderLargeSet(buildLargeSetHeadline(input, previous));
-  expect(html).toMatch(/>Recalc time \(avg, public set\)<\/th><td[^>]*>64\u00a0ms<\/td><td[^>]*>405\u00a0ms<\/td>/);
+  expect(html).not.toContain('public set');
   expect(html).not.toContain('&amp;nbsp;');
 });
 
@@ -299,6 +299,22 @@ test('publishes only validated aggregate and compact data and clears stale outpu
     for (const output of [inlined, deployed, deployedNumbered])
       expect(output).not.toMatch(/CANARY-SECRET|"documents"|"extra"|"published"/);
     expect(renderLargeSet(JSON.parse(deployed))).toContain(`DOCX · ${aggregate.formats.docx.samples.toLocaleString('en-US')} documents`);
+
+    const scope = join(dir, 'large-images-scope.json');
+    const kept = { token: 'a'.repeat(32), pages: 1 };
+    const withdrawn = { token: 'b'.repeat(32), pages: 1 };
+    const withImages = structuredClone(numbered);
+    for (const column of ['pages', 'reference_pages'] as const) withImages.formats.docx![column].fill(1, 0, 2);
+    await writeFile(numberedPath, JSON.stringify({ ...withImages, images: { docx: { 1: kept, 2: withdrawn } } }));
+    for (const [mode, allow, images] of [
+      ['all', {}, { docx: { 1: kept, 2: withdrawn } }],
+      ['allow-list', { docx: [kept.token] }, { docx: { 1: kept } }],
+      ['none', {}, undefined],
+    ] as const) {
+      await writeFile(scope, JSON.stringify({ mode, allow, max_width_px: null }));
+      await writeLargeSet(source, target, scope);
+      expect(JSON.parse(await readFile(numberedTarget, 'utf8')).images).toEqual(images);
+    }
 
     for (const invalid of ['{', JSON.stringify({ ...aggregate, formats: { docx: aggregate.formats.docx } })]) {
       await writeFile(target, deployed);

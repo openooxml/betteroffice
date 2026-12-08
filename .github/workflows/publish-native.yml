@@ -1,6 +1,9 @@
 name: Publish a native package
 
-run-name: Publish native package @betteroffice/${{ inputs.binding }}-native @ ${{ inputs.sha }}
+run-name: >-
+  ${{ inputs.canary_version != '' &&
+  format('Publish native canary @betteroffice/{0}-native @ {1} (release {2}, {3})', inputs.binding, inputs.sha, inputs.canary_parent, inputs.canary_version) ||
+  format('Publish native package @betteroffice/{0}-native @ {1}', inputs.binding, inputs.sha) }}
 on:
   workflow_dispatch:
     inputs:
@@ -22,6 +25,10 @@ on:
         default: true
       canary_version:
         description: Exact native canary version to publish.
+        type: string
+        default: ''
+      canary_parent:
+        description: Release run ID and attempt for a dispatched canary.
         type: string
         default: ''
 
@@ -145,6 +152,7 @@ jobs:
           SHA: ${{ inputs.sha }}
           BINDING: ${{ inputs.binding }}
           CANARY_VERSION: ${{ inputs.canary_version }}
+          CANARY_PARENT: ${{ inputs.canary_parent }}
         run: node scripts/canary-release.mjs pack-native "$RUNNER_TEMP/native-canary" "$SHA" "$BINDING" "$CANARY_VERSION"
 
       - name: Publish the native canary
@@ -156,4 +164,5 @@ jobs:
           SHA: ${{ inputs.sha }}
           BINDING: ${{ inputs.binding }}
           CANARY_VERSION: ${{ inputs.canary_version }}
+          CANARY_PARENT: ${{ inputs.canary_parent }}
         run: node scripts/canary-release.mjs publish-native "$RUNNER_TEMP/native-canary" "$SHA" "$BINDING" "$CANARY_VERSION"

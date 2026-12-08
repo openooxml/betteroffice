@@ -18,6 +18,11 @@ on:
         default: true
         required: false
         type: boolean
+      publish_large_images:
+        description: Publish scoped page pairs from the private large set to the fidelity R2 bucket
+        default: false
+        required: false
+        type: boolean
       collection:
         description: Corpus collection to measure when no samples are given
         default: office-quality
@@ -459,6 +464,19 @@ jobs:
           PRIVATE_R2_READ_KEY_ID: ${{ secrets.PRIVATE_R2_READ_KEY_ID }}
           PRIVATE_R2_READ_SECRET: ${{ secrets.PRIVATE_R2_READ_SECRET }}
         run: node scripts/office-quality/private-step.mjs measure -- node scripts/office-quality/run.mjs
+
+      - name: Publish large-set page images
+        if: inputs.private_corpus && inputs.publish_large_images && vars.BENCHMARK_LARGE_IMAGES == 'true' && !inputs.report_only
+        env:
+          PUBLISH_LARGE_IMAGES: ${{ inputs.publish_large_images }}
+          BENCHMARK_LARGE_IMAGES: ${{ vars.BENCHMARK_LARGE_IMAGES }}
+          BENCHMARK_NUMBERING_KEY: ${{ secrets.BENCHMARK_NUMBERING_KEY }}
+          PRIVATE_R2_READ_SECRET: ${{ secrets.PRIVATE_R2_READ_SECRET }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          QUALITY_PLAN: ${{ runner.temp }}/fidelity-plan/plan.json
+          QUALITY_OUTPUT: .source/office-quality/ci
+        run: node scripts/office-quality/private-step.mjs publish-large-images -- bun scripts/office-quality/publish-large-images.mjs
 
       - name: Compute fidelity asset cache digest
         id: asset-cache
@@ -1889,6 +1907,17 @@ jobs:
           QUALITY_AGGREGATE: ${{ runner.temp }}/fidelity-report/aggregate.json
           QUALITY_OUTPUT: ${{ runner.temp }}/fidelity-numbered
         run: node scripts/office-quality/private-step.mjs numbered -- node scripts/office-quality/numbered.mjs
+
+      - name: Attach the large-set image manifest
+        if: inputs.private_corpus && inputs.publish_large_images && vars.BENCHMARK_LARGE_IMAGES == 'true' && !inputs.report_only && steps.numbered.outcome == 'success'
+        env:
+          PUBLISH_LARGE_IMAGES: ${{ inputs.publish_large_images }}
+          BENCHMARK_LARGE_IMAGES: ${{ vars.BENCHMARK_LARGE_IMAGES }}
+          QUALITY_IMAGE_PHASE: attach
+          QUALITY_PLAN: ${{ runner.temp }}/fidelity-plan/plan.json
+          QUALITY_PARTS: ${{ runner.temp }}/fidelity-parts
+          QUALITY_LARGE_SET_NUMBERED: ${{ runner.temp }}/fidelity-numbered/large-set-numbered.json
+        run: node scripts/office-quality/private-step.mjs attach-large-images -- node scripts/office-quality/publish-large-images.mjs
 
       - name: Summarise numbered DOCX results
         if: inputs.private_corpus && steps.numbered.outcome == 'success'

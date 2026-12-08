@@ -2189,7 +2189,11 @@ async function handle(request: ScheduledRequest): Promise<void> {
         ? [exactBuffer(session.encodeStateAsUpdate(request.stateVector))]
         : [];
       const stateVector = exactBuffer(session.encodeStateVector());
-      const answer = { saved: bytes, updates, stateVector, version: session.proposalEngine.version() };
+      const { keptUnchanged, structureDropped } = editorSaves;
+      const answer = {
+        saved: bytes, updates, stateVector, version: session.proposalEngine.version(),
+        ...(keptUnchanged || structureDropped ? { saveReport: { keptUnchanged, structureDropped } } : {}),
+      };
       if (commandHost && answer.version !== before) {
         // Identities the save assigned change the document as a remote update would; the answer waits for their frame.
         noteDocumentChange();
