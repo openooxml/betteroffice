@@ -2,7 +2,7 @@ import type {
   Selection, WorkbookHandle, XlsxEditRequest, XlsxEditResult, XlsxFindRequest, XlsxFindResult,
   XlsxReadRequest, XlsxReadResult, XlsxValidationResult,
 } from '@betteroffice/xlsx';
-import type { FontDefinition, FontLoading, FontSource } from '@betteroffice/fonts';
+import type { FontDefinition, FontLoading, FontSource } from '@betteroffice/fonts/options';
 import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
 import type { CollaborationAwareness, CollaborationReplica } from '@betteroffice/xlsx/collaboration';
 import type { Translations } from '@betteroffice/xlsx-i18n';

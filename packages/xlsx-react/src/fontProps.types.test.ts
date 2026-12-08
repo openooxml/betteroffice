@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import type { FontDefinition, FontLoading, FontProvider, FontSource } from '@betteroffice/fonts';
+import type { FontDefinition, FontLoading, FontProvider, FontSource } from '@betteroffice/fonts/options';
 import type { XlsxAsyncEditorProps, XlsxEditorProps } from './index';
 
 type SpecFontSource =
@@ -37,10 +37,9 @@ test('matches the spreadsheet editor font props and binding types', () => {
   expect(source && loading && definition && props && inThread && propSource && propLoading && propFaces && keys).toBe(true);
 });
 
-test('documents the worker default, in-thread props and page-owned font downloads', async () => {
+test('documents worker availability, in-thread props and page-owned font downloads', async () => {
   const docs = await Bun.file(new URL('../../../apps/docs/content/docs/fonts.mdx', import.meta.url)).text();
-  expect(docs).toMatch(/worker route, which is the default/);
-  expect(docs).toMatch(/reads these three props when it opens\s+the workbook/);
-  expect(docs).toMatch(/in-thread route keeps `defaultFonts`,\s+`remoteFonts`, and `loadFontFace`/);
-  expect(docs).toMatch(/browser may still download fonts from the page's\s+own `@font-face` rules/);
+  expect(docs).toContain("Available on the spreadsheet editor's worker route; the in-thread route keeps its existing props.");
+  expect(docs).toContain('The editor reads these props when it opens the document.');
+  expect(docs).toMatch(/`'backstop'`[^\n]*stops the editor's own font downloads\.\s+The page's own `@font-face` rules can still download fonts\./);
 });

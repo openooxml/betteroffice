@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } fr
 import * as xlsx from '@betteroffice/xlsx';
 import * as xlsxWorker from '@betteroffice/xlsx/worker';
 import * as fontCore from '@betteroffice/fonts';
+import { configureFonts, FontOptionsError, type FontProvider } from '@betteroffice/fonts/options';
 import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
 import * as fontAssets from '../../../fonts/src/index';
 import { packFor } from '../../../fonts/src/packed';
@@ -714,7 +715,7 @@ describe('worker editor font props', () => {
     const japanese = { ...normal, family: 'Noto Sans JP', file: 'NotoSansJP-Regular.otf.zst', script: 'cjk-jp' } as const;
     const load = mock(async () => bytes.slice().buffer);
     const resolve = mock((family: string) => family === 'Calibri' || family === 'MS Gothic' ? load : undefined);
-    const create = mock((_options?: unknown): fontCore.FontProvider => ({
+    const create = mock((_options?: unknown): FontProvider => ({
       resolve, resolveFamily: () => undefined, resolveScriptFallback: () => undefined, resolveLastResort: () => load,
     }));
     const preload = mock<typeof fontCore.loadBundledFontBytes>(async () => load());
@@ -744,8 +745,8 @@ describe('worker editor font props', () => {
       engineRenderPng({ doc, onSheet: (_, read) => read() }, resolvePngTarget(target, options, ['First']), options));
   }
 
-  function providerFor(resolve: fontCore.FontProvider['resolve'],
-    resolveScriptFallback: fontCore.FontProvider['resolveScriptFallback'] = () => undefined): fontCore.FontProvider {
+  function providerFor(resolve: FontProvider['resolve'],
+    resolveScriptFallback: FontProvider['resolveScriptFallback'] = () => undefined): FontProvider {
     return { resolve, resolveScriptFallback, resolveFamily: () => undefined,
       resolveLastResort: () => async () => { throw new Error('No last-resort face in fixture'); } };
   }
@@ -763,8 +764,8 @@ describe('worker editor font props', () => {
     fakeFontBrowser();
     const source = bundledFonts();
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
-    fontCore.configureFonts({ fontSource: 'backstop' });
-    restorers.push(() => warn.mockRestore(), () => fontCore.configureFonts({ fontSource: 'bundled' }));
+    configureFonts({ fontSource: 'backstop' });
+    restorers.push(() => warn.mockRestore(), () => configureFonts({ fontSource: 'bundled' }));
     const { renderPng } = workbookFonts(host);
     const api = await readyEditor(host, { defaultFonts: true, fontSource: 'backstop' });
     await api.renderPng(pngTarget);
@@ -866,7 +867,7 @@ describe('worker editor font props', () => {
     const host = peerlessHarness();
     const { renderPng } = workbookFonts(host);
     const load = mock(async () => bytes.slice().buffer);
-    const provider: fontCore.FontProvider = {
+    const provider: FontProvider = {
       resolve: mock(() => load), resolveFamily: () => undefined, resolveScriptFallback: () => undefined,
       resolveLastResort: () => load,
     };
@@ -975,8 +976,8 @@ describe('worker editor font props', () => {
 
   it('uses configured defaults with an explicit prop override', async () => {
     fakeFontBrowser();
-    fontCore.configureFonts({ fontSource: 'backstop', fonts: [{ family: 'Calibri', data: bytes }] });
-    restorers.push(() => fontCore.configureFonts({ fontSource: 'bundled', fontLoading: 'on-demand', fonts: [] }));
+    configureFonts({ fontSource: 'backstop', fonts: [{ family: 'Calibri', data: bytes }] });
+    restorers.push(() => configureFonts({ fontSource: 'bundled', fontLoading: 'on-demand', fonts: [] }));
     const host = peerlessHarness();
     const { renderPng } = workbookFonts(host);
     const api = await readyEditor(host, { fonts: [] });
@@ -985,8 +986,8 @@ describe('worker editor font props', () => {
   });
 
   it('opens once across 50 parent rerenders with an inline font loader and configured defaults', async () => {
-    fontCore.configureFonts({ fontSource: 'backstop' });
-    restorers.push(() => fontCore.configureFonts({ fontSource: 'bundled' }));
+    configureFonts({ fontSource: 'backstop' });
+    restorers.push(() => configureFonts({ fontSource: 'bundled' }));
     const host = peerlessHarness();
     fakeFontBrowser();
     workbookFonts(host);
@@ -1072,8 +1073,8 @@ describe('worker editor font props', () => {
     await opened();
     await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
 
-    fontCore.configureFonts({ fontSource: 'backstop' });
-    restorers.push(() => fontCore.configureFonts({ fontSource: 'bundled', fontLoading: 'on-demand', fonts: [] }));
+    configureFonts({ fontSource: 'backstop' });
+    restorers.push(() => configureFonts({ fontSource: 'bundled', fontLoading: 'on-demand', fonts: [] }));
     for (const readOnly of [true, false, true]) view.rerender(host.asyncEditor({ onReady, readOnly }));
     await advance();
     expect(warn).not.toHaveBeenCalled();
@@ -1181,7 +1182,7 @@ describe('worker editor font props', () => {
       cssUrl,
       toJSON() { return { cssUrl }; },
       get unexpected() { throw new Error('Unexpected remoteFonts getter'); },
-    };
+    } as unknown as XlsxAsyncEditorProps['remoteFonts'];
     const view = render(host.asyncEditor({ remoteFonts, onReady, onError }));
     await opened();
     await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
@@ -1366,7 +1367,7 @@ describe('worker editor font props', () => {
         : { fonts: [{ family: regular.family, src: './offline.ttf' }] };
       const view = render(host.asyncEditor({ ...props, onError, onReady }));
       await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
-      expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(fontCore.FontOptionsError);
+      expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(FontOptionsError);
       expect(painted).toHaveLength(0);
       view.rerender(host.asyncEditor({ fontSource: 'backstop', onError, onReady }));
       await advance();
@@ -1536,7 +1537,7 @@ describe('worker editor font props', () => {
       const onError = mock((_error: Error) => {});
       render(host.asyncEditor({ ...props as Partial<XlsxAsyncEditorProps>, onError }));
       await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
-      expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(fontCore.FontOptionsError);
+      expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(FontOptionsError);
       expect(onError.mock.calls[0]?.[0]).toMatchObject({ code });
       expect(host.open).not.toHaveBeenCalled();
       expect(browser.fetch).not.toHaveBeenCalled();
@@ -1551,7 +1552,7 @@ describe('worker editor font props', () => {
       const onError = mock((_error: Error) => {});
       render(host.asyncEditor({ onError, fonts: [{ family: 'Calibri', src: './face.ttf' }] }));
       await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
-      expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(fontCore.FontOptionsError);
+      expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(FontOptionsError);
       expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: 'InvalidFontOptions' });
       expect(painted).toHaveLength(0);
     });

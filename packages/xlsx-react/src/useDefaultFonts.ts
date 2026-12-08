@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import type { DisplayList, WorkbookSession, XlsxFontFace, XlsxPngFont, XlsxPngTarget } from '@betteroffice/xlsx';
 import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
-import type { FontEnvironment } from '@betteroffice/fonts';
+import type { FontEnvironment } from '@betteroffice/fonts/options';
 import type { createDefaultFontPainter, xlsxDefaultFontManager } from './defaultFonts';
 import type { FontFaceLoader } from '../../../shared/fontFaceRequest';
 

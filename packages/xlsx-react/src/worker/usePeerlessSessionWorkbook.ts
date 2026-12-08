@@ -1,7 +1,9 @@
 import { workbookSessionRecovery, WorkbookRecoveryReplayError } from '@betteroffice/xlsx';
 import type { OpenWorkbookSessionOptions, WorkbookSession } from '@betteroffice/xlsx';
-import { normalizeFontOptions, toFontWorkerOptions, type FontEnvironment, type FontOptions, type FontWorkerOptions } from '@betteroffice/fonts';
-import { fontOptionsKey, fontPropsKey } from '@betteroffice/fonts/options';
+import {
+  fontOptionsKey, fontPropsKey, normalizeFontOptions, toFontWorkerOptions,
+  type FontEnvironment, type FontOptions, type FontWorkerOptions,
+} from '@betteroffice/fonts/options';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { XlsxEditorCollaborationOptions } from '../XlsxEditor';
 import type { XlsxAsyncEditorProps } from '../XlsxEditor.types';

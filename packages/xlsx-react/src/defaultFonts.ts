@@ -9,10 +9,7 @@ import {
   type CellScriptCache, type ScriptFontDisplayList,
 } from '../../../shared/office-session/xlsxScriptFonts';
 import { PngExportError, type DisplayList, type TextCmd, type WorkbookSession, type XlsxFontFace, type XlsxPngFont } from '@betteroffice/xlsx';
-import {
-  FontOptionsError,
-  type BundledFontFace, type BundledFontScript, type FontEnvironment, type FontPack, type FontProvider, type FontWorkerOptions,
-} from '@betteroffice/fonts';
+import { FontOptionsError, type FontEnvironment, type FontPack, type FontProvider, type FontWorkerOptions } from '@betteroffice/fonts/options';
 import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
 import type { FontFaceLoader } from '../../../shared/fontFaceRequest';
 
@@ -44,6 +41,9 @@ function requestedFamily({ chart, fontFamily }: TextCmd): string | undefined {
   return chart ? fontFamily?.split(',')[0]?.trim().replace(/^(['"])(.*)\1$/, '$2') : fontFamily;
 }
 
+type FontModule = Awaited<ReturnType<typeof importFonts>>;
+type BundledFontFace = FontModule['BUNDLED_FONTS'][number];
+
 function inPacks(face: BundledFontFace | undefined, packs: readonly FontPack[] | undefined): face is BundledFontFace {
   if (!face) return false;
   if (!packs) return true;
@@ -51,8 +51,6 @@ function inPacks(face: BundledFontFace | undefined, packs: readonly FontPack[] |
   return packs.includes(script?.startsWith('cjk-') ? 'cjk'
     : script && script !== 'arabic' && script !== 'hebrew' ? 'intl' : 'latin');
 }
-
-type FontModule = Awaited<ReturnType<typeof importFonts>>;
 
 function bundledFace(
   fonts: FontModule, packs: readonly FontPack[] | undefined, family: string, bold: boolean, italic: boolean,
@@ -256,7 +254,7 @@ interface FrameFontRequest {
   bold: boolean;
   italic: boolean;
   characters: Set<string>;
-  script?: BundledFontScript;
+  script?: BundledFontFace['script'];
 }
 
 interface FrameFontRequests {
