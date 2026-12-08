@@ -1454,6 +1454,25 @@ fn notdef_segment_is_omitted_from_agreement_text() {
 
 #[cfg(feature = "raster")]
 #[test]
+fn rtl_notdef_segment_keeps_agreement_text() {
+    let mut notdef = glyph("a", 0);
+    notdef["glyphs"][0]["id"] = json!(0);
+    notdef["bidiLevel"] = json!(1);
+    notdef["rtl"] = json!(true);
+    let mut resources = Resources::new(None, None, None);
+    resources.collect_agreement = true;
+    paint_display(&display_page(vec![notdef]), &mut resources).unwrap();
+    assert_eq!(
+        resources.agreement[0]
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<String>(),
+        "a"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
 fn unmapped_only_run_records_no_ink_box() {
     let mut emoji = glyph("\u{1f600}", 0);
     emoji["glyphs"][0]["cluster"] = json!(99);
