@@ -1,17 +1,33 @@
 import { createRustMeasureSource, fontRequirementCharacters, type ResidentFontRequirement } from '@betteroffice/docx/layout';
-import type { EmbeddedFontFace, FontDefinition } from '@betteroffice/docx/utils';
+import type { EmbeddedFontFace, FontDefinition as LegacyFontDefinition } from '@betteroffice/docx/utils';
+import type { FontDefinition } from '@betteroffice/fonts/options';
 import type { DocxFontEnvironment, YrsResidentFontRegistration } from '@betteroffice/docx/yrs';
 import type { DocxEditorProps } from '../../DocxEditor';
 import { hostedFontProvider } from '../../../hooks/hostedFonts';
 
-export async function customWorkerFontFaces(fonts: ReadonlyArray<FontDefinition> | undefined, signal: AbortSignal): Promise<EmbeddedFontFace[]> {
+export async function customWorkerFontFaces(fonts: ReadonlyArray<FontDefinition | LegacyFontDefinition> | undefined, signal: AbortSignal): Promise<EmbeddedFontFace[]> {
   return Promise.all((fonts ?? []).map(async font => {
-    const response = await fetch(font.src, { signal });
-    if (!response.ok) throw new Error(`DOCX font ${font.family} failed to load: ${response.status}`);
-    const data = await response.arrayBuffer();
+    let data: ArrayBuffer;
+    if ('data' in font) {
+      const bytes = ArrayBuffer.isView(font.data) ? font.data : new Uint8Array(font.data);
+      data = new Uint8Array(bytes).buffer;
+    } else {
+      const response = await fetch(String(font.src), { signal });
+      if (!response.ok) throw new Error(`DOCX font ${font.family} failed to load: ${response.status}`);
+      data = await response.arrayBuffer();
+    }
     signal.throwIfAborted();
-    const weight = font.weight === 'bold' || font.weight === 'bolder' || Number(font.weight) >= 600 ? 'bold' : 'normal';
-    return { family: font.family, data, weight, style: 'normal', subsetted: false };
+    const weight = font.weight === 'normal' ? 400 :
+      font.weight === 'bold' || font.weight === 'bolder' ? 700 : Number(font.weight);
+    const style = 'style' in font && font.style === 'italic' ? 'italic' : 'normal';
+    return { family: font.family, data, weight: weight >= 600 ? 'bold' : 'normal', style, subsetted: false };
+  }));
+}
+
+export function appFontRequirements(faces: EmbeddedFontFace[]): ResidentFontRequirement[] {
+  return faces.map(({ family, weight, style }) => ({
+    key: `${family.toLowerCase()}|${weight === 'bold' ? 1 : 0}|${style === 'italic' ? 1 : 0}`, family,
+    bold: weight === 'bold', italic: style === 'italic',
   }));
 }
 
@@ -66,7 +82,7 @@ export function uncoveredFontRequirements(prepared: readonly ResidentFontRequire
 }
 
 export async function prepareWorkerFontEnvironment(options: {
-  fonts: ReadonlyArray<FontDefinition> | undefined;
+  fonts: ReadonlyArray<FontDefinition | LegacyFontDefinition> | undefined;
   embedded: EmbeddedFontFace[];
   requirements: ResidentFontRequirement[];
   /** The document's own requirements, by default `requirements`; they decide whether the tracked paragraph mark names a face. */
@@ -99,10 +115,7 @@ export async function prepareWorkerFontEnvironment(options: {
     measurement.setCompat(options.compat);
     const custom = await customWorkerFontFaces(options.fonts, options.signal);
     measurement.setEmbeddedFaces(options.embedded, custom);
-    const requirements = [...options.requirements, ...custom.map(face => ({
-      key: `${face.family.toLowerCase()}|${face.weight === 'bold' ? 1 : 0}|0`, family: face.family,
-      bold: face.weight === 'bold', italic: false,
-    }))];
+    const requirements = [...options.requirements, ...appFontRequirements(custom)];
     await measurement.prepareFontRequirements(requirements);
     options.signal.throwIfAborted();
     const config = measurement.measurementConfigForRequirements(requirements, options.own ?? options.requirements);

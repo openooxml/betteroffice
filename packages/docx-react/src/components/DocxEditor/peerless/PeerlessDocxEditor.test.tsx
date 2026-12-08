@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { createRef, Profiler, startTransition, StrictMode, Suspense, useEffect, useLayoutEffect, useState } from 'react';
 import * as measurement from '@betteroffice/docx/layout';
 import * as utils from '@betteroffice/docx/utils';
@@ -14,6 +14,8 @@ import type {
   DocxEngineWorkerRequest,
   DocxEngineWorkerResponse,
 } from '@betteroffice/docx/yrs';
+import { spyOnFontFetch } from '../../../../../fonts/src/fontFetch.test-support';
+import type { FontProvider } from '@betteroffice/fonts/options';
 import docxPackage from '../../../../../docx/package.json';
 import { DocxEditor, type DocxEditorProps, type DocxEditorRef, type DocxErrorInfo } from '../../DocxEditor';
 import { defineDocxPlugin } from '../../../plugins/defineDocxPlugin';
@@ -4048,4 +4050,244 @@ test('a worker editor without plugins tracks no focus and commits nothing when i
   await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
   const input = attachDocumentInput(view.getByTestId('docx-worker-paged-editor'));
   expect(track.mock.calls.some(([roots]) => roots().includes(input))).toBe(true);
+});
+
+describe('FontOptionsPeerlessDocxEditor', () => {
+  const changeWarning = 'DocxEditor font props changed after the document opened; the change applies at the next open.';
+  const openCount = () => requests.filter(request => request.type === 'openSource').length;
+  const commandInitCount = () => requests.filter(request => request.type === 'commandInit').length;
+  const provider = (): FontProvider => ({
+    resolve: mock(() => undefined),
+    resolveFamily: () => undefined,
+    resolveScriptFallback: () => undefined,
+    resolveLastResort: () => async () => Uint8Array.of(1).buffer,
+  });
+  const appBytes = Uint8Array.of(1, 2, 3);
+
+  function observeFonts() {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    const fetch = spyOnFontFetch(async () => new Response(appBytes));
+    const measure = spyOn(measurement, 'createRustMeasureSource').mockImplementation(({ engine }) => {
+      let faces: utils.EmbeddedFontFace[] = [];
+      let chains: Record<string, number[]> = {};
+      return {
+        setCompat() {}, setEmbeddedFaces(_embedded, appFaces = []) { faces = appFaces; },
+        async prepareFontRequirements(requirements) {
+          chains = Object.fromEntries(requirements.map(({ key, family, bold, italic }) => [key, faces
+            .filter(face => face.family === family && (face.weight === 'bold') === bold && (face.style === 'italic') === italic)
+            .map(face => engine.registerFont(new Uint8Array(face.data), { family, bold, italic }))]));
+          return true;
+        },
+        measurementConfigForRequirements: () => ({ fontChains: chains, defaults: { fontFamily: 'Calibri', fontSize: 11 },
+          compat: { noLeading: false, doNotExpandShiftReturn: false }, authoritativeShaping: true }),
+        coverageCheck: () => () => true, clear() {},
+      };
+    });
+    const environments: yrs.DocxCommandPayloads['setFontEnvironment'][] = [];
+    const post = FakeWorker.prototype.postMessage;
+    const worker = spyOn(FakeWorker.prototype, 'postMessage').mockImplementation(function (this: FakeWorker, message) {
+      if ('id' in message && message.type === 'edit' && message.command.kind === 'setFontEnvironment') {
+        environments.push(structuredClone(message.command.payload as yrs.DocxCommandPayloads['setFontEnvironment']));
+      }
+      post.call(this, message);
+    });
+    restorers.push(() => warn.mockRestore(), () => fetch.mockRestore(), () => measure.mockRestore(), () => worker.mockRestore());
+    return { warn, fetch, measure, environments };
+  }
+
+  afterEach(async () => {
+    const { resetFontOptionsForTests } = await import('@betteroffice/fonts/options');
+    resetFontOptionsForTests();
+  });
+
+  test('50 parent renders with inline font definitions and providers keep a single open', async () => {
+    const { configureFonts } = await import('@betteroffice/fonts/options');
+    configureFonts({ fontLoading: 'preload' });
+    const { fetch } = observeFonts();
+    function Parent({ revision }: { revision: number }) {
+      return <DocxEditor {...peerlessProps} documentName={String(revision)}
+        fontSource={provider()} fonts={[{ family: 'App Sans', src: '/app.ttf' }]} />;
+    }
+
+    const view = render(<Parent revision={0} />);
+    await waitFor(() => expect(binding).toBeDefined());
+    for (let revision = 1; revision <= 50; revision++) view.rerender(<Parent revision={revision} />);
+    await act(async () => {});
+    expect(openCount()).toBe(1);
+    expect(commandInitCount()).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('a suspended fontSource transition leaves the first open in flight', async () => {
+    const { PeerlessDocxEditor: FontOptionsPeerlessDocxEditor } = await import('./FontOptionsPeerlessDocxEditor');
+    const { measure, warn } = observeFonts();
+    holdInitial = true;
+    const original = provider();
+    const replacement = provider();
+    const pending = new Promise<never>(() => {});
+    const suspended = mock(() => {});
+    let changeSource!: () => void;
+
+    function Suspend({ changing }: { changing: boolean }) {
+      if (changing) { suspended(); throw pending; }
+      return null;
+    }
+    function Parent() {
+      const [changing, setChanging] = useState(false);
+      changeSource = () => startTransition(() => setChanging(true));
+      return <Suspense fallback={<span>Suspended</span>}>
+        <FontOptionsPeerlessDocxEditor {...peerlessProps} fontSource={changing ? replacement : original} />
+        <Suspend changing={changing} />
+      </Suspense>;
+    }
+
+    render(<Parent />);
+    await waitFor(() => expect(workers[0]?.pendingReplies).toHaveLength(1));
+    expect(binding).toBeUndefined();
+    await act(async () => { changeSource(); });
+    await waitFor(() => expect(suspended).toHaveBeenCalled());
+    await act(async () => workers[0]!.onmessage?.({ data: workers[0]!.pendingReplies.shift()! } as MessageEvent<DocxEngineWorkerResponse>));
+    await waitFor(() => expect(binding).toBeDefined());
+    expect(openCount()).toBe(1);
+    expect(commandInitCount()).toBe(1);
+    expect(measure.mock.calls.length).toBeGreaterThan(0);
+    for (const [{ bundled }] of measure.mock.calls) bundled?.resolve('App Sans', false, false);
+    expect(original.resolve).toHaveBeenCalledTimes(measure.mock.calls.length);
+    expect(replacement.resolve).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test('changing fontSource after open warns once and keeps the selected provider', async () => {
+    const { fetch, measure, warn } = observeFonts();
+    const original = provider();
+    const replacement = provider();
+    const fonts = [{ family: 'App Sans', src: new URL('https://fonts.example/app.ttf') }];
+    const view = render(<DocxEditor {...peerlessProps} fontSource={original} fonts={fonts} />);
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(binding).toBeDefined());
+    view.rerender(<DocxEditor {...peerlessProps} fontSource={replacement} fonts={fonts} />);
+    await act(async () => {});
+    expect(warn.mock.calls).toEqual([[changeWarning]]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]?.[0]).toBe(String(fonts[0]!.src));
+    expect(measure.mock.calls.length).toBeGreaterThan(0);
+    for (const [{ bundled }] of measure.mock.calls) bundled?.resolve('App Sans', false, false);
+    expect(original.resolve).toHaveBeenCalledTimes(measure.mock.calls.length);
+    expect(replacement.resolve).not.toHaveBeenCalled();
+    expect(openCount()).toBe(1);
+    expect(commandInitCount()).toBe(1);
+  });
+
+  test('measurementFontProvider refreshes live on the new route without a font-prop warning', async () => {
+    const { environments, measure, warn } = observeFonts();
+    const view = render(<DocxEditor {...peerlessProps} fontLoading="on-demand" />);
+    await waitFor(() => expect(binding).toBeDefined());
+    await act(async () => {});
+    const before = environments.length;
+    const measurementFontProvider = { resolve: () => undefined };
+    view.rerender(<DocxEditor {...peerlessProps} fontLoading="on-demand" measurementFontProvider={measurementFontProvider} />);
+    await waitFor(() => expect(environments).toHaveLength(before + 1));
+    expect(measure.mock.calls.at(-1)?.[0].bundled).toBe(measurementFontProvider);
+    expect(warn).not.toHaveBeenCalled();
+    expect(openCount()).toBe(1);
+  });
+
+  test('configureFonts changes apply on the next open without warning or remounting', async () => {
+    const { configureFonts } = await import('@betteroffice/fonts/options');
+    const { environments, fetch, warn } = observeFonts();
+    const ref = createRef<DocxEditorRef>();
+    const view = render(<DocxEditor {...peerlessProps} ref={ref} />);
+    await waitFor(() => expect(binding).toBeDefined());
+    const editor = ref.current;
+    configureFonts({ fonts: [{ family: 'App Sans', src: '/configured.ttf' }] });
+    view.rerender(<DocxEditor {...peerlessProps} ref={ref} documentName="Renamed" />);
+    view.rerender(<DocxEditor {...peerlessProps} ref={ref} documentName="Renamed again" />);
+    await act(async () => {});
+    expect(openCount()).toBe(1);
+    expect(fetch).not.toHaveBeenCalled();
+
+    const nextDocument = Uint8Array.of(4, 5, 6);
+    view.rerender(<DocxEditor documentBuffer={nextDocument} ref={ref} />);
+    await waitFor(() => expect(environments.at(-1)?.faces[0]?.family).toBe('App Sans'));
+    expect(openCount()).toBe(2);
+    expect(commandInitCount()).toBe(2);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/configured.ttf']);
+    expect(ref.current).toBe(editor);
+    configureFonts({ fonts: [{ family: 'Other Sans', src: '/other.ttf' }] });
+    view.rerender(<DocxEditor documentBuffer={nextDocument} ref={ref} documentName="Renamed again" />);
+    await act(async () => {});
+    expect(openCount()).toBe(2);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test('successive fontLoading changes warn once without any new request', async () => {
+    const { fetch, warn } = observeFonts();
+    const fonts = [{ family: 'App Sans', src: '/app.ttf' }];
+    const view = render(<DocxEditor {...peerlessProps} fontLoading="on-demand" fonts={fonts} />);
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(binding).toBeDefined());
+    view.rerender(<DocxEditor {...peerlessProps} fontLoading="preload" fonts={fonts} />);
+    expect(warn.mock.calls).toEqual([[changeWarning]]);
+    view.rerender(<DocxEditor {...peerlessProps} fonts={fonts} />);
+    await act(async () => {});
+    expect(warn.mock.calls).toEqual([[changeWarning]]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(openCount()).toBe(1);
+  });
+
+  test('legacy string-weight fonts refresh live without warning when supplied alone', async () => {
+    const { environments, fetch, warn } = observeFonts();
+    const view = render(<DocxEditor {...peerlessProps} fonts={[{ family: 'App Sans', src: '/regular.ttf', weight: '400' }]} />);
+    await waitFor(() => expect(environments[0]?.faces).toMatchObject([{ weight: 'normal', style: 'normal' }]));
+    view.rerender(<DocxEditor {...peerlessProps} fonts={[{ family: 'App Sans', src: '/bold.ttf', weight: '700' }]} />);
+    await waitFor(() => expect(environments[1]?.faces).toMatchObject([{ weight: 'bold', style: 'normal' }]));
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/regular.ttf', '/bold.ttf']);
+    expect(warn).not.toHaveBeenCalled();
+    expect(openCount()).toBe(1);
+  });
+
+  test('data-only fonts supply copied bytes without a fetch when supplied alone', async () => {
+    const { environments, fetch, warn } = observeFonts();
+    const data = Uint8Array.of(0, 1, 2, 3, 0).subarray(1, 4);
+    render(<DocxEditor {...peerlessProps} fonts={[{ family: 'App Sans', data, weight: 'bold', style: 'italic' }]} />);
+    await waitFor(() => expect(environments[0]?.faces).toEqual([
+      { family: 'App Sans', data: appBytes, weight: 'bold', style: 'italic' },
+    ]));
+    expect(environments[0]!.chains['app sans|1|1']).toEqual([0]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(openCount()).toBe(1);
+  });
+
+  test('Google fonts report UnsupportedSource through onError and the editor still opens', async () => {
+    const { FontOptionsError } = await import('@betteroffice/fonts/options');
+    observeFonts();
+    const onError = mock((_error: Error, _info?: DocxErrorInfo) => {});
+    render(<DocxEditor {...peerlessProps} fontSource="google" onError={onError} />);
+    await waitFor(() => expect(binding).toBeDefined());
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(FontOptionsError);
+    expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: 'UnsupportedSource' });
+    expect(onError.mock.calls[0]?.[1]).toEqual({ recoverable: true });
+    expect(openCount()).toBe(1);
+  });
+
+  test('invalid options fail the open through onError and a new source can open', async () => {
+    const { FontOptionsError } = await import('@betteroffice/fonts/options');
+    observeFonts();
+    const onError = mock((_error: Error) => {});
+    const view = render(<DocxEditor {...peerlessProps} fontSource={{ bundled: { profile: 'lean' } }} onError={onError} />);
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(FontOptionsError);
+    expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: 'UnsupportedProfile' });
+    expect(openCount()).toBe(0);
+    view.rerender(<DocxEditor {...peerlessProps} fontSource="bundled" onError={onError} />);
+    await act(async () => {});
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(openCount()).toBe(0);
+    view.rerender(<DocxEditor documentBuffer={Uint8Array.of(2, 3, 4)} fontSource="bundled" onError={onError} />);
+    await waitFor(() => expect(binding).toBeDefined());
+    expect(openCount()).toBe(1);
+  });
 });
