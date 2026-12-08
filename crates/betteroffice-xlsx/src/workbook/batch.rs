@@ -212,15 +212,9 @@ pub enum EditOperation {
         height: Option<f64>,
     },
     #[serde(rename = "setColumnsHidden")]
-    SetColumnsHidden {
-        target: RangeTarget,
-        hidden: bool,
-    },
+    SetColumnsHidden { target: RangeTarget, hidden: bool },
     #[serde(rename = "setRowsHidden")]
-    SetRowsHidden {
-        target: RangeTarget,
-        hidden: bool,
-    },
+    SetRowsHidden { target: RangeTarget, hidden: bool },
     /// The range only identifies the sheet.
     #[serde(rename = "setFreezePanes")]
     SetFreezePanes {
@@ -235,14 +229,9 @@ pub enum EditOperation {
         across: bool,
     },
     #[serde(rename = "unmergeCells")]
-    UnmergeCells {
-        target: RangeTarget,
-    },
+    UnmergeCells { target: RangeTarget },
     #[serde(rename = "setAutoFilter")]
-    SetAutoFilter {
-        target: RangeTarget,
-        enabled: bool,
-    },
+    SetAutoFilter { target: RangeTarget, enabled: bool },
     /// Literal replacement in each cell's entered text inside `target`, case-insensitive
     /// unless `match_case`; the result is entered as if typed, as `setCellInputs` does.
     ///
@@ -599,12 +588,8 @@ impl LayoutClaim {
 
     fn overlaps(self, left: CellRange, right: CellRange) -> bool {
         match self {
-            Self::Columns => {
-                left.start.col <= right.end.col && right.start.col <= left.end.col
-            }
-            Self::Rows => {
-                left.start.row <= right.end.row && right.start.row <= left.end.row
-            }
+            Self::Columns => left.start.col <= right.end.col && right.start.col <= left.end.col,
+            Self::Rows => left.start.row <= right.end.row && right.start.row <= left.end.row,
             Self::FreezePane | Self::AutoFilter => true,
             Self::Merge => left.overlaps(&right),
         }
@@ -1203,9 +1188,15 @@ impl Workbook {
         }
         if let Some(earlier) = planned.iter().find(|earlier| {
             earlier.resolved.sheet == resolved.sheet
-                && earlier.claims.conflicts(&claims, earlier.resolved.range, resolved.range)
+                && earlier
+                    .claims
+                    .conflicts(&claims, earlier.resolved.range, resolved.range)
         }) {
-            let overlap = if layout { "in the same layout" } else { "in the same cells" };
+            let overlap = if layout {
+                "in the same layout"
+            } else {
+                "in the same cells"
+            };
             let mut conflict = at(
                 EditFailureCode::OverlappingSteps,
                 format!(
@@ -1217,7 +1208,10 @@ impl Workbook {
             return Err(conflict);
         }
         let sheet = &self.model.sheets[resolved.sheet.0 as usize];
-        if !replaces && !layout && let Some((cell, reason)) = write_lock(sheet, resolved.range) {
+        if !replaces
+            && !layout
+            && let Some((cell, reason)) = write_lock(sheet, resolved.range)
+        {
             return Err(at(
                 EditFailureCode::LockedTarget,
                 format!("{} {reason}", cell.to_a1()),
@@ -1520,7 +1514,9 @@ impl Workbook {
                 if *visits > MAX_CELL_VISITS {
                     return Err(at(
                         EditFailureCode::LimitExceeded,
-                        format!("a batch addresses at most {MAX_CELL_VISITS} cells and layout writes"),
+                        format!(
+                            "a batch addresses at most {MAX_CELL_VISITS} cells and layout writes"
+                        ),
                     ));
                 }
                 for op in &ops {
@@ -1654,7 +1650,11 @@ impl Workbook {
         }
         for planned in &mut steps {
             if let Effect::Layout(layout) = &mut planned.effect {
-                ops.extend(std::mem::take(layout).into_iter().map(|op| (planned.index, op)));
+                ops.extend(
+                    std::mem::take(layout)
+                        .into_iter()
+                        .map(|op| (planned.index, op)),
+                );
             }
         }
         let unchanged = |steps: Vec<Planned>| {
@@ -1692,7 +1692,10 @@ impl Workbook {
             let formats = preview.styles.cell_xfs.len();
             let staged = (|| -> Result<_> {
                 if layout && self.is_collaborative() {
-                    refuse_collaborative_structure(std::slice::from_ref(&op), preview.sheets.len())?;
+                    refuse_collaborative_structure(
+                        std::slice::from_ref(&op),
+                        preview.sheets.len(),
+                    )?;
                 }
                 if !layout {
                     validate_op(&preview, &op)?;
@@ -1779,8 +1782,15 @@ impl Workbook {
             && let Err(error) =
                 package.validate_defined_name_edits(&preview, &self.preserved.origins)
         {
-            if matches!(error, Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) {
-                return refuse(failure(EditFailureCode::Unsupported, error.to_string(), None));
+            if matches!(
+                error,
+                Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))
+            ) {
+                return refuse(failure(
+                    EditFailureCode::Unsupported,
+                    error.to_string(),
+                    None,
+                ));
             }
             return Err(error);
         }
@@ -2032,7 +2042,10 @@ impl Workbook {
         let tables_changed =
             prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
         let filter_names_changed = self.model.defined_names != prepared.model.defined_names
-            && prepared.ops.iter().any(|op| matches!(op, Op::SetAutoFilter { .. }));
+            && prepared
+                .ops
+                .iter()
+                .any(|op| matches!(op, Op::SetAutoFilter { .. }));
         let tracks_changed = prepared.ops.iter().any(|op| {
             matches!(
                 op,

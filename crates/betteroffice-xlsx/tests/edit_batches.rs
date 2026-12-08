@@ -1024,7 +1024,9 @@ fn layout_steps_share_previews_receipts_undo_and_save() {
         assert!(result.applied);
         assert_eq!(result.changed_sheets, ["sheet:0"]);
         assert_eq!(result.receipts.len(), 8);
-        for (index, (preview, receipt)) in validated.previews.iter().zip(&result.receipts).enumerate() {
+        for (index, (preview, receipt)) in
+            validated.previews.iter().zip(&result.receipts).enumerate()
+        {
             assert_eq!(preview.step_index, index as u32);
             assert_eq!(receipt.step_index, preview.step_index);
             assert_eq!(receipt.target, preview.target);
@@ -1036,7 +1038,12 @@ fn layout_steps_share_previews_receipts_undo_and_save() {
         let no_op = steps(&workbook, layout.clone());
         let validated = workbook.validate_edits(&no_op).unwrap().unwrap();
         assert!(!validated.would_apply);
-        assert!(validated.previews.iter().all(|preview| !preview.would_change));
+        assert!(
+            validated
+                .previews
+                .iter()
+                .all(|preview| !preview.would_change)
+        );
         let unchanged = workbook.apply_edits(&no_op).unwrap().unwrap();
         assert!(!unchanged.applied);
         assert!(unchanged.receipts.iter().all(|receipt| !receipt.changed));
@@ -1060,8 +1067,16 @@ fn layout_steps_share_previews_receipts_undo_and_save() {
             let pane = sheet.freeze_pane.unwrap();
             assert_eq!((pane.rows, pane.cols, pane.top_left), (2, 3, cell("D3")));
             assert_eq!(sheet.merges.len(), 2);
-            assert!(sheet.merges.contains(&CellRange::parse_a1("H1:I1").unwrap()));
-            assert!(sheet.merges.contains(&CellRange::parse_a1("H2:I2").unwrap()));
+            assert!(
+                sheet
+                    .merges
+                    .contains(&CellRange::parse_a1("H1:I1").unwrap())
+            );
+            assert!(
+                sheet
+                    .merges
+                    .contains(&CellRange::parse_a1("H2:I2").unwrap())
+            );
             assert_eq!(
                 sheet.auto_filter.as_ref().unwrap().range,
                 CellRange::parse_a1("A1:B3").unwrap()
@@ -1085,20 +1100,28 @@ fn layout_steps_share_previews_receipts_undo_and_save() {
 #[test]
 fn layout_steps_reset_dimensions_panes_and_filters_and_compose_with_cells() {
     let mut workbook = standalone();
-    applied(&mut workbook, json!([
-        { "op": "setColumnWidth", "target": target("sheet:0", "A1:A1000000"), "width": 20 },
-        { "op": "setRowHeight", "target": target("sheet:0", "A1:XFD1"), "height": 25 },
-        { "op": "setFreezePanes", "target": target("sheet:0", "B2"), "rows": 1, "columns": 1 },
-        { "op": "setAutoFilter", "target": target("sheet:0", "A1:B3"), "enabled": true },
-        inputs("sheet:0", "A1", json!([["13"]])),
-    ]));
+    applied(
+        &mut workbook,
+        json!([
+            { "op": "setColumnWidth", "target": target("sheet:0", "A1:A1000000"), "width": 20 },
+            { "op": "setRowHeight", "target": target("sheet:0", "A1:XFD1"), "height": 25 },
+            { "op": "setFreezePanes", "target": target("sheet:0", "B2"), "rows": 1, "columns": 1 },
+            { "op": "setAutoFilter", "target": target("sheet:0", "A1:B3"), "enabled": true },
+            inputs("sheet:0", "A1", json!([["13"]])),
+        ]),
+    );
     let batch = json!([
         { "op": "setColumnWidth", "target": target("sheet:0", "A3"), "width": null },
         { "op": "setRowHeight", "target": target("sheet:0", "C1"), "height": null },
         { "op": "setFreezePanes", "target": target("sheet:0", "B2"), "rows": 0, "columns": 0 },
         { "op": "setAutoFilter", "target": target("sheet:0", "Z90"), "enabled": false },
     ]);
-    assert!(applied(&mut workbook, batch).receipts.iter().all(|receipt| receipt.changed));
+    assert!(
+        applied(&mut workbook, batch)
+            .receipts
+            .iter()
+            .all(|receipt| receipt.changed)
+    );
     let sheet = workbook.sheet(SheetId(0)).unwrap();
     assert!(!sheet.col_widths.contains_key(&0));
     assert!(!sheet.row_heights.contains_key(&0));
@@ -1112,7 +1135,10 @@ fn assert_layout_refusal(workbook: &mut Workbook, batch: &EditRequest, code: Edi
     let history = workbook.history_state();
     let validation = workbook.validate_edits(batch).unwrap().unwrap_err();
     assert_eq!(validation.failure.code, code);
-    assert_eq!(workbook.apply_edits(batch).unwrap().unwrap_err(), validation);
+    assert_eq!(
+        workbook.apply_edits(batch).unwrap().unwrap_err(),
+        validation
+    );
     assert_eq!(workbook.version(), version);
     assert_eq!(workbook.history_state(), history);
 }
@@ -1149,14 +1175,23 @@ fn merge_steps_refuse_partial_merges_and_tables() {
     });
     let mut workbook = Workbook::from_model(model).unwrap();
     for (a1, across) in [("G1:H1", false), ("G1:H2", true), ("K2:L2", false)] {
-        let batch = steps(&workbook, json!([
-            { "op": "mergeCells", "target": target("sheet:0", a1), "across": across },
-        ]));
+        let batch = steps(
+            &workbook,
+            json!([
+                { "op": "mergeCells", "target": target("sheet:0", a1), "across": across },
+            ]),
+        );
         assert_layout_refusal(&mut workbook, &batch, EditFailureCode::InvalidStep);
     }
-    assert!(applied(&mut workbook, json!([
-        { "op": "mergeCells", "target": target("sheet:0", "F1:H1") },
-    ])).applied);
+    assert!(
+        applied(
+            &mut workbook,
+            json!([
+                { "op": "mergeCells", "target": target("sheet:0", "F1:H1") },
+            ])
+        )
+        .applied
+    );
 }
 
 #[test]
@@ -1204,7 +1239,13 @@ fn filter_changes_recalculate_the_filter_database_name() {
         filter_columns: Vec::new(),
         has_sort_state: false,
     });
-    put(&mut sheet, "D1", number(3.0), Some("ROWS(_xlnm._FilterDatabase)"), None);
+    put(
+        &mut sheet,
+        "D1",
+        number(3.0),
+        Some("ROWS(_xlnm._FilterDatabase)"),
+        None,
+    );
     let mut model = WorkbookModel::default();
     model.sheets.push(sheet);
     model.defined_names.push(DefinedName {
@@ -1216,9 +1257,12 @@ fn filter_changes_recalculate_the_filter_database_name() {
     let mut workbook = Workbook::from_model(model).unwrap();
     workbook.recalculate_all(CalculationOptions::default());
     assert_eq!(value(&workbook, 0, "D1"), number(3.0));
-    applied(&mut workbook, json!([
-        { "op": "setAutoFilter", "target": target("sheet:0", "A1:B7"), "enabled": true },
-    ]));
+    applied(
+        &mut workbook,
+        json!([
+            { "op": "setAutoFilter", "target": target("sheet:0", "A1:B7"), "enabled": true },
+        ]),
+    );
     assert_eq!(value(&workbook, 0, "D1"), number(7.0));
 }
 
@@ -1255,9 +1299,12 @@ fn layout_step_refusals_match_validation_and_leave_history_untouched() {
         let batch = steps(&workbook, json!([step]));
         assert_layout_refusal(&mut workbook, &batch, EditFailureCode::InvalidStep);
     }
-    let mut width = steps(&workbook, json!([
-        { "op": "setColumnWidth", "target": area, "width": null },
-    ]));
+    let mut width = steps(
+        &workbook,
+        json!([
+            { "op": "setColumnWidth", "target": area, "width": null },
+        ]),
+    );
     if let EditOperation::SetColumnWidth { width, .. } = &mut width.steps[0].operation {
         *width = Some(f64::NAN);
     }
@@ -1270,10 +1317,13 @@ fn layout_step_refusals_match_validation_and_leave_history_untouched() {
         let batch = steps(&workbook, json!([step]));
         assert_layout_refusal(&mut workbook, &batch, EditFailureCode::LimitExceeded);
     }
-    let conflict = steps(&workbook, json!([
-        { "op": "setColumnWidth", "target": target("sheet:0", "B1:C1"), "width": 10 },
-        { "op": "setColumnWidth", "target": target("sheet:0", "C4"), "width": 30 },
-    ]));
+    let conflict = steps(
+        &workbook,
+        json!([
+            { "op": "setColumnWidth", "target": target("sheet:0", "B1:C1"), "width": 10 },
+            { "op": "setColumnWidth", "target": target("sheet:0", "C4"), "width": 30 },
+        ]),
+    );
     assert_layout_refusal(&mut workbook, &conflict, EditFailureCode::OverlappingSteps);
     let locked = layout_steps("sheet:2");
     for &index in &[0, 1, 2, 3, 5, 6] {
@@ -1311,9 +1361,12 @@ fn layout_steps_refuse_conflicting_source_filters() {
         .into_bytes();
     let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
     let mut workbook = Workbook::open(&bytes).unwrap();
-    let filter = steps(&workbook, json!([
-        { "op": "setAutoFilter", "target": target("sheet:0", "A1"), "enabled": false },
-    ]));
+    let filter = steps(
+        &workbook,
+        json!([
+            { "op": "setAutoFilter", "target": target("sheet:0", "A1"), "enabled": false },
+        ]),
+    );
     assert_layout_refusal(&mut workbook, &filter, EditFailureCode::InvalidStep);
 }
 
