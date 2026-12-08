@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } fr
 import * as xlsx from '@betteroffice/xlsx';
 import * as xlsxWorker from '@betteroffice/xlsx/worker';
 import * as fontCore from '@betteroffice/fonts';
+import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
 import * as fontAssets from '../../../fonts/src/index';
 import { packFor } from '../../../fonts/src/packed';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '@betteroffice/xlsx/collaboration';
@@ -684,7 +685,7 @@ describe('worker editor font props', () => {
         else Reflect.deleteProperty(target, key);
       });
     }
-    const fetch = spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+    const fetch = spyOnFontFetch(async (url) => {
       throw new Error(`Unexpected font fetch: ${String(url)}`);
     });
     restorers.push(() => fetch.mockRestore());
@@ -763,7 +764,7 @@ describe('worker editor font props', () => {
     const source = bundledFonts();
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     fontCore.configureFonts({ fontSource: 'backstop' });
-    restorers.push(() => warn.mockRestore(), () => fontCore.configureFonts({}));
+    restorers.push(() => warn.mockRestore(), () => fontCore.configureFonts({ fontSource: 'bundled' }));
     const { renderPng } = workbookFonts(host);
     const api = await readyEditor(host, { defaultFonts: true, fontSource: 'backstop' });
     await api.renderPng(pngTarget);
@@ -911,7 +912,9 @@ describe('worker editor font props', () => {
       expect(paintedItalic.cssFontFamily).toContain([...browser.installed].find((face) => new Uint8Array(face.bytes)[0] === 2)!.family);
       const api = ready.mock.calls[0]![0];
       await expect(api.renderPng({ sheet: 0, range: 'A1' })).resolves.toEqual(png);
-      expect(renderPng.mock.calls[0]?.[1]?.fonts).toEqual(expect.arrayContaining([
+      const fonts = renderPng.mock.calls[0]?.[1]?.fonts;
+      expect(fonts).toHaveLength(3);
+      expect(fonts).toEqual(expect.arrayContaining([
         { ...regular, bytes: Uint8Array.of(1) }, { ...italic, bytes: Uint8Array.of(2) }, { ...bold, bytes },
       ]));
       expect(source.resolve).toHaveBeenCalledWith('Calibri', true, false);
@@ -983,7 +986,7 @@ describe('worker editor font props', () => {
 
   it('opens once across 50 parent rerenders with an inline font loader and configured defaults', async () => {
     fontCore.configureFonts({ fontSource: 'backstop' });
-    restorers.push(() => fontCore.configureFonts({}));
+    restorers.push(() => fontCore.configureFonts({ fontSource: 'bundled' }));
     const host = peerlessHarness();
     fakeFontBrowser();
     workbookFonts(host);
@@ -1008,7 +1011,7 @@ describe('worker editor font props', () => {
     const browser = fakeFontBrowser();
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     restorers.push(() => warn.mockRestore());
-    browser.fetch.mockImplementation(async () => new Response(bytes));
+    browser.fetch.mockResolvedValueOnce(new Response(bytes));
     const { renderPng } = workbookFonts(host);
     const onReady = mock((_api: XlsxAsyncEditorApi) => {});
     const source = providerFor(() => undefined);
@@ -1099,7 +1102,8 @@ describe('worker editor font props', () => {
       get unexpected() { throw new Error('Unexpected remoteFonts getter'); },
     };
     const view = render(host.asyncEditor({ remoteFonts, onReady, onError }));
-    await waitFor(async () => { await tick(); expect(onReady).toHaveBeenCalledTimes(1); }, MOUNTED);
+    await opened();
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
     expect(onError).not.toHaveBeenCalled();
     expect(view.queryByTestId('xlsx-error')).toBeNull();
   });
@@ -1132,14 +1136,15 @@ describe('worker editor font props', () => {
     const view = render(editor('on-demand'));
     await waitFor(() => expect(host.open).toHaveBeenCalledTimes(1));
     await act(async () => {
-      startTransition(() => view.rerender(editor('preload', true)));
+      startTransition(() => { view.rerender(editor('preload', true)); });
     });
     expect(rendered).toHaveBeenCalledWith('preload');
     expect(suspended).toHaveBeenCalled();
     expect(view.queryByText('preload')).toBeNull();
     expect(onReady).not.toHaveBeenCalled();
     await act(async () => backend.resolve(host.session));
-    await waitFor(async () => { await tick(); expect(onReady).toHaveBeenCalledTimes(1); }, MOUNTED);
+    await opened();
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
     expect(view.queryByText('Suspended editor')).toBeNull();
     expect(host.open).toHaveBeenCalledTimes(1);
     expect(host.session.markPresented).toHaveBeenCalled();
@@ -1203,7 +1208,7 @@ describe('worker editor font props', () => {
     const browser = fakeFontBrowser();
     const backend = deferred<WorkbookSession>();
     host.open.mockReturnValue(backend.promise);
-    browser.fetch.mockImplementation(async () => new Response(Uint8Array.of(1)));
+    browser.fetch.mockResolvedValueOnce(new Response(Uint8Array.of(1)));
     workbookFonts(host);
     const url = 'https://fonts.example/fonts/';
     const data = Uint8Array.of(5, 6);
@@ -1331,7 +1336,7 @@ describe('worker editor font props', () => {
     const gate = deferred<ArrayBuffer>();
     const decodeFontFace = mock(async () => ({ font: await gate.promise, payload: encoded.slice().buffer }));
     host.session.call.decodeFontFace = decodeFontFace;
-    browser.fetch.mockImplementation(async () => new Response(encoded));
+    browser.fetch.mockResolvedValueOnce(new Response(encoded));
     const createFontProvider = mock(fontAssets.createFontProvider);
     const module = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue({ ...fontAssets, BUNDLED_FONTS: [face], createFontProvider });
     restorers.push(() => module.mockRestore());
