@@ -1145,6 +1145,76 @@ jobs:
           cp scripts/native-bindings-smoke.mjs "$smoke_dir/smoke.mjs"
           deno run --no-config --node-modules-dir=manual --allow-read --allow-env --allow-ffi "$smoke_dir/smoke.mjs" "$PWD"
 
+  render-parity:
+    name: Render parity
+    needs: native-build
+    runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Download the native bindings
+        id: native
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.native-build.outputs.artifact-name != ''
+        continue-on-error: true
+        with:
+          name: ${{ needs.native-build.outputs.artifact-name }}
+          path: .
+
+      - name: Verify the native build artifact
+        env:
+          NATIVE_DOWNLOAD: ${{ steps.native.outcome }}
+        run: |
+          if [[ "$NATIVE_DOWNLOAD" != success || ! -s native-bindings.sha ]]; then
+            echo '::error::native-bindings artifact or commit file is missing. Rerun its build job.'
+            exit 1
+          fi
+          if [[ "$(cat native-bindings.sha)" != "$GITHUB_SHA" ]]; then
+            echo "::error::native-bindings artifact commit does not match $GITHUB_SHA."
+            exit 1
+          fi
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: ./.github/actions/wasm-toolchain
+
+      - uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12
+        with:
+          tool: wasm-pack@0.15.0
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the desktop app and its editor packages
+        run: |
+          bun run build:fonts
+          bun run build:docx
+          bun run build:xlsx
+          bun run build:pptx
+          bun run --filter @betteroffice/desktop build
+
+      - name: Install headless Chromium
+        run: bunx playwright install chromium
+
+      - name: Install the Chromium system packages
+        run: bunx playwright install-deps chromium
+
+      - name: Run render parity in Chromium
+        env:
+          BETTEROFFICE_RENDER_PARITY: '1'
+        run: bunx playwright test --config e2e/browser/playwright.config.ts
+
   native:
     name: Native gate
     needs: [native-build, native-packages, native-parity]
