@@ -1023,6 +1023,7 @@ describe('worker editor font props', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     for (let index = 0; index < 4; index++) {
       view.rerender(host.asyncEditor({ fontSource: source, fonts: [{ family: regular.family, src: `./changed-${index}.ttf` }], onReady }));
+      expect(warn).toHaveBeenCalledTimes(1);
     }
     await advance();
     await onReady.mock.calls[0]![0].renderPng(pngTarget);
@@ -1033,6 +1034,86 @@ describe('worker editor font props', () => {
     expect(host.open).toHaveBeenCalledTimes(1);
     expect(onReady).toHaveBeenCalledTimes(1);
   });
+
+  it('updates legacy remoteFonts and an inline loadFontFace after open without warning', async () => {
+    const host = peerlessHarness();
+    fakeFontBrowser();
+    bundledFonts();
+    workbookFonts(host);
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    const module = await import('../defaultFonts');
+    const createDefaultFontPainter = mock(module.createDefaultFontPainter);
+    const load = spyOn(defaultFontPainterModule, 'load').mockResolvedValue({ ...module, createDefaultFontPainter });
+    restorers.push(() => warn.mockRestore(), () => load.mockRestore());
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    const view = render(host.asyncEditor({ remoteFonts: 'off', onReady }));
+    await opened();
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(createDefaultFontPainter.mock.lastCall?.[2]?.remoteFonts).toBe('off'));
+
+    const loadFontFace = mock(async (_request: { family: string }) => bytes.slice().buffer);
+    view.rerender(host.asyncEditor({ remoteFonts: 'google', loadFontFace: (request) => loadFontFace(request), onReady }));
+    await waitFor(() => expect(createDefaultFontPainter.mock.lastCall?.[2]?.remoteFonts).toBe('google'));
+    await createDefaultFontPainter.mock.lastCall?.[2]?.loadFontFace?.(regular);
+    expect(loadFontFace).toHaveBeenCalledWith(regular);
+    expect(warn).not.toHaveBeenCalled();
+    expect(host.open).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not warn when configured defaults change after open', async () => {
+    const host = peerlessHarness();
+    fakeFontBrowser();
+    bundledFonts();
+    workbookFonts(host);
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    restorers.push(() => warn.mockRestore());
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    const view = render(host.asyncEditor({ onReady }));
+    await opened();
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+
+    fontCore.configureFonts({ fontSource: 'backstop' });
+    restorers.push(() => fontCore.configureFonts({ fontSource: 'bundled', fontLoading: 'on-demand', fonts: [] }));
+    for (const readOnly of [true, false, true]) view.rerender(host.asyncEditor({ onReady, readOnly }));
+    await advance();
+    expect(warn).not.toHaveBeenCalled();
+    expect(host.open).toHaveBeenCalledTimes(1);
+  });
+
+  for (const production of [false, true]) {
+    it(production ? 'does not warn about changed font props in production'
+      : 'warns once after fontLoading and fonts change without requesting fonts', async () => {
+      const host = peerlessHarness();
+      const browser = fakeFontBrowser();
+      workbookFonts(host);
+      const warn = spyOn(console, 'warn').mockImplementation(() => {});
+      restorers.push(() => warn.mockRestore());
+      const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+      const props = { fontSource: 'backstop', onReady } as const;
+      const view = render(host.asyncEditor({ ...props, fontLoading: 'on-demand' }));
+      await opened();
+      await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+      expect(warn).not.toHaveBeenCalled();
+
+      if (production) {
+        const previous = process.env.NODE_ENV;
+        process.env.NODE_ENV = 'production';
+        restorers.push(() => {
+          if (previous === undefined) delete process.env.NODE_ENV;
+          else process.env.NODE_ENV = previous;
+        });
+      }
+      view.rerender(host.asyncEditor({ ...props, fontLoading: 'preload' }));
+      expect(warn).toHaveBeenCalledTimes(production ? 0 : 1);
+      view.rerender(host.asyncEditor({ ...props, fontLoading: 'preload', fonts: [{ family: regular.family, data: bytes }] }));
+      await advance();
+      expect(warn.mock.calls).toEqual(production ? [] : [['font props are read when the workbook opens; reopen to change them']]);
+      expect(browser.fetch).not.toHaveBeenCalled();
+      expect(host.session.call.decodeFontFace).not.toHaveBeenCalled();
+      expect(browser.installed.size).toBe(0);
+      expect(host.open).toHaveBeenCalledTimes(1);
+    });
+  }
 
   it('keeps main’s first paint, font requests and PNG faces without font options', async () => {
     const host = peerlessHarness();

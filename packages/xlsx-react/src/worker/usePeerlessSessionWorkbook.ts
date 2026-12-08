@@ -1,7 +1,7 @@
 import { workbookSessionRecovery, WorkbookRecoveryReplayError } from '@betteroffice/xlsx';
 import type { OpenWorkbookSessionOptions, WorkbookSession } from '@betteroffice/xlsx';
 import { normalizeFontOptions, toFontWorkerOptions, type FontEnvironment, type FontOptions, type FontWorkerOptions } from '@betteroffice/fonts';
-import { fontOptionsKey } from '@betteroffice/fonts/options';
+import { fontOptionsKey, fontPropsKey } from '@betteroffice/fonts/options';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { XlsxEditorCollaborationOptions } from '../XlsxEditor';
 import type { XlsxAsyncEditorProps } from '../XlsxEditor.types';
@@ -356,12 +356,14 @@ export function usePeerlessSessionWorkbook(
   const collaborationClientId = collaboration?.clientId;
   const collaborationInitialUpdate = collaboration?.initialUpdate;
   const documentKey = useMemo(() => ({}), [props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate, commands]);
-  const { onError, onReady } = props;
+  const { onError, onReady, fontSource, fontLoading, fonts } = props;
   const latest = useRef({ onError, onReady, bridge, options, documentKey });
   latest.current = { onError, onReady, bridge, options, documentKey };
   const generation = useRef(0);
-  const warnedGeneration = useRef<number>(undefined);
-  const [openedRun, setRun] = useState<{ run: PeerlessWorkbookSession; fonts?: WorkerFonts; fontKey: string } | null>(null);
+  const warnedFontProps = useRef(false);
+  const [openedRun, setRun] = useState<{
+    run: PeerlessWorkbookSession; fonts?: WorkerFonts; fontKey: string; fontPropsKey: string;
+  } | null>(null);
   const run = openedRun?.run ?? null;
   const [, setRevision] = useState(0);
   const [error, setError] = useState<Error | null>(null);
@@ -374,14 +376,13 @@ export function usePeerlessSessionWorkbook(
 
   useEffect(() => {
     if (typeof process === 'undefined' || process.env?.NODE_ENV === 'production'
-      || !openedRun?.run.current || warnedGeneration.current === openedRun.run.generation) return;
+      || !openedRun?.run.current || warnedFontProps.current) return;
     try {
-      const { environment, aliases } = openFontEnvironment(props, false);
-      if (fontOptionsKey({ environment, aliases }) === openedRun.fontKey) return;
-    } catch {}
-    warnedGeneration.current = openedRun.run.generation;
+      if (fontPropsKey({ fontSource, fontLoading, fonts }) === openedRun.fontPropsKey) return;
+    } catch { return; }
+    warnedFontProps.current = true;
     console.warn('font props are read when the workbook opens; reopen to change them');
-  });
+  }, [openedRun, fontSource, fontLoading, fonts]);
 
   useEffect(() => {
     const token = ++generation.current;
@@ -399,6 +400,7 @@ export function usePeerlessSessionWorkbook(
       try {
         const { environment, aliases, legacy } = openFontEnvironment(props, true);
         const fontKey = fontOptionsKey({ environment, aliases });
+        const openingFontPropsKey = fontPropsKey({ fontSource, fontLoading, fonts });
         const { remoteFonts, loadFontFace } = aliases;
         const preparation = legacy ? undefined : {
           options: toFontWorkerOptions(environment),
@@ -432,14 +434,14 @@ export function usePeerlessSessionWorkbook(
         });
         opened = peerless;
         if (!legacy && peerless.failure) { void opened.dispose(); return; }
-        const fonts = preparation
+        const workerFonts = preparation
           ? await prepareWorkerFonts(environment.source, preparation.options, preparation.aliases, session.call.decodeFontFace, controller.signal)
           : undefined;
         if (!current() || controller.signal.aborted) return;
-        const api = createAsyncEditorApi(peerless, commands, () => latest.current.bridge, fonts &&
-          ((requests) => editorExportFaces(requests, session.call.decodeFontFace, undefined, undefined, fonts)));
+        const api = createAsyncEditorApi(peerless, commands, () => latest.current.bridge, workerFonts &&
+          ((requests) => editorExportFaces(requests, session.call.decodeFontFace, undefined, undefined, workerFonts)));
         published = true;
-        setRun({ run: peerless, fonts, fontKey });
+        setRun({ run: peerless, fonts: workerFonts, fontKey, fontPropsKey: openingFontPropsKey });
       } catch (error) {
         if (!current() || controller.signal.aborted) return;
         controller.abort();
