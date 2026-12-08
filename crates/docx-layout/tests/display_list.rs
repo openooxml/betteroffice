@@ -4659,3 +4659,50 @@ fn paragraph_attrs_accept_a_tracked_property_change_array() {
             .expect("a pPrChange array parses as on main");
     assert_eq!(attrs.p_pr_change, None);
 }
+
+#[test]
+fn display_list_distinguishes_paragraph_revisions_from_word_change_bars() {
+    use serde_json::json;
+
+    let mut input = json!({
+        "measured": [{
+            "block": { "kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": 2,
+                "attrs": {},
+                "runs": [{ "kind": "text", "text": "A", "pmStart": 1, "pmEnd": 2 }] },
+            "measure": { "kind": "paragraph", "totalHeight": 24.0, "lines": [
+                { "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                  "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }
+            ] }
+        }],
+        "options": {},
+        "layout": { "pages": [{
+            "size": { "w": 400.0, "h": 200.0 }, "margins": { "left": 96.0 },
+            "fragments": [{ "kind": "paragraph", "blockId": 1, "x": 96.0, "y": 50.0,
+                "width": 200.0, "height": 24.0, "fromLine": 0, "toLine": 1,
+                "pmStart": 1, "pmEnd": 2 }]
+        }] }
+    });
+
+    let baseline = build_dl(&input.to_string());
+    input["measured"][0]["block"]["attrs"]["pPrChange"] = json!([{ "info": { "id": 1 } }]);
+    let with_change = build_dl(&input.to_string());
+    assert_eq!(with_change.pages[0].primitives, baseline.pages[0].primitives);
+
+    input["options"]["trackedChangeAppearance"] = json!("word");
+    input["measured"][0]["block"]["attrs"]["wordParagraphChangeBar"] = json!(true);
+    let word = build_dl(&input.to_string());
+    let mut bars = word.pages[0]
+        .primitives
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Primitive::Rect(bar) => Some(bar),
+            _ => None,
+        });
+    let bar = bars.next().expect("one paragraph change bar");
+    assert!(bars.next().is_none());
+    assert_eq!(bar.x.as_f64(), Some(48.0));
+    assert_eq!(bar.y.as_f64(), Some(50.0));
+    assert_eq!(bar.w.as_f64(), Some(0.96));
+    assert_eq!(bar.h.as_f64(), Some(24.0));
+    assert_eq!(bar.fill, "#000000");
+}
