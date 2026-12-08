@@ -71,7 +71,7 @@ export async function run(args: string[], load: LoadAgents = loadAgents): Promis
       } finally {
         document.close();
       }
-    }, quiet);
+    }, quiet || json);
 
     if (result.kind === 'write') {
       if (result.output.path === '-') {
@@ -81,7 +81,7 @@ export async function run(args: string[], load: LoadAgents = loadAgents): Promis
       }
       if (!quiet) {
         report(diagnostics);
-        for (const warning of result.warnings) report(warning);
+        if (!json) for (const warning of result.warnings) report(warning);
         if (result.summary) report(paint(oneLine(result.summary), 32, stderr, noColor));
       }
     } else {
@@ -92,8 +92,7 @@ export async function run(args: string[], load: LoadAgents = loadAgents): Promis
     return 0;
   } catch (error) {
     const { code, message, details, exitCode } = failure(error);
-    if (code === 'OUTPUT_SYMLINK') report(oneLine(message));
-    else if (json) report(JSON.stringify({ code, message, details }));
+    if (json) report(JSON.stringify({ code, message, details }));
     else report(`${oneLine(message).replace(/ +/g, ' ').trim()} (${paint(code, 31, stderr, noColor)})`);
     return exitCode;
   }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { constants, linkSync, lstatSync, renameSync, type BigIntStats, type Stats } from 'node:fs';
+import { linkSync, lstatSync, renameSync, type Stats } from 'node:fs';
 import { lstat, open, realpath, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, extname, join, sep } from 'node:path';
 import type { OfficeFormat } from '@betteroffice/agents';
@@ -85,14 +85,6 @@ function checkOutputEntry(path: string, info: Stats) {
   if (!info.isFile()) throw new CliError('NOT_A_FILE', `${JSON.stringify(path)} must be a regular file.`);
 }
 
-function sameDirectory(left: BigIntStats, right: BigIntStats) {
-  return right.isDirectory() && left.dev === right.dev && left.ino === right.ino;
-}
-
-function directoryChanged(): never {
-  throw new CliError('OUTPUT_DIRECTORY_CHANGED', 'The output directory changed while the command was running.');
-}
-
 export async function prepareOutput(
   path: string, source: string | undefined,
   options: { force?: boolean; inPlace?: boolean; render: boolean; format: OfficeFormat; inputPath?: string },
@@ -109,65 +101,42 @@ export async function prepareOutput(
     const extension = extname(path).toLowerCase();
     const expected = options.render ? '.png' : `.${options.format}`;
     if (extension && extension !== expected && !options.inPlace) usage(`Use a ${expected} output path.`, 'OUTPUT_FORMAT');
-    if (existing && !sameInput && !options.force) usage(`Output ${JSON.stringify(path)} already exists. Use --force to overwrite it.`, 'OUTPUT_EXISTS');
+    const overwrite = !!(options.force || options.inPlace);
+    if (existing && !overwrite) usage(`Output ${JSON.stringify(path)} already exists. Use --force to overwrite it.`, 'OUTPUT_EXISTS');
     const parent = await realpath(dirname(path));
-    const directory = await stat(parent, { bigint: true });
-    if (!directory.isDirectory()) throw new CliError('NOT_A_DIRECTORY', 'The output parent must be a directory.');
-    return { path: join(parent, basename(path)), mode: existing?.mode, overwrite: !!existing || !!options.force, directory };
+    if (!(await stat(parent)).isDirectory()) throw new CliError('NOT_A_DIRECTORY', 'The output parent must be a directory.');
+    return { path: join(parent, basename(path)), mode: existing?.mode, overwrite };
   } catch (error) {
     fileProblem(error, path, 'prepare output at');
   }
 }
 
 export async function writeOutput(output: Awaited<ReturnType<typeof prepareOutput>>, bytes: Uint8Array) {
-  if (!output.directory) throw new Error('Expected file output.');
-  const parent = dirname(output.path);
+  if (output.path === '-') throw new Error('Expected file output.');
+  const temporary = join(dirname(output.path), `.betteroffice-${randomUUID()}.tmp`);
   try {
-    const directory = await open(parent, constants.O_RDONLY | constants.O_DIRECTORY);
+    const file = await open(temporary, 'wx', output.mode ?? 0o666);
     try {
-      const identity = await directory.stat({ bigint: true });
-      if (!sameDirectory(output.directory, identity)) directoryChanged();
-      const descriptor = `/proc/self/fd/${directory.fd}`;
-      const anchored = process.platform === 'linux' ? await stat(descriptor, { bigint: true }).catch(error => {
-        if (systemCode(error) !== 'ENOENT') throw error;
-      }) : undefined;
-      const base = anchored && sameDirectory(identity, anchored) ? descriptor : parent;
-      const temporary = join(base, `.betteroffice-${randomUUID()}.tmp`);
-      const target = join(base, basename(output.path));
-      const file = await open(temporary, 'wx', output.mode ?? 0o666);
-      let renamed = false;
-      try {
-        try {
-          if (output.mode !== undefined) await file.chmod(output.mode);
-          await file.writeFile(bytes);
-          await file.sync();
-        } finally {
-          await file.close();
+      if (output.mode !== undefined) await file.chmod(output.mode);
+      await file.writeFile(bytes);
+      await file.sync();
+      await file.close();
+      const existing = lstatSync(output.path, { throwIfNoEntry: false });
+      if (existing?.isSymbolicLink() || existing && output.overwrite) checkOutputEntry(output.path, existing);
+      if (output.overwrite) {
+        renameSync(temporary, output.path);
+      } else {
+        try { linkSync(temporary, output.path); }
+        catch (error) {
+          if (systemCode(error) !== 'EEXIST') throw error;
+          throw new CliError('OUTPUT_EXISTS', 'The output appeared while the command was running. Use --force to overwrite it.');
         }
-        const current = await stat(parent, { bigint: true }).catch(error => {
-          if (systemCode(error) === 'ENOENT') directoryChanged();
-          throw error;
-        });
-        if (!sameDirectory(identity, current)) directoryChanged();
-        const existing = lstatSync(target, { throwIfNoEntry: false });
-        if (existing?.isSymbolicLink() || existing && output.overwrite) checkOutputEntry(output.path, existing);
-        if (output.overwrite) {
-          renameSync(temporary, target);
-          renamed = true;
-        } else {
-          try { linkSync(temporary, target); }
-          catch (error) {
-            if (systemCode(error) !== 'EEXIST') throw error;
-            const appeared = lstatSync(target, { throwIfNoEntry: false });
-            if (appeared?.isSymbolicLink()) checkOutputEntry(output.path, appeared);
-            throw new CliError('OUTPUT_EXISTS', 'The output appeared while the command was running. Use --force to overwrite it.');
-          }
-        }
-      } finally {
-        if (!renamed) await unlink(temporary);
+        await unlink(temporary);
       }
-    } finally {
-      await directory.close();
+    } catch (error) {
+      await file.close().catch(() => {});
+      try { await unlink(temporary); } catch {}
+      throw error;
     }
   } catch (error) {
     fileProblem(error, output.path, 'write');

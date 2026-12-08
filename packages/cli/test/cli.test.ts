@@ -70,10 +70,10 @@ async function withFile(format: string, bytes: Uint8Array, check: (file: string,
   }
 }
 
-function edited(args: string[], settings?: Settings) {
-  const { stdout, stderr } = ok(run(args, settings));
+function edited(args: string[], summary: string) {
+  const { stdout, stderr } = ok(run(args));
   expect(stdout).toBe('');
-  expect(stderr.split('\n').filter(line => /^(?:Accepted|Applied|Rejected|Replaced|Set) /.test(line))).toHaveLength(1);
+  expect(stderr).toBe(`${summary}\n`);
 }
 
 test('entry import, help and version leave the engine loader untouched', () => {
@@ -105,9 +105,9 @@ test('entry import, help and version leave the engine loader untouched', () => {
 }, timeout);
 
 const cases = [
-  { format: 'docx', input: fixture, pattern: 'draft', replacement: 'final', text: 'Executive summary', ref: 'table:1', read: 'Table target: approved', render: ['--page', '1'] },
-  { format: 'xlsx', input: implicitFontWorkbook, pattern: 'Revenue', replacement: 'Sales Q1', text: 'Revenue', ref: 'Sales!A1:C2', read: 'Revenue', render: ['--sheet', 'Sales', '--range', 'A1:C2', '--scale', '0.5'] },
-  { format: 'pptx', input: pptxFixture, pattern: 'Risk', replacement: 'Opportunity', text: 'Revenue', ref: 'slide:1', read: 'Keep this paragraph.', render: ['--slide', '1', '--scale', '0.5'] },
+  { format: 'docx', input: fixture, pattern: 'draft', replacement: 'final', summary: 'Replaced 2 occurrences.', text: 'Executive summary', ref: 'table:1', read: 'Table target: approved', render: ['--page', '1'] },
+  { format: 'xlsx', input: implicitFontWorkbook, pattern: 'Revenue', replacement: 'Sales Q1', summary: 'Replaced text in 1 cell.', text: 'Revenue', ref: 'Sales!A1:C2', read: 'Revenue', render: ['--sheet', 'Sales', '--range', 'A1:C2', '--scale', '0.5'] },
+  { format: 'pptx', input: pptxFixture, pattern: 'Risk', replacement: 'Opportunity', summary: 'Replaced 1 occurrence.', text: 'Revenue', ref: 'slide:1', read: 'Keep this paragraph.', render: ['--slide', '1', '--scale', '0.5'] },
 ];
 
 for (const sample of cases) {
@@ -138,7 +138,7 @@ for (const sample of cases) {
       }
 
       const replaced = join(directory, `replaced.${sample.format}`);
-      edited(['replace', file, sample.pattern, sample.replacement, '--all', '-o', replaced]);
+      edited(['replace', file, sample.pattern, sample.replacement, '--all', '-o', replaced], sample.summary);
       expect(ok(run(['text', replaced])).stdout).toContain(sample.replacement);
 
       const batch = sample.format === 'docx'
@@ -149,7 +149,7 @@ for (const sample of cases) {
       const edits = join(directory, 'edits.json');
       await writeFile(edits, JSON.stringify(batch));
       const editedFile = join(directory, `edited.${sample.format}`);
-      edited(['edit', file, '--edits', edits, '-o', editedFile], { auto: true });
+      edited(['edit', file, '--edits', edits, '-o', editedFile], 'Applied 1 edit.');
       expect(readJson<{ ok: boolean }>(['verify', editedFile]).ok).toBe(true);
       if (sample.format === 'pptx') expect(ok(run(['review', editedFile])).stdout).toContain('Batch content');
       else expect(ok(run(['text', editedFile])).stdout).toContain('Batch content');
@@ -165,7 +165,7 @@ for (const sample of cases) {
 test('DOCX revisions and comments expose IDs and survive one-at-a-time and all decisions', async () => {
   await withFile('docx', await fixture(), async (file, directory) => {
     const tracked = join(directory, 'tracked.docx');
-    edited(['replace', file, 'draft', 'final', '--all', '--track', '--author', 'Legal', '-o', tracked]);
+    edited(['replace', file, 'draft', 'final', '--all', '--track', '--author', 'Legal', '-o', tracked], 'Replaced 2 occurrences with tracked changes.');
     const changes = readJson<{ items: Array<{ id: string; kind: string; author: string }> }>(['review', tracked]).items;
     expect(changes.some(item => item.kind === 'insertion' && item.author === 'Legal')).toBe(true);
     const markup = ok(run(['text', tracked])).stdout;
@@ -176,14 +176,15 @@ test('DOCX revisions and comments expose IDs and survive one-at-a-time and all d
     expect(acceptedText).not.toMatch(/<\/?(?:del|ins)\b/);
     expect(markup).not.toBe(acceptedText);
     const one = join(directory, 'one.docx');
-    edited(['accept', tracked, '--id', changes[0].id, '-o', one]);
+    edited(['accept', tracked, '--id', changes[0].id, '-o', one], 'Accepted 1 tracked change.');
     expect(readJson<{ items: Array<{ id: string }> }>(['review', one]).items.some(item => item.id === changes[0].id)).toBe(false);
     const accepted = join(directory, 'accepted.docx');
-    edited(['accept', tracked, '--all', '-o', accepted]);
+    const count = new Set(changes.map(change => change.id)).size;
+    edited(['accept', tracked, '--all', '-o', accepted], `Accepted ${count} tracked changes.`);
     expect(readJson<{ items: unknown[] }>(['review', accepted]).items).toHaveLength(0);
     expect(ok(run(['text', accepted])).stdout).toContain('final');
     const rejected = join(directory, 'rejected.docx');
-    edited(['reject', tracked, '--all', '-o', rejected]);
+    edited(['reject', tracked, '--all', '-o', rejected], `Rejected ${count} tracked changes.`);
     expect(readJson<{ items: unknown[] }>(['review', rejected]).items).toHaveLength(0);
     expect(ok(run(['text', rejected])).stdout).toContain('draft');
     const comments = join(directory, 'comments.docx');
@@ -195,7 +196,7 @@ test('DOCX revisions and comments expose IDs and survive one-at-a-time and all d
   });
 }, timeout);
 
-test('XLSX replacement preserves a full long cell and the single-match default', async () => {
+test('XLSX replacement refuses results over the cell edit limit', async () => {
   const tail = 'x'.repeat(16000) + '😀 tail';
   const original = 'cat cat ' + tail;
   const zip = await JSZip.loadAsync(await implicitFontWorkbook());
@@ -204,10 +205,12 @@ test('XLSX replacement preserves a full long cell and the single-match default',
   await withFile('xlsx', await zip.generateAsync({ type: 'uint8array' }), async (file, directory) => {
     for (const all of [false, true]) {
       const target = join(directory, `long-${all}.xlsx`);
-      edited(['replace', file, 'cat', 'dog', '-o', target, ...(all ? ['--all'] : [])]);
-      const result = readJson<{ cells: Array<{ value: { value: string } }> }>(['cells', target, 'Sales!A1']);
-      expect(result.cells[0].value.value).toBe(`dog ${all ? 'dog' : 'cat'} ${tail}`);
+      const refused = run(['replace', file, 'cat', 'dog', '-o', target, '--json', ...(all ? ['--all'] : [])]);
+      expect(refused.code).toBe(1);
+      expect(refused.stdout).toBe('');
+      expect(JSON.parse(refused.stderr)).toMatchObject({ code: 'EDIT_LIMIT' });
     }
+    expect(await readdir(directory)).toEqual(['literal [report]~.xlsx']);
   });
 }, timeout);
 
@@ -231,12 +234,12 @@ test('XLSX cells, CSV, single-cell formulas and literal values', async () => {
     expect(ok(run(['cells', file, 'Sales!A1:C1', '--csv'])).stdout.trim()).toBe('Item,Revenue,Cost');
     expect(readJson<{ cells: unknown[] }>(['cells', file, 'Sales!A1:C1', '--csv']).cells).toHaveLength(3);
     const target = join(directory, 'set.xlsx');
-    edited(['set', file, 'Sales!B4', '=SUM(B2:B3)', '-o', target]);
+    edited(['set', file, 'Sales!B4', '=SUM(B2:B3)', '-o', target], 'Set Sales!B4.');
     expect(readJson<{ cells: Array<{ formula: string }> }>(['cells', target, 'Sales!B4']).cells[0].formula).toContain('SUM(B2:B3)');
-    edited(['set', target, 'Sales!A1', 'A, "quoted" title', '--in-place']);
+    edited(['set', target, 'Sales!A1', 'A, "quoted" title', '--in-place'], 'Set Sales!A1.');
     expect(ok(run(['cells', target, 'Sales!A1', '--csv'])).stdout.trim()).toBe('"A, ""quoted"" title"');
-    edited(['set', target, 'Sales!A1', 'cat cat', '--in-place']);
-    edited(['replace', target, 'cat', 'dog', '--in-place']);
+    edited(['set', target, 'Sales!A1', 'cat cat', '--in-place'], 'Set Sales!A1.');
+    edited(['replace', target, 'cat', 'dog', '--in-place'], 'Replaced text in 1 cell.');
     expect(ok(run(['read', target, 'Sales!A1'])).stdout.trim()).toBe('dog cat');
   });
 }, timeout);
@@ -259,23 +262,30 @@ test('file output is explicit, guarded, and clean after refusals and failed edit
     expect(collision.code).toBe(2);
     expect(JSON.parse(collision.stderr).code).toBe('OUTPUT_EXISTS');
     expect(await readFile(target, 'utf8')).toBe('existing target');
-    edited(['replace', file, 'draft', 'final', '-o', target, '--force']);
-    edited(['replace', target, 'final', 'done', '-o', target]);
+    edited(['replace', file, 'draft', 'final', '-o', target, '--force'], 'Replaced 1 occurrence.');
+    expect(run(['replace', target, 'final', 'done', '-o', target]).code).toBe(2);
+    edited(['replace', target, 'final', 'done', '--in-place'], 'Replaced 1 occurrence.');
     expect(ok(run(['grep', target, 'done'])).stdout).toContain('done');
 
     const link = join(directory, 'linked.docx');
     await symlink(file, link);
     const dangling = join(directory, 'dangling.docx');
     await symlink(join(directory, 'absent.docx'), dangling);
+    const jsonSymlink = run(['replace', file, 'draft', 'final', '-o', link, '--force', '--json']);
+    expect(jsonSymlink.code).toBe(2);
+    expect(jsonSymlink.stdout).toBe('');
+    expect(JSON.parse(jsonSymlink.stderr)).toEqual({
+      code: 'OUTPUT_SYMLINK',
+      message: `Output ${JSON.stringify(link)} is a symbolic link. Choose a regular file path.`,
+    });
     for (const args of [
-      ['replace', file, 'draft', 'final', '-o', link, '--force', '--json'],
       ['replace', link, 'draft', 'final', '--in-place'],
       ['replace', file, 'draft', 'final', '-o', dangling],
       ['replace', dangling, 'draft', 'final', '--in-place'],
     ]) {
       const refused = run(args);
       expect(refused.code).toBe(2);
-      expect(refused.stderr).toMatch(/^[^{].*symbolic link/i);
+      expect(refused.stderr).toMatch(/^[^{].*symbolic link.*\(OUTPUT_SYMLINK\)\n$/i);
     }
     expect(await readlink(link)).toBe(file);
     const alias = join(directory, 'alias');
@@ -324,33 +334,6 @@ test('file output is explicit, guarded, and clean after refusals and failed edit
     expect(racing[1 - winner]).toMatchObject({ status: 'rejected', reason: { code: 'OUTPUT_EXISTS', exitCode: 1 } });
     expect(await readFile(collisionPath, 'utf8')).toBe(String(winner));
     expect((await readdir(directory)).some(name => name.endsWith('.tmp'))).toBe(false);
-  });
-}, timeout);
-
-test.skipIf(process.platform !== 'linux')('a renamed output directory leaves no staged file', async () => {
-  await withFile('docx', await fixture(), async (file, directory) => {
-    const parent = join(directory, 'destination');
-    const moved = join(directory, 'moved');
-    await mkdir(parent);
-    const evaluate = `
-      const { open, rename } = await import('node:fs/promises');
-      const { prepareOutput, writeOutput } = await import(${JSON.stringify(new URL('../src/io.ts', import.meta.url).href)});
-      const parent = ${JSON.stringify(parent)};
-      const output = await prepareOutput(parent + '/out.docx', ${JSON.stringify(file)}, { render: false, format: 'docx' });
-      const probe = await open(parent);
-      const prototype = Object.getPrototypeOf(probe);
-      const sync = prototype.sync;
-      await probe.close();
-      prototype.sync = async function () {
-        await rename(parent, ${JSON.stringify(moved)});
-        return sync.call(this);
-      };
-      try { await writeOutput(output, Buffer.from('new content')); }
-      catch { process.exitCode = 1; }
-    `;
-    const output = invoke([], { evaluate });
-    expect(output.code).toBe(1);
-    expect(await readdir(moved)).toEqual([]);
   });
 }, timeout);
 
@@ -445,15 +428,24 @@ test('stdin sniffing, binary stdout, structured stderr and TTY handling', async 
   });
 }, timeout);
 
-test('library console and stdout are diverted and typed failures keep their exact JSON', () => {
+test('only warnings and errors reach plain stderr, and typed failures keep their exact JSON', () => {
   const expression = (args: string[], fail: boolean) => `
     const { run } = await import(${JSON.stringify(pathToFileURL(entry).href)});
     process.exitCode = await run(${JSON.stringify(args)}, async () => ({
       async engineInfo(format) {
-        console.log('console diagnostic');
+        console.debug('debug diagnostic');
+        console.log('log diagnostic');
+        console.info('info diagnostic');
+        console.warn('console warning');
+        console.error('console error');
         process.stdout.write('stdout diagnostic\\n');
+        process.stderr.write('stderr diagnostic\\n');
         setTimeout(() => {
-          console.warn('late console diagnostic');
+          console.debug('late debug diagnostic');
+          console.log('late log diagnostic');
+          console.info('late info diagnostic');
+          console.warn('late console warning');
+          console.error('late console error');
           process.stdout.write('late stdout diagnostic\\n');
           process.emitWarning('late process warning');
         }, 20);
@@ -461,14 +453,13 @@ test('library console and stdout are diverted and typed failures keep their exac
       }
     }));
   `;
-  const noisy = ok(invoke([], { evaluate: expression(['engines', '--json'], false) }));
-  expect(JSON.parse(noisy.stdout).items).toHaveLength(3);
-  expect(noisy.stderr).toContain('console diagnostic');
-  expect(noisy.stderr).toContain('stdout diagnostic');
-  expect(noisy.stderr).toContain('late stdout diagnostic');
-  expect(noisy.stderr).toContain('late console diagnostic');
-  expect(noisy.stderr).toContain('late process warning');
-  expect(ok(invoke([], { evaluate: expression(['engines', '--json', '--quiet'], false) })).stderr).toBe('');
+  const noisy = ok(invoke([], { evaluate: expression(['engines'], false) }));
+  expect(noisy.stdout).toMatch(/^format +engine +version/);
+  expect(noisy.stderr).toBe('console warning\nconsole error\n'.repeat(3) + 'late console warning\nlate console error\nlate process warning\n'.repeat(3));
+  const json = ok(invoke([], { evaluate: expression(['engines', '--json'], false) }));
+  expect(JSON.parse(json.stdout).items).toHaveLength(3);
+  expect(json.stderr).toBe('');
+  expect(ok(invoke([], { evaluate: expression(['engines', '--quiet'], false) })).stderr).toBe('');
   const failed = invoke([], { evaluate: expression(['engines', '--json'], true) });
   expect(failed.code).toBe(1);
   expect(failed.stdout).toBe('');

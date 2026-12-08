@@ -17,24 +17,26 @@ export function detectFormat(bytes: Uint8Array): OfficeFormat | null {
   catch { return null; }
 }
 
+function zip64DirectoryLocation(view: DataView, locator: number) {
+  if (locator < 0 || view.getUint32(locator, true) !== 0x07064b50 ||
+      view.getUint32(locator + 4, true) !== 0 || view.getUint32(locator + 16, true) !== 1) return null;
+  const end = Number(view.getBigUint64(locator + 8, true));
+  if (end + 56 > locator || view.getUint32(end, true) !== 0x06064b50 ||
+      view.getBigUint64(end + 4, true) !== BigInt(locator - end - 12) ||
+      view.getUint32(end + 16, true) !== 0 || view.getUint32(end + 20, true) !== 0 ||
+      view.getBigUint64(end + 24, true) !== view.getBigUint64(end + 32, true)) return null;
+  const count = Number(view.getBigUint64(end + 32, true));
+  const start = Number(view.getBigUint64(end + 48, true));
+  const size = Number(view.getBigUint64(end + 40, true));
+  return start + size === end && count <= size / 46 ? { count, start, size, end } : null;
+}
+
 function directoryLocation(view: DataView, footer: number) {
   const disk = view.getUint16(footer + 4, true);
   const directoryDisk = view.getUint16(footer + 6, true);
-  const locator = footer - 20;
-  if (locator >= 0 && view.getUint32(locator, true) === 0x07064b50) {
-    if ((disk !== 0 && disk !== 0xffff) || (directoryDisk !== 0 && directoryDisk !== 0xffff) ||
-        view.getUint32(locator + 4, true) !== 0 || view.getUint32(locator + 16, true) !== 1) return null;
-    const end = Number(view.getBigUint64(locator + 8, true));
-    if (end + 56 > locator || view.getUint32(end, true) !== 0x06064b50 ||
-        view.getBigUint64(end + 4, true) !== BigInt(locator - end - 12) ||
-        view.getUint32(end + 16, true) !== 0 || view.getUint32(end + 20, true) !== 0 ||
-        view.getBigUint64(end + 24, true) !== view.getBigUint64(end + 32, true)) return null;
-    return {
-      count: Number(view.getBigUint64(end + 32, true)),
-      start: Number(view.getBigUint64(end + 48, true)),
-      size: Number(view.getBigUint64(end + 40, true)),
-      end,
-    };
+  if ((disk === 0 || disk === 0xffff) && (directoryDisk === 0 || directoryDisk === 0xffff)) {
+    const zip64 = zip64DirectoryLocation(view, footer - 20);
+    if (zip64) return zip64;
   }
   const count = view.getUint16(footer + 10, true);
   if (disk !== 0 || directoryDisk !== 0 || count !== view.getUint16(footer + 8, true)) return null;

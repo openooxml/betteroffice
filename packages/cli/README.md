@@ -38,7 +38,7 @@ Run `node packages/cli/dist/cli.js --help` from the checkout. The package instal
 
 ## Files and output
 
-Write commands require `-o PATH` or `--in-place`. The input is overwritten only when you choose `--in-place` or name the input as the output. Use `--force` to overwrite a different existing file. The CLI refuses symbolic links and alternate paths to the input as output destinations. Files are written through a synced temporary file in the destination directory. Paths are literal.
+Write commands require `-o PATH` or `--in-place`. The input is overwritten only with `--in-place`, or with `-o` naming the input together with `--force`. Use `--force` to overwrite any other existing file. The CLI refuses symbolic links and alternate paths to the input as output destinations. Files are written through a synced temporary file in the destination directory. Paths are literal.
 
 File extensions select the document format. Override the extension with `--format docx|xlsx|pptx`. Use `-` for a document on stdin, where the format is detected unless you specify it. Use `-o -` to pipe the resulting document or PNG to stdout. Binary stdout requires a pipe or redirection. With `render --json`, supply a PNG output path.
 Place options before `--` when an operand begins with a hyphen.

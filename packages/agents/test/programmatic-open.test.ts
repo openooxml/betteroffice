@@ -89,6 +89,14 @@ test('format detection reads a ZIP64 central directory', async () => {
   expect(detectFormat(zip64)).toBeNull();
 });
 
+test('format detection reads a classic ZIP whose final entry comment starts with a ZIP64 locator signature', async () => {
+  const zip = new JSZip().file('[Content_Types].xml', '<Types/>');
+  for (const diskCount of ['\x00', '\x01']) {
+    zip.file('word/document.xml', '<document/>', { comment: `PK\x06\x07${'\x00'.repeat(12)}${diskCount}\x00\x00\x00` });
+    expect(detectFormat(await zip.generateAsync({ type: 'uint8array' }))).toBe('docx');
+  }
+});
+
 test('explicit format opens a DOCX with a nonstandard main part name', async () => {
   const zip = await JSZip.loadAsync(await fixture());
   for (const path of ['[Content_Types].xml', '_rels/.rels']) {
@@ -253,7 +261,9 @@ test('a WASM-bound DOCX can apply tracked edits and export markup or accepted Ma
     if (!markup.ok || !accepted.ok) throw new Error('Expected Markdown');
     expect(markup.content.markdown).toMatch(/<del[^>]*>\*\*4\.2\*\*<\/del>/);
     expect(markup.content.markdown).toMatch(/<ins[^>]*>\*\*5\*\*<\/ins>/);
-    expect(accepted.content.markdown.replaceAll('**', '')).toContain('€5 million');
+    const acceptedText = accepted.content.markdown.replaceAll('**', '');
+    expect(acceptedText).toContain('€5 million');
+    expect(acceptedText).not.toContain('4.2');
     expect(accepted.content.markdown).not.toMatch(/<\/?(?:del|ins)\b/);
     const zip = await JSZip.loadAsync(await document.export());
     expect(await zip.file('word/document.xml')!.async('string')).toContain('2026-04-12T00:00:00Z');
