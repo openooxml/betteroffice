@@ -1437,6 +1437,18 @@ fn unmapped_emoji_is_omitted_from_agreement_text() {
 
 #[cfg(feature = "raster")]
 #[test]
+fn unmapped_only_run_records_no_ink_box() {
+    let mut emoji = glyph("\u{1f600}", 0);
+    emoji["glyphs"][0]["cluster"] = json!(99);
+    let mut resources = Resources::new(None, None, None);
+    resources.collect_agreement = true;
+    paint_display(&display_page(vec![emoji]), &mut resources).unwrap();
+    assert_eq!(resources.unmapped_runs, 1);
+    assert!(resources.agreement[0].iter().all(|entry| entry.ink.is_none()));
+}
+
+#[cfg(feature = "raster")]
+#[test]
 fn soft_hyphen_is_dropped_mid_line_and_kept_as_hyphen_at_a_break() {
     let run = |advance| {
         let mut primitive = glyph("a\u{ad}", 0);

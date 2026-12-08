@@ -147,13 +147,6 @@ impl Painter<'_, '_> {
         let unclipped = transformed_bounds(frame, transform_value)?;
         let frame = unclipped.intersect(visible);
         let height_clipped = unclipped.h - frame.h > 0.01;
-        let drawn = match leader {
-            Some(leader) => leader
-                .glyph
-                .as_deref()
-                .is_some_and(|glyph| glyph.chars().any(|character| !character.is_whitespace())),
-            None => run.text.chars().any(|character| !character.is_whitespace()),
-        };
         let (pdf_text, expected_text) = self.emit_text(EmitText {
             segments,
             text: &run.text,
@@ -163,6 +156,13 @@ impl Painter<'_, '_> {
             reading_index,
             opacity,
         })?;
+        let drawn = match leader {
+            Some(leader) => leader
+                .glyph
+                .as_deref()
+                .is_some_and(|glyph| glyph.chars().any(|character| !character.is_whitespace())),
+            None => expected_text.chars().any(|character| !character.is_whitespace()),
+        };
         self.record_agreement(
             if leader.is_some() {
                 (!pdf_text.is_empty()).then_some(pdf_text.as_str())
@@ -247,7 +247,7 @@ impl Painter<'_, '_> {
             baseline,
             painted
                 && !height_clipped
-                && run.text.chars().any(|character| !character.is_whitespace())
+                && expected_text.chars().any(|character| !character.is_whitespace())
                 && dark_ink(&run.color, opacity),
             &run.attrs,
         );

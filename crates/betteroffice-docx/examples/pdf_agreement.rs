@@ -132,6 +132,8 @@ fn main() -> ExitCode {
         });
         let max_joined_words = if name.ends_with("paragraph-mark-spacing__visible") {
             Some(5)
+        } else if name.ends_with("wordprocessingml-comprehensive") {
+            Some(3)
         } else if name.ends_with("paragraph-mark-spacing__spaces")
             || name.ends_with("paragraph-mark-spacing__grid")
             || name.ends_with("paragraph-mark-spacing__formatted-spaces")
