@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{MAIN_SEPARATOR, PathBuf};
 
 use betteroffice_fonts::{FontManager, LastResortOffice, OpenOptions, resolve_digit_advance};
 use betteroffice_xlsx::{CellRange, CellRef, MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, SheetId, Workbook};
@@ -10,9 +10,9 @@ use sha2::{Digest, Sha256};
 use xlsx_raster::RasterFonts;
 use xlsx_render::geometry::print_metrics_for_sheet;
 use xlsx_render::{
-    DisplayList, DrawCmd, GridGeometry, PrintPageBands, compose_print_page, paginate,
-    paper_size_pixels, run_pieces, select_print_worksheet, track_sizes_pt, with_print_layout_input,
-    worksheet_print_ranges,
+    DisplayList, DrawCmd, FieldContext, GridGeometry, PrintPageBands, PrintPageHeaderFooter,
+    compose_print_page, paginate, paper_size_pixels, render_print_header_footer, run_pieces,
+    select_print_worksheet, track_sizes_pt, with_print_layout_input, worksheet_print_ranges,
 };
 
 const USAGE: &str = "usage: xlsx-print-bench input.xlsx out_dir [--sheet <index>] [--dpi <n>]";
@@ -72,6 +72,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let setup = package
         .source_sheet_page_setup(index)
         .ok_or("selected sheet has no readable worksheet print setup")?;
+    let header_footer = package
+        .source_sheet_header_footer(index)
+        .flatten()
+        .and_then(xlsx_parse::parse_header_footer);
     let styles = &workbook.model().styles;
     let options = OpenOptions::default();
     let manager = FontManager::new(&options.font_source, options.font_loading)?;
@@ -121,6 +125,37 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         |input| (paginate(&input), input.margins, input.headings),
     );
     let pages = pages?;
+    let timestamp = match std::env::var("BO_XLSX_PRINT_DATE") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => "1970-01-01T00:00:00Z".to_owned(),
+        Err(error) => return Err(error.into()),
+    };
+    let (date, time) = print_date_time(&timestamp)
+        .ok_or("BO_XLSX_PRINT_DATE must use ISO date or date-time format")?;
+    let first_page_number = if setup.use_first_page_number {
+        setup.first_page_number.unwrap_or(1).max(1)
+    } else {
+        1
+    };
+    let mut fields = FieldContext {
+        page_number: first_page_number,
+        page_count: u32::try_from(pages.len())?,
+        date: date.to_owned(),
+        time: time.to_owned(),
+        file_name: args
+            .input
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+        file_path: args
+            .input
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .map_or_else(String::new, |path| {
+                let path = path.to_string_lossy();
+                format!("{}{MAIN_SEPARATOR}", path.trim_end_matches(MAIN_SEPARATOR))
+            }),
+        sheet_name: sheet.name.clone(),
+    };
 
     let render_band = |rows, cols| -> Result<Option<DisplayList>, betteroffice_xlsx::Error> {
         let (Some((top, bottom)), Some((left, right))) = (rows, cols) else {
@@ -158,6 +193,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             )
             .into());
         }
+        fields.page_number = first_page_number.saturating_add(u32::try_from(index)?);
+        let (header_footer_commands, [header, footer]) = header_footer
+            .as_ref()
+            .map(|source| {
+                render_print_header_footer(
+                    page,
+                    paper_px,
+                    args.dpi,
+                    margins,
+                    PrintPageHeaderFooter {
+                        source,
+                        page_index: index,
+                        fields: &fields,
+                        theme: &styles.theme,
+                    },
+                )
+            })
+            .unwrap_or_default();
         let bands = PrintPageBands {
             corner: render_band(page.repeated_rows, page.repeated_cols)?,
             title_rows: render_band(page.repeated_rows, Some(page.cols))?,
@@ -167,6 +220,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 repeated_size(&col_widths_pt, page.repeated_cols),
                 repeated_size(&row_heights_pt, page.repeated_rows),
             ),
+            header_footer: header_footer_commands,
         };
         let mut grid_page = page.clone();
         if let Some((width, height)) = headings {
@@ -189,6 +243,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         fonts.resolve_frame(&frame)?;
         let png = xlsx_raster::render_png_with_fonts_and_images(&frame, &fonts.raster, &images)?;
         fs::write(args.output.join(format!("page_{:04}.png", index + 1)), png)?;
+        let sections = |[left, center, right]: [String; 3]| {
+            json!({ "left": left, "center": center, "right": right })
+        };
         page_details.push(json!({
             "area_index": page.area_index,
             "paper_pt": [page.paper.width_pt, page.paper.height_pt],
@@ -197,6 +254,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "cols": page.cols,
             "repeated_rows": page.repeated_rows,
             "repeated_cols": page.repeated_cols,
+            "header": sections(header),
+            "footer": sections(footer),
         }));
     }
     let result = json!({
@@ -212,6 +271,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         serde_json::to_vec_pretty(&result)?,
     )?;
     Ok(())
+}
+
+fn print_date_time(timestamp: &str) -> Option<(&str, &str)> {
+    let (date, time) = timestamp
+        .split_once(['T', 't'])
+        .unwrap_or((timestamp, "00:00:00"));
+    let time = time.split(['Z', 'z', '+', '-', '.', ',']).next()?;
+    let (year, month_day) = date.split_once('-')?;
+    let (month, day) = month_day.split_once('-')?;
+    let (hour, minute_second) = time.split_once(':')?;
+    let (minute, second) = minute_second
+        .split_once(':')
+        .unwrap_or((minute_second, "00"));
+    let digits = |part: &str, width| {
+        (part.len() == width && part.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| part.parse::<u16>().ok())
+            .flatten()
+    };
+    digits(year, 4)?;
+    ((1..=12).contains(&digits(month, 2)?)
+        && (1..=31).contains(&digits(day, 2)?)
+        && digits(hour, 2)? < 24
+        && digits(minute, 2)? < 60
+        && digits(second, 2)? <= 60)
+        .then_some((date, time))
 }
 
 fn repeated_size(tracks: &[f64], band: Option<(u32, u32)>) -> f64 {

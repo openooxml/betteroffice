@@ -11,6 +11,7 @@ pub struct PrintPageBands {
     pub title_cols: Option<DisplayList>,
     pub body: Option<DisplayList>,
     pub repeated_size_pt: (f64, f64),
+    pub header_footer: Vec<DrawCmd>,
 }
 
 /// Rounds physical paper dimensions up to whole output pixels.
@@ -135,6 +136,7 @@ pub fn compose_print_page(
                 }));
         }
     }
+    frame.commands.extend(bands.header_footer);
     frame
 }
 
@@ -254,7 +256,11 @@ fn translate_path(command: &mut GeometryPathCommand, dx: f64, dy: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ChartRegion, HyperlinkRegion};
+    use crate::{
+        Align, ChartRegion, FieldContext, HyperlinkRegion, PrintPageHeaderFooter, RunUnderline,
+        render_print_header_footer,
+    };
+    use xlsx_model::styles::Theme;
 
     fn page() -> PrintPage {
         PrintPage {
@@ -303,6 +309,7 @@ mod tests {
             title_cols: Some(band("#333333")),
             body: Some(band("#444444")),
             repeated_size_pt: (24.0, 12.0),
+            ..Default::default()
         }
     }
 
@@ -628,6 +635,197 @@ mod tests {
     fn differences_between_offsets_are_track_sizes_in_points() {
         assert_eq!(track_sizes_pt([10.0, 14.0, 14.0, 26.0]), [3.0, 0.0, 9.0]);
         assert!(track_sizes_pt([]).is_empty());
+    }
+
+    fn page_with_header_footer(xml: &str, page_index: usize) -> (DisplayList, [[String; 3]; 2]) {
+        let page = PrintPage {
+            paper: PaperSize::LETTER,
+            content_origin_pt: (36.0, 60.0),
+            ..page()
+        };
+        let margins = Margins {
+            left: 36.0,
+            right: 48.0,
+            top: 60.0,
+            bottom: 60.0,
+            header: 24.0,
+            footer: 24.0,
+        };
+        let paper_px = paper_size_pixels(page.paper, 96);
+        let source = xlsx_parse::parse_header_footer(xml.as_bytes()).unwrap();
+        let (header_footer, sections) = render_print_header_footer(
+            &page,
+            paper_px,
+            96,
+            margins,
+            PrintPageHeaderFooter {
+                source: &source,
+                page_index,
+                fields: &FieldContext {
+                    page_number: page_index as u32 + 1,
+                    page_count: 3,
+                    date: "2026-12-08".into(),
+                    time: "09:15:00".into(),
+                    file_name: "book.xlsx".into(),
+                    file_path: "reports/".into(),
+                    sheet_name: "Summary".into(),
+                },
+                theme: &Theme::default(),
+            },
+        );
+        let frame = compose_print_page(
+            &page,
+            paper_px,
+            96,
+            margins,
+            PrintPageBands {
+                header_footer,
+                ..Default::default()
+            },
+        );
+        (frame, sections)
+    }
+
+    #[test]
+    fn renders_first_even_and_odd_page_variants_with_resolved_fields() {
+        let xml = concat!(
+            r#"<headerFooter differentFirst="1" differentOddEven="1">"#,
+            "<firstHeader>&amp;LFirst&amp;C&amp;P/&amp;N&amp;R&amp;A</firstHeader>",
+            "<evenHeader>&amp;LEven&amp;C&amp;P/&amp;N&amp;R&amp;A</evenHeader>",
+            "<oddHeader>&amp;LOdd&amp;C&amp;P/&amp;N&amp;R&amp;A</oddHeader>",
+            "<firstFooter>&amp;L&amp;D&amp;C&amp;T&amp;R&amp;F</firstFooter>",
+            "<evenFooter>&amp;REven footer</evenFooter>",
+            "<oddFooter>&amp;ROdd footer</oddFooter></headerFooter>",
+        );
+        for (index, label, page_number, footer) in [
+            (0, "First", "1", ["2026-12-08", "09:15:00", "book.xlsx"]),
+            (1, "Even", "2", ["", "", "Even footer"]),
+            (2, "Odd", "3", ["", "", "Odd footer"]),
+        ] {
+            let (frame, [header_text, footer_text]) = page_with_header_footer(xml, index);
+            assert_eq!(
+                header_text,
+                [label.to_owned(), format!("{page_number}/3"), "Summary".into()]
+            );
+            assert_eq!(footer_text, footer);
+            let texts: Vec<_> = frame
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    DrawCmd::Text { text, .. } => Some(text.as_ref()),
+                    _ => None,
+                })
+                .collect();
+            let mut expected = vec![label, page_number, "/", "3", "Summary"];
+            expected.extend(footer.into_iter().filter(|text| !text.is_empty()));
+            assert_eq!(texts, expected);
+        }
+    }
+
+    #[test]
+    fn anchors_sections_in_the_margins_and_clips_outside_the_body() {
+        let (frame, _) = page_with_header_footer(
+            concat!(
+                "<headerFooter><oddHeader>&amp;LLeft&amp;CCenter&amp;RRight</oddHeader>",
+                "<oddFooter>&amp;LLeft&amp;CCenter&amp;RRight</oddFooter></headerFooter>",
+            ),
+            0,
+        );
+        assert_eq!(frame.commands.len(), 7);
+        for (index, command) in frame.commands[1..].iter().enumerate() {
+            let DrawCmd::Text {
+                x, y, align, clip, ..
+            } = command
+            else {
+                panic!("expected text, got {command:?}");
+            };
+            assert_eq!(
+                (*x, *align),
+                [
+                    (48.0, Align::Left),
+                    (400.0, Align::Center),
+                    (752.0, Align::Right),
+                ][index % 3]
+            );
+            assert_eq!((clip.x, clip.w, clip.h), (0.0, 816.0, 80.0));
+            if index < 3 {
+                assert_eq!((*y, clip.y), (32.0, 0.0));
+            } else {
+                assert!((976.0..1024.0).contains(y));
+                assert_eq!(clip.y, 976.0);
+            }
+        }
+    }
+
+    #[test]
+    fn preserves_section_lines_and_uses_unaligned_anchors() {
+        let (frame, [header, footer]) = page_with_header_footer(
+            concat!(
+                r#"<headerFooter alignWithMargins="0">"#,
+                "<oddHeader>&amp;LFirst\n&amp;GSecond&amp;CRound&amp;RRight</oddHeader>",
+                "<oddFooter>&amp;RFirst\nSecond</oddFooter></headerFooter>",
+            ),
+            0,
+        );
+        assert_eq!(header, ["First\nSecond", "Round", "Right"]);
+        assert_eq!(footer, ["", "", "First\nSecond"]);
+        let positions: Vec<_> = frame
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                DrawCmd::Text { x, y, .. } => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(positions.len(), 6);
+        assert_eq!(positions[0], (48.0, 32.0));
+        assert_eq!(positions[1].0, 48.0);
+        assert!(positions[1].1 > positions[0].1);
+        assert_eq!(positions[2], (408.0, 32.0));
+        assert_eq!(positions[3], (768.0, 32.0));
+        assert!(positions[4].1 < positions[5].1);
+    }
+
+    #[test]
+    fn carries_run_formatting_and_scales_only_when_requested() {
+        for (scale_with_doc, size) in [("1", 10.0), ("0", 20.0)] {
+            let xml = format!(
+                r#"<headerFooter scaleWithDoc="{scale_with_doc}"><oddHeader>&amp;L&amp;"Arial,Bold Italic"&amp;20&amp;E&amp;S&amp;Kff00a9Text</oddHeader></headerFooter>"#
+            );
+            let (frame, _) = page_with_header_footer(&xml, 0);
+            let DrawCmd::Text {
+                text,
+                font_size,
+                font_family,
+                bold,
+                italic,
+                underline,
+                underline_style,
+                strike,
+                color,
+                ..
+            } = &frame.commands[1]
+            else {
+                panic!("expected a formatted run");
+            };
+            assert_eq!((text.as_ref(), *font_size), ("Text", size));
+            assert_eq!(font_family.as_deref(), Some("Arial"));
+            assert!(*bold && *italic && *underline && *strike);
+            assert_eq!(*underline_style, Some(RunUnderline::Double));
+            assert_eq!(color.as_ref(), "#ff00a9");
+        }
+    }
+
+    #[test]
+    fn blank_variants_and_picture_fields_add_no_commands() {
+        for xml in [
+            r#"<headerFooter differentFirst="1"><oddHeader>Odd</oddHeader></headerFooter>"#,
+            "<headerFooter><oddHeader>&amp;G</oddHeader><oddFooter>&amp;G</oddFooter></headerFooter>",
+        ] {
+            let (frame, sections) = page_with_header_footer(xml, 0);
+            assert_eq!(frame.commands.len(), 1);
+            assert_eq!(sections, [["", "", ""], ["", "", ""]]);
+        }
     }
 
     fn zero_margins() -> Margins {
