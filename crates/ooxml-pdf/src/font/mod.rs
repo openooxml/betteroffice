@@ -82,9 +82,9 @@ impl<'a> FontSet<'a> {
     }
 
     pub(super) fn written_width(&self, font: FontId, gid: u16) -> Result<f64, PdfError> {
-        self.used[&font.0]
-            .0
-            .width(gid)
+        self.used
+            .get(&font.0)
+            .and_then(|(face, _, _)| face.width(gid))
             .map(f64::from)
             .ok_or(PdfError::MalformedFont { font })
     }

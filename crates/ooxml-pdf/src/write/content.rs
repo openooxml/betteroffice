@@ -513,7 +513,7 @@ impl Renderer<'_, '_> {
         out.emit(format_args!("BT\n/F{} {size} Tf\n{mode} Tr\n", run.font.0))?;
         let mut text = RunText {
             run,
-            size: size.parse().expect("serialized font size"),
+            size: size.parse().unwrap_or(f64::from(run.size)),
             pen: None,
             array_elements: 0,
         };
