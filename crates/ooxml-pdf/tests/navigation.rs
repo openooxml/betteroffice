@@ -2,8 +2,8 @@ use std::io::{self, Read};
 
 use flate2::read::ZlibDecoder;
 use ooxml_pdf::{
-    Affine, Artifact, ArtifactKind, Document, LinkTarget, Op, OutlineItem, Page, PdfError, Point,
-    Rect, Warning, WarningKind, WriteOptions, write,
+    Affine, Artifact, ArtifactKind, Document, LinkTarget, Metadata, Op, OutlineItem, Page,
+    PdfError, Point, Rect, Warning, WarningKind, WriteOptions, write,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -117,6 +117,7 @@ fn writes_link_rectangles_in_page_space_with_quads_and_actions() -> TestResult {
     assert!(output.warnings.is_empty());
     let pdf = String::from_utf8_lossy(&output.bytes);
     assert_eq!(pdf.matches("/Subtype /Link").count(), 3);
+    assert_eq!(pdf.matches("/F 4\n").count(), 3);
     assert_eq!(pdf.matches("/Border [0 0 0]").count(), 3);
     assert_eq!(pdf.matches("/QuadPoints").count(), 2);
     for marker in [
@@ -132,6 +133,262 @@ fn writes_link_rectangles_in_page_space_with_quads_and_actions() -> TestResult {
     ] {
         assert!(pdf.contains(marker), "missing {marker}");
     }
+    Ok(())
+}
+
+#[test]
+fn merges_touching_link_rectangles_and_keeps_gaps_and_lines_separate() -> TestResult {
+    let first = rect();
+    let touching = Rect { x: 6.0, ..first };
+    let overlapping = Rect { x: 5.75, ..first };
+    let taller = Rect {
+        height: 5.015625,
+        ..touching
+    };
+    let gap = Rect { x: -4.0, ..first };
+    let next_line = Rect { y: 8.0, ..first };
+    for (second, expected) in [
+        (touching, &["[2 72 10 77]"][..]),
+        (overlapping, &["[2 72 9.75 77]"]),
+        (taller, &["[2 72 6 77]", "[6 71.984375 10 77]"]),
+        (gap, &["[2 72 6 77]", "[-4 72 0 77]"]),
+        (next_line, &["[2 72 6 77]", "[2 67 6 72]"]),
+    ] {
+        for split in [false, true] {
+            let target = LinkTarget::Uri("https://example.test/".into());
+            let ops = if split {
+                vec![
+                    link(target.clone()),
+                    Op::Link {
+                        rects: vec![second],
+                        target,
+                    },
+                ]
+            } else {
+                vec![Op::Link {
+                    rects: vec![first, second],
+                    target,
+                }]
+            };
+            let output = write(&document(ops), &WriteOptions::default())?;
+            let pdf = String::from_utf8_lossy(&output.bytes);
+            let rects: Vec<_> = pdf
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("/Rect "))
+                .collect();
+            assert_eq!(rects, expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn merges_consecutive_link_rectangles_before_transforming() -> TestResult {
+    let later = Rect { x: 10.0, ..rect() };
+    let bridge = Rect { x: 6.0, ..rect() };
+    let doc = document(vec![
+        Op::Transform(Affine([0.0, 2.0, -1.0, 0.0, 30.0, 10.0])),
+        Op::Link {
+            rects: vec![rect(), bridge, later],
+            target: LinkTarget::Uri("https://example.test/".into()),
+        },
+    ]);
+    let output = write(&doc, &WriteOptions::default())?;
+    let pdf = String::from_utf8_lossy(&output.bytes);
+    assert_eq!(pdf.matches("/Subtype /Link").count(), 1);
+    assert!(pdf.contains("/Rect [22 42 27 66]"));
+    Ok(())
+}
+
+#[test]
+fn merges_only_touching_link_rectangles_under_a_scale() -> TestResult {
+    for (gap, expected) in [(0.0, 1), (0.25, 2)] {
+        let doc = document(vec![
+            Op::Transform(Affine([100.0, 0.0, 0.0, 100.0, 0.0, 0.0])),
+            Op::Link {
+                rects: vec![
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 0.25,
+                        height: 0.25,
+                    },
+                    Rect {
+                        x: 0.25 + gap,
+                        y: 0.0,
+                        width: 0.25,
+                        height: 0.25,
+                    },
+                ],
+                target: LinkTarget::Uri("https://example.test/".into()),
+            },
+        ]);
+        let output = write(&doc, &WriteOptions::default())?;
+        let pdf = String::from_utf8_lossy(&output.bytes);
+        assert_eq!(pdf.matches("/Subtype /Link").count(), expected, "{gap}");
+    }
+    Ok(())
+}
+
+#[test]
+fn collapsed_link_rectangles_do_not_bridge_gaps() -> TestResult {
+    let doc = document(vec![Op::Link {
+        rects: vec![
+            rect(),
+            Rect {
+                x: 6.0,
+                width: 1e-20,
+                ..rect()
+            },
+            Rect { x: 6.5, ..rect() },
+            Rect {
+                height: 0.0,
+                x: 10.5,
+                ..rect()
+            },
+        ],
+        target: LinkTarget::Uri("https://example.test/".into()),
+    }]);
+    let output = write(&doc, &WriteOptions::default())?;
+    let pdf = String::from_utf8_lossy(&output.bytes);
+    assert_eq!(pdf.matches("/Subtype /Link").count(), 2);
+    Ok(())
+}
+
+#[test]
+fn merges_link_rectangles_only_under_an_axis_aligned_transform() -> TestResult {
+    for (affine, expected) in [
+        ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 1),
+        ([0.0, 2.0, -1.0, 0.0, 30.0, 10.0], 1),
+        ([1.0, 1.0, -1.0, 1.0, 50.0, 30.0], 2),
+        ([1.0, 1.0, 0.0, 1.0, 0.0, 0.0], 2),
+        ([1.0, 0.0, 1.0, 1.0, 0.0, 0.0], 2),
+        ([1.0, 1.0, -1.0, 0.0, 30.0, 10.0], 2),
+        ([0.0, 1.0, -1.0, 1.0, 30.0, 10.0], 2),
+    ] {
+        let doc = document(vec![
+            Op::Transform(Affine(affine)),
+            Op::Link {
+                rects: vec![rect(), Rect { x: 6.0, ..rect() }],
+                target: LinkTarget::Uri("https://example.test/".into()),
+            },
+        ]);
+        let output = write(&doc, &WriteOptions::default())?;
+        let pdf = String::from_utf8_lossy(&output.bytes);
+        assert_eq!(
+            pdf.matches("/Subtype /Link").count(),
+            expected,
+            "{affine:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn keeps_link_rectangles_apart_across_a_left_gap_or_a_different_top() -> TestResult {
+    for second in [
+        Rect { x: -2.5, ..rect() },
+        Rect {
+            x: 6.0,
+            y: 3.015625,
+            height: 4.984375,
+            ..rect()
+        },
+    ] {
+        let doc = document(vec![Op::Link {
+            rects: vec![rect(), second],
+            target: LinkTarget::Uri("https://example.test/".into()),
+        }]);
+        let output = write(&doc, &WriteOptions::default())?;
+        let pdf = String::from_utf8_lossy(&output.bytes);
+        assert_eq!(pdf.matches("/Subtype /Link").count(), 2, "{second:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn keeps_non_consecutive_link_rectangles_apart() -> TestResult {
+    let later = Rect { x: 10.0, ..rect() };
+    let bridge = Rect { x: 6.0, ..rect() };
+    let doc = document(vec![Op::Link {
+        rects: vec![rect(), later, bridge],
+        target: LinkTarget::Uri("https://example.test/".into()),
+    }]);
+    let output = write(&doc, &WriteOptions::default())?;
+    let pdf = String::from_utf8_lossy(&output.bytes);
+    assert_eq!(pdf.matches("/Subtype /Link").count(), 2);
+    Ok(())
+}
+
+#[test]
+fn merges_link_rectangles_with_negative_dimensions() -> TestResult {
+    for (x, width) in [(6.0, 4.0), (10.0, -4.0)] {
+        let doc = document(vec![Op::Link {
+            rects: vec![
+                rect(),
+                Rect {
+                    x,
+                    y: 8.0,
+                    width,
+                    height: -5.0,
+                },
+            ],
+            target: LinkTarget::Uri("https://example.test/".into()),
+        }]);
+        let output = write(&doc, &WriteOptions::default())?;
+        let pdf = String::from_utf8_lossy(&output.bytes);
+        assert_eq!(pdf.matches("/Subtype /Link").count(), 1);
+        assert!(pdf.contains("/Rect [2 72 10 77]"));
+    }
+    Ok(())
+}
+
+#[test]
+fn writes_large_link_rectangle_sets() -> TestResult {
+    for (same_line, expected_annotations) in [(false, 50_000), (true, 1)] {
+        let rects = (0..50_000)
+            .rev()
+            .map(|index| {
+                let offset = index as f32 * 4.0;
+                if same_line {
+                    Rect {
+                        x: offset,
+                        ..rect()
+                    }
+                } else {
+                    Rect {
+                        y: offset * 2.0,
+                        ..rect()
+                    }
+                }
+            })
+            .collect();
+        let doc = document(vec![Op::Link {
+            rects,
+            target: LinkTarget::Uri("https://example.test/".into()),
+        }]);
+        let output = write(&doc, &WriteOptions::default())?;
+        let pdf = String::from_utf8_lossy(&output.bytes);
+        assert_eq!(pdf.matches("/Subtype /Link").count(), expected_annotations);
+    }
+    Ok(())
+}
+
+#[test]
+fn keeps_links_separate_across_other_ops_targets_and_pages() -> TestResult {
+    let target = LinkTarget::Uri("https://example.test/".into());
+    let other = LinkTarget::Uri("https://other.test/".into());
+    let mut doc = document(vec![
+        link(target.clone()),
+        dest("start", 0.0, 0.0),
+        link(target.clone()),
+        link(other),
+        link(target.clone()),
+    ]);
+    doc.pages.push(page(vec![link(target)]));
+    let output = write(&doc, &WriteOptions::default())?;
+    let pdf = String::from_utf8_lossy(&output.bytes);
+    assert_eq!(pdf.matches("/Subtype /Link").count(), 5);
     Ok(())
 }
 
@@ -236,6 +493,24 @@ fn drops_links_when_a_transform_has_no_inverse() -> TestResult {
     assert!(output.warnings.is_empty());
     assert!(!has(&output.bytes, "/Annots"));
     Ok(())
+}
+
+#[test]
+fn rejects_overflowing_link_coordinates() {
+    let doc = document(vec![
+        Op::Transform(Affine([2.0, 0.0, 0.0, 1.0, 0.0, 0.0])),
+        Op::Link {
+            rects: vec![Rect {
+                x: f32::MAX,
+                ..rect()
+            }],
+            target: LinkTarget::Uri("https://example.test/".into()),
+        },
+    ]);
+    assert!(matches!(
+        write(&doc, &WriteOptions::default()),
+        Err(PdfError::InvalidDocument(_))
+    ));
 }
 
 #[test]
@@ -453,6 +728,43 @@ fn omits_language_when_empty_or_absent() -> TestResult {
 }
 
 #[test]
+fn displays_the_document_title_only_when_nonempty() -> TestResult {
+    for (metadata, displays_title) in [
+        (None, false),
+        (Some(Metadata::default()), false),
+        (
+            Some(Metadata {
+                title: Some(String::new()),
+                ..Metadata::default()
+            }),
+            false,
+        ),
+        (
+            Some(Metadata {
+                title: Some("Example".into()),
+                ..Metadata::default()
+            }),
+            true,
+        ),
+    ] {
+        let doc = Document {
+            metadata,
+            ..document(Vec::new())
+        };
+        let output = write(&doc, &WriteOptions::default())?;
+        let pdf = String::from_utf8_lossy(&output.bytes);
+        let (_, catalog) = object_with(&pdf, "/Type /Catalog")?;
+        if displays_title {
+            let catalog = catalog.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(catalog.contains("/ViewerPreferences << /DisplayDocTitle true >>"));
+        } else {
+            assert!(!catalog.contains("/ViewerPreferences"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn writes_language_and_validates_nonempty_tags() -> TestResult {
     for lang in [
         "en",
@@ -631,7 +943,14 @@ fn rejects_overlapping_and_out_of_range_artifacts() {
 
 #[test]
 fn stops_under_a_small_memory_budget_for_links_and_outlines() {
-    let links = vec![link(LinkTarget::Uri("http://example.test".into())); 20_000];
+    let links = (0..20_000)
+        .map(|index| {
+            link(LinkTarget::Uri(format!(
+                "http://example.test/{}",
+                index % 2
+            )))
+        })
+        .collect();
     let outline = vec![item("Outline", "start", Vec::new()); 20_000];
     let doc = document(links);
     let outlines_only = Document {

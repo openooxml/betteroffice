@@ -410,6 +410,7 @@ impl<'doc> Renderer<'_, '_, 'doc> {
         let mut saved = Vec::new();
         let mut artifacts = artifacts.iter().peekable();
         let mut artifact_end = None;
+        let mut link_end = 0;
         for (index, op) in ops.iter().map(Some).chain([None]).enumerate() {
             let mut out = Operators {
                 text: &mut stream.text,
@@ -566,8 +567,19 @@ impl<'doc> Renderer<'_, '_, 'doc> {
                     }
                     out.emit(format_args!("Q\n"))?;
                 }
-                Op::Link { rects, target } => {
-                    if space.page_to_local.is_some() {
+                Op::Link { target, .. } => {
+                    if index >= link_end && space.page_to_local.is_some() {
+                        link_end = index;
+                        let rects = ops[index..].iter().map_while(|op| match op {
+                            Op::Link {
+                                rects,
+                                target: next,
+                            } if next == target => {
+                                link_end += 1;
+                                Some(rects.as_slice())
+                            }
+                            _ => None,
+                        });
                         self.writer.links(rects, target, space.page_matrix)?;
                     }
                 }

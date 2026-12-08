@@ -102,7 +102,11 @@ pub(super) fn serialize(
             budget.check((navigation.link_count() - first_link) as u64 * 24 + 32)?;
         }
         let mut writer = pdf.page(id);
-        writer.parent(tree).media_box(bounds).contents(stream_id);
+        writer
+            .parent(tree)
+            .media_box(bounds)
+            .crop_box(bounds)
+            .contents(stream_id);
         if first_link != navigation.link_count() {
             writer
                 .insert(Name(b"Annots"))
@@ -273,7 +277,7 @@ impl<'doc> ResourceWriter<'_, 'doc> {
 
     pub(super) fn links(
         &mut self,
-        rects: &[ModelRect],
+        rects: impl Iterator<Item = &'doc [ModelRect]>,
         target: &'doc LinkTarget,
         matrix: [f64; 6],
     ) -> Result<(), PdfError> {
