@@ -72,7 +72,7 @@ pub(super) fn ordered_artifacts(page: &Page) -> Vec<&Artifact> {
 fn validate_artifacts(page: &Page) -> Result<(), PdfError> {
     if page.artifacts.iter().any(|artifact| {
         let ops = &artifact.ops;
-        ops.start > ops.end || (!ops.is_empty() && ops.end > page.ops.len())
+        ops.start > ops.end || ops.end > page.ops.len()
     }) {
         return Err(PdfError::InvalidDocument(
             "artifact operation range is out of bounds".into(),

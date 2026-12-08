@@ -606,7 +606,7 @@ fn writes_artifact_properties_only_for_kinds_with_a_subtype() -> TestResult {
 
 #[test]
 fn rejects_overlapping_and_out_of_range_artifacts() {
-    for ranges in [&[(0, 4), (2, 4)][..], &[(0, 5)]] {
+    for ranges in [&[(0, 4), (2, 4)][..], &[(0, 5)], &[(5, 5)], &[(999, 999)]] {
         let mut doc = document(vec![
             Op::PushState,
             Op::PopState,
