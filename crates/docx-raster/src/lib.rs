@@ -22,11 +22,12 @@ use docx_layout::display_list::{
     RevisionKind, ShapePathCommand, ShapePrimitive,
 };
 use docx_layout::skipped_effects::{PrimitiveAt, Region};
+use docx_layout::text_placement::FontSpecCache;
 use ooxml_raster::svg;
 use ooxml_raster::{
     clip_dashed_polyline, clipped_dash_outline, encode_png, parse_css_color, stroke_path_length,
 };
-use ooxml_text::{FontId, FontStore};
+use ooxml_text::FontStore;
 use serde_json::{Number, Value};
 use tiny_skia::{
     Color, FillRule, FilterQuality, GradientStop, IntRect, IntSize, LineCap, LineJoin,
@@ -34,10 +35,9 @@ use tiny_skia::{
     Rect, SpreadMode, Stroke, StrokeDash, Transform,
 };
 
-use font::{FontSpecCache, PaintContext};
+use font::PaintContext;
 
-/// Layout font chains keyed as `"<family lowercase>|<bold>|<italic>"`.
-pub type FontChains = HashMap<String, Vec<FontId>>;
+pub use docx_layout::text_placement::FontChains;
 
 /// Embedded image bytes keyed by display-list relationship ID.
 pub type ImageMap = HashMap<String, Vec<u8>>;

@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { busyReleaseRuns, canaryChangesetCounter, canaryDecision, canarySet, checkAgentPins, checkNativeContext, checkNativePins, checkNativeUpload, checkNativeVersion, checkPublish, checkPublishable, commitBlocker, keepDependencyRanges, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { busyReleaseRuns, canaryDecision, canarySet, checkAgentPins, checkNativeContext, checkNativePins, checkNativeUpload, checkNativeVersion, checkPublish, checkPublishable, commitBlocker, githubApi, keepDependencyRanges, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
 import { NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
 
@@ -99,16 +99,14 @@ describe('canary workflow', () => {
     expect(publisher.steps[1].uses).toBe('actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1');
     expect(publisher.steps[2].with.name).toBe('npm-canary');
     const dispatch = publisher.steps.find((candidate: any) => candidate.id === 'native');
-    expect(dispatch.run).toContain('for binding in docx xlsx pptx; do');
-    expect(publisher['timeout-minutes']).toBe(360);
-    expect(dispatch.run).toContain("bash scripts/dispatch-publishers.sh publish-native.yml 110 '@betteroffice/%s-native' \"$binding\"");
-    expect(dispatch.run).toContain('canary-release.mjs native-versions');
-    expect(dispatch.run).toContain('export CANARY_VERSIONS');
+    expect(publisher['timeout-minutes']).toBe(150);
+    expect(dispatch.run.trim()).toBe([
+      'CANARY_VERSIONS=$(node scripts/canary-release.mjs native-versions "$RUNNER_TEMP/canary")',
+      'export CANARY_VERSIONS',
+      "bash scripts/dispatch-publishers.sh publish-native.yml 110 '@betteroffice/%s-native' docx xlsx pptx"
+    ].join('\n'));
     expect(dispatch.env.SHA).toBe('${{ github.sha }}');
     expect(dispatch.env.DRY_RUN).toBe('${{ needs.canary.outputs.dry_run }}');
-    const dispatcher = readFileSync(new URL('./dispatch-publishers.sh', import.meta.url), 'utf8');
-    expect(dispatcher).toContain('inputs[canary_version]');
-    expect(dispatcher).toContain('gh run watch "$run" --exit-status');
     const upload = publisher.steps.find((candidate: any) => candidate.name === 'Publish the canary');
     expect(publisher.steps.indexOf(dispatch)).toBeLessThan(publisher.steps.indexOf(upload));
     expect(upload.if).toContain("steps.native.outcome == 'success'");
@@ -119,15 +117,7 @@ describe('canary workflow', () => {
     expect(canary.outputs.publish).toBe('${{ steps.still-idle.outputs.idle }}');
   });
 
-  test('validates canary dispatch inputs and forwards the dry run without an npm upload', () => {
-    const dispatcher = readFileSync(new URL('./dispatch-publishers.sh', import.meta.url), 'utf8');
-    expect(dispatcher).toContain('if [ -n "${CANARY_VERSIONS:-}" ]; then');
-    expect(dispatcher).toContain('jq -er --arg binding "$binding"');
-    expect(dispatcher).toContain('-canary\\\\.[0-9]{14}$');
-    expect(dispatcher).toContain('<<< "$CANARY_VERSIONS"); then\n      echo "::error::Missing or invalid canary version for $label."\n      status=1\n      break');
-    expect(dispatcher).toContain('if [ "${DRY_RUN:-}" != true ] && [ "${DRY_RUN:-}" != false ]; then\n      echo "::error::DRY_RUN must be true or false for a canary."\n      status=1\n      break');
-    expect(dispatcher).toContain('inputs=(-F "inputs[dry_run]=$DRY_RUN" -f "inputs[canary_version]=$version")');
-    expect(dispatcher).toContain('"${inputs[@]}" --jq');
+  test('forwards the dry run without an npm upload', () => {
     expect(canary.outputs.dry_run).toBe('${{ steps.still-idle.outputs.dry_run }}');
     expect(step('Check again that no release is running').run).toContain('echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"');
     expect(publisher.steps.find((candidate: any) => candidate.id === 'native').env.DRY_RUN).toBe('${{ needs.canary.outputs.dry_run }}');
@@ -165,6 +155,303 @@ describe('canary workflow', () => {
   });
 });
 
+describe('canary native dispatcher', () => {
+  const bindings = ['docx', 'xlsx', 'pptx'];
+  const sha = 'a'.repeat(40);
+  const version = '0.7.0-canary.20261205031700';
+  const versions = Object.fromEntries(bindings.map((binding) => [binding, version]));
+  const repo = 'openooxml/betteroffice';
+  const parent = '98/2';
+  const workflow = 'publish-native.yml';
+  const runTitle = (binding: string, parentRef = parent) =>
+    `Publish native canary @betteroffice/${binding}-native @ ${sha} (release ${parentRef}, ${version})`;
+  const run = (id: number, display_title: string, login = 'github-actions[bot]') => ({ id, display_title, actor: { login } });
+  const visibility = (id: number) => `api repos/${repo}/actions/runs/${id} --jq .id // empty`;
+  const post = (binding: string) => [
+    'api --method POST -H X-GitHub-Api-Version: 2026-03-10',
+    `repos/${repo}/actions/workflows/${workflow}/dispatches`,
+    `-f ref=main -f inputs[binding]=${binding} -f inputs[sha]=${sha}`,
+    `-F inputs[dry_run]=true -f inputs[canary_version]=${version} -f inputs[canary_parent]=${parent} --jq .workflow_run_id`
+  ].join(' ');
+
+  function dispatch(env: Record<string, string> = {}) {
+    const directory = mkdtempSync(join(tmpdir(), 'canary-dispatch-'));
+    try {
+      const log = join(directory, 'gh.log');
+      const check = join(directory, 'check-publisher-files.sh');
+      const listed = {
+        workflow_runs: [
+          run(4200, runTitle('docx')),
+          ...(env.POST_RESULT === 'failed' ? [run(4201, runTitle('xlsx'))] : []),
+          run(4300, runTitle('xlsx', '98/1')),
+          run(4301, runTitle('xlsx'), 'maintainer')
+        ]
+      };
+      writeFileSync(log, '');
+      writeFileSync(check, 'exit 0\n');
+      writeFileSync(join(directory, 'gh'), [
+        '#!/bin/sh',
+        'read_run() {',
+        '  if [ "$1" = 4200 ]; then',
+        '    if [ "$READ_BLOCK" = request ]; then exec sleep 6; fi',
+        '    attempt=$(grep -c "^api repos/.*/actions/runs/$1 " "$GH_LOG")',
+        '    if [ "$READ_DELAY" = always ] || [ "$attempt" -le "$READ_DELAY" ]; then',
+        '      if [ -n "$READ_OUTPUT" ]; then echo "$READ_OUTPUT"; fi',
+        '      if [ -n "$READ_ERROR" ]; then echo "$READ_ERROR" >&2; fi',
+        '      exit "$READ_STATUS"',
+        '    fi',
+        '  fi',
+        '}',
+        'echo "$@" >> "$GH_LOG"',
+        'case "$1 $2" in',
+        '  "api --method") case "$*" in',
+        '    *"inputs[binding]=docx"*) [ "$POST_RESULT" != missing ] || exit 0; echo 4200 ;;',
+        '    *"inputs[binding]=xlsx"*) [ "$POST_RESULT" != failed ] || exit 1; echo 4201 ;;',
+        '    *"inputs[binding]=pptx"*) echo 4202 ;;',
+        '  esac ;;',
+        '  "api --paginate")',
+        '    attempt=$(grep -c "^api --paginate " "$GH_LOG")',
+        '    if [ "$attempt" -eq 1 ] && [ "$FIRST_LIST_STATUS" -ne 0 ]; then',
+        '      if [ -n "$FIRST_LIST_ERROR" ]; then echo "$FIRST_LIST_ERROR" >&2; fi',
+        '      exit "$FIRST_LIST_STATUS"',
+        '    fi',
+        '    if [ "$attempt" -le "$LIST_DELAY" ]; then',
+        '      echo \'{"workflow_runs":[]}\'; exit 0',
+        '    fi',
+        '    cat <<\'JSON\'',
+        JSON.stringify(listed),
+        'JSON',
+        '  ;;',
+        '  "api repos/"*/actions/runs/*) read_run "${2##*/}"; echo "${2##*/}" ;;',
+        '  "run watch")',
+        '    [ "$WATCH_RESULT" != 0 ] || exit 0',
+        '    if [ "$3" = 4201 ]; then',
+        '      case "$READ_BLOCK" in',
+        '        request) docx_call="^api repos/.*/actions/runs/4200 " ;;',
+        '        sleep) docx_call="^visibility sleep started$" ;;',
+        '        *) docx_call="^run watch 4200 " ;;',
+        '      esac',
+        '      until grep -q "$docx_call" "$GH_LOG" && grep -q "^run watch 4202 " "$GH_LOG"; do sleep 0.05; done',
+        '      exit "$WATCH_RESULT"',
+        '    fi',
+        '    trap "exit 143" TERM',
+        '    i=0',
+        '    while [ "$i" -lt 60 ]; do sleep 0.05; i=$((i + 1)); done',
+        '    echo "watch finished $3" >> "$GH_LOG"',
+        '  ;;',
+        '  "run view")',
+        '    if [ "$3" = 4200 ] && [ -n "$VIEW_ERROR" ]; then echo "$VIEW_ERROR" >&2; exit 1; fi',
+        '    if [ "$3" = 4201 ] && [ "$WATCH_RESULT" = 1 ]; then echo failure; fi',
+        '  ;;',
+        '  "run cancel")',
+        '    if [ "$3" = 4200 ] && [ "$RETRY_CANCEL" = true ]; then',
+        '      if [ "$(grep -c "^run cancel 4200$" "$GH_LOG")" -lt 3 ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi',
+        '    fi',
+        '  ;;',
+        '  *) exit 2 ;;',
+        'esac'
+      ].join('\n'), { mode: 0o755 });
+      writeFileSync(join(directory, 'timeout'), [
+        '#!/bin/sh',
+        '[ "$1:$2" = -k:5s ] || exit 2',
+        'shift 3',
+        'exec "$@"'
+      ].join('\n'), { mode: 0o755 });
+      if (env.READ_BLOCK === 'sleep') {
+        writeFileSync(join(directory, 'sleep'), [
+          '#!/bin/sh',
+          'case "$1" in 0.*) ;; *) echo "visibility sleep started" >> "$GH_LOG" ;; esac',
+          'PATH=${PATH#*:}',
+          'exec sleep "$@"'
+        ].join('\n'), { mode: 0o755 });
+      }
+      const started = Date.now();
+      const result = spawnSync('bash', [
+        fileURLToPath(new URL('./dispatch-publishers.sh', import.meta.url)),
+        workflow, '110', '@betteroffice/%s-native', ...bindings
+      ], {
+        cwd: fileURLToPath(new URL('..', import.meta.url)),
+        encoding: 'utf8',
+        timeout: 8_000,
+        env: {
+          ...process.env,
+          PATH: `${directory}:${process.env.PATH}`,
+          GH_LOG: log,
+          GH_REPO: repo,
+          SHA: sha,
+          GITHUB_SERVER_URL: 'https://github.com',
+          GITHUB_RUN_ID: '98',
+          GITHUB_RUN_ATTEMPT: '2',
+          CHECK_PUBLISHER_FILES: check,
+          CANARY_VERSIONS: JSON.stringify(versions),
+          DRY_RUN: 'true',
+          POST_RESULT: '',
+          WATCH_RESULT: '0',
+          RETRY_CANCEL: 'false',
+          LIST_DELAY: '0',
+          FIRST_LIST_STATUS: '0',
+          FIRST_LIST_ERROR: '',
+          READ_BLOCK: '',
+          READ_DELAY: '0',
+          READ_STATUS: '0',
+          READ_OUTPUT: '',
+          READ_ERROR: '',
+          VIEW_ERROR: '',
+          DISPATCH_VISIBLE_SECONDS: '4',
+          DISPATCH_VISIBLE_INTERVAL_SECONDS: '0',
+          ...env
+        }
+      });
+      const elapsed = Date.now() - started;
+      expect(result.error).toBeUndefined();
+      const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean);
+      return {
+        status: result.status,
+        elapsed,
+        stdout: result.stdout,
+        calls,
+        posts: calls.filter((call) => call.startsWith('api --method POST')),
+        watches: calls.filter((call) => call.startsWith('run watch ')),
+        cancels: calls.filter((call) => call.startsWith('run cancel '))
+      };
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  test('dispatches all three canaries before watching them and succeeds when all succeed', () => {
+    const result = dispatch();
+    expect(result.status).toBe(0);
+    expect(result.calls.slice(0, 3)).toEqual(bindings.map(post));
+    expect(result.watches.sort()).toEqual([4200, 4201, 4202].map((id) => `run watch ${id} --exit-status`));
+    expect(result.cancels).toEqual([]);
+    for (const binding of bindings) expect(result.stdout).toContain(`@betteroffice/${binding}-native succeeded`);
+  });
+
+  test.each([
+    ['HTTP 404', { READ_STATUS: '1', READ_ERROR: 'gh: Not Found (HTTP 404)', READ_OUTPUT: '4200' }],
+    ['empty stdout with a warning', { READ_ERROR: 'warning: run ID unavailable' }],
+    ['the expected ID on stderr only', { READ_ERROR: '4200' }],
+    ['a different numeric ID', { READ_OUTPUT: '9999' }]
+  ] as const)('retries %s before watching a run', (_, env) => {
+    const result = dispatch({ READ_DELAY: '2', ...env });
+    expect(result.status).toBe(0);
+    expect(result.calls.filter((call) => call === visibility(4200) || call.startsWith('run watch 4200 '))).toEqual([
+      visibility(4200), visibility(4200), visibility(4200), 'run watch 4200 --exit-status'
+    ]);
+    expect(result.stdout).toContain('@betteroffice/docx-native succeeded');
+  });
+
+  test('fails a run that stays invisible through the deadline', () => {
+    const result = dispatch({
+      READ_DELAY: 'always', READ_STATUS: '1', READ_ERROR: 'gh: Not Found (HTTP 404)',
+      DISPATCH_VISIBLE_SECONDS: '2', DISPATCH_VISIBLE_INTERVAL_SECONDS: '1'
+    });
+    expect(result.status).toBe(1);
+    expect(result.calls.filter((call) => call === visibility(4200)).length).toBeGreaterThan(1);
+    expect(result.watches).not.toContain('run watch 4200 --exit-status');
+    expect(result.cancels).toContain('run cancel 4200');
+    expect(result.stdout).toContain('@betteroffice/docx-native (run 4200) did not become visible');
+  });
+
+  test.each([
+    'gh: Forbidden (HTTP 403)',
+    'gh: Upstream returned HTTP 404 in its response body (HTTP 503)'
+  ])('fails a read reporting %s without retrying and still attempts cancellation', (error) => {
+    const result = dispatch({ READ_DELAY: '1', READ_STATUS: '1', READ_ERROR: error, VIEW_ERROR: error });
+    expect(result.status).toBe(1);
+    expect(result.calls.filter((call) => call === visibility(4200))).toEqual([visibility(4200)]);
+    expect(result.watches).not.toContain('run watch 4200 --exit-status');
+    expect(result.cancels).toContain('run cancel 4200');
+    expect(result.stdout).toContain(`@betteroffice/docx-native (run 4200): ${error}`);
+  });
+
+  test('stops after a failed POST and cancels both known and recovered runs', () => {
+    const result = dispatch({ POST_RESULT: 'failed' });
+    expect(result.status).toBe(1);
+    expect(result.posts).toEqual(['docx', 'xlsx'].map(post));
+    expect(result.watches).toEqual([]);
+    expect(result.calls).not.toContain(visibility(4200));
+    expect(result.calls).not.toContain(visibility(4201));
+    expect(result.cancels).toEqual(['run cancel 4200', 'run cancel 4201']);
+    expect(result.stdout).toContain('Cancellation requested for @betteroffice/docx-native');
+    expect(result.stdout).toContain('Dispatching the publish of @betteroffice/xlsx-native failed');
+    expect(result.stdout).toContain('@betteroffice/pptx-native was not dispatched');
+  });
+
+  test('recovers the first run when its POST returned no ID', () => {
+    const result = dispatch({ POST_RESULT: 'missing', LIST_DELAY: '3' });
+    expect(result.status).toBe(1);
+    expect(result.posts).toEqual([post('docx')]);
+    expect(result.watches).toEqual([]);
+    expect(result.calls.filter((call) => call.startsWith('api --paginate '))).toHaveLength(4);
+    expect(result.calls).not.toContain(visibility(4200));
+    expect(result.cancels).toEqual(['run cancel 4200']);
+  });
+
+  test.each([
+    ['HTTP 503', '1', 'gh: Service Unavailable (HTTP 503)'],
+    ['timeout', '124', '']
+  ])('retries recovery after the first listing returns %s', (_, status, error) => {
+    const result = dispatch({ POST_RESULT: 'missing', FIRST_LIST_STATUS: status, FIRST_LIST_ERROR: error });
+    expect(result.status).toBe(1);
+    expect(result.calls.filter((call) => call.startsWith('api --paginate '))).toHaveLength(2);
+    expect(result.calls).not.toContain(visibility(4200));
+    expect(result.cancels).toEqual(['run cancel 4200']);
+  });
+
+  test('fails recovery immediately when the listing returns HTTP 404', () => {
+    const error = 'gh: Not Found (HTTP 404)';
+    const result = dispatch({ POST_RESULT: 'missing', FIRST_LIST_STATUS: '1', FIRST_LIST_ERROR: error });
+    expect(result.status).toBe(1);
+    expect(result.calls.filter((call) => call.startsWith('api --paginate '))).toHaveLength(1);
+    expect(result.cancels).toEqual([]);
+    expect(result.stdout).toContain(error);
+  });
+
+  test.each([
+    ['1', ['run cancel 4200', 'run cancel 4202'], '@betteroffice/xlsx-native watch failed'],
+    ['124', ['run cancel 4200', 'run cancel 4201', 'run cancel 4202'], '@betteroffice/xlsx-native timed out']
+  ] as const)('stops watching siblings after a watch exits %s', (exitCode, cancels, message) => {
+    const result = dispatch({ WATCH_RESULT: exitCode });
+    expect(result.status).toBe(1);
+    expect(result.watches).toHaveLength(3);
+    expect(result.cancels).toEqual(cancels);
+    expect(result.stdout).toContain(message);
+    expect(result.calls.some((call) => call.startsWith('watch finished '))).toBe(false);
+  });
+
+  test.each(['request', 'sleep'])('stops a blocked visibility %s promptly after a sibling watch fails', (block) => {
+    const result = dispatch({
+      WATCH_RESULT: '1', READ_BLOCK: block, READ_DELAY: 'always', READ_STATUS: '1',
+      READ_ERROR: 'gh: Not Found (HTTP 404)', DISPATCH_VISIBLE_SECONDS: '6', DISPATCH_VISIBLE_INTERVAL_SECONDS: '6'
+    });
+    expect(result.status).toBe(1);
+    expect(result.elapsed).toBeLessThan(3_000);
+    expect(result.calls.filter((call) => call === visibility(4200))).toEqual([visibility(4200)]);
+    expect(result.watches).not.toContain('run watch 4200 --exit-status');
+    expect(result.cancels).toEqual(['run cancel 4200', 'run cancel 4202']);
+    expect(result.stdout).toContain('@betteroffice/xlsx-native watch failed');
+  });
+
+  test('retries cancellation when the run is not yet visible', () => {
+    const result = dispatch({ POST_RESULT: 'failed', VIEW_ERROR: 'gh: Not Found (HTTP 404)', RETRY_CANCEL: 'true' });
+    expect(result.status).toBe(1);
+    expect(result.cancels).toEqual(['run cancel 4200', 'run cancel 4200', 'run cancel 4200', 'run cancel 4201']);
+    expect(result.stdout).toContain('Cancellation requested for @betteroffice/docx-native');
+  });
+
+  test.each([
+    [{ CANARY_VERSIONS: '{"docx":"0.7.0"}' }, 'Missing or invalid canary version'],
+    [{ DRY_RUN: 'yes' }, 'DRY_RUN must be true or false']
+  ] as const)('rejects invalid canary inputs before dispatching', (env, message) => {
+    const result = dispatch(env);
+    expect(result.status).toBe(1);
+    expect(result.calls).toEqual([]);
+    expect(result.stdout).toContain(message);
+  });
+});
+
 describe('native canary workflow', () => {
   const steps = nativePublisher.jobs.publish.steps;
   const stableOnly = "inputs.canary_version == '' && ";
@@ -172,6 +459,9 @@ describe('native canary workflow', () => {
 
   test('preserves the stable steps, commands and effective conditions with an empty version', () => {
     expect(nativePublisher.on.workflow_dispatch.inputs.canary_version).toMatchObject({ type: 'string', default: '' });
+    expect(nativePublisher['run-name']).toBe(
+      "${{ inputs.canary_version != '' && format('Publish native canary @betteroffice/{0}-native @ {1} (release {2}, {3})', inputs.binding, inputs.sha, inputs.canary_parent, inputs.canary_version) || format('Publish native package @betteroffice/{0}-native @ {1}', inputs.binding, inputs.sha) }}"
+    );
     expect(steps.filter((candidate: any) => !candidate.if?.startsWith(canaryOnly)).map((candidate: any) => [
       candidate.name ?? candidate.uses.split('@')[0],
       candidate.run,
@@ -207,8 +497,40 @@ describe('native canary workflow', () => {
     expect(added[1].run).toContain('canary-release.mjs publish-native');
     for (const candidate of added) {
       expect(candidate.env.NODE_AUTH_TOKEN).toBe('');
+      expect(candidate.env.CANARY_PARENT).toBe('${{ inputs.canary_parent }}');
       expect(JSON.stringify(candidate.env)).not.toContain('secrets.');
     }
+  });
+});
+
+describe('canary GitHub API', () => {
+  test('allows at least 64 MiB of CLI output and passes through the jq filter', () => {
+    const path = 'actions/workflows/release.yml/runs?per_page=100';
+    const jq = '.workflow_runs | map(.id)';
+    expect(githubApi(path, false, {
+      repo: 'owner/repo',
+      jq,
+      exec: (command, args, options) => {
+        expect(command).toBe('gh');
+        expect(args).toEqual(['api', '--jq', jq, `repos/owner/repo/${path}`]);
+        expect(options.maxBuffer).toBeGreaterThanOrEqual(64 * 1024 * 1024);
+        return '[101]';
+      }
+    })).toEqual([101]);
+  });
+
+  test('parses a paginated CLI response larger than 1 MiB', () => {
+    const path = 'actions/workflows/release.yml/runs?status=in_progress&per_page=100';
+    const pages = [{ workflow_runs: [{ id: 101, name: 'x'.repeat(1024 * 1024) }] }];
+    const stdout = JSON.stringify(pages);
+    expect(Buffer.byteLength(stdout)).toBeGreaterThan(1024 * 1024);
+    expect(githubApi(path, true, {
+      repo: 'owner/repo',
+      exec: (_command, args) => {
+        expect(args).toEqual(['api', '--paginate', '--slurp', `repos/owner/repo/${path}`]);
+        return stdout;
+      }
+    })).toEqual(pages);
   });
 });
 
@@ -216,26 +538,35 @@ describe('canary release gates', () => {
   const sha = 'a'.repeat(40);
   const moved = 'b'.repeat(40);
   const env = { GITHUB_REF: 'refs/heads/main', GITHUB_SHA: sha, GITHUB_RUN_ID: '99' };
-  const parent = { id: 98, head_sha: sha, head_branch: 'main', event: 'schedule' };
+  const canaryEnv = { ...env, GITHUB_ACTOR: 'github-actions[bot]', BINDING: 'docx', CANARY_PARENT: '98/1' };
+  const parent = { id: 98, run_attempt: 1, head_sha: sha, head_branch: 'main', event: 'schedule' };
   const ownRun = { id: 99 };
   const nativeRun = { id: 100 };
+  const nativeDispatch = { ...nativeRun, head_sha: sha, head_branch: 'main', event: 'workflow_dispatch', actor: { login: 'github-actions[bot]' } };
+  const sibling = {
+    ...nativeDispatch,
+    display_title: `Publish native canary @betteroffice/xlsx-native @ ${sha} (release 98/1, 0.7.0-canary.20261205031700)`
+  };
   const dispatchJob = { name: 'Publish the canary', status: 'in_progress', steps: [{ name: 'Dispatch native canaries', status: 'in_progress' }] };
 
-  function github({ head = sha, ci = 'success', releaseRuns = [parent], nativeRuns = [ownRun], jobs = [dispatchJob], newer = [] }: {
+  function github({ head = sha, ci = 'success', releaseRuns = [parent], nativeRuns = [ownRun], jobs = [dispatchJob], newerIds = [] }: {
     head?: string;
     ci?: string | null;
     releaseRuns?: typeof parent[];
-    nativeRuns?: { id: number }[];
+    nativeRuns?: ({ id: number } & Partial<typeof sibling>)[];
     jobs?: typeof dispatchJob[];
-    newer?: { id: number }[];
+    newerIds?: number[];
   } = {}) {
-    return (path: string, paginated = false) => {
-      if (path === 'commits/main') return { sha: head };
+    return (path: string, paginated = false, options?: { jq?: string }) => {
+      if (path === 'git/ref/heads/main') return { object: { sha: head } };
       if (path === `actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=1`) {
         return { workflow_runs: [{ conclusion: ci }] };
       }
       if (path === 'actions/runs/98/jobs?per_page=100') return { jobs };
-      if (path === 'actions/workflows/release.yml/runs?per_page=100') return { workflow_runs: newer };
+      if (path === 'actions/workflows/release.yml/runs?per_page=100') {
+        expect(options?.jq).toBe('.workflow_runs | map(.id)');
+        return newerIds;
+      }
       expect(paginated).toBe(true);
       if (path === 'actions/workflows/release.yml/runs?status=in_progress&per_page=100') return [{ workflow_runs: releaseRuns }];
       if (path === 'actions/workflows/publish-native.yml/runs?status=queued&per_page=100') return [{ workflow_runs: nativeRuns }];
@@ -284,6 +615,31 @@ describe('canary release gates', () => {
     expect(() => checkNativeContext(sha, env, runGit, github({ ci: 'failure' }))).toThrow('failure');
   });
 
+  test('allows sibling native canaries while their shared parent is waiting', () => {
+    const pptx = { ...sibling, id: 101, display_title: sibling.display_title.replace('xlsx', 'pptx').replace('0.7.0', '0.6.1') };
+    expect(checkNativeContext(sha, canaryEnv, runGit, github({ nativeRuns: [ownRun, sibling, pptx] }))).toBe(parent.id);
+  });
+
+  test.each(['github-actions[bot]', 'maintainer'])('an active stable publish from %s blocks a native canary', (login) => {
+    const stable = { ...nativeDispatch, actor: { login }, display_title: `Publish native package @betteroffice/xlsx-native @ ${sha}` };
+    expect(() => checkNativeContext(sha, canaryEnv, runGit, github({ nativeRuns: [ownRun, sibling, { ...stable, id: 101 }] }))).toThrow('native publish');
+  });
+
+  test.each(['97/1', '98/2'])('a native canary dispatched by parent %s blocks this canary', (parentRef) => {
+    const other = { ...sibling, display_title: sibling.display_title.replace('98/1', parentRef) };
+    expect(() => checkNativeContext(sha, canaryEnv, runGit, github({ nativeRuns: [ownRun, other] }))).toThrow('native publish');
+  });
+
+  test('a manual dispatch claiming the same parent still blocks a native canary', () => {
+    const manual = { ...sibling, actor: { login: 'maintainer' } };
+    expect(() => checkNativeContext(sha, canaryEnv, runGit, github({ nativeRuns: [ownRun, manual] }))).toThrow('native publish');
+  });
+
+  test('refuses a dispatched native canary when its parent is missing or has stopped waiting', () => {
+    expect(() => checkNativeContext(sha, canaryEnv, runGit, github({ releaseRuns: [] }))).toThrow('no longer waiting');
+    expect(() => checkNativeContext(sha, canaryEnv, runGit, github({ jobs: [], nativeRuns: [ownRun, sibling] }))).toThrow('no longer waiting');
+  });
+
   test('requires either the checked-out base version or an exact unique parent plan entry', () => {
     const root = { name: '@betteroffice/docx-native', version: '0.6.1' };
     const version = '0.7.0-canary.20261205031700';
@@ -311,12 +667,39 @@ describe('canary release gates', () => {
   test('fails a blocked final gate and identifies the published native versions', () => {
     const version = '0.7.0-canary.20261205031700';
     const nativePlan = ['docx', 'pptx', 'xlsx'].map((binding) => ({ name: `@betteroffice/${binding}-native`, version }));
-    const run = () => checkPublish(sha, '98', nativePlan, github({ newer: [{ id: 101 }] }));
+    const run = () => checkPublish(sha, '98', nativePlan, github({ newerIds: [101] }));
     expect(run).toThrow('A later release run exists');
     expect(run).toThrow(nativePlan.map(({ name }) => `${name}@${version}`).join(', '));
     expect(() => checkPublish(sha, '98', nativePlan, github({ nativeRuns: [nativeRun] }))).toThrow('A release run is in progress');
     expect(checkPublish(sha, '98', undefined, github({ nativeRuns: [nativeRun] }))).toBe('A release run is in progress');
     expect(checkPublish(sha, '98', nativePlan, github({ nativeRuns: [] }))).toBeUndefined();
+  });
+
+  test('passes the publish gate with more than 1 MiB of release run IDs', () => {
+    const repo = 'owner/repo';
+    const runsPath = 'actions/workflows/release.yml/runs?per_page=100';
+    const ids = Array.from({ length: 100_000 }, (_, index) => 10_000_000_000 + index);
+    const stdout = JSON.stringify(ids);
+    const bytes = Buffer.byteLength(stdout);
+    expect(bytes).toBeGreaterThan(1024 * 1024);
+
+    const responses = github({ releaseRuns: [], nativeRuns: [] });
+    let runsQueries = 0;
+    const api: typeof githubApi = (path, paginated, options) => githubApi(path, paginated, {
+      ...options,
+      repo,
+      exec: (command, args, execOptions) => {
+        if (path !== runsPath) return JSON.stringify(responses(path, paginated, options));
+        runsQueries++;
+        expect(command).toBe('gh');
+        expect(args).toEqual(['api', '--jq', '.workflow_runs | map(.id)', `repos/${repo}/${runsPath}`]);
+        expect(execOptions.maxBuffer ?? 1024 * 1024).toBeGreaterThanOrEqual(bytes);
+        return stdout;
+      }
+    });
+
+    expect(checkPublish(sha, String(ids[ids.length - 1]), undefined, api)).toBeUndefined();
+    expect(runsQueries).toBe(1);
   });
 
   const uploadBlockers: [string, NonNullable<Parameters<typeof github>[0]>, string][] = [
@@ -562,149 +945,40 @@ describe('native canary packages', () => {
 
 describe('canary build decision', () => {
   const sha = 'a'.repeat(40);
-  const base = 'b'.repeat(40);
-  const older = 'c'.repeat(40);
+  const currentHeads = [['@x/a', sha], ['@x/b', sha]];
+  const scheduledRun = { sha, event: 'schedule', dryRun: false, countAdded: () => 1 };
 
-  function decide({ heads = [['@x/a', base]], event = 'schedule', dryRun = false, countAdded = () => 9 }: {
-    heads?: [string, string | undefined][];
-    event?: string;
-    dryRun?: boolean;
-    countAdded?: (base: string) => number | undefined;
-  } = {}) {
-    return canaryDecision({ heads, sha, event, dryRun, countAdded });
-  }
-
-  test('a scheduled canary needs at least ten new changesets', () => {
-    expect(decide()).toEqual({
-      fresh: false, build: false,
-      message: '::notice::9 changeset(s) added since the published canary (bbbbbbb); the scheduled canary needs 10, so none is built.'
-    });
-    expect(decide({ countAdded: () => 10 })).toEqual({
-      fresh: true, build: true, message: '10 changeset(s) added since the published canary (bbbbbbb).'
+  test('a scheduled run builds with one new changeset', () => {
+    const previousHead = 'b'.repeat(40);
+    expect(canaryDecision({ ...scheduledRun, heads: [['@x/a', previousHead]] })).toMatchObject({
+      fresh: true, build: true
     });
   });
 
-  test('uses the largest count across the published gitHeads', () => {
-    const bases: string[] = [];
-    expect(decide({
-      heads: [['@x/a', older], ['@x/b', base], ['@x/c', base], ['@x/d', sha]],
-      countAdded: (head) => {
-        bases.push(head);
-        return head === older ? 10 : 9;
-      }
-    })).toEqual({ fresh: true, build: true, message: '10 changeset(s) added since the published canary (ccccccc).' });
-    expect(bases).toEqual([older, base]);
-  });
-
-  test.each([false, true])('manual dispatch builds with nine changesets when dry run is %s', (dryRun) => {
-    expect(decide({ event: 'workflow_dispatch', dryRun })).toEqual({
-      fresh: true, build: true, message: '9 changeset(s) added since the published canary (bbbbbbb).'
+  test('a scheduled run skips a build when every canary was built from main head', () => {
+    expect(canaryDecision({ ...scheduledRun, heads: currentHeads })).toEqual({
+      fresh: false, build: false, message: `Every canary was already built from ${sha}.`
     });
   });
 
-  test('publishes when a package has an unknown gitHead', () => {
-    expect(decide({ heads: [['@x/a', base], ['@x/b', 'unknown']] })).toEqual({
-      fresh: true, build: true, message: '::notice::The changeset threshold was not applied because @x/b@canary has an unknown gitHead.'
+  test('a dry run still builds when main is unchanged', () => {
+    expect(canaryDecision({ heads: currentHeads, sha, dryRun: true })).toEqual({
+      fresh: false, build: true, message: `Every canary was already built from ${sha}.`
     });
   });
 
-  test('uses the existing canaries as the scheduled baseline when a package has no tag yet', () => {
-    const heads: [string, string | undefined][] = [['@x/a', base], ['@betteroffice/agents', undefined]];
-    expect(decide({ heads })).toEqual(decide());
-    expect(decide({ heads, countAdded: () => 10 })).toMatchObject({ fresh: true, build: true });
-    expect(decide({ heads, event: 'workflow_dispatch' })).toMatchObject({ fresh: true, build: true });
-    expect(decide({ heads: [['@x/a', sha], ['@betteroffice/agents', undefined]] })).toEqual({
-      fresh: false, build: false,
-      message: '::notice::0 changeset(s) added since the published canary (aaaaaaa); the scheduled canary needs 10, so none is built.'
-    });
-    expect(decide({ heads: [['@betteroffice/agents', undefined]] })).toMatchObject({ fresh: true, build: true });
-  });
-
-  test('publishes when a gitHead is not an ancestor', () => {
-    expect(decide({ heads: [['@x/a', base], ['@x/b', older]], countAdded: (head) => head === base ? 9 : undefined })).toEqual({
-      fresh: true, build: true,
-      message: '::notice::The changeset threshold was not applied because @x/b@canary gitHead (ccccccc) could not be verified as an ancestor of aaaaaaa.'
+  test('a scheduled run builds when a package has no published canary', () => {
+    const heads = [['@x/a', sha], ['@betteroffice/agents', undefined]];
+    expect(canaryDecision({ ...scheduledRun, heads })).toMatchObject({
+      fresh: true, build: true
     });
   });
 
-  test.each(['schedule', 'workflow_dispatch'])('reports a Git failure and builds on %s', (event) => {
-    expect(decide({ event, countAdded: () => { throw new Error('fetch failed'); } })).toEqual({
-      fresh: true, build: true,
-      message: '::notice::The changeset threshold was not applied because Git could not compare @x/a@canary gitHead (bbbbbbb) with aaaaaaa (fetch failed).'
+  test.each([false, true])('an empty plan skips the build with dryRun=%s', (dryRun) => {
+    expect(canaryDecision({ heads: [], sha, dryRun })).toEqual({
+      fresh: false, build: false, message: 'The canary plan is empty.'
     });
   });
-
-  test('an already published commit still builds only in a dry run', () => {
-    const heads: [string, string][] = [['@x/a', sha], ['@x/b', sha]];
-    const message = `Every canary was already built from ${sha}. 0 changeset(s) added since then.`;
-    expect(decide({ heads })).toEqual({ fresh: false, build: false, message });
-    expect(decide({ heads, event: 'workflow_dispatch' })).toEqual({ fresh: false, build: false, message });
-    expect(decide({ heads, event: 'workflow_dispatch', dryRun: true })).toEqual({ fresh: false, build: true, message });
-  });
-});
-
-test('counts new top-level changeset files from the commit trees in a shallow checkout', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'canary-changesets-'));
-  try {
-    const origin = join(directory, 'origin');
-    const checkout = join(directory, 'checkout');
-    const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file' };
-    const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    const commit = (message: string) => {
-      git(origin, 'add', '-A');
-      git(origin, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-m', message);
-      return git(origin, 'rev-parse', 'HEAD').trim();
-    };
-    const write = (path: string, contents = 'synthetic changeset\n') => {
-      const file = join(origin, '.changeset', path);
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, contents);
-    };
-
-    git(directory, 'init', '--initial-branch=main', origin);
-    git(origin, 'config', 'uploadpack.allowFilter', 'true');
-    write('reused.md');
-    write('consumed-at-base.md');
-    const base = commit('Publish a canary');
-    rmSync(join(origin, '.changeset', 'reused.md'));
-    write('consumed-after-base.md');
-    commit('Add a changeset');
-    rmSync(join(origin, '.changeset', 'consumed-at-base.md'));
-    rmSync(join(origin, '.changeset', 'consumed-after-base.md'));
-    commit('Consume changesets in a stable release');
-    write('reused.md', 'a replacement changeset\n');
-    write('new.md');
-    write('README.md');
-    write('nested.md/ignored.md');
-    const sha = commit('Add pending changesets');
-
-    git(origin, 'switch', '-c', 'sibling', base);
-    write('sibling.md');
-    const siblingSha = commit('Add a changeset on a sibling branch');
-    git(origin, 'switch', 'main');
-
-    git(directory, 'clone', '--no-tags', '--depth=1', pathToFileURL(origin).href, checkout);
-    expect(git(checkout, 'rev-parse', '--is-shallow-repository').trim()).toBe('true');
-    rmSync(join(checkout, '.changeset', 'new.md'));
-    const countAdded = canaryChangesetCounter(sha, (args: string[]) => git(checkout, ...args));
-    expect(countAdded(base)).toBe(1);
-
-    const decide = (head: string) => canaryDecision({ heads: [['@x/a', head]], sha, event: 'schedule', dryRun: false, countAdded });
-    git(checkout, 'fetch', '--no-tags', 'origin', 'sibling');
-    expect(countAdded(siblingSha)).toBeUndefined();
-    expect(decide(siblingSha)).toEqual({
-      fresh: true, build: true,
-      message: `::notice::The changeset threshold was not applied because @x/a@canary gitHead (${siblingSha.slice(0, 7)}) could not be verified as an ancestor of ${sha.slice(0, 7)}.`
-    });
-
-    const missingSha = 'f'.repeat(40);
-    expect(() => countAdded(missingSha)).toThrow();
-    const decision = decide(missingSha);
-    expect(decision).toMatchObject({ fresh: true, build: true });
-    expect(decision.message).toStartWith('::notice::The changeset threshold was not applied because Git could not compare');
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
 });
 
 describe('canary publishing', () => {

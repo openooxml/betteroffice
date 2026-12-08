@@ -7,7 +7,7 @@ import { deferReply, isHostMessage, transferable } from '../../../../shared/offi
 import { canvasUnavailable } from '../render/png';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
 import { SessionFailure, type MethodHandlers, type MethodPolicy } from '../../../../shared/office-session/types';
-import type { XlsxEditRefusal } from '../edits';
+import type { XlsxEditRefusal, XlsxEditStep } from '../edits';
 import type { XlsxExportOptions, XlsxExportResult, XlsxStructuredContent } from '../exports';
 import { wasmAssetUrl } from '../wasm/asset';
 import {
@@ -530,8 +530,17 @@ export function createWorkbookSessionHost(
     listDefinedNames: (_, request) => workbook().listDefinedNames(request),
     readCells: (_, request) => orderedRequest(request, (resolved) => workbook().readCells(resolved)),
     findText: (_, request) => orderedRequest(request, (resolved) => workbook().findText(resolved)),
-    validateEdits: (_, request) => request.expectVersion !== workbook().version()
-      ? workbook().validateEdits(request) : orderedRequest(request, (resolved) => workbook().validateEdits(resolved)),
+    validateEdits(_, request) {
+      const opened = workbook();
+      if (request.expectVersion !== opened.version()) return opened.validateEdits(request);
+      if (commands?.throughSeq && Array.isArray(request.steps) && Array.prototype.some.call(request.steps, (step: XlsxEditStep) =>
+        ['setColumnWidth', 'setRowHeight', 'setColumnsHidden', 'setRowsHidden', 'setFreezePanes',
+          'mergeCells', 'unmergeCells', 'setAutoFilter'].includes(step?.op))) {
+        return translateWorkbookSheetIds(request, commands.sheetIds, opened.sheetInfo().sheetIds,
+          (resolved) => opened.validateEdits(resolved));
+      }
+      return orderedRequest(request, (resolved) => opened.validateEdits(resolved));
+    },
     applyEdits(_, request) {
       if (commands?.throughSeq) throw new Error('Workbook command sessions require command batches');
       commandHost?.validateDirectEdits();

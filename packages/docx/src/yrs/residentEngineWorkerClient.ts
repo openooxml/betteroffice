@@ -776,7 +776,7 @@ export class ResidentEngineWorkerClient implements DocxCommandClient {
    * paragraph IDs the save wrote among them) for that copy to integrate;
    * `version` is the document version after the save.
    */
-  async save(request: {
+  save(request: {
     comments: Comment[];
     /** @internal */
     commentsSource?: 'host';
@@ -784,6 +784,9 @@ export class ResidentEngineWorkerClient implements DocxCommandClient {
     stateVector?: Uint8Array;
     /** @internal */
     stories?: readonly string[];
+  }): Promise<{ bytes: ArrayBuffer; updates: Uint8Array[]; version: string }>;
+  async save(request: Parameters<ResidentEngineWorkerClient['save']>[0] & {
+    onSaveReport?: (report: Extract<DocxEngineWorkerResponse, { ok: true }>['saveReport']) => void;
   }): Promise<{ bytes: ArrayBuffer; updates: Uint8Array[]; version: string }> {
     const response = await this.request({
       type: 'save',
@@ -800,6 +803,7 @@ export class ResidentEngineWorkerClient implements DocxCommandClient {
     ) {
       throw new ResidentWorkerFailureError('Document worker omitted the saved document');
     }
+    if (typeof request.onSaveReport === 'function') request.onSaveReport(response.saveReport);
     return {
       bytes: response.saved,
       updates: response.updates.map((update) => new Uint8Array(update)),

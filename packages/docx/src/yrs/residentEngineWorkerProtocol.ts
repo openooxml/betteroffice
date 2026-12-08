@@ -10,6 +10,7 @@ import type { DocxReviewSnapshot, DocxReviewTarget, DocxReviewTargetRanges } fro
 import type { ResidentCommentInsertionRange } from './residentCommentProjection';
 import type { DocxToolbarMetadata } from './residentToolbarMetadata';
 import type { LayoutMetaV1 } from './layoutMeta';
+import type { DocxSavedDocument } from './saveYrsDocx';
 import type { Checkpoint } from '../../../../shared/office-session/commands/types';
 import type { ReplyError } from '../../../../shared/office-session/protocol';
 import type { SessionFailureCode } from '../../../../shared/office-session/types';
@@ -488,6 +489,7 @@ export type DocxEngineWorkerResponse = (
       peerMetadataReason?: string;
       /** @internal */
       saved?: ArrayBuffer;
+      saveReport?: Pick<DocxSavedDocument, 'keptUnchanged' | 'structureDropped'>;
       revisionCount?: number;
       /** @internal */
       proposals?: DocxProposalRegistryState;

@@ -111,9 +111,9 @@ replacement, so destructuring (`const { saveAsync } = api`) throws too.
 | Throws | Use instead |
 | --- | --- |
 | `saveAsync` | `save()` |
-| `flush`, `flushPendingInput` | `commands.execute("save", null)` |
+| `flush`, `flushPendingInput` | `version()` waits for pending input. |
 | `undo`, `redo` | `commands.execute("undo", null)`, `commands.execute("redo", null)` |
-| `refreshProposals` | `commands.execute("proposalsPanel", { open: true })` |
+| `refreshProposals` | Proposals refresh automatically. Read the list with `commands.getState("proposalAccept")`. |
 | `handle` | `commands` |
 | `cell`, `cellAsync`, `rangeCells`, `rangeCellsAsync`, `readCellsSync` | `readCells(request)` |
 | `editCell`, `editCellAsync` | `applyEdits(request)` |

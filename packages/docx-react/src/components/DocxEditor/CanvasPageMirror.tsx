@@ -103,7 +103,7 @@ export function CanvasPageMirror({
     fallback: makeMirrorText,
   });
 
-  return (
+  return (<>
     <div
       ref={hostRef}
       className="canvas-page-mirror"
@@ -121,5 +121,10 @@ export function CanvasPageMirror({
         transformOrigin: '0 0',
       }}
     />
-  );
+    {!!page.tableGridlines?.length && <svg aria-hidden data-table-gridlines="" viewBox={`0 0 ${page.width} ${page.height}`} preserveAspectRatio="none"
+      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', overflow: 'visible' }}>
+      {page.tableGridlines.map((line, index) => <line key={index} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2}
+        stroke="#a6a6a6" strokeWidth={1} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" shapeRendering="crispEdges" />)}
+    </svg>}
+  </>);
 }

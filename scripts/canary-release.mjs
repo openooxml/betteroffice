@@ -9,7 +9,6 @@ import { NATIVE_FORMATS, NATIVE_PACKAGES } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
 
 export const CANARY_TAG = 'canary';
-const MIN_CHANGESETS = 10;
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
@@ -21,6 +20,8 @@ const NATIVE_ROOTS = new Map(NATIVE_FORMATS.map((binding, index) => [
 ]));
 const NATIVE_NAMES = new Set([...NATIVE_ROOTS.values()].map(({ name }) => name));
 const SNAPSHOT_VERSION = /^\d+\.\d+\.\d+(-canary\.\d{14})$/;
+const NATIVE_CANARY_TITLE = /^Publish native canary @betteroffice\/(\w+)-native @ ([0-9a-f]{40}) \(release (\d+\/\d+), (\S+)\)$/;
+const NATIVE_PARENT_GONE = 'The canary release that requested these tarballs is no longer waiting for them';
 
 export function isCanaryVersion(version) {
   return typeof version === 'string' && new RegExp(`^\\d+\\.\\d+\\.\\d+-${CANARY_TAG}\\.\\d+$`).test(version);
@@ -210,19 +211,25 @@ function git(args) {
   });
 }
 
-function gh(args) {
-  return execFileSync('gh', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 60_000 });
+function gh(args, exec = execFileSync) {
+  return exec('gh', args, {
+    cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 60_000, maxBuffer: 256 * 1024 * 1024
+  });
 }
 
-function githubApi(path, paginated = false) {
-  const repo = process.env.GITHUB_REPOSITORY;
+/**
+ * @param {{ repo?: string, jq?: string, exec?: (command: string, args: string[],
+ *   options: import('node:child_process').ExecFileSyncOptionsWithStringEncoding) => string }} [options]
+ */
+export function githubApi(path, paginated = false, { repo = process.env.GITHUB_REPOSITORY, jq, exec } = {}) {
   if (!repo) throw new Error('GITHUB_REPOSITORY is required');
-  return JSON.parse(gh(['api', ...(paginated ? ['--paginate', '--slurp'] : []), `repos/${repo}/${path}`]));
+  const args = ['api', ...(paginated ? ['--paginate', '--slurp'] : []), ...(jq ? ['--jq', jq] : []), `repos/${repo}/${path}`];
+  return JSON.parse(gh(args, exec));
 }
 
 export function commitBlocker(sha, api = githubApi) {
   if (!COMMIT_SHA.test(sha)) throw new Error('A full commit SHA is required');
-  const head = api('commits/main').sha;
+  const head = api('git/ref/heads/main').object.sha;
   if (head !== sha) return `main has moved on from ${sha} to ${head}`;
   const ci = api(`actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=1`);
   const conclusion = ci.workflow_runs[0]?.conclusion;
@@ -258,8 +265,8 @@ function checkIdle(runId) {
 function publishBlocker(sha, runId, api) {
   const blocker = commitBlocker(sha, api);
   if (blocker) return blocker;
-  const later = api('actions/workflows/release.yml/runs?per_page=100').workflow_runs.some(({ id }) => id > Number(runId));
-  if (later) return 'A later release run exists';
+  const ids = api('actions/workflows/release.yml/runs?per_page=100', false, { jq: '.workflow_runs | map(.id)' });
+  if (ids.some((id) => id > Number(runId))) return 'A later release run exists';
   if (busyReleaseRuns(api).some(({ id }) => String(id) !== runId)) return 'A release run is in progress';
 }
 
@@ -272,6 +279,14 @@ export function checkPublish(sha, runId, set, api = githubApi) {
   return reason;
 }
 
+function isNativeCanarySibling(run, sha, env) {
+  if (env.GITHUB_ACTOR !== 'github-actions[bot]' || run.actor?.login !== env.GITHUB_ACTOR ||
+      run.event !== 'workflow_dispatch' || run.head_branch !== 'main' || run.head_sha !== sha) return false;
+  const [, binding, commit, parent, version] = NATIVE_CANARY_TITLE.exec(run.display_title) ?? [];
+  return NATIVE_ROOTS.has(binding) && binding !== env.BINDING && commit === sha &&
+    parent === env.CANARY_PARENT && SNAPSHOT_VERSION.test(version);
+}
+
 export function checkNativeContext(sha, env = process.env, runGit = git, api = githubApi) {
   if (env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_SHA !== sha ||
       runGit(['rev-parse', 'HEAD']).trim() !== sha) {
@@ -280,18 +295,23 @@ export function checkNativeContext(sha, env = process.env, runGit = git, api = g
   const blocker = commitBlocker(sha, api);
   if (blocker) throw new Error(blocker);
   const running = busyReleaseRuns(api).filter(({ id }) => String(id) !== env.GITHUB_RUN_ID);
-  if (running.some(({ workflow }) => workflow === 'publish-native.yml')) {
+  const releases = running.filter(({ workflow }) => workflow === 'release.yml');
+  const [parent] = releases;
+  const sameParent = releases.length === 1 && env.CANARY_PARENT === `${parent.id}/${parent.run_attempt}`;
+  if (running.some((run) => run.workflow === 'publish-native.yml' &&
+      !(sameParent && isNativeCanarySibling(run, sha, env)))) {
     throw new Error('A native publish run is in progress, so the native canary cannot publish');
   }
-  if (!running.length) return;
-  if (running.length === 1) {
-    const [{ id, head_sha: head, head_branch: branch, event }] = running;
+  if (!releases.length && !env.CANARY_PARENT) return;
+  if (releases.length === 1 && (!env.CANARY_PARENT || sameParent)) {
+    const { id, head_sha: head, head_branch: branch, event } = parent;
     if (head === sha && branch === 'main' && ['schedule', 'workflow_dispatch'].includes(event)) {
       const { jobs } = api(`actions/runs/${id}/jobs?per_page=100`);
       if (jobs.some((job) => job.name === 'Publish the canary' && job.status === 'in_progress' &&
           job.steps?.some((step) => step.name === 'Dispatch native canaries' && step.status === 'in_progress'))) return id;
     }
   }
+  if (env.CANARY_PARENT && releases.length <= 1) throw new Error(NATIVE_PARENT_GONE);
   throw new Error('A release run is in progress, so the native canary cannot publish');
 }
 
@@ -310,76 +330,14 @@ export function checkNativeVersion(root, version, parent, set = []) {
   }
 }
 
-function changesetsAt(sha, runGit) {
-  return runGit(['ls-tree', '-z', '--format=%(objectmode)%x09%(path)', sha, '--', '.changeset/']).split('\0')
-    .filter((entry) => entry.startsWith('100'))
-    .map((entry) => entry.slice(entry.indexOf('\t') + 1))
-    .filter((path) => path.endsWith('.md') && path !== '.changeset/README.md');
-}
-
-export function canaryChangesetCounter(sha, runGit = git) {
-  let pending;
-  return (base) => {
-    if (!pending) {
-      if (runGit(['rev-parse', '--is-shallow-repository']).trim() === 'true') {
-        runGit(['fetch', '--no-tags', '--filter=blob:none', '--deepen=1000', 'origin', sha]);
-      }
-      pending = changesetsAt(sha, runGit);
-    }
-    if (runGit(['cat-file', '-t', base]).trim() !== 'commit') throw new Error('gitHead does not identify a commit');
-    try {
-      runGit(['merge-base', '--is-ancestor', base, sha]);
-    } catch (error) {
-      if (error.status === 1) return undefined;
-      throw error;
-    }
-    const previous = new Set(changesetsAt(base, runGit));
-    return pending.filter((path) => !previous.has(path)).length;
-  };
-}
-
-export function canaryDecision({ heads, sha, event, dryRun, countAdded }) {
-  const current = heads.length > 0 && heads.every(([, head]) => head === sha);
-  const outputs = { fresh: !current, build: !current || dryRun };
-  if (current) {
-    return { ...outputs, message: `Every canary was already built from ${sha}. 0 changeset(s) added since then.` };
+export function canaryDecision({ heads, sha, dryRun }) {
+  if (heads.length === 0) {
+    return { fresh: false, build: false, message: 'The canary plan is empty.' };
   }
-  const unavailable = (reason) => ({ ...outputs, message: `::notice::The changeset threshold was not applied because ${reason}.` });
-  if (!heads.length) return unavailable('the canary plan is empty');
-  if (typeof sha !== 'string' || !COMMIT_SHA.test(sha)) return unavailable('the candidate commit SHA is missing or invalid');
-  const publishedHeads = heads.filter(([, head]) => head !== undefined);
-  if (!publishedHeads.length) return unavailable('no package has a published canary');
-  for (const [name, head] of publishedHeads) {
-    if (typeof head !== 'string' || !COMMIT_SHA.test(head)) {
-      return unavailable(`${name}@${CANARY_TAG} has an unknown gitHead`);
-    }
+  if (heads.every(([, head]) => head === sha)) {
+    return { fresh: false, build: dryRun, message: `Every canary was already built from ${sha}.` };
   }
-
-  let count = 0;
-  let base = sha;
-  const seen = new Set([sha]);
-  for (const [name, head] of publishedHeads) {
-    if (seen.has(head)) continue;
-    seen.add(head);
-    const canary = `${name}@${CANARY_TAG} gitHead (${head.slice(0, 7)})`;
-    try {
-      const added = countAdded(head);
-      if (added === undefined) return unavailable(`${canary} could not be verified as an ancestor of ${sha.slice(0, 7)}`);
-      if (added > count) {
-        count = added;
-        base = head;
-      }
-    } catch (error) {
-      const detail = String(error?.stderr || error?.message || error).trim().split(/\r?\n/)[0];
-      return unavailable(`Git could not compare ${canary} with ${sha.slice(0, 7)} (${detail})`);
-    }
-  }
-
-  const summary = `${count} changeset(s) added since the published canary (${base.slice(0, 7)})`;
-  if (event === 'schedule' && count < MIN_CHANGESETS) {
-    return { fresh: false, build: false, message: `::notice::${summary}; the scheduled canary needs ${MIN_CHANGESETS}, so none is built.` };
-  }
-  return { ...outputs, message: `${summary}.` };
+  return { fresh: true, build: true, message: `Building canaries from ${sha}.` };
 }
 
 function published(destination, sha) {
@@ -389,7 +347,7 @@ function published(destination, sha) {
   });
   for (const [name, head] of heads) console.log(`${name}@${CANARY_TAG} was built from ${head ?? 'nothing yet'}`);
   const { fresh, build, message } = canaryDecision({
-    heads, sha, event: process.env.GITHUB_EVENT_NAME, dryRun: process.env.DRY_RUN === 'true', countAdded: canaryChangesetCounter(sha)
+    heads, sha, dryRun: process.env.DRY_RUN === 'true'
   });
   console.log(message);
   writeOutput({ fresh, build });
@@ -692,7 +650,7 @@ function packNative(destination, sha, binding, version) {
 export function checkNativeUpload(sha, parent, checkContext = checkNativeContext) {
   const liveParent = checkContext(sha);
   if (liveParent == null || liveParent !== parent) {
-    throw new Error('The canary release that requested these tarballs is no longer waiting for them');
+    throw new Error(NATIVE_PARENT_GONE);
   }
 }
 

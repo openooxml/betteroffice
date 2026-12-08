@@ -15,6 +15,16 @@ face are looked up in one substitution table shared by every package
 (`resolveWordFamilySubstitute` in `@betteroffice/fonts/remote`, mirrored in Rust and as
 `font_substitute` in Python). Each entry names a freely licensed look-alike and a generic family.
 
+`fontPreflight` runs independently of the editing engine and estimates which font faces a DOCX, PPTX, or XLSX file needs when it opens.
+In a browser, run this with the DOCX bytes before mounting the editor to start loading those families from the default font provider.
+
+```ts
+import { fontPreflight, loadFonts } from '@betteroffice/docx';
+
+const { faces } = await fontPreflight(bytes);
+void loadFonts(faces.map(({ family }) => family));
+```
+
 ## Node.js, Bun and Deno
 
 `@betteroffice/docx` and `@betteroffice/pptx` depend on the font manager `@betteroffice/fonts`,

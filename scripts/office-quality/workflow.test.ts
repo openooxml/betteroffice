@@ -222,11 +222,41 @@ const steps = Object.entries<any>(workflow.jobs).flatMap(([job, definition]) =>
   (definition.steps ?? []).map((step: any) => ({ job, step })));
 const CORPUS_FREE = new Set(['build-native.mjs', 'build-format.mjs', 'build-roundtrip.mjs', 'native-fonts.ts',
   'install-libreoffice.sh', 'fetch-libreoffice.sh', 'asset-cache.mjs', 'publish-renders.mjs', 'shards.mjs', 'readme.mjs']);
-const BINARY_ARTIFACTS = /^(docx-native-\$\{\{ matrix\.channel \}\}|docx-native-fonts|xlsx-native-\$\{\{ matrix\.channel \}\}|pptx-native-\$\{\{ matrix\.channel \}\}|roundtrip-native-\$\{\{ matrix\.format \}\}-\$\{\{ matrix\.channel \}\})$/;
+const BINARY_ARTIFACTS = new Map<string, readonly string[]>([
+  ...['docx', 'pptx', 'xlsx'].map((format) => [
+    format + '-native-${{ matrix.channel }}',
+    ['${{ runner.temp }}/native/${{ matrix.channel }}/' + format + '-native-bench',
+      '${{ runner.temp }}/native/${{ matrix.channel }}/build.json'],
+  ] as const),
+  ['docx-native-fonts', ['${{ runner.temp }}/native-fonts']],
+  ['roundtrip-native-${{ matrix.format }}-${{ matrix.channel }}', [
+    '${{ runner.temp }}/roundtrip-native/${{ matrix.format }}-roundtrip-bench',
+    '${{ runner.temp }}/roundtrip-native/build.json',
+  ]],
+]);
 const README = '${{ inputs.private_corpus && inputs.publish_readme && !inputs.report_only }}';
 const README_WRITER = 'Replace the generated README benchmark block';
 const PRIVATE_OFF = /(^|&& |^\$\{\{ )!inputs\.private_corpus( &&|$| \}\}$)/;
 const NUMBERED_OK = "inputs.private_corpus && steps.numbered.outcome == 'success'";
+
+test('large images require explicit private dispatch and repository opt-in', () => {
+  expect(workflow.on.workflow_dispatch.inputs.publish_large_images).toMatchObject({ default: false, type: 'boolean' });
+  const upload = measure.steps.find((step: any) => step.name === 'Publish large-set page images');
+  const attach = publish.steps.find((step: any) => step.name === 'Attach the large-set image manifest');
+  const switches = "inputs.private_corpus && inputs.publish_large_images && vars.BENCHMARK_LARGE_IMAGES == 'true' && !inputs.report_only";
+  expect(upload.if).toBe(switches);
+  expect(attach.if).toBe(`${switches} && steps.numbered.outcome == 'success'`);
+  for (const step of [upload, attach])
+    expect(step.env).toMatchObject({
+      PUBLISH_LARGE_IMAGES: '${{ inputs.publish_large_images }}',
+      BENCHMARK_LARGE_IMAGES: '${{ vars.BENCHMARK_LARGE_IMAGES }}',
+    });
+  expect(upload.run).toContain('bun scripts/office-quality/publish-large-images.mjs');
+  expect(measure.steps.indexOf(upload)).toBeGreaterThan(measure.steps.findIndex((step: any) => step.run?.includes('run.mjs')));
+  expect(measure.steps.indexOf(upload)).toBeLessThan(measure.steps.findIndex((step: any) => step.name === 'Keep the report in the private bucket'));
+  expect(publish.steps.indexOf(attach)).toBeGreaterThan(publish.steps.findIndex((step: any) => step.id === 'numbered'));
+  expect(publish.steps.indexOf(attach)).toBeLessThan(publish.steps.findIndex((step: any) => step.with?.name === 'visual-fidelity-numbered'));
+});
 
 test('private corpus runs are an explicit input that refuses sample lists and render publishing', () => {
   expect(workflow.on.workflow_dispatch.inputs.private_corpus).toEqual({
@@ -280,21 +310,23 @@ test('every corpus reader and private bucket command runs through the private-st
     }
   }
   expect(bucketCommands).toBeGreaterThan(20);
-  expect(labels.length).toBe(19);
+  expect(labels.length).toBe(21);
   expect(new Set(labels).size).toBe(labels.length);
 });
 
-test('private runs publish only the aggregate and numbered data and skip the asset cache and render bucket', () => {
+test('all artifact uploads keep private plans, raw reports, renders and diagnostics out of GitHub', () => {
   const privateUploads = [];
   for (const { job, step } of steps) {
     const uses = String(step.uses ?? '');
     if (uses.startsWith('actions/upload-artifact@')) {
-      if (BINARY_ARTIFACTS.test(step.with.name)) continue;
+      const binaryPaths = BINARY_ARTIFACTS.get(step.with.name);
+      if (binaryPaths && step.with.path.trim().split('\n').every((path: string) => binaryPaths.includes(path))) continue;
       if (step.if === 'inputs.private_corpus' || step.if === NUMBERED_OK) {
         privateUploads.push({ job, if: step.if, ...step.with });
         continue;
       }
       expect({ job, name: step.with.name, if: step.if }).toEqual({ job, name: step.with.name, if: expect.stringMatching(PRIVATE_OFF) });
+      expect(step.if).not.toContain('||');
     }
     if (uses.startsWith('actions/cache') && step.with.path.includes('fidelity-assets') || step.id === 'asset-cache' || String(step.run ?? '').includes('publish-renders.mjs') ||
         ['oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6'].includes(uses) && job === 'publish' ||
@@ -307,7 +339,7 @@ test('private runs publish only the aggregate and numbered data and skip the ass
   }
   expect(privateUploads.sort((a, b) => a.name.localeCompare(b.name))).toEqual([
     { job: 'publish', if: 'inputs.private_corpus', name: 'visual-fidelity', path: AGGREGATE_ONLY, 'if-no-files-found': 'error', 'retention-days': 30 },
-    { job: 'publish', if: NUMBERED_OK, name: 'visual-fidelity-numbered', path: '${{ runner.temp }}/fidelity-numbered/numbered.json', 'if-no-files-found': 'ignore', 'retention-days': 30 },
+    { job: 'publish', if: NUMBERED_OK, name: 'visual-fidelity-numbered', path: '${{ runner.temp }}/fidelity-numbered/numbered.json\n${{ runner.temp }}/fidelity-numbered/large-set-numbered.json\n', 'if-no-files-found': 'ignore', 'retention-days': 30 },
   ]);
   const mint = publish.steps.find((step: any) => step.name === 'Mint the bot token');
   const mintPr = publish.steps.find((step: any) => step.name === 'Mint the bot token for a pull request');
@@ -338,12 +370,12 @@ test('direct README publishing retries fast-forward pushes of only the generated
     '    --body "Generated by the Benchmarks workflow run at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."',
   ].join('\n'));
   expect(directPush).toContain('readme_commit=$(git rev-parse HEAD)\n  for attempt in 1 2 3; do\n    if ! git fetch origin "refs/heads/$TARGET_BRANCH"; then\n      sleep $((attempt * 10))\n      continue\n    fi');
-  expect(directPush).toContain('target_head=$(git rev-parse FETCH_HEAD)\n    if git diff --quiet "$target_head" "$readme_commit" -- README.md scripts/office-quality/large-set.json; then\n      echo "$TARGET_BRANCH already carries this benchmark README block"\n      exit 0\n    fi');
+  expect(directPush).toContain('target_head=$(git rev-parse FETCH_HEAD)\n    if git diff --quiet "$target_head" "$readme_commit" -- README.md scripts/office-quality/large-set.json scripts/office-quality/large-set-numbered.json; then\n      echo "$TARGET_BRANCH already carries this benchmark README block"\n      exit 0\n    fi');
   expect(directPush).toContain('if [ "$target_head" != "$(git rev-parse HEAD^)" ]; then\n      git checkout --detach "$target_head"');
   expect(directPush).toContain('if ! git cherry-pick "$readme_commit"; then');
   expect(directPush).toContain('git cherry-pick --abort\n          echo "::error::the benchmark README block conflicts with changes on $TARGET_BRANCH since the measured commit; the report stays in the run artifacts"');
   expect(directPush).toContain('changed_paths=$(git diff --name-only --no-renames HEAD^ HEAD)');
-  expect(directPush).toMatch(/case "\$path" in\s+README\.md\|scripts\/office-quality\/large-set\.json\) ;;\s+\*\).*exit 1 ;;/);
+  expect(directPush).toMatch(/case "\$path" in\s+README\.md\|scripts\/office-quality\/large-set\.json\|scripts\/office-quality\/large-set-numbered\.json\) ;;\s+\*\).*exit 1 ;;/);
   expect(directPush).toContain('done <<< "$changed_paths"');
   expect(directPush).toContain('if git push origin "HEAD:refs/heads/$TARGET_BRANCH"; then\n      exit 0\n    fi\n  done\n  exit 1\nfi');
   expect(script.match(/git push [^\n]*/g)).toEqual([
@@ -365,7 +397,8 @@ test('private numbering writes summaries on success and reports failure after RE
     QUALITY_OUTPUT: '${{ runner.temp }}/fidelity-numbered',
   });
   expect(numbering.run).toBe('node scripts/office-quality/private-step.mjs numbered -- node scripts/office-quality/numbered.mjs');
-  expect(steps.filter(({ step }) => 'BENCHMARK_NUMBERING_KEY' in (step.env ?? {})).map(({ step }) => step)).toEqual([numbering]);
+  expect(steps.filter(({ step }) => 'BENCHMARK_NUMBERING_KEY' in (step.env ?? {})).map(({ step }) => step.name))
+    .toEqual(['Publish large-set page images', numbering.name]);
   expect(publish.steps.indexOf(numbering)).toBeGreaterThan(publish.steps.findIndex((step: any) => step.run?.includes('merge.mjs')));
   for (const format of ['docx', 'pptx', 'xlsx']) {
     const fragment = `"$RUNNER_TEMP/fidelity-numbered/${format}.md"`;
@@ -436,7 +469,7 @@ test('read keys reach only corpus readers and bucket reads, write keys only buck
       const modes = new Set(stores.filter((store) => store.step === step).map((store) => store.mode));
       expect([...modes]).toHaveLength(1);
       expect(keys).toEqual(modes.has('put') ? WRITE : READ);
-    } else if (run.includes('numbered.mjs')) {
+    } else if (run.includes('numbered.mjs') || step.name === 'Publish large-set page images') {
       expect(keys).toEqual({ PRIVATE_R2_READ_SECRET: READ.PRIVATE_R2_READ_SECRET });
     } else {
       expect({ ...label, run }).toEqual({ ...label, run: expect.stringMatching(/private-step\.mjs (plan|measure|[a-z-]+-stage) -- node /) });
@@ -546,7 +579,7 @@ test('only private runs can commit the README and report-only runs skip publishi
     expect(step.if.replace(/ && !?inputs\.readme_pr$/, '')).toBe("steps.changed.outputs.value == 'true'");
 });
 
-test('only a private run with publish_readme stages the README and aggregate summary', () => {
+test('only a private run with publish_readme stages the README and both data files together', () => {
   const runUrl = '--run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"';
   const writers = steps.filter(({ step }) => String(step.run ?? '').includes('readme.mjs'))
     .map(({ job, step }) => ({ job, name: step.name, if: step.if, run: String(step.run).trim().split('\n').at(-1) }));
@@ -554,14 +587,23 @@ test('only a private run with publish_readme stages the README and aggregate sum
     { job: 'publish', name: README_WRITER, if: README,
       run: `node .workflow-tools/scripts/office-quality/readme.mjs --as large "$RUNNER_TEMP/fidelity-report/aggregate.json" ${runUrl} --run-attempt "$GITHUB_RUN_ATTEMPT" --date "$BENCHMARK_RUN_DATE" README.md` },
   ]);
-  expect(publish.steps.find((step: any) => step.name === README_WRITER).env).toMatchObject({
+  const writer = publish.steps.find((step: any) => step.name === README_WRITER);
+  expect(writer.env).toMatchObject({
     BENCHMARK_RUN_DATE: '${{ needs.prepare.outputs.run-date }}',
     QUALITY_LARGE_SET_SUMMARY: '${{ runner.temp }}/fidelity-report/large-set.json',
+    QUALITY_LARGE_SET_NUMBERED: '${{ runner.temp }}/fidelity-numbered/large-set-numbered.json',
+    NUMBERED_OUTCOME: '${{ steps.numbered.outcome }}',
   });
+  expect(writer.run).toContain('if [ "$NUMBERED_OUTCOME" != success ] || [ ! -s "$QUALITY_LARGE_SET_NUMBERED" ]; then');
+  expect(writer.run.indexOf('exit 1')).toBeLessThan(writer.run.indexOf('readme.mjs'));
   const staging = steps.filter(({ step }) => /git add[^\n]*README\.md/.test(step.run ?? ''));
   expect(staging).toHaveLength(1);
   expect(staging[0]).toMatchObject({ job: 'publish', step: { id: 'changed', if: README } });
-  expect(staging[0].step.run).toContain('cp "$RUNNER_TEMP/fidelity-report/large-set.json" scripts/office-quality/large-set.json\ngit add -- README.md scripts/office-quality/large-set.json');
+  expect(staging[0].step.run).toContain([
+    'cp "$RUNNER_TEMP/fidelity-report/large-set.json" scripts/office-quality/large-set.json',
+    'cp "$RUNNER_TEMP/fidelity-numbered/large-set-numbered.json" scripts/office-quality/large-set-numbered.json',
+    'git add -- README.md scripts/office-quality/large-set.json scripts/office-quality/large-set-numbered.json',
+  ].join('\n'));
   expect(publish.needs).toContain('prepare');
   expect(prepare.outputs['run-date']).toBe('${{ steps.run-date.outputs.date }}');
   expect(String(prepare.steps.find((step: any) => step.id === 'run-date')?.run ?? '').trim()).toBe('echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"');

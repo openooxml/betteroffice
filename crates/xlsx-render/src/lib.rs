@@ -5,9 +5,14 @@ pub mod chart;
 pub mod display_list;
 mod fmath;
 pub mod geometry;
+mod header_footer_layout;
 pub mod hit;
 pub mod number_format;
+mod paginate;
 mod picture;
+mod print_header_footer;
+mod print_layout;
+mod print_page;
 pub mod region;
 mod table_style;
 pub mod text_runs;
@@ -45,8 +50,21 @@ pub use display_list::{
     PathStroke, Rect, TextRun, TextRunBaseline, TextValign, TextWrap, border_dash, scaled,
 };
 pub use geometry::{GridGeometry, PrintMetrics, autofit_relevant};
+pub use header_footer_layout::{
+    FieldContext, HeaderFooterAnchor, HeaderFooterFrame, HeaderFooterFrames, HeaderFooterLine,
+    HeaderFooterMargins, HeaderFooterRaw, HeaderFooterRun, HeaderFooterSet, RunText, Underline,
+    header_footer_for_page, parse_header_footer_runs, place_header_footer, resolve_fields,
+    section_lines,
+};
 pub use hit::chart_at_point;
 pub use number_format::{NumberFormatLayout, paint_number_format};
+pub use paginate::{
+    Margins, PageOrder, PaginateError, PaperSize, PrintLayoutInput, PrintPage, PrintScaling,
+    paginate, paper_size_for_code, parse_paper_dimension,
+};
+pub use print_header_footer::{PrintPageHeaderFooter, render_print_header_footer};
+pub use print_layout::{select_print_worksheet, with_print_layout_input, worksheet_print_ranges};
+pub use print_page::{PrintPageBands, compose_print_page, paper_size_pixels, track_sizes_pt};
 pub use region::{viewport_for_range, viewport_for_used_range, viewport_for_used_range_within};
 pub use text_runs::{TextPiece, has_right_to_left, run_pieces, wrap_run_lines};
 
@@ -1001,13 +1019,9 @@ where
     .into();
     let pane_divider_color: Arc<str> = PANE_DIVIDER_COLOR.into();
     let print_font_family: Option<Arc<str>> = print.map(|(m, _)| m.font_family.as_str().into());
-    let fallback_font_family: Arc<str> = print_font_family.clone().unwrap_or_else(|| {
-        geometry::normal_font(styles)
-            .and_then(|font| font.name.as_deref())
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or("Calibri")
-            .into()
-    });
+    let fallback_font_family: Arc<str> = print_font_family
+        .clone()
+        .unwrap_or_else(|| geometry::normal_font_family(styles).into());
     let indent_step = geometry::indent_step_px(styles, print.map(|(m, _)| m));
     let mut fx = FrameStyles::new(styles, sheet_ref, &wb.tables, sheet);
     let geom = geometry.expect("sheet geometry initialized");

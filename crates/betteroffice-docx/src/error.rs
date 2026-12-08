@@ -29,6 +29,15 @@ pub enum Error {
     SessionSave(docx_edit::save::session::SessionSaveError),
     /// The model holds changes the editing session cannot replay, such as a `model_mut` borrow.
     SessionConflict,
+    /// Applying a peer update requires an active collaboration replica.
+    NotCollaborative,
+    /// The client ID is out of range, reserved by the seed, or differs from the replica's edit ID.
+    InvalidClientId {
+        client_id: u64,
+        max: u64,
+    },
+    /// The update depends on changes this document has not received.
+    MissingUpdateDependencies,
     Font(String),
     Image(String),
     ResourceLimit(String),
@@ -77,6 +86,16 @@ impl fmt::Display for Error {
             Self::SessionConflict => {
                 formatter.write_str("the model holds changes the editing session cannot replay")
             }
+            Self::NotCollaborative => {
+                formatter.write_str("the document has no active collaboration replica")
+            }
+            Self::InvalidClientId { client_id, max } => write!(
+                formatter,
+                "invalid client id {client_id}; open with an id in 2..={max} and edit with the replica's id"
+            ),
+            Self::MissingUpdateDependencies => {
+                formatter.write_str("the update depends on changes this document has not received")
+            }
             Self::Font(error) => formatter.write_str(error),
             Self::Image(error) => formatter.write_str(error),
             Self::ResourceLimit(error) => formatter.write_str(error),
@@ -117,6 +136,9 @@ impl std::error::Error for Error {
             | Self::UnsupportedParagraphEdit(_)
             | Self::SuggestingEditUnsupported
             | Self::SessionConflict
+            | Self::NotCollaborative
+            | Self::InvalidClientId { .. }
+            | Self::MissingUpdateDependencies
             | Self::Font(_)
             | Self::Image(_)
             | Self::ResourceLimit(_)

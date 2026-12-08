@@ -145,3 +145,18 @@ test('an editor export with no resolved faces leaves core font selection enabled
   await expect(api.renderPng({ sheet: 0, range: 'A1' })).resolves.toBe(png);
   expect(renderPng.mock.lastCall?.[1]?.fonts).toBeUndefined();
 });
+
+test('an in-thread PNG export respects disabled default fonts', async () => {
+  const load = bundled(async () => new Uint8Array([1, 2, 3]).buffer);
+  const png = new Uint8Array([1]);
+  const renderPng = mock(async (_target: XlsxPngTarget, _options?: XlsxPngOptions) => png);
+  const sync = {
+    commands: createXlsxCommandController().store,
+    flushPendingInput: async () => {},
+    handle: { renderPng, renderPngFonts: () => [{ family: 'Calibri', bold: false, italic: false }] },
+  } as unknown as XlsxEditorApi;
+  const api = createInThreadAsyncEditorApi(sync, false, () => {}, undefined, () => false);
+  await expect(api.renderPng({ sheet: 0, range: 'A1' })).resolves.toBe(png);
+  expect(renderPng.mock.lastCall?.[1]?.fonts).toBeUndefined();
+  expect(load).not.toHaveBeenCalled();
+});

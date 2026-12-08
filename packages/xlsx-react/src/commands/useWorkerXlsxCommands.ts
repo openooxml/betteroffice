@@ -27,12 +27,13 @@ import type {
   XlsxCommandResult,
 } from './types';
 
-export interface WorkerXlsxEditorBridge extends Omit<XlsxEditorBridge, 'handle' | 'coordinator' | 'exportPng' | 'refuse'> {
+export interface WorkerXlsxEditorBridge extends Omit<XlsxEditorBridge, 'handle' | 'coordinator' | 'exportPng' | 'apply' | 'refuse'> {
   peer(): WorkbookHandle | null;
   editPeer(): WorkbookEditPeer | null;
   coordinator: WorkerInputCoordinator;
   preview(): Promise<void>;
   recovering?(): boolean;
+  apply(result: EditResult): void;
   refuse?(reason: { message: string }): void;
 }
 

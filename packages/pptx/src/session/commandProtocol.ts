@@ -13,8 +13,14 @@ import type {
 import type { SlicedFontRead } from './commandSlicedFonts';
 import type { DefaultFontFace } from '../../../../shared/pptxDefaultFonts';
 
-export type PresentationCommandAccessMethods = Pick<PresentationHandle,
-  'snapshot' | 'story' | 'findText' | 'validateEdits' | 'exportStructured' | 'exportMarkdown' | 'searchText' | 'listProposals' | 'comments' | 'previewProposal' | 'layoutProposalSlide' | 'layoutProposalDiffSlide' | 'layoutProposalDiffSlideById' | 'proposalSlideStrip' | 'layoutSlide' | 'encodeStateVector' | 'encodeStateAsUpdate'>;
+/** @internal */
+export const PRESENTATION_COMMAND_ACCESS_METHODS = Object.freeze([
+  'snapshot', 'story', 'findText', 'validateEdits', 'exportStructured', 'exportMarkdown', 'searchText', 'listProposals',
+  'comments', 'previewProposal', 'layoutProposalSlide', 'layoutProposalDiffSlide', 'layoutProposalDiffSlideById',
+  'proposalSlideStrip', 'layoutSlide', 'encodeStateVector', 'encodeStateAsUpdate', 'isProposalsAvailable',
+  'anchorCaret', 'resolveCaretAnchor', 'mediaBytes', 'readCommandContent', 'layouts', 'metafileSvg',
+] as const satisfies readonly (keyof PresentationHandle)[]);
+export type PresentationCommandAccessMethods = Pick<PresentationHandle, (typeof PRESENTATION_COMMAND_ACCESS_METHODS)[number]>;
 export type PresentationCommandAccessMethod = keyof PresentationCommandAccessMethods;
 export type PresentationCommandAccessResult = ReturnType<PresentationCommandAccessMethods[PresentationCommandAccessMethod]>;
 
@@ -208,6 +214,7 @@ export interface PresentationCommandOutcome {
   seq: number;
   status: 'applied' | 'noop' | 'refused' | 'cancelled';
   reason?: PresentationCommandRefusalReason;
+  staleProposalTargets?: string[];
   committed: boolean;
 }
 

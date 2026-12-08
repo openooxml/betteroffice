@@ -1,5 +1,5 @@
 import { PRESENTATION_COMMAND_MUTATIONS, hitGeometry, indexGeometry, PptxWorkerUnsupportedError } from '@betteroffice/pptx/worker';
-import type { PptxEditRefusal, PptxFontFace } from '@betteroffice/pptx';
+import { StaleProposalError, type PptxEditRefusal, type PptxFontFace } from '@betteroffice/pptx';
 import type {
   PresentationCommandAccessMethods, PresentationCommandMutationMethods, PresentationCommandMutation,
   PresentationCommandAccessMethod,
@@ -74,6 +74,10 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     run.require();
     if (peerlessGestureActive(run.store)) throw new PptxCommandAdmissionError('gesture-active');
   }
+  function admitMutation(): void {
+    admit();
+    if (run.store.getSnapshot().editState.readOnly) throw new PptxCommandAdmissionError('read-only');
+  }
   async function fenced<T>(operation: () => Promise<T>): Promise<T> {
     admit();
     await run.store.fence();
@@ -86,13 +90,19 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
   const read = <K extends PresentationCommandAccessMethod>(method: K, ...args: Parameters<PresentationCommandAccessMethods[K]>) =>
     fenced(() => run.client.access?.(method, ...args) ?? Promise.reject(new PptxWorkerUnsupportedError(method)));
   const register = async (face: PptxFontFace, fallback: boolean): Promise<number> => {
-    admit();
+    admitMutation();
     const operation = run.store.dispatch({ kind: 'registerFont', payload: { font: { ...face, bytes: face.bytes.slice().buffer },
       fallback, inputTime: performance.now(), undoGroup: 'font' } }, caller);
     await run.installFont(face);
     const ack = await operation;
     run.require();
-    if (ack.fontId === undefined) throw new Error(ack.outcomes[0]?.reason ?? 'Font registration refused');
+    if (ack.fontId === undefined) {
+      const reason = ack.outcomes[0]?.reason;
+      if (reason === 'invalid-payload' || reason === 'read-only') {
+        throw new PptxCommandAdmissionError(reason === 'invalid-payload' ? 'invalid-arguments' : reason);
+      }
+      throw new Error(reason ?? 'Font registration refused');
+    }
     await run.client.flush();
     await installed();
     return ack.fontId;
@@ -162,11 +172,12 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     }),
   };
   const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [method, async (...args: unknown[]) => {
-    admit();
+    admitMutation();
     const ack = await invokePeerless(run, { method, args } as PresentationCommandMutation, caller);
     run.require();
     const refused = ack.outcomes.find((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled');
     if (refused) {
+      if (refused.staleProposalTargets) throw new StaleProposalError(refused.staleProposalTargets);
       throw new PptxCommandAdmissionError(refused.reason === 'invalid-payload' ? 'invalid-arguments'
         : refused.reason === 'read-only' ? 'read-only' : 'target-changed');
     }
@@ -174,17 +185,32 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     return ack.mutationResult;
   }])) as Pick<PptxAsyncEditorAccess, keyof PresentationCommandMutationMethods>;
   const access: PptxAsyncEditorAccess = Object.freeze({
-    ...mutations,
+    snapshot: () => read('snapshot'),
+    story: (id) => read('story', id),
+    findText: api.findText,
+    validateEdits: api.validateEdits,
+    exportStructured: api.exportStructured,
+    exportMarkdown: api.exportMarkdown,
+    searchText: (query, options) => read('searchText', query, options),
+    listProposals: () => read('listProposals'),
+    comments: () => read('comments'),
+    previewProposal: (id) => read('previewProposal', id),
+    layoutProposalSlide: (id, index) => read('layoutProposalSlide', id, index),
+    layoutProposalDiffSlide: (id, index) => read('layoutProposalDiffSlide', id, index),
+    layoutProposalDiffSlideById: (id, slideId) => read('layoutProposalDiffSlideById', id, slideId),
+    proposalSlideStrip: (id) => read('proposalSlideStrip', id),
+    layoutSlide: (index) => read('layoutSlide', index),
     encodeStateVector: () => read('encodeStateVector'),
     encodeStateAsUpdate: (vector) => read('encodeStateAsUpdate', vector),
-    proposalSlideStrip: (id) => read('proposalSlideStrip', id),
-    layoutProposalDiffSlideById: (id, slideId) => read('layoutProposalDiffSlideById', id, slideId),
-    previewProposal: (id) => read('previewProposal', id), layoutSlide: (index) => read('layoutSlide', index),
-    layoutProposalSlide: (id, index) => read('layoutProposalSlide', id, index), layoutProposalDiffSlide: (id, index) => read('layoutProposalDiffSlide', id, index),
-    comments: () => read('comments'), snapshot: () => read('snapshot'), story: (id) => read('story', id), findText: api.findText,
-    searchText: (query, options) => read('searchText', query, options), listProposals: () => read('listProposals'),
-    exportStructured: api.exportStructured, exportMarkdown: api.exportMarkdown,
-    version: api.version, readContent: api.readContent, validateEdits: api.validateEdits, applyEdits: api.applyEdits,
+    isProposalsAvailable: () => read('isProposalsAvailable'),
+    anchorCaret: (id, index) => read('anchorCaret', id, index),
+    resolveCaretAnchor: (anchor) => read('resolveCaretAnchor', anchor),
+    mediaBytes: (path) => read('mediaBytes', path),
+    readCommandContent: (request) => read('readCommandContent', request),
+    layouts: () => read('layouts'),
+    metafileSvg: (path) => read('metafileSvg', path),
+    ...mutations,
+    version: api.version, readContent: api.readContent, applyEdits: api.applyEdits,
     registerFont: (face) => register(face, false), registerFallbackFont: (face) => register(face, true),
   });
   return Object.defineProperties(api, {

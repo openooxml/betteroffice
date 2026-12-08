@@ -330,7 +330,6 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
   /**
    * Whether to show dashed, view-only guides at table cell edges without a border (default: false).
    * The `tableGridlines` command toggles them; they are never saved, printed or exported.
-   * Worker-only editor only.
    */
   showTableGridlines?: boolean;
   /** Whether the editor is read-only. When true, hides toolbar and rulers */
@@ -512,7 +511,7 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
   /**
    * onReady is called once per document after its first page has painted, on a later turn, with
    * the api the ref exposes, and never after the editor has unmounted or the file has changed.
-   * Worker editor only; a `previewFirstPage` preview does not count as that paint.
+   * A `previewFirstPage` preview does not count as that paint.
    */
   onReady?: (api: DocxEditorRef) => void;
   /**
@@ -994,6 +993,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     rulerUnit = 'inch',
     initialZoom,
     showHiddenText = false,
+    showTableGridlines,
     readOnly: readOnlyProp = false,
     previewFirstPage = false,
     allowHostProposals = false,
@@ -1029,6 +1029,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     onCommentsSidebarOpenChange,
     onRenderedDomContextReady,
     onFirstPagePainted,
+    onReady,
     pluginOverlays,
     pluginSidebarItems,
     pluginRenderedDomContext,
@@ -1325,16 +1326,27 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     replacedListsRef.current.add(canvasRenderer.displayList);
   }
   const firstPagePendingRef = useRef(true);
+  const readyPendingRef = useRef(true);
+  const [readyRequest, setReadyRequest] = useState<{ generation: number; session: YrsSession } | null>(null);
   const firstPageGenerationRef = useRef(0);
   const onFirstPagePaintedRef = useRef(onFirstPagePainted);
+  const onReadyRef = useRef(onReady);
+  const publicRef = useRef<DocxEditorRef>(null);
+  const setPublicRef = useCallback((api: DocxEditorRef | null) => {
+    publicRef.current = api;
+    if (typeof ref === 'function') return ref(api);
+    if (ref) ref.current = api;
+  }, [ref]);
   useLayoutEffect(() => {
     shownListRef.current = canvasRenderer.displayList;
     onFirstPagePaintedRef.current = onFirstPagePainted;
+    onReadyRef.current = onReady;
   });
   const resetForNewDocument = useCallback(() => {
     beginPluginLoadRef.current();
     if (shownListRef.current) replacedListsRef.current.add(shownListRef.current);
     firstPagePendingRef.current = true;
+    readyPendingRef.current = true;
     firstPageGenerationRef.current += 1;
     resetEditorState();
     setViewerCommentRanges(new Map());
@@ -1482,31 +1494,49 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     []
   );
   useEffect(() => {
+    if (opening || !readyRequest) return;
+    const { generation, session } = readyRequest;
+    const timer = setTimeout(() => {
+      setReadyRequest((current) => (current === readyRequest ? null : current));
+      if (generation !== firstPageGenerationRef.current || session !== coreSessionRef.current ||
+        !publicRef.current) return;
+      try {
+        onReadyRef.current?.(publicRef.current);
+      } catch (error) {
+        console.error('[DocxEditor] onReady threw', error);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [opening, readyRequest]);
+  useEffect(() => {
     const offPresented = onPresented((displayList, options) => {
       const shown = shownRef.current;
       if (displayList !== shown.displayList) return;
       if (shown.engine) notifyFramePresented(shown.engine);
-      if (
-        firstPagePendingRef.current &&
-        !awaitingDocument() &&
-        !replacedListsRef.current.has(displayList) &&
-        shown.displayList?.pages.some((page) => page.unbuilt !== true)
-      ) {
-        firstPagePendingRef.current = false;
-        // The callback of the document whose pages presented, not of one committed since.
-        const callback = onFirstPagePaintedRef.current;
-        const generation = firstPageGenerationRef.current;
-        const fire = () => {
-          if (generation !== firstPageGenerationRef.current) return;
-          try {
-            callback?.();
-          } catch (error) {
-            console.error('[DocxEditor] onFirstPagePainted threw', error);
-          }
-        };
-        if (options?.worker) requestAnimationFrame(() => requestAnimationFrame(fire));
-        else fire();
-      }
+      if ((!firstPagePendingRef.current && !readyPendingRef.current) || awaitingDocument() ||
+        replacedListsRef.current.has(displayList) ||
+        !shown.displayList?.pages.some((page) => page.unbuilt !== true)) return;
+
+      const callback = firstPagePendingRef.current ? onFirstPagePaintedRef.current : undefined;
+      firstPagePendingRef.current = false;
+      const session = shown.engine as YrsSession | null;
+      const readySession = readyPendingRef.current && session && session === coreSessionRef.current &&
+        session.isDisplayOnly?.() !== true ? session : null;
+      if (readySession) readyPendingRef.current = false;
+      const generation = firstPageGenerationRef.current;
+      const fire = () => {
+        if (generation !== firstPageGenerationRef.current) return;
+        try {
+          callback?.();
+        } catch (error) {
+          console.error('[DocxEditor] onFirstPagePainted threw', error);
+        }
+        if (readySession && onReadyRef.current && generation === firstPageGenerationRef.current) {
+          setReadyRequest({ generation, session: readySession });
+        }
+      };
+      if (options?.worker) requestAnimationFrame(() => requestAnimationFrame(fire));
+      else fire();
     });
     // Pages of the opening session that fail to paint fail the load, as its render errors do.
     const offFailed = onReplayFailed((displayList, error) => {
@@ -1622,7 +1652,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     openPageSetup: () => handleOpenPageSetup(),
     openWatermark: () => handleOpenWatermark(),
     refreshTrackedChanges: (session) => refreshTrackedChanges(session),
-  });
+  }, showTableGridlines);
   const commandController = commands.controller;
   const runBridgeCommand = useCallback(
     (command: Parameters<PagedEditorCommandBridge['command']>[0]) =>
@@ -2183,7 +2213,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   useDocxEditorRefApi({
     experimentalWorkerOpen: workerOpen,
     viewerSession,
-    ref,
+    ref: setPublicRef,
     document: history.state,
     documentFromYrs: yrsCore.documentFromYrs,
     historyStateRef,

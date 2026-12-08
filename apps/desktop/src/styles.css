@@ -78,6 +78,9 @@ input:focus-visible {
   gap: 6px;
   margin-left: auto;
 }
+.titlebar :is(button, a) {
+  touch-action: manipulation;
+}
 .quiet-button {
   border: 0;
   background: transparent;
@@ -259,7 +262,15 @@ kbd {
     display: none;
   }
   .titlebar {
-    padding: 0 12px;
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 54px;
+    padding: 6px 12px;
     gap: 6px;
+  }
+  .title-actions {
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 }

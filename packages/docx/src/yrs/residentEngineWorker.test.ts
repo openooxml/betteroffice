@@ -8,6 +8,7 @@ import { encodeDisplayListFrameExtras, loadRustDisplayListQueryEngine, loadedRus
 import { createResidentEngineSession, type ResidentEngineSession } from './residentEngineSession';
 import type { ResidentSaveRecord } from './residentSave';
 import { syntheticDocx } from './__fixtures__/previewChain';
+import { structureKeptDocx } from './__fixtures__/structureKeptDocx';
 import { isLayoutMetaV1, type LayoutMetaV1 } from './layoutMeta';
 import type { Layout } from '../layout/pagination';
 import { proposalRevisionPreview } from './proposals';
@@ -1160,6 +1161,37 @@ async function nativeCommandWorker(withHeader = false, withImage = false) {
   });
   return { w, engines, init, snapshot, get updateListeners() { return updateListeners; } };
 }
+
+test('worker save reports kept paragraphs and omits the report after undo', async () => {
+  await preloadEditWasm(new Uint8Array(readFileSync(resolve(
+    import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm'
+  ))));
+  await preloadOpcWasm(new Uint8Array(readFileSync(resolve(
+    import.meta.dir, '../wasm/generated/opc/ooxml_opc_bg.wasm'
+  ))));
+  const engine = await createResidentEngineSession();
+  const w = worker();
+  w.harness.createSession = async () => engine;
+  try {
+    expect(await w.send({ type: 'open', bytes: structureKeptDocx().buffer })).toMatchObject({ ok: true });
+    const target = engine.geometryReader.paragraphs('body').find(paragraph => paragraph.text.startsWith('Target'))!;
+    engine.clearFormatting({ story: 'body', start: { paraId: target.paraId, offset: 0 }, end: { paraId: target.paraId, offset: 6 } });
+    expect(await w.send({ type: 'save', comments: [] })).toMatchObject({
+      ok: true,
+      saved: expect.any(ArrayBuffer),
+      saveReport: { keptUnchanged: { structure: 1, paragraphs: [expect.objectContaining({
+        part: 'word/document.xml', ordinal: 1, text: 'TargetPlace', scope: 'paragraph', dropped: ['w:smartTag'],
+      })] } },
+    });
+
+    expect(engine.undo()).toBe(true);
+    const saved = await w.send({ type: 'save', comments: [] });
+    expect(saved).toMatchObject({ ok: true, saved: expect.any(ArrayBuffer) });
+    expect(saved).not.toHaveProperty('saveReport');
+  } finally {
+    engine.destroy();
+  }
+}, 15_000);
 
 test('d0_replacement_command_edit_saves_native_package_and_reopens', async () => {
   const { w, engines, init, snapshot } = await nativeCommandWorker();
