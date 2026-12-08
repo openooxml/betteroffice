@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { expect, test, type Page } from 'playwright/test';
 import JSZip from 'jszip';
-import type { DisplayList, DisplayPage } from '../../packages/docx/src/layout/render/displayList';
+import type { DisplayList, DisplayPage, DisplayPrimitive } from '../../packages/docx/src/layout/render/displayList';
 import { textRunRect } from '../../packages/docx/src/layout/render/displayListGeometry';
 import { applyFrameDelta, decodeFrameDelta, type RetainedFrame } from '../../packages/docx/src/layout/render/frameDelta';
 import { registerCommandFonts } from '../../packages/docx/src/yrs/residentCommandFonts';
@@ -56,10 +56,6 @@ async function observeWorker(page: Page) {
     const staged = new WeakMap<ImageBitmap, StagedPage>();
     const installed = new WeakMap<HTMLCanvasElement, StagedPage>();
     let unsupported: Error | undefined;
-    function rejectUnsupported(message: string): never {
-      unsupported = new Error(`DOCX native pixel parity does not support ${message}`);
-      throw unsupported;
-    }
     CanvasRenderingContext2D.prototype.drawImage = new Proxy(CanvasRenderingContext2D.prototype.drawImage, {
       apply(draw, context: CanvasRenderingContext2D, args) {
         Reflect.apply(draw, context, args);
@@ -74,17 +70,19 @@ async function observeWorker(page: Page) {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options);
         let fontInputs: FontInputs | undefined;
-        const pendingFonts: FontInputs[] = [];
-        let firstPageMatch: StagedPage | undefined;
+        let latestFonts: FontInputs | undefined;
+        let sentEnvironments = 0;
+        let readyEnvironments = 0;
         const history = new Map<number, ArrayBuffer[]>();
         this.postMessage = new Proxy(this.postMessage, {
           apply(send, worker, args) {
             const request = args[0] as DocxEngineWorkerRequest;
             if (request?.type === 'commandInit') {
               const { fonts, fontRegistrationSlots, extras, progressiveFonts } = request.request;
-              if (progressiveFonts?.length) rejectUnsupported('progressive fonts in commandInit');
-              pendingFonts.length = 0;
-              firstPageMatch = undefined;
+              if (progressiveFonts?.length) {
+                unsupported ??= new Error('DOCX native pixel parity does not support progressive fonts in commandInit');
+                throw unsupported;
+              }
               history.clear();
               fontInputs = structuredClone({
                 fonts, chains: typeof fontRegistrationSlots === 'object'
@@ -93,12 +91,17 @@ async function observeWorker(page: Page) {
             }
             if (request?.type === 'edit' && request.command.kind === 'setFontEnvironment') {
               const { faces, chains, progressive } = request.command.payload as DocxFontEnvironment;
-              if (progressive?.length) rejectUnsupported('font outline updates through setFontEnvironment');
-              pendingFonts.push(structuredClone({
+              if (progressive?.length) {
+                unsupported ??= new Error('DOCX native pixel parity does not support font outline updates');
+                throw unsupported;
+              }
+              sentEnvironments += 1;
+              fontInputs = undefined;
+              latestFonts = structuredClone({
                 fonts: faces.map(face => 'substituteOf' in face
                   ? { substituteOf: face.substituteOf, family: face.family } : face.data),
                 chains,
-              }));
+              });
             }
             return Reflect.apply(send, worker, args);
           },
@@ -106,25 +109,23 @@ async function observeWorker(page: Page) {
         this.addEventListener('message', (event: MessageEvent<DocxEngineWorkerResponse>) => {
           const message = event.data;
           if (!message?.ok) return;
-          if (message.fontEnvironmentEvent?.phase === 'ready') fontInputs = pendingFonts.shift();
+          if (message.fontEnvironmentEvent?.phase === 'ready') {
+            readyEnvironments += 1;
+            if (readyEnvironments === sentEnvironments) fontInputs = latestFonts;
+          }
           const frame = message.commandInitial?.frame ?? message.commandAck?.frame ?? message.commandFrame?.frame;
-          if (!frame || !fontInputs) return;
+          if (!frame) return;
           const previous = frame.baseRevision === undefined ? [] : history.get(frame.baseRevision);
           if (!previous) return;
           const { layoutProvisional, pageFrames, stagedPresentation } = frame.payload;
           const deltas = [...previous, ...(pageFrames ?? []), frame.payload.frame];
           history.set(frame.revision, deltas);
           const firstPage = stagedPresentation?.pages.find(item => item.page.pageIndex === 0);
-          if (firstPage) {
-            firstPageMatch = {
+          if (firstPage && fontInputs) {
+            staged.set(firstPage.bitmap, {
               pageId: firstPage.page.pageId, revision: frame.revision,
               provisional: Boolean(layoutProvisional), deltas, fontInputs,
-            };
-            staged.set(firstPage.bitmap, firstPageMatch);
-          } else if (stagedPresentation && !layoutProvisional && firstPageMatch) {
-            firstPageMatch.revision = frame.revision;
-            firstPageMatch.deltas = deltas;
-            firstPageMatch.provisional = false;
+            });
           }
         }, true);
       }
@@ -242,6 +243,21 @@ function pagePrimitives(page: DisplayPage) {
   ];
 }
 
+function withoutChartLabels(list: DisplayList): DisplayList {
+  const copy = structuredClone(list);
+  const keep = (primitive: DisplayPrimitive) => primitive.kind !== 'text' || !primitive.chart;
+  for (const page of copy.pages) {
+    page.primitives = page.primitives.filter(keep);
+    if (page.header) page.header.primitives = page.header.primitives.filter(keep);
+    if (page.footer) page.footer.primitives = page.footer.primitives.filter(keep);
+    for (const area of page.noteAreas ?? []) {
+      if (area.separatorPrimitives) area.separatorPrimitives = area.separatorPrimitives.filter(keep);
+      if (area.primitives) area.primitives = area.primitives.filter(keep);
+    }
+  }
+  return copy;
+}
+
 interface PixelRegion {
   left: number;
   right: number;
@@ -328,16 +344,16 @@ function hasInk(rgba: Raster['rgba'], offset: number) {
     overWhiteChannel(rgba, offset, 2) < 255;
 }
 
-function regionInk({ width, height, rgba }: Raster, region: PixelRegion) {
+function regionDelta({ width, height, rgba }: Raster, baseline: Raster, region: PixelRegion) {
   const right = Math.min(width, region.right);
   const bottom = Math.min(height, region.bottom);
-  let ink = 0;
+  let over32 = 0;
   for (let y = Math.max(0, region.top); y < bottom; y++) {
     for (let x = Math.max(0, region.left); x < right; x++) {
-      if (hasInk(rgba, (y * width + x) * 4)) ink += 1;
+      if (pixelDelta(rgba, baseline.rgba, (y * width + x) * 4) > deltaLimit) over32 += 1;
     }
   }
-  return ink;
+  return over32;
 }
 
 function pixelDelta(before: Raster['rgba'], after: Raster['rgba'], offset: number) {
@@ -432,11 +448,13 @@ test('DOCX worker page pixels match the native raster of the displayed list', as
     try {
       const { list, raster: displayed, fontInputs } = await displayedPage(page, name, bytes);
       session.open_docx(bytes, true);
+      const svg = /image\/svg\+xml|\.svg$/i;
       for (const primitive of list.pages.flatMap(pagePrimitives)) {
-        const source = primitive.kind === 'image' ? primitive.relId
-          : primitive.kind === 'shape' ? primitive.fillPaint?.pictureSrc : undefined;
-        if (source && (/^data:image\/svg\+xml[;,]/i.test(source) || session.media_type(source) === 'image/svg+xml')) {
-          throw new Error(`${name}: DOCX native pixel parity does not support image/svg+xml`);
+        const sources = primitive.kind === 'image'
+          ? [primitive.relId, 'src' in primitive && typeof primitive.src === 'string' ? primitive.src : undefined]
+          : primitive.kind === 'shape' ? [primitive.fillPaint?.pictureSrc, primitive.fillPaint?.pictureRelId] : [];
+        if (sources.some(source => source && (svg.test(source) || svg.test(session.media_type(source) ?? '')))) {
+          throw new Error('unsupported: SVG picture');
         }
       }
       const registered = registerCommandFonts({
@@ -460,10 +478,14 @@ test('DOCX worker page pixels match the native raster of the displayed list', as
       const { mask, chartLabels } = textFallbackRegions(list.pages[0]!, displayed);
       const native = await render(list);
       const result = compare(displayed, native, mask);
-      const labelInk = chartLabels.map(region => ({
-        text: region.text, displayedInk: regionInk(displayed, region), nativeInk: regionInk(native, region),
+      const nativeWithoutLabels = await render(withoutChartLabels(list));
+      expect([nativeWithoutLabels.width, nativeWithoutLabels.height]).toEqual([displayed.width, displayed.height]);
+      const labelDeltas = chartLabels.map(region => ({
+        text: region.text,
+        displayedOver32: regionDelta(displayed, nativeWithoutLabels, region),
+        nativeOver32: regionDelta(native, nativeWithoutLabels, region),
       }));
-      console.log(`DOCX NATIVE PIXELS ${name} same list ${JSON.stringify({ ...result, labelInk })}`);
+      console.log(`DOCX NATIVE PIXELS ${name} same list ${JSON.stringify({ ...result, labelDeltas })}`);
       expect.soft(result.passed, `${name} same list: ${JSON.stringify(result.worstTile)}`).toBe(true);
       const { pixels, expectedInk, actualInk } = result.outsideText;
       expect.soft(mask.length - pixels, `${name} masked pixels`).toBeLessThanOrEqual(mask.length * 0.25);
@@ -471,10 +493,10 @@ test('DOCX worker page pixels match the native raster of the displayed list', as
       expect.soft(actualInk, `${name} native ink outside the mask`).toBeGreaterThanOrEqual(500);
       expect.soft(Math.abs(expectedInk - actualInk), `${name} ink difference outside the mask`)
         .toBeLessThanOrEqual(Math.max(expectedInk, actualInk) * 0.1);
-      if (chart) expect.soft(labelInk.length, `${name} chart label count`).toBeGreaterThan(0);
-      for (const label of labelInk) {
-        expect.soft(label.displayedInk, `${name} displayed chart label ${label.text}`).toBeGreaterThanOrEqual(10);
-        expect.soft(label.nativeInk, `${name} native chart label ${label.text}`).toBeGreaterThanOrEqual(10);
+      if (chart) expect.soft(labelDeltas.length, `${name} chart label count`).toBeGreaterThan(0);
+      for (const label of labelDeltas) {
+        expect.soft(label.displayedOver32, `${name} displayed chart label ${label.text}`).toBeGreaterThanOrEqual(10);
+        expect.soft(label.nativeOver32, `${name} native chart label ${label.text}`).toBeGreaterThanOrEqual(10);
       }
       expectRejectedControl(displayed, shiftedRight(native), mask, `${name} shifted native one pixel right`);
       const modified = await render(rectangleControl(list, chart, displayed, mask));
