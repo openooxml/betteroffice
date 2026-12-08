@@ -19,6 +19,11 @@
       "import": "./dist/cdn.js",
       "default": "./dist/cdn.js"
     },
+    "./options": {
+      "types": "./dist/options.d.ts",
+      "import": "./dist/options.js",
+      "default": "./dist/options.js"
+    },
     "./progressive": {
       "types": "./dist/progressive.d.ts",
       "import": "./dist/progressive.js",

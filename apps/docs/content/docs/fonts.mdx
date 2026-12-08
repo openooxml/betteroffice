@@ -25,6 +25,43 @@ const { faces } = await fontPreflight(bytes);
 void loadFonts(faces.map(({ family }) => family));
 ```
 
+## Font options
+
+`@betteroffice/fonts` exports the shared `FontOptions` type with three fields.
+
+| Field | Type | Values |
+| --- | --- | --- |
+| `fontSource` | `FontSource` | `'bundled'`, `{ bundled: { packs, profile, baseUrl } }`, `'google'` (browser only), `'backstop'`, or a custom `FontProvider`. |
+| `fontLoading` | `FontLoading` | `'on-demand'` (default) or `'preload'`. |
+| `fonts` | `FontDefinition[]` | Faces supplied by your app. |
+
+For the bundled source, `packs`, `profile`, and `baseUrl` are optional. `packs` selects from
+the `FontPack` values `'latin'`, `'intl'`, and `'cjk'`. The default profile is `'full'`.
+`configureFonts` rejects `'lean'` because that profile is not yet supported.
+`'backstop'` provides no external faces and makes no font requests. Use `data` for any
+app-supplied faces with `'backstop'`.
+
+A `FontDefinition` requires a `family` and exactly one of `src` (a string or `URL`) or
+`data` (an `ArrayBuffer` or `Uint8Array`). Optional `weight` accepts `'normal'`, `'bold'`, or
+an integer from 1 to 1000. Weights of 600 and above count as bold. Optional `style` accepts
+`'normal'` or `'italic'`.
+
+`configureFonts(options)` validates the options and sets page-wide defaults. For each field,
+an explicitly passed option takes precedence, followed by the value set with `configureFonts`,
+then the built-in defaults of `'bundled'`, `'on-demand'`, and no app-supplied faces.
+Invalid options throw an error whose `code` is `InvalidFontOptions`, `UnsupportedSource`, or
+`UnsupportedProfile`; match on `code`, not on the error's class.
+
+```ts
+import { configureFonts } from '@betteroffice/fonts';
+
+configureFonts({
+  fontSource: { bundled: { packs: ['latin'], baseUrl: '/fonts/' } },
+  fontLoading: 'on-demand',
+  fonts: [{ family: 'App Sans', src: '/fonts/app-sans.ttf' }],
+});
+```
+
 ## Node.js, Bun and Deno
 
 `@betteroffice/docx` and `@betteroffice/pptx` depend on the font manager `@betteroffice/fonts`,

@@ -188,11 +188,15 @@ test('the worker decoder recognizes Deno NotFound without Node file APIs', async
   }
 });
 
-test('the published main entry leaves all five slice manifests in the CJK add-on', async () => {
+test('the published main entry shares font options and leaves all five slice manifests in the CJK add-on', async () => {
   expect(Object.keys(fontsPackage.exports)).not.toContain('./worker');
   const types = await readFile(new URL('../dist/index.d.ts', import.meta.url), 'utf8');
   expect(types).toContain('fontAssetUrls');
   const bundle = await readFile(new URL('../dist/index.js', import.meta.url), 'utf8');
+  expect(bundle).toMatch(/\b(?:import|export)\s+\{[^}]*\}\s+from\s+['"]\.\/options\.js['"]/);
+  expect(bundle).not.toContain('function normalizeFontOptions');
+  const options = await readFile(new URL('../dist/options.js', import.meta.url), 'utf8');
+  expect(options).toContain('function normalizeFontOptions');
   const main: typeof fonts = await import(new URL('../dist/index.js', import.meta.url).href);
   expect(await main.fontAssetUrls('decoder')).toEqual({ 'fontpack.wasm': new URL('../dist/decoder/fontpack.wasm', import.meta.url).href });
   const urls = await main.fontAssetUrls('cjk');
