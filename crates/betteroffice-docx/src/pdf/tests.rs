@@ -952,11 +952,16 @@ fn adjacent_runs_with_the_same_cell_clip_share_one_clip() {
 fn agreement_expected_text_drops_object_replacement_and_soft_hyphen() {
     let page = display_page(vec![glyph("a\u{fffc}\u{ad}b", 0)]);
     let list: DisplayList =
-        serde_json::from_value(json!({"pages": [serde_json::to_value(page).unwrap()]}))
-            .unwrap();
+        serde_json::from_value(json!({"pages": [serde_json::to_value(page).unwrap()]})).unwrap();
     let document = document(false, false);
     let (_, _, agreement, _, _) = document
-        .pdf_model(&list, &PdfOptions::default(), Default::default(), Vec::new(), true)
+        .pdf_model(
+            &list,
+            &PdfOptions::default(),
+            Default::default(),
+            Vec::new(),
+            true,
+        )
         .unwrap();
     assert_eq!(agreement[0].0, "ab");
 }
@@ -1031,7 +1036,11 @@ fn empty_or_whitespace_glyph_run_is_not_unmapped_and_has_no_ink() {
     assert_eq!(resources.unmapped_runs, 0);
     assert!(resources.unmapped_pages.is_empty());
     assert_eq!(resources.agreement.len(), 1);
-    assert!(resources.agreement[0].iter().all(|entry| entry.ink.is_none()));
+    assert!(
+        resources.agreement[0]
+            .iter()
+            .all(|entry| entry.ink.is_none())
+    );
 }
 
 #[cfg(feature = "raster")]
@@ -1068,7 +1077,11 @@ fn leader_agreement_matches_pdf_text() {
         .map(|entry| entry.text.as_str())
         .collect();
     assert_eq!(texts, ["...", ""]);
-    assert!(resources.agreement[0].iter().all(|entry| entry.ink.is_some()));
+    assert!(
+        resources.agreement[0]
+            .iter()
+            .all(|entry| entry.ink.is_some())
+    );
 }
 
 #[cfg(feature = "raster")]
