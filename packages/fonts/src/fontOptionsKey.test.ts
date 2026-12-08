@@ -18,6 +18,9 @@ const aliasCases: [string, Record<string, unknown>, Record<string, unknown>, boo
   ['changed JSON', { remoteFonts: { mode: 'off' } }, { remoteFonts: { mode: 'google' } }, false],
   ['toJSON', { remoteFonts: { toJSON: () => ({ mode: 'off' }) } }, { remoteFonts: { mode: 'off' } }, true],
   ['nested functions', { remoteFonts: { callback: () => 1 } }, { remoteFonts: {} }, true],
+  ['non-enumerable and Symbol-valued members', {
+    remoteFonts: Object.defineProperty({ mode: 'off', marker: Symbol() }, 'hidden', { value: true }),
+  }, { remoteFonts: { mode: 'off' } }, true],
   ['sorted names', { remoteFonts: {}, defaultFonts: true }, { defaultFonts: true, remoteFonts: {} }, true],
   ['undefined aliases', { remoteFonts: undefined }, {}, true],
   ['inherited aliases', Object.create({ defaultFonts: true }), {}, true],
@@ -42,6 +45,27 @@ test.each(unreadableAliases)('keys a %s without throwing', (_name, aliases) => {
   expect(typeof result).toBe('string');
   expect(result).toBe(key(undefined, aliases));
   expect(result).not.toBe(key());
+});
+
+test('keys an alias when an array toJSON throws', () => {
+  const original = Object.getOwnPropertyDescriptor(Array.prototype, 'toJSON');
+  const aliases = {
+    get remoteFonts() {
+      Object.defineProperty(Array.prototype, 'toJSON', {
+        configurable: true,
+        value() { throw new Error('unreadable'); },
+      });
+      throw new Error('unreadable');
+    },
+  };
+  let result: string;
+  try {
+    result = key(undefined, aliases);
+  } finally {
+    if (original === undefined) Reflect.deleteProperty(Array.prototype, 'toJSON');
+    else Object.defineProperty(Array.prototype, 'toJSON', original);
+  }
+  expect(typeof result).toBe('string');
 });
 
 const srcFace: Extract<FontDefinition, { src: string | URL }> = {
@@ -75,15 +99,55 @@ test.each(dataKinds)('keys %s face and legacy bytes by reference', (_name, bytes
     .toBe(key(undefined, { fonts: { bytes: original } }));
 });
 
+test('keys legacy bytes by reference when toJSON returns a plain object', () => {
+  const serialized = { type: 'Buffer', data: [7, 8] };
+  const bytes = () => Object.assign(new Uint8Array(serialized.data), { toJSON: () => serialized });
+  const aliasKey = (data: unknown) => key(undefined, { remoteFonts: { data } });
+  const first = aliasKey(bytes());
+  const second = aliasKey(bytes());
+  const plain = aliasKey(serialized);
+  expect(first).not.toBe(second);
+  expect(first).not.toBe(plain);
+  expect(second).not.toBe(plain);
+});
+
+const aliasDataKinds: [string, () => DataView | SharedArrayBuffer][] = [
+  ['DataView', () => new DataView(new ArrayBuffer(2))],
+];
+if (typeof SharedArrayBuffer !== 'undefined') {
+  aliasDataKinds.push(['SharedArrayBuffer', () => new SharedArrayBuffer(2)]);
+}
+
+test.each(aliasDataKinds)('keys legacy %s bytes by reference', (_name, bytes) => {
+  const aliasKey = (data: unknown) => key(undefined, { remoteFonts: { data } });
+  const original = bytes();
+  expect(aliasKey(original)).toBe(aliasKey(original));
+  expect(aliasKey(original)).not.toBe(aliasKey(bytes()));
+});
+
 test.skipIf(!('resize' in ArrayBuffer.prototype))('keys byte length for the same buffer', () => {
   const data = Reflect.construct(ArrayBuffer, [4, { maxByteLength: 4 }]) as ArrayBuffer & { resize(size: number): void };
   const options = { fonts: [{ family: 'Arial', data }] };
   const aliases = { fonts: [{ family: 'Arial', bytes: data }] };
-  const original = [key(options), key(undefined, aliases)];
+  const viewAliases = { fonts: [{ family: 'Arial', bytes: new DataView(data) }] };
+  const original = [key(options), key(undefined, aliases), key(undefined, viewAliases)];
   data.resize(2);
   expect(key(options)).not.toBe(original[0]);
   expect(key(undefined, aliases)).not.toBe(original[1]);
+  expect(key(undefined, viewAliases)).not.toBe(original[2]);
 });
+
+test.skipIf(typeof SharedArrayBuffer === 'undefined' || !('grow' in SharedArrayBuffer.prototype))(
+  'keys byte length for the same shared buffer', () => {
+    const data = Reflect.construct(SharedArrayBuffer, [2, { maxByteLength: 4 }]) as SharedArrayBuffer & {
+      grow(size: number): void;
+    };
+    const aliases = { fonts: [{ family: 'Arial', bytes: data }] };
+    const original = key(undefined, aliases);
+    data.grow(4);
+    expect(key(undefined, aliases)).not.toBe(original);
+  },
+);
 
 test('keys providers by reference', () => {
   const provider = {
@@ -102,7 +166,20 @@ test('keys configured defaults across copies of face data', () => {
   const first = key();
   expect(first).not.toBe(before);
   expect(first).toBe(key());
-  expect(first).toBe(key(options));
+  expect(first).not.toBe(key(options));
+  const [{ data }] = normalizeFontOptions({}).faces;
+  expect(first).not.toBe(key({ fonts: [{ family: 'Arial', data: data! }] }));
+});
+
+test('changes the configured key after reconfiguring mutated bytes', () => {
+  const data = new Uint8Array([7, 8]);
+  const options = { fonts: [{ family: 'Arial', data }] };
+  configureFonts(options);
+  const first = key();
+  data[0] = 9;
+  expect(key()).toBe(first);
+  configureFonts(options);
+  expect(key()).not.toBe(first);
 });
 
 const source = { kind: 'bundled', packs: ['latin', 'intl', 'cjk'], profile: 'full' } satisfies FontEnvironment['source'];
@@ -125,7 +202,9 @@ test('distinguishes google and backstop sources', () => {
 });
 
 test('does not fetch when keying font options', () => {
-  const fetch = spyOn(globalThis, 'fetch').mockImplementation(() => { throw new Error('unexpected fetch'); });
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation(
+    (() => { throw new Error('unexpected fetch'); }) as unknown as typeof globalThis.fetch,
+  );
   try {
     expect(typeof key({ fonts: [srcFace] }, { remoteFonts: { mode: 'google' } })).toBe('string');
     expect(fetch).not.toHaveBeenCalled();

@@ -74,7 +74,7 @@ const runtimeDefaults: FontEnvironment = {
 const optionFields = ['fontSource', 'fontLoading', 'fonts'] as const;
 const warnedAliases = new Set<string>();
 const referenceIds = new WeakMap<object, number>();
-const copiedFaceDataIds = new WeakMap<object, number>();
+const copiedFaceDataIds = new WeakMap<AppFontFace, { data: Uint8Array; id: number }>();
 let nextReferenceId = 0;
 let configured = runtimeDefaults;
 
@@ -88,7 +88,7 @@ export function configureFonts(options: FontOptions): void {
   validateOptions(() => {
     if (!isPlainObject(options)) invalid('options', options);
     const resolved = resolveOptions(options, {}, true);
-    if (resolved.faces !== configured.faces) resolved.faces = resolved.faces.map(copyFace);
+    if (resolved.faces !== configured.faces) resolved.faces = resolved.faces.map((face) => copyFace(face, false));
     configured = resolved;
   });
 }
@@ -131,7 +131,7 @@ export function normalizeFontOptions(input: {
       }
     }
     const resolved = resolveOptions(options, aliases, browser);
-    if (resolved.faces === configured.faces) resolved.faces = resolved.faces.map(copyFace);
+    if (resolved.faces === configured.faces) resolved.faces = resolved.faces.map((face) => copyFace(face, true));
     return resolved;
   });
 }
@@ -148,12 +148,13 @@ export function fontOptionsKey(input: { environment: FontEnvironment; aliases?: 
     const { environment: { source, loading, faces }, aliases } = input;
     const sourceKey = source.kind === 'bundled' ? [source.kind, source.packs, source.profile, source.baseUrl]
       : source.kind === 'provider' ? [source.kind, referenceId(source.provider)] : [source.kind];
-    const faceKeys = faces.map(({ family, weight, style, src, data }) => [
-      family, weight, style, src, data === undefined ? undefined : [byteLength(data), faceDataId(data)],
-    ]);
+    const faceKeys = faces.map((face) => {
+      const { family, weight, style, src, data } = face;
+      return [family, weight, style, src, data === undefined ? undefined : [byteLength(data), faceDataId(face, data)]];
+    });
     return JSON.stringify([sourceKey, loading, faceKeys, aliasKeys(aliases)]);
   } catch {
-    return JSON.stringify(fallbackKey(input));
+    return fallbackKey(input);
   }
 }
 
@@ -187,11 +188,15 @@ function referenceId(value: object): number {
   return id;
 }
 
-function fallbackKey(value: unknown): [string, number] | [string, string, string] {
-  if ((typeof value === 'object' && value !== null) || typeof value === 'function') {
-    return ['reference', referenceId(value)];
+function fallbackKey(value: unknown): string {
+  try {
+    if ((typeof value === 'object' && value !== null) || typeof value === 'function') {
+      return 'reference:' + referenceId(value);
+    }
+    return 'primitive:' + typeof value + ':' + String(value);
+  } catch {
+    return 'unreadable:' + typeof value;
   }
-  return ['primitive', typeof value, String(value)];
 }
 
 function aliasKeys(aliases: Record<string, unknown> | undefined): unknown[] {
@@ -200,7 +205,7 @@ function aliasKeys(aliases: Record<string, unknown> | undefined): unknown[] {
   try {
     names = Object.keys(aliases).sort();
   } catch {
-    return fallbackKey(aliases);
+    return [fallbackKey(aliases)];
   }
   return names.flatMap<unknown[]>((name) => {
     let value: unknown;
@@ -222,13 +227,22 @@ function aliasKeys(aliases: Record<string, unknown> | undefined): unknown[] {
 function stringifyAlias(value: unknown): unknown {
   const byteRefs: [position: number, length: number, id: number][] = [];
   let position = 0;
-  const json = JSON.stringify(value, function (this: unknown, _key: string, member: unknown) {
-    if (typeof member === 'object' && member !== null) {
-      const length = aliasByteLength(member);
-      if (length !== undefined) {
-        byteRefs.push([position++, length, referenceId(member)]);
-        return null;
-      }
+  const json = JSON.stringify(value, function (this: Record<string, unknown>, key: string, member: unknown) {
+    let raw: unknown;
+    try {
+      raw = this[key];
+    } catch {
+      raw = member;
+    }
+    let bytes = raw;
+    let length = aliasByteLength(bytes);
+    if (length === undefined && raw !== member) {
+      bytes = member;
+      length = aliasByteLength(bytes);
+    }
+    if (length !== undefined) {
+      byteRefs.push([position++, length, referenceId(bytes as object)]);
+      return null;
     }
     if ((member !== undefined && typeof member !== 'function' && typeof member !== 'symbol') || Array.isArray(this)) {
       position++;
@@ -238,9 +252,18 @@ function stringifyAlias(value: unknown): unknown {
   return byteRefs.length === 0 ? json : [json, byteRefs];
 }
 
-function aliasByteLength(value: object): number | undefined {
+function aliasByteLength(value: unknown): number | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
   try {
-    return ArrayBuffer.isView(value) ? typedArrayByteLength?.call(value) : arrayBufferByteLength?.call(value);
+    if (ArrayBuffer.isView(value)) {
+      const getter = typedArrayTag?.call(value) === undefined ? dataViewByteLength : typedArrayByteLength;
+      return getter?.call(value);
+    }
+    try {
+      return arrayBufferByteLength?.call(value);
+    } catch {
+      return sharedArrayBufferByteLength?.call(value);
+    }
   } catch {
     return undefined;
   }
@@ -396,6 +419,9 @@ const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')?.get;
 const typedArrayTag = Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag)?.get;
 const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')?.get;
+const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')?.get;
+const sharedArrayBufferByteLength = typeof SharedArrayBuffer === 'undefined' ? undefined
+  : Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get;
 
 function byteLength(value: unknown): number | undefined {
   try {
@@ -416,15 +442,16 @@ function copyBytes(data: ArrayBuffer | Uint8Array): Uint8Array<ArrayBuffer> {
   return new Uint8Array(bytes);
 }
 
-function faceDataId(data: ArrayBuffer | Uint8Array): number {
-  return copiedFaceDataIds.get(data) ?? referenceId(data);
+function faceDataId(face: AppFontFace, data: ArrayBuffer | Uint8Array): number {
+  const copied = copiedFaceDataIds.get(face);
+  return copied?.data === data ? copied.id : referenceId(data);
 }
 
-function copyFace({ data, ...face }: AppFontFace): AppFontFace {
+function copyFace({ data, ...face }: AppFontFace, preserveDataId: boolean): AppFontFace {
   if (data === undefined) return face;
-  const copy = copyBytes(data);
-  copiedFaceDataIds.set(copy, faceDataId(data));
-  return { ...face, data: copy };
+  const copy = { ...face, data: copyBytes(data) };
+  if (preserveDataId) copiedFaceDataIds.set(copy, { data: copy.data, id: referenceId(data) });
+  return copy;
 }
 
 function normalizeFace(value: unknown, field: string): AppFontFace {
