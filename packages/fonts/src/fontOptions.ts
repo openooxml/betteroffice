@@ -227,20 +227,10 @@ function aliasKeys(aliases: Record<string, unknown> | undefined): unknown[] {
 function stringifyAlias(value: unknown): unknown {
   const byteRefs: [position: number, length: number, id: number][] = [];
   let position = 0;
-  const json = JSON.stringify(value, function (this: Record<string, unknown>, key: string, member: unknown) {
-    let bytes = member;
-    let length = aliasByteLength(member);
-    if (length === undefined) {
-      try {
-        const descriptor = Object.getOwnPropertyDescriptor(this, key);
-        if (descriptor && Object.prototype.hasOwnProperty.call(descriptor, 'value')) {
-          bytes = descriptor.value;
-          length = aliasByteLength(bytes);
-        }
-      } catch {}
-    }
+  const json = JSON.stringify(value, function (this: unknown, _key: string, member: unknown) {
+    const length = aliasByteLength(member);
     if (length !== undefined) {
-      byteRefs.push([position++, length, referenceId(bytes as object)]);
+      byteRefs.push([position++, length, referenceId(member as object)]);
       return null;
     }
     if ((member !== undefined && typeof member !== 'function' && typeof member !== 'symbol') || Array.isArray(this)) {

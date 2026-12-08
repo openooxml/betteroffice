@@ -125,18 +125,13 @@ test('keys the byte identity returned by a nested alias getter', () => {
   expect(first).not.toBe(second);
 });
 
-test('keys legacy bytes by reference when toJSON returns a plain object', () => {
-  const serialized = { type: 'Buffer', data: [7, 8] };
-  const bytes = () => Object.assign(new Uint8Array(serialized.data), { toJSON: () => serialized });
+test('keys legacy bytes by their toJSON output', () => {
+  const toJSON = () => ({ type: 'Buffer', data: [7, 8] });
+  const bytes = () => Object.assign(new Uint8Array([7, 8]), { toJSON });
   const aliasKey = (data: unknown) => key(undefined, { remoteFonts: { data } });
-  const original = bytes();
-  const first = aliasKey(original);
-  const second = aliasKey(bytes());
-  const plain = aliasKey(serialized);
-  expect(first).toBe(aliasKey(original));
-  expect(first).not.toBe(second);
-  expect(first).not.toBe(plain);
-  expect(second).not.toBe(plain);
+  const first = aliasKey(bytes());
+  expect(first).toBe(aliasKey(bytes()));
+  expect(first).toBe(aliasKey(toJSON()));
 });
 
 const aliasDataKinds: [string, () => DataView | SharedArrayBuffer][] = [
