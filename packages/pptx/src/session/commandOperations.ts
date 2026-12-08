@@ -1,3 +1,4 @@
+import { presentationContexts } from '../wasm/presentationContext';
 import { isDirectMutation, prepareDirectMutation } from '../../../../shared/pptxCommandArguments';
 import type { PptxEditStep } from '../edits';
 import type { ProposalEdit } from '../proposals';

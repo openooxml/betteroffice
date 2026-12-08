@@ -1,5 +1,5 @@
 import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, presentationMetadata, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
-import { prepareDirectMutation } from '../../../shared/pptxCommandArguments';
+import { isDirectMutation, prepareDirectMutation } from '../../../shared/pptxCommandArguments';
 import type { PptxFontFace } from '@betteroffice/pptx';
 import type { PptxAsyncCollaborationOptions, PptxContentCollaborationOptions, PptxEditorApi } from './PptxEditor';
 import { checkProposalPictureMedia } from './worker/peerlessObjectCommands';
@@ -27,13 +27,17 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
     return operation();
   }
   function requireWritable(): void {
-    requireActive();
     if (readOnly()) throw new PptxCommandAdmissionError('read-only');
   }
   const mutate = async (mutation: PresentationCommandMutation) => {
-    requireWritable();
+    const direct = isDirectMutation(mutation.method);
+    if (direct) {
+      requireActive();
+      requireWritable();
+    }
     const prepared = prepareDirectMutation(mutation) ?? mutation;
     return read(() => {
+      if (direct) requireActive();
       requireWritable();
       checkProposalPictureMedia(prepared);
       if (prepared.method === 'addPicture' || prepared.method === 'addTextBox' || prepared.method === 'addShape' ||
