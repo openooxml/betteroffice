@@ -772,11 +772,11 @@ fn parse_paragraph_contents(
                             ParagraphContent::Inline(
                                 node @ (InlineNode::Run(_)
                                 | InlineNode::Hyperlink(_)
-                                | InlineNode::ComplexField(_)
                                 | InlineNode::InlineSdt(_)),
                             ) => Some(node),
                             ParagraphContent::Tracked(change) => {
-                                Some(InlineNode::Tracked(Box::new(change)))
+                                let node = InlineNode::Tracked(Box::new(change));
+                                node.has_tracked_control(false, true).then_some(node)
                             }
                             _ => None,
                         })

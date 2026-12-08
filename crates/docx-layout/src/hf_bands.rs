@@ -548,6 +548,7 @@ pub(crate) fn compose_page_regions<'a>(
     total_pages: u64,
     cached_page_totals: bool,
     shape: Option<&'a ShapeFonts<'a>>,
+    word_revisions: bool,
 ) -> (Option<HfRegion>, Option<HfRegion>) {
     let page_number = page.number.unwrap_or(page_index as u64 + 1);
     let (header, footer) = page_variants(hf, page, page_number);
@@ -562,6 +563,7 @@ pub(crate) fn compose_page_regions<'a>(
             total_pages,
             cached_page_totals,
             shape,
+            word_revisions,
         )
     });
     let footer = footer.map(|v| {
@@ -575,6 +577,7 @@ pub(crate) fn compose_page_regions<'a>(
             total_pages,
             cached_page_totals,
             shape,
+            word_revisions,
         )
     });
     (header, footer)
@@ -641,6 +644,7 @@ fn compose_region(
     total_pages: u64,
     cached_page_totals: bool,
     shape: Option<&ShapeFonts<'_>>,
+    word_revisions: bool,
 ) -> HfRegion {
     // Field widths are scoped to one header/footer variant.
     let field_widths = field_width_map(v);
@@ -654,7 +658,8 @@ fn compose_region(
         field_widths: field_widths.as_ref(),
         reservations: None,
         gridlines: None,
-        change_bar_x: Some(crate::display_list::change_bar_x(page)),
+        change_bar_x: word_revisions.then(|| crate::display_list::change_bar_x(page)),
+        word_revisions,
     };
     let ctx = &ctx;
     let content_width = page.size.w - page.margins.left - page.margins.right;

@@ -92,6 +92,7 @@ export function DocxEditorPagedArea({
   inputQueries,
   viewerDocumentRead,
   showHiddenText = false,
+  trackedChangeAppearance,
   onYrsContentChange,
   onYrsHistoryChange,
   onPagedSelectionChange,
@@ -190,6 +191,7 @@ export function DocxEditorPagedArea({
   /** A viewer session's document reads; see {@link PagedEditorProps.viewerDocumentRead}. */
   viewerDocumentRead?: PagedEditorProps['viewerDocumentRead'];
   showHiddenText?: boolean;
+  trackedChangeAppearance?: 'default' | 'word';
   onYrsContentChange: () => void;
   onYrsHistoryChange?: (canUndo: boolean, canRedo: boolean) => void;
   onPagedSelectionChange: NonNullable<PagedEditorProps['onSelectionChange']>;
@@ -495,6 +497,7 @@ export function DocxEditorPagedArea({
         inputQueries={inputQueries}
         viewerDocumentRead={viewerDocumentRead}
         showHiddenText={showHiddenText}
+        trackedChangeAppearance={trackedChangeAppearance}
         onYrsContentChange={onYrsContentChange}
         onYrsHistoryChange={onYrsHistoryChange}
         onSelectionChange={onPagedSelectionChange}

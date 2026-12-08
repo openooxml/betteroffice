@@ -8583,6 +8583,8 @@ impl EngineSession {
                     .map_err(|error| format!("parse render environment: {error}"))?
             };
             let story = worker.body_story.as_deref().unwrap_or("body");
+            input.options.tracked_change_appearance =
+                env.tracked_change_appearance.is_word().then(|| "word".to_owned());
             let mut regions = request.regions;
             regions.normalize_authored();
             env.note_numbering =
@@ -9726,7 +9728,6 @@ impl EngineSession {
         if body_story.as_deref() == Some("body") {
             self.remove_inherited_first_ref_copies(&mut regions);
         }
-        let request_options = input.options.clone();
         let mut parsed_render_env = if render_env.is_null() {
             None
         } else {
@@ -9737,6 +9738,11 @@ impl EngineSession {
                     .map_err(|error| format!("parse render environment: {error}"))?
             })
         };
+        if let Some(env) = &parsed_render_env {
+            input.options.tracked_change_appearance =
+                env.tracked_change_appearance.is_word().then(|| "word".to_owned());
+        }
+        let request_options = input.options.clone();
         let revision_preview_key = parsed_render_env
             .as_ref()
             .map_or(Ok(0), revision_preview_key)?;
@@ -11527,7 +11533,7 @@ impl EngineSession {
                 .clone()
                 .or_else(|| crate::bridge::source_font_theme(&self.doc)),
             group_pictures: crate::bridge::group_picture_sources(&self.doc, render_env),
-            revision_authors: crate::bridge::revision_authors(render_env, &self.doc),
+            tracked_change_appearance: render_env.tracked_change_appearance.with_source(&self.doc),
             ..render_env.clone()
         };
         let render_env = &sourced_env;

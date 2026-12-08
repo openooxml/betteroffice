@@ -65,6 +65,7 @@ mod hidden_rows_tests;
 pub(crate) mod local;
 pub(crate) mod preview;
 pub mod reservations;
+mod revision_paint;
 pub use group_pictures::GroupPictureSources;
 pub(crate) mod run_size_provenance;
 mod shapes;
@@ -72,6 +73,7 @@ pub use shapes::ShapeStyles;
 pub(crate) use shapes::inline_wrap;
 
 pub use reservations::{Reservation, ReservationKind, ReservationSide, Reservations};
+use revision_paint::TrackedChangeAppearance;
 
 /// Document-level values lowering cannot read off a story. Every field
 /// defaults, so an empty env lowers a story with built-in fallbacks.
@@ -158,26 +160,14 @@ pub struct RenderEnv {
     /// View-only layout space and hidden ranges, by host key. Never saved.
     #[serde(skip_serializing_if = "Reservations::is_empty")]
     pub reservations: Reservations,
-    /// Revision authors in the order they first appear, which picks each one's Word color.
-    /// Lowering takes the retained package's when empty.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub revision_authors: Vec<String>,
+    #[doc(hidden)]
+    #[serde(skip_serializing_if = "TrackedChangeAppearance::is_default")]
+    pub tracked_change_appearance: TrackedChangeAppearance,
     #[serde(skip)]
     pub group_pictures: GroupPictureSources,
     /// Package style context for display-only shape text.
     #[serde(skip)]
     pub shape_styles: ShapeStyles,
-}
-
-/// `env`'s revision authors, or the retained package's when it names none.
-pub(crate) fn revision_authors(env: &RenderEnv, doc: &EditingDoc) -> Vec<String> {
-    if env.revision_authors.is_empty() {
-        doc.source_index()
-            .map(|index| index.revision_authors().to_vec())
-            .unwrap_or_default()
-    } else {
-        env.revision_authors.clone()
-    }
 }
 
 fn math_run_size(omml: &str) -> Option<f64> {
@@ -557,7 +547,7 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
         },
         group_pictures: group_picture_sources(doc, env),
         shape_styles: shapes::ShapeStyles::new(doc),
-        revision_authors: revision_authors(env, doc),
+        tracked_change_appearance: env.tracked_change_appearance.with_source(doc),
         ..env.clone()
     };
     local.shape_styles = with_sources.shape_styles.clone();
@@ -5446,8 +5436,6 @@ fn lower_run_formatting(attributes: Option<&Attrs>, env: &RenderEnv) -> RunForma
                             author,
                             date,
                             kind: docx_layout::display_list::RevisionKind::Format,
-                            color: None,
-                            is_move: false,
                         });
                     }
                 }
@@ -5735,19 +5723,18 @@ fn revision_meta(value: &Any, env: &RenderEnv) -> Option<RevisionMeta> {
         id,
         author: map_string(map, "author"),
         date: map_string(map, "date"),
-        is_move: matches!(map.get("isMovePair"), Some(Any::Bool(true))),
+        is_move: env.tracked_change_appearance.is_word()
+            && matches!(map.get("isMovePair"), Some(Any::Bool(true))),
     })
 }
 
 fn revision_color(revision: &RevisionMeta, env: &RenderEnv) -> String {
     if revision.is_move {
-        docx_layout::revision_colors::MOVE_COLOR.to_owned()
+        revision_paint::MOVE_COLOR.to_owned()
     } else {
-        docx_layout::revision_colors::author_color(
-            &env.revision_authors,
-            revision.author.as_deref(),
-        )
-        .to_owned()
+        env.tracked_change_appearance
+            .author_color(revision.author.as_deref())
+            .to_owned()
     }
 }
 
@@ -5765,17 +5752,16 @@ fn lower_revisions(attributes: Option<&Attrs>, env: &RenderEnv, result: &mut Run
     if deletion.is_some() {
         result.is_deletion = Some(true);
     }
-    if insertion.is_some() || deletion.is_some() {
-        result.revision_paint = Some(docx_layout::types::RevisionPaint {
-            insertion_color: insertion
-                .as_ref()
-                .map(|revision| revision_color(revision, env)),
-            deletion_color: deletion
-                .as_ref()
-                .map(|revision| revision_color(revision, env)),
-            insertion_move: insertion.as_ref().is_some_and(|revision| revision.is_move),
-            deletion_move: deletion.as_ref().is_some_and(|revision| revision.is_move),
-        });
+    if env.tracked_change_appearance.is_word() && (insertion.is_some() || deletion.is_some()) {
+        let paint = result.revision_paint.get_or_insert_default();
+        paint.insertion_color = insertion
+            .as_ref()
+            .map(|revision| revision_color(revision, env));
+        paint.deletion_color = deletion
+            .as_ref()
+            .map(|revision| revision_color(revision, env));
+        paint.insertion_move = insertion.as_ref().is_some_and(|revision| revision.is_move);
+        paint.deletion_move = deletion.as_ref().is_some_and(|revision| revision.is_move);
     }
     // The layout contract has one metadata triple even when both flags are present. Preserve the
     // insertion triple in the nested ins+del case; use deletion metadata when it is the only site.
@@ -5872,14 +5858,17 @@ fn lower_paragraph_attrs(
             attribute(pilcrow_attributes, DEL)
                 .and_then(|value| paragraph_revision_value(value, env))
         });
-    for revision in result.p_pr_ins.iter_mut().chain(result.p_pr_del.iter_mut()) {
-        revision["changeBarOnly"] = Value::Bool(true);
+    let appearance = &env.tracked_change_appearance;
+    if appearance.is_word() {
+        for revision in result.p_pr_ins.iter_mut().chain(result.p_pr_del.iter_mut()) {
+            revision["changeBarOnly"] = Value::Bool(true);
+        }
     }
     let property_changes = match values.get("pPrChange") {
         Some(Any::Array(changes)) => &changes[..],
         _ => &[],
     };
-    result.p_pr_change = (!property_changes.is_empty()).then_some(true);
+    result.p_pr_change = (appearance.is_word() && !property_changes.is_empty()).then_some(true);
     if result.num_pr.is_some() {
         let numbering_added = property_changes.iter().find(|change| {
             let Some(change) = any_map(change) else {
@@ -5890,53 +5879,47 @@ fn lower_paragraph_attrs(
             };
             previous.get("numPr").is_none_or(is_nullish)
         });
-        let author_color = |author: Option<&str>| {
-            docx_layout::revision_colors::author_color(&env.revision_authors, author).to_owned()
-        };
-        let mark_author = |mark: &Option<Value>| {
-            mark.as_ref()
-                .map(|mark| author_color(mark.get("author").and_then(Value::as_str)))
-        };
-        (
-            result.list_marker_revision,
-            result.list_marker_revision_color,
-        ) = if result.p_pr_del.is_some() {
-            (Some("del".to_owned()), mark_author(&result.p_pr_del))
+        let revision = if result.p_pr_del.is_some() {
+            Some("del")
         } else if result.p_pr_ins.is_some() {
-            (Some("ins".to_owned()), mark_author(&result.p_pr_ins))
-        } else if let Some(change) = numbering_added {
-            let author = any_map(change).and_then(|change| {
-                map_string(change, "author").or_else(|| {
-                    change
-                        .get("info")
-                        .and_then(any_map)
-                        .and_then(|info| map_string(info, "author"))
-                })
-            });
-            (
-                Some("ins".to_owned()),
-                Some(author_color(author.as_deref())),
-            )
+            Some("ins")
         } else {
-            (None, None)
+            numbering_added.map(|_| "ins")
         };
-        let inserted = result.p_pr_ins.is_some() || numbering_added.is_some();
+        result.list_marker_revision = revision.map(str::to_owned);
+        if appearance.is_word() && revision.is_some() {
+            let author = if let Some(mark) = result.p_pr_del.as_ref().or(result.p_pr_ins.as_ref()) {
+                mark.get("author").and_then(Value::as_str).map(str::to_owned)
+            } else {
+                numbering_added.and_then(any_map).and_then(|change| {
+                    map_string(change, "author").or_else(|| {
+                        change
+                            .get("info")
+                            .and_then(any_map)
+                            .and_then(|info| map_string(info, "author"))
+                    })
+                })
+            };
+            result.list_marker_revision_color =
+                Some(appearance.author_color(author.as_deref()).to_owned());
+        }
+    }
+    result.list_marker = if appearance.is_word() && result.num_pr.is_some() {
+        let inserted = result.list_marker_revision.as_deref() == Some("ins");
         let (marker, previous) = crate::list_marker::tracked_list_marker(
             values,
             list_state,
             inserted,
             result.p_pr_del.is_some(),
         );
-        result.list_marker = marker;
+        result.list_marker_previous_len = previous;
         if previous.is_some() {
-            result.list_marker_previous_len = previous;
-            result.list_marker_revision_color = Some(
-                docx_layout::revision_colors::renumbering_color(&env.revision_authors).to_owned(),
-            );
+            result.list_marker_revision_color = Some(appearance.renumbering_color().to_owned());
         }
+        marker
     } else {
-        result.list_marker = compute_list_marker(values, list_state);
-    }
+        compute_list_marker(values, list_state)
+    };
     result.list_is_bullet = values.get("listIsBullet").and_then(any_bool);
     result.list_marker_hidden = true_property(values, "listMarkerHidden");
     result.list_marker_font_family = value_string(values.get("listMarkerFontFamily"));
@@ -9239,10 +9222,9 @@ mod tests {
                     "numPr": { "numId": 7.0, "ilvl": 1.0 },
                     "listMarker": "1.",
                     "listMarkerRevision": "ins",
-                    "listMarkerRevisionColor": "#D13438",
                     "defaultTabStopTwips": 720.0,
                     "defaultFontSize": 10.0,
-                    "pPrIns": { "revisionId": 2.0, "author": "Bob", "date": DATE, "changeBarOnly": true }
+                    "pPrIns": { "revisionId": 2.0, "author": "Bob", "date": DATE }
                 },
                 "pmStart": 0.0, "pmEnd": 12.0
             },
@@ -9261,7 +9243,6 @@ mod tests {
                         "fontSlots": { "ascii": "Courier New", "hAnsi": "Courier New" },
                         "fontSize": 10.0, "isInsertion": true, "changeAuthor": "Alice",
                         "changeDate": DATE, "changeRevisionId": 3.0,
-                        "revisionPaint": { "insertionColor": "#498205" },
                         "logicalOrder": 1, "pmStart": 14.0, "pmEnd": 17.0
                     },
                     {

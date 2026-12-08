@@ -1,7 +1,7 @@
 ---
-"@betteroffice/docx": minor
-"@betteroffice/docx-native": patch
-"@betteroffice/rust-crates": minor
+"@betteroffice/docx-react": minor
+"@betteroffice/docx": patch
+"@betteroffice/rust-crates": patch
 ---
 
-Tracked changes now paint as Word does, with per-author colors from the new `revisionAuthors` list, move marks, change bars and renumbered list markers. Fields and nested revisions inside tracked changes keep their text when shown and saved.
+Set `trackedChangeAppearance` to `'word'` for Word’s All Markup view with author colors, underlined insertions, struck deletions, and margin change bars. The default appearance is unchanged.

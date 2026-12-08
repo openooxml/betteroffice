@@ -6,8 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use betteroffice_docx::fonts::{FontLoading, FontManager, FontSource, LastResortOffice};
 use betteroffice_docx::{Document, LayoutInput, LayoutResult, Primitive};
-use docx_layout::display_list::{DecoKind, StructuralRevisionScope};
-use docx_layout::revision_colors::{CHANGE_BAR_COLOR, CHANGE_BAR_WIDTH_PX};
+use docx_layout::display_list::StructuralRevisionScope;
 use docx_layout::types::{Fragment, Layout};
 use ooxml_text::auto_space::AUTO_SPACE_EM;
 use ooxml_text::family_metrics::family_metrics;
@@ -445,12 +444,6 @@ fn outside_the_mark(result: &LayoutResult) -> Vec<&Primitive> {
             let attrs = match primitive {
                 Primitive::Text(text) => &text.attrs,
                 Primitive::GlyphRun(run) => &run.attrs,
-                Primitive::Rect(rect)
-                    if rect.fill == CHANGE_BAR_COLOR
-                        && rect.w.as_f64() == Some(CHANGE_BAR_WIDTH_PX) =>
-                {
-                    return false;
-                }
                 Primitive::Rect(rect) => &rect.attrs,
                 Primitive::Decoration(decoration) => &decoration.attrs,
                 _ => return true,
@@ -476,11 +469,9 @@ fn a_tracked_paragraph_mark_leaves_inserted_east_asian_text_alone() {
     let marked = lay_out(true);
     let underlined = outside_the_mark(&plain)
         .into_iter()
-        .any(|primitive| {
-            matches!(primitive, Primitive::Decoration(rule) if rule.deco == DecoKind::Underline && !rule.dashed)
-        });
+        .any(|primitive| matches!(primitive, Primitive::Decoration(rule) if rule.dashed));
 
-    assert!(underlined, "the inserted text drew no solid underline");
+    assert!(underlined, "the inserted text drew no dashed underline");
     assert_eq!(outside_the_mark(&marked), outside_the_mark(&plain));
 }
 
@@ -527,4 +518,41 @@ fn a_tracked_paragraph_mark_keeps_its_kind_once_its_page_is_rasterized() {
         assert_eq!(mark_kinds(&first), [expected], "{expected} first");
         assert_eq!(mark_kinds(&second), [expected], "{expected} again");
     }
+}
+
+#[test]
+fn a_tracked_paragraph_mark_leaves_inserted_east_asian_word_paint_alone() {
+    use docx_layout::display_list::DecoKind;
+
+    let package = common::sample_docx();
+    let lay_out = |marked| {
+        let mut input = serde_json::to_value(inserted_east_asian_input(marked)).unwrap();
+        input["options"]["trackedChangeAppearance"] = json!("word");
+        for run in input["measured"][0]["block"]["runs"].as_array_mut().unwrap() {
+            run["revisionPaint"] = json!({ "insertionColor": "#D13438" });
+        }
+        if marked {
+            input["measured"][0]["block"]["attrs"]["pPrIns"]["changeBarOnly"] = json!(true);
+        }
+        Document::open(&package)
+            .unwrap()
+            .layout(serde_json::from_value(input).unwrap())
+            .unwrap()
+    };
+    fn text_and_rules(result: &LayoutResult) -> Vec<&Primitive> {
+        outside_the_mark(result)
+            .into_iter()
+            .filter(|primitive| {
+                !matches!(primitive, Primitive::Rect(bar) if bar.fill == "#000000"
+                    && bar.w.as_f64() == Some(0.96))
+            })
+            .collect()
+    }
+    let plain = lay_out(false);
+    let marked = lay_out(true);
+    assert!(text_and_rules(&plain).iter().any(|primitive| {
+        matches!(primitive, Primitive::Decoration(rule) if rule.deco == DecoKind::Underline
+            && rule.color == "#D13438" && !rule.dashed)
+    }));
+    assert_eq!(text_and_rules(&marked), text_and_rules(&plain));
 }

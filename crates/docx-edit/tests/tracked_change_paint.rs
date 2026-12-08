@@ -42,7 +42,7 @@ fn document(body: &str) -> Vec<u8> {
     .unwrap()
 }
 
-fn primitives(bytes: &[u8]) -> Vec<Value> {
+fn primitives(bytes: &[u8], appearance: Option<&str>) -> Vec<Value> {
     let font = docx_layout::register_measure_font(FONT).unwrap();
     let package = docx_parse::parse_docx_s9_wire(bytes, Default::default())
         .unwrap()
@@ -50,10 +50,13 @@ fn primitives(bytes: &[u8]) -> Vec<Value> {
         .package;
     let engine = EngineSession::new(75302);
     seed_from_docx(engine.doc(), bytes).unwrap();
+    let render_env = appearance.map_or_else(|| json!({}), |appearance| {
+        json!({ "trackedChangeAppearance": appearance })
+    });
     let output = engine
         .layout_document_with_regions_json(
             &json!({
-                "bodyStory": "body", "renderEnv": {},
+                "bodyStory": "body", "renderEnv": render_env,
                 "regions": {"sections": [{"properties": package.document.final_section_properties}]},
                 "measurement": {"fontChains": {"calibri|0|0": [font]}, "defaults": {"fontFamily": "Calibri", "fontSize": 11}}
             })
@@ -136,32 +139,24 @@ fn authors_take_word_colors_in_document_order() {
         ),
         format!("<w:p>{}</w:p>", revision("ins", 2, "Ann", &text("ann"))),
         format!("<w:p>{}</w:p>", revision("del", 3, "Bob", &deleted("bob"))),
-        format!(
-            "<w:p>{}{}</w:p>",
-            revision(
-                "ins",
-                4,
-                "Ann",
-                &revision("del", 5, "Bob", &deleted("both"))
-            ),
-            revision("moveTo", 6, "Ann", &text("moved"))
-        ),
+        format!("<w:p>{}</w:p>", revision("moveTo", 6, "Ann", &text("moved"))),
+        format!("<w:p>{}</w:p>", revision("moveFrom", 7, "Ann", &deleted("old"))),
     ]
     .concat();
-    let primitives = primitives(&document(&body));
+    let primitives = primitives(&document(&body), Some("word"));
     assert_eq!(text_color(&primitives, 1, "ann"), "#0078D4");
     assert_eq!(rules(&primitives, 1), [rule("underline", "#0078D4", None)]);
     assert_eq!(text_color(&primitives, 2, "bob"), "#5C2E91");
     assert_eq!(rules(&primitives, 2), [rule("strike", "#5C2E91", None)]);
-    assert_eq!(text_color(&primitives, 3, "both"), "#5C2E91");
     assert_eq!(text_color(&primitives, 3, "moved"), "#2C6234");
     assert_eq!(
         rules(&primitives, 3),
-        [
-            rule("underline", "#0078D4", None),
-            rule("strike", "#5C2E91", None),
-            rule("underline", "#2C6234", Some("double")),
-        ]
+        [rule("underline", "#2C6234", Some("double"))]
+    );
+    assert_eq!(text_color(&primitives, 4, "old"), "#2C6234");
+    assert_eq!(
+        rules(&primitives, 4),
+        [rule("strike", "#2C6234", Some("double"))]
     );
     let bars: Vec<&Value> = primitives
         .iter()
@@ -181,7 +176,7 @@ fn renumbered_list_items_show_original_and_final_numbers() {
         list_item(&text("three"), ""),
     ]
     .concat();
-    let primitives = primitives(&document(&body));
+    let primitives = primitives(&document(&body), Some("word"));
     let marker = |index: usize| {
         in_paragraph(&primitives, index)
             .into_iter()
@@ -226,7 +221,7 @@ fn renumbered_right_to_left_list_items_show_original_and_final_numbers() {
         right_to_left(&text("three"), ""),
     ]
     .concat();
-    let primitives = primitives(&document(&body));
+    let primitives = primitives(&document(&body), Some("word"));
     let left_to_right = |kind: &str, field: &str| {
         let mut parts: Vec<(f64, String, String)> = in_paragraph(&primitives, 2)
             .into_iter()
@@ -250,5 +245,52 @@ fn renumbered_right_to_left_list_items_show_original_and_final_numbers() {
     assert_eq!(
         left_to_right("decoration", "deco"),
         [pair("underline"), pair("strike")]
+    );
+}
+
+#[test]
+fn word_paint_is_opt_in_for_insertions_deletions_and_format_changes() {
+    docx_layout::clear_measure_fonts();
+    let body = format!(
+        r#"<w:p>{}{}<w:r><w:rPr><w:b/>{}</w:rPr><w:t>bold</w:t></w:r></w:p>"#,
+        revision("ins", 1, "Ann", &text("added")),
+        revision("del", 2, "Bob", &deleted("removed")),
+        revision("rPrChange", 3, "Ann", "<w:rPr/>"),
+    );
+    let bytes = document(&body);
+    let default = primitives(&bytes, Some("default"));
+    assert_eq!(default, primitives(&bytes, None));
+
+    let has_bar = |primitives: &[Value]| {
+        primitives.iter().any(|primitive| {
+            primitive["kind"] == "rect"
+                && primitive["fill"] == "#000000"
+                && primitive["w"] == 0.96
+        })
+    };
+    let has_format_cue = |primitives: &[Value]| {
+        primitives.iter().any(|primitive| {
+            primitive["kind"] == "decoration"
+                && primitive["dotted"] == true
+                && primitive["revision"]["kind"] == "format"
+        })
+    };
+    let has_wash = |primitives: &[Value]| {
+        primitives.iter().any(|primitive| {
+            primitive["deco"] == "highlight"
+                && primitive["color"] == "rgba(52, 168, 83, 0.08)"
+        })
+    };
+
+    assert!(has_wash(&default));
+    assert!(has_format_cue(&default));
+    assert!(!has_bar(&default));
+    let word = primitives(&bytes, Some("word"));
+    assert!(!has_wash(&word));
+    assert!(!has_format_cue(&word));
+    assert!(has_bar(&word));
+    assert_eq!(
+        rules(&word, 0),
+        [rule("underline", "#D13438", None), rule("strike", "#0078D4", None)]
     );
 }

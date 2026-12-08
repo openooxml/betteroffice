@@ -266,8 +266,9 @@ pub struct RunFormatting {
     pub change_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change_revision_id: Option<f64>,
+    #[doc(hidden)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision_paint: Option<RevisionPaint>,
+    pub revision_paint: Option<Box<RevisionPaint>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_change: Option<crate::display_list::Revision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -429,8 +430,9 @@ pub struct ImageRun {
     pub change_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change_revision_id: Option<f64>,
+    #[doc(hidden)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision_paint: Option<RevisionPaint>,
+    pub revision_paint: Option<Box<RevisionPaint>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_start: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -708,9 +710,10 @@ pub struct ParagraphAttrs {
     pub list_marker_suffix: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_marker_revision: Option<String>,
+    #[doc(hidden)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_marker_revision_color: Option<String>,
-    /// Chars of `list_marker` that are the original number Word strikes ahead of a changed one.
+    #[doc(hidden)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_marker_previous_len: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -745,23 +748,28 @@ pub struct ParagraphAttrs {
     pub p_pr_ins: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub p_pr_del: Option<Value>,
-    /// The paragraph carries a pending `w:pPrChange`.
+    #[doc(hidden)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub p_pr_change: Option<bool>,
 }
 
-/// Word's colors for a run's pending insertion and deletion, and whether each is a move.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct RevisionPaint {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub insertion_color: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deletion_color: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub insertion_move: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub deletion_move: bool,
+pub(crate) use revision_paint::RevisionPaint;
+
+mod revision_paint {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+    #[serde(rename_all = "camelCase")]
+    pub struct RevisionPaint {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub insertion_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub deletion_color: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub insertion_move: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub deletion_move: bool,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -2209,6 +2217,9 @@ pub struct MeasuredBlock {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LayoutOptions {
+    #[doc(hidden)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tracked_change_appearance: Option<String>,
     #[serde(default)]
     pub contract_version: Option<u32>,
     pub page_size: Option<Size>,

@@ -2906,19 +2906,18 @@ fn marks_to_attrs(marks: &[Mark]) -> JsonObject {
                     .map(|(_, value)| value.clone())
                     .unwrap_or(Value::Null)
             };
-            let revision = drop_nulls(json!({
-                "id": get("revisionId"),
-                "author": get("author"),
-                "date": get("date"),
-                "isMovePair": get("isMovePair").as_bool().filter(|value| *value),
-            }));
             attrs.insert(
                 if mark.name == "insertion" {
                     "ins".to_owned()
                 } else {
                     "del".to_owned()
                 },
-                revision,
+                drop_nulls(json!({
+                    "id": get("revisionId"),
+                    "author": get("author"),
+                    "date": get("date"),
+                    "isMovePair": get("isMovePair").as_bool().filter(|value| *value),
+                })),
             );
         } else {
             attrs.insert(mark.name.clone(), drop_nulls(mark_attrs(mark)));
@@ -4294,12 +4293,7 @@ fn tracked_to_units_in_control(
             );
             units.extend(linked);
         } else if in_control
-            || matches!(
-                string(field(Some(child), "type")),
-                Some(
-                    "inlineSdt" | "complexField" | "insertion" | "deletion" | "moveFrom" | "moveTo"
-                )
-            )
+            || string(field(Some(child), "type")) == Some("inlineSdt")
             || has_tracked_control(child, false, true)
         {
             let inherited = marks_to_attrs(std::slice::from_ref(&marker));

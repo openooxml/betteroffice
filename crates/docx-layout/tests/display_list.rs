@@ -22,8 +22,8 @@
 //! decorations, watermarks, floats, charts, shapes and text boxes.
 
 use docx_layout::display_list::{
-    DecoKind, DecorationPrimitive, DisplayBorderStyle, DisplayList, DocAttrs, MAX_ALT_TEXT_CHARS,
-    Primitive, ShapePathCommand, StructuralRevisionKind, StructuralRevisionScope, TableCellRef,
+    DecoKind, DecorationPrimitive, DisplayList, DocAttrs, MAX_ALT_TEXT_CHARS, Primitive,
+    RevisionKind, ShapePathCommand, StructuralRevisionKind, StructuralRevisionScope, TableCellRef,
     build_display_list_json,
 };
 use docx_layout::hit::{
@@ -1795,96 +1795,91 @@ fn a_header_picture_watermark_paints_only_through_the_document_watermark() {
 }
 
 #[test]
-fn tracked_change_runs_paint_word_marks() {
+fn tracked_change_runs_emit_revision_washes_and_rules() {
     let input = serde_json::json!({
         "measured": [{
-            "block": { "kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": 23, "runs": [
+            "block": { "kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": 18, "runs": [
                 { "kind": "text", "text": "inserted", "pmStart": 1, "pmEnd": 9,
-                  "underline": { "style": "dotted", "color": "#00FF00" },
-                  "isInsertion": true, "changeAuthor": "A", "changeDate": "2026", "changeRevisionId": 5,
-                  "revisionPaint": { "insertionColor": "#0078D4" } },
+                  "isInsertion": true, "changeAuthor": "A", "changeDate": "2026", "changeRevisionId": 5 },
                 { "kind": "text", "text": "deleted", "pmStart": 9, "pmEnd": 16,
-                  "isDeletion": true, "changeAuthor": "B", "changeDate": "2026", "changeRevisionId": 6,
-                  "revisionPaint": { "deletionColor": "#5C2E91" } },
-                { "kind": "text", "text": "moved", "pmStart": 16, "pmEnd": 21,
-                  "isInsertion": true, "changeAuthor": "B", "changeDate": "2026", "changeRevisionId": 7,
-                  "revisionPaint": { "insertionColor": "#2C6234", "insertionMove": true } }
+                  "isDeletion": true, "changeAuthor": "A", "changeDate": "2026", "changeRevisionId": 6 }
             ] },
             "measure": { "kind": "paragraph", "totalHeight": 24.0, "lines": [
-                { "headRun": 0, "headChar": 0, "tailRun": 2, "tailChar": 5,
-                  "width": 160.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }
+                { "headRun": 0, "headChar": 0, "tailRun": 1, "tailChar": 7,
+                  "width": 120.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }
             ] }
         }],
         "options": {},
         "layout": { "pages": [
-            { "size": { "w": 400.0, "h": 200.0 }, "margins": { "left": 96.0 }, "fragments": [
-                { "kind": "paragraph", "blockId": 1, "x": 96.0, "y": 50.0, "width": 200.0,
-                  "height": 24.0, "fromLine": 0, "toLine": 1, "pmStart": 1, "pmEnd": 23 }
+            { "size": { "w": 400.0, "h": 200.0 }, "margins": {}, "fragments": [
+                { "kind": "paragraph", "blockId": 1, "x": 50.0, "y": 50.0, "width": 200.0,
+                  "height": 24.0, "fromLine": 0, "toLine": 1, "pmStart": 1, "pmEnd": 18 }
             ] }
         ] }
     });
 
+    // determinism: the same input builds byte-identically
     let a = build_display_list_json(&input.to_string()).expect("builds");
     let b = build_display_list_json(&input.to_string()).expect("builds");
     assert_eq!(a, b, "tracked-change build is not deterministic");
 
     let dl: DisplayList = serde_json::from_str(&a).unwrap();
-    let primitives = &dl.pages[0].primitives;
-    let decos: Vec<&DecorationPrimitive> = primitives
+    let decos: Vec<&DecorationPrimitive> = dl.pages[0]
+        .primitives
         .iter()
         .filter_map(|p| match p {
             Primitive::Decoration(d) => Some(d),
             _ => None,
         })
         .collect();
-    assert!(
-        decos.iter().all(|d| d.deco != DecoKind::Highlight),
-        "Word paints no revision wash"
-    );
-    let text_color = |text: &str| {
-        primitives.iter().find_map(|p| match p {
-            Primitive::Text(t) if t.text == text => Some(t.color.clone()),
-            _ => None,
-        })
-    };
-    assert_eq!(text_color("inserted").as_deref(), Some("#0078D4"));
-    assert_eq!(text_color("deleted").as_deref(), Some("#5C2E91"));
-    assert_eq!(text_color("moved").as_deref(), Some("#2C6234"));
 
-    let rules: Vec<(DecoKind, &str, bool, bool, Option<DisplayBorderStyle>)> = decos
+    // insertion: green wash (behind glyphs) + green dashed underline
+    let ins_wash = decos
         .iter()
-        .map(|d| (d.deco, d.color.as_str(), d.dashed, d.dotted, d.attrs.style))
-        .collect();
+        .find(|d| d.deco == DecoKind::Highlight && d.color == "rgba(52, 168, 83, 0.08)")
+        .expect("insertion green wash decoration missing");
+    assert!(!ins_wash.dashed, "a wash is never dashed");
     assert_eq!(
-        rules,
-        vec![
-            (DecoKind::Underline, "#0078D4", false, false, None),
-            (DecoKind::Strike, "#5C2E91", false, false, None),
-            (
-                DecoKind::Underline,
-                "#2C6234",
-                false,
-                false,
-                Some(DisplayBorderStyle::Double)
-            ),
-        ],
-        "an insertion replaces the run's underline with one solid rule; a move doubles it"
+        ins_wash.attrs.revision.as_ref().map(|r| r.kind),
+        Some(RevisionKind::Ins),
+        "the wash must carry the run's insertion revision for hit-testing"
     );
 
-    let bars: Vec<(f64, f64, f64, f64, &str)> = primitives
+    let ins_rule = decos
         .iter()
-        .filter_map(|p| match p {
-            Primitive::Rect(r) => Some((
-                r.x.as_f64().unwrap(),
-                r.y.as_f64().unwrap(),
-                r.w.as_f64().unwrap(),
-                r.h.as_f64().unwrap(),
-                r.fill.as_str(),
-            )),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(bars, vec![(48.0, 50.0, 0.96, 24.0, "#000000")]);
+        .find(|d| d.deco == DecoKind::Underline && d.color == "#2e7d32")
+        .expect("insertion green underline decoration missing");
+    assert!(ins_rule.dashed, "insertion underline must be dashed");
+
+    // deletion: red wash (the red text + strike carry the deletion otherwise)
+    assert!(
+        decos
+            .iter()
+            .any(|d| d.deco == DecoKind::Highlight && d.color == "rgba(211, 47, 47, 0.08)"),
+        "deletion red wash decoration missing"
+    );
+    assert!(
+        decos
+            .iter()
+            .any(|d| d.deco == DecoKind::Strike && d.color == "#c62828"),
+        "deletion strike decoration missing"
+    );
+
+    // the washes sit behind their text run: each wash precedes the text
+    // primitive carrying the same revision id
+    let order: Vec<&Primitive> = dl.pages[0].primitives.iter().collect();
+    let wash_idx = order
+        .iter()
+        .position(|p| matches!(p, Primitive::Decoration(d) if d.color == "rgba(52, 168, 83, 0.08)"))
+        .unwrap();
+    let text_idx = order
+        .iter()
+        .position(|p| matches!(p, Primitive::Text(t) if t.text == "inserted"))
+        .unwrap();
+    assert!(
+        wash_idx < text_idx,
+        "insertion wash must paint behind the glyphs"
+    );
 }
 
 #[derive(Debug, PartialEq)]
@@ -1956,13 +1951,16 @@ fn structural_pin(p: &Primitive) -> Option<StructuralPin> {
     }
 }
 
-/// Paragraph-mark, row, cell and whole-table revisions each paint Word's black margin bar,
-/// carrying the structural revision the mirror and review workflows read.
+/// Structural tracked changes are display-list primitives, not CSS-only DOM
+/// side effects: paragraph-mark changes emit a margin bar plus pilcrow, row and
+/// whole-table changes emit the painter's left-margin bar, and cell changes
+/// emit the top inset marker. This pins the primitives that canvas and mirror
+/// consume for review/sidebar workflows.
 #[test]
 fn structural_revisions_emit_pinned_primitives() {
     let para = serde_json::json!({
         "block": { "kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": 2,
-            "attrs": { "pPrIns": { "revisionId": 10, "author": "Ada", "date": "2026-01-01T00:00:00Z", "changeBarOnly": true } },
+            "attrs": { "pPrIns": { "revisionId": 10, "author": "Ada", "date": "2026-01-01T00:00:00Z" } },
             "runs": [{ "kind": "text", "text": "A", "pmStart": 1, "pmEnd": 2 }] },
         "measure": { "kind": "paragraph", "totalHeight": 24.0,
             "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
@@ -2010,7 +2008,7 @@ fn structural_revisions_emit_pinned_primitives() {
     let input = serde_json::json!({
         "measured": [para, structural_table, whole_table],
         "options": {},
-        "layout": { "pages": [{ "size": { "w": 400.0, "h": 300.0 }, "margins": { "left": 96.0 }, "fragments": [
+        "layout": { "pages": [{ "size": { "w": 400.0, "h": 300.0 }, "margins": {}, "fragments": [
             { "kind": "paragraph", "blockId": 1, "x": 50.0, "y": 50.0, "width": 100.0,
               "height": 24.0, "fromLine": 0, "toLine": 1, "pmStart": 1, "pmEnd": 2 },
             { "kind": "table", "blockId": 2, "x": 50.0, "y": 90.0, "width": 80.0,
@@ -2044,11 +2042,25 @@ fn structural_revisions_emit_pinned_primitives() {
                 row_index: None,
                 col_index: None,
                 text: None,
-                fill: Some("#000000".to_string()),
-                x: 48.0,
+                fill: Some("#2e7d32".to_string()),
+                x: 40.0,
                 y: 50.0,
-                w: 0.96,
+                w: 2.0,
                 h: 24.0,
+            },
+            StructuralPin {
+                visual: "text",
+                scope: "pmark",
+                kind: "ins",
+                revision_id: "10".to_string(),
+                row_index: None,
+                col_index: None,
+                text: Some("¶".to_string()),
+                fill: Some("#2e7d32".to_string()),
+                x: 62.0,
+                y: 62.0,
+                w: 8.0,
+                h: 0.0,
             },
             StructuralPin {
                 visual: "rect",
@@ -2058,10 +2070,10 @@ fn structural_revisions_emit_pinned_primitives() {
                 row_index: Some(0),
                 col_index: None,
                 text: None,
-                fill: Some("#000000".to_string()),
-                x: 48.0,
+                fill: Some("#2e7d32".to_string()),
+                x: 40.0,
                 y: 90.0,
-                w: 0.96,
+                w: 2.0,
                 h: 24.0,
             },
             StructuralPin {
@@ -2072,11 +2084,11 @@ fn structural_revisions_emit_pinned_primitives() {
                 row_index: Some(1),
                 col_index: Some(0),
                 text: None,
-                fill: Some("#000000".to_string()),
-                x: 48.0,
+                fill: Some("#c62828".to_string()),
+                x: 50.0,
                 y: 114.0,
-                w: 0.96,
-                h: 24.0,
+                w: 80.0,
+                h: 3.0,
             },
             StructuralPin {
                 visual: "rect",
@@ -2086,10 +2098,10 @@ fn structural_revisions_emit_pinned_primitives() {
                 row_index: None,
                 col_index: None,
                 text: None,
-                fill: Some("#000000".to_string()),
-                x: 48.0,
+                fill: Some("#c62828".to_string()),
+                x: 40.0,
                 y: 150.0,
-                w: 0.96,
+                w: 2.0,
                 h: 48.0,
             },
         ]
@@ -4357,5 +4369,238 @@ fn section_page_borders_paint_on_their_pages() {
         build_dl(&input.to_string()).pages[0]
             .page_borders
             .is_empty()
+    );
+}
+
+#[test]
+fn tracked_change_runs_paint_word_marks() {
+    use docx_layout::display_list::DisplayBorderStyle;
+
+    let input = serde_json::json!({
+        "measured": [{
+            "block": { "kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": 23, "runs": [
+                { "kind": "text", "text": "inserted", "pmStart": 1, "pmEnd": 9,
+                  "underline": { "style": "dotted", "color": "#00FF00" },
+                  "isInsertion": true, "changeAuthor": "A", "changeDate": "2026", "changeRevisionId": 5,
+                  "revisionPaint": { "insertionColor": "#0078D4" } },
+                { "kind": "text", "text": "deleted", "pmStart": 9, "pmEnd": 16,
+                  "isDeletion": true, "changeAuthor": "B", "changeDate": "2026", "changeRevisionId": 6,
+                  "revisionPaint": { "deletionColor": "#5C2E91" } },
+                { "kind": "text", "text": "moved", "pmStart": 16, "pmEnd": 21,
+                  "isInsertion": true, "changeAuthor": "B", "changeDate": "2026", "changeRevisionId": 7,
+                  "revisionPaint": { "insertionColor": "#2C6234", "insertionMove": true } }
+            ] },
+            "measure": { "kind": "paragraph", "totalHeight": 24.0, "lines": [
+                { "headRun": 0, "headChar": 0, "tailRun": 2, "tailChar": 5,
+                  "width": 160.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }
+            ] }
+        }],
+        "options": { "trackedChangeAppearance": "word" },
+        "layout": { "pages": [
+            { "size": { "w": 400.0, "h": 200.0 }, "margins": { "left": 96.0 }, "fragments": [
+                { "kind": "paragraph", "blockId": 1, "x": 96.0, "y": 50.0, "width": 200.0,
+                  "height": 24.0, "fromLine": 0, "toLine": 1, "pmStart": 1, "pmEnd": 23 }
+            ] }
+        ] }
+    });
+
+    let a = build_display_list_json(&input.to_string()).expect("builds");
+    let b = build_display_list_json(&input.to_string()).expect("builds");
+    assert_eq!(a, b, "tracked-change build is not deterministic");
+
+    let dl: DisplayList = serde_json::from_str(&a).unwrap();
+    let primitives = &dl.pages[0].primitives;
+    let decos: Vec<&DecorationPrimitive> = primitives
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::Decoration(d) => Some(d),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        decos.iter().all(|d| d.deco != DecoKind::Highlight),
+        "Word paints no revision wash"
+    );
+    let text_color = |text: &str| {
+        primitives.iter().find_map(|p| match p {
+            Primitive::Text(t) if t.text == text => Some(t.color.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(text_color("inserted").as_deref(), Some("#0078D4"));
+    assert_eq!(text_color("deleted").as_deref(), Some("#5C2E91"));
+    assert_eq!(text_color("moved").as_deref(), Some("#2C6234"));
+
+    let rules: Vec<(DecoKind, &str, bool, bool, Option<DisplayBorderStyle>)> = decos
+        .iter()
+        .map(|d| (d.deco, d.color.as_str(), d.dashed, d.dotted, d.attrs.style))
+        .collect();
+    assert_eq!(
+        rules,
+        vec![
+            (DecoKind::Underline, "#0078D4", false, false, None),
+            (DecoKind::Strike, "#5C2E91", false, false, None),
+            (
+                DecoKind::Underline,
+                "#2C6234",
+                false,
+                false,
+                Some(DisplayBorderStyle::Double)
+            ),
+        ],
+        "an insertion replaces the run's underline with one solid rule; a move doubles it"
+    );
+
+    let bars: Vec<(f64, f64, f64, f64, &str)> = primitives
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::Rect(r) => Some((
+                r.x.as_f64().unwrap(),
+                r.y.as_f64().unwrap(),
+                r.w.as_f64().unwrap(),
+                r.h.as_f64().unwrap(),
+                r.fill.as_str(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bars, vec![(48.0, 50.0, 0.96, 24.0, "#000000")]);
+}
+
+#[test]
+fn word_structural_revisions_emit_pinned_margin_bars() {
+    let para = serde_json::json!({
+        "block": { "kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": 2,
+            "attrs": { "pPrIns": { "revisionId": 10, "author": "Ada", "date": "2026-01-01T00:00:00Z", "changeBarOnly": true } },
+            "runs": [{ "kind": "text", "text": "A", "pmStart": 1, "pmEnd": 2 }] },
+        "measure": { "kind": "paragraph", "totalHeight": 24.0,
+            "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                        "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }] }
+    });
+    let structural_table = serde_json::json!({
+        "block": { "kind": "table", "id": 2, "rows": [
+            { "trackedIns": { "revisionId": 20, "author": "Ada", "date": "2026-01-02T00:00:00Z" },
+              "cells": [{ "blocks": [{ "kind": "paragraph", "id": 20, "pmStart": 10, "pmEnd": 11,
+                  "runs": [{ "kind": "text", "text": "R", "pmStart": 10, "pmEnd": 11 }] }] }] },
+            { "cells": [{ "trackedMarker": { "kind": "del",
+                    "info": { "revisionId": 21, "author": "Ada", "date": "2026-01-03T00:00:00Z" } },
+                "blocks": [{ "kind": "paragraph", "id": 21, "pmStart": 12, "pmEnd": 13,
+                  "runs": [{ "kind": "text", "text": "C", "pmStart": 12, "pmEnd": 13 }] }] }] }
+        ] },
+        "measure": { "kind": "table", "columnWidths": [80.0], "totalHeight": 48.0,
+            "rows": [
+                { "height": 24.0, "cells": [{ "blocks": [{ "kind": "paragraph", "totalHeight": 24.0,
+                    "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                                "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }] }] }] },
+                { "height": 24.0, "cells": [{ "blocks": [{ "kind": "paragraph", "totalHeight": 24.0,
+                    "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                                "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }] }] }] }
+            ] }
+    });
+    let whole_table = serde_json::json!({
+        "block": { "kind": "table", "id": 3, "rows": [
+            { "trackedDel": { "revisionId": 30, "author": "Ada", "date": "2026-01-04T00:00:00Z" },
+              "cells": [{ "blocks": [{ "kind": "paragraph", "id": 30, "pmStart": 20, "pmEnd": 21,
+                  "runs": [{ "kind": "text", "text": "T", "pmStart": 20, "pmEnd": 21 }] }] }] },
+            { "trackedDel": { "revisionId": 31, "author": "Ada", "date": "2026-01-04T00:00:00Z" },
+              "cells": [{ "blocks": [{ "kind": "paragraph", "id": 31, "pmStart": 22, "pmEnd": 23,
+                  "runs": [{ "kind": "text", "text": "U", "pmStart": 22, "pmEnd": 23 }] }] }] }
+        ] },
+        "measure": { "kind": "table", "columnWidths": [80.0], "totalHeight": 48.0,
+            "rows": [
+                { "height": 24.0, "cells": [{ "blocks": [{ "kind": "paragraph", "totalHeight": 24.0,
+                    "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                                "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }] }] }] },
+                { "height": 24.0, "cells": [{ "blocks": [{ "kind": "paragraph", "totalHeight": 24.0,
+                    "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                                "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }] }] }] }
+            ] }
+    });
+    let input = serde_json::json!({
+        "measured": [para, structural_table, whole_table],
+        "options": { "trackedChangeAppearance": "word" },
+        "layout": { "pages": [{ "size": { "w": 400.0, "h": 300.0 }, "margins": { "left": 96.0 }, "fragments": [
+            { "kind": "paragraph", "blockId": 1, "x": 50.0, "y": 50.0, "width": 100.0,
+              "height": 24.0, "fromLine": 0, "toLine": 1, "pmStart": 1, "pmEnd": 2 },
+            { "kind": "table", "blockId": 2, "x": 50.0, "y": 90.0, "width": 80.0,
+              "height": 48.0, "rowStart": 0, "rowEnd": 2 },
+            { "kind": "table", "blockId": 3, "x": 50.0, "y": 150.0, "width": 80.0,
+              "height": 48.0, "rowStart": 0, "rowEnd": 2 }
+        ] }] }
+    });
+
+    let a = build_display_list_json(&input.to_string()).expect("builds");
+    let b = build_display_list_json(&input.to_string()).expect("builds");
+    assert_eq!(
+        a, b,
+        "structural revision display list is not deterministic"
+    );
+
+    let dl: DisplayList = serde_json::from_str(&a).unwrap();
+    let pins: Vec<StructuralPin> = dl.pages[0]
+        .primitives
+        .iter()
+        .filter_map(structural_pin)
+        .collect();
+    assert_eq!(
+        pins,
+        vec![
+            StructuralPin {
+                visual: "rect",
+                scope: "pmark",
+                kind: "ins",
+                revision_id: "10".to_string(),
+                row_index: None,
+                col_index: None,
+                text: None,
+                fill: Some("#000000".to_string()),
+                x: 48.0,
+                y: 50.0,
+                w: 0.96,
+                h: 24.0,
+            },
+            StructuralPin {
+                visual: "rect",
+                scope: "row",
+                kind: "ins",
+                revision_id: "20".to_string(),
+                row_index: Some(0),
+                col_index: None,
+                text: None,
+                fill: Some("#000000".to_string()),
+                x: 48.0,
+                y: 90.0,
+                w: 0.96,
+                h: 24.0,
+            },
+            StructuralPin {
+                visual: "rect",
+                scope: "cell",
+                kind: "del",
+                revision_id: "21".to_string(),
+                row_index: Some(1),
+                col_index: Some(0),
+                text: None,
+                fill: Some("#000000".to_string()),
+                x: 48.0,
+                y: 114.0,
+                w: 0.96,
+                h: 24.0,
+            },
+            StructuralPin {
+                visual: "rect",
+                scope: "table",
+                kind: "del",
+                revision_id: "30".to_string(),
+                row_index: None,
+                col_index: None,
+                text: None,
+                fill: Some("#000000".to_string()),
+                x: 48.0,
+                y: 150.0,
+                w: 0.96,
+                h: 48.0,
+            },
+        ]
     );
 }

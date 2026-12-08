@@ -4049,3 +4049,17 @@ test('a worker editor without plugins tracks no focus and commits nothing when i
   const input = attachDocumentInput(view.getByTestId('docx-worker-paged-editor'));
   expect(track.mock.calls.some(([roots]) => roots().includes(input))).toBe(true);
 });
+
+test('worker initializes with Word tracked changes and resets the appearance in place', async () => {
+  const view = render(<DocxEditor {...peerlessProps} trackedChangeAppearance="word" />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const opened = requests.find((request) => request.type === 'commandInit');
+  if (opened?.type !== 'commandInit') throw new Error('Worker did not initialize');
+  expect(JSON.parse(opened.request.layoutInput).renderEnv.trackedChangeAppearance).toBe('word');
+
+  view.rerender(<DocxEditor {...peerlessProps} />);
+  await waitFor(() => expect(requests.find((request) =>
+    request.type === 'edit' && request.command.kind === 'setRenderEnvironment'
+  )).toMatchObject({ command: { payload: { trackedChangeAppearance: 'default' } } }));
+  expect(requests.filter((request) => request.type === 'openSource')).toHaveLength(1);
+});

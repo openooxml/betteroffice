@@ -531,7 +531,7 @@ pub(crate) struct SourceIndex {
     #[serde(skip)]
     render_theme: OnceLock<docx_parse::Theme>,
     #[serde(skip)]
-    revision_authors: OnceLock<Vec<String>>,
+    revision_authors: OnceLock<Arc<[String]>>,
     #[serde(skip)]
     run_size_sources: Mutex<BTreeMap<String, Option<Arc<ParagraphSizes>>>>,
     #[serde(skip)]
@@ -555,6 +555,33 @@ struct SeedStates {
 
 fn empty_package_bytes() -> PackageBytes {
     Vec::new().into()
+}
+
+fn collect_revision_authors(
+    element: &docx_parse::xml::XmlElement,
+    seen: &mut HashSet<String>,
+    authors: &mut Vec<String>,
+) {
+    let name = element.local_name();
+    if matches!(
+        name,
+        "ins" | "del" | "moveFrom" | "moveTo" | "rPrChange" | "pPrChange" | "sectPrChange"
+            | "tblPrChange" | "tblPrExChange" | "tblGridChange" | "trPrChange" | "tcPrChange"
+            | "cellIns" | "cellDel" | "cellMerge" | "numberingChange"
+    ) && element.matches_name("w", name)
+    {
+        let author = element
+            .attribute(Some("w"), "author")
+            .filter(|author| !author.trim().is_empty())
+            .unwrap_or("Unknown");
+        if !seen.contains(author) {
+            seen.insert(author.to_owned());
+            authors.push(author.to_owned());
+        }
+    }
+    for child in element.child_elements() {
+        collect_revision_authors(child, seen, authors);
+    }
 }
 
 impl SourceIndex {
@@ -640,22 +667,41 @@ impl SourceIndex {
     }
 
     /// The package's revision authors in first-appearance order, body first.
-    pub(crate) fn revision_authors(&self) -> &[String] {
-        self.revision_authors.get_or_init(|| {
+    pub(crate) fn revision_authors(&self) -> Arc<[String]> {
+        Arc::clone(self.revision_authors.get_or_init(|| {
             let Ok(package) = ooxml_opc::RetainedPackage::from_bytes(self.bytes()) else {
-                return Vec::new();
+                return Arc::default();
             };
-            let mut parts: Vec<&SourcePart> = self.parts.iter().collect();
-            parts.sort_by_key(|part| part.kind != SourceStoryKind::Body);
-            let xml: Vec<Vec<u8>> = parts
-                .into_iter()
-                .filter_map(|part| {
-                    let position = package.parts().position(|(path, _)| path == part.path())?;
-                    package.read(position).ok()
+            let stories: HashMap<_, _> =
+                self.parts.iter().map(|part| (part.path(), part.kind)).collect();
+            let mut parts: Vec<_> = package
+                .parts()
+                .enumerate()
+                .filter_map(|(position, (path, _))| {
+                    stories.get(path).map(|kind| (position, path, *kind))
                 })
                 .collect();
-            docx_parse::revision_authors::revision_authors(xml.iter().map(Vec::as_slice))
-        })
+            parts.sort_by_key(|(_, _, kind)| *kind != SourceStoryKind::Body);
+            let limits = docx_parse::xml::ParseLimits::default();
+            let mut authors = Vec::new();
+            let mut seen = HashSet::new();
+            for (position, path, _) in parts {
+                let Ok(bytes) = package.read(position) else {
+                    continue;
+                };
+                let Ok(xml) = docx_parse::xml::parse_xml(
+                    &bytes,
+                    path,
+                    &mut docx_parse::xml::ParseBudget::new(&limits),
+                ) else {
+                    continue;
+                };
+                for root in &xml.roots {
+                    collect_revision_authors(root, &mut seen, &mut authors);
+                }
+            }
+            authors.into()
+        }))
     }
 
     pub(crate) fn bytes(&self) -> PackageBytes {
