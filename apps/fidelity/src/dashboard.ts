@@ -920,11 +920,15 @@ function movers(summary: Summary, entry: FormatSummary, wide: boolean): HTMLElem
         'a',
         {
           href: documentHref(row),
-          class: `-mx-2.5 grid items-center gap-3 px-2.5 py-2 text-[13px] hover:bg-surface ${comparison
-            ? 'grid-cols-[minmax(0,1fr)_58px_76px] md:grid-cols-[minmax(0,1fr)_84px_58px_76px]'
-            : 'grid-cols-[minmax(0,1fr)_58px]'}`,
+          class: `-mx-2.5 grid items-center gap-3 px-2.5 py-2 text-[13px] hover:bg-surface ${summary.largeSet
+            ? comparison
+              ? 'grid-cols-[minmax(max-content,1fr)_58px_76px] md:grid-cols-[minmax(max-content,1fr)_84px_58px_76px]'
+              : 'grid-cols-[minmax(max-content,1fr)_58px]'
+            : comparison
+              ? 'grid-cols-[minmax(0,1fr)_58px_76px] md:grid-cols-[minmax(0,1fr)_84px_58px_76px]'
+              : 'grid-cols-[minmax(0,1fr)_58px]'}`,
         },
-        h('span', { class: `truncate ${MONO} text-[12.5px]` }, row.id),
+        h('span', { class: `${summary.largeSet ? 'whitespace-nowrap' : 'truncate'} ${MONO} text-[12.5px]` }, row.id),
         bell,
         h('b', { class: `text-right ${MONO} text-[12.5px] font-medium` }, ssimText(row.ssim[OURS])),
         comparison && h('span', { class: `text-right ${MONO} text-[11.5px] ${tone}` }, delta === null ? 'no LO score' : signed(delta))
