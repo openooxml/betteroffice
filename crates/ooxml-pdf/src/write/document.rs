@@ -1,10 +1,12 @@
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 
 use flate2::{Compression, write::ZlibEncoder};
 use pdf_writer::{Date, Dict, Filter, Finish, Name, Pdf, Rect, Ref, TextStr};
 
+use crate::font::FontSet;
 use crate::hash::DocumentId;
-use crate::page::{Document, Metadata};
+use crate::page::{Document, FontId, Metadata};
 
 use super::content::{self, Resource, Stream};
 use super::{
@@ -43,6 +45,8 @@ pub(super) fn serialize(
     let tree = Ref::new(2);
     let mut next = 3i32;
     let mut kids = Vec::new();
+    let mut fonts = FontSet::new(&doc.fonts);
+    let mut font_resources = Vec::new();
     let mut digest = DocumentId::new();
     let mut warnings = Vec::new();
     if ignores_document_features(doc) {
@@ -53,7 +57,7 @@ pub(super) fn serialize(
 
     for (index, page) in doc.pages.iter().enumerate() {
         let before_page = budget.retained.get();
-        let content = content::render(page, &budget)?;
+        let content = content::render(page, &mut fonts, &budget)?;
         let uncompressed_size = budget.retained.get() - before_page;
         let id = Ref::new(next);
         let stream_id = Ref::new(next.checked_add(1).ok_or_else(too_many_objects)?);
@@ -80,7 +84,9 @@ pub(super) fn serialize(
             &content.stream,
             &content.resources,
             first_resource,
-        );
+            &mut font_resources,
+            &mut next,
+        )?;
         writer.finish();
         check_output(pdf.as_bytes().len())?;
 
@@ -121,7 +127,14 @@ pub(super) fn serialize(
                     let [left, bottom, right, top] = bbox.map(canonical_number);
                     form.pair(Name(b"BBox"), Rect::new(left, bottom, right, top));
                     transparency_group(&mut form, true);
-                    write_resources(&mut form, stream, &content.resources, first_resource);
+                    write_resources(
+                        &mut form,
+                        stream,
+                        &content.resources,
+                        first_resource,
+                        &mut font_resources,
+                        &mut next,
+                    )?;
                     drop(form);
                     check_output(pdf.as_bytes().len())?;
                 }
@@ -133,6 +146,22 @@ pub(super) fn serialize(
 
     pdf.pages(tree).count(kids.len() as i32).kids(kids);
     check_output(pdf.as_bytes().len())?;
+    let font_start = pdf.as_bytes().len();
+    let (font_refs, font_warnings) = fonts.write(&mut pdf, &mut next)?;
+    warnings.extend(font_warnings);
+    check_output(pdf.as_bytes().len())?;
+    if !font_refs.is_empty() {
+        digest.update(&pdf.as_bytes()[font_start..]);
+    }
+    for (id, used) in font_resources {
+        let mut dictionary = pdf.indirect(id).dict();
+        for font in used {
+            let name = format!("F{font}");
+            dictionary.pair(Name(name.as_bytes()), font_refs[&FontId(font)]);
+        }
+        dictionary.finish();
+        check_output(pdf.as_bytes().len())?;
+    }
     if let Some(metadata) = &doc.metadata {
         let info_id = next;
         next = next.checked_add(1).ok_or_else(too_many_objects)?;
@@ -187,8 +216,21 @@ fn transparency_group(dict: &mut Dict<'_>, isolated: bool) {
     group.pair(Name(b"CS"), Name(b"DeviceRGB"));
 }
 
-fn write_resources(dict: &mut Dict<'_>, stream: &Stream, resources: &[Resource], first: i32) {
+fn write_resources(
+    dict: &mut Dict<'_>,
+    stream: &Stream,
+    resources: &[Resource],
+    first: i32,
+    font_resources: &mut Vec<(Ref, BTreeSet<u32>)>,
+    next: &mut i32,
+) -> Result<(), PdfError> {
     let mut dictionary = dict.insert(Name(b"Resources")).dict();
+    if !stream.fonts.is_empty() {
+        let id = Ref::new(*next);
+        *next = next.checked_add(1).ok_or_else(too_many_objects)?;
+        dictionary.pair(Name(b"Font"), id);
+        font_resources.push((id, stream.fonts.clone()));
+    }
     for (key, forms) in [(Name(b"ExtGState"), false), (Name(b"XObject"), true)] {
         let mut entries = stream
             .resources
@@ -204,6 +246,7 @@ fn write_resources(dict: &mut Dict<'_>, stream: &Stream, resources: &[Resource],
             }
         }
     }
+    Ok(())
 }
 
 struct Compressed<'a> {

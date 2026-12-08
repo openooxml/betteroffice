@@ -1,4 +1,4 @@
-"""Render synthetic OOXML PDF fixtures at 72 dpi and check their color probes."""
+"""Check color probes at 72 dpi and extracted text in synthetic OOXML PDFs."""
 
 import argparse
 from contextlib import closing
@@ -10,14 +10,26 @@ from pypdfium2.raw import FPDFBitmap_BGR
 
 
 def check(pdf_path):
-    """Check the page count and top-left pixel coordinates for one fixture."""
-    expected_pages = json.loads(pdf_path.with_suffix(".json").read_text(encoding="utf-8"))["pages"]
+    """Check the page count, top-left pixel coordinates, and optional page text."""
+    fixture = json.loads(pdf_path.with_suffix(".json").read_text(encoding="utf-8"))
+    expected_pages = fixture["pages"]
+    expected_text = fixture.get("text")
+    if "text" in fixture and (
+        not isinstance(expected_text, list) or len(expected_text) != len(expected_pages)
+    ):
+        raise ValueError(f"expected text for each of {len(expected_pages)} pages")
     checked = 0
     with closing(pdfium.PdfDocument(str(pdf_path))) as document:
         if len(document) != len(expected_pages):
             raise ValueError(f"expected {len(expected_pages)} pages, got {len(document)}")
         for index, probes in enumerate(expected_pages):
             with closing(document[index]) as page:
+                if expected_text is not None:
+                    with closing(page.get_textpage()) as textpage:
+                        actual_text = " ".join(textpage.get_text_range().split())
+                    expected = expected_text[index]
+                    if not isinstance(expected, str) or actual_text != " ".join(expected.split()):
+                        raise ValueError(f"page {index + 1} text: expected {expected!r}, got {actual_text!r}")
                 bitmap = page.render(scale=1, force_bitmap_format=FPDFBitmap_BGR)
                 with closing(bitmap):
                     for x, y, expected in probes:

@@ -1,6 +1,6 @@
 use pdf_writer::Date;
 
-use crate::page::{Document, Op, Paint, Path, PathSeg, Point, Rect, Stroke, TextMode};
+use crate::page::{Document, GlyphRun, Op, Paint, Path, PathSeg, Point, Rect, Stroke, TextMode};
 
 use super::PdfError;
 
@@ -92,15 +92,7 @@ fn ops(
                         run.font.0
                     )));
                 }
-                finite([run.size])?;
-                point(run.origin)?;
-                for glyph in &run.glyphs {
-                    finite([glyph.x, glyph.y, glyph.advance])?;
-                }
-                validate_paint(&run.paint)?;
-                if let TextMode::Stroke(stroke) | TextMode::FillStroke(stroke) = &run.mode {
-                    validate_stroke(stroke)?;
-                }
+                validate_text(run)?;
             }
             Op::Group {
                 opacity,
@@ -146,6 +138,49 @@ fn point(point: Point) -> Result<(), PdfError> {
 
 fn validate_rect(rect: Rect) -> Result<(), PdfError> {
     finite([rect.x, rect.y, rect.width, rect.height])
+}
+
+fn validate_text(run: &GlyphRun) -> Result<(), PdfError> {
+    if !run.size.is_finite() || run.size <= 0.0 {
+        return Err(PdfError::InvalidDocument(
+            "text size must be finite and positive".into(),
+        ));
+    }
+    point(run.origin)?;
+    for glyph in &run.glyphs {
+        finite([glyph.x, glyph.y, glyph.advance])?;
+    }
+    let mut end = 0;
+    for cluster in &run.clusters {
+        if cluster.glyphs.start != end
+            || cluster.glyphs.end < end
+            || cluster.glyphs.end as usize > run.glyphs.len()
+        {
+            return Err(PdfError::InvalidDocument(
+                "text clusters must cover glyphs in order".into(),
+            ));
+        }
+        end = cluster.glyphs.end;
+        if run
+            .text
+            .get(cluster.text.start as usize..cluster.text.end as usize)
+            .is_none()
+        {
+            return Err(PdfError::InvalidDocument(
+                "text cluster must be on UTF-8 boundaries within the source text".into(),
+            ));
+        }
+    }
+    if end as usize != run.glyphs.len() {
+        return Err(PdfError::InvalidDocument(
+            "text clusters must cover glyphs in order".into(),
+        ));
+    }
+    validate_paint(&run.paint)?;
+    if let TextMode::Stroke(stroke) | TextMode::FillStroke(stroke) = &run.mode {
+        validate_stroke(stroke)?;
+    }
+    Ok(())
 }
 
 fn validate_path(path: &Path) -> Result<(), PdfError> {
