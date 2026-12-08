@@ -1,4 +1,4 @@
-"""Render synthetic OOXML PDF fixtures at 72 dpi and check their color probes."""
+"""Check color probes, ink at 72 dpi, and extracted text in synthetic OOXML PDFs."""
 
 import argparse
 from contextlib import closing
@@ -10,14 +10,29 @@ from pypdfium2.raw import FPDFBitmap_BGR
 
 
 def check(pdf_path):
-    """Check the page count and top-left pixel coordinates for one fixture."""
-    expected_pages = json.loads(pdf_path.with_suffix(".json").read_text(encoding="utf-8"))["pages"]
+    """Check the page count, pixels at top-left coordinates, ink, and text."""
+    fixture = json.loads(pdf_path.with_suffix(".json").read_text(encoding="utf-8"))
+    expected_pages = fixture["pages"]
+    expected_text = fixture.get("text")
+    if "text" in fixture and (
+        not isinstance(expected_text, list) or len(expected_text) != len(expected_pages)
+    ):
+        raise ValueError(f"expected text for each of {len(expected_pages)} pages")
+    expected_ink = fixture.get("ink", [[] for _ in expected_pages])
+    if not isinstance(expected_ink, list) or len(expected_ink) != len(expected_pages):
+        raise ValueError(f"expected ink boxes for each of {len(expected_pages)} pages")
     checked = 0
     with closing(pdfium.PdfDocument(str(pdf_path))) as document:
         if len(document) != len(expected_pages):
             raise ValueError(f"expected {len(expected_pages)} pages, got {len(document)}")
         for index, probes in enumerate(expected_pages):
             with closing(document[index]) as page:
+                if expected_text is not None:
+                    with closing(page.get_textpage()) as textpage:
+                        actual_text = " ".join(textpage.get_text_range().split())
+                    expected = expected_text[index]
+                    if not isinstance(expected, str) or actual_text != " ".join(expected.split()):
+                        raise ValueError(f"page {index + 1} text: expected {expected!r}, got {actual_text!r}")
                 bitmap = page.render(scale=1, force_bitmap_format=FPDFBitmap_BGR)
                 with closing(bitmap):
                     for x, y, expected in probes:
@@ -27,6 +42,20 @@ def check(pdf_path):
                         actual = tuple(bytes(bitmap.buffer[offset:offset + 3])[::-1])
                         if any(abs(a - b) > 6 for a, b in zip(actual, expected, strict=True)):
                             raise ValueError(f"page {index + 1} at ({x}, {y}): expected {expected}, got {actual}")
+                        checked += 1
+                    for x0, y0, x1, y1, min_dark in expected_ink[index]:
+                        box = (x0, y0, x1, y1)
+                        if not (0 <= x0 < x1 <= bitmap.width and 0 <= y0 < y1 <= bitmap.height):
+                            raise ValueError(f"page {index + 1} ink box {box} is outside the bitmap or empty")
+                        if type(min_dark) not in (int, float) or not (1 <= min_dark < float("inf")):
+                            raise ValueError(f"page {index + 1} ink box {box}: min_dark must be at least 1 and finite")
+                        dark = 0
+                        for y in range(y0, y1):
+                            for x in range(x0, x1):
+                                offset = y * bitmap.stride + x * 3
+                                dark += max(bitmap.buffer[offset:offset + 3]) < 128
+                        if dark < min_dark:
+                            raise ValueError(f"page {index + 1} ink box {box}: expected at least {min_dark} dark pixels, got {dark}")
                         checked += 1
     return len(expected_pages), checked
 

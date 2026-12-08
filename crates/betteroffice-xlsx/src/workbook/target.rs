@@ -522,8 +522,42 @@ impl Workbook {
                     self.sheet_write_refusal(target.sheet)
                 }
             }
+            EditOperation::SetColumnWidth { .. } | EditOperation::SetColumnsHidden { .. } => {
+                self.layout_protection_refusal(target.sheet, "formatColumns")
+            }
+            EditOperation::SetRowHeight { .. } | EditOperation::SetRowsHidden { .. } => {
+                self.layout_protection_refusal(target.sheet, "formatRows")
+            }
+            EditOperation::MergeCells { .. } | EditOperation::UnmergeCells { .. } => {
+                self.sheet_write_refusal(target.sheet)
+            }
+            EditOperation::SetAutoFilter { .. } => {
+                self.layout_protection_refusal(target.sheet, "autoFilter")
+            }
+            EditOperation::SetFreezePanes { .. } => None,
             _ => unreachable!("structure steps use their own planner"),
         }
+    }
+
+    fn layout_protection_refusal(
+        &self,
+        sheet: SheetId,
+        action: &str,
+    ) -> Option<(EditFailureCode, String)> {
+        let origin = self
+            .preserved
+            .origins
+            .get(sheet.0 as usize)
+            .copied()
+            .flatten()?;
+        let slot = self.source_package.as_ref()?;
+        if slot
+            .materialize()
+            .is_ok_and(|package| package.source_sheet_protection_allows(origin, action))
+        {
+            return None;
+        }
+        self.sheet_write_refusal(sheet)
     }
 
     /// The first of `cells` that is locked on `sheet`, named as a refusal.

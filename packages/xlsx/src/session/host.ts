@@ -35,6 +35,7 @@ import {
 import {
   applyWorkbookReplayOp,
   findStructureEdit,
+  hasLayoutEdit,
   validateWorkbookReplayEnvelope,
   workbookReplayRefused,
   WORKBOOK_INTERNAL_SESSION_POLICIES,
@@ -538,6 +539,10 @@ export function createWorkbookSessionHost(
         return withStructureEditTargets(request, commands.sheetIds, opened.sheetInfo().sheetIds,
           (resolved) => opened.validateEdits(resolved));
       }
+      if (commands && (commands.throughSeq || commands.sheetRevision) && hasLayoutEdit(request)) {
+        return translateWorkbookSheetIds(request, commands.sheetIds, opened.sheetInfo().sheetIds,
+          (resolved) => opened.validateEdits(resolved));
+      }
       return orderedRequest(request, (resolved) => opened.validateEdits(resolved));
     },
     applyEdits(_, request) {
@@ -551,7 +556,10 @@ export function createWorkbookSessionHost(
       const result = !currentCatalog ? opened.applyEdits(request)
         : structure ? withStructureEditTargets(request, structure.beforeSheetIds, structure.beforeEngineIds,
           (resolved) => opened.applyEdits(resolved))
-        : orderedRequest(request, (resolved) => opened.applyEdits(resolved));
+        : commands && hasLayoutEdit(request)
+          ? translateWorkbookSheetIds(request, commands.sheetIds, opened.sheetInfo().sheetIds,
+            (resolved) => opened.applyEdits(resolved))
+          : orderedRequest(request, (resolved) => opened.applyEdits(resolved));
       if (result.ok && result.applied) {
         commandHost?.synchronizeDirectEdits(result.version, structure);
         version += 1;

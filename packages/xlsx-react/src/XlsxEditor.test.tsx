@@ -5156,6 +5156,17 @@ describe('XlsxEditor protected sheets', () => {
   });
 });
 
+async function layoutTestWorkbook(): Promise<Uint8Array> {
+  const zip = await JSZip.loadAsync(await hostProposalWorkbook());
+  const open = '<mergeCells count="1"><mergeCell ref="F1:G1"/></mergeCells>';
+  for (const [sheet, features] of [[1, open], [2, '<sheetProtection sheet="1"/>']] as const) {
+    const path = `xl/worksheets/sheet${sheet}.xml`;
+    const xml = await zip.file(path)!.async('string');
+    zip.file(path, xml.replace('</worksheet>', `${features}</worksheet>`));
+  }
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
 describe('async editor host props', () => {
   for (const worker of [false, true]) {
     const route = worker ? 'worker' : 'in-thread';
@@ -5185,6 +5196,92 @@ describe('async editor host props', () => {
         open?.mockRestore();
       }
     }
+
+    it(`applies versioned layout batches and their refusals through the ${route} host`, async () => {
+      const bytes = await layoutTestWorkbook();
+      const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+        createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+      let api!: XlsxAsyncEditorApi;
+      let changes = 0;
+      const props = { file: bytes, showToolbar: false, defaultFonts: false,
+        onReady: (ready: XlsxAsyncEditorApi) => { api = ready; }, onChange: () => { changes++; } };
+      const editor = (readOnly: boolean) => worker
+        ? <XlsxWorkerEditor {...props} backend="peerless" readOnly={readOnly} />
+        : <XlsxEditor {...props} experimentalWorkerOpen={false} readOnly={readOnly} />;
+      const view = render(editor(false));
+      try {
+        await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+        const catalog = await api.readCells({ ranges: [] });
+        if (!catalog.ok) throw new Error('Expected sheet catalog');
+        const sheetId = catalog.sheets[0]!.sheetId;
+        const locked = catalog.sheets[1]!.sheetId;
+        const target = (a1: string, id = sheetId): XlsxRangeTarget => ({ sheetId: id, range: { kind: 'a1', a1 } });
+        const steps = [
+          { op: 'setColumnWidth', target: target('B2:C3'), width: 21.5 },
+          { op: 'setRowHeight', target: target('A5:B6'), height: 27.5 },
+          { op: 'setColumnsHidden', target: target('J2:K3'), hidden: true },
+          { op: 'setRowsHidden', target: target('B8:C9'), hidden: true },
+          { op: 'setFreezePanes', target: target('Q40'), rows: 2, columns: 3 },
+          { op: 'mergeCells', target: target('H1:I2'), across: true },
+          { op: 'unmergeCells', target: target('F1:G2') },
+          { op: 'setAutoFilter', target: target('A1:B3'), enabled: true },
+        ] satisfies XlsxEditStep[];
+        const expectVersion = await api.version();
+        const request = { expectVersion, steps };
+        const receipts = steps.map(({ target }, stepIndex) => ({ stepIndex, target, changed: true, changedCells: [] }));
+        const previews = steps.map(({ target }, stepIndex) => ({ stepIndex, target, wouldChange: true, changedCellCount: 0 }));
+        expect(await api.validateEdits(request)).toEqual({ ok: true, baseVersion: expectVersion, wouldApply: true, previews });
+        let result!: XlsxEditResult;
+        await act(async () => { result = await api.applyEdits(request); });
+        expect(result).toEqual({ ok: true, baseVersion: expectVersion, version: await api.version(), applied: true,
+          source: 'host', receipts, changedSheets: [sheetId],
+          calculation: { changed: [], cycleCells: [], limitedCells: [], truncated: false } });
+        expect(changes).toBe(1);
+        const version = await api.version();
+        const repeated = { expectVersion: version, steps };
+        expect(await api.validateEdits(repeated)).toEqual({
+          ok: true, baseVersion: version, wouldApply: false, previews: previews.map((preview) => ({ ...preview, wouldChange: false })),
+        });
+        expect(await api.applyEdits(repeated)).toMatchObject({
+          ok: true, version, applied: false, changedSheets: [], receipts: receipts.map((receipt) => ({ ...receipt, changed: false })),
+        });
+        expect(changes).toBe(1);
+
+        const refuse = async (request: XlsxEditRequest, code: XlsxEditFailureCode) => {
+          const validation = await api.validateEdits(request);
+          expect(validation).toMatchObject({ ok: false, failure: { code } });
+          expect(await api.applyEdits(request) as unknown).toEqual(validation);
+        };
+        await refuse(request, 'stale-version');
+        for (const step of steps) {
+          await refuse({ expectVersion: version, steps: [{ ...step, expect: { cells: [[{}]] } }] }, 'invalid-step');
+        }
+        for (const step of [
+          { op: 'setColumnWidth', target: target('A1'), width: NaN },
+          { op: 'setRowHeight', target: target('A1'), height: Infinity },
+          { op: 'setFreezePanes', target: target('A1'), rows: -1, columns: 0 },
+        ] satisfies XlsxEditStep[]) {
+          await refuse({ expectVersion: version, steps: [step] }, 'invalid-step');
+        }
+        for (const index of [0, 1, 2, 3, 5, 6, 7]) {
+          await refuse({
+            expectVersion: version, steps: [{ ...steps[index]!, target: target('F1:G2', locked) }],
+          }, 'locked-target');
+        }
+
+        await waitFor(() => expect(api.commands.getState('undo').enabled).toBe(true));
+        await act(async () => { expect(await api.commands.execute('undo', null)).toMatchObject({ ok: true }); });
+        await waitFor(() => expect(api.commands.getState('undo').enabled).toBe(false));
+        const undone = await api.version();
+        expect(await api.validateEdits({ expectVersion: undone, steps })).toMatchObject({ previews });
+        view.rerender(editor(true));
+        await refuse({ expectVersion: undone, steps }, 'read-only');
+        expect(open?.mock.calls.length ?? 0).toBe(worker ? 1 : 0);
+      } finally {
+        view.unmount();
+        open?.mockRestore();
+      }
+    }, 20_000);
 
     it(`refuses removal of the last visible sheet through the ${route} route`, async () => {
       await withStructureEditor([{ name: 'Only' }, { name: 'Hidden', visibility: 'hidden' },
@@ -5251,10 +5348,15 @@ describe('async editor host props', () => {
             await refuse({ expectVersion: version, steps: [step] }, { stepIndex: 0 });
           }
         }
-        const steps: XlsxEditStep[] = [{ op: 'replaceText', target, query: 'missing', replacement: 'x' }, { op: 'addSheet' }];
-        for (const expectVersion of [version, 'old']) {
-          await refuse({ expectVersion, history: 'none', steps },
-            { stepIndex: 1, message: 'a structure edit must be the only step in its request' });
+        const precedingSteps = [
+          { op: 'replaceText', target, query: 'missing', replacement: 'x' },
+          { op: 'setColumnWidth', target, width: NaN },
+        ] satisfies XlsxEditStep[];
+        for (const step of precedingSteps) {
+          for (const expectVersion of [version, 'old']) {
+            await refuse({ expectVersion, history: 'none', steps: [step, { op: 'addSheet' }] },
+              { stepIndex: 1, message: 'a structure edit must be the only step in its request' });
+          }
         }
       });
     });
@@ -5563,6 +5665,172 @@ describe('async editor host props', () => {
       }, 45_000);
     }
   }
+
+  it('rejects non-finite fields in existing worker batch commands', async () => {
+    const session = await createTestWorkbookSession(await hostProposalWorkbook());
+    try {
+      const expectVersion = await session.call.version();
+      const target = { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } } as const;
+      const invalid = [
+        { op: 'setCellValues', target, values: [[{ kind: 'number', value: 1, extra: NaN }]] },
+        { op: 'replaceText', target, query: 'x', replacement: 'y', matchCase: NaN },
+      ] as unknown as XlsxEditStep[];
+      for (const [index, step] of invalid.entries()) {
+        const status = await session.submit({ ...session.commandIdentity, seq: index + 1, basis: session.confirmedBasis,
+          kind: 'applyEdits', payload: { args: [{ expectVersion, steps: [step] }] } });
+        expect(status).toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
+        expect(status.result).toBeUndefined();
+      }
+    } finally { await session.dispose(); }
+  });
+
+  it('preserves legacy worker batch preflight and its sequence-zero validation', async () => {
+    const session = await createTestWorkbookSession(await hostProposalWorkbook());
+    try {
+      const expectVersion = await session.call.version();
+      const step = (a1: string, sheetId = 'sheet:0'): Extract<XlsxEditStep, { op: 'setCellInputs' }> => ({
+        op: 'setCellInputs', target: { sheetId, range: { kind: 'a1', a1 } }, inputs: [['1']],
+      });
+      const missing = step('A1', 'missing');
+      expect(await session.call.validateEdits({ expectVersion, steps: [missing] })).toEqual({
+        ok: false, version: expectVersion,
+        failure: { code: 'missing-target', message: 'no sheet has the id "missing"', stepIndex: 0, target: missing.target },
+      });
+      const requests = [{ expectVersion: 'stale', steps: [step('A1')] },
+        ...['bad', 'C3:A1', 'A01'].map((a1) => ({ expectVersion, steps: [step(a1)] }))];
+      for (const [index, request] of requests.entries()) {
+        const status = await session.submit({ ...session.commandIdentity, seq: index + 1, basis: session.confirmedBasis,
+          kind: 'applyEdits', payload: { args: [request] } });
+        expect(status).toMatchObject({ status: 'refused', reason: index === 0 ? 'stale-version' : 'missing-target', committed: false });
+        expect(status.result).toBeUndefined();
+      }
+      expect(await session.submit({ ...session.commandIdentity, seq: 5, basis: session.confirmedBasis,
+        kind: 'applyOps', payload: { args: [[{ type: 'removeSheet', index: 0 }]] } })).toMatchObject({ status: 'applied' });
+      const layout: XlsxEditStep = { op: 'setColumnWidth', width: 21, target: step('A1').target };
+      const request = { expectVersion: await session.call.version(), steps: [layout] };
+      const validation = await session.call.validateEdits(request);
+      expect(validation).toEqual({ ok: false, version: request.expectVersion,
+        failure: { code: 'missing-target', message: 'no sheet has the id "sheet:0"', stepIndex: 0, target: layout.target } });
+      expect(await session.submit({ ...session.commandIdentity, seq: 6, basis: session.confirmedBasis,
+        kind: 'applyEdits', payload: { args: [request] } })).toMatchObject({ status: 'refused', result: validation });
+    } finally { await session.dispose(); }
+  });
+
+  it('applies worker batches when steps shadows Array.prototype.some', async () => {
+    const session = await createTestWorkbookSession(await hostProposalWorkbook());
+    try {
+      const target = { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } } as const;
+      const cases: XlsxEditStep[] = [
+        { op: 'setCellInputs', target, inputs: [['1']] },
+        { op: 'setColumnWidth', target, width: 21 },
+      ];
+      for (const [index, step] of cases.entries()) {
+        const request: XlsxEditRequest = {
+          expectVersion: await session.call.version(), steps: Object.assign([step], { some: null }),
+        };
+        expect(await session.submit({ ...session.commandIdentity, seq: index + 1, basis: session.confirmedBasis,
+          kind: 'applyEdits', payload: { args: [request] } })).toMatchObject({ status: 'applied', committed: true });
+      }
+    } finally { await session.dispose(); }
+  });
+
+  it('validates worker batches when steps shadows Array.prototype.some', async () => {
+    const session = await createTestWorkbookSession(await hostProposalWorkbook());
+    try {
+      const target = { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } } as const;
+      const expectVersion = await session.call.version();
+      const request: XlsxEditRequest = { expectVersion, steps: [{ op: 'setCellInputs', target, inputs: [['1']] }] };
+      expect(await session.submit({ ...session.commandIdentity, seq: 1, basis: session.confirmedBasis,
+        kind: 'applyEdits', payload: { args: [request] } })).toMatchObject({ status: 'applied', committed: true });
+
+      const version = await session.call.version();
+      const steps: XlsxEditStep[] = [{ op: 'setCellInputs', target, inputs: [['2']] }];
+      const expected = await session.call.validateEdits({ expectVersion: version, steps });
+      expect(expected).toMatchObject({ ok: true, baseVersion: version, wouldApply: true });
+      expect(await session.call.validateEdits({ expectVersion: version, steps: Object.assign(steps, { some: null }) }))
+        .toEqual(expected);
+    } finally { await session.dispose(); }
+  });
+
+  it('matches worker and in-thread results, refusals and undo for each layout operation', async () => {
+    const bytes = await layoutTestWorkbook();
+    const run = async (worker: boolean) => {
+      const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+        createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+      let api!: XlsxAsyncEditorApi;
+      const props = { file: bytes, showToolbar: false, defaultFonts: false, onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+      const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" /> : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+      try {
+        await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+        const catalog = await api.readCells({ ranges: [] });
+        if (!catalog.ok) throw new Error('Expected sheet catalog');
+        const [sheet, locked] = catalog.sheets;
+        const target = (a1: string, sheetId = sheet!.sheetId): XlsxRangeTarget => ({ sheetId, range: { kind: 'a1', a1 } });
+        const cases: [Extract<XlsxEditStep, { target: XlsxRangeTarget }>, Partial<XlsxEditStep>][] = [
+          [{ op: 'setColumnWidth', target: target('B1'), width: 21 }, { width: NaN }],
+          [{ op: 'setRowHeight', target: target('A5'), height: 27 }, { height: Infinity }],
+          [{ op: 'setColumnsHidden', target: target('J2'), hidden: true }, { target: target('XFE1') }],
+          [{ op: 'setRowsHidden', target: target('B8'), hidden: true }, { target: target('A1048577') }],
+          [{ op: 'setFreezePanes', target: target('A1'), rows: 2, columns: 3 }, { columns: -Infinity }],
+          [{ op: 'mergeCells', target: target('H1:I2'), across: true }, { target: target('H1') }],
+          [{ op: 'unmergeCells', target: target('F1:G1') }, { target: target('G1:H1') }],
+          [{ op: 'setAutoFilter', target: target('A1:B3'), enabled: true }, { target: target('A0') }],
+        ];
+        const snapshot = async () => {
+          let saved!: Uint8Array;
+          await act(async () => { saved = await api.save(); });
+          const zip = await JSZip.loadAsync(saved);
+          const attributes = async (path: string, selector: string) => {
+            const xml = new DOMParser().parseFromString(await zip.file(path)!.async('string'), 'application/xml');
+            return Array.from(xml.querySelectorAll(selector), (element) => [element.localName, element.textContent,
+              Array.from(element.attributes, ({ name, value }) => [name, value]).sort()]);
+          };
+          return [await attributes('xl/worksheets/sheet1.xml', 'col, row[ht], row[hidden="1"], pane, mergeCell, autoFilter'),
+            await attributes('xl/workbook.xml', 'definedName')];
+        };
+        const before = await snapshot();
+        const refuse = async (steps: XlsxEditStep[], code: XlsxEditFailureCode) => {
+          const expectVersion = await api.version();
+          const request = { expectVersion, steps };
+          const validation = await api.validateEdits(request);
+          expect(validation).toMatchObject({ ok: false, version: expectVersion, failure: { code } });
+          await act(async () => { expect(await api.applyEdits(request) as unknown).toEqual(validation); });
+          if (validation.ok) throw new Error('Expected a refusal');
+          return validation.failure;
+        };
+        const outcomes = [];
+        for (const [step, invalid] of cases) {
+          const expectVersion = await api.version();
+          let result!: XlsxEditResult;
+          await act(async () => { result = await api.applyEdits({ expectVersion, steps: [step] }); });
+          expect(result).toMatchObject({ ok: true, baseVersion: expectVersion, version: await api.version(), applied: true,
+            receipts: [{ stepIndex: 0, changed: true, changedCells: [] }] });
+          if (!result.ok) throw new Error('Expected a layout edit');
+          await waitFor(() => expect(api.commands.getState('undo').enabled).toBe(true));
+          await act(async () => { expect(await api.commands.execute('undo', null)).toMatchObject({ ok: true }); });
+          expect(await snapshot()).toEqual(before);
+          const missing = { ...step, target: target('A1', 'missing') };
+          const missingFailure = await refuse([missing], 'missing-target');
+          expect(missingFailure).toEqual({ code: 'missing-target', message: 'no sheet has the id "missing"', stepIndex: 0, target: missing.target });
+          const protectedFailure = step.op === 'setFreezePanes' ? null :
+            await refuse([{ ...step, target: { ...step.target, sheetId: locked!.sheetId } }], 'locked-target');
+          outcomes.push({ result: { ...result, baseVersion: 'before', version: 'after' }, missingFailure, protectedFailure,
+            invalid: await refuse([{ ...step, ...invalid } as XlsxEditStep], 'invalid-step') });
+        }
+        const width = cases[0]![0] as Extract<XlsxEditStep, { op: 'setColumnWidth' }>;
+        const missing = { ...width, target: target('A1', 'missing') };
+        const order = await refuse([{ ...width, width: -1 }, missing], 'invalid-step');
+        expect(order.stepIndex).toBe(0);
+        const limit = await refuse(Array.from({ length: 129 }, () => missing), 'limit-exceeded');
+        const freezeRows = await refuse([{ op: 'setFreezePanes', target: target('A1'), rows: NaN, columns: 0 }], 'invalid-step');
+        return { outcomes, order, limit, freezeRows, before };
+      } finally {
+        view.unmount();
+        open?.mockRestore();
+      }
+    };
+    expect(await run(true)).toEqual(await run(false));
+  }, 45_000);
 
   it('opens an ArrayBuffer once across rerenders', async () => {
     const file = plain.bytes.slice().buffer;

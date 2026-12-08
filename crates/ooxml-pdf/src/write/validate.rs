@@ -1,6 +1,6 @@
 use pdf_writer::Date;
 
-use crate::page::{Document, Op, Paint, Path, PathSeg, Point, Rect, Stroke, TextMode};
+use crate::page::{Document, GlyphRun, Op, Paint, Path, PathSeg, Point, Rect, Stroke, TextMode};
 
 use super::PdfError;
 
@@ -92,15 +92,7 @@ fn ops(
                         run.font.0
                     )));
                 }
-                finite([run.size])?;
-                point(run.origin)?;
-                for glyph in &run.glyphs {
-                    finite([glyph.x, glyph.y, glyph.advance])?;
-                }
-                validate_paint(&run.paint)?;
-                if let TextMode::Stroke(stroke) | TextMode::FillStroke(stroke) = &run.mode {
-                    validate_stroke(stroke)?;
-                }
+                validate_text(run)?;
             }
             Op::Group {
                 opacity,
@@ -146,6 +138,92 @@ fn point(point: Point) -> Result<(), PdfError> {
 
 fn validate_rect(rect: Rect) -> Result<(), PdfError> {
     finite([rect.x, rect.y, rect.width, rect.height])
+}
+
+fn validate_text(run: &GlyphRun) -> Result<(), PdfError> {
+    if !run.size.is_finite() || run.size <= 0.0 {
+        return Err(PdfError::InvalidDocument(
+            "text size must be finite and positive".into(),
+        ));
+    }
+    point(run.origin)?;
+    for glyph in &run.glyphs {
+        finite([glyph.x, glyph.y, glyph.advance])?;
+    }
+    if run.glyphs.is_empty()
+        && !run
+            .text
+            .chars()
+            .all(|ch| ch.is_whitespace() || is_default_ignorable(ch))
+    {
+        return Err(PdfError::InvalidDocument(
+            "glyphless text run contains text that is neither whitespace nor default-ignorable"
+                .into(),
+        ));
+    }
+    let mut end = 0;
+    let mut ranges = Vec::new();
+    for cluster in &run.clusters {
+        if cluster.glyphs.start != end
+            || cluster.glyphs.end < end
+            || cluster.glyphs.end as usize > run.glyphs.len()
+        {
+            return Err(PdfError::InvalidDocument(
+                "text clusters must cover glyphs in order".into(),
+            ));
+        }
+        end = cluster.glyphs.end;
+        if run
+            .text
+            .get(cluster.text.start as usize..cluster.text.end as usize)
+            .is_none()
+        {
+            return Err(PdfError::InvalidDocument(
+                "text cluster must be on UTF-8 boundaries within the source text".into(),
+            ));
+        }
+        if !cluster.text.is_empty() {
+            ranges.push((cluster.text.start, cluster.text.end));
+        }
+    }
+    if end as usize != run.glyphs.len() {
+        return Err(PdfError::InvalidDocument(
+            "text clusters must cover glyphs in order".into(),
+        ));
+    }
+    ranges.sort_unstable();
+    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err(PdfError::InvalidDocument(
+            "text cluster ranges overlap".into(),
+        ));
+    }
+    validate_paint(&run.paint)?;
+    if let TextMode::Stroke(stroke) | TextMode::FillStroke(stroke) = &run.mode {
+        validate_stroke(stroke)?;
+    }
+    Ok(())
+}
+
+fn is_default_ignorable(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 fn validate_path(path: &Path) -> Result<(), PdfError> {

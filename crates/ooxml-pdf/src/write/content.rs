@@ -1,7 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
 
-use crate::page::{Color, FillRule, LineCap, LineJoin, Op, Page, Paint, Path, PathSeg, Stroke};
+use crate::font::FontSet;
+use crate::page::{
+    Cluster, Color, FillRule, Glyph, GlyphRun, LineCap, LineJoin, Op, Page, Paint, Path, PathSeg,
+    Point, Stroke, TextMode,
+};
 
 use super::{MemoryBudget, PdfError, canonical_number};
 
@@ -17,6 +21,7 @@ pub(super) struct PageContent {
 pub(super) struct Stream {
     pub(super) text: String,
     pub(super) resources: BTreeSet<usize>,
+    pub(super) fonts: BTreeSet<u32>,
 }
 
 /// A numbered resource in order of first use on the page.
@@ -43,8 +48,8 @@ impl Resource {
 }
 
 /// Accumulates resource references and warnings for a page.
-#[derive(Default)]
-struct Renderer {
+struct Renderer<'a, 'fonts> {
+    fonts: &'a mut FontSet<'fonts>,
     resources: Vec<Resource>,
     alpha_indices: BTreeMap<(Option<u32>, Option<u32>), usize>,
     page_size: [f64; 2],
@@ -127,10 +132,37 @@ impl Operators<'_> {
             self.emit(format_args!("] 0 d\n"))
         }
     }
+
+    fn glyphs(&mut self, origin: Point, glyphs: &[Glyph], codes: &[u16]) -> Result<(), PdfError> {
+        for (glyph, code) in glyphs.iter().zip(codes) {
+            let x = f64::from(canonical_number(origin.x)) + f64::from(canonical_number(glyph.x));
+            let y = f64::from(canonical_number(origin.y)) + f64::from(canonical_number(glyph.y));
+            self.emit(format_args!("1 0 0 -1 {x} {y} Tm\n[<{code:04X}>] TJ\n"))?;
+        }
+        Ok(())
+    }
+
+    fn actual_text(&mut self, text: &str) -> Result<(), PdfError> {
+        for unit in text.encode_utf16() {
+            self.emit(format_args!("{unit:04X}"))?;
+        }
+        Ok(())
+    }
+
+    fn actual_whitespace(&mut self, text: &str) -> Result<(), PdfError> {
+        for ch in text.chars().filter(|ch| ch.is_whitespace()) {
+            self.actual_text(ch.encode_utf8(&mut [0; 4]))?;
+        }
+        Ok(())
+    }
 }
 
 /// Encodes one page in model coordinates and collects its resources.
-pub(super) fn render(page: &Page, budget: &MemoryBudget) -> Result<PageContent, PdfError> {
+pub(super) fn render(
+    page: &Page,
+    fonts: &mut FontSet<'_>,
+    budget: &MemoryBudget,
+) -> Result<PageContent, PdfError> {
     let mut stream = Stream::default();
     Operators {
         text: &mut stream.text,
@@ -141,8 +173,11 @@ pub(super) fn render(page: &Page, budget: &MemoryBudget) -> Result<PageContent, 
         canonical_number(page.height)
     ))?;
     let mut renderer = Renderer {
+        fonts,
+        resources: Vec::new(),
+        alpha_indices: BTreeMap::new(),
         page_size: [f64::from(page.width), f64::from(page.height)],
-        ..Renderer::default()
+        unsupported: false,
     };
     renderer.ops(&page.ops, &mut stream, budget, Some(PageToLocal::IDENTITY))?;
     Ok(PageContent {
@@ -221,7 +256,7 @@ fn invalid_group_bounds() -> PdfError {
     PdfError::InvalidDocument("group bounds exceed the representable range".into())
 }
 
-impl Renderer {
+impl Renderer<'_, '_> {
     fn ops(
         &mut self,
         ops: &[Op],
@@ -316,7 +351,10 @@ impl Renderer {
                         bbox,
                     };
                 }
-                Op::GlyphRun(_) | Op::Image { .. } | Op::Link { .. } | Op::Dest { .. } => {
+                Op::GlyphRun(run) => {
+                    self.text(&mut out, &mut stream.resources, &mut stream.fonts, run)?;
+                }
+                Op::Image { .. } | Op::Link { .. } | Op::Dest { .. } => {
                     self.unsupported = true;
                 }
             }
@@ -329,6 +367,60 @@ impl Renderer {
             out.emit(format_args!("Q\n"))?;
         }
         Ok(())
+    }
+
+    fn text(
+        &mut self,
+        out: &mut Operators<'_>,
+        resources: &mut BTreeSet<usize>,
+        fonts: &mut BTreeSet<u32>,
+        run: &GlyphRun,
+    ) -> Result<(), PdfError> {
+        if run.glyphs.is_empty() {
+            return Ok(());
+        }
+        let codes = self.fonts.use_run(run)?;
+        fonts.insert(run.font.0);
+        let (mode, fill, stroke) = match &run.mode {
+            TextMode::Fill => (0, true, None),
+            TextMode::Stroke(stroke) => (1, false, Some(stroke)),
+            TextMode::FillStroke(stroke) => (2, true, Some(stroke)),
+            TextMode::Invisible => (3, false, None),
+        };
+        out.emit(format_args!("q\n"))?;
+        if fill || stroke.is_some() {
+            let color = self.color(&run.paint).unwrap_or(Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            });
+            if color.a < 255 {
+                let alpha = f32::from(color.a) / 255.0;
+                self.set_alpha(out, resources, fill.then_some(alpha), stroke.map(|_| alpha))?;
+            }
+            if fill {
+                set_color(out, color, false)?;
+            }
+            if let Some(stroke) = stroke {
+                set_color(out, color, true)?;
+                out.stroke(stroke)?;
+            }
+        }
+        out.emit(format_args!(
+            "BT\n/F{} {} Tf\n{mode} Tr\n",
+            run.font.0, run.size
+        ))?;
+        if run.level & 1 != 0 {
+            out.emit(format_args!("/Span << /ActualText <FEFF"))?;
+            out.actual_text(&run.text)?;
+            out.emit(format_args!("> >> BDC\n"))?;
+            out.glyphs(run.origin, &run.glyphs, &codes)?;
+            out.emit(format_args!("EMC\n"))?;
+        } else {
+            ltr_text(out, run, &codes, self.fonts)?;
+        }
+        out.emit(format_args!("ET\nQ\n"))
     }
 
     fn color(&mut self, paint: &Paint) -> Option<Color> {
@@ -349,20 +441,29 @@ impl Renderer {
         stroke: bool,
     ) -> Result<(), PdfError> {
         if color.a < 255 {
-            let value = Some(f32::from(color.a) / 255.0);
-            let index = if stroke {
-                self.alpha(None, value)
-            } else {
-                self.alpha(value, None)
-            };
-            let name = self.resources[index].name(index);
-            resources.insert(index);
-            out.emit(format_args!("q\n/{name} gs\n"))?;
+            let value = f32::from(color.a) / 255.0;
+            out.emit(format_args!("q\n"))?;
+            self.set_alpha(
+                out,
+                resources,
+                (!stroke).then_some(value),
+                stroke.then_some(value),
+            )?;
         }
-        let [r, g, b] =
-            [color.r, color.g, color.b].map(|channel| canonical_number(f32::from(channel) / 255.0));
-        let operator = if stroke { "RG" } else { "rg" };
-        out.emit(format_args!("{r} {g} {b} {operator}\n"))
+        set_color(out, color, stroke)
+    }
+
+    fn set_alpha(
+        &mut self,
+        out: &mut Operators<'_>,
+        resources: &mut BTreeSet<usize>,
+        fill: Option<f32>,
+        stroke: Option<f32>,
+    ) -> Result<(), PdfError> {
+        let index = self.alpha(fill, stroke);
+        let name = self.resources[index].name(index);
+        resources.insert(index);
+        out.emit(format_args!("/{name} gs\n"))
     }
 
     fn alpha(&mut self, fill: Option<f32>, stroke: Option<f32>) -> usize {
@@ -377,4 +478,104 @@ impl Renderer {
                 index
             })
     }
+}
+
+fn set_color(out: &mut Operators<'_>, color: Color, stroke: bool) -> Result<(), PdfError> {
+    let [r, g, b] = [color.r, color.g, color.b].map(|channel| f32::from(channel) / 255.0);
+    let operator = if stroke { "RG" } else { "rg" };
+    out.emit(format_args!("{r} {g} {b} {operator}\n"))
+}
+
+fn ltr_text(
+    out: &mut Operators<'_>,
+    run: &GlyphRun,
+    codes: &[u16],
+    fonts: &FontSet<'_>,
+) -> Result<(), PdfError> {
+    let (leading, gaps) = uncovered_text(run);
+    let mut visible = run
+        .clusters
+        .iter()
+        .enumerate()
+        .filter(|(_, cluster)| !cluster.glyphs.is_empty())
+        .peekable();
+    let mut first = 0;
+    while let Some((mut index, cluster)) = visible.next() {
+        let start = cluster.glyphs.start as usize;
+        while let Some((next, _)) =
+            visible.next_if(|&(next, _)| unspaced_gap(run, &gaps, index, next))
+        {
+            index = next;
+        }
+        let end = run.clusters[index].glyphs.end as usize;
+        let next = visible
+            .peek()
+            .map_or(run.clusters.len(), |&(index, _)| index);
+        let marked = end - start > 1
+            || next - first > 1
+            || (first == 0 && leading.contains(char::is_whitespace))
+            || gaps[index].contains(char::is_whitespace)
+            || !fonts.maps_to(
+                run.font,
+                run.glyphs[start].id,
+                codes[start],
+                cluster_text(&run.text, cluster),
+            );
+        if marked {
+            out.emit(format_args!("/Span << /ActualText <FEFF"))?;
+            if first == 0 {
+                out.actual_whitespace(leading)?;
+            }
+            for (cluster, gap) in run.clusters[first..next].iter().zip(&gaps[first..next]) {
+                out.actual_text(cluster_text(&run.text, cluster))?;
+                out.actual_whitespace(gap)?;
+            }
+            out.emit(format_args!("> >> BDC\n"))?;
+        }
+        out.glyphs(run.origin, &run.glyphs[start..end], &codes[start..end])?;
+        if marked {
+            out.emit(format_args!("EMC\n"))?;
+        }
+        first = next;
+    }
+    Ok(())
+}
+
+fn cluster_text<'a>(text: &'a str, cluster: &Cluster) -> &'a str {
+    &text[cluster.text.start as usize..cluster.text.end as usize]
+}
+
+fn uncovered_text(run: &GlyphRun) -> (&str, Vec<&str>) {
+    let mut covered: Vec<_> = run
+        .clusters
+        .iter()
+        .enumerate()
+        .filter(|(_, cluster)| !cluster.text.is_empty())
+        .collect();
+    covered.sort_unstable_by_key(|(_, cluster)| cluster.text.start);
+    let mut cursor = run.text.len();
+    let mut gaps = vec![""; run.clusters.len()];
+    for (index, cluster) in covered.into_iter().rev() {
+        gaps[index] = &run.text[cluster.text.end as usize..cursor];
+        cursor = cluster.text.start as usize;
+    }
+    (&run.text[..cursor], gaps)
+}
+
+fn unspaced_gap(run: &GlyphRun, gaps: &[&str], left: usize, right: usize) -> bool {
+    let cluster = &run.clusters[left];
+    let next = &run.clusters[right];
+    let edge = run.glyphs[cluster.glyphs.start as usize..cluster.glyphs.end as usize]
+        .iter()
+        .map(|glyph| f64::from(glyph.x) + f64::from(glyph.advance))
+        .fold(f64::NEG_INFINITY, f64::max);
+    f64::from(run.glyphs[next.glyphs.start as usize].x) - edge > f64::from(run.size) * 0.25
+        && !cluster_text(&run.text, cluster).ends_with(char::is_whitespace)
+        && !cluster_text(&run.text, next).starts_with(char::is_whitespace)
+        && !gaps[left..right]
+            .iter()
+            .any(|gap| gap.contains(char::is_whitespace))
+        && !run.clusters[left + 1..right]
+            .iter()
+            .any(|cluster| cluster_text(&run.text, cluster).contains(char::is_whitespace))
 }

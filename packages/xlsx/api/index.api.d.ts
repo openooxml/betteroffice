@@ -757,6 +757,39 @@ export type XlsxEditOperation = {
     target: XlsxRangeTarget;
     patch: RangeStylePatch;
 } | {
+    op: 'setColumnWidth';
+    target: XlsxRangeTarget;
+    width: number | null;
+} | {
+    op: 'setRowHeight';
+    target: XlsxRangeTarget;
+    height: number | null;
+} | {
+    op: 'setColumnsHidden';
+    target: XlsxRangeTarget;
+    hidden: boolean;
+} | {
+    op: 'setRowsHidden';
+    target: XlsxRangeTarget;
+    hidden: boolean;
+} | {
+    /** Uses the target's sheet; the range does not position the pane. */
+    op: 'setFreezePanes';
+    target: XlsxRangeTarget;
+    rows: number;
+    columns: number;
+} | {
+    op: 'mergeCells';
+    target: XlsxRangeTarget;
+    across?: boolean;
+} | {
+    op: 'unmergeCells';
+    target: XlsxRangeTarget;
+} | {
+    op: 'setAutoFilter';
+    target: XlsxRangeTarget;
+    enabled: boolean;
+} | {
     /**
      * Literal replacement in each cell's entered text inside `target`, case-insensitive
      * unless `matchCase`; the result is entered as if typed, as `setCellInputs` does.

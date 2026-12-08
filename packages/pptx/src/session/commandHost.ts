@@ -16,7 +16,7 @@ import { slicedFacesSupported } from '../../../../shared/office-session/render/p
 import { extendTextRange, graphemeBoundaries, textRangeAt } from '../../../../shared/textSelection';
 import { SessionFailure, type MethodHandlers, type MethodPolicies } from '../../../../shared/office-session/types';
 import type { PptxEditRequest, PptxEditResult, PptxStoryTarget, PptxStoryText, PptxTextField } from '../edits';
-import type { ProposalDiffSlide } from '../proposals';
+import { StaleProposalError, type ProposalDiffSlide } from '../proposals';
 import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, typingStyle } from '../textFormatting';
 import type { ParagraphAlignment, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
 import {
@@ -1018,7 +1018,7 @@ export function registerPresentationCommandHandlers(
     }
     if (command.kind === 'registerFont') {
       const { font, fallback } = command.payload;
-      if (!font || !validText(font.family) || !font.family || !(font.bytes instanceof ArrayBuffer) ||
+      if (!font || !validText(font.family) || !/[^\s\u0085]/u.test(font.family) || !(font.bytes instanceof ArrayBuffer) ||
         font.bytes.byteLength === 0 || font.bytes.byteLength > 64 * 1024 * 1024 ||
         font.bold !== undefined && typeof font.bold !== 'boolean' || font.italic !== undefined && typeof font.italic !== 'boolean' ||
         fallback !== undefined && typeof fallback !== 'boolean') return 'invalid-payload';
@@ -1723,18 +1723,19 @@ export function registerPresentationCommandHandlers(
     if (command.seq <= throughSeq) return ack([{ seq: command.seq, status: 'refused',
       reason: 'stale-basis', committed: false }]);
     if (command.seq !== throughSeq + 1) return ack();
-    const admitted = admit(command);
-    if (typeof admitted === 'string') {
+    const refuse = (reason: PresentationCommandRefusalReason, staleProposalTargets?: string[]) => {
       if (command.kind === 'compositionCommit' && composition &&
         composition.id === command.payload?.compositionId) composition = undefined;
       const outcome: PresentationCommandOutcome = { seq: command.seq,
-        status: admitted === 'dependency-refused' ? 'cancelled' : 'refused',
-        reason: admitted, committed: false };
+        status: reason === 'dependency-refused' ? 'cancelled' : 'refused',
+        reason, committed: false, ...(staleProposalTargets ? { staleProposalTargets } : {}) };
       throughSeq = command.seq;
       outcomes.set(command.seq, outcome);
       trim();
       return ack([outcome]);
-    }
+    };
+    const admitted = admit(command);
+    if (typeof admitted === 'string') return refuse(admitted);
     const previous = { version, selection, objectSelection, activeSlideId, editState: lastEditState };
     const changedSlideId = 'selection' in admitted ? admitted.selection?.slideId
       : 'object' in admitted ? admitted.object.slideId : undefined;
@@ -1803,6 +1804,9 @@ export function registerPresentationCommandHandlers(
       }
       return publish();
     } catch (error) {
+      if (admitted.kind === 'invoke' && admitted.method === 'acceptProposal' && error instanceof StaleProposalError) {
+        return refuse('bad-target', error.targets);
+      }
       if (version !== previous.version) versions.delete(version);
       version = previous.version;
       selection = previous.selection;

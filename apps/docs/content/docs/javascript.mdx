@@ -1095,16 +1095,17 @@ const result = workbook.applyEdits({
 if (!result.ok) console.warn(result.failure.code);
 ```
 
-Steps set cell inputs (parsed like typing, against each cell's current number
-format), set formulas (stored as formulas whatever the format), set number
-formats and patch styles. Targets name a sheet id from the current catalog and an
+Cell steps are `setCellInputs`, `setCellValues`, `setFormulas`, `setNumberFormat`,
+`patchStyle` and `replaceText`. Inputs are parsed against each cell's current
+number format, and formulas are stored as formulas regardless of format.
+Range targets name a sheet id from the current catalog and an
 A1 range or zero-based corners; value matrices and guards match the target
 exactly. Guards compare a cell's value, formula or display text before the
 batch, and steps may combine content with formatting on the same cells but not
 write one property twice. `findText` searches display text, ignoring case unless `matchCase` is set,
 and skips hidden sheets when neither `sheetIds` nor `range` is given. Volatile functions see only `calculation.nowSerial`. Versions
-and sheet ids belong to one session. Cell edits refuse writes to merged-cell
-followers, array-formula cells and locked cells of protected sheets. Formats on
+and sheet ids belong to one session. Cell writes refuse merged-cell
+followers, array-formula cells and locked cells of protected sheets. Cell formats on
 a protected sheet need its protection to allow formatting cells. The React editor's
 `onReady` API exposes the same operations, plus `save()`, which returns the bytes
 and calls `onSave` without downloading. They commit pending drafts, nudges and
@@ -1115,10 +1116,33 @@ cannot be written or the workbook is replaced meanwhile.
 acceptance guards, including cell styles and dependent previews. It leaves the
 live workbook, history and proposal unchanged; an unknown ID throws.
 
+### XLSX layout edits
+
+Layout steps use the same version and history rules, report the changed sheet and
+return an empty `changedCells` list. All take a `target`. An `expect` guard
+returns `invalid-step`. A stale version, missing sheet, read-only editor, two steps
+writing the same layout property, or an engine limit can also refuse the batch.
+Dimension and visibility edits to the same row or column conflict. Merges and
+unmerges also conflict with content edits to the same cells.
+
+- `setColumnWidth` applies `width` in character units to every target column. Pass `null` to reset. Values outside 0–255 or non-finite values return `invalid-step`. Protected sheets require permission to format columns.
+- `setRowHeight` applies `height` in points to every target row. Pass `null` to reset. Values outside 0–409.5 or non-finite values return `invalid-step`. Protected sheets require permission to format rows.
+- `setColumnsHidden` applies the boolean `hidden` to every target column. Protected sheets require permission to format columns.
+- `setRowsHidden` applies the boolean `hidden` to every target row. Protected sheets require permission to format rows.
+- `setFreezePanes` freezes `rows` and `columns` on the target sheet, including protected sheets. Use any valid range on that sheet and pass two zeroes to unfreeze. Counts must be whole numbers below the corresponding grid size, or the step returns `invalid-step`.
+- `mergeCells` merges the target, or merges each row separately with `across: true`. A merge needs at least two cells. A partial overlap with an existing merge or any overlap with a table returns `invalid-step`. Protected sheets return `locked-target`.
+- `unmergeCells` removes every merge fully contained in the target. A partial overlap returns `invalid-step`. Protected sheets return `locked-target`.
+- `setAutoFilter` sets the filter to the target range with `enabled: true`. Pass `false` and any valid range on the sheet to remove it. A range that overlaps a table or cannot preserve the current filter settings returns `invalid-step`. Protected sheets require permission to use AutoFilter.
+
+Missing sheet permissions return `locked-target`. Layout edits the workbook
+cannot represent, including unsupported changes in collaboration, return
+`unsupported`.
+
 ### XLSX structure edits
 
-Each structure edit must be the sole step in its request. Targets resolve
-against the starting workbook version. Structure edits refuse `history: 'none'`.
+Each structure edit must be the sole step in its request. A request that combines
+structure and layout steps returns `invalid-step`. Targets resolve against the
+starting workbook version. Structure edits refuse `history: 'none'`.
 Collaborative workbooks support appending sheets.
 
 - `insertRows` inserts the target's row span `above` or `below` the target.

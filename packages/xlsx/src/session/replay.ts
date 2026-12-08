@@ -198,6 +198,12 @@ export function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | unde
     : undefined;
 }
 
+export function hasLayoutEdit(request: XlsxEditRequest): boolean {
+  return Array.isArray(request?.steps) && Array.prototype.some.call(request.steps, (step: XlsxEditStep) =>
+    ['setColumnWidth', 'setRowHeight', 'setColumnsHidden', 'setRowsHidden', 'setFreezePanes',
+      'mergeCells', 'unmergeCells', 'setAutoFilter'].includes(step?.op));
+}
+
 function editGuard(field: unknown): boolean {
   return record(field) && Array.isArray(field.cells) &&
     Array.from(field.cells).every((row) => Array.isArray(row) && Array.from(row).every(guard));
@@ -237,6 +243,14 @@ function editRequest(value: unknown): boolean {
       case 'setFormulas': return matrix(step.formulas);
       case 'setNumberFormat': return numberFormat(step.format);
       case 'patchStyle': return style(step.patch);
+      case 'setColumnWidth': return step.width === null || typeof step.width === 'number';
+      case 'setRowHeight': return step.height === null || typeof step.height === 'number';
+      case 'setColumnsHidden':
+      case 'setRowsHidden': return typeof step.hidden === 'boolean';
+      case 'setFreezePanes': return typeof step.rows === 'number' && typeof step.columns === 'number';
+      case 'mergeCells': return step.across === undefined || typeof step.across === 'boolean';
+      case 'unmergeCells': return true;
+      case 'setAutoFilter': return typeof step.enabled === 'boolean';
       case 'replaceText': return typeof step.query === 'string' && step.query.length > 0 &&
         typeof step.replacement === 'string' &&
         optionalFields(step, {

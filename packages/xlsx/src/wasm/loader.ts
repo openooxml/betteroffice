@@ -1527,14 +1527,14 @@ function wrapWorkbookDocument(
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
-      return parseJson(() => doc.validateEditsJson(JSON.stringify(request)));
+      return parseJson(() => doc.validateEditsJson(editRequestJson(request)));
     },
     applyEdits(request: XlsxEditRequest): XlsxEditResult {
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
       return mutatingWasmCall(() => {
-        const result: XlsxEditResult = JSON.parse(doc.applyEditsJson(JSON.stringify(request)));
+        const result: XlsxEditResult = JSON.parse(doc.applyEditsJson(editRequestJson(request)));
         const step = request.steps?.[0];
         if (result.ok && result.applied && step?.op === 'addSheet') {
           const { sheetIds }: SheetInfo = JSON.parse(doc.sheetInfoJson());
@@ -1659,6 +1659,23 @@ function validateCalculationContext(context: unknown): void {
   ) {
     throw new TypeError('randSeed must be an integer from 0 to 4294967295');
   }
+}
+
+function editRequestJson(request: XlsxEditRequest): string {
+  const requestSteps = request?.steps;
+  if (!Array.isArray(requestSteps) || !Array.prototype.some.call(requestSteps, (step: XlsxEditRequest['steps'][number]) => {
+    const op = step?.op;
+    return op === 'setColumnWidth' || op === 'setRowHeight' || op === 'setFreezePanes';
+  })) {
+    return JSON.stringify(request);
+  }
+  const steps = new Set(requestSteps);
+  return JSON.stringify(request, function (this: XlsxEditRequest['steps'][number], key, value: unknown) {
+    const layoutNumber = steps.has(this) && (
+      this.op === 'setColumnWidth' && key === 'width' || this.op === 'setRowHeight' && key === 'height' ||
+      this.op === 'setFreezePanes' && (key === 'rows' || key === 'columns'));
+    return layoutNumber && typeof value === 'number' && !Number.isFinite(value) ? -1 : value;
+  });
 }
 
 function validateCalculationOverride(calculation: unknown): void {
