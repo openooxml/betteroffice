@@ -238,11 +238,12 @@ export function createPptxWorkerSession(
       offClientFailure?.();
       listeners.clear();
       for (const entry of inflight) void entry.promise?.catch(() => {});
-      for (const listener of [...connectionErrors]) listener(new SessionFailure('disposed', 'Session was disposed'));
-      transport.close();
-      disposal = client ? client.dispose() : opening.then(
-        async () => { await client?.dispose(); }, async () => { await client?.dispose(); },
-      );
+      if (client) disposal = client.dispose();
+      else {
+        for (const listener of [...connectionErrors]) listener(new SessionFailure('disposed', 'Session was disposed'));
+        transport.close();
+        disposal = opening.then(async () => { await client?.dispose(); }, async () => { await client?.dispose(); });
+      }
       return disposal;
     },
   };

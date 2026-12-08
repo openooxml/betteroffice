@@ -57,6 +57,7 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
   const access = Object.freeze({ ...operations, ...mutations,
     version: api.version, readContent: api.readContent, findText: api.findText,
     validateEdits: api.validateEdits, applyEdits: api.applyEdits,
+    renderPng: (...args: Parameters<PptxAsyncEditorAccess['renderPng']>) => read(() => handle.renderPng(...args)),
     registerFont: (face: PptxFontFace) => register(face, false),
     registerFallbackFont: (face: PptxFontFace) => register(face, true),
   }) as PptxAsyncEditorAccess;

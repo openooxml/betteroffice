@@ -3,9 +3,12 @@ import { rasterImageSize, type ImageSize } from './imageSize';
 
 const MAX_BITMAP_PIXELS = 33_554_432;
 const SVG_MEDIA_TYPE = 'image/svg+xml';
-const MAX_SVG_BYTES = 4_194_304;
-const MAX_IMAGE_DIMENSION = 4096;
+/** @internal */
+export const MAX_SVG_BYTES = 4_194_304;
+/** @internal */
+export const MAX_IMAGE_DIMENSION = 4096;
 const decodeScales = new WeakMap<CanvasImageSource, { x: number; y: number }>();
+type BrowserImage = ImageBitmap | HTMLImageElement | HTMLCanvasElement | OffscreenCanvas;
 
 export interface PresentationImageDecodeOptions {
   maxDimension?: number;
@@ -30,6 +33,18 @@ export function browserPresentationImageBlob(bytes: Uint8Array): Blob {
 
 export function needsElementDecode(blob: Blob): boolean {
   return blob.type === SVG_MEDIA_TYPE;
+}
+
+/** @internal */
+export function isSvgImage(bytes: Uint8Array): boolean {
+  return looksLikeSvg(new TextDecoder().decode(bytes.subarray(0, 4096)));
+}
+
+/** @internal */
+export async function decodeSvgImage(bytes: Uint8Array, signal: AbortSignal): Promise<BrowserImage> {
+  const blob = svgBlob(bytes);
+  if (!blob) throw new Error('SVG could not decode');
+  return decodeImageElement(blob, 'SVG could not decode', MAX_IMAGE_DIMENSION, { signal, preferBitmap: false });
 }
 
 export async function decodeBrowserPresentationImage(
@@ -61,16 +76,29 @@ export async function decodeBrowserImageBlob(
     const source = await createImageBitmap(blob);
     return boundImage(source, { width: source.width, height: source.height }, maximum);
   }
+  return decodeImageElement(blob, errorMessage, maximum);
+}
+
+async function decodeImageElement(blob: Blob, errorMessage: string, maximum: number,
+  { signal, preferBitmap = true }: { signal?: AbortSignal; preferBitmap?: boolean } = {},
+): Promise<BrowserImage> {
+  signal?.throwIfAborted();
+  const image = new Image();
   const url = URL.createObjectURL(blob);
+  let abort: (() => void) | undefined;
   try {
     const source = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const image = new Image();
       image.onload = () => resolve(image);
       image.onerror = () => reject(new Error(errorMessage));
+      abort = () => reject(signal?.reason);
+      signal?.addEventListener('abort', abort, { once: true });
       image.src = url;
     });
-    return await boundImage(source, { width: source.naturalWidth, height: source.naturalHeight }, maximum);
+    signal?.throwIfAborted();
+    return await boundImage(source, { width: source.naturalWidth, height: source.naturalHeight }, maximum, preferBitmap);
   } finally {
+    if (abort) signal?.removeEventListener('abort', abort);
+    image.onload = image.onerror = null;
     URL.revokeObjectURL(url);
   }
 }
@@ -78,11 +106,12 @@ export async function decodeBrowserImageBlob(
 async function boundImage(
   source: ImageBitmap | HTMLImageElement,
   natural: ImageSize,
-  maximum: number
-): Promise<CanvasImageSource> {
+  maximum: number,
+  preferBitmap = true,
+): Promise<BrowserImage> {
   const width = 'naturalWidth' in source ? source.naturalWidth : source.width;
   const height = 'naturalHeight' in source ? source.naturalHeight : source.height;
-  let result: ImageBitmap | HTMLImageElement | HTMLCanvasElement | OffscreenCanvas = source;
+  let result: BrowserImage = source;
   if (Math.max(width, height) > maximum) {
     const factor = maximum / Math.max(width, height);
     const size = { width: Math.max(1, Math.floor(width * factor)), height: Math.max(1, Math.floor(height * factor)) };
@@ -110,7 +139,7 @@ async function boundImage(
       ctx.drawImage(source, 0, 0, size.width, size.height);
       if ('close' in source && typeof source.close === 'function') source.close();
       try {
-        result = typeof createImageBitmap === 'function' ? await createImageBitmap(canvas) : canvas;
+        result = preferBitmap && typeof createImageBitmap === 'function' ? await createImageBitmap(canvas) : canvas;
       } catch {
         result = canvas;
       }
@@ -123,6 +152,10 @@ async function boundImage(
   return result;
 }
 
+function looksLikeSvg(text: string): boolean {
+  return /^\s*</.test(text) && text.slice(0, 1024).includes('<svg');
+}
+
 function svgBlob(bytes: Uint8Array): Blob | undefined {
   if (bytes.byteLength > MAX_SVG_BYTES) return;
   let text: string;
@@ -131,7 +164,7 @@ function svgBlob(bytes: Uint8Array): Blob | undefined {
   } catch {
     return;
   }
-  if (!/^\s*</.test(text) || !text.slice(0, 1024).includes('<svg')) return;
+  if (!looksLikeSvg(text)) return;
   return new Blob([withIntrinsicSize(text)], { type: SVG_MEDIA_TYPE });
 }
 
@@ -193,8 +226,13 @@ function declarationEnd(text: string, from: number): number {
  * @internal
  */
 export function metafileImageBytes(bytes: Uint8Array, resolve?: () => Uint8Array | undefined): Uint8Array {
-  if (!resolve || (!emfData(bytes) && wmfStart(bytes) < 0) || wmfBitmap(bytes, true) || emfBitmap(bytes, true)) return bytes;
+  if (!resolve || !isVectorMetafile(bytes)) return bytes;
   return resolve() ?? new Uint8Array();
+}
+
+/** @internal */
+export function isVectorMetafile(bytes: Uint8Array): boolean {
+  return !!(emfData(bytes) || wmfStart(bytes) >= 0) && !wmfBitmap(bytes, true) && !emfBitmap(bytes, true);
 }
 
 function emfData(bytes: Uint8Array): DataView | undefined {

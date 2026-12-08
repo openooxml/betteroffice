@@ -7,6 +7,7 @@ import { openPresentation, ProposalPictureMediaTooLargeError, StaleProposalError
 import { PRESENTATION_COMMAND_MUTATIONS } from '@betteroffice/pptx/worker';
 import { commandMetafileSvgModule, type MetafileSvgModule } from '../../pptx/src/session/metafileSvg';
 import { metafileWasmAssetUrl } from '../../pptx/src/wasm/asset';
+import { pngPicturesFixture } from '../../pptx/src/session/pngPicturesFixture';
 import * as engine from '../../pptx/src/wasm/engine';
 import { asyncReadsFixture, emfPart, pngPart, truncatedEmfPart, unrenderedEmfPart } from './__fixtures__/asyncReads';
 import { deck, open, replyControl, story } from './worker/peerlessTestHarness';
@@ -221,6 +222,22 @@ async function openAsyncEditor(route: EditorRoute, readOnly = false, file?: Uint
 
 const missingPart = 'ppt/media/missing.emf';
 const asyncReadCases = {
+  async renderPng(access, direct) {
+    const canvas = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+    const encode = spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) =>
+      callback(new Blob([Uint8Array.of(137, 80, 78, 71)])));
+    Reflect.deleteProperty(globalThis, 'OffscreenCanvas');
+    try {
+      const target = { slide: direct.snapshot().slides[0]!.id };
+      const options = { scale: 2, background: 'transparent' } as const;
+      expect(await access.renderPng(target, options)).toEqual(await direct.renderPng(target, options));
+      if (engineKind === 'wasm') expect(encode).toHaveBeenCalledTimes(2);
+      await expect(access.renderPng({ slide: -1 })).rejects.toThrow('out of range');
+    } finally {
+      if (canvas) Object.defineProperty(globalThis, 'OffscreenCanvas', canvas);
+      encode.mockRestore();
+    }
+  },
   async isProposalsAvailable(access, direct) {
     expect(await access.isProposalsAvailable()).toBe(direct.isProposalsAvailable());
   },
@@ -458,8 +475,8 @@ for (const route of ['worker', 'in-thread'] as const) {
 
   for (const [member, check] of Object.entries(asyncReadCases)) {
     test(`${route} handleAsync ${member} matches the direct handle`, async () => {
-      const file = member === 'layouts' || member === 'mediaBytes' || member === 'metafileSvg'
-        ? await asyncReadsFixture(await deck()) : await deck();
+      const file = member === 'renderPng' ? await pngPicturesFixture([])
+        : member === 'layouts' || member === 'mediaBytes' || member === 'metafileSvg' ? await asyncReadsFixture(await deck()) : await deck();
       const direct = openPresentation(file);
       try {
         const converterLoad = member === 'metafileSvg' && route === 'worker' && engineKind !== 'native'

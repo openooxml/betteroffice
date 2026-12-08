@@ -1,13 +1,17 @@
-import { canvasPngAvailable, canvasUnavailable, pictureUnavailable, slideListToPng, type PptxPngBackground } from '../render/png';
-import { browserPresentationImageBlob, decodeBrowserPresentationImage, needsElementDecode } from '../render/browserImage';
+import { canvasPngAvailable, canvasUnavailable, MAX_SLIDE_PNG_PIXELS, MAX_SLIDE_PNG_SIDE, slideListToPng, type PptxPngBackground } from '../render/png';
+import { decodeBrowserPresentationImage, isSvgImage, MAX_IMAGE_DIMENSION, MAX_SVG_BYTES } from '../render/browserImage';
+import { frameAssetIds } from '../session/frame';
 import type { PptxFontFace, SlideDisplayList } from '../types';
+
+const MAX_WORKER_SVG_BITMAPS = (MAX_SLIDE_PNG_SIDE / MAX_IMAGE_DIMENSION) ** 2;
 
 /** What an engine needs to draw one slide. The presentation handle builds it; each engine reads what it uses. */
 export interface PptxPngEngine {
   /** The slide laid out for export, leaving hit testing on the slide it had. */
   displayList(slide: number): SlideDisplayList;
   /** A picture's display bytes, after TIFF and metafile conversion, or undefined. */
-  media(assetId: string): Uint8Array | undefined;
+  media(assetId: string): Uint8Array | undefined | Promise<Uint8Array | undefined>;
+  decodeSvg?(assetId: string, bytes: Uint8Array, pixels: number): Promise<ImageBitmap | null>;
   /** The faces layout measured with, by the engine's id for each. */
   fonts(): Array<PptxFontFace & { id: number; fallback?: boolean }>;
   /** The engine document and renderer, for engines that render PNG themselves. */
@@ -33,18 +37,6 @@ export function releasePng(document: object): void {
   fontLayout?.releaseDefaultFontLayout(document);
 }
 
-function decodesOnlyWithDocument(bytes: Uint8Array): boolean {
-  try { return needsElementDecode(browserPresentationImageBlob(bytes)); } catch { return false; }
-}
-
-function assetIds(primitives: SlideDisplayList['primitives'], ids: Set<string>): Set<string> {
-  for (const primitive of primitives) {
-    if (primitive.kind === 'image' && primitive.assetId) ids.add(primitive.assetId);
-    if (primitive.kind === 'chart' || primitive.kind === 'table') assetIds(primitive.primitives, ids);
-  }
-  return ids;
-}
-
 /**
  * Paints a slide through the canvas. With a document and the slide's ID it lays that slide out again with the faces the presentation
  * registered, any new family in `options.fonts`, and the bundled faces for the rest, as the native export does.
@@ -64,21 +56,41 @@ export async function renderPng(engine: PptxPngEngine, target: { slide: number; 
     list = engine.displayList(target.slide);
     fonts = [...engine.fonts(), ...(options.fonts ?? [])];
   }
-  const images = new Map<string, CanvasImageSource | null>();
+  const images = new Map<string, CanvasImageSource>();
+  const closeImages = () => {
+    for (const image of images.values()) (image as { close?: () => void }).close?.();
+    images.clear();
+  };
+  const workerSignal = engine.decodeSvg && options.signal;
+  workerSignal?.addEventListener('abort', closeImages, { once: true });
+  let remainingBitmaps = MAX_WORKER_SVG_BITMAPS;
+  let remainingPixels = MAX_SLIDE_PNG_PIXELS;
   try {
-    for (const assetId of assetIds(list.primitives, new Set())) {
+    for (const assetId of frameAssetIds(list)) {
       options.signal?.throwIfAborted();
-      const bytes = engine.media(assetId);
-      if (bytes?.byteLength && typeof Image === 'undefined' && decodesOnlyWithDocument(bytes)) {
-        throw pictureUnavailable('svg');
+      const source = engine.media(assetId);
+      const bytes = source instanceof Promise ? await source : source;
+      if (!bytes?.byteLength) continue;
+      const svg = isSvgImage(bytes);
+      if (bytes.byteLength > MAX_SVG_BYTES && (svg || /\.svg$/i.test(assetId))) continue;
+      if (svg && engine.decodeSvg) {
+        if (!remainingBitmaps || !remainingPixels) continue;
+        const bitmap = await engine.decodeSvg(assetId, bytes, remainingPixels);
+        if (!bitmap) continue;
+        images.set(assetId, bitmap);
+        remainingBitmaps--;
+        remainingPixels -= bitmap.width * bitmap.height;
+      } else if (!svg || typeof Image !== 'undefined') {
+        const image = await decodeBrowserPresentationImage(bytes, 'image could not decode').catch(() => null);
+        if (image) images.set(assetId, image);
       }
-      images.set(assetId, bytes?.byteLength ? await decodeBrowserPresentationImage(bytes, 'image could not decode').catch(() => null) : null);
     }
     return await slideListToPng(list, {
       ...options, fonts, resolveImage: (assetId) => images.get(assetId) ?? null,
     });
   } finally {
-    for (const image of images.values()) (image as { close?: () => void } | null)?.close?.();
+    workerSignal?.removeEventListener('abort', closeImages);
+    closeImages();
   }
 }
 

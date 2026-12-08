@@ -5,6 +5,8 @@ import { validPresenceCursor } from '../collaboration/presence';
 import type { PptxPresenceCursor } from '../collaboration/types';
 import { createPresentationCollaboration } from './collaboration';
 import { createMetafileSvg, isMetafileSource } from './metafileSvg';
+import type { createCommandSvgDecoder } from './commandSvgDecoding';
+import { presentationContexts } from '../wasm/presentationContext';
 import { pngExportReply } from './pngExportReply';
 import { PptxDocument, engineKind } from '../wasm/engine';
 import { deferReply, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
@@ -98,6 +100,7 @@ export interface PresentationCommandHostOptions {
   installDefaultFonts?(faces: readonly DefaultFontFace[]): Promise<readonly DefaultFontFace[]>;
   /** Asks the main thread for a face; used only when the session opened with `hostFontFaces`. */
   loadFontFace?: FontFaceLoader;
+  svgDecoder?: Pick<ReturnType<typeof createCommandSvgDecoder>, 'decode' | 'signal'>;
 }
 
 export interface PresentationCommandRegistration {
@@ -1960,6 +1963,15 @@ export function registerPresentationCommandHandlers(
           fonts: input.fonts?.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })),
           fallbackFonts: input.fallbackFonts?.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })),
           initialUpdate: input.initialUpdate, retainSource: false });
+        const context = presentationContexts.get(handle);
+        if (context) context.pngPictures = {
+          decodeSvg: options.svgDecoder?.decode,
+          signal: options.svgDecoder?.signal,
+          async convertMetafile(assetId, source) {
+            if (!metafiles.ready()) await loadMetafiles();
+            return disposed ? undefined : metafileConverter.convert(assetId, source);
+          },
+        };
         if (input.defaultFonts !== false) {
           for (const face of input.fonts ?? []) suppliedFonts.push({ family: face.family, bold: face.bold, italic: face.italic });
           hostFontFaces = input.hostFontFaces === true;

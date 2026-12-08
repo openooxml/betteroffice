@@ -18,10 +18,9 @@ import { wasmAssetUrl } from './asset';
 import { packagedWasmError, packagedWasmInput } from '../../../../shared/office-session/readWasmAsset';
 import { copyDecodedFace, fontBytes, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
 import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
-import { metafileImageBytes } from '../render/browserImage';
+import { isVectorMetafile, metafileImageBytes } from '../render/browserImage';
 import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
 import { releasePng, renderPng as renderEnginePng } from './enginePng';
-import { exportPictureBytes } from '../render/png';
 import type { PptxPngOptions, PptxPngTarget } from './pngOptions';
 export type { PptxPngOptions, PptxPngTarget } from './pngOptions';
 import { frameAssetIds } from '../session/frame';
@@ -979,6 +978,7 @@ function openPresentationInternal(
       } catch (error) {
         return Promise.reject(error);
       }
+      const pictures = presentationContexts.get(handle)?.pngPictures;
       return renderEnginePng({
         doc, renderer,
         displayList: (index) => jsonWasmCall<SlideDisplayList>(() => renderer.exportSlideJson(doc, index)),
@@ -989,12 +989,14 @@ function openPresentationInternal(
             source = wasmCall(() => doc.mediaBytes(assetId));
             if (isTiff(source) && source.byteLength <= MAX_TIFF_BYTES) source = decodeTiffImage(source);
           } catch { return undefined; }
-          return exportPictureBytes(source, () => {
-            try { return wasmCall(() => doc.metafileSvg(assetId)); } catch { return undefined; }
-          });
+          if (!isVectorMetafile(source)) return source;
+          if (pictures) return pictures.convertMetafile(assetId, source).catch(() => undefined);
+          try { return wasmCall(() => doc.metafileSvg(assetId)); } catch { return undefined; }
         },
+        decodeSvg: pictures?.decodeSvg,
         fonts: () => [...exportFaces.values()],
-      }, { slide, id: slideId }, options).then((bytes) => { assertAlive(); return bytes; }, (error) => { assertAlive(); throw error; });
+      }, { slide, id: slideId }, pictures?.signal ? { ...options, signal: pictures.signal } : options)
+        .then((bytes) => { assertAlive(); return bytes; }, (error) => { assertAlive(); throw error; });
     },
     layoutSlide(slideIndex: number): SlideDisplayList {
       return jsonWasmCall(() => renderer.layoutSlideJson(doc, slideIndex));

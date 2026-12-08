@@ -2,6 +2,7 @@ import { metafileImageBytes } from '../render/browserImage';
 import { createSessionHost, type SessionHost } from '../../../../shared/office-session/host';
 import { setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { createCommandFontFaceLoader, createCommandFontInstallation } from './commandFontInstallation';
+import { createCommandSvgDecoder } from './commandSvgDecoding';
 import { isHostMessage, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
 import type { MethodHandlers } from '../../../../shared/office-session/types';
@@ -10,6 +11,7 @@ import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
 import type { PptxFontFace, SlideDisplayList } from '../types';
 import { wasmAssetUrl } from '../wasm/asset';
 import { engineKind } from '../wasm/engine';
+import { presentationContexts } from '../wasm/presentationContext';
 import {
   decodeTiffImage, initWasm, openPresentation, presentationDisplayListJson, presentationMetadata,
   openPresentationReplayBaseline, presentationPeerHydration, presentationPeerMetadata,
@@ -81,6 +83,8 @@ export function createPresentationSessionHost(
   let metadataCache: { version: string; value: ReturnType<typeof presentationMetadata> } | undefined;
   const encoder = new TextEncoder();
   const sentMedia = new Set<string>();
+  const svgDecoder = createCommandSvgDecoder((request) =>
+    transport.post({ protocol: 1, kind: 'event', name: 'svg-decode', payload: request }, [request.bytes]));
   const metafiles = engineKind === 'native' ? {
     start: async () => {}, ready: () => true,
     convert: (assetId: string, _bytes: Uint8Array) => presentation().metafileSvg(assetId),
@@ -133,6 +137,7 @@ export function createPresentationSessionHost(
 
   function dispose(): void {
     disposed = true;
+    svgDecoder.dispose();
     const opened = handle;
     handle = undefined;
     sentMedia.clear();
@@ -154,6 +159,15 @@ export function createPresentationSessionHost(
         initialUpdate: input.initialUpdate, retainSource: false,
       });
       try {
+        const context = presentationContexts.get(opened);
+        if (context) context.pngPictures = {
+          decodeSvg: svgDecoder.decode,
+          signal: svgDecoder.signal,
+          async convertMetafile(assetId, source) {
+            if (!metafiles.ready()) await loadMetafiles();
+            return disposed ? undefined : metafiles.convert(assetId, source);
+          },
+        };
         const projection = metadata(opened);
         handle = opened;
         return { format: 'pptx', stage: 'ready', version, dirty,
@@ -319,6 +333,7 @@ export function createPresentationSessionHost(
   const fontInstallation = createCommandFontInstallation((request, transfer) => host.emit('defaultFontInstall', request, transfer));
   const fontFaces = createCommandFontFaceLoader((request) => host.emit('fontFaceRequest', request));
   const commands = registerPresentationCommandHandlers({ initWasm: options.initWasm,
+    svgDecoder,
     onActiveFrame: options.workerRender?.frame,
     activeFrameWanted: options.workerRender?.active,
     onResetMedia: options.workerRender?.resetMedia,
@@ -353,7 +368,7 @@ export function createPresentationSessionHost(
   };
   const replyTransport: SessionTransport = { ...transport,
     listen: (listener) => transport.listen((message) => {
-      if (!fontInstallation.receive(message) && !fontFaces.receive(message)) listener(message);
+      if (!svgDecoder.receive(message) && !fontInstallation.receive(message) && !fontFaces.receive(message)) listener(message);
     }),
     post(message, transfer) {
       const output = isHostMessage(message) && (message.kind === 'reply' || message.kind === 'event' && message.name === 'ack')
