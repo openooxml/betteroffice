@@ -281,3 +281,24 @@ impl<'a, T: Clone + Default> Allocator<T> for Heap<'a> {
 
     fn free_cell(&mut self, _: Self::AllocatedMemory) {}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brotli_allocations_stay_within_the_budget() {
+        let budget = Cell::new(64);
+        let mut heap = Heap(&budget);
+        let held: Buffer<'_, u32> = heap.alloc_cell(12);
+        assert_eq!(held.slice().len(), 12);
+        let refused: Buffer<'_, u32> = heap.alloc_cell(5);
+        assert!(refused.slice().is_empty());
+        let overflow: Buffer<'_, u32> = heap.alloc_cell(usize::MAX);
+        assert!(overflow.slice().is_empty());
+        drop((refused, overflow));
+        assert_eq!(budget.get(), 16);
+        heap.free_cell(held);
+        assert_eq!(budget.get(), 64);
+    }
+}
