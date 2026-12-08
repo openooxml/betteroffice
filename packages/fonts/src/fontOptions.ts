@@ -183,7 +183,7 @@ export function fontPropsKey(props: {
   const hrefKey = (value: unknown) => {
     if (isObject(value) && ((typeof URL !== 'undefined' && value instanceof URL)
       || Object.prototype.toString.call(value) === '[object URL]')) {
-      return memberKey(value, 'href');
+      return memberKey(value, 'href', (href) => fallbackKey(typeof href === 'string' ? href : value));
     }
     return valueKey(value);
   };
@@ -196,14 +196,14 @@ export function fontPropsKey(props: {
 
   try {
     const source = memberKey(props, 'fontSource', (value) => {
-      if (typeof value === 'object' && value !== null && 'bundled' in value) {
-        return ['bundled', memberKey(value, 'bundled', (bundled) => isObject(bundled) && bundled !== value ? [
-          memberKey(bundled, 'packs', (packs) => arrayKey(packs, valueKey)),
-          memberKey(bundled, 'profile'),
-          memberKey(bundled, 'baseUrl', hrefKey),
-        ] : valueKey(bundled))];
-      }
-      return fallbackKey(value);
+      if (isProvider(value) || !isPlainObject(value) || findExtraSourceKey(value) !== undefined) return fallbackKey(value);
+      const { bundled } = value;
+      if (!isPlainObject(bundled) || findExtraBundledKey(bundled) !== undefined) return fallbackKey(value);
+      return ['bundled', [
+        memberKey(bundled, 'packs', (packs) => arrayKey(packs, valueKey)),
+        memberKey(bundled, 'profile'),
+        memberKey(bundled, 'baseUrl', hrefKey),
+      ]];
     });
     const loading = memberKey(props, 'fontLoading');
     const fonts = memberKey(props, 'fonts', (value) => arrayKey(value, (face) => isObject(face) ? [
@@ -384,6 +384,14 @@ function isProvider(value: unknown): value is FontProvider {
     && typeof value.resolveLastResort === 'function';
 }
 
+function findExtraSourceKey(value: object): PropertyKey | undefined {
+  return Reflect.ownKeys(value).find((key) => key !== 'bundled');
+}
+
+function findExtraBundledKey(value: object): PropertyKey | undefined {
+  return Reflect.ownKeys(value).find((key) => key !== 'packs' && key !== 'profile' && key !== 'baseUrl');
+}
+
 function invalid(field: string, value: unknown): never {
   let description: string;
   try {
@@ -420,12 +428,12 @@ function normalizeSource(value: unknown): FontEnvironment['source'] {
     return { kind: 'provider', provider: value };
   }
   if (!isPlainObject(value)) return invalid('fontSource', value);
-  const extraKey = Reflect.ownKeys(value).find((key) => key !== 'bundled');
+  const extraKey = findExtraSourceKey(value);
   if (extraKey !== undefined) invalid(`fontSource.${String(extraKey)}`, value[extraKey]);
 
   const { bundled } = value;
   if (!isPlainObject(bundled)) return invalid('fontSource.bundled', bundled);
-  const extraBundledKey = Reflect.ownKeys(bundled).find((key) => key !== 'packs' && key !== 'profile' && key !== 'baseUrl');
+  const extraBundledKey = findExtraBundledKey(bundled);
   if (extraBundledKey !== undefined) invalid(`fontSource.bundled.${String(extraBundledKey)}`, bundled[extraBundledKey]);
   const { packs, profile = 'full', baseUrl } = bundled;
   if (profile === 'lean') {

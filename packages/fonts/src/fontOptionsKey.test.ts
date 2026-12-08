@@ -236,7 +236,8 @@ test('does not fetch when keying font options', () => {
   }
 });
 
-type FontPropsCase = [string, object, object, boolean];
+type FontPropsComparison = [first: object, second: object, equal: boolean, verify?: () => void];
+type FontPropsCase = [string, ...FontPropsComparison] | [string, () => FontPropsComparison];
 const propsBytes = new Uint8Array([7, 8]);
 const propsProvider = {
   resolve() { return undefined; }, resolveFamily() { return undefined; },
@@ -250,6 +251,11 @@ const dataProps = (data: ArrayBuffer | Uint8Array) => ({ fonts: [{ family: 'Geor
 const providerProps = () => ({
   fontSource: propsProvider, fontLoading: 'on-demand', fonts: [{ ...srcFace }, ...dataProps(propsBytes).fonts],
 });
+const latinBundle = { bundled: { packs: ['latin'] } };
+const providerWithBundle = { ...propsProvider, ...latinBundle };
+const otherProviderWithBundle = { ...propsProvider, ...latinBundle };
+const emptyBundle = { fontSource: { bundled: {} } };
+const urlWithoutHref = { [Symbol.toStringTag]: 'URL' };
 const functionProps = () => ({ fonts: [{ family: 'Arial', src: () => { throw new Error('unexpected call'); } }] });
 const throwingSource = { get bundled() { throw new Error('unreadable'); } };
 const throwingFace = { ...srcFace, get src() { throw new Error('unreadable'); } };
@@ -272,16 +278,33 @@ const fontPropsCases: FontPropsCase[] = [
   ['bundle profile', bundledProps(), bundledProps({ profile: 'lean' }), false],
   ['bundle baseUrl', bundledProps(), bundledProps({ baseUrl: 'https://example.test/other' }), false],
   ['bundle baseUrl as href', bundledProps(), bundledProps({ baseUrl: 'https://example.test/fonts' }), true],
+  ['bundle baseUrl with no href', { fontSource: { bundled: { baseUrl: urlWithoutHref } } }, emptyBundle, false],
   ['inline bundles', bundledProps(), bundledProps(), true],
+  ['bundled source with extra keys', { fontSource: { bundled: {}, extra: true } }, emptyBundle, false],
+  ['array with a bundled member', { fontSource: Object.assign([], { bundled: {} }) }, emptyBundle, false],
+  ['class instance with a bundled member', { fontSource: new class { bundled = {}; }() }, emptyBundle, false],
+  ['non-plain bundled member', { fontSource: { bundled: new Date() } }, emptyBundle, false],
+  ['bundled member with extra keys', { fontSource: { bundled: { extra: true } } }, emptyBundle, false],
   ...faceChanges.map(([field, change]): FontPropsCase => [
     `font ${field}`, { fonts: [srcFace] }, { fonts: [{ ...srcFace, ...change }] }, false,
   ]),
   ['raw font weight', { fonts: [srcFace] }, { fonts: [{ ...srcFace, weight: 'normal' }] }, false],
   ['font src as href', { fonts: [{ ...srcFace, src: new URL('https://example.test/arial.ttf') }] },
     { fonts: [{ ...srcFace, src: 'https://example.test/arial.ttf' }] }, true],
+  ['font src with no href', { fonts: [{ family: 'Arial', src: urlWithoutHref }] },
+    { fonts: [{ family: 'Arial' }] }, false],
   ['inline faces with the same provider and bytes', providerProps(), providerProps(), true],
   ['different buffers with equal bytes', dataProps(propsBytes), dataProps(new Uint8Array([7, 8])), false],
   ['different providers with equal methods', { fontSource: propsProvider }, { fontSource: { ...propsProvider } }, false],
+  ['different providers with the same bundle', { fontSource: providerWithBundle },
+    { fontSource: otherProviderWithBundle }, false],
+  ['first provider versus its bundle', { fontSource: providerWithBundle }, { fontSource: latinBundle }, false],
+  ['second provider versus its bundle', { fontSource: otherProviderWithBundle }, { fontSource: latinBundle }, false],
+  ['provider with a bundled getter', () => {
+    let reads = 0;
+    const props = { fontSource: { ...propsProvider, get bundled() { reads++; return latinBundle.bundled; } } };
+    return [props, props, true, () => expect(reads).toBe(0)];
+  }],
   ['different callable providers', { fontSource: () => propsProvider }, { fontSource: () => propsProvider }, false],
   ['inline function members', functionProps(), functionProps(), true],
   ['presence of a function member', functionProps(), { fonts: [{ family: 'Arial' }] }, false],
@@ -296,16 +319,19 @@ const fontPropsCases: FontPropsCase[] = [
 ];
 
 if ('resize' in ArrayBuffer.prototype) {
-  const data = Reflect.construct(ArrayBuffer, [4, { maxByteLength: 4 }]) as ArrayBuffer & { resize(size: number): void };
-  fontPropsCases.push(['byte length of the same buffer', dataProps(data), {
-    get fonts() {
-      data.resize(2);
-      return dataProps(data).fonts;
-    },
-  }, false]);
+  fontPropsCases.push(['byte length of the same buffer', () => {
+    const data = Reflect.construct(ArrayBuffer, [4, { maxByteLength: 4 }]) as ArrayBuffer & { resize(size: number): void };
+    return [dataProps(data), {
+      get fonts() {
+        data.resize(2);
+        return dataProps(data).fonts;
+      },
+    }, false];
+  }]);
 }
 
-test.each(fontPropsCases)('keys raw font props for %s without fetching', (_name, first, second, equal) => {
+test.each(fontPropsCases)('keys raw font props for %s without fetching', (_name, ...row) => {
+  const [first, second, equal, verify]: FontPropsComparison = row.length === 1 ? row[0]() : row;
   const fetch = spyOn(globalThis, 'fetch').mockImplementation(
     (() => { throw new Error('unexpected fetch'); }) as unknown as typeof globalThis.fetch,
   );
@@ -315,6 +341,7 @@ test.each(fontPropsCases)('keys raw font props for %s without fetching', (_name,
     expect(typeof firstKey).toBe('string');
     expect(typeof secondKey).toBe('string');
     expect(firstKey === secondKey).toBe(equal);
+    verify?.();
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     fetch.mockRestore();
