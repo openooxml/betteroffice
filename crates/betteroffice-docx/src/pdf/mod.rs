@@ -183,7 +183,7 @@ impl Document {
                         && gap > -0.01;
                     if previous.baseline != entry.baseline && !raised_mark {
                         text.push('\n');
-                    } else if gap > 0.15 * (previous.bottom - previous.top)
+                    } else if gap > 0.3 * (previous.bottom - previous.top)
                         && !text.ends_with(char::is_whitespace)
                         && !filtered.starts_with(char::is_whitespace)
                     {
