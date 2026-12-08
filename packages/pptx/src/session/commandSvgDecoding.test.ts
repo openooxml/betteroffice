@@ -128,12 +128,19 @@ test('SVGs with zero natural dimensions still draw at the device placement size'
     listen(listener) { deliver = listener; return () => {}; }, onError: () => () => {}, close() {},
   }).listen(() => {});
   try {
-    const result = decoder.decode('unsized', svg, 33_554_432, size, Date.now() + 20_000);
-    deliver({ protocol: 1, kind: 'event', name: 'svg-decode', payload: posted[0]! });
-    const bitmap = await result;
-    expect([bitmap?.width, bitmap?.height]).toEqual([600, 600]);
-    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 600, 600);
-    bitmap?.close();
+    const deadline = Date.now() + 20_000;
+    for (const [width, height, expectedWidth, expectedHeight] of [
+      [600, 600, 600, 600],
+      [5120, 2880, 4096, 2304],
+      [8192, 4096, 4096, 2048],
+    ] as const) {
+      const result = decoder.decode('unsized', svg, 33_554_432, { ...size, width, height }, deadline);
+      deliver({ protocol: 1, kind: 'event', name: 'svg-decode', payload: posted.at(-1)! });
+      const bitmap = await result;
+      expect([bitmap?.width, bitmap?.height]).toEqual([expectedWidth, expectedHeight]);
+      expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, expectedWidth, expectedHeight);
+      bitmap?.close();
+    }
   } finally { stop(); decoder.dispose(); }
 });
 
