@@ -97,6 +97,7 @@ test('PNG picture regions match in the page and both worker exports with inert S
     { name: 'malformed.svg', bytes: '<svg xmlns="http://www.w3.org/2000/svg"><rect></svg>' },
     { name: 'script.svg', bytes: svg(`<script>document.getElementById('patch').setAttribute('fill', 'red'); fetch('${base}/__svg-script');</script>`) },
     { name: 'truncated.emf', bytes: (await readFile(resolve(root, 'crates/ooxml-metafile/tests/fixtures/shapes.emf'))).subarray(0, 44) },
+    { name: 'plain.svg', bytes: svg() },
   ]));
   const svgRequests: string[] = [];
   page.on('request', (request) => { if (request.url().startsWith(`${origin}/__svg-`)) svgRequests.push(request.url()); });
@@ -153,7 +154,14 @@ test('PNG picture regions match in the page and both worker exports with inert S
         });
       } finally { direct.dispose(); await Promise.all([session.dispose(), editor.dispose()]); }
     });
-    expect(result.map(({ name }) => name).sort()).toEqual(['external.svg', 'malformed.svg', 'script.svg', 'truncated.emf', 'vector.emf', 'vector.wmf']);
+    expect(result.map(({ name }) => name).sort()).toEqual(['external.svg', 'malformed.svg', 'plain.svg', 'script.svg', 'truncated.emf', 'vector.emf', 'vector.wmf']);
+    const plain = result.find(({ name }) => name === 'plain.svg')!.sample;
+    expect(plain).toHaveLength(3);
+    for (const [index, pixel] of plain.entries()) {
+      for (const other of plain.slice(index + 1)) {
+        for (const [channel, value] of pixel.entries()) expect(Math.abs(value - other[channel]), 'plain.svg routes agree').toBeLessThanOrEqual(8);
+      }
+    }
     for (const { name, ink, match, sample } of result) {
       for (const share of match) expect(share, `${name} within 8 per channel`).toBeGreaterThanOrEqual(0.95);
       for (const share of ink) {
@@ -161,9 +169,9 @@ test('PNG picture regions match in the page and both worker exports with inert S
         else expect(share, name).toBeGreaterThan(0.02);
       }
       if (name === 'script.svg' || name === 'external.svg') {
-        for (const pixel of sample) {
-          for (const [channel, value] of pixel.entries()) expect(Math.abs(value - sample[0][channel]), `${name} routes agree`).toBeLessThanOrEqual(8);
-          expect(pixel[2] - pixel[0], `${name} keeps the blue fill the script would turn red`).toBeGreaterThan(20);
+        expect(sample).toHaveLength(plain.length);
+        for (const [route, pixel] of sample.entries()) {
+          for (const [channel, value] of pixel.entries()) expect(Math.abs(value - plain[route][channel]), `${name} matches plain.svg`).toBeLessThanOrEqual(8);
         }
       }
     }
