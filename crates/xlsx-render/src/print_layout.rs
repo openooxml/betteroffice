@@ -1,5 +1,6 @@
 use std::ops::ControlFlow;
 
+use hashbrown::{HashMap, HashSet};
 use xlsx_model::{CellRange, CellRef, MAX_COLS, MAX_ROWS, Sheet};
 use xlsx_parse::{
     InspectionBudget, PageOrder as SourcePageOrder, PageOrientation, PreservedPackage,
@@ -38,6 +39,7 @@ pub fn worksheet_print_ranges(
     geometry: &GridGeometry,
 ) -> Result<SheetPrintRanges, String> {
     let mut drawings = Vec::new();
+    let mut hidden_anchors = HashMap::<String, HashSet<usize>>::new();
     let mut limit = None;
     let _ = package.visit_source_sheet_objects(
         index,
@@ -47,7 +49,15 @@ pub fn worksheet_print_ranges(
         },
         |object| {
             match object {
-                SourceObject::Object(object) => drawings.extend(object.anchor),
+                SourceObject::Object(object) if !object.hidden => drawings.extend(object.anchor),
+                SourceObject::Object(object) => {
+                    if let Some(index) = object.anchor_index {
+                        hidden_anchors
+                            .entry(object.drawing)
+                            .or_default()
+                            .insert(index);
+                    }
+                }
                 SourceObject::Limited(part) => limit = Some(part),
                 SourceObject::Unreadable(_) => {}
             }
@@ -59,10 +69,15 @@ pub fn worksheet_print_ranges(
     }
     let used = sheet.used_range();
     let mut viewport = None;
+    let charts = sheet.charts.iter().filter(|chart| {
+        !hidden_anchors
+            .get(&chart.drawing)
+            .is_some_and(|anchors| anchors.contains(&chart.anchor_index))
+    });
     grow_to_drawings(
         &mut viewport,
         geometry,
-        sheet.charts.iter().map(|chart| chart.anchor).chain(drawings),
+        charts.map(|chart| chart.anchor).chain(drawings),
         (0, 0),
         |_| true,
     );
@@ -100,22 +115,14 @@ pub fn worksheet_print_ranges(
     if ranges.print_area.is_empty() {
         ranges.print_area.push(extent);
     } else {
-        ranges.print_area.retain_mut(|area| {
-            if !area.overlaps(&extent) {
-                return false;
+        for area in &mut ranges.print_area {
+            if area.start.row == 0 && area.end.row == MAX_ROWS - 1 {
+                area.end.row = extent.end.row;
             }
-            *area = CellRange::new(
-                CellRef::new(
-                    area.start.row.max(extent.start.row),
-                    area.start.col.max(extent.start.col),
-                ),
-                CellRef::new(
-                    area.end.row.min(extent.end.row),
-                    area.end.col.min(extent.end.col),
-                ),
-            );
-            true
-        });
+            if area.start.col == 0 && area.end.col == MAX_COLS - 1 {
+                area.end.col = extent.end.col;
+            }
+        }
     }
     Ok(ranges)
 }

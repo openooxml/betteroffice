@@ -61,6 +61,32 @@ fn fixture(
     parts
 }
 
+fn sparse_fixture(area: &str, data: &str, rows: u32, cols: usize) -> Vec<(String, Vec<u8>)> {
+    let mut parts = fixture(&vec![10; cols], &[], Some(area), None, "", LETTER_MARGINS);
+    let data = CellRange::parse_a1(data).unwrap();
+    let mut sheet_data = String::new();
+    for row in 0..rows {
+        write!(sheet_data, "<row r='{}' ht='30' customHeight='1'>", row + 1).unwrap();
+        if (data.start.row..=data.end.row).contains(&row) {
+            for col in data.start.col..=data.end.col {
+                let address = CellRef::new(row, col).to_a1();
+                write!(sheet_data, "<c r='{address}'><v>1</v></c>").unwrap();
+            }
+        }
+        sheet_data.push_str("</row>");
+    }
+    let sheet = &mut parts
+        .iter_mut()
+        .find(|(name, _)| name == "xl/worksheets/sheet1.xml")
+        .unwrap()
+        .1;
+    *sheet = std::str::from_utf8(sheet)
+        .unwrap()
+        .replace("</sheetData>", &format!("{sheet_data}</sheetData>"))
+        .into_bytes();
+    parts
+}
+
 fn geometry(parsed: &ParsedWorkbook) -> GridGeometry {
     let workbook = &parsed.workbook;
     let source_rows = parsed.package.source_print_custom_rows(0);
@@ -111,7 +137,9 @@ fn assert_pages(pages: &[PrintPage], body: &[&str], title_rows: TitleBand, title
 fn manual_row_and_column_breaks_split_at_the_authored_tracks() {
     // Break IDs 2 and 1 start new bands at row 3 and column B.
     let settings = format!(
-        "{LETTER_MARGINS}+         <rowBreaks><brk id='1'/><brk id='2' man='1'/></rowBreaks>+         <colBreaks><brk id='1' man='1'/><brk id='2'/></colBreaks>"
+        "{LETTER_MARGINS}\
+         <rowBreaks><brk id='1'/><brk id='2' man='1'/></rowBreaks>\
+         <colBreaks><brk id='1' man='1'/><brk id='2'/></colBreaks>"
     );
     let actual = pages(fixture(&[10; 4], &[30; 4], None, None, "", &settings), 4, 4);
     assert_pages(&actual, &["A1:A2", "A3:A4", "B1:D2", "B3:D4"], None, None);
@@ -122,6 +150,27 @@ fn defined_print_area_limits_the_body() {
     // The defined name selects B2:C3, whose 120 by 60 points fit on one Letter page.
     let parts = fixture(&[10; 4], &[30; 4], Some("Sheet1!$B$2:$C$3"), None, "", LETTER_MARGINS);
     assert_pages(&pages(parts, 4, 4), &["B2:C3"], None, None);
+}
+
+#[test]
+fn finite_print_area_keeps_blank_edges() {
+    // The defined name selects A1:E5, including the blank tracks around B2:C3.
+    let parts = sparse_fixture("Sheet1!$A$1:$E$5", "B2:C3", 5, 5);
+    assert_pages(&pages(parts, 5, 5), &["A1:E5"], None, None);
+}
+
+#[test]
+fn finite_print_area_outside_the_data_gets_one_page() {
+    // The defined name selects D1:E5, whose 120 by 150 points fit on one Letter page.
+    let parts = sparse_fixture("Sheet1!$D$1:$E$5", "A1", 5, 5);
+    assert_pages(&pages(parts, 5, 5), &["D1:E5"], None, None);
+}
+
+#[test]
+fn whole_column_print_area_keeps_its_authored_columns_and_starts_at_row_one() {
+    // The defined name selects B:C, and the last populated row is 6.
+    let parts = sparse_fixture("Sheet1!$B:$C", "C5:D6", 6, 4);
+    assert_pages(&pages(parts, 6, 4), &["B1:C6"], None, None);
 }
 
 #[test]
@@ -175,7 +224,8 @@ fn exact_printable_area_fits_and_one_more_row_spills() {
     for settings in [
         format!("{LETTER_MARGINS}<pageSetup paperSize='1'/>"),
         format!(
-            "<pageMargins left='.5' right='{a4_right}' top='.5' bottom='{a4_bottom}' header='0' footer='0'/>+             <pageSetup paperSize='9'/>"
+            "<pageMargins left='.5' right='{a4_right}' top='.5' bottom='{a4_bottom}' header='0' footer='0'/>\
+             <pageSetup paperSize='9'/>"
         ),
     ] {
         let exact = fixture(&[30; 3], &[240; 3], None, None, "", &settings);
@@ -194,8 +244,8 @@ fn print_headings_reserve_space_on_both_axes() {
 }
 
 #[test]
-fn whole_track_print_areas_are_intersected_with_the_sheet_extent() {
-    // The A1:D6 data bound limits whole columns B:C and whole rows 4:5.
+fn whole_track_print_areas_use_the_sheet_extent_on_the_whole_axis() {
+    // The A1:D6 data bound sets the last row for B:C and Z, and the last column for rows 4:5.
     let parts = fixture(
         &[10; 4],
         &[30; 6],
@@ -204,7 +254,10 @@ fn whole_track_print_areas_are_intersected_with_the_sheet_extent() {
         "",
         LETTER_MARGINS,
     );
-    assert_pages(&pages(parts, 6, 4), &["B1:C6", "A4:D5"], None, None);
+    let actual = pages(parts, 6, 26);
+    let (in_data, outside_data) = actual.split_at(2);
+    assert_pages(in_data, &["B1:C6", "A4:D5"], None, None);
+    assert_pages(outside_data, &["Z1:Z6"], None, None);
 }
 
 #[test]
@@ -217,6 +270,20 @@ fn default_print_extent_includes_shapes_and_pictures_beyond_data() {
         ],
     );
     assert_pages(&pages(parts, 6, 6), &["A1:F6"], None, None);
+}
+
+#[test]
+fn default_print_extent_excludes_hidden_drawings() {
+    let parts = drawing_fixture(
+        true,
+        &[
+            (2, 1, 6, 3, "<xdr:sp><xdr:nvSpPr><xdr:cNvPr id='1' name='Shape' hidden='1'/></xdr:nvSpPr></xdr:sp>"),
+            (3, 3, 5, 5, "<xdr:graphicFrame><xdr:nvGraphicFramePr>\
+             <xdr:cNvPr id='2' name='Chart' hidden='1'/></xdr:nvGraphicFramePr>\
+             <a:graphic><a:graphicData><c:chart r:id='rIdChart'/></a:graphicData></a:graphic></xdr:graphicFrame>"),
+        ],
+    );
+    assert_pages(&pages(parts, 6, 6), &["A1"], None, None);
 }
 
 #[test]
@@ -248,20 +315,32 @@ fn drawing_fixture(data: bool, objects: &[(u32, u32, u32, u32, &str)]) -> Vec<(S
         .replace("</worksheet>", &format!("{drawing_ref}</worksheet>"))
         .into_bytes();
     let mut drawing = String::from(
-        "<xdr:wsDr xmlns:xdr='http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing' +         xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' +         xmlns:c='http://schemas.openxmlformats.org/drawingml/2006/chart' +         xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'>",
+        "<xdr:wsDr xmlns:xdr='http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing' \
+         xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' \
+         xmlns:c='http://schemas.openxmlformats.org/drawingml/2006/chart' \
+         xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'>",
     );
     for (col, row, end_col, end_row, object) in objects {
         write!(drawing,
-            "<xdr:twoCellAnchor><xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff>+             <xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>+             <xdr:to><xdr:col>{end_col}</xdr:col><xdr:colOff>0</xdr:colOff>+             <xdr:row>{end_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>+             {object}<xdr:clientData/></xdr:twoCellAnchor>"
+            "<xdr:twoCellAnchor><xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff>\
+             <xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>\
+             <xdr:to><xdr:col>{end_col}</xdr:col><xdr:colOff>0</xdr:colOff>\
+             <xdr:row>{end_row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>\
+             {object}<xdr:clientData/></xdr:twoCellAnchor>"
         ).unwrap();
     }
     drawing.push_str("</xdr:wsDr>");
     parts.extend([
         ("xl/worksheets/_rels/sheet1.xml.rels".into(),
-            b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>+              <Relationship Id='rIdDrawing' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing' Target='../drawings/drawing1.xml'/>+              </Relationships>".to_vec()),
+            b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>\
+              <Relationship Id='rIdDrawing' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing' Target='../drawings/drawing1.xml'/>\
+              </Relationships>".to_vec()),
         ("xl/drawings/drawing1.xml".into(), drawing.into_bytes()),
         ("xl/drawings/_rels/drawing1.xml.rels".into(),
-            b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>+              <Relationship Id='rIdChart' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart' Target='../charts/chart1.xml'/>+              <Relationship Id='rIdImage' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/image' Target='../media/image1.png'/>+              </Relationships>".to_vec()),
+            b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>\
+              <Relationship Id='rIdChart' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart' Target='../charts/chart1.xml'/>\
+              <Relationship Id='rIdImage' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/image' Target='../media/image1.png'/>\
+              </Relationships>".to_vec()),
         ("xl/charts/chart1.xml".into(),
             b"<c:chartSpace xmlns:c='http://schemas.openxmlformats.org/drawingml/2006/chart'/>".to_vec()),
     ]);
@@ -270,7 +349,11 @@ fn drawing_fixture(data: bool, objects: &[(u32, u32, u32, u32, &str)]) -> Vec<(S
 
 #[test]
 fn print_sheet_selection_skips_chart_dialog_and_hidden_sheets() {
-    let workbook = "<workbook xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'>+        <sheets><sheet name='Chart' sheetId='1' r:id='rId1'/>+        <sheet name='Dialog' sheetId='2' r:id='rId2'/>+        <sheet name='Hidden' sheetId='3' state='hidden' r:id='rId3'/>+        <sheet name='Visible' sheetId='4' r:id='rId4'/></sheets></workbook>";
+    let workbook = "<workbook xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'>\
+        <sheets><sheet name='Chart' sheetId='1' r:id='rId1'/>\
+        <sheet name='Dialog' sheetId='2' r:id='rId2'/>\
+        <sheet name='Hidden' sheetId='3' state='hidden' r:id='rId3'/>\
+        <sheet name='Visible' sheetId='4' r:id='rId4'/></sheets></workbook>";
     let mut rels = String::from("<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>");
     let mut parts = vec![("xl/workbook.xml".into(), workbook.as_bytes().to_vec())];
     for (index, kind) in (1..).zip(["chartsheet", "dialogsheet", "worksheet", "worksheet"]) {
