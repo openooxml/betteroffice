@@ -40,6 +40,7 @@ import type {
   YrsStoryRange,
 } from '@betteroffice/docx/yrs';
 import type { BundledFontProvider, FontScript } from '@betteroffice/docx/layout';
+import type { FontLoading, FontSource } from '@betteroffice/fonts/options';
 import {
   createYrsSidebarProjection,
   extractTrackedChangesFromYrs,
@@ -551,6 +552,16 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    * editor or tenant.
    */
   measurementFontProvider?: BundledFontProvider;
+  /**
+   * Where the editor loads font faces from. Read when a document opens; a later change applies at the next open.
+   * @defaultValue 'bundled'
+   */
+  fontSource?: FontSource;
+  /**
+   * When the editor loads font faces. Read when a document opens; a later change applies at the next open.
+   * @defaultValue 'on-demand'
+   */
+  fontLoading?: FontLoading;
 }
 
 export interface DocxAsyncEditorProps extends Omit<DocxEditorBaseProps, 'onChange'> {
