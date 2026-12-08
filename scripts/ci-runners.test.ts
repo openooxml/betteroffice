@@ -335,7 +335,7 @@ describe('CI runner routing', () => {
     ]);
     const emptyOutputs = Object.fromEntries(Object.keys(everyGroup).map((group) => [group, '']));
     for (const entry of consumers) {
-      expect(entry.job.if, entry.name).toBe(routedJobs.includes(entry) ? '${{ !cancelled() }}' : undefined);
+      expect(entry.job.if, entry.name).toBe('${{ !cancelled() }}');
       const fallback = entry.runners['push to main'].unset;
       for (const [event, github] of Object.entries(EVENTS)) {
         for (const [variables, vars] of Object.entries(VARIABLES)) {
@@ -516,7 +516,9 @@ describe('CI runner routing', () => {
     expect(build.needs).toBe('route');
     expect(parity.needs).toBe('route');
     expect(packages.needs).toEqual(['native-build', 'native-parity']);
-    for (const job of [build, packages, parity]) expect(job.if, job.name).toBeUndefined();
+    expect(build.if).toBe('${{ !cancelled() }}');
+    expect(parity.if).toBe('${{ !cancelled() }}');
+    expect(packages.if).toBeUndefined();
     expect(gate.name).toBe('Native gate');
     expect(gate['timeout-minutes']).toBe(5);
     expect(gate.needs).toEqual(['native-build', 'native-packages', 'native-parity']);

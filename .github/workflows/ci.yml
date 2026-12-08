@@ -347,6 +347,7 @@ jobs:
   audit:
     name: Security audit
     needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-4x8' }}
     timeout-minutes: 10
     steps:
@@ -778,6 +779,7 @@ jobs:
   native-build:
     name: Native bindings build
     needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 60
     outputs:
@@ -866,6 +868,7 @@ jobs:
   native-parity:
     name: Native crate and WASM parity
     needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 45
     outputs:
@@ -1165,6 +1168,7 @@ jobs:
   native-hooks:
     name: Native panic hooks
     needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 30
     steps:

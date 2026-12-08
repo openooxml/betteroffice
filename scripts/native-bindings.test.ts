@@ -1308,6 +1308,7 @@ describe('native package public names', () => {
     expect(hooks.name).toBe('Native panic hooks');
     expect(hooks['timeout-minutes']).toBe(30);
     expect(hooks.needs).toBe('route');
+    expect(hooks.if).toBe('${{ !cancelled() }}');
     expect(hooks.steps.find((step: any) => step.uses === 'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd').with)
       .toEqual({
         version: '1.31.0',
