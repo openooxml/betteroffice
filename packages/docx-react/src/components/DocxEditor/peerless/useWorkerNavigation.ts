@@ -18,12 +18,19 @@ const samePosition = (shown: DocxCommandSelection | null | undefined, ours: Docx
 const samePagePlacement = (a: PeerlessFrameGeometry, b: PeerlessFrameGeometry) => a.layoutRevision === b.layoutRevision &&
   a.layoutEpoch === b.layoutEpoch && a.rasterScale === b.rasterScale && a.documentWidth === b.documentWidth;
 
-function paragraphFlashRects(frame: PeerlessFrameGeometry, position: number, paraId: string, caret: DocxEchoRect): DocxEchoRect[] {
-  const queries = createDisplayListQueries({ pages: frame.pages.flatMap(({ displayPage }) => displayPage ? [displayPage] : []) });
+function paragraphFlashRects(frame: PeerlessFrameGeometry, position: number, paraId: string, caret: DocxEchoRect,
+  engine: Awaited<ReturnType<typeof loadRustDisplayListQueryEngine>> | undefined): DocxEchoRect[] {
+  if (!engine) return [caret];
+  const pages = frame.pages.flatMap(page => page.displayPage ? [{ bounds: page.bounds, displayPage: page.displayPage }] : []);
+  const queries = createDisplayListQueries({ pages: pages.map(page => page.displayPage) }, engine);
   try {
-    const rects = queries.paragraphRects(position).flatMap(rect => {
-      if ((rect.paraId && rect.paraId !== paraId) || rect.width <= 0 || rect.height <= 0) return [];
-      const page = frame.pages.find(({ page }) => page.pageIndex === rect.pageIndex);
+    const spans = queries.paragraphRects(position).filter(rect => !rect.paraId || rect.paraId === paraId);
+    if (!spans.length) return [caret];
+    const from = Math.min(...spans.map(span => span.from));
+    const to = Math.max(from + 1, ...spans.map(span => span.to));
+    const rects = queries.rangeRects(from, to).flatMap(rect => {
+      if (rect.width <= 0 || rect.height <= 0) return [];
+      const page = pages[rect.pageIndex];
       return page ? [{ x: page.bounds.x + rect.x, y: page.bounds.y + rect.y, width: rect.width, height: rect.height }] : [];
     });
     return rects.length ? rects : [caret];
@@ -196,13 +203,15 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
       const target = await (expectVersion === undefined ? controller.read(request) : controller.readAt(request, expectVersion));
       check();
       if (typeof target === 'string' || current !== binding()) return false;
+      const engine = highlight ? await loadRustDisplayListQueryEngine().catch(() => undefined) : undefined;
+      if (current !== binding()) return false;
       const flash = highlight && ((frame: PeerlessFrameGeometry, caret: DocxEchoRect) => {
         if (nonce !== flashNonce.current) return;
         const color = highlight.color?.trim() || DEFAULT_PARAGRAPH_FLASH_COLOR;
         const duration = highlight.durationMs;
         const durationMs = duration != null && Number.isFinite(duration) && duration >= 0 ? duration : DEFAULT_PARAGRAPH_FLASH_DURATION_MS;
         clearTimeout(flashTimer.current);
-        setParagraphFlash({ rects: paragraphFlashRects(frame, target.position, paraId, caret), color, durationMs, nonce });
+        setParagraphFlash({ rects: paragraphFlashRects(frame, target.position, paraId, caret, engine), color, durationMs, nonce });
         flashTimer.current = setTimeout(() => { flashTimer.current = undefined; setParagraphFlash(null); }, durationMs);
       });
       return revealSelection(current, { anchor: target.loc, focus: target.loc }, check, expectVersion === undefined, flash);

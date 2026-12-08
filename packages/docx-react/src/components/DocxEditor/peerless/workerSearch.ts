@@ -12,7 +12,6 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
   let generation = 0;
   let pendingReplaces = 0;
   let disposed = false;
-  let selectionQuery: { key: string; text: string } | null = null;
   let state = { isOpen: false, replaceMode: false, initialSearchText: '', result: null as FindResult | null, highlights: [] as Array<DocxEchoRect & { current: boolean }> };
   const listeners = new Set<() => void>();
   const hostListeners = new Set<(state: DocxSearchState | null) => void>();
@@ -149,22 +148,7 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
   };
   let geometry = controller.getSnapshot().view?.geometry;
   const unsubscribe = controller.subscribe(() => {
-    const { view, status } = controller.getSnapshot();
-    const selection = view?.workerSelection;
-    if (status !== 'ready' || !view || !selection || selection.anchor.story !== selection.focus.story ||
-      (selection.anchor.paraId === selection.focus.paraId && selection.anchor.offset === selection.focus.offset)) {
-      selectionQuery = null;
-    } else {
-      const { anchor, focus } = selection;
-      const key = JSON.stringify([view.identity, view.version, anchor.story, anchor.paraId, anchor.offset, focus.paraId, focus.offset]);
-      if (selectionQuery?.key !== key) {
-        const query = { key, text: '' };
-        selectionQuery = query;
-        void controller.ref.readSelectionInfo().then(info => {
-          query.text = info?.selectedText ?? '';
-        }).catch(() => {});
-      }
-    }
+    const { view } = controller.getSnapshot();
     if (!run) return;
     if (!view || view.identity.session !== run.session) return clear();
     if (view.version !== run.version) {
@@ -182,10 +166,14 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
       return find(query, options);
     },
     subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
-    open(replaceMode: boolean) { state = { ...state, isOpen: true, replaceMode, initialSearchText: selectionQuery?.text ?? '' }; publish(); },
+    open(replaceMode: boolean, selectedText?: string) {
+      if (disposed) return;
+      state = { ...state, isOpen: true, replaceMode, initialSearchText: selectedText ?? state.initialSearchText };
+      publish();
+    },
     close(query: string, options: FindOptions) {
       if (!pendingReplaces && run && run.query === query && run.options.matchCase === options.matchCase && run.options.matchWholeWord === options.matchWholeWord) select(run);
-      state = { ...state, isOpen: false }; clear();
+      state = { ...state, isOpen: false, initialSearchText: query }; clear();
     },
     async replace(text: string, all = false): Promise<number> {
       const candidate = run;

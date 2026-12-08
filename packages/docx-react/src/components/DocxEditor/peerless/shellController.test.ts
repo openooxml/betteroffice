@@ -43,6 +43,18 @@ function shellFixture() {
   return { ...base, binding, present(next: PeerlessViewSnapshot) { view = next; for (const listener of listeners) listener(); } };
 }
 
+test('disposing a ready shell does not publish an empty document', () => {
+  const { controller, binding, viewStore } = fixture();
+  controller.attach(binding);
+  const view = controller.getSnapshot().view;
+  const published = mock(() => controller.getShellSnapshot().status);
+  controller.subscribeShell(published);
+  controller.dispose();
+  expect(published.mock.results.map(result => result.value)).toEqual(['ready']);
+  expect(controller.getSnapshot().view).toBe(view);
+  viewStore.dispose();
+});
+
 test('scoped plain-text paste starts reading before worker input admission', async () => {
   const { controller, binding } = fixture();
   const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');

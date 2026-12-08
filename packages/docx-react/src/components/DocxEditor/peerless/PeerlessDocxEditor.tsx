@@ -45,6 +45,7 @@ import { PluginOverlays } from '../../../plugins/PluginOverlays';
 import { managedSidebarItems, mergeSidebarItems } from '../../../plugins/PluginSidebarItems';
 import { UnifiedSidebar } from '../../UnifiedSidebar';
 import { createWorkerPluginGeometry, workerDocumentVersion, workerReadRefusal } from './workerPluginGeometry';
+import { sameShellValue } from './shellSnapshot';
 import { workerProposalSidebarItems } from './workerProposalSidebar';
 import { workerReviewRects } from './workerReviewRects';
 import { reviewPlacementMatches } from './workerReview';
@@ -340,7 +341,26 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     if (id === 'watermark') return propertyDialogs.openWatermark();
     if (id === 'insertLink') return propertyDialogs.openLink();
     if (id === 'imageProperties') return propertyDialogs.openImage();
-    if (id === 'find' || id === 'replace') { search.open(id === 'replace'); return { ok: true, status: 'opened' }; }
+    if (id === 'find' || id === 'replace') {
+      const current = active.current;
+      const { status, view } = controller.getSnapshot();
+      const selection = view?.workerSelection;
+      let selectedText: string | undefined;
+      if (current && status === 'ready' && selection) {
+        const { anchor, focus } = selection;
+        if (anchor.story === focus.story && (anchor.paraId !== focus.paraId || anchor.offset !== focus.offset)) {
+          try {
+            const info = await controller.read({ kind: 'rawSelectionInfo', selection });
+            selectedText = info.selectedText.includes('\uFFFC') ? '' : info.selectedText || undefined;
+          } catch {}
+        }
+      }
+      const latest = controller.getSnapshot();
+      if (current && active.current === current && latest.status === 'ready' && sameShellValue(latest.view?.identity, view?.identity)) {
+        search.open(id === 'replace', selectedText);
+      }
+      return { ok: true, status: 'opened' };
+    }
     if (id === 'print') { await print(); return { ok: true, status: 'executed' }; }
     if (id === 'reportIssue') { openReportIssue(); return { ok: true, status: 'opened' }; }
     return fileIO.perform(id);

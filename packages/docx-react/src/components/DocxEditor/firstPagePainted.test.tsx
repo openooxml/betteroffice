@@ -23,6 +23,7 @@ import { pagedDocx } from './__fixtures__/pagedDocx';
 import { resetEngineChoiceForTests, setMissingWorkerCapabilitiesForTests } from './internals/engineChoice';
 import { setupWorkerEngine } from './__fixtures__/workerEngine';
 import { onPresented, presentedWorkerFrame } from './internals/layoutProvenance';
+import type { DocxCommandResult } from '../../commands/types';
 
 const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
 
@@ -259,17 +260,58 @@ for (const route of ['worker', 'in-thread', 'capability fallback'] as const) {
   }, 90_000);
 }
 
+const findQuery = (view: ReturnType<typeof render>) =>
+  view.getByRole('textbox', { name: 'Find text' }) as HTMLInputElement;
+
+const selectAll = (api: Editor) => act(async () => {
+  expect(await api.commands.execute('selectAll', null)).toEqual({ ok: true, status: 'executed' });
+  await api.flushPendingInput();
+});
+
+function holdSelectionRead(worker: InProcessResidentWorker) {
+  let markRead!: () => void;
+  let sendRead: (() => void) | undefined;
+  const started = new Promise<void>(resolve => { markRead = resolve; });
+  const send = worker.postMessage.bind(worker);
+  const post = spyOn(worker, 'postMessage').mockImplementation((request, transfer) => {
+    if (request.type === 'documentRead' && request.read.kind === 'rawSelectionInfo') {
+      sendRead = () => send(request, transfer);
+      markRead();
+    } else send(request, transfer);
+  });
+  return { started, release() { post.mockRestore(); sendRead?.(); sendRead = undefined; } };
+}
+
+async function findSelectionDocx() {
+  const zip = await JSZip.loadAsync(await pagedDocx(1, 1, { pageTotal: true }));
+  const name = 'word/document.xml';
+  const xml = await zip.file(name)!.async('string');
+  const picture = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+    '<wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name="Pixel"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="pixel.png"/><pic:cNvPicPr/></pic:nvPicPr>' +
+    '<pic:blipFill><a:blip r:embed="picture"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9525" cy="9525"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+  zip.file(name, xml.replace('</w:p>', '<w:r><w:br/></w:r>' + picture +
+    '<w:del w:id="1" w:author="Reviewer" w:date="2026-09-30T00:00:00Z"><w:r><w:delText xml:space="preserve"> deleted</w:delText></w:r></w:del>' +
+    '<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>'));
+  zip.file('word/_rels/document.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="picture" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pixel.png"/></Relationships>');
+  const contentTypes = await zip.file('[Content_Types].xml')!.async('string');
+  zip.file('[Content_Types].xml', contentTypes.replace('</Types>', '<Default Extension="png" ContentType="image/png"/></Types>'));
+  zip.file('word/media/pixel.png', 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', { base64: true });
+  return zip.generateAsync({ type: 'arraybuffer' });
+}
+
 for (const route of ['worker', 'in-thread'] as const) {
-  const mountCommands = async (onSaveRequest?: () => boolean) => {
+  const mountCommands = async (onSaveRequest?: () => boolean, buffer?: ArrayBuffer) => {
     const workers = route === 'worker' ? (await installPeerlessWorker()).workers : [];
     const ref = createRef<Editor>();
     const ready = mock(() => {});
-    const view = render(<DocxEditor ref={ref} documentBuffer={await pagedDocx(1)}
+    const editor = (input: ArrayBuffer) => <DocxEditor ref={ref} documentBuffer={input}
       experimentalWorkerOpen={route === 'in-thread' ? false : undefined} showToolbar={false}
-      onReady={ready} onSaveRequest={onSaveRequest} downloadOnSave={false} />);
+      onReady={ready} onSaveRequest={onSaveRequest} downloadOnSave={false} />;
+    const view = render(editor(buffer ?? await pagedDocx(1)));
     await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
-    expect(workers.some((worker) => worker.requests.includes('commandInit'))).toBe(route === 'worker');
-    return { api: ref.current!, view };
+    const worker = workers.find((worker) => worker.requests.includes('commandInit'));
+    expect(!!worker).toBe(route === 'worker');
+    return { api: ref.current!, view, worker, editor, ready };
   };
 
   test(`${route} save reports requested when the host suppresses saving`, async () => {
@@ -294,18 +336,97 @@ for (const route of ['worker', 'in-thread'] as const) {
       const open = () => act(async () => {
         expect(await api.commands.execute(command, null)).toEqual({ ok: true, status: 'opened' });
       });
-      const query = () => (view.getByRole('textbox', { name: 'Find text' }) as HTMLInputElement).value;
       await open();
-      expect(query()).toBe('');
+      expect(findQuery(view).value).toBe('');
       fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
 
-      await act(async () => {
-        expect(await api.commands.execute('selectAll', null)).toEqual({ ok: true, status: 'executed' });
-        await api.flushPendingInput();
-      });
-      await waitFor(async () => expect((await api.readSelectionInfo())?.selectedText).toBe('Page 1'), { timeout: 20_000 });
+      await selectAll(api);
       await open();
-      expect(query()).toBe('Page 1');
+      expect(findQuery(view).value).toBe('Page 1');
+    }, 30_000);
+  }
+
+  test(`${route} find pre-fill with an inline atom in the selection`, async () => {
+    const { api, view } = await mountCommands(undefined, await findSelectionDocx());
+    await selectAll(api);
+    await act(async () => {
+      expect(await api.commands.execute('find', null)).toEqual({ ok: true, status: 'opened' });
+    });
+    expect(findQuery(view).value).toBe(route === 'worker' ? '' : 'Page 1 deleted tail');
+  }, 30_000);
+
+  if (route === 'worker') {
+    test('worker find reads the non-collapsed selection once and only on command', async () => {
+      const { api, view, worker } = await mountCommands();
+      const post = spyOn(worker!, 'postMessage');
+      const reads = () => post.mock.calls.filter(([request]) => request.type === 'documentRead' && request.read.kind === 'rawSelectionInfo');
+      try {
+        await act(async () => {
+          expect(await api.commands.execute('find', null)).toEqual({ ok: true, status: 'opened' });
+        });
+        expect(reads()).toHaveLength(0);
+        fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+
+        await selectAll(api);
+        expect(reads()).toHaveLength(0);
+        await act(async () => {
+          expect(await api.commands.execute('find', null)).toEqual({ ok: true, status: 'opened' });
+        });
+        expect(reads()).toHaveLength(1);
+        expect(findQuery(view).value).toBe('Page 1');
+      } finally { post.mockRestore(); }
+    }, 30_000);
+
+    test('worker replace awaits its own selection read before opening', async () => {
+      const { api, view, worker } = await mountCommands();
+      await selectAll(api);
+      const read = holdSelectionRead(worker!);
+      try {
+        let command!: Promise<DocxCommandResult>;
+        await act(async () => {
+          command = api.commands.execute('replace', null);
+          expect(await Promise.race([read.started.then(() => 'reading'), command.then(() => 'opened')])).toBe('reading');
+        });
+        expect(view.queryByRole('textbox', { name: 'Find text' })).toBeNull();
+        await act(async () => {
+          read.release();
+          expect(await command).toEqual({ ok: true, status: 'opened' });
+        });
+        expect(findQuery(view).value).toBe('Page 1');
+      } finally { read.release(); }
+    }, 30_000);
+
+    test('worker find does not open on a replacement document after its selection read', async () => {
+      const { api, view, worker, editor, ready } = await mountCommands();
+      const replacement = await pagedDocx(2);
+      await selectAll(api);
+      const read = holdSelectionRead(worker!);
+      try {
+        let command!: Promise<DocxCommandResult>;
+        await act(async () => {
+          command = api.commands.execute('find', null);
+          expect(await Promise.race([read.started.then(() => 'reading'), command.then(() => 'opened')])).toBe('reading');
+        });
+        view.rerender(editor(replacement));
+        await act(async () => {
+          read.release();
+          expect(await command).toEqual({ ok: true, status: 'opened' });
+        });
+        await waitFor(() => expect(ready).toHaveBeenCalledTimes(2), { timeout: 20_000 });
+        expect(view.queryByRole('textbox', { name: 'Find text' })).toBeNull();
+      } finally { read.release(); }
+    }, 30_000);
+
+    test('worker find preserves the last query when reopened with a collapsed caret', async () => {
+      const { api, view } = await mountCommands();
+      const open = () => act(async () => {
+        expect(await api.commands.execute('find', null)).toEqual({ ok: true, status: 'opened' });
+      });
+      await open();
+      fireEvent.change(findQuery(view), { target: { value: 'Previous query' } });
+      fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+      await open();
+      expect(findQuery(view).value).toBe('Previous query');
     }, 30_000);
   }
 
