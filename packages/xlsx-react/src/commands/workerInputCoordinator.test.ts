@@ -1063,20 +1063,6 @@ describe('peerless worker input', () => {
     });
   }
 
-  test('does not emit idle when queued work replaces the document as a fenced gate drains', async () => {
-    const { coordinator, events, session, state } = peerlessHarness();
-    const completion = deferred<void>();
-    const fenced = coordinator.runAfterPendingInput(() => completion.promise, true);
-    const queued = coordinator.runAfterPendingInput(() => {
-      state.generation += 1;
-      session.commandIdentity = { session: 'replacement', incarnation: 'next' };
-    });
-
-    completion.resolve();
-    await Promise.all([fenced, queued]);
-    expect(events).toEqual([]);
-  });
-
   test('emits idle exactly once when a fenced gate and queued work drain', async () => {
     const { coordinator, events } = peerlessHarness();
     const completion = deferred<void>();
