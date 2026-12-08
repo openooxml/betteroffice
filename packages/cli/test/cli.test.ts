@@ -37,9 +37,9 @@ function invoke(args: string[], settings: Settings = {}) {
     },
   );
   const stderr = result.stderr.toString();
-  const network = /\nBETTEROFFICE_CLI_TEST_NETWORK_ATTEMPTS=(\d+)\n$/.exec(stderr);
+  const network = /\nBETTEROFFICE_CLI_TEST_NETWORK_ATTEMPTS=(\d+)\n/.exec(stderr);
   expect(network?.[1], stderr).toBe('0');
-  return { code: result.exitCode, stdout: result.stdout.toString(), stderr: stderr.slice(0, network!.index), bytes: result.stdout };
+  return { code: result.exitCode, stdout: result.stdout.toString(), stderr: stderr.slice(0, network!.index) + stderr.slice(network!.index + network![0].length), bytes: result.stdout };
 }
 
 function run(args: string[], settings?: Settings) {
