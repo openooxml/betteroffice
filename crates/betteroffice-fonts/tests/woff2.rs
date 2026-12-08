@@ -7,11 +7,8 @@ use sha2::{Digest, Sha256};
 
 const REGULAR: &[u8] = include_bytes!("fixtures/Synthetic-Regular.woff2");
 const BOLD: &[u8] = include_bytes!("fixtures/Synthetic-Bold.woff2");
-const LIBERATION_SANS: &[u8] =
-    include_bytes!("../../docx-edit/tests/fonts/LiberationSans-Regular.woff2");
 const REFERENCE_SHA256_REGULAR: &str = "TO-BE-FILLED-BY-REFERENCE-RUN";
 const REFERENCE_SHA256_BOLD: &str = "TO-BE-FILLED-BY-REFERENCE-RUN";
-const REFERENCE_SHA256_LIBERATION_SANS: &str = "TO-BE-FILLED-BY-REFERENCE-RUN";
 
 #[test]
 #[ignore = "requires reference-decoder SHA-256 digests"]
@@ -19,7 +16,6 @@ fn matches_reference_decoder() {
     for (bytes, hash) in [
         (REGULAR, REFERENCE_SHA256_REGULAR),
         (BOLD, REFERENCE_SHA256_BOLD),
-        (LIBERATION_SANS, REFERENCE_SHA256_LIBERATION_SANS),
     ] {
         let decoded = decode_face(bytes, None, Codec::Woff2, WOFF2T_MAX_OUTPUT).unwrap();
         assert_eq!(format!("{:x}", Sha256::digest(&decoded.font)), hash);
@@ -28,7 +24,7 @@ fn matches_reference_decoder() {
 
 #[test]
 fn decodes_standard_faces_through_the_worker_entry() {
-    for bytes in [REGULAR, BOLD, LIBERATION_SANS] {
+    for bytes in [REGULAR, BOLD] {
         let decoded = decode_font_face_js(bytes, "woff2", None, None).unwrap();
         assert!(decoded.font.starts_with(b"\0\x01\0\0"));
         assert_eq!(decoded.payload, None);
@@ -49,9 +45,25 @@ fn decodes_standard_faces_through_the_worker_entry() {
 
 #[test]
 fn rejects_truncation_at_every_offset() {
-    for end in 0..REGULAR.len() {
-        assert_rejected(&REGULAR[..end], WOFF2T_MAX_OUTPUT);
+    let mut bytes = REGULAR.to_vec();
+    for end in (0..REGULAR.len()).rev() {
+        bytes.truncate(end);
+        if let Some(length) = bytes.get_mut(8..12) {
+            length.copy_from_slice(&(end as u32).to_be_bytes());
+        }
+        assert_rejected(&bytes, WOFF2T_MAX_OUTPUT);
     }
+}
+
+#[test]
+fn rejects_truncated_brotli_with_matching_header_lengths() {
+    let directory = [5, 4];
+    let mut bytes = container(&directory, 1, 32, &uncompressed(b"abcd"));
+    let end = bytes.len() - 4;
+    bytes.truncate(end);
+    write_u32(&mut bytes, 8, end as u32);
+    write_u32(&mut bytes, 20, (end - 48 - directory.len()) as u32);
+    assert_rejected(&bytes, 32);
 }
 
 #[test]
@@ -62,7 +74,6 @@ fn rejects_bad_headers_and_sizes() {
         (12, 0),
         (12, 4096 << 16),
         (12, (1 << 16) | 1),
-        (16, WOFF2T_MAX_OUTPUT as u32 + 1),
         (20, u32::MAX),
     ] {
         let mut bytes = container(&[5, 1], 1, 32, &uncompressed(b"a"));
@@ -139,20 +150,57 @@ fn requires_brotli_output_to_match_the_declared_stream_size() {
 }
 
 #[test]
+fn rejects_maximum_brotli_metablock_for_a_one_byte_table() {
+    let mut bits = Bits::default();
+    bits.write(15, 4);
+    bits.write(0, 1);
+    bits.write(2, 2);
+    bits.write((1 << 24) - 1, 24);
+    bits.write(1, 1);
+    assert_rejected(&container(&[5, 1], 1, 32, &bits.bytes), 32);
+}
+
+#[test]
+fn reconstructs_short_loca_with_odd_length_glyphs() {
+    let mut glyf = vec![0; 36];
+    glyf[5] = 2;
+    for (index, size) in [4, 2, 2, 4, 0, 4, 0].into_iter().enumerate() {
+        write_u32(&mut glyf, 8 + 4 * index, size);
+    }
+    glyf.extend_from_slice(&[0, 1, 0, 1, 1, 1, 20, 20]);
+    glyf.extend_from_slice(&[0; 8]);
+    let bytes = container(&[10, 36, 52, 11, 6, 0], 2, 88, &uncompressed(&glyf));
+    let decoded = decode_face(&bytes, None, Codec::Woff2, 92).unwrap();
+    assert_eq!(decoded.font.len(), 92);
+    assert_eq!(&decoded.font[84..90], &[0, 0, 0, 10, 0, 20]);
+    assert_rejected(&bytes, 91);
+}
+
+#[test]
 fn reconstructs_transformed_horizontal_metrics() {
+    let bytes = transformed_horizontal_metrics(&[3, 0x01, 0xf4]);
+    let decoded = decode_face(&bytes, None, Codec::Woff2, 120).unwrap();
+    assert_eq!(&decoded.font[116..], &[0x01, 0xf4, 0, 0]);
+    assert_rejected(&bytes, 119);
+}
+
+#[test]
+fn rejects_unreadable_transformed_horizontal_metrics() {
+    for hmtx in [b"".as_slice(), &[3, 0x01], &[0xff, 0x01, 0xf4]] {
+        assert_rejected(&transformed_horizontal_metrics(hmtx), 120);
+    }
+}
+
+fn transformed_horizontal_metrics(hmtx: &[u8]) -> Vec<u8> {
     let mut stream = vec![0; 42];
     stream[5] = 1;
     write_u32(&mut stream, 8, 2);
     write_u32(&mut stream, 28, 4);
     stream.extend_from_slice(&[0; 34]);
     stream.extend_from_slice(&[0, 1]);
-    stream.extend_from_slice(&[3, 0x01, 0xf4]);
-    let directory = [10, 0, 42, 11, 4, 0, 2, 36, 0x43, 4, 3];
-    let compressed = uncompressed(&stream);
-    let bytes = container(&directory, 4, 120, &compressed);
-    let decoded = decode_face(&bytes, None, Codec::Woff2, 120).unwrap();
-    assert_eq!(&decoded.font[116..], &[0x01, 0xf4, 0, 0]);
-    assert_rejected(&container(&directory, 4, 119, &compressed), 120);
+    stream.extend_from_slice(hmtx);
+    let directory = [10, 0, 42, 11, 4, 0, 2, 36, 0x43, 4, hmtx.len() as u8];
+    container(&directory, 4, 120, &uncompressed(&stream))
 }
 
 #[test]

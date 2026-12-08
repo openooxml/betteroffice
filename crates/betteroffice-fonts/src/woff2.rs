@@ -1,7 +1,7 @@
-use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
-use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::Cell;
+use core::mem::size_of;
 use core::ops::Range;
 
 use brotli_decompressor::{
@@ -14,6 +14,7 @@ use crate::{DecodeError, Decoded, sfnt};
 type Result<T> = core::result::Result<T, DecodeError>;
 const INVALID: DecodeError = DecodeError::Woff2Reconstruction;
 const MAX_TABLES: usize = 4095;
+const BROTLI_HEAP_BUDGET: usize = 32 << 20;
 const KNOWN_TAGS: [&[u8; 4]; 63] = [
     b"cmap", b"head", b"hhea", b"hmtx", b"maxp", b"name", b"OS/2", b"post", b"cvt ", b"fpgm",
     b"glyf", b"loca", b"prep", b"CFF ", b"VORG", b"EBDT", b"EBLC", b"gasp", b"hdmx", b"kern",
@@ -29,13 +30,16 @@ pub(super) fn decode(bytes: &[u8], dict: Option<&[u8]>, limit: usize) -> Result<
         return Err(INVALID);
     }
     let directory = Directory::parse(bytes, limit)?;
+    let mut sfnt_bound = 0;
     let font = wuff::decompress_woff2_with_custom_brotli(bytes, &mut |compressed, expected| {
-        directory
+        let (output, bound) = directory
             .decompress(compressed, expected, limit)
-            .map_err(|_| wuff::WuffErr::GenericError.into())
+            .map_err(|_| wuff::WuffErr::GenericError)?;
+        sfnt_bound = bound;
+        Ok(output)
     })
     .map_err(|_| INVALID)?;
-    if font.len() > directory.sfnt_size {
+    if font.len() > sfnt_bound {
         return Err(INVALID);
     }
     for table in sfnt::tables(&font).map_err(|_| INVALID)? {
@@ -48,7 +52,6 @@ pub(super) fn decode(bytes: &[u8], dict: Option<&[u8]>, limit: usize) -> Result<
 }
 
 struct Directory {
-    sfnt_size: usize,
     stream_size: usize,
     fixed_size: usize,
     glyf: Option<Range<usize>>,
@@ -70,10 +73,7 @@ impl Directory {
             return Err(INVALID);
         }
         let header_size = 12 + 16 * tables;
-        let sfnt_size = input.u32()?;
-        if !(header_size..=limit).contains(&sfnt_size) {
-            return Err(INVALID);
-        }
+        input.take(4)?;
         let compressed_size = input.u32()?;
         input.take(4)?;
         let meta_offset = input.u32()?;
@@ -83,7 +83,6 @@ impl Directory {
         let priv_length = input.u32()?;
 
         let mut directory = Self {
-            sfnt_size,
             stream_size: 0,
             fixed_size: header_size,
             glyf: None,
@@ -131,7 +130,7 @@ impl Directory {
                 (b"glyf", true) => self.glyf = Some(range),
                 (b"loca", true) if stored == 0 => {
                     self.loca_size = Some(original);
-                    add(&mut self.fixed_size, padded(original)?, self.sfnt_size)?;
+                    add(&mut self.fixed_size, padded(original)?, limit)?;
                 }
                 (b"loca", true) => return Err(INVALID),
                 (b"hmtx", true) => self.hmtx = true,
@@ -139,7 +138,7 @@ impl Directory {
                     if tag == b"hhea" {
                         self.hhea = Some(range);
                     }
-                    add(&mut self.fixed_size, padded(original)?, self.sfnt_size)?;
+                    add(&mut self.fixed_size, padded(original)?, limit)?;
                 }
             }
         }
@@ -149,7 +148,12 @@ impl Directory {
         Ok(())
     }
 
-    fn decompress(&self, compressed: &[u8], expected: usize, limit: usize) -> Result<Vec<u8>> {
+    fn decompress(
+        &self,
+        compressed: &[u8],
+        expected: usize,
+        limit: usize,
+    ) -> Result<(Vec<u8>, usize)> {
         if expected != self.stream_size {
             return Err(INVALID);
         }
@@ -168,7 +172,7 @@ impl Directory {
             {
                 return Err(INVALID);
             }
-            add(&mut sfnt_size, glyf_size, self.sfnt_size)?;
+            add(&mut sfnt_size, glyf_size, limit)?;
         }
         if self.hmtx {
             let glyphs = glyphs.ok_or(INVALID)?;
@@ -181,13 +185,9 @@ impl Directory {
             if !(1..=glyphs).contains(&metrics) {
                 return Err(INVALID);
             }
-            add(
-                &mut sfnt_size,
-                padded(2 * (glyphs + metrics))?,
-                self.sfnt_size,
-            )?;
+            add(&mut sfnt_size, padded(2 * (glyphs + metrics))?, limit)?;
         }
-        Ok(output)
+        Ok((output, sfnt_size))
     }
 }
 
@@ -212,7 +212,8 @@ fn decompress_brotli(compressed: &[u8], expected: usize) -> Result<Vec<u8>> {
     let mut available_out = expected;
     let mut output_offset = 0;
     let mut total_out = 0;
-    let mut state = BrotliState::new_strict(Heap, Heap, Heap);
+    let budget = Cell::new(BROTLI_HEAP_BUDGET);
+    let mut state = BrotliState::new_strict(Heap(&budget), Heap(&budget), Heap(&budget));
     let result = BrotliDecompressStream(
         &mut available_in,
         &mut input_offset,
@@ -234,34 +235,49 @@ fn decompress_brotli(compressed: &[u8], expected: usize) -> Result<Vec<u8>> {
     Ok(output)
 }
 
-struct Heap;
+struct Heap<'a>(&'a Cell<usize>);
 
-struct Buffer<T>(Box<[T]>);
+#[derive(Default)]
+struct Buffer<'a, T>(Vec<T>, Option<&'a Cell<usize>>);
 
-impl<T> Default for Buffer<T> {
-    fn default() -> Self {
-        Self(Box::default())
+impl<T> Drop for Buffer<'_, T> {
+    fn drop(&mut self) {
+        if let Some(budget) = self.1 {
+            budget.set(budget.get() + self.0.len() * size_of::<T>());
+        }
     }
 }
 
-impl<T> SliceWrapper<T> for Buffer<T> {
+impl<T> SliceWrapper<T> for Buffer<'_, T> {
     fn slice(&self) -> &[T] {
         &self.0
     }
 }
 
-impl<T> SliceWrapperMut<T> for Buffer<T> {
+impl<T> SliceWrapperMut<T> for Buffer<'_, T> {
     fn slice_mut(&mut self) -> &mut [T] {
         &mut self.0
     }
 }
 
-impl<T: Clone + Default> Allocator<T> for Heap {
-    type AllocatedMemory = Buffer<T>;
+impl<'a, T: Clone + Default> Allocator<T> for Heap<'a> {
+    type AllocatedMemory = Buffer<'a, T>;
 
-    fn alloc_cell(&mut self, len: usize) -> Buffer<T> {
-        Buffer(vec![T::default(); len].into_boxed_slice())
+    fn alloc_cell(&mut self, len: usize) -> Self::AllocatedMemory {
+        let Some(remaining) = len
+            .checked_mul(size_of::<T>())
+            .and_then(|bytes| self.0.get().checked_sub(bytes))
+        else {
+            return Buffer::default();
+        };
+        let mut data = Vec::new();
+        if data.try_reserve_exact(len).is_err() {
+            return Buffer::default();
+        }
+        data.resize(len, T::default());
+        self.0.set(remaining);
+        Buffer(data, Some(self.0))
     }
 
-    fn free_cell(&mut self, _: Buffer<T>) {}
+    fn free_cell(&mut self, _: Self::AllocatedMemory) {}
 }
