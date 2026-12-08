@@ -184,7 +184,10 @@ impl Document {
                         && (previous.list_marker
                             || matches!(
                                 (&previous.cell, &entry.cell),
-                                (Some(prev_cell), Some(cell)) if prev_cell != cell
+                                (Some(prev_cell), Some(cell))
+                                    if prev_cell != cell
+                                        && (entry.left > previous.right
+                                            || previous.left > entry.right)
                             ))
                     {
                         text.push(' ');

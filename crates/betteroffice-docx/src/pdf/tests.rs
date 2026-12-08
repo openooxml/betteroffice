@@ -1375,9 +1375,20 @@ fn agreement_text_separates_adjacent_table_cells() {
     let cell = |col| json!({"row": 0, "col": col, "rowSpan": 1, "colSpan": 1});
     let mut left = glyph_word("Left", 0, 1.0);
     left["cell"] = cell(0);
-    let mut right = glyph_word("Right", 4, 13.0);
+    let mut right = glyph_word("Right", 4, 16.0);
     right["cell"] = cell(1);
     assert_eq!(agreement_text(vec![left, right]), "Left Right");
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn agreement_text_joins_cells_whose_text_touches() {
+    let cell = |col| json!({"row": 0, "col": col, "rowSpan": 1, "colSpan": 1});
+    let mut left = glyph_word("ID 001", 0, 1.0);
+    left["cell"] = cell(0);
+    let mut right = glyph_word("Row", 6, 19.0);
+    right["cell"] = cell(1);
+    assert_eq!(agreement_text(vec![left, right]), "ID 001Row");
 }
 
 #[cfg(feature = "raster")]
