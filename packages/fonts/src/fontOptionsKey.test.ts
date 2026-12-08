@@ -331,7 +331,7 @@ if ('resize' in ArrayBuffer.prototype) {
 }
 
 test.each(fontPropsCases)('keys raw font props for %s without fetching', (_name, ...row) => {
-  const [first, second, equal, verify]: FontPropsComparison = row.length === 1 ? row[0]() : row;
+  const [first, second, equal, verify]: FontPropsComparison = row.length === 1 ? (row[0] as () => FontPropsComparison)() : row as FontPropsComparison;
   const fetch = spyOn(globalThis, 'fetch').mockImplementation(
     (() => { throw new Error('unexpected fetch'); }) as unknown as typeof globalThis.fetch,
   );
