@@ -761,20 +761,22 @@ mod tests {
 
     #[test]
     fn mixed_line_sizes_use_the_wrapped_print_pitch() {
-        for middle in ["&amp;30Large", "Small &amp;30Large"] {
-            let xml = format!(
-                "<headerFooter scaleWithDoc=\"0\"><oddHeader>&amp;10Small\n{middle}\n&amp;10Small</oddHeader></headerFooter>"
-            );
-            let (frame, _) = page_with_header_footer(&xml, 0);
-            let [first, second, third] = &frame.commands[1..] else {
-                panic!("expected three lines");
-            };
-            for (line, next, size) in [(first, second, 10.0), (second, third, 30.0)] {
-                let (top, bottom) = glyph_box(line);
-                let (next_top, _) = glyph_box(next);
-                assert!(next_top >= bottom);
-                let pitch = crate::wrapped_line_height(size, Some(72.0));
-                assert!((next_top - top - pitch).abs() < 0.001);
+        for (scale_with_doc, scale) in [("0", 1.0), ("1", 0.5)] {
+            for middle in ["&amp;30Large", "Small &amp;30Large"] {
+                let xml = format!(
+                    "<headerFooter scaleWithDoc=\"{scale_with_doc}\"><oddHeader>&amp;10Small\n{middle}\n&amp;10Small</oddHeader></headerFooter>"
+                );
+                let (frame, _) = page_with_header_footer(&xml, 0);
+                let [first, second, third] = &frame.commands[1..] else {
+                    panic!("expected three lines");
+                };
+                for (line, next, size) in [(first, second, 10.0_f32), (second, third, 30.0)] {
+                    let (top, bottom) = glyph_box(line);
+                    let (next_top, _) = glyph_box(next);
+                    assert!(next_top >= bottom);
+                    let pitch = ((1.2 * size).round() + 1.0) * (96.0 / 72.0) * scale;
+                    assert!((next_top - top - pitch).abs() < 0.001);
+                }
             }
         }
     }
@@ -1001,6 +1003,43 @@ mod tests {
             assert_eq!(run.underline_style, Some(RunUnderline::Double));
             assert_eq!(run.color.as_deref(), Some("#ff00a9"));
         }
+    }
+
+    #[test]
+    fn right_to_left_header_uses_first_text_run_as_base_style() {
+        let (frame, _) = page_with_header_footer(
+            concat!(
+                r#"<headerFooter scaleWithDoc="1"><oddHeader>&amp;G"#,
+                r#"&amp;"Arial,Bold Italic"&amp;20&amp;E&amp;S&amp;Kff0000שלום"#,
+                "&amp;40 עולם</oddHeader></headerFooter>",
+            ),
+            0,
+        );
+        let command = &frame.commands[1];
+        let DrawCmd::Text {
+            text,
+            font_family,
+            font_size,
+            bold,
+            italic,
+            underline,
+            underline_style,
+            strike,
+            color,
+            runs,
+            ..
+        } = command
+        else {
+            panic!("expected header text");
+        };
+        assert_eq!(text.as_ref(), "שלום עולם");
+        assert_eq!(font_family.as_deref(), Some("Arial"));
+        assert_eq!(*font_size, 10.0);
+        assert!(*bold && *italic && *underline && *strike);
+        assert_eq!(*underline_style, Some(RunUnderline::Double));
+        assert_eq!(color.as_ref(), "#ff0000");
+        assert!(runs.is_empty());
+        assert!((glyph_box(command).0 - 32.0).abs() < 0.001);
     }
 
     #[test]

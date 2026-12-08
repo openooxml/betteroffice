@@ -135,9 +135,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         |input| (paginate(&input), input.margins, input.headings),
     );
     let pages = pages?;
+    let page_count = printed_page_count(&setup, pages.len())?;
     let mut fields = FieldContext {
         page_number: printed_page_number(&setup, 0)?,
-        page_count: u32::try_from(pages.len())?,
+        page_count,
         date: date.to_owned(),
         time: time.to_owned(),
         file_name: args
@@ -265,6 +266,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn printed_page_count(setup: &SheetPageSetup, len: usize) -> Result<u32, Box<dyn std::error::Error>> {
+    let count = u32::try_from(len)?;
+    if let Some(last_index) = count.checked_sub(1) {
+        printed_page_number(setup, last_index)?;
+    }
+    Ok(count)
+}
+
 fn printed_page_number(setup: &SheetPageSetup, index: u32) -> Result<u32, String> {
     let first = if setup.use_first_page_number {
         setup.first_page_number.unwrap_or(1)
@@ -277,16 +286,20 @@ fn printed_page_number(setup: &SheetPageSetup, index: u32) -> Result<u32, String
 }
 
 fn print_directory(input: &Path) -> String {
-    let absolute = fs::canonicalize(input);
-    absolute
-        .as_deref()
-        .unwrap_or(input)
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .map_or_else(String::new, |path| {
-            let path = path.to_string_lossy();
-            format!("{}{MAIN_SEPARATOR}", path.trim_end_matches(MAIN_SEPARATOR))
-        })
+    let Some(parent) = input.parent() else {
+        return String::new();
+    };
+    let absolute = fs::canonicalize(if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    });
+    let parent = absolute.as_deref().unwrap_or(parent);
+    if parent.as_os_str().is_empty() {
+        return String::new();
+    }
+    let path = parent.to_string_lossy();
+    format!("{}{MAIN_SEPARATOR}", path.trim_end_matches(MAIN_SEPARATOR))
 }
 
 fn print_date_time(timestamp: &str) -> Option<(&str, &str)> {
@@ -477,6 +490,9 @@ mod tests {
         };
         assert_eq!(printed_page_number(&setup, 0), Ok(u32::MAX));
         assert!(printed_page_number(&setup, 1).is_err());
+        assert_eq!(printed_page_count(&setup, 0).unwrap(), 0);
+        assert_eq!(printed_page_count(&setup, 1).unwrap(), 1);
+        assert!(printed_page_count(&setup, 2).is_err());
     }
 
     #[test]
@@ -509,5 +525,22 @@ mod tests {
             print_directory(&input.join("missing.xlsx")),
             format!("Cargo.toml{MAIN_SEPARATOR}"),
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_path_field_uses_the_directory_containing_the_input_symlink() {
+        let target = fs::canonicalize("Cargo.toml").unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("xlsx-print-symlink-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let input = directory.join("link.xlsx");
+        std::os::unix::fs::symlink(target, &input).unwrap();
+
+        let absolute = fs::canonicalize(&directory).unwrap();
+        let actual = print_directory(&input);
+        fs::remove_file(&input).unwrap();
+        fs::remove_dir(&directory).unwrap();
+        assert_eq!(actual, format!("{}{MAIN_SEPARATOR}", absolute.display()));
     }
 }

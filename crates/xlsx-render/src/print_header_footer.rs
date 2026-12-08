@@ -7,7 +7,8 @@ use crate::{
     ASCENT_RATIO, DESCENT_RATIO, DrawCmd, FieldContext, HeaderFooterAnchor, HeaderFooterLine,
     HeaderFooterMargins, HeaderFooterRaw, HeaderFooterSet, Margins, PrintMetrics, PrintPage, Rect,
     RunText, RunUnderline, TEXT_COLOR, TextRun, TextRunBaseline, TextValign, Underline, geometry,
-    header_footer_for_page, place_header_footer, resolve_fields, section_lines, wrapped_line_height,
+    header_footer_for_page, place_header_footer, resolve_fields, section_lines, text_runs,
+    wrapped_line_height,
 };
 
 pub struct PrintPageHeaderFooter<'a> {
@@ -111,6 +112,7 @@ fn render_section(
         let mut offset = 0;
         let mut runs = Vec::new();
         let mut line_size = 0.0_f32;
+        let mut first_size = default_size;
         for run in line.runs {
             let RunText::Literal(literal) = run.text else {
                 continue;
@@ -119,6 +121,9 @@ fn render_section(
                 continue;
             }
             let size = run.size_pt.map(|size| size as f32);
+            if runs.is_empty() {
+                first_size = size.unwrap_or(default_size);
+            }
             line_size = line_size.max(size.unwrap_or(default_size));
             let end = offset + literal.encode_utf16().count() as u32;
             text.push_str(&literal);
@@ -154,8 +159,11 @@ fn render_section(
             section_text.push('\n');
         }
         section_text.push_str(&text);
-        if text.is_empty() {
-            line_size = default_size;
+        let rtl = text_runs::has_right_to_left(&text);
+        let base_run = runs.first().filter(|_| rtl);
+        let base_size = if rtl { first_size } else { default_size };
+        if rtl || text.is_empty() {
+            line_size = base_size;
         }
         let em = line_size * font_scale * geometry::PX_PER_PT as f32;
         let baseline = top + em * ASCENT_RATIO;
@@ -166,18 +174,22 @@ fn render_section(
                 x,
                 y: baseline,
                 text: text.into(),
-                font_size: default_size * font_scale,
-                color: TEXT_COLOR.into(),
+                font_size: base_size * font_scale,
+                color: base_run
+                    .and_then(|run| run.color.clone())
+                    .unwrap_or_else(|| TEXT_COLOR.into()),
                 clip,
                 align: anchor.align,
-                bold: false,
-                italic: false,
-                underline: false,
-                underline_style: None,
-                strike: false,
+                bold: base_run.and_then(|run| run.bold).unwrap_or(false),
+                italic: base_run.and_then(|run| run.italic).unwrap_or(false),
+                underline: base_run.and_then(|run| run.underline).unwrap_or(false),
+                underline_style: base_run.and_then(|run| run.underline_style),
+                strike: base_run.and_then(|run| run.strike).unwrap_or(false),
                 highlight: None,
                 dashed_underline: false,
-                font_family: Some(font_family.clone()),
+                font_family: base_run
+                    .and_then(|run| run.font_family.clone())
+                    .or_else(|| Some(font_family.clone())),
                 number_format: None,
                 ghost: false,
                 chart: false,
@@ -186,7 +198,7 @@ fn render_section(
                 rotation_valign: None,
                 stacked: false,
                 wrap: None,
-                runs,
+                runs: if rtl { Vec::new() } else { runs },
             });
         }
     }
