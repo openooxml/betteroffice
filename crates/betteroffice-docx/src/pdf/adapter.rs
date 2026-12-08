@@ -59,6 +59,7 @@ pub(super) struct Painter<'a, 'r> {
     paths_left: u64,
     page: u32,
     missing_destinations: HashSet<String>,
+    warned_unmapped_text: bool,
     bounds: BoxPx,
     artifacts: Vec<Artifact>,
 }
@@ -173,6 +174,7 @@ impl<'a, 'r> Painter<'a, 'r> {
             specs: FontSpecCache::default(),
             page,
             missing_destinations: HashSet::new(),
+            warned_unmapped_text: false,
             bounds,
             ops: Vec::new(),
             pictures: PagePictures::default(),
@@ -247,6 +249,15 @@ impl<'a, 'r> Painter<'a, 'r> {
             page: Some(self.page),
             kind,
         });
+    }
+
+    pub(super) fn warn_unmapped_text(&mut self) {
+        if !self.warned_unmapped_text {
+            self.warned_unmapped_text = true;
+            self.warn(PdfWarningKind::Other(
+                "text of a run could not be mapped".into(),
+            ));
+        }
     }
 
     fn primitive(

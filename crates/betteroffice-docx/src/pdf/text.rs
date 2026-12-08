@@ -121,14 +121,18 @@ impl Painter<'_, '_> {
             .leader_glyphs
             .as_deref()
             .filter(|_| prepared.is_leader());
-        let (baseline, rtl) = match leader {
+        let (baseline, level) = match leader {
             Some(leader) => (
                 optional(leader.baseline_y.as_ref(), baseline)?,
-                leader.rtl == Some(true),
+                u8::from(leader.rtl == Some(true)),
             ),
-            None => (baseline, run.rtl == Some(true)),
+            None => (
+                baseline,
+                run.attrs
+                    .bidi_level
+                    .unwrap_or(u8::from(run.rtl == Some(true))),
+            ),
         };
-        let level = run.attrs.bidi_level.unwrap_or(u8::from(rtl));
         self.emit_text(segments, &run.text, baseline, level, reading_index, opacity)?;
         Ok(Some(
             transformed_bounds(frame, transform_value)?.intersect(visible),
@@ -179,6 +183,11 @@ impl Painter<'_, '_> {
             .attrs
             .bidi_level
             .unwrap_or(u8::from(run.rtl == Some(true)));
+        if !run.text.is_empty()
+            && segments[0].glyphs.iter().any(|glyph| glyph.source.is_none())
+        {
+            self.warn_unmapped_text();
+        }
         self.emit_text(segments, &run.text, baseline, level, reading_index, opacity)?;
         Ok(Some(
             transformed_bounds(frame, transform_value)?.intersect(visible),
@@ -248,7 +257,13 @@ impl Painter<'_, '_> {
                 continue;
             };
             let origin = point(first.x, baseline);
-            let range = source_span(&segment, text);
+            let mut range = match source_span(&segment, text) {
+                Ok(range) => range,
+                Err(()) => {
+                    self.warn_unmapped_text();
+                    None
+                }
+            };
             let scale = self
                 .fonts
                 .advance_scale(segment.font)
@@ -286,6 +301,16 @@ impl Painter<'_, '_> {
                     y: finite(position.y - origin.y)?,
                     advance: finite(glyph.advance * PT / scale)?,
                 });
+            }
+            let mut text_ranges: Vec<_> = clusters.iter().map(|cluster| &cluster.text).collect();
+            text_ranges.sort_unstable_by_key(|range| range.start);
+            if text_ranges
+                .windows(2)
+                .any(|pair| pair[0].end > pair[1].start)
+            {
+                self.warn_unmapped_text();
+                range = None;
+                clusters.clear();
             }
             let mut color = rgba(&segment.fill, if segment.bold { 1.0 } else { opacity })?;
             let mut group_alpha = 1.0;
@@ -335,17 +360,21 @@ impl Painter<'_, '_> {
     }
 }
 
-fn source_span(segment: &Segment, text: &str) -> Option<Range<usize>> {
+fn source_span(segment: &Segment, text: &str) -> std::result::Result<Option<Range<usize>>, ()> {
     let (mut start, mut end) = (text.len(), 0);
+    let mut complete = true;
     for glyph in &segment.glyphs {
-        let range = glyph.source.as_ref()?;
+        let Some(range) = &glyph.source else {
+            complete = false;
+            continue;
+        };
         if range.is_empty() || text.get(range.clone()).is_none() {
-            return None;
+            return Err(());
         }
         start = start.min(range.start);
         end = end.max(range.end);
     }
-    Some(start..end)
+    Ok(complete.then_some(start..end))
 }
 
 fn horizontal_scale(scale: Option<&serde_json::Number>) -> Result<f32> {

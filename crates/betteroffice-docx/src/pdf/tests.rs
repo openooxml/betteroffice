@@ -392,13 +392,33 @@ fn shape_geometry_accepts_signed_dimensions_and_requires_a_drawable_path() {
 #[test]
 fn degenerate_shape_gradients_return_a_render_error() {
     let mut resources = Resources::new(None, None, None);
-    for (kind, w, h) in [("linear", 0, 10), ("radial", 0, 0), ("path", -10, -5)] {
-        let mut primitive = shape(w, h);
-        primitive["fillPaint"] = json!({"kind": "gradient", "gradientType": kind});
+    for (kind, w, h, angle) in [
+        ("linear", 0.0, 10, 0),
+        ("linear", 3.4e38, 10, 30),
+        ("linear", 10.0, 0, 90),
+        ("radial", 0.0, 0, 0),
+        ("radial", 1e-40, 0, 0),
+        ("path", -10.0, -5, 0),
+    ] {
+        let mut primitive = shape(0, h);
+        primitive["w"] = json!(w);
+        primitive["fillPaint"] =
+            json!({"kind": "gradient", "gradientType": kind, "angle": angle});
         assert!(matches!(
             paint_display(&display_page(vec![primitive]), &mut resources),
             Err(Error::Render(message)) if message == "invalid shape gradient"
         ));
+    }
+}
+
+#[test]
+fn gradient_size_limit_uses_layout_pixels() {
+    let mut resources = Resources::new(None, None, None);
+    for (kind, width) in [("linear", 5.0 / 16384.0), ("radial", 5.0 / 8192.0)] {
+        let mut primitive = shape(0, 0);
+        primitive["w"] = json!(width);
+        primitive["fillPaint"] = json!({"kind": "gradient", "gradientType": kind});
+        paint_display(&display_page(vec![primitive]), &mut resources).unwrap();
     }
 }
 
@@ -616,6 +636,44 @@ fn reading_order_follows_the_story_with_watermark_after_body() {
 
 #[cfg(feature = "raster")]
 #[test]
+fn overlapping_glyph_clusters_drop_text_and_warn_once_per_page() {
+    let mut primitive = glyph("ab", 0);
+    primitive["glyphs"].as_array_mut().unwrap().extend([
+        json!({"id": 2, "x": 4, "y": 10, "cluster": 1, "advance": 3}),
+        json!({"id": 3, "x": 7, "y": 10, "cluster": 0, "advance": 3}),
+    ]);
+    let page = display_page(vec![primitive.clone(), primitive]);
+    let mut resources = Resources::new(None, None, None);
+    for index in 0..2 {
+        let output = paint_page(
+            &page,
+            index,
+            &Default::default(),
+            &Default::default(),
+            &mut resources,
+        )
+        .unwrap();
+        let placed: Vec<_> = runs(&output.ops).collect();
+        assert_eq!(placed.len(), 2);
+        for run in placed {
+            assert!(run.text.is_empty() && run.clusters.is_empty());
+            assert_eq!(
+                run.glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
+                [1, 2, 3]
+            );
+        }
+    }
+    assert_eq!(
+        resources.warnings,
+        [0, 1].map(|page| super::PdfWarning {
+            page: Some(page),
+            kind: super::PdfWarningKind::Other("text of a run could not be mapped".into()),
+        })
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
 fn rtl_glyph_clusters_follow_drawing_order() {
     let mut malformed = glyph("éx", 2);
     malformed["bidiLevel"] = json!(2);
@@ -640,6 +698,13 @@ fn rtl_glyph_clusters_follow_drawing_order() {
     assert_eq!(placed[0].level, 2);
     assert!(placed[0].text.is_empty() && placed[0].clusters.is_empty());
     assert_eq!(placed[0].glyphs.len(), 3);
+    assert_eq!(
+        resources.warnings,
+        [super::PdfWarning {
+            page: Some(0),
+            kind: super::PdfWarningKind::Other("text of a run could not be mapped".into()),
+        }]
+    );
     assert_eq!(placed[1].text, "éx");
     assert_eq!(placed[1].level, 1);
     assert_eq!(
@@ -835,12 +900,14 @@ fn leader_stamps_without_source_have_no_clusters() {
 
 #[cfg(feature = "raster")]
 #[test]
-fn leader_level_defaults_to_the_leaders_direction() {
+fn leader_level_uses_the_leaders_direction() {
     let mut leader = text_run(".", BASE_LATIN);
     leader["rtl"] = json!(true);
+    leader["bidiLevel"] = json!(1);
     leader["leaderGlyphs"] = json!({"glyph": ".", "count": 1, "advance": 4});
     let mut rtl = leader.clone();
     rtl["rtl"] = json!(false);
+    rtl["bidiLevel"] = json!(0);
     rtl["leaderGlyphs"]["rtl"] = json!(true);
     let mut resources = Resources::new(None, None, None);
     let output = paint_display(&display_page(vec![leader, rtl]), &mut resources).unwrap();

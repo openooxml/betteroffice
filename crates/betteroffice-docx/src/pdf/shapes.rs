@@ -384,6 +384,7 @@ fn gradient(value: &Value, bounds: BoxPx, fallback: &str, opacity: f32) -> Resul
     }
     stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
     let (x, y) = (bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0);
+    const MIN_GRADIENT_LENGTH_PX: f32 = 1.0 / 4096.0;
     match value
         .get("gradientType")
         .and_then(Value::as_str)
@@ -392,24 +393,29 @@ fn gradient(value: &Value, bounds: BoxPx, fallback: &str, opacity: f32) -> Resul
         "linear" => {
             let (dy, dx) = property(value, "angle", 0.0)?.to_radians().sin_cos();
             let reach = dx.abs() * bounds.w / 2.0 + dy.abs() * bounds.h / 2.0;
-            let start = point(x - dx * reach, y - dy * reach);
-            let end = point(x + dx * reach, y + dy * reach);
-            if start == end {
+            let start = (x - dx * reach, y - dy * reach);
+            let end = (x + dx * reach, y + dy * reach);
+            let length = ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt();
+            let start = point(start.0, start.1);
+            let end = point(end.0, end.1);
+            if !length.is_finite() || length <= MIN_GRADIENT_LENGTH_PX || start == end {
                 return Err(Error::Render("invalid shape gradient".into()));
             }
             Ok(Paint::Linear(LinearGradient { start, end, stops }))
         }
         "radial" | "rectangular" | "path" => {
-            let center = point(x, y);
-            let end_radius = bounds.w.max(bounds.h) / 2.0 * PT;
-            if end_radius <= 0.0 {
+            let end_radius = bounds.w.max(bounds.h) / 2.0;
+            if ![x, y, end_radius].into_iter().all(f32::is_finite)
+                || end_radius <= MIN_GRADIENT_LENGTH_PX
+            {
                 return Err(Error::Render("invalid shape gradient".into()));
             }
+            let center = point(x, y);
             Ok(Paint::Radial(RadialGradient {
                 start: center,
                 start_radius: 0.0,
                 end: center,
-                end_radius,
+                end_radius: end_radius * PT,
                 stops,
             }))
         }
