@@ -800,6 +800,7 @@ import type { DeckSnapshot, ParagraphAlignment, ShapeRect, ShapeDraft, PresetSha
 import type { PresentationSessionOpenOptions, PresentationSlideLayoutSummary, PresentationSlideSummary, PresentationWireFrame } from './methods';
 import type { SlicedFontRead } from './commandSlicedFonts';
 import type { DefaultFontFace } from '../../../../shared/pptxDefaultFonts';
+/** @internal */
 export declare const PRESENTATION_COMMAND_ACCESS_METHODS: readonly ["snapshot", "story", "findText", "validateEdits", "exportStructured", "exportMarkdown", "searchText", "listProposals", "comments", "previewProposal", "layoutProposalSlide", "layoutProposalDiffSlide", "layoutProposalDiffSlideById", "proposalSlideStrip", "layoutSlide", "encodeStateVector", "encodeStateAsUpdate", "isProposalsAvailable", "anchorCaret", "resolveCaretAnchor", "mediaBytes", "readCommandContent", "layouts", "metafileSvg"];
 export type PresentationCommandAccessMethods = Pick<PresentationHandle, (typeof PRESENTATION_COMMAND_ACCESS_METHODS)[number]>;
 export type PresentationCommandAccessMethod = keyof PresentationCommandAccessMethods;
