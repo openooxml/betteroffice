@@ -6869,10 +6869,10 @@ function reviewEdit(view: ReturnType<typeof render>, value: string) {
   fireEvent.keyDown(view.getByTestId('xlsx-cell-editor'), { key: 'Enter' });
 }
 
-function reviewBatch(value: string, version = 'v1'): XlsxEditRequest {
+function reviewBatch(value: string, version = 'v1') {
   return { expectVersion: version, steps: [{ op: 'setCellInputs',
     target: { sheetId: 'sheet:0', range: { kind: 'rowCol', start: { row: 0, col: 0 }, end: { row: 0, col: 0 } } },
-    inputs: [[value]], expect: { cells: [[{ displayText: 'initial' }]] } }] };
+    inputs: [[value]], expect: { cells: [[{ displayText: 'initial' }]] } }] } satisfies XlsxEditRequest;
 }
 
 function replaceClipboard(name: 'write' | 'writeText' | 'readText' | 'read', value: unknown) {

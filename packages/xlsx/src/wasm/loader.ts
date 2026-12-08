@@ -1533,7 +1533,15 @@ function wrapWorkbookDocument(
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
-      return parseJson(() => doc.applyEditsJson(editRequestJson(request)), true);
+      return mutatingWasmCall(() => {
+        const result: XlsxEditResult = JSON.parse(doc.applyEditsJson(editRequestJson(request)));
+        const step = request.steps?.[0];
+        if (result.ok && result.applied && step?.op === 'addSheet') {
+          const { sheetIds }: SheetInfo = JSON.parse(doc.sheetInfoJson());
+          result.receipts[0].sheetId = sheetIds[step.index ?? sheetIds.length - 1];
+        }
+        return result;
+      });
     },
     exportStructured(options: XlsxExportOptions = {}): XlsxExportResult<XlsxStructuredContent> {
       return parseJson(() => doc.exportStructuredJson(JSON.stringify(options)));

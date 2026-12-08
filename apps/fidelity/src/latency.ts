@@ -1,4 +1,4 @@
-import { FORMATS, type NumberedFormat as Format } from '../../../scripts/office-quality/numbered-data.mjs';
+import { FORMATS, type Format } from './summary';
 
 export const FRAME_MS = 1000 / 60;
 

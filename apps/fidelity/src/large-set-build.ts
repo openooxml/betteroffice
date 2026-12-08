@@ -16,10 +16,7 @@ export function buildLargeSetHeadline(aggregate: unknown, readme: string) {
   if (!summary) throw new Error('Invalid large-set.json');
   const fields = Object.entries(aggregate as Record<string, unknown>).filter(([key]) => aggregateFields.includes(key));
   const { tables } = largeSetTables(Object.fromEntries(fields), { readme });
-  return { ...summary, tables: tables.map((table) => ({
-    ...table,
-    rows: table.rows.filter(([label]) => !/\bpublic set\b/i.test(label)),
-  })) };
+  return { ...summary, tables };
 }
 
 export async function writeLargeSet(source: string, target: string, scopeFile: string | URL = scopePath): Promise<void> {

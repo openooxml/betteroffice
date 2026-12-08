@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, mock, spyOn, test } from 'bun:test';
+import { afterEach, beforeAll, expect, jest, mock, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
@@ -191,6 +191,45 @@ function blockStandaloneFontCdn(latinInstalled: boolean) {
 }
 
 const standaloneWasmTest = test.skipIf(engineKind === 'native');
+
+standaloneWasmTest('a stalled command PNG font fetch fails after 60 seconds of silence', async () => {
+  const wire = connection();
+  stubPngCanvas();
+  const client = await createPresentationCommandClient(await deck(['Calibri']), { ...options, defaultFonts: false }, wire.transport);
+  clients.push(client);
+  const failed = mock(() => {});
+  const unsubscribe = client.subscribeFailure(failed);
+  const requested = deferred<void>();
+  const pending = deferred<ArrayBuffer>();
+  const installed = spyOn(fonts, 'bundledFaceInstalled').mockResolvedValue(true);
+  const load = spyOn(fonts, 'loadBundledFontBytes').mockImplementation(() => {
+    requested.resolve();
+    return pending.promise;
+  });
+  jest.useFakeTimers();
+  let now = Date.now();
+  const clock = spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const start = wire.messages.length;
+    const exported = client.renderPng!({ slide: 0 }).catch((error: unknown) => error);
+    jest.advanceTimersByTime(1);
+    await requested.promise;
+    now += 59_999;
+    jest.advanceTimersByTime(59_998);
+    expect(failed).not.toHaveBeenCalled();
+    expect(wire.messages.slice(start).some((message) => isHostMessage(message) && message.kind === 'progress')).toBe(false);
+    now++;
+    jest.advanceTimersByTime(1);
+    expect(await exported).toMatchObject({ code: 'silence', message: expect.stringContaining('60000ms') });
+  } finally {
+    unsubscribe();
+    clock.mockRestore();
+    jest.useRealTimers();
+    installed.mockRestore();
+    load.mockRestore();
+    pending.resolve(font);
+  }
+});
 
 standaloneWasmTest('standalone renderPng matches the absent CJK pack when the default CDN is blocked', async () => {
   const { fetch, warning } = blockStandaloneFontCdn(true);

@@ -152,7 +152,15 @@ export type XlsxEditOperation =
       matchCase?: boolean;
       /** Defaults to `sheet`. `workbook` skips a hidden, very hidden or non-worksheet target. */
       within?: 'sheet' | 'workbook';
-    };
+    }
+  | { op: 'insertRows'; target: XlsxRangeTarget; position: 'above' | 'below' }
+  | { op: 'insertColumns'; target: XlsxRangeTarget; position: 'left' | 'right' }
+  | { op: 'deleteRows'; target: XlsxRangeTarget }
+  | { op: 'deleteColumns'; target: XlsxRangeTarget }
+  | { op: 'addSheet'; name?: string; index?: number }
+  | { op: 'removeSheet'; sheetId: string }
+  | { op: 'moveSheet'; sheetId: string; index: number }
+  | { op: 'renameSheet'; sheetId: string; name: string };
 
 export type XlsxEditStep = XlsxEditOperation & { expect?: { cells: XlsxCellGuard[][] } };
 
@@ -219,6 +227,7 @@ export interface XlsxEditReceipt {
   /** Row-major. */
   changedCells: XlsxCellAddress[];
   replace?: XlsxReplaceStats;
+  sheetId?: string;
 }
 
 /** What one step would do; it cannot be committed later. */

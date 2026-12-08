@@ -10,6 +10,7 @@ import type { PptxFontFace } from '../types';
 import { sessionWasmAssetUrl, shipsWasmAsset } from '../wasm/asset';
 import type { OpenPresentationOptions } from '../wasm/loader';
 import { frameAssetIds } from './frame';
+import { withCommandSvgDecoding } from './commandSvgDecoding';
 import { PptxWorkerEditorDisposedError } from './peerHydrationError';
 import {
   PRESENTATION_EDITOR_METHODS, presentationEditorSessionInternals,
@@ -190,7 +191,7 @@ export async function createPresentationSession(
   let client: SessionClient<PresentationSessionMethods, Events>;
   try {
     ({ document, input, transfer } = prepareOpen(bytes, options));
-    client = createSessionClient<PresentationSessionMethods, Events>(transport, {
+    client = createSessionClient<PresentationSessionMethods, Events>(withCommandSvgDecoding(transport), {
       methods: PRESENTATION_SESSION_METHODS,
       onWasmModule: shipsWasmAsset && options.wasm === undefined && !options.worker ? (url, module) => {
         if (url === sessionWasmAssetUrl().href && !wasmModules.has(url)) wasmModules.set(url, module);
