@@ -304,6 +304,46 @@ async function findSelectionDocx() {
   return zip.generateAsync({ type: 'arraybuffer' });
 }
 
+async function navigationDocx() {
+  const zip = await JSZip.loadAsync(await pagedDocx(3, 2, { headerFooter: true }));
+  const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const w14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
+  const r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const run = (text: string) => `<w:r><w:rPr><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/></w:rPr><w:t>${text}</w:t></w:r>`;
+  const paragraph = (id: string, text: string) => `<w:p w14:paraId="${id}">${run(text)}</w:p>`;
+  const cell = (id: string, text: string) => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${paragraph(id, text)}</w:tc>`;
+  const table = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>' +
+    cell('7F000003', 'Table cell') + cell('00000001', 'Duplicate table ID') + '</w:tr></w:tbl>';
+  const control = `<w:sdt><w:sdtPr><w:id w:val="42"/></w:sdtPr><w:sdtContent>${paragraph('7F000004', 'Block control')}</w:sdtContent></w:sdt>`;
+  const textBox = '<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" id="box" style="width:100pt;height:40pt">' +
+    `<v:textbox><w:txbxContent>${paragraph('7F000007', 'Text box interior')}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`;
+  const documentPart = 'word/document.xml';
+  const xml = await zip.file(documentPart)!.async('string');
+  zip.file(documentPart, xml
+    .replace(/(<w:p w14:paraId="00000003">.*?)(<w:r>.*?<\/w:r>)(<\/w:p>)/,
+      '$1<w:commentRangeStart w:id="1"/>$2<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>' +
+      `<w:r><w:footnoteReference w:id="1"/></w:r>${textBox}$3`)
+    .replace(/(<w:p w14:paraId="00000004">.*?<\/w:p>)/, `$1${table}`)
+    .replace('<w:sectPr>', `${control}<w:sectPr>`)
+    .replace('</w:sectPr>', '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>'));
+  zip.file('word/footnotes.xml', `<w:footnotes xmlns:w="${w}" xmlns:w14="${w14}">` +
+    `<w:footnote w:id="1"><w:p w14:paraId="7F000005"><w:r><w:footnoteRef/></w:r>${run('Page two note')}</w:p></w:footnote></w:footnotes>`);
+  zip.file('word/comments.xml', `<w:comments xmlns:w="${w}" xmlns:w14="${w14}">` +
+    `<w:comment w:id="1" w:author="Reviewer">${paragraph('7F000006', 'Comment body')}</w:comment></w:comments>`);
+  const contentTypes = await zip.file('[Content_Types].xml')!.async('string');
+  const relations = 'word/_rels/document.xml.rels';
+  const relationships = await zip.file(relations)!.async('string');
+  const parts = ['footnotes', 'comments'];
+  zip.file('[Content_Types].xml', contentTypes.replace('</Types>', parts.map(part =>
+    `<Override PartName="/word/${part}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${part}+xml"/>`
+  ).join('') + '</Types>'));
+  zip.file(relations, relationships.replace('</Relationships>', parts.map(part =>
+    `<Relationship Id="rId-${part}" Type="${r}/${part}" Target="${part}.xml"/>`
+  ).join('') + '</Relationships>'));
+  zip.forEach((_, entry) => { entry.date = new Date('2026-09-30T00:00:00Z'); });
+  return zip.generateAsync({ type: 'arraybuffer' });
+}
+
 for (const route of ['worker', 'in-thread'] as const) {
   const mountCommands = async (onSaveRequest?: () => boolean, buffer?: ArrayBuffer) => {
     const workers = route === 'worker' ? (await installPeerlessWorker()).workers : [];
@@ -512,6 +552,75 @@ for (const route of ['worker', 'in-thread'] as const) {
       await openFind(api);
       expect(findQuery(view).value).toBe('');
     }, 30_000);
+  }
+
+  const mountNavigationStories = async () => {
+    const mounted = await mountCommands(undefined, await navigationDocx());
+    expect(await mounted.api.whenLayoutComplete({ timeoutMs: 20_000 })).toBe(3);
+    const scroller = mounted.view.container.querySelector<HTMLElement>('.docx-editor__scroll-container')!;
+    Object.defineProperties(scroller, {
+      clientHeight: { value: 200 },
+      scrollTo: { value: ({ top }: ScrollToOptions) => { if (top !== undefined) scroller.scrollTop = Math.max(0, top); } },
+    });
+    const bounds = spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === scroller) return new DOMRect(0, 0, 900, 200);
+      const page = this.closest<HTMLElement>('.canvas-page');
+      if (page) {
+        const height = Number.parseFloat(page.style.height) || 1056;
+        const top = page.style.top ? Number.parseFloat(page.style.top) : 24 + Number(page.dataset.pageIndex) * (height + 16);
+        return new DOMRect(0, top - scroller.scrollTop, Number.parseFloat(page.style.width) || 816, height);
+      }
+      return new DOMRect(0, -scroller.scrollTop, 900, 3300);
+    });
+    return { ...mounted, scroller, restoreBounds: () => bounds.mockRestore() };
+  };
+
+  for (const [label, paraId, page, paragraphText] of [
+    ['table cell', '7F000003', 2, 'Table cell'],
+    ['block content control', '7F000004', 3, 'Block control'],
+    ['ID shared by body and table', '00000001', 1, 'Page 1 paragraph 1: Original text.'],
+  ] as const) {
+    test(`${route} paragraph navigation selects the start of the ${label}`, async () => {
+      const { api, scroller, restoreBounds } = await mountNavigationStories();
+      try {
+        scroller.scrollTop = page === 1 ? 1200 : 0;
+        await act(async () => { expect(await api.scrollToParagraph(paraId)).toBe(true); });
+        await waitFor(() => expect(api.getCurrentPage()).toBe(page));
+        expect(await api.readSelectionInfo()).toMatchObject({ paraId, paragraphText, before: '', selectedText: '' });
+      } finally { restoreBounds(); }
+    }, 60_000);
+  }
+
+  test(`${route} paragraph navigation ignores comment bodies, text box interiors and unknown IDs`, async () => {
+    const { api, scroller, restoreBounds } = await mountNavigationStories();
+    try {
+      const selection = await api.readSelectionInfo();
+      const scrollTop = scroller.scrollTop;
+      for (const paraId of ['7F000006', '7F000007', 'FFFFFFFF']) {
+        await act(async () => { expect(await api.scrollToParagraph(paraId)).toBe(false); });
+      }
+      expect(scroller.scrollTop).toBe(scrollTop);
+      expect(await api.readSelectionInfo()).toEqual(selection);
+    } finally { restoreBounds(); }
+  }, 60_000);
+
+  if (route === 'worker') {
+    for (const [label, paraId, page] of [
+      ['repeated header', '7F000001', 1], ['repeated footer', '7F000002', 1], ['footnote', '7F000005', 2],
+    ] as const) {
+      test(`worker paragraph navigation reveals the ${label} on page ${page}`, async () => {
+        const { api, scroller, restoreBounds } = await mountNavigationStories();
+        try {
+          await act(async () => { expect(await api.scrollToParagraph('00000005')).toBe(true); });
+          const selection = await api.readSelectionInfo();
+          scroller.scrollTop = 2300;
+          expect(api.getCurrentPage()).toBe(3);
+          await act(async () => { expect(await api.scrollToParagraph(paraId)).toBe(true); });
+          expect(api.getCurrentPage()).toBe(page);
+          expect(await api.readSelectionInfo()).toEqual(selection);
+        } finally { restoreBounds(); }
+      }, 60_000);
+    }
   }
 
   test(`${route} paragraph navigation flashes with the requested color and duration`, async () => {

@@ -87,7 +87,166 @@ test('worker paragraph flash keeps two same-page column fragments separate', asy
       { x: 130, y: 50, width: 80, height: 14 },
     ]);
     expect(rangeRects).toHaveBeenCalledWith(50, 70);
+    expect(read).toHaveBeenCalledTimes(1);
   } finally { cleanup(); controller.dispose(); viewStore.dispose(); queries.mockRestore(); engine.mockRestore(); }
+});
+
+function paragraphNavigation(values: Record<string, unknown>, parts?: PeerlessFrameGeometry['parts']) {
+  const identity = { session: 'paragraph', incarnation: 1, epoch: 1 };
+  const viewStore = createPeerlessViewStore({ identity, version: 0, throughSeq: 0, presentedThroughSeq: 0,
+    workerSelection: null, anchors: null, editState: undefined, geometry: { identity, documentVersion: 'native', frameEpoch: 1,
+      layoutRevision: 1, coversThroughSeq: 0, caret: { x: 10, y: 430, width: 1, height: 14 }, selectionRects: [], parts,
+      pages: [0, 1, 2].map(pageIndex => ({ page: { pageId: String(pageIndex), pageIndex },
+        bounds: { x: 10, y: 200 * pageIndex, width: 200, height: 180 }, transform: [1, 0, 0, 1, 10, 200 * pageIndex],
+      })),
+    } });
+  const submit = mock((_intent: unknown, _options: unknown) => ({ status: 'submitted', ticket: {
+    ack: Promise.resolve({ status: 'applied' }), presented: Promise.resolve('presented'),
+  } }));
+  const response = (kind: string) => ({ status: 'ok', version: 'native', value: values[kind] ?? null });
+  const read = mock(async (request: { kind: string }) => response(request.kind));
+  const readAt = mock(async (request: { kind: string }, _version: string) => response(request.kind));
+  const binding = { viewStore, admission: {}, session: { flush: async () => {} }, commands: { submit } } as unknown as PeerlessEditSessionBinding;
+  const controller = createPeerlessShellController({ zoom: 1, focus() {}, read: read as never, readAt: readAt as never });
+  controller.attach(binding);
+  let navigation!: ReturnType<typeof useWorkerNavigation>;
+  function Harness() {
+    const scroller = useRef<HTMLDivElement>(null);
+    const host = useRef<HTMLDivElement>(null);
+    navigation = useWorkerNavigation(controller, () => binding, scroller, host, 1, {});
+    return <div ref={scroller} data-testid="scroll"><div ref={host} /></div>;
+  }
+  const view = render(<Harness />);
+  return { binding, controller, viewStore, read, readAt, submit, scroller: view.getByTestId('scroll'),
+    scroll: (...args: Parameters<typeof navigation.scrollToParagraph>) => navigation.scrollToParagraph(...args),
+    flash: () => navigation.paragraphFlash,
+    dispose() { view.unmount(); controller.dispose(); viewStore.dispose(); },
+  };
+}
+
+const firstChild = { story: 'body:sdt0', paraId: 'target', offset: 0 };
+const paragraphFallback = {
+  navigationTarget: 'missing-target',
+  paragraphIdentities: { paragraphs: [
+    { session: firstChild }, { session: { story: 'body:t0:r0c0', paraId: 'target' } }, { session: null, ooxmlParaId: 'target' },
+  ] },
+  listStories: { stories: [
+    { story: 'body', root: 'body', kind: 'body' }, { story: firstChild.story, root: 'body', kind: 'contentControl' },
+    { story: 'body:t0:r0c0', root: 'body', kind: 'tableCell' },
+  ] },
+  paragraphTarget: { anchor: 50, head: 60 },
+};
+
+test('worker paragraph lookup selects the unique body occurrence before checking other stories', async () => {
+  const body = { story: 'body', paraId: 'target', offset: 0 };
+  const nav = paragraphNavigation({ ...paragraphFallback, navigationTarget: { loc: body, position: 50 },
+    paragraphIdentities: { paragraphs: [{ session: body }, ...paragraphFallback.paragraphIdentities.paragraphs] } });
+  try {
+    await act(async () => { expect(await nav.scroll('target')).toBe(true); });
+    expect(nav.readAt).not.toHaveBeenCalled();
+    expect(nav.submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: body, focus: body } } }, { source: 'selection', fence: true });
+  } finally { nav.dispose(); }
+});
+
+test('worker paragraph lookup tries body first and falls back to the earliest matching live story', async () => {
+  const nav = paragraphNavigation(paragraphFallback);
+  try {
+    await act(async () => { expect(await nav.scroll('target')).toBe(true); });
+    expect(nav.read.mock.calls).toEqual([[{ kind: 'navigationTarget', story: 'body', paraId: 'target' }]]);
+    expect(nav.readAt.mock.calls).toEqual([
+      [{ kind: 'paragraphIdentities' }, 'native'], [{ kind: 'listStories' }, 'native'],
+      [{ kind: 'paragraphTarget', story: 'body', paraId: 'target', expectVersion: 'native' }, 'native'],
+    ]);
+    expect(nav.submit).toHaveBeenCalledWith({ kind: 'select', payload: { selection: { anchor: firstChild, focus: firstChild } } }, { source: 'selection', fence: true });
+    expect(nav.scroller.scrollTop).toBe(406);
+  } finally { nav.dispose(); }
+});
+
+test('worker paragraph lookup stops when the first matching story has no display start', async () => {
+  const nav = paragraphNavigation({ ...paragraphFallback, paragraphTarget: null });
+  try {
+    await act(async () => { expect(await nav.scroll('target')).toBe(false); });
+    expect(nav.readAt).toHaveBeenCalledTimes(3);
+    expect(nav.submit).not.toHaveBeenCalled();
+    expect(nav.scroller.scrollTop).toBe(0);
+  } finally { nav.dispose(); }
+});
+
+test('worker paragraph lookup with an explicit story keeps its versioned exact-story behavior', async () => {
+  const nav = paragraphNavigation(paragraphFallback);
+  try {
+    await act(async () => { expect(await nav.scroll('target', undefined, 'body', 'native')).toBe(false); });
+    expect(nav.read).not.toHaveBeenCalled();
+    expect(nav.readAt.mock.calls).toEqual([[{ kind: 'navigationTarget', story: 'body', paraId: 'target' }, 'native']]);
+    expect(nav.submit).not.toHaveBeenCalled();
+  } finally { nav.dispose(); }
+});
+
+for (const change of ['document edit', 'document replacement'] as const) {
+  test(`worker paragraph lookup drops a fallback superseded by a ${change}`, async () => {
+    const nav = paragraphNavigation(paragraphFallback);
+    try {
+      nav.readAt.mockImplementationOnce(async () => {
+        if (change === 'document replacement') nav.controller.opening({});
+        else {
+          const view = nav.viewStore.getSnapshot();
+          nav.viewStore.acceptWorkerState(view.identity, { epoch: view.identity.epoch, version: view.version + 1,
+            throughSeq: 1, presentedThroughSeq: 0, selection: null, editState: view.editState });
+        }
+        return { status: 'ok', version: 'native', value: paragraphFallback.paragraphIdentities };
+      });
+      await act(async () => { expect(await nav.scroll('target', { highlight: {} })).toBe(false); });
+      expect(nav.readAt).toHaveBeenCalledTimes(1);
+      expect(nav.submit).not.toHaveBeenCalled();
+      expect(nav.scroller.scrollTop).toBe(0);
+      expect(nav.flash()).toBeNull();
+    } finally { nav.dispose(); }
+  });
+}
+
+for (const [kind, story] of [['header', 'hf:rId1'], ['endnote', 'en:1']] as const) {
+  test(`worker paragraph reveal uses the first painted ${kind} page and flashes only its rects`, async () => {
+    const first = { pageIndex: 1, pageId: '1', x: 3, y: 7, width: 20, height: 10 };
+    const later = { ...first, pageIndex: 2, pageId: '2' };
+    const values = { ...paragraphFallback,
+      paragraphIdentities: { paragraphs: [{ session: { story, paraId: 'target' } }] },
+      listStories: { stories: [{ story, root: story, kind }] },
+      rangeHighlights: { version: 'native', frameEpoch: 1, layoutRevision: 1, rects: [[first, later]] },
+    };
+    const nav = paragraphNavigation(values, [later, first].map(rect => ({ ...rect, kind, story })));
+    try {
+      await act(async () => { expect(await nav.scroll('target', { highlight: { color: 'red' } })).toBe(true); });
+      expect(nav.scroller.scrollTop).toBe(200);
+      expect(nav.flash()).toMatchObject({ color: 'red', rects: [{ x: 13, y: 207, width: 20, height: 10 }] });
+      expect(nav.submit).not.toHaveBeenCalled();
+      expect(nav.readAt).toHaveBeenLastCalledWith({ kind: 'rangeHighlights', expectVersion: 'native', expectFrameEpoch: 1,
+        expectLayoutRevision: 1, ranges: [{ story, start: { paraId: 'target', offset: 0 }, end: { paraId: 'target', offset: 10 } }],
+      }, 'native');
+    } finally { nav.dispose(); }
+  });
+}
+
+test('worker footnote reveal builds an unpainted page and succeeds without highlight geometry', async () => {
+  const story = 'fn:1';
+  const nav = paragraphNavigation({ ...paragraphFallback,
+    paragraphIdentities: { paragraphs: [{ session: { story, paraId: 'target' } }] },
+    listStories: { stories: [{ story, root: story, kind: 'footnote' }] },
+  });
+  const frame = nav.viewStore.getSnapshot().geometry!;
+  const displayPage = { pageIndex: 1, width: 200, height: 180, primitives: [], unbuilt: true };
+  const pages = frame.pages.map((page, index) => index === 1 ? { ...page, displayPage } : page);
+  nav.viewStore.installFrameGeometry({ ...frame, frameEpoch: 2, pages });
+  nav.binding.setDisplayWindow = mock(() => nav.viewStore.installFrameGeometry({ ...frame, frameEpoch: 3,
+    pages: pages.map((page, index) => index === 1 ? { ...page, displayPage: { ...displayPage, unbuilt: false } } : page),
+    parts: [{ kind: 'footnote', story, pageIndex: 1, pageId: '1', x: 10, y: 120, width: 100, height: 30 }],
+  }));
+  try {
+    await act(async () => { expect(await nav.scroll('target', { highlight: {} })).toBe(true); });
+    expect(nav.binding.setDisplayWindow).toHaveBeenCalledWith(1, 2);
+    expect(nav.scroller.scrollTop).toBe(200);
+    expect(nav.flash()).toBeNull();
+    expect(nav.submit).not.toHaveBeenCalled();
+  } finally { nav.dispose(); }
 });
 
 test('zoom updates the page indicator without requiring a scroll event', async () => {

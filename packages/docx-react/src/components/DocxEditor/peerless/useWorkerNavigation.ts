@@ -6,7 +6,7 @@ import { workerDocumentVersion } from './workerPluginGeometry';
 import type { PeerlessFrameGeometry } from './viewStore';
 import { workerPageAtViewport } from './pageNavigation';
 import { sameShellValue } from './shellSnapshot';
-import type { DocxCommandSelection, DocxEchoRect, DocxOutlineHeading, DocxReviewTarget } from '@betteroffice/docx/yrs';
+import type { DocxCommandSelection, DocxEchoRect, DocxOutlineHeading, DocxReviewTarget, YrsStoryRange } from '@betteroffice/docx/yrs';
 import { createDisplayListQueries, loadRustDisplayListQueryEngine } from '@betteroffice/docx/layout/render';
 import { createCanvasHostProjector } from '@betteroffice/docx/plugin-api/RenderedDomContext';
 import { DEFAULT_PARAGRAPH_FLASH_COLOR, DEFAULT_PARAGRAPH_FLASH_DURATION_MS, type ScrollToParaIdOptions } from '@betteroffice/docx/utils';
@@ -195,28 +195,182 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     onReveal?.(first, shown);
     return true;
   }, [binding, host, scroller]);
-  const scrollToParagraph = useCallback((paraId: string, options?: ScrollToParaIdOptions, story = 'body', expectVersion?: string) => {
-    const highlight = story === 'body' || story.startsWith('body:') ? options?.highlight : undefined;
+  const showParagraphFlash = useCallback((rects: DocxEchoRect[], highlight: NonNullable<ScrollToParaIdOptions['highlight']>, nonce: number) => {
+    if (nonce !== flashNonce.current || !rects.length) return;
+    const color = highlight.color?.trim() || DEFAULT_PARAGRAPH_FLASH_COLOR;
+    const duration = highlight.durationMs;
+    const durationMs = duration != null && Number.isFinite(duration) && duration >= 0 ? duration : DEFAULT_PARAGRAPH_FLASH_DURATION_MS;
+    clearTimeout(flashTimer.current);
+    setParagraphFlash({ rects, color, durationMs, nonce });
+    flashTimer.current = setTimeout(() => { flashTimer.current = undefined; setParagraphFlash(null); }, durationMs);
+  }, []);
+  const revealPosition = useCallback(async (current: PeerlessEditSessionBinding, position: number, checkVersion: () => void,
+    onReveal?: (frame: PeerlessFrameGeometry, rect: DocxEchoRect) => void) => {
+    const native = await loadRustDisplayListQueryEngine();
+    checkVersion();
+    const deadline = Date.now() + 30000;
+    while (current === binding() && Date.now() < deadline) {
+      checkVersion();
+      const frame = current.viewStore.getSnapshot().geometry;
+      if (!frame || !host.current || !scroller.current) return false;
+      const queries = createDisplayListQueries({ pages: frame.pages.map(page => page.displayPage!).filter(Boolean) }, native);
+      try {
+        const rect = queries.anchorRect(position);
+        const point = rect && createCanvasHostProjector(host.current, queries, latest.current.zoom).projectRect(rect);
+        if (point) {
+          checkVersion();
+          scroller.current.scrollTop += host.current.getBoundingClientRect().top - scroller.current.getBoundingClientRect().top + point.y * latest.current.zoom - 24;
+          onReveal?.(frame, point);
+          return true;
+        }
+      } finally { queries.dispose(); }
+      const page = frame.pages.find(({ displayPage }) => displayPage?.positionSpan &&
+        displayPage.positionSpan[0] <= position && position <= displayPage.positionSpan[1]);
+      if (!page || !current.setDisplayWindow) return false;
+      const presented = new Promise<boolean>((resolve, reject) => {
+        let remove = () => {};
+        const timer = setTimeout(() => { remove(); resolve(false); }, Math.max(0, deadline - Date.now()));
+        const check = () => {
+          try { checkVersion(); } catch (error) { clearTimeout(timer); remove(); reject(error); return; }
+          if (current === binding() && current.viewStore.getSnapshot().geometry === frame) return;
+          clearTimeout(timer); remove(); resolve(current === binding());
+        };
+        remove = controller.subscribe(check);
+        check();
+      });
+      checkVersion();
+      current.setDisplayWindow(page.page.pageIndex, page.page.pageIndex + 1);
+      if (!await presented) return false;
+      checkVersion();
+    }
+    return false;
+  }, [binding, controller, host, scroller]);
+  const revealPartParagraph = useCallback(async (current: PeerlessEditSessionBinding, root: string,
+    band: 'header' | 'footer' | 'footnote' | 'endnote', range: YrsStoryRange, version: string,
+    check: () => void, highlight: ScrollToParaIdOptions['highlight'], nonce: number) => {
+    const initial = current.viewStore.getSnapshot().geometry;
+    if (initial?.layoutProvisional || initial?.documentVersion !== version) {
+      await controller.ref.whenLayoutComplete();
+      check();
+    }
+    const frame = current.viewStore.getSnapshot().geometry;
+    if (!frame || frame.documentVersion !== version || !scroller.current) return false;
+    const { layoutEpoch, layoutRevision } = frame;
+    const readFrame = () => {
+      const shown = current.viewStore.getSnapshot().geometry;
+      return shown?.documentVersion === version && !shown.layoutProvisional &&
+        shown.layoutEpoch === layoutEpoch && shown.layoutRevision === layoutRevision ? shown : null;
+    };
+    const isBand = band === 'header' || band === 'footer';
+    const deadline = Date.now() + 30000;
+    for (const { page } of frame.pages) {
+      const pageOf = (shown: PeerlessFrameGeometry) => shown.pages[page.pageIndex]?.page.pageId === page.pageId
+        ? shown.pages[page.pageIndex] : undefined;
+      let shown = readFrame();
+      if (!shown) return false;
+      const displayPage = pageOf(shown)?.displayPage;
+      if (displayPage?.unbuilt && (!isBand || displayPage.hfParts?.[band]) && current.setDisplayWindow) {
+        if (Date.now() >= deadline) return false;
+        const presented = new Promise<boolean>((resolve) => {
+          const finish = (built: boolean) => { clearTimeout(timer); remove(); resolve(built); };
+          const update = () => {
+            try { check(); } catch { finish(false); return; }
+            const next = readFrame();
+            const built = next && pageOf(next)?.displayPage;
+            if (!built || !built.unbuilt) finish(!!built);
+          };
+          const remove = controller.subscribe(update);
+          const timer = setTimeout(() => finish(false), Math.max(0, deadline - Date.now()));
+        });
+        current.setDisplayWindow(page.pageIndex, page.pageIndex + 1);
+        if (!await presented) return false;
+        check();
+        shown = readFrame();
+      }
+      if (!shown?.parts?.some(part => part.story === root && part.kind === band &&
+        part.pageId === page.pageId && part.pageIndex === page.pageIndex)) continue;
+      const highlights = highlight && range.end.offset > 0 ? await controller.readAt({ kind: 'rangeHighlights', expectVersion: version,
+        expectFrameEpoch: shown.frameEpoch, expectLayoutRevision: layoutRevision, ranges: [range],
+      }, version).catch(() => null) : null;
+      check();
+      const latestFrame = readFrame();
+      const pageBox = latestFrame && pageOf(latestFrame);
+      if (!scroller.current || !latestFrame || !pageBox) return false;
+      scrollToPage(page.pageIndex + 1);
+      if (highlight && highlights?.version === version && highlights.frameEpoch === latestFrame.frameEpoch &&
+        highlights.layoutRevision === layoutRevision) {
+        const box = pageBox.bounds;
+        showParagraphFlash((highlights.rects[0] ?? []).flatMap(rect => rect.pageId === page.pageId && rect.width > 0 && rect.height > 0
+          ? [{ x: box.x + rect.x, y: box.y + rect.y, width: rect.width, height: rect.height }] : []), highlight, nonce);
+      }
+      return true;
+    }
+    return false;
+  }, [controller, scroller, scrollToPage, showParagraphFlash]);
+  const scrollToParagraph = useCallback((paraId: string, options?: ScrollToParaIdOptions, story?: string, expectVersion?: string) => {
+    const requestedStory = story ?? 'body';
+    const highlight = requestedStory === 'body' || requestedStory.startsWith('body:') ? options?.highlight : undefined;
     const nonce = highlight ? ++flashNonce.current : flashNonce.current;
     return navigate(async (current, check) => {
-      const request = { kind: 'navigationTarget', story, paraId } as const;
+      const identity = current.viewStore.getSnapshot().identity;
+      const request = { kind: 'navigationTarget', story: requestedStory, paraId } as const;
       const target = await (expectVersion === undefined ? controller.read(request) : controller.readAt(request, expectVersion));
       check();
-      if (typeof target === 'string' || current !== binding()) return false;
-      const engine = highlight ? await loadRustDisplayListQueryEngine().catch(() => undefined) : undefined;
       if (current !== binding()) return false;
-      const flash = highlight && ((frame: PeerlessFrameGeometry, caret: DocxEchoRect) => {
-        if (nonce !== flashNonce.current) return;
-        const color = highlight.color?.trim() || DEFAULT_PARAGRAPH_FLASH_COLOR;
-        const duration = highlight.durationMs;
-        const durationMs = duration != null && Number.isFinite(duration) && duration >= 0 ? duration : DEFAULT_PARAGRAPH_FLASH_DURATION_MS;
-        clearTimeout(flashTimer.current);
-        setParagraphFlash({ rects: paragraphFlashRects(frame, target.position, paraId, caret, engine), color, durationMs, nonce });
-        flashTimer.current = setTimeout(() => { flashTimer.current = undefined; setParagraphFlash(null); }, durationMs);
-      });
-      return revealSelection(current, { anchor: target.loc, focus: target.loc }, check, expectVersion === undefined, flash);
+      const flashAt = (position: number, engine: Awaited<ReturnType<typeof loadRustDisplayListQueryEngine>> | undefined) =>
+        highlight && ((frame: PeerlessFrameGeometry, caret: DocxEchoRect) => {
+          if (nonce !== flashNonce.current) return;
+          showParagraphFlash(paragraphFlashRects(frame, position, paraId, caret, engine), highlight, nonce);
+        });
+      if (typeof target !== 'string') {
+        const engine = highlight ? await loadRustDisplayListQueryEngine().catch(() => undefined) : undefined;
+        if (current !== binding()) return false;
+        return revealSelection(current, { anchor: target.loc, focus: target.loc }, check, expectVersion === undefined, flashAt(target.position, engine));
+      }
+      if (story !== undefined || expectVersion !== undefined || typeof paraId !== 'string') return false;
+      const view = current.viewStore.getSnapshot();
+      const version = workerDocumentVersion(view);
+      try {
+        const { check: checkVersion } = atVersion(version);
+        const checkFallback = () => {
+          const latestView = current.viewStore.getSnapshot();
+          if (current !== binding() || !sameShellValue(identity, latestView.identity) || latestView.version !== view.version) {
+            throw new WorkerReadSupersededError('Paragraph lookup was superseded');
+          }
+          checkVersion();
+        };
+        checkFallback();
+        const { paragraphs } = await controller.readAt({ kind: 'paragraphIdentities' }, version);
+        checkFallback();
+        const match = paragraphs.find(({ session }) => session?.paraId === paraId)?.session;
+        if (!match) return false;
+        const { stories } = await controller.readAt({ kind: 'listStories' }, version);
+        checkFallback();
+        const owner = stories.find(candidate => candidate.story === match.story);
+        const root = stories.find(candidate => candidate.story === owner?.root);
+        if (!root || root.kind === 'other') return false;
+        const range = await controller.readAt({ kind: 'paragraphTarget', story: root.story, paraId, expectVersion: version }, version);
+        checkFallback();
+        if (!range || !Number.isFinite(range.anchor) || range.anchor < 0) return false;
+        if (root.kind === 'body') {
+          const engine = highlight ? await loadRustDisplayListQueryEngine().catch(() => undefined) : undefined;
+          checkFallback();
+          const flash = flashAt(range.anchor, engine);
+          const loc = { story: match.story, paraId, offset: 0 };
+          if (paragraphs.filter(({ session }) => session?.story === loc.story && session.paraId === paraId).length > 1) {
+            return await revealPosition(current, range.anchor, checkFallback, flash);
+          }
+          return await revealSelection(current, { anchor: loc, focus: loc }, checkFallback, true, flash);
+        }
+        if (root.kind === 'header' || root.kind === 'footer' || root.kind === 'footnote' || root.kind === 'endnote') {
+          return await revealPartParagraph(current, root.story, root.kind, { story: match.story,
+            start: { paraId, offset: 0 }, end: { paraId, offset: range.head - range.anchor },
+          }, version, checkFallback, highlight, nonce);
+        }
+        return false;
+      } catch { return false; }
     }, expectVersion);
-  }, [binding, controller, navigate, revealSelection]);
+  }, [atVersion, binding, controller, navigate, revealPartParagraph, revealPosition, revealSelection, showParagraphFlash]);
   const scrollToBookmark = useCallback((name: string, story = 'body') => navigate(async current => {
     const target = await controller.read({ kind: 'bookmarkTarget', story, name });
     if (!target || typeof target === 'string' || current !== binding()) return false;
@@ -236,43 +390,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     const target = await (expectVersion === undefined ? controller.read(request) : controller.readAt(request, expectVersion));
     checkVersion();
     if (typeof target === 'string' || current !== binding()) return false;
-    const native = await loadRustDisplayListQueryEngine();
-    checkVersion();
-    const deadline = Date.now() + 30000;
-    while (current === binding() && Date.now() < deadline) {
-      checkVersion();
-      const frame = current.viewStore.getSnapshot().geometry;
-      if (!frame || !host.current || !scroller.current) return false;
-      const queries = createDisplayListQueries({ pages: frame.pages.map(page => page.displayPage!).filter(Boolean) }, native);
-      try {
-        const rect = queries.anchorRect(target.position);
-        const point = rect && createCanvasHostProjector(host.current, queries, latest.current.zoom).projectRect(rect);
-        if (point) {
-          checkVersion();
-          scroller.current.scrollTop += host.current.getBoundingClientRect().top - scroller.current.getBoundingClientRect().top + point.y * latest.current.zoom - 24;
-          return true;
-        }
-      } finally { queries.dispose(); }
-      const page = frame.pages.find(({ displayPage }) => displayPage?.positionSpan &&
-        displayPage.positionSpan[0] <= target.position && target.position <= displayPage.positionSpan[1]);
-      if (!page || !current.setDisplayWindow) return false;
-      const presented = new Promise<boolean>((resolve, reject) => {
-        let remove = () => {};
-        const timer = setTimeout(() => { remove(); resolve(false); }, Math.max(0, deadline - Date.now()));
-        const check = () => {
-          try { checkVersion(); } catch (error) { clearTimeout(timer); remove(); reject(error); return; }
-          if (current === binding() && current.viewStore.getSnapshot().geometry === frame) return;
-          clearTimeout(timer); remove(); resolve(current === binding());
-        };
-        remove = controller.subscribe(check);
-        check();
-      });
-      checkVersion();
-      current.setDisplayWindow(page.page.pageIndex, page.page.pageIndex + 1);
-      if (!await presented) return false;
-      checkVersion();
-    }
-    return false;
-  }, [atVersion, binding, controller, host, scroller, scrollToParagraph]);
+    return revealPosition(current, target.position, checkVersion);
+  }, [atVersion, binding, controller, host, revealPosition, scroller, scrollToParagraph]);
   return { showOutline, setShowOutline, headings, pageInfo, readCurrentPage, scrollToPage, scrollToParagraph, scrollToBookmark, scrollToReviewTarget, revealParagraph, paragraphFlash };
 }
