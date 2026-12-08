@@ -30,6 +30,7 @@ function workerFontsPlugin(): Plugin {
 const WORKER_STUBS = {
   xlsx: [{ entry: 'xlsx/src/session/worker.ts', outfile: 'xlsxSessionWorker.mjs' }],
   pptx: [{ entry: 'pptx/src/session/worker.ts', outfile: 'pptxSessionWorker.mjs' }],
+  vsdx: [{ entry: 'vsdx/src/session/worker.ts', outfile: 'vsdxSessionWorker.mjs' }],
   docx: [
     { entry: 'docx/src/yrs/docxWorker.browser.ts', outfile: 'docxWorker.mjs' },
     { entry: 'docx/src/yrs/docxWorker.browser.ts', outfile: 'yrs/docxWorker.mjs', sibling: '../docxWorker.mjs' },

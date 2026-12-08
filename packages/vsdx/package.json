@@ -4,10 +4,19 @@
   "private": true,
   "description": "In-development VSDX parsing, editing, and rendering core for Rust and WebAssembly.",
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": [
+    "**/vsdxSessionWorker.*",
+    "**/session/worker.*"
+  ],
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "imports": {
+    "#session-worker": {
+      "node": "./dist/sessionWorker.node.js",
+      "default": "./dist/sessionWorker.missing.js"
+    }
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

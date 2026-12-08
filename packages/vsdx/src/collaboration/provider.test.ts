@@ -9,7 +9,7 @@ import {
   encodeUpdate,
 } from './protocol';
 import { PRESENCE_CLOCK_RETENTION_MS } from './presence';
-import { CollaborationProvider } from './provider';
+import { CollaborationProvider, createAsyncCollaborationProvider } from './provider';
 import type {
   CollaborationError,
   CollaborationReplica,
@@ -189,6 +189,120 @@ function open(replica = new FakeReplica(), transport = new FakeTransport()) {
   transport.emit({ type: 'open' });
   return { provider, replica, transport };
 }
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function openAsync(applyUpdate: (update: Uint8Array) => Promise<void>, isActive = () => true) {
+  const transport = new FakeTransport();
+  const replica = new FakeReplica();
+  const diff = deferred();
+  const provider = createAsyncCollaborationProvider({
+    clientId: replica.clientId,
+    encodeStateVector: async () => replica.stateVector,
+    encodeStateAsUpdate: async () => replica.stateUpdate,
+    encodeDiff: async () => { diff.resolve(); return Uint8Array.of(9); },
+    applyUpdate,
+    onUpdate: (listener) => replica.onUpdate(listener),
+    onResync: () => () => {},
+  }, isActive, transport);
+  provider.connect();
+  transport.emit({ type: 'open' });
+  return { provider, transport, diff };
+}
+
+describe('CollaborationProvider async replica', () => {
+  it('awaits replies and applies inbound updates in order', async () => {
+    const firstStarted = deferred();
+    const releaseFirst = deferred();
+    const lastStarted = deferred();
+    const applied: number[] = [];
+    const { provider, transport, diff } = openAsync(async ([value]) => {
+      applied.push(value);
+      if (value === 1) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+      }
+      if (value === 3) lastStarted.resolve();
+    });
+    try {
+      transport.emit({ type: 'message', data: encodeSyncStep1(Uint8Array.of(7)) });
+      transport.emit({ type: 'message', data: concat(
+        encodeSyncStep2(Uint8Array.of(1)), encodeUpdate(Uint8Array.of(2)),
+      ) });
+      transport.emit({ type: 'message', data: encodeUpdate(Uint8Array.of(3)) });
+      await firstStarted.promise;
+      await diff.promise;
+      expect(sentMessageTypes(transport).slice(0, 2)).toEqual(['sync-step-1', 'sync-step-2']);
+      expect(transport.sent.flatMap((frame) => decodeMessages(frame))).toContainEqual({
+        type: 'sync-step-2', update: Uint8Array.of(9),
+      });
+      expect(provider.synced).toBe(false);
+      expect(applied).toEqual([1]);
+      releaseFirst.resolve();
+      await lastStarted.promise;
+      expect(provider.synced).toBe(true);
+      expect(applied).toEqual([1, 2, 3]);
+    } finally {
+      releaseFirst.resolve();
+      provider.destroy();
+    }
+  });
+
+  it('ignores a stale apply and queued frames when a transport reopens', async () => {
+    const started = deferred();
+    const release = deferred();
+    const fresh = deferred();
+    const applied: number[] = [];
+    const { provider, transport } = openAsync(async ([value]) => {
+      applied.push(value);
+      if (value === 1) {
+        started.resolve();
+        await release.promise;
+      }
+      if (value === 3) fresh.resolve();
+    });
+    try {
+      transport.emit({ type: 'message', data: encodeSyncStep2(Uint8Array.of(1)) });
+      transport.emit({ type: 'message', data: encodeUpdate(Uint8Array.of(2)) });
+      await started.promise;
+      transport.emit({ type: 'close' });
+      transport.emit({ type: 'open' });
+      release.resolve();
+      transport.emit({ type: 'message', data: encodeUpdate(Uint8Array.of(3)) });
+      await fresh.promise;
+      expect(provider.synced).toBe(false);
+      expect(applied).toEqual([1, 3]);
+    } finally {
+      release.resolve();
+      provider.destroy();
+    }
+  });
+
+  it('ignores late apply completion after the replica is disposed', async () => {
+    const started = deferred();
+    const release = deferred();
+    let active = true;
+    const { provider, transport } = openAsync(async () => {
+      started.resolve();
+      await release.promise;
+    }, () => active);
+    try {
+      transport.emit({ type: 'message', data: encodeSyncStep2(Uint8Array.of(1)) });
+      await started.promise;
+      active = false;
+      release.resolve();
+      await Bun.sleep(0);
+      expect(provider.synced).toBe(false);
+    } finally {
+      release.resolve();
+      provider.destroy();
+    }
+  });
+});
 
 describe('CollaborationProvider sync', () => {
   it('starts unsynced and sends an exact Step1 frame on open', () => {
