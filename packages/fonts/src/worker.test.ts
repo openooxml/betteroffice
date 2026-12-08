@@ -209,6 +209,15 @@ test('the published main entry shares font options and leaves all five slice man
   }
 });
 
+test('the published font options entry has no module dependencies', async () => {
+  const bundle = await readFile(new URL('../dist/options.js', import.meta.url), 'utf8');
+  expect(bundle).not.toMatch(/\bimport\b\s*[(\w$*{'"]/);
+  expect(bundle).not.toMatch(/\bexport\s*(?:\{[^}]*\}|\*(?:\s+as\s+\S+)?)\s*from\s*['"]/);
+
+  const source = await readFile(new URL('./fontOptions.ts', import.meta.url), 'utf8');
+  expect(source).not.toMatch(/\bimport\b\s*(?!type\b(?!\s*(?:from\b|[,=])))[(\w$*{'"]/);
+});
+
 test('published font declarations keep CDN session hooks internal', async () => {
   const dist = new URL('../dist/', import.meta.url);
   const entries = (await readdir(dist)).filter((file) => file.endsWith('.d.ts'));
