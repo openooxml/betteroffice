@@ -184,7 +184,10 @@ impl Painter<'_, '_> {
             .bidi_level
             .unwrap_or(u8::from(run.rtl == Some(true)));
         if !run.text.is_empty()
-            && segments[0].glyphs.iter().any(|glyph| glyph.source.is_none())
+            && segments[0]
+                .glyphs
+                .iter()
+                .any(|glyph| glyph.source.is_none())
         {
             self.warn_unmapped_text();
         }

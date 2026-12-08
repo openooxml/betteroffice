@@ -402,8 +402,7 @@ fn degenerate_shape_gradients_return_a_render_error() {
     ] {
         let mut primitive = shape(0, h);
         primitive["w"] = json!(w);
-        primitive["fillPaint"] =
-            json!({"kind": "gradient", "gradientType": kind, "angle": angle});
+        primitive["fillPaint"] = json!({"kind": "gradient", "gradientType": kind, "angle": angle});
         assert!(matches!(
             paint_display(&display_page(vec![primitive]), &mut resources),
             Err(Error::Render(message)) if message == "invalid shape gradient"
