@@ -64,7 +64,8 @@ test('the private aggregate and numbered page is built and discoverable from the
   expect(page).toContain('<link rel="canonical" href="https://benchmarks.betteroffice.dev/large" />');
   expect(page).toMatch(/Documents of the large set are listed by number; their contents are not published\.[\s\S]*id="large-documents"/);
   expect(page).not.toMatch(/<img\b|\bdownload\b|href="\/compare|type="search"/);
-  expect(index).toContain('Public set: per-document results and renders');
+  expect(index).toContain('Large set: numbered per-document results');
+  expect(index).toMatch(/href="\/compare">compare<\/a>/);
   const build = JSON.parse(manifest).scripts.build;
   expect(build).toContain('src/large.ts');
   expect(build).toContain('src/large.html');

@@ -4,6 +4,7 @@ import { assertNumberedMatchesAggregate, parseCompactNumbered } from '../../../s
 import { filterLargeImages, validateLargeImagesScope } from '../../../scripts/office-quality/large-images-scope.mjs';
 import { largeSetTables } from '../../../scripts/office-quality/readme.mjs';
 import { parseLargeSet } from '../../../shared/large-set';
+import { largeSummary } from './large-summary';
 
 const readmePath = new URL('../../../README.md', import.meta.url);
 const scopePath = new URL('../../../scripts/office-quality/large-images-scope.json', import.meta.url);
@@ -22,7 +23,8 @@ export function buildLargeSetHeadline(aggregate: unknown, readme: string) {
 export async function writeLargeSet(source: string, target: string, scopeFile: string | URL = scopePath): Promise<void> {
   const output = dirname(target);
   const numberedTarget = join(output, numberedFile);
-  await Promise.all([rm(target, { force: true }), rm(numberedTarget, { force: true })]);
+  const summaryTarget = join(output, 'large-summary.json');
+  await Promise.all([target, numberedTarget, summaryTarget].map((path) => rm(path, { force: true })));
   const sourceText = await readFile(source, 'utf8').catch((error: unknown) => {
     if (missing(error)) return null;
     throw error;
@@ -44,12 +46,14 @@ export async function writeLargeSet(source: string, target: string, scopeFile: s
   });
   const numbered = parseCompactNumbered(numberedText);
   assertNumberedMatchesAggregate(numbered, aggregate);
+  const summary = largeSummary(aggregate, numbered);
   const scope = validateLargeImagesScope(JSON.parse(await readFile(scopeFile, 'utf8')));
   const deployed = filterLargeImages(numbered, scope);
   await mkdir(output, { recursive: true });
   await Promise.all([
     writeFile(target, JSON.stringify(headline)),
     writeFile(numberedTarget, JSON.stringify(deployed) + '\n'),
+    writeFile(summaryTarget, JSON.stringify(summary) + '\n'),
   ]);
 }
 

@@ -35,6 +35,7 @@ export interface Recalc {
 
 export interface DocumentRow {
   id: string;
+  anchor?: string;
   format: Format;
   referencePages: number | null;
   ssim: Record<Engine, number | null>;
@@ -61,6 +62,7 @@ export interface Summary {
   versions: Record<Format, string>;
   libreoffice: string | null;
   formats: Record<Format, FormatSummary>;
+  largeSet?: { runDate: string; recalcMatchRule: string | null };
 }
 
 type Json = Record<string, unknown>;

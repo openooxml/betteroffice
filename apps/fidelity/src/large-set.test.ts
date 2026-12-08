@@ -277,6 +277,7 @@ test('publishes only validated aggregate and compact data and clears stale outpu
   const output = join(dir, 'dist');
   const target = join(output, 'large-set.json');
   const numberedTarget = join(output, 'large-set-numbered.json');
+  const summaryTarget = join(output, 'large-summary.json');
   const numbered = {
     schema: 1, commit: aggregate.commit, run_url: `${aggregate.run_url}/attempts/${aggregate.run_attempt}`,
     formats: Object.fromEntries(Object.entries<{ samples: number; fidelity: { commit: { scored: number } } }>(aggregate.formats)
@@ -287,7 +288,7 @@ test('publishes only validated aggregate and compact data and clears stale outpu
       }])),
   };
   try {
-    const report = { ...aggregate, extra: 'CANARY-SECRET', documents: [{ name: 'CANARY-SECRET.docx' }] };
+    const report = { ...aggregate, extra: 'CANARY-SECRET', documents: [{ id: 'SOURCE-DOCUMENT-ID', name: 'CANARY-SECRET.docx' }] };
     const scoredMismatch = structuredClone(report);
     const xlsxCommit = scoredMismatch.formats.xlsx.fidelity.commit;
     xlsxCommit.scored = xlsxCommit.scored === 0 ? 1 : xlsxCommit.scored - 1;
@@ -306,9 +307,11 @@ test('publishes only validated aggregate and compact data and clears stale outpu
       if (candidate !== undefined) await writeFile(numberedPath, typeof candidate === 'string' ? candidate : JSON.stringify(candidate));
       await writeFile(target, 'stale');
       await writeFile(numberedTarget, 'stale');
+      await writeFile(summaryTarget, 'stale');
       await expect(writeLargeSet(source, target)).rejects.toThrow(message);
       await expect(access(target)).rejects.toMatchObject({ code: 'ENOENT' });
       await expect(access(numberedTarget)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(access(summaryTarget)).rejects.toMatchObject({ code: 'ENOENT' });
     }
     await writeFile(source, JSON.stringify(report));
     await writeFile(numberedPath, JSON.stringify(numbered, null, 2));
@@ -317,9 +320,12 @@ test('publishes only validated aggregate and compact data and clears stale outpu
     await writeLargeSet(source, target);
     const deployed = await readFile(target, 'utf8');
     const deployedNumbered = await readFile(numberedTarget, 'utf8');
+    const deployedSummary = await readFile(summaryTarget, 'utf8');
     expect(deployed).toBe(JSON.stringify(summary()));
     expect(JSON.parse(deployed)).toEqual({ ...JSON.parse(inlined), tables: summary().tables });
     expect(deployedNumbered).toBe(JSON.stringify(numbered) + '\n');
+    expect(deployedSummary).not.toMatch(/SOURCE-DOCUMENT-ID|CANARY-SECRET/);
+    expect(JSON.parse(deployedSummary).formats.docx.rows[0]).toMatchObject({ id: 'DOCX 0001', anchor: 'docx-0001' });
     for (const output of [inlined, deployed, deployedNumbered])
       expect(output).not.toMatch(/CANARY-SECRET|"documents"|"extra"|"published"/);
     expect(renderLargeSet(JSON.parse(deployed))).toContain(`DOCX · ${aggregate.formats.docx.samples.toLocaleString('en-US')} documents`);
@@ -343,20 +349,24 @@ test('publishes only validated aggregate and compact data and clears stale outpu
     for (const invalid of ['{', JSON.stringify({ ...aggregate, formats: { docx: aggregate.formats.docx } })]) {
       await writeFile(target, deployed);
       await writeFile(numberedTarget, deployedNumbered);
+      await writeFile(summaryTarget, deployedSummary);
       await writeFile(source, invalid);
       expect(readLargeSetFile(source)).toBe('');
       await expect(writeLargeSet(source, target)).rejects.toThrow('Invalid large-set.json');
       expect(await access(target).then(() => true, () => false)).toBe(false);
       expect(await access(numberedTarget).then(() => true, () => false)).toBe(false);
+      expect(await access(summaryTarget).then(() => true, () => false)).toBe(false);
     }
 
     await writeFile(target, deployed);
     await writeFile(numberedTarget, deployedNumbered);
+    await writeFile(summaryTarget, deployedSummary);
     await rm(source);
     expect(readLargeSetFile(source)).toBe('');
     await writeLargeSet(source, target);
     expect(await access(target).then(() => true, () => false)).toBe(false);
     expect(await access(numberedTarget).then(() => true, () => false)).toBe(false);
+    expect(await access(summaryTarget).then(() => true, () => false)).toBe(false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
