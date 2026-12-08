@@ -518,7 +518,7 @@ describe('CI runner routing', () => {
     expect(packages.needs).toEqual(['native-build', 'native-parity']);
     expect(build.if).toBe('${{ !cancelled() }}');
     expect(parity.if).toBe('${{ !cancelled() }}');
-    expect(packages.if).toBeUndefined();
+    expect(packages.if).toBe("${{ !cancelled() && needs.native-build.result == 'success' && needs.native-parity.result == 'success' }}");
     expect(gate.name).toBe('Native gate');
     expect(gate['timeout-minutes']).toBe(5);
     expect(gate.needs).toEqual(['native-build', 'native-packages', 'native-parity']);
