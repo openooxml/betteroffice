@@ -13,7 +13,7 @@ import {
   SELECTION_FILL,
 } from './selectionOutline';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { SetStateAction } from 'react';
+import type { RefObject, SetStateAction } from 'react';
 import {
   buildA11yGrid,
   cellAtPoint,
@@ -453,6 +453,7 @@ export function XlsxEditorContent({
   onError,
   collaboration,
   onReady,
+  saveWithWarningsRef,
   className,
   readOnly = false,
   showSheetHeaders = false,
@@ -470,9 +471,9 @@ export function XlsxEditorContent({
   onPluginError,
   shortcuts,
   onShortcutIssue,
-}: Omit<XlsxInThreadEditorProps, 'file' | 'onReady'> & {
+}: Omit<XlsxInThreadEditorProps, 'file'> & {
   file?: Uint8Array;
-  onReady?: (api: XlsxEditorApi, saveWithWarnings: () => SaveResult) => void | (() => void);
+  saveWithWarningsRef?: RefObject<(() => SaveResult) | undefined>;
 }) {
   const { t, lang } = useTranslation();
   const collaborationEnabled = collaboration !== undefined;
@@ -1147,7 +1148,8 @@ export function XlsxEditorContent({
             fire: () => {
               if (disposed || handleRef.current !== opened) return;
               try {
-                const cleanup = onReadyRef.current?.(api, () => save(() => opened.saveWithWarnings()));
+                if (saveWithWarningsRef) saveWithWarningsRef.current = () => save(() => opened.saveWithWarnings());
+                const cleanup = onReadyRef.current?.(api);
                 if (typeof cleanup === 'function') cleanupReady = cleanup;
               } catch (e) {
                 failOpen(e);

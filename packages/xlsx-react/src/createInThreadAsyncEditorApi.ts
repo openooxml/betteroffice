@@ -26,30 +26,35 @@ export function createInThreadAsyncEditorApi(
     } catch (error) { assertCurrent(); throw error; }
   };
   const handle = api.handle;
-  function save(): Promise<Uint8Array>;
-  function save(options: { warnings: true }): Promise<SaveResult>;
-  function save(options?: { warnings: true }): Promise<Uint8Array | SaveResult> {
-    const serialize = options?.warnings === true ? saveWithWarnings : () => api.save();
-    return host(async () => {
-      if (!serialize) throw new XlsxCommandAdmissionError('editor-unavailable');
-      let result: Uint8Array | SaveResult;
-      try {
+  async function saveAfterInput<T>(serialize: () => T, bytes: (result: T) => Uint8Array): Promise<T> {
+    let result: T;
+    try {
+      await api.flushPendingInput();
+      assertCurrent();
+      try { result = serialize(); }
+      catch (error) {
+        if (!(error instanceof XlsxSaveRefusedError) || error.code !== 'input-pending') throw error;
         await api.flushPendingInput();
         assertCurrent();
-        try { result = serialize(); }
-        catch (error) {
-          if (!(error instanceof XlsxSaveRefusedError) || error.code !== 'input-pending') throw error;
-          await api.flushPendingInput();
-          assertCurrent();
-          result = serialize();
-        }
-      } catch (error) {
-        if (error instanceof XlsxSaveRefusedError) throw new XlsxCommandAdmissionError('input-failed');
-        throw error;
+        result = serialize();
       }
-      assertCurrent();
-      onSave()?.(result instanceof Uint8Array ? result : result.bytes);
-      return result;
+    } catch (error) {
+      if (error instanceof XlsxSaveRefusedError) throw new XlsxCommandAdmissionError('input-failed');
+      throw error;
+    }
+    assertCurrent();
+    onSave()?.(bytes(result));
+    return result;
+  }
+  function save(options: { warnings: true }): Promise<SaveResult>;
+  function save(): Promise<Uint8Array>;
+  function save(options?: { warnings: true }): Promise<Uint8Array | SaveResult> {
+    return host<Uint8Array | SaveResult>(() => {
+      if (options?.warnings === true) {
+        if (!saveWithWarnings) throw new XlsxCommandAdmissionError('editor-unavailable');
+        return saveAfterInput(saveWithWarnings, (result) => result.bytes);
+      }
+      return saveAfterInput(() => api.save(), (bytes) => bytes);
     });
   }
   return guardAsyncEditorApi({

@@ -9,7 +9,10 @@ export function XlsxAsyncInThreadSession(props: Omit<XlsxAsyncEditorProps, 'file
   const latest = useRef(props);
   latest.current = props;
   const current = useRef<XlsxEditorApi | null>(null);
-  const ready = useCallback((api: XlsxEditorApi, saveWithWarnings: () => SaveResult) => {
+  const saveWithWarningsRef = useRef<(() => SaveResult) | undefined>(undefined);
+  const ready = useCallback((api: XlsxEditorApi) => {
+    const saveWithWarnings = saveWithWarningsRef.current;
+    saveWithWarningsRef.current = undefined;
     current.current = api;
     const cleanup = props.onReady?.(createInThreadAsyncEditorApi(api, props.collaboration !== undefined, () => {
       if (current.current !== api) throw new XlsxCommandAdmissionError('document-replaced');
@@ -19,5 +22,5 @@ export function XlsxAsyncInThreadSession(props: Omit<XlsxAsyncEditorProps, 'file
       cleanup?.();
     };
   }, [props.onReady, props.collaboration]);
-  return <XlsxEditorContent {...props} experimentalWorkerOpen={false} onReady={ready} />;
+  return <XlsxEditorContent {...props} experimentalWorkerOpen={false} onReady={ready} saveWithWarningsRef={saveWithWarningsRef} />;
 }
