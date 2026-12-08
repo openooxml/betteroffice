@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failureRecords, isFailureClass } from './failures.mjs';
-import { countValue, exactFields, FORMATS, nullable, NUMBERED_COLUMNS, numberedStatus, roundSimilarity, similarityValue, validateCompactNumbered } from './numbered-data.mjs';
+import { assertNumberedMatchesAggregate, countValue, exactFields, FORMATS, numberedColumns, numberedStatus, roundSimilarity, similarityValue, validVisual, validateCompactNumbered } from './numbered-data.mjs';
 import { checked, reportComparison, runAttemptUrl, workflowRun } from './readme.mjs';
 import { validateComparison } from './results.mjs';
 import { completedTiming, documentMeanMs } from './timing.mjs';
@@ -15,7 +15,8 @@ const MAX_SUMMARY_ROWS = 5_000;
 const ARTIFACT_POINTER = '\nSee the `visual-fidelity-numbered` artifact for all rows.\n';
 const hmac = (key, text) => createHmac('sha256', key).update(text).digest('hex');
 const rounded = (value, digits = 4) => Number(value.toFixed(digits)) + 0;
-const columns = ['n', ...NUMBERED_COLUMNS];
+const validMs = (value) => Number.isFinite(value) && value > 0;
+const scoredValue = (value, round) => value === null ? null : round(value);
 
 const sampleHmac = (key, format, id) => hmac(key, `${format}\0${id}`);
 
@@ -35,38 +36,40 @@ export function numberingKey({ BENCHMARK_NUMBERING_KEY, PRIVATE_R2_READ_SECRET }
   return dedicated || (PRIVATE_R2_READ_SECRET && hmac(PRIVATE_R2_READ_SECRET, 'betteroffice-benchmark-numbering-v1')) || null;
 }
 
-function validateRow(row, validSimilarity) {
-  if (!exactFields(row, columns) ||
+function validateRow(row, keys, validSimilarity) {
+  if (!exactFields(row, ['n', ...keys]) ||
       !Number.isSafeInteger(row.n) || row.n < 1 ||
-      !nullable(validSimilarity, row.similarity) ||
       !numberedStatus(row.status) ||
-      (row.status === 'scored') !== (row.similarity !== null) ||
-      !nullable(countValue, row.pages) || !nullable(countValue, row.reference_pages) ||
-      !nullable((value) => Number.isFinite(value) && value > 0, row.timing_ms))
+      !validVisual(row.status, row.similarity, row.pages, row.timing_ms, validSimilarity, validMs) ||
+      (row.reference_pages !== null && !countValue(row.reference_pages)) ||
+      (keys.includes('libreoffice_status') &&
+        !validVisual(row.libreoffice_status, row.libreoffice_similarity, row.libreoffice_pages, row.libreoffice_timing_ms, validSimilarity, validMs)))
     throw new Error('Invalid numbered row');
   return row;
 }
 
-export function validateNumberedRow(row) {
-  return validateRow(row, (value) => similarityValue(value) && rounded(value) === value);
+export function validateNumberedRow(row, schema = 1) {
+  return validateRow(row, numberedColumns(schema), (value) => similarityValue(value) && rounded(value) === value);
 }
 
 export function compactNumbered(numbered) {
-  if (!exactFields(numbered, ['schema', 'commit', 'run_url', 'formats']) || !exactFields(numbered.formats, FORMATS))
+  if (!exactFields(numbered, ['schema', 'commit', 'run_url', 'formats']) ||
+      ![1, 2].includes(numbered.schema) || !exactFields(numbered.formats, FORMATS))
     throw new Error('Invalid numbered report');
   const { schema, commit, run_url } = numbered;
+  const keys = numberedColumns(schema);
   const formats = Object.fromEntries(FORMATS.map((format) => {
     const rows = numbered.formats[format];
     if (!Array.isArray(rows)) throw new Error('Invalid numbered format');
-    const columns = { similarity: [], pages: [], reference_pages: [], timing_ms: [], status: [] };
+    const columns = Object.fromEntries(keys.map((key) => [key, []]));
     for (const [index, row] of rows.entries()) {
-      validateRow(row, similarityValue);
+      validateRow(row, keys, similarityValue);
       if (row.n !== index + 1) throw new Error('Invalid numbered rank');
-      columns.similarity.push(row.similarity === null ? null : roundSimilarity(row.similarity));
-      columns.pages.push(row.pages);
-      columns.reference_pages.push(row.reference_pages);
-      columns.timing_ms.push(row.timing_ms === null ? null : Math.round(row.timing_ms));
-      columns.status.push(row.status);
+      for (const key of keys) {
+        const value = row[key];
+        columns[key].push(key.endsWith('similarity') ? scoredValue(value, roundSimilarity) :
+          key.endsWith('_ms') ? scoredValue(value, Math.round) : value);
+      }
     }
     return [format, columns];
   }));
@@ -80,37 +83,65 @@ function statusOf(sample, comparison) {
   return isFailureClass(status) ? status : 'other';
 }
 
+function elapsedMs(result) {
+  if (result?.status !== 'ok') return null;
+  const { elapsed_ms: trials } = result;
+  if (!Array.isArray(trials) || !trials.length || !trials.every(validMs)) throw new Error('Invalid numbered timing');
+  return trials.reduce((sum, ms) => sum + ms, 0) / trials.length;
+}
+
 function rankNumbered(report, key, { runUrl, runAttempt }, detail) {
   const coarse = detail === 'coarse';
   const commit = checked('commit', report.commit, 'commit');
   const run_url = runAttemptUrl(runUrl, runAttempt);
   const formats = Object.fromEntries(FORMATS.map((format) => {
-    const timings = new Map((report.timing_benchmark?.[format]?.samples ?? []).filter(completedTiming)
-      .map((sample) => [sample.id, documentMeanMs(sample, 'commit')]));
+    const sequential = report.timing_benchmark?.[format];
+    const timings = new Map((sequential?.samples ?? []).filter(completedTiming).map((sample) => [sample.id, sample]));
+    const fidelity = report[format === 'xlsx' ? 'xlsx_fidelity_benchmark' : `${format}_benchmark`];
+    const officeVersion = fidelity?.libreoffice_version;
+    const score = (comparison, status) => {
+      if (status !== 'scored') return null;
+      validateComparison(comparison);
+      return coarse ? rounded(comparison.penalized_ssim, 2) : comparison.penalized_ssim;
+    };
+    const pages = (value) => !coarse && countValue(value) ? value : null;
     const ordered = orderedNumberedSamples(report.samples, key, format);
     const rows = ordered.map(({ sample, rank }, index) => {
       if (typeof sample.id !== 'string' || !sample.id || rank === ordered[index - 1]?.rank)
         throw new Error('Invalid numbered sample');
       const comparison = reportComparison(sample, 'commit', commit);
       const status = statusOf(sample, comparison);
-      if (status === 'scored') validateComparison(comparison);
+      const office = officeVersion ? reportComparison(sample, 'libreoffice', officeVersion) : undefined;
+      const officeStatus = office ? statusOf(sample, office) : null;
+      const timing = timings.get(sample.id);
+      const native = !sequential && ['published', 'commit', 'libreoffice'].every((side) =>
+        sample.native_timings?.[side]?.status === 'ok') ? sample.native_timings : null;
       return {
         n: index + 1,
-        similarity: status === 'scored' ? (coarse ? rounded(comparison.penalized_ssim, 2) : comparison.penalized_ssim) : null,
+        similarity: score(comparison, status),
         status,
-        pages: !coarse && countValue(comparison?.actual_pages) ? comparison.actual_pages : null,
-        reference_pages: !coarse && countValue(comparison?.reference_pages) ? comparison.reference_pages : null,
-        timing_ms: timings.get(sample.id) ?? null,
+        pages: pages(comparison?.actual_pages),
+        reference_pages: pages(comparison?.reference_pages),
+        timing_ms: timing ? documentMeanMs(timing, 'commit') : null,
+        libreoffice_similarity: score(office, officeStatus),
+        libreoffice_pages: pages(office?.actual_pages),
+        libreoffice_timing_ms: format === 'xlsx' || !officeVersion ? null :
+          timing ? documentMeanMs(timing, 'libreoffice') : elapsedMs(native?.libreoffice),
+        libreoffice_status: officeStatus,
       };
     });
     return [format, rows];
   }));
-  return { schema: 1, commit, run_url, formats };
+  return { schema: 2, commit, run_url, formats };
 }
 
 function formatNumbered(numbered) {
   const formats = Object.fromEntries(FORMATS.map((format) => [format, numbered.formats[format].map((row) =>
-    validateNumberedRow({ ...row, similarity: row.similarity === null ? null : rounded(row.similarity) }))]));
+    validateNumberedRow({
+      ...row,
+      similarity: scoredValue(row.similarity, rounded),
+      libreoffice_similarity: scoredValue(row.libreoffice_similarity, rounded),
+    }, numbered.schema))]));
   return { ...numbered, formats };
 }
 
@@ -118,7 +149,7 @@ export function numberReport(report, key, run, detail = DETAIL) {
   return formatNumbered(rankNumbered(report, key, run, detail));
 }
 
-export function numberedSummary(format, rows, aggregate, maxBytes = MAX_SUMMARY_BYTES) {
+export function numberedSummary(format, rows, aggregate, maxBytes = MAX_SUMMARY_BYTES, schema = 1) {
   if (!FORMATS.includes(format)) throw new Error('Invalid numbered format');
   const { scored, total, ssim } = aggregate.fidelity.commit;
   checked('count', scored, 'scored');
@@ -132,7 +163,7 @@ export function numberedSummary(format, rows, aggregate, maxBytes = MAX_SUMMARY_
     '| ---: | ---: | --- | ---: | ---: |\n'];
   let bytes = Buffer.byteLength(lines[0]) + Buffer.byteLength(ARTIFACT_POINTER);
   for (const [index, row] of rows.entries()) {
-    validateNumberedRow(row);
+    validateNumberedRow(row, schema);
     const line = `| ${row.n} | ${similarity(row.similarity)} | ${row.status} | ${show(row.pages)} / ${show(row.reference_pages)} | ${show(row.timing_ms)} |\n`;
     bytes += Buffer.byteLength(line);
     if (index >= MAX_SUMMARY_ROWS || bytes >= maxBytes) {
@@ -142,6 +173,23 @@ export function numberedSummary(format, rows, aggregate, maxBytes = MAX_SUMMARY_
     lines.push(line);
   }
   return lines.join('');
+}
+
+async function sourceRun(environment, report, aggregate) {
+  const sourceId = environment.QUALITY_RENUMBER_RUN;
+  if (!sourceId) return workflowRun(environment);
+  if (/^[1-9][0-9]{0,19}$/.exec(sourceId)?.[0] !== sourceId || report.run_kind !== 'private' || aggregate.run_kind !== 'private')
+    throw new Error('Invalid archived benchmark run');
+  const { runUrl: expectedUrl } = workflowRun({ ...environment, GITHUB_RUN_ID: sourceId });
+  const runUrl = aggregate.run_url === undefined ? expectedUrl : aggregate.run_url;
+  if (runUrl !== expectedUrl) throw new Error('Archived benchmark run does not match');
+  if (aggregate.run_attempt !== undefined) return { runUrl, runAttempt: aggregate.run_attempt };
+
+  const section = await readFile(join(dirname(environment.QUALITY_AGGREGATE), 'section.md'), 'utf8');
+  const links = [...section.matchAll(/\[run ([1-9]\d*)\]\((https:\/\/[^\s)]+\/attempts\/([1-9]\d*))\)/g)];
+  const link = links.find(([, id, url, attempt]) => id === sourceId && url === runAttemptUrl(runUrl, attempt));
+  if (!link || links.length !== 1) throw new Error('Missing archived benchmark run attempt');
+  return { runUrl, runAttempt: link[3] };
 }
 
 export async function writeNumbered(environment, { stdout, stderr }) {
@@ -159,12 +207,16 @@ export async function writeNumbered(environment, { stdout, stderr }) {
     }
     const load = async (path) => JSON.parse(await readFile(path, 'utf8'));
     const [report, aggregate] = await Promise.all([load(QUALITY_REPORT), load(QUALITY_AGGREGATE)]);
-    const ranked = rankNumbered(report, key, workflowRun(environment), DETAIL);
+    const run = await sourceRun(environment, report, aggregate);
+    const ranked = rankNumbered(report, key, run, DETAIL);
     const numbered = formatNumbered(ranked);
-    if (aggregate.commit !== numbered.commit) throw new Error('Mismatched numbered aggregate');
+    const compact = compactNumbered(ranked);
+    assertNumberedMatchesAggregate(compact, {
+      ...aggregate, run_url: aggregate.run_url ?? run.runUrl, run_attempt: aggregate.run_attempt ?? run.runAttempt,
+    });
     const files = [['numbered.json', JSON.stringify(numbered, null, 2) + '\n'],
-      ['large-set-numbered.json', JSON.stringify(compactNumbered(ranked)) + '\n'], ...FORMATS.map((format) =>
-      [`${format}.md`, numberedSummary(format, numbered.formats[format], aggregate.formats[format])])];
+      ['large-set-numbered.json', JSON.stringify(compact) + '\n'], ...FORMATS.map((format) =>
+      [`${format}.md`, numberedSummary(format, numbered.formats[format], aggregate.formats[format], MAX_SUMMARY_BYTES, numbered.schema)])];
     const output = resolve(QUALITY_OUTPUT);
     await mkdir(dirname(output), { recursive: true });
     const stage = await mkdtemp(join(dirname(output), '.numbered-'));

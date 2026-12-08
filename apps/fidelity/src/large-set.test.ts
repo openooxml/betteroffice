@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { parseLargeSet } from '../../../shared/large-set';
 import { readLargeSetFile } from '../../../shared/large-set-file';
 import { BEGIN, END, renderLargeSection } from '../../../scripts/office-quality/readme.mjs';
+import { aggregateFixture, numberedFixture } from './fixtures/numbered';
 import { renderLargeSet } from './large-set';
 import { buildLargeSetHeadline, writeLargeSet } from './large-set-build';
 
@@ -51,6 +52,29 @@ const readmePath = new URL('../../../README.md', import.meta.url);
 const aggregate = JSON.parse(await readFile(new URL('../../../scripts/office-quality/large-set.json', import.meta.url), 'utf8'));
 const readme = await readFile(readmePath, 'utf8');
 const summary = () => buildLargeSetHeadline(aggregate, readme);
+
+test('deploys schema 2 rows and rejects mismatched LibreOffice coverage', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'large-set-v2-'));
+  try {
+    const source = join(dir, 'large-set.json');
+    const target = join(dir, 'dist', 'large-set.json');
+    const scope = join(dir, 'scope.json');
+    const numbered = join(dir, 'large-set-numbered.json');
+    await writeFile(scope, JSON.stringify({ mode: 'none', allow: {}, max_width_px: null }));
+    await writeFile(numbered, JSON.stringify(numberedFixture));
+    await writeFile(source, JSON.stringify(aggregateFixture));
+    await writeLargeSet(source, target, scope);
+    expect(JSON.parse(await readFile(join(dir, 'dist', 'large-set-numbered.json'), 'utf8'))).toEqual(numberedFixture);
+
+    const mismatch = structuredClone(aggregateFixture);
+    mismatch.formats.pptx.fidelity.libreoffice.scored -= 1;
+    await writeFile(source, JSON.stringify(mismatch));
+    await expect(writeLargeSet(source, target, scope)).rejects.toThrow('pptx LibreOffice scored count');
+    await expect(access(target)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test('renders counts, Office references and benchmark links on both large-set views', () => {
   const headline = buildLargeSetHeadline(fixture, '');
