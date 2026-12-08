@@ -1,5 +1,5 @@
 {
-  "note": "The run was still in progress when recorded. Its status and conclusion are set to completed and failure for this fixture. Jobs still in progress are marked completed and successful. Step states are as recorded.",
+  "note": "Jobs and steps are the final recorded data for attempt 1. The run was recorded in progress, so its status and conclusion are set to completed and failure.",
   "run": {
     "id": 48125788288,
     "path": ".github/workflows/ci.yml",
@@ -316,7 +316,7 @@
       ]
     },
     {
-      "completed_at": null,
+      "completed_at": "2026-12-08T19:40:55Z",
       "conclusion": "success",
       "id": 147695779287,
       "labels": [
@@ -346,8 +346,9 @@
         { "completed_at": "2026-12-08T19:36:24Z", "conclusion": "success", "name": "License and advisory gate", "number": 17, "started_at": "2026-12-08T19:36:20Z", "status": "completed" },
         { "completed_at": "2026-12-08T19:36:27Z", "conclusion": "success", "name": "License and advisory gate for the fuzz package", "number": 18, "started_at": "2026-12-08T19:36:24Z", "status": "completed" },
         { "completed_at": "2026-12-08T19:36:29Z", "conclusion": "success", "name": "Disk usage", "number": 19, "started_at": "2026-12-08T19:36:27Z", "status": "completed" },
-        { "completed_at": null, "conclusion": null, "name": "Post Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 37, "started_at": "2026-12-08T19:36:29Z", "status": "in_progress" },
-        { "completed_at": null, "conclusion": null, "name": "Post Run actions/checkout@v7.0.1", "number": 38, "started_at": null, "status": "pending" }
+        { "completed_at": "2026-12-08T19:40:50Z", "conclusion": "success", "name": "Post Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 37, "started_at": "2026-12-08T19:36:29Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:40:51Z", "conclusion": "success", "name": "Post Run actions/checkout@v7.0.1", "number": 38, "started_at": "2026-12-08T19:40:50Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:40:51Z", "conclusion": "success", "name": "Complete job", "number": 39, "started_at": "2026-12-08T19:40:51Z", "status": "completed" }
       ]
     },
     {
@@ -379,6 +380,23 @@
       "started_at": "2026-12-08T18:18:33Z",
       "status": "completed",
       "steps": []
+    },
+    {
+      "completed_at": "2026-12-08T19:46:47Z",
+      "conclusion": "success",
+      "id": 147756185692,
+      "labels": [
+        "kyora-4x8"
+      ],
+      "name": "Rust gate",
+      "runner_name": "kyora-cr_6EcnPPPClLcA5TKb",
+      "started_at": "2026-12-08T19:46:39Z",
+      "status": "completed",
+      "steps": [
+        { "completed_at": "2026-12-08T19:46:42Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:46:41Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:46:43Z", "conclusion": "success", "name": "Check Rust job results", "number": 2, "started_at": "2026-12-08T19:46:42Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:46:43Z", "conclusion": "success", "name": "Complete job", "number": 3, "started_at": "2026-12-08T19:46:43Z", "status": "completed" }
+      ]
     }
   ],
   "annotationsById": {

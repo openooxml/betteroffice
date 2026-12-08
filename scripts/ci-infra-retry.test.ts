@@ -16,6 +16,9 @@ const readWorkflow = (file: string) => Bun.YAML.parse(
 
 describe('CI infrastructure retry', () => {
   test('re-runs all five infrastructure failures in run 48125788288', () => {
+    expect(first.jobs.find(({ name }) => name === 'Rust gate')).toMatchObject({
+      status: 'completed', conclusion: 'success'
+    });
     const result = decide({ ...first, newerRunExists: false });
     expect(result.rerun).toBe(true);
     expect(result.infraJobs.map(({ id }) => id)).toEqual([
@@ -85,11 +88,48 @@ describe('CI infrastructure retry', () => {
     expect(classifyJob({ ...job, runner_name: 'GitHub Actions 1', labels: ['ubuntu-latest'] }, timeout).kind).toBe('real');
   });
 
+  test('a failed checkout followed by a hung corpus upload is a real failure', () => {
+    const job = first.jobs.find(({ name }) => name === 'Route runners')!;
+    const [setup, checkout, , upload] = job.steps;
+    const steps = [
+      setup,
+      { ...checkout, status: 'completed', conclusion: 'failure' },
+      { ...upload, name: 'Upload corpus results', status: 'in_progress', started_at: job.completed_at }
+    ];
+    expect(classifyJob({ ...job, steps }, timeout).kind).toBe('real');
+  });
+
+  test('a failed Bun setup followed by hung checkout cleanup is a real failure', () => {
+    const job = first.jobs.find(({ name }) => name === 'Security audit')!;
+    const [setup, checkout, bun] = job.steps;
+    const post = job.steps.at(-1)!;
+    const steps = [
+      setup,
+      { ...checkout, status: 'completed', conclusion: 'success' },
+      { ...bun, status: 'completed', conclusion: 'failure', started_at: checkout.started_at },
+      { ...post, status: 'in_progress', started_at: job.completed_at }
+    ];
+    expect(classifyJob({ ...job, steps }, timeout).kind).toBe('real');
+  });
+
+  test.each(['hung cleanup', 'started skipped step', 'later success'] as const)(
+    'a setup timeout followed by %s is a real failure', (scenario) => {
+      const job = first.jobs.find(({ name }) => name === 'Route runners')!;
+      const [setup, checkout, , route, post] = job.steps;
+      const later = {
+        'hung cleanup': { ...post, status: 'in_progress', started_at: job.completed_at },
+        'started skipped step': { ...route, status: 'completed', conclusion: 'skipped', started_at: job.completed_at },
+        'later success': { ...route, status: 'completed', conclusion: 'success' }
+      }[scenario];
+      expect(classifyJob({ ...job, conclusion: 'timed_out', steps: [setup, checkout, later] }, timeout).kind).toBe('real');
+    }
+  );
+
   test('a setup timeout qualifies with skipped and cleanup steps after it', () => {
     const job = first.jobs.find(({ name }) => name === 'Route runners')!;
     const [setup, checkout, , route, post] = job.steps;
     const steps = [
-      { ...route, conclusion: 'skipped', status: 'completed', started_at: job.completed_at },
+      { ...route, conclusion: 'skipped', status: 'completed', started_at: null },
       setup,
       { ...checkout, conclusion: 'cancelled', status: 'completed' },
       { ...post, conclusion: 'success', status: 'completed', started_at: job.completed_at },
@@ -187,12 +227,13 @@ describe('CI infrastructure retry API', () => {
   const jobs = `${run}/attempts/1/jobs?per_page=100&page=`;
   const annotations = `${root}/check-runs/147688273705/annotations?per_page=100&page=`;
   const gate = `${root}/check-runs/147698394606/annotations?per_page=100&page=1`;
-  const recent = `${root}/actions/workflows/ci.yml/runs?branch=main&per_page=10`;
+  const recentRuns = `${root}/actions/workflows/ci.yml/runs`;
+  const recent = `${recentRuns}?branch=main&per_page=100`;
   const post = `${run}/rerun-failed-jobs`;
 
   test.each([
-    'qualifies', 'annotation error', 'newer run', 'newer workflow_dispatch run',
-    'newer run at the second lookup', 'attempt changed'
+    'qualifies', 'annotation error', 'newer run', 'newer workflow_dispatch run on the same SHA',
+    'newer same-repository run after ten forks', 'newer run at the second lookup', 'attempt changed'
   ] as const)('handles %s', async (scenario) => {
     const dir = mkdtempSync(join(tmpdir(), 'ci-infra-retry-'));
     const summary = join(dir, 'summary.md');
@@ -206,7 +247,7 @@ describe('CI infrastructure retry API', () => {
       expect(url.origin).toBe('https://api.github.com');
       const path = `${url.pathname}${url.search}`;
       calls.push(path);
-      switch (path) {
+      switch (url.pathname === recentRuns ? recentRuns : path) {
         case run:
           return Response.json(scenario === 'attempt changed' && calls.length > 1
             ? { ...first.run, run_attempt: 2 } : first.run);
@@ -220,20 +261,25 @@ describe('CI infrastructure retry API', () => {
           return scenario === 'annotation error' ? new Response(null, { status: 503 }) : Response.json(lost);
         case gate:
           return Response.json(first.annotationsById[147698394606]);
-        case recent: {
-          const newer = scenario === 'newer run' || scenario === 'newer workflow_dispatch run' ||
-            (scenario === 'newer run at the second lookup' && calls.filter((path) => path === recent).length === 2);
+        case recentRuns: {
+          const sameShaDispatch = scenario === 'newer workflow_dispatch run on the same SHA';
+          const afterForks = scenario === 'newer same-repository run after ten forks';
+          const recentCalls = calls.filter((call) => call.startsWith(`${recentRuns}?`));
+          const newer = scenario === 'newer run' || sameShaDispatch || afterForks ||
+            (scenario === 'newer run at the second lookup' && recentCalls.length === 2);
           const candidate = {
             ...first.run,
             id: first.run.id + 1,
             run_number: first.run.run_number + 1,
-            event: scenario === 'newer workflow_dispatch run' ? 'workflow_dispatch' : first.run.event,
-            head_sha: newer ? second.run.head_sha : first.run.head_sha
+            event: sameShaDispatch ? 'workflow_dispatch' : first.run.event,
+            head_sha: sameShaDispatch ? first.run.head_sha : second.run.head_sha
           };
-          return Response.json({ workflow_runs: [candidate, {
-            ...candidate, id: candidate.id + 1, head_sha: second.run.head_sha,
+          const forks = Array.from({ length: afterForks ? 10 : 1 }, (_, index) => ({
+            ...candidate, id: candidate.id + index + 1,
             head_repository: { full_name: 'fork/betteroffice' }
-          }] });
+          }));
+          const workflow_runs = [...forks, newer ? candidate : first.run];
+          return Response.json({ workflow_runs: workflow_runs.slice(0, Number(url.searchParams.get('per_page'))) });
         }
         case post:
           expect(init?.method).toBe('POST');
@@ -251,6 +297,7 @@ describe('CI infrastructure retry API', () => {
       expect(calls).toContain(`${jobs}2`);
       expect(calls).toContain(`${annotations}2`);
       if (scenario === 'qualifies') expect(calls.slice(-3)).toEqual([run, recent, post]);
+      if (scenario === 'newer same-repository run after ten forks') expect(calls).toContain(recent);
       if (scenario === 'newer run at the second lookup') expect(calls.slice(-3)).toEqual([recent, run, recent]);
       const lines = readFileSync(summary, 'utf8').trimEnd().split('\n');
       expect(lines).toHaveLength(1);
@@ -258,7 +305,8 @@ describe('CI infrastructure retry API', () => {
         qualifies: 'Requested a re-run',
         'annotation error': 'No re-run confirmed: GitHub returned HTTP 503',
         'newer run': 'A newer run',
-        'newer workflow_dispatch run': 'A newer run',
+        'newer workflow_dispatch run on the same SHA': 'A newer run',
+        'newer same-repository run after ten forks': 'A newer run',
         'newer run at the second lookup': 'A newer run',
         'attempt changed': 'The workflow run changed'
       }[scenario]);
@@ -325,17 +373,18 @@ describe('CI infrastructure retry workflow', () => {
     expect([...GATE_NAMES].sort()).toEqual(names.sort());
   });
 
-  test('every setup prefix matches a leading action on a Kyora job', () => {
-    const kyora = jobs.filter((job) => !/^(?:ubuntu|macos|windows)-/.test(job['runs-on']));
-    const actions = kyora.flatMap(({ steps = [] }) => {
-      const firstRun = steps.findIndex((step: any) => step.run !== undefined);
-      const setup = firstRun === -1 ? steps : steps.slice(0, firstRun);
-      return setup.flatMap((step: any) => step.uses ? [step.name ?? `Run ${step.uses}`] : []);
+  test('every setup prefix is reachable through setup steps on a Kyora job', () => {
+    const matches = (name: string, prefix: string) => prefix.endsWith('@') ? name.startsWith(prefix) : name === prefix;
+    const kyora = jobs.filter((job) => /kyora-/.test(job['runs-on']));
+    const leadingSetup = kyora.flatMap(({ steps = [] }) => {
+      const names: string[] = steps.map((step: { name?: string; uses?: string }) => step.name ?? `Run ${step.uses}`);
+      const firstNonSetup = names.findIndex((name) => !SETUP_STEPS.some((prefix) => matches(name, prefix)));
+      return firstNonSetup === -1 ? names : names.slice(0, firstNonSetup);
     });
     expect(first.jobs[0].steps[0].name).toBe('Set up job');
     expect(SETUP_STEPS).toContain('Set up job');
     for (const prefix of SETUP_STEPS.filter((step) => step !== 'Set up job')) {
-      expect(actions.some((action) => action.startsWith(prefix)), prefix).toBe(true);
+      expect(leadingSetup.some((name) => matches(name, prefix)), prefix).toBe(true);
     }
   });
 });

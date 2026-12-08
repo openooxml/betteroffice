@@ -7,8 +7,7 @@ export const SETUP_STEPS = [
   'Run actions/checkout@',
   'Run actions/setup-node@',
   'Run actions/setup-python@',
-  'Run oven-sh/setup-bun@',
-  'Run jdx/mr-boxington-action@'
+  'Run oven-sh/setup-bun@'
 ];
 
 const WORKFLOWS = ['.github/workflows/ci.yml', '.github/workflows/e2e.yml'];
@@ -67,11 +66,23 @@ function classifyFailure(job, messages) {
   const stop = steps.findIndex((step) => step.status !== 'completed' ||
     (step.conclusion !== 'success' && step.conclusion !== 'skipped'));
   if (stop === -1) return { kind: 'real', reason: 'No stopping step was found.' };
+  const stoppingStep = steps[stop];
+  if (stoppingStep.conclusion === 'failure' ||
+    (stoppingStep.status === 'completed' && stoppingStep.conclusion !== 'cancelled')) {
+    return { kind: 'real', reason: 'The stopping step failed or ended without cancellation.' };
+  }
   if (!steps.slice(0, stop + 1).every((step) => SETUP_STEPS.some((name) =>
     name.endsWith('@') ? step.name.startsWith(name) : step.name === name
   ))) {
     return { kind: 'real', reason: 'The job reached a step outside setup.' };
   }
+  const laterStepRan = steps.slice(stop + 1).some((step) => {
+    const finishedCleanup = (step.name === 'Complete job' || step.name.startsWith('Post ')) &&
+      step.status === 'completed' && (step.conclusion === 'success' || step.conclusion === 'skipped');
+    return !finishedCleanup && (step.started_at != null ||
+      (step.conclusion !== null && step.conclusion !== 'skipped'));
+  });
+  if (laterStepRan) return { kind: 'real', reason: 'A later step started or recorded a conclusion.' };
   if (lost) return { kind: 'infra', reason: 'The runner lost communication during setup.' };
 
   const selfHosted = job.labels?.some((label) => label === 'self-hosted' || label.startsWith('kyora-')) ||
@@ -103,7 +114,6 @@ export function decide({ run, jobs, annotationsById, newerRunExists }) {
 function isNewer(run, candidate) {
   return candidate.id !== run.id && candidate.head_branch === run.head_branch &&
     candidate.head_repository?.full_name === run.head_repository?.full_name &&
-    candidate.head_sha !== run.head_sha &&
     (candidate.run_number > run.run_number || candidate.created_at > run.created_at);
 }
 
@@ -153,7 +163,7 @@ async function retry(api, repo, id) {
     })
   ));
   if (!run.head_branch || !run.head_sha) throw new Error('GitHub returned an incomplete workflow run.');
-  const query = new URLSearchParams({ branch: run.head_branch, per_page: '10' });
+  const query = new URLSearchParams({ branch: run.head_branch, per_page: '100' });
   const file = workflowPath(run).split('/').at(-1);
   const hasNewerRun = async () => {
     const { workflow_runs: recent } = await (await api(`${root}/actions/workflows/${file}/runs?${query}`)).json();
