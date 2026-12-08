@@ -912,6 +912,7 @@ function movers(summary: Summary, entry: FormatSummary, wide: boolean): HTMLElem
     const delta = row.ssim.libreoffice === null ? null : change(row.ssim[OURS]!, row.ssim.libreoffice);
     const bell = comparison ? dumbbell(row.ssim.libreoffice, row.ssim[OURS]!, low, high) : null;
     bell?.classList.add('max-md:hidden');
+    if (summary.largeSet) bell?.classList.add('max-w-full');
     const tone = delta === null ? 'text-dim' : delta >= 0 ? 'text-acc' : 'text-fg';
     return h(
       'li',
@@ -922,7 +923,7 @@ function movers(summary: Summary, entry: FormatSummary, wide: boolean): HTMLElem
           href: documentHref(row),
           class: `-mx-2.5 grid items-center gap-3 px-2.5 py-2 text-[13px] hover:bg-surface ${summary.largeSet
             ? comparison
-              ? 'grid-cols-[minmax(max-content,1fr)_58px_76px] md:grid-cols-[minmax(max-content,1fr)_84px_58px_76px]'
+              ? 'grid-cols-[minmax(max-content,1fr)_58px_76px] md:grid-cols-[minmax(max-content,1fr)_minmax(0,84px)_58px_76px]'
               : 'grid-cols-[minmax(max-content,1fr)_58px]'
             : comparison
               ? 'grid-cols-[minmax(0,1fr)_58px_76px] md:grid-cols-[minmax(0,1fr)_84px_58px_76px]'
