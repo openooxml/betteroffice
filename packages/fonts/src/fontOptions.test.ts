@@ -1,10 +1,12 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { runInNewContext } from 'node:vm';
 import {
-  configureFonts, FontOptionsError, normalizeFontOptions, toFontWorkerOptions,
-  type FontDefinition, type FontOptions, type FontOptionsErrorCode, type FontPack, type FontProvider, type FontSource,
+  configureFonts, type FontDefinition, type FontOptions, type FontPack, type FontProvider, type FontSource,
 } from './index';
-import { resetFontOptionsForTests, type FontEnvironment } from './fontOptions';
+import {
+  FontOptionsError, normalizeFontOptions, resetFontOptionsForTests, toFontWorkerOptions,
+  type FontEnvironment, type FontOptionsErrorCode,
+} from './fontOptions';
 
 const arial = { family: 'Arial', data: new ArrayBuffer(1) };
 

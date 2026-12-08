@@ -49,6 +49,8 @@ an integer from 1 to 1000. Weights of 600 and above count as bold. Optional `sty
 `configureFonts(options)` validates the options and sets page-wide defaults. For each field,
 an explicitly passed option takes precedence, followed by the value set with `configureFonts`,
 then the built-in defaults of `'bundled'`, `'on-demand'`, and no app-supplied faces.
+Invalid options throw an error whose `code` is `InvalidFontOptions`, `UnsupportedSource`, or
+`UnsupportedProfile`; match on `code`, not on the error's class.
 
 ```ts
 import { configureFonts } from '@betteroffice/fonts';

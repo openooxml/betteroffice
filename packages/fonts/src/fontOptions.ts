@@ -54,6 +54,8 @@ const fontOptionsErrors = new WeakSet<FontOptionsError>();
  * Reports `InvalidFontOptions` for invalid values or combinations, including `src` with `'backstop'`.
  * `UnsupportedProfile` reports the bundled `'lean'` profile.
  * `UnsupportedSource` reports `'google'` when `browser` is `false`.
+ *
+ * @internal
  */
 export class FontOptionsError extends Error {
   constructor(readonly code: FontOptionsErrorCode, message: string) {
@@ -77,7 +79,7 @@ let configured = runtimeDefaults;
  * Sets defaults for subsequent normalization. Omitted fields retain their current defaults.
  * A supplied `fontSource` replaces the entire source.
  *
- * @throws {@link FontOptionsError} for invalid or unsupported options.
+ * @throws An error for invalid or unsupported options. Match on the error's `code` property.
  */
 export function configureFonts(options: FontOptions): void {
   validateOptions(() => {
@@ -103,6 +105,7 @@ export function resetFontOptionsForTests(): void {
  * measurement, painting, and PNG export, makes zero font, CSS, or decoder requests.
  *
  * @throws {@link FontOptionsError} for invalid or unsupported options.
+ * @internal
  */
 export function normalizeFontOptions(input: {
   options?: { fontSource?: FontSource; fontLoading?: FontLoading; fonts?: readonly FontDefinition[] };
@@ -133,6 +136,8 @@ export function normalizeFontOptions(input: {
 /**
  * Creates structured-cloneable options for a worker. The provider stays on the calling side,
  * and its source is marked as `{ kind: 'provider' }` in the worker options.
+ *
+ * @internal
  */
 export function toFontWorkerOptions({ source, loading, faces }: FontEnvironment): FontWorkerOptions {
   return {
