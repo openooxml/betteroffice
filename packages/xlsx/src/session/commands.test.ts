@@ -4,7 +4,7 @@ import JSZip from 'jszip';
 import { SessionFailure } from '../../../../shared/office-session';
 import { isTransferResult } from '../../../../shared/office-session/protocol';
 import * as wasm from '../wasm/loader';
-import type { XlsxEditResult, XlsxRangeTarget } from '../edits';
+import type { XlsxEditRefusal, XlsxEditResult, XlsxRangeTarget } from '../edits';
 import type {
   WorkbookAck, WorkbookCommand, WorkbookCommandPayload, WorkbookFormatTokenResult, WorkbookToolbarPayload,
 } from './commandProtocol';
@@ -1062,7 +1062,7 @@ describe('workbook commands', () => {
       for (const route of [handle, session.call]) {
         const preview = await route.validateEdits(request);
         expect(preview).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
-        expect(await route.applyEdits(request)).toEqual(preview);
+        expect(await route.applyEdits(request)).toEqual(preview as XlsxEditRefusal);
       }
       expect(await session.submit(command(session, 1, 'applyEdits', { args: [request] })))
         .toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });

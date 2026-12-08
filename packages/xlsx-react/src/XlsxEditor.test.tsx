@@ -31,6 +31,7 @@ import type {
   Selection,
   WorkbookHandle,
   XlsxEditFailureCode,
+  XlsxEditRefusal,
   XlsxEditRequest,
   XlsxEditResult,
   XlsxEditStep,
@@ -5196,7 +5197,7 @@ describe('async editor host props', () => {
         expect(preview).toMatchObject({ ok: false, failure: {
           code: 'invalid-step', stepIndex: 0, message: 'A workbook needs at least one sheet.',
         } });
-        await act(async () => { expect(await api.applyEdits(request)).toEqual(preview); });
+        await act(async () => { expect(await api.applyEdits(request)).toEqual(preview as XlsxEditRefusal); });
       });
     });
 
@@ -5243,7 +5244,7 @@ describe('async editor host props', () => {
         const refuse = async (request: XlsxEditRequest, failure: object) => {
           const preview = await api.validateEdits(request);
           expect(preview).toMatchObject({ ok: false, failure: { code: 'invalid-step', ...failure } });
-          await act(async () => { expect(await api.applyEdits(request)).toEqual(preview); });
+          await act(async () => { expect(await api.applyEdits(request)).toEqual(preview as XlsxEditRefusal); });
         };
         for (const name of ['hIsToRy', '\uFEFF ', '😀'.repeat(16), 'other', "'quoted", 'bad/name']) {
           for (const step of [{ op: 'addSheet', name }, { op: 'renameSheet', sheetId, name }] as const) {
@@ -5274,7 +5275,7 @@ describe('async editor host props', () => {
           const preview = await api.validateEdits(request);
           expect(preview).toMatchObject({ ok: false, failure: { code: 'invalid-step', stepIndex: 0,
             message: 'structure edits must be recorded in history' } });
-          await act(async () => { expect(await api.applyEdits(request)).toEqual(preview); });
+          await act(async () => { expect(await api.applyEdits(request)).toEqual(preview as XlsxEditRefusal); });
         }
         await act(async () => { expect(await api.commands.execute('undo', null)).toMatchObject({ ok: true }); });
         const undone = await api.readCells({ ranges: [target] });
@@ -5291,7 +5292,7 @@ describe('async editor host props', () => {
           steps: [{ op: 'addSheet' }, { op: 'addSheet' }] };
         const preview = await api.validateEdits(request);
         expect(preview).toMatchObject({ ok: false, failure: { code: 'read-only' } });
-        await act(async () => { expect(await api.applyEdits(request)).toEqual(preview); });
+        await act(async () => { expect(await api.applyEdits(request)).toEqual(preview as XlsxEditRefusal); });
       }, true);
     });
 
@@ -5337,7 +5338,7 @@ describe('async editor host props', () => {
           const request: XlsxEditRequest = { expectVersion: catalog.version, steps: [step] };
           const preview = await api.validateEdits(request);
           expect(preview).toMatchObject({ ok: false, failure: { code: 'invalid-step', stepIndex: 0 } });
-          await act(async () => { expect(await api.applyEdits(request)).toEqual(preview); });
+          await act(async () => { expect(await api.applyEdits(request)).toEqual(preview as XlsxEditRefusal); });
         }
       });
     });
@@ -5470,7 +5471,7 @@ describe('async editor host props', () => {
             const request = { expectVersion: expectVersion ?? await api.version(), steps };
             const preview = await api.validateEdits(request);
             expect(preview).toMatchObject({ ok: false, failure: { code } });
-            expect(await apply(request)).toEqual(preview);
+            expect(await apply(request)).toEqual(preview as XlsxEditRefusal);
           };
           const history = async (id: 'undo' | 'redo') => {
             await waitFor(() => expect(api.commands.getState(id).enabled).toBe(true));
@@ -5512,7 +5513,8 @@ describe('async editor host props', () => {
               await history('undo');
             }
             if (step.op === 'addSheet') {
-              const added = (await catalog()).at(-1)!;
+              const sheets = await catalog();
+              const added = sheets[sheets.length - 1];
               const { sheetId } = result.receipts[0];
               if (!sheetId) throw new Error('Expected an added sheet ID');
               expect(sheetId).toBe(added.sheetId);
