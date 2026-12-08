@@ -228,17 +228,16 @@ function stringifyAlias(value: unknown): unknown {
   const byteRefs: [position: number, length: number, id: number][] = [];
   let position = 0;
   const json = JSON.stringify(value, function (this: Record<string, unknown>, key: string, member: unknown) {
-    let raw: unknown;
-    try {
-      raw = this[key];
-    } catch {
-      raw = member;
-    }
-    let bytes = raw;
-    let length = aliasByteLength(bytes);
-    if (length === undefined && raw !== member) {
-      bytes = member;
-      length = aliasByteLength(bytes);
+    let bytes = member;
+    let length = aliasByteLength(member);
+    if (length === undefined) {
+      try {
+        const descriptor = Object.getOwnPropertyDescriptor(this, key);
+        if (descriptor && Object.prototype.hasOwnProperty.call(descriptor, 'value')) {
+          bytes = descriptor.value;
+          length = aliasByteLength(bytes);
+        }
+      } catch {}
     }
     if (length !== undefined) {
       byteRefs.push([position++, length, referenceId(bytes as object)]);

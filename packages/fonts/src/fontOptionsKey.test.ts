@@ -99,13 +99,41 @@ test.each(dataKinds)('keys %s face and legacy bytes by reference', (_name, bytes
     .toBe(key(undefined, { fonts: { bytes: original } }));
 });
 
+test('reads a nested alias getter once per key', () => {
+  let reads = 0;
+  const aliases = { remoteFonts: { get mode() { reads++; return 'off'; } } };
+  const first = key(undefined, aliases);
+  expect(reads).toBe(1);
+  expect(key(undefined, aliases)).toBe(first);
+  expect(reads).toBe(2);
+});
+
+test('keys the byte identity returned by a nested alias getter', () => {
+  const seen: Uint8Array[] = [];
+  const alias = () => ({
+    get data() {
+      const data = new Uint8Array([7, 8]);
+      seen.push(data);
+      return data;
+    },
+  });
+  const aliasKey = (remoteFonts: { data: Uint8Array }) => key(undefined, { remoteFonts });
+  const first = aliasKey(alias());
+  const second = aliasKey(alias());
+  expect(first).toBe(aliasKey({ data: seen[0] }));
+  expect(second).toBe(aliasKey({ data: seen[1] }));
+  expect(first).not.toBe(second);
+});
+
 test('keys legacy bytes by reference when toJSON returns a plain object', () => {
   const serialized = { type: 'Buffer', data: [7, 8] };
   const bytes = () => Object.assign(new Uint8Array(serialized.data), { toJSON: () => serialized });
   const aliasKey = (data: unknown) => key(undefined, { remoteFonts: { data } });
-  const first = aliasKey(bytes());
+  const original = bytes();
+  const first = aliasKey(original);
   const second = aliasKey(bytes());
   const plain = aliasKey(serialized);
+  expect(first).toBe(aliasKey(original));
   expect(first).not.toBe(second);
   expect(first).not.toBe(plain);
   expect(second).not.toBe(plain);
