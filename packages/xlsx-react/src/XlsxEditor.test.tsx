@@ -30,7 +30,11 @@ import type {
   GridMeta,
   Selection,
   WorkbookHandle,
+  XlsxEditFailureCode,
+  XlsxEditRequest,
   XlsxEditResult,
+  XlsxEditStep,
+  XlsxRangeTarget,
 } from '@betteroffice/xlsx';
 import type { RenderResult } from '@testing-library/react';
 import { isMacPlatform } from './commands/descriptors';
@@ -5151,6 +5155,139 @@ describe('XlsxEditor protected sheets', () => {
 });
 
 describe('async editor host props', () => {
+  for (const worker of [false, true]) {
+    for (const collaborative of [false, true]) {
+      it(`matches structure edit previews and receipts through the ${worker ? 'worker' : 'in-thread'} route (${collaborative ? 'collaborative' : 'standalone'})`, async () => {
+        const file = await hostProposalWorkbook([{ name: 'Data' }, { name: 'Other' }, { name: 'Locked', protected: true }]);
+        const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+          createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+        let api!: XlsxAsyncEditorApi;
+        const props = { file, showToolbar: false, defaultFonts: false,
+          collaboration: collaborative ? { clientId: 710 } : undefined,
+          onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+        const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+          : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+        try {
+          await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+          const catalog = async () => {
+            const read = await api.readCells({ ranges: [] });
+            if (!read.ok) throw new Error(read.failure.message);
+            return read.sheets;
+          };
+          const [data, other, locked] = await catalog();
+          const target = (a1: string, sheetId = data.sheetId): XlsxRangeTarget => ({ sheetId, range: { kind: 'a1', a1 } });
+          const cases: { step: XlsxEditStep; invalid: XlsxEditStep; cell?: string; names?: string[] }[] = [
+            { step: { op: 'insertRows', target: target('A1:B2'), position: 'below' }, cell: 'B5',
+              invalid: { op: 'insertRows', target: target('A1048576'), position: 'below' } },
+            { step: { op: 'insertColumns', target: target('B1:C1'), position: 'left' }, cell: 'D3',
+              invalid: { op: 'insertColumns', target: target('XFD1'), position: 'right' } },
+            { step: { op: 'deleteRows', target: target('A1:B2') }, cell: 'B1',
+              invalid: { op: 'deleteRows', target: target('A1048577') } },
+            { step: { op: 'deleteColumns', target: target('A1') }, cell: 'A3',
+              invalid: { op: 'deleteColumns', target: target('XFE1') } },
+            { step: { op: 'addSheet' }, names: ['Data', 'Other', 'Locked', 'Sheet4'],
+              invalid: { op: 'addSheet', index: -1 } },
+            { step: { op: 'removeSheet', sheetId: other.sheetId }, names: ['Data', 'Locked'],
+              invalid: { op: 'removeSheet', sheetId: 'missing' } },
+            { step: { op: 'moveSheet', sheetId: data.sheetId, index: 1 }, names: ['Other', 'Data', 'Locked'],
+              invalid: { op: 'moveSheet', sheetId: data.sheetId, index: 3 } },
+            { step: { op: 'renameSheet', sheetId: data.sheetId, name: 'Renamed' }, names: ['Renamed', 'Other', 'Locked'],
+              invalid: { op: 'renameSheet', sheetId: data.sheetId, name: 'Other' } },
+          ];
+          const names = async () => (await catalog()).map((sheet) => sheet.name);
+          const read = async (a1: string) => {
+            const sheet = (await catalog()).find(({ name }) => name === 'Data')!;
+            const result = await api.readCells({ ranges: [target(a1, sheet.sheetId)] });
+            if (!result.ok) throw new Error(result.failure.message);
+            return result.ranges[0].cells[0][0].displayText;
+          };
+          const apply = async (request: XlsxEditRequest) => {
+            let result!: XlsxEditResult;
+            await act(async () => { result = await api.applyEdits(request); });
+            return result;
+          };
+          const refuse = async (steps: XlsxEditStep[], code: XlsxEditFailureCode, expectVersion?: string) => {
+            const request = { expectVersion: expectVersion ?? await api.version(), steps };
+            const preview = await api.validateEdits(request);
+            expect(preview).toMatchObject({ ok: false, failure: { code } });
+            expect(await apply(request)).toEqual(preview);
+          };
+          const history = async (id: 'undo' | 'redo') => {
+            await waitFor(() => expect(api.commands.getState(id).enabled).toBe(true));
+            await act(async () => { expect(await api.commands.execute(id, null)).toMatchObject({ ok: true }); });
+          };
+          const originalNames = await names();
+          await refuse([{ op: 'addSheet', index: Number.NaN }], 'invalid-step');
+          for (const { step, invalid, cell, names: changedNames } of cases) {
+            await refuse([{ op: 'setCellInputs', target: target('A1', 'missing'), inputs: [['1']] }, step], 'invalid-step');
+            if (collaborative) {
+              await refuse(step.op === 'addSheet' ? [{ ...step, index: 0 }] : [step], 'unsupported');
+              if (step.op !== 'addSheet') continue;
+            }
+            await refuse([invalid], invalid.op === 'removeSheet' ? 'missing-target' : 'invalid-step');
+            if ('target' in step) {
+              await refuse([{ ...step, target: { ...step.target, sheetId: 'missing' } }], 'missing-target');
+              await refuse([{ ...step, target: { ...step.target, sheetId: locked.sheetId } }], 'locked-target');
+            }
+            const expectVersion = await api.version();
+            const request = { expectVersion, steps: [step] };
+            const preview = await api.validateEdits(request);
+            expect(preview).toMatchObject({ ok: true, baseVersion: expectVersion, wouldApply: true,
+              previews: [{ stepIndex: 0, wouldChange: true, changedCellCount: 0 }] });
+            const result = await apply(request);
+            expect(result).toMatchObject({ ok: true, baseVersion: expectVersion, version: await api.version(), applied: true,
+              receipts: [{ stepIndex: 0, changed: true, changedCells: [] }] });
+            if (!result.ok || !preview.ok) throw new Error('Expected a structure edit');
+            expect(result.receipts[0].target).toEqual(preview.previews[0].target);
+            if ('target' in step) expect(result.receipts[0].target).toEqual(step.target);
+            if (cell) expect(await read(cell)).toBe('100');
+            expect(await names()).toEqual(changedNames ?? originalNames);
+            await refuse([step], 'stale-version', expectVersion);
+            if (step.op === 'addSheet') {
+              const added = (await catalog()).at(-1)!;
+              const { sheetId } = result.receipts[0];
+              expect(sheetId).toBe(added.sheetId);
+              expect(await apply({ expectVersion: result.version, steps: [
+                { op: 'setCellInputs', target: target('A1', sheetId), inputs: [['new']] },
+              ] })).toMatchObject({ ok: true, receipts: [{ target: target('A1', added.sheetId), changed: true }] });
+              await history('undo');
+            }
+            await history('undo');
+            expect(await names()).toEqual(originalNames);
+            expect(await read('B3')).toBe('100');
+            await waitFor(() => expect(api.commands.getState('undo').enabled).toBe(false));
+            await history('redo');
+            if (cell) expect(await read(cell)).toBe('100');
+            expect(await names()).toEqual(changedNames ?? originalNames);
+            await history('undo');
+          }
+          if (!collaborative) {
+            const expectVersion = await api.version();
+            const result = await apply({ expectVersion, steps: [{ op: 'addSheet', name: 'First', index: 0 }] });
+            if (!result.ok) throw new Error(result.failure.message);
+            const [added, shifted] = await catalog();
+            expect(added.name).toBe('First');
+            expect(result.receipts[0].sheetId).toBe(added.sheetId);
+            expect(shifted.name).toBe('Data');
+            if (worker) await refuse([{ op: 'renameSheet', sheetId: 'sheet:3', name: 'Missing' }], 'missing-target');
+            await history('undo');
+            if (worker) await refuse([{ op: 'renameSheet', sheetId: added.sheetId, name: 'Missing' }], 'missing-target');
+            await history('redo');
+            const [restored] = await catalog();
+            expect(restored.sheetId).toBe(added.sheetId);
+            expect(await apply({ expectVersion: await api.version(),
+              steps: [{ op: 'renameSheet', sheetId: restored.sheetId, name: 'Renamed' }],
+            })).toMatchObject({ ok: true, applied: true });
+            expect(await names()).toEqual(['Renamed', ...originalNames]);
+          }
+        } finally {
+          view.unmount();
+          open?.mockRestore();
+        }
+      }, 45_000);
+    }
+  }
+
   it('opens an ArrayBuffer once across rerenders', async () => {
     const file = plain.bytes.slice().buffer;
     const ready: unknown[] = [];

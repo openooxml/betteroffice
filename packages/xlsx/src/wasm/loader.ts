@@ -52,6 +52,7 @@ import type {
   XlsxReadResult,
   XlsxValidationResult,
 } from '../edits';
+import { findStructureEdit } from '../session/replay';
 import type {
   XlsxExportOptions,
   XlsxExportResult,
@@ -1527,13 +1528,13 @@ function wrapWorkbookDocument(
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
-      return parseJson(() => doc.validateEditsJson(JSON.stringify(request)));
+      return parseJson(() => doc.validateEditsJson(editRequestJson(request)));
     },
     applyEdits(request: XlsxEditRequest): XlsxEditResult {
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
-      return parseJson(() => doc.applyEditsJson(JSON.stringify(request)), true);
+      return parseJson(() => doc.applyEditsJson(editRequestJson(request)), true);
     },
     exportStructured(options: XlsxExportOptions = {}): XlsxExportResult<XlsxStructuredContent> {
       return parseJson(() => doc.exportStructuredJson(JSON.stringify(options)));
@@ -1651,6 +1652,13 @@ function validateCalculationContext(context: unknown): void {
   ) {
     throw new TypeError('randSeed must be an integer from 0 to 4294967295');
   }
+}
+
+function editRequestJson(request: XlsxEditRequest): string {
+  const step = findStructureEdit(request);
+  if ((step?.op !== 'addSheet' && step?.op !== 'moveSheet') || request.steps.length !== 1 ||
+    typeof step.index !== 'number' || Number.isFinite(step.index)) return JSON.stringify(request);
+  return JSON.stringify({ ...request, steps: [{ ...step, index: -1 }] });
 }
 
 function validateCalculationOverride(calculation: unknown): void {

@@ -33,6 +33,23 @@ function cellValue(handle: WorkbookHandle, a1: string): unknown {
 describe('xlsx edit batches', () => {
   beforeAll(() => initWasm(new Uint8Array(readFileSync(WASM))));
 
+  it('uses the post-edit sheet id for an indexed addition', () => {
+    const handle = openWorkbook(sampleBytes());
+    try {
+      const request = batch(handle, [{ op: 'addSheet', name: 'New', index: 0 }]);
+      expect(handle.validateEdits(request)).toMatchObject({ ok: true, wouldApply: true });
+      const added = handle.applyEdits(request);
+      if (!added.ok) throw new Error(added.failure.message);
+      const sheetId = added.receipts[0].sheetId;
+      expect(sheetId).toBe('sheet:0');
+      expect(handle.applyEdits(batch(handle, [{
+        op: 'setCellInputs', target: target('A1', sheetId), inputs: [['new sheet']],
+      }]))).toMatchObject({ ok: true, applied: true });
+      expect(handle.cell(0, 0, 0).input).toBe('new sheet');
+      expect(handle.cell(1, 0, 0).input).toBe('Quarterly Budget Report');
+    } finally { handle.dispose(); }
+  });
+
   it('reads and finds with the version they were read at', () => {
     const handle = openWorkbook(sampleBytes());
     try {

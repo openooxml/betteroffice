@@ -2,10 +2,12 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, expect, test } from 'bun:test';
 import { fireEvent } from '@testing-library/react';
 import type {
-  XlsxEditRequest, XlsxEditResult, XlsxFindRequest, XlsxFindResult, XlsxValidationResult,
+  XlsxEditResult, XlsxFindRequest, XlsxFindResult, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import { LocaleProvider } from '../i18n';
 import { ReplaceDialog, type ReplaceDialogApi, type ReplaceDialogTarget } from './ReplaceDialog';
+
+type XlsxEditRequest = Parameters<ReplaceDialogApi['apply']>[0];
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();

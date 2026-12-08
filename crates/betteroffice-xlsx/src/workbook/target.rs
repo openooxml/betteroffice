@@ -514,6 +514,7 @@ impl Workbook {
                     self.sheet_write_refusal(target.sheet)
                 }
             }
+            _ => unreachable!("structure steps use their own planner"),
         }
     }
 

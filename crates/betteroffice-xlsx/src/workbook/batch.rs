@@ -23,15 +23,18 @@ use xlsx_parse::{DefinedFunctionNames, FormulaNames, display_formula};
 use xlsx_render::{display_text, format_code_for_cell};
 
 use super::staging::CommitHistory;
-use super::target::{CellTarget, FindRequest, RangeTarget, ReadRequest, Resolved, cell_target};
+use super::target::{
+    CellTarget, FindRequest, RangeAddress, RangeTarget, ReadRequest, Resolved, cell_target,
+};
 use super::{
-    StagedApply, Workbook, authority_error, calculation_result, cell_states_semantically_equal,
+    FormulaEntry, HiddenSizes, PreparedOps, StagedApply, Workbook, authority_error,
+    calculation_result, cell_states_semantically_equal,
     cell_write_is_unchanged, committed_formula, current_cell_state, edit_cell_state,
     entered_formula, entered_text, typed_formula_fails, validate_cell_input_state,
     validate_model_sheets, validate_op, written_cell_style,
 };
 use crate::authority::{SyncOrigin, cell_format_fits};
-use crate::{CalculationOptions, Error, Result};
+use crate::{CalculationOptions, CellAddress, Error, MutationResult, Result};
 
 const MAX_STEPS: usize = 128;
 /// Most target and guard cells one batch may address.
@@ -220,9 +223,50 @@ pub enum EditOperation {
         #[serde(default, skip_serializing_if = "ReplaceWithin::is_sheet")]
         within: ReplaceWithin,
     },
+    InsertRows {
+        #[serde(deserialize_with = "structure_target")]
+        target: RangeTarget,
+        position: String,
+    },
+    InsertColumns {
+        #[serde(deserialize_with = "structure_target")]
+        target: RangeTarget,
+        position: String,
+    },
+    DeleteRows {
+        #[serde(deserialize_with = "structure_target")]
+        target: RangeTarget,
+    },
+    DeleteColumns {
+        #[serde(deserialize_with = "structure_target")]
+        target: RangeTarget,
+    },
+    AddSheet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "optional_sheet_index",
+            skip_serializing_if = "Option::is_none"
+        )]
+        index: Option<usize>,
+    },
+    RemoveSheet {
+        sheet_id: String,
+    },
+    MoveSheet {
+        sheet_id: String,
+        #[serde(deserialize_with = "sheet_index")]
+        index: usize,
+    },
+    RenameSheet {
+        sheet_id: String,
+        name: String,
+    },
 }
 
 impl EditOperation {
+    /// Returns the range of a range operation. Panics for sheet operations.
     pub fn target(&self) -> &RangeTarget {
         match self {
             Self::SetCellInputs { target, .. }
@@ -230,9 +274,66 @@ impl EditOperation {
             | Self::SetFormulas { target, .. }
             | Self::SetNumberFormat { target, .. }
             | Self::PatchStyle { target, .. }
-            | Self::ReplaceText { target, .. } => target,
+            | Self::ReplaceText { target, .. }
+            | Self::InsertRows { target, .. }
+            | Self::InsertColumns { target, .. }
+            | Self::DeleteRows { target }
+            | Self::DeleteColumns { target } => target,
+            Self::AddSheet { .. }
+            | Self::RemoveSheet { .. }
+            | Self::MoveSheet { .. }
+            | Self::RenameSheet { .. } => panic!("a sheet operation has no range target"),
         }
     }
+
+    fn is_structure(&self) -> bool {
+        matches!(
+            self,
+            Self::InsertRows { .. }
+                | Self::InsertColumns { .. }
+                | Self::DeleteRows { .. }
+                | Self::DeleteColumns { .. }
+                | Self::AddSheet { .. }
+                | Self::RemoveSheet { .. }
+                | Self::MoveSheet { .. }
+                | Self::RenameSheet { .. }
+        )
+    }
+}
+
+fn sheet_index<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<usize, D::Error> {
+    Ok(Value::deserialize(deserializer)?
+        .as_u64()
+        .and_then(|index| usize::try_from(index).ok())
+        .unwrap_or(usize::MAX))
+}
+
+fn optional_sheet_index<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<usize>, D::Error> {
+    sheet_index(deserializer).map(Some)
+}
+
+fn structure_target<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<RangeTarget, D::Error> {
+    let mut value = Value::deserialize(deserializer)?;
+    if value["range"]["kind"] == "rowCol" {
+        for corner in ["start", "end"] {
+            if let Some(point) = value["range"][corner].as_object_mut() {
+                for axis in ["row", "col"] {
+                    if let Some(coordinate) = point.get_mut(axis)
+                        && !coordinate
+                            .as_u64()
+                            .is_some_and(|at| u32::try_from(at).is_ok())
+                    {
+                        *coordinate = Value::from(u32::MAX);
+                    }
+                }
+            }
+        }
+    }
+    serde_json::from_value(value).map_err(D::Error::custom)
 }
 
 /// Accepts `"percent"` as well as `{"type": "percent"}`.
@@ -426,6 +527,8 @@ pub struct EditReceipt {
     pub changed_cells: Vec<CellTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace: Option<ReplaceStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
 }
 
 /// What one step would do against the validated state. It reserves nothing.
@@ -549,6 +652,7 @@ impl Claims {
                 number_format: false,
                 style: style_claims(patch),
             },
+            _ => unreachable!("structure steps use their own planner"),
         }
     }
 
@@ -588,6 +692,40 @@ struct Plan {
     changed: Vec<Vec<CellRef>>,
     /// `None` when no step changes anything.
     staged: Option<super::staging::PreparedCommit>,
+}
+
+struct StructurePlan {
+    target: RangeTarget,
+    prepared: Option<PreparedOps>,
+}
+
+fn sheet_target(sheet_id: String) -> RangeTarget {
+    RangeTarget {
+        sheet_id,
+        range: RangeAddress::A1 { a1: "A1".to_owned() },
+    }
+}
+
+fn structure_failure(error: &Error) -> Option<EditFailureCode> {
+    Some(match error {
+        Error::LockedTarget(_) => EditFailureCode::LockedTarget,
+        Error::SheetOutOfRange(_) | Error::Operation(OpError::SheetNotFound(_)) => {
+            EditFailureCode::MissingTarget
+        }
+        Error::NoSheets
+        | Error::CellOutOfRange(_)
+        | Error::InvalidOperation(_)
+        | Error::Operation(OpError::SheetIndexOutOfRange(_) | OpError::SheetNameNotWritable) => {
+            EditFailureCode::InvalidStep
+        }
+        Error::CollaborativeStructureOperation
+        | Error::CollaborativeSheetPosition
+        | Error::CollaborativeStructureChanged
+        | Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))
+        | Error::Operation(_) => EditFailureCode::Unsupported,
+        Error::CollaborationDataTooLarge { .. } => EditFailureCode::LimitExceeded,
+        _ => return None,
+    })
 }
 
 fn matrix_fits<T>(matrix: &[Vec<T>], resolved: Resolved) -> bool {
@@ -911,6 +1049,7 @@ impl Workbook {
                 ));
             }
             EditOperation::SetNumberFormat { .. } | EditOperation::PatchStyle { .. } => {}
+            _ => unreachable!("structure steps use their own planner"),
         }
         *units = units.saturating_add(text);
         if *units > MAX_TEXT_UNITS {
@@ -1242,6 +1381,7 @@ impl Workbook {
                 replace = Some(stats);
                 Effect::Content(states)
             }
+            _ => unreachable!("structure steps use their own planner"),
         };
         Ok(Planned {
             index,
@@ -1251,6 +1391,252 @@ impl Workbook {
             effect,
             replace,
         })
+    }
+
+    fn structure_op(
+        &self,
+        operation: &EditOperation,
+    ) -> std::result::Result<(RangeTarget, Op), EditFailure> {
+        use EditOperation::{
+            AddSheet, DeleteColumns, DeleteRows, InsertColumns, InsertRows, MoveSheet,
+            RemoveSheet, RenameSheet,
+        };
+
+        let keys = self.sheet_keys();
+        let count = keys.len();
+        let invalid = |message: String, target: &RangeTarget| {
+            failure(EditFailureCode::InvalidStep, message, Some(target.clone()))
+        };
+        let target = match operation {
+            InsertRows { target, .. }
+            | InsertColumns { target, .. }
+            | DeleteRows { target }
+            | DeleteColumns { target } => target.clone(),
+            RemoveSheet { sheet_id } | MoveSheet { sheet_id, .. } | RenameSheet { sheet_id, .. } => {
+                sheet_target(sheet_id.clone())
+            }
+            AddSheet { name, index } => {
+                let index = index.unwrap_or(count);
+                let target = sheet_target(keys[index.min(count - 1)].clone());
+                if index > count {
+                    return Err(invalid(format!("sheet index {index} out of range"), &target));
+                }
+                let name = name.clone().unwrap_or_else(|| {
+                    (count + 1..)
+                        .map(|number| format!("Sheet{number}"))
+                        .find(|name| {
+                            !self.model.sheets.iter().any(|sheet| sheet.name.eq_ignore_ascii_case(name))
+                        })
+                        .expect("there is an unused default sheet name")
+                });
+                return Ok((target, Op::AddSheet { index, name }));
+            }
+            _ => unreachable!("only structure steps reach this planner"),
+        };
+        let resolved = self.resolve_target(&keys, &target)?;
+        let Resolved { sheet, range } = resolved;
+        if !self.is_worksheet(sheet) {
+            let (code, message) = self.sheet_write_refusal(sheet).expect("non-worksheet");
+            return Err(failure(code, message, Some(target)));
+        }
+        let op = match operation {
+            InsertRows { position, .. } => Op::InsertRows {
+                sheet,
+                at: match position.as_str() {
+                    "above" => range.start.row,
+                    "below" => range.end.row + 1,
+                    _ => {
+                        return Err(invalid(
+                            "row insertion position must be above or below".to_owned(),
+                            &target,
+                        ));
+                    }
+                },
+                count: resolved.rows() as u32,
+            },
+            InsertColumns { position, .. } => Op::InsertCols {
+                sheet,
+                at: match position.as_str() {
+                    "left" => range.start.col,
+                    "right" => range.end.col + 1,
+                    _ => {
+                        return Err(invalid(
+                            "column insertion position must be left or right".to_owned(),
+                            &target,
+                        ));
+                    }
+                },
+                count: resolved.cols() as u32,
+            },
+            DeleteRows { .. } => Op::DeleteRows {
+                sheet,
+                at: range.start.row,
+                count: resolved.rows() as u32,
+            },
+            DeleteColumns { .. } => Op::DeleteCols {
+                sheet,
+                at: range.start.col,
+                count: resolved.cols() as u32,
+            },
+            RemoveSheet { .. } => Op::RemoveSheet { index: sheet.0 as usize },
+            MoveSheet { index, .. } => {
+                if *index >= count {
+                    return Err(invalid(format!("sheet index {index} out of range"), &target));
+                }
+                Op::MoveSheet {
+                    from: sheet.0 as usize,
+                    to: *index,
+                }
+            }
+            RenameSheet { name, .. } => Op::RenameSheet {
+                sheet,
+                name: name.clone(),
+            },
+            _ => unreachable!("only targeted structure steps reach this planner"),
+        };
+        Ok((resolved.target(&keys), op))
+    }
+
+    fn prepare_structure(&self, op: Op, options: CalculationOptions) -> Result<Option<PreparedOps>> {
+        let mut ops = vec![op];
+        self.check_ops_available(&ops)?;
+        let mut preview = self.model.clone();
+        if self.is_collaborative() {
+            for sheet in &mut preview.sheets {
+                HiddenSizes::take(sheet);
+            }
+        }
+        let staged = self.stage_ops(&mut ops, FormulaEntry::Introduced, preview)?;
+        if !staged.auxiliary_changed && self.model == staged.apply.model {
+            if staged.axes != self.preserved.axes || staged.origins != self.preserved.origins {
+                self.validate_alternate_projection(&self.model, &staged.origins, &staged.axes)?;
+            }
+            return Ok(None);
+        }
+        let prepared = self.prepare_ops(ops, staged.apply, options, &[])?;
+        self.validate_prepared_alternate_preview(&prepared.commit.model, &prepared.commit.ops)?;
+        if let Some(update) = prepared.commit.update() {
+            let authority = self.authority()?;
+            let baseline = authority.encode_state_as_update_v1();
+            if !authority
+                .rehearse_local_update(&baseline, update)
+                .map_err(authority_error)?
+            {
+                return Err(Error::CollaborativeState(
+                    "a staged structure edit does not integrate into this replica".to_owned(),
+                ));
+            }
+        }
+        Ok(Some(prepared))
+    }
+
+    fn plan_structure(
+        &self,
+        request: &EditRequest,
+        index: usize,
+    ) -> Result<std::result::Result<StructurePlan, EditRefusal>> {
+        let version = self.version();
+        let refuse = |problem| Ok(Err(refusal(version.clone(), problem)));
+        if request.expect_version != version {
+            return refuse(failure(
+                EditFailureCode::StaleVersion,
+                "the workbook changed since the expected version".to_owned(),
+                None,
+            ));
+        }
+        if request.steps.len() != 1 {
+            return refuse(failure(
+                EditFailureCode::InvalidStep,
+                "a structure edit must be the only step in its request".to_owned(),
+                None,
+            ).at(index as u32));
+        }
+        if self.authority.has_pending_updates() {
+            return refuse(failure(
+                EditFailureCode::Unsupported,
+                "the workbook holds updates that are not integrated yet".to_owned(),
+                None,
+            ));
+        }
+        let step = &request.steps[index];
+        if step.expect.is_some() {
+            return refuse(failure(
+                EditFailureCode::InvalidStep,
+                "structure edits take no expect guards".to_owned(),
+                None,
+            ).at(0));
+        }
+        let (target, op) = match self.structure_op(&step.operation) {
+            Ok(resolved) => resolved,
+            Err(problem) => return refuse(problem.at(0)),
+        };
+        let options = CalculationOptions {
+            now_serial: request.calculation.now_serial,
+        };
+        match self.prepare_structure(op, options) {
+            Ok(prepared) => Ok(Ok(StructurePlan { target, prepared })),
+            Err(error) => match structure_failure(&error) {
+                Some(code) => refuse(failure(code, error.to_string(), Some(target)).at(0)),
+                None => Err(error),
+            },
+        }
+    }
+
+    fn apply_structure(&mut self, request: &EditRequest, index: usize) -> Result<EditOutcome> {
+        let StructurePlan { target, prepared } = match self.plan_structure(request, index)? {
+            Ok(plan) => plan,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let base_version = self.version();
+        let mut receipt = EditReceipt {
+            step_index: 0,
+            changed: prepared.is_some(),
+            target,
+            changed_cells: Vec::new(),
+            replace: None,
+            sheet_id: None,
+        };
+        let mut changed_sheets = Vec::new();
+        let mut calculation = EditCalculation::default();
+        if let Some(prepared) = prepared {
+            let op = prepared.commit.ops[0].clone();
+            let options = CalculationOptions {
+                now_serial: request.calculation.now_serial,
+            };
+            let result = self.commit_ops(prepared, options, &[], &mut |_| {})?;
+            let keys = self.sheet_keys();
+            let edited = match op {
+                Op::AddSheet { index, .. } => {
+                    receipt.sheet_id = keys.get(index).cloned();
+                    Some(index)
+                }
+                Op::MoveSheet { to, .. } => Some(to),
+                Op::InsertRows { sheet, .. }
+                | Op::InsertCols { sheet, .. }
+                | Op::DeleteRows { sheet, .. }
+                | Op::DeleteCols { sheet, .. }
+                | Op::RenameSheet { sheet, .. } => Some(sheet.0 as usize),
+                _ => None,
+            };
+            let affected: BTreeSet<_> = edited
+                .into_iter()
+                .chain(result.changed.iter().map(|address| address.sheet.0 as usize))
+                .collect();
+            changed_sheets = affected
+                .into_iter()
+                .filter_map(|index| keys.get(index).cloned())
+                .collect();
+            calculation = structure_calculation(&keys, result);
+        }
+        Ok(Ok(EditApplication {
+            base_version,
+            version: self.version(),
+            applied: receipt.changed,
+            source: request.source,
+            receipts: vec![receipt],
+            changed_sheets,
+            calculation,
+        }))
     }
 
     /// Resolves, stages and rehearses a batch without adopting it. `Err` is an internal failure.
@@ -1505,6 +1891,19 @@ impl Workbook {
         request: &EditRequest,
         allow_protected: bool,
     ) -> Result<ValidationOutcome> {
+        if let Some(index) = request.steps.iter().position(|step| step.operation.is_structure()) {
+            return Ok(self.plan_structure(request, index)?.map(|plan| EditValidation {
+                base_version: self.version(),
+                would_apply: plan.prepared.is_some(),
+                previews: vec![EditPreview {
+                    step_index: 0,
+                    target: plan.target,
+                    would_change: plan.prepared.is_some(),
+                    changed_cell_count: 0,
+                    replace: None,
+                }],
+            }));
+        }
         let mut plan = match self.plan(request, allow_protected)? {
             Ok(plan) => plan,
             Err(refusal) => return Ok(Err(refusal)),
@@ -1557,6 +1956,9 @@ impl Workbook {
         request: &EditRequest,
         allow_protected: bool,
     ) -> Result<EditOutcome> {
+        if let Some(index) = request.steps.iter().position(|step| step.operation.is_structure()) {
+            return self.apply_structure(request, index);
+        }
         let plan = match self.plan(request, allow_protected)? {
             Ok(plan) => plan,
             Err(refusal) => return Ok(Err(refusal)),
@@ -1581,6 +1983,7 @@ impl Workbook {
                     .map(|cell| cell_target(&keys, planned.resolved.sheet, *cell))
                     .collect(),
                 replace: planned.replace.clone(),
+                sheet_id: None,
             })
             .collect();
         let Some(mut prepared) = staged else {
@@ -1838,6 +2241,25 @@ fn edit_calculation(
     let (changed, changed_cut) = capped_targets(keys, &dependents);
     let (cycle_cells, cycles_cut) = capped_targets(keys, &result.cycle_cells);
     let (limited_cells, limited_cut) = capped_targets(keys, &result.limited_cells);
+    EditCalculation {
+        changed,
+        cycle_cells,
+        limited_cells,
+        truncated: changed_cut || cycles_cut || limited_cut,
+    }
+}
+
+fn structure_calculation(keys: &[String], result: MutationResult) -> EditCalculation {
+    let targets = |addresses: Vec<CellAddress>| {
+        let cells = addresses
+            .into_iter()
+            .map(|address| (address.sheet, address.cell))
+            .collect::<Vec<_>>();
+        capped_targets(keys, &cells)
+    };
+    let (changed, changed_cut) = targets(result.changed);
+    let (cycle_cells, cycles_cut) = targets(result.cycle_cells);
+    let (limited_cells, limited_cut) = targets(result.limited_cells);
     EditCalculation {
         changed,
         cycle_cells,

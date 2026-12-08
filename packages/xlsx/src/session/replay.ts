@@ -1,4 +1,5 @@
 import type { MethodPolicies } from '../../../../shared/office-session';
+import type { XlsxEditRequest, XlsxEditStep } from '../edits';
 import type { StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
@@ -182,6 +183,34 @@ function guard(value: unknown): boolean {
 
 const EDIT_REQUEST_KEYS: readonly string[] = ['expectVersion', 'steps', 'source', 'history', 'calculation'];
 
+const STRUCTURE_EDIT_OPS = new Set([
+  'insertRows', 'insertColumns', 'deleteRows', 'deleteColumns',
+  'addSheet', 'removeSheet', 'moveSheet', 'renameSheet',
+]);
+
+export function isStructureEditOp(op: unknown): boolean {
+  return typeof op === 'string' && STRUCTURE_EDIT_OPS.has(op);
+}
+
+export function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | undefined {
+  return Array.isArray(request?.steps)
+    ? Array.prototype.find.call(request.steps, (step: XlsxEditStep) => isStructureEditOp(step?.op))
+    : undefined;
+}
+
+function structureTarget(value: unknown): boolean {
+  if (!record(value) || typeof value.sheetId !== 'string' || !record(value.range)) return false;
+  const numericPoint = (point: unknown) =>
+    record(point) && typeof point.row === 'number' && typeof point.col === 'number';
+  return value.range.kind === 'a1' ? typeof value.range.a1 === 'string' :
+    value.range.kind === 'rowCol' && numericPoint(value.range.start) && numericPoint(value.range.end);
+}
+
+function editGuard(field: unknown): boolean {
+  return record(field) && Array.isArray(field.cells) &&
+    Array.from(field.cells).every((row) => Array.isArray(row) && Array.from(row).every(guard));
+}
+
 function editRequest(value: unknown): boolean {
   if (!record(value) || typeof value.expectVersion !== 'string' || !Array.isArray(value.steps) ||
     !Object.keys(value).every((key) => EDIT_REQUEST_KEYS.includes(key))) {
@@ -194,10 +223,20 @@ function editRequest(value: unknown): boolean {
       Object.keys(field).every((key) => key === 'nowSerial') &&
       optionalFields(field, { nowSerial: finite }),
   }) && Array.from(value.steps).every((step) => {
-    if (!record(step) || !target(step.target) || !optionalFields(step, {
-      expect: (field) => record(field) && Array.isArray(field.cells) &&
-        Array.from(field.cells).every((row) => Array.isArray(row) && Array.from(row).every(guard)),
-    })) return false;
+    if (!record(step)) return false;
+    if (isStructureEditOp(step.op) && !optionalFields(step, { expect: editGuard })) return false;
+    switch (step.op) {
+      case 'insertRows':
+      case 'insertColumns': return structureTarget(step.target) && typeof step.position === 'string';
+      case 'deleteRows':
+      case 'deleteColumns': return structureTarget(step.target);
+      case 'addSheet': return (step.name === undefined || typeof step.name === 'string') &&
+        (step.index === undefined || typeof step.index === 'number');
+      case 'removeSheet': return typeof step.sheetId === 'string';
+      case 'moveSheet': return typeof step.sheetId === 'string' && typeof step.index === 'number';
+      case 'renameSheet': return typeof step.sheetId === 'string' && typeof step.name === 'string';
+    }
+    if (!target(step.target) || !optionalFields(step, { expect: editGuard })) return false;
     switch (step.op) {
       case 'setCellInputs': return matrix(step.inputs);
       case 'setCellValues': return Array.isArray(step.values) && Array.from(step.values).every(

@@ -120,6 +120,20 @@ replacement, so destructuring (`const { saveAsync } = api`) throws too.
 | `selectCells`, `selectCellsAsync`, `clearSelection` | plugin `navigation.selectCells` |
 | `getPositionAtPoint` | plugin `geometry.getPositionAtPoint` |
 
+Use a single step in `applyEdits` for each structure operation previously passed
+to `handle.applyOps`.
+
+| Legacy operation | Async step |
+| --- | --- |
+| `insertRows` | [`applyEdits` with `insertRows`](./javascript#xlsx-structure-edits) |
+| `insertCols` | [`applyEdits` with `insertColumns`](./javascript#xlsx-structure-edits) |
+| `deleteRows` | [`applyEdits` with `deleteRows`](./javascript#xlsx-structure-edits) |
+| `deleteCols` | [`applyEdits` with `deleteColumns`](./javascript#xlsx-structure-edits) |
+| `addSheet` | [`applyEdits` with `addSheet`](./javascript#xlsx-structure-edits) |
+| `removeSheet` | [`applyEdits` with `removeSheet`](./javascript#xlsx-structure-edits) |
+| `moveSheet` | [`applyEdits` with `moveSheet`](./javascript#xlsx-structure-edits) |
+| `renameSheet` | [`applyEdits` with `renameSheet`](./javascript#xlsx-structure-edits) |
+
 `version()`, `readCells`, `findText`, `validateEdits`, `applyEdits` and `save()`
 are on the API and return promises. Each one commits pending input first and
 rejects with `XlsxCommandAdmissionError` when that input cannot be written or

@@ -21,7 +21,7 @@ import type { XlsxPngTarget } from '../wasm/pngTarget';
 import { workbookPngFonts } from '../wasm/pngDisplayList';
 import { localNowSerial } from './calculationClock';
 import { settledDisplayListJson } from './settledFrame';
-import { createWorkbookCommandState, projectEditState, translateWorkbookSheetIds, type WorkbookCommandState } from './commandHandlers';
+import { createWorkbookCommandState, projectEditState, translateWorkbookSheetIds, withStructureEditTargets, type WorkbookCommandState } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
 import { isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
 import {
@@ -34,6 +34,7 @@ import {
 } from './methods';
 import {
   applyWorkbookReplayOp,
+  findStructureEdit,
   validateWorkbookReplayEnvelope,
   workbookReplayRefused,
   WORKBOOK_INTERNAL_SESSION_POLICIES,
@@ -530,8 +531,15 @@ export function createWorkbookSessionHost(
     listDefinedNames: (_, request) => workbook().listDefinedNames(request),
     readCells: (_, request) => orderedRequest(request, (resolved) => workbook().readCells(resolved)),
     findText: (_, request) => orderedRequest(request, (resolved) => workbook().findText(resolved)),
-    validateEdits: (_, request) => request.expectVersion !== workbook().version()
-      ? workbook().validateEdits(request) : orderedRequest(request, (resolved) => workbook().validateEdits(resolved)),
+    validateEdits(_, request) {
+      const opened = workbook();
+      if (request.expectVersion !== opened.version()) return opened.validateEdits(request);
+      if (commands?.throughSeq && findStructureEdit(request)) {
+        return withStructureEditTargets(request, commands.sheetIds, opened.sheetInfo().sheetIds,
+          (resolved) => opened.validateEdits(resolved));
+      }
+      return orderedRequest(request, (resolved) => opened.validateEdits(resolved));
+    },
     applyEdits(_, request) {
       if (commands?.throughSeq) throw new Error('Workbook command sessions require command batches');
       commandHost?.validateDirectEdits();

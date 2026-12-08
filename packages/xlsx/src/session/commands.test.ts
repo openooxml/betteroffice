@@ -1308,7 +1308,7 @@ describe('workbook commands', () => {
           let cells = 0;
           for (const step of request.steps) {
             expect(step).toMatchObject({ op: 'patchStyle', patch: {} });
-            if (step.target.range.kind !== 'rowCol') throw new Error('Expected rectangle');
+            if (step.op !== 'patchStyle' || step.target.range.kind !== 'rowCol') throw new Error('Expected rectangle');
             const { start, end } = step.target.range;
             cells += (end.row - start.row + 1) * (end.col - start.col + 1);
           }
@@ -1341,7 +1341,7 @@ describe('workbook commands', () => {
         .toMatchObject({ status: 'applied', committed: true });
       const [request] = validating.mock.calls[0]!;
       const step = request.steps[0]!;
-      if (step.target.range.kind !== 'rowCol') throw new Error('Expected rectangle');
+      if (step.op !== 'patchStyle' || step.target.range.kind !== 'rowCol') throw new Error('Expected rectangle');
       const { start } = step.target.range;
       const rectangle = (rows: number) => ({ ...request, expectVersion: handle.version(), steps: [{ ...step,
         target: { ...step.target, range: { kind: 'rowCol' as const, start, end: { row: start.row + rows - 1, col: start.col + 4 } } } }] });
