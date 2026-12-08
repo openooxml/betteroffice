@@ -1,4 +1,4 @@
-//! Writes synthetic PDFs and top-left color probes.
+//! Writes synthetic PDFs, color probes, and expected page text.
 
 use std::error::Error;
 use std::fmt::Write;
@@ -7,7 +7,8 @@ use std::io;
 use std::path::Path as FilePath;
 
 use ooxml_pdf::{
-    Color, Document, FillRule, Op, Page, Paint, Path, PathSeg, Point, WriteOptions, write,
+    Cluster, Color, Document, FillRule, Font, FontId, Glyph, GlyphRun, Op, Page, Paint, Path,
+    PathSeg, Point, TextMode, WriteOptions, write,
 };
 
 const RED: [u8; 3] = [255, 0, 0];
@@ -75,6 +76,28 @@ fn main() -> Result<(), Box<dyn Error>> {
             (96, 50, WHITE),
         ],
     )?;
+    text_fixture(
+        directory,
+        "latin_text",
+        "crates/base-latin/fonts/BetterOfficeBaseLatin-Regular.ttf",
+        "Café A",
+        &[
+            (36, 0.0, 13.0),
+            (66, 13.0, 10.0),
+            (71, 23.0, 5.0),
+            (169, 28.0, 10.0),
+            (34, 48.0, 12.0),
+        ],
+        [12, 12, 74, 36, 20],
+    )?;
+    text_fixture(
+        directory,
+        "korean_text",
+        "crates/ooxml-text/tests/fonts/NotoSansKR-Subset.otf",
+        "한글",
+        &[(648, 0.0, 16.56), (356, 16.56, 16.56)],
+        [12, 16, 46, 35, 20],
+    )?;
     Ok(())
 }
 
@@ -105,7 +128,67 @@ fn fixture(
     ops: Vec<Op>,
     probes: &[(u32, u32, [u8; 3])],
 ) -> Result<(), Box<dyn Error>> {
-    let doc = Document {
+    write_fixture(directory, name, &fixture_document(ops), probes, None)
+}
+
+fn text_fixture(
+    directory: &FilePath,
+    name: &str,
+    font: &str,
+    text: &str,
+    positions: &[(u16, f32, f32)],
+    ink: [u32; 5],
+) -> Result<(), Box<dyn Error>> {
+    let path = FilePath::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(font);
+    let font = Font {
+        data: fs::read(path)?.into(),
+        index: 0,
+        coords: Vec::new(),
+    };
+    let mut glyphs = Vec::new();
+    let mut clusters = Vec::new();
+    for ((start, ch), &(id, x, advance)) in text
+        .char_indices()
+        .filter(|&(_, ch)| ch != ' ')
+        .zip(positions)
+    {
+        let index = glyphs.len() as u32;
+        glyphs.push(Glyph {
+            id,
+            x,
+            y: 0.0,
+            advance,
+        });
+        clusters.push(Cluster {
+            glyphs: index..index + 1,
+            text: start as u32..(start + ch.len_utf8()) as u32,
+        });
+    }
+    let mut doc = fixture_document(vec![Op::GlyphRun(GlyphRun {
+        font: FontId(0),
+        size: 18.0,
+        origin: Point { x: 12.0, y: 32.0 },
+        glyphs,
+        clusters,
+        text: text.into(),
+        level: 0,
+        paint: Paint::Solid(Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        }),
+        mode: TextMode::Fill,
+        reading_index: 0,
+    })]);
+    doc.fonts.push(font);
+    write_fixture(directory, name, &doc, &[(8, 8, WHITE)], Some((text, ink)))
+}
+
+fn fixture_document(ops: Vec<Op>) -> Document {
+    Document {
         pages: vec![Page {
             width: 128.0,
             height: 96.0,
@@ -113,13 +196,18 @@ fn fixture(
             ops,
             artifacts: Vec::new(),
         }],
-        fonts: Vec::new(),
-        images: Vec::new(),
-        outline: Vec::new(),
-        lang: None,
-        metadata: None,
-    };
-    let output = write(&doc, &WriteOptions::default())?;
+        ..Document::default()
+    }
+}
+
+fn write_fixture(
+    directory: &FilePath,
+    name: &str,
+    doc: &Document,
+    probes: &[(u32, u32, [u8; 3])],
+    text: Option<(&str, [u32; 5])>,
+) -> Result<(), Box<dyn Error>> {
+    let output = write(doc, &WriteOptions::default())?;
     let mut json = String::from("{\"pages\": [[\n");
     for (index, &(x, y, [r, g, b])) in probes.iter().enumerate() {
         if index > 0 {
@@ -127,7 +215,11 @@ fn fixture(
         }
         write!(json, "  [{x}, {y}, [{r}, {g}, {b}]]")?;
     }
-    json.push_str("\n]]}\n");
+    json.push_str("\n]]");
+    if let Some((text, ink)) = text {
+        write!(json, ", \"text\": [{text:?}], \"ink\": [[{ink:?}]]")?;
+    }
+    json.push_str("}\n");
     fs::write(directory.join(format!("{name}.pdf")), output.bytes)?;
     fs::write(directory.join(format!("{name}.json")), json)?;
     Ok(())

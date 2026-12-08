@@ -183,10 +183,9 @@ impl fmt::Display for PdfError {
 
 impl std::error::Error for PdfError {}
 
-/// Reports how a font can be embedded before writing and currently returns `Embedding::Subset`.
+/// Reports how a font can be embedded before writing.
 pub fn font_embedding(font: &Font) -> Result<Embedding, PdfError> {
-    let _ = font;
-    Ok(Embedding::Subset)
+    crate::font::embedding(font)
 }
 
 /// The permitted embedding mode for a font.
