@@ -11,6 +11,32 @@ from check_ooxml_pdf import _scale_ink_box, check, check_words
 
 
 class CheckOoxmlPdfTests(unittest.TestCase):
+    def test_unordered_text_pages(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'blank.pdf'
+            with closing(pdfium.PdfDocument.new()) as document:
+                document.new_page(12, 12).close()
+                document.save(str(path))
+            for value in [[0], 1, ['1']]:
+                with self.subTest(value=value):
+                    path.with_suffix('.json').write_text(
+                        json.dumps({'pages': [[]], 'text': [''], 'unordered_text_pages': value}),
+                        encoding='utf-8',
+                    )
+                    with self.assertRaisesRegex(ValueError, 'unordered_text_pages'):
+                        check(path)
+            path.with_suffix('.json').write_text(
+                json.dumps({'pages': [[]], 'text': ['a b'], 'unordered_text_pages': [1]}),
+                encoding='utf-8',
+            )
+            with self.assertRaisesRegex(ValueError, 'any order'):
+                check(path)
+            path.with_suffix('.json').write_text(
+                json.dumps({'pages': [[]], 'text': [''], 'unordered_text_pages': [1]}),
+                encoding='utf-8',
+            )
+            self.assertEqual(check(path), (1, 0))
+
     def test_words_equal(self):
         self.assertEqual(check_words('a b\nc', 'a  b c', 0), (0, 0, []))
 

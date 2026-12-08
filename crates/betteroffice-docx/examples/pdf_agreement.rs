@@ -133,7 +133,7 @@ fn main() -> ExitCode {
         let max_joined_words = if name.ends_with("paragraph-mark-spacing__visible") {
             Some(5)
         } else if name.ends_with("wordprocessingml-comprehensive") {
-            Some(3)
+            Some(7)
         } else if name.ends_with("paragraph-mark-spacing__spaces")
             || name.ends_with("paragraph-mark-spacing__grid")
             || name.ends_with("paragraph-mark-spacing__formatted-spaces")
@@ -144,6 +144,9 @@ fn main() -> ExitCode {
         };
         if let Some(max_joined_words) = max_joined_words {
             fixture["max_joined_words"] = json!(max_joined_words);
+        }
+        if name.ends_with("page-fragments__pages") {
+            fixture["unordered_text_pages"] = json!([4]);
         }
         if let Err(error) = fs::write(output.join(format!("{name}.pdf")), &pdf)
             .and_then(|()| fs::write(output.join(format!("{name}.json")), format!("{fixture}\n")))

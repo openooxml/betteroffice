@@ -96,6 +96,11 @@ def check(pdf_path):
     max_joined_words = fixture.get("max_joined_words", 0)
     if type(max_joined_words) is not int or max_joined_words < 0:
         raise ValueError("max_joined_words must be a non-negative int")
+    unordered_text_pages = fixture.get("unordered_text_pages", [])
+    if not isinstance(unordered_text_pages, list) or any(
+        type(page) is not int or page < 1 for page in unordered_text_pages
+    ):
+        raise ValueError("unordered_text_pages must be a list of page numbers from 1")
     checked = 0
     total_added = 0
     total_joined = 0
@@ -112,7 +117,10 @@ def check(pdf_path):
                     if not isinstance(expected, str):
                         actual_text = " ".join(actual_raw.split())
                         raise ValueError(f"page {index + 1} text: expected {expected!r}, got {actual_text!r}")
-                    if text_whitespace == "words":
+                    if index + 1 in unordered_text_pages:
+                        if sorted(actual_raw.split()) != sorted(expected.split()):
+                            raise ValueError(f"page {index + 1} text: words differ from {expected!r} in any order")
+                    elif text_whitespace == "words":
                         try:
                             added, joined, examples = check_words(
                                 expected, actual_raw, max_added_spaces, max_joined_words
