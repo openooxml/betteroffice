@@ -201,7 +201,6 @@ pub(super) fn whole<'a>(
         face.tag
     };
     if let Some(bytes) = face.standalone.filter(|_| tag == face.tag) {
-        check_program(bytes.len() as u64)?;
         return Ok(Cow::Borrowed(bytes));
     }
     let malformed = || PdfError::MalformedFont { font: face.id };

@@ -135,7 +135,6 @@ fn write_font(
     let (bytes, cff_subtype) = match cff {
         Some(cff) if cff.charset.is_some() => {
             let bytes = face.table(b"CFF ").ok_or_else(malformed)?;
-            check_program(bytes.len() as u64)?;
             (Cow::Borrowed(bytes), Some(Name(b"CIDFontType0C")))
         }
         Some(_) => (subset::whole(face, check_program)?, Some(Name(b"OpenType"))),

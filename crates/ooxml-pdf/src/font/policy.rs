@@ -26,7 +26,7 @@ pub(super) fn embedding(face: &Face<'_>) -> Embedding {
 
 fn fs_type(table: &[u8]) -> Option<u16> {
     let length = match u16_at(table, 0)? {
-        0 => 68,
+        0 => 78,
         1 => 86,
         2..=4 => 96,
         5 => 100,
