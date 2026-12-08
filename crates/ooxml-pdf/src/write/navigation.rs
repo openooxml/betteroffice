@@ -29,13 +29,13 @@ struct Link<'doc> {
     target: &'doc LinkTarget,
 }
 
-pub(super) struct LinkGeometry {
+struct LinkGeometry {
     bounds: [f32; 4],
     quad: Option<[f32; 8]>,
 }
 
 impl LinkGeometry {
-    pub(super) fn new(rect: ModelRect, matrix: [f64; 6]) -> Result<Option<Self>, PdfError> {
+    fn new(rect: ModelRect, matrix: [f64; 6]) -> Result<Option<Self>, PdfError> {
         let [a, b, c, d, _, _] = matrix;
         let [x, y, width, height] = [rect.x, rect.y, rect.width, rect.height].map(f64::from);
         let det = a * d - b * c;
@@ -55,6 +55,12 @@ impl LinkGeometry {
         let [p, q, r, s] = points.map(|point| map_point(matrix, point));
         let [p, q, r, s] = [p?, q?, r?, s?];
         let [px, py] = p;
+        let [[pq_x, pq_y], [pr_x, pr_y], [ps_x, ps_y]] =
+            [q, r, s].map(|[x, y]| [f64::from(x) - f64::from(px), f64::from(y) - f64::from(py)]);
+        let area_twice = (pq_x * pr_y - pq_y * pr_x) + (pr_x * ps_y - pr_y * ps_x);
+        if area_twice == 0.0 {
+            return Ok(None);
+        }
         let [qx, qy] = q;
         let [rx, ry] = r;
         let [sx, sy] = s;
@@ -64,10 +70,6 @@ impl LinkGeometry {
             px.max(qx).max(rx).max(sx),
             py.max(qy).max(ry).max(sy),
         ];
-        let [left, bottom, right, top] = bounds;
-        if left == right || bottom == top {
-            return Ok(None);
-        }
         let quad = (b != 0.0 || c != 0.0).then_some([px, py, qx, qy, rx, ry, sx, sy]);
         Ok(Some(Self { bounds, quad }))
     }
@@ -87,21 +89,41 @@ impl<'doc> Navigation<'doc> {
         self.links.iter().skip(start).map(|link| link.id)
     }
 
-    pub(super) fn link(
+    pub(super) fn links(
         &mut self,
-        id: Ref,
-        page: u32,
-        geometry: LinkGeometry,
+        rects: &[ModelRect],
         target: &'doc LinkTarget,
+        matrix: [f64; 6],
+        next: &mut i32,
+        page: u32,
         budget: &MemoryBudget,
     ) -> Result<(), PdfError> {
-        budget.charge(size_of::<Link<'_>>() as u64)?;
-        self.links.push(Link {
-            id,
-            page,
-            geometry,
-            target,
-        });
+        if let LinkTarget::Uri(uri) = target
+            && !uri.split_once(':').is_some_and(|(scheme, _)| {
+                ["http", "https", "mailto"]
+                    .iter()
+                    .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+            })
+        {
+            budget.charge(size_of::<Warning>() as u64)?;
+            self.warnings.push(Warning {
+                page: Some(page),
+                kind: WarningKind::LinkSchemeRejected,
+            });
+            return Ok(());
+        }
+        for &rect in rects {
+            if let Some(geometry) = LinkGeometry::new(rect, matrix)? {
+                let id = Ref::new(reserve_ids(next, 1)?);
+                budget.charge(size_of::<Link<'_>>() as u64)?;
+                self.links.push(Link {
+                    id,
+                    page,
+                    geometry,
+                    target,
+                });
+            }
+        }
         Ok(())
     }
 
@@ -153,11 +175,13 @@ impl<'doc> Navigation<'doc> {
         drop(self.destinations);
         writer.budget.release(destination_bytes as u64);
         let labels = writer.labels(&doc.pages)?;
-        let marked = doc.pages.iter().any(|page| !page.artifacts.is_empty());
+        let lang = doc.lang.as_deref().filter(|lang| !lang.is_empty());
         let start = writer.pdf.as_bytes().len();
         let has_navigation = outlines.is_some() || dests.is_some() || labels.is_some();
-        if has_navigation || marked || doc.lang.is_some() {
-            writer.budget.check(256)?;
+        if has_navigation || lang.is_some() {
+            writer
+                .budget
+                .check(256 + lang.map_or(0, |lang| lang.len() as u64))?;
         }
         let mut dictionary = writer.pdf.catalog(catalog);
         dictionary.pages(tree);
@@ -173,14 +197,8 @@ impl<'doc> Navigation<'doc> {
         if let Some(id) = labels {
             dictionary.pair(Name(b"PageLabels"), id);
         }
-        if let Some(lang) = &doc.lang {
+        if let Some(lang) = lang {
             dictionary.pair(Name(b"Lang"), TextStr(lang));
-        }
-        if marked {
-            dictionary
-                .insert(Name(b"MarkInfo"))
-                .dict()
-                .pair(Name(b"Marked"), true);
         }
         dictionary.finish();
         writer.finish(start)?;

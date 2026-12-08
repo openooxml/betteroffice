@@ -11,7 +11,7 @@ use crate::page::{Document, FontId, ImageId, LinkTarget, Metadata, Point, Rect a
 use super::content::{self, Resource, Stream};
 use super::gradient::{GradientRef, GradientSet, Pattern};
 use super::image::{self, ImageRef, ImageSet};
-use super::navigation::{LinkGeometry, Navigation, NavigationWriter};
+use super::navigation::{Navigation, NavigationWriter};
 use super::{
     MemoryBudget, PdfError, PdfOutput, Warning, WarningKind, WriteOptions, canonical_number,
 };
@@ -277,14 +277,8 @@ impl<'doc> ResourceWriter<'_, 'doc> {
         target: &'doc LinkTarget,
         matrix: [f64; 6],
     ) -> Result<(), PdfError> {
-        for &rect in rects {
-            if let Some(geometry) = LinkGeometry::new(rect, matrix)? {
-                let id = Ref::new(reserve_ids(self.next, 1)?);
-                self.navigation
-                    .link(id, self.page_index, geometry, target, self.budget)?;
-            }
-        }
-        Ok(())
+        self.navigation
+            .links(rects, target, matrix, self.next, self.page_index, self.budget)
     }
 
     pub(super) fn destination(

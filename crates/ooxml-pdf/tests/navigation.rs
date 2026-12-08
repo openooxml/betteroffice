@@ -142,12 +142,17 @@ fn writes_uri_strings_without_changing_their_bytes() -> TestResult {
     let doc = document(vec![
         link(LinkTarget::Uri(ascii.into())),
         link(LinkTarget::Uri(unicode.into())),
+        link(LinkTarget::Uri("HtTp://example.test:8080/".into())),
+        link(LinkTarget::Uri("MaIlTo:person@example.test".into())),
     ]);
     let output = write(&doc, &WriteOptions::default())?;
+    assert!(output.warnings.is_empty());
     assert!(has(
         &output.bytes,
         r"/URI (https://example.com/a\(b\)\\c\))"
     ));
+    assert!(has(&output.bytes, "/URI (HtTp://example.test:8080/)"));
+    assert!(has(&output.bytes, "/URI (MaIlTo:person@example.test)"));
     let hex = output
         .bytes
         .split(|&byte| byte == b'\n')
@@ -168,27 +173,37 @@ fn writes_uri_strings_without_changing_their_bytes() -> TestResult {
 }
 
 #[test]
-fn rejects_disallowed_uri_schemes() {
+fn drops_links_with_disallowed_uri_schemes() -> TestResult {
     for uri in [
         "javascript:alert(1)",
         "file:///tmp/example",
         "ftp://example.test",
+        "tel:+123456789",
         "//example.test",
+        "../chapter",
         " https://example.test",
     ] {
-        assert!(matches!(
-            write(
-                &document(vec![link(LinkTarget::Uri(uri.into()))]),
-                &WriteOptions::default()
-            ),
-            Err(PdfError::InvalidDocument(_))
-        ));
+        let output = write(
+            &document(vec![link(LinkTarget::Uri(uri.into()))]),
+            &WriteOptions::default(),
+        )?;
+        assert_eq!(
+            output.warnings,
+            [Warning {
+                page: Some(0),
+                kind: WarningKind::LinkSchemeRejected,
+            }],
+            "{uri}"
+        );
+        assert!(!has(&output.bytes, "/Annots"), "{uri}");
+        assert!(!has(&output.bytes, "/Subtype /Link"), "{uri}");
     }
+    Ok(())
 }
 
 #[test]
-fn rejects_ascii_controls_in_uris() {
-    for byte in (0..=0x1f_u8).chain([0x7f]) {
+fn rejects_control_characters_in_uris() {
+    for byte in (0..=0x1f_u8).chain(0x7f..=0x9f) {
         let uri = format!("https://example.com/a{}b", char::from(byte));
         assert!(
             matches!(
@@ -198,9 +213,50 @@ fn rejects_ascii_controls_in_uris() {
                 ),
                 Err(PdfError::InvalidDocument(_))
             ),
-            "accepted control byte {byte:#04x}"
+            "accepted control character U+{byte:04X}"
         );
     }
+}
+
+#[test]
+fn drops_links_when_a_transform_has_no_inverse() -> TestResult {
+    let small_shear = f64::EPSILON as f32;
+    let doc = document(vec![
+        Op::Transform(Affine([2.0, 2.0, small_shear, 0.0, 0.0, 0.0])),
+        Op::Transform(Affine([1.0, 1.0, 3.0, 3.0, 0.0, 0.0])),
+        Op::Link {
+            rects: vec![Rect {
+                x: f32::MAX,
+                ..rect()
+            }],
+            target: LinkTarget::Uri("https://example.test/".into()),
+        },
+    ]);
+    let output = write(&doc, &WriteOptions::default())?;
+    assert!(output.warnings.is_empty());
+    assert!(!has(&output.bytes, "/Annots"));
+    Ok(())
+}
+
+#[test]
+fn drops_links_with_zero_mapped_area() -> TestResult {
+    let doc = document(vec![
+        Op::Transform(Affine([1.0, 1.0, 1.0, 2.0, 0.0, 0.0])),
+        Op::Link {
+            rects: vec![Rect {
+                x: 67_108_864.0,
+                y: 2.0,
+                width: 16.0,
+                height: f32::EPSILON,
+            }],
+            target: LinkTarget::Uri("https://example.test/".into()),
+        },
+    ]);
+    let output = write(&doc, &WriteOptions::default())?;
+    assert!(output.warnings.is_empty());
+    assert!(!has(&output.bytes, "/Annots"));
+    assert!(!has(&output.bytes, "/Subtype /Link"));
+    Ok(())
 }
 
 #[test]
@@ -384,34 +440,131 @@ fn writes_only_page_label_transitions_with_absolute_decimal_numbers() -> TestRes
 }
 
 #[test]
-fn writes_language_and_validates_nonempty_tags() -> TestResult {
-    let doc = Document {
-        lang: Some("en-Latn-US-123".into()),
-        ..document(Vec::new())
-    };
-    let output = write(&doc, &WriteOptions::default())?;
-    assert!(has(&output.bytes, "/Lang (en-Latn-US-123)"));
-    let blank = write(&document(Vec::new()), &WriteOptions::default())?;
-    assert!(!has(&blank.bytes, "/Lang "));
-    for lang in ["", "en_US", "français", "has spaces", &"a".repeat(36)] {
+fn omits_language_when_empty_or_absent() -> TestResult {
+    for lang in [None, Some(String::new())] {
         let doc = Document {
-            lang: Some(lang.into()),
+            lang,
             ..document(Vec::new())
         };
-        assert!(matches!(
-            write(&doc, &WriteOptions::default()),
-            Err(PdfError::InvalidDocument(_))
-        ));
+        let output = write(&doc, &WriteOptions::default())?;
+        assert!(!has(&output.bytes, "/Lang "));
     }
     Ok(())
 }
 
 #[test]
-fn wraps_top_level_artifacts_around_graphics_state_operators() -> TestResult {
+fn writes_language_and_validates_nonempty_tags() -> TestResult {
+    for lang in [
+        "en",
+        "en-Latn-US-123",
+        "de-CH-1996",
+        "i-klingon",
+        "X-private",
+        "zh-Latn-CN-variant1-a-extend1-x-priv",
+    ] {
+        let doc = Document {
+            lang: Some(lang.into()),
+            ..document(Vec::new())
+        };
+        let output = write(&doc, &WriteOptions::default())?;
+        assert!(has(&output.bytes, &format!("/Lang ({lang})")), "{lang}");
+    }
+    for lang in [
+        "-",
+        "en--US",
+        "-en",
+        "en-",
+        "123",
+        "---",
+        "e-US",
+        "en_US",
+        "français",
+        "has spaces",
+        "abcdefghi",
+        "en-abcdefghi",
+    ] {
+        let doc = Document {
+            lang: Some(lang.into()),
+            ..document(Vec::new())
+        };
+        assert!(
+            matches!(
+                write(&doc, &WriteOptions::default()),
+                Err(PdfError::InvalidDocument(_))
+            ),
+            "{lang}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn writes_artifacts_without_catalog_mark_info() -> TestResult {
+    let mut doc = document(vec![Op::PushState, Op::PopState]);
+    doc.pages[0].artifacts.push(Artifact {
+        ops: 0..2,
+        kind: ArtifactKind::Header,
+    });
+    let output = write(&doc, &WriteOptions::default())?;
+    assert!(!has(&output.bytes, "/MarkInfo"));
+    assert!(content(&output.bytes)?.contains("/Artifact"));
+    Ok(())
+}
+
+#[test]
+fn ignores_empty_artifact_ranges_regardless_of_order() -> TestResult {
+    let mut doc = document(vec![Op::PushState, Op::PopState]);
+    doc.pages[0].artifacts.push(Artifact {
+        ops: 0..2,
+        kind: ArtifactKind::Header,
+    });
+    let expected = write(&doc, &WriteOptions::default())?;
+    assert_eq!(
+        content(&expected.bytes)?,
+        concat!(
+            "1 0 0 -1 0 80 cm\n",
+            "/Artifact << /Type /Pagination /Subtype /Header >> BDC\nq\nQ\nEMC\n",
+        )
+    );
+    for index in [1, 0, 2, 3] {
+        doc.pages[0].artifacts.push(Artifact {
+            ops: index..index,
+            kind: ArtifactKind::Footer,
+        });
+        for _ in 0..2 {
+            assert_eq!(write(&doc, &WriteOptions::default())?, expected);
+            doc.pages[0].artifacts.reverse();
+        }
+        doc.pages[0].artifacts.truncate(1);
+    }
+    Ok(())
+}
+
+#[test]
+fn requires_balanced_graphics_state_within_each_artifact() {
+    let mut doc = document(vec![Op::PushState, Op::PopState]);
+    for (ops, valid) in [(0..1, false), (1..2, false), (0..2, true)] {
+        doc.pages[0].artifacts = vec![Artifact {
+            ops,
+            kind: ArtifactKind::Header,
+        }];
+        let result = write(&doc, &WriteOptions::default());
+        if valid {
+            assert!(result.is_ok());
+        } else {
+            assert!(matches!(result, Err(PdfError::InvalidDocument(_))));
+        }
+    }
+}
+
+#[test]
+fn writes_artifact_properties_only_for_kinds_with_a_subtype() -> TestResult {
     let mut doc = document(vec![
         Op::PushState,
+        Op::PopState,
         Op::PushState,
         Op::PopState,
+        Op::PushState,
         Op::PopState,
         Op::PushState,
         Op::PopState,
@@ -423,42 +576,43 @@ fn wraps_top_level_artifacts_around_graphics_state_operators() -> TestResult {
                 kind: ArtifactKind::PageNumber,
             },
             Artifact {
-                ops: 1..3,
+                ops: 0..2,
                 kind: ArtifactKind::Header,
             },
             Artifact {
-                ops: 3..4,
+                ops: 2..4,
                 kind: ArtifactKind::Footer,
             },
             Artifact {
-                ops: 6..6,
+                ops: 6..8,
                 kind: ArtifactKind::Other,
             },
         ];
     }
     let output = write(&doc, &WriteOptions::default())?;
     assert!(output.warnings.is_empty());
-    assert!(has(&output.bytes, "/MarkInfo <<"));
-    assert!(has(&output.bytes, "/Marked true"));
     assert_eq!(
         content(&output.bytes)?,
         concat!(
-            "1 0 0 -1 0 80 cm\nq\n",
+            "1 0 0 -1 0 80 cm\n",
             "/Artifact << /Type /Pagination /Subtype /Header >> BDC\nq\nQ\nEMC\n",
-            "/Artifact << /Type /Pagination /Subtype /Footer >> BDC\nQ\nEMC\n",
-            "/Artifact << /Type /Pagination >> BDC\nq\nQ\nEMC\n",
-            "/Artifact << /Type /Pagination >> BDC\nEMC\n",
+            "/Artifact << /Type /Pagination /Subtype /Footer >> BDC\nq\nQ\nEMC\n",
+            "/Artifact BMC\nq\nQ\nEMC\n",
+            "/Artifact BMC\nq\nQ\nEMC\n",
         )
     );
-    let blank = write(&document(Vec::new()), &WriteOptions::default())?;
-    assert!(!has(&blank.bytes, "/MarkInfo"));
     Ok(())
 }
 
 #[test]
 fn rejects_overlapping_and_out_of_range_artifacts() {
-    for ranges in [&[(0, 2), (1, 2)][..], &[(0, 3)]] {
-        let mut doc = document(vec![Op::PushState, Op::PopState]);
+    for ranges in [&[(0, 4), (2, 4)][..], &[(0, 5)]] {
+        let mut doc = document(vec![
+            Op::PushState,
+            Op::PopState,
+            Op::PushState,
+            Op::PopState,
+        ]);
         for page in &mut doc.pages {
             page.artifacts = ranges
                 .iter()

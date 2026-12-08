@@ -13,10 +13,8 @@ const MAX_STATE_DEPTH: usize = 1024;
 /// Validates the entire model, including skipped content, before writing.
 pub(super) fn document(doc: &Document) -> Result<Option<Date>, PdfError> {
     if let Some(lang) = &doc.lang
-        && (!(1..=35).contains(&lang.len())
-            || !lang
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+        && !lang.is_empty()
+        && !valid_language_tag(lang)
     {
         return Err(PdfError::InvalidDocument("invalid language tag".into()));
     }
@@ -45,32 +43,61 @@ pub(super) fn document(doc: &Document) -> Result<Option<Date>, PdfError> {
         .transpose()
 }
 
+fn valid_language_tag(lang: &str) -> bool {
+    let mut subtags = lang.split('-');
+    let Some(first) = subtags.next() else {
+        return false;
+    };
+    let valid_first = ((2..=8).contains(&first.len())
+        && first.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        || first.eq_ignore_ascii_case("i")
+        || first.eq_ignore_ascii_case("x");
+    valid_first
+        && subtags.all(|subtag| {
+            (1..=8).contains(&subtag.len())
+                && subtag.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+}
+
 pub(super) fn ordered_artifacts(page: &Page) -> Vec<&Artifact> {
-    let mut artifacts: Vec<_> = page.artifacts.iter().collect();
-    artifacts.sort_unstable_by_key(|artifact| artifact.ops.start);
+    let mut artifacts: Vec<_> = page
+        .artifacts
+        .iter()
+        .filter(|artifact| !artifact.ops.is_empty())
+        .collect();
+    artifacts.sort_unstable_by_key(|artifact| (artifact.ops.start, artifact.ops.end));
     artifacts
 }
 
 fn validate_artifacts(page: &Page) -> Result<(), PdfError> {
-    if page
-        .artifacts
-        .iter()
-        .any(|artifact| artifact.ops.start > artifact.ops.end || artifact.ops.end > page.ops.len())
-    {
+    if page.artifacts.iter().any(|artifact| {
+        let ops = &artifact.ops;
+        ops.start > ops.end || (!ops.is_empty() && ops.end > page.ops.len())
+    }) {
         return Err(PdfError::InvalidDocument(
             "artifact operation range is out of bounds".into(),
         ));
     }
     let mut end = 0;
     for artifact in ordered_artifacts(page) {
-        if !artifact.ops.is_empty() {
-            if artifact.ops.start < end {
-                return Err(PdfError::InvalidDocument(
-                    "artifact operation ranges overlap".into(),
-                ));
-            }
-            end = artifact.ops.end;
+        if artifact.ops.start < end {
+            return Err(PdfError::InvalidDocument(
+                "artifact operation ranges overlap".into(),
+            ));
         }
+        let depth = page.ops[artifact.ops.clone()]
+            .iter()
+            .try_fold(0usize, |depth, op| match op {
+                Op::PushState => Some(depth + 1),
+                Op::PopState => depth.checked_sub(1),
+                _ => Some(depth),
+            });
+        if depth != Some(0) {
+            return Err(PdfError::InvalidDocument(
+                "unbalanced graphics state in artifact".into(),
+            ));
+        }
+        end = artifact.ops.end;
     }
     Ok(())
 }
@@ -154,21 +181,12 @@ fn ops(
                 )?;
             }
             Op::Link { rects, target } => {
-                if let LinkTarget::Uri(uri) = target {
-                    if !uri.split_once(':').is_some_and(|(scheme, _)| {
-                        ["http", "https", "mailto"]
-                            .iter()
-                            .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
-                    }) {
-                        return Err(PdfError::InvalidDocument(
-                            "unsupported link URI scheme".into(),
-                        ));
-                    }
-                    if uri.bytes().any(|byte| byte.is_ascii_control()) {
-                        return Err(PdfError::InvalidDocument(
-                            "link URI contains a control character".into(),
-                        ));
-                    }
+                if let LinkTarget::Uri(uri) = target
+                    && uri.chars().any(char::is_control)
+                {
+                    return Err(PdfError::InvalidDocument(
+                        "link URI contains a control character".into(),
+                    ));
                 }
                 for &rect in rects {
                     validate_rect(rect)?;

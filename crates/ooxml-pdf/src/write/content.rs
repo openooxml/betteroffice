@@ -261,7 +261,12 @@ pub(super) fn render<'doc>(
         pattern_matrix: [1.0, 0.0, 0.0, -1.0, 0.0, f64::from(page.height)],
         page_matrix: [1.0, 0.0, 0.0, -1.0, 0.0, f64::from(page.height)],
     };
-    let _artifact_refs = budget.reserve((page.artifacts.len() * size_of::<&Artifact>()) as u64)?;
+    let artifact_count = page
+        .artifacts
+        .iter()
+        .filter(|artifact| !artifact.ops.is_empty())
+        .count();
+    let _artifact_refs = budget.reserve((artifact_count * size_of::<&Artifact>()) as u64)?;
     let artifacts = ordered_artifacts(page);
     renderer.ops(&page.ops, &mut stream, budget, space, &artifacts)?;
     Ok(PageContent {
@@ -414,20 +419,18 @@ impl<'doc> Renderer<'_, '_, 'doc> {
                 out.emit(format_args!("EMC\n"))?;
                 artifact_end = None;
             }
-            while let Some(artifact) = artifacts.next_if(|artifact| artifact.ops.start == index) {
-                let subtype = match artifact.kind {
-                    ArtifactKind::Header => " /Subtype /Header",
-                    ArtifactKind::Footer => " /Subtype /Footer",
-                    ArtifactKind::PageNumber | ArtifactKind::Other => "",
+            if let Some(artifact) = artifacts.next_if(|artifact| artifact.ops.start == index) {
+                let begin = match artifact.kind {
+                    ArtifactKind::Header => {
+                        "/Artifact << /Type /Pagination /Subtype /Header >> BDC"
+                    }
+                    ArtifactKind::Footer => {
+                        "/Artifact << /Type /Pagination /Subtype /Footer >> BDC"
+                    }
+                    ArtifactKind::PageNumber | ArtifactKind::Other => "/Artifact BMC",
                 };
-                out.emit(format_args!(
-                    "/Artifact << /Type /Pagination{subtype} >> BDC\n"
-                ))?;
-                if artifact.ops.is_empty() {
-                    out.emit(format_args!("EMC\n"))?;
-                } else {
-                    artifact_end = Some(artifact.ops.end);
-                }
+                out.emit(format_args!("{begin}\n"))?;
+                artifact_end = Some(artifact.ops.end);
             }
             let Some(op) = op else { break };
             match op {
@@ -564,7 +567,9 @@ impl<'doc> Renderer<'_, '_, 'doc> {
                     out.emit(format_args!("Q\n"))?;
                 }
                 Op::Link { rects, target } => {
-                    self.writer.links(rects, target, space.page_matrix)?
+                    if space.page_to_local.is_some() {
+                        self.writer.links(rects, target, space.page_matrix)?;
+                    }
                 }
                 Op::Dest { name, point } => {
                     self.writer.destination(name, *point, space.page_matrix)?;
