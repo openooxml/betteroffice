@@ -83,7 +83,7 @@ fn png_target_index(target: &Bound<'_, PyAny>) -> PyResult<usize> {
     if target.len() != 1 {
         return Err(invalid());
     }
-    let index = target.get_item("page")?.ok_or_else(|| invalid())?;
+    let index = target.get_item("page")?.ok_or_else(invalid)?;
     page_index(&index, invalid)
 }
 
@@ -1768,7 +1768,7 @@ impl PyDocument {
             let pages = pages
                 .iter()
                 .map(|page| {
-                    page_index(page, &invalid)
+                    page_index(page, invalid)
                         .and_then(|index| u32::try_from(index).map_err(|_| invalid()))
                 })
                 .collect::<PyResult<Vec<u32>>>()?;
