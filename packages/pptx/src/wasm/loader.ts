@@ -577,6 +577,24 @@ export function inspectPresentation(
     : parsePptxJson(bytes));
 }
 
+/** @internal */
+export function inspectPresentationLayouts(bytes: Uint8Array): ReturnType<PresentationHandle['layouts']> {
+  type LayoutShape = { id: number; name: string; placeholder?: { placeholderType: string | null; index: number | null } | null; children?: LayoutShape[] };
+  const placeholders = (shapes: LayoutShape[]): ReturnType<PresentationHandle['layouts']>[number]['placeholders'] => shapes.flatMap(shape => [
+    ...(shape.placeholder ? [{ id: String(shape.id), name: shape.name, type: shape.placeholder.placeholderType, idx: shape.placeholder.index }] : []),
+    ...placeholders(shape.children ?? []),
+  ]);
+  const parsed = inspectPresentation(bytes, { includeMedia: false }) as {
+    layouts: Array<{ partPath: string; name: string | null; layoutType: string | null; masterPartPath: string | null; shapes: LayoutShape[] }>;
+    masters: Array<{ partPath: string; layoutPartPaths: string[] }>;
+  };
+  return parsed.layouts.map(layout => ({
+    id: layout.partPath, name: layout.name, type: layout.layoutType,
+    masterId: layout.masterPartPath ?? parsed.masters.find(master => master.layoutPartPaths.includes(layout.partPath))?.partPath ?? null,
+    placeholders: placeholders(layout.shapes),
+  }));
+}
+
 type ExportOutcome<T> = { ok: true; content: T } | { ok: false; failure: PptxExportFailure };
 
 function exported<T>(operation: () => string): T {
@@ -829,16 +847,7 @@ function openPresentationInternal(
     layouts() {
       assertAlive();
       if (!sourceBytes) throw new Error('Presentation source is unavailable for layouts');
-      type LayoutShape = { id: number; name: string; placeholder?: { placeholderType: string | null; index: number | null } | null; children?: LayoutShape[] };
-      const placeholders = (shapes: LayoutShape[]): ReturnType<PresentationHandle['layouts']>[number]['placeholders'] => shapes.flatMap(shape => [
-        ...(shape.placeholder ? [{ id: String(shape.id), name: shape.name, type: shape.placeholder.placeholderType, idx: shape.placeholder.index }] : []),
-        ...placeholders(shape.children ?? []),
-      ]);
-      const parsed = inspectPresentation(sourceBytes, { includeMedia: false }) as {
-        layouts: Array<{ partPath: string; name: string | null; layoutType: string | null; masterPartPath: string | null; shapes: LayoutShape[] }>;
-        masters: Array<{ partPath: string; layoutPartPaths: string[] }>;
-      };
-      return parsed.layouts.map(layout => ({ id: layout.partPath, name: layout.name, type: layout.layoutType, masterId: layout.masterPartPath ?? parsed.masters.find(master => master.layoutPartPaths.includes(layout.partPath))?.partPath ?? null, placeholders: placeholders(layout.shapes) }));
+      return inspectPresentationLayouts(sourceBytes);
     },
     isProposalsAvailable,
     propose(agentId, note, edits) {

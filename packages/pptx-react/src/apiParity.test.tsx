@@ -3,13 +3,15 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { act, render, waitFor } from '@testing-library/react';
 import JSZip from 'jszip';
-import { ProposalPictureMediaTooLargeError, StaleProposalError, type AsyncCollaborationReplica } from '@betteroffice/pptx';
+import { openPresentation, ProposalPictureMediaTooLargeError, StaleProposalError, type AsyncCollaborationReplica, type PresentationHandle } from '@betteroffice/pptx';
 import { PRESENTATION_COMMAND_MUTATIONS } from '@betteroffice/pptx/worker';
+import { engineKind, PptxDocument } from '../../pptx/src/wasm/engine';
+import { asyncReadsFixture, emfPart, pngPart, truncatedEmfPart } from './__fixtures__/asyncReads';
 import { deck, open, replyControl, story } from './worker/peerlessTestHarness';
 import { peerlessSessionOpener } from './worker/usePeerlessPresentation';
 import { PptxEditor } from './PptxEditor';
 import * as publicApi from './index';
-import type { PptxAsyncEditorApi } from './worker/createPeerlessEditorApi';
+import type { PptxAsyncEditorAccess, PptxAsyncEditorApi } from './worker/createPeerlessEditorApi';
 import type { PptxPluginContext } from './plugins/types';
 
 test('selectText results and selection direction match between in-thread and peerless editors',
@@ -177,9 +179,11 @@ test('the root exports the command admission error and no unavailable error', ()
 
 const fontPath = new URL('../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url);
 
-async function openAsyncEditor(route: 'worker' | 'in-thread', readOnly = false) {
-  if (route === 'worker') return open({ readOnly });
-  const file = await deck();
+type EditorRoute = 'worker' | 'in-thread';
+
+async function openAsyncEditor(route: EditorRoute, readOnly = false, file?: Uint8Array) {
+  if (route === 'worker') return open(file ? { readOnly, file } : { readOnly });
+  file ??= await deck();
   const font = await readFile(fontPath);
   let api: PptxAsyncEditorApi | undefined;
   const view = render(<PptxEditor file={file} fonts={[{ family: 'Liberation Sans', bytes: new Uint8Array(font) }]}
@@ -187,6 +191,71 @@ async function openAsyncEditor(route: 'worker' | 'in-thread', readOnly = false) 
   await waitFor(() => expect(api).toBeDefined(), { timeout: 15_000 });
   return { api: api!, view };
 }
+
+const missingPart = 'ppt/media/missing.emf';
+const asyncReadCases = {
+  async isProposalsAvailable(access, direct) {
+    expect(await access.isProposalsAvailable()).toBe(direct.isProposalsAvailable());
+  },
+  async anchorCaret(access, direct) {
+    const storyId = direct.snapshot().slides[0]!.shapes[0]!.textStories[0]!.id;
+    expect(await access.anchorCaret(storyId, 1)).toEqual(direct.anchorCaret(storyId, 1));
+  },
+  async resolveCaretAnchor(access, direct) {
+    const storyId = direct.snapshot().slides[0]!.shapes[0]!.textStories[0]!.id;
+    const anchor = direct.anchorCaret(storyId, 1);
+    const expected = direct.resolveCaretAnchor(anchor);
+    expect(expected).toBe(1);
+    expect(await access.resolveCaretAnchor(anchor)).toBe(expected);
+    const missing = { ...anchor, storyId: 'missing-story' };
+    expect(await access.resolveCaretAnchor(missing)).toBe(direct.resolveCaretAnchor(missing));
+  },
+  async readCommandContent(access, direct) {
+    const version = await access.version();
+    expect(await access.readCommandContent()).toEqual({ ...direct.readCommandContent(), version });
+    const request = { slideIds: [direct.snapshot().slides[1]!.id] };
+    expect(await access.readCommandContent(request)).toEqual({ ...direct.readCommandContent(request), version });
+  },
+  async layouts(access, direct) {
+    const expected = direct.layouts();
+    expect(expected).toHaveLength(2);
+    expect(expected[0]).toMatchObject({ name: null, type: null, placeholders: [] });
+    expect(expected[1]!.placeholders).toEqual([
+      { id: '8', name: 'Heading', type: 'title', idx: 4 },
+      { id: '9', name: 'Unspecified', type: null, idx: null },
+    ]);
+    expect(await access.layouts()).toEqual(expected);
+    expect(await access.layouts()).toEqual(expected);
+  },
+  async mediaBytes(access, direct) {
+    for (const part of [pngPart, emfPart]) {
+      const expected = direct.mediaBytes(part);
+      expect(expected.byteLength).toBeGreaterThan(0);
+      expect(await access.mediaBytes(part)).toEqual(expected);
+    }
+    expect(() => direct.mediaBytes(missingPart)).toThrow('media part was not found');
+    await expect(access.mediaBytes(missingPart)).rejects.toThrow('media part was not found');
+  },
+  async metafileSvg(access, direct, route) {
+    const expected = direct.metafileSvg(emfPart);
+    expect(expected).toBeInstanceOf(Uint8Array);
+    expect(direct.mediaBytes(truncatedEmfPart)).toHaveLength(44);
+    const refused = [pngPart, missingPart, truncatedEmfPart].map((part) => ({ part, svg: direct.metafileSvg(part) }));
+    const lean = route === 'worker' && engineKind !== 'native'
+      ? spyOn(PptxDocument.prototype, 'metafileSvg').mockReturnValue(undefined) : undefined;
+    try {
+      const first = await access.metafileSvg(emfPart);
+      expect(first).toEqual(expected);
+      first!.fill(0);
+      expect(await access.metafileSvg(emfPart)).toEqual(expected);
+      for (const { part, svg } of refused) {
+        expect(svg).toBeUndefined();
+        expect(await access.metafileSvg(part)).toBe(svg);
+      }
+    } finally { lean?.mockRestore(); }
+  },
+} satisfies Partial<Record<keyof PptxAsyncEditorAccess,
+  (access: PptxAsyncEditorAccess, direct: PresentationHandle, route: EditorRoute) => Promise<void>>>;
 
 const commentDraft = { author: 'Writer', text: 'Comment', created: '2026-01-01T00:00:00Z' };
 const asyncMutationMethods = [...PRESENTATION_COMMAND_MUTATIONS, 'registerFont', 'registerFallbackFont'] as const;
@@ -197,6 +266,19 @@ async function expectAdmissionError(operation: Promise<unknown>, code = 'invalid
 }
 
 for (const route of ['worker', 'in-thread'] as const) {
+  for (const [member, check] of Object.entries(asyncReadCases)) {
+    test(`${route} handleAsync ${member} matches the direct handle`, async () => {
+      const file = member === 'layouts' || member === 'mediaBytes' || member === 'metafileSvg'
+        ? await asyncReadsFixture() : await deck();
+      const direct = openPresentation(file);
+      try {
+        const { api, view } = await openAsyncEditor(route, false, file);
+        try { await check(await api.handleAsync(), direct, route); }
+        finally { view.unmount(); }
+      } finally { direct.dispose(); }
+    }, 30_000);
+  }
+
   for (const code of ['invalid-arguments', 'read-only'] as const) {
     test(`${route} handleAsync mutations reject with ${code}`, async () => {
       const { api, view } = await openAsyncEditor(route, code === 'read-only');

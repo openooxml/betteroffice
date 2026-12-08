@@ -1,4 +1,4 @@
-import { PRESENTATION_COMMAND_MUTATIONS, hitGeometry, indexGeometry, PptxWorkerUnsupportedError } from '@betteroffice/pptx/worker';
+import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, hitGeometry, indexGeometry, PptxWorkerUnsupportedError } from '@betteroffice/pptx/worker';
 import { StaleProposalError, type PptxEditRefusal, type PptxFontFace } from '@betteroffice/pptx';
 import type {
   PresentationCommandAccessMethods, PresentationCommandMutationMethods, PresentationCommandMutation,
@@ -184,16 +184,11 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     await installed();
     return ack.mutationResult;
   }])) as Pick<PptxAsyncEditorAccess, keyof PresentationCommandMutationMethods>;
+  const operations = Object.fromEntries(PRESENTATION_COMMAND_ACCESS_METHODS.map((method) => [
+    method, (...args: Parameters<PresentationCommandAccessMethods[typeof method]>) => read(method, ...args),
+  ])) as Pick<PptxAsyncEditorAccess, PresentationCommandAccessMethod>;
   const access: PptxAsyncEditorAccess = Object.freeze({
-    ...mutations,
-    encodeStateVector: () => read('encodeStateVector'),
-    encodeStateAsUpdate: (vector) => read('encodeStateAsUpdate', vector),
-    proposalSlideStrip: (id) => read('proposalSlideStrip', id),
-    layoutProposalDiffSlideById: (id, slideId) => read('layoutProposalDiffSlideById', id, slideId),
-    previewProposal: (id) => read('previewProposal', id), layoutSlide: (index) => read('layoutSlide', index),
-    layoutProposalSlide: (id, index) => read('layoutProposalSlide', id, index), layoutProposalDiffSlide: (id, index) => read('layoutProposalDiffSlide', id, index),
-    comments: () => read('comments'), snapshot: () => read('snapshot'), story: (id) => read('story', id), findText: api.findText,
-    searchText: (query, options) => read('searchText', query, options), listProposals: () => read('listProposals'),
+    ...operations, ...mutations, findText: api.findText,
     exportStructured: api.exportStructured, exportMarkdown: api.exportMarkdown,
     version: api.version, readContent: api.readContent, validateEdits: api.validateEdits, applyEdits: api.applyEdits,
     registerFont: (face) => register(face, false), registerFallbackFont: (face) => register(face, true),
