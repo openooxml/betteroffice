@@ -5,9 +5,9 @@ import { inputReady, slideCanvas } from './pptx-async-helpers';
 
 const FEW_SLIDES = 10;
 const MANY_SLIDES = 40;
-// Each extra slide adds one thumbnail: its element, its composite and a scratch, each sized at most a few times.
+// Each extra slide adds one thumbnail: its element, its composite and a scratch fitted to each layer that outgrows it.
 const CANVASES_PER_SLIDE = 4;
-const RESIZES_PER_SLIDE = 10;
+const RESIZES_PER_SLIDE = 20;
 const SLIDE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide';
 const SLIDE_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.slide+xml';
 
@@ -189,6 +189,14 @@ async function measure(page: Page, route: 'worker' | 'inthread', count: number) 
   }
   await expect.poll(() => page.evaluate(() => (globalThis as CanvasRealm).__pptxThumbnailsDrawn?.size ?? 0),
     { timeout: 120_000 }).toBe(count);
+  let previous = -1;
+  await expect.poll(async () => {
+    const totals = [await page.evaluate(readCanvasTotals), ...await readWorkerTotals(workers)];
+    const created = totals.reduce((total, entry) => total + (entry?.created ?? 0), 0);
+    const settled = created === previous;
+    previous = created;
+    return settled;
+  }, { timeout: 60_000, intervals: [1_000] }).toBe(true);
   await page.waitForTimeout(3_000);
 
   const pageTotals = await page.evaluate(readCanvasTotals);
