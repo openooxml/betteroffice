@@ -1,16 +1,23 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { expect, type BrowserContext, type Page } from 'playwright/test';
+import { expect, test, type BrowserContext, type Page } from 'playwright/test';
 
 const deltaLimit = 32;
 const tileSize = 40;
 const tileMismatchLimit = 8;
 const baselineFile = new URL('./native-pixels-baseline.json', import.meta.url);
 const update = process.env.BETTEROFFICE_RENDER_PARITY_UPDATE === '1';
+if (update && process.env.CI !== undefined) throw new Error('Render parity baseline updates are disabled in CI');
 
-function configureFonts(configure: (latin: string, intl: string, cjk: string) => boolean) {
+function configureFonts(binding: {
+  configureFontPacks(latin: string, intl: string, cjk: string): boolean;
+  fontPackDiagnosticsJson(): string;
+}) {
   const directory = (pack: string) => fileURLToPath(new URL(`../../packages/fonts-${pack}/assets/`, import.meta.url));
-  configure(directory('latin'), directory('intl'), directory('cjk'));
+  const configured = binding.configureFontPacks(directory('latin'), directory('intl'), directory('cjk'));
+  const diagnostics = binding.fontPackDiagnosticsJson();
+  expect(configured, `Native font pack configuration failed (${diagnostics})`).toBe(true);
+  expect(JSON.parse(diagnostics), 'Unusable native font packs').toEqual([]);
 }
 
 async function localFonts(context: BrowserContext) {
@@ -50,12 +57,17 @@ async function decodePng(page: Page, png: string | Uint8Array): Promise<Raster> 
   return { width, height, rgba: Buffer.from(rgba, 'base64') };
 }
 
-function crop(raster: Raster, width: number, height: number): Raster {
+function crop(raster: Raster, width: number, height: number, label: string): Raster {
   if (raster.width === width && raster.height === height) return raster;
   const rgba = new Uint8Array(width * height * 4);
-  for (let y = 0; y < height; y++) {
+  for (let y = 0; y < raster.height; y++) {
     const offset = y * raster.width * 4;
-    rgba.set(raster.rgba.subarray(offset, offset + width * 4), y * width * 4);
+    for (let x = y < height ? width : 0; x < raster.width; x++) {
+      if (inkDelta(raster.rgba, offset + x * 4) > deltaLimit) {
+        throw new Error(`${label}: cropped pixel (${x}, ${y}) differs from white by more than ${deltaLimit}`);
+      }
+    }
+    if (y < height) rgba.set(raster.rgba.subarray(offset, offset + width * 4), y * width * 4);
   }
   return { width, height, rgba };
 }
@@ -64,10 +76,13 @@ function overWhiteChannel(rgba: Uint8Array, offset: number, channel: number) {
   return 255 - Math.round((255 - rgba[offset + channel]!) * rgba[offset + 3]! / 255);
 }
 
+function inkDelta(rgba: Uint8Array, offset: number) {
+  return 255 - Math.min(overWhiteChannel(rgba, offset, 0), overWhiteChannel(rgba, offset, 1), overWhiteChannel(rgba, offset, 2));
+}
+
 function compare(displayed: Raster, native: Raster) {
   const { width, height } = displayed;
   const counts = { failedTiles: 0, over32: 0, displayedInk: 0, nativeInk: 0 };
-  let passingTile: { left: number; top: number } | undefined;
   for (let top = 0; top < height; top += tileSize) {
     const bottom = Math.min(height, top + tileSize);
     for (let left = 0; left < width; left += tileSize) {
@@ -93,36 +108,68 @@ function compare(displayed: Raster, native: Raster) {
       }
       counts.over32 += over32;
       if (over32 > tileMismatchLimit) counts.failedTiles++;
-      else if (right - left === tileSize && bottom - top === tileSize) passingTile ??= { left, top };
     }
   }
-  return { ...counts, passingTile };
+  return counts;
 }
 
-function shifted({ width, height, rgba }: Raster, dx: number, dy: number): Raster {
-  const pixels = new Uint8Array(rgba.length).fill(255);
-  const left = Math.max(0, -dx);
-  const right = width - Math.max(0, dx);
-  for (let y = Math.max(0, -dy); y < height - Math.max(0, dy); y++) {
-    pixels.set(rgba.subarray((y * width + left) * 4, (y * width + right) * 4),
-      ((y + dy) * width + left + dx) * 4);
+function shifted({ width, height, rgba }: Raster): Raster {
+  const pixels = new Uint8Array(rgba.length);
+  const stride = width * 4;
+  for (let row = 0; row < rgba.length; row += stride) {
+    pixels.set(rgba.subarray(row, row + 4), row);
+    pixels.set(rgba.subarray(row, row + stride - 4), row + 4);
   }
   return { width, height, rgba: pixels };
 }
 
-function recolored(displayed: Raster, native: Raster, { left, top }: { left: number; top: number }): Raster {
-  const rgba = new Uint8Array(native.rgba);
-  let dark = 0;
-  for (let y = top; y < top + tileSize; y++) {
-    for (let x = left; x < left + tileSize; x++) {
-      if (overWhiteChannel(displayed.rgba, (y * native.width + x) * 4, 0) < 128) dark++;
+function recolored(displayed: Raster, native: Raster): Raster {
+  const { width, height } = displayed;
+  const block = 120;
+  expect(Math.min(width, height), 'Recolor control raster size').toBeGreaterThanOrEqual(block);
+  const stride = width + 1;
+  const ink = new Uint32Array(stride * (height + 1));
+  for (let y = 1; y <= height; y++) {
+    let row = 0;
+    for (let x = 1; x <= width; x++) {
+      row += Number(inkDelta(displayed.rgba, ((y - 1) * width + x - 1) * 4) > 0);
+      ink[y * stride + x] = ink[(y - 1) * stride + x]! + row;
     }
   }
-  const color = dark >= tileSize * tileSize / 2 ? [255, 0, 255, 255] : [0, 255, 0, 255];
-  for (let y = top; y < top + tileSize; y++) {
-    for (let x = left; x < left + tileSize; x++) rgba.set(color, (y * native.width + x) * 4);
+  let mostInk = -1;
+  let left = 0;
+  let top = 0;
+  for (let y = block; y <= height; y++) {
+    for (let x = block; x <= width; x++) {
+      const count = ink[y * stride + x]! - ink[(y - block) * stride + x]!
+        - ink[y * stride + x - block]! + ink[(y - block) * stride + x - block]!;
+      if (count > mostInk) {
+        mostInk = count;
+        left = x - block;
+        top = y - block;
+      }
+    }
+  }
+  let dark = 0;
+  for (let y = top; y < top + block; y++) {
+    for (let x = left; x < left + block; x++) {
+      if (overWhiteChannel(displayed.rgba, (y * width + x) * 4, 0) < 128) dark++;
+    }
+  }
+  const color = dark >= block * block / 2 ? [255, 0, 255, 255] : [0, 255, 0, 255];
+  const rgba = new Uint8Array(native.rgba);
+  for (let y = top; y < top + block; y++) {
+    for (let x = left; x < left + block; x++) rgba.set(color, (y * width + x) * 4);
   }
   return { ...native, rgba };
+}
+
+function check(label: string, actual: Counts, base: Counts) {
+  const tiles = base.failedTiles + Math.max(1, Math.ceil(base.failedTiles * 0.05));
+  const pixels = base.over32 + Math.max(50, Math.ceil(base.over32 * 0.05));
+  if (actual.failedTiles > tiles || actual.over32 > pixels) {
+    throw new Error(`${label} pixel baseline exceeded (failedTiles ${actual.failedTiles}/${tiles}, over32 ${actual.over32}/${pixels})`);
+  }
 }
 
 async function parity(format: Format) {
@@ -133,35 +180,25 @@ async function parity(format: Format) {
     check(name: string, displayed: Raster, native: Raster) {
       const label = `${format.toUpperCase()} NATIVE PIXELS ${name}`;
       expect([native.width, native.height], `${name} raster dimensions`).toEqual([displayed.width, displayed.height]);
-      const { failedTiles, over32, displayedInk, nativeInk, passingTile } = compare(displayed, native);
+      const { failedTiles, over32, displayedInk, nativeInk } = compare(displayed, native);
       console.log(`${label} failedTiles=${failedTiles} over32=${over32} displayedInk=${displayedInk} nativeInk=${nativeInk}`);
-      expect.soft(displayedInk, `${name} displayed ink`).toBeGreaterThan(0);
-      expect.soft(nativeInk, `${name} native ink`).toBeGreaterThan(0);
+      expect(displayedInk, `${name} displayed ink`).toBeGreaterThanOrEqual(500);
+      expect(nativeInk, `${name} native ink`).toBeGreaterThanOrEqual(500);
 
-      const shifts = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
-      const shiftedTiles = shifts.map(([dx, dy]) => compare(displayed, shifted(native, dx, dy)).failedTiles);
-      expect.soft(Math.max(...shiftedTiles), `${name} one-pixel shift failed tiles (right, left, down, up: ${shiftedTiles.join(', ')})`)
-        .toBeGreaterThan(failedTiles);
-      expect.soft(passingTile, `${name} requires a passing 40x40 tile for the recolor control`).toBeDefined();
-      if (passingTile) {
-        expect.soft(compare(displayed, recolored(displayed, native, passingTile)).failedTiles, `${name} recolor failed tiles`)
-          .toBeGreaterThan(failedTiles);
-      }
-
-      if (update) measured[name] = { failedTiles, over32 };
-      else {
-        const previous = baseline[name];
-        expect.soft(previous, `${name}: no baseline: run with BETTEROFFICE_RENDER_PARITY_UPDATE=1`).toBeDefined();
-        if (previous) {
-          expect.soft(failedTiles, `${name} failed tiles vs baseline ${previous.failedTiles}`).toBeLessThanOrEqual(previous.failedTiles * 1.1 + 2);
-          expect.soft(over32, `${name} pixels over delta 32 vs baseline ${previous.over32}`).toBeLessThanOrEqual(previous.over32 * 1.1 + 200);
-        }
-      }
+      const counts = { failedTiles, over32 };
+      const base = update ? counts : baseline[name];
+      if (!base) throw new Error(`${name}: no baseline: run with BETTEROFFICE_RENDER_PARITY_UPDATE=1`);
+      check(label, counts, base);
+      expect(() => check(label, compare(displayed, shifted(native)), base), `${name} one-pixel shift control`)
+        .toThrow(/pixel baseline exceeded/);
+      const recolor = compare(displayed, recolored(displayed, native));
+      expect(() => check(label, recolor, base), `${name} 120x120 recolor control`).toThrow(/pixel baseline exceeded/);
+      if (update) measured[name] = counts;
     },
     async save() {
-      if (!update) return;
+      if (!update || test.info().errors.length > 0) return;
       const current = await readBaseline();
-      current[format] = { ...current[format], ...measured };
+      current[format] = measured;
       await writeFile(baselineFile, JSON.stringify(current, null, 2) + '\n');
     },
   };

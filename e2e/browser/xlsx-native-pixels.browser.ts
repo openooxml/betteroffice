@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { expect, test, type Page } from 'playwright/test';
 import JSZip from 'jszip';
+import type { DisplayList } from '../../packages/xlsx/src/display-list/types';
 import pixels from './native-pixels';
 import { clipboardWorkbook } from './xlsx-async-clipboard-helpers';
 
@@ -14,12 +15,14 @@ const drawing = 'http://schemas.openxmlformats.org/drawingml/2006';
 const sheetPart = 'xl/worksheets/sheet1.xml';
 
 type Viewport = { x: number; y: number; width: number; height: number };
-type GridPaint = { viewport: Viewport; scale: number; picture: boolean };
+type GridPaint = { viewport: Viewport; scale: number; conditionalPending: number; pictures: number; decoded: number };
 
 async function observeGrid(page: Page) {
   await page.addInitScript((selector) => {
     const paints = new WeakMap<HTMLCanvasElement, GridPaint>();
     Reflect.set(window, '__xlsxNativePixelPaints', paints);
+    let cleared: { canvas: HTMLCanvasElement; viewport: Viewport; scale: number } | undefined;
+    let drawingPicture: { canvas: HTMLCanvasElement; decoded: boolean } | undefined;
     const clear = CanvasRenderingContext2D.prototype.clearRect;
     CanvasRenderingContext2D.prototype.clearRect = function (this: CanvasRenderingContext2D, x, y, width, height) {
       clear.call(this, x, y, width, height);
@@ -28,16 +31,50 @@ async function observeGrid(page: Page) {
       if (!scroll || x !== 0 || y !== 0 || Math.round(width * scale) !== this.canvas.width ||
         Math.round(height * scale) !== this.canvas.height) return;
       const zoom = scale / devicePixelRatio;
-      paints.set(this.canvas, {
+      paints.delete(this.canvas);
+      const next = cleared = {
+        canvas: this.canvas,
         viewport: { x: scroll.scrollLeft / zoom, y: scroll.scrollTop / zoom, width, height },
-        scale, picture: false,
-      });
+        scale,
+      };
+      queueMicrotask(() => { if (cleared === next) cleared = undefined; });
     };
+    JSON.parse = new Proxy(JSON.parse, {
+      apply(parse, receiver, args) {
+        const list = Reflect.apply(parse, receiver, args) as DisplayList | null;
+        if (!Array.isArray(list?.commands) || !list.grid) return list;
+        Object.defineProperty(list.commands, Symbol.iterator, {
+          value: function* () {
+            const target = cleared;
+            if (!target || target.viewport.width !== list.width || target.viewport.height !== list.height) {
+              yield* list.commands.values();
+              return;
+            }
+            cleared = undefined;
+            const paint: GridPaint = { viewport: target.viewport, scale: target.scale,
+              conditionalPending: list.conditionalPending ?? 0, pictures: 0, decoded: 0 };
+            for (const command of list.commands.values()) {
+              if (command.op !== 'image') {
+                yield command;
+                continue;
+              }
+              paint.pictures++;
+              const picture = drawingPicture = { canvas: target.canvas, decoded: false };
+              try { yield command; } finally { drawingPicture = undefined; }
+              if (picture.decoded) paint.decoded++;
+            }
+            paints.set(target.canvas, paint);
+          },
+        });
+        return list;
+      },
+    });
     CanvasRenderingContext2D.prototype.drawImage = new Proxy(CanvasRenderingContext2D.prototype.drawImage, {
       apply(draw, context: CanvasRenderingContext2D, args) {
         Reflect.apply(draw, context, args);
-        const paint = paints.get(context.canvas);
-        if (paint && args[0] instanceof ImageBitmap) paint.picture = true;
+        if (drawingPicture?.canvas === context.canvas && args[0] instanceof ImageBitmap && args.length === 9) {
+          drawingPicture.decoded = true;
+        }
       },
     });
   }, scrollSelector);
@@ -73,7 +110,9 @@ async function displayedGrid(page: Page, name: string, buffer: Buffer, picture: 
     const paint = canvas && paints.get(canvas);
     if (!canvas || !scroll || !paint || sheet === undefined || devicePixelRatio !== 1 || paint.scale !== 1 ||
       canvas.dataset.paintSource !== 'worker' || canvas.dataset.workerZoom !== '1' ||
-      canvas.dataset.defaultFonts !== 'settled' || (picture && !paint.picture)) return;
+      canvas.dataset.provisional !== 'false' || canvas.dataset.paintedSheet !== sheet ||
+      canvas.dataset.defaultFonts !== 'settled' || paint.conditionalPending !== 0 ||
+      paint.decoded !== paint.pictures || (picture && paint.pictures === 0)) return;
     const { viewport } = paint;
     if (viewport.x !== 0 || viewport.y !== 0 || scroll.scrollLeft !== viewport.x || scroll.scrollTop !== viewport.y ||
       scroll.clientWidth !== viewport.width || scroll.clientHeight !== viewport.height ||
@@ -83,6 +122,15 @@ async function displayedGrid(page: Page, name: string, buffer: Buffer, picture: 
   const capture = await handle.jsonValue();
   await handle.dispose();
   return capture!;
+}
+
+async function rejectVolatileFormulas(name: string, buffer: Buffer) {
+  const zip = await JSZip.loadAsync(buffer);
+  for (const sheet of zip.file(/^xl\/worksheets\/[^/]+\.xml$/i)) {
+    if (/\b(?:TODAY|NOW|RAND|RANDBETWEEN|OFFSET|INDIRECT)\s*\(/i.test(await sheet.async('string'))) {
+      throw new Error(`${name}: unsupported: volatile formula`);
+    }
+  }
 }
 
 async function pictureWorkbook(page: Page) {
@@ -130,19 +178,20 @@ async function rtlWorkbook() {
 }
 
 test.use({ deviceScaleFactor: 1 });
+test.describe.configure({ mode: 'serial' });
 
 test('XLSX worker grid pixels stay within native raster baselines', async ({ context }) => {
   test.setTimeout(300_000);
   const require = createRequire(import.meta.url);
   const binding = require('../../bindings/xlsx-native/index.js') as typeof import('../../bindings/xlsx-native/index.js');
   expect(binding.__napiBindingTarget).toBe('native');
-  pixels.configureFonts(binding.configureFontPacks);
+  pixels.configureFonts(binding);
   await pixels.localFonts(context);
   const parity = await pixels.parity('xlsx');
   const fixtures = [
     { name: 'charts.xlsx', path: '../../packages/xlsx/test-fixtures/charts.xlsx' },
     { name: 'sample.xlsx', path: '../../packages/xlsx/test-fixtures/sample.xlsx' },
-    { name: 'showcase.xlsx', path: '../../apps/demo/public/showcase.xlsx' },
+    { name: 'unsupported-charts.xlsx', path: '../../packages/xlsx/test-fixtures/unsupported-charts.xlsx' },
     { name: 'anchored-picture.xlsx', build: pictureWorkbook },
     { name: 'right-to-left.xlsx', build: rtlWorkbook },
   ];
@@ -150,6 +199,7 @@ test('XLSX worker grid pixels stay within native raster baselines', async ({ con
     const page = await context.newPage();
     try {
       const bytes = build ? await build(page) : await readFile(new URL(path!, import.meta.url));
+      await rejectVolatileFormulas(name, bytes);
       const { sheet, viewport, png } = await displayedGrid(page, name, bytes, build === pictureWorkbook);
       const document = binding.XlsxDocument.open(bytes);
       try {
