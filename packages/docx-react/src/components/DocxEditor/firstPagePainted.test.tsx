@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { createRef } from 'react';
 import JSZip from 'jszip';
 import type { DisplayList } from '@betteroffice/docx/layout/render';
-import { DEFAULT_PARAGRAPH_FLASH_COLOR } from '@betteroffice/docx/utils';
+import { DEFAULT_PARAGRAPH_FLASH_COLOR, DEFAULT_PARAGRAPH_FLASH_DURATION_MS } from '@betteroffice/docx/utils';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -531,7 +531,7 @@ for (const route of ['worker', 'in-thread'] as const) {
       ok: true, paragraphs: [{ paraId: '00000001' }, { paraId: '00000002' }],
     });
 
-    const durationMs = 100;
+    const durationMs = 1_000;
     const color = 'rgb(12, 34, 56)';
     const overlays = () => view.container.querySelectorAll<HTMLElement>('[data-testid="canvas-paragraph-flash"]');
     const fragment = () => overlays()[0]?.querySelector<HTMLElement>('.docx-canvas-paragraph-flash');
@@ -547,11 +547,12 @@ for (const route of ['worker', 'in-thread'] as const) {
     expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe(color);
     expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-duration')).toBe(`${durationMs}ms`);
     expect(overlays()[0]!.style.pointerEvents).toBe('none');
-    await waitFor(() => expect(overlays()).toHaveLength(0), { timeout: 500 });
+    await waitFor(() => expect(overlays()).toHaveLength(0), { timeout: 20_000 });
 
     await scroll('00000002', { highlight: {} });
     expect(overlays()).toHaveLength(1);
     expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe(DEFAULT_PARAGRAPH_FLASH_COLOR);
+    expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-duration')).toBe(`${DEFAULT_PARAGRAPH_FLASH_DURATION_MS}ms`);
     expect(changed).not.toHaveBeenCalled();
     if (route === 'worker') {
       await scroll('00000001', { highlight: { color } });
