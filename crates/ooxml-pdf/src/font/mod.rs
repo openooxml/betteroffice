@@ -99,17 +99,13 @@ impl<'a> FontSet<'a> {
                 });
             }
             let full = embedding == Embedding::Full;
-            let bytes = if full {
+            if full {
                 warnings.push(Warning {
                     page: None,
                     kind: WarningKind::FontEmbeddedWhole { font: id },
                 });
-                subset::whole(&face)
-            } else {
-                subset::truetype(&face, cids.gids()).map(Cow::Owned)
             }
-            .ok_or(PdfError::MalformedFont { font: id })?;
-            refs.insert(id, write_font(pdf, next_ref, &face, &cids, &bytes, full)?);
+            refs.insert(id, write_font(pdf, next_ref, &face, &cids, full)?);
         }
         Ok((refs, warnings))
     }
@@ -121,18 +117,27 @@ fn write_font(
     next_ref: &mut i32,
     face: &Face<'_>,
     cids: &Cids,
-    bytes: &[u8],
     full: bool,
 ) -> Result<Ref, PdfError> {
     let malformed = || PdfError::MalformedFont { font: face.id };
     let cff = face.cff.as_ref();
+    let (bytes, cff_subtype) = match cff {
+        Some(cff) if cff.charset.is_some() => (
+            face.table(b"CFF ").map(Cow::Borrowed),
+            Some(Name(b"CIDFontType0C")),
+        ),
+        Some(_) => (subset::whole(face), Some(Name(b"OpenType"))),
+        None if full => (subset::whole(face), None),
+        None => (subset::truetype(face, cids.gids()).map(Cow::Owned), None),
+    };
+    let bytes = bytes.ok_or_else(malformed)?;
     let base = face
         .name()
         .unwrap_or_else(|| format!("BOFont{}", face.id.0));
     let base = if full {
         base
     } else {
-        format!("{}+{base}", subset_tag(bytes))
+        format!("{}+{base}", subset_tag(&bytes))
     };
     let mappings = cids.mappings();
     let mut widths = BTreeMap::new();
@@ -154,7 +159,7 @@ fn write_font(
     };
     let metrics = Metrics::read(face).ok_or_else(malformed)?;
     let length = i32::try_from(bytes.len()).map_err(|_| malformed())?;
-    let compressed = deflate(bytes)?;
+    let compressed = deflate(&bytes)?;
     let to_unicode = cmap::to_unicode(&mappings);
     let first = *next_ref;
     *next_ref = first
@@ -235,8 +240,8 @@ fn write_font(
     {
         let mut stream = pdf.stream(file, &compressed);
         stream.filter(Filter::FlateDecode);
-        if cff.is_some() {
-            stream.pair(Name(b"Subtype"), Name(b"OpenType"));
+        if let Some(subtype) = cff_subtype {
+            stream.pair(Name(b"Subtype"), subtype);
         } else {
             stream.pair(Name(b"Length1"), length);
         }

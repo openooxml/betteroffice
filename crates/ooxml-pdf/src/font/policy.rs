@@ -11,8 +11,8 @@ pub(super) fn embedding(face: &Face<'_>) -> Embedding {
         },
         None => 0,
     };
-    if (rights & 0x000e).count_ones() > 1
-        || rights & 0x0202 != 0
+    if rights & 0x0200 != 0
+        || rights & 0x000e == 0x0002
         || face.table(b"CFF2").is_some()
         || (face.cff.is_none() && face.table(b"glyf").is_none())
     {

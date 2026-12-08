@@ -49,7 +49,7 @@ pub(super) struct Cff<'a> {
     pub(super) registry: &'a [u8],
     pub(super) ordering: &'a [u8],
     pub(super) supplement: i32,
-    charset: Option<Vec<u16>>,
+    pub(super) charset: Option<Vec<u16>>,
 }
 
 impl<'a> Cff<'a> {
