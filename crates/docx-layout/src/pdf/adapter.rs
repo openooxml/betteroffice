@@ -40,7 +40,9 @@ pub(super) struct Resources<'a> {
     pub collect_agreement: bool,
     pub unmapped_runs: usize,
     pub unmapped_pages: HashSet<u32>,
+    #[cfg(any(test, feature = "test-support"))]
     pub next_picture_spent: Option<(u64, u64, u64)>,
+    #[cfg(any(test, feature = "test-support"))]
     pub last_picture_spent: (u64, u64, u64),
 }
 
@@ -70,7 +72,9 @@ impl<'a> Resources<'a> {
             collect_agreement: false,
             unmapped_runs: 0,
             unmapped_pages: HashSet::new(),
+            #[cfg(any(test, feature = "test-support"))]
             next_picture_spent: None,
+            #[cfg(any(test, feature = "test-support"))]
             last_picture_spent: (0, 0, 0),
         }
     }
@@ -228,7 +232,10 @@ pub(super) fn paint_page(
     let rect = bounds.rect();
     painter.merge_glyph_runs();
     painter.assign_reading_indices()?;
-    painter.resources.last_picture_spent = painter.pictures.spent();
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        painter.resources.last_picture_spent = painter.pictures.spent();
+    }
     Ok(Page {
         width: rect.width,
         height: rect.height,
@@ -261,8 +268,15 @@ impl<'a, 'r> Painter<'a, 'r> {
         if let Some(raster) = &mut resources.raster {
             raster.begin_page();
         }
+        #[cfg(any(test, feature = "test-support"))]
         let preset = resources.next_picture_spent.take();
-        let mut painter = Self {
+        #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_mut))]
+        let mut pictures = PagePictures::default();
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((pixels, bytes, work)) = preset {
+            pictures.set_spent(pixels, bytes, work);
+        }
+        Self {
             resources,
             fonts,
             chains,
@@ -272,18 +286,14 @@ impl<'a, 'r> Painter<'a, 'r> {
             warned_unmapped_text: false,
             bounds,
             ops: Vec::new(),
-            pictures: PagePictures::default(),
+            pictures,
             glyphs_left: super::budget::MAX_PAGE_GLYPHS,
             reading_runs: Vec::new(),
             paths_left: super::budget::page_path_segments(bounds.w, bounds.h),
             artifacts: Vec::new(),
             glyph_candidates: Vec::new(),
             merge_events: Vec::new(),
-        };
-        if let Some((pixels, bytes, work)) = preset {
-            painter.pictures.set_spent(pixels, bytes, work);
         }
-        painter
     }
 
     fn region(

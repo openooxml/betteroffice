@@ -10,6 +10,7 @@ use docx_layout::pdf::PdfPainter;
 use ooxml_pdf::{ArtifactKind, GlyphRun};
 #[cfg(feature = "raster")]
 use ooxml_pdf::{LinkTarget, Op};
+#[cfg(feature = "raster")]
 use serde_json::json;
 
 use super::PdfOptions;

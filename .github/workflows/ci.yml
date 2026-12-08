@@ -562,6 +562,7 @@ jobs:
           cargo clippy -p betteroffice-docx-parse --all-targets --features tiff,metafile -- -D warnings
           cargo clippy -p betteroffice-docx-edit --all-targets --features wasm -- -D warnings
           cargo clippy -p betteroffice-docx --all-targets --all-features -- -D warnings
+          cargo clippy -p betteroffice-docx-layout --all-targets --features pdf,base-latin,test-support -- -D warnings
           cargo clippy -p betteroffice-pptx --all-targets --all-features -- -D warnings
           cargo clippy -p betteroffice-xlsx-ops -p betteroffice-xlsx --all-targets --features unstable-track-moves,unstable-track-visibility -- -D warnings
           cargo clippy -p betteroffice-vsdx-edit --all-targets --all-features -- -D warnings
@@ -592,6 +593,10 @@ jobs:
           cargo test -p betteroffice-fonts --features woff2
           cargo test -p betteroffice-fonts --features manager
           cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk
+
+      - name: Test the DOCX PDF adapter
+        if: steps.ws.outputs.present == 'true'
+        run: cargo test --locked -p betteroffice-docx-layout --features pdf,base-latin,test-support --lib pdf::
 
       - name: Read the locked wasm-bindgen version
         id: wasm-bindgen

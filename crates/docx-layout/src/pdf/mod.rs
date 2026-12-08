@@ -157,7 +157,16 @@ impl<'a> PdfPainter<'a> {
         fonts: &FontStore,
         chains: &FontChains,
     ) -> Result<()> {
-        let painted = adapter::paint_page(page, index, fonts, chains, &mut self.resources)?;
+        let painted = match adapter::paint_page(page, index, fonts, chains, &mut self.resources) {
+            Ok(painted) => painted,
+            Err(error) => {
+                #[cfg(any(test, feature = "test-support"))]
+                {
+                    self.resources.next_picture_spent = None;
+                }
+                return Err(error);
+            }
+        };
         self.resources.document.pages.push(painted);
         Ok(())
     }
@@ -196,11 +205,13 @@ impl<'a> PdfPainter<'a> {
         self.resources.unmapped_pages.len()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_next_picture_spent(&mut self, pixels: u64, bytes: u64, work: u64) {
         self.resources.next_picture_spent = Some((pixels, bytes, work));
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn picture_spent(&self) -> (u64, u64, u64) {
         self.resources.last_picture_spent

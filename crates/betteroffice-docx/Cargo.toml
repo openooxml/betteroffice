@@ -37,6 +37,7 @@ sha2 = "0.10"
 
 [dev-dependencies]
 base64 = "0.22"
+docx-layout = { workspace = true, features = ["test-support"] }
 ooxml-fidelity = { package = "betteroffice-ooxml-fidelity", path = "../ooxml-fidelity" }
 png = "0.18"
 

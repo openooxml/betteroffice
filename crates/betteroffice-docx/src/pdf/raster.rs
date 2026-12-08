@@ -123,10 +123,10 @@ mod tests {
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><circle cx="2" cy="2" r="2"/></svg>"#,
         );
         let fonts = FontStore::default();
-        let mut exhausted = PdfPictureRaster::new();
-        exhausted.replay.work = 0;
+        let mut raster = PdfPictureRaster::new();
+        raster.replay.work = 0;
         assert!(
-            exhausted
+            raster
                 .prepare_raster_picture(
                     include_bytes!("../../../ooxml-metafile/tests/fixtures/shapes.emf"),
                     &fonts,
@@ -135,9 +135,8 @@ mod tests {
                 )
                 .is_none()
         );
-        assert!(exhausted.render_raster_picture().is_none());
+        assert!(raster.render_raster_picture().is_none());
 
-        let mut raster = PdfPictureRaster::new();
         let raster_ref: &mut dyn PictureRaster = &mut raster;
         let mut painter = docx_layout::pdf::PdfPainter::new(None, None, Some(raster_ref));
         painter
@@ -180,17 +179,6 @@ mod tests {
                 &Default::default(),
             )
             .unwrap();
-        let (_, warnings) = painter.finish();
-        assert_eq!(warnings.len(), 3);
-        assert!(
-            warnings
-                .iter()
-                .all(|warning| warning.kind == crate::PdfWarningKind::ImageUndecodable)
-        );
-
-        let mut raster = PdfPictureRaster::new();
-        let raster_ref: &mut dyn PictureRaster = &mut raster;
-        let mut painter = docx_layout::pdf::PdfPainter::new(None, None, Some(raster_ref));
         painter
             .paint_page(
                 &display_page(vec![
@@ -204,18 +192,30 @@ mod tests {
             )
             .unwrap();
         let (document, warnings) = painter.finish();
+        assert_eq!(warnings.len(), 6);
         assert!(
-            document.pages[0]
+            warnings[..3]
+                .iter()
+                .all(|warning| warning.kind == crate::PdfWarningKind::ImageUndecodable)
+        );
+        assert!(
+            warnings[3..]
+                .iter()
+                .all(|warning| warning.kind == crate::PdfWarningKind::PictureRasterized)
+        );
+        assert!(
+            document.pages[..3].iter().all(|page| !page
+                .ops
+                .iter()
+                .any(|op| matches!(op, ooxml_pdf::Op::Image { .. })))
+        );
+        assert_eq!(
+            document.pages[3]
                 .ops
                 .iter()
                 .filter(|op| matches!(op, ooxml_pdf::Op::Image { .. }))
-                .count()
-                == 3
-        );
-        assert!(
-            warnings
-                .iter()
-                .all(|warning| warning.kind == crate::PdfWarningKind::PictureRasterized)
+                .count(),
+            3
         );
     }
 }

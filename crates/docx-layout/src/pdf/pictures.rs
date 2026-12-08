@@ -68,12 +68,14 @@ impl PagePictures {
         Some(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set_spent(&mut self, pixels: u64, bytes: u64, work: u64) {
         self.spent.pixels = pixels;
         self.spent.bytes = bytes;
         self.spent.work = work;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn spent(&self) -> (u64, u64, u64) {
         (self.spent.pixels, self.spent.bytes, self.spent.work)
     }
