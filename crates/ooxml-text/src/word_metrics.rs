@@ -276,7 +276,8 @@ const MAX_SIZE_PX: f32 = 2184.0;
 
 /// Slack on the grid row count, so a box that lands on a row boundary in
 /// exact arithmetic is not pushed to the next row by float error.
-const GRID_ROW_SLACK: f32 = 1e-3;
+/// Word gives a second row to a box 0.06% over one row.
+const GRID_ROW_SLACK: f32 = 1e-4;
 
 /// Rule 1a: the East Asian line box, or `None` for a face Word measures the
 /// Latin way. The extra 0.3 em-span is half-leading, so the baseline sits
