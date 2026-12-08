@@ -41,24 +41,8 @@ export async function displayListToPng(
     throw new PngExportError('canvas-too-large', `A ${width}x${height}px PNG is over the ${MAX_PNG_SIDE}px side or ${MAX_PNG_PIXELS} pixel limit; lower the scale or set maxWidth and maxHeight.`);
   }
   options.signal?.throwIfAborted();
-  const supplied = options.fonts ?? [];
-  const exact = !options.fallbacks && supplied.some(({ face }) => face !== undefined);
-  const groups = new Map<string, PngFontFace[]>();
-  const keyOf = ({ family, bold, italic }: PngFontFace | PngRunFont) => pngFontKey({
-    family: family.replace(/^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu, '').normalize('NFC')
-      .replace(/[A-Z]/g, (letter) => letter.toLowerCase()),
-    bold: !!bold, italic: !!italic,
-  });
-  if (exact) for (const face of supplied) {
-    const key = keyOf(face);
-    let group = groups.get(key);
-    if (!group) groups.set(key, group = []);
-    if (!group.some((entry) => entry.bytes === face.bytes)) group.push(face);
-  }
   const faces = await installPngFaces({
-    prefix: 'bo-xlsx-png', fonts: sheetFonts(list), faces: supplied, subject: 'sheet',
-    choose: exact ? (_, font) => groups.get(keyOf(font))?.[0] : sheetFace,
-    fallbacks: exact ? (font) => groups.get(keyOf(font))?.slice(1) ?? [] : options.fallbacks,
+    prefix: 'bo-xlsx-png', fonts: sheetFonts(list), faces: options.fonts ?? [], choose: sheetFace, fallbacks: options.fallbacks, subject: 'sheet',
     canvasFont: (font, family) => fontString({ op: 'text', x: 0, y: 0, text: '', color: '#000000', fontSize: 12, fontFamily: family, bold: font.bold, italic: font.italic }),
   });
   const pictures = mediaBytes && createSheetPictures(mediaBytes);

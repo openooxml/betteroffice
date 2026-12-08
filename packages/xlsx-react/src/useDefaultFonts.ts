@@ -1,24 +1,24 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import type { DisplayList, WorkbookSession, XlsxFontFace, XlsxPngFont, XlsxPngTarget } from '@betteroffice/xlsx';
 import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
-import type { createDefaultFontPainter } from './defaultFonts';
+import type { FontEnvironment } from '@betteroffice/fonts';
+import type { createDefaultFontPainter, xlsxDefaultFontManager } from './defaultFonts';
 import type { FontFaceLoader } from '../../../shared/fontFaceRequest';
 
 export const defaultFontPainterModule = { load: () => import('./defaultFonts') };
 
 type WorkerFonts = {
+  source: FontEnvironment['source'];
+  prepared?: Awaited<ReturnType<typeof xlsxDefaultFontManager.prepare>>;
   painter: ReturnType<typeof createDefaultFontPainter>;
   repaint?: () => void;
   settled?: () => void;
 };
 
-type ExportFonts = (fonts: readonly XlsxPngFont[], signal?: AbortSignal) => Promise<XlsxFontFace[] | undefined>;
-
 export function useDefaultFonts(
   owner: unknown, decoder: WorkbookSession['call']['decodeFontFace'] | null | undefined,
   defaultFonts: boolean | undefined, repaint: () => void, settled?: () => void,
   remoteFonts?: RemoteFontProvider, loadFontFace?: FontFaceLoader, worker?: WorkerFonts,
-  exportRef?: RefObject<ExportFonts | null>, repaintCurrent?: () => void,
 ) {
   const remote = JSON.stringify(remoteFonts);
   const loadFontFaceRef = useRef(loadFontFace);
@@ -30,39 +30,25 @@ export function useDefaultFonts(
   settledRef.current = settled;
   const state = useRef<{ owner: unknown; painter?: ReturnType<typeof createDefaultFontPainter>; last?: DisplayList }>(undefined);
   const openingFrame = useRef<DisplayList>(undefined);
-  const previous = useRef<{ owner: unknown; worker?: WorkerFonts }>(undefined);
-  const nextWorker = useRef(worker);
-  nextWorker.current = worker;
-  const repaintCurrentRef = useRef(repaintCurrent);
-  repaintCurrentRef.current = repaintCurrent;
   useLayoutEffect(() => {
-    const switched = previous.current && previous.current.owner === owner && previous.current.worker !== worker;
-    previous.current = { owner, worker };
-    if (exportRef) exportRef.current = (fonts, signal) =>
-      editorExportFaces(fonts, decoder, defaultFonts, undefined, worker, signal);
     if (worker) {
       const current = { owner, painter: worker.painter };
       state.current = current;
       worker.repaint = () => repaintRef.current();
       worker.settled = () => settledRef.current?.();
-      if (switched) repaintCurrentRef.current?.();
       return () => {
         worker.repaint = undefined;
         worker.settled = undefined;
         if (state.current === current) state.current = undefined;
       };
     }
-    if (defaultFonts === false || decoder === undefined) {
-      if (switched) repaintCurrentRef.current?.();
-      return;
-    }
+    if (defaultFonts === false || decoder === undefined) return;
     const current: NonNullable<typeof state.current> = { owner };
     if (owner != null) {
       current.last = openingFrame.current;
       openingFrame.current = undefined;
     }
     state.current = current;
-    if (switched) repaintCurrentRef.current?.();
     void defaultFontPainterModule.load().then(({ createDefaultFontPainter }) => {
       if (state.current !== current) return;
       current.painter = createDefaultFontPainter(decoder, () => repaintRef.current(),
@@ -77,10 +63,10 @@ export function useDefaultFonts(
       settledRef.current?.();
     });
     return () => {
-      current.painter?.dispose(nextWorker.current !== undefined);
+      current.painter?.dispose();
       if (state.current === current) state.current = undefined;
     };
-  }, [owner, decoder, defaultFonts, remote, hostFaces, worker, exportRef]);
+  }, [owner, decoder, defaultFonts, remote, hostFaces, worker]);
   const paintWithFonts = useCallback((displayList: DisplayList, paint: (list: DisplayList) => void): boolean => {
     const current = state.current;
     if (current && current.owner == null) openingFrame.current = displayList;
@@ -99,13 +85,23 @@ export function useDefaultFonts(
 /** The faces a PNG export should paint `fonts` with, as the editor paints them; none when default fonts are off. */
 export async function editorExportFaces(
   fonts: readonly XlsxPngFont[], decoder: WorkbookSession['call']['decodeFontFace'] | null | undefined, defaultFonts: boolean | undefined,
-  target?: XlsxPngTarget, worker?: WorkerFonts, signal?: AbortSignal,
+  target?: XlsxPngTarget, worker?: WorkerFonts,
 ): Promise<XlsxFontFace[] | undefined> {
-  if (worker) return worker.painter.exportFaces(fonts, signal);
-  if (defaultFonts === false || fonts.length === 0) return undefined;
+  const backstop = worker?.source.kind === 'backstop';
+  if ((!worker && defaultFonts === false) || fonts.length === 0) return backstop ? [] : undefined;
+  const appFaces: XlsxFontFace[] = [];
+  const prepared = worker?.prepared;
+  const requests = prepared ? fonts.filter((font) => {
+    const face = prepared.appFaceFor(font);
+    if (!face) return true;
+    appFaces.push({ ...face, family: font.family });
+    return false;
+  }) : fonts;
+  if (backstop) return appFaces;
   const { exportFaces } = await defaultFontPainterModule.load();
   const reported = new Set<Error>();
-  const faces = await exportFaces(fonts, decoder, reported);
+  const faces = await exportFaces(requests, decoder, reported, worker?.source);
+  faces.push(...appFaces);
   if (faces.length) return faces;
   if (target && reported.size) {
     Object.defineProperty(target, Symbol.for('@betteroffice/xlsx/reportedFontCdnErrors'), { value: reported });

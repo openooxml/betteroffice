@@ -83,14 +83,15 @@ deterministic and works without network access.
 
 ## Editor font options
 
-The spreadsheet editor's worker route, which is the default, accepts these three props. The
-in-thread route keeps `defaultFonts`, `remoteFonts`, and `loadFontFace`. Use `configureFonts` from
+The spreadsheet editor's worker route, which is the default, reads these three props when it opens
+the workbook. Reopen the workbook to apply changes. The in-thread route keeps `defaultFonts`,
+`remoteFonts`, and `loadFontFace`. Use `configureFonts` from
 `@betteroffice/fonts` to set page-wide defaults for the worker route. Explicit props take precedence.
 
 | Prop | Default | Behavior |
 | --- | --- | --- |
 | `fontSource` | `'bundled'` | Use bundled faces, or pass `{ bundled: { packs, baseUrl } }` to choose from `'latin'`, `'intl'` and `'cjk'` and set an asset root. Use `'google'` for Google Fonts, `'backstop'` to disable the editor's font downloads, or pass a `FontProvider` that runs on the host. |
-| `fontLoading` | `'on-demand'` | Load bundled faces as the editor needs them. Use `'preload'` to load the selected packs before the editor is ready. |
+| `fontLoading` | `'on-demand'` | Load bundled faces as the editor needs them. Use `'preload'` to warm the cache for the selected packs before the editor is ready. |
 | `fonts` | `[]` | Register app faces before the first paint. Each entry supplies a `family` and either a `src` URL or `data` bytes. Use `weight` and `style` to target the bold or italic face. App faces take precedence for the matching family and style and are also used for PNG export. |
 
 `'backstop'` accepts `fonts` entries with `data`. The browser may still download fonts from the page's

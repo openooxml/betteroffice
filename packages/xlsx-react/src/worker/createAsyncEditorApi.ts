@@ -65,13 +65,15 @@ export interface XlsxAsyncExportBridge {
   editorDocument?(): XlsxPluginDocumentAccess | null;
   saved?(bytes: Uint8Array): void;
   exportCoordinator(): PeerlessWorkerInputCoordinator | null;
+  /** The editor's `defaultFonts` setting, which decides the faces a PNG export forwards. */
+  defaultFonts?(): boolean | undefined;
 }
 
 export function createAsyncEditorApi(
   session: PeerlessWorkbookSession,
   commands: XlsxCommandStore,
   bridge: () => WorkerEditorApiBridge & Partial<XlsxAsyncExportBridge>,
-  exportFonts?: (fonts: readonly XlsxPngFont[], signal?: AbortSignal) => Promise<XlsxFontFace[] | undefined>,
+  exportFonts?: (fonts: readonly XlsxPngFont[]) => Promise<XlsxFontFace[] | undefined>,
 ): XlsxAsyncEditorApi {
   const assertCurrent = () => {
     if (!session.current || session.retiring) throw new XlsxCommandAdmissionError('document-replaced');
@@ -245,14 +247,15 @@ export function createAsyncEditorApi(
       const { signal, ...rest } = options;
       const captured = structuredClone(target);
       const wire = structuredClone(rest);
+      const defaultFonts = bridge().defaultFonts?.();
       return async () => {
-        signal?.throwIfAborted();
+        if (exportFonts) signal?.throwIfAborted();
         const call = session.session.call;
-        const fonts = wire.fonts ?? await call.renderPngFonts(captured, wire).then((requests) => {
+        const fonts = wire.fonts ?? (exportFonts ? await call.renderPngFonts(captured, wire).then((requests) => {
           assertCurrent();
           signal?.throwIfAborted();
-          return exportFonts ? exportFonts(requests, signal) : editorExportFaces(requests, call.decodeFontFace, undefined);
-        });
+          return exportFonts(requests);
+        }) : await editorExportFaces(await call.renderPngFonts(captured, wire), call.decodeFontFace, defaultFonts));
         return call.renderPng(captured, { ...wire, fonts, signal });
       };
     }),

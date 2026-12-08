@@ -40,6 +40,7 @@ test('matches the spreadsheet editor font props and binding types', () => {
 test('documents the worker default, in-thread props and page-owned font downloads', async () => {
   const docs = await Bun.file(new URL('../../../apps/docs/content/docs/fonts.mdx', import.meta.url)).text();
   expect(docs).toMatch(/worker route, which is the default/);
-  expect(docs).toMatch(/in-thread route keeps `defaultFonts`, `remoteFonts`, and `loadFontFace`/);
+  expect(docs).toMatch(/reads these three props when it opens\s+the workbook/);
+  expect(docs).toMatch(/in-thread route keeps `defaultFonts`,\s+`remoteFonts`, and `loadFontFace`/);
   expect(docs).toMatch(/browser may still download fonts from the page's\s+own `@font-face` rules/);
 });

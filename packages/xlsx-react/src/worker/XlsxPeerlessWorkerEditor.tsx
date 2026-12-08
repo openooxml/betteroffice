@@ -14,7 +14,7 @@ import type {
   WorkbookSheetSummary, XlsxCellAddress, XlsxEditResult, XlsxRangeTarget, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import type { WorkbookCommandSelection } from '@betteroffice/xlsx/worker';
-import { useDefaultFonts } from '../useDefaultFonts';
+import { editorExportFaces, useDefaultFonts } from '../useDefaultFonts';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, SetStateAction, SyntheticEvent } from 'react';
 import { flushSync } from 'react-dom';
@@ -289,34 +289,25 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const [bridge] = useState<WorkerEditorApiBridge & XlsxAsyncExportBridge>(() => ({
     coordinator: () => null, readOnly: () => propsRef.current.readOnly ?? false,
     allowHostProposals: () => propsRef.current.allowHostProposals ?? false, focus,
-    exportCoordinator: () => exportInput.current,
+    exportCoordinator: () => exportInput.current, defaultFonts: () => propsRef.current.defaultFonts,
     editorDocument: () => pluginAccess, saved: (bytes) => propsRef.current.onSave?.(bytes),
     clearSelection: () => {}, refreshProposals: () => {}, recoverInput: async () => {},
     selectCells: () => false, selectCellsAsync: async () => false, apply: () => {},
   }));
-  const exportFontFaces = useRef<NonNullable<Parameters<typeof useDefaultFonts>[8]>['current']>(null);
-  const repaintFontFrame = useRef<(() => void) | null>(null);
-  const { run, error, loading, fonts, defaultFonts } = usePeerlessSessionWorkbook(props, commands.store, bridge, {
+  const { run, error, loading, fonts } = usePeerlessSessionWorkbook(props, commands.store, bridge, {
     backend: 'peerless', initialViewport: () => {
       const scroll = scrollRef.current;
       if (!scroll?.clientWidth || !scroll.clientHeight) return undefined;
       return { width: scroll.clientWidth, height: scroll.clientHeight, zoom: zoomRef.current,
         dpr: window.devicePixelRatio || 1, requestGeneration: 0 };
     },
-  }, async (requests, signal) => {
-    let exportFaces = exportFontFaces.current;
-    while (exportFaces) {
-      const faces = await exportFaces(requests, signal);
-      if (exportFaces === exportFontFaces.current) return faces;
-      exportFaces = exportFontFaces.current;
-    }
-  }, () => sourceRef.current?.painted?.displayList);
+  });
   const ownerRef = useRef(run);
   ownerRef.current = run;
-  const paintWithDefaultFonts = useDefaultFonts(run, run?.session.call.decodeFontFace, defaultFonts,
+  const paintWithDefaultFonts = useDefaultFonts(run, run?.session.call.decodeFontFace, fonts ? undefined : props.defaultFonts,
     () => { if (run?.current && !run.failure) sourceRef.current?.schedule(); },
     () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; },
-    props.remoteFonts, props.loadFontFace, fonts, exportFontFaces, () => repaintFontFrame.current?.());
+    fonts ? undefined : props.remoteFonts, fonts ? undefined : props.loadFontFace, fonts);
   const sheetSelections = useMemo(() => new Map<string, Selection>(), [run]);
   const sheetScrolls = useMemo(() => new Map<string, { x: number; y: number }>(), [run]);
   const neighborFrames = useMemo(() => new Map<number, NeighborFrame>(), [run]);
@@ -1274,21 +1265,6 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const resolveImage = sheetPictures((assetId) => run.session.call.mediaBytes(assetId),
       () => { if (run.current && !run.failure) sourceRef.current?.schedule(); });
     picturesRef.current = resolveImage;
-    const paintFrame = (frame: WorkerPaintResult) => {
-      const canvas = canvasRef.current;
-      const context = canvas?.getContext('2d');
-      if (!canvas || !context) throw new Error('Canvas context is unavailable');
-      const request = frame.request;
-      canvas.width = Math.round(request.width * request.dpr);
-      canvas.height = Math.round(request.height * request.dpr);
-      canvas.style.width = `${request.width}px`; canvas.style.height = `${request.height}px`;
-      canvas.dataset.defaultFonts = paintWithDefaultFonts(frame.displayList,
-        (list) => paintDisplayList(context, list, request.dpr * request.zoom, undefined, { resolveImage }))
-        ? 'settled' : 'pending';
-      canvas.dataset.workerSequence = String(frame.sequence);
-      canvas.dataset.commandCoverage = String(frame.coversThroughSeq ?? 0);
-      canvas.dataset.paintSource = frame.source; canvas.dataset.workerZoom = String(request.zoom);
-    };
     const source = new PeerlessWorkerPaintSource({
       generation: run.generation, commandIdentity: run.session.commandIdentity,
       capture, isCurrent: () => run.current && !run.failure,
@@ -1300,7 +1276,21 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         return { ...frame, coversThroughSeq: 'coversThroughSeq' in frame && typeof frame.coversThroughSeq === 'number'
           ? frame.coversThroughSeq : coverage };
       },
-      publish: paintFrame,
+      publish(frame) {
+        const canvas = canvasRef.current;
+        const context = canvas?.getContext('2d');
+        if (!canvas || !context) throw new Error('Canvas context is unavailable');
+        const request = frame.request;
+        canvas.width = Math.round(request.width * request.dpr);
+        canvas.height = Math.round(request.height * request.dpr);
+        canvas.style.width = `${request.width}px`; canvas.style.height = `${request.height}px`;
+        canvas.dataset.defaultFonts = paintWithDefaultFonts(frame.displayList,
+          (list) => paintDisplayList(context, list, request.dpr * request.zoom, undefined, { resolveImage }))
+          ? 'settled' : 'pending';
+        canvas.dataset.workerSequence = String(frame.sequence);
+        canvas.dataset.commandCoverage = String(frame.coversThroughSeq ?? 0);
+        canvas.dataset.paintSource = frame.source; canvas.dataset.workerZoom = String(request.zoom);
+      },
       onInstalled(frame) {
         for (const seq of pipeCommands) if (seq <= source.coversThroughSeq) pipeCommands.delete(seq);
         for (const seq of requests.keys()) if (seq <= source.coversThroughSeq) requests.delete(seq);
@@ -1322,10 +1312,6 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       onError: (error) => run.fail(error),
     });
     sourceRef.current = source;
-    repaintFontFrame.current = () => {
-      if (!run.current || run.failure || !source.painted) return;
-      try { paintFrame(source.painted); } catch (error) { run.fail(error); }
-    };
     const echo = new WorkerCellEcho({ source, context: () => canvasRef.current?.getContext('2d') ?? null,
       withScriptFonts: paintWithDefaultFonts.withScriptFonts, resolveImage });
     echoRef.current = echo;
@@ -1351,10 +1337,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     return () => {
       cancelGestures(); presentation.cancel();
       echo.dispose(); source.dispose(); resolveImage.dispose(); coordinator.retire(); draftController.dispose();
-      if (sourceRef.current === source) {
-        sourceRef.current = null;
-        repaintFontFrame.current = null;
-      }
+      if (sourceRef.current === source) sourceRef.current = null;
       if (echoRef.current === echo) echoRef.current = null;
       if (picturesRef.current === resolveImage) picturesRef.current = null;
     };
@@ -1779,7 +1762,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);
       }
     },
-    exportFonts: (requests) => exportFontFaces.current?.(requests) ?? Promise.resolve(undefined),
+    exportFonts: (requests) => editorExportFaces(requests, run?.session.call.decodeFontFace, propsRef.current.defaultFonts, undefined, fonts),
     deliverPng(bytes) {
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
       const anchor = document.createElement('a');
