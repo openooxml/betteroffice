@@ -7,8 +7,8 @@ use std::io;
 use std::path::Path as FilePath;
 
 use ooxml_pdf::{
-    Cluster, Color, Document, FillRule, Font, FontId, Glyph, GlyphRun, Op, Page, Paint, Path,
-    PathSeg, Point, TextMode, WriteOptions, write,
+    Cluster, Color, Document, FillRule, Font, FontId, Glyph, GlyphRun, ImageData, ImageId,
+    ImageSource, Op, Page, Paint, Path, PathSeg, Point, Rect, TextMode, WriteOptions, write,
 };
 
 const RED: [u8; 3] = [255, 0, 0];
@@ -98,6 +98,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         &[(648, 0.0, 16.56), (356, 16.56, 16.56)],
         [12, 16, 46, 35, 20],
     )?;
+    image_fixture(directory)?;
     Ok(())
 }
 
@@ -128,7 +129,45 @@ fn fixture(
     ops: Vec<Op>,
     probes: &[(u32, u32, [u8; 3])],
 ) -> Result<(), Box<dyn Error>> {
-    write_fixture(directory, name, &fixture_document(ops), probes, None)
+    write_fixture(directory, name, &fixture_document(ops), probes, None, None)
+}
+
+fn image_fixture(directory: &FilePath) -> Result<(), Box<dyn Error>> {
+    let mut doc = fixture_document(vec![
+        fill(rectangle(12.0, 14.0, 76.0, 62.0), GREEN, 255),
+        Op::Image {
+            image: ImageId(0),
+            rect: Rect {
+                x: 12.0,
+                y: 14.0,
+                width: 64.0,
+                height: 48.0,
+            },
+            opacity: 1.0,
+            alt: None,
+        },
+    ]);
+    doc.images.push(ImageData {
+        source: ImageSource::Rgba8 {
+            width: 2,
+            height: 2,
+            pixels: [20, 30, 40, 255, 255, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 128].into(),
+        },
+    });
+    write_fixture(
+        directory,
+        "rgba_image",
+        &doc,
+        &[
+            (24, 24, [20, 30, 40]),
+            (64, 24, GREEN),
+            (24, 50, BLUE),
+            (64, 50, [128, 255, 128]),
+            (80, 50, WHITE),
+        ],
+        None,
+        Some([18, 19, 34, 32, 90]),
+    )
 }
 
 fn text_fixture(
@@ -184,7 +223,7 @@ fn text_fixture(
         reading_index: 0,
     })]);
     doc.fonts.push(font);
-    write_fixture(directory, name, &doc, &[(8, 8, WHITE)], Some((text, ink)))
+    write_fixture(directory, name, &doc, &[(8, 8, WHITE)], Some(text), Some(ink))
 }
 
 fn fixture_document(ops: Vec<Op>) -> Document {
@@ -205,7 +244,8 @@ fn write_fixture(
     name: &str,
     doc: &Document,
     probes: &[(u32, u32, [u8; 3])],
-    text: Option<(&str, [u32; 5])>,
+    text: Option<&str>,
+    ink: Option<[u32; 5]>,
 ) -> Result<(), Box<dyn Error>> {
     let output = write(doc, &WriteOptions::default())?;
     let mut json = String::from("{\"pages\": [[\n");
@@ -216,8 +256,11 @@ fn write_fixture(
         write!(json, "  [{x}, {y}, [{r}, {g}, {b}]]")?;
     }
     json.push_str("\n]]");
-    if let Some((text, ink)) = text {
-        write!(json, ", \"text\": [{text:?}], \"ink\": [[{ink:?}]]")?;
+    if let Some(text) = text {
+        write!(json, ", \"text\": [{text:?}]")?;
+    }
+    if let Some(ink) = ink {
+        write!(json, ", \"ink\": [[{ink:?}]]")?;
     }
     json.push_str("}\n");
     fs::write(directory.join(format!("{name}.pdf")), output.bytes)?;
