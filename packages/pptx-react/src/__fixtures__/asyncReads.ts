@@ -1,14 +1,15 @@
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { layoutFixture } from '../../../agents/test/pptx-fixture';
+import { addSourceLayouts } from '../../../pptx/src/session/__fixtures__/sourceLayouts';
 
 export const emfPart = 'ppt/media/picture.emf';
 export const pngPart = 'ppt/media/picture.png';
 export const truncatedEmfPart = 'ppt/media/truncated.emf';
 export const unrenderedEmfPart = 'ppt/media/unrendered.emf';
 
-export async function asyncReadsFixture(): Promise<Uint8Array> {
-  const zip = await JSZip.loadAsync(await layoutFixture());
+export async function asyncReadsFixture(base: Uint8Array): Promise<Uint8Array> {
+  const zip = await JSZip.loadAsync(base);
+  await addSourceLayouts(zip);
   const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const pictures = [emfPart, pngPart].map((path, index) => {
     const id = `picture${index}`;
@@ -20,19 +21,11 @@ export async function asyncReadsFixture(): Promise<Uint8Array> {
   });
   const slide = 'ppt/slides/slide1.xml';
   const relationships = 'ppt/slides/_rels/slide1.xml.rels';
-  const blankLayout = 'ppt/slideLayouts/slideLayout1.xml';
-  const titleLayout = 'ppt/slideLayouts/slideLayout2.xml';
   const types = '[Content_Types].xml';
-  const font = '<a:latin typeface="Liberation Sans"/>';
   zip.file(slide, (await zip.file(slide)!.async('string'))
-    .replace('</a:rPr>', `${font}</a:rPr>`)
-    .replace('<a:r><a:t>Keep this paragraph.', `<a:r><a:rPr>${font}</a:rPr><a:t>Keep this paragraph.`)
     .replace('</p:spTree>', `${pictures.map(({ shape }) => shape).join('')}</p:spTree>`));
   zip.file(relationships, (await zip.file(relationships)!.async('string')).replace('</Relationships>',
     `${pictures.map(({ relationship }) => relationship).join('')}</Relationships>`));
-  zip.file(blankLayout, (await zip.file(blankLayout)!.async('string')).replace(' type="blank"', '').replace(' name="Blank"', ''));
-  zip.file(titleLayout, (await zip.file(titleLayout)!.async('string')).replace('</p:spTree>',
-    '<p:sp><p:nvSpPr><p:cNvPr id="9" name="Unspecified"/><p:cNvSpPr/><p:nvPr><p:ph/></p:nvPr></p:nvSpPr><p:spPr/></p:sp></p:spTree>'));
   zip.file(types, (await zip.file(types)!.async('string')).replace('</Types>',
     '<Default Extension="emf" ContentType="image/x-emf"/><Default Extension="png" ContentType="image/png"/></Types>'));
   const emf = await readFile(new URL('../../../../crates/pptx-render/tests/fixtures/metafile-text.emf', import.meta.url));

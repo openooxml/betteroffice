@@ -1,7 +1,6 @@
 import { expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { layoutFixture } from '../../../agents/test/pptx-fixture';
 import { createSessionClient, type SessionClient } from '../../../../shared/office-session/client';
 import { createSessionHost } from '../../../../shared/office-session/host';
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
@@ -14,6 +13,7 @@ import type { SlideDisplayList } from '../types';
 import { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection } from '../textFormatting';
 import type { PptxDocument } from '../wasm/engine';
 import * as wasm from '../wasm/loader';
+import { addSourceLayouts } from './__fixtures__/sourceLayouts';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
 import { registerPresentationCommandHandlers } from './commandHost';
 import { hitGeometry, indexGeometry, indexHitGeometry, navigateGeometry } from './commandGeometry';
@@ -217,7 +217,9 @@ test('worker inspects source layouts once after the open reply carries the first
 });
 
 test('worker layout reads before inspection return all in-thread layouts', async () => {
-  const source = await layoutFixture();
+  const zip = await JSZip.loadAsync(await deck());
+  await addSourceLayouts(zip);
+  const source = await zip.generateAsync({ type: 'uint8array' });
   const host = await engineHost();
   const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(host.transport,
     { methods: PRESENTATION_COMMAND_METHODS });
@@ -272,11 +274,9 @@ test('disposing with a queued source layout inspection rejects the pending read'
   const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(host.transport,
     { methods: PRESENTATION_COMMAND_METHODS });
   const schedule = host.scheduler.schedule;
-  type Task = Parameters<typeof schedule>[0];
-  let queued!: (task: Task) => void;
-  const pending = new Promise<Task>((resolve) => { queued = resolve; });
+  const queued: Parameters<typeof schedule>[0][] = [];
   const scheduled = spyOn(host.scheduler, 'schedule').mockImplementation((task) => {
-    if (task.kind === 'source-layouts') queued(task);
+    if (task.kind === 'source-layouts') queued.push(task);
     else schedule(task);
   });
   const inspect = spyOn(wasm, 'inspectPresentationLayouts');
@@ -284,13 +284,14 @@ test('disposing with a queued source layout inspection rejects the pending read'
     const source = await deck();
     await rpc.call.openCommandEditor(source.slice().buffer, { ...host.options, defaultFonts: false });
     const fence = { ...identity, seq: 0 };
-    const read = rpc.call.accessCommandEditor(fence, 'layouts', []);
-    const rejected = expect(read).rejects.toThrow('Presentation command session is disposed');
+    const outcome = rpc.call.accessCommandEditor(fence, 'layouts', []).catch((error: unknown) => error);
     await rpc.call.accessCommandEditor(fence, 'snapshot', []);
-    const task = await pending;
+    expect(queued).toHaveLength(1);
     host.registration.dispose();
-    await rejected;
-    expect(await task.run(0)).toBe('done');
+    const error = await outcome;
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toHaveProperty('message', 'Presentation command session is disposed');
+    expect(await queued[0]!.run(0)).toBe('done');
     expect(inspect).not.toHaveBeenCalled();
   } finally { scheduled.mockRestore(); inspect.mockRestore(); await rpc.dispose(); host.dispose(); }
 });
@@ -300,13 +301,13 @@ test('worker fails the session on an idle source layout trap before any layout r
   const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(
     host.transport, { methods: PRESENTATION_COMMAND_METHODS });
   const trap = new Error('BetterOffice engine memory budget exceeded');
-  let inspected!: () => void;
-  const inspection = new Promise<void>((resolve) => { inspected = resolve; });
-  const inspect = spyOn(wasm, 'inspectPresentationLayouts').mockImplementation(() => { inspected(); throw trap; });
+  const failure = new Promise<SessionFailure>((resolve) => { rpc.onFailure(resolve); });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts').mockImplementation(() => { throw trap; });
   try {
     const source = await deck();
     await rpc.call.openCommandEditor(source.slice().buffer, { ...host.options, defaultFonts: false });
-    await inspection;
+    expect(await failure).toMatchObject({ name: 'SessionFailure', code: 'trap', message: trap.message });
+    expect(inspect).toHaveBeenCalledTimes(1);
     await expect(rpc.call.accessCommandEditor({ ...identity, seq: 0 }, 'snapshot', []))
       .rejects.toMatchObject({ name: 'SessionFailure', code: 'trap', message: trap.message });
     expect(rpc.failure).toMatchObject({ code: 'trap', message: trap.message });

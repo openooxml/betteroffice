@@ -1,4 +1,4 @@
-import { expect, mock, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { act, render, waitFor } from '@testing-library/react';
@@ -6,6 +6,7 @@ import JSZip from 'jszip';
 import { openPresentation, ProposalPictureMediaTooLargeError, StaleProposalError, type AsyncCollaborationReplica, type PresentationHandle } from '@betteroffice/pptx';
 import { PRESENTATION_COMMAND_MUTATIONS } from '@betteroffice/pptx/worker';
 import { commandMetafileSvgModule, type MetafileSvgModule } from '../../pptx/src/session/metafileSvg';
+import { metafileWasmAssetUrl } from '../../pptx/src/wasm/asset';
 import * as engine from '../../pptx/src/wasm/engine';
 import { asyncReadsFixture, emfPart, pngPart, truncatedEmfPart, unrenderedEmfPart } from './__fixtures__/asyncReads';
 import { deck, open, replyControl, story } from './worker/peerlessTestHarness';
@@ -16,6 +17,19 @@ import type { PptxAsyncEditorAccess, PptxAsyncEditorApi } from './worker/createP
 import type { PptxPluginContext } from './plugins/types';
 
 const { engineKind, PptxDocument } = engine;
+
+let originalImage: typeof Image;
+beforeEach(() => {
+  originalImage = globalThis.Image;
+  class LoadedImage {
+    onload: (() => void) | null = null;
+    naturalWidth = 1;
+    naturalHeight = 1;
+    set src(_url: string) { queueMicrotask(() => this.onload?.()); }
+  }
+  globalThis.Image = LoadedImage as unknown as typeof Image;
+});
+afterEach(() => { globalThis.Image = originalImage; });
 
 test('selectText results and selection direction match between in-thread and peerless editors',
   () => selectTextParity(false), 30_000);
@@ -182,6 +196,16 @@ test('the root exports the command admission error and no unavailable error', ()
 
 const fontPath = new URL('../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url);
 
+async function serveMetafileWasm() {
+  const asset = metafileWasmAssetUrl();
+  const bytes = new Uint8Array(await readFile(asset));
+  const fetch = globalThis.fetch;
+  return spyOn(globalThis, 'fetch').mockImplementation(((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input instanceof Request ? input.url : input) !== asset.href) return fetch(input, init);
+    return Promise.resolve(new Response(bytes, { headers: { 'Content-Type': 'application/wasm' } }));
+  }) as typeof fetch);
+}
+
 type EditorRoute = 'worker' | 'in-thread';
 
 async function openAsyncEditor(route: EditorRoute, readOnly = false, file?: Uint8Array, initialUpdate?: Uint8Array) {
@@ -332,7 +356,7 @@ for (const route of ['worker', 'in-thread'] as const) {
   const oversizedPart = 'ppt/media/oversized.bin';
   for (const part of [pngPart, oversizedPart]) {
     test(`${route} metafileSvg declines ${part} without waiting for the converter`, async () => {
-      const fixture = await JSZip.loadAsync(await asyncReadsFixture());
+      const fixture = await JSZip.loadAsync(await asyncReadsFixture(await deck()));
       const zip = await JSZip.loadAsync(await deck());
       if (part === pngPart) zip.file(part, await fixture.file(part)!.async('uint8array'));
       else {
@@ -360,7 +384,7 @@ for (const route of ['worker', 'in-thread'] as const) {
   }
 
   test.skipIf(route === 'worker' && engineKind === 'native')(`${route} metafileSvg handles a converter 404 without closing the editor`, async () => {
-    const file = await asyncReadsFixture();
+    const file = await asyncReadsFixture(await deck());
     const load = spyOn(commandMetafileSvgModule, 'load').mockRejectedValue(new Error('Converter fetch returned 404'));
     try {
       const { api, view } = await openAsyncEditor(route, false, file);
@@ -374,7 +398,7 @@ for (const route of ['worker', 'in-thread'] as const) {
   }, 30_000);
 
   test(`${route} metafileSvg propagates engine traps`, async () => {
-    const file = await asyncReadsFixture();
+    const file = await asyncReadsFixture(await deck());
     const trap = engineKind === 'native'
       ? Object.assign(new Error('metafile engine trapped'), { code: 'GenericFailure' })
       : new WebAssembly.RuntimeError('metafile engine trapped');
@@ -402,7 +426,7 @@ for (const route of ['worker', 'in-thread'] as const) {
   }, 30_000);
 
   if (route === 'worker') test.skipIf(engineKind === 'native')('worker metafileSvg reuses frame cache hits and refuses fresh parts after the shared budget is exhausted', async () => {
-    const file = await asyncReadsFixture();
+    const file = await asyncReadsFixture(await deck());
     const direct = openPresentation(file);
     try {
       const expected = direct.metafileSvg(unrenderedEmfPart);
@@ -436,12 +460,16 @@ for (const route of ['worker', 'in-thread'] as const) {
   for (const [member, check] of Object.entries(asyncReadCases)) {
     test(`${route} handleAsync ${member} matches the direct handle`, async () => {
       const file = member === 'layouts' || member === 'mediaBytes' || member === 'metafileSvg'
-        ? await asyncReadsFixture() : await deck();
+        ? await asyncReadsFixture(await deck()) : await deck();
       const direct = openPresentation(file);
       try {
-        const { api, view } = await openAsyncEditor(route, false, file);
-        try { await check(await api.handleAsync(), direct, route); }
-        finally { view.unmount(); }
+        const converterAsset = member === 'metafileSvg' && route === 'worker' && engineKind !== 'native'
+          ? await serveMetafileWasm() : undefined;
+        try {
+          const { api, view } = await openAsyncEditor(route, false, file);
+          try { await check(await api.handleAsync(), direct, route); }
+          finally { view.unmount(); }
+        } finally { converterAsset?.mockRestore(); }
       } finally { direct.dispose(); }
     }, 30_000);
   }
