@@ -83,10 +83,10 @@ deterministic and works without network access.
 
 ## Editor font options
 
-The spreadsheet editor's worker route, which is the default, reads these three props when it opens
-the workbook. Reopen the workbook to apply changes. The in-thread route keeps `defaultFonts`,
-`remoteFonts`, and `loadFontFace`. Use `configureFonts` from
-`@betteroffice/fonts` to set page-wide defaults for the worker route. Explicit props take precedence.
+The editor reads these props when it opens the document. Changes take effect the next time the
+document opens. In development, the editor warns once if these props change while the document is
+open. Use `configureFonts` from `@betteroffice/fonts` to set page-wide defaults. Explicit props
+take precedence.
 
 | Prop | Default | Behavior |
 | --- | --- | --- |
@@ -94,11 +94,14 @@ the workbook. Reopen the workbook to apply changes. The in-thread route keeps `d
 | `fontLoading` | `'on-demand'` | Load bundled faces as the editor needs them. Use `'preload'` to warm the cache for the selected packs before the editor is ready. |
 | `fonts` | `[]` | Register app faces before the first paint. Each entry supplies a `family` and either a `src` URL or `data` bytes. Use `weight` and `style` to target the bold or italic face. App faces take precedence for the matching family and style and are also used for PNG export. |
 
-`'backstop'` accepts `fonts` entries with `data`. The browser may still download fonts from the page's
-own `@font-face` rules for a workbook family. Bundled sources use the `'full'` profile.
-On the worker route, the `defaultFonts`, `remoteFonts` and
-`loadFontFace` aliases are deprecated for removal in 0.7.0. Use `fontSource="backstop"` in place
-of `defaultFonts={false}`, and use `fonts` to provide faces that were loaded through `loadFontFace`.
+`'backstop'` accepts only app faces supplied as `data` and stops the editor's own font downloads.
+The page's own `@font-face` rules can still download fonts. Bundled sources use the `'full'` profile.
+
+Available on the spreadsheet editor's worker route; the in-thread route keeps its existing props.
+
+The spreadsheet editor's worker route aliases `defaultFonts`, `remoteFonts` and `loadFontFace` are
+deprecated for removal in 0.7.0. Use `fontSource="backstop"` in place of `defaultFonts={false}` and
+use `fonts` to provide faces that were loaded through `loadFontFace`.
 Bundled sources still honor `remoteFonts` as a remote supplement.
 
 ## Fonts you don't bundle on the web
