@@ -743,7 +743,11 @@ pub struct ParagraphAttrs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub p_pr_del: Option<Value>,
     #[doc(hidden)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "wordParagraphChangeBar",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub p_pr_change: Option<bool>,
 }
 

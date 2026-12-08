@@ -4651,3 +4651,11 @@ fn word_structural_revisions_emit_pinned_margin_bars() {
         ]
     );
 }
+
+#[test]
+fn paragraph_attrs_accept_a_tracked_property_change_array() {
+    let attrs: docx_layout::types::ParagraphAttrs =
+        serde_json::from_value(serde_json::json!({ "pPrChange": [{ "info": { "id": 1 } }] }))
+            .expect("a pPrChange array parses as on main");
+    assert_eq!(attrs.p_pr_change, None);
+}
