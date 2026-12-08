@@ -161,12 +161,20 @@ fn assert_rgb(doc: &Document, rgb: &[u8], alpha: Option<&[u8]>) {
     }
 }
 
-fn baseline_jpeg() -> Vec<u8> {
+fn encode_jpeg(pixels: &[u8], width: u32, height: u32, color: ExtendedColorType) -> Vec<u8> {
     let mut bytes = Vec::new();
     JpegEncoder::new(&mut bytes)
-        .encode(&[80; 18], 3, 2, ExtendedColorType::Rgb8)
+        .encode(pixels, width, height, color)
         .unwrap();
     bytes
+}
+
+fn baseline_jpeg() -> Vec<u8> {
+    encode_jpeg(&[80; 18], 3, 2, ExtendedColorType::Rgb8)
+}
+
+fn grayscale_jpeg() -> Vec<u8> {
+    encode_jpeg(&[80; 6], 3, 2, ExtendedColorType::L8)
 }
 
 fn jpeg_segment(bytes: &mut Vec<u8>, marker: u8, data: &[u8]) {
@@ -228,10 +236,13 @@ fn with_segments(jpeg: &[u8], segments: &[(u8, &[u8])]) -> Vec<u8> {
 
 #[test]
 fn jpeg_baseline_progressive_and_gray_are_passthrough() {
-    assert_jpeg(&baseline_jpeg(), "/DeviceRGB");
-    assert_jpeg(&jpeg_frame(0xc1, 8, 3, 2, 3), "/DeviceRGB");
+    let mut baseline = baseline_jpeg();
+    assert_jpeg(&baseline, "/DeviceRGB");
+    let sof = find(&baseline, b"\xff\xc0").unwrap();
+    baseline[sof + 1] = 0xc1;
+    assert_jpeg(&baseline, "/DeviceRGB");
     assert_jpeg(&jpeg_frame(0xc2, 8, 3, 2, 3), "/DeviceRGB");
-    assert_jpeg(&jpeg_frame(0xc0, 8, 3, 2, 1), "/DeviceGray");
+    assert_jpeg(&grayscale_jpeg(), "/DeviceGray");
 }
 
 #[test]
@@ -258,7 +269,7 @@ fn jpeg_adobe_cmyk_and_ycck_decode_arrays() {
 
 #[test]
 fn jpeg_rgb_color_transform_follows_component_ids_and_adobe() {
-    let numbered = jpeg_frame(0xc0, 8, 3, 2, 3);
+    let numbered = baseline_jpeg();
     let mut rgb = numbered.clone();
     let sof = find(&rgb, b"\xff\xc0").unwrap();
     let sos = find(&rgb, b"\xff\xda").unwrap();
@@ -283,6 +294,14 @@ fn jpeg_rgb_color_transform_follows_component_ids_and_adobe() {
 }
 
 #[test]
+fn jpeg_adobe_grayscale_is_passthrough() {
+    let adobe = b"Adobe\x00\x64\x00\x00\x00\x00\x00";
+    let jpeg = with_segments(&grayscale_jpeg(), &[(0xee, adobe)]);
+    let output = assert_jpeg(&jpeg, "/DeviceGray");
+    assert!(!image_streams(&output.bytes)[0].dict.contains("/DecodeParms"));
+}
+
+#[test]
 fn jpeg_rejects_short_adobe_markers_and_invalid_transforms() {
     let adobe = b"Adobe\x00\x64\x00\x00\x00\x00\x00";
     let jpeg = jpeg_frame(0xc0, 8, 3, 2, 3);
@@ -290,7 +309,7 @@ fn jpeg_rejects_short_adobe_markers_and_invalid_transforms() {
         let jpeg = with_segments(&jpeg, &[(0xee, &adobe[..length])]);
         assert_flate_or_placeholder(&render(&encoded(jpeg)));
     }
-    for (channels, transform) in [(1, 0), (1, 1), (1, 2), (3, 2), (3, 3), (4, 1), (4, 3)] {
+    for (channels, transform) in [(1, 1), (1, 2), (3, 2), (3, 3), (4, 1), (4, 3)] {
         let mut adobe = *adobe;
         adobe[11] = transform;
         let jpeg = jpeg_frame(0xc0, 8, 3, 2, channels);
@@ -353,9 +372,10 @@ fn jpeg_icc_chunks_are_reassembled_or_ignored() {
 
 #[test]
 fn jpeg_icc_requires_matching_color_space() {
-    for (channels, incompatible, space) in [(1, b"RGB ", "/DeviceGray"), (3, b"CMYK", "/DeviceRGB")]
-    {
-        let jpeg = jpeg_frame(0xc0, 8, 3, 2, channels);
+    for (jpeg, incompatible, space) in [
+        (grayscale_jpeg(), b"RGB ", "/DeviceGray"),
+        (baseline_jpeg(), b"CMYK", "/DeviceRGB"),
+    ] {
         let profile = icc_segment(1, 1, &icc_header(incompatible));
         let output = assert_jpeg(&with_segments(&jpeg, &[(0xe2, &profile)]), space);
         assert!(!image_streams(&output.bytes)[0].dict.contains("/ICCBased"));
@@ -481,6 +501,28 @@ fn jpeg_requires_quantization_and_huffman_tables_before_the_first_scan() {
 }
 
 #[test]
+fn jpeg_rejects_garbage_quantization_table() {
+    let jpeg = with_segments(&baseline_jpeg(), &[(0xdb, &[0])]);
+    assert_placeholder(&encoded(jpeg));
+}
+
+#[test]
+fn jpeg_rejects_undefined_quantization_selector() {
+    let mut jpeg = baseline_jpeg();
+    let sof = find(&jpeg, b"\xff\xc0").unwrap();
+    jpeg[sof + 12] = 3;
+    assert_placeholder(&encoded(jpeg));
+}
+
+#[test]
+fn jpeg_rejects_more_than_ten_sampling_blocks() {
+    let mut jpeg = baseline_jpeg();
+    let sof = find(&jpeg, b"\xff\xc0").unwrap();
+    jpeg[sof + 11] = 0x44;
+    assert_flate_or_placeholder(&render(&encoded(jpeg)));
+}
+
+#[test]
 fn jpeg_rejects_unknown_duplicate_and_empty_scan_components() {
     let jpeg = jpeg_frame(0xc0, 8, 3, 2, 3);
     let sos = find(&jpeg, b"\xff\xda").unwrap();
@@ -504,6 +546,18 @@ fn jpeg_progressive_requires_every_component_to_appear_in_a_scan() {
 }
 
 #[test]
+fn jpeg_sequential_requires_every_component_to_appear_in_a_scan() {
+    for marker in [0xc0, 0xc1] {
+        let jpeg = jpeg_frame(marker, 8, 3, 2, 3);
+        let sos = find(&jpeg, b"\xff\xda").unwrap();
+        let mut incomplete = jpeg[..sos].to_vec();
+        jpeg_scan(&mut incomplete, &[1], [0, 63], 0x3f);
+        incomplete.extend([0xff, 0xd9]);
+        assert_flate_or_placeholder(&render(&encoded(incomplete)));
+    }
+}
+
+#[test]
 fn jpeg_rejects_unsupported_and_reserved_markers() {
     let jpeg = jpeg_frame(0xc0, 8, 3, 2, 3);
     let mut tem = jpeg[..2].to_vec();
@@ -514,6 +568,14 @@ fn jpeg_rejects_unsupported_and_reserved_markers() {
         let invalid = with_segments(&jpeg, &[(marker, &[0, 1])]);
         assert_flate_or_placeholder(&render(&encoded(invalid)));
     }
+}
+
+#[test]
+fn jpeg_rejects_tem_in_entropy_data() {
+    let mut jpeg = baseline_jpeg();
+    let eoi = jpeg.len() - 2;
+    jpeg.splice(eoi..eoi, [0xff, 0x01]);
+    assert_flate_or_placeholder(&render(&encoded(jpeg)));
 }
 
 #[test]
@@ -641,6 +703,20 @@ fn png_16_bit_samples_are_reduced_to_eight_bits() {
         &[32, 128, 255],
         Some(&[66]),
     );
+}
+
+#[test]
+fn png_16_bit_rgba_over_decode_cap_is_a_placeholder() {
+    let doc = encoded(png(5000, 5000, 16, 6, &[], &[0; 9]));
+    assert_placeholder(&doc);
+}
+
+#[test]
+fn png_16_bit_rgba_over_decode_cap_takes_precedence_over_the_budget() {
+    let doc = encoded(png(5000, 5000, 16, 6, &[], &[0; 9]));
+    for limit in [128 * 1024 * 1024, 8192] {
+        assert_placeholder_with_options(&doc, &WriteOptions::default().max_memory(limit));
+    }
 }
 
 #[test]
@@ -815,6 +891,23 @@ fn apng_partial_first_frame_uses_the_transparent_canvas() {
     png_chunk(&mut bytes, b"fdAT", &frame);
     png_chunk(&mut bytes, b"IEND", &[]);
     assert_rgb(&encoded(bytes), &[0, 0, 0, 241, 53, 12], Some(&[0, 160]));
+}
+
+#[test]
+fn apng_decode_cap_includes_the_canvas_and_native_frame() {
+    let mut bytes = png_header(5000, 5000, 16, 6);
+    png_chunk(&mut bytes, b"acTL", &[0, 0, 0, 1, 0, 0, 0, 0]);
+    png_chunk(&mut bytes, b"IDAT", &zlib(&[0; 9]));
+    let mut control = apng_frame(0);
+    control[4..8].copy_from_slice(&4500u32.to_be_bytes());
+    control[8..12].copy_from_slice(&4500u32.to_be_bytes());
+    png_chunk(&mut bytes, b"fcTL", &control);
+    let mut frame = 1u32.to_be_bytes().to_vec();
+    frame.extend(zlib(&[0; 9]));
+    png_chunk(&mut bytes, b"fdAT", &frame);
+    png_chunk(&mut bytes, b"IEND", &[]);
+    let options = WriteOptions::default().max_memory(64 * 1024 * 1024);
+    assert_placeholder_with_options(&encoded(bytes), &options);
 }
 
 fn tiff_directory(
@@ -1015,4 +1108,14 @@ fn image_decode_respects_document_memory_budget() {
     let output = write(&encoded(png), &WriteOptions::default().max_memory(limit)).unwrap();
     assert!(output.warnings.is_empty());
     assert_eq!(image_streams(&output.bytes).len(), 2);
+}
+
+#[test]
+fn jpeg_validation_respects_document_memory_budget() {
+    let jpeg = encode_jpeg(&vec![80; 256 * 256], 256, 256, ExtendedColorType::L8);
+    let limit = 16_384;
+    assert_eq!(
+        write(&encoded(jpeg), &WriteOptions::default().max_memory(limit)),
+        Err(PdfError::MemoryBudgetExceeded { limit })
+    );
 }
