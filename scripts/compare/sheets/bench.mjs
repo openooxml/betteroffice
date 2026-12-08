@@ -213,12 +213,13 @@ async function startWindow(browser, page, arm, scrollAxis = null) {
       transferMode: 'ReportEvents',
     });
   }
-  const duration = scrollAxis ? SCROLL_MS : null;
-  const startEpoch = await evaluate(page, ({ ms, mark, axis, duration, typingLimit }) => {
+  const duration = scrollAxis ? SCROLL_MS : edits * (KEY_CEIL + 3000);
+  const { startEpoch, endEpoch } = await evaluate(page, ({ ms, mark, axis, duration }) => {
     if (axis) window.cmp.rafStart(axis);
-    const start = window.cmp.traceMark(mark);
+    const startEpoch = window.cmp.traceMark(mark);
+    const endEpoch = startEpoch + duration;
     if (ms) {
-      const deadline = start - performance.timeOrigin + (duration ?? typingLimit);
+      const deadline = endEpoch - performance.timeOrigin;
       let request;
       function spin() {
         const now = performance.now();
@@ -230,18 +231,19 @@ async function startWindow(browser, page, arm, scrollAxis = null) {
       request = requestAnimationFrame(spin);
       window.cmpStopInjection = () => cancelAnimationFrame(request);
     }
-    return start;
-  }, { ms, mark: TRACE_START, axis: scrollAxis, duration, typingLimit: edits * (KEY_CEIL + 3000) });
+    return { startEpoch, endEpoch };
+  }, { ms, mark: TRACE_START, axis: scrollAxis, duration });
   return {
     startEpoch,
-    endEpoch: duration === null ? null : startEpoch + duration,
+    endEpoch,
     async stop() {
-      return evaluate(page, (mark) => {
+      const stoppedAt = await evaluate(page, (mark) => {
         const end = window.cmp.traceMark(mark);
         window.cmpStopInjection?.();
         delete window.cmpStopInjection;
         return end;
       }, TRACE_END, 30_000);
+      return Math.min(stoppedAt, endEpoch);
     },
     async collect(endEpoch) {
       if (!cdp) return null;
@@ -295,7 +297,7 @@ function traceStats(recording, frames = []) {
   const ticks = [start.ts, ...presentations, end];
   return {
     busyMs: sum(tasks, start.ts, end),
-    busyPerFrameP95: pct(ticks.slice(1).map((t, i) => sum(tasks, ticks[i], t)), 95),
+    busyPerFrameP95: presentations.length ? pct(ticks.slice(1).map((t, i) => sum(tasks, ticks[i], t)), 95) : null,
     handlePostMessageMs: sum(mergedSpans('HandlePostMessage'), start.ts, end),
     runMicrotasksMs: sum(mergedSpans('RunMicrotasks'), start.ts, end),
   };

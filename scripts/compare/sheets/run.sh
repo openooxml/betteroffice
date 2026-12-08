@@ -41,12 +41,20 @@ for arm in "${arms[@]}"; do
   fi
 done
 
+( cd "$HERE" && bun -e '
+  const { CMP_INJECT_MS, CMP_INJECT_ARMS, CMP_ARMS } = process.env;
+  const ms = Number(CMP_INJECT_MS ?? 0);
+  const selected = (CMP_INJECT_ARMS ?? "").split(",").filter(Boolean);
+  if (!Number.isFinite(ms) || ms < 0) throw new Error("CMP_INJECT_MS must be a nonnegative number");
+  const arms = CMP_ARMS.split(",");
+  if (ms > 0 && !selected.length) throw new Error("CMP_INJECT_ARMS is required for positive CMP_INJECT_MS");
+  if (selected.some((arm) => !arms.includes(arm))) throw new Error("CMP_INJECT_ARMS must select arms from CMP_ARMS");
+' )
+
 ( while sleep 30; do echo .; done ) & HB=$!
 worktree=
 remove_worktree() {
-  if ! git -C "$ROOT" worktree remove --force "$worktree"; then
-    rm -rf -- "$worktree" && git -C "$ROOT" worktree prune --expire now || return 1
-  fi
+  git -C "$ROOT" worktree remove --force "$worktree" || rmdir -- "$worktree" || return 1
   worktree=
 }
 cleanup() {

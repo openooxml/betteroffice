@@ -62,9 +62,18 @@ test('xlsx worker editor frames match OffscreenCanvas on the page and in a dedic
     const context = await browser.newContext({ baseURL, deviceScaleFactor: dpr, viewport: { width: 1050, height: 650 } });
     try {
       const page = await context.newPage();
+      page.on('console', (message) => {
+        if (message.text().startsWith('[xlsx-worker-paint] ')) console.log(message.text());
+      });
       for (const fixture of fixtures) {
-        await page.goto(`/xlsx-worker-paint.html?fixture=${fixture}`);
-        await page.waitForFunction(() => '__xlsxWorkerPaint' in window);
+        const loadStage = `${fixture} dpr=${dpr} harness load`;
+        console.log(loadStage);
+        try {
+          await page.goto(`/xlsx-worker-paint.html?fixture=${fixture}`, { waitUntil: 'commit', timeout: 20_000 });
+          await page.waitForFunction(() => '__xlsxWorkerPaint' in window, undefined, { polling: 100, timeout: 20_000 });
+        } catch (error) {
+          throw new Error(`${loadStage}: ${String(error)}`);
+        }
         const views = [{ zoom: 1, scrolled: false }, { zoom: fractionalZoom, scrolled: false }];
         if (fixture === 'sample') views.push({ zoom: fractionalZoom, scrolled: true });
         for (const view of views) {

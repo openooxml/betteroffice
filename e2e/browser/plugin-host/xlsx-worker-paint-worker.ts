@@ -1,19 +1,36 @@
 import { replayXlsxFrame, type XlsxFrameReplay, type XlsxRgba } from './xlsx-frame-capture';
 
-export type XlsxWorkerPaintReply = { pixels: XlsxRgba } | { error: string };
+export type XlsxWorkerPaintReply = { pixels: XlsxRgba } | { error: string } | { stage: 'worker font loading' };
 const scope = self as unknown as {
   fonts: FontFaceSet;
   addEventListener(type: 'message', listener: (event: MessageEvent<XlsxFrameReplay>) => void): void;
   postMessage(message: XlsxWorkerPaintReply, options?: { transfer: Transferable[] }): void;
 };
+const fontTimeout = 10_000;
+
+async function withFontDeadline<T>(promise: Promise<T>, stage: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([promise, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timed out after ${fontTimeout} ms`)), fontTimeout);
+    })]);
+  } catch (error) {
+    throw new Error(`${stage}: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 scope.addEventListener('message', async ({ data }) => {
   try {
+    scope.postMessage({ stage: 'worker font loading' });
     scope.fonts.clear();
-    const faces = await Promise.all(data.fonts.map(([family, source, descriptors]) =>
-      new FontFace(family, source, descriptors).load()));
+    const faces = await Promise.all(data.fonts.map(([family, source, descriptors]) => {
+      const kind = typeof source === 'string' ? 'CSS source' : 'binary source';
+      return withFontDeadline(new FontFace(family, source, descriptors).load(), `worker font loading ${family} (${kind})`);
+    }));
     for (const face of faces) scope.fonts.add(face);
-    await scope.fonts.ready;
+    await withFontDeadline(scope.fonts.ready, 'worker font set readiness');
     const { width, height, data: rgba } = replayXlsxFrame(data);
     scope.postMessage({ pixels: { width, height, data: rgba } },
       { transfer: [rgba.buffer as ArrayBuffer] });

@@ -20,6 +20,20 @@ const rtlText = 'ש 123';
 const hebrewFamily = 'bo-xlsx-editor-Noto Sans Hebrew';
 const calibriGlyph = 'A';
 const pictureColor = '#238d61';
+const stageTimeout = 30_000;
+
+async function withDeadline<T>(promise: Promise<T>, stage: string): Promise<T> {
+  let timer: number | undefined;
+  try {
+    return await Promise.race([promise, new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(new Error(`timed out after ${stageTimeout} ms`)), stageTimeout);
+    })]);
+  } catch (error) {
+    throw new Error(`${stage}: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
 async function solidPng() {
   const canvas = new OffscreenCanvas(8, 8);
@@ -70,26 +84,30 @@ async function loadWorkbook(fixture: XlsxPaintFixture) {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-function paintInWorker(worker: Worker, replay: XlsxFrameReplay): Promise<XlsxRgba> {
+function paintInWorker(worker: Worker, replay: XlsxFrameReplay, stage: string): Promise<XlsxRgba> {
   return new Promise((resolve, reject) => {
+    const fail = (message: string) => {
+      clear();
+      reject(new Error(`${stage}: ${message}`));
+    };
     const onMessage = ({ data }: MessageEvent<XlsxWorkerPaintReply>) => {
-      clear();
-      if ('error' in data) reject(new Error(data.error));
-      else resolve(data.pixels);
+      if ('stage' in data) console.log(`${stage}: ${data.stage}`);
+      else if ('error' in data) fail(data.error);
+      else { clear(); resolve(data.pixels); }
     };
-    const onError = (event: Event) => {
-      clear();
-      reject(new Error(event instanceof ErrorEvent ? event.message : 'Paint worker message could not be decoded'));
-    };
+    const onError = (event: ErrorEvent) => fail(event.message || 'module worker failed to load');
+    const onMessageError = () => fail('worker reply could not be decoded');
     const clear = () => {
+      window.clearTimeout(timer);
       worker.removeEventListener('message', onMessage);
       worker.removeEventListener('error', onError);
-      worker.removeEventListener('messageerror', onError);
+      worker.removeEventListener('messageerror', onMessageError);
     };
+    const timer = window.setTimeout(() => fail(`timed out after ${stageTimeout} ms`), stageTimeout);
     worker.addEventListener('message', onMessage);
     worker.addEventListener('error', onError);
-    worker.addEventListener('messageerror', onError);
-    try { worker.postMessage(replay); } catch (error) { clear(); reject(error); }
+    worker.addEventListener('messageerror', onMessageError);
+    try { worker.postMessage(replay); } catch (error) { fail(String(error)); }
   });
 }
 
@@ -113,34 +131,69 @@ async function mount(fixture: XlsxPaintFixture) {
   const canvas = scroll.querySelector('canvas')!;
   let worker: Worker | undefined;
 
-  async function waitForPaint(zoom: number, x: number, y: number) {
-    const deadline = performance.now() + 120_000;
-    while (performance.now() < deadline) {
-      const error = document.querySelector('[data-testid="xlsx-error"]');
-      if (error) throw new Error(error.textContent ?? 'XLSX editor failed');
+  function waitForPaint(stage: string, zoom: number, x: number, y: number) {
+    const state = () => {
       const paint = capture.latest(canvas);
-      const request = paint?.frame.request;
-      if (paint && request && !paint.frame.provisional && !paint.list.conditionalPending && paint.picturesReady &&
-        canvas.dataset.defaultFonts === 'settled' && document.fonts.status === 'loaded' &&
-        request.dpr === devicePixelRatio && request.zoom === zoom && request.sheet === 0 &&
-        request.viewport.x === x && request.viewport.y === y &&
-        request.width === scroll.clientWidth && request.height === scroll.clientHeight &&
-        canvas.width === Math.round(request.width * request.dpr) && canvas.height === Math.round(request.height * request.dpr)) return;
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    }
-    throw new Error(`${fixture} timed out waiting for a settled worker frame at zoom ${zoom}, viewport ${x},${y}`);
+      const { clientWidth: width, clientHeight: height } = scroll;
+      const dpr = devicePixelRatio;
+      return {
+        editorError: document.querySelector('[data-testid="xlsx-error"]')?.textContent ?? null,
+        captured: Boolean(paint),
+        provisional: paint?.frame.provisional ?? null,
+        conditionalPending: paint?.list.conditionalPending ?? null,
+        picturesReady: paint?.picturesReady ?? null,
+        'canvas.dataset.defaultFonts': canvas.dataset.defaultFonts ?? null,
+        'document.fonts.status': document.fonts.status,
+        request: paint?.frame.request ?? null,
+        expectedRequest: { dpr, zoom, sheet: 0, viewport: { x, y }, width, height },
+        canvas: { width: canvas.width, height: canvas.height },
+        expectedCanvas: { width: Math.round(width * dpr), height: Math.round(height * dpr) },
+      };
+    };
+    return new Promise<void>((resolve, reject) => {
+      let frame = 0;
+      const timer = window.setTimeout(() => {
+        cancelAnimationFrame(frame);
+        reject(new Error(`${stage} timed out after ${stageTimeout} ms: ${JSON.stringify(state())}`));
+      }, stageTimeout);
+      function check() {
+        const current = state();
+        const { request, expectedRequest, expectedCanvas, editorError } = current;
+        if (editorError !== null) {
+          window.clearTimeout(timer);
+          reject(new Error(`${stage}: ${editorError || 'XLSX editor failed'}`));
+        } else if (current.captured && request && !current.provisional && !current.conditionalPending && current.picturesReady &&
+          current['canvas.dataset.defaultFonts'] === 'settled' && current['document.fonts.status'] === 'loaded' &&
+          request.dpr === expectedRequest.dpr && request.zoom === expectedRequest.zoom && request.sheet === expectedRequest.sheet &&
+          request.viewport.x === expectedRequest.viewport.x && request.viewport.y === expectedRequest.viewport.y &&
+          request.width === expectedRequest.width && request.height === expectedRequest.height &&
+          current.canvas.width === expectedCanvas.width && current.canvas.height === expectedCanvas.height) {
+          window.clearTimeout(timer);
+          resolve();
+        } else {
+          frame = requestAnimationFrame(check);
+        }
+      }
+      check();
+    });
   }
 
   return {
     async compare(zoom: number, scrolled: boolean) {
+      const label = `${fixtureLabel} zoom=${zoom} ${scrolled ? 'scrolled' : 'origin'}`;
       if (editor.commands.getState('zoom').value !== zoom) {
-        const result = await editor.commands.execute('zoom', { scale: zoom });
-        if (!result.ok) throw new Error(`${fixture} zoom failed: ${result.failure.message}`);
+        const stage = `${label} zoom command`;
+        console.log(stage);
+        const result = await withDeadline(editor.commands.execute('zoom', { scale: zoom }), stage);
+        if (!result.ok) throw new Error(`${stage}: ${result.failure.message}`);
       }
       const top = scrolled ? 17 : 0;
       scroll.scrollTo(0, top);
-      if (scroll.scrollLeft !== 0 || scroll.scrollTop !== top) throw new Error(`${fixture} could not scroll to 0,${top}`);
-      await waitForPaint(zoom, 0, top / zoom);
+      if (scroll.scrollLeft !== 0 || scroll.scrollTop !== top) throw new Error(`${label} could not scroll to 0,${top}`);
+      const paintStage = `${label} waitForPaint`;
+      console.log(paintStage);
+      await waitForPaint(paintStage, zoom, 0, top / zoom);
+      console.log(`${label} page replay`);
       const { frame, replay, page, fontFor } = capture.snapshot(canvas);
       const { displayList, request } = frame;
       const picture = displayList.commands.find((command) => command.op === 'image');
@@ -153,11 +206,19 @@ async function mount(fixture: XlsxPaintFixture) {
         fontFor(command).includes(`"${family}"`) ? family : null;
       const clip = { list: displayList, scale: replay.scale };
       const main = replayXlsxFrame(replay);
-      worker ??= new Worker(new URL('./xlsx-worker-paint-worker.ts', import.meta.url), { type: 'module' });
-      const offThread = await paintInWorker(worker, replay);
+      const workerStage = `${label} worker replay`;
+      console.log(workerStage);
+      try {
+        worker ??= new Worker(new URL('./xlsx-worker-paint-worker.ts', import.meta.url), { type: 'module' });
+      } catch (error) {
+        throw new Error(`${workerStage}: module worker could not start: ${String(error)}`);
+      }
+      const offThread = await paintInWorker(worker, replay, workerStage);
+      const glyphStage = `${workerStage} without ${fontFamily}`;
+      if (fontFamily) console.log(glyphStage);
       const glyphDiff = fontFamily ? compareXlsxPixels(page, await paintInWorker(worker, {
         ...replay, fonts: replay.fonts.filter(([name]) => name !== fontFamily),
-      }), clip).unexpectedPixels : 0;
+      }, glyphStage), clip).unexpectedPixels : 0;
       return {
         dpr: request.dpr, zoom: request.zoom, viewport: request.viewport,
         frozenChart: Boolean(displayList.grid?.frozenRows && displayList.grid.frozenCols &&
@@ -175,4 +236,8 @@ async function mount(fixture: XlsxPaintFixture) {
 }
 
 const fixture = new URLSearchParams(location.search).get('fixture') as XlsxPaintFixture;
-window.__xlsxWorkerPaint = mount(fixture);
+const fixtureLabel = `[xlsx-worker-paint] ${fixture} dpr=${devicePixelRatio}`;
+const mountStage = `${fixtureLabel} mount/load`;
+console.log(mountStage);
+window.__xlsxWorkerPaint = withDeadline(mount(fixture), mountStage);
+void window.__xlsxWorkerPaint.catch(() => {});

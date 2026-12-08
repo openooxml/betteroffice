@@ -8,9 +8,10 @@ let paintedAt: number | undefined;
 const plugin = defineXlsxPlugin({
   id: 'cmp', createState: () => null,
   initialize(value) { context = value; },
-  onEvent(_context, event) {
-    if (event.type !== 'layout-change') return;
-    layout = event.layout;
+  onEvent(context, event) {
+    if (event.type === 'load') layout = context.snapshot.layout;
+    else if (event.type === 'layout-change') layout = event.layout;
+    else return;
     paintedAt = performance.timeOrigin + performance.now();
   },
 });
