@@ -17,7 +17,7 @@
  * `layout/wasm/index.ts`).
  *
  */
-import type { GlyphOutlineProvider } from './glyphCache';
+import type { GlyphOutlineProvider } from '../../../../../shared/glyphCache';
 /**
  * Resolve the wasm-backed {@link GlyphOutlineProvider} (`outlineGlyphJson`).
  * The returned function is synchronous and initializes the wasm instance on
