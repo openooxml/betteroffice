@@ -9,7 +9,7 @@ export const presentationContexts = new WeakMap<PresentationHandle, {
   jsonWasmCall<T>(operation: () => string, drainUpdates?: boolean): T;
   peer: boolean;
   pngPictures?: {
-    convertMetafile(assetId: string, source: Uint8Array): Promise<Uint8Array | undefined>;
+    convertMetafile(assetId: string, source: Uint8Array, deadline: number): Promise<Uint8Array | undefined>;
     decodeSvg?: PptxPngEngine['decodeSvg'];
     signal?: AbortSignal;
   };

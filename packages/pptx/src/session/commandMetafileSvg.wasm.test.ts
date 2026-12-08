@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
+import { pngPicturesFixture } from '../../test/__fixtures__/pngPicturesFixture';
 import { initWasm } from '../wasm/loader';
 import { engineKind } from '../wasm/engine';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
@@ -87,6 +88,29 @@ const options = { session: 'metafiles', incarnation: 'metafiles-worker', default
 const wasmTest = test.skipIf(engineKind === 'native');
 const isSvg = (bytes: ArrayBuffer | Uint8Array | undefined) =>
   bytes !== undefined && /^\s*<svg[\s>]/.test(new TextDecoder().decode(new Uint8Array(bytes).subarray(0, 256)));
+
+function emf(id = 0): Uint8Array {
+  const bytes = new Uint8Array(44);
+  const header = new DataView(bytes.buffer);
+  header.setUint32(0, 1, true);
+  header.setUint32(8, id, true);
+  header.setUint32(40, 0x464d4520, true);
+  return bytes;
+}
+
+function pngCanvas() {
+  const canvas = globalThis.OffscreenCanvas;
+  const png = Uint8Array.of(137, 80, 78, 71);
+  let pictures = 0;
+  globalThis.OffscreenCanvas = class {
+    getContext() {
+      return new Proxy({}, { get: (_, key) => key === 'drawImage' ? () => { pictures++; } : () => {} });
+    }
+    convertToBlob() { return Promise.resolve(new Blob([png])); }
+  } as unknown as typeof OffscreenCanvas;
+  restorers.push(() => { globalThis.OffscreenCanvas = canvas; });
+  return { png, get pictures() { return pictures; } };
+}
 
 beforeAll(async () => {
   await initWasm(await readFile(new URL('../wasm/generated/pptx_wasm_lean_bg.wasm', import.meta.url)));
@@ -179,6 +203,59 @@ wasmTest('metafiles only on slide two load at idle after the first reply', async
   clients.push(client);
   expect(client.state.frame?.media).toEqual([]);
   await requested.promise;
+});
+
+wasmTest('worker PNG reports progress and blanks a metafile when its converter load stalls', async () => {
+  const pending = deferred<MetafileSvgModule>();
+  const requested = deferred<void>();
+  loader(() => { requested.resolve(); return pending.promise; });
+  const wire = connection();
+  const browser = pngCanvas();
+  const bytes = await pngPicturesFixture([{ name: 'stalled.emf', bytes: emf(), slide: 2 }]);
+  const client = await createPresentationCommandClient(bytes, options, wire.transport);
+  clients.push(client);
+  const realTimer = setTimeout;
+  const timer = spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) =>
+    realTimer(fn, ms && ms > 19_000 && ms <= 20_000 ? 2200 : ms)) as typeof setTimeout);
+  try {
+    const start = wire.messages.length;
+    const exported = client.renderPng!({ slide: 1 });
+    await requested.promise;
+    await expect(exported).resolves.toEqual(browser.png);
+    expect(wire.messages.slice(start).some((message) => isHostMessage(message) && message.kind === 'progress')).toBe(true);
+    expect(browser.pictures).toBe(0);
+    expect((await client.thumbnail(client.state.slides[0]!.id)).status).toBe('frame');
+  } finally { timer.mockRestore(); pending.resolve(svgModule()); }
+}, 10_000);
+
+wasmTest('command PNG conversions leave the frame converter allowance available', async () => {
+  const converted: number[] = [];
+  const freed: number[] = [];
+  loader(async () => ({
+    MetafileConverter: class {
+      private usedBy: number | undefined;
+      toSvg(bytes: Uint8Array) {
+        if (this.usedBy !== undefined) return undefined;
+        this.usedBy = new DataView(bytes.buffer, bytes.byteOffset).getUint32(8, true);
+        converted.push(this.usedBy);
+        return svg;
+      }
+      free() { if (this.usedBy !== undefined) freed.push(this.usedBy); }
+    },
+  }));
+  const browser = pngCanvas();
+  const bytes = await pngPicturesFixture([
+    { name: 'export.emf', bytes: emf(2), slide: 2 },
+    { name: 'frame.emf', bytes: emf(3), slide: 3 },
+  ]);
+  const client = await createPresentationCommandClient(bytes, options, connection().transport);
+  clients.push(client);
+  await expect(client.renderPng!({ slide: 1 })).resolves.toEqual(browser.png);
+  const thumbnail = await client.thumbnail(client.state.slides[2]!.id);
+  expect(thumbnail.status).toBe('frame');
+  if (thumbnail.status === 'frame') expect(isSvg(thumbnail.frame.media[0]?.bytes)).toBe(true);
+  expect(converted).toEqual([2, 3]);
+  expect(freed).toEqual([2]);
 });
 
 for (const shared of [false, true]) wasmTest(`fallback loading sends a worker repaint with fresh SVG media (${shared ? 'shared' : 'direct'})`, async () => {

@@ -85,10 +85,11 @@ export function createPresentationSessionHost(
   const sentMedia = new Set<string>();
   const svgDecoder = createCommandSvgDecoder((request) =>
     transport.post({ protocol: 1, kind: 'event', name: 'svg-decode', payload: request }, [request.bytes]));
-  const metafiles = engineKind === 'native' ? {
+  const wasmMetafiles = engineKind === 'native' ? undefined : createMetafileSvg();
+  const metafiles = wasmMetafiles ?? {
     start: async () => {}, ready: () => true,
     convert: (assetId: string, _bytes: Uint8Array) => presentation().metafileSvg(assetId),
-  } : createMetafileSvg();
+  };
 
   async function loadMetafiles(): Promise<void> {
     try {
@@ -165,7 +166,8 @@ export function createPresentationSessionHost(
           signal: svgDecoder.signal,
           async convertMetafile(assetId, source) {
             if (!metafiles.ready()) await loadMetafiles();
-            return disposed ? undefined : metafiles.convert(assetId, source);
+            if (disposed) return undefined;
+            return wasmMetafiles ? wasmMetafiles.convertForExport(source) : opened.metafileSvg(assetId);
           },
         };
         const projection = metadata(opened);
@@ -250,7 +252,7 @@ export function createPresentationSessionHost(
     },
     renderPng(_, target, options = {}) {
       if (editor) throw new PptxPeerHydrationError('stage', 'Editor exports go through the command session');
-      return pngExportReply(presentation().renderPng(target, options));
+      return pngExportReply(presentation().renderPng(target, options), () => host.progress(), svgDecoder.signal);
     },
     dispose() {
       presentation();
@@ -366,11 +368,25 @@ export function createPresentationSessionHost(
     if (reply?.kind === 'raster') reply.bitmap.close();
     transport.post(message, transfer);
   };
+  let stopReceiving = () => {};
   const replyTransport: SessionTransport = { ...transport,
-    listen: (listener) => transport.listen((message) => {
-      if (!svgDecoder.receive(message) && !fontInstallation.receive(message) && !fontFaces.receive(message)) listener(message);
-    }),
+    listen(listener) {
+      let active: typeof listener | undefined = listener;
+      stopReceiving = transport.listen((message) => {
+        if (svgDecoder.receive(message) || !active) return;
+        if (!fontInstallation.receive(message) && !fontFaces.receive(message)) active(message);
+      });
+      return () => { active = undefined; };
+    },
+    close() {
+      stopReceiving();
+      transport.close();
+    },
     post(message, transfer) {
+      if (isHostMessage(message) && message.kind === 'progress') {
+        transport.post(message, transfer);
+        return;
+      }
       const output = isHostMessage(message) && (message.kind === 'reply' || message.kind === 'event' && message.name === 'ack')
         ? commands.drainPipe() : undefined;
       const value = output ? { ...(message as object), collabPipe: output.batches } : message;

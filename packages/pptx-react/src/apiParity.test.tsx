@@ -7,7 +7,7 @@ import { openPresentation, ProposalPictureMediaTooLargeError, StaleProposalError
 import { PRESENTATION_COMMAND_MUTATIONS } from '@betteroffice/pptx/worker';
 import { commandMetafileSvgModule, type MetafileSvgModule } from '../../pptx/src/session/metafileSvg';
 import { metafileWasmAssetUrl } from '../../pptx/src/wasm/asset';
-import { pngPicturesFixture } from '../../pptx/src/session/pngPicturesFixture';
+import { pngPicturesFixture } from '../../pptx/test/__fixtures__/pngPicturesFixture';
 import * as engine from '../../pptx/src/wasm/engine';
 import { asyncReadsFixture, emfPart, pngPart, truncatedEmfPart, unrenderedEmfPart } from './__fixtures__/asyncReads';
 import { deck, open, replyControl, story } from './worker/peerlessTestHarness';

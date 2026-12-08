@@ -1,9 +1,11 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
-import { decodeBrowserPresentationImage, imageDecodeScale } from '../render/browserImage';
+import { imageDecodeScale } from '../render/browserImage';
 import { createCommandSvgDecoder, withCommandSvgDecoding } from './commandSvgDecoding';
+import { createPresentationSessionHost } from './host';
 
-const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="8192" height="4096"/>');
+const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>');
+const size = { width: 600, height: 600, tileScaleX: 0, tileScaleY: 0 };
 const scope = globalThis as Record<string, unknown>;
 let restoreImages: (() => void) | undefined;
 afterEach(() => { restoreImages?.(); restoreImages = undefined; });
@@ -13,23 +15,24 @@ class Bitmap {
   constructor(readonly width: number, readonly height: number) {}
 }
 
-function fakeImages() {
+function fakeImages(naturalSize = 16) {
   const saved = { Image: scope.Image, ImageBitmap: scope.ImageBitmap, OffscreenCanvas: scope.OffscreenCanvas,
     createImageBitmap: scope.createImageBitmap };
   restoreImages = () => { Object.assign(scope, saved); };
   const opens = mock(() => {});
+  const drawImage = mock((_source: unknown, _x: number, _y: number, _w: number, _h: number) => {});
   const bitmaps: Bitmap[] = [];
   Object.assign(scope, {
     Image: class {
-      naturalWidth = 8192;
-      naturalHeight = 4096;
+      naturalWidth = naturalSize;
+      naturalHeight = naturalSize;
       onload?: () => void;
       set src(_url: string) { opens(); queueMicrotask(() => this.onload?.()); }
     },
     ImageBitmap: Bitmap,
     OffscreenCanvas: class {
       constructor(readonly width: number, readonly height: number) {}
-      getContext() { return { drawImage() {} }; }
+      getContext() { return { drawImage }; }
     },
     createImageBitmap: mock(async (source: { width: number; height: number }) => {
       const bitmap = new Bitmap(source.width, source.height);
@@ -37,7 +40,7 @@ function fakeImages() {
       return bitmap;
     }),
   });
-  return { opens, bitmaps };
+  return { opens, bitmaps, drawImage };
 }
 
 function bridge() {
@@ -49,8 +52,8 @@ function bridge() {
   return { posted, decoder, send };
 }
 
-test('SVG page decoding uses the in-thread dimensions and scale and rejects the byte cap before Image', async () => {
-  const { opens, bitmaps } = fakeImages();
+test('SVG page decoding rasterizes at device placement size and exposes liveness to the RPC listener', async () => {
+  const { opens, bitmaps, drawImage } = fakeImages();
   const { decoder, posted } = bridge();
   const replies: { message: unknown; transfer?: Transferable[] }[] = [];
   let deliver!: (message: unknown) => void;
@@ -58,64 +61,100 @@ test('SVG page decoding uses the in-thread dimensions and scale and rejects the 
     post(message, transfer) { replies.push({ message, transfer }); decoder.receive(message); },
     listen(listener) { deliver = listener; return () => {}; }, onError: () => () => {}, close() {},
   };
-  const stop = withCommandSvgDecoding(transport).listen(() => { throw new Error('Private event leaked'); });
+  const receipt = mock((_message: unknown) => {});
+  const stop = withCommandSvgDecoding(transport).listen(receipt);
   try {
-    const direct = await decodeBrowserPresentationImage(svg, 'invalid SVG') as ImageBitmap;
-    const result = decoder.decode('picture', svg, 16_777_216);
+    const deadline = Date.now() + 20_000;
+    const result = decoder.decode('picture', svg, 33_554_432, size, deadline);
     const event = (request: typeof posted[number]) => ({ protocol: 1, kind: 'event', name: 'svg-decode', payload: request });
     deliver(event(posted[0]!));
     const decoded = await result;
-    expect(decoded).toBe(bitmaps[1] as unknown as ImageBitmap);
-    expect([decoded?.width, decoded?.height]).toEqual([direct.width, direct.height]);
-    expect([decoded?.width, decoded?.height]).toEqual([4096, 2048]);
-    expect(imageDecodeScale(decoded!)).toEqual(imageDecodeScale(direct));
-    expect(imageDecodeScale(decoded!)).toEqual({ x: 2, y: 2 });
+    expect(receipt).toHaveBeenCalledWith(event(posted[0]!));
+    expect(decoded).toBe(bitmaps[0] as unknown as ImageBitmap);
+    expect([decoded?.width, decoded?.height]).toEqual([600, 600]);
+    expect(imageDecodeScale(decoded!)).toEqual({ x: 16 / 600, y: 16 / 600 });
+    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 600, 600);
     expect(replies[0]?.transfer).toEqual([decoded!]);
-    direct.close();
     decoded!.close();
 
-    const overBudget = decoder.decode('over-budget', svg, 1);
+    const clamped = decoder.decode('clamped', svg, 33_554_432, { ...size, width: 8192, height: 4096 }, deadline);
     deliver(event(posted[1]!));
+    const large = await clamped;
+    expect([large?.width, large?.height]).toEqual([4096, 2048]);
+    large?.close();
+    const overBudget = decoder.decode('over-budget', svg, 1, size, deadline);
+    deliver(event(posted[2]!));
     expect(await overBudget).toBeNull();
     const oversized = new Uint8Array(4_194_305);
     oversized.set(svg);
-    const refused = decoder.decode('oversized', oversized, 16_777_216);
+    const refused = decoder.decode('oversized', oversized, 33_554_432, size, deadline);
     expect(await refused).toBeNull();
-    expect(posted).toHaveLength(2);
-    deliver(event({ ...posted[1]!, bytes: oversized.buffer }));
+    expect(posted).toHaveLength(3);
+    deliver(event({ ...posted[2]!, bytes: oversized.buffer }));
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(replies[2]?.transfer).toEqual([]);
+    expect(replies[3]?.transfer).toEqual([]);
     expect(opens).toHaveBeenCalledTimes(3);
     for (const bitmap of bitmaps) expect(bitmap.close).toHaveBeenCalledTimes(1);
   } finally { stop(); decoder.dispose(); }
 });
 
-test('late SVG replies after timeout, disposal or document replacement close once and drop', async () => {
+test('SVGs with zero natural dimensions still draw at the device placement size', async () => {
+  const { drawImage } = fakeImages(0);
+  const { decoder, posted } = bridge();
+  let deliver!: (message: unknown) => void;
+  const stop = withCommandSvgDecoding({
+    post(message) { decoder.receive(message); },
+    listen(listener) { deliver = listener; return () => {}; }, onError: () => () => {}, close() {},
+  }).listen(() => {});
+  try {
+    const result = decoder.decode('unsized', svg, 33_554_432, size, Date.now() + 20_000);
+    deliver({ protocol: 1, kind: 'event', name: 'svg-decode', payload: posted[0]! });
+    const bitmap = await result;
+    expect([bitmap?.width, bitmap?.height]).toEqual([600, 600]);
+    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 600, 600);
+    bitmap?.close();
+  } finally { stop(); decoder.dispose(); }
+});
+
+test('late SVG replies after timeout or disposal close once and drop', async () => {
   fakeImages();
   const old = bridge();
-  const replacement = bridge();
   const realTimer = globalThis.setTimeout;
   const timers = spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => realTimer(fn, 0)) as typeof setTimeout);
   try {
-    const timedOut = old.decoder.decode('picture', svg, 16_777_216);
+    const deadline = Date.now() + 20_000;
+    const timedOut = old.decoder.decode('picture', svg, 33_554_432, size, deadline);
     expect(await timedOut).toBeNull();
     const late = new Bitmap(1, 1);
     old.send(old.posted[0]!, late);
     expect(late.close).toHaveBeenCalledTimes(1);
 
-    const disposed = old.decoder.decode('picture', svg, 16_777_216);
+    const disposed = old.decoder.decode('picture', svg, 33_554_432, size, deadline);
     old.decoder.dispose();
     expect(await disposed).toBeNull();
     const stale = new Bitmap(1, 1);
-    const current = new Bitmap(1, 1);
-    const next = replacement.decoder.decode('picture', svg, 16_777_216);
     old.send(old.posted[1]!, stale);
-    replacement.send(replacement.posted[0]!, current);
-    expect(await next).toBe(current as unknown as ImageBitmap);
-    (await next)?.close();
     expect(stale.close).toHaveBeenCalledTimes(1);
-    expect(current.close).toHaveBeenCalledTimes(1);
-  } finally { timers.mockRestore(); old.decoder.dispose(); replacement.decoder.dispose(); }
+  } finally { timers.mockRestore(); old.decoder.dispose(); }
+});
+
+test('a failed session host closes every transferred SVG bitmap still in flight', () => {
+  fakeImages();
+  const incoming = new Set<(message: unknown) => void>();
+  const hostPost = mock((_message: unknown) => {});
+  createPresentationSessionHost({
+    post: hostPost,
+    listen(listener) { incoming.add(listener); return () => { incoming.delete(listener); }; },
+    onError: () => () => {}, close() { incoming.clear(); },
+  });
+  const send = (message: unknown) => { for (const listener of [...incoming]) listener(message); };
+  send({ kind: 'malformed' });
+  expect(hostPost).toHaveBeenCalledWith(expect.objectContaining({ kind: 'failure', code: 'message' }));
+  for (const id of [1, 2]) {
+    const bitmap = new Bitmap(600, 600);
+    send({ protocol: 1, kind: 'svg-decoded', id, assetId: 'picture', bitmap, scale: { x: 1, y: 1 } });
+    expect(bitmap.close).toHaveBeenCalledTimes(1);
+  }
 });
 
 test('the page closes an SVG bitmap that finishes after retirement or fails to transfer', async () => {
@@ -136,11 +175,11 @@ test('the page closes an SVG bitmap that finishes after retirement or fails to t
     };
     const stop = withCommandSvgDecoding(transport).listen(() => {});
     try {
-      const request = decoder.decode('picture', svg, 16_777_216);
+      const request = decoder.decode('picture', svg, 33_554_432, size, Date.now() + 20_000);
       deliver({ protocol: 1, kind: 'event', name: 'svg-decode', payload: posted[0]! });
       await decoding;
       if (retire) stop();
-      const bitmap = new Bitmap(4096, 2048);
+      const bitmap = new Bitmap(600, 600);
       finish(bitmap);
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(bitmap.close).toHaveBeenCalledTimes(1);

@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
-import { pngPicturesFixture } from '../../packages/pptx/src/session/pngPicturesFixture';
+import { pngPicturesFixture } from '../../packages/pptx/test/__fixtures__/pngPicturesFixture';
 import type { SlideDisplayList } from '../../packages/pptx/src/types';
 
 const root = resolve(import.meta.dirname, '../..');

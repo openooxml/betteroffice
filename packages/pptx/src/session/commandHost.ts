@@ -7,6 +7,7 @@ import { createPresentationCollaboration } from './collaboration';
 import { createMetafileSvg, isMetafileSource } from './metafileSvg';
 import type { createCommandSvgDecoder } from './commandSvgDecoding';
 import { presentationContexts } from '../wasm/presentationContext';
+import { beforePictureDeadline } from '../render/png';
 import { pngExportReply } from './pngExportReply';
 import { PptxDocument, engineKind } from '../wasm/engine';
 import { deferReply, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
@@ -232,10 +233,12 @@ export function registerPresentationCommandHandlers(
   const revisions = new Map<string, number>();
   const sentMedia = new Set<string>();
   const pendingMetafiles = new Set<string>();
-  const metafileConverter: ReturnType<typeof createMetafileSvg> = engineKind === 'native' ? {
+  const nativeMetafile = (assetId: string) => presentation().metafileSvg(assetId);
+  const wasmMetafiles = engineKind === 'native' ? undefined : createMetafileSvg();
+  const metafileConverter = wasmMetafiles ?? {
     start: async () => {}, ready: () => true, retryIn: () => undefined,
-    convert: (assetId: string, _bytes: Uint8Array) => presentation().metafileSvg(assetId),
-  } : createMetafileSvg();
+    convert: (assetId: string, _bytes: Uint8Array) => nativeMetafile(assetId),
+  };
   const metafiles = engineKind === 'native' ? metafileConverter : {
     ...metafileConverter,
     convert(assetId: string, bytes: Uint8Array) {
@@ -276,6 +279,14 @@ export function registerPresentationCommandHandlers(
       if (!opening) idleMetafiles();
     });
     return metafileLoad;
+  }
+
+  async function convertExportMetafile(assetId: string, source: Uint8Array, deadline: number): Promise<Uint8Array | undefined> {
+    if (disposed || Date.now() >= deadline || !isMetafileSource(source)) return undefined;
+    if (!wasmMetafiles) return nativeMetafile(assetId);
+    if (!metafiles.ready() && !(await beforePictureDeadline(deadline, loadMetafiles().then(() => true)))) return undefined;
+    if (disposed || Date.now() >= deadline) return undefined;
+    return wasmMetafiles.convertForExport(source);
   }
 
   async function readMetafileSvg(opened: PresentationHandle, partPath: string) {
@@ -1967,10 +1978,7 @@ export function registerPresentationCommandHandlers(
         if (context) context.pngPictures = {
           decodeSvg: options.svgDecoder?.decode,
           signal: options.svgDecoder?.signal,
-          async convertMetafile(assetId, source) {
-            if (!metafiles.ready()) await loadMetafiles();
-            return disposed ? undefined : metafileConverter.convert(assetId, source);
-          },
+          convertMetafile: convertExportMetafile,
         };
         if (input.defaultFonts !== false) {
           for (const face of input.fonts ?? []) suppliedFonts.push({ family: face.family, bold: face.bold, italic: face.italic });
@@ -2119,13 +2127,13 @@ export function registerPresentationCommandHandlers(
     return transferable({ ...identity!, epoch: documentEpoch, throughSeq, version,
       ...(updates.length ? { updates } : {}), bytes }, [bytes]);
     },
-    renderCommandPng(_, request, target, options) {
+    renderCommandPng(this: { progress?(): void } | undefined, _, request, target, pngOptions) {
       fence(request);
       const opened = presentation();
       const rendered = slicedFonts ? slicedFonts.completeExport(opened).then((byFamily) =>
-        opened.renderPng(target, { ...options, fonts: [...(options?.fonts ?? []), ...byFamily] }))
-        : opened.renderPng(target, options ?? {});
-      return pngExportReply(rendered);
+        opened.renderPng(target, { ...pngOptions, fonts: [...(pngOptions?.fonts ?? []), ...byFamily] }))
+        : opened.renderPng(target, pngOptions ?? {});
+      return pngExportReply(rendered, this?.progress, options.svgDecoder?.signal);
     },
     accessCommandEditor(_, request, method, args) {
       fence(request);

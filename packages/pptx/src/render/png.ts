@@ -1,6 +1,7 @@
 import { PngExportError } from '../../../../shared/office-session/pngExportError';
 import { installPngFaces, type PngFontFace, type PngRunFont } from '../../../../shared/office-session/pngFonts';
 import type { SlideDisplayList, SlidePrimitive } from '../types';
+import { metafileImageBytes } from './browserImage';
 import { type CanvasImageResolver, paintSlide, slideBackingStore } from './canvas';
 
 /** The font id layout gives text it measured with the browser's own fonts, which an export paints the same way. */
@@ -33,6 +34,38 @@ export function canvasPngAvailable(): boolean {
 
 export function canvasUnavailable(): PngExportError {
   return new PngExportError('canvas-unavailable', 'PNG export needs a canvas, and this environment has none. Use @betteroffice/pptx-native.');
+}
+
+/** @internal */
+export function pictureUnavailable(kind: 'svg' | 'metafile'): PngExportError {
+  return new PngExportError('canvas-unavailable', kind === 'svg'
+    ? 'This slide has SVG pictures, which decode only with a document. Export from the page, or use @betteroffice/pptx-native.'
+    : 'This slide has EMF or WMF pictures this engine cannot convert. Use @betteroffice/pptx-native.');
+}
+
+/** @internal */
+export function exportPictureBytes(source: Uint8Array, convert: () => Uint8Array | undefined): Uint8Array | undefined {
+  const bytes = metafileImageBytes(source, convert);
+  if (bytes.byteLength) return bytes;
+  if (source.byteLength && typeof Image === 'undefined') throw pictureUnavailable('metafile');
+  return undefined;
+}
+
+/** @internal */
+export async function beforePictureDeadline<T>(deadline: number, pending: Promise<T>, discard?: (value: T) => void): Promise<T | undefined> {
+  let expired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([pending.then((value) => {
+      if (!expired && Date.now() < deadline) return value;
+      discard?.(value);
+      return undefined;
+    }), new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => { expired = true; resolve(undefined); }, Math.max(0, deadline - Date.now()));
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Checks a PNG background the way the native renderer does. */

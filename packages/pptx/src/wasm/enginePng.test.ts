@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import type { SlideDisplayList, SlidePrimitive } from '../types';
 import { engineKind, renderPng } from './enginePng';
 import { createCommandSvgDecoder } from '../session/commandSvgDecoding';
@@ -73,10 +73,12 @@ describe.skipIf(engineKind === 'native')('canvas renderPng pictures', () => {
     } finally { decoder.dispose(); globalThis.ImageBitmap = prior; }
   });
 
-  test('an SVG with no decoder leaves its picture blank and the PNG still encodes', async () => {
+  test('a direct PNG export without Image rejects an SVG picture', async () => {
     const calls = workerScope();
-    await renderPng(engineWithPictures(1), { slide: 0 }, {});
-    expect(calls.encoded).toBe(1);
+    await expect(renderPng(engineWithPictures(1), { slide: 0 }, {})).rejects.toMatchObject({
+      name: 'PngExportError', code: 'canvas-unavailable', message: expect.stringContaining('@betteroffice/pptx-native'),
+    });
+    expect(calls.encoded).toBe(0);
     expect(calls.decoded).toBe(0);
     expect(calls.drawn).toEqual([]);
   });
@@ -84,21 +86,62 @@ describe.skipIf(engineKind === 'native')('canvas renderPng pictures', () => {
   test('worker PNG caps transferred bitmap count and total pixels per export', async () => {
     const calls = workerScope();
     const bitmap = (width: number, height: number) => ({ width, height, close: mock(() => {}) });
-    const small = Array.from({ length: 16 }, () => bitmap(1, 1));
+    const small = Array.from({ length: 32 }, () => bitmap(1, 1));
     const decodeSvg = mock(async (id: string, _bytes: Uint8Array, pixels: number) =>
-      (id === '0' && pixels === 16_777_216 ? null : small[Number(id) - 1]) as unknown as ImageBitmap | null);
-    await renderPng({ ...engineWithPictures(18), decodeSvg }, { slide: 0 }, {});
-    expect(decodeSvg.mock.calls.map(([id]) => id)).toEqual(Array.from({ length: 17 }, (_, index) => `${index}`));
+      (Number(id) % 2 === 0 || !pixels ? null : small[Math.floor(Number(id) / 2)]) as unknown as ImageBitmap | null);
+    await renderPng({ ...engineWithPictures(66), decodeSvg }, { slide: 0 }, {});
+    expect(decodeSvg.mock.calls.map(([id]) => id)).toEqual(Array.from({ length: 64 }, (_, index) => `${index}`));
     expect(calls.drawn).toEqual(small);
     for (const image of small) expect(image.close).toHaveBeenCalledTimes(1);
 
     calls.drawn.length = 0;
-    const halves = [bitmap(4096, 2048), bitmap(4096, 2048)];
+    const halves = [bitmap(4096, 4096), bitmap(4096, 4096)];
     const large = mock(async (id: string, _bytes: Uint8Array, _pixels: number) => halves[Number(id)] as unknown as ImageBitmap);
     await renderPng({ ...engineWithPictures(3), decodeSvg: large }, { slide: 0 }, {});
-    expect(large.mock.calls.map(([, , pixels]) => pixels)).toEqual([16_777_216, 8_388_608]);
+    expect(large.mock.calls.map(([, , pixels]) => pixels)).toEqual([33_554_432, 16_777_216]);
     expect(calls.drawn).toEqual(halves);
     for (const image of halves) expect(image.close).toHaveBeenCalledTimes(1);
+  });
+
+  test('timed-out SVG requests share one 20-second picture deadline', async () => {
+    const calls = workerScope();
+    let now = Date.now();
+    const clock = spyOn(Date, 'now').mockImplementation(() => now);
+    const realTimer = setTimeout;
+    const timer = spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms: number) =>
+      realTimer(() => { now += ms; fn(); }, 0)) as typeof setTimeout);
+    const send = mock(() => {});
+    const decoder = createCommandSvgDecoder(send);
+    try {
+      await renderPng({ ...engineWithPictures(13), decodeSvg: decoder.decode }, { slide: 0 }, {});
+      expect(send).toHaveBeenCalledTimes(4);
+      expect(calls.drawn).toEqual([]);
+      expect(calls.encoded).toBe(1);
+    } finally { decoder.dispose(); timer.mockRestore(); clock.mockRestore(); }
+  });
+
+  test('a stalled worker raster decode leaves the remaining pictures blank and closes its late bitmap', async () => {
+    const calls = workerScope();
+    const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+    const media = mock(() => png);
+    const bitmap = { width: 1, height: 1, close: mock(() => {}) };
+    let finish!: (bitmap: unknown) => void;
+    const stall = new Promise((resolve) => { finish = resolve; });
+    Object.assign(globalThis, { createImageBitmap: () => stall });
+    const realTimer = setTimeout;
+    let now = Date.now();
+    const clock = spyOn(Date, 'now').mockImplementation(() => now);
+    const timer = spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms: number) =>
+      realTimer(() => { now += ms; fn(); }, 0)) as typeof setTimeout);
+    try {
+      await renderPng({ ...engineWithPictures(2), media, decodeSvg: async () => null }, { slide: 0 }, {});
+      expect(media).toHaveBeenCalledTimes(1);
+      expect(calls.encoded).toBe(1);
+      expect(calls.drawn).toEqual([]);
+      finish(bitmap);
+      await new Promise((resolve) => realTimer(resolve, 0));
+      expect(bitmap.close).toHaveBeenCalledTimes(1);
+    } finally { finish(bitmap); timer.mockRestore(); clock.mockRestore(); }
   });
 
   test('worker PNG closes decoded bitmaps on encoding failure', async () => {

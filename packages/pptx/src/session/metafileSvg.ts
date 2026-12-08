@@ -15,9 +15,11 @@ export function isMetafileSource(bytes: Uint8Array): boolean {
     (header === 1 && data.byteLength >= 44 && data.getUint32(40, true) === 0x464d4520);
 }
 
+/** @internal */
 export interface MetafileSvgModule {
   MetafileConverter: new () => {
     toSvg(bytes: Uint8Array): Uint8Array | undefined;
+    free?(): void;
   };
 }
 
@@ -42,6 +44,7 @@ export function createMetafileSvg(
   load: MetafileSvgModuleLoader = () => commandMetafileSvgModule.load(),
   now: () => number = Date.now,
 ) {
+  let Converter: MetafileSvgModule['MetafileConverter'] | undefined;
   let converter: InstanceType<MetafileSvgModule['MetafileConverter']> | undefined;
   let loading: Promise<void> | undefined;
   let attempts = 0;
@@ -52,7 +55,10 @@ export function createMetafileSvg(
       if (loading && (retryAt === undefined || now() < retryAt)) return loading;
       const delay = RETRY_DELAYS_MS[attempts++];
       retryAt = undefined;
-      loading = Promise.resolve().then(load).then((loaded) => { converter = new loaded.MetafileConverter(); }).catch((error) => {
+      loading = Promise.resolve().then(load).then(({ MetafileConverter }) => {
+        converter = new MetafileConverter();
+        Converter = MetafileConverter;
+      }).catch((error) => {
         if (delay !== undefined) retryAt = now() + delay;
         throw error;
       });
@@ -63,6 +69,16 @@ export function createMetafileSvg(
       return loading ? undefined : 0;
     },
     ready(): boolean { return converter !== undefined; },
+    convertForExport(bytes: Uint8Array): Uint8Array | undefined {
+      if (!Converter || bytes.byteLength > MAX_SOURCE_BYTES) return undefined;
+      const exportConverter = new Converter();
+      try {
+        const output = exportConverter.toSvg(bytes);
+        return output && new Uint8Array(output);
+      } finally {
+        exportConverter.free?.();
+      }
+    },
     convert(assetId: string, bytes: Uint8Array): Uint8Array | undefined {
       if (!converter || bytes.byteLength > MAX_SOURCE_BYTES) return undefined;
       const key = contentKey(assetId, bytes);

@@ -21,6 +21,7 @@ import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
 import { isVectorMetafile, metafileImageBytes } from '../render/browserImage';
 import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
 import { releasePng, renderPng as renderEnginePng } from './enginePng';
+import { exportPictureBytes } from '../render/png';
 import type { PptxPngOptions, PptxPngTarget } from './pngOptions';
 export type { PptxPngOptions, PptxPngTarget } from './pngOptions';
 import { frameAssetIds } from '../session/frame';
@@ -982,16 +983,18 @@ function openPresentationInternal(
       return renderEnginePng({
         doc, renderer,
         displayList: (index) => jsonWasmCall<SlideDisplayList>(() => renderer.exportSlideJson(doc, index)),
-        media: (assetId) => {
+        media: (assetId, deadline) => {
           assertAlive();
           let source: Uint8Array;
           try {
             source = wasmCall(() => doc.mediaBytes(assetId));
             if (isTiff(source) && source.byteLength <= MAX_TIFF_BYTES) source = decodeTiffImage(source);
           } catch { return undefined; }
-          if (!isVectorMetafile(source)) return source;
-          if (pictures) return pictures.convertMetafile(assetId, source).catch(() => undefined);
-          try { return wasmCall(() => doc.metafileSvg(assetId)); } catch { return undefined; }
+          if (pictures) return isVectorMetafile(source)
+            ? pictures.convertMetafile(assetId, source, deadline).catch(() => undefined) : source;
+          return exportPictureBytes(source, () => {
+            try { return wasmCall(() => doc.metafileSvg(assetId)); } catch { return undefined; }
+          });
         },
         decodeSvg: pictures?.decodeSvg,
         fonts: () => [...exportFaces.values()],

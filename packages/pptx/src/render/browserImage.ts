@@ -1,7 +1,8 @@
 import { isTiff } from '../../../../shared/media';
 import { rasterImageSize, type ImageSize } from './imageSize';
 
-const MAX_BITMAP_PIXELS = 33_554_432;
+/** @internal */
+export const MAX_BITMAP_PIXELS = 33_554_432;
 const SVG_MEDIA_TYPE = 'image/svg+xml';
 /** @internal */
 export const MAX_SVG_BYTES = 4_194_304;
@@ -41,10 +42,10 @@ export function isSvgImage(bytes: Uint8Array): boolean {
 }
 
 /** @internal */
-export async function decodeSvgImage(bytes: Uint8Array, signal: AbortSignal): Promise<BrowserImage> {
+export async function decodeSvgImage(bytes: Uint8Array, signal: AbortSignal): Promise<HTMLImageElement> {
   const blob = svgBlob(bytes);
   if (!blob) throw new Error('SVG could not decode');
-  return decodeImageElement(blob, 'SVG could not decode', MAX_IMAGE_DIMENSION, { signal, preferBitmap: false });
+  return decodeImageElement(blob, 'SVG could not decode', signal);
 }
 
 export async function decodeBrowserPresentationImage(
@@ -76,12 +77,11 @@ export async function decodeBrowserImageBlob(
     const source = await createImageBitmap(blob);
     return boundImage(source, { width: source.width, height: source.height }, maximum);
   }
-  return decodeImageElement(blob, errorMessage, maximum);
+  const source = await decodeImageElement(blob, errorMessage);
+  return boundImage(source, { width: source.naturalWidth, height: source.naturalHeight }, maximum);
 }
 
-async function decodeImageElement(blob: Blob, errorMessage: string, maximum: number,
-  { signal, preferBitmap = true }: { signal?: AbortSignal; preferBitmap?: boolean } = {},
-): Promise<BrowserImage> {
+async function decodeImageElement(blob: Blob, errorMessage: string, signal?: AbortSignal): Promise<HTMLImageElement> {
   signal?.throwIfAborted();
   const image = new Image();
   const url = URL.createObjectURL(blob);
@@ -95,7 +95,7 @@ async function decodeImageElement(blob: Blob, errorMessage: string, maximum: num
       image.src = url;
     });
     signal?.throwIfAborted();
-    return await boundImage(source, { width: source.naturalWidth, height: source.naturalHeight }, maximum, preferBitmap);
+    return source;
   } finally {
     if (abort) signal?.removeEventListener('abort', abort);
     image.onload = image.onerror = null;
@@ -103,43 +103,48 @@ async function decodeImageElement(blob: Blob, errorMessage: string, maximum: num
   }
 }
 
+/** @internal */
+export function rasterizeImage(source: CanvasImageSource, width: number, height: number): OffscreenCanvas | HTMLCanvasElement | undefined {
+  let canvas: OffscreenCanvas | HTMLCanvasElement | undefined;
+  let ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null | undefined;
+  try {
+    if (typeof OffscreenCanvas === 'function') {
+      canvas = new OffscreenCanvas(width, height);
+      ctx = canvas.getContext('2d');
+    }
+  } catch {
+    canvas = undefined;
+  }
+  if (!ctx && typeof document !== 'undefined') {
+    try {
+      canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      ctx = canvas.getContext('2d');
+    } catch {
+      canvas = undefined;
+    }
+  }
+  if (!canvas || !ctx) return undefined;
+  ctx.drawImage(source, 0, 0, width, height);
+  return canvas;
+}
+
 async function boundImage(
   source: ImageBitmap | HTMLImageElement,
   natural: ImageSize,
   maximum: number,
-  preferBitmap = true,
 ): Promise<BrowserImage> {
   const width = 'naturalWidth' in source ? source.naturalWidth : source.width;
   const height = 'naturalHeight' in source ? source.naturalHeight : source.height;
   let result: BrowserImage = source;
   if (Math.max(width, height) > maximum) {
     const factor = maximum / Math.max(width, height);
-    const size = { width: Math.max(1, Math.floor(width * factor)), height: Math.max(1, Math.floor(height * factor)) };
-    let canvas: OffscreenCanvas | HTMLCanvasElement | undefined;
-    let ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null | undefined;
-    try {
-      if (typeof OffscreenCanvas === 'function') {
-        canvas = new OffscreenCanvas(size.width, size.height);
-        ctx = canvas.getContext('2d');
-      }
-    } catch {
-      canvas = undefined;
-    }
-    if (!ctx && typeof document !== 'undefined') {
-      try {
-        canvas = document.createElement('canvas');
-        canvas.width = size.width;
-        canvas.height = size.height;
-        ctx = canvas.getContext('2d');
-      } catch {
-        canvas = undefined;
-      }
-    }
-    if (canvas && ctx) {
-      ctx.drawImage(source, 0, 0, size.width, size.height);
+    const canvas = rasterizeImage(source, Math.max(1, Math.floor(width * factor)), Math.max(1, Math.floor(height * factor)));
+    if (canvas) {
       if ('close' in source && typeof source.close === 'function') source.close();
       try {
-        result = preferBitmap && typeof createImageBitmap === 'function' ? await createImageBitmap(canvas) : canvas;
+        result = typeof createImageBitmap === 'function' ? await createImageBitmap(canvas) : canvas;
       } catch {
         result = canvas;
       }

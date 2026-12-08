@@ -1,14 +1,24 @@
 import { isHostMessage } from '../../../../shared/office-session/protocol';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
-import { decodeSvgImage, imageDecodeScale, MAX_IMAGE_DIMENSION, MAX_SVG_BYTES, setImageDecodeScale } from '../render/browserImage';
+import { decodeSvgImage, MAX_IMAGE_DIMENSION, MAX_SVG_BYTES, rasterizeImage, setImageDecodeScale } from '../render/browserImage';
 
 const DECODE_TIMEOUT_MS = 5000;
+
+/** @internal */
+export interface SvgDecodeSize {
+  width: number;
+  height: number;
+  tileScaleX: number;
+  tileScaleY: number;
+}
 
 interface SvgDecodeRequest {
   id: number;
   assetId: string;
   bytes: ArrayBuffer;
   pixels: number;
+  size: SvgDecodeSize;
+  expiresAt: number;
 }
 
 interface SvgDecodeReply {
@@ -17,7 +27,7 @@ interface SvgDecodeReply {
   id: number;
   assetId: string;
   bitmap: ImageBitmap | null;
-  scale?: ReturnType<typeof imageDecodeScale>;
+  scale?: { x: number; y: number };
 }
 
 function bitmapFits(width: number, height: number, pixels: number): boolean {
@@ -28,11 +38,13 @@ function bitmapFits(width: number, height: number, pixels: number): boolean {
 export function createCommandSvgDecoder(send: (request: SvgDecodeRequest) => void) {
   let nextId = 0;
   const lifetime = new AbortController();
-  const pending = new Map<number, { assetId: string; pixels: number; finish(bitmap: ImageBitmap | null): void }>();
+  const pending = new Map<number, { assetId: string; pixels: number; expiresAt: number; finish(bitmap: ImageBitmap | null): void }>();
   return {
     signal: lifetime.signal,
-    decode(assetId: string, bytes: Uint8Array, pixels: number): Promise<ImageBitmap | null> {
-      if (lifetime.signal.aborted || bytes.byteLength > MAX_SVG_BYTES || pixels <= 0) return Promise.resolve(null);
+    decode(assetId: string, bytes: Uint8Array, pixels: number, size: SvgDecodeSize, deadline: number): Promise<ImageBitmap | null> {
+      const now = Date.now();
+      const expiresAt = Math.min(now + DECODE_TIMEOUT_MS, deadline);
+      if (lifetime.signal.aborted || bytes.byteLength > MAX_SVG_BYTES || pixels <= 0 || expiresAt <= now) return Promise.resolve(null);
       return new Promise((resolve) => {
         const id = ++nextId;
         const finish = (bitmap: ImageBitmap | null) => {
@@ -40,9 +52,9 @@ export function createCommandSvgDecoder(send: (request: SvgDecodeRequest) => voi
           clearTimeout(timer);
           resolve(bitmap);
         };
-        const timer = setTimeout(() => finish(null), DECODE_TIMEOUT_MS);
-        pending.set(id, { assetId, pixels, finish });
-        try { send({ id, assetId, bytes: bytes.slice().buffer, pixels }); }
+        const timer = setTimeout(() => finish(null), expiresAt - now);
+        pending.set(id, { assetId, pixels, expiresAt, finish });
+        try { send({ id, assetId, bytes: bytes.slice().buffer, pixels, size, expiresAt }); }
         catch { finish(null); }
       });
     },
@@ -53,8 +65,8 @@ export function createCommandSvgDecoder(send: (request: SvgDecodeRequest) => voi
       const image = typeof ImageBitmap === 'function' && bitmap instanceof ImageBitmap ? bitmap : null;
       if (!request || assetId !== request.assetId) {
         image?.close();
-      } else if (image && scale && Number.isFinite(scale.x) && scale.x > 0 && Number.isFinite(scale.y) && scale.y > 0 &&
-        bitmapFits(image.width, image.height, request.pixels)) {
+      } else if (image && scale && Number.isFinite(scale.x) && scale.x >= 0 && Number.isFinite(scale.y) && scale.y >= 0 &&
+        Date.now() < request.expiresAt && bitmapFits(image.width, image.height, request.pixels)) {
         setImageDecodeScale(image, scale);
         request.finish(image);
       } else {
@@ -71,20 +83,30 @@ export function createCommandSvgDecoder(send: (request: SvgDecodeRequest) => voi
 }
 
 async function replyWithBitmap(transport: SessionTransport, request: SvgDecodeRequest, signal: AbortSignal): Promise<void> {
-  const { id, assetId, bytes, pixels } = request;
+  const { id, assetId, bytes, pixels, size } = request;
   let bitmap: ImageBitmap | null = null;
   let scale: SvgDecodeReply['scale'];
   try {
     if (typeof Image === 'function' && typeof createImageBitmap === 'function') {
-      const source = await decodeSvgImage(new Uint8Array(bytes), signal);
-      const width = 'naturalWidth' in source ? source.naturalWidth : source.width;
-      const height = 'naturalHeight' in source ? source.naturalHeight : source.height;
+      const image = await decodeSvgImage(new Uint8Array(bytes), signal);
+      const naturalWidth = image.naturalWidth;
+      const naturalHeight = image.naturalHeight;
+      const sized = naturalWidth > 0 && naturalHeight > 0;
+      const targetWidth = Math.max(size.width, sized ? naturalWidth * size.tileScaleX : 0);
+      const targetHeight = Math.max(size.height, sized ? naturalHeight * size.tileScaleY : 0);
+      const factor = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(targetWidth, targetHeight));
+      const width = Math.max(1, Math.ceil(targetWidth * factor));
+      const height = Math.max(1, Math.ceil(targetHeight * factor));
       if (bitmapFits(width, height, pixels) && !signal.aborted) {
-        scale = imageDecodeScale(source);
-        bitmap = await createImageBitmap(source, { resizeWidth: width, resizeHeight: height });
-        if (!bitmapFits(bitmap.width, bitmap.height, pixels)) {
-          bitmap.close();
-          bitmap = null;
+        const source = rasterizeImage(image, width, height);
+        if (source) {
+          bitmap = await createImageBitmap(source);
+          if (bitmap.width === width && bitmap.height === height) {
+            scale = sized ? { x: naturalWidth / width, y: naturalHeight / height } : { x: 0, y: 0 };
+          } else {
+            bitmap.close();
+            bitmap = null;
+          }
         }
       }
     }
@@ -102,26 +124,34 @@ export function withCommandSvgDecoding(transport: SessionTransport): SessionTran
   return {
     ...transport,
     listen(listener) {
-      const pending = new Set<AbortController>();
+      let retired = false;
+      const pending = new Map<AbortController, ReturnType<typeof setTimeout>>();
       const stop = transport.listen((message) => {
-        if (!isHostMessage(message) || message.kind !== 'event' || message.name !== 'svg-decode') {
-          listener(message);
-          return;
-        }
+        listener(message);
+        if (retired || !isHostMessage(message) || message.kind !== 'event' || message.name !== 'svg-decode') return;
         const request = message.payload as SvgDecodeRequest | null;
         if (!(request?.bytes instanceof ArrayBuffer) || !Number.isSafeInteger(request.id) ||
-          typeof request.assetId !== 'string' || !Number.isSafeInteger(request.pixels) || request.pixels <= 0) return;
+          typeof request.assetId !== 'string' || !Number.isSafeInteger(request.pixels) || request.pixels <= 0 ||
+          !Number.isFinite(request.expiresAt)) return;
+        const size = request.size;
+        const timeout = Math.min(request.expiresAt - Date.now(), DECODE_TIMEOUT_MS);
+        if (!size || ![size.width, size.height, size.tileScaleX, size.tileScaleY].every((value) => Number.isFinite(value) && value >= 0) ||
+          timeout <= 0) return;
         const controller = new AbortController();
-        pending.add(controller);
-        const timer = setTimeout(() => controller.abort(), DECODE_TIMEOUT_MS);
+        const timer = setTimeout(() => controller.abort(), timeout);
+        pending.set(controller, timer);
         void replyWithBitmap(transport, request, controller.signal).finally(() => {
           pending.delete(controller);
           clearTimeout(timer);
         });
       });
       return () => {
+        retired = true;
         stop();
-        for (const controller of pending) controller.abort();
+        for (const [controller, timer] of pending) {
+          clearTimeout(timer);
+          controller.abort();
+        }
         pending.clear();
       };
     },

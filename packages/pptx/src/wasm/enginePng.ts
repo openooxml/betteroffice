@@ -1,17 +1,19 @@
-import { canvasPngAvailable, canvasUnavailable, MAX_SLIDE_PNG_PIXELS, MAX_SLIDE_PNG_SIDE, slideListToPng, type PptxPngBackground } from '../render/png';
-import { decodeBrowserPresentationImage, isSvgImage, MAX_IMAGE_DIMENSION, MAX_SVG_BYTES } from '../render/browserImage';
-import { frameAssetIds } from '../session/frame';
+import { beforePictureDeadline, canvasPngAvailable, canvasUnavailable, pictureUnavailable, slideListToPng, slidePngRequest, type PptxPngBackground } from '../render/png';
+import { browserPresentationImageBlob, decodeBrowserPresentationImage, isSvgImage, MAX_BITMAP_PIXELS, MAX_SVG_BYTES, needsElementDecode } from '../render/browserImage';
+import type { SvgDecodeSize } from '../session/commandSvgDecoding';
+import { frameAssetIds, frameImages } from '../session/frame';
 import type { PptxFontFace, SlideDisplayList } from '../types';
 
-const MAX_WORKER_SVG_BITMAPS = (MAX_SLIDE_PNG_SIDE / MAX_IMAGE_DIMENSION) ** 2;
+const MAX_WORKER_SVG_REQUESTS = 64;
+const PICTURE_DEADLINE_MS = 20_000;
 
 /** What an engine needs to draw one slide. The presentation handle builds it; each engine reads what it uses. */
 export interface PptxPngEngine {
   /** The slide laid out for export, leaving hit testing on the slide it had. */
   displayList(slide: number): SlideDisplayList;
   /** A picture's display bytes, after TIFF and metafile conversion, or undefined. */
-  media(assetId: string): Uint8Array | undefined | Promise<Uint8Array | undefined>;
-  decodeSvg?(assetId: string, bytes: Uint8Array, pixels: number): Promise<ImageBitmap | null>;
+  media(assetId: string, deadline: number): Uint8Array | undefined | Promise<Uint8Array | undefined>;
+  decodeSvg?(assetId: string, bytes: Uint8Array, pixels: number, size: SvgDecodeSize, deadline: number): Promise<ImageBitmap | null>;
   /** The faces layout measured with, by the engine's id for each. */
   fonts(): Array<PptxFontFace & { id: number; fallback?: boolean }>;
   /** The engine document and renderer, for engines that render PNG themselves. */
@@ -37,6 +39,33 @@ export function releasePng(document: object): void {
   fontLayout?.releaseDefaultFontLayout(document);
 }
 
+function decodesOnlyWithDocument(bytes: Uint8Array): boolean {
+  try { return needsElementDecode(browserPresentationImageBlob(bytes)); } catch { return false; }
+}
+
+function closeImage(image: CanvasImageSource | null): void {
+  (image as { close?: () => void } | null)?.close?.();
+}
+
+function pictureSizes(list: SlideDisplayList, scale: number): Map<string, SvgDecodeSize> {
+  const sizes = new Map<string, SvgDecodeSize>();
+  const scaled = (value: number) => Number.isFinite(value * scale) ? Math.max(0, value * scale) : 0;
+  for (const image of frameImages(list.primitives)) {
+    if (!image.assetId) continue;
+    const size = sizes.get(image.assetId) ?? { width: 0, height: 0, tileScaleX: 0, tileScaleY: 0 };
+    if (image.tile) {
+      size.tileScaleX = Math.max(size.tileScaleX, scaled(image.tile.scaleX));
+      size.tileScaleY = Math.max(size.tileScaleY, scaled(image.tile.scaleY));
+    } else {
+      const { w, h } = image.destination ?? image;
+      size.width = Math.max(size.width, scaled(w));
+      size.height = Math.max(size.height, scaled(h));
+    }
+    sizes.set(image.assetId, size);
+  }
+  return sizes;
+}
+
 /**
  * Paints a slide through the canvas. With a document and the slide's ID it lays that slide out again with the faces the presentation
  * registered, any new family in `options.fonts`, and the bundled faces for the rest, as the native export does.
@@ -56,32 +85,42 @@ export async function renderPng(engine: PptxPngEngine, target: { slide: number; 
     list = engine.displayList(target.slide);
     fonts = [...engine.fonts(), ...(options.fonts ?? [])];
   }
+  const sizes = engine.decodeSvg && pictureSizes(list, slidePngRequest(list, options).scale);
+  const deadline = Date.now() + PICTURE_DEADLINE_MS;
   const images = new Map<string, CanvasImageSource>();
   const closeImages = () => {
-    for (const image of images.values()) (image as { close?: () => void }).close?.();
+    for (const image of images.values()) closeImage(image);
     images.clear();
   };
   const workerSignal = engine.decodeSvg && options.signal;
   workerSignal?.addEventListener('abort', closeImages, { once: true });
-  let remainingBitmaps = MAX_WORKER_SVG_BITMAPS;
-  let remainingPixels = MAX_SLIDE_PNG_PIXELS;
+  let remainingRequests = MAX_WORKER_SVG_REQUESTS;
+  let remainingPixels = MAX_BITMAP_PIXELS;
   try {
-    for (const assetId of frameAssetIds(list)) {
+    for (const assetId of sizes?.keys() ?? frameAssetIds(list)) {
       options.signal?.throwIfAborted();
-      const source = engine.media(assetId);
+      if (sizes && Date.now() >= deadline) break;
+      const source = engine.media(assetId, deadline);
       const bytes = source instanceof Promise ? await source : source;
+      if (sizes && Date.now() >= deadline) break;
       if (!bytes?.byteLength) continue;
-      const svg = isSvgImage(bytes);
-      if (bytes.byteLength > MAX_SVG_BYTES && (svg || /\.svg$/i.test(assetId))) continue;
-      if (svg && engine.decodeSvg) {
-        if (!remainingBitmaps || !remainingPixels) continue;
-        const bitmap = await engine.decodeSvg(assetId, bytes, remainingPixels);
+      if (engine.decodeSvg && sizes && isSvgImage(bytes)) {
+        if (bytes.byteLength > MAX_SVG_BYTES || !remainingRequests || !remainingPixels) continue;
+        remainingRequests--;
+        const bitmap = await engine.decodeSvg(assetId, bytes, remainingPixels, sizes.get(assetId)!, deadline);
         if (!bitmap) continue;
+        if (options.signal?.aborted || Date.now() >= deadline) {
+          bitmap.close();
+          continue;
+        }
         images.set(assetId, bitmap);
-        remainingBitmaps--;
         remainingPixels -= bitmap.width * bitmap.height;
-      } else if (!svg || typeof Image !== 'undefined') {
-        const image = await decodeBrowserPresentationImage(bytes, 'image could not decode').catch(() => null);
+      } else {
+        if (!engine.decodeSvg && typeof Image === 'undefined' && decodesOnlyWithDocument(bytes)) {
+          throw pictureUnavailable('svg');
+        }
+        const decoded = decodeBrowserPresentationImage(bytes, 'image could not decode').catch(() => null);
+        const image = sizes ? await beforePictureDeadline(deadline, decoded, closeImage) : await decoded;
         if (image) images.set(assetId, image);
       }
     }
