@@ -827,13 +827,7 @@ impl<'a, 'r> Painter<'a, 'r> {
     }
 
     pub(super) fn count_unmapped_run(&mut self, text: &str) {
-        let source = text.chars().filter(|ch| !ch.is_whitespace()).count();
-        let soft_hyphens = text.chars().filter(|ch| *ch == '\u{ad}').count();
-        let unmapped = text
-            .chars()
-            .filter(|ch| !ch.is_whitespace() && *ch != '\u{ad}')
-            .count();
-        self.add_text_counts([source, 0, soft_hyphens, unmapped]);
+        self.add_text_counts(super::text::text_counts(text, &[]));
     }
 
     pub(super) fn note_unmapped_text(&mut self, is_leader: bool) {

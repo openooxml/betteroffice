@@ -495,24 +495,31 @@ impl Painter<'_, '_> {
             .map(|(_, text)| text)
             .collect::<String>();
         if !is_leader {
-            let source = text.chars().filter(|ch| !ch.is_whitespace()).count();
-            let written_count = expected
-                .chars()
-                .filter(|ch| !ch.is_whitespace())
-                .count();
-            let soft_hyphens = text.chars().filter(|ch| *ch == '\u{ad}').count();
-            let unmapped = text
-                .char_indices()
-                .filter(|(start, ch)| {
-                    !ch.is_whitespace()
-                        && *ch != '\u{ad}'
-                        && !written_spans.iter().any(|span| span.contains(start))
-                })
-                .count();
-            self.add_text_counts([source, written_count, soft_hyphens, unmapped]);
+            self.add_text_counts(text_counts(text, &written_spans));
         }
         Ok((written, expected))
     }
+}
+
+pub(super) fn text_counts(text: &str, written_spans: &[Range<usize>]) -> [usize; 4] {
+    let mut counts = [0; 4];
+    for (start, character) in text.char_indices() {
+        if character.is_whitespace() {
+            continue;
+        }
+        if character == '\u{ad}' {
+            counts[0] += 1;
+            counts[2] += 1;
+        } else if !is_default_ignorable(character) {
+            counts[0] += 1;
+            if written_spans.iter().any(|span| span.contains(&start)) {
+                counts[1] += 1;
+            } else {
+                counts[3] += 1;
+            }
+        }
+    }
+    counts
 }
 
 fn drop_soft_hyphens(clusters: Vec<Cluster>, run_text: String) -> (Vec<Cluster>, String) {

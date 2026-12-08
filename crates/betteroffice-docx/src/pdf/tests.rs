@@ -1984,3 +1984,12 @@ fn agreement_text_breaks_before_a_note_mark_on_its_own_line() {
     }
     assert_eq!(agreement_text(vec![aside, mark, body]), "aside\n1 Note");
 }
+
+#[test]
+fn text_counts_skip_default_ignorables_and_count_each_character_once() {
+    assert_eq!(
+        super::text::text_counts("a\u{200b}\u{ad}b c", &[0..1, 0..1, 6..7]),
+        [4, 2, 1, 1]
+    );
+    assert_eq!(super::text::text_counts("\u{200b}\u{feff}", &[]), [0, 0, 0, 0]);
+}
