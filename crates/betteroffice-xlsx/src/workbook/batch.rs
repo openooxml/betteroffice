@@ -437,44 +437,10 @@ mod sheet_operation_target {
 }
 
 type ConditionalRule = (String, Option<String>, Vec<String>, DifferentialFormat);
-const UNKNOWN_DIFFERENTIAL_FORMAT_FIELD: &str = "unknown differential format field: ";
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DifferentialFormatWire {
-    font_color: Option<String>,
-    bold: Option<bool>,
-    italic: Option<bool>,
-    fill: Option<String>,
-}
-
-impl From<DifferentialFormatWire> for DifferentialFormat {
-    fn from(wire: DifferentialFormatWire) -> Self {
-        Self {
-            font_color: wire.font_color,
-            bold: wire.bold,
-            italic: wire.italic,
-            fill: wire.fill,
-        }
-    }
-}
 
 mod conditional_rule {
     use super::*;
     use serde::ser::SerializeStruct;
-
-    fn deserialize_format<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<DifferentialFormatWire, D::Error> {
-        DifferentialFormatWire::deserialize(deserializer).map_err(|error| {
-            let message = error.to_string();
-            if message.starts_with("unknown field ") {
-                D::Error::custom(format_args!("{UNKNOWN_DIFFERENTIAL_FORMAT_FIELD}{message}"))
-            } else {
-                error
-            }
-        })
-    }
 
     pub(super) fn serialize<S: Serializer>(
         (kind, operator, formulas, format): &ConditionalRule,
@@ -500,8 +466,7 @@ mod conditional_rule {
             kind: String,
             operator: Option<String>,
             formulas: Vec<String>,
-            #[serde(deserialize_with = "deserialize_format")]
-            format: DifferentialFormatWire,
+            format: DifferentialFormat,
         }
         let Rule {
             kind,
@@ -509,7 +474,7 @@ mod conditional_rule {
             formulas,
             format,
         } = Rule::deserialize(deserializer)?;
-        Ok((kind, operator, formulas, format.into()))
+        Ok((kind, operator, formulas, format))
     }
 }
 
@@ -1039,6 +1004,7 @@ fn layout_ops(
     resolved: Resolved,
     sheet_model: &Sheet,
     limit: usize,
+    collaborative: bool,
 ) -> Result<Vec<Op>> {
     let Resolved { sheet, range } = resolved;
     let cols = (range.start.col..=range.end.col).take(limit);
@@ -1130,9 +1096,9 @@ fn layout_ops(
             rule: (kind, operator, formulas, format),
             ..
         } => {
-            let formulas =
+            let cleaned =
                 xlsx_ops::validate_conditional_format(kind, operator.as_deref(), formulas, format)?;
-            if formulas.iter().any(|formula| formula.starts_with('=')) {
+            if collaborative && cleaned.iter().any(|formula| formula.starts_with('=')) {
                 return Err(OpError::InvalidConditionalFormat(
                     "conditional format formulas are not in stored form".to_owned(),
                 )
@@ -1143,7 +1109,7 @@ fn layout_ops(
                 range,
                 kind: kind.clone(),
                 operator: operator.clone(),
-                formulas,
+                formulas: if collaborative { cleaned } else { formulas.clone() },
                 format: format.clone(),
             }]
         }
@@ -1466,6 +1432,12 @@ impl Workbook {
                 hidden: *hidden,
             }
         } else {
+            if self.is_collaborative() && name.is_empty() {
+                return Err(at(
+                    EditFailureCode::InvalidStep,
+                    "invalid or reserved defined name".into(),
+                ));
+            }
             Op::DeleteDefinedName {
                 name: name.clone(),
                 scope,
@@ -1974,7 +1946,7 @@ impl Workbook {
                 } else {
                     remaining
                 };
-                let ops = layout_ops(operation, resolved, sheet, limit + 1)
+                let ops = layout_ops(operation, resolved, sheet, limit + 1, self.is_collaborative())
                     .map_err(|error| at(EditFailureCode::InvalidStep, error.to_string()))?;
                 if claims.layout == Some(LayoutClaim::Merge) && ops.len() > MAX_MERGE_WRITES {
                     return Err(at(
@@ -2972,10 +2944,7 @@ impl Workbook {
         if let Some(refused) = self.oversized_request(request) {
             return Ok(refused);
         }
-        let (request, allow_protected) = match self.decode_agent_edits(request) {
-            Ok(decoded) => decoded,
-            Err(error) => return self.refuse_invalid_differential_format(request, error),
-        };
+        let (request, allow_protected) = self.decode_agent_edits(request)?;
         self.bounded_json(&self.validate_edits_with_policy(&request, allow_protected)?)
     }
 
@@ -2984,10 +2953,7 @@ impl Workbook {
         if let Some(refused) = self.oversized_request(request) {
             return Ok(refused);
         }
-        let (request, allow_protected) = match self.decode_agent_edits(request) {
-            Ok(decoded) => decoded,
-            Err(error) => return self.refuse_invalid_differential_format(request, error),
-        };
+        let (request, allow_protected) = self.decode_agent_edits(request)?;
         let outcome = self.apply_edits_with_policy(&request, allow_protected)?;
         encode(&outcome)
     }
@@ -3000,41 +2966,10 @@ impl Workbook {
         if let Some(refused) = self.oversized_request(request) {
             return Ok(refused);
         }
-        let mut decoded = match decode::<EditRequest>(request) {
-            Ok(decoded) => decoded,
-            Err(error) => return self.refuse_invalid_differential_format(request, error),
-        };
+        let mut decoded = decode::<EditRequest>(request)?;
         decoded.calculation.now_serial = decoded.calculation.now_serial.or(calculation.now_serial);
         let outcome = self.apply_edits(&decoded)?;
         encode(&outcome)
-    }
-
-    fn refuse_invalid_differential_format(&self, request: &str, error: Error) -> Result<String> {
-        if !matches!(&error, Error::InvalidRequest(message) if message.starts_with(UNKNOWN_DIFFERENTIAL_FORMAT_FIELD))
-        {
-            return Err(error);
-        }
-        let Ok(value) = serde_json::from_str::<Value>(request) else {
-            return Err(error);
-        };
-        if let Some(steps) = value.get("steps").and_then(Value::as_array) {
-            for (index, step) in steps.iter().enumerate() {
-                if step.get("op").and_then(Value::as_str) == Some("addConditionalFormat")
-                    && let Some(format) = step.pointer("/rule/format")
-                    && let Err(problem) = DifferentialFormatWire::deserialize(format)
-                    && problem.to_string().starts_with("unknown field ")
-                {
-                    let target = step
-                        .get("target")
-                        .and_then(|value| RangeTarget::deserialize(value).ok());
-                    let failure =
-                        failure(EditFailureCode::InvalidStep, problem.to_string(), target)
-                            .at(index as u32);
-                    return encode(&Err::<(), _>(refusal(self.version(), failure)));
-                }
-            }
-        }
-        Err(error)
     }
 
     fn decode_agent_edits(&self, request: &str) -> Result<(EditRequest, bool)> {

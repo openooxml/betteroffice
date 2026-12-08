@@ -5197,6 +5197,20 @@ describe('async editor host props', () => {
       }
     }
 
+    if (worker) {
+      it('preserves worker editor admission for oversized defined-name edits', async () => {
+        await withStructureEditor(undefined, async (api) => {
+          const request: XlsxEditRequest = { expectVersion: await api.version(), steps: [
+            { op: 'deleteDefinedName', name: 'x'.repeat(17 * 1024 * 1024) },
+          ] };
+          expect(await api.validateEdits(request)).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
+          await act(async () => {
+            await expect(api.applyEdits(request)).rejects.toMatchObject({ code: 'input-failed' });
+          });
+        });
+      });
+    }
+
     it(`applies versioned layout batches and their refusals through the ${route} host`, async () => {
       const bytes = await layoutTestWorkbook();
       const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>

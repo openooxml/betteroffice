@@ -13,7 +13,7 @@ import type { WorkbookSession } from './client';
 import { classifyRefusal, createWorkbookCommandState, structuralRefusalCause, workbookAdmissionBudget } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
 import * as toolbarCommands from './commandToolbar';
-import { validateWorkbookReplayEnvelope, WORKBOOK_REPLAY_MUTATORS, type WorkbookReplayMethod } from './replay';
+import { workbookSessionInternals, WORKBOOK_REPLAY_MUTATORS, type WorkbookReplayMethod } from './replay';
 import { batchRequests, capturedWorkbookCommand, createTestWorkbookSession } from './testHelpers';
 
 let bytes: Uint8Array;
@@ -1115,23 +1115,35 @@ describe('workbook commands', () => {
     } finally { await session.dispose(); }
   });
 
-  test('noncanonical conditional formulas return matching collaborative refusals', async () => {
-    const session = await createTestWorkbookSession(plainBytes, undefined, { collaborative: true, clientId: 9303 });
-    const handle = wasm.openWorkbook(plainBytes, { collaborative: true, clientId: 9304 });
-    const step: XlsxEditStep = { op: 'addConditionalFormat', target: selected,
-      rule: { type: 'expression', formulas: [' =1'], format: {} } };
-    try {
-      const local = { expectVersion: handle.version(), steps: [step] };
-      const worker = { ...local, expectVersion: await session.call.version() };
-      const preview = handle.validateEdits(local);
-      expect(preview).toMatchObject({ ok: false, failure: { code: 'invalid-step', stepIndex: 0 } });
-      expect(handle.applyEdits(local)).toEqual(preview as XlsxEditRefusal);
-      const workerPreview = await session.call.validateEdits(worker);
-      expect(workerPreview).toMatchObject({ ok: false, failure: { code: 'invalid-step', stepIndex: 0 } });
-      expect(await session.submit(command(session, 1, 'applyEdits', { args: [worker] })))
-        .toMatchObject({ status: 'refused', reason: 'invalid-step', result: workerPreview });
-    } finally { handle.dispose(); await session.dispose(); }
-  });
+  for (const collaborative of [false, true]) {
+    test(`noncanonical conditional formulas ${collaborative ? 'are refused in collaborative' : 'commit in standalone'} workbooks`, async () => {
+      const session = await createTestWorkbookSession(plainBytes, undefined, collaborative ? { collaborative, clientId: 9303 } : {});
+      const handle = wasm.openWorkbook(plainBytes, collaborative ? { collaborative, clientId: 9304 } : {});
+      const step: XlsxEditStep = { op: 'addConditionalFormat', target: selected,
+        rule: { type: 'expression', formulas: [' =1'], format: {} } };
+      try {
+        const local = { expectVersion: handle.version(), steps: [step] };
+        const worker = { ...local, expectVersion: await session.call.version() };
+        const preview = handle.validateEdits(local);
+        const workerPreview = await session.call.validateEdits(worker);
+        if (collaborative) {
+          const refusal = { ok: false, failure: { code: 'invalid-step', stepIndex: 0 } };
+          expect(preview).toMatchObject(refusal);
+          expect(handle.applyEdits(local)).toEqual(preview as XlsxEditRefusal);
+          expect(workerPreview).toMatchObject(refusal);
+          expect(await session.submit(command(session, 1, 'applyEdits', { args: [worker] })))
+            .toMatchObject({ status: 'refused', reason: 'invalid-step', result: workerPreview });
+        } else {
+          expect(preview).toMatchObject({ ok: true, wouldApply: true });
+          expect(handle.applyEdits(local)).toMatchObject({ ok: true, applied: true });
+          expect(handle.conditionalFormats(0)).toMatchObject([{ formulas: ['1'] }]);
+          expect(workerPreview).toMatchObject({ ok: true, wouldApply: true });
+          expect(await session.submit(command(session, 1, 'applyEdits', { args: [worker] })))
+            .toMatchObject({ status: 'applied', result: { ok: true, applied: true } });
+        }
+      } finally { handle.dispose(); await session.dispose(); }
+    });
+  }
 
   test('conditional format receipts read rules only after a committed addition', async () => {
     const { handle, session } = await trackedSession();
@@ -1156,24 +1168,67 @@ describe('workbook commands', () => {
     } finally { reads.mockRestore(); await session.dispose(); }
   });
 
-  test('unknown differential format fields are refused by edits and replay', async () => {
-    const { handle, session } = await trackedSession();
-    try {
-      const format = { bold: true, unknown: true };
+  for (const worker of [false, true]) {
+    test(`ignores unknown differential format fields through the ${worker ? 'worker' : 'in-thread'} route`, async () => {
+      const tracked = worker ? await trackedSession() : undefined;
+      const handle = tracked?.handle ?? wasm.openWorkbook(plainBytes);
+      const session = tracked?.session;
+      const known = { bold: true, fill: '#112233' };
+      const format = { ...known, unknown: true };
       const request: XlsxEditRequest = { expectVersion: handle.version(), steps: [{
         op: 'addConditionalFormat', target: selected,
         rule: { type: 'expression', formulas: ['1'], format },
       }] };
-      const preview = handle.validateEdits(request);
-      expect(preview).toMatchObject({ ok: false, failure: { code: 'invalid-step', stepIndex: 0 } });
-      expect(handle.applyEdits(request)).toEqual(preview as XlsxEditRefusal);
-      expect(await session.call.validateEdits(request)).toEqual(preview);
-      expect(await session.call.applyEdits(request)).toEqual(preview as XlsxEditRefusal);
-      expect(await session.submit(command(session, 1, 'applyEdits', { args: [request] })))
-        .toMatchObject({ status: 'refused', reason: 'invalid-step', result: preview });
-      expect(() => validateWorkbookReplayEnvelope({ sequence: 1, calculation: { nowSerial: 0, randSeed: 0 },
-        op: { method: 'applyEdits', args: [request] } })).toThrow();
-    } finally { await session.dispose(); }
+      const applied = { ok: true, applied: true, receipts: [{ ruleId: expect.any(String) }] };
+      try {
+        if (session) {
+          expect(await session.call.validateEdits(request)).toMatchObject({ ok: true, wouldApply: true });
+          expect(await session.call.applyEdits(request)).toMatchObject(applied);
+          const currentRequest = { ...request, expectVersion: handle.version() };
+          expect(await session.submit(command(session, 1, 'applyEdits', { args: [currentRequest] })))
+            .toMatchObject({ status: 'applied', result: applied });
+          const replay = await workbookSessionInternals.get(session)!.replay({
+            sequence: 1, calculation: { nowSerial: 0, randSeed: 0 },
+            op: { method: 'applyEdits', args: [{ ...request, expectVersion: handle.version() }] },
+          });
+          expect(replay).toMatchObject({ sequence: 1, result: applied });
+        } else {
+          expect(handle.validateEdits(request)).toMatchObject({ ok: true, wouldApply: true });
+          expect(handle.applyEdits(request)).toMatchObject(applied);
+        }
+        expect(handle.conditionalFormats(0).map((rule) => rule.format)).toEqual(session ? [known, known, known] : [known]);
+      } finally {
+        if (session) await session.dispose();
+        else handle.dispose();
+      }
+    });
+  }
+
+  test('refuses deletion of an empty legacy defined name in a collaborative workbook', async () => {
+    const zip = await JSZip.loadAsync(plainBytes);
+    const path = 'xl/workbook.xml';
+    const xml = await zip.file(path)!.async('string');
+    zip.file(path, xml.replace('</workbook>', '<definedNames><definedName name="">7</definedName></definedNames></workbook>'));
+    const source = await zip.generateAsync({ type: 'uint8array' });
+    const session = await createTestWorkbookSession(source, undefined, { collaborative: true, clientId: 9305 });
+    const handle = wasm.openWorkbook(source, { collaborative: true, clientId: 9306 });
+    try {
+      const steps: XlsxEditStep[] = [{ op: 'deleteDefinedName', name: '' }];
+      const local = { expectVersion: handle.version(), steps };
+      const worker = { expectVersion: await session.call.version(), steps };
+      const names = { items: [{ name: '' }] };
+      expect(handle.listDefinedNames()).toMatchObject(names);
+      expect(await session.call.listDefinedNames({})).toMatchObject(names);
+      const refusal = { ok: false, failure: { code: 'invalid-step', stepIndex: 0 } };
+      const preview = handle.validateEdits(local);
+      expect(preview).toMatchObject(refusal);
+      expect(handle.applyEdits(local)).toEqual(preview as XlsxEditRefusal);
+      const workerPreview = await session.call.validateEdits(worker);
+      expect(workerPreview).toMatchObject(refusal);
+      expect(await session.call.applyEdits(worker)).toEqual(workerPreview as XlsxEditRefusal);
+      expect(await session.submit(command(session, 1, 'applyEdits', { args: [worker] })))
+        .toMatchObject({ status: 'refused', reason: 'invalid-step', result: workerPreview });
+    } finally { handle.dispose(); await session.dispose(); }
   });
 
   test('legacy defined names can be kept or deleted through either edit route', async () => {
