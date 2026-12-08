@@ -185,7 +185,11 @@ impl Painter<'_, '_> {
         let Some(prepared) =
             PreparedGlyphRun::new(run, |event| placement.emit(event)).map_err(Error::Render)?
         else {
-            if run.text.chars().any(|character| !character.is_whitespace()) {
+            if run
+                .text
+                .chars()
+                .any(|character| !character.is_whitespace() && !is_default_ignorable(character))
+            {
                 self.note_unmapped_text(false);
             }
             return Ok(None);
@@ -390,7 +394,12 @@ impl Painter<'_, '_> {
                     }
                 }
                 None => {
-                    if text.chars().any(|character| !character.is_whitespace()) {
+                    if text
+                        .chars()
+                        .any(|character| {
+                            !character.is_whitespace() && !is_default_ignorable(character)
+                        })
+                    {
                         counted_unmapped = true;
                         self.note_unmapped_text(is_leader);
                     }
@@ -450,7 +459,9 @@ impl Painter<'_, '_> {
         }
         if !counted_unmapped
             && (!painted || notdef)
-            && text.chars().any(|character| !character.is_whitespace())
+            && text
+                .chars()
+                .any(|character| !character.is_whitespace() && !is_default_ignorable(character))
         {
             self.note_unmapped_text(is_leader);
         }
@@ -478,6 +489,28 @@ fn source_span(segment: &Segment, text: &str) -> std::result::Result<Option<Rang
         end = end.max(range.end);
     }
     Ok(complete.then_some(start..end))
+}
+
+fn is_default_ignorable(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 fn horizontal_scale(scale: Option<&serde_json::Number>) -> Result<f32> {

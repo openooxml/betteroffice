@@ -45,6 +45,8 @@ def render_pdf(pdf_path, directory):
 def compare_pdf(pdf_path, natives, work):
     from compare import Pages, compare
 
+    if not natives:
+        raise ValueError('no pages to compare')
     reference = work / 'reference'
     actual = work / 'actual'
     reference.mkdir()
@@ -52,9 +54,22 @@ def compare_pdf(pdf_path, natives, work):
     for index, native in enumerate(natives):
         target = reference / f'page_{index + 1:04d}.png'
         target.write_bytes(native.read_bytes())
-    render_pdf(pdf_path, actual)
+    rendered = render_pdf(pdf_path, actual)
+    if len(rendered) != len(natives):
+        raise ValueError(
+            f'PDF has {len(rendered)} pages, native has {len(natives)}')
     report = compare(Pages(reference, 72), Pages(actual, 72), work / 'diff', gallery=False)
-    return [0.0 if row['ssim'] is None else row['ssim'] for row in report['pages']]
+    scores = []
+    for row in report['pages']:
+        if row['ssim'] is None:
+            raise ValueError('missing SSIM score for a compared page')
+        scores.append(row['ssim'])
+    if len(scores) != len(natives):
+        raise ValueError(
+            f'compared {len(scores)} pages, native has {len(natives)}')
+    if not scores:
+        raise ValueError('no pages to compare')
+    return scores
 
 
 def main(argv=None):
@@ -62,8 +77,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.directory.is_dir():
         parser.error('directory must exist and be a directory')
-    if not math.isfinite(args.floor) or not -1.0 <= args.floor <= 1.0:
-        parser.error('--floor must be between -1 and 1')
+    if not math.isfinite(args.floor) or not 0.0 < args.floor <= 1.0:
+        parser.error('--floor must be in (0, 1]')
     pdfs = sorted(args.directory.glob('*.pdf'))
     if not pdfs:
         parser.error('directory contains no .pdf files')

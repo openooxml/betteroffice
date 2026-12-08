@@ -1175,6 +1175,181 @@ fn glyphless_source_space_is_kept_in_the_merged_run() {
 
 #[cfg(feature = "raster")]
 #[test]
+fn merge_refused_across_artifact_ranges() {
+    let mut page = display_page(vec![
+        glyph_word("ab", 0, 1.0),
+        glyph_word("cd", 2, 7.0),
+    ]);
+    page.watermark_primitive_count = Some(2);
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&page, &mut resources).unwrap();
+    assert_eq!(runs(&output.ops).count(), 2);
+    assert_eq!(output.artifacts.len(), 2);
+    for artifact in &output.artifacts {
+        let ops = &output.ops[artifact.ops.clone()];
+        assert!(matches!(ops.first(), Some(Op::PushState)));
+        assert!(matches!(ops.last(), Some(Op::PopState)));
+        assert_eq!(runs(ops).count(), 1);
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_when_emitted_text_is_trimmed() {
+    let trimmed = |doc_start: i64, x: f64| {
+        let mut run = glyph("éx", 2);
+        run["docStart"] = json!(doc_start);
+        run["docEnd"] = json!(doc_start + 2);
+        run["lineIndex"] = json!(0);
+        run["glyphs"][0]["x"] = json!(x);
+        run
+    };
+    let placed: Vec<_> = runs(&painted(vec![trimmed(0, 1.0), trimmed(2, 4.0)]).ops).collect();
+    assert_eq!(placed.len(), 2);
+    assert!(placed.iter().all(|run| run.text == "x"));
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_for_mismatched_or_misplaced_gap() {
+    let gap = |doc_start: i64| {
+        let mut run = glyph_word(" ", doc_start, 16.0);
+        run["glyphs"] = json!([]);
+        run
+    };
+    let mut other_line = gap(5);
+    other_line["lineIndex"] = json!(1);
+    let mut separated = gap(5);
+    separated["separatorBefore"] = json!("\n");
+    let mut other_cell = gap(5);
+    other_cell["cell"] = json!({"row": 0, "col": 1, "rowSpan": 1, "colSpan": 1});
+    let mut other_para = gap(5);
+    other_para["paraId"] = json!("other");
+    let mut rtl_gap = gap(5);
+    rtl_gap["bidiLevel"] = json!(1);
+    rtl_gap["rtl"] = json!(true);
+    for gap in [other_line, separated, other_cell, other_para, rtl_gap] {
+        assert_eq!(
+            runs(
+                &painted(vec![
+                    glyph_word("hello", 0, 1.0),
+                    gap,
+                    glyph_word("world", 6, 19.0),
+                ])
+                .ops
+            )
+            .count(),
+            2
+        );
+    }
+    assert_eq!(
+        runs(
+            &painted(vec![
+                glyph_word("hello", 0, 1.0),
+                gap(11),
+                glyph_word("world", 6, 19.0),
+            ])
+            .ops
+        )
+        .count(),
+        2
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_when_rebased_glyph_overflows() {
+    assert_eq!(
+        runs(
+            &painted(vec![
+                glyph_word("ab", 0, -3e38),
+                glyph_word("cd", 2, 3e38),
+            ])
+            .ops
+        )
+        .count(),
+        2
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn merge_refused_across_note_separator_region() {
+    let mut page = display_page(vec![]);
+    page.note_areas = serde_json::from_value(json!([{
+        "separatorPrimitives": [glyph_word("ab", 0, 1.0)],
+        "primitives": [glyph_word("cd", 2, 7.0)],
+    }]))
+    .unwrap();
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&page, &mut resources).unwrap();
+    assert_eq!(runs(&output.ops).count(), 2);
+}
+
+#[cfg(feature = "raster")]
+fn rtl_word(text: &str, doc_start: i64, x: f64) -> serde_json::Value {
+    let mut run = glyph_word(text, doc_start, x);
+    run["bidiLevel"] = json!(1);
+    run["rtl"] = json!(true);
+    run
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn rtl_merge_uses_logical_separator_and_minimum_reading_rank() {
+    let merged = painted(vec![rtl_word("cd", 2, 7.0), rtl_word("ab", 0, 1.0)]);
+    let placed: Vec<_> = runs(&merged.ops).collect();
+    assert_eq!(placed.len(), 1);
+    assert_eq!(placed[0].text, "abcd");
+
+    let mut separated = rtl_word("cd", 2, 7.0);
+    separated["separatorBefore"] = json!("\n");
+    assert_eq!(
+        runs(&painted(vec![separated, rtl_word("ab", 0, 1.0)]).ops).count(),
+        2
+    );
+
+    let mut middle = text_run("z", BASE_LATIN);
+    middle["docStart"] = json!(1);
+    let output = painted(vec![
+        middle,
+        rtl_word("cd", 2, 7.0),
+        rtl_word("ab", 0, 1.0),
+    ]);
+    let mut ordered: Vec<_> = runs(&output.ops).collect();
+    ordered.sort_by_key(|run| run.reading_index);
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|run| run.text.as_str())
+            .collect::<Vec<_>>(),
+        ["abcd", "z"]
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn default_ignorable_text_is_not_unmapped() {
+    for text in ["\u{200b}", "\u{ad}", "\u{200f}", "\u{feff}"] {
+        let mut primitive = glyph(text, 0);
+        primitive["glyphs"] = json!([]);
+        let mut resources = Resources::new(None, None, None);
+        paint_display(&display_page(vec![primitive]), &mut resources).unwrap();
+        assert_eq!(resources.unmapped_runs, 0, "{text:?}");
+        assert!(resources.warnings.is_empty());
+    }
+    let mut resources = Resources::new(None, None, None);
+    paint_display(
+        &display_page(vec![text_run("\u{200b}\u{ad}", BASE_LATIN)]),
+        &mut resources,
+    )
+    .unwrap();
+    assert_eq!(resources.unmapped_runs, 0);
+    assert!(resources.warnings.is_empty());
+}
+
+#[cfg(feature = "raster")]
+#[test]
 fn agreement_expected_text_drops_object_replacement_and_soft_hyphen() {
     let page = display_page(vec![glyph("a\u{fffc}\u{ad}b", 0)]);
     let list: DisplayList =

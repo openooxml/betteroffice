@@ -85,6 +85,7 @@ struct GlyphCandidate {
     blocked: bool,
     separator_before: bool,
     separator_after: bool,
+    rtl: bool,
 }
 
 #[derive(Clone)]
@@ -96,6 +97,14 @@ struct GapInfo {
     artifact: Option<ArtifactKind>,
     clip: Option<[f32; 4]>,
     blocked: bool,
+    cell: Option<Box<TableCellRef>>,
+    line_index: Option<u64>,
+    fragment_doc_start: Option<i64>,
+    para_id: Option<String>,
+    level: u8,
+    rtl: bool,
+    separator_before: bool,
+    separator_after: bool,
 }
 
 #[derive(Clone)]
@@ -260,6 +269,7 @@ impl<'a, 'r> Painter<'a, 'r> {
         offset: usize,
         artifact: Option<ArtifactKind>,
     ) -> Result<()> {
+        self.merge_events.push(MergeEvent::Barrier);
         let mut next_start = i64::MAX;
         let mut order: Vec<_> = primitives
             .iter()
@@ -382,6 +392,17 @@ impl<'a, 'r> Painter<'a, 'r> {
                     artifact,
                     clip,
                     blocked: false,
+                    cell: run.attrs.cell.clone(),
+                    line_index: run.attrs.line_index,
+                    fragment_doc_start: run.attrs.fragment_doc_start,
+                    para_id: run.attrs.para_id.clone(),
+                    level: run
+                        .attrs
+                        .bidi_level
+                        .unwrap_or(u8::from(run.rtl == Some(true))),
+                    rtl: run.rtl == Some(true),
+                    separator_before: run.attrs.separator_before.is_some(),
+                    separator_after: run.attrs.separator_after.is_some(),
                 })
             } else {
                 MergeEvent::Barrier
@@ -427,6 +448,7 @@ impl<'a, 'r> Painter<'a, 'r> {
             blocked,
             separator_before: run.attrs.separator_before.is_some(),
             separator_after: run.attrs.separator_after.is_some(),
+            rtl: run.rtl == Some(true),
         });
         self.merge_events.push(MergeEvent::Glyph(index));
     }
@@ -442,13 +464,13 @@ impl<'a, 'r> Painter<'a, 'r> {
         if candidates.len() < 2
             || candidates.iter().any(|candidate| candidate.blocked)
             || candidates.iter().any(|candidate| candidate.separator_after)
-            || candidates[1..]
-                .iter()
-                .any(|candidate| candidate.separator_before)
         {
             return None;
         }
         let first = candidates[0];
+        if first.artifact.is_some() {
+            return None;
+        }
         if candidates.iter().any(|candidate| {
             candidate.scope != first.scope
                 || candidate.artifact != first.artifact
@@ -469,6 +491,27 @@ impl<'a, 'r> Painter<'a, 'r> {
             })
             .collect::<Option<Vec<_>>>()?;
         let head = runs[0];
+        if runs
+            .iter()
+            .zip(&candidates)
+            .any(|(run, candidate)| {
+                run.text.encode_utf16().count() as i64 != candidate.source_utf16
+            })
+        {
+            return None;
+        }
+        let rtl = head.level % 2 == 1;
+        let logically_later: &[&GlyphCandidate] = if rtl {
+            &candidates[..candidates.len() - 1]
+        } else {
+            &candidates[1..]
+        };
+        if logically_later
+            .iter()
+            .any(|candidate| candidate.separator_before)
+        {
+            return None;
+        }
         if runs.iter().any(|run| {
             run.font != head.font
                 || run.size != head.size
@@ -518,6 +561,14 @@ impl<'a, 'r> Painter<'a, 'r> {
                         || gap.scope != first.scope
                         || gap.artifact != first.artifact
                         || gap.clip != first.clip
+                        || gap.cell != first.cell
+                        || gap.line_index != first.line_index
+                        || gap.fragment_doc_start != first.fragment_doc_start
+                        || gap.para_id != first.para_id
+                        || gap.level != head.level
+                        || gap.rtl != first.rtl
+                        || gap.separator_before
+                        || gap.separator_after
                     {
                         return None;
                     }
@@ -539,11 +590,16 @@ impl<'a, 'r> Painter<'a, 'r> {
         if source_order.windows(2).any(|pair| pair[1].0 != pair[0].1) {
             return None;
         }
+        if source_order.iter().enumerate().any(|(index, piece)| {
+            matches!(items[piece.3], MergeItem::Gap(_))
+                && (index == 0 || index + 1 == source_order.len())
+        }) {
+            return None;
+        }
         let candidate_starts: Vec<i64> = candidates
             .iter()
             .map(|candidate| candidate.doc_start.unwrap())
             .collect();
-        let rtl = head.level % 2 == 1;
         if candidate_starts.windows(2).any(|pair| {
             if rtl {
                 pair[1] >= pair[0]
@@ -591,6 +647,9 @@ impl<'a, 'r> Painter<'a, 'r> {
                         let mut glyph = glyph.clone();
                         glyph.x = run.origin.x + glyph.x - head.origin.x;
                         glyph.y = run.origin.y + glyph.y - head.origin.y;
+                        if !glyph.x.is_finite() || !glyph.y.is_finite() {
+                            return None;
+                        }
                         merged.glyphs.push(glyph);
                     }
                     for cluster in &run.clusters {
@@ -655,6 +714,20 @@ impl<'a, 'r> Painter<'a, 'r> {
                     skip.insert(op);
                 }
                 dropped_reading_ops.extend(ops[1..].iter().copied());
+                if let Some(best) = self
+                    .reading_runs
+                    .iter()
+                    .filter(|(_, _, op)| ops.contains(op))
+                    .min()
+                    .copied()
+                {
+                    for entry in &mut self.reading_runs {
+                        if entry.2 == first_op {
+                            entry.0 = best.0;
+                            entry.1 = best.1;
+                        }
+                    }
+                }
                 merged_runs.insert(first_op, merged);
             }
             index = end + 1;
