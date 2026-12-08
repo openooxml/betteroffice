@@ -107,9 +107,11 @@ dependencies = [
  "betteroffice-docx-raster",
  "betteroffice-fonts",
  "betteroffice-ooxml-fidelity",
+ "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
  "png",
+ "serde",
  "serde_json",
  "sha2",
 ]
@@ -391,6 +393,7 @@ version = "0.6.0"
 dependencies = [
  "betteroffice-base-latin",
  "betteroffice-fonts",
+ "betteroffice-ooxml-raster",
  "betteroffice-opc",
  "betteroffice-pptx-edit",
  "betteroffice-pptx-parse",

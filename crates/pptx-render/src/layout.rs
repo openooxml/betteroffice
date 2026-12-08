@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use ooxml_drawingml::chart::{PlotFont, PlotRect, PlotTextAlign};
 use ooxml_drawingml::{
@@ -839,6 +839,8 @@ impl SlideRenderer {
             alt_scope: AltScope::default(),
             title_shape: None,
             hit_regions: Vec::new(),
+            table_text: HashMap::new(),
+            groups: HashMap::new(),
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
@@ -913,6 +915,9 @@ impl SlideRenderer {
             },
             font_substitutions: builder.substitutions.entries,
             hit_regions: builder.hit_regions,
+            hit_index: OnceLock::new(),
+            table_text: builder.table_text,
+            groups: builder.groups,
             autofit: builder.autofit,
         })
     }
@@ -1230,7 +1235,16 @@ pub struct RenderedSlide {
     /// Families the slide asked for that no registered face matched.
     pub font_substitutions: Vec<FontSubstitution>,
     hit_regions: Vec<HitRegion>,
+    hit_index: OnceLock<HitIndex>,
+    table_text: HashMap<String, Vec<TextHit>>,
+    groups: HashMap<String, Vec<String>>,
     autofit: HashMap<String, TextAutofit>,
+}
+
+#[derive(Default)]
+struct HitIndex {
+    shapes: HashMap<String, Vec<usize>>,
+    stories: HashMap<String, Vec<usize>>,
 }
 
 impl RenderedSlide {
@@ -1276,6 +1290,168 @@ impl RenderedSlide {
         }
         None
     }
+}
+
+impl RenderedSlide {
+    fn hit_index(&self) -> &HitIndex {
+        self.hit_index.get_or_init(|| {
+            let mut index = HitIndex::default();
+            for (position, region) in self.hit_regions.iter().enumerate() {
+                index
+                    .shapes
+                    .entry(region.shape_id.clone())
+                    .or_default()
+                    .push(position);
+                if let Some(text) = &region.text {
+                    index
+                        .stories
+                        .entry(text.story_id.clone())
+                        .or_default()
+                        .push(position);
+                }
+            }
+            index
+        })
+    }
+
+    /// The slide-pixel bounds `[x, y, width, height]` of the shape's painted frame, rotation
+    /// applied and text overflowing the frame included; `None` for an id the slide does not show.
+    pub fn shape_bounds(&self, shape_id: &str) -> Option<[f32; 4]> {
+        let index = self.hit_index();
+        let mut pending = vec![shape_id];
+        let mut visited = HashSet::new();
+        let mut bounds = None;
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            if let Some(positions) = index.shapes.get(id) {
+                for &position in positions {
+                    let region = &self.hit_regions[position];
+                    let frame = rotated_extent(region.rect, region.rect, region.transform);
+                    bounds = Some(bounds.map_or(frame, |known| union_extent(known, frame)));
+                    if let Some(text) = region.text.as_ref().filter(|text| text.overflow) {
+                        let frame = rotated_extent(region.hit_rect, text.rect, text.transform);
+                        bounds = Some(bounds.map_or(frame, |known| union_extent(known, frame)));
+                    }
+                }
+            } else if let Some(children) = self.groups.get(id) {
+                pending.extend(children.iter().rev().map(String::as_str));
+            }
+        }
+        bounds
+    }
+
+    /// The slide-pixel rectangles of the range or caret, one per laid-out line.
+    pub fn story_bounds(&self, story_id: &str, start: u32, end: u32) -> Vec<[f32; 4]> {
+        if start > end {
+            return Vec::new();
+        }
+        self.hit_index()
+            .stories
+            .get(story_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|&position| self.hit_regions[position].text.as_ref())
+            .chain(self.table_text.get(story_id).into_iter().flatten())
+            .flat_map(|text| text.range_bounds(start, end))
+            .collect()
+    }
+}
+
+fn union_extent(known: [f32; 4], frame: [f32; 4]) -> [f32; 4] {
+    let left = known[0].min(frame[0]);
+    let top = known[1].min(frame[1]);
+    let right = (known[0] + known[2]).max(frame[0] + frame[2]);
+    let bottom = (known[1] + known[3]).max(frame[1] + frame[3]);
+    [left, top, right - left, bottom - top]
+}
+
+fn line_range(line: &PositionedTextLine, start: u32, end: u32) -> Option<(f32, f32)> {
+    let stops = &line.caret_stops;
+    let stop_at_or_after =
+        |position| stops.get(stops.partition_point(|stop| stop.position < position));
+    let caret = |position| {
+        let x = stop_at_or_after(position).map_or(line.x, |stop| stop.x);
+        (x, x)
+    };
+    if start == end {
+        return (line.start..=line.end)
+            .contains(&start)
+            .then(|| caret(start));
+    }
+    if start >= line.end || end <= line.start {
+        return None;
+    }
+    let spans = line.runs.iter().filter_map(|run| {
+        let from = start.max(run.start);
+        let to = end.min(run.end);
+        if from >= to {
+            return None;
+        }
+        let leading = stop_at_or_after(run.start).map_or(run.x, |stop| stop.x);
+        let right = run.x + run.width;
+        // A shared caret belongs to the next run. Use this run's opposite edge for its end.
+        let trailing = if (leading - right).abs() < (leading - run.x).abs() {
+            run.x
+        } else {
+            right
+        };
+        let from_stop = stops.partition_point(|stop| stop.position <= from);
+        let from = stops
+            .get(from_stop.saturating_sub(1))
+            .map_or(leading, |stop| stop.x);
+        let to = stop_at_or_after(to)
+            .filter(|stop| stop.position < run.end)
+            .map_or(trailing, |stop| stop.x);
+        Some((from.min(to), from.max(to)))
+    });
+    Some(
+        spans
+            .reduce(|(left, right), (from, to)| (left.min(from), right.max(to)))
+            .unwrap_or_else(|| caret(start.max(line.start))),
+    )
+}
+
+/// The axis-aligned extent of `rect` turned by `transform` about its center.
+fn rotated_extent(rect: PxRect, pivot: PxRect, transform: Transform) -> [f32; 4] {
+    if transform.is_identity() {
+        return [rect.x, rect.y, rect.w, rect.h];
+    }
+    let (center_x, center_y) = (pivot.x + pivot.w / 2.0, pivot.y + pivot.h / 2.0);
+    let (sin, cos) = fmath::sin_cosf(transform.rotation_deg.to_radians());
+    let corners = [
+        (rect.x, rect.y),
+        (rect.x + rect.w, rect.y),
+        (rect.x, rect.y + rect.h),
+        (rect.x + rect.w, rect.y + rect.h),
+    ]
+    .map(|(x, y)| {
+        let (dx, dy) = (x - center_x, y - center_y);
+        let dx = if transform.flip_h { -dx } else { dx };
+        let dy = if transform.flip_v { -dy } else { dy };
+        (
+            center_x + dx * cos - dy * sin,
+            center_y + dx * sin + dy * cos,
+        )
+    });
+    let left = corners
+        .iter()
+        .map(|corner| corner.0)
+        .fold(f32::INFINITY, f32::min);
+    let top = corners
+        .iter()
+        .map(|corner| corner.1)
+        .fold(f32::INFINITY, f32::min);
+    let right = corners
+        .iter()
+        .map(|corner| corner.0)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let bottom = corners
+        .iter()
+        .map(|corner| corner.1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    [left, top, right - left, bottom - top]
 }
 
 fn slide_theme_part<'a>(
@@ -1974,6 +2150,8 @@ struct LayoutBuilder<'a> {
     alt_scope: AltScope,
     title_shape: Option<String>,
     hit_regions: Vec<HitRegion>,
+    table_text: HashMap<String, Vec<TextHit>>,
+    groups: HashMap<String, Vec<String>>,
     autofit: HashMap<String, TextAutofit>,
     substitutions: SubstitutionLog,
     shape_count: usize,
@@ -2176,6 +2354,16 @@ impl<'a> LayoutBuilder<'a> {
                 .or_else(|| layout_node.and_then(node_group_transform))
                 .or_else(|| master_node.and_then(node_group_transform));
             let child_space = space.for_rendered_group(rect, &resolved, group_transform);
+            if self.shape_filter.is_none() {
+                self.groups.insert(
+                    shape.id.clone(),
+                    shape
+                        .children
+                        .iter()
+                        .map(|child| child.id.clone())
+                        .collect(),
+                );
+            }
             for child in &shape.children {
                 self.render_snapshot_shape(child, child_space)?;
             }
@@ -2457,6 +2645,12 @@ impl<'a> LayoutBuilder<'a> {
             let frame = &group.base.transform;
             let rect = space.map_transform(frame);
             let child_space = space.for_rendered_group(rect, frame, Some(frame));
+            self.groups.insert(
+                stable_id.to_owned(),
+                (0..group.children.len())
+                    .map(|index| format!("{stable_id}:{index}"))
+                    .collect(),
+            );
             for (index, child) in group.children.iter().enumerate() {
                 self.render_parsed_shape(
                     child,
@@ -3411,10 +3605,20 @@ impl<'a> LayoutBuilder<'a> {
             }
         }
         let properties = &table.properties;
+        // The pivot for a rotation or flip is the centre of these bounds, so a
+        // turned table keeps the frame's height and clips instead of moving.
+        let frame = PxRect {
+            h: if transform.is_identity() {
+                (bottom - rect.y).max(rect.h)
+            } else {
+                rect.h
+            },
+            ..rect
+        };
         let mut cells = Vec::with_capacity(plans.len());
         for plan in &plans {
             let first = self.primitives.len() - start;
-            let _ = self.render_text_box(
+            if let Some(mut text) = self.render_text_box(
                 object_id,
                 shape_id,
                 plan.rect(&columns, &rows),
@@ -3423,7 +3627,13 @@ impl<'a> LayoutBuilder<'a> {
                 (0.0, 0.0),
                 plan.content.clone(),
                 cell_cascade(plan.text, &plan.inherited),
-            )?;
+            )? {
+                text.table = Some((frame, transform));
+                self.table_text
+                    .entry(text.story_id.clone())
+                    .or_default()
+                    .push(text);
+            }
             let header = if properties.first_row && plan.row == 0 {
                 Some(TableHeader::Column)
             } else if properties.first_col && plan.column == 0 {
@@ -3448,13 +3658,7 @@ impl<'a> LayoutBuilder<'a> {
             x: rect.x,
             y: rect.y,
             w: rect.w,
-            // The pivot for a rotation or flip is the centre of these bounds, so a
-            // turned table keeps the frame's height and clips instead of moving.
-            h: if transform.is_identity() {
-                (bottom - rect.y).max(rect.h)
-            } else {
-                rect.h
-            },
+            h: frame.h,
             label: format!("Table, {row_count} rows, {column_count} columns"),
             primitives,
             transform,
@@ -3754,6 +3958,7 @@ impl<'a> LayoutBuilder<'a> {
             rect: text_rect,
             transform: text_transform,
             lines,
+            table: None,
         }))
     }
 
@@ -7530,6 +7735,7 @@ struct TextHit {
     rect: PxRect,
     transform: Transform,
     lines: Vec<PositionedTextLine>,
+    table: Option<(PxRect, Transform)>,
 }
 
 impl TextHit {
@@ -7537,6 +7743,44 @@ impl TextHit {
     fn local_point(&self, x: f32, y: f32) -> (f32, f32) {
         local_point(self.rect, self.transform, x, y)
     }
+
+    fn range_bounds(&self, start: u32, end: u32) -> impl Iterator<Item = [f32; 4]> + '_ {
+        self.lines.iter().filter_map(move |line| {
+            let (left, right) = line_range(line, start, end)?;
+            let range = PxRect {
+                x: left,
+                y: line.y,
+                w: right - left,
+                h: line.height,
+            };
+            let Some((frame, transform)) = self.table else {
+                return Some(rotated_extent(range, self.rect, self.transform));
+            };
+            let range = if self.overflow {
+                range
+            } else {
+                clip_text_range(range, self.rect)?
+            };
+            let [x, y, w, h] = rotated_extent(range, self.rect, self.transform);
+            let clipped = clip_text_range(PxRect { x, y, w, h }, frame)?;
+            Some(rotated_extent(clipped, frame, transform))
+        })
+    }
+}
+
+fn clip_text_range(range: PxRect, clip: PxRect) -> Option<PxRect> {
+    let left = range.x.max(clip.x);
+    let top = range.y.max(clip.y);
+    let right = (range.x + range.w).min(clip.x + clip.w);
+    let bottom = (range.y + range.h).min(clip.y + clip.h);
+    let visible_x = left < right || (range.w == 0.0 && left == right);
+    let visible_y = top < bottom || (range.h == 0.0 && top == bottom);
+    (visible_x && visible_y).then_some(PxRect {
+        x: left,
+        y: top,
+        w: right - left,
+        h: bottom - top,
+    })
 }
 
 /// Maps a slide point back into the unrotated frame `rect` was laid out in.
@@ -9914,6 +10158,7 @@ mod tests {
             overflow: true,
             story_id: "story".to_owned(),
             lines: vec![line(80.0, 40.0), line(120.0, 40.0)],
+            table: None,
         };
         let grown = rect_covering_text(rect, Some(&text));
         assert_eq!(grown.y, 80.0);
@@ -9926,6 +10171,7 @@ mod tests {
             overflow: false,
             story_id: "story".to_owned(),
             lines: vec![line(104.0, 12.0)],
+            table: None,
         };
         let same = rect_covering_text(rect, Some(&fitting));
         assert_eq!((same.y, same.h), (rect.y, rect.h));
@@ -12416,6 +12662,44 @@ mod tests {
     }
 
     #[test]
+    fn a_deeply_nested_group_includes_its_painted_descendant() {
+        let depth = 65;
+        let rect = PxRect {
+            x: 10.0,
+            y: 20.0,
+            w: 30.0,
+            h: 40.0,
+        };
+        let slide = RenderedSlide {
+            display_list: SurfaceDisplayList {
+                contract_version: CONTRACT_VERSION,
+                width: 400.0,
+                height: 400.0,
+                background: None,
+                primitives: Vec::new(),
+                alt_text: BTreeMap::new(),
+                title_shape: None,
+            },
+            font_substitutions: Vec::new(),
+            hit_regions: vec![HitRegion {
+                shape_id: depth.to_string(),
+                rect,
+                hit_rect: rect,
+                transform: Transform::default(),
+                bent_connector: None,
+                text: None,
+            }],
+            hit_index: OnceLock::new(),
+            table_text: HashMap::new(),
+            groups: (0..depth)
+                .map(|id| (id.to_string(), vec![(id + 1).to_string()]))
+                .collect(),
+            autofit: HashMap::new(),
+        };
+        assert_eq!(slide.shape_bounds("0"), Some([10.0, 20.0, 30.0, 40.0]));
+    }
+
+    #[test]
     fn hit_testing_a_rotated_shape_follows_its_painted_frame() {
         let slide = |transform| RenderedSlide {
             display_list: SurfaceDisplayList {
@@ -12429,6 +12713,9 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             autofit: HashMap::new(),
+            hit_index: OnceLock::new(),
+            table_text: HashMap::new(),
+            groups: HashMap::new(),
             hit_regions: vec![HitRegion {
                 shape_id: "rotated".to_owned(),
                 rect: PxRect {
@@ -12690,6 +12977,9 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             autofit: HashMap::new(),
+            hit_index: OnceLock::new(),
+            table_text: HashMap::new(),
+            groups: HashMap::new(),
             hit_regions: vec![HitRegion {
                 shape_id: "mirrored".to_owned(),
                 rect: PxRect {
@@ -12712,6 +13002,7 @@ mod tests {
                 bent_connector: None,
                 text: Some(TextHit {
                     overflow: false,
+                    table: None,
                     story_id: "story".to_owned(),
                     rect: PxRect {
                         x: 100.0,
@@ -12785,6 +13076,9 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             autofit: HashMap::new(),
+            hit_index: OnceLock::new(),
+            table_text: HashMap::new(),
+            groups: HashMap::new(),
             hit_regions: vec![HitRegion {
                 shape_id: "sideways".to_owned(),
                 hit_rect: rect,
@@ -12793,6 +13087,7 @@ mod tests {
                 bent_connector: None,
                 text: Some(TextHit {
                     overflow: false,
+                    table: None,
                     story_id: "story".to_owned(),
                     rect: TextFlow::Vert270.layout_rect(rect),
                     transform: text_transform(shape, TextFlow::Vert270),
@@ -17140,6 +17435,8 @@ mod tests {
             alt_scope: AltScope::default(),
             title_shape: None,
             hit_regions: Vec::new(),
+            table_text: HashMap::new(),
+            groups: HashMap::new(),
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
@@ -17299,6 +17596,8 @@ mod tests {
             alt_scope: AltScope::default(),
             title_shape: None,
             hit_regions: Vec::new(),
+            table_text: HashMap::new(),
+            groups: HashMap::new(),
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,

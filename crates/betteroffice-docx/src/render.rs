@@ -216,7 +216,7 @@ impl Document {
         MODEL_RENDERS.with(Cell::get)
     }
 
-    fn seeded_display_list<T>(
+    pub(crate) fn seeded_display_list<T>(
         &self,
         engine: &docx_edit::EngineSession,
         package: &Value,
@@ -305,7 +305,7 @@ impl Document {
         })
     }
 
-    fn render_display_list_scaled(
+    pub(crate) fn render_display_list_scaled(
         &self,
         display_list: &DisplayList,
         page_ordinal: usize,

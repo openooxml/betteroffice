@@ -4324,6 +4324,43 @@ impl Workbook {
         self.render_sheet_with_faces(sheet, options, None)
     }
 
+    #[cfg(feature = "raster")]
+    pub(crate) fn render_crop_viewport(
+        &self,
+        sheet: SheetId,
+        viewport: &Viewport,
+        geometry: &GridGeometry,
+        scale: f32,
+    ) -> Result<RenderedPng> {
+        let sheet_ref = self.sheet(sheet)?;
+        validate_viewport(viewport)?;
+        let width = ((viewport.width * scale).ceil() as u32).max(1);
+        let height = ((viewport.height * scale).ceil() as u32).max(1);
+        validate_render_size(width, height)?;
+        validate_display_region(sheet_ref, geometry, viewport)?;
+        let display_list = build_display_list_with_geometry_and_formats(
+            &self.model,
+            sheet,
+            viewport,
+            &[],
+            geometry,
+            None,
+            &self.sheet_pictures(sheet),
+            self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
+            |chart| self.resolve_chart_space(&sheet_ref.name, chart),
+            |rows, cols| {
+                self.conditional_effects(sheet, rows, cols, Budget::Complete)
+                    .0
+            },
+        )?;
+        let display_list = if scale == 1.0 {
+            display_list
+        } else {
+            scaled(display_list, scale)
+        };
+        self.rasterize_display_list(&display_list, width, height, None, Default::default())
+    }
+
     /// [`Self::render_sheet`], with `faces` as in [`Self::render_png_with_faces`].
     #[cfg(feature = "raster")]
     pub fn render_sheet_with_faces(
@@ -7916,7 +7953,7 @@ fn typed_formula_fails(
 }
 
 /// The largest unscaled extent within `extent` whose scaled, rounded-up pixel size stays within `cap`.
-fn capped_extent(extent: f32, cap: Option<u32>, scale: f32) -> f32 {
+pub(crate) fn capped_extent(extent: f32, cap: Option<u32>, scale: f32) -> f32 {
     let Some(cap) = cap else {
         return extent;
     };

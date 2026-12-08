@@ -34,6 +34,15 @@ impl Presentation {
     /// decoded images are cached on the deck.
     pub fn render_png(&self, target: PngTarget, options: &RenderOptions) -> Result<RenderedPng> {
         let (rendered, fallback) = self.render_slide_with_renderer(target.slide, options.fonts)?;
+        self.rasterize(&rendered, fallback.as_ref(), options)
+    }
+
+    pub(crate) fn rasterize(
+        &self,
+        rendered: &pptx_render::RenderedSlide,
+        fallback: Option<&SlideRenderer>,
+        options: &RenderOptions,
+    ) -> Result<RenderedPng> {
         let mut images: AssetMap<'_> = self
             .media()
             .iter()
@@ -53,7 +62,7 @@ impl Presentation {
             .collect::<Result<_>>()?;
         images.extend(pending.iter().map(|(id, bytes)| (*id, bytes.as_slice())));
         let shared;
-        let renderer = if let Some(renderer) = &fallback {
+        let renderer = if let Some(renderer) = fallback {
             renderer
         } else {
             shared = self.renderer();
@@ -86,7 +95,7 @@ impl Presentation {
             &mut cached_images,
         )
         .map_err(Error::Raster)?;
-        png.substitutions = font_substitutions(&rendered);
+        png.substitutions = font_substitutions(rendered);
         Ok(png)
     }
 }

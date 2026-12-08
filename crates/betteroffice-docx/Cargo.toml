@@ -17,7 +17,7 @@ fonts = ["betteroffice-fonts/manager", "docx-layout/font-registration", "dep:oox
 fonts-latin = ["fonts", "betteroffice-fonts/fonts-latin"]
 fonts-intl = ["fonts", "betteroffice-fonts/fonts-intl"]
 fonts-cjk = ["fonts", "betteroffice-fonts/fonts-cjk"]
-raster = ["dep:docx-raster", "dep:ooxml-text", "docx-edit/base-latin", "docx-layout/base-latin"]
+raster = ["dep:docx-raster", "dep:ooxml-raster", "dep:ooxml-text", "docx-edit/base-latin", "docx-layout/base-latin"]
 render-path-counter = ["raster"]
 
 [dependencies]
@@ -27,7 +27,9 @@ docx-layout.workspace = true
 docx-parse.workspace = true
 docx-raster = { workspace = true, optional = true }
 ooxml-opc.workspace = true
+ooxml-raster = { workspace = true, optional = true }
 ooxml-text = { workspace = true, optional = true }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 
