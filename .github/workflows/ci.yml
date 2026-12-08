@@ -1189,6 +1189,19 @@ jobs:
           }
           verify native-bindings "$NATIVE_DOWNLOAD"
           verify native-wasm "$WASM_DOWNLOAD"
+          missing=0
+          for format in xlsx pptx; do
+            directory="bindings/$format-native"
+            if [[ ! -s "$directory/index.js" ]]; then
+              echo "::error::Missing $directory/index.js from the native bindings artifact."
+              missing=1
+            fi
+            if ! compgen -G "$directory/betteroffice-$format-native.*.node" > /dev/null; then
+              echo "::error::Missing $directory/betteroffice-$format-native.*.node from the native bindings artifact."
+              missing=1
+            fi
+          done
+          exit "$missing"
 
       - uses: oven-sh/setup-bun@v2
         with:
