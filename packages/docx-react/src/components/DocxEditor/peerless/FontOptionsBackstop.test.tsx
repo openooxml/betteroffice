@@ -31,7 +31,7 @@ const applicationCode = new Set([
   new URL('yrs/docxWorker.mjs', docx).href,
   new URL('yrs/docxWorker.browser.ts', docx).href,
   new URL('./FontOptionsPeerlessDocxEditor.tsx', import.meta.url).href,
-  new URL('./baseLatinFaces.generated.ts', import.meta.url).href,
+  new URL('../../../../../../shared/baseLatinFaces.generated.ts', import.meta.url).href,
 ]);
 const embeddedFace = readFileSync(new URL('../../../../../../crates/ooxml-text/tests/fonts/NotoSansKR-Subset.otf', import.meta.url));
 const appFace = new Uint8Array(readFileSync(new URL('../../../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url)));

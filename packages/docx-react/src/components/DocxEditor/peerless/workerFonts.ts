@@ -5,6 +5,8 @@ import type { DocxFontEnvironment, YrsResidentFontRegistration } from '@betterof
 import type { DocxEditorProps } from '../../DocxEditor';
 import { hostedFontProvider } from '../../../hooks/hostedFonts';
 
+export const preloadedAppFontFaces = new WeakMap<NonNullable<DocxEditorProps['fonts']>, () => Promise<EmbeddedFontFace[]>>();
+
 export async function customWorkerFontFaces(fonts: ReadonlyArray<FontDefinition | LegacyFontDefinition> | undefined, signal: AbortSignal): Promise<EmbeddedFontFace[]> {
   return Promise.all((fonts ?? []).map(async font => {
     let data: ArrayBuffer;
@@ -113,8 +115,10 @@ export async function prepareWorkerFontEnvironment(options: {
   } });
   try {
     measurement.setCompat(options.compat);
-    const custom = await customWorkerFontFaces(options.fonts, options.signal);
-    measurement.setEmbeddedFaces(options.embedded, custom);
+    const preloaded = options.fonts && preloadedAppFontFaces.get(options.fonts);
+    const custom = await (preloaded ? preloaded() : customWorkerFontFaces(options.fonts, options.signal));
+    options.signal.throwIfAborted();
+    measurement.setEmbeddedFaces(options.embedded, preloaded ? undefined : custom);
     const requirements = [...options.requirements, ...appFontRequirements(custom)];
     await measurement.prepareFontRequirements(requirements);
     options.signal.throwIfAborted();

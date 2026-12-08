@@ -1,0 +1,253 @@
+import { GlobalRegistrator } from '@happy-dom/global-registrator';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, spyOn, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { useLayoutEffect } from 'react';
+import { rezipPartsToArrayBuffer, toBytes } from '@betteroffice/docx/docx/rezip/parts';
+import { residentWorkerFactory, type InProcessResidentWorker } from '@betteroffice/docx/yrs/__fixtures__/residentWorker';
+import { preloadEditWasm } from '@betteroffice/docx/yrs/wasm/index';
+import { preloadOpcWasm } from '@betteroffice/docx/wasm/opc';
+import type { DocxEngineWorkerRequest } from '@betteroffice/docx/yrs';
+import { configureFonts, resetFontOptionsForTests } from '@betteroffice/fonts/options';
+import { spyOnFontFetch } from '../../../../../fonts/src/fontFetch.test-support';
+import { fontAssetResponse } from '../../../../../fonts/src/test-assets';
+import intlManifest from '../../../../../fonts-intl/assets/manifest.json';
+import { DocxEditor, type DocxEditorProps, type DocxErrorInfo } from '../../DocxEditor';
+import { usePeerlessEditSession, type PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
+import { resetEngineChoiceForTests, setMissingWorkerCapabilitiesForTests } from '../internals/engineChoice';
+import * as paged from './PeerlessPagedEditor';
+
+const ownsDom = !GlobalRegistrator.isRegistered;
+if (ownsDom) GlobalRegistrator.register();
+const { act, cleanup, render, waitFor } = await import('@testing-library/react');
+const docx = new URL('../../../../../docx/src/', import.meta.url);
+const editWasm = new URL('wasm/generated/edit/docx_edit_bg.wasm', docx);
+const opcWasm = new URL('wasm/generated/opc/ooxml_opc_bg.wasm', docx);
+const applicationCode = new Set([
+  editWasm.href,
+  opcWasm.href,
+  new URL('wasm/generated/parse/docx_parse_bg.wasm', docx).href,
+  new URL('wasm/generated/query/docx_query_bg.wasm', docx).href,
+  new URL('yrs/docxWorker.mjs', docx).href,
+  new URL('yrs/docxWorker.browser.ts', docx).href,
+]);
+const appFace = new Uint8Array(readFileSync(new URL('../../../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url)));
+const baseLatin = new Uint8Array(readFileSync(new URL('../../../../../../crates/base-latin/fonts/BetterOfficeBaseLatin-Regular.ttf', import.meta.url)));
+const appUrl = 'https://app.example/fonts/regular.ttf';
+const unusedAppUrl = 'https://app.example/fonts/unused.ttf';
+const intlFiles = intlManifest.faces.map(face => face.file);
+const workers: InProcessResidentWorker[] = [];
+const workerRequests: DocxEngineWorkerRequest[] = [];
+const restorers: (() => void)[] = [];
+let start: Awaited<ReturnType<typeof residentWorkerFactory>>;
+let source: Uint8Array;
+
+function documentBytes(): Uint8Array {
+  const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const parts = 'http://schemas.openxmlformats.org/package/2006/relationships';
+  return new Uint8Array(rezipPartsToArrayBuffer(new Map<string, Uint8Array>([
+    ['[Content_Types].xml', toBytes(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`)],
+    ['_rels/.rels', toBytes(`<Relationships xmlns="${parts}"><Relationship Id="doc" Type="${office}/officeDocument" Target="word/document.xml"/></Relationships>`)],
+    ['word/document.xml', toBytes(`<w:document xmlns:w="${word}"><w:body><w:p><w:r><w:rPr><w:rFonts w:ascii="Noto Sans Thai" w:hAnsi="Noto Sans Thai" w:cs="Noto Sans Thai"/></w:rPr><w:t>ไทย</w:t></w:r></w:p><w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr><w:t>Plain text</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`)],
+  ])));
+}
+
+beforeAll(async () => {
+  await preloadEditWasm(new Uint8Array(readFileSync(editWasm)));
+  await preloadOpcWasm(new Uint8Array(readFileSync(opcWasm)));
+  start = await residentWorkerFactory({ transferBuffers: true });
+  source = documentBytes();
+}, 30_000);
+
+beforeEach(() => {
+  workerRequests.length = 0;
+  setMissingWorkerCapabilitiesForTests([]);
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+  Object.defineProperty(globalThis, 'Worker', { configurable: true, value: class {
+    constructor() {
+      const worker = start();
+      workers.push(worker);
+      const post = worker.postMessage.bind(worker);
+      worker.postMessage = (message, transfer) => {
+        if ('id' in message) workerRequests.push(structuredClone(message));
+        post(message, transfer);
+      };
+      return worker;
+    }
+  } });
+  restorers.push(() => {
+    for (const worker of workers.splice(0)) worker.terminate();
+    if (descriptor) Object.defineProperty(globalThis, 'Worker', descriptor);
+    else Reflect.deleteProperty(globalThis, 'Worker');
+  });
+});
+
+afterEach(async () => {
+  cleanup();
+  await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+  for (const restore of restorers.splice(0).reverse()) restore();
+  resetEngineChoiceForTests();
+  resetFontOptionsForTests();
+});
+
+afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
+
+function watchFonts(baseUrl?: string, fail?: string) {
+  const requested: string[] = [];
+  const fetch = spyOnFontFetch(async input => {
+    const url = typeof input === 'string' ? input : 'url' in input ? input.url : input.href;
+    if (applicationCode.has(url)) return new Response(new Uint8Array(readFileSync(new URL(url))));
+    requested.push(url);
+    if (url === fail) return new Response(null, { status: 503 });
+    if (url === appUrl || url === unusedAppUrl) return new Response(appFace);
+    if (baseUrl && url.startsWith(baseUrl)) return fontAssetResponse(url);
+    return new Response(null, { status: 404 });
+  });
+  restorers.push(() => fetch.mockRestore());
+  return requested;
+}
+
+type EditorOptions = Pick<DocxEditorProps, 'fontSource' | 'fontLoading' | 'fonts' | 'onError' | 'measurementFontProvider'>;
+
+function mountEditor(props: EditorOptions, onPaint = () => {}) {
+  let binding: PeerlessEditSessionBinding | undefined;
+  const canvas = document.createElement('canvas');
+  const canvasForPage = () => canvas;
+  const drawImage = mock(onPaint);
+  const context = spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage, save() {}, restore() {}, setTransform() {}, clearRect() {},
+  } as unknown as CanvasRenderingContext2D);
+  const surface = spyOn(paged, 'PeerlessPagedEditor').mockImplementation(function Surface({ sessionOptions, onReady }) {
+    const session = usePeerlessEditSession({ ...sessionOptions, canvasForPage });
+    useLayoutEffect(() => {
+      if (session.status === 'ready') { binding = session.binding; onReady?.(session.binding); }
+    }, [session, onReady]);
+    return null;
+  });
+  restorers.push(() => context.mockRestore(), () => surface.mockRestore());
+  const editor = (name?: string, options?: EditorOptions) => <DocxEditor {...props} {...options}
+    documentBuffer={source} documentName={name} showToolbar={false} />;
+  const view = render(editor());
+  return {
+    rerender(name: string, options?: EditorOptions) { view.rerender(editor(name, options)); },
+    async rendered() {
+      await waitFor(() => {
+        expect(binding?.viewStore.getSnapshot().geometry?.pages).toHaveLength(1);
+        expect(drawImage).toHaveBeenCalled();
+      });
+    },
+  };
+}
+
+function firstFace(key: string) {
+  const init = workerRequests.find(request => request.type === 'commandInit')?.request;
+  if (!init || typeof init.fontRegistrationSlots !== 'object') throw new Error('Missing first-frame font registrations');
+  const slot = init.fontRegistrationSlots.fontChains?.[key]?.[0];
+  if (slot === undefined) throw new Error(`Missing first-frame font chain for ${key}`);
+  const face = init.fonts[slot];
+  return face instanceof Uint8Array ? face : init.fonts[face!.substituteOf];
+}
+
+function faceRequests(urls: string[]): string[] {
+  return urls.filter(url => !url.endsWith('/decoder/fontpack.wasm'));
+}
+
+async function waitForFontRefresh() {
+  await waitFor(() => expect(workerRequests.some(request =>
+    request.type === 'edit' && request.command.kind === 'setFontEnvironment')).toBe(true));
+}
+
+test('a configured pack subset loads only selected faces and uses Base Latin for excluded families', async () => {
+  const baseUrl = 'https://subset.example/fonts/';
+  const urls = watchFonts(baseUrl);
+  configureFonts({ fontSource: { bundled: { packs: ['intl'], baseUrl } } });
+  const editor = mountEditor({});
+  await editor.rendered();
+  expect(faceRequests(urls)).toEqual([`${baseUrl}NotoSansThai-Regular.ttf.zst`]);
+  expect(firstFace('calibri|0|0')).toEqual(baseLatin);
+}, 20_000);
+
+test('a baseUrl alone roots every font request and changing loading after open leaves requests unchanged', async () => {
+  const baseUrl = 'https://on-demand.example/assets/';
+  const urls = watchFonts(baseUrl);
+  const editor = mountEditor({ fontSource: { bundled: { baseUrl } } });
+  await editor.rendered();
+  expect(urls).toContain(`${baseUrl}Carlito-Regular.ttf.zst`);
+  expect(urls.every(url => url.startsWith(baseUrl))).toBe(true);
+  const initial = [...urls];
+  editor.rerender('Same document', { fontLoading: 'preload' });
+  await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+  expect(urls).toEqual(initial);
+  expect(workerRequests.filter(request => request.type === 'openSource')).toHaveLength(1);
+}, 20_000);
+
+test('preload completes the selected pack before paint and shares one preparation across refresh and 50 rerenders', async () => {
+  const baseUrl = 'https://preload.example/fonts/';
+  const urls = watchFonts(baseUrl);
+  const preparation = spyOn(await import('./preparedFontSource'), 'prepareFontSource');
+  restorers.push(() => preparation.mockRestore());
+  let firstPaintUrls: string[] | undefined;
+  const editor = mountEditor({ fontSource: { bundled: { packs: ['intl'], baseUrl } }, fontLoading: 'preload', fonts: [
+    { family: 'Calibri', src: appUrl },
+    { family: 'Calibri', weight: 700, src: appUrl },
+    { family: 'Unused App Face', src: unusedAppUrl },
+  ] }, () => { firstPaintUrls ??= [...urls]; });
+  for (let index = 0; index < 50; index++) editor.rerender(`Rename ${index}`);
+  await editor.rendered();
+  await waitForFontRefresh();
+  const expected = [...intlFiles.map(file => `${baseUrl}${file}`), appUrl, unusedAppUrl].sort();
+  expect(faceRequests(firstPaintUrls ?? []).sort()).toEqual(expected);
+  expect(urls).toEqual(firstPaintUrls!);
+  expect(firstFace('calibri|0|0')).toEqual(appFace);
+  expect(preparation).toHaveBeenCalledTimes(1);
+  expect(workerRequests.filter(request => request.type === 'openSource')).toHaveLength(1);
+}, 30_000);
+
+test('a failed preload reports once and renders with Base Latin without retrying the app URL', async () => {
+  const urls = watchFonts(undefined, appUrl);
+  const onError = mock((_error: Error, _info?: DocxErrorInfo) => {});
+  const editor = mountEditor({ fontSource: { bundled: { packs: [] } }, fontLoading: 'preload',
+    fonts: [{ family: 'Calibri', src: appUrl }], onError });
+  await editor.rendered();
+  await waitForFontRefresh();
+  expect(firstFace('calibri|0|0')).toEqual(baseLatin);
+  expect(urls).toEqual([appUrl]);
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('HTTP 503') }), { recoverable: true });
+}, 20_000);
+
+test('preload with a custom provider loads app faces before using the provider for document requirements', async () => {
+  const urls = watchFonts();
+  const requestsAtResolve: string[][] = [];
+  const editor = mountEditor({ fontLoading: 'preload', fonts: [{ family: 'Calibri', src: appUrl }], fontSource: {
+    resolve: () => { requestsAtResolve.push([...urls]); return undefined; },
+    resolveFamily: () => undefined,
+    resolveScriptFallback: () => undefined,
+    resolveLastResort: () => async () => baseLatin.buffer,
+  } });
+  await editor.rendered();
+  await waitForFontRefresh();
+  expect(requestsAtResolve.length).toBeGreaterThan(0);
+  expect(requestsAtResolve.every(requests => requests.length === 1 && requests[0] === appUrl)).toBe(true);
+  expect(firstFace('calibri|0|0')).toEqual(appFace);
+  expect(urls).toEqual([appUrl]);
+}, 20_000);
+
+test('a live measurement provider alias keeps its refresh behavior with preload selected', async () => {
+  const urls = watchFonts();
+  const preparation = spyOn(await import('./preparedFontSource'), 'prepareFontSource');
+  restorers.push(() => preparation.mockRestore());
+  const provider = { resolve: () => undefined, resolveLastResort: () => async () => baseLatin.buffer };
+  const editor = mountEditor({ fontLoading: 'preload', measurementFontProvider: provider,
+    fonts: [{ family: 'Calibri', src: appUrl }] });
+  await editor.rendered();
+  await waitForFontRefresh();
+  expect(firstFace('calibri|0|0')).toEqual(baseLatin);
+  expect(urls).toEqual([appUrl]);
+
+  const resolve = mock(() => undefined);
+  editor.rerender('Same document', { measurementFontProvider: { ...provider, resolve } });
+  await waitFor(() => expect(resolve).toHaveBeenCalled());
+  expect(preparation).not.toHaveBeenCalled();
+  expect(workerRequests.filter(request => request.type === 'openSource')).toHaveLength(1);
+}, 20_000);
