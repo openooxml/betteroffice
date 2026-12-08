@@ -6,6 +6,7 @@ import { createPeerlessViewStore, type PeerlessFrameGeometry, type PeerlessViewS
 import { useWorkerNavigation } from './useWorkerNavigation';
 import { createInputAdmission } from './inputAdmission';
 import { ResidentEngineWorkerClient } from '@betteroffice/docx/yrs';
+import * as displayQueries from '@betteroffice/docx/layout/render';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -45,6 +46,48 @@ test('worker bookmark target selects and scrolls', async () => {
     await act(async () => { expect(await navigation.scrollToBookmark('missing')).toBe(false); });
     expect(submit).toHaveBeenCalledTimes(1);
   } finally { cleanup(); controller.dispose(); viewStore.dispose(); }
+});
+
+test('worker paragraph flash keeps two same-page column fragments separate', async () => {
+  const identity = { session: 'columns', incarnation: 1, epoch: 1 };
+  const loc = { story: 'body', paraId: 'target', offset: 0 };
+  const first = { pageIndex: 0, x: 10, y: 30, width: 80, height: 14 };
+  const second = { ...first, x: 120 };
+  const rangeRects = mock((_from: number, _to: number) => [first, second]);
+  const engine = spyOn(displayQueries, 'loadRustDisplayListQueryEngine').mockResolvedValue(
+    {} as Awaited<ReturnType<typeof displayQueries.loadRustDisplayListQueryEngine>>);
+  const queries = spyOn(displayQueries, 'createDisplayListQueries').mockReturnValue({
+    paragraphRects: () => [{ ...first, width: 190, from: 50, to: 70, paraId: loc.paraId }],
+    rangeRects, dispose() {},
+  } as unknown as displayQueries.DisplayListQueries);
+  const viewStore = createPeerlessViewStore({ identity, version: 0, throughSeq: 0, presentedThroughSeq: 0,
+    workerSelection: null, anchors: null, editState: undefined, geometry: { identity, frameEpoch: 1, layoutRevision: 1,
+      coversThroughSeq: 0, caret: { x: 20, y: 50, width: 1, height: 14 }, selectionRects: [], pages: [{
+        page: { pageId: '1', pageIndex: 0 }, bounds: { x: 10, y: 20, width: 220, height: 100 },
+        transform: [1, 0, 0, 1, 0, 0], displayPage: { pageIndex: 0, width: 220, height: 100, primitives: [] },
+      }] } });
+  const submit = mock(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'applied' }), presented: Promise.resolve('presented') } }));
+  const binding = { viewStore, admission: {}, session: { flush: async () => {} }, commands: { submit } } as unknown as PeerlessEditSessionBinding;
+  const read = mock(async () => ({ status: 'ok', version: 'native', value: { loc, position: 50 } }));
+  const controller = createPeerlessShellController({ zoom: 1, focus() {},
+    read: read as unknown as ResidentEngineWorkerClient['documentRead'] });
+  controller.attach(binding);
+  let navigation!: ReturnType<typeof useWorkerNavigation>;
+  function Harness() {
+    const scroller = useRef<HTMLDivElement>(null);
+    const host = useRef<HTMLDivElement>(null);
+    navigation = useWorkerNavigation(controller, () => binding, scroller, host, 1, {});
+    return <div ref={scroller}><div ref={host} /></div>;
+  }
+  try {
+    render(<Harness />);
+    await act(async () => { expect(await navigation.scrollToParagraph(loc.paraId, { highlight: {} })).toBe(true); });
+    expect(navigation.paragraphFlash?.rects).toEqual([
+      { x: 20, y: 50, width: 80, height: 14 },
+      { x: 130, y: 50, width: 80, height: 14 },
+    ]);
+    expect(rangeRects).toHaveBeenCalledWith(50, 70);
+  } finally { cleanup(); controller.dispose(); viewStore.dispose(); queries.mockRestore(); engine.mockRestore(); }
 });
 
 test('zoom updates the page indicator without requiring a scroll event', async () => {

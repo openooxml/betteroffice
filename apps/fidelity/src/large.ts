@@ -2,6 +2,9 @@ import { parseCompactNumbered, type NumberedColumns } from '../../../scripts/off
 import { parseLargeSetSummary } from '../../../shared/large-set';
 import { h } from './charts';
 import { renderLargeSet } from './large-set';
+import { numberedDocumentIdentity } from './numbered-document';
+
+export { numberedDocumentIdentity } from './numbered-document';
 
 type NumberedRow = { n: number } & { [Key in keyof NumberedColumns]: NumberedColumns[Key][number] };
 type Sort = { key: keyof NumberedRow; direction: 'ascending' | 'descending' };
@@ -25,11 +28,6 @@ function numberedRow(data: NumberedColumns, index: number, status: string): Numb
     timing_ms: data.timing_ms[index] ?? null,
     status,
   };
-}
-
-export function numberedDocumentIdentity(format: string, count: number, n: number) {
-  const number = String(n).padStart(Math.max(4, String(count).length), '0');
-  return { name: `${format.toUpperCase()} ${number}`, id: `${format.toLowerCase()}-${number}` };
 }
 
 export function selectNumberedDocument(format: string, data: NumberedColumns, hash: string) {

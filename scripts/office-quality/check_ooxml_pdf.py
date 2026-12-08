@@ -3,11 +3,13 @@
 import argparse
 from collections import Counter
 from contextlib import closing
+from ctypes import byref, c_int, create_string_buffer
 import json
 from pathlib import Path
 import re
 
 import pypdfium2 as pdfium
+from pypdfium2 import raw
 from pypdfium2.raw import FPDFBitmap_BGR
 
 
@@ -105,6 +107,31 @@ def _check_native(bitmap, native_path, floor):
         raise ValueError(f"native similarity score {score:.6f} is below floor {floor}")
 
 
+def _link_uris(document, page):
+    position = c_int(0)
+    link = raw.FPDF_LINK()
+    while raw.FPDFLink_Enumerate(page.raw, byref(position), byref(link)):
+        action = raw.FPDFLink_GetAction(link)
+        if not action or raw.FPDFAction_GetType(action) != raw.PDFACTION_URI:
+            yield None
+            continue
+        length = raw.FPDFAction_GetURIPath(document.raw, action, None, 0)
+        buffer = create_string_buffer(length)
+        if not length or raw.FPDFAction_GetURIPath(document.raw, action, buffer, length) != length:
+            raise ValueError("could not read link URI")
+        yield buffer.raw[:-1]
+
+
+def _page_label(document, index):
+    length = raw.FPDF_GetPageLabel(document.raw, index, None, 0)
+    if not length:
+        return None
+    buffer = create_string_buffer(length)
+    if raw.FPDF_GetPageLabel(document.raw, index, buffer, length) != length:
+        raise ValueError(f"could not read page {index + 1} label")
+    return buffer.raw[:-2].decode("utf-16-le")
+
+
 def check(pdf_path):
     """Check the page count, pixels at top-left coordinates, ink, and text."""
     fixture = json.loads(pdf_path.with_suffix(".json").read_text(encoding="utf-8"))
@@ -136,6 +163,28 @@ def check(pdf_path):
         type(page) is not int or page < 1 for page in unordered_text_pages
     ):
         raise ValueError("unordered_text_pages must be a list of page numbers from 1")
+    expected_links = fixture.get("links")
+    if "links" in fixture and (
+        not isinstance(expected_links, list) or len(expected_links) != len(expected_pages)
+        or any(
+            not isinstance(links, list)
+            or any(uri is not None and not isinstance(uri, str) for uri in links)
+            for links in expected_links
+        )
+    ):
+        raise ValueError(f"expected link lists for each of {len(expected_pages)} pages")
+    expected_outline = fixture.get("outline")
+    if "outline" in fixture and (
+        not isinstance(expected_outline, list)
+        or any(not isinstance(title, str) for title in expected_outline)
+    ):
+        raise ValueError("expected an ordered list of outline titles")
+    expected_labels = fixture.get("page_labels")
+    if "page_labels" in fixture and (
+        not isinstance(expected_labels, list) or len(expected_labels) != len(expected_pages)
+        or any(label is not None and not isinstance(label, str) for label in expected_labels)
+    ):
+        raise ValueError(f"expected page labels for each of {len(expected_pages)} pages")
     native = None
     if "native" in fixture:
         if len(expected_pages) != 1:
@@ -151,8 +200,24 @@ def check(pdf_path):
     with closing(pdfium.PdfDocument(str(pdf_path))) as document:
         if len(document) != len(expected_pages):
             raise ValueError(f"expected {len(expected_pages)} pages, got {len(document)}")
+        if expected_outline is not None:
+            titles = [bookmark.get_title() for bookmark in document.get_toc()]
+            if titles != expected_outline:
+                raise ValueError(f"outline: expected {expected_outline!r}, got {titles!r}")
         for index, probes in enumerate(expected_pages):
             with closing(document[index]) as page:
+                if expected_links is not None:
+                    expected = [
+                        uri.encode("utf-8") if uri is not None else None
+                        for uri in expected_links[index]
+                    ]
+                    links = list(_link_uris(document, page))
+                    if links != expected:
+                        raise ValueError(f"page {index + 1} links: expected {expected!r}, got {links!r}")
+                if expected_labels is not None:
+                    label = _page_label(document, index)
+                    if label != expected_labels[index]:
+                        raise ValueError(f"page {index + 1} label: expected {expected_labels[index]!r}, got {label!r}")
                 if expected_text is not None or expected_words is not None:
                     with closing(page.get_textpage()) as textpage:
                         actual_raw = textpage.get_text_range()

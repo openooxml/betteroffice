@@ -483,33 +483,36 @@ export function spectrum(rows: SpectrumRow[], width: number, options: { cls: str
 }
 
 export interface WaffleCell {
-  id: string;
+  id?: string;
   state: string;
   describe: () => Node;
 }
 
 /** One square per item; hovering an item lights the same item in sibling waffles. */
-export function waffle(cells: WaffleCell[], columns: number, onPick: (id: string) => void): HTMLElement {
-  const grid = h('div', { class: 'waffle', style: `--columns:${columns}` });
-  cells.forEach((cell) => {
-    grid.append(h('i', { class: `cell s-${cell.state}`, 'data-id': cell.id }));
+export function waffle(cells: WaffleCell[], columns: number, onPick?: (id: string) => void): HTMLElement {
+  const grid = h('div', { class: 'waffle', style: `--columns:${columns}${columns > 30 ? ';--gap:1px' : ''}` });
+  const byKey = new Map<string, WaffleCell>();
+  cells.forEach((cell, index) => {
+    const key = cell.id ?? String(index);
+    byKey.set(key, cell);
+    grid.append(h('i', { class: `cell s-${cell.state}`, 'data-cell': key }));
   });
-  const byId = new Map(cells.map((cell) => [cell.id, cell]));
   grid.addEventListener('pointermove', (event) => {
-    const target = (event.target as HTMLElement).closest<HTMLElement>('.cell');
+    const key = (event.target as HTMLElement).closest<HTMLElement>('.cell')?.dataset.cell;
     const panel = grid.closest('figure') ?? grid;
     for (const lit of panel.querySelectorAll('.cell.lit')) lit.classList.remove('lit');
-    if (!target?.dataset.id) return tip(null);
-    for (const same of panel.querySelectorAll(`.cell[data-id="${CSS.escape(target.dataset.id)}"]`))
+    if (!key) return tip(null);
+    for (const same of panel.querySelectorAll(`.cell[data-cell="${CSS.escape(key)}"]`))
       same.classList.add('lit');
-    tip(byId.get(target.dataset.id)!.describe(), event.clientX, event.clientY);
+    tip(byKey.get(key)!.describe(), event.clientX, event.clientY);
   });
   grid.addEventListener('pointerleave', () => {
     for (const lit of (grid.closest('figure') ?? grid).querySelectorAll('.cell.lit')) lit.classList.remove('lit');
     tip(null);
   });
-  grid.addEventListener('click', (event) => {
-    const id = (event.target as HTMLElement).closest<HTMLElement>('.cell')?.dataset.id;
+  if (onPick) grid.addEventListener('click', (event) => {
+    const key = (event.target as HTMLElement).closest<HTMLElement>('.cell')?.dataset.cell;
+    const id = key && byKey.get(key)?.id;
     if (id) onPick(id);
   });
   return grid;
