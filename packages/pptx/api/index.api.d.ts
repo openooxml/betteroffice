@@ -734,6 +734,8 @@ export declare function decodeBrowserPresentationImage(bytes: Uint8Array, errorM
 export declare function decodeBrowserImageBlob(blob: Blob, errorMessage: string, options?: PresentationImageDecodeOptions): Promise<CanvasImageSource>;
 /** @internal */
 export declare function rasterizeImage(source: CanvasImageSource, width: number, height: number): OffscreenCanvas | HTMLCanvasElement | undefined;
+/** @internal */
+export declare function rasterizeAndCloseBitmap(bitmap: ImageBitmap): OffscreenCanvas | HTMLCanvasElement | undefined;
 /**
  * A metafile's display bytes: `resolve`'s replay of it, unless the browser
  * path already draws it (a plain bitmap wrapper). Other images are unchanged.
