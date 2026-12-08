@@ -3046,6 +3046,46 @@ test('worker safety never labels an old frame with a queued proposal preview ver
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test.each([
+  ['acceptRevision', 'insertion'],
+  ['rejectRevision', 'insertion'],
+  ['acceptRevision', 'deletion'],
+  ['rejectRevision', 'deletion'],
+] as const)('worker %s can resolve one source revision beside another (%s survives save and reopen)', async (kind, survivorKind) => {
+  const survivor = { author: 'Bea', date: '2026-01-02T00:00:00Z', kind: survivorKind, preview: 'Second' };
+  const survivorAttributes = `w:id="2" w:author="${survivor.author}" w:date="${survivor.date}"`;
+  const survivorXml = survivorKind === 'insertion'
+    ? `<w:ins ${survivorAttributes}><w:r><w:t>Second</w:t></w:r></w:ins>`
+    : `<w:del ${survivorAttributes}><w:r><w:delText>Second</w:delText></w:r></w:del>`;
+  const { client, engine } = await openWorker({ bodyXml:
+    '<w:p w14:paraId="00000001"><w:ins w:id="1" w:author="Ada" w:date="2026-01-01T00:00:00Z">' +
+    `<w:r><w:t>First</w:t></w:r></w:ins><w:r><w:t>|</w:t></w:r>${survivorXml}</w:p>`,
+  });
+  const reopened = new ResidentEngineWorkerClient(startWorker(8302));
+  try {
+    const before = await client.documentRead({ kind: 'readRevisions' });
+    expect(before.value.map(({ preview }) => preview).sort()).toEqual(['First', 'Second']);
+    const target = before.value.find(({ preview }) => preview === 'First')!;
+    const survivorId = before.value.find(({ preview }) => preview === 'Second')!.revisionId;
+    const result = await client.edit(intent(1, 0, kind, { revisionId: target.revisionId, expectVersion: before.version }));
+    expect(result.outcomes[0]?.status).toBe('applied');
+    const after = await client.documentRead({ kind: 'readRevisions' });
+    expect(after.value).toEqual([expect.objectContaining({ ...survivor, revisionId: survivorId })]);
+    const resolvedText = kind === 'acceptRevision' ? 'First' : '';
+    expect(engine.paragraphs('body')[0]?.text).toBe(`${resolvedText}|Second`);
+
+    const bytes = new Uint8Array((await client.save({ comments: [] })).bytes);
+    const { hostJson } = await reopened.open(bytes, { generation: 'd1-command-worker' });
+    expect(facadeModule.decodeDocxHostJson(hostJson, bytes).document.warnings ?? []).toEqual([]);
+    const revisions = await reopened.documentRead({ kind: 'readRevisions' });
+    expect(revisions.value).toEqual([expect.objectContaining(survivor)]);
+    const paragraphs = await reopened.documentRead({ kind: 'readParagraphs', request: { view: 'accepted' } });
+    expect(paragraphs.value).toMatchObject({ ok: true, paragraphs: [
+      { text: `${resolvedText}|${survivorKind === 'insertion' ? 'Second' : ''}` },
+    ] });
+  } finally { reopened.destroy(); client.destroy(); }
+}, TIMEOUT);
+
 test('worker safety repairs selection after rejecting a suggested table before ordered typing', async () => {
   const { client, engine } = await openWorker();
   try {

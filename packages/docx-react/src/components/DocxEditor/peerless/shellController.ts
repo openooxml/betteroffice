@@ -129,6 +129,8 @@ export function createPeerlessShellController(initial: Options) {
   let reviewIdentity: PeerlessViewSnapshot['identity'] | null = null;
   let proposalTail: Promise<unknown> = Promise.resolve();
   let revisions: { binding: PeerlessEditSessionBinding; key: string; value: WorkerRevisionState } | null = null;
+  let revisionRead: { value: { ids: Set<string>; version: string; viewVersion: number } | null } = { value: null };
+  const clearRevisionRead = () => { revisionRead = { value: null }; };
   let documentKey: unknown;
   let generation = 0;
   let nativeProbe: { binding: PeerlessEditSessionBinding; identity: PeerlessViewSnapshot['identity']; version: number; token: Promise<string> } | null = null;
@@ -162,6 +164,7 @@ export function createPeerlessShellController(initial: Options) {
   };
   const reset = (status: typeof snapshot.status, error: Error | null = null, recoveryFailed = false) => {
     const selected = snapshot.view?.workerSelection;
+    clearRevisionRead();
     fontRevision = 0; fontFamilies = []; metadata = null; revisions = null; firstPainted = false; readyAnnounced = false; workerMemory = null;
     unsubscribe?.(); binding = null; reviewValue = null; reviewBinding = null; reviewIdentity = null; nativeProbe = null;
     batchResults.clear(); commentResults.clear(); appliedBatches.clear(); commentList = null; snapshot = { status, view: null, error, recoveryFailed, mode: mode(), preview: null, previewPainted: false, readyFor: null }; publish();
@@ -222,7 +225,10 @@ export function createPeerlessShellController(initial: Options) {
   };
   const revisionEnvironment = (view: PeerlessViewSnapshot | null | undefined) => {
     const state = revisions?.binding === binding ? revisions?.value : null;
-    return { revisions: state?.navigation ?? [], revisionIds: state?.ids ?? new Set<string>(), currentRevisionId: view?.editState?.currentRevisionId ?? null };
+    const readIds = revisionRead.value?.ids;
+    return { revisions: state?.navigation ?? [],
+      revisionIds: readIds?.size ? new Set([...(state?.ids ?? []), ...readIds]) : state?.ids ?? new Set<string>(),
+      currentRevisionId: view?.editState?.currentRevisionId ?? null };
   };
   const queryOrigins = new WeakMap<object, { binding: PeerlessEditSessionBinding; identity: PeerlessViewSnapshot['identity']; version: number }>();
   const capture = () => binding;
@@ -266,9 +272,18 @@ export function createPeerlessShellController(initial: Options) {
   const read = async <K extends DocxDocumentRead['kind']>(request: DocxDocumentRead & { kind: K }): Promise<DocxDocumentReadValues[K]> => {
     const current = await flush();
     const view = current.viewStore.getSnapshot();
+    const revisionReadAtStart = revisionRead;
     const result = await options.read<K>(request);
     if (current !== binding) throw new WorkerReadSupersededError('Document was replaced');
     if (view.version !== current.viewStore.getSnapshot().version || !sameIdentity(view.identity, current.viewStore.getSnapshot().identity)) throw new WorkerReadSupersededError('Worker read was superseded');
+    if (request.kind === 'readRevisions' && revisionReadAtStart === revisionRead) {
+      revisionRead.value = {
+        ids: new Set((result.value as DocxDocumentReadValues['readRevisions']).map(site => site.revisionId)),
+        version: result.version,
+        viewVersion: view.version,
+      };
+      emit(commands.refresh, undefined);
+    }
     return result.value;
   };
   const readAt = async <K extends DocxDocumentRead['kind']>(request: DocxDocumentRead & { kind: K }, token: string): Promise<DocxDocumentReadValues[K]> => {
@@ -1076,7 +1091,13 @@ export function createPeerlessShellController(initial: Options) {
       const value = workerRevisions(review.value, sidebar?.value ?? null);
       if (!value) return;
       const key = JSON.stringify([[...value.ids], value.navigation, value.entries, [...value.anchors]]);
-      if (revisions?.binding === binding && revisions.key === key) return;
+      const read = revisionRead.value;
+      const caughtUp = read && (review.version === read.version || queryOrigins.get(review)!.version > read.viewVersion);
+      if (caughtUp) revisionRead.value = null;
+      if (revisions?.binding === binding && revisions.key === key) {
+        if (caughtUp) commands.refresh();
+        return;
+      }
       revisions = { binding: binding!, key, value };
       publish();
     },
@@ -1091,6 +1112,7 @@ export function createPeerlessShellController(initial: Options) {
     fail(error: Error, recoveryFailed = binding !== null) { replace(); reset('failed', error, recoveryFailed); },
     attach(next: PeerlessEditSessionBinding) {
       if (next === binding) return;
+      clearRevisionRead();
       unsubscribe?.(); binding = next;
       const accept = () => {
         if (binding !== next) return;
@@ -1107,8 +1129,10 @@ export function createPeerlessShellController(initial: Options) {
           if (commentResults.size > 256) commentResults.delete(commentResults.keys().next().value!);
         }
         const previous = snapshot.view;
-        if (previous && !sameIdentity(previous.identity, view.identity)) fontRevision = 0;
+        const identityChanged = previous && !sameIdentity(previous.identity, view.identity);
+        if (identityChanged) fontRevision = 0;
         const ready = view.presentedThroughSeq >= 0;
+        if (identityChanged || (!ready && snapshot.status === 'ready')) clearRevisionRead();
         const presented = ready && view.geometry?.pages.some(page => page.displayPage?.unbuilt !== true);
         snapshot = { ...snapshot, status: ready ? 'ready' : 'opening', view, error: null, mode: mode(),
           preview: ready ? null : snapshot.preview, readyFor: presented || snapshot.readyFor === next ? next : null };
@@ -1140,7 +1164,7 @@ export function createPeerlessShellController(initial: Options) {
       replace();
       reset('empty');
     },
-    dispose() { unsubscribe?.(); binding = null; batchResults.clear(); commentResults.clear(); appliedBatches.clear(); closed = true; publish(); commands.detach(commandBinding); listeners.clear(); shellListeners.clear(); changes.clear(); selections.clear(); },
+    dispose() { clearRevisionRead(); unsubscribe?.(); binding = null; batchResults.clear(); commentResults.clear(); appliedBatches.clear(); closed = true; publish(); commands.detach(commandBinding); listeners.clear(); shellListeners.clear(); changes.clear(); selections.clear(); },
   };
 }
 

@@ -68,7 +68,18 @@ gh workflow run visual-fidelity.yml --ref main -f private_corpus=true -f publish
 
 The README chart uses the benchmark table from the last [**Deploy**](../../.github/workflows/deploy.yml). Deploy after the README update lands to refresh the chart.
 
-With `publish_readme=true`, the run commits the refreshed README benchmark section and `scripts/office-quality/large-set.json` as `openooxml-bot[bot]`. Set `readme_pr=true` to open a pull request instead. Confirm that the bot app has `Pull requests: write` before using this option. If README publishing fails, use `aggregate.json` from the run's `visual-fidelity` artifact, the UTC date from the `prepare` job's "Record the run date" step, and the base Actions run URL and attempt number from the run page. Re-render with `QUALITY_LARGE_SET_SUMMARY=scripts/office-quality/large-set.json node scripts/office-quality/readme.mjs --as large aggregate.json --date YYYY-MM-DD --run-url RUN_URL --run-attempt ATTEMPT README.md`, then commit both files. Unchanged results create no commit. Rerun if branch changes conflict with the update.
+With `publish_readme=true`, the run commits the refreshed README benchmark section and `scripts/office-quality/large-set.json` and `scripts/office-quality/large-set-numbered.json` as `openooxml-bot[bot]`. Set `readme_pr=true` to open a pull request instead. Confirm that the bot app has `Pull requests: write` before using this option. Unchanged results create no commit. Rerun if branch changes conflict with the update.
+
+If README publishing fails, download `aggregate.json` from the run's `visual-fidelity` artifact and `large-set-numbered.json` from the same attempt's `visual-fidelity-numbered` artifact. Use the UTC date from the `prepare` job's "Record the run date" step and the base Actions run URL and attempt number from the run page. From the repository root, render and validate the pair before copying the compact file into place.
+
+```sh
+QUALITY_LARGE_SET_SUMMARY=scripts/office-quality/large-set.json \
+QUALITY_LARGE_SET_NUMBERED=large-set-numbered.json \
+node scripts/office-quality/readme.mjs --as large aggregate.json --date YYYY-MM-DD --run-url RUN_URL --run-attempt ATTEMPT README.md &&
+cp large-set-numbered.json scripts/office-quality/large-set-numbered.json
+```
+
+Commit `README.md` together with both refreshed JSON files in `scripts/office-quality`.
 
 A private run also takes `max_parallel` (default 12): the most benchmark jobs it holds at once, so pull request CI keeps the rest of the plan's concurrent jobs (20 on GitHub's free plan). Planning gives each matrix the run uses one slot, then hands out the rest one at a time to the matrix with the most planned runner-minutes per slot, never more slots than it has jobs, so the longest matrix finishes as early as the cap allows. The step summary prints each matrix's slots, runner-minutes and projected wall time, and the run's projected wall. For the full private collection (419 benchmark-matrix jobs) the projection is about 9.1 hours at 12, 8.1 at 13, 7.5 at 14 and 6.9 at 16; the default of 12 leaves 8 of the free plan's 20 concurrent jobs to pull request CI, and a run dispatched in a quiet window can take more; a value below the number of matrices the plan runs stops the run in planning. Public runs are not bounded.
 

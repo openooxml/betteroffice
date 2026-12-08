@@ -7,13 +7,14 @@ import { timingSummary } from './docx-benchmark.mjs';
 import { roundtripSummary } from './roundtrip.mjs';
 import { calculationSummary } from './xlsx-benchmark.mjs';
 import { failureCounts } from './failures.mjs';
+import { assertNumberedMatchesAggregate, FORMATS, parseCompactNumbered } from './numbered-data.mjs';
 
 export const BEGIN = '<!-- BEGIN GENERATED VISUAL FIDELITY -->';
 export const END = '<!-- END GENERATED VISUAL FIDELITY -->';
 export const LARGE_BEGIN = '<!-- BEGIN GENERATED LARGE SET -->';
 export const LARGE_END = '<!-- END GENERATED LARGE SET -->';
 const PAIRS = [[BEGIN, END], [LARGE_BEGIN, LARGE_END]];
-export const FORMATS = ['docx', 'pptx', 'xlsx'];
+export { FORMATS };
 export const RUN_KINDS = ['public', 'private'];
 
 const RELEASE = String.raw`\d+\.\d+\.\d+`;
@@ -708,7 +709,10 @@ function publicRecalc(readme) {
   return { rows, preservedRows, recalcNote };
 }
 
-export function renderLargeSection(aggregate, {
+/** @typedef {{date?: string, runUrl?: string, runAttempt?: string, timingSampleSize?: number, missingReference?: number, readme?: string}} LargeSetOptions */
+
+/** @param {LargeSetOptions} options */
+export function largeSetTables(aggregate, {
   date = aggregate?.run_date, runUrl = aggregate?.run_url, runAttempt = aggregate?.run_attempt, timingSampleSize, missingReference,
   readme = '',
 } = {}) {
@@ -743,20 +747,17 @@ export function renderLargeSection(aggregate, {
   if (runAttempt !== undefined) runAttemptUrl(runUrl, runAttempt);
   else if (runUrl !== undefined && (typeof runUrl !== 'string' || !isRunUrl(runUrl)))
     throw new Error('--run-url must be https://github.com/<owner>/<repository>/actions/runs/<run id>');
-  const commitLink = link(aggregate.commit.slice(0, 8), `https://github.com/openooxml/betteroffice/commit/${aggregate.commit}`);
   const recalcCommit = recalc?.source_commit;
   const recalcQualifier = recalcCommit && recalcCommit !== aggregate.commit
     ? ` (at ${link(recalcCommit.slice(0, 8), `https://github.com/openooxml/betteroffice/commit/${recalcCommit}`)})`
     : '';
   const engines = ['commit', 'libreoffice'];
   const carried = recalc ? null : publicRecalc(readme);
-  const headline = [];
-  const perf = [];
-  const table = (format) => {
+  const tables = FORMATS.map((format) => {
     const entry = formats[format];
     const sides = engines.map((engine) => entry.fidelity[engine]);
     const headings = [
-      `BetterOffice (${commitLink})`,
+      `BetterOffice (${aggregate.commit.slice(0, 8)})`,
       `LibreOffice (${entry.libreoffice_version ?? '—'})`,
     ];
     const rows = format === 'docx' ? [
@@ -775,12 +776,23 @@ export function renderLargeSection(aggregate, {
       rows.push(['Render time (avg)', ...engines.map((engine) => ms(renderMs(engine)))]);
     }
     rows.push(['Parse success', ...engines.map((engine) => percent(entry.roundtrip?.[engine].parsed, entry.roundtrip?.[engine].total))]);
+    return { format, headings, rows };
+  });
+  return { tables, carried };
+}
+
+/** @param {LargeSetOptions} options */
+export function renderLargeSection(aggregate, options = {}) {
+  const { tables, carried } = largeSetTables(aggregate, options);
+  const { runUrl = aggregate.run_url } = options;
+  const short = aggregate.commit.slice(0, 8);
+  const commitLink = link(short, `https://github.com/openooxml/betteroffice/commit/${aggregate.commit}`);
+  const headline = [];
+  const perf = [];
+  const [docx, pptx, xlsx] = tables.map(({ format, headings: [ours, theirs], rows }) => {
     collectChartRows(format, rows, headline, perf);
-    return tableHtml(headings, rows, format === 'xlsx' ? carried?.preservedRows : undefined);
-  };
-  const docx = table('docx');
-  const pptx = table('pptx');
-  const xlsx = table('xlsx');
+    return tableHtml([ours.replace(short, commitLink), theirs], rows, format === 'xlsx' ? carried?.preservedRows : undefined);
+  });
   return layout({
     generated: runUrl === undefined ? '' : `, run [${runUrl.split('/').at(-1)}](${runUrl})`,
     lead: chart(headline, perf),
@@ -950,7 +962,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   if (values.as === undefined) throw new Error('the positional command requires --as large');
   if (values.as !== 'large' || !positionals.length || positionals.length > 2) throw new Error(USAGE);
   const counts = ['timing-sample-size', 'missing-reference'].filter((name) => values[name] !== undefined);
-  const { QUALITY_LARGE_SET_SUMMARY } = process.env;
+  const { QUALITY_LARGE_SET_SUMMARY, QUALITY_LARGE_SET_NUMBERED } = process.env;
+  if (Boolean(QUALITY_LARGE_SET_SUMMARY) !== Boolean(QUALITY_LARGE_SET_NUMBERED))
+    throw new Error('QUALITY_LARGE_SET_SUMMARY and QUALITY_LARGE_SET_NUMBERED must be set together');
   if (QUALITY_LARGE_SET_SUMMARY && counts.length)
     throw new Error(`--${counts.join(' and --')} cannot be used with QUALITY_LARGE_SET_SUMMARY. The summary must render without these flags.`);
   const argument = (name) => {
@@ -984,6 +998,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     summary = { ...aggregate, run_date: date };
     if (runUrl !== undefined) summary.run_url = runUrl;
     if (runAttempt !== undefined) summary.run_attempt = runAttempt;
+    assertNumberedMatchesAggregate(parseCompactNumbered(await readText(QUALITY_LARGE_SET_NUMBERED)), summary);
   }
   const section = renderLargeSection(summary ?? aggregate, { date, runUrl, runAttempt, timingSampleSize, missingReference, readme });
   const updated = updateReadme(readme, section);
