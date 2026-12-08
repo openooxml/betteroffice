@@ -71,7 +71,7 @@ export function createAsyncEditorApi(
   session: PeerlessWorkbookSession,
   commands: XlsxCommandStore,
   bridge: () => WorkerEditorApiBridge & Partial<XlsxAsyncExportBridge>,
-  exportFonts?: (fonts: readonly XlsxPngFont[]) => Promise<XlsxFontFace[] | undefined>,
+  exportFonts?: (fonts: readonly XlsxPngFont[], signal?: AbortSignal) => Promise<XlsxFontFace[] | undefined>,
 ): XlsxAsyncEditorApi {
   const assertCurrent = () => {
     if (!session.current || session.retiring) throw new XlsxCommandAdmissionError('document-replaced');
@@ -246,9 +246,13 @@ export function createAsyncEditorApi(
       const captured = structuredClone(target);
       const wire = structuredClone(rest);
       return async () => {
+        signal?.throwIfAborted();
         const call = session.session.call;
-        const fonts = wire.fonts ?? await call.renderPngFonts(captured, wire).then((requests) =>
-          exportFonts ? exportFonts(requests) : editorExportFaces(requests, call.decodeFontFace, undefined));
+        const fonts = wire.fonts ?? await call.renderPngFonts(captured, wire).then((requests) => {
+          assertCurrent();
+          signal?.throwIfAborted();
+          return exportFonts ? exportFonts(requests, signal) : editorExportFaces(requests, call.decodeFontFace, undefined);
+        });
         return call.renderPng(captured, { ...wire, fonts, signal });
       };
     }),

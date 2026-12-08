@@ -130,12 +130,12 @@ interface XlsxHostProps {
 
 /** Props for XlsxEditor. */
 export interface XlsxInThreadEditorProps extends XlsxEditorPluginProps, XlsxHostProps {
-  /** @deprecated use fontSource / fonts; removal in 0.7.0 */
+  /** Load bundled workbook fonts. Defaults to true. @deprecated use fontSource; removal in 0.7.0 */
   defaultFonts?: boolean;
   /**
    * Where fonts with no bundled metric-compatible face are fetched from. Defaults to the page-wide
    * value from `configureFontCdn`, or `'bunny'` when unset. Use `'off'` to disable these requests.
-   * @deprecated use fontSource / fonts; removal in 0.7.0
+   * @deprecated use fontSource; removal in 0.7.0
    */
   remoteFonts?: RemoteFontProvider;
   /**
@@ -144,7 +144,7 @@ export interface XlsxInThreadEditorProps extends XlsxEditorPluginProps, XlsxHost
    * is false; changing the function does not reopen, nor ask again for a face already
    * answered. Faces are registered by family for the whole page, so editors on one page must
    * serve the same bytes for a family.
-   * @deprecated use fontSource / fonts; removal in 0.7.0
+   * @deprecated use fonts or a fontSource provider; removal in 0.7.0
    */
   loadFontFace?: (request: FontFaceRequest) => Promise<ArrayBuffer | null>;
   /** The font menu's families; absent, the menu lists the default families. */

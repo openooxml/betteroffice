@@ -83,17 +83,19 @@ deterministic and works without network access.
 
 ## Editor font options
 
-Pass font options directly to the editor or set page-wide defaults with `configureFonts` from
-`@betteroffice/fonts`. Explicit props take precedence over configured defaults.
+The spreadsheet editor's worker route, which is the default, accepts these three props. The
+in-thread route keeps `defaultFonts`, `remoteFonts`, and `loadFontFace`. Use `configureFonts` from
+`@betteroffice/fonts` to set page-wide defaults for the worker route. Explicit props take precedence.
 
 | Prop | Default | Behavior |
 | --- | --- | --- |
-| `fontSource` | `'bundled'` | Use bundled faces, or pass `{ bundled: { packs, baseUrl } }` to choose from `'latin'`, `'intl'` and `'cjk'` and set an asset root. Use `'google'` for Google Fonts, `'backstop'` to disable font downloads, or pass a `FontProvider` that runs on the host. |
+| `fontSource` | `'bundled'` | Use bundled faces, or pass `{ bundled: { packs, baseUrl } }` to choose from `'latin'`, `'intl'` and `'cjk'` and set an asset root. Use `'google'` for Google Fonts, `'backstop'` to disable the editor's font downloads, or pass a `FontProvider` that runs on the host. |
 | `fontLoading` | `'on-demand'` | Load bundled faces as the editor needs them. Use `'preload'` to load the selected packs before the editor is ready. |
 | `fonts` | `[]` | Register app faces before the first paint. Each entry supplies a `family` and either a `src` URL or `data` bytes. Use `weight` and `style` to target the bold or italic face. App faces take precedence for the matching family and style and are also used for PNG export. |
 
-`'backstop'` accepts `fonts` entries with `data`. Bundled sources use the `'full'` profile.
-The `defaultFonts`, `remoteFonts` and
+`'backstop'` accepts `fonts` entries with `data`. The browser may still download fonts from the page's
+own `@font-face` rules for a workbook family. Bundled sources use the `'full'` profile.
+On the worker route, the `defaultFonts`, `remoteFonts` and
 `loadFontFace` aliases are deprecated for removal in 0.7.0. Use `fontSource="backstop"` in place
 of `defaultFonts={false}`, and use `fonts` to provide faces that were loaded through `loadFontFace`.
 Bundled sources still honor `remoteFonts` as a remote supplement.
