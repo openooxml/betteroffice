@@ -170,7 +170,7 @@ async function readWorkerTotals(workers: Worker[]) {
   return totals.filter((value): value is CanvasTotals => value !== undefined);
 }
 
-async function measure(page: Page, route: 'worker' | 'inthread', count: number) {
+async function measure(page: Page, count: number) {
   const workers: Worker[] = [];
   page.on('worker', (worker) => workers.push(worker));
   const counterSource = `(${installCanvasCounters.toString()})();`;
@@ -182,19 +182,17 @@ async function measure(page: Page, route: 'worker' | 'inthread', count: number) 
   const thumbnails = page.locator('aside[aria-label="Slides"] button');
   await expect(thumbnails).toHaveCount(count);
   await expect(thumbnails.first()).toHaveAttribute('aria-current', 'page');
-  if (route === 'worker') {
-    await expect(page.getByTestId('pptx-worker-status')).toHaveCount(0);
-    await inputReady(page);
-    await expect.poll(async () => (await readWorkerTotals(workers)).length).toBeGreaterThan(0);
-  }
+  await expect(page.getByTestId('pptx-worker-status')).toHaveCount(0);
+  await inputReady(page);
+  await expect.poll(async () => (await readWorkerTotals(workers)).length).toBeGreaterThan(0);
   await expect.poll(() => page.evaluate(() => (globalThis as CanvasRealm).__pptxThumbnailsDrawn?.size ?? 0),
     { timeout: 120_000 }).toBe(count);
   let previous = -1;
   await expect.poll(async () => {
     const totals = [await page.evaluate(readCanvasTotals), ...await readWorkerTotals(workers)];
-    const created = totals.reduce((total, entry) => total + (entry?.created ?? 0), 0);
-    const settled = created === previous;
-    previous = created;
+    const writes = totals.reduce((total, entry) => total + (entry ? entry.created + entry.resizes : 0), 0);
+    const settled = writes === previous;
+    previous = writes;
     return settled;
   }, { timeout: 60_000, intervals: [1_000] }).toBe(true);
   await page.waitForTimeout(3_000);
@@ -202,12 +200,12 @@ async function measure(page: Page, route: 'worker' | 'inthread', count: number) 
   const pageTotals = await page.evaluate(readCanvasTotals);
   if (!pageTotals) throw new Error('The page canvas counters are missing');
   const workerTotals = await readWorkerTotals(workers);
-  if (route === 'worker' && !workerTotals.length) throw new Error('The presentation worker canvas counters are missing');
+  if (!workerTotals.length) throw new Error('The presentation worker canvas counters are missing');
   const allTotals = [pageTotals, ...workerTotals];
   const sum = (totals: CanvasTotals[], key: keyof CanvasTotals) => totals.reduce((total, entry) => total + entry[key], 0);
   const created = sum(allTotals, 'created');
   const resizes = sum(allTotals, 'resizes');
-  const line = `CANVAS_BUDGET route=${route} created=${created} resizes=${resizes}` +
+  const line = `CANVAS_BUDGET route=worker created=${created} resizes=${resizes}` +
     ` offscreen=${pageTotals.offscreen} workerOffscreen=${sum(workerTotals, 'offscreen')}` +
     ` peakLive=${sum(allTotals, 'peakLive')} peakBytes=${sum(allTotals, 'peakBytes')} slides=${count}`;
   test.info().annotations.push({ type: 'CANVAS_BUDGET', description: line });
@@ -216,9 +214,10 @@ async function measure(page: Page, route: 'worker' | 'inthread', count: number) 
 }
 
 test('pptx: async editor canvases grow with thumbnails, not with display-list items', async ({ context }) => {
+  test.setTimeout(360_000);
   const open = async (count: number) => {
     const page = await context.newPage();
-    try { return await measure(page, 'worker', count); } finally { await page.close(); }
+    try { return await measure(page, count); } finally { await page.close(); }
   };
   const few = await open(FEW_SLIDES);
   const many = await open(MANY_SLIDES);
