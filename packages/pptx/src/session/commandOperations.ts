@@ -190,9 +190,9 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
     }
     return () => handle.propose(agent, note, canonicalEdits);
   }
-  if (method === 'rejectProposal') return typeof args[0] === 'string' ? () => handle.rejectProposal(args[0]) : null;
-  if (method === 'acceptProposal') {
+  if (method === 'acceptProposal' || method === 'rejectProposal') {
     const proposal = handle.listProposals().find((proposal) => proposal.id === args[0]);
+    if (method === 'rejectProposal') return typeof args[0] === 'string' ? () => (proposal ? handle.rejectProposal(proposal.id) : false) : null;
     if (!proposal) return null;
     if (args[1]?.force !== undefined && typeof args[1].force !== 'boolean') return null;
     if (!proposal.staleTargets.length || args[1]?.force) {

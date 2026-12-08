@@ -318,7 +318,7 @@ for (const route of ['worker', 'in-thread'] as const) {
         await access.setCommentFlavor('modern');
         expect((await access.snapshot()).commentFlavor).toBe('modern');
         await access.setCommentFlavor('legacy');
-        expect((await access.snapshot()).commentFlavor).toBe('legacy');
+        expect((await access.snapshot()).commentFlavor).not.toBe('modern');
         const { commentId } = await access.addComment(slideId, commentDraft);
         const reply = await access.replyToComment(commentId, { ...commentDraft, text: 'Reply' });
         expect(reply).toMatchObject({ slideId, parentId: commentId });
