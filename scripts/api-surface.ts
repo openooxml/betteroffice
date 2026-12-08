@@ -53,6 +53,7 @@ export const FORMATS: Record<string, FormatConfig> = {
     entries: {
       ".": "src/index.ts",
       "./cdn": "src/cdn.ts",
+      "./options": "src/fontOptions.ts",
       "./progressive": "src/progressive-entry.ts",
       "./remote": "src/remote.ts",
     },

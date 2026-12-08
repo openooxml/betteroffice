@@ -1,3 +1,7 @@
+/**
+ * @packageDocumentation
+ * @internal
+ */
 import type { BundledFontSource } from './provider';
 
 export type FontPack = 'latin' | 'intl' | 'cjk';
