@@ -2,12 +2,15 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, expect, test } from 'bun:test';
 import { fireEvent } from '@testing-library/react';
 import type {
-  XlsxEditResult, XlsxFindRequest, XlsxFindResult, XlsxValidationResult,
+  XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxFindRequest, XlsxFindResult, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import { LocaleProvider } from '../i18n';
 import { ReplaceDialog, type ReplaceDialogApi, type ReplaceDialogTarget } from './ReplaceDialog';
 
-type XlsxEditRequest = Parameters<ReplaceDialogApi['apply']>[0];
+function replaceTarget(step: XlsxEditStep) {
+  if (step.op !== 'replaceText') throw new Error(`Unexpected edit step ${step.op}`);
+  return step.target;
+}
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -60,7 +63,7 @@ test('previews stats and applies the selected look-in mode', async () => {
       requests.push(request);
       return {
         ok: true, applied: true, baseVersion: 'v1', version: 'v2',
-        source: 'host', receipts: [{ stepIndex: 0, changed: true, target: request.steps[0].target,
+        source: 'host', receipts: [{ stepIndex: 0, changed: true, target: replaceTarget(request.steps[0]),
           changedCells: [], replace: { matched: 3, replaced: 2, skippedFormulas: 1, skippedLocked: 0 } }],
         changedSheets: [], calculation: { changed: [], cycleCells: [], limitedCells: [], truncated: false },
       };
@@ -195,7 +198,7 @@ test('replace edits the entered text whatever Look in is set to', async () => {
     validate: (request) => { requests.push(request); return preview(); },
     apply: (request) => ({
       ok: true, applied: true, baseVersion: 'v1', version: 'v2', source: 'host',
-      receipts: [{ stepIndex: 0, changed: true, target: request.steps[0].target,
+      receipts: [{ stepIndex: 0, changed: true, target: replaceTarget(request.steps[0]),
         changedCells: [], replace: { matched: 1, replaced: 1, skippedFormulas: 0, skippedLocked: 0 } }],
       changedSheets: [], calculation: { changed: [], cycleCells: [], limitedCells: [], truncated: false },
     }),
@@ -240,7 +243,7 @@ test('finds one match at a time and replaces only the current cell', async () =>
       return {
         ok: true, baseVersion: 'v1', wouldApply: true,
         previews: [{
-          stepIndex: 0, target: request.steps[0].target, wouldChange: true,
+          stepIndex: 0, target: replaceTarget(request.steps[0]), wouldChange: true,
           changedCellCount: 1,
           replace: { matched: 1, replaced: 1, skippedFormulas: 0, skippedLocked: 0 },
         }],
@@ -250,7 +253,7 @@ test('finds one match at a time and replaces only the current cell', async () =>
       applied += 1;
       return {
         ok: true, applied: true, baseVersion: 'v1', version: 'v2', source: 'host',
-        receipts: [{ stepIndex: 0, changed: true, target: request.steps[0].target,
+        receipts: [{ stepIndex: 0, changed: true, target: replaceTarget(request.steps[0]),
           changedCells: [], replace: { matched: 1, replaced: 1, skippedFormulas: 0, skippedLocked: 0 } }],
         changedSheets: [], calculation: { changed: [], cycleCells: [], limitedCells: [], truncated: false },
       };
@@ -298,17 +301,17 @@ test('replace on a cell that does not match only selects the next match', async 
       return {
         ok: true, baseVersion: 'v1', wouldApply: true,
         previews: [{
-          stepIndex: 0, target: request.steps[0].target, wouldChange: true, changedCellCount: 1,
+          stepIndex: 0, target: replaceTarget(request.steps[0]), wouldChange: true, changedCellCount: 1,
           replace: { matched: 1, replaced: 1, skippedFormulas: 0, skippedLocked: 0 },
         }],
       };
     },
     apply: (request) => {
-      const range = request.steps[0].target.range;
+      const range = replaceTarget(request.steps[0]).range;
       if (range.kind === 'rowCol') changed.push(`${range.start.row}:${range.start.col}`);
       return {
         ok: true, applied: true, baseVersion: 'v1', version: 'v2', source: 'host',
-        receipts: [{ stepIndex: 0, changed: true, target: request.steps[0].target,
+        receipts: [{ stepIndex: 0, changed: true, target: replaceTarget(request.steps[0]),
           changedCells: [], replace: { matched: 1, replaced: 1, skippedFormulas: 0, skippedLocked: 0 } }],
         changedSheets: [], calculation: { changed: [], cycleCells: [], limitedCells: [], truncated: false },
       };
@@ -401,7 +404,7 @@ test('finds afresh after replace all', async () => {
     validate: () => preview(),
     apply: (request) => ({
       ok: true, applied: true, baseVersion: 'v1', version: 'v2', source: 'host',
-      receipts: [{ stepIndex: 0, changed: true, target: request.steps[0].target,
+      receipts: [{ stepIndex: 0, changed: true, target: replaceTarget(request.steps[0]),
         changedCells: [], replace: { matched: 3, replaced: 2, skippedFormulas: 1, skippedLocked: 0 } }],
       changedSheets: [], calculation: { changed: [], cycleCells: [], limitedCells: [], truncated: false },
     }),
@@ -554,7 +557,7 @@ test('replaces every sheet when the scope is all sheets', async () => {
             return {
               ok: true, baseVersion: 'v1', wouldApply: true,
               previews: request.steps.map((step, index) => ({
-                stepIndex: index, target: step.target, wouldChange: true,
+                stepIndex: index, target: replaceTarget(step), wouldChange: true,
                 changedCellCount: 1,
                 replace: { matched: 1, replaced: 1, skippedFormulas: 0, skippedLocked: 0 },
               })),
@@ -563,7 +566,7 @@ test('replaces every sheet when the scope is all sheets', async () => {
           apply: (request) => ({
             ok: true, applied: true, baseVersion: 'v1', version: 'v2', source: 'host',
             receipts: request.steps.map((step, index) => ({
-              stepIndex: index, changed: true, target: step.target, changedCells: [],
+              stepIndex: index, changed: true, target: replaceTarget(step), changedCells: [],
               replace: { matched: 1, replaced: 1, skippedFormulas: 0, skippedLocked: 0 },
             })),
             changedSheets: [], calculation: { changed: [], cycleCells: [], limitedCells: [], truncated: false },
@@ -580,8 +583,8 @@ test('replaces every sheet when the scope is all sheets', async () => {
   fireEvent.click(getByRole('button', { name: 'Replace all' }));
   await findByText(/Matched 2, replaced 2/);
 
-  expect(requests[0].steps.map((step) => step.target.sheetId)).toEqual(['sheet:0', 'sheet:1']);
-  expect(requests[0].steps[0].target.range).toMatchObject({
+  expect(requests[0].steps.map((step) => replaceTarget(step).sheetId)).toEqual(['sheet:0', 'sheet:1']);
+  expect(replaceTarget(requests[0].steps[0]).range).toMatchObject({
     kind: 'rowCol', start: { row: 0, col: 0 }, end: { row: 1048575, col: 16383 },
   });
 });
@@ -613,7 +616,7 @@ test('workbook scope sends no hidden sheets or chartsheets', async () => {
             return {
               ok: true, baseVersion: 'v1', wouldApply: true,
               previews: request.steps.map((step, index) => ({
-                stepIndex: index, target: step.target, wouldChange: false,
+                stepIndex: index, target: replaceTarget(step), wouldChange: false,
                 changedCellCount: 0,
                 replace: { matched: 0, replaced: 0, skippedFormulas: 0, skippedLocked: 0 },
               })),
@@ -636,7 +639,7 @@ test('workbook scope sends no hidden sheets or chartsheets', async () => {
 
   expect(finds[0].sheetIds).toBeUndefined();
   expect(finds[0].range).toBeUndefined();
-  expect(requests[0].steps.map((step) => step.target.sheetId))
+  expect(requests[0].steps.map((step) => replaceTarget(step).sheetId))
     .toEqual(['sheet:0', 'sheet:3']);
   expect(requests[0].steps.every((step) => step.op === 'replaceText' && step.within === 'workbook')).toBe(true);
   expect(getByText('All sheets (2)')).toBeTruthy();
@@ -677,7 +680,7 @@ function applySuccess(request: XlsxEditRequest): XlsxEditResult {
   return {
     ok: true, applied: true, baseVersion: request.expectVersion, version: 'v9', source: 'host',
     receipts: request.steps.map((step, index) => ({
-      stepIndex: index, changed: true, target: step.target, changedCells: [],
+      stepIndex: index, changed: true, target: replaceTarget(step), changedCells: [],
       replace: { matched: 1, replaced: 1, skippedFormulas: 0, skippedLocked: 0 },
     })),
     changedSheets: [], calculation: { changed: [], cycleCells: [], limitedCells: [], truncated: false },
@@ -973,9 +976,10 @@ test('workbook replace all over one visible and 128 hidden sheets stays within t
             return overLimit(request) ?? {
               ok: true, baseVersion: 'v1', wouldApply: true,
               previews: request.steps.map((step, index) => {
-                const visible = step.target.sheetId === 'sheet:0';
+                const target = replaceTarget(step);
+                const visible = target.sheetId === 'sheet:0';
                 return {
-                  stepIndex: index, target: step.target, wouldChange: visible,
+                  stepIndex: index, target, wouldChange: visible,
                   changedCellCount: visible ? 1 : 0,
                   replace: {
                     matched: visible ? 1 : 0, replaced: visible ? 1 : 0,
@@ -1005,6 +1009,6 @@ test('workbook replace all over one visible and 128 hidden sheets stays within t
 
   fireEvent.click(getByRole('button', { name: 'Replace all' }));
   await waitFor(() => expect(applied.length).toBe(1));
-  expect(applied[0].steps.map((step) => step.target.sheetId)).toEqual(['sheet:0']);
+  expect(applied[0].steps.map((step) => replaceTarget(step).sheetId)).toEqual(['sheet:0']);
   await findByText(/Matched 1, replaced 1/);
 });

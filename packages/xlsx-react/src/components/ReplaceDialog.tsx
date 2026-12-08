@@ -68,13 +68,11 @@ export interface ReplaceDialogTarget {
 export interface ReplaceDialogApi {
   version(): string | Promise<string>;
   find(request: XlsxFindRequest): XlsxFindResult | Promise<XlsxFindResult>;
-  validate(request: ReplaceRequest): XlsxValidationResult | Promise<XlsxValidationResult>;
-  apply(request: ReplaceRequest): XlsxEditResult | Promise<XlsxEditResult>;
+  validate(request: XlsxEditRequest): XlsxValidationResult | Promise<XlsxValidationResult>;
+  apply(request: XlsxEditRequest): XlsxEditResult | Promise<XlsxEditResult>;
   /** Selects a match in the grid without moving focus away from the dialog. */
   reveal?(cell: XlsxCellAddress): void | Promise<void>;
 }
-
-type ReplaceRequest = Omit<XlsxEditRequest, 'steps'> & { steps: readonly Extract<XlsxEditStep, { op: 'replaceText' }>[] };
 
 type Phase =
   | { kind: 'idle' }
@@ -452,11 +450,12 @@ export function ReplaceDialog({
         setPhase({ kind: 'idle' });
         return;
       }
-      const request: ReplaceRequest = {
+      const rangeTarget = { sheetId: cell.sheetId, range: { kind: 'rowCol' as const, start: at, end: at } };
+      const request: XlsxEditRequest = {
         expectVersion: version,
         steps: [{
           op: 'replaceText',
-          target: { sheetId: cell.sheetId, range: { kind: 'rowCol', start: at, end: at } },
+          target: rangeTarget,
           query,
           replacement,
           entireCell,
@@ -476,7 +475,7 @@ export function ReplaceDialog({
       const preview = validation.previews[0];
       if (!validation.wouldApply || !preview?.wouldChange) {
         setPhase({ kind: 'preview', preview: preview ?? {
-          stepIndex: 0, target: request.steps[0].target, wouldChange: false,
+          stepIndex: 0, target: rangeTarget, wouldChange: false,
           changedCellCount: 0, replace: undefined,
         }, stats: preview?.replace ?? null });
         await selectMatch(found, index);
@@ -516,7 +515,7 @@ export function ReplaceDialog({
         setPhase({ kind: 'idle' });
         return;
       }
-      const steps: ReplaceRequest['steps'] = scopeTargets(target, scope).map((range) => ({
+      const steps: Extract<XlsxEditStep, { op: 'replaceText' }>[] = scopeTargets(target, scope).map((range) => ({
         op: 'replaceText',
         target: range,
         query,
@@ -531,7 +530,7 @@ export function ReplaceDialog({
         setPhase({ kind: 'idle' });
         return;
       }
-      const request = { expectVersion: version, steps };
+      const request: XlsxEditRequest = { expectVersion: version, steps };
       const validation = await Promise.resolve(api.validate(request));
       if (!isCurrent(started, key, REPLACE_LOOK_IN, version)) {
         setPhase({ kind: 'idle' });

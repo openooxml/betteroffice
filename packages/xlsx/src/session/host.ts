@@ -21,7 +21,7 @@ import type { XlsxPngTarget } from '../wasm/pngTarget';
 import { workbookPngFonts } from '../wasm/pngDisplayList';
 import { localNowSerial } from './calculationClock';
 import { settledDisplayListJson } from './settledFrame';
-import { createWorkbookCommandState, projectEditState, translateWorkbookSheetIds, withStructureEditTargets, type WorkbookCommandState } from './commandHandlers';
+import { createWorkbookCommandState, projectEditState, translateStructureEditResult, translateWorkbookSheetIds, withStructureEditTargets, type WorkbookCommandState } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
 import { isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
 import {
@@ -150,7 +150,7 @@ export function createWorkbookSessionHost(
 
   function orderedRequest<T, R>(request: T, read: (request: T) => R): R | XlsxEditRefusal {
     const opened = workbook();
-    if (!commands?.throughSeq) return read(request);
+    if (!commands || !(commands.throughSeq || commands.sheetRevision)) return read(request);
     const positional = opened.sheetInfo().sheetIds;
     let resolved: T;
     try { resolved = translateWorkbookSheetIds(request, commands.sheetIds, positional, true); }
@@ -187,7 +187,7 @@ export function createWorkbookSessionHost(
   function exported(options?: XlsxExportOptions): XlsxExportResult<XlsxStructuredContent> {
     const opened = workbook();
     const result = opened.exportStructured(options);
-    if (!commands?.throughSeq) return result;
+    if (!commands || !(commands.throughSeq || commands.sheetRevision)) return result;
     const requestedMaxBytes = options?.maxBytes;
     const maxBytes = requestedMaxBytes !== undefined && Number.isFinite(requestedMaxBytes)
       ? requestedMaxBytes : 8 * 1024 * 1024;
@@ -534,7 +534,7 @@ export function createWorkbookSessionHost(
     validateEdits(_, request) {
       const opened = workbook();
       if (request.expectVersion !== opened.version()) return opened.validateEdits(request);
-      if (commands?.throughSeq && findStructureEdit(request)) {
+      if (commands && findStructureEdit(request)) {
         return withStructureEditTargets(request, commands.sheetIds, opened.sheetInfo().sheetIds,
           (resolved) => opened.validateEdits(resolved));
       }
@@ -543,12 +543,23 @@ export function createWorkbookSessionHost(
     applyEdits(_, request) {
       if (commands?.throughSeq) throw new Error('Workbook command sessions require command batches');
       commandHost?.validateDirectEdits();
-      const result = workbook().applyEdits(request);
+      const opened = workbook();
+      const step = findStructureEdit(request);
+      const structure = step && commands ? { step, beforeSheetIds: [...commands.sheetIds],
+        beforeEngineIds: opened.sheetInfo().sheetIds, undoDepth: opened.historyState().undoDepth } : undefined;
+      const result = request.expectVersion !== opened.version() ? opened.applyEdits(request)
+        : structure ? withStructureEditTargets(request, structure.beforeSheetIds, structure.beforeEngineIds,
+          (resolved) => opened.applyEdits(resolved))
+        : orderedRequest(request, (resolved) => opened.applyEdits(resolved));
       if (result.ok && result.applied) {
-        commandHost?.synchronizeDirectEdits(result.version);
+        commandHost?.synchronizeDirectEdits(result.version, structure);
         version += 1;
         dirty = true;
         host.emit('changed', { version, dirty });
+        if (structure && commands) {
+          return translateStructureEditResult(result, structure.beforeSheetIds, structure.beforeEngineIds,
+            commands.sheetIds, opened.sheetInfo().sheetIds);
+        }
       }
       return result;
     },
@@ -610,7 +621,7 @@ export function createWorkbookSessionHost(
       return opened.captureFormat(sheet, range);
     },
     sheets: () => sheets({ ...workbook().sheetInfo(),
-      ...(commands?.throughSeq ? { sheetIds: commands.sheetIds } : {}) }),
+      ...(commands && (commands.throughSeq || commands.sheetRevision) ? { sheetIds: commands.sheetIds } : {}) }),
     calculationStatus: () => workbook().calculationStatus(),
     mediaBytes: (_, assetId) => transferBytes(workbook().mediaBytes(assetId)),
     renderPng: (_, target, pngOptions = {}) => renderPng(target, pngOptions),
@@ -619,7 +630,7 @@ export function createWorkbookSessionHost(
     exportMarkdown(_, options, markdownOptions) {
       const opened = workbook();
       const result = opened.exportMarkdown(options, markdownOptions);
-      if (!commands?.throughSeq) return result;
+      if (!commands || !(commands.throughSeq || commands.sheetRevision)) return result;
       if (result.ok) {
         const structured = exported(options);
         if (!structured.ok) return structured;

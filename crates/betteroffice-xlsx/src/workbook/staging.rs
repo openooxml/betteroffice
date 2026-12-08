@@ -286,6 +286,7 @@ impl Workbook {
                 after: self.preserved.clone(),
                 proposals_before,
                 proposals_after: None,
+                active_sheet: None,
             });
             self.preserved_redo.clear();
         }

@@ -27,11 +27,11 @@ use super::target::{
     CellTarget, FindRequest, RangeAddress, RangeTarget, ReadRequest, Resolved, cell_target,
 };
 use super::{
-    FormulaEntry, HiddenSizes, PreparedOps, StagedApply, Workbook, authority_error,
+    ActiveSheetHistory, FormulaEntry, HiddenSizes, PreparedOps, StagedApply, Workbook, authority_error,
     calculation_result, cell_states_semantically_equal,
     cell_write_is_unchanged, committed_formula, current_cell_state, edit_cell_state,
     entered_formula, entered_text, typed_formula_fails, validate_cell_input_state,
-    validate_model_sheets, validate_op, written_cell_style,
+    validate_model_sheets, validate_op, validate_sheet_name, written_cell_style,
 };
 use crate::authority::{SyncOrigin, cell_format_fits};
 use crate::{CalculationOptions, CellAddress, Error, MutationResult, Result};
@@ -224,24 +224,22 @@ pub enum EditOperation {
         within: ReplaceWithin,
     },
     InsertRows {
-        #[serde(deserialize_with = "structure_target")]
         target: RangeTarget,
         position: String,
     },
     InsertColumns {
-        #[serde(deserialize_with = "structure_target")]
         target: RangeTarget,
         position: String,
     },
     DeleteRows {
-        #[serde(deserialize_with = "structure_target")]
         target: RangeTarget,
     },
     DeleteColumns {
-        #[serde(deserialize_with = "structure_target")]
         target: RangeTarget,
     },
     AddSheet {
+        #[serde(skip, default = "empty_sheet_target")]
+        target: RangeTarget,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         #[serde(
@@ -252,21 +250,25 @@ pub enum EditOperation {
         index: Option<usize>,
     },
     RemoveSheet {
-        sheet_id: String,
+        #[serde(rename = "sheetId", with = "sheet_operation_target")]
+        target: RangeTarget,
     },
     MoveSheet {
-        sheet_id: String,
-        #[serde(deserialize_with = "sheet_index")]
+        #[serde(rename = "sheetId", with = "sheet_operation_target")]
+        target: RangeTarget,
         index: usize,
     },
     RenameSheet {
-        sheet_id: String,
+        #[serde(rename = "sheetId", with = "sheet_operation_target")]
+        target: RangeTarget,
         name: String,
     },
 }
 
 impl EditOperation {
-    /// Returns the range of a range operation. Panics for sheet operations.
+    /// Returns the operation's target.
+    /// For existing-sheet steps, the whole-sheet range only identifies the sheet.
+    /// An addition has an empty sheet ID and A1 address because its sheet does not exist yet.
     pub fn target(&self) -> &RangeTarget {
         match self {
             Self::SetCellInputs { target, .. }
@@ -278,11 +280,11 @@ impl EditOperation {
             | Self::InsertRows { target, .. }
             | Self::InsertColumns { target, .. }
             | Self::DeleteRows { target }
-            | Self::DeleteColumns { target } => target,
-            Self::AddSheet { .. }
-            | Self::RemoveSheet { .. }
-            | Self::MoveSheet { .. }
-            | Self::RenameSheet { .. } => panic!("a sheet operation has no range target"),
+            | Self::DeleteColumns { target }
+            | Self::AddSheet { target, .. }
+            | Self::RemoveSheet { target }
+            | Self::MoveSheet { target, .. }
+            | Self::RenameSheet { target, .. } => target,
         }
     }
 
@@ -301,39 +303,30 @@ impl EditOperation {
     }
 }
 
-fn sheet_index<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<usize, D::Error> {
-    Ok(Value::deserialize(deserializer)?
-        .as_u64()
-        .and_then(|index| usize::try_from(index).ok())
-        .unwrap_or(usize::MAX))
-}
-
 fn optional_sheet_index<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<usize>, D::Error> {
-    sheet_index(deserializer).map(Some)
+    usize::deserialize(deserializer).map(Some)
 }
 
-fn structure_target<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<RangeTarget, D::Error> {
-    let mut value = Value::deserialize(deserializer)?;
-    if value["range"]["kind"] == "rowCol" {
-        for corner in ["start", "end"] {
-            if let Some(point) = value["range"][corner].as_object_mut() {
-                for axis in ["row", "col"] {
-                    if let Some(coordinate) = point.get_mut(axis)
-                        && !coordinate
-                            .as_u64()
-                            .is_some_and(|at| u32::try_from(at).is_ok())
-                    {
-                        *coordinate = Value::from(u32::MAX);
-                    }
-                }
-            }
-        }
+mod sheet_operation_target {
+    use super::*;
+
+    pub(super) fn serialize<S: Serializer>(
+        target: &RangeTarget,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&target.sheet_id)
     }
-    serde_json::from_value(value).map_err(D::Error::custom)
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<RangeTarget, D::Error> {
+        Ok(RangeTarget {
+            sheet_id: String::deserialize(deserializer)?,
+            range: RangeAddress::A1 { a1: "A1:XFD1048576".to_owned() },
+        })
+    }
 }
 
 /// Accepts `"percent"` as well as `{"type": "percent"}`.
@@ -527,8 +520,6 @@ pub struct EditReceipt {
     pub changed_cells: Vec<CellTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace: Option<ReplaceStats>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sheet_id: Option<String>,
 }
 
 /// What one step would do against the validated state. It reserves nothing.
@@ -699,10 +690,29 @@ struct StructurePlan {
     prepared: Option<PreparedOps>,
 }
 
-fn sheet_target(sheet_id: String) -> RangeTarget {
+fn empty_sheet_target() -> RangeTarget {
     RangeTarget {
-        sheet_id,
-        range: RangeAddress::A1 { a1: "A1".to_owned() },
+        sheet_id: String::new(),
+        range: RangeAddress::A1 { a1: String::new() },
+    }
+}
+
+fn validate_structure_sheet_name(name: &str) -> Result<()> {
+    let whitespace = |ch| matches!(ch,
+        '\t'..='\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
+        | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}');
+    if utf16_units(name) > 31 || name.eq_ignore_ascii_case("History") || name.chars().all(whitespace) {
+        return Err(Error::InvalidOperation(format!("invalid sheet name: {name:?}")));
+    }
+    validate_sheet_name(name)
+}
+
+impl From<EditHistory> for CommitHistory {
+    fn from(history: EditHistory) -> Self {
+        match history {
+            EditHistory::Separate => Self::Separate,
+            EditHistory::None => Self::None,
+        }
     }
 }
 
@@ -1396,6 +1406,7 @@ impl Workbook {
     fn structure_op(
         &self,
         operation: &EditOperation,
+        allow_protected: bool,
     ) -> std::result::Result<(RangeTarget, Op), EditFailure> {
         use EditOperation::{
             AddSheet, DeleteColumns, DeleteRows, InsertColumns, InsertRows, MoveSheet,
@@ -1407,37 +1418,30 @@ impl Workbook {
         let invalid = |message: String, target: &RangeTarget| {
             failure(EditFailureCode::InvalidStep, message, Some(target.clone()))
         };
-        let target = match operation {
-            InsertRows { target, .. }
-            | InsertColumns { target, .. }
-            | DeleteRows { target }
-            | DeleteColumns { target } => target.clone(),
-            RemoveSheet { sheet_id } | MoveSheet { sheet_id, .. } | RenameSheet { sheet_id, .. } => {
-                sheet_target(sheet_id.clone())
+        let target = operation.target();
+        if let AddSheet { name, index, .. } = operation {
+            let index = index.unwrap_or(count);
+            if index > count {
+                return Err(invalid(format!("sheet index {index} out of range"), target));
             }
-            AddSheet { name, index } => {
-                let index = index.unwrap_or(count);
-                let target = sheet_target(keys[index.min(count - 1)].clone());
-                if index > count {
-                    return Err(invalid(format!("sheet index {index} out of range"), &target));
-                }
-                let name = name.clone().unwrap_or_else(|| {
-                    (count + 1..)
-                        .map(|number| format!("Sheet{number}"))
-                        .find(|name| {
-                            !self.model.sheets.iter().any(|sheet| sheet.name.eq_ignore_ascii_case(name))
-                        })
-                        .expect("there is an unused default sheet name")
-                });
-                return Ok((target, Op::AddSheet { index, name }));
-            }
-            _ => unreachable!("only structure steps reach this planner"),
-        };
-        let resolved = self.resolve_target(&keys, &target)?;
+            let name = name.clone().unwrap_or_else(|| {
+                (count + 1..)
+                    .map(|number| format!("Sheet{number}"))
+                    .find(|name| {
+                        !self.model.sheets.iter().any(|sheet| sheet.name.eq_ignore_ascii_case(name))
+                    })
+                    .expect("there is an unused default sheet name")
+            });
+            validate_structure_sheet_name(&name).map_err(|error| invalid(error.to_string(), target))?;
+            return Ok((target.clone(), Op::AddSheet { index, name }));
+        }
+        let resolved = self.resolve_target(&keys, target)?;
         let Resolved { sheet, range } = resolved;
-        if !self.is_worksheet(sheet) {
-            let (code, message) = self.sheet_write_refusal(sheet).expect("non-worksheet");
-            return Err(failure(code, message, Some(target)));
+        let sheet_step = matches!(operation, RemoveSheet { .. } | MoveSheet { .. } | RenameSheet { .. });
+        if let Some((code, message)) = self.sheet_write_refusal(sheet)
+            && (code == EditFailureCode::Unsupported || sheet_step && !allow_protected)
+        {
+            return Err(failure(code, message, Some(target.clone())));
         }
         let op = match operation {
             InsertRows { position, .. } => Op::InsertRows {
@@ -1448,7 +1452,7 @@ impl Workbook {
                     _ => {
                         return Err(invalid(
                             "row insertion position must be above or below".to_owned(),
-                            &target,
+                            target,
                         ));
                     }
                 },
@@ -1462,7 +1466,7 @@ impl Workbook {
                     _ => {
                         return Err(invalid(
                             "column insertion position must be left or right".to_owned(),
-                            &target,
+                            target,
                         ));
                     }
                 },
@@ -1478,26 +1482,47 @@ impl Workbook {
                 at: range.start.col,
                 count: resolved.cols() as u32,
             },
-            RemoveSheet { .. } => Op::RemoveSheet { index: sheet.0 as usize },
+            RemoveSheet { .. } => {
+                let index = sheet.0 as usize;
+                if self.visible_sheet_neighbor(index).is_none() {
+                    return Err(invalid("A workbook needs at least one sheet.".to_owned(), target));
+                }
+                Op::RemoveSheet { index }
+            }
             MoveSheet { index, .. } => {
                 if *index >= count {
-                    return Err(invalid(format!("sheet index {index} out of range"), &target));
+                    return Err(invalid(format!("sheet index {index} out of range"), target));
                 }
                 Op::MoveSheet {
                     from: sheet.0 as usize,
                     to: *index,
                 }
             }
-            RenameSheet { name, .. } => Op::RenameSheet {
-                sheet,
-                name: name.clone(),
-            },
+            RenameSheet { name, .. } => {
+                validate_structure_sheet_name(name).map_err(|error| invalid(error.to_string(), target))?;
+                Op::RenameSheet { sheet, name: name.clone() }
+            }
             _ => unreachable!("only targeted structure steps reach this planner"),
         };
         Ok((resolved.target(&keys), op))
     }
 
-    fn prepare_structure(&self, op: Op, options: CalculationOptions) -> Result<Option<PreparedOps>> {
+    fn prepare_structure(
+        &self,
+        op: Op,
+        options: CalculationOptions,
+        history: EditHistory,
+        allow_protected: bool,
+    ) -> Result<Option<PreparedOps>> {
+        let active = match op {
+            Op::RemoveSheet { index } if index == self.active_sheet().0 as usize => {
+                self.visible_sheet_neighbor(index).map(|next| ActiveSheetHistory {
+                    before: SheetId(index as u32),
+                    after: SheetId((next - usize::from(next > index)) as u32),
+                })
+            }
+            _ => None,
+        };
         let mut ops = vec![op];
         self.check_ops_available(&ops)?;
         let mut preview = self.model.clone();
@@ -1506,14 +1531,20 @@ impl Workbook {
                 HiddenSizes::take(sheet);
             }
         }
-        let staged = self.stage_ops(&mut ops, FormulaEntry::Introduced, preview)?;
+        let staged = self.stage_ops(&mut ops, FormulaEntry::Introduced, preview, allow_protected)?;
         if !staged.auxiliary_changed && self.model == staged.apply.model {
             if staged.axes != self.preserved.axes || staged.origins != self.preserved.origins {
                 self.validate_alternate_projection(&self.model, &staged.origins, &staged.axes)?;
             }
             return Ok(None);
         }
-        let prepared = self.prepare_ops(ops, staged.apply, options, &[])?;
+        let mut prepared = self.prepare_ops(ops, staged.apply, options, &[], history.into())?;
+        if let Some(active) = active {
+            prepared.active_sheet = Some(active.after);
+            if history == EditHistory::Separate {
+                prepared.active_sheet_history = Some(active);
+            }
+        }
         self.validate_prepared_alternate_preview(&prepared.commit.model, &prepared.commit.ops)?;
         if let Some(update) = prepared.commit.update() {
             let authority = self.authority()?;
@@ -1534,22 +1565,23 @@ impl Workbook {
         &self,
         request: &EditRequest,
         index: usize,
+        allow_protected: bool,
     ) -> Result<std::result::Result<StructurePlan, EditRefusal>> {
         let version = self.version();
         let refuse = |problem| Ok(Err(refusal(version.clone(), problem)));
-        if request.expect_version != version {
-            return refuse(failure(
-                EditFailureCode::StaleVersion,
-                "the workbook changed since the expected version".to_owned(),
-                None,
-            ));
-        }
         if request.steps.len() != 1 {
             return refuse(failure(
                 EditFailureCode::InvalidStep,
                 "a structure edit must be the only step in its request".to_owned(),
                 None,
             ).at(index as u32));
+        }
+        if request.expect_version != version {
+            return refuse(failure(
+                EditFailureCode::StaleVersion,
+                "the workbook changed since the expected version".to_owned(),
+                None,
+            ));
         }
         if self.authority.has_pending_updates() {
             return refuse(failure(
@@ -1566,14 +1598,14 @@ impl Workbook {
                 None,
             ).at(0));
         }
-        let (target, op) = match self.structure_op(&step.operation) {
+        let (target, op) = match self.structure_op(&step.operation, allow_protected) {
             Ok(resolved) => resolved,
             Err(problem) => return refuse(problem.at(0)),
         };
         let options = CalculationOptions {
             now_serial: request.calculation.now_serial,
         };
-        match self.prepare_structure(op, options) {
+        match self.prepare_structure(op, options, request.history, allow_protected) {
             Ok(prepared) => Ok(Ok(StructurePlan { target, prepared })),
             Err(error) => match structure_failure(&error) {
                 Some(code) => refuse(failure(code, error.to_string(), Some(target)).at(0)),
@@ -1582,34 +1614,40 @@ impl Workbook {
         }
     }
 
-    fn apply_structure(&mut self, request: &EditRequest, index: usize) -> Result<EditOutcome> {
-        let StructurePlan { target, prepared } = match self.plan_structure(request, index)? {
+    fn apply_structure(
+        &mut self,
+        request: &EditRequest,
+        index: usize,
+        allow_protected: bool,
+    ) -> Result<EditOutcome> {
+        let StructurePlan { target, prepared } = match self.plan_structure(request, index, allow_protected)? {
             Ok(plan) => plan,
             Err(refusal) => return Ok(Err(refusal)),
         };
         let base_version = self.version();
-        let mut receipt = EditReceipt {
+        let receipt = EditReceipt {
             step_index: 0,
             changed: prepared.is_some(),
             target,
             changed_cells: Vec::new(),
             replace: None,
-            sheet_id: None,
         };
         let mut changed_sheets = Vec::new();
         let mut calculation = EditCalculation::default();
         if let Some(prepared) = prepared {
             let op = prepared.commit.ops[0].clone();
+            let rewritten = if matches!(op, Op::RenameSheet { .. }) {
+                prepared.rewritten.iter().map(|(sheet, _)| sheet.0 as usize).collect()
+            } else {
+                BTreeSet::new()
+            };
             let options = CalculationOptions {
                 now_serial: request.calculation.now_serial,
             };
             let result = self.commit_ops(prepared, options, &[], &mut |_| {})?;
             let keys = self.sheet_keys();
             let edited = match op {
-                Op::AddSheet { index, .. } => {
-                    receipt.sheet_id = keys.get(index).cloned();
-                    Some(index)
-                }
+                Op::AddSheet { index, .. } => Some(index),
                 Op::MoveSheet { to, .. } => Some(to),
                 Op::InsertRows { sheet, .. }
                 | Op::InsertCols { sheet, .. }
@@ -1618,8 +1656,9 @@ impl Workbook {
                 | Op::RenameSheet { sheet, .. } => Some(sheet.0 as usize),
                 _ => None,
             };
-            let affected: BTreeSet<_> = edited
+            let affected: BTreeSet<_> = rewritten
                 .into_iter()
+                .chain(edited)
                 .chain(result.changed.iter().map(|address| address.sheet.0 as usize))
                 .collect();
             changed_sheets = affected
@@ -1822,15 +1861,11 @@ impl Workbook {
         for chunk in per_op.into_iter().rev() {
             inverse.extend(chunk);
         }
-        let history = match request.history {
-            EditHistory::Separate => CommitHistory::Separate,
-            EditHistory::None => CommitHistory::None,
-        };
         let prepared = match self.prepare_commit(
             staged_ops,
             StagedApply::new(preview, inverse),
             SyncOrigin::User,
-            history,
+            request.history.into(),
             Some(&baseline),
         ) {
             Ok(prepared) => prepared,
@@ -1892,7 +1927,7 @@ impl Workbook {
         allow_protected: bool,
     ) -> Result<ValidationOutcome> {
         if let Some(index) = request.steps.iter().position(|step| step.operation.is_structure()) {
-            return Ok(self.plan_structure(request, index)?.map(|plan| EditValidation {
+            return Ok(self.plan_structure(request, index, allow_protected)?.map(|plan| EditValidation {
                 base_version: self.version(),
                 would_apply: plan.prepared.is_some(),
                 previews: vec![EditPreview {
@@ -1957,7 +1992,7 @@ impl Workbook {
         allow_protected: bool,
     ) -> Result<EditOutcome> {
         if let Some(index) = request.steps.iter().position(|step| step.operation.is_structure()) {
-            return self.apply_structure(request, index);
+            return self.apply_structure(request, index, allow_protected);
         }
         let plan = match self.plan(request, allow_protected)? {
             Ok(plan) => plan,
@@ -1983,7 +2018,6 @@ impl Workbook {
                     .map(|cell| cell_target(&keys, planned.resolved.sheet, *cell))
                     .collect(),
                 replace: planned.replace.clone(),
-                sheet_id: None,
             })
             .collect();
         let Some(mut prepared) = staged else {

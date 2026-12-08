@@ -448,19 +448,27 @@ impl Workbook {
 
     /// Whether a search over every sheet covers `sheet`: a worksheet that is not hidden.
     pub(super) fn searched_by_default(&self, index: usize) -> bool {
+        self.is_worksheet(SheetId(index as u32)) && self.sheet_is_visible(index)
+    }
+
+    fn sheet_is_visible(&self, index: usize) -> bool {
         let facts = self.source_package.as_ref().map(|slot| slot.facts());
-        let visibility = crate::structured::sheet_visibility(
-            self.preserved.origins.get(index).copied().flatten(),
-            facts
-                .as_ref()
-                .map(|facts| move |origin| facts.source_sheet_visibility(origin)),
-            self.preserved.created.get(index).copied().unwrap_or(false),
-        );
-        self.is_worksheet(SheetId(index as u32))
-            && !matches!(
-                visibility,
-                XlsxSheetVisibility::Hidden | XlsxSheetVisibility::VeryHidden
-            )
+        !matches!(
+            crate::structured::sheet_visibility(
+                self.preserved.origins.get(index).copied().flatten(),
+                facts
+                    .as_ref()
+                    .map(|facts| move |origin| facts.source_sheet_visibility(origin)),
+                self.preserved.created.get(index).copied().unwrap_or(false),
+            ),
+            XlsxSheetVisibility::Hidden | XlsxSheetVisibility::VeryHidden
+        )
+    }
+
+    pub(super) fn visible_sheet_neighbor(&self, index: usize) -> Option<usize> {
+        (index + 1..self.model.sheets.len())
+            .chain((0..index).rev())
+            .find(|&neighbor| self.sheet_is_visible(neighbor))
     }
 
     /// `at` when a protected sheet's cell style leaves it locked. `None` on an unprotected

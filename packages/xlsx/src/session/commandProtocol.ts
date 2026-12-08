@@ -9,7 +9,7 @@ import type {
 import type { CalculationStatus, CellPoint, MergedRange, SelectionFormatting, Viewport, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookFrame, WorkbookSheetSummary, WorkbookWireFrame } from './methods';
 import { validWorkbookToolbarArgs } from './commandToolbar';
-import { isStructureEditOp, validateWorkbookReplayEnvelope, type WorkbookReplayMethod, type WorkbookReplayOp } from './replay';
+import { validateWorkbookReplayEnvelope, type WorkbookReplayMethod, type WorkbookReplayOp } from './replay';
 
 const PIPE_OPTION_KEYS = new Set(['maxFrameBytes', 'maxMessagesPerFrame', 'user']);
 
@@ -205,9 +205,7 @@ function batchValue(value: unknown): boolean {
   let remaining = 1_000_000;
   let textRemaining = 16_777_216;
   const parents = new Set<unknown>();
-  const steps = Array.isArray(value) && record(value[0]) ? value[0].steps : undefined;
-  const visit = (field: unknown, depth: number, step = false,
-    structureNumbers?: Map<unknown, readonly string[]>): boolean => {
+  const visit = (field: unknown, depth: number): boolean => {
     if (--remaining < 0 || depth > 64) return false;
     if (typeof field === 'string') {
       textRemaining -= field.length;
@@ -216,27 +214,18 @@ function batchValue(value: unknown): boolean {
     if (field === null || field === undefined || typeof field === 'boolean') return true;
     if (typeof field === 'number') return finite(field);
     if ((!Array.isArray(field) && !record(field)) || parents.has(field)) return false;
-    if (step && record(field) && isStructureEditOp(field.op)) {
-      structureNumbers = new Map();
-      if (field.op === 'addSheet' || field.op === 'moveSheet') structureNumbers.set(field, ['index']);
-      if (record(field.target) && record(field.target.range) && field.target.range.kind === 'rowCol') {
-        structureNumbers.set(field.target.range.start, ['row', 'col']);
-        structureNumbers.set(field.target.range.end, ['row', 'col']);
-      }
-    }
     parents.add(field);
     let valid = true;
     if (Array.isArray(field)) {
       if (field.length > remaining) valid = false;
       else for (let index = 0; index < field.length; index++) {
         if (!Object.prototype.hasOwnProperty.call(field, index) ||
-          !visit(field[index], depth + 1, depth === 2 && field === steps, structureNumbers)) { valid = false; break; }
+          !visit(field[index], depth + 1)) { valid = false; break; }
       }
     } else {
       for (const key in field) {
         textRemaining -= key.length;
-        const numeric = structureNumbers?.get(field)?.includes(key) && typeof field[key] === 'number';
-        if (textRemaining < 0 || !visit(numeric ? 0 : field[key], depth + 1, false, structureNumbers)) { valid = false; break; }
+        if (textRemaining < 0 || !visit(field[key], depth + 1)) { valid = false; break; }
       }
     }
     parents.delete(field);

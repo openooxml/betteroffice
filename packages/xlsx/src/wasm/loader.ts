@@ -52,7 +52,7 @@ import type {
   XlsxReadResult,
   XlsxValidationResult,
 } from '../edits';
-import { findStructureEdit } from '../session/replay';
+import { mixedStructureEditRefusal } from '../session/replay';
 import type {
   XlsxExportOptions,
   XlsxExportResult,
@@ -1525,16 +1525,28 @@ function wrapWorkbookDocument(
       return parseJson(() => doc.findTextJson(JSON.stringify(request)));
     },
     validateEdits(request: XlsxEditRequest): XlsxValidationResult {
+      const refused = mixedStructureEditRefusal(request, () => handle.version());
+      if (refused) return refused;
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
-      return parseJson(() => doc.validateEditsJson(editRequestJson(request)));
+      return parseJson(() => doc.validateEditsJson(JSON.stringify(request)));
     },
     applyEdits(request: XlsxEditRequest): XlsxEditResult {
+      const refused = mixedStructureEditRefusal(request, () => handle.version());
+      if (refused) return refused;
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
-      return parseJson(() => doc.applyEditsJson(editRequestJson(request)), true);
+      return mutatingWasmCall(() => {
+        const result: XlsxEditResult = JSON.parse(doc.applyEditsJson(JSON.stringify(request)));
+        const step = request.steps?.[0];
+        if (result.ok && result.applied && step?.op === 'addSheet') {
+          const { sheetIds }: SheetInfo = JSON.parse(doc.sheetInfoJson());
+          result.receipts[0].sheetId = sheetIds[step.index ?? sheetIds.length - 1];
+        }
+        return result;
+      });
     },
     exportStructured(options: XlsxExportOptions = {}): XlsxExportResult<XlsxStructuredContent> {
       return parseJson(() => doc.exportStructuredJson(JSON.stringify(options)));
@@ -1652,13 +1664,6 @@ function validateCalculationContext(context: unknown): void {
   ) {
     throw new TypeError('randSeed must be an integer from 0 to 4294967295');
   }
-}
-
-function editRequestJson(request: XlsxEditRequest): string {
-  const step = findStructureEdit(request);
-  if ((step?.op !== 'addSheet' && step?.op !== 'moveSheet') || request.steps.length !== 1 ||
-    typeof step.index !== 'number' || Number.isFinite(step.index)) return JSON.stringify(request);
-  return JSON.stringify({ ...request, steps: [{ ...step, index: -1 }] });
 }
 
 function validateCalculationOverride(calculation: unknown): void {

@@ -1029,6 +1029,40 @@ describe('workbook commands', () => {
     } finally { await session.dispose(); }
   });
 
+  for (const direct of [true, false]) test(`an indexed ${direct ? 'direct' : 'command'} applyEdits addition updates the catalog for the next command`, async () => {
+    const session = await createTestWorkbookSession(bytes);
+    try {
+      const request = { expectVersion: session.confirmedBasis.version,
+        steps: [{ op: 'addSheet' as const, name: 'Front', index: 0 }] };
+      const addition = direct ? await session.call.applyEdits(request)
+        : (await session.submit(command(session, 1, 'applyEdits', { args: [request] }))).result;
+      const catalog = await session.call.readCells({ ranges: [] });
+      if (!catalog.ok) throw new Error(catalog.failure.message);
+      const [front, original] = catalog.sheets;
+      expect(front.name).toBe('Front');
+      expect(front.sheetId).not.toBe(selected.sheetId);
+      expect(original.sheetId).toBe(selected.sheetId);
+      expect(addition).toMatchObject({ ok: true, applied: true, receipts: [{ sheetId: front.sheetId }] });
+      expect(await session.submit(command(session, direct ? 1 : 2, 'applyOps', { args: [[{
+        type: 'renameSheet', sheet: 0, name: 'Renamed', target: { ...selected, sheetId: original.sheetId },
+      }]] }))).toMatchObject({ status: 'applied', committed: true });
+      expect((await session.call.sheets()).slice(0, 2).map(({ name }) => name)).toEqual(['Front', 'Renamed']);
+      expect(session.state.sheets.map(({ id }) => id)).toEqual(catalog.sheets.map(({ sheetId }) => sheetId));
+    } finally { await session.dispose(); }
+  });
+
+  test('oversized addSheet is limited in validation and refused at worker admission', async () => {
+    const session = await createTestWorkbookSession(bytes);
+    try {
+      const request = { expectVersion: session.confirmedBasis.version,
+        steps: [{ op: 'addSheet' as const, name: 'x'.repeat(17 * 1024 * 1024) }] };
+      expect(await session.call.validateEdits(request)).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
+      expect(await session.submit(command(session, 1, 'applyEdits', { args: [request] })))
+        .toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
+      expect(session.confirmedBasis.version).toBe(request.expectVersion);
+    } finally { await session.dispose(); }
+  });
+
   test('ordered catalogs reads and batches use acknowledged sheet ids', async () => {
     const session = await createTestWorkbookSession(bytes);
     try {

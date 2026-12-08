@@ -355,6 +355,13 @@ struct PreservedStateHistory {
     after: PreservedSheetState,
     proposals_before: Option<Vec<Proposal>>,
     proposals_after: Option<Vec<Proposal>>,
+    active_sheet: Option<ActiveSheetHistory>,
+}
+
+#[derive(Clone, Copy)]
+struct ActiveSheetHistory {
+    before: SheetId,
+    after: SheetId,
 }
 
 struct SheetInfoCache {
@@ -2990,7 +2997,7 @@ impl Workbook {
             origins,
             axes,
             auxiliary_changed,
-        } = self.stage_ops(&mut ops, entry, preview)?;
+        } = self.stage_ops(&mut ops, entry, preview, false)?;
         let StagedApply { mut model, inverse } = apply;
         if !auxiliary_changed && self.with_staged_model(|baseline| *baseline == model) {
             if axes != self.preserved.axes || origins != self.preserved.origins {
@@ -3033,8 +3040,13 @@ impl Workbook {
             return Ok(MutationResult::default());
         }
         mark(EditStage::Validated);
-        let prepared =
-            self.prepare_ops(ops, StagedApply::new(model, inverse), options, moved_answers)?;
+        let prepared = self.prepare_ops(
+            ops,
+            StagedApply::new(model, inverse),
+            options,
+            moved_answers,
+            CommitHistory::Separate,
+        )?;
         self.commit_ops(prepared, options, moved_answers, mark)
     }
 
@@ -3053,6 +3065,7 @@ impl Workbook {
         ops: &mut [Op],
         entry: FormulaEntry,
         mut preview: WorkbookModel,
+        allow_protected: bool,
     ) -> Result<StagedOps> {
         let mut origins = self.preserved.origins.clone();
         let mut axes = self.preserved.axes.clone();
@@ -3073,7 +3086,9 @@ impl Workbook {
             if let Some(sheet) = worksheet_edit_target(op) {
                 self.ensure_worksheet_sheet_in(staged, &origins, sheet)?;
             }
-            self.ensure_structure_allowed(staged, &origins, op)?;
+            if !allow_protected {
+                self.ensure_structure_allowed(staged, &origins, op)?;
+            }
             self.ensure_references_stay_valid(&names, op)?;
             drawings_move |= self.ensure_drawings_follow(&origins, &axes, op)?;
 
@@ -3187,6 +3202,7 @@ impl Workbook {
         staged: StagedApply,
         options: CalculationOptions,
         moved_answers: &[(SheetId, CellRef, CellRef, String)],
+        history: CommitHistory,
     ) -> Result<PreparedOps> {
         // replicas holding stale results converge only through the full
         // recalculation every one of them runs on each exchange
@@ -3198,8 +3214,7 @@ impl Workbook {
         let reached = reached_sheets(&ops);
         let active_sheet = self.active_sheet_after_ops(&ops);
         let rewritten = rewritten_formulas(&staged.inverse);
-        let mut prepared =
-            self.prepare_commit(ops, staged, SyncOrigin::User, CommitHistory::Separate, None)?;
+        let mut prepared = self.prepare_commit(ops, staged, SyncOrigin::User, history, None)?;
         let inputs = CalculationInputs::of(&self.model, &reached);
         let scope = scope.confirmed(&inputs, &prepared.model);
         let staged_calculation =
@@ -3240,6 +3255,7 @@ impl Workbook {
         Ok(PreparedOps {
             commit: prepared,
             active_sheet,
+            active_sheet_history: None,
             scope,
             rewritten,
             staged_calculation,
@@ -3256,11 +3272,17 @@ impl Workbook {
         let PreparedOps {
             commit,
             active_sheet,
+            active_sheet_history,
             scope,
             rewritten,
             staged_calculation,
         } = prepared;
         let update = self.commit_prepared(commit)?;
+        if let Some(active) = active_sheet_history
+            && let Some(history) = self.preserved_undo.last_mut()
+        {
+            history.active_sheet = Some(active);
+        }
         self.restore_active_sheet(active_sheet);
         mark(EditStage::Applied);
         let result = match staged_calculation {
@@ -3372,7 +3394,12 @@ impl Workbook {
             &ops,
             self.preserved_undo.last().map(|entry| &entry.before),
         )?;
-        let active_sheet = self.active_sheet_after_ops(&ops);
+        let active_sheet = self
+            .preserved_undo
+            .last()
+            .and_then(|history| history.active_sheet)
+            .map(|active| active.before)
+            .or_else(|| self.active_sheet_after_ops(&ops));
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
@@ -3480,7 +3507,12 @@ impl Workbook {
             &ops,
             self.preserved_redo.last().map(|entry| &entry.after),
         )?;
-        let active_sheet = self.active_sheet_after_ops(&ops);
+        let active_sheet = self
+            .preserved_redo
+            .last()
+            .and_then(|history| history.active_sheet)
+            .map(|active| active.after)
+            .or_else(|| self.active_sheet_after_ops(&ops));
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
@@ -5295,6 +5327,7 @@ impl Workbook {
                 after: self.preserved.clone(),
                 proposals_before: None,
                 proposals_after: None,
+                active_sheet: None,
             });
             self.preserved_redo.clear();
         }
@@ -6402,6 +6435,7 @@ struct StagedOps {
 struct PreparedOps {
     commit: PreparedCommit,
     active_sheet: Option<SheetId>,
+    active_sheet_history: Option<ActiveSheetHistory>,
     scope: CalculationScope,
     rewritten: Vec<(SheetId, CellRef)>,
     staged_calculation: Option<(DepGraph, RecalcResult, Option<CalculationResult>)>,

@@ -1,5 +1,5 @@
 import type { MethodPolicies } from '../../../../shared/office-session';
-import type { XlsxEditRequest, XlsxEditStep } from '../edits';
+import type { XlsxEditRefusal, XlsxEditRequest, XlsxEditStep } from '../edits';
 import type { StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
@@ -198,12 +198,13 @@ export function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | unde
     : undefined;
 }
 
-function structureTarget(value: unknown): boolean {
-  if (!record(value) || typeof value.sheetId !== 'string' || !record(value.range)) return false;
-  const numericPoint = (point: unknown) =>
-    record(point) && typeof point.row === 'number' && typeof point.col === 'number';
-  return value.range.kind === 'a1' ? typeof value.range.a1 === 'string' :
-    value.range.kind === 'rowCol' && numericPoint(value.range.start) && numericPoint(value.range.end);
+export function mixedStructureEditRefusal(request: unknown, version: () => string): XlsxEditRefusal | undefined {
+  if (!record(request) || !Array.isArray(request.steps) || request.steps.length < 2) return undefined;
+  const stepIndex = Array.prototype.findIndex.call(request.steps, (step: unknown) => record(step) && isStructureEditOp(step.op));
+  if (stepIndex < 0) return undefined;
+  return { ok: false, version: version(), failure: {
+    code: 'invalid-step', stepIndex, message: 'a structure edit must be the only step in its request',
+  } };
 }
 
 function editGuard(field: unknown): boolean {
@@ -227,13 +228,13 @@ function editRequest(value: unknown): boolean {
     if (isStructureEditOp(step.op) && !optionalFields(step, { expect: editGuard })) return false;
     switch (step.op) {
       case 'insertRows':
-      case 'insertColumns': return structureTarget(step.target) && typeof step.position === 'string';
+      case 'insertColumns': return target(step.target) && typeof step.position === 'string';
       case 'deleteRows':
-      case 'deleteColumns': return structureTarget(step.target);
+      case 'deleteColumns': return target(step.target);
       case 'addSheet': return (step.name === undefined || typeof step.name === 'string') &&
-        (step.index === undefined || typeof step.index === 'number');
+        (step.index === undefined || integer(step.index));
       case 'removeSheet': return typeof step.sheetId === 'string';
-      case 'moveSheet': return typeof step.sheetId === 'string' && typeof step.index === 'number';
+      case 'moveSheet': return typeof step.sheetId === 'string' && integer(step.index);
       case 'renameSheet': return typeof step.sheetId === 'string' && typeof step.name === 'string';
     }
     if (!target(step.target) || !optionalFields(step, { expect: editGuard })) return false;
