@@ -6,8 +6,8 @@ use image::codecs::{
 };
 use image::{ExtendedColorType, Frame, ImageEncoder, RgbaImage};
 use ooxml_pdf::{
-    Affine, Document, ImageData, ImageId, ImageSource, Op, Page, PdfError, PdfOutput, Rect, Warning,
-    WarningKind, WriteOptions, write,
+    Affine, Document, ImageData, ImageId, ImageSource, Op, Page, PdfError, PdfOutput, Rect,
+    Warning, WarningKind, WriteOptions, write,
 };
 
 const RECT: Rect = Rect {
@@ -353,10 +353,8 @@ fn jpeg_icc_chunks_are_reassembled_or_ignored() {
 
 #[test]
 fn jpeg_icc_requires_matching_color_space() {
-    for (channels, incompatible, space) in [
-        (1, b"RGB ", "/DeviceGray"),
-        (3, b"CMYK", "/DeviceRGB"),
-    ] {
+    for (channels, incompatible, space) in [(1, b"RGB ", "/DeviceGray"), (3, b"CMYK", "/DeviceRGB")]
+    {
         let jpeg = jpeg_frame(0xc0, 8, 3, 2, channels);
         let profile = icc_segment(1, 1, &icc_header(incompatible));
         let output = assert_jpeg(&with_segments(&jpeg, &[(0xe2, &profile)]), space);
@@ -884,7 +882,7 @@ fn bmp_tiff_and_lossless_webp_use_flate() {
         .unwrap();
     let mut tiff = Cursor::new(Vec::new());
     TiffEncoder::new(&mut tiff)
-        .encode(&rgb, 1, 1, ExtendedColorType::Rgb8)
+        .write_image(&rgb, 1, 1, ExtendedColorType::Rgb8)
         .unwrap();
     let mut webp = Vec::new();
     WebPEncoder::new_lossless(&mut webp)
@@ -985,7 +983,10 @@ fn images_with_zero_area_or_singular_ctms_are_not_embedded() {
     };
     doc.pages[0].ops = vec![
         image(Rect { width: 0.0, ..RECT }),
-        image(Rect { height: -0.0, ..RECT }),
+        image(Rect {
+            height: -0.0,
+            ..RECT
+        }),
         Op::Transform(Affine([1.0, 2.0, 2.0, 4.0, 0.0, 0.0])),
         image(RECT),
     ];

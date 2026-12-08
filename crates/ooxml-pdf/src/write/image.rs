@@ -465,12 +465,20 @@ fn read_rgba<'a>(
     } else {
         Orientation::NoTransforms
     };
-    let Some(image) = decoded(DynamicImage::from_decoder(decoder), available < image_limit, budget)?
+    let Some(image) = decoded(
+        DynamicImage::from_decoder(decoder),
+        available < image_limit,
+        budget,
+    )?
     else {
         return Ok(None);
     };
     let pixels = image.into_rgba8();
-    let memory = if conversion_bytes == 0 { native } else { conversion };
+    let memory = if conversion_bytes == 0 {
+        native
+    } else {
+        conversion
+    };
     Ok(Some(DecodedImage {
         pixels,
         orientation,
