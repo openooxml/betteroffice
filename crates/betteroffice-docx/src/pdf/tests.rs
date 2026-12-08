@@ -1204,7 +1204,8 @@ fn merge_refused_when_emitted_text_is_trimmed() {
         run["glyphs"][0]["x"] = json!(x);
         run
     };
-    let placed: Vec<_> = runs(&painted(vec![trimmed(0, 1.0), trimmed(2, 4.0)]).ops).collect();
+    let page = painted(vec![trimmed(0, 1.0), trimmed(2, 4.0)]);
+    let placed: Vec<_> = runs(&page.ops).collect();
     assert_eq!(placed.len(), 2);
     assert!(placed.iter().all(|run| run.text == "x"));
 }

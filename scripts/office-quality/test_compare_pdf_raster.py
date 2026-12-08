@@ -38,7 +38,7 @@ class ArgumentTests(unittest.TestCase):
                 with self.subTest(floor=floor):
                     stderr = io.StringIO()
                     with self.assertRaises(SystemExit), contextlib.redirect_stderr(stderr):
-                        compare_pdf_raster.main([directory, '--floor', floor])
+                        compare_pdf_raster.main([directory, f'--floor={floor}'])
                     self.assertIn('--floor must be in (0, 1]', stderr.getvalue())
 
     def test_floor_must_be_a_number(self):
