@@ -531,7 +531,7 @@ pub(crate) struct SourceIndex {
     #[serde(skip)]
     render_theme: OnceLock<docx_parse::Theme>,
     #[serde(skip)]
-    revision_authors: OnceLock<Arc<[String]>>,
+    mirror_margins: OnceLock<bool>,
     #[serde(skip)]
     run_size_sources: Mutex<BTreeMap<String, Option<Arc<ParagraphSizes>>>>,
     #[serde(skip)]
@@ -555,33 +555,6 @@ struct SeedStates {
 
 fn empty_package_bytes() -> PackageBytes {
     Vec::new().into()
-}
-
-fn collect_revision_authors(
-    element: &docx_parse::xml::XmlElement,
-    seen: &mut HashSet<String>,
-    authors: &mut Vec<String>,
-) {
-    let name = element.local_name();
-    if matches!(
-        name,
-        "ins" | "del" | "moveFrom" | "moveTo" | "rPrChange" | "pPrChange" | "sectPrChange"
-            | "tblPrChange" | "tblPrExChange" | "tblGridChange" | "trPrChange" | "tcPrChange"
-            | "cellIns" | "cellDel" | "cellMerge" | "numberingChange"
-    ) && element.matches_name("w", name)
-    {
-        let author = element
-            .attribute(Some("w"), "author")
-            .filter(|author| !author.trim().is_empty())
-            .unwrap_or("Unknown");
-        if !seen.contains(author) {
-            seen.insert(author.to_owned());
-            authors.push(author.to_owned());
-        }
-    }
-    for child in element.child_elements() {
-        collect_revision_authors(child, seen, authors);
-    }
 }
 
 impl SourceIndex {
@@ -666,42 +639,27 @@ impl SourceIndex {
         })
     }
 
-    /// The package's revision authors in first-appearance order, body first.
-    pub(crate) fn revision_authors(&self) -> Arc<[String]> {
-        Arc::clone(self.revision_authors.get_or_init(|| {
-            let Ok(package) = ooxml_opc::RetainedPackage::from_bytes(self.bytes()) else {
-                return Arc::default();
-            };
-            let stories: HashMap<_, _> =
-                self.parts.iter().map(|part| (part.path(), part.kind)).collect();
-            let mut parts: Vec<_> = package
-                .parts()
-                .enumerate()
-                .filter_map(|(position, (path, _))| {
-                    stories.get(path).map(|kind| (position, path, *kind))
+    pub(crate) fn mirror_margins(&self) -> bool {
+        *self.mirror_margins.get_or_init(|| {
+            let limits = docx_parse::ParseLimits::default();
+            let Ok(parts) =
+                ooxml_opc::unzip_parts_where(&self.bytes(), limits.max_xml_bytes as u64, |name| {
+                    name.eq_ignore_ascii_case("word/settings.xml")
                 })
-                .collect();
-            parts.sort_by_key(|(_, _, kind)| *kind != SourceStoryKind::Body);
-            let limits = docx_parse::xml::ParseLimits::default();
-            let mut authors = Vec::new();
-            let mut seen = HashSet::new();
-            for (position, path, _) in parts {
-                let Ok(bytes) = package.read(position) else {
-                    continue;
-                };
-                let Ok(xml) = docx_parse::xml::parse_xml(
-                    &bytes,
-                    path,
-                    &mut docx_parse::xml::ParseBudget::new(&limits),
-                ) else {
-                    continue;
-                };
-                for root in &xml.roots {
-                    collect_revision_authors(root, &mut seen, &mut authors);
-                }
-            }
-            authors.into()
-        }))
+            else {
+                return false;
+            };
+            let Some((name, bytes)) = parts.first() else {
+                return false;
+            };
+            docx_parse::xml::parse_xml(bytes, name, &mut docx_parse::ParseBudget::new(&limits))
+                .is_ok_and(|settings| {
+                    settings
+                        .root()
+                        .and_then(|root| root.child("w", "mirrorMargins"))
+                        .is_some_and(|element| element.parse_boolean("w"))
+                })
+        })
     }
 
     pub(crate) fn bytes(&self) -> PackageBytes {
@@ -908,7 +866,7 @@ impl SourceIndex {
             own_digest: OnceLock::new(),
             group_pictures: OnceLock::new(),
             render_theme: OnceLock::new(),
-            revision_authors: OnceLock::new(),
+            mirror_margins: OnceLock::new(),
             run_size_sources: Mutex::new(BTreeMap::new()),
             run_size_paragraphs: Mutex::new(BTreeMap::new()),
             run_size_seeded: OnceLock::new(),

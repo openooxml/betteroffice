@@ -55,7 +55,7 @@ mod retain;
 use retain::{BlockCertificate, BlockSource, SharedBlocks, normalization_contexts, take_block};
 
 use crate::EditingDoc;
-use crate::bridge::{BridgeError, LoweringMap, RenderEnv, RevisionPreview};
+use crate::bridge::{BridgeError, LoweringMap, RenderEnv, RevisionPreview, TrackedChangeAppearance};
 use crate::fingerprint::Fingerprint;
 use crate::frame_delta::{
     DisplayChanges, FrameEpochs, FramePageSnapshot, PageShiftRun, encode_frame_delta,
@@ -7359,7 +7359,8 @@ impl EngineSession {
                 })
             };
             if let Some(env) = pending_env {
-                let _ = self.patch_lowered_body(before, &env);
+                let env = self.with_word_revision_authors(&env, before);
+                let _ = self.patch_lowered_body(before, env.as_ref());
             }
         }
         let replace = text.is_some() && range.start != range.end;
@@ -8393,6 +8394,8 @@ impl EngineSession {
         read: impl FnOnce(&SharedBlocks, (u64, Rc<LoweringMap>)) -> T,
     ) -> Result<T, BridgeError> {
         let epoch = self.doc_epoch();
+        let env = self.with_word_revision_authors(env, epoch);
+        let env = env.as_ref();
         if self.story_is_resident(story, epoch, env) {
             let mut render = self.render.borrow_mut();
             render.cache_hits = render.cache_hits.wrapping_add(1);
@@ -8413,6 +8416,26 @@ impl EngineSession {
         };
         after_lower();
         Ok(read(&blocks, (epoch, map)))
+    }
+
+    fn with_word_revision_authors<'a>(&self, env: &'a RenderEnv, epoch: u64) -> Cow<'a, RenderEnv> {
+        if !env.tracked_change_appearance.is_word() {
+            return Cow::Borrowed(env);
+        }
+        let cached = self
+            .render
+            .borrow()
+            .stories
+            .values()
+            .find(|story| {
+                story.doc_epoch == epoch && story.env.tracked_change_appearance.is_word()
+            })
+            .map(|story| story.env.tracked_change_appearance.clone());
+        Cow::Owned(RenderEnv {
+            tracked_change_appearance: cached
+                .unwrap_or_else(|| TrackedChangeAppearance::word_for_doc(&self.doc)),
+            ..env.clone()
+        })
     }
 
     /// Serializes resident lowered blocks.
@@ -8547,6 +8570,21 @@ impl EngineSession {
         })
     }
 
+    fn apply_tracked_change_options(
+        &self,
+        options: &mut docx_layout::types::LayoutOptions,
+        env: &RenderEnv,
+    ) {
+        let word = env.tracked_change_appearance.is_word();
+        options.tracked_change_appearance = word.then(|| "word".to_owned());
+        options.mirror_margins = (word
+            && self
+                .doc
+                .source_index()
+                .is_some_and(|source| source.mirror_margins()))
+        .then_some(true);
+    }
+
     /// Parses, paginates, and retains measured input and layout.
     pub fn layout_document_json(&self, input_json: &str) -> Result<String, String> {
         let _trigger_reset = RelayoutTriggerReset(self);
@@ -8583,8 +8621,7 @@ impl EngineSession {
                     .map_err(|error| format!("parse render environment: {error}"))?
             };
             let story = worker.body_story.as_deref().unwrap_or("body");
-            input.options.tracked_change_appearance =
-                env.tracked_change_appearance.is_word().then(|| "word".to_owned());
+            self.apply_tracked_change_options(&mut input.options, &env);
             let mut regions = request.regions;
             regions.normalize_authored();
             env.note_numbering =
@@ -9739,8 +9776,7 @@ impl EngineSession {
             })
         };
         if let Some(env) = &parsed_render_env {
-            input.options.tracked_change_appearance =
-                env.tracked_change_appearance.is_word().then(|| "word".to_owned());
+            self.apply_tracked_change_options(&mut input.options, env);
         }
         let request_options = input.options.clone();
         let revision_preview_key = parsed_render_env
@@ -14000,7 +14036,8 @@ impl EngineSession {
             };
             lowered.env.clone()
         };
-        if env != pass_env {
+        let pass_env = self.with_word_revision_authors(&pass_env, self.doc_epoch());
+        if &env != pass_env.as_ref() {
             return Ok(false);
         }
         if self.regional_fingerprint(&regions, &env) != regional
@@ -15657,6 +15694,8 @@ impl EngineSession {
     /// The lowering map of `story` for this document epoch and environment.
     fn lowering_map(&self, story: &str, env: &RenderEnv) -> Result<Rc<LoweringMap>, BridgeError> {
         let epoch = self.doc_epoch();
+        let env = self.with_word_revision_authors(env, epoch);
+        let env = env.as_ref();
         if !self.story_is_resident(story, epoch, env) {
             self.lower_story_into_cache(story, epoch, env)?;
         }

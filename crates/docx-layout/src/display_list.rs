@@ -1744,6 +1744,8 @@ struct RenderOptionsIn {
     page_borders: Option<PageBordersIn>,
     #[serde(default)]
     tracked_change_appearance: Option<String>,
+    #[serde(default)]
+    mirror_margins: Option<bool>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -4092,9 +4094,13 @@ fn is_change_bar(primitive: &Primitive, x: Option<f64>) -> bool {
             && num_f64(&rect.w) == crate::revision_colors::CHANGE_BAR_WIDTH_PX)
 }
 
-/// Word draws change bars 36pt left of the page's left margin.
-pub(crate) fn change_bar_x(page: &PageIn) -> f64 {
-    page.margins.left - crate::revision_colors::CHANGE_BAR_MARGIN_OFFSET_PX
+fn change_bar_x(page: &PageIn, page_number: u64, mirror_margins: bool) -> f64 {
+    let offset = crate::revision_colors::CHANGE_BAR_MARGIN_OFFSET_PX;
+    if mirror_margins && page_number % 2 == 1 {
+        page.size.w - page.margins.right + offset
+    } else {
+        page.margins.left - offset
+    }
 }
 
 fn sdt_attrs_at_depth(group: &SdtGroupIn, depth: usize) -> SdtAttrs {
@@ -6810,8 +6816,9 @@ fn build_display_list_selected(
         }
         let page_reservations = std::cell::RefCell::new(Vec::new());
         let page_gridlines = std::cell::RefCell::new(Vec::new());
+        let page_number = page.number.unwrap_or(page_index as u64 + 1);
         let ctx = RenderCtx {
-            page_number: page.number.unwrap_or(page_index as u64 + 1),
+            page_number,
             page_label: page.page_label.clone(),
             page_index,
             total_pages,
@@ -6820,7 +6827,9 @@ fn build_display_list_selected(
             field_widths: None,
             reservations: Some(&page_reservations),
             gridlines: Some(&page_gridlines),
-            change_bar_x: word_revisions.then(|| change_bar_x(page)),
+            change_bar_x: word_revisions.then(|| {
+                change_bar_x(page, page_number, render_options.mirror_margins == Some(true))
+            }),
             word_revisions,
         };
         let mut prims: Vec<Primitive> = Vec::new();
@@ -7108,7 +7117,7 @@ fn build_display_list_selected(
                 total_pages,
                 input.layout.cached_page_totals,
                 shape_fonts.as_ref(),
-                word_revisions,
+                ctx.change_bar_x,
             ),
             None => (None, None),
         };
@@ -13957,7 +13966,23 @@ fn emit_cell_content(
         }
     }
     if rotated {
+        let mut bars: Vec<_> = if ctx.change_bar_x.is_some() {
+            prims
+                .extract_if(stamp_from.., |primitive| {
+                    is_change_bar(primitive, ctx.change_bar_x)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         rotate_cell_content(&mut prims[stamp_from..], physical, rotation);
+        for primitive in &mut bars {
+            if let Primitive::Rect(bar) = primitive {
+                bar.y = px(physical.1);
+                bar.h = px(physical.3);
+            }
+        }
+        prims.extend(bars);
     }
     finish_cell_reservations(
         ctx,
@@ -15881,6 +15906,9 @@ pub fn update_resident_display_list_incremental_partial_with_fonts_cached(
         || resident.input.layout.pages.len() != layout.pages.len()
         || resident.input.options["trackedChangeAppearance"].as_str()
             != pagination.options.tracked_change_appearance.as_deref()
+        || (pagination.options.tracked_change_appearance.as_deref() == Some("word")
+            && (resident.input.options["mirrorMargins"].as_bool() == Some(true))
+                != (pagination.options.mirror_margins == Some(true)))
     {
         return Ok(None);
     }

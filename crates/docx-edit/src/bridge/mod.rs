@@ -73,7 +73,7 @@ pub use shapes::ShapeStyles;
 pub(crate) use shapes::inline_wrap;
 
 pub use reservations::{Reservation, ReservationKind, ReservationSide, Reservations};
-use revision_paint::TrackedChangeAppearance;
+pub(crate) use revision_paint::TrackedChangeAppearance;
 
 /// Document-level values lowering cannot read off a story. Every field
 /// defaults, so an empty env lowers a story with built-in fallbacks.
@@ -5904,7 +5904,9 @@ fn lower_paragraph_attrs(
                 Some(appearance.author_color(author.as_deref()).to_owned());
         }
     }
-    result.list_marker = if appearance.is_word() && result.num_pr.is_some() {
+    result.list_marker = if appearance.is_word()
+        && (result.num_pr.is_some() || !property_changes.is_empty())
+    {
         let inserted = result.list_marker_revision.as_deref() == Some("ins");
         let (marker, previous) = crate::list_marker::tracked_list_marker(
             values,

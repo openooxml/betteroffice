@@ -383,6 +383,30 @@ pub(crate) fn tracked_list_marker(
     });
     let original = if inserted {
         None
+    } else if let Some(previous) = crate::paragraph_facts::previous(values) {
+        let mut previous: BTreeMap<_, _> = previous
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if let Some((num_id, level)) = numbered_level(&previous)
+            && let Some(numbering) = original_state.numbering.as_deref()
+            && let Some(rendering) =
+                docx_parse::compute_list_rendering(Some(num_id), Some(level), numbering)
+        {
+            let marker = if rendering.is_bullet {
+                shown_bullet(&rendering.marker, rendering.marker_font_family.as_deref())
+            } else {
+                rendering.marker
+            };
+            previous.insert("listMarker".into(), marker.into());
+            previous.insert("listIsBullet".into(), rendering.is_bullet.into());
+            previous.insert("listNumFmt".into(), rendering.num_fmt.into());
+            previous.insert(
+                "listLevelNumFmts".into(),
+                Any::Array(rendering.level_num_fmts.into_iter().map(Any::from).collect()),
+            );
+        }
+        compute_list_marker(&previous, &mut original_state)
     } else {
         compute_list_marker(values, &mut original_state)
     };

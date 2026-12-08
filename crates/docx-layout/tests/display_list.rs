@@ -4468,6 +4468,53 @@ fn tracked_change_runs_paint_word_marks() {
 }
 
 #[test]
+fn word_change_bars_stay_in_the_page_margin_for_vertical_cells() {
+    for direction in ["tbRl", "btLr"] {
+        let input = serde_json::json!({
+            "measured": [{
+                "block": { "kind": "table", "id": 2, "rows": [{ "cells": [{
+                    "textDirection": direction,
+                    "blocks": [{ "kind": "paragraph", "id": 3, "pmStart": 1, "pmEnd": 2,
+                        "runs": [{ "kind": "text", "text": "A", "pmStart": 1, "pmEnd": 2,
+                            "isInsertion": true, "revisionPaint": { "insertionColor": "#D13438" } }]
+                    }]
+                }] }] },
+                "measure": { "kind": "table", "columnWidths": [80.0], "totalHeight": 64.0,
+                    "rows": [{ "height": 64.0, "cells": [{ "blocks": [{
+                        "kind": "paragraph", "totalHeight": 24.0, "lines": [{
+                            "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                            "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0
+                        }]
+                    }] }] }]
+                }
+            }],
+            "options": { "trackedChangeAppearance": "word" },
+            "layout": { "pages": [{
+                "size": { "w": 400.0, "h": 300.0 }, "margins": { "left": 96.0 },
+                "fragments": [{ "kind": "table", "blockId": 2, "x": 96.0, "y": 90.0,
+                    "width": 80.0, "height": 64.0, "rowStart": 0, "rowEnd": 1 }]
+            }] }
+        });
+        let dl = build_dl(&input.to_string());
+        let bars: Vec<_> = dl.pages[0]
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::Rect(bar) if bar.fill == "#000000" => Some(bar),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bars.len(), 1, "{direction}");
+        let bar = bars[0];
+        assert_eq!(bar.x.as_f64(), Some(48.0), "{direction}");
+        assert_eq!(bar.y.as_f64(), Some(90.0), "{direction}");
+        assert_eq!(bar.w.as_f64(), Some(0.96), "{direction}");
+        assert_eq!(bar.h.as_f64(), Some(64.0), "{direction}");
+        assert!(bar.attrs.clip_group.is_none(), "{direction}");
+    }
+}
+
+#[test]
 fn word_structural_revisions_emit_pinned_margin_bars() {
     let para = serde_json::json!({
         "block": { "kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": 2,
