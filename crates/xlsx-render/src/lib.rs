@@ -3183,6 +3183,139 @@ mod tests {
         assert_eq!(displayed, "123456789012");
     }
 
+    /// column A's width in points, to a hundredth, and what A1 = 12345678
+    /// (General) shows in it, each character measured at the font's own digit.
+    fn general_number_in_column(name: &str, size_pt: f64, stored: Option<f64>) -> (f32, String) {
+        let (column_pt, shown, _) = general_number_in_font(name, size_pt, size_pt, false, stored);
+        (column_pt, shown)
+    }
+
+    /// as [`general_number_in_column`], with A1 set in `cell_pt` of the normal
+    /// font's face, bold or not; also where the painted text starts.
+    fn general_number_in_font(
+        name: &str,
+        size_pt: f64,
+        cell_pt: f64,
+        bold: bool,
+        stored: Option<f64>,
+    ) -> (f32, String, f32) {
+        let mut wb = Workbook::default();
+        let font = |size_pt, bold| Font {
+            name: Some(name.into()),
+            size_pt: Some(size_pt),
+            bold,
+            ..Font::default()
+        };
+        wb.styles.fonts = vec![font(size_pt, false), font(cell_pt, bold)];
+        wb.styles.cell_xfs.extend([0, 1].map(|font| Xf {
+            font: Some(font),
+            ..Xf::default()
+        }));
+        let mut sheet = Sheet::new("Sheet1");
+        if let Some(width) = stored {
+            sheet.col_widths.insert(0, width);
+        }
+        let mut cell = num_cell(12_345_678.0);
+        cell.style = Some(1);
+        sheet.set_cell(CellRef::new(0, 0), cell);
+        wb.sheets.push(sheet);
+        let vp = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        };
+        let dl = build_display_list(&wb, SheetId(0), &vp).unwrap();
+        let Some(DrawCmd::Text {
+            text,
+            number_format: Some(layout),
+            align,
+            ..
+        }) = dl
+            .commands
+            .iter()
+            .find(|c| matches!(c, DrawCmd::Text { .. }))
+        else {
+            panic!("missing numeric layout")
+        };
+        let em = match (name, bold) {
+            ("Verdana", true) => 0.711,
+            ("Aptos", _) => 0.534,
+            ("Verdana", _) => 0.6362,
+            ("Tahoma", _) => 0.5464,
+            _ => 1038.0 / 2048.0,
+        };
+        let digit = (em * cell_pt * geometry::PX_PER_PT) as f32;
+        let mut displayed = String::new();
+        let mut start = f32::INFINITY;
+        paint_number_format(
+            text,
+            layout,
+            *align,
+            |s| s.chars().count() as f32 * digit,
+            |run, x| {
+                displayed.push_str(run);
+                start = start.min(x);
+            },
+        );
+        let column_pt = (dl.grid.col_offsets[1] * 75.0).round() / 100.0;
+        (column_pt, displayed, start)
+    }
+
+    #[test]
+    fn a_general_number_fills_an_unsized_column_as_excel_shows_it() {
+        // excel for mac 16.115.3 shows 12345678 whole in each unsized column:
+        // 8 characters of a whole-point digit plus 5pt.
+        let shown: Vec<_> = [
+            ("Calibri", 11.0),
+            ("Aptos", 12.0),
+            ("Verdana", 10.0),
+            ("Tahoma", 10.0),
+        ]
+        .into_iter()
+        .map(|(name, size_pt)| (name, general_number_in_column(name, size_pt, None)))
+        .collect();
+        let whole = String::from("12345678");
+        assert_eq!(
+            shown,
+            [
+                ("Calibri", (53.0, whole.clone())),
+                ("Aptos", (53.0, whole.clone())),
+                ("Verdana", (53.0, whole.clone())),
+                ("Tahoma", (45.0, whole)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_number_in_a_larger_font_than_the_normal_one_stays_inside_its_cell() {
+        let (_, shown, start) = general_number_in_font("Calibri", 11.0, 16.0, false, None);
+        assert_ne!(shown, "12345678");
+        assert!(start >= 0.0, "{shown} starts at {start}");
+    }
+
+    #[test]
+    fn a_bold_number_whose_digits_are_wider_stays_inside_its_cell() {
+        let (_, shown, start) = general_number_in_font("Verdana", 10.0, 10.0, true, None);
+        assert_ne!(shown, "12345678");
+        assert!(start >= 0.0, "{shown} starts at {start}");
+    }
+
+    #[test]
+    fn a_general_number_narrower_than_its_digits_falls_back_as_excel_shows_it() {
+        // excel for mac 16.115.3: 1.2E+07 one point narrower than 12345678
+        // fits, 1E+07 once 1.2E+07's seven characters no longer fit.
+        for (name, size_pt, stored, column, expected) in [
+            ("Calibri", 11.0, 8.6, 52.0, "1.2E+07"),
+            ("Calibri", 11.0, 7.6, 46.0, "1E+07"),
+            ("Tahoma", 10.0, 8.8, 44.0, "1.2E+07"),
+            ("Tahoma", 10.0, 7.8, 39.0, "1E+07"),
+        ] {
+            let shown = general_number_in_column(name, size_pt, Some(stored));
+            assert_eq!(shown, (column, expected.to_string()), "{name} {size_pt}");
+        }
+    }
+
     #[test]
     fn the_grid_names_the_digit_a_stored_column_width_counts() {
         let vp = Viewport {
