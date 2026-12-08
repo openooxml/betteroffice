@@ -169,10 +169,10 @@ export function createPeerlessWorkerXlsxCommandBinding(
     formatThroughSeq = 0;
     pushed = projection();
     let pending = coordinator.pending;
-    offInput = coordinator.subscribe(() => {
+    offInput = coordinator.subscribe((event) => {
       if (bridge().coordinator !== coordinator || bridge().session() !== session || identity !== key || sessionKey() !== key) return;
       const next = coordinator.pending;
-      if (next === pending) return;
+      if (next === pending && event.type !== 'idle') return;
       pending = next;
       for (const listener of listeners) listener();
     });
