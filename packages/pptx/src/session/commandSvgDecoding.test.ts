@@ -112,7 +112,7 @@ test('SVG decoding clamps cropped picture dimensions independently', async () =>
     const deadline = Date.now() + 20_000;
     for (const [width, height] of [[4_000_000, 400], [8000, 800]] as const) {
       const result = decoder.decode('picture', svg, 33_554_432, { ...size, width, height }, deadline);
-      deliver({ protocol: 1, kind: 'event', name: 'svg-decode', payload: posted.at(-1)! });
+      deliver({ protocol: 1, kind: 'event', name: 'svg-decode', payload: posted[posted.length - 1]! });
       (await result)?.close();
     }
     expect(drawImage.mock.calls.map(([, , , width, height]) => [width, height])).toEqual([[4096, 400], [4096, 800]]);
@@ -135,7 +135,7 @@ test('SVGs with zero natural dimensions still draw at the device placement size'
       [8192, 4096, 4096, 2048],
     ] as const) {
       const result = decoder.decode('unsized', svg, 33_554_432, { ...size, width, height }, deadline);
-      deliver({ protocol: 1, kind: 'event', name: 'svg-decode', payload: posted.at(-1)! });
+      deliver({ protocol: 1, kind: 'event', name: 'svg-decode', payload: posted[posted.length - 1]! });
       const bitmap = await result;
       expect([bitmap?.width, bitmap?.height]).toEqual([expectedWidth, expectedHeight]);
       expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, expectedWidth, expectedHeight);
