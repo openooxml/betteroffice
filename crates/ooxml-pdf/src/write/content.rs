@@ -1,14 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
+use std::ops::Range;
 
 use crate::font::FontSet;
 use crate::page::{
-    Cluster, Color, FillRule, Glyph, GlyphRun, ImageId, LineCap, LineJoin, Op, Page, Paint, Path,
-    PathSeg, Point, Stroke, TextMode,
+    Cluster, Color, FillRule, GlyphRun, ImageId, LineCap, LineJoin, Op, Page, Paint, Path, PathSeg,
+    Stroke, TextMode,
 };
 
 use super::image::ImageRef;
 use super::{MemoryBudget, PdfError, canonical_number};
+
+const TJ_ADJUSTMENT_SCALE: f64 = 100.0;
+const MAX_TJ_ADJUSTMENT: f64 = 1.0e7;
+const MAX_TJ_ARRAY_ELEMENTS: usize = 4096;
 
 /// The uncompressed content and resources for one page.
 pub(super) struct PageContent {
@@ -138,15 +143,6 @@ impl Operators<'_> {
         }
     }
 
-    fn glyphs(&mut self, origin: Point, glyphs: &[Glyph], codes: &[u16]) -> Result<(), PdfError> {
-        for (glyph, code) in glyphs.iter().zip(codes) {
-            let x = f64::from(canonical_number(origin.x)) + f64::from(canonical_number(glyph.x));
-            let y = f64::from(canonical_number(origin.y)) + f64::from(canonical_number(glyph.y));
-            self.emit(format_args!("1 0 0 -1 {x} {y} Tm\n[<{code:04X}>] TJ\n"))?;
-        }
-        Ok(())
-    }
-
     fn actual_text(&mut self, text: &str) -> Result<(), PdfError> {
         for unit in text.encode_utf16() {
             self.emit(format_args!("{unit:04X}"))?;
@@ -157,6 +153,69 @@ impl Operators<'_> {
     fn actual_whitespace(&mut self, text: &str) -> Result<(), PdfError> {
         for ch in text.chars().filter(|ch| ch.is_whitespace()) {
             self.actual_text(ch.encode_utf8(&mut [0; 4]))?;
+        }
+        Ok(())
+    }
+}
+
+struct RunText<'a> {
+    run: &'a GlyphRun,
+    size: f64,
+    pen: Option<(f64, f64)>,
+    array_elements: usize,
+}
+
+impl RunText<'_> {
+    fn glyphs(
+        &mut self,
+        out: &mut Operators<'_>,
+        range: Range<usize>,
+        codes: &[u16],
+        fonts: &mut FontSet<'_>,
+    ) -> Result<(), PdfError> {
+        let run = self.run;
+        let origin_x = f64::from(canonical_number(run.origin.x));
+        let origin_y = f64::from(canonical_number(run.origin.y));
+        for (glyph, code) in run.glyphs[range.clone()].iter().zip(&codes[range]) {
+            let x = origin_x + f64::from(canonical_number(glyph.x));
+            let y = origin_y + f64::from(canonical_number(glyph.y));
+            let adjusted = self
+                .pen
+                .filter(|&(_, baseline)| baseline == y)
+                .map(|(pen, _)| (pen, (pen - x) * 1000.0 / self.size))
+                .filter(|&(_, adjustment)| adjustment.abs() <= MAX_TJ_ADJUSTMENT);
+            let (x, adjustment) = if let Some((pen, adjustment)) = adjusted {
+                let adjustment = canonical_number(
+                    (adjustment * TJ_ADJUSTMENT_SCALE).round() / TJ_ADJUSTMENT_SCALE,
+                );
+                (pen - adjustment * self.size / 1000.0, adjustment)
+            } else {
+                self.end_array(out)?;
+                out.emit(format_args!("1 0 0 -1 {x} {y} Tm\n"))?;
+                (x, 0.0)
+            };
+            let elements = 1 + usize::from(adjustment != 0.0);
+            if self.array_elements + elements > MAX_TJ_ARRAY_ELEMENTS {
+                self.end_array(out)?;
+            }
+            if self.array_elements == 0 {
+                out.emit(format_args!("["))?;
+            }
+            if adjustment != 0.0 {
+                out.emit(format_args!("{adjustment} "))?;
+            }
+            out.emit(format_args!("<{code:04X}>"))?;
+            self.array_elements += elements;
+            let width = fonts.written_width(run.font, glyph.id)?;
+            self.pen = Some((x + width * self.size / 1000.0, y));
+        }
+        Ok(())
+    }
+
+    fn end_array(&mut self, out: &mut Operators<'_>) -> Result<(), PdfError> {
+        if self.array_elements != 0 {
+            out.emit(format_args!("] TJ\n"))?;
+            self.array_elements = 0;
         }
         Ok(())
     }
@@ -450,18 +509,24 @@ impl Renderer<'_, '_> {
                 out.stroke(stroke)?;
             }
         }
-        out.emit(format_args!(
-            "BT\n/F{} {} Tf\n{mode} Tr\n",
-            run.font.0, run.size
-        ))?;
+        let size = run.size.to_string();
+        out.emit(format_args!("BT\n/F{} {size} Tf\n{mode} Tr\n", run.font.0))?;
+        let mut text = RunText {
+            run,
+            size: size.parse().expect("serialized font size"),
+            pen: None,
+            array_elements: 0,
+        };
         if run.level & 1 != 0 {
             out.emit(format_args!("/Span << /ActualText <FEFF"))?;
             out.actual_text(&run.text)?;
             out.emit(format_args!("> >> BDC\n"))?;
-            out.glyphs(run.origin, &run.glyphs, &codes)?;
+            text.glyphs(out, 0..run.glyphs.len(), &codes, self.fonts)?;
+            text.end_array(out)?;
             out.emit(format_args!("EMC\n"))?;
         } else {
-            ltr_text(out, run, &codes, self.fonts)?;
+            ltr_text(out, &mut text, &codes, self.fonts)?;
+            text.end_array(out)?;
         }
         out.emit(format_args!("ET\nQ\n"))
     }
@@ -531,10 +596,11 @@ fn set_color(out: &mut Operators<'_>, color: Color, stroke: bool) -> Result<(), 
 
 fn ltr_text(
     out: &mut Operators<'_>,
-    run: &GlyphRun,
+    text: &mut RunText<'_>,
     codes: &[u16],
-    fonts: &FontSet<'_>,
+    fonts: &mut FontSet<'_>,
 ) -> Result<(), PdfError> {
+    let run = text.run;
     let (leading, gaps) = uncovered_text(run);
     let mut visible = run
         .clusters
@@ -565,6 +631,7 @@ fn ltr_text(
                 cluster_text(&run.text, cluster),
             );
         if marked {
+            text.end_array(out)?;
             out.emit(format_args!("/Span << /ActualText <FEFF"))?;
             if first == 0 {
                 out.actual_whitespace(leading)?;
@@ -575,8 +642,9 @@ fn ltr_text(
             }
             out.emit(format_args!("> >> BDC\n"))?;
         }
-        out.glyphs(run.origin, &run.glyphs[start..end], &codes[start..end])?;
+        text.glyphs(out, start..end, codes, fonts)?;
         if marked {
+            text.end_array(out)?;
             out.emit(format_args!("EMC\n"))?;
         }
         first = next;

@@ -40,8 +40,9 @@ pub fn write(doc: &Document, opts: &WriteOptions) -> Result<PdfOutput, PdfError>
     document::serialize(doc, opts, creation_date)
 }
 
-fn canonical_number(value: f32) -> f32 {
-    if value == 0.0 { 0.0 } else { value }
+fn canonical_number<T: From<u8> + PartialEq>(value: T) -> T {
+    let zero = T::from(0);
+    if value == zero { zero } else { value }
 }
 
 struct MemoryBudget {

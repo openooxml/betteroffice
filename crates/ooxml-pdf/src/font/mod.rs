@@ -81,6 +81,14 @@ impl<'a> FontSet<'a> {
         self.used[&font.0].2.maps_to(gid, cid, text)
     }
 
+    pub(super) fn written_width(&self, font: FontId, gid: u16) -> Result<f64, PdfError> {
+        self.used[&font.0]
+            .0
+            .width(gid)
+            .map(f64::from)
+            .ok_or(PdfError::MalformedFont { font })
+    }
+
     /// Writes the fonts in font ID order and returns their Type 0 references.
     #[allow(
         dead_code,
@@ -209,8 +217,8 @@ fn write_font(
         })
         .base_font(base)
         .system_info(system_info(cff))
-        .font_descriptor(descriptor_id)
-        .default_width(1000.0);
+        .font_descriptor(descriptor_id);
+        font.pair(Name(b"DW"), 1000);
         if cff.is_none() {
             if let Some(map_ref) = map_ref {
                 font.cid_to_gid_map_stream(map_ref);
@@ -220,14 +228,16 @@ fn write_font(
         }
         let widths: Vec<_> = widths.into_iter().collect();
         let mut remaining = widths.as_slice();
-        let mut writer = font.widths();
+        let mut writer = font.insert(Name(b"W")).array();
         while let Some(&(start, _)) = remaining.first() {
             let count = remaining
                 .windows(2)
                 .position(|pair| u32::from(pair[0].0) + 1 != u32::from(pair[1].0))
                 .map_or(remaining.len(), |position| position + 1);
             let (group, tail) = remaining.split_at(count);
-            writer.consecutive(start, group.iter().map(|&(_, width)| width));
+            writer.item(i32::from(start));
+            let mut group_widths = writer.push().array();
+            group_widths.items(group.iter().map(|&(_, width)| width));
             remaining = tail;
         }
     }
