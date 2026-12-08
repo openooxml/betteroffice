@@ -153,7 +153,7 @@ export declare function resetFontOptionsForTests(): void;
  *
  * @throws {@link FontOptionsError} for invalid or unsupported options.
  */
-export declare function normalizeFontOptions({ options, aliases, aliasNames, browser }: {
+export declare function normalizeFontOptions(input: {
     options?: {
         fontSource?: FontSource;
         fontLoading?: FontLoading;
