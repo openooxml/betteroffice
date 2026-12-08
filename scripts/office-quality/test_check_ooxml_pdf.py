@@ -4,6 +4,7 @@ import unittest
 from contextlib import closing
 from unittest import mock
 from pathlib import Path
+from unittest.mock import MagicMock, Mock, patch
 
 import pypdfium2 as pdfium
 
@@ -138,6 +139,40 @@ class CheckOoxmlPdfTests(unittest.TestCase):
                     )
                     with self.assertRaisesRegex(ValueError, 'max_joined_words must be a non-negative int'):
                         check(path)
+
+    def test_native_similarity_passes_and_fails_at_the_floor(self):
+        bitmap = Mock(
+            width=2,
+            height=2,
+            stride=8,
+            buffer=bytes([
+                0, 0, 255, 255, 0, 0, 17, 99,
+                0, 255, 0, 255, 255, 255, 92, 42,
+            ]),
+        )
+        page = Mock()
+        page.render.return_value = bitmap
+        document = MagicMock()
+        document.__len__.return_value = 1
+        document.__getitem__.return_value = page
+        with tempfile.TemporaryDirectory() as temporary, patch(
+            'check_ooxml_pdf.pdfium.PdfDocument', return_value=document
+        ):
+            path = Path(temporary) / 'gradient.pdf'
+            native = 'gradient.native.ppm'
+            path.with_name(native).write_bytes(b'P6\n2 2\n255\n' + bytes([
+                10, 10, 0, 0, 0, 255,
+                0, 255, 0, 255, 255, 255,
+            ]))
+            fixture = {'pages': [[]], 'native': native, 'floor': 0.91}
+            sidecar = path.with_suffix('.json')
+            sidecar.write_text(json.dumps(fixture), encoding='utf-8')
+            self.assertEqual(check(path), (1, 0))
+
+            fixture['floor'] = 0.92
+            sidecar.write_text(json.dumps(fixture), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, r'score 0\.916667 is below floor 0\.92'):
+                check(path)
 
     def test_rejects_invalid_ink_minimum(self):
         with tempfile.TemporaryDirectory() as temporary:

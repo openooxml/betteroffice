@@ -5,6 +5,7 @@ from collections import Counter
 from contextlib import closing
 import json
 from pathlib import Path
+import re
 
 import pypdfium2 as pdfium
 from pypdfium2.raw import FPDFBitmap_BGR
@@ -76,6 +77,34 @@ def check_words(expected, actual, max_added_spaces, max_joined_words=0):
     return added, joined, added_examples
 
 
+def _check_native(bitmap, native_path, floor):
+    ppm = native_path.read_bytes()
+    header = re.match(rb"P6\s+([0-9]+)\s+([0-9]+)\s+255\s", ppm)
+    if header is None:
+        raise ValueError("expected a P6 PPM header with maxval 255")
+    native_size = int(header[1]), int(header[2])
+    size = bitmap.width, bitmap.height
+    if native_size != size:
+        raise ValueError(f"native image size {native_size} differs from PDF bitmap size {size}")
+    row_bytes = bitmap.width * 3
+    native = bytearray(ppm[header.end():])
+    if len(native) != row_bytes * bitmap.height:
+        raise ValueError("native PPM raster length does not match its dimensions")
+    native[0::3], native[2::3] = native[2::3], native[0::3]
+    difference = sum(
+        abs(actual - expected)
+        for y in range(bitmap.height)
+        for actual, expected in zip(
+            bitmap.buffer[y * bitmap.stride:y * bitmap.stride + row_bytes],
+            native[y * row_bytes:(y + 1) * row_bytes],
+            strict=True,
+        )
+    )
+    score = 1 - difference / (len(native) * 255)
+    if score < floor:
+        raise ValueError(f"native similarity score {score:.6f} is below floor {floor}")
+
+
 def check(pdf_path):
     """Check the page count, pixels at top-left coordinates, ink, and text."""
     fixture = json.loads(pdf_path.with_suffix(".json").read_text(encoding="utf-8"))
@@ -107,6 +136,14 @@ def check(pdf_path):
         type(page) is not int or page < 1 for page in unordered_text_pages
     ):
         raise ValueError("unordered_text_pages must be a list of page numbers from 1")
+    native = None
+    if "native" in fixture:
+        if len(expected_pages) != 1:
+            raise ValueError("expected exactly one page for the native comparison")
+        floor = fixture["floor"]
+        if type(floor) not in (int, float) or not (0 <= floor <= 1):
+            raise ValueError("native similarity floor must be between 0 and 1")
+        native = pdf_path.parent / fixture["native"], floor
     checked = 0
     total_added = 0
     total_joined = 0
@@ -156,6 +193,8 @@ def check(pdf_path):
                 with closing(bitmap):
                     page_width = bitmap.width
                     page_height = bitmap.height
+                    if native is not None:
+                        _check_native(bitmap, *native)
                     for x, y, expected in probes:
                         if not (0 <= x < bitmap.width and 0 <= y < bitmap.height):
                             raise ValueError(f"page {index + 1} probe ({x}, {y}) is outside the bitmap")

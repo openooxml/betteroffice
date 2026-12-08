@@ -47,6 +47,7 @@ test.describe('titlebar on a phone', () => {
         await test.step(`${width}px wide`, async () => {
           await page.setViewportSize({ width, height: phone.height });
           await expect(controls).toHaveCount(5);
+          expect(await page.locator('.titlebar button').evaluateAll((buttons) => buttons.every((button) => getComputedStyle(button).touchAction === 'manipulation'))).toBe(true);
           await expect.poll(() => controls.evaluateAll((elements) => {
             const outside = elements.flatMap((element) => {
               const { left, right } = element.getBoundingClientRect();

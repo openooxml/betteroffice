@@ -5,6 +5,7 @@ use crate::page::{Document, Font, FontId, ImageId};
 
 mod content;
 mod document;
+mod gradient;
 mod image;
 mod validate;
 

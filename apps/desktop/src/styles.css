@@ -78,6 +78,9 @@ input:focus-visible {
   gap: 6px;
   margin-left: auto;
 }
+.titlebar :is(button, a) {
+  touch-action: manipulation;
+}
 .quiet-button {
   border: 0;
   background: transparent;
