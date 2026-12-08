@@ -48,6 +48,7 @@ export interface Cmp extends ArmProbe {
   info: Record<string, unknown>;
   rafStart(): void;
   rafStop(): number[];
+  traceMark(name: string): number;
 }
 
 export const rectOf = (element: Element): Rect => {
@@ -68,6 +69,7 @@ export function expose(arm: string, t0: number, probe: ArmProbe, ready: Promise<
     ...probe, arm, wb: workbookName, t0Epoch: performance.timeOrigin + t0, ready, longtasks, errors, info,
     rafStart() { rafTimes = []; },
     rafStop() { const out = rafTimes ?? []; rafTimes = null; return out; },
+    traceMark(name) { return performance.timeOrigin + performance.mark(name).startTime; },
   };
   ready.then(() => { cmp.readyEpoch = performance.timeOrigin + performance.now(); }, (error) => errors.push(`ready: ${String(error)}`));
   Object.assign(window, { cmp });

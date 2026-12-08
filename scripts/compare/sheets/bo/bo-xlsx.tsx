@@ -12,7 +12,7 @@ async function use<T>(action: (current: XlsxPluginContext<null>) => Promise<T>):
 }
 const A1 = (a1: string, sheetId: string) => ({ sheetId, range: { kind: 'a1' as const, a1 } });
 
-const response = await fetch(`./docs/${workbookName}.xlsx`);
+const response = await fetch(`./docs/${encodeURIComponent(workbookName)}.xlsx`);
 if (!response.ok) throw new Error(`fetch ${workbookName}: ${response.status}`);
 const file = new Uint8Array(await response.arrayBuffer());
 const t0 = performance.now();
@@ -20,7 +20,7 @@ let finishReady!: () => void;
 const ready = new Promise<void>((done) => { finishReady = done; });
 const scroll = () => document.querySelector('[data-testid="xlsx-scroll"]');
 
-expose('bo-xlsx', t0, {
+expose(location.pathname.split('/').pop()?.replace(/\.html$/, '') || 'bo-xlsx', t0, {
   gridRect: () => { const element = scroll(); return element ? rectOf(element) : null; },
   active: () => use(async (current) => current.snapshot.selection.cells?.anchor ?? null),
   read: (a1) => use(async (current) => {
