@@ -914,6 +914,7 @@ test('the large set writer saves the commit and run attempt in a reproducible su
     const input = fullReport();
     await writeFile(join(dir, 'aggregate.json'), JSON.stringify({ ...merged(input), run_url: RUN }));
     const numbered = compactNumbered(numberReport({ ...input, timing_benchmark: undefined }, 'synthetic-key', { runUrl, runAttempt: '2' }));
+    expect(numbered.schema).toBe(2);
     const numberedText = JSON.stringify(numbered);
     await writeFile(join(dir, 'large-set-numbered.json'), numberedText);
     ok(cli(['--as', 'large', 'aggregate.json', '--run-url', runUrl, '--run-attempt', '2', '--date', DATE, 'README.md'], dir, true, {
@@ -936,6 +937,38 @@ test('the large set writer saves the commit and run attempt in a reproducible su
     expect(readme).toContain(`\n${largeIntro('1 DOCX, 2 XLSX and 0 PPTX', runUrl)}\n`);
     expect(aggregate.formats.xlsx.recalc.published).toBeDefined();
     expect(await readFile(join(dir, 'large-set-numbered.json'), 'utf8')).toBe(numberedText);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the numbered writer check accepts both schemas and leaves the aggregate and README intact', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'readme-numbered-'));
+  try {
+    const report = fullReport();
+    const run = { runUrl: RUN, runAttempt: '2' };
+    const aggregate = { ...merged(report), run_url: run.runUrl, run_attempt: run.runAttempt };
+    const aggregateText = JSON.stringify(aggregate);
+    const readme = shell(renderSection(report));
+    const aggregatePath = join(dir, 'large-set.json');
+    const readmePath = join(dir, 'README.md');
+    const numberedPath = join(dir, 'large-set-numbered.json');
+    await writeFile(aggregatePath, aggregateText);
+    await writeFile(readmePath, readme);
+    const compact = compactNumbered(numberReport({ ...report, timing_benchmark: undefined }, 'synthetic-key', run));
+    const check = () => cli(['--as', 'numbered', 'large-set.json', 'large-set-numbered.json'], dir, true);
+    await writeFile(numberedPath, JSON.stringify(compact));
+    ok(check());
+    const formats = Object.fromEntries(Object.entries(compact.formats).map(([format, columns]) => {
+      const { similarity, pages, reference_pages, timing_ms, status } = columns;
+      return [format, { similarity, pages, reference_pages, timing_ms, status }];
+    }));
+    await writeFile(numberedPath, JSON.stringify({ ...compact, schema: 1, formats }));
+    ok(check());
+    await writeFile(numberedPath, JSON.stringify({ ...compact, formats }));
+    refused(check(), 'Invalid large-set-numbered.json');
+    expect(await readFile(aggregatePath, 'utf8')).toBe(aggregateText);
+    expect(await readFile(readmePath, 'utf8')).toBe(readme);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

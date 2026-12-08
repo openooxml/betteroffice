@@ -149,9 +149,12 @@ test('publishing refuses missing run metadata and attaches only receipts from th
     await mkdir(shard);
     await writeFile(join(shard, 'report.json'), report);
     const numberedFile = join(root, 'large-set-numbered.json');
-    const numbered = (attempt: number) => compactNumbered({
-      schema: 1, commit: sha, run_url: `https://github.com/openooxml/betteroffice/actions/runs/123/attempts/${attempt}`,
-      formats: { docx: [{ n: 1, similarity: 1, status: 'scored', pages: 2, reference_pages: 1, timing_ms: null }], pptx: [], xlsx: [] },
+    const numbered = (attempt: number, schema = 1) => compactNumbered({
+      schema, commit: sha, run_url: `https://github.com/openooxml/betteroffice/actions/runs/123/attempts/${attempt}`,
+      formats: { docx: [{
+        n: 1, similarity: 1, status: 'scored', pages: 2, reference_pages: 1, timing_ms: null,
+        ...(schema === 2 ? { libreoffice_status: 'scored', libreoffice_similarity: 0.9, libreoffice_pages: 1, libreoffice_timing_ms: 20 } : {}),
+      }], pptx: [], xlsx: [] },
     });
     const attach = (attempt: number) => runLargeImages({ ...environment, GITHUB_RUN_ATTEMPT: String(attempt),
       QUALITY_IMAGE_PHASE: 'attach', QUALITY_PARTS: root, QUALITY_LARGE_SET_NUMBERED: numberedFile }, dependencies);
@@ -160,9 +163,12 @@ test('publishing refuses missing run metadata and attaches only receipts from th
     await writeFile(numberedFile, JSON.stringify(numbered(3)));
     await expect(attach(3)).rejects.toThrow('does not match the shard run');
     expect(JSON.parse(await readFile(numberedFile, 'utf8'))).toEqual(numbered(3));
-    await writeFile(numberedFile, JSON.stringify(numbered(2)));
-    expect(await attach(2)).toBe(0);
-    expect(JSON.parse(await readFile(numberedFile, 'utf8'))).toEqual({ ...numbered(2), images: { docx: { 1: { token, pages: 1 } } } });
+    for (const schema of [1, 2]) {
+      const data = numbered(2, schema);
+      await writeFile(numberedFile, JSON.stringify(data));
+      expect(await attach(2)).toBe(0);
+      expect(JSON.parse(await readFile(numberedFile, 'utf8'))).toEqual({ ...data, images: { docx: { 1: { token, pages: 1 } } } });
+    }
   });
 });
 

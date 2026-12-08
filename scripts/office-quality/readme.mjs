@@ -946,7 +946,8 @@ export function workflowRun(environment) {
   return { runUrl: `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`, runAttempt: GITHUB_RUN_ATTEMPT };
 }
 
-const USAGE = 'usage: readme.mjs --as large aggregate.json [--timing-sample-size N] [--missing-reference N] [--run-attempt N] [--date YYYY-MM-DD] [--run-url https://github.com/<owner>/<repository>/actions/runs/<run id>] [README.md]';
+const USAGE = 'usage: readme.mjs --as large aggregate.json [--timing-sample-size N] [--missing-reference N] [--run-attempt N] [--date YYYY-MM-DD] [--run-url https://github.com/<owner>/<repository>/actions/runs/<run id>] [README.md]\n' +
+  '       readme.mjs --as numbered large-set.json large-set-numbered.json';
 
 async function readText(path) {
   if (!(await lstat(path)).isFile()) throw new Error(`${path} must be a regular file`);
@@ -966,7 +967,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     },
   });
   if (values.as === undefined) throw new Error('the positional command requires --as large');
-  if (values.as !== 'large' || !positionals.length || positionals.length > 2) throw new Error(USAGE);
+  if (values.as === 'numbered' && positionals.length === 2 && Object.keys(values).length === 1) {
+    const [aggregate, numbered] = await Promise.all(positionals.map(readText));
+    assertNumberedMatchesAggregate(parseCompactNumbered(numbered), JSON.parse(aggregate));
+  } else {
+    if (values.as !== 'large' || !positionals.length || positionals.length > 2) throw new Error(USAGE);
+    await writeLargeReadme(values, positionals);
+  }
+}
+
+async function writeLargeReadme(values, positionals) {
   const counts = ['timing-sample-size', 'missing-reference'].filter((name) => values[name] !== undefined);
   const { QUALITY_LARGE_SET_SUMMARY, QUALITY_LARGE_SET_NUMBERED } = process.env;
   if (Boolean(QUALITY_LARGE_SET_SUMMARY) !== Boolean(QUALITY_LARGE_SET_NUMBERED))

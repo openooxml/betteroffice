@@ -1,4 +1,4 @@
-import { numberedRunKey } from '../../../scripts/office-quality/numbered-data.mjs';
+import { numberedRunKey, parseCompactNumbered, type NumberedFormat } from '../../../scripts/office-quality/numbered-data.mjs';
 
 export interface Env {
   ASSETS: Fetcher;
@@ -12,8 +12,6 @@ const IMMUTABLE = 'public, max-age=31536000, immutable';
 const POINTER = 'public, max-age=0, must-revalidate';
 const LARGE_PAGE = /^\/large\/([a-f0-9]{40})\/([1-9]\d*-[1-9]\d*)\/(docx|pptx|xlsx)\/([a-f0-9]{32})\/page_(\d{4,})\.(?:ours|ref)\.png$/;
 const LARGE_HEADERS = { 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'no-store' };
-
-type LargeManifest = { commit?: string; run_url?: string; images?: Record<string, Record<string, { token: string; pages: number }>> };
 
 function allowed(path: string): boolean {
   return (
@@ -55,9 +53,10 @@ async function largePage(request: Request, env: Env, url: URL): Promise<Response
   try {
     const response = await env.ASSETS.fetch(new Request(source.href));
     if (!response.ok) return notFound();
-    const manifest = await response.json() as LargeManifest;
-    if (manifest?.commit !== sha || numberedRunKey(manifest.run_url) !== run || !Object.values(manifest.images?.[format] ?? {}).some((entry) =>
-      entry?.token === token && Number.isSafeInteger(entry.pages) && page <= entry.pages)) return notFound();
+    const manifest = parseCompactNumbered(await response.text());
+    if (manifest.commit !== sha || numberedRunKey(manifest.run_url) !== run ||
+        !Object.values(manifest.images?.[format as NumberedFormat] ?? {}).some((entry) =>
+          entry.token === token && page <= entry.pages)) return notFound();
   } catch {
     return notFound();
   }

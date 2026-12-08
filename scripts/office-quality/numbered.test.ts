@@ -151,19 +151,20 @@ test('rejects hidden properties, accessors and serialization hooks', () => {
 test('ranks by format and HMAC, independent of input order, and uses the commit and paired timing values', () => {
   const report = fixture();
   const numbered = numberReport(report, dedicated, run, 'full');
-  expect(numbered).toEqual({ schema: 1, commit, run_url: `${run.runUrl}/attempts/2`, formats: numbered.formats });
+  expect(numbered).toEqual({ schema: 2, commit, run_url: `${run.runUrl}/attempts/2`, formats: numbered.formats });
   const rows = numbered.formats.docx;
   const ranked = report.samples.filter((sample) => sample.format === 'docx').map((sample) => ({
     id: sample.id, rank: createHmac('sha256', dedicated).update(`docx\0${sample.id}`).digest('hex'),
   })).sort((a, b) => a.rank.localeCompare(b.rank));
   expect(rows.map((entry) => entry.n)).toEqual(ranked.map((_, index) => index + 1));
   const at = (index: number) => rows[ranked.findIndex(({ id }) => id === report.samples[index].id)];
-  expect(at(0)).toEqual({ ...row, n: at(0).n, timing_ms: report.timing_benchmark.docx.summary.channels.commit.mean_ms });
+  expect(at(0)).toMatchObject({ ...row, n: at(0).n, timing_ms: report.timing_benchmark.docx.summary.channels.commit.mean_ms,
+    libreoffice_timing_ms: report.timing_benchmark.docx.summary.channels.libreoffice.mean_ms });
   expect(at(1).timing_ms).toBeNull();
   expect(at(2).timing_ms).toBeNull();
   const failureRank = at(12).n;
-  expect(at(12)).toEqual({ n: failureRank, similarity: null, status: 'render/capture', pages: null, reference_pages: null, timing_ms: null });
-  for (const format of ['pptx', 'xlsx']) expect(numbered.formats[format]).toEqual([
+  expect(at(12)).toMatchObject({ n: failureRank, similarity: null, status: 'render/capture', pages: null, reference_pages: null, timing_ms: null });
+  for (const format of FORMATS.slice(1)) expect(numbered.formats[format]).toMatchObject([
     { n: 1, similarity: 0.1234, status: 'scored', pages: null, reference_pages: null, timing_ms: null },
   ]);
   report.samples.reverse();
@@ -174,6 +175,52 @@ test('ranks by format and HMAC, independent of input order, and uses the commit 
     channel: 'commit', renderer_source_commit: commit, status: 'failed', stage: marker, error: marker,
   } as any;
   expect(numberReport(report, dedicated, run).formats.docx[failureRank - 1].status).toBe('other');
+});
+
+test('schema 2 exports LibreOffice outcomes and matched and failed XLSX calculations as values only', () => {
+  const report: any = fixture();
+  const version = '26.2.3';
+  report.docx_benchmark = { libreoffice_version: version };
+  report.pptx_benchmark = { libreoffice_version: version };
+  report.xlsx_fidelity_benchmark = { libreoffice_version: version };
+  const doc = report.samples[0];
+  const presentation = report.samples.find((sample: any) => sample.format === 'pptx');
+  const workbook = report.samples.find((sample: any) => sample.format === 'xlsx');
+  for (const sample of [doc, workbook]) {
+    sample.comparisons.push({ ...sample.comparisons[0], channel: 'libreoffice', version,
+      penalized_ssim: 0.71256, actual_pages: 7, reference_pages: 3 });
+  }
+  presentation.comparisons.push({ channel: 'libreoffice', version, status: 'failed', stage: 'capture', error: marker });
+  presentation.native_timings = {
+    published: { status: 'ok', elapsed_ms: [10] },
+    commit: { status: 'ok', elapsed_ms: [10, 20] },
+    libreoffice: { status: 'ok', elapsed_ms: [20, 40] },
+  };
+  workbook.calculations = {
+    commit: { status: 'ok', correct: 7, total: 8, elapsed_ms: [10, 30] },
+    libreoffice: { status: 'failed', correct: 0, total: 8, error: marker },
+  };
+  const compact = compactNumbered(numberReport(report, dedicated, run));
+  if (compact.schema !== 2) throw new Error('Expected schema 2');
+  const { docx, pptx, xlsx } = compact.formats;
+  const rank = docx.libreoffice_status.indexOf('scored');
+  expect(docx.libreoffice_similarity[rank]).toBe(0.7126);
+  expect(docx.libreoffice_pages[rank]).toBe(7);
+  expect(docx.libreoffice_timing_ms[rank]).toBe(21);
+  expect(pptx).toMatchObject({ libreoffice_status: ['render/capture'], libreoffice_similarity: [null],
+    libreoffice_timing_ms: [30], timing_ms: [15] });
+  expect(xlsx).toMatchObject({
+    recalc_status: ['ok'], recalc_correct: [7], recalc_total: [8], recalc_ms: [20],
+    libreoffice_recalc_status: ['failed'], libreoffice_recalc_correct: [0], libreoffice_recalc_total: [8], libreoffice_recalc_ms: [null],
+  });
+  expect(parseCompactNumbered(JSON.stringify(compact))).toEqual(compact);
+  expect(JSON.stringify(compact)).not.toContain(marker);
+  for (const invalid of [
+    { libreoffice_status: [marker] }, { libreoffice_similarity: [null] }, { recalc_correct: [9] }, { recalc_total: [] },
+    { libreoffice_recalc_ms: [20] }, { recalc_status: [null] }, { extra: [marker] },
+  ]) expect(() => parseCompactNumbered(JSON.stringify({
+    ...compact, formats: { ...compact.formats, xlsx: { ...xlsx, ...invalid } },
+  }))).toThrow('Invalid large-set-numbered.json');
 });
 
 test('coarse results round similarity and omit page counts with the same schema and ranks', () => {
@@ -271,6 +318,25 @@ test('the numbered and README writers expose no private inputs or key material, 
     expect(both).toEqual(onlyDedicated);
     expect(both).not.toEqual(derived);
     expect(blank).toEqual(derived);
+
+    const archivedRun = { runUrl: run.runUrl.replace('/123', '/456'), runAttempt: '7' };
+    const sectionPath = join(root, 'section.md');
+    await writeFile(sectionPath, renderSection(report, { privateCorpus: true, date, ...archivedRun }));
+    const archiveEnv = { QUALITY_RENUMBER_RUN: '456', BENCHMARK_NUMBERING_KEY: dedicated };
+    const archived = await invoke('archived', archiveEnv);
+    expect(archived.code).toBe(0);
+    const regenerated = parseCompactNumbered(await readFile(join(archived.output, 'large-set-numbered.json'), 'utf8'));
+    expect(regenerated).toMatchObject({ schema: 2, commit, run_url: `${archivedRun.runUrl}/attempts/7` });
+    expect(regenerated.formats).toEqual(compactNumbered(onlyDedicated).formats);
+
+    await writeFile(sectionPath, renderSection(report, { privateCorpus: true, date, ...run }));
+    expect((await invoke('wrong-archive', archiveEnv)).code).toBe(1);
+    expect(await readdir(root)).not.toContain('wrong-archive');
+    await writeFile(aggregatePath, JSON.stringify({ ...aggregate, run_url: archivedRun.runUrl, run_attempt: archivedRun.runAttempt }));
+    const recorded = await invoke('recorded', archiveEnv);
+    expect(recorded.code).toBe(0);
+    expect(parseCompactNumbered(await readFile(join(recorded.output, 'large-set-numbered.json'), 'utf8'))).toEqual(regenerated);
+    await writeFile(aggregatePath, JSON.stringify(aggregate));
 
     const readmePath = join(root, 'README.md');
     const storedPath = join(root, 'large-set.json');
