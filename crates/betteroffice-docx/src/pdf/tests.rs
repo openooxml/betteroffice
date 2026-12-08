@@ -1371,53 +1371,6 @@ fn agreement_text(primitives: Vec<serde_json::Value>) -> String {
 
 #[cfg(feature = "raster")]
 #[test]
-fn agreement_text_separates_adjacent_table_cells() {
-    let cell = |col| json!({"row": 0, "col": col, "rowSpan": 1, "colSpan": 1});
-    let mut left = glyph_word("Left", 0, 1.0);
-    left["cell"] = cell(0);
-    let mut right = glyph_word("Right", 4, 16.0);
-    right["cell"] = cell(1);
-    assert_eq!(agreement_text(vec![left, right]), "Left Right");
-}
-
-#[cfg(feature = "raster")]
-#[test]
-fn agreement_text_joins_cells_whose_text_touches() {
-    let cell = |col| json!({"row": 0, "col": col, "rowSpan": 1, "colSpan": 1});
-    let mut left = glyph_word("ID 001", 0, 1.0);
-    left["cell"] = cell(0);
-    let mut right = glyph_word("Row", 6, 19.0);
-    right["cell"] = cell(1);
-    assert_eq!(agreement_text(vec![left, right]), "ID 001Row");
-}
-
-#[cfg(feature = "raster")]
-#[test]
-fn agreement_text_separates_list_marker_from_paragraph_text() {
-    let mut marker = glyph_word("1.", 0, 1.0);
-    marker["listMarker"] = json!(true);
-    let text = glyph_word("Direct", 2, 7.0);
-    assert_eq!(agreement_text(vec![marker, text]), "1. Direct");
-}
-
-#[cfg(feature = "raster")]
-#[test]
-fn agreement_text_keeps_note_reference_attached() {
-    let note = glyph_word("note", 0, 1.0);
-    let mut mark = glyph_word("1", 4, 13.0);
-    mark["noteRef"] = json!({"kind": "footnote", "id": 1});
-    for glyph in mark["glyphs"].as_array_mut().unwrap() {
-        glyph["y"] = json!(7);
-    }
-    let aside = glyph_word(" and an aside", 5, 16.0);
-    assert_eq!(
-        agreement_text(vec![note, mark, aside]),
-        "note1 and an aside"
-    );
-}
-
-#[cfg(feature = "raster")]
-#[test]
 fn agreement_expected_text_drops_object_replacement_and_soft_hyphen() {
     let page = display_page(vec![glyph("a\u{fffc}\u{ad}b", 0)]);
     let list: DisplayList =
@@ -1778,6 +1731,76 @@ fn display_only_font_substitutions_match_the_raster_report() {
     }));
 }
 
+
+#[cfg(feature = "raster")]
+#[test]
+fn agreement_text_separates_adjacent_table_cells() {
+    let cell = |col| json!({"row": 0, "col": col, "rowSpan": 1, "colSpan": 1});
+    let mut left = glyph_word("Left", 0, 1.0);
+    left["cell"] = cell(0);
+    let mut right = glyph_word("Right", 4, 20.0);
+    right["cell"] = cell(1);
+    assert_eq!(agreement_text(vec![left, right]), "Left Right");
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn agreement_text_joins_cells_whose_text_touches() {
+    let cell = |col| json!({"row": 0, "col": col, "rowSpan": 1, "colSpan": 1});
+    let mut left = glyph_word("ID 001", 0, 1.0);
+    left["cell"] = cell(0);
+    let mut right = glyph_word("Row", 6, 19.0);
+    right["cell"] = cell(1);
+    assert_eq!(agreement_text(vec![left, right]), "ID 001Row");
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn agreement_text_separates_list_marker_from_paragraph_text_after_its_tab() {
+    let mut marker = glyph_word("1.", 0, 1.0);
+    marker["listMarker"] = json!(true);
+    let text = glyph_word("Direct", 2, 20.0);
+    assert_eq!(agreement_text(vec![marker, text]), "1. Direct");
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn agreement_text_joins_a_list_marker_without_suffix() {
+    let mut marker = glyph_word("1.", 0, 1.0);
+    marker["listMarker"] = json!(true);
+    let text = glyph_word("Direct", 2, 7.0);
+    assert_eq!(agreement_text(vec![marker, text]), "1.Direct");
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn agreement_text_keeps_note_reference_attached() {
+    let note = glyph_word("note", 0, 1.0);
+    let mut mark = glyph_word("1", 4, 13.0);
+    mark["noteRef"] = json!({"kind": "footnote", "id": 1});
+    for glyph in mark["glyphs"].as_array_mut().unwrap() {
+        glyph["y"] = json!(7);
+    }
+    let aside = glyph_word(" and an aside", 5, 16.0);
+    assert_eq!(
+        agreement_text(vec![note, mark, aside]),
+        "note1 and an aside"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn agreement_text_separates_a_note_reference_from_text_after_a_tab() {
+    let item = glyph_word("Item", 0, 1.0);
+    let mut mark = glyph_word("1", 4, 13.0);
+    mark["noteRef"] = json!({"kind": "footnote", "id": 1});
+    for glyph in mark["glyphs"].as_array_mut().unwrap() {
+        glyph["y"] = json!(7);
+    }
+    let value = glyph_word("Value", 5, 60.0);
+    assert_eq!(agreement_text(vec![item, mark, value]), "Item1 Value");
+}
+
 #[cfg(feature = "raster")]
 #[test]
 fn agreement_text_breaks_before_a_note_mark_on_its_own_line() {
@@ -1785,11 +1808,11 @@ fn agreement_text_breaks_before_a_note_mark_on_its_own_line() {
     let mut mark = glyph_word("1", 5, 1.0);
     mark["noteRef"] = json!({"kind": "footnote", "id": 1});
     for glyph in mark["glyphs"].as_array_mut().unwrap() {
-        glyph["y"] = json!(60);
+        glyph["y"] = json!(23.8);
     }
-    let mut body = glyph_word(" Note", 6, 7.0);
+    let mut body = glyph_word(" Note", 6, 4.0);
     for glyph in body["glyphs"].as_array_mut().unwrap() {
-        glyph["y"] = json!(60);
+        glyph["y"] = json!(23.8);
     }
     assert_eq!(agreement_text(vec![aside, mark, body]), "aside\n1 Note");
 }

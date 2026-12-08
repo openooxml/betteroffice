@@ -172,31 +172,26 @@ impl Document {
                     .chars()
                     .filter(|char| !matches!(char, '\u{ad}' | '\u{fffc}'))
                     .collect();
+                if filtered.is_empty() {
+                    continue;
+                }
                 if let Some(previous) = previous {
-                    let note_adjacent = (previous.note_ref || entry.note_ref)
+                    let gap = (entry.left - previous.right).max(previous.left - entry.right);
+                    let raised_mark = (previous.note_ref || entry.note_ref)
                         && previous.top < entry.bottom
-                        && entry.top < previous.bottom;
-                    if previous.baseline != entry.baseline && !note_adjacent {
+                        && entry.top < previous.bottom
+                        && gap > -0.01;
+                    if previous.baseline != entry.baseline && !raised_mark {
                         text.push('\n');
-                    } else if !filtered.is_empty()
-                        && !text.ends_with(|c: char| c.is_whitespace())
-                        && !filtered.starts_with(|c: char| c.is_whitespace())
-                        && (previous.list_marker
-                            || matches!(
-                                (&previous.cell, &entry.cell),
-                                (Some(prev_cell), Some(cell))
-                                    if prev_cell != cell
-                                        && (entry.left > previous.right
-                                            || previous.left > entry.right)
-                            ))
+                    } else if gap > 0.15 * (previous.bottom - previous.top)
+                        && !text.ends_with(char::is_whitespace)
+                        && !filtered.starts_with(char::is_whitespace)
                     {
                         text.push(' ');
                     }
                 }
                 text.push_str(&filtered);
-                if !filtered.is_empty() {
-                    previous = Some(entry);
-                }
+                previous = Some(entry);
             }
             let ink = entries.iter().filter_map(|entry| entry.ink).collect();
             agreement.push((text, ink));
