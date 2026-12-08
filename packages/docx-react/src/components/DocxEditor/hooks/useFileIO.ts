@@ -188,7 +188,7 @@ export function useFileIO({
   onSaveRequest?: DocxEditorProps['onSaveRequest'];
   downloadOnSave?: boolean;
   onOpen: ((file: File) => void | Promise<void>) | undefined;
-  onError: DocxEditorProps['onError'];
+  onError: ((error: Error) => void) | undefined;
   onPrint: (() => void) | undefined;
   onDocumentNameChange: ((name: string) => void) | undefined;
   loadBuffer: (buffer: DocxInput) => Promise<void>;
@@ -273,11 +273,6 @@ export function useFileIO({
 
   const reservePrint = useCallback((): DocxPrintJob => {
     const w = openPrintWindow('Print', '');
-    if (!w) {
-      const error = new Error('Print window was blocked');
-      onError?.(error, { recoverable: true });
-      throw error;
-    }
     return {
       async prepare(displayList) {
         if (w && !w.closed) {
@@ -290,10 +285,14 @@ export function useFileIO({
         }
       },
       print() {
-        if (w.closed) return false;
-        w.focus();
-        w.print();
-        w.close();
+        if (!w) {
+          window.print();
+        } else {
+          if (w.closed) return false;
+          w.focus();
+          w.print();
+          w.close();
+        }
         onPrint?.();
         return true;
       },
@@ -301,7 +300,7 @@ export function useFileIO({
         if (w && !w.closed) w.close();
       },
     };
-  }, [resolveImage, shownImageResolver, fontFamilies, onError, onPrint]);
+  }, [resolveImage, shownImageResolver, fontFamilies, onPrint]);
 
   const handleDownloadDocument = useCallback((): Promise<DocxSaveOutcome> => {
     if (saveRequestRef.current) return saveRequestRef.current;

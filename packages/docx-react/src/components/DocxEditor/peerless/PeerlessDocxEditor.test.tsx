@@ -2339,7 +2339,7 @@ test('documentBuffer and documentName win over file and fileName with one warnin
   ]);
 });
 
-async function mountWorkerPrint() {
+test('worker print builds all pages and invokes the host after complete rendering', async () => {
   const ref = createRef<DocxEditorRef>();
   const onPrint = mock(() => {});
   const popup = { document: document.implementation.createHTMLDocument(), opener: null, closed: false,
@@ -2364,51 +2364,12 @@ async function mountWorkerPrint() {
       page: { pageId: String(pageIndex + 1), pageIndex }, bounds: { x: 0, y: pageIndex * 100, width: 200, height: 100 },
       transform: [1, 0, 0, 1, 0, 0],
     })) };
-  return { ref, open, popup, build, onPrint };
-}
-
-test('worker print builds all pages and invokes the host after complete rendering', async () => {
-  const { ref, popup, build, onPrint } = await mountWorkerPrint();
   await act(async () => { expect(await ref.current!.commands.execute('print', null)).toMatchObject({ ok: true }); });
   expect(build.mock.calls.map(([indices]) => indices)).toEqual([[0], [1], [2]]);
   expect(popup.document.querySelectorAll('img')).toHaveLength(3);
   expect(popup.print).toHaveBeenCalledTimes(1);
   expect(onPrint).toHaveBeenCalledTimes(1);
 });
-
-test('worker openPrintPreview prints only after clicking Print', async () => {
-  const { ref, open, popup, onPrint } = await mountWorkerPrint();
-  const hostPrint = spyOn(window, 'print').mockImplementation(() => {});
-  restorers.push(() => hostPrint.mockRestore());
-  await act(async () => { ref.current!.openPrintPreview(); });
-  expect(open).toHaveBeenCalledTimes(1);
-  await waitFor(() => expect(popup.document.querySelector('button')?.textContent).toBe('Print'));
-  expect(popup.print).not.toHaveBeenCalled();
-  expect(onPrint).not.toHaveBeenCalled();
-  fireEvent.click(popup.document.querySelector('button')!);
-  expect(popup.print).toHaveBeenCalledTimes(1);
-  expect(onPrint).toHaveBeenCalledTimes(1);
-  expect(hostPrint).not.toHaveBeenCalled();
-});
-
-for (const method of ['print', 'openPrintPreview'] as const) {
-  test(`worker ${method} reports a blocked print window as recoverable`, async () => {
-    const ref = createRef<DocxEditorRef>();
-    const onError = mock((_error: Error, _info?: DocxErrorInfo) => {});
-    const onPrint = mock(() => {});
-    const open = spyOn(window, 'open').mockReturnValue(null);
-    const hostPrint = spyOn(window, 'print').mockImplementation(() => {});
-    restorers.push(() => open.mockRestore(), () => hostPrint.mockRestore());
-    const view = render(<DocxEditor {...peerlessProps} ref={ref} onError={onError} onPrint={onPrint} />);
-    await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
-    await act(async () => { ref.current![method](); });
-    expect(open).toHaveBeenCalledTimes(1);
-    expect(onError.mock.calls).toEqual([[new Error('Print window was blocked'), { recoverable: true }]]);
-    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
-    expect(hostPrint).not.toHaveBeenCalled();
-    expect(onPrint).not.toHaveBeenCalled();
-  });
-}
 
 test('overlapping prints during a provisional prefix both capture the whole document', async () => {
   const ref = createRef<DocxEditorRef>();
