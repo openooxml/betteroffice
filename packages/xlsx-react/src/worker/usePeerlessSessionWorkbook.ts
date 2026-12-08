@@ -135,7 +135,9 @@ export class PeerlessWorkbookSession {
     if (this.failure) input.fail?.(this.failure);
     this.recoveryDrafts = drafts;
     this.offDraft = drafts.subscribe(() => this.scheduleCheckpoint());
-    this.offInput = input.subscribe?.(() => this.scheduleCheckpoint()) ?? (() => {});
+    this.offInput = input.subscribe?.((event) => {
+      if (event.type !== 'drained') this.scheduleCheckpoint();
+    }) ?? (() => {});
     this.scheduleCheckpoint();
   }
 

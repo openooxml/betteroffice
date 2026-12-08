@@ -108,6 +108,9 @@ export type PeerlessWorkerInputEvent = {
   throughSeq: number;
   coversThroughSeq?: number;
   ack: WorkbookAck;
+} | {
+  type: 'drained';
+  seq: null;
 };
 
 export interface PeerlessWorkerInputSeal extends InputSeal {
@@ -279,13 +282,6 @@ export function createPeerlessWorkerInputCoordinator(
   const hasPending = () => queue.length > 0 || outstanding.size > 0 || blocked !== null;
   const sessionKey = (value: PeerlessWorkerCommandSession | null) => value
     ? `${value.commandIdentity.session}:${value.commandIdentity.incarnation}:${value.confirmedBasis.epoch}` : '';
-  const notify = (event: PeerlessWorkerInputEvent) => {
-    if (!hasPending()) {
-      wasPending = false;
-      pendingDrain = undefined;
-    }
-    for (const listener of listeners) { try { listener(event); } catch {} }
-  };
   const finish = (settled?: Promise<unknown>) => {
     if (!wasPending || hasPending() || failure || retired || suspended) return;
     wasPending = false;
@@ -295,9 +291,13 @@ export function createPeerlessWorkerInputCoordinator(
     const key = identity;
     const documentGeneration = generation;
     const schedule = () => queueMicrotask(() => {
-      if (pendingDrain !== drain || lease !== cycle || failure || retired || suspended || !owner || owner.failure ||
-        hooks.session() !== owner || sessionKey(owner) !== key || hooks.generation() !== documentGeneration) return;
-      notify({ type: 'coverage', throughSeq, ack: { throughSeq, version: owner.confirmedBasis.version, statuses: [] } });
+      const event: PeerlessWorkerInputEvent = { type: 'drained', seq: null };
+      for (const listener of listeners) {
+        if (pendingDrain !== drain || lease !== cycle || failure || retired || suspended || !owner || owner.failure ||
+          hooks.session() !== owner || sessionKey(owner) !== key || hooks.generation() !== documentGeneration) break;
+        try { listener(event); } catch {}
+      }
+      if (pendingDrain === drain) pendingDrain = undefined;
     });
     if (settled) void settled.then(schedule, schedule);
     else schedule();
@@ -307,7 +307,11 @@ export function createPeerlessWorkerInputCoordinator(
     const publish = () => {
       if (published) return;
       published = true;
-      notify(event);
+      if (!hasPending()) {
+        wasPending = false;
+        pendingDrain = undefined;
+      }
+      for (const listener of listeners) { try { listener(event); } catch {} }
     };
     try { hooks.onEvent?.(event, publish); } catch {}
     publish();
@@ -468,9 +472,9 @@ export function createPeerlessWorkerInputCoordinator(
     pendingDrain = undefined;
   };
   const pump = (settled?: Promise<unknown>) => {
-    if (!pumping && !blocked && !queue.length) { finish(settled); return; }
     current();
     if (pumping || blocked || failure || retired || suspended) return;
+    if (!queue.length) { finish(settled); return; }
     pumping = true;
     try {
       while (queue.length && !failure && !retired) {

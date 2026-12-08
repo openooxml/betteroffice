@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { workbookSessionRecovery, type WorkbookSession } from '@betteroffice/xlsx';
 import { isClientMessage, SessionFailure } from '../../../../shared/office-session';
 import { hydratePeer } from '../../../xlsx/src/session/client';
 import { createWorkbookEditPeer, type WorkbookEditPeer } from '../../../xlsx/src/session/editPeer';
@@ -14,7 +15,7 @@ import type { InputDraft, InputSeal } from './inputCoordinator';
 import { WorkerDraftController } from '../worker/WorkerDraftController';
 import { holdWorkerCellInputRead } from '../worker/WorkerCellInputReader';
 import { createPeerlessPluginDocument } from '../plugins/createPeerlessPluginDocument';
-import type { PeerlessWorkbookSession } from '../worker/usePeerlessSessionWorkbook';
+import { PeerlessWorkbookSession } from '../worker/usePeerlessSessionWorkbook';
 import { createWorkerInputCoordinator, WorkerInputNotReadyError, WorkerInputRefusal, type WorkerInputCoordinator } from './workerInputCoordinator';
 import {
   createPeerlessWorkerInputCoordinator, type PeerlessWorkerCommand, type PeerlessWorkerCommandInput,
@@ -54,7 +55,9 @@ function peerlessHarness(maxOutstanding = 8, maxQueued = 8, controller?: WorkerD
     whenPresented: async (_seq: number) => {},
   };
   let activeSession = session;
-  const replaceSession = () => { activeSession = { ...session }; };
+  const replaceSession = (subscriptions: Partial<Pick<typeof session, 'onAck' | 'onFailure'>> = {}) => {
+    activeSession = { ...session, ...subscriptions };
+  };
   const coordinator = createPeerlessWorkerInputCoordinator({
     session: () => activeSession, generation: () => state.generation,
     isReady: () => state.ready,
@@ -80,7 +83,7 @@ function peerlessHarness(maxOutstanding = 8, maxQueued = 8, controller?: WorkerD
     replies.get(seq)?.resolve(receipt);
   };
   const failSession = (error: SessionFailure) => { for (const listener of failures) listener(error); };
-  return { coordinator, session, state, sent, events, errors, saved, draft, ack, replies, listeners, failSession, replaceSession };
+  return { coordinator, session, state, sent, events, errors, saved, draft, ack, replies, listeners, failures, failSession, replaceSession };
 }
 
 describe('cell input read hold', () => {
@@ -581,6 +584,60 @@ describe('peerless input drain', () => {
     expect(notifications).toHaveLength(1);
   });
 
+  test('currently waits for a dequeued unfenced gate to settle before notifying that input drained', async () => {
+    const { coordinator } = peerlessHarness();
+    const { notifications, drained } = observeDrain(coordinator);
+    const fence = deferred<void>();
+    const fenced = coordinator.runAfterPendingInput(() => fence.promise, 'read');
+    const entered = deferred<void>();
+    const reply = deferred<string>();
+    const reading = coordinator.runAfterPendingInput(() => {
+      entered.resolve();
+      return reply.promise;
+    });
+    fence.resolve();
+    await fenced;
+    await entered.promise;
+    expect(coordinator.pending).toBe(false);
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(notifications).toEqual([]);
+    reply.resolve('read');
+    expect(await reading).toBe('read');
+    await drained;
+    expect(notifications).toHaveLength(1);
+  });
+
+  test('publishes a drain without notifying the editor hook, recovery checkpoint or plugin document', async () => {
+    const { coordinator, session, events } = peerlessHarness();
+    const workbook = { ...session, call: {}, state: { stage: 'ready' }, dispose: async () => {} } as unknown as WorkbookSession;
+    workbookSessionRecovery.set(workbook, { retainedCommands: 64, throughSeq: 0, checkpointIdleMs: 150,
+      capture: async () => false, save: async () => new Uint8Array() });
+    let checkpoints = 0;
+    const run = new PeerlessWorkbookSession(workbook, 1, {
+      changed: () => {}, onError: () => {}, onReady: () => {}, isCurrent: () => true,
+      checkpointScheduler: { now: () => 0, schedule: () => { checkpoints += 1; return () => {}; } },
+    });
+    run.connectRecoveryInput(coordinator, { compositionId: undefined, subscribe: () => () => {} });
+    run.firstPaint();
+    const document = createPeerlessPluginDocument({
+      owner: () => run, coordinator: () => coordinator, readOnly: () => false,
+      commands: () => null, selection: () => null,
+      navigator: { selectCells: async () => null, scrollToCell: async () => null },
+    });
+    let updates = 0;
+    const off = document.subscribe(run, () => { updates += 1; });
+    const { notifications, drained } = observeDrain(coordinator);
+    try {
+      expect(checkpoints).toBe(1);
+      await coordinator.runAfterPendingInput(() => 'read');
+      await drained;
+      expect(checkpoints).toBe(1);
+      expect(updates).toBe(0);
+      expect(events).toEqual([]);
+      expect(notifications).toEqual([{ type: 'drained', seq: null }]);
+    } finally { off(); await run.dispose(); }
+  });
+
   for (const composition of ['cancelled', 'empty'] as const) {
     test(`notifies once after a ${composition} unfenced composition drains`, async () => {
       const { coordinator, state, sent, draft } = peerlessHarness();
@@ -597,11 +654,14 @@ describe('peerless input drain', () => {
       expect(coordinator.pending).toBe(true);
       ended.resolve(composition === 'empty');
       await entered.promise;
+      expect(coordinator.pending).toBe(false);
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
       expect(notifications).toEqual([]);
       reply.resolve('read');
       expect(await reading).toBe('read');
+      expect(notifications).toEqual([]);
       await drained;
-      expect(notifications).toHaveLength(1);
+      expect(notifications).toEqual([{ type: 'drained', seq: null }]);
       expect(sent).toEqual([]);
     });
   }
@@ -638,7 +698,7 @@ describe('peerless input drain', () => {
     expect(sent).toHaveLength(1);
   });
 
-  for (const action of ['failure', 'retirement', 'reset', 'session replacement', 'lease replacement'] as const) {
+  for (const action of ['failure', 'retirement', 'reset', 'session replacement', 'generation replacement', 'lease replacement'] as const) {
     test(`skips drain notification after ${action} without rejecting the read`, async () => {
       const { coordinator, state, replaceSession, listeners } = peerlessHarness();
       const notifications: PeerlessWorkerInputEvent[] = [];
@@ -652,12 +712,102 @@ describe('peerless input drain', () => {
           coordinator.subscribe((event) => notifications.push(event));
         } else if (action === 'reset') coordinator.reset();
         else if (action === 'session replacement') replaceSession();
+        else if (action === 'generation replacement') state.generation += 1;
         else state.epoch += 1;
       });
       expect(await reading).toBe('read');
       await changed;
       expect(notifications).toEqual([]);
       if (action.endsWith('replacement')) expect([...listeners]).toEqual(originalListeners);
+    });
+  }
+
+  for (const action of ['failure', 'retirement', 'reset', 'session replacement'] as const) {
+    test(`skips later listeners when drain delivery triggers ${action}`, async () => {
+      const { coordinator, replaceSession } = peerlessHarness();
+      const first: PeerlessWorkerInputEvent[] = [];
+      const later: PeerlessWorkerInputEvent[] = [];
+      const record = (event: PeerlessWorkerInputEvent) => later.push(event);
+      coordinator.subscribe((event) => {
+        first.push(event);
+        if (action === 'failure') coordinator.fail(new Error('worker stopped'));
+        else if (action === 'retirement') {
+          coordinator.retire();
+          coordinator.subscribe(record);
+        } else if (action === 'reset') coordinator.reset();
+        else replaceSession();
+      });
+      coordinator.subscribe(record);
+      await coordinator.runAfterPendingInput(() => 'read');
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+      expect(later).toEqual([]);
+      expect(first).toHaveLength(1);
+    });
+  }
+
+  test('invalidates an unfenced read when a later read fence clears after replacing the session', async () => {
+    const { coordinator, replaceSession } = peerlessHarness();
+    const reply = deferred<string>();
+    const reading = coordinator.runAfterPendingInput(() => reply.promise);
+    const fenced = coordinator.runAfterPendingInput(() => {
+      replaceSession();
+      return 'fenced';
+    }, 'read');
+    expect(await fenced).toBe('fenced');
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    reply.resolve('read');
+    await expect(reading).rejects.toMatchObject({ code: 'document-replaced' });
+  });
+
+  for (const replacement of ['session', 'generation', 'epoch'] as const) {
+    test(`rejects a posted fence without notifying after ${replacement} replacement`, async () => {
+      const { coordinator, state, replaceSession } = peerlessHarness();
+      const notifications: PeerlessWorkerInputEvent[] = [];
+      coordinator.subscribe((event) => notifications.push(event));
+      const entered = deferred<void>();
+      const reply = deferred<string>();
+      const reading = coordinator.runAfterPendingInput(() => {
+        if (replacement === 'session') replaceSession();
+        else if (replacement === 'generation') state.generation += 1;
+        else state.epoch += 1;
+        entered.resolve();
+        return reply.promise;
+      }, 'posted');
+      await entered.promise;
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      reply.resolve('read');
+      await expect(reading).rejects.toMatchObject({ code: 'document-replaced' });
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+      expect(notifications).toEqual([]);
+    });
+  }
+
+  for (const trigger of ['accepted', 'coverage', 'composition'] as const) {
+    test(`invalidates outstanding commands and rebinds session listeners after replacement during ${trigger}`, async () => {
+      const { coordinator, state, draft, ack, listeners, failures, replaceSession } = peerlessHarness();
+      const rebound: string[] = [];
+      const replace = () => replaceSession({
+        onAck: () => { rebound.push('ack'); return () => {}; },
+        onFailure: () => { rebound.push('failure'); return () => {}; },
+      });
+      const outstanding = coordinator.submit(draft('outstanding'));
+      if (trigger === 'composition') {
+        const ended = deferred<boolean>();
+        state.seal = { composition: ended.promise };
+        const reading = coordinator.runAfterPendingInput(() => { replace(); return 'read'; });
+        ended.resolve(false);
+        await expect(reading).rejects.toMatchObject({ code: 'document-replaced' });
+      } else {
+        const completed = coordinator.submit(draft('completed', 1));
+        const off = coordinator.subscribe((event) => {
+          if (event.type === trigger) { off(); replace(); }
+        });
+        ack(completed.seq!, 'noop');
+      }
+      expect(listeners.size).toBe(0);
+      expect(failures.size).toBe(0);
+      expect(rebound).toEqual(['ack', 'failure']);
+      await expect(outstanding.result).rejects.toMatchObject({ code: 'document-replaced' });
     });
   }
 
