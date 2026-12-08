@@ -5,14 +5,17 @@ import { act, render, waitFor } from '@testing-library/react';
 import JSZip from 'jszip';
 import { openPresentation, ProposalPictureMediaTooLargeError, StaleProposalError, type AsyncCollaborationReplica, type PresentationHandle } from '@betteroffice/pptx';
 import { PRESENTATION_COMMAND_MUTATIONS } from '@betteroffice/pptx/worker';
-import { engineKind, PptxDocument } from '../../pptx/src/wasm/engine';
-import { asyncReadsFixture, emfPart, pngPart, truncatedEmfPart } from './__fixtures__/asyncReads';
+import { commandMetafileSvgModule, type MetafileSvgModule } from '../../pptx/src/session/metafileSvg';
+import * as engine from '../../pptx/src/wasm/engine';
+import { asyncReadsFixture, emfPart, pngPart, truncatedEmfPart, unrenderedEmfPart } from './__fixtures__/asyncReads';
 import { deck, open, replyControl, story } from './worker/peerlessTestHarness';
 import { peerlessSessionOpener } from './worker/usePeerlessPresentation';
 import { PptxEditor } from './PptxEditor';
 import * as publicApi from './index';
 import type { PptxAsyncEditorAccess, PptxAsyncEditorApi } from './worker/createPeerlessEditorApi';
 import type { PptxPluginContext } from './plugins/types';
+
+const { engineKind, PptxDocument } = engine;
 
 test('selectText results and selection direction match between in-thread and peerless editors',
   () => selectTextParity(false), 30_000);
@@ -181,13 +184,14 @@ const fontPath = new URL('../../../crates/ooxml-text/tests/fonts/LiberationSans-
 
 type EditorRoute = 'worker' | 'in-thread';
 
-async function openAsyncEditor(route: EditorRoute, readOnly = false, file?: Uint8Array) {
-  if (route === 'worker') return open(file ? { readOnly, file } : { readOnly });
+async function openAsyncEditor(route: EditorRoute, readOnly = false, file?: Uint8Array, initialUpdate?: Uint8Array) {
+  const collaboration = initialUpdate && { clientId: 9121, initialUpdate };
+  if (route === 'worker') return open({ readOnly, ...(file && { file }), collaboration });
   file ??= await deck();
   const font = await readFile(fontPath);
   let api: PptxAsyncEditorApi | undefined;
   const view = render(<PptxEditor file={file} fonts={[{ family: 'Liberation Sans', bytes: new Uint8Array(font) }]}
-    experimentalWorkerOpen={false} readOnly={readOnly} onReady={(ready) => { api = ready; }} />);
+    experimentalWorkerOpen={false} readOnly={readOnly} collaboration={collaboration} onReady={(ready) => { api = ready; }} />);
   await waitFor(() => expect(api).toBeDefined(), { timeout: 15_000 });
   return { api: api!, view };
 }
@@ -266,6 +270,155 @@ async function expectAdmissionError(operation: Promise<unknown>, code = 'invalid
 }
 
 for (const route of ['worker', 'in-thread'] as const) {
+  for (const source of [new Uint8Array(), Uint8Array.of(0xff)]) {
+    test(`${route} layouts reports an invalid source of ${source.length} bytes without closing an update-backed editor`, async () => {
+      const seed = openPresentation(await deck());
+      const update = seed.encodeStateAsUpdate();
+      seed.dispose();
+      const direct = openPresentation(source, { initialUpdate: update });
+      try {
+        const expected = await Promise.resolve().then(() => direct.layouts()).catch((error: unknown) => error);
+        expect(expected).toBeInstanceOf(Error);
+        const { api, view } = await openAsyncEditor(route, false, source, update);
+        try {
+          const access = await api.handleAsync();
+          await expect(access.layouts()).rejects.toHaveProperty('message', (expected as Error).message);
+          expect(await access.snapshot()).toEqual(direct.snapshot());
+        } finally { view.unmount(); }
+      } finally { direct.dispose(); }
+    }, 30_000);
+  }
+
+  test(`${route} layouts leaves the editor open after an inspection engine error`, async () => {
+    const message = 'BetterOffice engine memory budget exceeded';
+    const inspect = spyOn(engine, 'parsePptxJsonWithoutMedia').mockImplementation(() => { throw new Error(message); });
+    try {
+      const { api, view } = await openAsyncEditor(route);
+      try {
+        const access = await api.handleAsync();
+        await expect(access.layouts()).rejects.toHaveProperty('message', message);
+        expect((await access.snapshot()).slides).toHaveLength(2);
+      } finally { view.unmount(); }
+    } finally { inspect.mockRestore(); }
+  }, 30_000);
+
+  test(`${route} snapshot ignores a DOM callback event`, async () => {
+    const { api, view } = await openAsyncEditor(route);
+    try {
+      const access = await api.handleAsync();
+      const expected = await access.snapshot();
+      const callback = mock(access.snapshot as (event: Event) => ReturnType<typeof access.snapshot>);
+      const button = document.createElement('button');
+      const event = Object.assign(new Event('click'), { uncloneable: () => {} });
+      expect(() => structuredClone(event)).toThrow();
+      button.addEventListener('click', callback);
+      button.dispatchEvent(event);
+      await expect(callback.mock.results[0]!.value).resolves.toEqual(expected);
+    } finally { view.unmount(); }
+  }, 30_000);
+
+  const oversizedPart = 'ppt/media/oversized.bin';
+  for (const part of [pngPart, oversizedPart]) {
+    test(`${route} metafileSvg declines ${part} without waiting for the converter`, async () => {
+      const fixture = await JSZip.loadAsync(await asyncReadsFixture());
+      const zip = await JSZip.loadAsync(await deck());
+      if (part === pngPart) zip.file(part, await fixture.file(part)!.async('uint8array'));
+      else {
+        const oversized = new Uint8Array(16 * 1024 * 1024 + 1);
+        oversized.set(await fixture.file(emfPart)!.async('uint8array'));
+        zip.file(part, oversized);
+      }
+      const file = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+      let requested!: (value: string) => void;
+      const requestedConverter = new Promise<string>((resolve) => { requested = resolve; });
+      const load = spyOn(commandMetafileSvgModule, 'load').mockImplementation(() => {
+        requested('converter requested');
+        return new Promise<MetafileSvgModule>(() => {});
+      });
+      try {
+        const { api, view } = await openAsyncEditor(route, false, file);
+        try {
+          const access = await api.handleAsync();
+          expect((await access.mediaBytes(part)).byteLength).toBeGreaterThan(0);
+          expect(await Promise.race([access.metafileSvg(part), requestedConverter])).toBeUndefined();
+          expect(load).not.toHaveBeenCalled();
+        } finally { view.unmount(); }
+      } finally { load.mockRestore(); }
+    }, 30_000);
+  }
+
+  test.skipIf(route === 'worker' && engineKind === 'native')(`${route} metafileSvg handles a converter 404 without closing the editor`, async () => {
+    const file = await asyncReadsFixture();
+    const load = spyOn(commandMetafileSvgModule, 'load').mockRejectedValue(new Error('Converter fetch returned 404'));
+    try {
+      const { api, view } = await openAsyncEditor(route, false, file);
+      try {
+        const access = await api.handleAsync();
+        if (route === 'worker') await expect(access.metafileSvg(emfPart)).rejects.toThrow('404');
+        else expect(await access.metafileSvg(emfPart)).toBeInstanceOf(Uint8Array);
+        expect((await access.snapshot()).slides).toHaveLength(2);
+      } finally { view.unmount(); }
+    } finally { load.mockRestore(); }
+  }, 30_000);
+
+  test(`${route} metafileSvg propagates engine traps`, async () => {
+    const file = await asyncReadsFixture();
+    const trap = engineKind === 'native'
+      ? Object.assign(new Error('metafile engine trapped'), { code: 'GenericFailure' })
+      : new WebAssembly.RuntimeError('metafile engine trapped');
+    let reading = false;
+    const load = spyOn(commandMetafileSvgModule, 'load').mockResolvedValue({
+      MetafileConverter: class {
+        toSvg() {
+          if (reading) throw trap;
+          return undefined;
+        }
+      },
+    });
+    try {
+      const { api, view } = await openAsyncEditor(route, false, file);
+      const convert = spyOn(PptxDocument.prototype, 'metafileSvg').mockImplementation(() => { throw trap; });
+      try {
+        reading = true;
+        const access = await api.handleAsync();
+        if (route === 'worker') {
+          await expect(access.metafileSvg(unrenderedEmfPart)).rejects.toMatchObject({ code: 'trap', message: trap.message });
+          await expect(access.snapshot()).rejects.toThrow();
+        } else await expect(access.metafileSvg(unrenderedEmfPart)).rejects.toThrow(trap.message);
+      } finally { convert.mockRestore(); view.unmount(); }
+    } finally { load.mockRestore(); }
+  }, 30_000);
+
+  test(`${route} metafileSvg converts a fresh part after frame conversion exhausts its budget`, async () => {
+    const file = await asyncReadsFixture();
+    const direct = openPresentation(file);
+    try {
+      const expected = direct.metafileSvg(unrenderedEmfPart);
+      expect(expected).toBeInstanceOf(Uint8Array);
+      const frameSourceBytes = direct.mediaBytes(emfPart).byteLength;
+      const spentFrameBudget = mock(() => {});
+      const load = spyOn(commandMetafileSvgModule, 'load').mockResolvedValue({
+        MetafileConverter: class {
+          private remainingBytes = frameSourceBytes;
+          toSvg(source: Uint8Array) {
+            if (source.byteLength > this.remainingBytes) return undefined;
+            this.remainingBytes -= source.byteLength;
+            if (this.remainingBytes === 0) spentFrameBudget();
+            return expected;
+          }
+        },
+      });
+      try {
+        const { api, view } = await openAsyncEditor(route, false, file);
+        try {
+          if (route === 'worker' && engineKind !== 'native') expect(spentFrameBudget).toHaveBeenCalled();
+          const access = await api.handleAsync();
+          expect(await access.metafileSvg(unrenderedEmfPart)).toEqual(expected);
+        } finally { view.unmount(); }
+      } finally { load.mockRestore(); }
+    } finally { direct.dispose(); }
+  }, 30_000);
+
   for (const [member, check] of Object.entries(asyncReadCases)) {
     test(`${route} handleAsync ${member} matches the direct handle`, async () => {
       const file = member === 'layouts' || member === 'mediaBytes' || member === 'metafileSvg'

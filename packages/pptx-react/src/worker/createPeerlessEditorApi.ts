@@ -1,4 +1,4 @@
-import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, hitGeometry, indexGeometry, PptxWorkerUnsupportedError } from '@betteroffice/pptx/worker';
+import { PRESENTATION_COMMAND_MUTATIONS, hitGeometry, indexGeometry, PptxWorkerUnsupportedError } from '@betteroffice/pptx/worker';
 import { StaleProposalError, type PptxEditRefusal, type PptxFontFace } from '@betteroffice/pptx';
 import type {
   PresentationCommandAccessMethods, PresentationCommandMutationMethods, PresentationCommandMutation,
@@ -184,13 +184,33 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     await installed();
     return ack.mutationResult;
   }])) as Pick<PptxAsyncEditorAccess, keyof PresentationCommandMutationMethods>;
-  const operations = Object.fromEntries(PRESENTATION_COMMAND_ACCESS_METHODS.map((method) => [
-    method, (...args: Parameters<PresentationCommandAccessMethods[typeof method]>) => read(method, ...args),
-  ])) as Pick<PptxAsyncEditorAccess, PresentationCommandAccessMethod>;
   const access: PptxAsyncEditorAccess = Object.freeze({
-    ...operations, ...mutations, findText: api.findText,
-    exportStructured: api.exportStructured, exportMarkdown: api.exportMarkdown,
-    version: api.version, readContent: api.readContent, validateEdits: api.validateEdits, applyEdits: api.applyEdits,
+    snapshot: () => read('snapshot'),
+    story: (id) => read('story', id),
+    findText: api.findText,
+    validateEdits: api.validateEdits,
+    exportStructured: api.exportStructured,
+    exportMarkdown: api.exportMarkdown,
+    searchText: (query, options) => read('searchText', query, options),
+    listProposals: () => read('listProposals'),
+    comments: () => read('comments'),
+    previewProposal: (id) => read('previewProposal', id),
+    layoutProposalSlide: (id, index) => read('layoutProposalSlide', id, index),
+    layoutProposalDiffSlide: (id, index) => read('layoutProposalDiffSlide', id, index),
+    layoutProposalDiffSlideById: (id, slideId) => read('layoutProposalDiffSlideById', id, slideId),
+    proposalSlideStrip: (id) => read('proposalSlideStrip', id),
+    layoutSlide: (index) => read('layoutSlide', index),
+    encodeStateVector: () => read('encodeStateVector'),
+    encodeStateAsUpdate: (vector) => read('encodeStateAsUpdate', vector),
+    isProposalsAvailable: () => read('isProposalsAvailable'),
+    anchorCaret: (id, index) => read('anchorCaret', id, index),
+    resolveCaretAnchor: (anchor) => read('resolveCaretAnchor', anchor),
+    mediaBytes: (path) => read('mediaBytes', path),
+    readCommandContent: (request) => read('readCommandContent', request),
+    layouts: () => read('layouts'),
+    metafileSvg: (path) => read('metafileSvg', path),
+    ...mutations,
+    version: api.version, readContent: api.readContent, applyEdits: api.applyEdits,
     registerFont: (face) => register(face, false), registerFallbackFont: (face) => register(face, true),
   });
   return Object.defineProperties(api, {

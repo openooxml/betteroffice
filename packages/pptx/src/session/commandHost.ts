@@ -4,7 +4,7 @@ import { DEFAULT_MAX_FRAME_BYTES } from '../collaboration/protocol';
 import { validPresenceCursor } from '../collaboration/presence';
 import type { PptxPresenceCursor } from '../collaboration/types';
 import { createPresentationCollaboration } from './collaboration';
-import { createMetafileSvg } from './metafileSvg';
+import { createMetafileSvg, isMetafileSource } from './metafileSvg';
 import { pngExportReply } from './pngExportReply';
 import { PptxDocument, engineKind } from '../wasm/engine';
 import { deferReply, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
@@ -41,7 +41,7 @@ import { presentationEnableBrowserCoverageFallback, presentationRequestedFontFac
 import type { DefaultFontFace, DefaultFontLanding, DefaultFontPayload, RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
 import type { FontFaceLoader } from '../../../../shared/fontFaceRequest';
 import { createPresentationCommandProjection,
-  type PresentationSharedAck, type PresentationSharedMethods } from './commandSharedAdapter';
+  type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
 import { findLine, hitGeometry, indexHitGeometry, navigateGeometry, transformedRect,
   type CommandHitGeometryIndex } from './commandGeometry';
 import {
@@ -157,7 +157,8 @@ export function registerPresentationCommandHandlers(
   let offUpdates: (() => void) | undefined;
   const pendingUpdates: NonNullable<PresentationCommandAck['updates']> = [];
   let handle: PresentationHandle | undefined;
-  let sourceLayouts: ReturnType<PresentationHandle['layouts']> = [];
+  type SourceLayouts = { layouts: ReturnType<PresentationHandle['layouts']> } | { errorMessage: string };
+  let sourceLayouts: Promise<SourceLayouts> | undefined;
   let identity: PresentationCommandIdentity | undefined;
   let metadata: ReturnType<typeof presentationMetadata> | undefined;
   let metadataVersion = '';
@@ -228,7 +229,7 @@ export function registerPresentationCommandHandlers(
   const revisions = new Map<string, number>();
   const sentMedia = new Set<string>();
   const pendingMetafiles = new Set<string>();
-  const metafiles = engineKind === 'native' ? {
+  const metafiles: ReturnType<typeof createMetafileSvg> = engineKind === 'native' ? {
     start: async () => {}, ready: () => true, retryIn: () => undefined,
     convert: (assetId: string, _bytes: Uint8Array) => presentation().metafileSvg(assetId),
   } : createMetafileSvg();
@@ -255,7 +256,11 @@ export function registerPresentationCommandHandlers(
 
   function loadMetafiles(): Promise<void> {
     if (metafileLoad) return metafileLoad;
-    metafileLoad = metafiles.start().then(() => {
+    metafileLoad = metafiles.start().catch((error: unknown) => {
+      if (isEngineTrap(error)) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Could not load the metafile converter (${message})`);
+    }).then(() => {
       repaintMetafiles();
     }).finally(() => {
       metafileLoad = undefined;
@@ -270,14 +275,18 @@ export function registerPresentationCommandHandlers(
       if (isEngineTrap(error)) throw error;
       return undefined;
     }
+    if (!isMetafileSource(source)) return undefined;
+    if (!metafiles.ready()) await loadMetafiles();
+    if (disposed) return undefined;
     try {
-      if (!metafiles.ready()) await loadMetafiles();
-      if (disposed) return undefined;
-      const svg = metafiles.convert(partPath, source);
+      const svg = metafiles.convert(partPath, source, true);
       if (!svg) return undefined;
       const bytes = new Uint8Array(svg);
       return transferable(bytes, [bytes.buffer]);
-    } catch { return undefined; }
+    } catch (error) {
+      if (isEngineTrap(error)) throw error;
+      return undefined;
+    }
   }
 
   function idleMetafiles(): void {
@@ -1912,7 +1921,6 @@ export function registerPresentationCommandHandlers(
           fonts: input.fonts?.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })),
           fallbackFonts: input.fallbackFonts?.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })),
           initialUpdate: input.initialUpdate, retainSource: false });
-        sourceLayouts = inspectPresentationLayouts(source);
         if (input.defaultFonts !== false) {
           for (const face of input.fonts ?? []) suppliedFonts.push({ family: face.family, bold: face.bold, italic: face.italic });
           hostFontFaces = input.hostFontFaces === true;
@@ -1963,12 +1971,20 @@ export function registerPresentationCommandHandlers(
         const sourceBaseline = input.initialUpdate === undefined && !input.collaboration && !result.value.updates?.length;
         const recoveryUpdate = sourceBaseline ? undefined : ownedBuffer(handle.encodeStateAsUpdate());
         if (requestedFonts) loadDefaultFonts();
-        return transferable({ ...result.value, shared: projection.ack(result.value),
+        const reply = transferable<PresentationSharedOpenResult>({ ...result.value, shared: projection.ack(result.value),
           slides: openedMetadata.slides, ...(openedMetadata.layouts ? { layouts: openedMetadata.layouts } : {}), size: openedMetadata.size,
           activeSlideId, frame: result.value.frame ?? null, recoveryBaseline: sourceBaseline ? 'source' : 'update',
           recoveryEngine: engineVersion(), ...(recoveryUpdate ? { recoveryUpdate } : {}),
           ...(fonts ? { defaultFonts: fonts } : {}) },
           [...result.transfer, ...(recoveryUpdate ? [recoveryUpdate] : [])]);
+        sourceLayouts = new Promise((resolve) => {
+          setTimeout(() => {
+            if (disposed) { resolve({ errorMessage: 'Presentation command session is disposed' }); return; }
+            try { resolve({ layouts: inspectPresentationLayouts(source) }); }
+            catch (error) { resolve({ errorMessage: error instanceof Error ? error.message : String(error) }); }
+          }, 0);
+        });
+        return reply;
       } catch (error) {
         dispose();
         throw error;
@@ -2073,8 +2089,13 @@ export function registerPresentationCommandHandlers(
       switch (method) {
         case 'validateEdits': return readOnly ? { ok: false as const, version,
           failure: { code: 'read-only' as const, message: 'The editor is read-only' } } : opened.validateEdits(args[0] as PptxEditRequest);
-        case 'layouts': return sourceLayouts;
-        case 'metafileSvg': return deferReply(readMetafileSvg(opened, args[0] as string));
+        case 'layouts': return deferReply(sourceLayouts!.then((result) => {
+          if ('errorMessage' in result) return Promise.reject(result.errorMessage);
+          return result.layouts;
+        }));
+        case 'metafileSvg':
+          if (engineKind !== 'native') return deferReply(readMetafileSvg(opened, args[0] as string));
+          break;
         case 'layoutSlide': return withDefaultPaintFonts(opened.layoutSlide(args[0] as number));
         case 'layoutProposalSlide': return withDefaultPaintFonts(opened.layoutProposalSlide(args[0] as string, args[1] as number));
         case 'layoutProposalDiffSlideById':
@@ -2084,13 +2105,11 @@ export function registerPresentationCommandHandlers(
             : opened.layoutProposalDiffSlide(args[0] as string, args[1] as number);
           return proposalFrame(diff);
         }
-        default: {
-          const result = Reflect.apply(opened[method], opened, args) as PresentationCommandAccessResult;
-          if (!(result instanceof Uint8Array)) return result;
-          const bytes = new Uint8Array(result);
-          return transferable(bytes, [bytes.buffer]);
-        }
       }
+      const result = Reflect.apply(opened[method], opened, args) as PresentationCommandAccessResult;
+      if (!(result instanceof Uint8Array)) return result;
+      const bytes = new Uint8Array(result);
+      return transferable(bytes, [bytes.buffer]);
     },
     checkpointCommandEditor(_, request, options) {
       fence(request);
@@ -2131,7 +2150,7 @@ export function registerPresentationCommandHandlers(
     pipe?.dispose(); pipe = undefined;
     offUpdates?.(); offUpdates = undefined; pendingUpdates.length = 0;
     handle = undefined;
-    sourceLayouts = [];
+    sourceLayouts = undefined;
     metadata = undefined;
     slideIndices.clear();
     composition = undefined;

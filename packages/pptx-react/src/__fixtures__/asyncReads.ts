@@ -5,6 +5,7 @@ import { layoutFixture } from '../../../agents/test/pptx-fixture';
 export const emfPart = 'ppt/media/picture.emf';
 export const pngPart = 'ppt/media/picture.png';
 export const truncatedEmfPart = 'ppt/media/truncated.emf';
+export const unrenderedEmfPart = 'ppt/media/unrendered.emf';
 
 export async function asyncReadsFixture(): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(await layoutFixture());
@@ -36,6 +37,7 @@ export async function asyncReadsFixture(): Promise<Uint8Array> {
     '<Default Extension="emf" ContentType="image/x-emf"/><Default Extension="png" ContentType="image/png"/></Types>'));
   const emf = await readFile(new URL('../../../../crates/pptx-render/tests/fixtures/metafile-text.emf', import.meta.url));
   zip.file(emfPart, emf);
+  zip.file(unrenderedEmfPart, emf);
   zip.file(truncatedEmfPart, emf.subarray(0, 44));
   zip.file(pngPart, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
   return zip.generateAsync({ type: 'uint8array' });

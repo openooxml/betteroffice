@@ -186,6 +186,32 @@ async function open(texts?: string[], readOnly = false, bytes?: Uint8Array) {
   }
 }
 
+test('worker inspects source layouts once after posting the open reply without a layout read', async () => {
+  const host = await engineHost();
+  const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(
+    host.transport, { methods: PRESENTATION_COMMAND_METHODS }
+  );
+  const inspectLayouts = wasm.inspectPresentationLayouts;
+  const inspectedAfterReply: boolean[] = [];
+  let inspected!: () => void;
+  const inspection = new Promise<void>((resolve) => { inspected = resolve; });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts').mockImplementation((source) => {
+    inspectedAfterReply.push(host.sentBuffers.length > 0);
+    inspected();
+    return inspectLayouts(source);
+  });
+  try {
+    const source = await deck();
+    await rpc.call.openCommandEditor(source.slice().buffer, { ...host.options, defaultFonts: false });
+    await inspection;
+    expect(inspectedAfterReply).toEqual([true]);
+    const expected = inspectLayouts(source);
+    await expect(rpc.call.accessCommandEditor({ ...identity, seq: 0 }, 'layouts', [])).resolves.toEqual(expected);
+    await expect(rpc.call.accessCommandEditor({ ...identity, seq: 0 }, 'layouts', [])).resolves.toEqual(expected);
+    expect(inspect).toHaveBeenCalledTimes(1);
+  } finally { inspect.mockRestore(); await rpc.dispose(); host.dispose(); }
+});
+
 test('font decoder RPC works before document open and preserves payload and decode errors', async () => {
   const host = await engineHost();
   const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(host.transport,
