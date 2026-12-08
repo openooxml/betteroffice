@@ -48,6 +48,14 @@ test('resolves defaults, configuration, aliases, and options per field', () => {
   expect(defaults.loading).toBe('on-demand');
 });
 
+test('accepts readonly fonts in options and aliases', () => {
+  const fonts: readonly FontDefinition[] = [{ ...arial, weight: 600 }];
+  const expected = [{ family: 'Arial', weight: 600, bold: true }];
+
+  expect(normalizeFontOptions({ options: { fonts } }).faces).toMatchObject(expected);
+  expect(normalizeFontOptions({ aliases: { fonts } }).faces).toMatchObject(expected);
+});
+
 test('snapshots configured arrays and replaces fontSource as a whole', () => {
   const packs: FontPack[] = ['cjk', 'latin'];
   const fonts: FontDefinition[] = [{ ...arial }];

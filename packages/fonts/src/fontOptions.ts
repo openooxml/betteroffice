@@ -13,7 +13,7 @@ export type FontDefinition = { family: string; weight?: number | 'normal' | 'bol
 export type FontOptions = { fontSource?: FontSource; fontLoading?: FontLoading; fonts?: FontDefinition[] };
 export type FontProvider = BundledFontSource;
 
-type FontFace = {
+type AppFontFace = {
   family: string;
   key: string;
   bold: boolean;
@@ -31,19 +31,24 @@ type BuiltInSource = BundledSource | { kind: 'google' } | { kind: 'backstop' };
 export type FontEnvironment = {
   source: BuiltInSource | { kind: 'provider'; provider: FontProvider };
   loading: FontLoading;
-  faces: FontFace[];
+  faces: AppFontFace[];
 };
 
 /** @internal */
 export type FontWorkerOptions = {
   source: BuiltInSource | { kind: 'provider' };
   loading: FontLoading;
-  faces: (Omit<FontFace, 'data'> & { data?: ArrayBuffer })[];
+  faces: (Omit<AppFontFace, 'data'> & { data?: ArrayBuffer })[];
 };
 
 /** @internal */
 export type FontOptionsErrorCode = 'InvalidFontOptions' | 'UnsupportedProfile' | 'UnsupportedSource';
 
+/**
+ * Reports `InvalidFontOptions` for invalid values or combinations, including `src` with `'backstop'`.
+ * `UnsupportedProfile` reports the bundled `'lean'` profile.
+ * `UnsupportedSource` reports `'google'` when `browser` is `false`.
+ */
 export class FontOptionsError extends Error {
   constructor(readonly code: FontOptionsErrorCode, message: string) {
     super(message);
@@ -61,6 +66,12 @@ const optionFields = ['fontSource', 'fontLoading', 'fonts'] as const;
 const warnedAliases = new Set<string>();
 let configured = runtimeDefaults;
 
+/**
+ * Sets defaults for subsequent normalization. Omitted fields retain their current defaults.
+ * A supplied `fontSource` replaces the entire source.
+ *
+ * @throws {@link FontOptionsError} for invalid or unsupported options.
+ */
 export function configureFonts(options: FontOptions): void {
   if (!isObject(options)) invalid('options', options);
   configured = resolveOptions(options, {}, true);
@@ -72,9 +83,19 @@ export function resetFontOptionsForTests(): void {
   warnedAliases.clear();
 }
 
+/**
+ * Resolves each field from explicit options, deprecated aliases, {@link configureFonts} defaults,
+ * then runtime defaults (`'bundled'`, `'on-demand'`, `[]`). `fontSource` is replaced as a whole.
+ * A weight of at least 600 selects the bold slot.
+ *
+ * The `'backstop'` source contributes no external faces. Every path using that environment, including
+ * measurement, painting, and PNG export, makes zero font, CSS, or decoder requests.
+ *
+ * @throws {@link FontOptionsError} for invalid or unsupported options.
+ */
 export function normalizeFontOptions({ options = {}, aliases = {}, aliasNames, browser = true }: {
-  options?: FontOptions;
-  aliases?: FontOptions;
+  options?: { fontSource?: FontSource; fontLoading?: FontLoading; fonts?: readonly FontDefinition[] };
+  aliases?: { fontSource?: FontSource; fontLoading?: FontLoading; fonts?: readonly FontDefinition[] };
   aliasNames?: Partial<Record<keyof FontOptions, string>>;
   browser?: boolean;
 }): FontEnvironment {
@@ -91,6 +112,10 @@ export function normalizeFontOptions({ options = {}, aliases = {}, aliasNames, b
   return resolveOptions(options, aliases, browser);
 }
 
+/**
+ * Creates structured-cloneable options for a worker. The provider stays on the calling side,
+ * and its source is marked as `{ kind: 'provider' }` in the worker options.
+ */
 export function toFontWorkerOptions({ source, loading, faces }: FontEnvironment): FontWorkerOptions {
   return {
     source: source.kind === 'provider' ? { kind: 'provider' } : copySource(source),
@@ -103,7 +128,9 @@ export function toFontWorkerOptions({ source, loading, faces }: FontEnvironment)
   };
 }
 
-function resolveOptions(options: FontOptions, aliases: FontOptions, browser: boolean): FontEnvironment {
+type FontOptionsInput = NonNullable<Parameters<typeof normalizeFontOptions>[0]['options']>;
+
+function resolveOptions(options: FontOptionsInput, aliases: FontOptionsInput, browser: boolean): FontEnvironment {
   const fontSource = options.fontSource === undefined ? aliases.fontSource : options.fontSource;
   const fontLoading = options.fontLoading === undefined ? aliases.fontLoading : options.fontLoading;
   const fonts = options.fonts === undefined ? aliases.fonts : options.fonts;
@@ -185,9 +212,9 @@ function normalizePacks(value: unknown): FontPack[] {
   return packs;
 }
 
-function normalizeFaces(value: unknown): FontFace[] {
+function normalizeFaces(value: unknown): AppFontFace[] {
   if (!Array.isArray(value)) return invalid('fonts', value);
-  const faces: FontFace[] = [];
+  const faces: AppFontFace[] = [];
   const keys = new Set<string>();
   for (const [index, definition] of value.entries()) {
     const field = `fonts[${index}]`;
@@ -204,7 +231,7 @@ function faceKey(family: string, bold: boolean, italic: boolean): string {
   return `${name}|${bold}|${italic}`;
 }
 
-function normalizeFace(value: unknown, field: string): FontFace {
+function normalizeFace(value: unknown, field: string): AppFontFace {
   if (!isObject(value)) return invalid(field, value);
   const { family: rawFamily, weight: rawWeight, style = 'normal', src, data } = value;
   if (typeof rawFamily !== 'string') return invalid(`${field}.family`, rawFamily);
@@ -218,7 +245,7 @@ function normalizeFace(value: unknown, field: string): FontFace {
   if (style !== 'normal' && style !== 'italic') invalid(`${field}.style`, style);
   const bold = weight >= 600;
   const italic = style === 'italic';
-  const face: FontFace = { family, key: faceKey(family, bold, italic), bold, italic, weight, style };
+  const face: AppFontFace = { family, key: faceKey(family, bold, italic), bold, italic, weight, style };
 
   if ((src === undefined) === (data === undefined)) {
     throw new FontOptionsError('InvalidFontOptions', `${field} must have exactly one of src and data`);
