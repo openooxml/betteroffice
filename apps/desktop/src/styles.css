@@ -259,7 +259,15 @@ kbd {
     display: none;
   }
   .titlebar {
-    padding: 0 12px;
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 54px;
+    padding: 6px 12px;
     gap: 6px;
+  }
+  .title-actions {
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 }
