@@ -13,6 +13,7 @@ import type {
 import type { SlicedFontRead } from './commandSlicedFonts';
 import type { DefaultFontFace } from '../../../../shared/pptxDefaultFonts';
 
+/** @internal */
 export const PRESENTATION_COMMAND_ACCESS_METHODS = Object.freeze([
   'snapshot', 'story', 'findText', 'validateEdits', 'exportStructured', 'exportMarkdown', 'searchText', 'listProposals',
   'comments', 'previewProposal', 'layoutProposalSlide', 'layoutProposalDiffSlide', 'layoutProposalDiffSlideById',
