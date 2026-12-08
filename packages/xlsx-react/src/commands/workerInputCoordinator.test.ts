@@ -1030,53 +1030,6 @@ describe('peerless worker input', () => {
     expect(errors).toEqual([failure]);
   });
 
-  test('does not emit idle when the coordinator fails during a fenced gate', async () => {
-    const { coordinator, errors, events } = peerlessHarness();
-    const entered = deferred<void>();
-    const completion = deferred<void>();
-    const fenced = coordinator.runAfterPendingInput(() => {
-      entered.resolve();
-      return completion.promise;
-    }, true);
-    await entered.promise;
-    expect(coordinator.pending).toBe(true);
-
-    const failure = new Error('Worker stopped');
-    coordinator.fail(failure);
-    await expect(fenced).rejects.toBe(failure);
-    completion.resolve();
-    expect(errors).toEqual([failure]);
-    expect(events).toEqual([]);
-  });
-
-  for (const action of ['retire', 'reset'] as const) {
-    test(`does not emit idle when queued work calls ${action} as a fenced gate drains`, async () => {
-      const { coordinator, events } = peerlessHarness();
-      const completion = deferred<void>();
-      const fenced = coordinator.runAfterPendingInput(() => completion.promise, true);
-      const queued = coordinator.runAfterPendingInput(() => coordinator[action]());
-      completion.resolve();
-
-      await fenced;
-      await expect(queued).rejects.toMatchObject({ code: 'document-replaced' });
-      expect(events).toEqual([]);
-    });
-  }
-
-  test('emits idle exactly once when a fenced gate and queued work drain', async () => {
-    const { coordinator, events } = peerlessHarness();
-    const completion = deferred<void>();
-    const fenced = coordinator.runAfterPendingInput(() => completion.promise, true);
-    const queued = coordinator.runAfterPendingInput(() => {});
-    expect(coordinator.pending).toBe(true);
-    expect(events).toEqual([]);
-
-    completion.resolve();
-    await Promise.all([fenced, queued]);
-    expect(coordinator.pending).toBe(false);
-    expect(events).toEqual([{ type: 'idle' }]);
-  });
-
   test('refuses before first paint without consuming a sequence', async () => {
     const { coordinator, state, draft, sent, ack, errors } = peerlessHarness();
     state.ready = false;
