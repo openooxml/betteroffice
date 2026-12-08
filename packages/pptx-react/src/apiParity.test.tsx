@@ -5,12 +5,13 @@ import { act, render, waitFor } from '@testing-library/react';
 import JSZip from 'jszip';
 import { openPresentation, ProposalPictureMediaTooLargeError, StaleProposalError, type AsyncCollaborationReplica, type PresentationHandle } from '@betteroffice/pptx';
 import { PRESENTATION_COMMAND_MUTATIONS } from '@betteroffice/pptx/worker';
+import { directMutationCases, directMutationDeck, invalidPictureDrafts } from '../../pptx/src/session/__fixtures__/directMutations';
 import { commandMetafileSvgModule, type MetafileSvgModule } from '../../pptx/src/session/metafileSvg';
 import { metafileWasmAssetUrl } from '../../pptx/src/wasm/asset';
 import { pngPicturesFixture } from '../../pptx/test/__fixtures__/pngPicturesFixture';
 import * as engine from '../../pptx/src/wasm/engine';
 import { asyncReadsFixture, emfPart, pngPart, truncatedEmfPart, unrenderedEmfPart } from './__fixtures__/asyncReads';
-import { deck, open, replyControl, story } from './worker/peerlessTestHarness';
+import { deck, open, postedWorkerMessageCount, replyControl, story } from './worker/peerlessTestHarness';
 import { peerlessSessionOpener } from './worker/usePeerlessPresentation';
 import { PptxEditor } from './PptxEditor';
 import * as publicApi from './index';
@@ -208,14 +209,15 @@ function stubMetafileWasmLoad() {
 
 type EditorRoute = 'worker' | 'in-thread';
 
-async function openAsyncEditor(route: EditorRoute, readOnly = false, file?: Uint8Array, initialUpdate?: Uint8Array) {
+async function openAsyncEditor(route: EditorRoute, readOnly = false, file?: Uint8Array, initialUpdate?: Uint8Array, clientId?: number) {
   const collaboration = initialUpdate && { clientId: 9121, initialUpdate };
-  if (route === 'worker') return open({ readOnly, ...(file && { file }), collaboration });
+  if (route === 'worker') return open({ readOnly, ...(file && { file }), collaboration, clientId });
   file ??= await deck();
   const font = await readFile(fontPath);
   let api: PptxAsyncEditorApi | undefined;
   const view = render(<PptxEditor file={file} fonts={[{ family: 'Liberation Sans', bytes: new Uint8Array(font) }]}
-    experimentalWorkerOpen={false} readOnly={readOnly} collaboration={collaboration} onReady={(ready) => { api = ready; }} />);
+    experimentalWorkerOpen={false} readOnly={readOnly} collaboration={collaboration} clientId={clientId}
+    onReady={(ready) => { api = ready; }} />);
   await waitFor(() => expect(api).toBeDefined(), { timeout: 15_000 });
   return { api: api!, view };
 }
@@ -306,10 +308,73 @@ const asyncMutationMethods = [...PRESENTATION_COMMAND_MUTATIONS, 'registerFont',
 
 async function expectAdmissionError(operation: Promise<unknown>, code = 'invalid-arguments') {
   await expect(operation).rejects.toBeInstanceOf(publicApi.PptxCommandAdmissionError);
-  await expect(operation).rejects.toMatchObject({ code });
+  await expect(operation).rejects.toMatchObject({ name: 'PptxCommandAdmissionError', message: code, code });
 }
 
+const directMutationMembers = Object.keys(directMutationCases('', '', '')) as (keyof ReturnType<typeof directMutationCases>)[];
+
 for (const route of ['worker', 'in-thread'] as const) {
+  for (const member of directMutationMembers) {
+    test(`${route} handleAsync ${member} matches the direct mutation receipt and state`, async () => {
+      const file = await directMutationDeck(await deck());
+      const clientId = 7811;
+      const direct = openPresentation(file, { clientId });
+      try {
+        const { api, view } = await openAsyncEditor(route, false, file, undefined, clientId);
+        try {
+          const access = await api.handleAsync();
+          const { slideId, shapeId, storyId } = await story(api);
+          const { valid } = directMutationCases(slideId, shapeId, storyId)[member];
+          await act(async () => {
+            const expected = Reflect.apply(direct[member], direct, valid);
+            expect(await Reflect.apply(access[member], access, valid)).toEqual(expected);
+            if (member === 'insertText') {
+              const plain = direct.insertText(storyId, 0, 'Plain ');
+              expect(await access.insertText(storyId, 0, 'Plain ')).toEqual(plain);
+            }
+          });
+          expect(await access.snapshot()).toEqual(direct.snapshot());
+          const expected = direct.readContent();
+          const actual = await access.readContent();
+          expect(expected.ok && actual.ok).toBe(true);
+          if (expected.ok && actual.ok) expect(actual.stories).toEqual(expected.stories);
+          expect(await access.story(storyId)).toEqual(direct.story(storyId));
+        } finally { view.unmount(); }
+      } finally { direct.dispose(); }
+    }, 30_000);
+
+    test(`${route} handleAsync ${member} refuses invalid arguments without editing`, async () => {
+      const { api, view } = await openAsyncEditor(route, false, await directMutationDeck(await deck()));
+      try {
+        const access = await api.handleAsync();
+        const { slideId, shapeId, storyId } = await story(api);
+        const { invalid } = directMutationCases(slideId, shapeId, storyId)[member];
+        const before = await access.version();
+        await act(async () => {
+          await expectAdmissionError(Reflect.apply(access[member], access, invalid));
+        });
+        expect(await access.version()).toBe(before);
+      } finally { view.unmount(); }
+    }, 30_000);
+  }
+
+  test(`${route} handleAsync addPicture refuses invalid media before posting to the worker`, async () => {
+    const { api, view } = await openAsyncEditor(route);
+    try {
+      const access = await api.handleAsync();
+      const { slideId } = await story(api);
+      const before = await access.version();
+      await act(async () => {
+        for (const draft of Object.values(invalidPictureDrafts())) {
+          const posted = postedWorkerMessageCount();
+          await expectAdmissionError(Reflect.apply(access.addPicture, access, [slideId, draft]));
+          expect(postedWorkerMessageCount()).toBe(posted);
+        }
+      });
+      expect(await access.version()).toBe(before);
+    } finally { view.unmount(); }
+  }, 30_000);
+
   for (const source of [new Uint8Array(), Uint8Array.of(0xff)]) {
     test(`${route} layouts reports an invalid source of ${source.length} bytes without closing an update-backed editor`, async () => {
       const seed = openPresentation(await deck());
@@ -527,6 +592,8 @@ for (const route of ['worker', 'in-thread'] as const) {
           propose: ['Writer', null, []],
           acceptProposal: ['missing-proposal'],
           rejectProposal: [null],
+          ...Object.fromEntries(directMutationMembers.map((member) => [member, [null]])) as
+            Record<typeof directMutationMembers[number], unknown[]>,
           registerFont: [font],
           registerFallbackFont: [font],
         };

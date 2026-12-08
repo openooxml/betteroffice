@@ -13,6 +13,7 @@ import type { SlideDisplayList } from '../types';
 import { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection } from '../textFormatting';
 import type { PptxDocument } from '../wasm/engine';
 import * as wasm from '../wasm/loader';
+import { directMutationCases, directMutationDeck, invalidPictureDrafts } from './__fixtures__/directMutations';
 import { addSourceLayouts } from './__fixtures__/sourceLayouts';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
 import { registerPresentationCommandHandlers } from './commandHost';
@@ -29,6 +30,7 @@ import {
   type PresentationCommandIntent,
   type PresentationCommandMethods,
   type PresentationCommandMotion,
+  type PresentationCommandMutation,
   type PresentationCommandFrameTag,
   type PresentationCommandOpenResult,
   type PresentationCommandOutcome,
@@ -186,6 +188,88 @@ async function open(texts?: string[], readOnly = false, bytes?: Uint8Array) {
     throw error;
   }
 }
+
+test('invoke routes direct text, layout and shape mutations and refuses engine validation failures', async () => {
+  const file = await directMutationDeck(await deck());
+  const session = await open(undefined, false, file);
+  const handle = session.handle();
+  const direct = wasm.openPresentation(file, { clientId: session.options.clientId });
+  try {
+    let ack: PresentationCommandAck = session.state;
+    let seq = 0;
+    const { slideId, shapeId, storyId } = (await session.read()).stories[0]!;
+    const cases = directMutationCases(slideId, shapeId, storyId);
+    const invoke = (method: string, args: unknown[]) => session.rpc.call.command(envelope(ack, ++seq, {
+      kind: 'invoke', payload: { ...input, ...{ method, args } as PresentationCommandMutation },
+    }));
+    for (const [method, { valid, invalid }] of Object.entries(cases)) {
+      const version = ack.version;
+      ack = await invoke(method, invalid);
+      expect(ack.outcomes).toEqual([{ seq, status: 'refused', reason: 'invalid-payload', committed: false }]);
+      expect(ack.version).toBe(version);
+      expect(ack.mutationResult).toBeUndefined();
+      expect(session.rpc.failure).toBeUndefined();
+
+      const expected = Reflect.apply(direct[method as keyof typeof cases], direct, valid);
+      ack = await invoke(method, valid);
+      expect(ack.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+      expect(ack.mutationResult).toEqual(expected);
+      expect(handle.snapshot()).toEqual(direct.snapshot());
+      expect(handle.story(storyId)).toEqual(direct.story(storyId));
+    }
+
+    ack = await session.rpc.call.command(envelope(ack, ++seq, { kind: 'setReadOnly', payload: { ...input, readOnly: true } }));
+    for (const [method, { valid }] of Object.entries(cases)) {
+      const version = ack.version;
+      ack = await invoke(method, valid);
+      expect(ack.outcomes).toEqual([{ seq, status: 'refused', reason: 'read-only', committed: false }]);
+      expect(ack.version).toBe(version);
+    }
+  } finally { direct.dispose(); await session.dispose(); }
+}, 30_000);
+
+test('invoke addPicture rejects invalid media sent directly to the host', async () => {
+  const session = await open();
+  try {
+    const { slideId, shapeId, storyId } = (await session.read()).stories[0]!;
+    let ack: PresentationCommandAck = session.state;
+    let seq = 0;
+    const addPicture = spyOn(session.handle(), 'addPicture');
+    for (const draft of Object.values(invalidPictureDrafts())) {
+      const args = [slideId, draft] as Extract<PresentationCommandMutation, { method: 'addPicture' }>['args'];
+      ack = await session.rpc.call.command(envelope(ack, ++seq, { kind: 'invoke',
+        payload: { ...input, method: 'addPicture', args } }));
+      expect(ack.outcomes).toEqual([{ seq, status: 'refused', reason: 'invalid-payload', committed: false }]);
+      expect(ack.version).toBe(session.state.version);
+    }
+    expect(addPicture).not.toHaveBeenCalled();
+    expect(session.rpc.failure).toBeUndefined();
+    const { valid } = directMutationCases(slideId, shapeId, storyId).addPicture;
+    ack = await session.rpc.call.command(envelope(ack, ++seq, { kind: 'invoke',
+      payload: { ...input, method: 'addPicture', args: valid } }));
+    expect(ack.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+    expect(ack.mutationResult).toMatchObject({ slideId, index: 1 });
+    expect(addPicture).toHaveBeenCalledTimes(1);
+  } finally { await session.dispose(); }
+});
+
+test('invoke groups direct text mutations into separate undo steps', async () => {
+  const session = await open();
+  try {
+    const { storyId } = (await session.read()).stories[0]!;
+    const original = session.handle().story(storyId);
+    const inserted = await session.rpc.call.command(envelope(session.state, 1, { kind: 'invoke',
+      payload: { ...input, method: 'insertText', args: [storyId, 0, 'Inserted ', { bold: true }] } }));
+    const afterInsert = session.handle().story(storyId);
+    const split = await session.rpc.call.command(envelope(inserted, 2, { kind: 'invoke',
+      payload: { ...input, method: 'insertParagraphBreak', args: [storyId, 4] } }));
+    expect(session.handle().story(storyId)).not.toEqual(afterInsert);
+    const firstUndo = await session.rpc.call.command(envelope(split, 3, { kind: 'undo', payload: input }));
+    expect(session.handle().story(storyId)).toEqual(afterInsert);
+    await session.rpc.call.command(envelope(firstUndo, 4, { kind: 'undo', payload: input }));
+    expect(session.handle().story(storyId)).toEqual(original);
+  } finally { await session.dispose(); }
+});
 
 test('worker inspects source layouts once after the open reply carries the first frame', async () => {
   const host = await engineHost();

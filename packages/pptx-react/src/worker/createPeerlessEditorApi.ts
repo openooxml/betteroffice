@@ -1,4 +1,5 @@
 import { PRESENTATION_COMMAND_MUTATIONS, hitGeometry, indexGeometry, PptxWorkerUnsupportedError } from '@betteroffice/pptx/worker';
+import { prepareDirectMutation } from '../../../../shared/pptxCommandArguments';
 import { StaleProposalError, type PptxEditRefusal, type PptxFontFace, type PresentationHandle } from '@betteroffice/pptx';
 import type {
   PresentationCommandAccessMethods, PresentationCommandMutationMethods, PresentationCommandMutation,
@@ -174,7 +175,10 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
   };
   const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [method, async (...args: unknown[]) => {
     admitMutation();
-    const ack = await invokePeerless(run, { method, args } as PresentationCommandMutation, caller);
+    const mutation = { method, args } as PresentationCommandMutation;
+    const prepared = prepareDirectMutation(mutation);
+    if (prepared === null) throw new PptxCommandAdmissionError('invalid-arguments');
+    const ack = await invokePeerless(run, prepared ?? mutation, caller);
     run.require();
     const refused = ack.outcomes.find((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled');
     if (refused) {

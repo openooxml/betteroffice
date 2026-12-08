@@ -34,10 +34,11 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
     const operation = prepareCommandOperation(handle, mutation);
     if (!operation) throw new PptxCommandAdmissionError('invalid-arguments');
     handle.addUndoBoundary();
-    const value = operation();
+    const result = operation();
     handle.addUndoBoundary();
+    if (!result) throw new PptxCommandAdmissionError('invalid-arguments');
     api.refresh();
-    return value;
+    return result.value;
   });
   const operations = Object.fromEntries(PRESENTATION_COMMAND_ACCESS_METHODS.map((method) => [
     method, (...args: unknown[]) => read(() => Reflect.apply(handle[method], handle, args)),

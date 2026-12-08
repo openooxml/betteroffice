@@ -129,7 +129,7 @@ export function registerPresentationCommandHandlers(
   };
   type Admission =
     | { kind: 'observer'; enabled: boolean }
-    | { kind: 'invoke'; run(): unknown; result?: unknown; method: string; receipt?: PresentationHistoryReceipt }
+    | { kind: 'invoke'; run(): { value: unknown } | null; result?: unknown; method: string; receipt?: PresentationHistoryReceipt }
     | { kind: 'remote'; bytes?: readonly ArrayBuffer[]; pipe?: PipeCommandPayload<PptxPresenceCursor>; receipt?: PresentationHistoryReceipt }
     | { kind: 'batch'; request: PptxEditRequest; result?: PptxEditResult; receipt?: PresentationHistoryReceipt }
     | { kind: 'font'; font: { family: string; bytes: ArrayBuffer; bold?: boolean; italic?: boolean }; fallback: boolean; fontId?: number }
@@ -1529,7 +1529,7 @@ export function registerPresentationCommandHandlers(
     while (selections.size > 256) selections.delete(selections.keys().next().value!);
   }
 
-  function apply(command: PresentationCommandEnvelope, admitted: Admission): boolean {
+  function apply(command: PresentationCommandEnvelope, admitted: Admission): boolean | 'invalid-payload' {
     const opened = presentation();
     if (admitted.kind === 'noop') return false;
     if (admitted.kind === 'remote') {
@@ -1588,8 +1588,10 @@ export function registerPresentationCommandHandlers(
       const object = objectSelection;
       const before = opened.version();
       opened.addUndoBoundary();
-      admitted.result = admitted.run();
+      const result = admitted.run();
       opened.addUndoBoundary();
+      if (!result) return 'invalid-payload';
+      admitted.result = result.value;
       if (before === opened.version()) return false;
       admitted.receipt = { applied: true, changedSlideIds: [...revisions.keys()], deckSizeChanged: false,
         slideOrderChanged: ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'acceptProposal'].includes(admitted.method) };
@@ -1791,6 +1793,7 @@ export function registerPresentationCommandHandlers(
     try {
       const beforeText = admitted.kind === 'text' ? target(admitted.selection)!.text : '';
       const committed = apply(command, admitted);
+      if (committed === 'invalid-payload') return refuse(committed);
       const historyDirtySlideIds = committed && admitted.kind === 'history'
         ? refreshHistory(command.seq, admitted.receipt!, true)
         : admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide'

@@ -1,9 +1,30 @@
-import { presentationContexts } from '../wasm/presentationContext';
+import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { prepareDirectMutation } from '../../../../shared/pptxCommandArguments';
 import type { PptxEditStep } from '../edits';
 import type { ProposalEdit } from '../proposals';
 import { presentationMetadata, type PresentationHandle } from '../wasm/loader';
+import { presentationContexts } from '../wasm/presentationContext';
 import type { PresentationCommandMutation } from './commandProtocol';
 import { findTopLevelShape } from './commandShapes';
+
+/** @internal */
+export function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => { value: unknown } | null) | null {
+  if (!mutation || !Array.isArray(mutation.args)) return null;
+  const direct = prepareDirectMutation(mutation);
+  if (direct === null) return null;
+  if (direct) return () => {
+    const version = handle.version();
+    try {
+      return { value: Reflect.apply(handle[direct.method], handle, direct.args) };
+    } catch (error) {
+      if (error instanceof Error && !isEngineTrap(error) && 'cause' in error && typeof error.cause === 'string' &&
+          handle.version() === version) return null;
+      throw error;
+    }
+  };
+  const operation = prepareOperation(handle, mutation);
+  return operation && (() => ({ value: operation() }));
+}
 
 function normalizeShapeColor(color: unknown): string | undefined {
   if (typeof color !== 'string') return;
@@ -11,8 +32,8 @@ function normalizeShapeColor(color: unknown): string | undefined {
   if (hex.length === 6 && /^[0-9a-f]{6}$/i.test(hex)) return `#${hex.toUpperCase()}`;
 }
 
-export function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => unknown) | null {
-  if (!mutation || !Array.isArray(mutation.args) || mutation.args.length > (mutation.method === 'insertTableColumn' ? 6 : 5)) return null;
+function prepareOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => unknown) | null {
+  if (mutation.args.length > (mutation.method === 'insertTableColumn' ? 6 : 5)) return null;
   const { method, args } = mutation;
   const snapshot = handle.snapshot();
   const text = (value: unknown, limit = 1e6): value is string => typeof value === 'string' && value.length <= limit &&
