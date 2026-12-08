@@ -1,13 +1,17 @@
-import type { SlideDisplayList, SlidePrimitive } from '../types';
+import type { ImagePrimitive, SlideDisplayList, SlidePrimitive } from '../types';
+
+/** @internal */
+export function* frameImages(primitives: readonly SlidePrimitive[]): IterableIterator<ImagePrimitive> {
+  for (const primitive of primitives) {
+    if (primitive.kind === 'image') yield primitive;
+    else if (primitive.kind === 'chart' || primitive.kind === 'table') yield* frameImages(primitive.primitives);
+  }
+}
 
 export function frameAssetIds(displayList: SlideDisplayList): Set<string> {
   const ids = new Set<string>();
-  const visit = (primitives: readonly SlidePrimitive[]): void => {
-    for (const primitive of primitives) {
-      if (primitive.kind === 'image' && primitive.assetId) ids.add(primitive.assetId);
-      else if (primitive.kind === 'chart' || primitive.kind === 'table') visit(primitive.primitives);
-    }
-  };
-  visit(displayList.primitives);
+  for (const image of frameImages(displayList.primitives)) {
+    if (image.assetId) ids.add(image.assetId);
+  }
   return ids;
 }

@@ -2,6 +2,7 @@ import { WorkerFontModuleUnavailableError } from '../../../../shared/office-sess
 import { PngExportError } from '../../../../shared/office-session/pngExportError';
 import { deferReply, transferable } from '../../../../shared/office-session/protocol';
 
+/** @internal */
 export function pngExportReply(rendered: Promise<Uint8Array>) {
   return deferReply<ArrayBuffer>(rendered.then((bytes) => {
     const buffer = bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 &&

@@ -10,10 +10,14 @@ pub use open_options::OpenOptions;
 
 mod document;
 mod error;
-#[cfg(any(feature = "fonts", feature = "raster"))]
+#[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
 mod font;
+#[cfg(feature = "pdf")]
+mod pdf;
 #[cfg(feature = "raster")]
 mod render;
+#[cfg(any(feature = "raster", feature = "pdf"))]
+mod render_layout;
 mod requirements;
 mod types;
 
@@ -21,6 +25,8 @@ pub use document::{Document, render_docx_markdown};
 #[cfg(feature = "raster")]
 pub use docx_raster::{ImageScope, NoteKind, RenderedPage};
 pub use error::Error;
+#[cfg(feature = "pdf")]
+pub use pdf::{PdfExport, PdfOptions, PdfWarning, PdfWarningKind};
 #[cfg(feature = "raster")]
 pub use render::{MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, PngTarget, RenderOptions};
 pub use types::{

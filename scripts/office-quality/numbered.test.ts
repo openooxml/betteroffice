@@ -4,9 +4,9 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
-import { compactNumbered, DETAIL, numberReport, numberedSummary, validateNumberedRow, writeNumbered } from './numbered.mjs';
-import { assertNumberedMatchesAggregate, parseCompactNumbered } from './numbered-data.mjs';
-import { aggregateReport, FORMATS, renderLargeSection, renderSection, workflowRun } from './readme.mjs';
+import { compactNumbered, DETAIL, numberReport, numberedSummary, numberedToken, validateNumberedRow, writeNumbered } from './numbered.mjs';
+import { assertNumberedMatchesAggregate, parseCompactNumbered, roundSimilarity } from './numbered-data.mjs';
+import { aggregateReport, FORMATS, renderLargeSection, renderSection, reportComparison, workflowRun } from './readme.mjs';
 import { METHOD, ROUNDS, SAMPLE_SIZE, summarizeTiming } from './timing.mjs';
 
 const marker = 'CANARY-7f3a';
@@ -120,6 +120,46 @@ function fixture() {
     timing_benchmark: { docx: timing }, run_kind: 'private' };
 }
 
+test('schema 2 LibreOffice scores match a measured aggregate', () => {
+  const report: any = fixture();
+  const aggregate = { ...aggregateReport(report), run_url: run.runUrl, run_attempt: run.runAttempt };
+  const docx = aggregate.formats.docx;
+  expect(docx.fidelity.libreoffice).toBeNull();
+  const version = '26.2.3';
+  report.docx_benchmark = { libreoffice_version: version };
+  const sample = report.samples[0];
+  sample.comparisons.push({ ...sample.comparisons[0], channel: 'libreoffice', version });
+  const compact = compactNumbered(numberReport(report, dedicated, run));
+  expect(() => assertNumberedMatchesAggregate(compact, aggregate)).toThrow('docx LibreOffice scored count');
+  docx.fidelity.libreoffice = { scored: 1 };
+  expect(() => assertNumberedMatchesAggregate(compact, aggregate)).not.toThrow();
+  docx.fidelity.libreoffice.scored = 2;
+  expect(() => assertNumberedMatchesAggregate(compact, aggregate)).toThrow('docx LibreOffice scored count');
+});
+
+test('schema 2 requires null LibreOffice values when fidelity is unmeasured', () => {
+  const report: any = fixture();
+  const aggregate = { ...aggregateReport(report), run_url: run.runUrl, run_attempt: run.runAttempt };
+  const version = '26.2.3';
+  report.pptx_benchmark = { libreoffice_version: version };
+  report.samples.find((sample: any) => sample.format === 'pptx').comparisons.push({
+    channel: 'libreoffice', version, status: 'failed', stage: 'capture', error: marker,
+  });
+  const compact = compactNumbered(numberReport(report, dedicated, run));
+  if (compact.schema !== 2) throw new Error('Expected schema 2');
+  for (const libreoffice of [null, undefined]) {
+    aggregate.formats.pptx.fidelity.libreoffice = libreoffice;
+    for (const values of [
+      {}, { libreoffice_status: [null], libreoffice_pages: [1] }, { libreoffice_status: [null], libreoffice_timing_ms: [20] },
+    ]) {
+      const formats = { ...compact.formats, pptx: { ...compact.formats.pptx, ...values } };
+      expect(() => assertNumberedMatchesAggregate({ ...compact, formats }, aggregate)).toThrow('pptx LibreOffice values without fidelity');
+    }
+  }
+  aggregate.formats.pptx.fidelity.libreoffice = { scored: 0 };
+  expect(() => assertNumberedMatchesAggregate(compact, aggregate)).not.toThrow();
+});
+
 test('validates exactly the numbered columns and formats', () => {
   expect(validateNumberedRow(row)).toEqual(row);
   expect(validateNumberedRow({ ...row, similarity: null, status: 'render/capture' }).status).toBe('render/capture');
@@ -151,19 +191,20 @@ test('rejects hidden properties, accessors and serialization hooks', () => {
 test('ranks by format and HMAC, independent of input order, and uses the commit and paired timing values', () => {
   const report = fixture();
   const numbered = numberReport(report, dedicated, run, 'full');
-  expect(numbered).toEqual({ schema: 1, commit, run_url: `${run.runUrl}/attempts/2`, formats: numbered.formats });
+  expect(numbered).toEqual({ schema: 2, commit, run_url: `${run.runUrl}/attempts/2`, formats: numbered.formats });
   const rows = numbered.formats.docx;
   const ranked = report.samples.filter((sample) => sample.format === 'docx').map((sample) => ({
     id: sample.id, rank: createHmac('sha256', dedicated).update(`docx\0${sample.id}`).digest('hex'),
   })).sort((a, b) => a.rank.localeCompare(b.rank));
   expect(rows.map((entry) => entry.n)).toEqual(ranked.map((_, index) => index + 1));
   const at = (index: number) => rows[ranked.findIndex(({ id }) => id === report.samples[index].id)];
-  expect(at(0)).toEqual({ ...row, n: at(0).n, timing_ms: report.timing_benchmark.docx.summary.channels.commit.mean_ms });
+  expect(at(0)).toMatchObject({ ...row, n: at(0).n, timing_ms: report.timing_benchmark.docx.summary.channels.commit.mean_ms,
+    libreoffice_timing_ms: null });
   expect(at(1).timing_ms).toBeNull();
   expect(at(2).timing_ms).toBeNull();
   const failureRank = at(12).n;
-  expect(at(12)).toEqual({ n: failureRank, similarity: null, status: 'render/capture', pages: null, reference_pages: null, timing_ms: null });
-  for (const format of ['pptx', 'xlsx']) expect(numbered.formats[format]).toEqual([
+  expect(at(12)).toMatchObject({ n: failureRank, similarity: null, status: 'render/capture', pages: null, reference_pages: null, timing_ms: null });
+  for (const format of FORMATS.slice(1)) expect(numbered.formats[format]).toMatchObject([
     { n: 1, similarity: 0.1234, status: 'scored', pages: null, reference_pages: null, timing_ms: null },
   ]);
   report.samples.reverse();
@@ -174,6 +215,90 @@ test('ranks by format and HMAC, independent of input order, and uses the commit 
     channel: 'commit', renderer_source_commit: commit, status: 'failed', stage: marker, error: marker,
   } as any;
   expect(numberReport(report, dedicated, run).formats.docx[failureRank - 1].status).toBe('other');
+});
+
+test('schema 2 preserves every schema 1 document number and image token', () => {
+  const report = fixture();
+  const schemaTwo = numberReport(report, dedicated, run, 'full');
+  expect(schemaTwo.schema).toBe(2);
+  for (const format of FORMATS) {
+    const schemaOne = report.samples.filter((sample) => sample.format === format).map((sample) => {
+      const comparison = reportComparison(sample, 'commit', commit);
+      return {
+        id: sample.id,
+        similarity: comparison.status === 'failed' ? null : Number(comparison.penalized_ssim.toFixed(4)),
+        digest: createHmac('sha256', dedicated).update(`${format}\0${sample.id}`).digest('hex'),
+      };
+    }).sort((a, b) => a.digest.localeCompare(b.digest));
+    const idsBySimilarity = new Map(schemaOne.map(({ similarity, id }) => [similarity, id]));
+    expect(idsBySimilarity.size).toBe(schemaOne.length);
+    const actual = schemaTwo.formats[format].map(({ similarity, n }) => {
+      const id = idsBySimilarity.get(similarity);
+      if (id === undefined) throw new Error('Unrecognized fixture similarity');
+      return { id, n, token: numberedToken(dedicated, format, id) };
+    });
+    expect(actual).toEqual(schemaOne.map(({ id, digest }, index) => ({ id, n: index + 1, token: digest.slice(0, 32) })));
+  }
+});
+
+test('schema 2 preserves schema 1 reference pages when only LibreOffice scores', () => {
+  const report: any = fixture();
+  const version = '26.2.3';
+  report.docx_benchmark = { libreoffice_version: version };
+  const failed = report.samples[12];
+  failed.comparisons.push({ ...report.samples[0].comparisons[0], channel: 'libreoffice', version });
+  const result = numberReport(report, dedicated, run, 'full').formats.docx.find((row) => row.libreoffice_status === 'scored');
+  expect(result).toMatchObject({ status: 'render/capture', reference_pages: null, libreoffice_pages: 2 });
+});
+
+test('schema 2 exports only LibreOffice visual results alongside the schema 1 columns', () => {
+  const report: any = fixture();
+  const version = '26.2.3';
+  report.docx_benchmark = { libreoffice_version: version };
+  report.pptx_benchmark = { libreoffice_version: version };
+  report.xlsx_fidelity_benchmark = { libreoffice_version: version };
+  const doc = report.samples[0];
+  const presentation = report.samples.find((sample: any) => sample.format === 'pptx');
+  const workbook = report.samples.find((sample: any) => sample.format === 'xlsx');
+  for (const sample of [doc, workbook]) {
+    sample.comparisons.push({ ...sample.comparisons[0], channel: 'libreoffice', version,
+      penalized_ssim: 0.71256, actual_pages: 7, reference_pages: 3 });
+  }
+  presentation.comparisons.push({ channel: 'libreoffice', version, status: 'failed', stage: 'capture', error: marker });
+  presentation.native_timings = {
+    published: { status: 'ok', elapsed_ms: [10] },
+    commit: { status: 'ok', elapsed_ms: [10, 20] },
+    libreoffice: { status: 'ok', elapsed_ms: [20, 40] },
+  };
+  workbook.calculations = {
+    commit: { status: 'ok', correct: 7, total: 8, elapsed_ms: [10, 30] },
+    libreoffice: { status: 'failed', correct: 0, total: 8, error: marker },
+  };
+  const compact = compactNumbered(numberReport(report, dedicated, run));
+  if (compact.schema !== 2) throw new Error('Expected schema 2');
+  const { docx, pptx, xlsx } = compact.formats;
+  const rank = docx.libreoffice_status.indexOf('scored');
+  expect(docx.libreoffice_similarity[rank]).toBe(0.7126);
+  expect(docx.libreoffice_pages[rank]).toBe(7);
+  expect(docx.libreoffice_timing_ms[rank]).toBe(21);
+  expect(pptx).toMatchObject({ libreoffice_status: ['render/capture'], libreoffice_similarity: [null],
+    libreoffice_timing_ms: [30], timing_ms: [null] });
+  expect(xlsx).toEqual({
+    similarity: [0.1234], status: ['scored'], pages: [null], reference_pages: [null], timing_ms: [null],
+    libreoffice_similarity: [0.7126], libreoffice_status: ['scored'], libreoffice_pages: [7], libreoffice_timing_ms: [null],
+  });
+  expect(parseCompactNumbered(JSON.stringify(compact))).toEqual(compact);
+  expect(JSON.stringify(compact)).not.toContain(marker);
+  const removed = {
+    recalc_status: ['ok'], recalc_correct: [7], recalc_total: [8], recalc_ms: [20],
+    libreoffice_recalc_status: ['failed'], libreoffice_recalc_correct: [0], libreoffice_recalc_total: [8], libreoffice_recalc_ms: [null],
+  };
+  for (const invalid of [
+    { libreoffice_status: [marker] }, { libreoffice_similarity: [null] }, { extra: [marker] },
+    removed, ...Object.entries(removed).map(([key, value]) => ({ [key]: value })),
+  ]) expect(() => parseCompactNumbered(JSON.stringify({
+    ...compact, formats: { ...compact.formats, xlsx: { ...xlsx, ...invalid } },
+  }))).toThrow('Invalid large-set-numbered.json');
 });
 
 test('coarse results round similarity and omit page counts with the same schema and ranks', () => {
@@ -200,11 +325,56 @@ test('invalid page counts become null while zero remains a count', () => {
   expect(numberReport(report, dedicated, run, 'full').formats.xlsx[0]).toMatchObject({ pages: 0, reference_pages: 0 });
 });
 
+test('the numbered CLI keeps archived run metadata and omits document identifiers from logs and files', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'benchmarks-numbered-cli-'));
+  try {
+    const report = fixture();
+    const privateStrings = report.samples.flatMap(({ id, path, metadata }) => [id, path, metadata.name]);
+    const aggregate = { ...aggregateReport(report), run_kind: 'private',
+      run_url: 'https://github.com/openooxml/betteroffice/actions/runs/456', run_attempt: '7' };
+    const QUALITY_REPORT = join(root, 'report.json');
+    const QUALITY_AGGREGATE = join(root, 'aggregate.json');
+    const QUALITY_OUTPUT = join(root, 'numbered');
+    await writeFile(QUALITY_REPORT, JSON.stringify(report));
+    await writeFile(QUALITY_AGGREGATE, JSON.stringify(aggregate));
+    const invoke = (output: string) => spawnSync(process.execPath, [join(import.meta.dir, 'numbered.mjs')], {
+      encoding: 'utf8', env: { ...github, GITHUB_SHA: 'a'.repeat(40), QUALITY_RENUMBER_RUN: '456',
+        BENCHMARK_NUMBERING_KEY: dedicated, QUALITY_REPORT, QUALITY_AGGREGATE, QUALITY_OUTPUT: output },
+    });
+    const child = invoke(QUALITY_OUTPUT);
+    expect([child.status, child.stdout, child.stderr]).toEqual([0, 'numbered rows written\n', '']);
+    const files = (await readdir(QUALITY_OUTPUT)).sort();
+    expect(files).toEqual(['docx.md', 'large-set-numbered.json', 'numbered.json', 'pptx.md', 'xlsx.md']);
+    const artifacts = await Promise.all(files.map(async (file) => {
+      const artifact = await readFile(join(QUALITY_OUTPUT, file), 'utf8');
+      if (file.endsWith('.json')) expect(JSON.parse(artifact)).toMatchObject({
+        schema: 2, commit, run_url: `${aggregate.run_url}/attempts/${aggregate.run_attempt}`,
+      });
+      return artifact;
+    }));
+
+    for (const exposed of [child.stdout, child.stderr, ...artifacts])
+      for (const input of privateStrings) expect(exposed).not.toContain(input);
+
+    await writeFile(QUALITY_AGGREGATE, JSON.stringify({ ...aggregate, commit: 'a'.repeat(40) }));
+    const mismatch = invoke(join(root, 'mismatch'));
+    expect([mismatch.status, mismatch.stdout, mismatch.stderr]).toEqual([1, '', 'numbered rows failed\n']);
+    expect(await readdir(root)).not.toContain('mismatch');
+    for (const input of privateStrings) {
+      expect(mismatch.stdout).not.toContain(input);
+      expect(mismatch.stderr).not.toContain(input);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('the numbered and README writers expose no private inputs or key material, including on failure', async () => {
   const root = await mkdtemp(join(tmpdir(), 'benchmarks-numbered-'));
   try {
     const report = fixture();
-    Object.assign(report.samples.find((sample) => sample.format === 'pptx')!.comparisons[0], { penalized_ssim: -0.03125 });
+    const pptxSimilarity = -0.03125;
+    Object.assign(report.samples.find((sample) => sample.format === 'pptx')!.comparisons[0], { penalized_ssim: pptxSimilarity });
     const aggregate = { ...aggregateReport(report), run_kind: 'private' };
     const reportPath = join(root, 'report.json');
     const aggregatePath = join(root, 'aggregate.json');
@@ -252,9 +422,9 @@ test('the numbered and README writers expose no private inputs or key material, 
       const ranked = JSON.parse(json);
       expect(ranked.formats.pptx[0].similarity).toBe(-0.0313);
       const compactData = parseCompactNumbered(compact);
-      expect(compactData.formats.pptx.similarity).toEqual([-0.0312]);
+      expect(compactData.formats.pptx.similarity).toEqual([roundSimilarity(pptxSimilarity)]);
       const rounded = compactNumbered(ranked);
-      rounded.formats.pptx.similarity = [-0.0312];
+      rounded.formats.pptx.similarity = [roundSimilarity(pptxSimilarity)];
       expect(compact).toBe(JSON.stringify(rounded) + '\n');
       outputs.push(ranked);
       for (const format of FORMATS) {
@@ -271,6 +441,26 @@ test('the numbered and README writers expose no private inputs or key material, 
     expect(both).toEqual(onlyDedicated);
     expect(both).not.toEqual(derived);
     expect(blank).toEqual(derived);
+
+    const archivedRun = { runUrl: run.runUrl.replace('/123', '/456'), runAttempt: '7' };
+    const sectionPath = join(root, 'section.md');
+    await writeFile(sectionPath, renderSection(report, { privateCorpus: true, date, ...archivedRun }));
+    const archiveEnv = { QUALITY_RENUMBER_RUN: '456', BENCHMARK_NUMBERING_KEY: dedicated };
+    const archived = await invoke('archived', archiveEnv);
+    expect(archived.code).toBe(0);
+    const regenerated = parseCompactNumbered(await readFile(join(archived.output, 'large-set-numbered.json'), 'utf8'));
+    expect(regenerated).toMatchObject({ schema: 2, commit, run_url: `${archivedRun.runUrl}/attempts/7` });
+    const original = parseCompactNumbered(await readFile(join(root, 'dedicated', 'large-set-numbered.json'), 'utf8'));
+    expect(regenerated.formats).toEqual(original.formats);
+
+    await writeFile(sectionPath, renderSection(report, { privateCorpus: true, date, ...run }));
+    expect((await invoke('wrong-archive', archiveEnv)).code).toBe(1);
+    expect(await readdir(root)).not.toContain('wrong-archive');
+    await writeFile(aggregatePath, JSON.stringify({ ...aggregate, run_url: archivedRun.runUrl, run_attempt: archivedRun.runAttempt }));
+    const recorded = await invoke('recorded', archiveEnv);
+    expect(recorded.code).toBe(0);
+    expect(parseCompactNumbered(await readFile(join(recorded.output, 'large-set-numbered.json'), 'utf8'))).toEqual(regenerated);
+    await writeFile(aggregatePath, JSON.stringify(aggregate));
 
     const readmePath = join(root, 'README.md');
     const storedPath = join(root, 'large-set.json');

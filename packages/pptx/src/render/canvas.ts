@@ -455,8 +455,9 @@ function drawCropped(
   }
   const width = sourceWidth(source);
   const height = sourceHeight(source);
+  const decodeScale = imageDecodeScale(source);
   const destination = image.destination ?? image;
-  if (width > 0 && height > 0) {
+  if (width > 0 && height > 0 && decodeScale.x > 0 && decodeScale.y > 0) {
     ctx.drawImage(
       source,
       left * width,
@@ -487,6 +488,7 @@ function drawTiled(
   const decodeScale = imageDecodeScale(source);
   const originalWidth = width * decodeScale.x;
   const originalHeight = height * decodeScale.y;
+  if (originalWidth <= 0 || originalHeight <= 0) return;
   const left = Math.round(clampCrop(image.crop?.left) * originalWidth) / decodeScale.x;
   const top = Math.round(clampCrop(image.crop?.top) * originalHeight) / decodeScale.y;
   const right = (originalWidth - Math.round(clampCrop(image.crop?.right) * originalWidth)) / decodeScale.x;
@@ -540,7 +542,8 @@ function buildImageOutline(ctx: CanvasRenderingContext2D, image: ImagePrimitive)
   }
 }
 
-function clampCrop(value: number | undefined): number {
+/** @internal */
+export function clampCrop(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return 0;
   return Math.min(Math.max(value, 0), 1);
 }
@@ -809,7 +812,8 @@ function offscreen(width: number, height: number): HTMLCanvasElement | Offscreen
 /** Recolours readable bitmaps on a private surface, kept for later paints while the budget allows. */
 function recolourImage(source: CanvasImageSource, effects: ImageEffect[]): CanvasImageSource {
   const size = imageSourceSize(source);
-  if (!size) return source;
+  const scale = imageDecodeScale(source);
+  if (!size || scale.x <= 0 || scale.y <= 0) return source;
   const key = JSON.stringify(effects);
   const reusable = !isMutableSource(source);
   if (reusable) {
@@ -828,7 +832,6 @@ function recolourImage(source: CanvasImageSource, effects: ImageEffect[]): Canva
     applyImageEffects(data.data, effects);
     ctx.putImageData(data, 0, 0);
     const result = canvas as CanvasImageSource;
-    const scale = imageDecodeScale(source);
     setImageDecodeScale(result, {
       x: scale.x * size.width / bounds.width,
       y: scale.y * size.height / bounds.height,
