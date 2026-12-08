@@ -7227,7 +7227,12 @@ fn held_at_band(authored: ChartAnchor, resized: ChartAnchor, band: CellRef) -> C
     let ChartAnchor::TwoCell { from: start, .. } = authored else {
         return resized;
     };
-    let ChartAnchor::TwoCell { mut from, to, edit_as } = resized else {
+    let ChartAnchor::TwoCell {
+        mut from,
+        to,
+        edit_as,
+    } = resized
+    else {
         return resized;
     };
     let hold = |was: u32, (at, offset): (u32, i64), band: u32| {

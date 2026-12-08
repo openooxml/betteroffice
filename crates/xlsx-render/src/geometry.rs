@@ -144,13 +144,16 @@ fn fit_width(sheet: &Sheet, columns: &Sizes, scale: ColumnScale, band: ColId, co
     if col >= band {
         return columns.width(col);
     }
-    sheet.col_widths.get(&col).map_or(columns.default, |&width| {
-        if sheet.col_hidden(col) {
-            0.0
-        } else {
-            scale.pixels(width)
-        }
-    })
+    sheet
+        .col_widths
+        .get(&col)
+        .map_or(columns.default, |&width| {
+            if sheet.col_hidden(col) {
+                0.0
+            } else {
+                scale.pixels(width)
+            }
+        })
 }
 
 /// row height in points -> pixels at 96dpi.

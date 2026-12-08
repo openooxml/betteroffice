@@ -270,7 +270,10 @@ fn a_frozen_column_band_past_a1_takes_only_its_own_width() {
         )
         .into_bytes();
     let unscrolled = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
-    let width = unscrolled.cell_rect(SheetId(2), CellRef::new(0, 2)).unwrap().w;
+    let width = unscrolled
+        .cell_rect(SheetId(2), CellRef::new(0, 2))
+        .unwrap()
+        .w;
     assert!(width > 0.0);
     assert_eq!(band(&workbook), (Some(width), vec![0.0, width]));
     workbook
