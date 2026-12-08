@@ -33,7 +33,7 @@ beforeAll(async () => {
         recalc: {
           cohort: 1,
           commit: xlsxEngine,
-          libreoffice: xlsxEngine,
+          libreoffice: { ...xlsxEngine, mean_ms: 25 },
           time: {
             common: 3, sample_size: 3, method: 'sequential-paired-sample-v1', seed: 'test',
             channels: { commit: { failures: 0 }, libreoffice: { failures: 0 } }, ratio_to_libreoffice: null,
@@ -113,6 +113,8 @@ test('render time CDFs exclude both halves of any zero or incomplete pair', () =
 
 test('separate workbook timings supply both recalculation CDFs and their medians', () => {
   const time = panel('Recalculation time');
+  expect(time.querySelector('figcaption p')?.textContent).toContain('The chart uses a separate timing run at the same commit.');
+  expect(time.querySelector('figcaption b')?.textContent).toBe('2.5×');
   expect(time.textContent).toContain('median 20 ms');
   expect(time.textContent).toContain('median 120 ms');
   for (const engine of ['c-ours', 'c-libreoffice']) {

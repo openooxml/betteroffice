@@ -201,5 +201,14 @@ test('keeps the formula squares anonymous and their headline metrics exact', () 
   expect(JSON.stringify(summary)).not.toMatch(/source-metadata|private-source-id|internal-deck|Private presentation/);
   expect(xlsx.calculation?.timingRows).toBeUndefined();
   const timing = [{ betteroffice_ms: 2, libreoffice_ms: 13 }];
-  expect(largeSummary(report, numbered, { ...block, timing }).formats.xlsx.calculation?.timingRows).toEqual(timing);
+  const timedBlock = {
+    ...block,
+    timing_method: 'test timing run',
+    totals: { ...block.totals, timing_workbooks: 1, betteroffice_median_ms: 2, libreoffice_median_ms: 13 },
+    timing,
+  };
+  expect(largeSummary(report, numbered, timedBlock).formats.xlsx.calculation).toMatchObject({
+    timingRows: timing,
+    engines: { published: { meanMs: 15 }, libreoffice: { meanMs: 30 } },
+  });
 });

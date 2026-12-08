@@ -6,11 +6,13 @@ const read = (file: string) => JSON.parse(readFileSync(new URL(`../../../scripts
 const aggregate = read('large-set.json');
 const block = read('large-set-recalc.json');
 
-test('accepts the unkeyed workbook rows and exact aggregate totals', () => {
-  const { workbooks: rows } = validateLargeSetRecalc(block, aggregate);
+test('accepts the checked-in workbook accuracy and timing rows', () => {
+  const { workbooks: rows, timing } = validateLargeSetRecalc(block, aggregate);
   expect(rows).toEqual(block.workbooks);
   expect(rows).toHaveLength(block.totals.workbooks);
   expect(rows.reduce((total, row) => total + row.cells, 0)).not.toBe(block.totals.cells_compared);
+  expect(timing).toEqual(block.timing);
+  expect(timing).toHaveLength(block.totals.timing_workbooks);
 });
 
 const workbooks = [
@@ -32,6 +34,13 @@ const smallRecalc = {
   libreoffice: { total: 5, correct: 4, fully_matching: 2 },
 };
 const smallAggregate = { commit: smallBlock.commit, formats: { xlsx: { recalc: smallRecalc } } };
+const timing = [{ betteroffice_ms: 1, libreoffice_ms: 20 }, { betteroffice_ms: 4, libreoffice_ms: 11 }];
+const timedBlock = {
+  ...smallBlock,
+  timing_method: 'test timing run',
+  totals: { ...smallBlock.totals, timing_workbooks: 2, betteroffice_median_ms: 1, libreoffice_median_ms: 11 },
+  timing,
+};
 
 test('accepts workbook counts from the aggregate and the block totals', () => {
   expect(validateLargeSetRecalc(smallBlock, smallAggregate)).toEqual({ workbooks });
@@ -40,17 +49,36 @@ test('accepts workbook counts from the aggregate and the block totals', () => {
 });
 
 test('validates unkeyed timing pairs against the separate timing cohort', () => {
-  const timing = [{ betteroffice_ms: 1.5, libreoffice_ms: 20 }, { betteroffice_ms: 4, libreoffice_ms: 11 }];
-  expect(validateLargeSetRecalc({ ...smallBlock, timing }, smallAggregate)).toEqual({ workbooks, timing });
+  expect(validateLargeSetRecalc(timedBlock, smallAggregate)).toEqual({ workbooks, timing });
   for (const invalid of [
     null, [], [timing[0]],
     [timing[0], { ...timing[1], betteroffice_ms: 0 }],
+    [timing[0], { ...timing[1], betteroffice_ms: 5e-324 }],
     [timing[0], { ...timing[1], libreoffice_ms: -10 }],
+    [timing[0], { ...timing[1], libreoffice_ms: 11.5 }],
     [timing[0], { ...timing[1], libreoffice_ms: Infinity }],
     [timing[0], { ...timing[1], workbook: 'private-id' }],
-  ]) expect(() => validateLargeSetRecalc({ ...smallBlock, timing: invalid }, smallAggregate)).toThrow('timing');
-  const noTime = { ...smallAggregate, formats: { xlsx: { recalc: { ...smallRecalc, time: undefined } } } };
-  expect(() => validateLargeSetRecalc({ ...smallBlock, timing }, noTime)).toThrow('timing');
+  ]) expect(() => validateLargeSetRecalc({ ...timedBlock, timing: invalid }, smallAggregate)).toThrow(/ timing$/);
+  for (const time of [undefined, { common: 1 }]) {
+    const report = { ...smallAggregate, formats: { xlsx: { recalc: { ...smallRecalc, time } } } };
+    expect(() => validateLargeSetRecalc(timedBlock, report)).toThrow('timing');
+  }
+});
+
+test('requires timing metadata and exact totals for the sample', () => {
+  for (const invalid of [{ ...smallBlock, timing }, { ...timedBlock, timing_method: 1 }, { ...timedBlock, timing_method: '' }]) {
+    expect(() => validateLargeSetRecalc(invalid, smallAggregate)).toThrow('metadata');
+  }
+  for (const totals of [smallBlock.totals, { ...timedBlock.totals, extra: true }]) {
+    expect(() => validateLargeSetRecalc({ ...timedBlock, totals }, smallAggregate)).toThrow('totals');
+  }
+  expect(() => validateLargeSetRecalc({ ...smallBlock, totals: timedBlock.totals }, smallAggregate)).toThrow('totals');
+
+  const { totals } = timedBlock;
+  expect(() => validateLargeSetRecalc({ ...timedBlock, totals: { ...totals, timing_workbooks: 1 } }, smallAggregate)).toThrow('timing');
+  for (const change of [{ betteroffice_median_ms: 4 }, { libreoffice_median_ms: 20 }]) {
+    expect(() => validateLargeSetRecalc({ ...timedBlock, totals: { ...totals, ...change } }, smallAggregate)).toThrow('timing medians');
+  }
 });
 
 test('requires the recalc block to match the aggregate commit, cohort, and both engines', () => {

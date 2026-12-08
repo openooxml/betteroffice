@@ -876,9 +876,10 @@ function recalcTimes(summary: Summary, entry: FormatSummary): HTMLElement | null
   );
   const timingRows = calc.timingRows;
   const ratio = speedup(calc.engines[OURS].meanMs, calc.engines.libreoffice.meanMs);
+  const timingNote = summary.largeSet && timingRows?.length ? ' The chart uses a separate timing run at the same commit.' : '';
   return panel(
     'Recalculation time',
-    `Native CLI, over the ${calc.common} workbooks ${summary.largeSet ? 'timed by both engines' : 'every engine recalculates perfectly'}.`,
+    `Native CLI, over the ${calc.common} workbooks ${summary.largeSet ? 'timed by both engines' : 'every engine recalculates perfectly'}.${timingNote}`,
     ratio ? stat(`${(ratio >= 1 ? ratio : 1 / ratio).toFixed(1)}×`, `${ratio >= 1 ? 'faster' : 'slower'} than LibreOffice`, ratio >= 1 ? 'up' : 'down') : null,
     lines(
       ((timingRows?.length ?? common.length) ? SHOWN : []).map((key) => ({
