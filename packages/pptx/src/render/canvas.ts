@@ -542,7 +542,8 @@ function buildImageOutline(ctx: CanvasRenderingContext2D, image: ImagePrimitive)
   }
 }
 
-function clampCrop(value: number | undefined): number {
+/** @internal */
+export function clampCrop(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return 0;
   return Math.min(Math.max(value, 0), 1);
 }

@@ -102,6 +102,7 @@ export interface PresentationCommandHostOptions {
   /** Asks the main thread for a face; used only when the session opened with `hostFontFaces`. */
   loadFontFace?: FontFaceLoader;
   svgDecoder?: Pick<ReturnType<typeof createCommandSvgDecoder>, 'decode' | 'signal'>;
+  pictureProgress?(): void;
 }
 
 export interface PresentationCommandRegistration {
@@ -1978,6 +1979,7 @@ export function registerPresentationCommandHandlers(
         if (context) context.pngPictures = {
           decodeSvg: options.svgDecoder?.decode,
           signal: options.svgDecoder?.signal,
+          progress: options.pictureProgress,
           convertMetafile: convertExportMetafile,
         };
         if (input.defaultFonts !== false) {
@@ -2127,13 +2129,13 @@ export function registerPresentationCommandHandlers(
     return transferable({ ...identity!, epoch: documentEpoch, throughSeq, version,
       ...(updates.length ? { updates } : {}), bytes }, [bytes]);
     },
-    renderCommandPng(this: { progress?(): void } | undefined, _, request, target, pngOptions) {
+    renderCommandPng(_, request, target, pngOptions) {
       fence(request);
       const opened = presentation();
       const rendered = slicedFonts ? slicedFonts.completeExport(opened).then((byFamily) =>
         opened.renderPng(target, { ...pngOptions, fonts: [...(pngOptions?.fonts ?? []), ...byFamily] }))
         : opened.renderPng(target, pngOptions ?? {});
-      return pngExportReply(rendered, this?.progress, options.svgDecoder?.signal);
+      return pngExportReply(rendered);
     },
     accessCommandEditor(_, request, method, args) {
       fence(request);

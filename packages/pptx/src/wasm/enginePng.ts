@@ -1,5 +1,6 @@
 import { beforePictureDeadline, canvasPngAvailable, canvasUnavailable, pictureUnavailable, slideListToPng, slidePngRequest, type PptxPngBackground } from '../render/png';
 import { browserPresentationImageBlob, decodeBrowserPresentationImage, isSvgImage, MAX_BITMAP_PIXELS, MAX_SVG_BYTES, needsElementDecode } from '../render/browserImage';
+import { clampCrop } from '../render/canvas';
 import type { SvgDecodeSize } from '../session/commandSvgDecoding';
 import { frameAssetIds, frameImages } from '../session/frame';
 import type { PptxFontFace, SlideDisplayList } from '../types';
@@ -14,6 +15,7 @@ export interface PptxPngEngine {
   /** A picture's display bytes, after TIFF and metafile conversion, or undefined. */
   media(assetId: string, deadline: number): Uint8Array | undefined | Promise<Uint8Array | undefined>;
   decodeSvg?(assetId: string, bytes: Uint8Array, pixels: number, size: SvgDecodeSize, deadline: number): Promise<ImageBitmap | null>;
+  pictureProgress?(): void;
   /** The faces layout measured with, by the engine's id for each. */
   fonts(): Array<PptxFontFace & { id: number; fallback?: boolean }>;
   /** The engine document and renderer, for engines that render PNG themselves. */
@@ -58,8 +60,13 @@ function pictureSizes(list: SlideDisplayList, scale: number): Map<string, SvgDec
       size.tileScaleY = Math.max(size.tileScaleY, scaled(image.tile.scaleY));
     } else {
       const { w, h } = image.destination ?? image;
-      size.width = Math.max(size.width, scaled(w));
-      size.height = Math.max(size.height, scaled(h));
+      const { crop } = image;
+      const keptX = 1 - clampCrop(crop?.left) - clampCrop(crop?.right);
+      const keptY = 1 - clampCrop(crop?.top) - clampCrop(crop?.bottom);
+      if (keptX > 0 && keptY > 0) {
+        size.width = Math.max(size.width, scaled(w / keptX));
+        size.height = Math.max(size.height, scaled(h / keptY));
+      }
     }
     sizes.set(image.assetId, size);
   }
@@ -88,11 +95,17 @@ export async function renderPng(engine: PptxPngEngine, target: { slide: number; 
   const sizes = engine.decodeSvg && pictureSizes(list, slidePngRequest(list, options).scale);
   const deadline = Date.now() + PICTURE_DEADLINE_MS;
   const images = new Map<string, CanvasImageSource>();
+  const workerSignal = engine.decodeSvg && options.signal;
+  const progress = engine.pictureProgress;
+  const progressTimer = sizes?.size && progress && !workerSignal?.aborted ? setInterval(() => {
+    if (Date.now() < deadline) progress();
+    else clearInterval(progressTimer);
+  }, 1000) : undefined;
   const closeImages = () => {
+    clearInterval(progressTimer);
     for (const image of images.values()) closeImage(image);
     images.clear();
   };
-  const workerSignal = engine.decodeSvg && options.signal;
   workerSignal?.addEventListener('abort', closeImages, { once: true });
   let remainingRequests = MAX_WORKER_SVG_REQUESTS;
   let remainingPixels = MAX_BITMAP_PIXELS;
@@ -124,6 +137,7 @@ export async function renderPng(engine: PptxPngEngine, target: { slide: number; 
         if (image) images.set(assetId, image);
       }
     }
+    clearInterval(progressTimer);
     return await slideListToPng(list, {
       ...options, fonts, resolveImage: (assetId) => images.get(assetId) ?? null,
     });

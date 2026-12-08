@@ -11,6 +11,7 @@ export const presentationContexts = new WeakMap<PresentationHandle, {
   pngPictures?: {
     convertMetafile(assetId: string, source: Uint8Array, deadline: number): Promise<Uint8Array | undefined>;
     decodeSvg?: PptxPngEngine['decodeSvg'];
+    progress?(): void;
     signal?: AbortSignal;
   };
 }>();

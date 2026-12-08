@@ -95,8 +95,13 @@ async function replyWithBitmap(transport: SessionTransport, request: SvgDecodeRe
       const targetWidth = Math.max(size.width, sized ? naturalWidth * size.tileScaleX : 0);
       const targetHeight = Math.max(size.height, sized ? naturalHeight * size.tileScaleY : 0);
       const factor = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(targetWidth, targetHeight));
-      const width = Math.max(1, Math.ceil(targetWidth * factor));
-      const height = Math.max(1, Math.ceil(targetHeight * factor));
+      let width = Math.max(1, Math.ceil(targetWidth * factor));
+      let height = Math.max(1, Math.ceil(targetHeight * factor));
+      if (width * height > pixels) {
+        const budgetScale = Math.min(Math.sqrt(pixels / (width * height)), pixels / Math.max(width, height));
+        width = Math.max(1, Math.floor(width * budgetScale));
+        height = Math.max(1, Math.floor(height * budgetScale));
+      }
       if (bitmapFits(width, height, pixels) && !signal.aborted) {
         const source = rasterizeImage(image, width, height);
         if (source) {

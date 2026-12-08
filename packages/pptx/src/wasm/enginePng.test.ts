@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
-import type { SlideDisplayList, SlidePrimitive } from '../types';
+import type { ImagePrimitive, SlideDisplayList } from '../types';
 import { engineKind, renderPng } from './enginePng';
 import { createCommandSvgDecoder } from '../session/commandSvgDecoding';
 
 const picture = {
   kind: 'image', objectId: 1, shapeId: 'shape:1', name: 'Logo', x: 10, y: 10, w: 100, h: 50, assetId: 'media:logo',
-} as unknown as SlidePrimitive;
+} as unknown as ImagePrimitive;
 
 const list = { contractVersion: 1, width: 320, height: 180, background: { kind: 'solid', color: '#ffffff' }, primitives: [picture] } as SlideDisplayList;
 const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>');
@@ -103,6 +103,17 @@ describe.skipIf(engineKind === 'native')('canvas renderPng pictures', () => {
     for (const image of halves) expect(image.close).toHaveBeenCalledTimes(1);
   });
 
+  test('worker PNG sizes a 45%-per-edge crop for the full source at scale two', async () => {
+    workerScope();
+    const cropped = { ...picture, w: 400, h: 400, crop: { left: 0.45, top: 0.45, right: 0.45, bottom: 0.45 } };
+    const decodeSvg = mock(async (_id: string, _bytes: Uint8Array, _pixels: number, _size: { width: number; height: number }) => null);
+    await renderPng({ ...engineWithPictures(1), displayList: () => ({ ...list, primitives: [cropped] }), decodeSvg },
+      { slide: 0 }, { scale: 2 });
+    const size = decodeSvg.mock.calls[0]?.[3];
+    expect(size?.width).toBeCloseTo(8000);
+    expect(size?.height).toBeCloseTo(8000);
+  });
+
   test('timed-out SVG requests share one 20-second picture deadline', async () => {
     const calls = workerScope();
     let now = Date.now();
@@ -112,9 +123,11 @@ describe.skipIf(engineKind === 'native')('canvas renderPng pictures', () => {
       realTimer(() => { now += ms; fn(); }, 0)) as typeof setTimeout);
     const send = mock(() => {});
     const decoder = createCommandSvgDecoder(send);
+    const started = now;
     try {
       await renderPng({ ...engineWithPictures(13), decodeSvg: decoder.decode }, { slide: 0 }, {});
       expect(send).toHaveBeenCalledTimes(4);
+      expect(now - started).toBe(20_000);
       expect(calls.drawn).toEqual([]);
       expect(calls.encoded).toBe(1);
     } finally { decoder.dispose(); timer.mockRestore(); clock.mockRestore(); }

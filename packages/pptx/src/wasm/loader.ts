@@ -997,6 +997,7 @@ function openPresentationInternal(
           });
         },
         decodeSvg: pictures?.decodeSvg,
+        pictureProgress: pictures?.progress,
         fonts: () => [...exportFaces.values()],
       }, { slide, id: slideId }, pictures?.signal ? { ...options, signal: pictures.signal } : options)
         .then((bytes) => { assertAlive(); return bytes; }, (error) => { assertAlive(); throw error; });

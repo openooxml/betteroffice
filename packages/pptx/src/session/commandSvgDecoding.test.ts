@@ -82,9 +82,11 @@ test('SVG page decoding rasterizes at device placement size and exposes liveness
     const large = await clamped;
     expect([large?.width, large?.height]).toEqual([4096, 2048]);
     large?.close();
-    const overBudget = decoder.decode('over-budget', svg, 1, size, deadline);
+    const overBudget = decoder.decode('over-budget', svg, 1_048_576, { ...size, width: 8192, height: 8192 }, deadline);
     deliver(event(posted[2]!));
-    expect(await overBudget).toBeNull();
+    const budgeted = await overBudget;
+    expect([budgeted?.width, budgeted?.height]).toEqual([1024, 1024]);
+    budgeted?.close();
     const oversized = new Uint8Array(4_194_305);
     oversized.set(svg);
     const refused = decoder.decode('oversized', oversized, 33_554_432, size, deadline);

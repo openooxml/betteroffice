@@ -214,6 +214,12 @@ wasmTest('worker PNG reports progress and blanks a metafile when its converter l
   const bytes = await pngPicturesFixture([{ name: 'stalled.emf', bytes: emf(), slide: 2 }]);
   const client = await createPresentationCommandClient(bytes, options, wire.transport);
   clients.push(client);
+  const encoding = deferred<void>();
+  const encoded = deferred<Blob>();
+  const encoder = spyOn(OffscreenCanvas.prototype, 'convertToBlob').mockImplementation(() => {
+    encoding.resolve();
+    return encoded.promise;
+  });
   const realTimer = setTimeout;
   const timer = spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) =>
     realTimer(fn, ms && ms > 19_000 && ms <= 20_000 ? 2200 : ms)) as typeof setTimeout);
@@ -221,12 +227,42 @@ wasmTest('worker PNG reports progress and blanks a metafile when its converter l
     const start = wire.messages.length;
     const exported = client.renderPng!({ slide: 1 });
     await requested.promise;
-    await expect(exported).resolves.toEqual(browser.png);
+    await encoding.promise;
     expect(wire.messages.slice(start).some((message) => isHostMessage(message) && message.kind === 'progress')).toBe(true);
     expect(browser.pictures).toBe(0);
+    const encodeStart = wire.messages.length;
+    await new Promise((resolve) => realTimer(resolve, 1100));
+    expect(wire.messages.slice(encodeStart).some((message) => isHostMessage(message) && message.kind === 'progress')).toBe(false);
+    encoded.resolve(new Blob([browser.png]));
+    await expect(exported).resolves.toEqual(browser.png);
     expect((await client.thumbnail(client.state.slides[0]!.id)).status).toBe('frame');
-  } finally { timer.mockRestore(); pending.resolve(svgModule()); }
+  } finally {
+    timer.mockRestore();
+    encoder.mockRestore();
+    encoded.resolve(new Blob([browser.png]));
+    pending.resolve(svgModule());
+  }
 }, 10_000);
+
+wasmTest('legacy worker PNG stays silent while the metafile converter loads', async () => {
+  const pending = deferred<MetafileSvgModule>();
+  const requested = deferred<void>();
+  loader(() => { requested.resolve(); return pending.promise; });
+  const browser = pngCanvas();
+  const bytes = await pngPicturesFixture([{ name: 'stalled.emf', bytes: emf() }]);
+  const client = await openPresentationSession(bytes, { worker: sessionWorker });
+  clients.push(client);
+  const intervals = spyOn(globalThis, 'setInterval');
+  const exported = client.call.renderPng({ slide: 0 });
+  try {
+    await requested.promise;
+    expect(intervals.mock.calls.map(([, delay]) => delay)).not.toContain(1000);
+  } finally {
+    intervals.mockRestore();
+    pending.resolve({ MetafileConverter: class { toSvg() { return undefined; } } });
+  }
+  await expect(exported).resolves.toEqual(browser.png);
+});
 
 wasmTest('command PNG conversions leave the frame converter allowance available', async () => {
   const converted: number[] = [];

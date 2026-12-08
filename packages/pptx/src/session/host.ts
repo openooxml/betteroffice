@@ -252,7 +252,7 @@ export function createPresentationSessionHost(
     },
     renderPng(_, target, options = {}) {
       if (editor) throw new PptxPeerHydrationError('stage', 'Editor exports go through the command session');
-      return pngExportReply(presentation().renderPng(target, options), () => host.progress(), svgDecoder.signal);
+      return pngExportReply(presentation().renderPng(target, options));
     },
     dispose() {
       presentation();
@@ -336,6 +336,7 @@ export function createPresentationSessionHost(
   const fontFaces = createCommandFontFaceLoader((request) => host.emit('fontFaceRequest', request));
   const commands = registerPresentationCommandHandlers({ initWasm: options.initWasm,
     svgDecoder,
+    pictureProgress: () => host.progress(),
     onActiveFrame: options.workerRender?.frame,
     activeFrameWanted: options.workerRender?.active,
     onResetMedia: options.workerRender?.resetMedia,
