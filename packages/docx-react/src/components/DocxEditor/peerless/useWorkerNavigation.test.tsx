@@ -258,6 +258,43 @@ function holdParagraphRead(nav: ReturnType<typeof paragraphNavigation>, lookup: 
   };
 }
 
+test('a later scrollToPage overtakes a paragraph lookup before it reads paragraph identities', async () => {
+  const nav = paragraphNavigation();
+  const held = holdParagraphRead(nav, bodyLookup);
+  try {
+    const pending = nav.scroll('target');
+    await held.waitUntilReading(pending);
+    nav.navigation().scrollToPage(3);
+    held.release();
+    expect(await pending).toBe(false);
+    expect(nav.read.mock.calls).toEqual([[bodyLookup]]);
+    expect(nav.submit).not.toHaveBeenCalled();
+  } finally { held.release(); nav.dispose(); }
+});
+
+test('a later scrollToPage overtakes a highlighted paragraph lookup while the flash engine loads', async () => {
+  const nav = paragraphNavigation();
+  let release!: () => void;
+  const loaded = new Promise<void>(resolve => { release = resolve; });
+  let loading!: () => void;
+  const started = new Promise<void>(resolve => { loading = resolve; });
+  const engine = spyOn(displayQueries, 'loadRustDisplayListQueryEngine').mockImplementation(async () => {
+    loading();
+    await loaded;
+    return {} as Awaited<ReturnType<typeof displayQueries.loadRustDisplayListQueryEngine>>;
+  });
+  try {
+    const pending = nav.scroll('target', { highlight: {} });
+    await started;
+    nav.navigation().scrollToPage(3);
+    release();
+    expect(await pending).toBe(false);
+    expect(nav.scroller.scrollTop).toBe(400);
+    expect(nav.submit).not.toHaveBeenCalled();
+    expect(nav.flash()).toBeNull();
+  } finally { release(); engine.mockRestore(); nav.dispose(); }
+});
+
 for (const [stage, lookup] of [['paragraph identities', identityLookup], ['child navigation target', childLookup]] as const) {
   for (const [name, newerNavigation] of Object.entries(newerNavigations)) {
     test(`a later ${name} overtakes a paragraph lookup waiting for ${stage}`, async () => {

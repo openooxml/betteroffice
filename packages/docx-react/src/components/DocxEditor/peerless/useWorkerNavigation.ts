@@ -204,9 +204,11 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     const nonce = highlight ? ++flashNonce.current : flashNonce.current;
     return navigate(async (current, check, overtaken) => {
       const request = { kind: 'navigationTarget', story, paraId } as const;
+      let fallback = false;
       let target = await (expectVersion === undefined ? controller.read(request) : controller.readAt(request, expectVersion));
       check();
-      if (target === 'missing-target' && requestedStory === undefined && expectVersion === undefined && current === binding()) {
+      if (target === 'missing-target' && requestedStory === undefined && expectVersion === undefined && current === binding() && !overtaken()) {
+        fallback = true;
         const { paragraphs } = await controller.read({ kind: 'paragraphIdentities' });
         const child = paragraphs.find(({ session }) => session?.paraId === paraId)?.session?.story;
         if (!child?.startsWith('body:') || overtaken() || current !== binding()) return false;
@@ -216,7 +218,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
       if (typeof target === 'string' || current !== binding()) return false;
       const { loc, position } = target;
       const engine = highlight ? await loadRustDisplayListQueryEngine().catch(() => undefined) : undefined;
-      if (current !== binding()) return false;
+      if (current !== binding() || (fallback && overtaken())) return false;
       const flash = highlight && ((frame: PeerlessFrameGeometry, caret: DocxEchoRect) => {
         if (nonce !== flashNonce.current) return;
         const color = highlight.color?.trim() || DEFAULT_PARAGRAPH_FLASH_COLOR;
