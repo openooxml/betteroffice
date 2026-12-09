@@ -44,6 +44,13 @@ When `fonts` is used on its own, changes apply to the open document.
 `fontLoading="preload"` loads app faces and all available faces in the selected bundled packs before
 the first frame, and is ignored when `measurementFontProvider` is supplied without `fontSource`.
 
+Without a bundler, `@betteroffice/docx-react` needs one more line in the page's import map, pointing at
+your copy of the fonts package:
+
+```json
+"@betteroffice/fonts/options": "/node_modules/@betteroffice/fonts/dist/options.js"
+```
+
 `'backstop'` provides no external faces. In the document editor, backstop makes no request to any font,
 stylesheet or decoder URL; its faces ship inside the editor's own code. Use `data` for app-supplied faces
 with `'backstop'`. The document and presentation editors do not load Google faces yet and report `UnsupportedSource`.
