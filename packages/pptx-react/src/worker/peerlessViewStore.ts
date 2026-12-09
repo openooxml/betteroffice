@@ -163,6 +163,7 @@ export function createPeerlessViewStore(
   const editState = new Set<() => void>();
   const waiting: WaitingInput[] = [];
   const hosts = new Set<WaitingInput>();
+  let lastHost: WaitingInput | undefined;
   const submitted = new Map<WaitingInput, PresentationCommandIntent>();
   const replies = new Map<number, PresentationCommandSelected | null>();
   const navigationTargets = new Map<number, string>();
@@ -385,7 +386,7 @@ export function createPeerlessViewStore(
     echoContexts.set(ack.throughSeq, { selection: ack.selection, run: ack.editState.toolbar.echoRun });
     const rejected = new Set(ack.outcomes.filter((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled')
       .map((outcome) => outcome.seq));
-    const unchanged = [...hosts].find((input) => input.host?.version === ack.version && input.seq === ack.throughSeq && !input.lost &&
+    const unchanged = (rejected.size ? [...hosts] : []).find((input) => input.host?.version === ack.version && input.seq === ack.throughSeq && !input.lost &&
       ack.outcomes.some(({ seq, status }) => seq === input.seq && status === 'refused'));
     const caret = unchanged?.host?.caret;
     const lost = [...rejected].some((seq) => seq !== unchanged?.seq);
@@ -418,9 +419,9 @@ export function createPeerlessViewStore(
         if (!sharedInput) rejected.add(input.seq);
       }
     }
-    for (const input of hosts) {
+    if (lost || rejectedInputs.size) for (const input of hosts) {
       if (rejectedInputs.has(input) || input.host?.version !== undefined && input.seq <= ack.throughSeq) hosts.delete(input);
-      else if (lost || rejectedInputs.size) input.lost = true;
+      else input.lost = true;
     }
     if (view.composition && [...view.pending.filter((record) => rejected.has(record.seq)), ...rejectedInputs].some((record) =>
       record.intent.kind === 'compositionStart' && record.intent.payload.compositionId === view.composition?.id)) {
@@ -575,6 +576,7 @@ export function createPeerlessViewStore(
     waiting.length = 0;
     submitted.clear();
     hosts.clear();
+    lastHost = undefined;
     for (const reject of captured.values()) reject(error);
     view = { ...view, waitingInputCount: 0, editState: { ...view.editState, readOnly: true,
       toolbar: { ...view.editState.toolbar, canEditText: false } } };
@@ -771,9 +773,11 @@ export function createPeerlessViewStore(
       if (['invoke', 'applyEdits', 'registerFont', 'applyRemoteUpdate'].includes(intent.kind) ||
         intent.kind === 'collabPipe' && isTextMutation(intent)) {
         input.host = { caret: view.selection, exact: wasKnown };
+        input.lost = localOnlySelection || lastHost?.lost;
         hosts.add(input);
+        lastHost = input;
       }
-      const settle = () => { captured.delete(operation); hosts.delete(input); };
+      const settle = () => { captured.delete(operation); hosts.delete(input); if (lastHost === input) lastHost = undefined; };
       void operation.then(settle, settle);
       let target: PresentationCommandSelected | null | undefined;
       if (intent.kind === 'selectAtPoint' && !intent.payload.drag) {
@@ -883,6 +887,7 @@ export function createPeerlessViewStore(
       waiting.length = 0;
       submitted.clear();
       hosts.clear();
+      lastHost = undefined;
       for (const reject of captured.values()) reject(new PptxWorkerEditorDisposedError());
       presentation.clear(); structure.clear(); editState.clear(); replies.clear(); echoContexts.clear(); captured.clear();
       navigationTargets.clear();

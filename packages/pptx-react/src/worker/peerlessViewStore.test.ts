@@ -598,6 +598,21 @@ for (const [reason, overrides] of [
   });
 }
 
+test('a caret the worker never saw cancels typing behind a second, refused host command', async () => {
+  const { client, store } = setup('abc', false);
+  try {
+    store.setSelection(selection(3));
+    const first = store.dispatch(hostInvoke);
+    const second = store.dispatch(hostInvoke);
+    const input = store.dispatch(insert('x', undefined, 3));
+    client.ack(1, { version: 'v1', selection: selection(1) });
+    refuseHost(client, 2, { version: 'v1', selection: selection(1) });
+    expect(client.envelopes).toHaveLength(2);
+    expect((await input).outcomes).toEqual([{ seq: 3, status: 'cancelled', reason: 'dependency-refused', committed: false }]);
+    await Promise.all([first, second]);
+  } finally { store.dispose(); }
+});
+
 test('a refused user edit invalidates typing through two waiting host commands', async () => {
   const { client, store } = setup('abc', false);
   try {
