@@ -138,6 +138,7 @@ export type DocxEditOperation =
       paragraphs: readonly DocxParagraphInput[];
     }
   | { op: 'deleteParagraphs'; story: string; firstParaId: string; lastParaId: string }
+  | { op: 'insertPageBreakAfter'; target: DocxParagraphTarget }
   | { op: 'insertSectionBreakAfter'; target: DocxParagraphTarget; kind: SectionStartKind }
   | { op: 'setSectionProperties'; section: string; properties: SectionPropertyPatch }
   | { op: 'setParagraphStyle'; target: DocxParagraphTarget; styleId: string }
@@ -174,10 +175,11 @@ export interface DocxFormatTextOperation {
 }
 
 export type DocxEditStep =
-  | (Exclude<DocxEditOperation, { op: 'setContentControlText' }> & {
+  | (Exclude<DocxEditOperation, { op: 'insertPageBreakAfter' | 'setContentControlText' }> & {
       expect?: DocxEditGuard;
       suggest?: DocxEditSuggestion;
     })
+  | Extract<DocxEditOperation, { op: 'insertPageBreakAfter' }>
   | DocxSetContentControlTextStep;
 
 export interface DocxEditRequest {

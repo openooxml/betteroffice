@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use docx_parse::BlockContent;
-use docx_parse::inline::{ComplexField, InlineNode, Run, RunContent, field_run_digest};
+use docx_parse::inline::{ComplexField, InlineNode, Run, RunContent, RunType, field_run_digest};
 use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedChangeInfo, TrackedInline};
 use docx_parse::s9::S9DocumentBodyWire;
 use docx_parse::serializer::xml_writer::js_number;
@@ -1026,16 +1026,28 @@ impl SourceInlines {
         kind: &str,
         payload: &Attrs,
     ) -> Option<ParagraphContent> {
-        story.defer_here(family, kind);
-        let kind =
+        let source_kind =
             if kind == "field" && attr_string(payload, "modelKind") == Some("commentReference") {
                 "commentReference"
             } else {
                 kind
             };
-        let source = self.find(kind, payload);
+        let source = self.find(source_kind, payload);
+        if source.is_none() && kind == "pageBreak" && story.id == "body" {
+            return Some(runs::inline(Run {
+                node_type: RunType::Run,
+                formatting: None,
+                property_changes: None,
+                content: vec![RunContent::Break {
+                    break_type: Some("page".to_owned()),
+                    clear: None,
+                }],
+                direction_scopes: Vec::new(),
+            }));
+        }
+        story.defer_here(family, kind);
         if source.is_none() {
-            story.defer_here(family, &unsourced(kind));
+            story.defer_here(family, &unsourced(source_kind));
         }
         source
     }

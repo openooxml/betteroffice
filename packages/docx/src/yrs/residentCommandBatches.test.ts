@@ -1,5 +1,15 @@
 import { afterEach, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
+import { residentWorkerFactory } from './__fixtures__/residentWorker';
+import { textRunFixture } from './__fixtures__/textRuns';
+import type { DocxEditRequest } from './edits';
+import { createYrsSession } from './index';
+import type { DocxCommandEnvelope } from './residentCommandProtocol';
 import { closeCommandEngines, command, execute, openCommandEngine, snapshot, texts, TIMEOUT } from './residentCommandTestSupport';
+import { ResidentEngineWorkerClient } from './residentEngineWorkerClient';
+import { preloadEditWasm } from './wasm/index';
 
 afterEach(closeCommandEngines);
 
@@ -19,6 +29,69 @@ test('ordered_batches_return_receipts_and_preserve_atomicity_history_and_readonl
   const readonly = snapshot(arm);
   expect(execute(arm, command(arm, 'applyEdits', { request: request() }))).toMatchObject({ status: 'refused', reason: 'read-only' });
   expect(snapshot(arm)).toEqual(readonly);
+}, TIMEOUT);
+
+test('a worker page break batch matches legacy insertion at the end of the paragraph', async () => {
+  const load = (path: string) => new Uint8Array(readFileSync(resolve(import.meta.dir, path)));
+  await Promise.all([
+    preloadEditWasm(load('../wasm/generated/edit/docx_edit_bg.wasm')),
+    preloadOpcWasm(load('../wasm/generated/opc/ooxml_opc_bg.wasm')),
+  ]);
+  const bytes = await textRunFixture();
+  const worker = (await residentWorkerFactory())(8301);
+  const client = new ResidentEngineWorkerClient(worker);
+  const legacy = await createYrsSession();
+  const session = 'page-break-batch';
+  const target = { story: 'body', paraId: '00000003' };
+  const send = (seq: number, version: number, kind: string, payload: DocxCommandEnvelope['payload']) =>
+    client.edit({ session, incarnation: 1, seq, basis: { epoch: 1, version }, kind, payload });
+  try {
+    legacy.openDocx(bytes, true);
+    const span = legacy.locateParagraph(target.story, target.paraId);
+    const split = legacy.splitParagraph({ ...target, offset: span.end - span.start });
+    legacy.insertPageBreak({ ...target, paraId: split.secondParaId, offset: 0 });
+
+    await client.open(bytes, { generation: session });
+    const engine = worker.sessions[0]!;
+    const before = engine.paragraphs('body');
+    const font = load('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf');
+    const fontId = engine.registerFont(font);
+    const caret = { ...target, offset: 0 };
+    const initial = await client.commandInit({
+      session, incarnation: 1, epoch: 1, readOnly: false, fonts: [font],
+      selection: { anchor: caret, focus: caret },
+      layoutWithRegions: true, layoutRevision: 1, extras: '{}',
+      layoutInput: JSON.stringify({
+        bodyStory: 'body', regions: { sections: [{ sectionId: 'main', properties: {} }] },
+        measurement: { defaults: { fontSize: 11, fontFamily: 'Liberation Sans' }, fontChains: { 'liberation sans|0|0': [fontId] } },
+        renderEnv: {},
+      }),
+    });
+    const request: DocxEditRequest = {
+      expectVersion: engine.proposalEngine.version(), steps: [{ op: 'insertPageBreakAfter', target }],
+    };
+    const preview = await client.documentRead({ kind: 'validateEdits', request });
+    expect(preview.value).toMatchObject({ ok: true, wouldApply: true, previews: [{ newParagraphCount: 1 }] });
+    const refused = await send(1, initial.version, 'applyEdits', { request, suggesting: { name: 'Ann', date: '2026-11-10T12:00:00Z' } });
+    expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'unsupported' });
+    expect(engine.paragraphs('body')).toEqual(before);
+
+    const applied = await send(2, refused.version, 'applyEdits', { request });
+    expect(applied.outcomes[0]).toMatchObject({ status: 'applied' });
+    expect(applied.editState?.batch?.result).toMatchObject({
+      ok: true, applied: true, receipts: [{ changed: true, newParagraphs: [{ story: 'body' }] }],
+    });
+    const paragraphs = (document: typeof before) => document.map(({ text, properties }) => ({ text, properties }));
+    expect(paragraphs(engine.paragraphs('body'))).toEqual(paragraphs(legacy.paragraphs('body')));
+    const saved = await client.save({ comments: [] });
+    const xml = new TextDecoder().decode(unzipContainer(new Uint8Array(saved.bytes))['word/document.xml']);
+    expect(xml).toMatch(/Title[\s\S]*<w:br w:type="page"\/>[\s\S]*Strong run/);
+    expect((await send(3, applied.version, 'undo', {})).outcomes[0]).toMatchObject({ status: 'applied' });
+    expect(engine.paragraphs('body')).toEqual(before);
+  } finally {
+    legacy.destroy();
+    client.destroy();
+  }
 }, TIMEOUT);
 
 test('a refused formatText step is a coded batch refusal in the worker and the session keeps working', async () => {

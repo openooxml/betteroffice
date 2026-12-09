@@ -459,6 +459,10 @@ fn set_style(id: &str, style: &str) -> EditStep {
     })
 }
 
+fn page_break_after(target: ParagraphTarget) -> EditStep {
+    step(EditOperation::InsertPageBreakAfter { target })
+}
+
 fn suggested(mut step: EditStep, author: &str) -> EditStep {
     step.suggest = Some(EditSuggestion {
         author: author.to_owned(),
@@ -4511,6 +4515,135 @@ fn suggested_text_steps_author_revisions_that_resolve() {
 }
 
 #[test]
+fn page_break_after_preserves_the_body_and_section_boundaries() {
+    let closing = p(
+        "00000002",
+        &format!(
+            r#"<w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr>{}"#,
+            r("Closing")
+        ),
+    );
+    let fixture = format!(
+        "{}{closing}{}{}",
+        p("00000001", &r("First")),
+        p("00000003", ""),
+        p("00000004", &r("Last")),
+    );
+    for (id, expected, new_count) in [
+        ("00000001", &["First", "", "Closing", "", "Last"][..], 1),
+        ("00000002", &["First", "Closing", "", "", "Last"], 1),
+        ("00000003", &["First", "Closing", "", "Last"], 0),
+        ("00000004", &["First", "Closing", "", "Last", "", ""], 2),
+    ] {
+        let doc = open(&fixture);
+        let section = properties(&doc, "00000002");
+        let undo = UndoSession::new();
+        let request = request(&doc, vec![page_break_after(body(id))]);
+        let before = doc.encode_state_as_update_v1();
+        let validation = doc.validate_edits(&request).unwrap().unwrap();
+        let preview = &validation.previews[0];
+        assert_eq!(preview.target, EditTarget::Paragraph(body(id)));
+        assert_eq!(preview.new_paragraph_count, new_count);
+        assert!(!preview.would_create_revisions);
+        assert_eq!(doc.encode_state_as_update_v1(), before);
+
+        let applied = apply_request(&doc, &undo, &request);
+        assert_eq!(validation.would_apply, applied.applied);
+        assert_eq!(preview.would_change, applied.receipts[0].changed);
+        assert_eq!(applied.receipts[0].new_paragraphs.len(), new_count as usize);
+        assert_eq!(applied.changed_stories, ["body"]);
+        assert_eq!(accepted(&doc), expected.to_vec());
+        assert_eq!(properties(&doc, "00000002"), section);
+        assert!(!active(&embed_marks(&doc, "pageBreak"), "ins"));
+    }
+}
+
+#[test]
+fn page_break_saves_and_undoes_with_the_rest_of_the_batch() {
+    let doc = open(&p("00000001", &r("First")));
+    let undo = UndoSession::new();
+    let before = doc.paragraphs("body").unwrap();
+    let request = request(
+        &doc,
+        vec![
+            page_break_after(body("00000001")),
+            insert_paragraphs("00000001", TargetEdge::End, vec![new_paragraph("Last", None)]),
+        ],
+    );
+    let validation = doc.validate_edits(&request).unwrap().unwrap();
+    assert_eq!(validation.previews[0].new_paragraph_count, 1);
+    let applied = apply_request(&doc, &undo, &request);
+    assert_eq!(applied.receipts[0].new_paragraphs.len(), 1);
+    assert_eq!(accepted(&doc), ["First", "", "Last"]);
+    let saved = doc.save_docx().unwrap();
+    let parts = ooxml_opc::unzip_parts(&saved.bytes).unwrap();
+    let (_, xml) = parts
+        .iter()
+        .find(|(part, _)| part == "word/document.xml")
+        .unwrap();
+    let xml = std::str::from_utf8(xml).unwrap();
+    let page_break = xml.find(r#"<w:br w:type="page"/>"#).unwrap();
+    assert!(xml.find("First").unwrap() < page_break);
+    assert!(page_break < xml.find("Last").unwrap());
+    assert!(undo.undo());
+    assert!(!undo.can_undo());
+    assert_eq!(doc.paragraphs("body").unwrap(), before);
+    assert!(doc.story_segments("body").unwrap().iter().all(|segment| {
+        !matches!(&segment.content, SegmentContent::OtherEmbed { kind, .. } if kind == "pageBreak")
+    }));
+}
+
+#[test]
+fn page_break_refusals_leave_the_batch_unchanged() {
+    let doc = open(&format!(
+        r#"{}<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>"#,
+        p("00000001", &r("Body")),
+        p("0000C001", &r("Cell")),
+    ));
+    let undo = UndoSession::new();
+    let valid = page_break_after(body("00000001"));
+    let mut stale = request(&doc, vec![valid.clone()]);
+    stale.expect_version = DocumentVersion::from("stale");
+    let before = doc.encode_state_as_update_v1();
+    let version = doc.version();
+    for (request, code) in [
+        (stale, EditFailureCode::StaleVersion),
+        (
+            request(
+                &doc,
+                vec![valid.clone(), page_break_after(body("missing"))],
+            ),
+            EditFailureCode::MissingTarget,
+        ),
+        (
+            request(
+                &doc,
+                vec![page_break_after(para("body:t0:r0c0", "0000C001"))],
+            ),
+            EditFailureCode::Unsupported,
+        ),
+        (
+            request(&doc, vec![suggested(valid.clone(), "Ann")]),
+            EditFailureCode::Unsupported,
+        ),
+        (
+            request(&doc, vec![guarded(valid, "Body")]),
+            EditFailureCode::InvalidStep,
+        ),
+    ] {
+        let preview = doc.validate_edits(&request).unwrap().unwrap_err();
+        assert_eq!(preview.failure.code, code);
+        assert_eq!(
+            doc.apply_edits(&request, &undo).unwrap().unwrap_err(),
+            preview
+        );
+        assert_eq!(doc.encode_state_as_update_v1(), before);
+        assert_eq!(doc.version(), version);
+        assert!(!undo.can_undo());
+    }
+}
+
+#[test]
 fn validation_previews_the_resolved_plan_without_reserving() {
     let doc = basic();
     let steps = vec![
@@ -4758,6 +4891,7 @@ fn requests_decode_from_json_and_malformed_input_is_an_error() {
     for malformed in [
         r#"{"steps":[]}"#,
         r#"{"expectVersion":"v","steps":[{"op":"moveText"}]}"#,
+        r#"{"expectVersion":"v","steps":[{"op":"insertPageBreakAfter","target":{"story":"body","paraId":"p"},"offset":0}]}"#,
         r#"{"expectVersion":"v","steps":[],"extra":1}"#,
         r#"{"expectVersion":"v","steps":[{"op":"deleteText","target":{"kind":"range","story":"body","start":{"paraId":"p","offset":-1},"end":{"paraId":"p","offset":1},"view":"accepted"}}]}"#,
         r#"{"expectVersion":"v","steps":[{"op":"deleteText","target":{"kind":"paragraph","story":"body","paraId":"p"},"expect":{"txt":"x"}}]}"#,
