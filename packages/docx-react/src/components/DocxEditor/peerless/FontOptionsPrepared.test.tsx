@@ -179,7 +179,8 @@ test('a baseUrl reaches createFontProvider unchanged and changing loading after 
   restorers.push(() => create.mockRestore());
   const editor = mountEditor({ fontSource: { bundled: { baseUrl } } });
   await editor.rendered();
-  expect(create.mock.calls[0]?.[0]?.baseUrl).toBe(baseUrl);
+  const options = create.mock.calls[0]?.[0];
+  expect(options && 'baseUrl' in options ? options.baseUrl : undefined).toBe(baseUrl);
   editor.rerender('Same document', { fontLoading: 'preload' });
   await settleFonts();
   expect(create).toHaveBeenCalledTimes(1);
