@@ -2714,3 +2714,12 @@ describe('docx native panic hook', () => {
     expect(report, child.stderr).toBeGreaterThan(prefixed[0]!);
   });
 });
+
+test('native and wasm decode standard WOFF2 to the reference font', () => {
+  const bytes = new Uint8Array(readFileSync(new URL('../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2', import.meta.url)));
+  for (const engine of [wasm, native]) {
+    const { font, payload } = engine.decodeFontFace(bytes, 'woff2');
+    expect(new Bun.CryptoHasher('sha256').update(font).digest('hex')).toBe('82f68c00d05d85acb6393df3a6ced1b89cd44bb879b505b69eff507236209cd0');
+    expect(payload).toBeUndefined();
+  }
+});
