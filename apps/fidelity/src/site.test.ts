@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PAGES, robots, sitemap } from './site';
 
-test('robots allows everything and names the sitemap', () => {
-  expect(robots()).toBe('User-agent: *\nAllow: /\n\nSitemap: https://benchmarks.betteroffice.dev/sitemap.xml\n');
+test('robots disallows large image paths and names the sitemap', () => {
+  expect(robots()).toBe('User-agent: *\nAllow: /\nDisallow: /large/\n\nSitemap: https://benchmarks.betteroffice.dev/sitemap.xml\n');
 });
 
 test('the sitemap lists every public page with a lastmod', () => {

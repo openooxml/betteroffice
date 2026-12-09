@@ -37,8 +37,8 @@ jobs:
   # BO_CI_SH_LIMIT/BO_CI_SH_STALL_S govern when kyora runners count as saturated.
   route:
     name: Route runners
-    # Set BO_CI_ROUTER_RUNNER=ubuntu-latest to move only the router to GitHub-hosted runners.
-    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_ROUTER_RUNNER || 'kyora-4x8' }}
+    # Set BO_CI_ROUTER_RUNNER to a kyora label to move the router back to kyora.
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_ROUTER_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       actions: read
@@ -174,6 +174,7 @@ jobs:
           bun scripts/api-surface.ts --check xlsx-native
           bun scripts/api-surface.ts --check pptx-native
           bun scripts/api-surface.ts --check docx
+          bun scripts/api-surface.ts --check fonts
 
       # What `bun run test` builds; the tests themselves run in the package-tests shards.
       - name: Build the Wasm modules
@@ -208,6 +209,7 @@ jobs:
           cargo check -p xlsx-wasm --target wasm32-unknown-unknown --no-default-features
           cargo check -p betteroffice-docx --target wasm32-unknown-unknown --no-default-features --features fonts,fonts-latin,fonts-intl,fonts-cjk
           cargo check -p betteroffice-docx --target wasm32-unknown-unknown --no-default-features
+          cargo check -p betteroffice-docx --target wasm32-unknown-unknown --no-default-features --features pdf
           cargo check -p betteroffice-docx --target wasm32-unknown-unknown --no-default-features --features fonts,fonts-latin,fonts-intl,fonts-cjk --test fonts
           cargo check -p betteroffice-pptx --target wasm32-unknown-unknown --no-default-features --features fonts,fonts-latin,fonts-intl,fonts-cjk
           cargo check -p betteroffice-pptx --target wasm32-unknown-unknown --no-default-features
@@ -225,7 +227,7 @@ jobs:
       - name: Check plugin declarations against the built packages
         env:
           BETTEROFFICE_PACKAGE_DECLARATIONS: prebuilt
-        run: bun test scripts/docx-plugin-declarations.test.ts scripts/xlsx-plugin-declarations.test.ts scripts/pptx-plugin-declarations.test.ts
+        run: bun test scripts/docx-plugin-declarations.test.ts scripts/xlsx-plugin-declarations.test.ts scripts/pptx-plugin-declarations.test.ts scripts/worker-stub.test.ts
 
       - name: Build the demo app
         timeout-minutes: 15
@@ -345,6 +347,8 @@ jobs:
 
   audit:
     name: Security audit
+    needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-4x8' }}
     timeout-minutes: 10
     steps:
@@ -466,7 +470,7 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: |
           cargo fmt --check --all --manifest-path fuzz/Cargo.toml
-          cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features woff2 -- -D warnings
 
       - name: Test
         if: steps.ws.outputs.present == 'true'
@@ -528,6 +532,7 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         with:
           components: clippy
+          targets: wasm32-unknown-unknown
 
       - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
         id: mbx
@@ -561,6 +566,7 @@ jobs:
           cargo clippy -p betteroffice-xlsx-ops -p betteroffice-xlsx --all-targets --features unstable-track-moves,unstable-track-visibility -- -D warnings
           cargo clippy -p betteroffice-vsdx-edit --all-targets --all-features -- -D warnings
           cargo clippy -p betteroffice-fonts --all-targets --features build -- -D warnings
+          cargo clippy -p betteroffice-fonts --all-targets --features woff2 -- -D warnings
           cargo clippy -p betteroffice-fonts --all-targets --features manager -- -D warnings
           cargo clippy -p betteroffice-fonts --all-targets --features manager,fonts-latin,fonts-intl,fonts-cjk -- -D warnings
 
@@ -583,8 +589,53 @@ jobs:
           cargo test -p betteroffice-docx-layout --features base-latin --test base_latin
           cargo test -p betteroffice-docx-edit --features base-latin --test base_latin
           cargo test -p betteroffice-fonts --features build
+          cargo test -p betteroffice-fonts --features woff2
           cargo test -p betteroffice-fonts --features manager
           cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk
+
+      - name: Read the locked wasm-bindgen version
+        id: wasm-bindgen
+        if: steps.ws.outputs.present == 'true'
+        run: |
+          package_id=$(cargo pkgid --locked wasm-bindgen)
+          fragment=${package_id##*#}
+          version=${fragment##*@}
+          if [[ -z "$version" || "$fragment" == "$package_id" || "$package_id" == *$'\n'* ]]; then
+            echo '::error::Expected one locked wasm-bindgen version'
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+      - uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2
+        if: steps.ws.outputs.present == 'true'
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.ws.outputs.present == 'true'
+        with:
+          node-version: "24"
+
+      # Node runs DOCX, PPTX and XLSX facade tests without their JS binding features.
+      - name: Test JavaScript-free WebAssembly
+        if: steps.ws.outputs.present == 'true'
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+        run: cargo test -p betteroffice-wasm-no-js-tests --target wasm32-unknown-unknown
+
+      - name: Check DOCX PDF text with PDFium
+        if: steps.ws.outputs.present == 'true'
+        run: |
+          pinned=$(grep '^pypdfium2==' scripts/office-quality/requirements.txt)
+          hashed=$(grep -o '^pypdfium2==[^ ]*' scripts/office-quality/requirements-pdfium.txt)
+          [[ -n "$pinned" && "$pinned" == "$hashed" ]] || { echo "::error::requirements-pdfium.txt pins $hashed, requirements.txt pins $pinned"; exit 1; }
+          out="$RUNNER_TEMP/docx-pdf-agreement"
+          rm -rf "$out"
+          cargo run --locked -p betteroffice-docx --features pdf --example pdf_agreement -- "$out" \
+            crates/docx-edit/tests/fixtures crates/betteroffice-docx/tests/fixtures crates/betteroffice-docx/tests/corpus/fixtures
+          python3 -m venv "$RUNNER_TEMP/pdfium-venv"
+          "$RUNNER_TEMP/pdfium-venv/bin/python" -m pip install --only-binary=:all: --require-hashes --no-deps -r scripts/office-quality/requirements-pdfium.txt
+          "$RUNNER_TEMP/pdfium-venv/bin/python" scripts/office-quality/check_ooxml_pdf.py "$out"
 
   rust-gate:
     name: Rust gate
@@ -730,6 +781,8 @@ jobs:
 
   native-build:
     name: Native bindings build
+    needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 60
     outputs:
@@ -817,6 +870,8 @@ jobs:
 
   native-parity:
     name: Native crate and WASM parity
+    needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 45
     outputs:
@@ -925,6 +980,7 @@ jobs:
   native-packages:
     name: Native package tests
     needs: [native-build, native-parity]
+    if: ${{ !cancelled() && needs.native-build.result == 'success' && needs.native-parity.result == 'success' }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 60
     env:
@@ -1115,6 +1171,8 @@ jobs:
 
   native-hooks:
     name: Native panic hooks
+    needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 30
     steps:

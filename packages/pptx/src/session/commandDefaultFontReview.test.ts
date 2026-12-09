@@ -71,6 +71,7 @@ function connection(initial = ['active', 'target']) {
     dispose() {},
   } as unknown as wasm.PresentationHandle;
   const open = spyOn(wasm, 'openPresentation').mockReturnValue(handle);
+  const sourceLayouts = spyOn(wasm, 'inspectPresentationLayouts').mockReturnValue([]);
   const metadata = spyOn(wasm, 'presentationMetadata').mockImplementation(() => ({
     size: { width: 100, height: 80 }, slides: ids.map((id, index) => ({ id, index, name: id, layoutPartPath: null })),
   }));
@@ -85,7 +86,7 @@ function connection(initial = ['active', 'target']) {
     resolveLastResort: () => { throw new Error('Unexpected substitution'); },
   });
   const fetch = spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network disabled'));
-  restorers.push(() => { open.mockRestore(); metadata.mockRestore(); layout.mockRestore(); coverage.mockRestore(); collect.mockRestore(); provider.mockRestore(); fetch.mockRestore(); });
+  restorers.push(() => { open.mockRestore(); sourceLayouts.mockRestore(); metadata.mockRestore(); layout.mockRestore(); coverage.mockRestore(); collect.mockRestore(); provider.mockRestore(); fetch.mockRestore(); });
   const pair = createInProcessPair();
   const messages: unknown[] = [];
   createPresentationSessionHost({ ...pair.host, post(message, transfer) {

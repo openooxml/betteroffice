@@ -1,6 +1,8 @@
-import { PRESENTATION_COMMAND_MUTATIONS } from '@betteroffice/pptx/worker';
+import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
+import { isDirectMutation, prepareDirectMutation } from '../../../shared/pptxCommandArguments';
 import type { PptxFontFace } from '@betteroffice/pptx';
 import type { PptxAsyncCollaborationOptions, PptxContentCollaborationOptions, PptxEditorApi } from './PptxEditor';
+import { checkProposalPictureMedia } from './worker/peerlessObjectCommands';
 import { PptxCommandAdmissionError } from './commands/createPptxCommandStore';
 import type { PptxAsyncEditorApi, PptxAsyncEditorAccess } from './worker/createPeerlessEditorApi';
 
@@ -20,35 +22,52 @@ export function asyncCollaboration(options?: PptxAsyncCollaborationOptions): Ppt
 export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () => boolean,
   saved?: (bytes: Uint8Array) => void): PptxAsyncEditorApi {
   const handle = api.handle;
-  async function read<T>(operation: () => T): Promise<T> {
+  async function read<T>(operation: () => T | PromiseLike<T>): Promise<T> {
     await api.flushPendingInput();
     return operation();
   }
-  async function mutate<T>(operation: () => T): Promise<T> {
-    return read(() => {
-      if (readOnly()) throw new PptxCommandAdmissionError('read-only');
-      const value = operation();
-      api.refresh();
-      return value;
-    });
+  function requireWritable(): void {
+    if (readOnly()) throw new PptxCommandAdmissionError('read-only');
   }
-  const accessMethods = ['snapshot', 'story', 'searchText', 'listProposals', 'comments', 'previewProposal',
-    'layoutSlide', 'layoutProposalSlide', 'layoutProposalDiffSlide', 'layoutProposalDiffSlideById', 'proposalSlideStrip', 'encodeStateVector', 'encodeStateAsUpdate',
-    'exportStructured', 'exportMarkdown'] as const;
-  const operations = Object.fromEntries([...accessMethods, ...PRESENTATION_COMMAND_MUTATIONS].map((method) => [
-    method, (...args: unknown[]) => {
-      const invoke = () => Reflect.apply(handle[method], handle, args);
-      return (PRESENTATION_COMMAND_MUTATIONS as readonly string[]).includes(method) ? mutate(invoke) : read(invoke);
-    },
-  ]));
-  const register = (face: PptxFontFace, fallback: boolean) => mutate(() =>
-    fallback ? handle.registerFallbackFont(face) : handle.registerFont(face));
-  const access = Object.freeze({ ...operations,
+  const mutate = (mutation: PresentationCommandMutation) => read(() => {
+    requireWritable();
+    checkProposalPictureMedia(mutation);
+    const operation = prepareCommandOperation(handle, mutation);
+    if (!operation) throw new PptxCommandAdmissionError('invalid-arguments');
+    handle.addUndoBoundary();
+    const value = operation();
+    handle.addUndoBoundary();
+    api.refresh();
+    return value;
+  });
+  const mutateDirect = async (mutation: PresentationCommandMutation) => {
+    requireWritable();
+    return mutate(prepareDirectMutation(mutation)!);
+  };
+  const operations = Object.fromEntries(PRESENTATION_COMMAND_ACCESS_METHODS.map((method) => [
+    method, (...args: unknown[]) => read(() => Reflect.apply(handle[method], handle, args)),
+  ])) as Pick<PptxAsyncEditorAccess, (typeof PRESENTATION_COMMAND_ACCESS_METHODS)[number]>;
+  const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => isDirectMutation(method) ? [
+    method, (...args: unknown[]) => mutateDirect({ method, args } as PresentationCommandMutation),
+  ] : [
+    method, (...args: unknown[]) => mutate({ method, args } as PresentationCommandMutation),
+  ])) as Pick<PptxAsyncEditorAccess, (typeof PRESENTATION_COMMAND_MUTATIONS)[number]>;
+  const register = (face: PptxFontFace, fallback: boolean) => read(() => {
+    requireWritable();
+    if (typeof face?.family === 'string' && !/[^\s\u0085]/u.test(face.family)) {
+      throw new PptxCommandAdmissionError('invalid-arguments');
+    }
+    const id = fallback ? handle.registerFallbackFont(face) : handle.registerFont(face);
+    api.refresh();
+    return id;
+  });
+  const access: PptxAsyncEditorAccess = Object.freeze({ ...operations, ...mutations,
     version: api.version, readContent: api.readContent, findText: api.findText,
     validateEdits: api.validateEdits, applyEdits: api.applyEdits,
+    renderPng: (...args: Parameters<PptxAsyncEditorAccess['renderPng']>) => read(() => handle.renderPng(...args)),
     registerFont: (face: PptxFontFace) => register(face, false),
     registerFallbackFont: (face: PptxFontFace) => register(face, true),
-  }) as PptxAsyncEditorAccess;
+  });
   const navigate = (slide: number) => read(() => api.goToSlide(slide));
   const save = () => read(() => { const bytes = api.save(); saved?.(bytes); return bytes; });
   return {

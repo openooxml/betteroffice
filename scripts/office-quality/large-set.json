@@ -592,6 +592,81 @@
       },
       "libreoffice_version": "26.2.3.2",
       "published_version": "0.6.1",
+      "recalc": {
+        "cohort": 667,
+        "commit": {
+          "correct": 895660,
+          "failures": 0,
+          "fully_matching": 645,
+          "mean_ms": 274,
+          "total": 896033,
+          "workbooks": 667
+        },
+        "eligible": 669,
+        "excluded": {
+          "external_links": 319,
+          "manual_calculation": 26,
+          "no_cached_values": 7,
+          "no_formulas": 2417,
+          "non_excel_producer": 83,
+          "unreadable": 5
+        },
+        "libreoffice": {
+          "correct": 866528,
+          "failures": 2,
+          "fully_matching": 504,
+          "mean_ms": 1103,
+          "package_size_limit_failures": 2,
+          "total": 896033,
+          "workbooks": 667
+        },
+        "libreoffice_version": "26.2.3.2",
+        "match_rule": "numbers-to-15-significant-digits-and-exact-text-booleans-errors",
+        "measured": "2026-12-07",
+        "method": "clear-formula-caches-and-compare-with-excel-saved-values",
+        "set_apart": {
+          "nondeterministic": 33,
+          "volatile": 3024
+        },
+        "source_commit": "bc445066e8d9830b12de73360ba2fe737c1bbe0a",
+        "time": {
+          "channels": {
+            "commit": {
+              "failures": 0,
+              "median_ms": 43,
+              "round_means_ms": [
+                340,
+                252,
+                228
+              ],
+              "round_spread": 0.409
+            },
+            "libreoffice": {
+              "failures": 1,
+              "median_ms": 623,
+              "round_means_ms": [
+                1304,
+                1051,
+                955
+              ],
+              "round_spread": 0.316
+            }
+          },
+          "common": 199,
+          "method": "sequential-paired-sample-v1",
+          "ratio_to_libreoffice": {
+            "ci95": [
+              0.0655,
+              0.0907
+            ],
+            "geometric_mean": 0.0776
+          },
+          "rounds": 3,
+          "sample_size": 200,
+          "seed": "betteroffice-timing-v1"
+        },
+        "workbooks": 3526
+      },
       "reference_versions": [
         "16.114"
       ],

@@ -57,6 +57,7 @@ const RUNTIME_ALLOWED = new Set([
   "/app/shared/collaboration-limits.ts",
   "/app/shared/collaboration-pipe",
   "/app/shared/fontCdnDiagnostics.ts",
+  "/app/shared/glyphCache.ts",
   "/app/shared/media.ts",
   "/app/shared/office-session",
   "/app/shared/safeHref.ts",

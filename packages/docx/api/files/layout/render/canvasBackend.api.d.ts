@@ -1,7 +1,7 @@
 // @betteroffice/docx declaration layout/render/canvasBackend.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
 import type { DisplayList, DisplayPage, DisplayPrimitive, GlyphRunPrimitive } from './displayList';
-import type { GlyphCache } from './glyphCache';
+import type { GlyphCache } from '../../../../../shared/glyphCache';
 /**
  * Resolves an image relationship id to a drawable source. Media decode stays
  * in the host (browser decoders, object URLs, ImageBitmap caches) — the

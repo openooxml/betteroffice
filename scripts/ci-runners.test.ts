@@ -29,6 +29,7 @@ const VARIABLES: Record<string, Record<string, string>> = {
   'BO_CI_RUNNER=ubuntu-latest': { BO_CI_RUNNER: 'ubuntu-latest' },
   'BO_CI_RUNNER=kyora-8x8': { BO_CI_RUNNER: 'kyora-8x8' },
   'BO_CI_ROUTER_RUNNER=ubuntu-latest': { BO_CI_ROUTER_RUNNER: 'ubuntu-latest' },
+  'BO_CI_ROUTER_RUNNER=kyora-4x8': { BO_CI_ROUTER_RUNNER: 'kyora-4x8' },
   'BO_CI_SPILL=off': { BO_CI_SPILL: 'off' },
 };
 
@@ -196,7 +197,7 @@ const everyGroup = Object.fromEntries(routers.flatMap((router) => groupsOf(route
 const runSteps = (job: any): string[] => (job.steps ?? []).map((step: any) => String(step.run ?? '')).filter(Boolean);
 
 describe('CI runner routing', () => {
-  test('CI and End-to-end default to their kyora classes except for the timings upload', () => {
+  test('CI and End-to-end use their expected default runners', () => {
     expect(Object.fromEntries(kyoraJobs.map(({ name, runners }) => [name, runners['push to main'].unset]))).toEqual({
       'ci.yml packages': ['kyora-4x8'],
       'ci.yml package-tests': ['kyora-8x8'],
@@ -211,7 +212,7 @@ describe('CI runner routing', () => {
       'ci.yml native': ['kyora-8x16'],
       'ci.yml audit': ['kyora-4x8'],
       'ci.yml native-hooks': ['kyora-8x16'],
-      'ci.yml route': ['kyora-4x8'],
+      'ci.yml route': [LABEL],
       'e2e.yml route': ['kyora-4x8'],
       'e2e.yml corpus': ['kyora-8x8'],
       'e2e.yml browser-build': ['kyora-8x8'],
@@ -279,14 +280,15 @@ describe('CI runner routing', () => {
     }
   });
 
-  test('each router runs for fork pull requests and defaults to kyora-4x8 with router and global overrides', () => {
+  test('each router uses its workflow default and honors runner overrides on fork pull requests', () => {
     expect(routers.map(({ name }) => name).sort()).toEqual(['ci.yml route', 'e2e.yml route']);
     for (const router of routers) {
-      const { name, job } = router;
+      const { name, file, job } = router;
       expect(job.if, name).toBeUndefined();
       for (const event of Object.keys(EVENTS)) {
-        expect(router.runners[event].unset, name).toEqual(['kyora-4x8']);
+        expect(router.runners[event].unset, name).toEqual([file === 'ci.yml' ? LABEL : 'kyora-4x8']);
         expect(router.runners[event]['BO_CI_ROUTER_RUNNER=ubuntu-latest'], name).toEqual([LABEL]);
+        expect(router.runners[event]['BO_CI_ROUTER_RUNNER=kyora-4x8'], name).toEqual(['kyora-4x8']);
         const overrides = { BO_CI_RUNNER: 'kyora-8x8', BO_CI_ROUTER_RUNNER: LABEL };
         expect(router.runsOn(EVENTS[event], overrides), name).toEqual(['kyora-8x8']);
       }
@@ -323,9 +325,10 @@ describe('CI runner routing', () => {
     }
   });
 
-  test('every route consumer falls back when router outputs are missing or empty', () => {
+  test('jobs that wait for the router use their fallback runners when outputs are missing or empty', () => {
     const consumers = jobs.filter(({ job }) => [job.needs].flat().includes('route'));
     expect(consumers.map(({ name }) => name).sort()).toEqual([
+      'ci.yml audit', 'ci.yml native-build', 'ci.yml native-hooks', 'ci.yml native-parity',
       'ci.yml native-viewer', 'ci.yml package-tests', 'ci.yml packages', 'ci.yml python',
       'ci.yml rust', 'ci.yml rust-features',
       'e2e.yml browser', 'e2e.yml browser-build', 'e2e.yml corpus',
@@ -486,8 +489,13 @@ describe('CI runner routing', () => {
       ...setup,
       'Clippy optional features',
       'Test optional features',
+      'Read the locked wasm-bindgen version',
+      'taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12',
+      'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
+      'Test JavaScript-free WebAssembly',
+      'Check DOCX PDF text with PDFium',
     ]);
-    for (const step of features.steps.slice(-2)) {
+    for (const step of features.steps.slice(-7)) {
       expect(step.if, step.name).toBe("steps.ws.outputs.present == 'true'");
     }
   });
@@ -505,10 +513,12 @@ describe('CI runner routing', () => {
     expect(build['timeout-minutes']).toBe(60);
     expect(packages['timeout-minutes']).toBe(60);
     expect(parity['timeout-minutes']).toBe(45);
-    expect(build.needs).toBeUndefined();
-    expect(parity.needs).toBeUndefined();
+    expect(build.needs).toBe('route');
+    expect(parity.needs).toBe('route');
     expect(packages.needs).toEqual(['native-build', 'native-parity']);
-    for (const job of [build, packages, parity]) expect(job.if, job.name).toBeUndefined();
+    expect(build.if).toBe('${{ !cancelled() }}');
+    expect(parity.if).toBe('${{ !cancelled() }}');
+    expect(packages.if).toBe("${{ !cancelled() && needs.native-build.result == 'success' && needs.native-parity.result == 'success' }}");
     expect(gate.name).toBe('Native gate');
     expect(gate['timeout-minutes']).toBe(5);
     expect(gate.needs).toEqual(['native-build', 'native-packages', 'native-parity']);

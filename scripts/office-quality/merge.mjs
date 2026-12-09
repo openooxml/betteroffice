@@ -330,6 +330,10 @@ export async function mergeFromPaths({
   if (requireCoverage) assertCoverage(rows);
   const section = renderSection(report, { privateCorpus: privateRun, ...run });
   const aggregate = { ...aggregateReport(report), run_kind: report.run_kind };
+  if (privateRun && run?.runUrl && run.runAttempt) {
+    aggregate.run_url = run.runUrl;
+    aggregate.run_attempt = run.runAttempt;
+  }
   const failures = { schema_version: 1, commit: report.commit, clusters: failureClusters(report) };
   await emptyOutput(output);
   await mkdir(dirname(output), { recursive: true });

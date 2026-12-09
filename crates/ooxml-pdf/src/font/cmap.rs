@@ -1,0 +1,160 @@
+use std::collections::BTreeMap;
+
+use pdf_writer::{
+    Name, Str,
+    types::{SystemInfo, UnicodeCmap},
+};
+
+use crate::{GlyphRun, PdfError};
+
+use super::cff::Cff;
+
+/// Assigns the source text to the first widest glyph in each cluster (adapted from openooxml/betteroffice#2523)
+fn cluster_text(run: &GlyphRun) -> Result<Vec<&str>, PdfError> {
+    let invalid = || PdfError::InvalidDocument("invalid glyph run cluster range".into());
+    let mut texts = Vec::with_capacity(run.glyphs.len());
+    for cluster in &run.clusters {
+        let text = run
+            .text
+            .get(cluster.text.start as usize..cluster.text.end as usize)
+            .ok_or_else(invalid)?;
+        let start = cluster.glyphs.start as usize;
+        if start != texts.len() {
+            return Err(invalid());
+        }
+        let glyphs = run
+            .glyphs
+            .get(start..cluster.glyphs.end as usize)
+            .ok_or_else(invalid)?;
+        let Some(first) = glyphs.first() else {
+            continue;
+        };
+        let mut widest = (0, first.advance);
+        for (index, glyph) in glyphs.iter().enumerate().skip(1) {
+            if glyph.advance > widest.1 {
+                widest = (index, glyph.advance);
+            }
+        }
+        texts.resize(texts.len() + glyphs.len(), "\u{200b}");
+        texts[start + widest.0] = if text.is_empty() && glyphs[widest.0].id == 0 {
+            "\u{fffd}"
+        } else {
+            text
+        };
+    }
+    if texts.len() != run.glyphs.len() {
+        return Err(invalid());
+    }
+    Ok(texts)
+}
+
+/// Per-font glyph use and character codes, allocated in drawing order.
+pub(super) struct Cids {
+    glyphs: BTreeMap<u16, BTreeMap<String, u16>>,
+    glyph_count: u16,
+    next_alias: u32,
+}
+
+impl Cids {
+    pub(super) fn new(glyph_count: u16) -> Self {
+        Self {
+            glyphs: BTreeMap::new(),
+            glyph_count,
+            next_alias: u32::from(glyph_count),
+        }
+    }
+
+    /// Assigns CFF CIDs or allocates TrueType codes per glyph and source text.
+    /// Adapted from openooxml/betteroffice#2523.
+    pub(super) fn use_run(
+        &mut self,
+        run: &GlyphRun,
+        cff: Option<&Cff<'_>>,
+    ) -> Result<Vec<u16>, PdfError> {
+        let texts = cluster_text(run)?;
+        if run.glyphs.iter().any(|glyph| glyph.id >= self.glyph_count) {
+            return Err(PdfError::InvalidDocument("glyph ID is out of range".into()));
+        }
+        let mut allocated: BTreeMap<u16, BTreeMap<&str, u16>> = BTreeMap::new();
+        let mut next = self.next_alias;
+        let mut cids = Vec::with_capacity(texts.len());
+        for (glyph, text) in run.glyphs.iter().zip(texts) {
+            let existing = self.glyphs.get(&glyph.id);
+            if let Some(cid) = existing.and_then(|mappings| mappings.get(text)) {
+                cids.push(*cid);
+                continue;
+            }
+            let new = allocated.entry(glyph.id).or_default();
+            if let Some(cid) = new.get(text) {
+                cids.push(*cid);
+                continue;
+            }
+            let cid = if let Some(cff) = cff {
+                let cid = cff.cid(glyph.id);
+                if existing.is_some() || !new.is_empty() {
+                    cids.push(cid);
+                    continue;
+                }
+                cid
+            } else if existing.is_none() && new.is_empty() {
+                glyph.id
+            } else {
+                let cid = u16::try_from(next).map_err(|_| {
+                    PdfError::InvalidDocument("font has too many PDF character codes".into())
+                })?;
+                next += 1;
+                cid
+            };
+            new.insert(text, cid);
+            cids.push(cid);
+        }
+        for (gid, mappings) in allocated {
+            self.glyphs.entry(gid).or_default().extend(
+                mappings
+                    .into_iter()
+                    .map(|(text, cid)| (text.to_owned(), cid)),
+            );
+        }
+        self.next_alias = next;
+        Ok(cids)
+    }
+
+    pub(super) fn maps_to(&self, gid: u16, cid: u16, text: &str) -> bool {
+        self.glyphs.get(&gid).and_then(|texts| texts.get(text)) == Some(&cid)
+    }
+
+    /// Lists the glyphs required by the font program.
+    pub(super) fn gids(&self) -> impl Iterator<Item = u16> + '_ {
+        self.glyphs.keys().copied()
+    }
+
+    /// Lists each PDF code with its glyph ID and source text.
+    pub(super) fn mappings(&self) -> BTreeMap<u16, (u16, &str)> {
+        self.glyphs
+            .iter()
+            .flat_map(|(&gid, entries)| {
+                entries
+                    .iter()
+                    .map(move |(text, &cid)| (cid, (gid, text.as_str())))
+            })
+            .collect()
+    }
+}
+
+/// Builds the UTF-16BE extraction CMap (adapted from openooxml/betteroffice#2523)
+pub(super) fn to_unicode(mappings: &BTreeMap<u16, (u16, &str)>) -> Vec<u8> {
+    let mut cmap = UnicodeCmap::<u16>::new(
+        Name(b"BOToUnicode"),
+        SystemInfo {
+            registry: Str(b"Adobe"),
+            ordering: Str(b"UCS"),
+            supplement: 0,
+        },
+    );
+    for (&cid, &(_, text)) in mappings {
+        if !text.is_empty() {
+            cmap.pair_with_multiple(cid, text.chars());
+        }
+    }
+    cmap.finish().into_vec()
+}

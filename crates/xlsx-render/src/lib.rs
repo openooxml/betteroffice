@@ -5,9 +5,14 @@ pub mod chart;
 pub mod display_list;
 mod fmath;
 pub mod geometry;
+mod header_footer_layout;
 pub mod hit;
 pub mod number_format;
+mod paginate;
 mod picture;
+mod print_header_footer;
+mod print_layout;
+mod print_page;
 pub mod region;
 mod table_style;
 pub mod text_runs;
@@ -45,8 +50,21 @@ pub use display_list::{
     PathStroke, Rect, TextRun, TextRunBaseline, TextValign, TextWrap, border_dash, scaled,
 };
 pub use geometry::{GridGeometry, PrintMetrics, autofit_relevant};
+pub use header_footer_layout::{
+    FieldContext, HeaderFooterAnchor, HeaderFooterFrame, HeaderFooterFrames, HeaderFooterLine,
+    HeaderFooterMargins, HeaderFooterRaw, HeaderFooterRun, HeaderFooterSet, RunText, Underline,
+    header_footer_for_page, parse_header_footer_runs, place_header_footer, resolve_fields,
+    section_lines,
+};
 pub use hit::chart_at_point;
 pub use number_format::{NumberFormatLayout, paint_number_format};
+pub use paginate::{
+    Margins, PageOrder, PaginateError, PaperSize, PrintLayoutInput, PrintPage, PrintScaling,
+    paginate, paper_size_for_code, parse_paper_dimension,
+};
+pub use print_header_footer::{PrintPageHeaderFooter, render_print_header_footer};
+pub use print_layout::{select_print_worksheet, with_print_layout_input, worksheet_print_ranges};
+pub use print_page::{PrintPageBands, compose_print_page, paper_size_pixels, track_sizes_pt};
 pub use region::{viewport_for_range, viewport_for_used_range, viewport_for_used_range_within};
 pub use text_runs::{TextPiece, has_right_to_left, run_pieces, wrap_run_lines};
 
@@ -975,13 +993,9 @@ where
     .into();
     let pane_divider_color: Arc<str> = PANE_DIVIDER_COLOR.into();
     let print_font_family: Option<Arc<str>> = print.map(|(m, _)| m.font_family.as_str().into());
-    let fallback_font_family: Arc<str> = print_font_family.clone().unwrap_or_else(|| {
-        geometry::normal_font(styles)
-            .and_then(|font| font.name.as_deref())
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or("Calibri")
-            .into()
-    });
+    let fallback_font_family: Arc<str> = print_font_family
+        .clone()
+        .unwrap_or_else(|| geometry::normal_font_family(styles).into());
     let indent_step = geometry::indent_step_px(styles, print.map(|(m, _)| m));
     let mut fx = FrameStyles::new(styles, sheet_ref, &wb.tables, sheet);
     let geom = geometry.expect("sheet geometry initialized");
@@ -1229,7 +1243,9 @@ where
         }) else {
             continue;
         };
-        let color = if hyperlink.is_some() {
+        let use_link_style =
+            hyperlink.is_some() && styles.font_for(cell.style.unwrap_or(0)).is_none();
+        let color = if use_link_style {
             hyperlink_color.clone()
         } else {
             color
@@ -1277,7 +1293,7 @@ where
                             && !has_right_to_left(&text)
                             && resolve_text_rotation(xf.text_rotation) == (None, false) =>
                     {
-                        text_runs::cell_runs(&text, runs, styles, hyperlink.is_some())
+                        text_runs::cell_runs(&text, runs, styles, use_link_style)
                     }
                     _ => Vec::new(),
                 }
@@ -1449,7 +1465,7 @@ where
             align,
             bold,
             italic,
-            underline: hyperlink.is_some() || underline,
+            underline: hyperlink_only || use_link_style || underline,
             underline_style,
             strike,
             highlight: None,
@@ -3720,6 +3736,41 @@ mod tests {
             DrawCmd::Line { y1, y2, width, color, .. }
                 if *y1 == dr && *y2 == dr && *width == PANE_DIVIDER_WIDTH
                     && &**color == PANE_DIVIDER_COLOR
+        )));
+    }
+
+    #[test]
+    fn frozen_rows_keep_stored_heights_under_a_declared_default() {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.format.default_row_height_pt = Some(15.0);
+        sheet.row_heights = [(0, 15.0), (1, 24.0)].into();
+        sheet.freeze_pane = Some(FreezePane::new(2, 0, CellRef::new(2, 0)));
+        sheet.set_cell(CellRef::new(2, 0), text_cell("body"));
+        let mut wb = Workbook::default();
+        wb.sheets.push(sheet);
+
+        let dl = build_display_list(
+            &wb,
+            SheetId(0),
+            &Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 100.0,
+            },
+        )
+        .unwrap();
+
+        let band_height = 20.0 + 32.0;
+        assert_eq!(dl.grid.frozen_rows, Some(2));
+        assert_eq!(
+            &dl.grid.row_offsets[..4],
+            &[0.0, 20.0, band_height, band_height + 20.0]
+        );
+        assert_eq!(dl.grid.divider_y, Some(band_height));
+        assert!(dl.commands.iter().any(|command| matches!(
+            command,
+            DrawCmd::Text { text, clip, .. } if &**text == "body" && clip.y == band_height
         )));
     }
 

@@ -12,6 +12,7 @@ import type { DocxReviewSnapshot, DocxReviewTarget, DocxReviewTargetRanges } fro
 import type { ResidentCommentInsertionRange } from './residentCommentProjection';
 import type { DocxToolbarMetadata } from './residentToolbarMetadata';
 import type { LayoutMetaV1 } from './layoutMeta';
+import type { DocxSavedDocument } from './saveYrsDocx';
 import type { Checkpoint } from '../../../../shared/office-session/commands/types';
 import type { ReplyError } from '../../../../shared/office-session/protocol';
 import type { SessionFailureCode } from '../../../../shared/office-session/types';
@@ -158,6 +159,11 @@ export type DocxDocumentRead = {
 } | {
     kind: 'readRevisions';
 } | {
+    kind: 'readReview';
+} | {
+    kind: 'commentLiveness';
+    includeComments?: boolean;
+} | {
     kind: 'rawSelectionInfo';
     selection: DocxCommandSelection;
 } | {
@@ -300,6 +306,22 @@ export interface DocxDocumentReadValues {
     };
     readParagraphs: DocxReadParagraphsResult;
     readRevisions: YrsRevisionInfo[];
+    readReview: {
+        revisions: YrsRevisionInfo[];
+        comments: {
+            id: number;
+            parentId: number | null;
+            author: string;
+            date: string | null;
+            text: string;
+            done: boolean;
+            anchors: YrsStoryRange[];
+        }[];
+    };
+    commentLiveness: {
+        live: number[];
+        comments?: Comment[];
+    };
     rawSelectionInfo: YrsSelectionText;
     clipboardSlice: DocxClipboardSlice;
     listStories: DocxListStoriesResult;
@@ -670,6 +692,7 @@ export type DocxEngineWorkerResponse = ({
     peerMetadataReason?: string;
     /** @internal */
     saved?: ArrayBuffer;
+    saveReport?: Pick<DocxSavedDocument, 'keptUnchanged' | 'structureDropped'>;
     revisionCount?: number;
     /** @internal */
     proposals?: DocxProposalRegistryState;

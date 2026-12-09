@@ -123,6 +123,7 @@ export interface DocxCommandInputs {
 const IMMEDIATE_COMMANDS: ReadonlySet<DocxCommandId> = new Set<DocxCommandId>([
   'editingMode',
   'commentsSidebar',
+  'tableGridlines',
   'open',
   'save',
   'print',
@@ -423,8 +424,13 @@ interface DocxCommandBindingHandle extends DocxCommandsHandle {
 }
 
 /** Creates the editor's command store and binds it to live editor state. */
-export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandBindingHandle {
+export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridlines?: boolean): DocxCommandBindingHandle {
   const [controller] = useState(createDocxCommandController);
+  const tableGridlines = useRef(showTableGridlines === true);
+  useEffect(() => {
+    tableGridlines.current = showTableGridlines === true;
+    controller.refresh();
+  }, [controller, showTableGridlines]);
   const latest = useRef(inputs);
   latest.current = inputs;
   const documentVersion = useRef(0);
@@ -501,6 +507,7 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandBin
         modeControl: control(current.modeControlled, current.onModeChange !== undefined),
         sidebarOpen: current.sidebarOpen,
         sidebarControl: control(current.sidebarControlled, current.sidebarHasSetter),
+        tableGridlines: tableGridlines.current,
         zoom: current.zoom,
         canOpen: current.showFileOpen,
         canReportIssue: current.showHelpMenu,
@@ -790,6 +797,9 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs): DocxCommandBin
           current.setShowCommentsSidebar((open) => !open);
           current.setExpandedSidebarItem(null);
           return { ok: true, status: current.sidebarControlled ? 'requested' : 'executed' };
+        case 'tableGridlines':
+          tableGridlines.current = !tableGridlines.current;
+          return executed(true);
         case 'open':
           current.openDocument();
           return OPENED;

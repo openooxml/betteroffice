@@ -43,6 +43,7 @@ import * as clipboardHtml from '../internals/clipboardHtml';
 import * as pasteText from '../pasteOptions/pasteText';
 import * as reviewLayer from '../../sidebar/TrackedChangesReview';
 import * as sidebarView from '../../UnifiedSidebar';
+import * as workerCommentsHook from './useWorkerComments';
 import type { ReactSidebarItem } from '../../../plugin-api/types';
 import { toast } from 'sonner';
 import { buildReportIssueUrl } from '../../reportIssue';
@@ -113,6 +114,7 @@ class FakeWorker {
   refused = new Set<number>();
   fontRevision = 0;
   pendingReplies: DocxEngineWorkerResponse[] = [];
+  nextSaveReport?: Extract<DocxEngineWorkerResponse, { ok: true }>['saveReport'];
   outOfMemory = false;
   checkpoints: { state: Uint8Array; epoch: number; version: number; throughSeq: number }[] = [];
   lastPaste: { version: number; length: number } | null = null;
@@ -174,7 +176,13 @@ class FakeWorker {
     } else if (message.type === 'fontRequirements') {
       response = { id: message.id, ok: true, requirementsJson: JSON.stringify(fontRequirements) };
     } else if (message.type === 'save') {
-      response = { id: message.id, ok: true, saved: realSurface ? new TextEncoder().encode(this.text).buffer : Uint8Array.of(4, 5).buffer, updates: [], version: 'saved' };
+      response = {
+        id: message.id, ok: true,
+        saved: realSurface ? new TextEncoder().encode(this.text).buffer : Uint8Array.of(4, 5).buffer,
+        updates: [], version: 'saved',
+        ...(this.nextSaveReport ? { saveReport: this.nextSaveReport } : {}),
+      };
+      this.nextSaveReport = undefined;
     } else if (message.type === 'documentRead') {
       response = { id: message.id, ok: true, read: { version: 'worker-version', value: message.read.kind === 'clipboardSlice' ? { text: 'Selected text', fragment: null }
         : message.read.kind === 'headings'
@@ -184,6 +192,7 @@ class FakeWorker {
         : message.read.kind === 'searchText' ? { matches: [], carried: -1 }
         : message.read.kind === 'rangeHighlights' || message.read.kind === 'reviewSnapshot' || message.read.kind === 'sidebar' ? null
         : message.read.kind === 'toolbarMetadata' ? { styles: [], fontFamilies: [] }
+        : message.read.kind === 'commentLiveness' ? { live: [] }
         : message.read.kind === 'navigationTarget' ? { loc: { story: 'body', paraId: 'heading', offset: 0 }, position: 1 }
         : message.read.kind === 'listStories' ? { ok: true, version: 'worker-version', stories: [{ story: 'hf:rId3', kind: 'header', root: 'hf:rId3' }] }
         : message.read.kind === 'readStories' ? { ok: true, version: 'worker-version', view: 'accepted', stories: [{ story: 'hf:rId3', ok: true, paragraphs: [] }], truncated: false }
@@ -914,6 +923,48 @@ test('unmanaged plugin sidebar items are placed from worker geometry without plu
 
 const noteComment = (id: number, text: string, extra: object = {}) => ({ id, author: 'Host', date: '2026-02-01T00:00:00Z',
   content: [{ type: 'paragraph' as const, formatting: {}, content: [{ type: 'run' as const, formatting: {}, content: [{ type: 'text' as const, text }] }] }], ...extra });
+
+for (const hide of [{ commentsSidebarOpen: false }, { readOnly: true }]) {
+  test(`orphan cleanup resumes with a drafted comment after ${'readOnly' in hide ? 'switching to read-only' : 'closing the sidebar'}`, async () => {
+    const h = proposalHost();
+    const comments = [noteComment(3, 'Anchored note')];
+    const metadata = hostMetadata();
+    Object.assign(metadata.envelope.document.package.document, { comments });
+    hostJson = JSON.stringify(metadata);
+    let live = [3];
+    const read = yrs.ResidentEngineWorkerClient.prototype.documentRead;
+    const reads = spyOn(yrs.ResidentEngineWorkerClient.prototype, 'documentRead').mockImplementation(function (this: yrs.ResidentEngineWorkerClient, request) {
+      if (request.kind === 'commentLiveness') return Promise.resolve({ version: h.snapshot().version, value: { live, comments } }) as never;
+      return read.call(this, request) as never;
+    });
+    const selection = { anchor: { story: 'body', paraId: 'p', offset: 1 }, focus: { story: 'body', paraId: 'p', offset: 2 } };
+    const useComments = workerCommentsHook.useWorkerComments;
+    let composer!: ReturnType<typeof useComments>;
+    const hook = spyOn(workerCommentsHook, 'useWorkerComments').mockImplementation(options => {
+      composer = useComments({ ...options, selectionAnchor: () => ({ y: 48, right: 0 }),
+        controller: { ...options.controller, beginComment: async () => ({ binding: h.binding, selection }) } });
+      return composer;
+    });
+    restorers.push(() => reads.mockRestore(), () => hook.mockRestore(), () => h.controller.dispose());
+    const deleted = mock(() => {});
+    const changed = mock(() => {});
+    const props = { ...peerlessProps, showToolbar: false, commentsSidebarOpen: true, onCommentDelete: deleted, onCommentsChange: changed };
+    const view = render(<DocxEditor {...props} />);
+    await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+    await act(async () => { surface.mock.calls[0]![0].onReady!(h.binding); });
+    await act(async () => { await composer.beginAddComment(); });
+    expect(composer.adding).toBe(true);
+    live = [];
+    await act(async () => { await h.submit('insertText', { text: 'x' }, {}).ack; });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 500)); });
+    expect(deleted).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+    view.rerender(<DocxEditor {...props} {...hide} />);
+    expect(composer.adding).toBe(true);
+    await waitFor(() => expect(deleted).toHaveBeenCalledTimes(1));
+    expect(changed).toHaveBeenCalledWith([]);
+  });
+}
 
 test('comment cards retain fixed positions through an edit until current review geometry arrives', async () => {
   const h = proposalHost({ automatic: false });
@@ -2008,6 +2059,31 @@ test('worker shell save flushes pending edits and calls host callbacks without a
   expect(onSave).toHaveBeenCalledTimes(2);
   expect(requests.filter(({ type }) => type === 'save')).toHaveLength(2);
   expect(coreSession).not.toHaveBeenCalled();
+});
+
+test('worker onSave receives an info object with each save', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const onSave = mock<NonNullable<DocxEditorProps['onSave']>>(() => {});
+  const view = render(<DocxEditor {...peerlessProps} ref={ref} onSave={onSave} downloadOnSave={false} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const report: NonNullable<FakeWorker['nextSaveReport']> = {
+    keptUnchanged: { structure: 1, paragraphs: [{
+      part: 'word/document.xml', ordinal: 1, text: 'TargetPlace', scope: 'paragraph', dropped: ['w:smartTag'],
+    }] },
+    structureDropped: [{ part: 'word/header1.xml', dropped: ['w:smartTag'], paragraphs: [] }],
+  };
+  workers.at(-1)!.nextSaveReport = report;
+
+  const saved = await ref.current!.save();
+  expect(saved).toBeInstanceOf(ArrayBuffer);
+  expect(onSave.mock.calls[0] as unknown[]).toEqual([saved, report]);
+
+  await act(async () => { expect(await ref.current!.commands.execute('save', null)).toMatchObject({ ok: true }); });
+  expect(onSave).toHaveBeenCalledTimes(2);
+  expect(onSave.mock.calls[1]).toStrictEqual([expect.any(ArrayBuffer), {
+    keptUnchanged: undefined,
+    structureDropped: undefined,
+  }]);
 });
 
 test.each(['hover', 'focus', 'control', 'meta'])('save intent from %s is sent once per worker session', async (intent) => {

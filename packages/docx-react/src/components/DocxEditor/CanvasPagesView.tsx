@@ -18,15 +18,14 @@ import {
   displayPageRevision,
   presentDisplayPageBackBuffer,
   rasterizeDisplayPageToBackBuffer,
-  GlyphCache,
   loadGlyphOutlineProvider,
   displayPageNoteAnchorRevision,
   type DisplayList,
   type DisplayPage,
-  type GlyphOutlineProvider,
   type ImageResolver,
   type RetainedFrame,
 } from '@betteroffice/docx/layout/render';
+import { GlyphCache, type GlyphOutlineProvider } from '../../../../../shared/glyphCache';
 import type { UseCanvasRendererResult } from './hooks/useDisplayList';
 import { CanvasPageMirror } from './CanvasPageMirror';
 import { CanvasInteractiveOverlay } from './CanvasInteractiveOverlay';

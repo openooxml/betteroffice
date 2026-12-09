@@ -1,0 +1,408 @@
+{
+  "note": "The run was still in progress when recorded. Its status and conclusion are set to completed and failure for this fixture. Jobs still in progress are marked completed and successful. Step states are as recorded.",
+  "run": {
+    "id": 48140685811,
+    "path": ".github/workflows/ci.yml",
+    "event": "push",
+    "head_branch": "main",
+    "head_sha": "08ef4266e479a86c7ffe881ef4f449d6933af49a",
+    "repository": { "full_name": "openooxml/betteroffice" },
+    "head_repository": { "full_name": "openooxml/betteroffice" },
+    "run_number": 11759,
+    "created_at": "2026-12-08T19:19:26Z",
+    "run_attempt": 1,
+    "status": "completed",
+    "conclusion": "failure"
+  },
+  "jobs": [
+    {
+      "completed_at": "2026-12-08T19:29:56Z",
+      "conclusion": "cancelled",
+      "id": 147741155348,
+      "labels": [
+        "kyora-4x8"
+      ],
+      "name": "Route runners",
+      "runner_name": "kyora-cr_OTHGv8SnWaIbZFzX",
+      "started_at": "2026-12-08T19:19:56Z",
+      "status": "completed",
+      "steps": [
+        { "completed_at": "2026-12-08T19:19:59Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:19:57Z", "status": "completed" },
+        { "completed_at": null, "conclusion": null, "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:19:59Z", "status": "in_progress" },
+        { "completed_at": null, "conclusion": null, "name": "Run actions/setup-node@v7.1.0", "number": 3, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Route the jobs", "number": 4, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/checkout@v7.0.1", "number": 8, "started_at": null, "status": "pending" }
+      ]
+    },
+    {
+      "completed_at": "2026-12-08T19:30:43Z",
+      "conclusion": "failure",
+      "id": 147741155607,
+      "labels": [
+        "kyora-8x16"
+      ],
+      "name": "Native panic hooks",
+      "runner_name": "kyora-cr_9hP1jFBgprF5sK9U",
+      "started_at": "2026-12-08T19:20:43Z",
+      "status": "completed",
+      "steps": [
+        { "completed_at": "2026-12-08T19:20:47Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:20:44Z", "status": "completed" },
+        { "completed_at": null, "conclusion": null, "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:20:47Z", "status": "in_progress" },
+        { "completed_at": null, "conclusion": null, "name": "Run oven-sh/setup-bun@v2", "number": 3, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Run ./.github/actions/rust-toolchain", "number": 4, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 5, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Route Cargo through mbx", "number": 6, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Run actions/setup-node@v7.1.0", "number": 7, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Install dependencies", "number": 8, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Test panics through the test hooks", "number": 9, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/checkout@v7.0.1", "number": 18, "started_at": null, "status": "pending" }
+      ]
+    },
+    {
+      "completed_at": "2026-12-08T19:35:10Z",
+      "conclusion": "cancelled",
+      "id": 147741155872,
+      "labels": [
+        "kyora-4x8"
+      ],
+      "name": "Security audit",
+      "runner_name": "kyora-cr_V7VPk2noAob2TmMu",
+      "started_at": "2026-12-08T19:20:10Z",
+      "status": "completed",
+      "steps": [
+        { "completed_at": "2026-12-08T19:20:13Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:20:11Z", "status": "completed" },
+        { "completed_at": null, "conclusion": null, "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:20:13Z", "status": "in_progress" },
+        { "completed_at": null, "conclusion": null, "name": "Run oven-sh/setup-bun@v2", "number": 3, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Install dependencies", "number": 4, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Report all advisories", "number": 5, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Fail on high or critical advisories", "number": 6, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/checkout@v7.0.1", "number": 12, "started_at": null, "status": "pending" }
+      ]
+    },
+    {
+      "completed_at": "2026-12-08T19:30:57Z",
+      "conclusion": "failure",
+      "id": 147741156257,
+      "labels": [
+        "kyora-8x16"
+      ],
+      "name": "Native crate and WASM parity",
+      "runner_name": "kyora-cr_yAjSpMC5qM2IIqWq",
+      "started_at": "2026-12-08T19:20:56Z",
+      "status": "completed",
+      "steps": [
+        { "completed_at": null, "conclusion": null, "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:20:58Z", "status": "in_progress" }
+      ]
+    },
+    {
+      "completed_at": "2026-12-08T19:31:10Z",
+      "conclusion": "failure",
+      "id": 147741156546,
+      "labels": [
+        "kyora-8x16"
+      ],
+      "name": "Native bindings build",
+      "runner_name": "kyora-cr_8JWn121Q5cufT9BC",
+      "started_at": "2026-12-08T19:21:09Z",
+      "status": "completed",
+      "steps": [
+        { "completed_at": "2026-12-08T19:21:13Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:21:11Z", "status": "completed" },
+        { "completed_at": null, "conclusion": null, "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:21:13Z", "status": "in_progress" },
+        { "completed_at": null, "conclusion": null, "name": "Run oven-sh/setup-bun@v2", "number": 3, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Run ./.github/actions/rust-toolchain", "number": 4, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 5, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Route Cargo through mbx", "number": 6, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Run actions/setup-node@v7.1.0", "number": 7, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Install dependencies", "number": 8, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Check the bundled Latin faces stay out of the native bindings", "number": 9, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Build and test", "number": 10, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Test default and depth-128 DOCX native addons", "number": 11, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Check generated declarations", "number": 12, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Record the native artifact commit", "number": 13, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Upload the native bindings", "number": 14, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/checkout@v7.0.1", "number": 28, "started_at": null, "status": "pending" }
+      ]
+    },
+    {
+      "completed_at": null,
+      "conclusion": "success",
+      "id": 147748489905,
+      "labels": [
+        "kyora-4x8"
+      ],
+      "name": "Python gate",
+      "runner_name": "kyora-cr_U_UY6opwnb5nRvMQ",
+      "started_at": "2026-12-08T19:30:11Z",
+      "status": "completed",
+      "steps": [
+        { "completed_at": "2026-12-08T19:30:16Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:30:13Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:33Z", "conclusion": "success", "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:30:16Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:31:00Z", "conclusion": "success", "name": "Run actions/setup-python@v7.1.0", "number": 3, "started_at": "2026-12-08T19:30:33Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:31:28Z", "conclusion": "success", "name": "Run ./.github/actions/rust-toolchain", "number": 4, "started_at": "2026-12-08T19:31:00Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:34:08Z", "conclusion": "success", "name": "Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 5, "started_at": "2026-12-08T19:31:28Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:34:08Z", "conclusion": "success", "name": "Route Cargo through mbx", "number": 6, "started_at": "2026-12-08T19:34:08Z", "status": "completed" },
+        { "completed_at": null, "conclusion": null, "name": "Build and install the extensions", "number": 7, "started_at": "2026-12-08T19:34:08Z", "status": "in_progress" },
+        { "completed_at": null, "conclusion": null, "name": "Test", "number": 8, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Test DOCX at depth 128 in Python", "number": 9, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 16, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/setup-python@v7.1.0", "number": 17, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/checkout@v7.0.1", "number": 18, "started_at": null, "status": "pending" }
+      ]
+    },
+    {
+      "completed_at": "2026-12-08T19:37:19Z",
+      "conclusion": "success",
+      "id": 147748489974,
+      "labels": [
+        "kyora-8x16"
+      ],
+      "name": "Native viewer lint",
+      "runner_name": "kyora-cr_WzfhjP2854a-9Oka",
+      "started_at": "2026-12-08T19:30:08Z",
+      "status": "completed",
+      "steps": [
+        { "completed_at": "2026-12-08T19:30:11Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:30:09Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:20Z", "conclusion": "success", "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:30:11Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:23Z", "conclusion": "success", "name": "Detect native viewer changes", "number": 3, "started_at": "2026-12-08T19:30:20Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:23Z", "conclusion": "skipped", "name": "Free disk space", "number": 4, "started_at": "2026-12-08T19:30:23Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:34Z", "conclusion": "success", "name": "Run ./.github/actions/rust-toolchain", "number": 5, "started_at": "2026-12-08T19:30:23Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:32:32Z", "conclusion": "success", "name": "Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 6, "started_at": "2026-12-08T19:30:34Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:32:32Z", "conclusion": "success", "name": "Route Cargo through mbx", "number": 7, "started_at": "2026-12-08T19:32:32Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:32:32Z", "conclusion": "success", "name": "Format check", "number": 8, "started_at": "2026-12-08T19:32:32Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:32:44Z", "conclusion": "success", "name": "Clippy", "number": 9, "started_at": "2026-12-08T19:32:32Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:32:49Z", "conclusion": "success", "name": "Run oven-sh/setup-bun@v2", "number": 10, "started_at": "2026-12-08T19:32:44Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:34:23Z", "conclusion": "success", "name": "Tests", "number": 11, "started_at": "2026-12-08T19:32:49Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:34:23Z", "conclusion": "success", "name": "Post Run oven-sh/setup-bun@v2", "number": 20, "started_at": "2026-12-08T19:34:23Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:37:15Z", "conclusion": "success", "name": "Post Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 21, "started_at": "2026-12-08T19:34:23Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:37:15Z", "conclusion": "success", "name": "Post Run actions/checkout@v7.0.1", "number": 22, "started_at": "2026-12-08T19:37:15Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:37:15Z", "conclusion": "success", "name": "Complete job", "number": 23, "started_at": "2026-12-08T19:37:15Z", "status": "completed" }
+      ]
+    },
+    {
+      "completed_at": null,
+      "conclusion": "success",
+      "id": 147748490015,
+      "labels": [
+        "kyora-8x16"
+      ],
+      "name": "Rust tests",
+      "runner_name": "kyora-cr_QkegF7721oGQbSSm",
+      "started_at": "2026-12-08T19:30:10Z",
+      "status": "completed",
+      "steps": [
+        { "completed_at": "2026-12-08T19:30:14Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:30:12Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:26Z", "conclusion": "success", "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:30:14Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:26Z", "conclusion": "skipped", "name": "Free disk space", "number": 3, "started_at": "2026-12-08T19:30:26Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:31Z", "conclusion": "success", "name": "Detect Rust workspace", "number": 4, "started_at": "2026-12-08T19:30:26Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:51Z", "conclusion": "success", "name": "Run ./.github/actions/rust-toolchain", "number": 5, "started_at": "2026-12-08T19:30:31Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:33:18Z", "conclusion": "success", "name": "Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 6, "started_at": "2026-12-08T19:30:51Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:33:19Z", "conclusion": "success", "name": "Route Cargo through mbx", "number": 7, "started_at": "2026-12-08T19:33:18Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:33:37Z", "conclusion": "success", "name": "Format check", "number": 8, "started_at": "2026-12-08T19:33:19Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:34:35Z", "conclusion": "success", "name": "Clippy", "number": 9, "started_at": "2026-12-08T19:33:37Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:35:19Z", "conclusion": "success", "name": "Lint standalone Rust bindings", "number": 10, "started_at": "2026-12-08T19:34:35Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:37:43Z", "conclusion": "success", "name": "Test the native heap counters and panic lines, then free their build for the workspace tests", "number": 11, "started_at": "2026-12-08T19:35:19Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:38:18Z", "conclusion": "success", "name": "Lint the standalone fuzz package", "number": 12, "started_at": "2026-12-08T19:37:43Z", "status": "completed" },
+        { "completed_at": null, "conclusion": null, "name": "Test", "number": 13, "started_at": "2026-12-08T19:38:18Z", "status": "in_progress" },
+        { "completed_at": null, "conclusion": null, "name": "Test DOCX at depth 128 in Rust", "number": 14, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Package publishable crates", "number": 15, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Run taiki-e/install-action@v2", "number": 16, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "License and advisory gate", "number": 17, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "License and advisory gate for the fuzz package", "number": 18, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Disk usage", "number": 19, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 37, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/checkout@v7.0.1", "number": 38, "started_at": null, "status": "pending" }
+      ]
+    },
+    {
+      "completed_at": null,
+      "conclusion": "success",
+      "id": 147748490035,
+      "labels": [
+        "kyora-4x8"
+      ],
+      "name": "Package gate",
+      "runner_name": "kyora-cr_zblnLpaxe6CZcRXB",
+      "started_at": "2026-12-08T19:30:12Z",
+      "status": "completed",
+      "steps": [
+        { "completed_at": "2026-12-08T19:30:24Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:30:15Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:41Z", "conclusion": "success", "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:30:24Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:48Z", "conclusion": "success", "name": "Run oven-sh/setup-bun@v2", "number": 3, "started_at": "2026-12-08T19:30:41Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:31:16Z", "conclusion": "success", "name": "Run ./.github/actions/rust-toolchain", "number": 4, "started_at": "2026-12-08T19:30:48Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:33:11Z", "conclusion": "success", "name": "Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 5, "started_at": "2026-12-08T19:31:16Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:33:12Z", "conclusion": "success", "name": "Route Cargo through mbx", "number": 6, "started_at": "2026-12-08T19:33:11Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:33:37Z", "conclusion": "success", "name": "Run ./.github/actions/wasm-toolchain", "number": 7, "started_at": "2026-12-08T19:33:12Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:33:38Z", "conclusion": "success", "name": "Fingerprint the wasm inputs", "number": 8, "started_at": "2026-12-08T19:33:37Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:33:45Z", "conclusion": "success", "name": "Run actions/cache@v6.1.0", "number": 9, "started_at": "2026-12-08T19:33:38Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:33:46Z", "conclusion": "success", "name": "Run taiki-e/install-action@v2", "number": 10, "started_at": "2026-12-08T19:33:45Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:34:07Z", "conclusion": "success", "name": "Install dependencies", "number": 11, "started_at": "2026-12-08T19:33:46Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:34:09Z", "conclusion": "success", "name": "Check the lockfile is current", "number": 12, "started_at": "2026-12-08T19:34:07Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:34:09Z", "conclusion": "success", "name": "Check changeset length", "number": 13, "started_at": "2026-12-08T19:34:09Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:34:46Z", "conclusion": "success", "name": "Build the fonts package", "number": 14, "started_at": "2026-12-08T19:34:09Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:34:47Z", "conclusion": "success", "name": "Check embedded fonts", "number": 15, "started_at": "2026-12-08T19:34:46Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:35:12Z", "conclusion": "success", "name": "Run actions/setup-python@v7.1.0", "number": 16, "started_at": "2026-12-08T19:34:47Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:35:18Z", "conclusion": "success", "name": "Check reproducible base fonts", "number": 17, "started_at": "2026-12-08T19:35:12Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:35:25Z", "conclusion": "success", "name": "Check UI strings and locale parity", "number": 18, "started_at": "2026-12-08T19:35:18Z", "status": "completed" },
+        { "completed_at": null, "conclusion": null, "name": "Type check", "number": 19, "started_at": "2026-12-08T19:35:25Z", "status": "in_progress" },
+        { "completed_at": null, "conclusion": null, "name": "Check API surface", "number": 20, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Build the Wasm modules", "number": 21, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Check generated Wasm declarations", "number": 22, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Check Wasm memory limits", "number": 23, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Check exact JSON number parsing in every artifact", "number": 24, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Check Wasm artifacts carry no rasterizer and renderPng keeps one shape", "number": 25, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Check demo assets", "number": 26, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Check minimal Wasm features", "number": 27, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Build", "number": 28, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Check plugin declarations against the built packages", "number": 29, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Build the demo app", "number": 30, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Run actions/setup-node@v7.1.0", "number": 31, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Import every package entry in plain Node", "number": 32, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Load the core package entries by require and import", "number": 33, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Resolve every package entry with webpack", "number": 34, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Build a webpack consumer app", "number": 35, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/setup-python@v7.1.0", "number": 65, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/cache@v6.1.0", "number": 66, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run ./.github/actions/wasm-toolchain", "number": 67, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 68, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run oven-sh/setup-bun@v2", "number": 69, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/checkout@v7.0.1", "number": 70, "started_at": null, "status": "pending" }
+      ]
+    },
+    {
+      "completed_at": null,
+      "conclusion": "success",
+      "id": 147748490102,
+      "labels": [
+        "kyora-8x16"
+      ],
+      "name": "Rust optional features",
+      "runner_name": "kyora-cr_CasX3NWVnVNpDXUy",
+      "started_at": "2026-12-08T19:30:09Z",
+      "status": "completed",
+      "steps": [
+        { "completed_at": "2026-12-08T19:30:14Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:30:11Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:24Z", "conclusion": "success", "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:30:14Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:24Z", "conclusion": "skipped", "name": "Free disk space", "number": 3, "started_at": "2026-12-08T19:30:24Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:45Z", "conclusion": "success", "name": "Detect Rust workspace", "number": 4, "started_at": "2026-12-08T19:30:24Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:59Z", "conclusion": "success", "name": "Run ./.github/actions/rust-toolchain", "number": 5, "started_at": "2026-12-08T19:30:45Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:32:02Z", "conclusion": "success", "name": "Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 6, "started_at": "2026-12-08T19:30:59Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:32:02Z", "conclusion": "success", "name": "Route Cargo through mbx", "number": 7, "started_at": "2026-12-08T19:32:02Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:34:03Z", "conclusion": "success", "name": "Clippy optional features", "number": 8, "started_at": "2026-12-08T19:32:02Z", "status": "completed" },
+        { "completed_at": null, "conclusion": null, "name": "Test optional features", "number": 9, "started_at": "2026-12-08T19:34:03Z", "status": "in_progress" },
+        { "completed_at": null, "conclusion": null, "name": "Read the locked wasm-bindgen version", "number": 10, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Run taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12", "number": 11, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Run actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1", "number": 12, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Test JavaScript-free WebAssembly", "number": 13, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Check DOCX PDF text with PDFium", "number": 14, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 26, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/checkout@v7.0.1", "number": 27, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Complete runner", "number": 28, "started_at": null, "status": "pending" }
+      ]
+    },
+    {
+      "completed_at": null,
+      "conclusion": "success",
+      "id": 147748490111,
+      "labels": [
+        "kyora-8x8"
+      ],
+      "name": "Package tests (2/2)",
+      "runner_name": "kyora-cr_DxUDlBI3v3PyZbet",
+      "started_at": "2026-12-08T19:30:09Z",
+      "status": "completed",
+      "steps": [
+        { "completed_at": "2026-12-08T19:30:14Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:30:11Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:26Z", "conclusion": "success", "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:30:14Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:26Z", "conclusion": "skipped", "name": "Lint the workflows", "number": 3, "started_at": "2026-12-08T19:30:26Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:32Z", "conclusion": "success", "name": "Run oven-sh/setup-bun@v2", "number": 4, "started_at": "2026-12-08T19:30:26Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:31:04Z", "conclusion": "success", "name": "Run ./.github/actions/rust-toolchain", "number": 5, "started_at": "2026-12-08T19:30:32Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:31:40Z", "conclusion": "success", "name": "Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 6, "started_at": "2026-12-08T19:31:04Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:31:41Z", "conclusion": "success", "name": "Route Cargo through mbx", "number": 7, "started_at": "2026-12-08T19:31:40Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:31:48Z", "conclusion": "success", "name": "Run ./.github/actions/wasm-toolchain", "number": 8, "started_at": "2026-12-08T19:31:41Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:31:48Z", "conclusion": "success", "name": "Fingerprint the wasm inputs", "number": 9, "started_at": "2026-12-08T19:31:48Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:31:48Z", "conclusion": "success", "name": "Run actions/cache@v6.1.0", "number": 10, "started_at": "2026-12-08T19:31:48Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:31:49Z", "conclusion": "success", "name": "Run taiki-e/install-action@v2", "number": 11, "started_at": "2026-12-08T19:31:48Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:31:51Z", "conclusion": "success", "name": "Install dependencies", "number": 12, "started_at": "2026-12-08T19:31:49Z", "status": "completed" },
+        { "completed_at": null, "conclusion": null, "name": "Test", "number": 13, "started_at": "2026-12-08T19:31:51Z", "status": "in_progress" },
+        { "completed_at": null, "conclusion": null, "name": "Test DOCX at depth 128 on Wasm", "number": 14, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/cache@v6.1.0", "number": 23, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run ./.github/actions/wasm-toolchain", "number": 24, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 25, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run oven-sh/setup-bun@v2", "number": 26, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/checkout@v7.0.1", "number": 27, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Complete runner", "number": 28, "started_at": null, "status": "pending" }
+      ]
+    },
+    {
+      "completed_at": null,
+      "conclusion": "success",
+      "id": 147748490189,
+      "labels": [
+        "kyora-8x8"
+      ],
+      "name": "Package tests (1/2)",
+      "runner_name": "kyora-cr_O6FEjAyaEhJdCjZ7",
+      "started_at": "2026-12-08T19:30:10Z",
+      "status": "completed",
+      "steps": [
+        { "completed_at": "2026-12-08T19:30:16Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:30:12Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:30Z", "conclusion": "success", "name": "Run actions/checkout@v7.0.1", "number": 2, "started_at": "2026-12-08T19:30:16Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:38Z", "conclusion": "success", "name": "Lint the workflows", "number": 3, "started_at": "2026-12-08T19:30:30Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:30:45Z", "conclusion": "success", "name": "Run oven-sh/setup-bun@v2", "number": 4, "started_at": "2026-12-08T19:30:38Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:31:02Z", "conclusion": "success", "name": "Run ./.github/actions/rust-toolchain", "number": 5, "started_at": "2026-12-08T19:30:45Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:32:34Z", "conclusion": "success", "name": "Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 6, "started_at": "2026-12-08T19:31:02Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:32:34Z", "conclusion": "success", "name": "Route Cargo through mbx", "number": 7, "started_at": "2026-12-08T19:32:34Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:32:52Z", "conclusion": "success", "name": "Run ./.github/actions/wasm-toolchain", "number": 8, "started_at": "2026-12-08T19:32:34Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:32:53Z", "conclusion": "success", "name": "Fingerprint the wasm inputs", "number": 9, "started_at": "2026-12-08T19:32:52Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:32:54Z", "conclusion": "success", "name": "Run actions/cache@v6.1.0", "number": 10, "started_at": "2026-12-08T19:32:53Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:32:55Z", "conclusion": "success", "name": "Run taiki-e/install-action@v2", "number": 11, "started_at": "2026-12-08T19:32:54Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:33:11Z", "conclusion": "success", "name": "Install dependencies", "number": 12, "started_at": "2026-12-08T19:32:55Z", "status": "completed" },
+        { "completed_at": null, "conclusion": null, "name": "Test", "number": 13, "started_at": "2026-12-08T19:33:11Z", "status": "in_progress" },
+        { "completed_at": null, "conclusion": null, "name": "Test DOCX at depth 128 on Wasm", "number": 14, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/cache@v6.1.0", "number": 24, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run ./.github/actions/wasm-toolchain", "number": 25, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd", "number": 26, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run oven-sh/setup-bun@v2", "number": 27, "started_at": null, "status": "pending" },
+        { "completed_at": null, "conclusion": null, "name": "Post Run actions/checkout@v7.0.1", "number": 28, "started_at": null, "status": "pending" }
+      ]
+    },
+    {
+      "completed_at": "2026-12-08T19:31:26Z",
+      "conclusion": "failure",
+      "id": 147749365448,
+      "labels": [
+        "kyora-8x16"
+      ],
+      "name": "Native gate",
+      "runner_name": "kyora-cr_n0dz0t6vr8GLL9Am",
+      "started_at": "2026-12-08T19:31:21Z",
+      "status": "completed",
+      "steps": [
+        { "completed_at": "2026-12-08T19:31:22Z", "conclusion": "success", "name": "Set up job", "number": 1, "started_at": "2026-12-08T19:31:22Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:31:22Z", "conclusion": "failure", "name": "Check native job results", "number": 2, "started_at": "2026-12-08T19:31:22Z", "status": "completed" },
+        { "completed_at": "2026-12-08T19:31:23Z", "conclusion": "success", "name": "Complete job", "number": 3, "started_at": "2026-12-08T19:31:22Z", "status": "completed" }
+      ]
+    },
+    {
+      "completed_at": "2026-12-08T19:31:10Z",
+      "conclusion": "skipped",
+      "id": 147749368528,
+      "labels": [
+        "kyora-8x16"
+      ],
+      "name": "Native package tests",
+      "runner_name": null,
+      "started_at": "2026-12-08T19:31:11Z",
+      "status": "completed",
+      "steps": []
+    }
+  ],
+  "annotationsById": {
+    "147741155348": [{ "message": "The job has exceeded the maximum execution time of 5m0s" }],
+    "147741155607": [{ "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error." }],
+    "147741155872": [{ "message": "The job has exceeded the maximum execution time of 10m0s" }],
+    "147741156257": [{ "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error." }],
+    "147741156546": [{ "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error." }],
+    "147749365448": [{ "message": "Process completed with exit code 1." }]
+  }
+}
