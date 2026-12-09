@@ -25,7 +25,7 @@ function legacyFonts(fonts: FontRouteProps['fonts']): readonly LegacyFont[] | un
 }
 
 export function useFontRoute(props: FontRouteProps, worker: boolean, load: () => Promise<typeof import('./FontOptionsHost')>) {
-  const { file, clientId, collaboration } = props;
+  const { file, clientId, collaboration, defaultFonts, loadFontFace, experimentalSlicedFonts } = props;
   const identity = [file, worker, clientId, Boolean(collaboration), collaboration?.roomId, collaboration?.clientId];
   const update = collaboration?.initialUpdate;
   const fonts = legacyFonts(props.fonts);
@@ -34,9 +34,11 @@ export function useFontRoute(props: FontRouteProps, worker: boolean, load: () =>
     const available = worker && typeof Worker === 'function' && typeof OffscreenCanvas === 'function';
     const host: FontOptionsOpen | null = file && available && (usesOptions || hasConfiguredFontDefaults())
       ? { props, defaults: normalizeFontOptions({}) } : null;
-    return { identity, update, host, fonts: fonts ?? empty, available };
+    return { identity, update, host, available };
   };
   const [state, setState] = useState(start);
+  const last = useRef<{ identity: object; props: { fonts: readonly LegacyFont[] } &
+    Pick<FontRouteProps, 'defaultFonts' | 'loadFontFace' | 'experimentalSlicedFonts'> }>(undefined);
   const warned = useRef(false);
   let open = state;
   if (!identity.every((value, index) => Object.is(value, state.identity[index])) ||
@@ -44,15 +46,17 @@ export function useFontRoute(props: FontRouteProps, worker: boolean, load: () =>
       !state.update?.every((byte, index) => byte === update?.[index])))) {
     open = start();
     setState(open);
-  } else if (!open.host && (!open.available || !usesOptions) && fonts && fonts !== open.fonts) {
-    open = { ...open, fonts };
-    setState(open);
   }
-  const shouldWarn = !!file && open.available && !open.host && usesOptions;
+  const held = open.available && !open.host && usesOptions;
+  const previous = last.current?.identity === open.identity ? last.current.props : undefined;
+  const legacy = held && previous ? previous :
+    { fonts: fonts ?? previous?.fonts ?? empty, defaultFonts, loadFontFace, experimentalSlicedFonts };
+  useEffect(() => { last.current = { identity: open.identity, props: legacy }; });
+  const shouldWarn = !!file && held;
   useEffect(() => {
     if (shouldWarn && !warned.current) {
       void load().then((module) => module.warnFontOptionsChange(warned)).catch(() => {});
     }
   }, [shouldWarn, load]);
-  return { host: open.host, fonts: open.fonts, warned };
+  return { host: open.host, legacy, warned };
 }

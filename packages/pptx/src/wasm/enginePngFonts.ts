@@ -128,7 +128,7 @@ function missingRequests(exporter: Exporter, document: PptxDocument, slideId: st
 
 async function loadDefaults(
   exporter: Exporter, wanted: RequestedFontFace[], supplied: ReadonlySet<string>, unavailable: Set<string>,
-  reported: Set<Error>, signal?: AbortSignal, fontPolicy?: BundledFontPolicy,
+  reported: Set<Error>, signal?: AbortSignal, fontPolicy?: BundledFontPolicy, exactFaces?: boolean,
 ) {
   const fonts = await loadFonts();
   const baseUrl = fontPolicy?.baseUrl;
@@ -164,7 +164,8 @@ async function loadDefaults(
   for (;;) {
     const plans = await Promise.all(wanted.map(async (request) => ({
       request, faces: await resolve(fonts, installedFace, request,
-        supplied.has(faceKey(request.family, request.bold, request.italic)), fontPolicy),
+        supplied.has(faceKey(request.family, request.bold, request.italic)) ||
+        (exactFaces === true && hasPrimary(exporter, request)), fontPolicy),
     })));
     const excluded = unavailable.size;
     const loaded = await Promise.all(plans.map(async ({ request, faces }) => {
@@ -196,7 +197,7 @@ function registerDefaults(exporter: Exporter, plans: Awaited<ReturnType<typeof l
 }
 
 async function loadHostFaces(
-  exporter: Exporter, wanted: RequestedFontFace[], load?: HostFontFaceLoader, signal?: AbortSignal,
+  exporter: Exporter, wanted: RequestedFontFace[], load?: HostFontFaceLoader, signal?: AbortSignal, primaryOnly = false,
 ): Promise<void> {
   if (!load) return;
   const pending = new Map<string, ReturnType<HostFontFaceLoader>>();
@@ -213,6 +214,7 @@ async function loadHostFaces(
     const { family, bold, italic } = face;
     const exact = faceKey(family, bold, italic);
     const primary = exporter.primary.has(exact) ? undefined : request({ kind: 'primary', family, bold, italic });
+    if (primaryOnly) return [await primary];
     const coverage = face.scripts?.map((script) => {
       const lookup = { kind: 'coverage' as const, script, family: script === 'arabic' ? family : '', bold, italic };
       return exporter.fallback.has(faceKey(hostFallbackFamily(lookup), bold, italic)) ? undefined : request(lookup);
@@ -230,7 +232,7 @@ async function loadHostFaces(
       if (registered.has(faceKey(font.family, font.bold, font.italic))) continue;
       try { register(exporter, { ...font, bytes: new Uint8Array(font.bytes) }, fallback); } catch {}
     }
-    exporter.requested.add(requestKey(wanted[index]!));
+    if (!primaryOnly) exporter.requested.add(requestKey(wanted[index]!));
   }
 }
 
@@ -267,7 +269,7 @@ function exportFontCdnKey(signal?: AbortSignal): Promise<string> {
  */
 export async function defaultFontLayout(
   document: PptxDocument, slideId: string, measured: ExportFace[], added: ReadonlyArray<PptxFontFace> | undefined,
-  signal?: AbortSignal, fontPolicy?: FontPolicy, loadHostFontFace?: HostFontFaceLoader,
+  signal?: AbortSignal, fontPolicy?: FontPolicy, loadHostFontFace?: HostFontFaceLoader, appFontFaces?: boolean,
 ): Promise<{ list: SlideDisplayList; fonts: ExportFace[] }> {
   slideIndex(document, slideId);
   const known = new Set(measured.map((face) => faceKey(face.family, face.bold, face.italic)));
@@ -284,6 +286,7 @@ export async function defaultFontLayout(
   }
   if (!exporter) {
     exporter = create(measured, supplied, fontCdn);
+    if (appFontFaces) exporter.owned.clear();
     if (host) exporter.renderer.setBrowserCoverageFallback(true);
     if (supplied.length) exporter.released = true;
     else exporters.set(document, exporter);
@@ -306,7 +309,8 @@ export async function defaultFontLayout(
         if (host) {
           await loadHostFaces(layout, wanted, loadHostFontFace, signal);
         } else {
-          const plans = await loadDefaults(layout, wanted, suppliedFaces, unavailable, reported, signal, bundledPolicy);
+          if (appFontFaces) await loadHostFaces(layout, wanted, loadHostFontFace, signal, true);
+          const plans = await loadDefaults(layout, wanted, suppliedFaces, unavailable, reported, signal, bundledPolicy, appFontFaces);
           if (unavailable.size && !supplied.length && layout === held) {
             layout = create([], held.faces, fontCdn);
             layout.owned = new Set(held.owned);

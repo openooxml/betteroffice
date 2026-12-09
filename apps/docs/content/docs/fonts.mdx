@@ -187,7 +187,8 @@ presentation then opens with fonts loaded on demand. Serve the files with cachin
 reads preloaded pack files from the browser cache.
 
 With `'backstop'` the editor makes no request to any font, stylesheet or decoder URL, PNG export
-included; its faces ship inside the editor's own code. Pass app faces as `data`. The editor reads
+included; its faces ship inside the editor's own code. The page's own `@font-face` rules still apply.
+Pass app faces as `data`. The editor reads
 TrueType and OpenType app faces, and reports `UnsupportedSource` for `'google'`.
 
 `loadFontFace`, `defaultFonts`, and `fonts` entries with `bytes` or `face` are deprecated and keep

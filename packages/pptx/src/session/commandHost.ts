@@ -215,6 +215,7 @@ export function registerPresentationCommandHandlers(
   let requestedFonts: ((slideId?: string) => RequestedFontFace[]) | undefined;
   const suppliedFonts: { family: string; bold?: boolean; italic?: boolean }[] = [];
   let hostFontFaces = false;
+  let openingFontLookupSent = false;
   const prefetchedCoverage = new Map<string, Promise<DefaultFontFace | null>>();
   const loadHostFontFace = (request: Parameters<HostFontFaceLoader>[0], retry?: () => void) => {
     if (!hostFontFaces || disposed) return Promise.resolve(null);
@@ -225,6 +226,7 @@ export function registerPresentationCommandHandlers(
         return prefetched;
       }
     }
+    if (opening) openingFontLookupSent = true;
     return options.loadFontFace?.(request, retry) ?? Promise.resolve(null);
   };
   let fontTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1999,7 +2001,7 @@ export function registerPresentationCommandHandlers(
         (input.hostFontFaces !== undefined && typeof input.hostFontFaces !== 'boolean')) {
         throw new TypeError('Invalid presentation command open options');
       }
-      const policy = (input as FontPolicyOption).fontPolicy;
+      const { fontPolicy: policy, appFontFaces } = input as FontPolicyOption;
       if (policy) {
         fontPolicy = structuredClone(policy);
         fontProvider = undefined;
@@ -2021,7 +2023,7 @@ export function registerPresentationCommandHandlers(
           if (result.openingSlideMetafile) openingMetafiles = loadMetafiles().catch(() => {});
           else if (result.packageMetafile && !opening && !metafiles.ready()) idleMetafiles();
           if (fontPolicy?.kind === 'host') {
-            if (!opening) return;
+            if (!opening || openingFontLookupSent) return;
             for (const script of result.scripts) {
               const loading = loadHostFontFace({ kind: 'coverage', script, family: '', bold: false, italic: false }).catch(() => null);
               prefetchedCoverage.set(script, loading);
@@ -2047,7 +2049,8 @@ export function registerPresentationCommandHandlers(
         const context = presentationContexts.get(handle);
         if (context) {
           if (fontPolicy) context.fontPolicy = fontPolicy;
-          if (fontPolicy?.kind === 'host') context.loadHostFontFace = loadHostFontFace;
+          if (appFontFaces === true) context.appFontFaces = true;
+          if (fontPolicy?.kind === 'host' || context.appFontFaces) context.loadHostFontFace = loadHostFontFace;
           context.pngPictures = {
             decodeSvg: options.svgDecoder?.decodeCanvas,
             signal: options.svgDecoder?.signal,

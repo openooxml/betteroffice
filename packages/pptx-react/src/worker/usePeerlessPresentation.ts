@@ -116,7 +116,7 @@ export function usePeerlessPresentation(
   props: PptxAsyncEditorInternalProps, canvas: RefObject<HTMLCanvasElement | null>, allowsSelection: () => boolean,
 ): { presentation: PeerlessPresentation | null; pending: PeerlessPresentation | null; failure: Error | null } {
   const fonts = useStableFonts(props.fonts);
-  const { fontPolicy } = props;
+  const { fontPolicy, appFontFaces } = props;
   const collaboration = props.collaboration;
   const initialUpdate = useRef(collaboration?.initialUpdate);
   const update = collaboration?.initialUpdate;
@@ -127,7 +127,7 @@ export function usePeerlessPresentation(
   const { loadHostFontFace } = props;
   const loadsFontFaces = Boolean(props.loadFontFace || loadHostFontFace);
   const fileGeneration = useMemo(() => ({}), [props.file, fonts, props.defaultFonts, props.experimentalSlicedFonts,
-    loadsFontFaces, loadHostFontFace, props.clientId, Boolean(collaboration), collaboration?.roomId, collaboration?.clientId, initialUpdate.current]);
+    loadsFontFaces, loadHostFontFace, appFontFaces, props.clientId, Boolean(collaboration), collaboration?.roomId, collaboration?.clientId, initialUpdate.current]);
   const defaultWarnFonts = useFontWarning(fileGeneration);
   const warnFonts = props.warnFontFaces ?? defaultWarnFonts;
   const latestFile = useRef(fileGeneration);
@@ -464,7 +464,8 @@ export function usePeerlessPresentation(
           installedFonts, current, warnFonts, (family) => (loadsFontFaces || !suppliedFamilies.has(family.trim().toLowerCase())) &&
             (allowed?.(family) ?? true)),
       ...fontFaceLoading,
-      ...(fontPolicy ? { fontPolicy } : {}) }));
+      ...(fontPolicy ? { fontPolicy } : {}),
+      ...(appFontFaces ? { appFontFaces } : {}) }));
       disposers.push(session.subscribeFailure(report));
       const owner = session;
       paintFonts.attach(owner);
@@ -669,7 +670,7 @@ export function usePeerlessPresentation(
             const recovering = peerlessSessionOpener.open(source, Object.assign({ fonts, defaultFonts: props.defaultFonts,
               slicedFonts: props.experimentalSlicedFonts,
               ...(baseline.kind === 'update' ? { initialUpdate: baseline.update } : {}) },
-            fontPolicy ? { fontPolicy } : {}, loadHostFontFace ? fontFaceLoading : {}));
+            fontPolicy ? { fontPolicy } : {}, appFontFaces ? { appFontFaces } : {}, loadHostFontFace ? fontFaceLoading : {}));
             source = undefined;
             try {
               const replay = await recovering.ready;

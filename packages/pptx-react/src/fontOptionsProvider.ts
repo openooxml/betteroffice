@@ -15,14 +15,16 @@ const backstop: Provider = {
 };
 
 export function adaptFontProvider(provider: Provider = backstop):
-  (request: HostFontLookup, warn: () => void) => Promise<DefaultFontFace | null> {
-  return async (request, warn) => {
+  (request: HostFontLookup, warn: () => void, signal: AbortSignal) => Promise<DefaultFontFace | null> {
+  return async (request, warn, signal) => {
     const attempt = async (resolve: () => BundledFontLoader | undefined): Promise<ArrayBuffer | undefined> => {
+      if (signal.aborted) return;
       try {
         const load = await resolve();
+        if (signal.aborted) return;
         const bytes = await load?.();
-        return bytes instanceof ArrayBuffer && bytes.byteLength ? bytes : undefined;
-      } catch { warn(); }
+        return !signal.aborted && bytes instanceof ArrayBuffer && bytes.byteLength ? bytes : undefined;
+      } catch { if (!signal.aborted) warn(); }
     };
     const { family, bold, italic } = request;
     if (request.kind === 'coverage') {

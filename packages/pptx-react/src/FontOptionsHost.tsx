@@ -10,7 +10,7 @@ import type { PptxAsyncEditorProps } from './PptxEditor';
 import type { PptxBundledFont } from './bundledFonts';
 import { adaptFontProvider, type FontOptionsFaceLoader } from './fontOptionsProvider';
 import { useFontWarning } from './fontFaces';
-import { createAppFontLoader, fontOptionsDeadline, UnsupportedAppFont, unsupportedAppFont, untilAborted } from './fontOptionsFaces';
+import { appFontError, createAppFontLoader, fontOptionsDeadline, UnsupportedAppFont, untilAborted } from './fontOptionsFaces';
 
 const PRELOAD_WAIT_MS = 30_000;
 const APP_FACE_WAIT_MS = 4_000;
@@ -50,11 +50,13 @@ function toSessionFontProps(environment: FontEnvironment, descriptors: PptxBundl
   const fonts: LegacyFont[] = [];
   for (const { family, bold, italic, data } of fontDefinitions) {
     if (data === undefined) continue;
-    const error = unsupportedAppFont(data);
+    const error = appFontError(data);
     if (error) { fontError ??= error; continue; }
     fonts.push({ family, bold, italic, bytes: data instanceof Uint8Array ? data : new Uint8Array(data) });
   }
-  if (source.kind !== 'google') fonts.push(...descriptors);
+  if (source.kind !== 'google') fonts.push(...descriptors.map((font) =>
+    font.baseUrl === undefined && source.kind === 'bundled' && source.baseUrl !== undefined
+      ? { ...font, baseUrl: source.baseUrl } : font));
   const loadHostFontFace: FontOptionsFaceLoader | undefined = provider || fontDefinitions.length ? async (request, warn, signal, retry) => {
     if (signal.aborted) return null;
     const { family, bold, italic } = request;
@@ -70,12 +72,13 @@ function toSessionFontProps(environment: FontEnvironment, descriptors: PptxBundl
         }
       }
     }
-    return provider && 'kind' in request ? provider(request, warn) : null;
+    return provider && 'kind' in request ? provider(request, warn, signal) : null;
   } : undefined;
   const props: SessionFontProps = {
     fonts, loadHostFontFace,
     defaultFonts, loadFontFace, experimentalSlicedFonts: !fontPolicy && loading !== 'preload' && experimentalSlicedFonts,
     ...(fontPolicy ? { fontPolicy } : {}),
+    ...(!host && fontDefinitions.length ? { appFontFaces: true } : {}),
   };
   const preload = loading === 'preload' && (fontDefinitions.length > 0 || source.kind === 'bundled' && source.packs.length > 0)
     ? async (file: Uint8Array | ArrayBuffer, signal: AbortSignal) => {
@@ -91,11 +94,29 @@ function toSessionFontProps(environment: FontEnvironment, descriptors: PptxBundl
 }
 
 function rawKey({ fontSource, fontLoading, fonts }: FontRouteProps) {
-  return fontPropsKey({ fontSource, fontLoading, fonts: fonts as readonly FontDefinition[] | undefined });
+  const key = fontPropsKey({ fontSource, fontLoading, fonts: fonts as readonly FontDefinition[] | undefined });
+  const bytes: Uint8Array[] = [];
+  try {
+    const legacy = Array.isArray(fonts) && Array.from(fonts as NonNullable<FontRouteProps['fonts']>, (font) => {
+      if (!font || typeof font !== 'object' || 'src' in font || 'data' in font) return null;
+      if ('face' in font) {
+        const { family, file, weight, style, byteLength, metricCompatWith, script } = font.face;
+        return [family, file, weight, style, byteLength, metricCompatWith, script, font.baseUrl?.toString()];
+      }
+      if ('bytes' in font) {
+        bytes.push(font.bytes);
+        return [!!font.bold, !!font.italic];
+      }
+      return null;
+    });
+    return { key: key + JSON.stringify(legacy), bytes };
+  } catch {
+    return { key, bytes: [] };
+  }
 }
 
 const snapshots = new WeakMap<FontOptionsOpen, {
-  key: string; session: ReturnType<typeof toSessionFontProps> | FontOptionsError; notice?: FontOptionsError;
+  key: ReturnType<typeof rawKey>; session: ReturnType<typeof toSessionFontProps> | FontOptionsError; notice?: FontOptionsError;
 }>();
 
 export function warnFontOptionsChange(warned: { current: boolean }) {
@@ -132,7 +153,7 @@ function readOpen(open: FontOptionsOpen) {
         definitions.push(font as FontDefinition);
       }
     }
-    const aliasSource = defaultFonts === false ? 'backstop' : loadFontFace ? 'bundled' : undefined;
+    const aliasSource = defaultFonts === false ? 'backstop' : defaultFonts || loadFontFace ? 'bundled' : undefined;
     const fallback = explicitDefaults(defaults);
     const environment = normalizeFontOptions({
       options: {
@@ -141,7 +162,7 @@ function readOpen(open: FontOptionsOpen) {
         fonts: isArray ? definitions : fonts === undefined ? fallback.fonts : fonts as readonly FontDefinition[],
       },
       aliases: { fontSource: aliasSource },
-      aliasNames: { fontSource: defaultFonts === false ? 'defaultFonts' : 'loadFontFace' },
+      aliasNames: { fontSource: defaultFonts === undefined ? 'loadFontFace' : 'defaultFonts' },
     });
     if (environment.source.kind === 'backstop' && descriptors.length) {
       throw new FontOptionsError('InvalidFontOptions', 'Bundled font descriptors are incompatible with fontSource "backstop"');
@@ -181,7 +202,7 @@ export function FontOptionsHost({ open, editorProps, warned, render, Failure, fa
   useLayoutEffect(() => {
     const file = open.props.file;
     if (fontError) warnFontFaces(fontError);
-    if (!file || !preload) return;
+    if (!file || !preload) { setPreloaded(undefined); return; }
     let active = true;
     const controller = new AbortController();
     const { signal } = controller;
@@ -199,7 +220,13 @@ export function FontOptionsHost({ open, editorProps, warned, render, Failure, fa
     return () => { active = false; stop(); controller.abort(); };
   }, [open, preload, fontError, warnFontFaces]);
   useEffect(() => {
-    if (!warned.current && rawKey(editorProps) !== key) warnFontOptionsChange(warned);
+    if (!warned.current && typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production') {
+      const current = rawKey(editorProps);
+      if (current.key !== key.key || current.bytes.some((bytes, index) => {
+        const original = key.bytes[index]!;
+        return bytes !== original && (bytes.length !== original.length || !bytes.every((byte, offset) => byte === original[offset]));
+      })) warnFontOptionsChange(warned);
+    }
     if (error && error !== reported.current) {
       reported.current = error;
       try { editorProps.onError?.(error); } catch {}

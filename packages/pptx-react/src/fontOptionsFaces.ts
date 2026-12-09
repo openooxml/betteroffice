@@ -11,10 +11,13 @@ export class UnsupportedAppFont extends Error {
   constructor(format: string) { super(`PptxEditor does not support ${format} fonts yet.`); }
 }
 
-export function unsupportedAppFont(data: ArrayBuffer | Uint8Array): UnsupportedAppFont | undefined {
+export function appFontError(data: ArrayBuffer | Uint8Array): Error | undefined {
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
   const signature = String.fromCharCode(...bytes.subarray(0, 4));
   if (signature === 'wOFF' || signature === 'wOF2') return new UnsupportedAppFont(signature === 'wOFF' ? 'WOFF' : 'WOFF2');
+  if (signature !== '\x00\x01\x00\x00' && signature !== 'OTTO' && signature !== 'true') {
+    return new Error('Invalid TTF or OTF font signature');
+  }
 }
 
 export function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -43,7 +46,7 @@ export function createAppFontLoader() {
       if (!response.ok) throw new Error(`Failed to fetch font ${src}: HTTP ${response.status}`);
       const data = await response.arrayBuffer();
       if (!data.byteLength || data.byteLength > HOST_FONT_MAX_BYTES) throw new Error(`Invalid font size for ${src}`);
-      const error = unsupportedAppFont(data);
+      const error = appFontError(data);
       if (error) throw error;
       return data;
     })(), signal).finally(() => {

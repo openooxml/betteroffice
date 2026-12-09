@@ -66,7 +66,7 @@ export function createPptxWorkerSession(
   bytes: Uint8Array | ArrayBuffer, options: PptxWorkerSessionOptions = {},
 ): PptxWorkerSession {
   if (options.signal?.aborted) throw new PptxWorkerEditorDisposedError();
-  const { fontPolicy } = options as PptxWorkerSessionOptions & FontPolicyOption;
+  const { fontPolicy, appFontFaces } = options as PptxWorkerSessionOptions & FontPolicyOption;
   const slicedFonts = !fontPolicy && shouldSlicePresentationFonts(options.slicedFonts);
   const cacheUrl = shipsWasmAsset && !options.worker && options.wasm === undefined ? sessionWasmAssetUrl().href : undefined;
   const wasm = options.wasm ?? (cacheUrl ? wasmModules.get(cacheUrl) : undefined);
@@ -81,6 +81,7 @@ export function createPptxWorkerSession(
   const input = {
     ...(fontCdn ? { fontCdn } : {}),
     ...(fontPolicy ? { fontPolicy } : {}),
+    ...(appFontFaces ? { appFontFaces } : {}),
     session: crypto.randomUUID(), incarnation: crypto.randomUUID(),
     clientId: options.collaboration?.clientId ?? options.clientId, collaboration: options.collaboration != null,
     fonts: options.fonts, fallbackFonts: options.fallbackFonts,

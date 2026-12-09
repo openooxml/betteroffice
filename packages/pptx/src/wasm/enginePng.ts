@@ -92,7 +92,7 @@ export async function renderPng(engine: PptxPngEngine, target: { slide: number; 
     fontLayout ??= await import('./enginePngFonts');
     const layout = await fontLayout.defaultFontLayout(
       engine.doc as Parameters<typeof fontLayout.defaultFontLayout>[0], target.id, measured, options.fonts, options.signal,
-      engine.fontPolicy, engine.loadHostFontFace);
+      engine.fontPolicy, engine.loadHostFontFace, engine.appFontFaces);
     list = layout.list;
     fonts = [...layout.fonts, ...(options.fonts ?? [])];
   } else {

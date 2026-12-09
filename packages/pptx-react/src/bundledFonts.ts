@@ -53,7 +53,7 @@ export function BundledFontsResolver({ file, fonts, fallback, session, onReady, 
   const stable = useStableDescriptors(fonts);
   const { defaultFonts, experimentalSlicedFonts } = session;
   const prefetchDefaults = session.fontPolicy ? false : defaultFonts;
-  const identity = useMemo(() => ({}), [file, stable, defaultFonts, experimentalSlicedFonts]);
+  const identity = useMemo(() => ({}), [file, stable, defaultFonts, experimentalSlicedFonts, session.fontPolicy]);
   const bytes = useMemo(() => stable.filter((font): font is PptxFontFace => !('face' in font)), [stable]);
   const pending = !!file && bytes.length !== stable.length;
   const warnFonts = useFontWarning(identity);

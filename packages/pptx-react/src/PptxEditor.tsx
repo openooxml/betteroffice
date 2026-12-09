@@ -347,10 +347,10 @@ export function PptxEditor(props: PptxEditorRuntimeProps): JSX.Element {
 
 function PptxEditorInner({ editorProps: props }: { editorProps: PptxEditorRuntimeProps }) {
   const legacy = props[LEGACY_SYNC_API] === true;
-  const { host, fonts, warned } = useFontRoute(props, !legacy && props.experimentalWorkerOpen !== false,
+  const { host, legacy: fontProps, warned } = useFontRoute(props, !legacy && props.experimentalWorkerOpen !== false,
     pptxFontOptionsLoader.load);
   return host ? <FontOptionsEditor open={host} editorProps={props as PptxAsyncEditorProps} warned={warned} />
-    : PptxEditorRoute((fonts === props.fonts ? props : { ...props, fonts }) as LegacyRouteProps, legacy);
+    : PptxEditorRoute({ ...props, ...fontProps } as LegacyRouteProps, legacy);
 }
 
 function FontOptionsEditor({ open, editorProps, warned }: {

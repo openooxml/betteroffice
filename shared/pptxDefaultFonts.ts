@@ -3,7 +3,7 @@ import type { FontFaceRequest } from './fontFaceRequest';
 
 export type BundledFontPolicy = { kind: 'bundled'; packs: FontPack[]; baseUrl?: string };
 export type FontPolicy = BundledFontPolicy | { kind: 'host' };
-export type FontPolicyOption = { fontPolicy?: FontPolicy };
+export type FontPolicyOption = { fontPolicy?: FontPolicy; appFontFaces?: true };
 
 export interface RequestedFontFace {
   family: string;
