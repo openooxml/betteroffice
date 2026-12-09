@@ -2117,7 +2117,12 @@ impl Workbook {
     }
 
     fn saved_scroll_cell(&self, sheet: SheetId) -> Option<CellRef> {
-        let origin = self.preserved.origins.get(sheet.0 as usize).copied().flatten()?;
+        let origin = self
+            .preserved
+            .origins
+            .get(sheet.0 as usize)
+            .copied()
+            .flatten()?;
         self.source_package
             .as_ref()?
             .facts()

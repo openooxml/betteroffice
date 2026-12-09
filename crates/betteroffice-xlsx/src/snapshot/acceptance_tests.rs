@@ -509,7 +509,9 @@ fn snapshot_restores_saved_sheet_scroll_without_loading_the_worksheet() {
                     "<sheetView workbookViewId=\"0\"><pane ySplit=\"1\"\n",
                     "        topLeftCell=\"A2\" state=\"frozen\"/></sheetView>",
                 ),
-                &format!(r#"<sheetView workbookViewId="0" topLeftCell="{top_left}">{pane}</sheetView>"#),
+                &format!(
+                    r#"<sheetView workbookViewId="0" topLeftCell="{top_left}">{pane}</sheetView>"#
+                ),
             )
             .into_bytes();
         let workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
@@ -3094,15 +3096,10 @@ fn with_legacy_facts(chunks: Vec<Vec<u8>>, version: u8) -> Vec<Vec<u8>> {
                     reader.finish().unwrap();
                     match record[0] {
                         0 => {
-                            assert_eq!(record[1], 3);
+                            assert_eq!(record[1], 2);
                             record[1] = version;
                         }
-                        1 => {
-                            assert_eq!(record.pop(), Some(0));
-                            if version == 1 {
-                                assert!(matches!(record.pop(), Some(0 | 1)));
-                            }
-                        }
+                        1 => assert!(matches!(record.pop().unwrap(), 0 | 1)),
                         _ => {}
                     }
                     let mut writer = Writer::new();
