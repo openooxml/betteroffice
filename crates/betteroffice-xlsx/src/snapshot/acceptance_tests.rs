@@ -3075,7 +3075,10 @@ fn snapshot_facts_behavior_identity() {
 }
 
 fn with_legacy_facts(chunks: Vec<Vec<u8>>, version: u8) -> Vec<Vec<u8>> {
-    assert!(matches!(version, 1 | 2));
+    if version == 2 {
+        return chunks;
+    }
+    assert_eq!(version, 1);
     let mut digest = Sha256::new();
     chunks
         .into_iter()
