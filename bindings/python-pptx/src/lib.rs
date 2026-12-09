@@ -12,9 +12,8 @@ use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyVal
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyInt};
-use python_common::{generated_client_id, map_io_error};
+use python_common::{generated_client_id, host_font, map_io_error};
 
-use betteroffice_pptx::fonts;
 use betteroffice_pptx::{
     Background, CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, EditCtx,
     EditError, EditOrigin, EditRequest, Error as CoreError, ExportError as CoreExportError,
@@ -31,8 +30,7 @@ use betteroffice_pptx::{
     snapshot_outcome_json,
 };
 
-#[path = "../../host_font.rs"]
-mod host_font;
+const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
 
 create_exception!(
     _betteroffice_pptx,
@@ -2735,7 +2733,7 @@ impl PyPresentation {
         let deck = DetachedDeck(&mut self.presentation);
         py.detach(move || {
             let deck = deck;
-            let data = host_font::decode(data).map_err(|error| {
+            let data = host_font::decode(data, MAX_FONT_BYTES).map_err(|error| {
                 CoreError::Render(betteroffice_pptx::RenderError::Font(error.to_string()))
             })?;
             deck.0.register_font(&family, bold, italic, &data)
@@ -2758,7 +2756,7 @@ impl PyPresentation {
         let deck = DetachedDeck(&mut self.presentation);
         py.detach(move || {
             let deck = deck;
-            let data = host_font::decode(data).map_err(|error| {
+            let data = host_font::decode(data, MAX_FONT_BYTES).map_err(|error| {
                 CoreError::Render(betteroffice_pptx::RenderError::Font(error.to_string()))
             })?;
             deck.0.register_fallback_font(&family, bold, italic, &data)

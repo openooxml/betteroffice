@@ -3,4 +3,4 @@
 '@betteroffice/python-pptx': patch
 ---
 
-The native and Python presentation packages now accept standard WOFF2 faces in `registerFont`, `registerFallbackFont`, the open's `fonts` and `fallbackFonts`, and PNG export fonts, instead of failing with a font parse error.
+The native package now accepts WOFF2 faces in `registerFont`, `registerFallbackFont`, the `fonts` and `fallbackFonts` open options, and PNG export fonts. The Python package accepts WOFF2 faces in `register_font` and `register_fallback_font`.

@@ -915,6 +915,22 @@ describe('host WOFF2 faces', () => {
     `../../crates/betteroffice-fonts/tests/fixtures/${name}`, import.meta.url,
   )));
 
+  test('oversized WOFF2 is rejected with a resource limit error', () => {
+    const renderer = new native.PptxRenderer();
+    try {
+      const oversized = new Uint8Array(64 * 1024 * 1024 + 1);
+      oversized.set(new TextEncoder().encode('wOF2'));
+      for (const register of ['registerFont', 'registerFallbackFont'] as const) {
+        const failure = caughtValue(() => renderer[register]('Synthetic Host', false, false, oversized));
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as Error).name).toBe('PptxResourceLimitError');
+        expect((failure as Error).message).toBe('render resource limit exceeded: font exceeds 67108864 bytes');
+      }
+    } finally {
+      renderer.free();
+    }
+  });
+
   test('corrupt WOFF2 is rejected and the renderer can still register a TTF', () => {
     const renderer = new native.PptxRenderer();
     try {

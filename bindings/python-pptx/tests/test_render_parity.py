@@ -264,7 +264,8 @@ def test_woff2_face_renders_like_its_decoded_face(sample_bytes, font_bytes, meth
         if method == "register_font":
             for bold in (False, True):
                 deck.register_font("Arial", font_bytes, bold=bold)
-        deck.set_story_paragraphs(first_story(deck).id, [{"runs": [{
+        shape = next(shape for shape in deck[0].shapes if shape.stories)
+        deck.set_story_paragraphs(shape.stories[0].id, [{"runs": [{
             "text": "ABC CBA",
             "style": {
                 "fontFamily": "Synthetic Host", "fontSizePt": 18.0,
@@ -275,7 +276,8 @@ def test_woff2_face_renders_like_its_decoded_face(sample_bytes, font_bytes, meth
         rendered = deck.render_slide(0).to_dict()
         runs = [
             run
-            for item in rendered["primitives"] if item["kind"] == "textBox"
+            for item in rendered["primitives"]
+            if item["kind"] == "textBox" and item["shapeId"] == shape.id
             for line in item.get("lines", []) for run in line["runs"]
             if run.get("fontId") == font_id
         ]
@@ -286,6 +288,16 @@ def test_woff2_face_renders_like_its_decoded_face(sample_bytes, font_bytes, meth
     assert reference
     assert woff2_id == reference_id
     assert woff2 == reference
+
+
+def test_oversized_woff2_face_raises_resource_limit(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    oversized = b"wOF2".ljust(64 * 1024 * 1024 + 1, b"\0")
+    for register in (deck.register_font, deck.register_fallback_font):
+        with pytest.raises(
+            bo.RenderError, match="render resource limit exceeded: font exceeds 67108864 bytes"
+        ):
+            register("Synthetic Host", oversized)
 
 
 def test_corrupt_woff2_face_keeps_renderer_usable(sample_bytes):
