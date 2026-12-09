@@ -2142,9 +2142,9 @@ export function registerPresentationCommandHandlers(
       fence(request);
       return ack();
     },
-    saveCommandEditor(_, request) {
+    saveCommandEditor(_, request, options) {
       fence(request);
-      const bytes = new Uint8Array(presentation().save()).buffer;
+      const bytes = new Uint8Array(presentation().save(options)).buffer;
       const updates = pendingUpdates.splice(0);
     return transferable({ ...identity!, epoch: documentEpoch, throughSeq, version,
       ...(updates.length ? { updates } : {}), bytes }, [bytes]);
@@ -2163,6 +2163,11 @@ export function registerPresentationCommandHandlers(
       if (!PRESENTATION_COMMAND_ACCESS_METHODS.includes(method)) throw new TypeError('Unsupported access method');
       const opened = presentation();
       switch (method) {
+        case 'replaceExportFace': {
+          const family = args[0] as string;
+          const bytes = args[1] as Uint8Array;
+          return slicedFonts ? slicedFonts.replaceExportFace(opened, family, bytes) : opened.replaceExportFace(family, bytes);
+        }
         case 'validateEdits': return readOnly ? { ok: false as const, version,
           failure: { code: 'read-only' as const, message: 'The editor is read-only' } } : opened.validateEdits(args[0] as PptxEditRequest);
         case 'layouts': {

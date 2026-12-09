@@ -392,6 +392,12 @@ deprecated alias. Await
 `refreshProposals`, which now return promises. `exportStructured()` and
 `exportMarkdown()` are also on the API directly.
 
+| Legacy member | Async editor |
+| --- | --- |
+| `handle.save(options)` | `await api.save(options)` |
+| `handle.replaceExportFace(family, bytes, keep)` | `(await api.handleAsync()).replaceExportFace(family, bytes)` takes no keep callback. |
+| `setUndoCaptureMode()` / `undoCaptureMode()` | Unavailable. The editor groups edits into undo steps itself. |
+
 ## Collaboration replicas
 
 `collaboration.onReplica` replicas are async in all three editors. For DOCX,

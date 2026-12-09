@@ -1,8 +1,8 @@
 import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
 import { isDirectMutation, prepareDirectMutation } from '../../../shared/pptxCommandArguments';
-import type { PptxFontFace } from '@betteroffice/pptx';
+import type { PptxFontFace, PresentationHandle, SavePresentationOptions } from '@betteroffice/pptx';
 import type { PptxAsyncCollaborationOptions, PptxContentCollaborationOptions, PptxEditorApi } from './PptxEditor';
-import { checkProposalPictureMedia } from './worker/peerlessObjectCommands';
+import { checkProposalPictureMedia, copyExportFaceBytes } from './worker/peerlessObjectCommands';
 import { PptxCommandAdmissionError } from './commands/createPptxCommandStore';
 import type { PptxAsyncEditorApi, PptxAsyncEditorAccess } from './worker/createPeerlessEditorApi';
 
@@ -19,7 +19,7 @@ export function asyncCollaboration(options?: PptxAsyncCollaborationOptions): Ppt
   } : null) };
 }
 
-export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () => boolean,
+export function createInThreadAsyncEditorApi(api: PptxEditorApi & { save: PresentationHandle['save'] }, readOnly: () => boolean,
   saved?: (bytes: Uint8Array) => void): PptxAsyncEditorApi {
   const handle = api.handle;
   async function read<T>(operation: () => T | PromiseLike<T>): Promise<T> {
@@ -44,9 +44,10 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
     requireWritable();
     return mutate(prepareDirectMutation(mutation)!);
   };
-  const operations = Object.fromEntries(PRESENTATION_COMMAND_ACCESS_METHODS.map((method) => [
+  const methods = PRESENTATION_COMMAND_ACCESS_METHODS.filter((method) => method !== 'replaceExportFace');
+  const operations = Object.fromEntries(methods.map((method) => [
     method, (...args: unknown[]) => read(() => Reflect.apply(handle[method], handle, args)),
-  ])) as Pick<PptxAsyncEditorAccess, (typeof PRESENTATION_COMMAND_ACCESS_METHODS)[number]>;
+  ])) as Pick<PptxAsyncEditorAccess, (typeof methods)[number]>;
   const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => isDirectMutation(method) ? [
     method, (...args: unknown[]) => mutateDirect({ method, args } as PresentationCommandMutation),
   ] : [
@@ -64,12 +65,19 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
   const access: PptxAsyncEditorAccess = Object.freeze({ ...operations, ...mutations,
     version: api.version, readContent: api.readContent, findText: api.findText,
     validateEdits: api.validateEdits, applyEdits: api.applyEdits,
+    replaceExportFace: async (family: string, bytes: Uint8Array) => {
+      const snapshot = copyExportFaceBytes(bytes);
+      return read(() => handle.replaceExportFace(family, snapshot));
+    },
     renderPng: (...args: Parameters<PptxAsyncEditorAccess['renderPng']>) => read(() => handle.renderPng(...args)),
     registerFont: (face: PptxFontFace) => register(face, false),
     registerFallbackFont: (face: PptxFontFace) => register(face, true),
   });
   const navigate = (slide: number) => read(() => api.goToSlide(slide));
-  const save = () => read(() => { const bytes = api.save(); saved?.(bytes); return bytes; });
+  const save = async (options?: SavePresentationOptions) => {
+    const snapshot = options ? structuredClone(options) : undefined;
+    return read(() => { const bytes = api.save(snapshot); saved?.(bytes); return bytes; });
+  };
   return {
     commands: api.commands,
     get hydrated() { return true; },
@@ -77,7 +85,7 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
     whenHydrated: api.flushPendingInput,
     handleAsync: () => read(() => access),
     save,
-    saveAsync: save,
+    saveAsync: () => save(),
     recoverySave: () => read(() => ({ bytes: api.save(), recovery: true as const, throughSeq: 0, version: handle.version() })),
     flushPendingInput: api.flushPendingInput,
     version: api.version,

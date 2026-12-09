@@ -9,7 +9,7 @@ import {
 import type {
   CanvasImageResolver, DeckSnapshot, HitTestResult, ParagraphAlignment, PptxCaretAnchor,
   PptxEditRefusal, PptxEditRequest, PptxEditResult, PptxPresencePeer, PresentationHandle, Proposal,
-  ProposalDiffSlide, SlideDisplayList, StorySnapshot, TextBoxPrimitive, TextStylePatch,
+  ProposalDiffSlide, SavePresentationOptions, SlideDisplayList, StorySnapshot, TextBoxPrimitive, TextStylePatch,
 } from '@betteroffice/pptx';
 import { presentationMetadata, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
 import { useTranslation } from './i18n';
@@ -1120,12 +1120,12 @@ export function PptxEditorContent({
             refreshProposals,
             flushPendingInput: () => flushPendingInput(opened),
             getPositionAtPoint: (x, y) => handleRef.current === opened ? hostPointRef.current(x, y) : null,
-            save: () => {
+            save: (options?: SavePresentationOptions) => {
               if (handleRef.current !== opened) throw new Error('Presentation is no longer open');
               if (coordinator.busy() || pointerGestureRef.current || resizeRef.current) {
                 throw new Error('Await flushPendingInput before saving pending input');
               }
-              return opened.save();
+              return opened.save(options);
             },
             selectText,
             focus: () => stageRef.current?.focus(),
