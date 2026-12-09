@@ -292,8 +292,9 @@ export function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFra
       valid &&= typeof payload.expectVersion === 'string';
     }
     if (isWorkbookCalculationContextCommand(command.kind)) {
-      valid &&= Object.hasOwn(payload, 'context') && (!Object.hasOwn(payload, 'calculation') ||
-        payload.context === null && isValidWorkbookCalculationContext(payload.calculation));
+      valid &&= Object.prototype.hasOwnProperty.call(payload, 'context') &&
+        (!Object.prototype.hasOwnProperty.call(payload, 'calculation') ||
+          payload.context === null && isValidWorkbookCalculationContext(payload.calculation));
     } else if (command.kind === 'select') valid &&= selection(payload.selection);
     else if (command.kind === 'collabPipe') {
       valid &&= validWorkbookPipePayload(payload, pipeFrameBytes);
