@@ -2,6 +2,8 @@ use std::ops::Range;
 
 use ooxml_text::ShapedGlyph;
 use rustybuzz::ttf_parser;
+use unicode_bidi::{BidiClass, bidi_class};
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use super::{
     CaretStop, LayoutCache, LayoutFace, PositionedGlyph, PositionedGlyphRun, PositionedLine,
@@ -23,7 +25,6 @@ struct Span<'a> {
     size: f32,
     baseline: f32,
     underline: Option<(f32, f32)>,
-    rtl: bool,
     glyphs: Vec<ShapedGlyph>,
 }
 
@@ -71,31 +72,37 @@ impl Renderer {
                 available,
             ));
         };
-        for (index, cluster) in clusters.iter().enumerate() {
+        let mut index = 0;
+        for group in clusters.chunk_by(|before, after| {
+            text[after.start..].starts_with(is_combining_mark)
+                && !text[before.start..before.end]
+                    .ends_with(|ch: char| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+        }) {
+            let end = group.last().unwrap().end;
+            let end_index = index + group.len();
+            let width = group.iter().map(|cluster| cluster.width).sum::<f32>();
             if mandatory {
                 emit(&clusters[start..index]);
                 start = index;
                 cursor = 0.0;
                 last_break = None;
             }
-            if index > start && available > 0.0 && cursor + cluster.width > available {
+            if index > start && available > 0.0 && cursor + width > available {
                 let (end, width) = last_break.take().unwrap_or((index, cursor));
                 emit(&clusters[start..end]);
                 start = end;
                 cursor -= width;
             }
-            cursor += cluster.width;
+            cursor += width;
             mandatory = false;
-            while breaks
-                .peek()
-                .is_some_and(|point| point.byte_index <= cluster.end)
-            {
+            while breaks.peek().is_some_and(|point| point.byte_index <= end) {
                 let point = breaks.next().unwrap();
-                if point.byte_index == cluster.end {
-                    mandatory = point.mandatory && cluster.end < text.len();
-                    last_break = Some((index + 1, cursor));
+                if point.byte_index == end {
+                    mandatory = point.mandatory && end < text.len();
+                    last_break = Some((end_index, cursor));
                 }
             }
+            index = end_index;
         }
         emit(&clusters[start..]);
         lines
@@ -109,16 +116,19 @@ impl Renderer {
         clusters: &mut Vec<Cluster>,
         spans: &mut Vec<Span<'a>>,
     ) {
+        let rtl = run.text.chars().any(is_right_to_left);
         let face = self
             .cached_font_for(run, cache)
-            .filter(|_| run.size_in.is_finite() && run.size_in > 0.0);
+            .filter(|_| run.size_in.is_finite() && run.size_in > 0.0 && !rtl);
         let mut chars = run.text.char_indices().peekable();
         while let Some((from, ch)) = chars.next() {
             let small = run.small_caps && ch.is_lowercase();
             let control = is_text_control(ch);
             while !control
                 && chars.peek().is_some_and(|(_, next)| {
-                    !is_text_control(*next) && (run.small_caps && next.is_lowercase()) == small
+                    !is_text_control(*next)
+                        && (is_combining_mark(*next)
+                            || (run.small_caps && next.is_lowercase()) == small)
                 })
             {
                 chars.next();
@@ -196,18 +206,15 @@ impl Renderer {
                 glyph.cluster = source_bytes[glyph.cluster as usize];
             }
         }
-        let rtl = glyphs[0].cluster > glyphs.last()?.cluster;
         let mut end = source.len();
         let first = clusters.len();
-        let mut at = if rtl { 0 } else { glyphs.len() };
-        let mut groups = glyphs.chunk_by(|a, b| a.cluster == b.cluster);
-        while let Some(group) = if rtl {
-            groups.next()
-        } else {
-            groups.next_back()
-        } {
-            let first_glyph = if rtl { at } else { at - group.len() };
-            at = if rtl { at + group.len() } else { first_glyph };
+        let mut at = glyphs.len();
+        let groups = glyphs.chunk_by(|a, b| {
+            a.cluster == b.cluster || source[b.cluster as usize..].starts_with(is_combining_mark)
+        });
+        for group in groups.rev() {
+            let first_glyph = at - group.len();
+            at = first_glyph;
             let byte = group[0].cluster as usize;
             let Some(cluster_text) = source.get(byte..end).filter(|text| !text.is_empty()) else {
                 clusters.truncate(first);
@@ -254,7 +261,6 @@ impl Renderer {
             size,
             baseline,
             underline,
-            rtl,
             glyphs,
         })
     }
@@ -262,6 +268,17 @@ impl Renderer {
 
 fn is_text_control(ch: char) -> bool {
     matches!(ch, '\t' | '\n' | '\r')
+}
+
+fn is_combining_mark(ch: char) -> bool {
+    ch.general_category_group() == GeneralCategoryGroup::Mark
+}
+
+fn is_right_to_left(ch: char) -> bool {
+    matches!(
+        bidi_class(ch),
+        BidiClass::R | BidiClass::AL | BidiClass::AN | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI
+    )
 }
 
 fn resolve_tabs(text: &str, runs: &[TextRun], clusters: &mut [Cluster]) {
@@ -364,12 +381,7 @@ impl Span<'_> {
         let mut glyphs = Vec::new();
         let baseline = y + self.baseline;
         let mut pen = 0.0;
-        let mut ordered = clusters.iter();
-        while let Some(cluster) = if self.rtl {
-            ordered.next_back()
-        } else {
-            ordered.next()
-        } {
+        for cluster in clusters {
             let mut inside = 0.0;
             for (index, glyph) in self.glyphs[cluster.glyphs.clone()].iter().enumerate() {
                 let last = index + 1 == cluster.glyphs.len();

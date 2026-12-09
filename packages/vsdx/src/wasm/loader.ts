@@ -152,7 +152,13 @@ export function openDiagram(bytes: Uint8Array, options: OpenDiagramOptions = {})
   };
   const display = (list: PageDisplayList): PageDisplayList => {
     if (list.contractVersion !== 7) throw new Error(`unsupported VSDX display-list contract version ${list.contractVersion}`);
-    glyphSources.set(list, glyphSource);
+    const register = (primitives: PageDisplayList['primitives']) => {
+      for (const primitive of primitives) {
+        if (primitive.kind === 'textBox') glyphSources.textBoxes.set(primitive, glyphSource);
+        if (primitive.kind === 'group') register(primitive.primitives);
+      }
+    };
+    register(list.primitives);
     return list;
   };
   return {

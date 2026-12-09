@@ -86,6 +86,21 @@ describe('pageToPng', () => {
     expect(held.length).toBe(0);
   });
 
+  test('strips text controls and skips control-only fragments during PNG preflight and paint', async () => {
+    const { calls } = stubBrowser();
+    const controls = { ...run, text: '\t\r\n', family: 'Controls' };
+    const mixed = { ...run, text: 'A\tB\r\n' };
+    const page = list([{
+      ...textBox,
+      paragraphs: [{ runs: [controls, mixed] }],
+      lines: [{ ...textBox.lines[0], end: controls.text.length + mixed.text.length }],
+    }]);
+    await pageToPng(page, { fonts: [face, { family: controls.family, bytes: new Uint8Array([9]) }] });
+    expect(calls.faces.map(installed => installed.bytes)).toEqual([[1, 2, 3]]);
+    expect(calls.draws.filter(draw => draw.call === 'fillText').map(draw => draw.args[0])).toEqual(['AB']);
+    expect(textFallbacks.get(page)).toBe(1);
+  });
+
   test('never paints with a face the editor or another export installed under the same family', async () => {
     const existing = { family: 'Brand Sans', weight: '400', style: 'normal', status: 'loaded', load() { return Promise.resolve(this); } };
     const { calls, held } = stubBrowser({ held: [existing] });

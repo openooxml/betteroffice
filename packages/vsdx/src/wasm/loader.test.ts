@@ -165,7 +165,7 @@ describe('VSDX wasm boundary', () => {
     }
   });
 
-  test('paints engine outlines on screen and in PNG, then falls back for a disposed handle', async () => {
+  test('keeps PNG outlines when the diagram is disposed during export', async () => {
     const [bytes, fixture] = await Promise.all([
       readFile(resolve(root, 'packages/fonts/assets/Carlito-Regular.ttf')),
       readFile(resolve(root, 'crates/vsdx-parse/tests/fixtures/export-mixed-pages.vsdx')),
@@ -188,15 +188,16 @@ describe('VSDX wasm boundary', () => {
         ? primitive.lines.flatMap(line => line.glyphRuns ?? []) : []);
       expect(glyphRuns.length).toBeGreaterThan(0);
       expect(glyphRuns.every(run => run.fontId === id)).toBe(true);
-      await paintPage(canvas.context(), list);
+      await paintPage(canvas.context(), { ...list, primitives: [...list.primitives] });
       const screenPaths = canvas.draws.filter(draw => draw === 'path').length;
       expect(screenPaths).toBeGreaterThan(0);
       expect(canvas.draws).not.toContain('fillText');
-      await diagram.renderPng({ page: 0 });
+      const png = diagram.renderPng({ page: 0 });
+      diagram.dispose();
+      await png;
       expect(canvas.draws.filter(draw => draw === 'path')).toHaveLength(2 * screenPaths);
       expect(canvas.draws).not.toContain('fillText');
 
-      diagram.dispose();
       await paintPage(canvas.context(), list);
       const fallbacks = canvas.draws.filter(draw => draw === 'fillText').length;
       expect(fallbacks).toBeGreaterThan(0);

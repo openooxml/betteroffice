@@ -286,9 +286,9 @@ impl<'b> Painter<'_, 'b> {
                     .compose(FLIP_Y);
                 if let Some(renderer) = self.fonts {
                     for (fragment, glyphs) in raster_text_fragments(paragraphs, lines) {
-                        if !glyphs
-                            .is_some_and(|run| self.positioned_text(renderer.fonts(), run, frame))
-                        {
+                        if !glyphs.is_some_and(|run| {
+                            self.positioned_text(renderer, &fragment, run, frame)
+                        }) {
                             self.text(&fragment, frame);
                         }
                     }
@@ -366,10 +366,18 @@ impl<'b> Painter<'_, 'b> {
 
     fn positioned_text(
         &mut self,
-        fonts: &FontStore,
+        renderer: &Renderer,
+        fragment: &TextFragment,
         run: &PositionedGlyphRun,
         frame: Affine,
     ) -> bool {
+        let fonts = renderer.fonts();
+        let font = FontId::from_u32(run.font_id);
+        if renderer.font_id(&fragment.family, fragment.bold, fragment.italic) != Some(font)
+            || fonts.font_bytes(font).is_err()
+        {
+            return false;
+        }
         let device = device_scale(frame);
         let size_px = run.size_in * device;
         if !size_px.is_finite() || size_px <= 0.0 || size_px > MAX_GLYPH_PX {
@@ -378,12 +386,8 @@ impl<'b> Painter<'_, 'b> {
         let Some(color) = parse_color(&run.color) else {
             return true;
         };
-        let font = FontId::from_u32(run.font_id);
-        if fonts.metrics(font).is_err() {
-            return false;
-        }
         let cache = self.glyphs.entry(fonts.id()).or_default();
-        let paint = solid_paint(color);
+        let mut outlines = Vec::new();
         for glyph in &run.glyphs {
             let id = || u16::try_from(glyph.id).map_err(|error| error.to_string());
             let path = |commands: &[ooxml_text::PathCmd]| Ok(ooxml_raster::outline_path(commands));
@@ -393,7 +397,7 @@ impl<'b> Painter<'_, 'b> {
                 cache.lookup(fonts, font, glyph.id, id, path)
             };
             let Ok(cached) = cached else {
-                continue;
+                return false;
             };
             if let Some(path) = cached
                 .bold_path
@@ -401,27 +405,31 @@ impl<'b> Painter<'_, 'b> {
                 .filter(|_| run.synthetic_bold)
                 .or(cached.path.as_ref())
             {
-                let scale = run.size_in / cached.upem;
-                let placed = Affine {
-                    a: scale,
-                    b: 0.0,
-                    c: if run.synthetic_italic {
-                        ITALIC_SHEAR * scale
-                    } else {
-                        0.0
-                    },
-                    d: -scale,
-                    e: glyph.x,
-                    f: glyph.y,
-                };
-                self.pixmap.fill_path(
-                    path,
-                    &paint,
-                    FillRule::Winding,
-                    tiny(frame.compose(placed)),
-                    None,
-                );
+                outlines.push((glyph, path.clone(), cached.upem));
             }
+        }
+        let paint = solid_paint(color);
+        for (glyph, path, upem) in outlines {
+            let scale = run.size_in / upem;
+            let placed = Affine {
+                a: scale,
+                b: 0.0,
+                c: if run.synthetic_italic {
+                    ITALIC_SHEAR * scale
+                } else {
+                    0.0
+                },
+                d: -scale,
+                e: glyph.x,
+                f: glyph.y,
+            };
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                tiny(frame.compose(placed)),
+                None,
+            );
         }
         if let Some(rect) = run.underline {
             let height = rect.height.max(0.5 / device);
@@ -1185,21 +1193,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn positioned_outlines_and_string_fallback_agree_for_plain_text() {
+    fn plain_text_layout(renderer: &Renderer) -> VsdxDisplayList {
         let package = vsdx_parse::parse_vsdx(include_bytes!(
             "../../vsdx-parse/tests/fixtures/export-mixed-pages.vsdx"
         ))
         .unwrap();
-        let mut renderer = Renderer::default();
         renderer
-            .register_font("Calibri", false, false, FONT_BYTES.to_vec())
-            .unwrap();
-        let mut list = renderer
             .layout_page(&package, &package.page_part_paths[0])
-            .unwrap();
-        let outlines = render_list(Some(&renderer), &list, &HashMap::new(), 1.0).unwrap();
-        let without_store = render_list(None, &list, &HashMap::new(), 1.0).unwrap();
+            .unwrap()
+    }
+
+    fn without_glyph_runs(list: &VsdxDisplayList) -> VsdxDisplayList {
         let mut strings = list.clone();
         for primitive in &mut strings.primitives {
             if let Primitive::TextBox { lines, .. } = primitive {
@@ -1208,6 +1212,77 @@ mod tests {
                 }
             }
         }
+        strings
+    }
+
+    #[test]
+    fn reordered_font_registrations_use_string_fallback() {
+        let faces = [
+            ("Calibri", FONT_BYTES),
+            (
+                "Other",
+                include_bytes!("../../../packages/fonts/assets/LiberationSerif-Regular.ttf")
+                    .as_slice(),
+            ),
+        ];
+        let mut layout = Renderer::default();
+        for (family, bytes) in faces {
+            layout
+                .register_font(family, false, false, bytes.to_vec())
+                .unwrap();
+        }
+        let mut raster = Renderer::default();
+        for (family, bytes) in faces.into_iter().rev() {
+            raster
+                .register_font(family, false, false, bytes.to_vec())
+                .unwrap();
+        }
+        let list = plain_text_layout(&layout);
+        let strings = without_glyph_runs(&list);
+        assert_ne!(list, strings);
+        let actual = render_list(Some(&raster), &list, &HashMap::new(), 1.0).unwrap();
+        let expected = render_list(Some(&raster), &strings, &HashMap::new(), 1.0).unwrap();
+        assert_eq!(actual.bytes, expected.bytes);
+    }
+
+    #[test]
+    fn missing_outline_falls_back_for_the_whole_run() {
+        let mut renderer = Renderer::default();
+        renderer
+            .register_font("Calibri", false, false, FONT_BYTES.to_vec())
+            .unwrap();
+        let mut list = plain_text_layout(&renderer);
+        let strings = without_glyph_runs(&list);
+        let run = list
+            .primitives
+            .iter_mut()
+            .filter_map(|primitive| match primitive {
+                Primitive::TextBox { lines, .. } => Some(lines),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|line| &mut line.glyph_runs)
+            .find(|run| run.glyphs.len() > 1)
+            .unwrap();
+        for glyph in &mut run.glyphs {
+            glyph.x += 0.25;
+        }
+        run.glyphs.last_mut().unwrap().id = u32::MAX;
+        let actual = render_list(Some(&renderer), &list, &HashMap::new(), 1.0).unwrap();
+        let expected = render_list(Some(&renderer), &strings, &HashMap::new(), 1.0).unwrap();
+        assert_eq!(actual.bytes, expected.bytes);
+    }
+
+    #[test]
+    fn positioned_outlines_and_string_fallback_agree_for_plain_text() {
+        let mut renderer = Renderer::default();
+        renderer
+            .register_font("Calibri", false, false, FONT_BYTES.to_vec())
+            .unwrap();
+        let mut list = plain_text_layout(&renderer);
+        let outlines = render_list(Some(&renderer), &list, &HashMap::new(), 1.0).unwrap();
+        let without_store = render_list(None, &list, &HashMap::new(), 1.0).unwrap();
+        let strings = without_glyph_runs(&list);
         let fallback = render_list(Some(&renderer), &strings, &HashMap::new(), 1.0).unwrap();
         assert_eq!(fallback.bytes, without_store.bytes);
         let pixels = |page: &RenderedPage| image::load_from_memory(&page.bytes).unwrap().to_rgba8();

@@ -1,5 +1,4 @@
 import type { Affine, PageDisplayList, PagePrimitive, Paint, PlaceholderPrimitive, ShapePrimitive, ShapeShadow, Stroke, TextBoxPrimitive, TextRun } from '../types';
-import type { GlyphCache } from '../../../../shared/glyphCache';
 import { glyphSources, resolveGlyphs, textFallbacks, visitTextFragments } from './text';
 
 export type CanvasImageResolver = (assetId: string) => CanvasImageSource | Promise<CanvasImageSource | null> | null;
@@ -58,15 +57,15 @@ export async function paintPage(ctx: CanvasRenderingContext2D, list: PageDisplay
   collect(list.primitives, 0);
   await Promise.all(pending.values());
   if (options.signal?.aborted || paintRequests.get(ctx) !== request) return;
-  const text = {
-    cache: glyphSources.get(list)?.cache,
+  const text: TextPaint = {
+    outlines: glyphSources.exports.get(ctx),
     fallback: () => textFallbacks.set(list, (textFallbacks.get(list) ?? 0) + 1),
   };
   ctx.save();
   try { ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0); ctx.clearRect(0, 0, list.width, list.height); const device = { a: dpr * scale, b: 0, c: 0, d: dpr * scale }; for (const primitive of [...list.primitives].sort((a, b) => a.zOrder - b.zOrder)) paintPrimitive(ctx, primitive, list.paintTransform, images, device, text, options.outlineMissingImages, options.textFace); }
   finally { ctx.restore(); }
 }
-interface TextPaint { cache?: GlyphCache; fallback(): void; }
+interface TextPaint { outlines: ReturnType<typeof glyphSources.exports.get>; fallback(): void; }
 function paintPrimitive(ctx: CanvasRenderingContext2D, primitive: PagePrimitive, paintTransform: Affine, images: Map<string, CanvasImageSource | null>, device: Linear, text: TextPaint, outlineMissing = false, textFace?: (run: TextRun) => TextFace | undefined): void {
   ctx.save();
   try {
@@ -122,10 +121,11 @@ function paintStyle(ctx: CanvasRenderingContext2D, paint: Paint, box: { x: numbe
 }
 function stroke(ctx: CanvasRenderingContext2D, value: Stroke): void { ctx.strokeStyle = value.color; ctx.lineWidth = value.width; ctx.setLineDash(value.dashed ? [Math.max(3, value.width * 2), Math.max(2, value.width)] : []); ctx.stroke(); }
 function paintTextBox(ctx: CanvasRenderingContext2D, text: TextBoxPrimitive, paint: TextPaint, device: number, textFace?: (run: TextRun) => TextFace | undefined): void {
+  const cache = paint.outlines ? undefined : glyphSources.textBoxes.get(text)?.cache;
   ctx.translate(0, 2 * text.y + text.height); ctx.scale(1, -1); ctx.textBaseline = 'top';
   visitTextFragments(text, (run, line, start, value, glyphs) => {
     if (glyphs) {
-      const outlines = resolveGlyphs(paint.cache, glyphs);
+      const outlines = paint.outlines ? paint.outlines.get(glyphs) : resolveGlyphs(cache, glyphs);
       if (outlines) {
         ctx.fillStyle = glyphs.color;
         for (const [index, outline] of outlines.entries()) {

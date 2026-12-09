@@ -2741,6 +2741,82 @@ mod tests {
     }
 
     #[test]
+    fn right_to_left_runs_keep_string_layout() {
+        let mut renderer = Renderer::default();
+        for (family, bytes) in [
+            (
+                "Arial",
+                include_bytes!("../../../packages/fonts/assets/LiberationSans-Regular.ttf")
+                    .as_slice(),
+            ),
+            (
+                "Noto Sans Arabic",
+                include_bytes!("../../../packages/fonts/assets/NotoSansArabic-Regular.ttf")
+                    .as_slice(),
+            ),
+        ] {
+            renderer
+                .register_font(family, false, false, bytes.to_vec())
+                .unwrap();
+        }
+        let mut cache = LayoutCache::default();
+        for (text, family) in [
+            ("ABC אבג", "Arial"),
+            ("abc אבג", "Arial"),
+            ("ABC\u{200f}", "Arial"),
+            ("سلام", "Noto Sans Arabic"),
+        ] {
+            let mut run = styled_run(text, family, false, false);
+            run.small_caps = text.starts_with("abc");
+            run.letter_spacing = 0.015;
+            let expected = text
+                .char_indices()
+                .map(|(index, ch)| {
+                    renderer.measure(&run, ch, &mut cache)
+                        + if index + ch.len_utf8() < text.len() {
+                            run.letter_spacing
+                        } else {
+                            0.0
+                        }
+                })
+                .sum::<f32>();
+            let paragraph = shaped_paragraph(vec![run], 0);
+            let lines = renderer.wrap_paragraph(&paragraph, 3.0, 0.0, 0.0, 0, &mut cache);
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].glyph_runs.is_empty(), "{text}");
+            assert_eq!(lines[0].width, expected);
+        }
+    }
+
+    #[test]
+    fn combining_marks_stay_with_their_base_in_small_caps_and_wraps() {
+        let (renderer, _) = shaped_renderer();
+        let mut run = styled_run("a\u{301}B", "Calibri", false, false);
+        run.small_caps = true;
+        let paragraph = shaped_paragraph(vec![run], 0);
+        let mut cache = LayoutCache::default();
+        let lines = renderer.wrap_paragraph(&paragraph, 0.01, 0.0, 0.0, 0, &mut cache);
+        assert_eq!(lines.len(), 2);
+        let [small] = lines[0].glyph_runs.as_slice() else {
+            panic!("expected one small caps run")
+        };
+        assert_eq!((small.start, small.end), (0, 3));
+        assert!(small.glyphs.iter().all(|glyph| glyph.cluster == 0));
+        assert_eq!(lines[1].start, 3);
+
+        let paragraph = shaped_paragraph(
+            vec![
+                styled_run("a", "Missing", false, false),
+                styled_run("\u{301}B", "Missing", true, false),
+            ],
+            0,
+        );
+        let lines = renderer.wrap_paragraph(&paragraph, 0.01, 0.0, 0.0, 0, &mut cache);
+        assert_eq!(lines.len(), 2);
+        assert_eq!((lines[0].end, lines[1].start), (3, 3));
+    }
+
+    #[test]
     fn missing_faces_and_missing_glyphs_keep_string_layout() {
         let (renderer, _) = shaped_renderer();
         let mut cache = LayoutCache::default();

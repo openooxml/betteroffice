@@ -97,7 +97,9 @@ function outlinedPage() {
 
 function installOutlines(list: PageDisplayList, failOn?: number) {
   const requests: unknown[][] = [];
-  glyphSources.set(list, { cache: new GlyphCache({
+  const box = list.primitives[0];
+  if (box.kind !== 'textBox') throw new Error('expected a text box');
+  glyphSources.textBoxes.set(box, { cache: new GlyphCache({
     provider(font, glyph, bold) {
       requests.push([font, glyph, bold]);
       if (glyph === failOn) throw new Error('missing outline');
@@ -107,6 +109,19 @@ function installOutlines(list: PageDisplayList, failOn?: number) {
   }) });
   return requests;
 }
+
+test('keeps outlines in shallow display-list and group copies', async () => {
+  const list = outlinedPage();
+  const requests = installOutlines(list);
+  const group = { kind: 'group' as const, id: 'group', zOrder: 1, primitives: list.primitives };
+  const original = { ...list, primitives: [group] };
+  const copy = { ...original, primitives: [{ ...group, primitives: [...group.primitives] }] };
+  const log: string[] = [];
+  await paintPage(context(log), copy);
+  expect(requests).toEqual([[7, 8, true], [7, 9, true]]);
+  expect(log.filter(entry => entry.startsWith('fill:'))).toHaveLength(2);
+  expect(textFallbacks.get(copy) ?? 0).toBe(0);
+});
 
 test('paints engine paths with synthetic style and underline, reusing cached outlines', async () => {
   const list = outlinedPage();

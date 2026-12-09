@@ -653,6 +653,8 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "unicode-bidi",
+ "unicode-properties",
 ]
 
 [[package]]

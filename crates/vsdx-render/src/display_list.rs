@@ -377,6 +377,8 @@ pub struct PositionedLine {
     pub start: u32,
     pub end: u32,
     pub caret_stops: Vec<CaretStop>,
+    /// Internal to the diagram raster crate, not a stable interface.
+    #[doc(hidden)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub glyph_runs: Vec<PositionedGlyphRun>,
 }

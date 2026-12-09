@@ -3,7 +3,10 @@ import type { PageDisplayList, PositionedLine, TextBoxPrimitive, TextRun } from 
 
 type GlyphRun = NonNullable<PositionedLine['glyphRuns']>[number];
 
-export const glyphSources = new WeakMap<PageDisplayList, { cache?: GlyphCache }>();
+export const glyphSources = {
+  textBoxes: new WeakMap<TextBoxPrimitive, { cache?: GlyphCache }>(),
+  exports: new WeakMap<CanvasRenderingContext2D, ReadonlyMap<GlyphRun, GlyphOutline[]>>(),
+};
 export const textFallbacks = new WeakMap<PageDisplayList, number>();
 
 export function resolveGlyphs(cache: GlyphCache | undefined, run: GlyphRun): GlyphOutline[] | undefined {
@@ -36,10 +39,8 @@ export function visitTextFragments(
       const end = Math.min(line.end, runEnd);
       const emit = (from: number, to: number, glyphRun?: GlyphRun) => {
         if (from >= to) return;
-        visit(run, line, from, () => {
-          const value = decoder.decode(bytes.subarray(from - runStart, to - runStart));
-          return glyphs.length ? value.replace(/[\t\n\r]/g, '') : value;
-        }, glyphRun);
+        visit(run, line, from, () => decoder.decode(bytes.subarray(from - runStart, to - runStart))
+          .replace(/[\t\n\r]/g, ''), glyphRun);
       };
       while (glyphIndex < glyphs.length && glyphs[glyphIndex].start < end) {
         const glyphRun = glyphs[glyphIndex++];

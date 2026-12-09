@@ -68,6 +68,8 @@ impl VsdxRenderer {
             .map_err(|error| JsValue::from_str(&error))
     }
 
+    /// Internal to the diagram raster crate, not a stable interface.
+    #[doc(hidden)]
     #[wasm_bindgen(js_name = outlineGlyphJson)]
     pub fn outline_glyph_json(
         &self,
