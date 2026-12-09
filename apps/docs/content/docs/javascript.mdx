@@ -1142,10 +1142,8 @@ cannot represent, including unsupported changes in collaboration, return
 
 ### XLSX structure edits
 
-Each structure edit must be the sole step in its request. A request that combines
-structure and layout steps returns `invalid-step`. Targets resolve against the
-starting workbook version. Structure edits refuse `history: 'none'`.
-Collaborative workbooks support appending sheets.
+Targets resolve against the starting workbook version. Collaborative workbooks
+support appending sheets.
 
 - `insertRows` inserts the target's row span `above` or `below` the target.
 - `insertColumns` inserts the target's column span to its `left` or `right`.
@@ -1157,6 +1155,19 @@ Collaborative workbooks support appending sheets.
 - `renameSheet` gives the sheet identified by `sheetId` a new `name`.
 
 Sheet names must be nonblank, at most 31 UTF-16 code units, and unique regardless of case. They cannot contain `:\\/?*[]`, start or end with an apostrophe, or be `History` in any casing.
+
+### XLSX conditional format and defined name edits
+
+- `addConditionalFormat` adds a rule to `target`. Pass `rule` with `type`, `formulas`, `format` and an `operator` for `cellIs` rules. The committed receipt includes `ruleId`.
+- `removeConditionalFormat` removes an editable rule by `sheetId` and `ruleId`.
+- `setDefinedName` creates or updates `name` with `refersTo` and optional `hidden`. Pass a sheet ID as `scope`, or omit it or pass `null` for workbook scope.
+- `deleteDefinedName` removes `name` at the given `scope`. An absent name succeeds with `changed: false`.
+
+A request can include one conditional-format step per sheet alongside cell and
+layout steps. Two conditional-format steps on the same sheet return
+`overlapping-steps`. A structure or defined-name edit must be the sole step in
+its request. Combining either with any other step returns `invalid-step`.
+Structure, conditional-format and defined-name edits refuse `history: 'none'`.
 
 ## Export DOCX as structured content
 
