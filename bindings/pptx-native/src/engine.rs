@@ -13,6 +13,8 @@ use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
 use pptx_engine::{Document, EngineError, ErrorKind, Host, Renderer};
 
+use crate::host_font;
+
 #[napi(catch_unwind, js_name = "font_preflight")]
 pub fn font_preflight(env: Env, bytes: Uint8Array, active_slide: u32) -> Result<String> {
     ooxml_font_preflight::pptx_font_preflight(&bytes, active_slide as usize)
@@ -1231,9 +1233,10 @@ impl PptxRenderer {
     ) -> Result<u32> {
         let _call = EngineCall::new(env);
         let renderer = self.renderer_mut(env)?;
-        let bytes = bytes.to_vec();
+        let bytes = host_font::decode(&bytes)
+            .map_err(|error| map_error(env, EngineError::message(error.to_string())))?;
         renderer
-            .register_font(&family, bold, italic, bytes)
+            .register_font(&family, bold, italic, bytes.into_owned())
             .map_err(|error| map_error(env, error))
     }
 
@@ -1248,9 +1251,10 @@ impl PptxRenderer {
     ) -> Result<u32> {
         let _call = EngineCall::new(env);
         let renderer = self.renderer_mut(env)?;
-        let bytes = bytes.to_vec();
+        let bytes = host_font::decode(&bytes)
+            .map_err(|error| map_error(env, EngineError::message(error.to_string())))?;
         renderer
-            .register_fallback_font(&family, bold, italic, bytes)
+            .register_fallback_font(&family, bold, italic, bytes.into_owned())
             .map_err(|error| map_error(env, error))
     }
 
