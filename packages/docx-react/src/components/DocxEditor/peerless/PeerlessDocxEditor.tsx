@@ -8,7 +8,7 @@ import { useWorkerQuery } from './useWorkerQuery';
 import { bodyEdgeY } from './pagePoint';
 import { popupWithLink } from './linkPopup';
 import { useCommentSidebarItems } from '../../../hooks/useCommentSidebarItems';
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import {
   applyFrameDelta,
   decodeFrameDelta,
@@ -45,6 +45,7 @@ import { PluginOverlays } from '../../../plugins/PluginOverlays';
 import { managedSidebarItems, mergeSidebarItems } from '../../../plugins/PluginSidebarItems';
 import { UnifiedSidebar } from '../../UnifiedSidebar';
 import { createWorkerPluginGeometry, workerDocumentVersion, workerReadRefusal } from './workerPluginGeometry';
+import { sameShellValue } from './shellSnapshot';
 import { workerProposalSidebarItems } from './workerProposalSidebar';
 import { workerReviewRects } from './workerReviewRects';
 import { reviewPlacementMatches } from './workerReview';
@@ -331,6 +332,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const fileIO = useWorkerFileIO(recoverableProps, controller.ref, loadBuffer, () => active.current?.binding ?? null);
   const getBinding = useCallback(() => active.current?.binding ?? null, []);
   const navigation = useWorkerNavigation(controller, getBinding, scroller, host, zoom, recoverableProps);
+  const { paragraphFlash } = navigation;
+  const findRequest = useRef(0);
   revealParagraph.current = navigation.revealParagraph;
   const mirrorLinkRoute = useMirrorLinkRoute();
   mirrorLinkRoute.followBookmark = (name) => {
@@ -344,7 +347,27 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     if (id === 'watermark') return propertyDialogs.openWatermark();
     if (id === 'insertLink') return propertyDialogs.openLink();
     if (id === 'imageProperties') return propertyDialogs.openImage();
-    if (id === 'find' || id === 'replace') { search.open(id === 'replace'); return { ok: true, status: 'opened' }; }
+    if (id === 'find' || id === 'replace') {
+      const ticket = ++findRequest.current;
+      const current = active.current;
+      const { status, view } = controller.getSnapshot();
+      const selection = view?.workerSelection;
+      let selectedText: string | undefined;
+      if (current && status === 'ready' && selection) {
+        const { anchor, focus } = selection;
+        if (anchor.story === focus.story && (anchor.paraId !== focus.paraId || anchor.offset !== focus.offset)) {
+          try {
+            const info = await controller.read({ kind: 'rawSelectionInfo', selection });
+            selectedText = info.selectedText.includes('\uFFFC') ? '' : info.selectedText || undefined;
+          } catch {}
+        }
+      }
+      const latest = controller.getSnapshot();
+      if (ticket === findRequest.current && current && active.current === current && latest.status === 'ready' && sameShellValue(latest.view?.identity, view?.identity)) {
+        search.open(id === 'replace', selectedText);
+      }
+      return { ok: true, status: 'opened' };
+    }
     if (id === 'print') { await print(); return { ok: true, status: 'executed' }; }
     if (id === 'reportIssue') { openReportIssue(); return { ok: true, status: 'opened' }; }
     return fileIO.perform(id);
@@ -1510,7 +1533,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         activations={activations.filter((activation) => activation.plugin.panel?.placement === placement)} available={available} />}
       overlays={<>{contextMenu.element}<PluginOverlays host={pluginHost} activations={activations} target={host.current}
         layerRef={setPluginLayer} heldGeometry={documentReady ? pluginGeometry.geometry() : null} /><Toaster position="bottom-right" /></>} dialogs={<>{propertyDialogs.element}<FindReplaceDialog isOpen={searchState.isOpen} replaceMode={searchState.replaceMode}
-        onClose={(text, options) => { search.close(text, options); focus(); }} currentResult={searchState.result}
+        initialSearchText={searchState.initialSearchText}
+        onClose={(text, options) => { findRequest.current++; search.close(text, options); focus(); }} currentResult={searchState.result}
         onFind={(text, options) => { void search.find(text, options).catch((error) => reportRecoverableError(error)); return null; }}
         onFindNext={() => { search.host.searchNext(); return search.getSnapshot().result?.matches[search.getSnapshot().result!.currentIndex] ?? null; }}
         onFindPrevious={() => { search.host.searchPrevious(); return search.getSnapshot().result?.matches[search.getSnapshot().result!.currentIndex] ?? null; }}
@@ -1566,7 +1590,16 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         <MirrorLinkRouteContext.Provider value={mirrorLinkRoute}><PeerlessPagedEditor sessionOptions={sessionOptions} zoom={zoom} fitToWidth={!!fitted} onReady={onReady} autoFocus={!effectiveReadOnly} inputRef={documentInput}
           overlay={workerCollaboration.overlay(displayWindow)}
           displayWindow={displayWindow} onDisplayWindowChange={showWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} pasteOptions={props.pasteOptions !== false && (props.mode ?? shellState.mode) !== 'suggesting'} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder} highlights={searchState.highlights} onNavigateCell={controller.navigateCell} onPartPoint={onPartPoint} onDragSelectionChange={dragSelection} pictures={pictureMoves} tables={tableResize}
-          pageMirror={props.pageMirror} unbuiltPageMirror={props.unbuiltPageMirror} readPageTexts={readPageTexts} mirrorReadBlocked={mirrorReadBlocked} scrollToPage={navigation.scrollToPage} pageOverlays={<>{partChrome}<WorkerContentControls controller={controller} onError={reportRecoverableError} /></>} /></MirrorLinkRouteContext.Provider>
+          pageMirror={props.pageMirror} unbuiltPageMirror={props.unbuiltPageMirror} readPageTexts={readPageTexts} mirrorReadBlocked={mirrorReadBlocked} scrollToPage={navigation.scrollToPage} pageOverlays={<>
+            {partChrome}<WorkerContentControls controller={controller} onError={reportRecoverableError} />
+            {paragraphFlash && <div key={paragraphFlash.nonce} data-testid="canvas-paragraph-flash" aria-hidden
+              style={{ position: 'absolute', inset: 0, zIndex: 8, pointerEvents: 'none' }}>
+              {paragraphFlash.rects.map((rect, index) => <div key={index} className="docx-canvas-paragraph-flash" style={{
+                position: 'absolute', left: rect.x, top: rect.y, width: rect.width, height: rect.height, pointerEvents: 'none',
+                '--docx-paragraph-flash-color': paragraphFlash.color, '--docx-paragraph-flash-duration': `${paragraphFlash.durationMs}ms`,
+              } as CSSProperties} />)}
+            </div>}
+          </>} /></MirrorLinkRouteContext.Provider>
       ) : hasSource ? null : placeholder ?? <DefaultPlaceholder />}
     </div>} />
   </DocxCommandProvider>;

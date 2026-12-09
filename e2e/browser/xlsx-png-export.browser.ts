@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 import JSZip from 'jszip';
 import { PNG_BROKEN_FACE, PNG_FONT_CASES, PNG_FONT_FACES, PNG_FONT_TARGET, pngFontOutcomeFailures, pngFontsWorkbook, type PngFontResult } from '../xlsx-png-fonts';
 
@@ -18,16 +19,54 @@ const resolveFontSpecifiers = (code: string) => code.replace(
 );
 const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const packageRels = 'http://schemas.openxmlformats.org/package/2006/relationships';
+const PICTURE_PART = 'xl/media/image1.png';
+const PICTURE_COLOR = [0xe0, 0x20, 0x20];
+const PICTURE_CHANNEL_TOLERANCE = 8;
+const MIN_PICTURE_COVERAGE = 0.95;
 
-async function workbook(): Promise<Buffer> {
+async function workbook(picture?: Buffer): Promise<Buffer> {
   const zip = new JSZip();
-  zip.file('[Content_Types].xml', `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`);
+  const pictureTypes = picture ? '<Default Extension="png" ContentType="image/png"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' : '';
+  zip.file('[Content_Types].xml', `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${pictureTypes}<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`);
   zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`);
   zip.file('xl/workbook.xml', `<workbook xmlns="${main}" xmlns:r="${rel}"><sheets><sheet name="Report" sheetId="1" r:id="rId1"/></sheets></workbook>`);
   zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${rel}/styles" Target="styles.xml"/></Relationships>`);
   zip.file('xl/styles.xml', `<styleSheet xmlns="${main}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><sz val="11"/><name val="Arial"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFF0000"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="3"><xf/><xf fillId="2" applyFill="1"/><xf fontId="1" applyFont="1"/></cellXfs></styleSheet>`);
-  zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${main}"><sheetData><row r="1"><c r="A1" s="2" t="inlineStr"><is><t>Total</t></is></c></row><row r="2"><c r="B2" s="1"><v>7</v></c></row><row r="9"><c r="D9"><v>1</v></c></row></sheetData></worksheet>`);
+  const sheetViews = picture ? '<sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews>' : '';
+  const drawing = picture ? `<drawing xmlns:r="${rel}" r:id="rIdDrawing"/>` : '';
+  zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${main}">${sheetViews}<sheetData><row r="1"><c r="A1" s="2" t="inlineStr"><is><t>Total</t></is></c></row><row r="2"><c r="B2" s="1"><v>7</v></c></row><row r="9"><c r="D9"><v>1</v></c></row></sheetData>${drawing}</worksheet>`);
+  if (picture) {
+    zip.file('xl/worksheets/_rels/sheet1.xml.rels', `<Relationships xmlns="${packageRels}"><Relationship Id="rIdDrawing" Type="${rel}/drawing" Target="../drawings/drawing1.xml"/></Relationships>`);
+    zip.file('xl/drawings/drawing1.xml', `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${rel}"><xdr:twoCellAnchor><xdr:from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>3</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Picture 1"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rIdImage"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr/></xdr:pic><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>`);
+    zip.file('xl/drawings/_rels/drawing1.xml.rels', `<Relationships xmlns="${packageRels}"><Relationship Id="rIdImage" Type="${rel}/image" Target="../media/image1.png"/></Relationships>`);
+    zip.file(PICTURE_PART, picture);
+  }
   return zip.generateAsync({ type: 'nodebuffer' });
+}
+
+function picturePng(width: number, height: number, idat?: Buffer): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 1;
+  header[9] = 3;
+  const scanlineBytes = 1 + Math.ceil(width / 8);
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', header),
+    chunk('PLTE', Buffer.from(PICTURE_COLOR)),
+    chunk('IDAT', idat ?? deflateSync(Buffer.alloc(scanlineBytes * height))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
 }
 
 interface Export { width: number; height: number; redAtB2: boolean; inkInA1: number; ink: string; error?: string }
@@ -136,6 +175,55 @@ test('an xlsx range exports through the canvas, in the page and in a worker sess
   }
   expect(result['worker range']).toEqual(result['thread range']);
   expect(result['thread range with a supplied face'].ink, 'the supplied face, not the runtime font, paints A1').not.toBe(result['thread range'].ink);
+});
+
+async function exportPicture(page: Page, picture: Buffer) {
+  const result = await served(page, { '/__fixture/doc': await workbook(picture) }, () => page.evaluate(async ({ color, tolerance }) => {
+    const worker = await import(`${location.origin}/__xlsx/worker.js`);
+    const bytes = new Uint8Array(await (await fetch('/__fixture/doc')).arrayBuffer());
+    const session = await worker.openWorkbookSession(bytes);
+    try {
+      const frame = await session.call.frame({ x: 0, y: 0, width: 640, height: 400 });
+      const imageAssets = frame.displayList.commands.flatMap((command: { op: string; assetId?: string }) =>
+        command.op === 'image' ? [command.assetId] : []);
+      const png = await session.call.renderPng({ sheet: 0, range: 'C3:C3' }, { scale: 2 });
+      const bitmap = await createImageBitmap(new Blob([new Uint8Array(png)], { type: 'image/png' }));
+      const { width, height } = bitmap;
+      const ctx = new OffscreenCanvas(width, height).getContext('2d')!;
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      const inset = 4;
+      const interior = ctx.getImageData(inset, inset, width - 2 * inset, height - 2 * inset).data;
+      let picturePixels = 0;
+      for (let offset = 0; offset < interior.length; offset += 4) {
+        if (interior[offset + 3] === 255 && color.every((channel, index) => Math.abs(interior[offset + index] - channel) <= tolerance)) {
+          picturePixels++;
+        }
+      }
+      const whiteBackgroundOnly = ctx.getImageData(0, 0, width, height).data.every((channel) => channel === 255);
+      return { imageAssets, pictureCoverage: picturePixels / (interior.length / 4), whiteBackgroundOnly };
+    } finally { await session.dispose(); }
+  }, { color: PICTURE_COLOR, tolerance: PICTURE_CHANNEL_TOLERANCE }));
+  expect(result.imageAssets, 'the worker frame contains the anchored picture').toEqual([PICTURE_PART]);
+  return result;
+}
+
+test.describe('xlsx worker PNG pictures', () => {
+  test('draws the solid picture over C3', async ({ page }) => {
+    const { pictureCoverage, whiteBackgroundOnly } = await exportPicture(page, picturePng(8, 8));
+    expect(pictureCoverage, 'fraction of the C3 interior matching the picture colour').toBeGreaterThanOrEqual(MIN_PICTURE_COVERAGE);
+    expect(whiteBackgroundOnly, 'the C3 export contains picture pixels').toBe(false);
+  });
+
+  for (const [name, picture] of [
+    ['an undecodable PNG', () => picturePng(8, 8, Buffer.from('invalid zlib data'))],
+    ['a PNG above the decoded pixel limit', () => picturePng(5000, 5000)],
+  ] as const) {
+    test(`preserves the C3 background for ${name}`, async ({ page }) => {
+      const { whiteBackgroundOnly } = await exportPicture(page, picture());
+      expect(whiteBackgroundOnly, 'every C3 pixel keeps the white cell background').toBe(true);
+    });
+  }
 });
 
 test('an xlsx PNG follows the supplied-fonts outcome table shared with the native engine', async ({ page }) => {
