@@ -6,10 +6,12 @@ import { setFontCdnConfiguration, type FontCdnConfiguration } from '../../../../
 import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
 import { isImplicitFontCdnError, reportImplicitCdnFailure, type FontCdnDiagnostic, type FontCdnReporter } from '../../../../shared/fontCdnDiagnostics';
 import { scriptFontFace } from './commandScriptFonts';
-import type { DefaultFontFace, DefaultFontLanding, RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
+import type { DefaultFontFace, DefaultFontLanding, FontPolicy, RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
+import type { FontDecoder } from '../../../../shared/office-session/fontDecoder';
 import type { FontFaceLoader } from '../../../../shared/fontFaceRequest';
 import { decodeFontFace } from '../wasm/loader';
 import { sessionFontDecoder } from './sessionFontDecoder';
+import { fontPolicyAllowsFace } from './bundledFontPolicy';
 import type { createSlicedFontFaces } from './commandSlicedFonts';
 
 type SessionDefaultFontFace = DefaultFontPaintFace & Pick<PngFontFace, 'face'>;
@@ -33,10 +35,34 @@ export const UNCOVERED_EDITOR_SCRIPTS = new Set<string>();
 
 let decoderReady: Promise<unknown> = Promise.resolve();
 
-const sessionDecoder = sessionFontDecoder(async (bytes, options) => {
+const engineDecoder: FontDecoder = async (bytes, options) => {
   await decoderReady.catch(() => {});
   return decodeFontFace(bytes, options);
-});
+};
+const sessionDecoder = sessionFontDecoder(engineDecoder);
+
+type FontSource = ReturnType<typeof import('@betteroffice/fonts').createFontProvider>;
+type SessionFontSource = Omit<FontSource, 'resolveLastResort'> & {
+  resolveLastResort(...args: Parameters<FontSource['resolveLastResort']>): BundledFontLoader | undefined;
+};
+
+function restrictProvider(fonts: typeof import('@betteroffice/fonts'), source: FontSource, policy: FontPolicy): SessionFontSource {
+  const restrict = <Args extends unknown[]>(
+    resolveFace: (...args: Args) => BundledFontFace | undefined,
+    resolveLoader: ((...args: Args) => BundledFontLoader | undefined) | undefined,
+  ) => (...args: Args) => {
+    const face = resolveFace(...args);
+    return face && fontPolicyAllowsFace(policy, face) ? resolveLoader?.(...args) : undefined;
+  };
+  return {
+    resolve: restrict(fonts.resolveMetricCompatFace, source.resolve),
+    resolveFamily: restrict(fonts.resolveBundledFamilyFace, source.resolveFamily),
+    resolveLightVariant: restrict(fonts.resolveLightVariantFace, source.resolveLightVariant),
+    resolveScriptFallback: restrict(fonts.resolveScriptFallbackFace, source.resolveScriptFallback),
+    resolveGlyphFallback: restrict(fonts.resolveGlyphFallbackFace, source.resolveGlyphFallback),
+    resolveLastResort: restrict(fonts.resolveLastResortFace, source.resolveLastResort),
+  };
+}
 
 function httpStatus(error: unknown): number | undefined {
   const cause = isImplicitFontCdnError(error) ? error.cause : error;
@@ -121,12 +147,22 @@ function fontSession(source: object) {
 export const commandFontProvider = {
   /** @internal */
   async load(
-    ...configuration: [fontCdn?: FontCdnConfiguration]
-  ): Promise<ReturnType<typeof import('@betteroffice/fonts').createFontProvider>> {
+    ...configuration: [fontCdn?: FontCdnConfiguration, fontPolicy?: FontPolicy]
+  ): Promise<SessionFontSource> {
     if (configuration.length) setFontCdnConfiguration(configuration[0]);
+    const fontPolicy = configuration[1];
     const fonts = await importFonts();
     const session = createFontSession();
-    const runtime = { decoder: sessionDecoder, checkImplicitCdnPack: session.checkImplicitCdnPack };
+    const runtime = {
+      decoder: fontPolicy?.baseUrl === undefined ? sessionDecoder : engineDecoder,
+      checkImplicitCdnPack: session.checkImplicitCdnPack,
+    };
+    if (fontPolicy) {
+      const source = fonts.createFontProvider({ baseUrl: fontPolicy.baseUrl }, { ...runtime, strict: true });
+      const provider = restrictProvider(fonts, source, fontPolicy);
+      fontSessions.set(provider, session);
+      return provider;
+    }
     const primaryRuntime = {
       ...runtime, strict: 'except-optional-cdn-failure' as const, reportCdnFailure: session.report,
       onSubstitute: (bytes: ArrayBuffer, error: unknown) => { session.substitutes.set(bytes, error); },
@@ -317,9 +353,10 @@ export function createCommandDefaultFonts(
             load = source.resolveScriptFallback(script, bold, italic, ...family);
           }
         } else if (face.kind === 'last-resort') {
+          load = source.resolveLastResort(face.family, bold, italic, 'powerpoint');
+          if (!load) return undefined;
           const { resolveLastResortChoice } = await importFonts();
           lastResort = resolveLastResortChoice(face.family, bold, italic, 'powerpoint').face;
-          load = source.resolveLastResort(face.family, bold, italic, 'powerpoint');
         } else if (!preferred) {
           if (blocked()) return undefined;
           const named = source.resolve(face.family, bold, italic) ?? source.resolveFamily(face.family, bold, italic);

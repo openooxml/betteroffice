@@ -21,6 +21,7 @@ import { PresentationFailure } from './components/PresentationFailure';
 import type { ResolvedFontProps } from './bundledFonts';
 import { useFontRoute, type FontOptionsOpen, type LegacyFont } from './fontOptionsRoute';
 import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
+import type { FontPolicyOption } from '../../../shared/pptxDefaultFonts';
 
 export const pptxBundledFontsLoader = {
   load: () => {
@@ -292,7 +293,7 @@ export type PptxAsyncEditorProps = Omit<PptxInThreadEditorProps,
   onReady?: (api: PptxAsyncEditorApi) => void | (() => void);
 };
 
-export type PptxAsyncEditorInternalProps = ResolvedFontProps<Omit<PptxAsyncEditorProps, 'file'>> & { file?: Uint8Array };
+export type PptxAsyncEditorInternalProps = ResolvedFontProps<Omit<PptxAsyncEditorProps, 'file'>> & FontPolicyOption & { file?: Uint8Array };
 
 /** @deprecated Removed in 0.7.0. Use PptxAsyncEditorProps. */
 export type PptxLegacyEditorProps = PptxInThreadEditorProps & {
@@ -360,7 +361,7 @@ function FontOptionsEditor({ open, editorProps, warned }: {
   </PeerlessEditorBoundary>;
 }
 
-type LegacyRouteProps = PptxEditorProps & { fonts: readonly LegacyFont[] };
+type LegacyRouteProps = PptxEditorProps & FontPolicyOption & { fonts: readonly LegacyFont[] };
 
 function PptxEditorRoute(props: LegacyRouteProps, legacy: boolean,
   experimentalSlicedFonts = !legacy && props.experimentalWorkerOpen !== false &&
@@ -370,11 +371,11 @@ function PptxEditorRoute(props: LegacyRouteProps, legacy: boolean,
   return descriptors ? <PptxBundledFontsEditor {...editorProps} legacy={legacy} /> : legacy ? (
     <PptxLegacySessionLoader editorProps={props as ResolvedFontProps<GeneralEditorSessionProps>} />
   ) : (
-    <PptxAsyncEditorRoot {...editorProps as ResolvedFontProps<PptxAsyncEditorProps>} />
+    <PptxAsyncEditorRoot {...editorProps as ResolvedFontProps<PptxAsyncEditorProps> & FontPolicyOption} />
   );
 }
 
-function PptxAsyncEditorRoot(props: ResolvedFontProps<PptxAsyncEditorProps>) {
+function PptxAsyncEditorRoot(props: ResolvedFontProps<PptxAsyncEditorProps> & FontPolicyOption) {
   const file = useMemo(() => props.file instanceof ArrayBuffer ? new Uint8Array(props.file) : props.file, [props.file]);
   return <PptxAsyncEditorSession {...props} file={file} />;
 }

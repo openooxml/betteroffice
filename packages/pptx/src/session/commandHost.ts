@@ -42,7 +42,7 @@ import type { createCommandDefaultFonts } from './commandDefaultFonts';
 import type { createSlicedFontFaces } from './commandSlicedFonts';
 import type { PaintFontCoverage } from '../render/canvas';
 import { presentationEnableBrowserCoverageFallback, presentationRequestedFontFaces } from '../wasm/fontRequests';
-import type { DefaultFontFace, DefaultFontLanding, DefaultFontPayload, RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
+import type { DefaultFontFace, DefaultFontLanding, DefaultFontPayload, FontPolicy, FontPolicyOption, RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
 import type { FontFaceLoader } from '../../../../shared/fontFaceRequest';
 import { createPresentationCommandProjection,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
@@ -195,6 +195,7 @@ export function registerPresentationCommandHandlers(
   const gatedDefaultFonts: DefaultFontLanding[] = [];
   let fontProvider: ReturnType<FontModule['commandFontProvider']['load']> | undefined;
   let fontCdn: FontCdnConfiguration | undefined;
+  let fontPolicy: FontPolicy | undefined;
   function useFontCdn(configuration: FontCdnConfiguration | undefined): void {
     if (fontCdnCacheKey(fontCdn ?? null) !== fontCdnCacheKey(configuration ?? null)) fontProvider = undefined;
     fontCdn = configuration;
@@ -202,7 +203,7 @@ export function registerPresentationCommandHandlers(
   }
   const sessionFontProvider = (fonts: FontModule) => () => {
     if (!fontProvider) {
-      const loading = fonts.commandFontProvider.load(fontCdn);
+      const loading = fontPolicy ? fonts.commandFontProvider.load(fontCdn, fontPolicy) : fonts.commandFontProvider.load(fontCdn);
       fontProvider = loading;
       void loading.catch(() => { if (fontProvider === loading) fontProvider = undefined; });
     }
@@ -1982,8 +1983,13 @@ export function registerPresentationCommandHandlers(
         throw new TypeError('Invalid presentation command open options');
       }
       useFontCdn(input.fontCdn);
+      const policy = (input as FontPolicyOption).fontPolicy;
+      if (policy) {
+        fontPolicy = structuredClone(policy);
+        fontProvider = undefined;
+      }
       opening = true;
-      const useSlices = input.slicedFonts === true && slicedFacesSupported();
+      const useSlices = !fontPolicy && input.slicedFonts === true && slicedFacesSupported();
       const slicing = useSlices
         ? import('./commandSlicedFonts').then((sliced) => sliced.createSlicedFontFaces(), () => undefined) : undefined;
       try {
@@ -2015,12 +2021,15 @@ export function registerPresentationCommandHandlers(
           fallbackFonts: input.fallbackFonts?.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })),
           initialUpdate: input.initialUpdate, retainSource: false });
         const context = presentationContexts.get(handle);
-        if (context) context.pngPictures = {
-          decodeSvg: options.svgDecoder?.decodeCanvas,
-          signal: options.svgDecoder?.signal,
-          progress: options.pictureProgress,
-          convertMetafile: convertExportMetafile,
-        };
+        if (context) {
+          if (fontPolicy) context.fontPolicy = fontPolicy;
+          context.pngPictures = {
+            decodeSvg: options.svgDecoder?.decodeCanvas,
+            signal: options.svgDecoder?.signal,
+            progress: options.pictureProgress,
+            convertMetafile: convertExportMetafile,
+          };
+        }
         if (input.defaultFonts !== false) {
           for (const face of input.fonts ?? []) suppliedFonts.push({ family: face.family, bold: face.bold, italic: face.italic });
           hostFontFaces = input.hostFontFaces === true;

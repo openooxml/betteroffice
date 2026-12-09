@@ -7,12 +7,13 @@ import { clampCrop } from '../render/canvas';
 import type { SvgDecodeSize } from '../session/commandSvgDecoding';
 import { frameAssetIds, frameImages } from '../session/frame';
 import type { PptxFontFace, SlideDisplayList } from '../types';
+import type { FontPolicyOption } from '../../../../shared/pptxDefaultFonts';
 
 const MAX_WORKER_SVG_REQUESTS = 64;
 const PICTURE_DEADLINE_MS = 20_000;
 
 /** What an engine needs to draw one slide. The presentation handle builds it; each engine reads what it uses. */
-export interface PptxPngEngine {
+export interface PptxPngEngine extends FontPolicyOption {
   /** The slide laid out for export, leaving hit testing on the slide it had. */
   displayList(slide: number): SlideDisplayList;
   /** A picture's display bytes, after TIFF and metafile conversion, or undefined. */
@@ -89,7 +90,7 @@ export async function renderPng(engine: PptxPngEngine, target: { slide: number; 
     const measured = engine.fonts();
     fontLayout ??= await import('./enginePngFonts');
     const layout = await fontLayout.defaultFontLayout(
-      engine.doc as Parameters<typeof fontLayout.defaultFontLayout>[0], target.id, measured, options.fonts, options.signal);
+      engine.doc as Parameters<typeof fontLayout.defaultFontLayout>[0], target.id, measured, options.fonts, options.signal, engine.fontPolicy);
     list = layout.list;
     fonts = [...layout.fonts, ...(options.fonts ?? [])];
   } else {

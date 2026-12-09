@@ -979,9 +979,11 @@ function openPresentationInternal(
       } catch (error) {
         return Promise.reject(error);
       }
-      const pictures = presentationContexts.get(handle)?.pngPictures;
+      const context = presentationContexts.get(handle);
+      const pictures = context?.pngPictures;
       return renderEnginePng({
         doc, renderer,
+        ...(context?.fontPolicy ? { fontPolicy: context.fontPolicy } : {}),
         displayList: (index) => jsonWasmCall<SlideDisplayList>(() => renderer.exportSlideJson(doc, index)),
         media: (assetId, deadline) => {
           assertAlive();

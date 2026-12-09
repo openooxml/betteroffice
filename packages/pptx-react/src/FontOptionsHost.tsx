@@ -4,11 +4,12 @@ import {
 } from '@betteroffice/fonts/options';
 import { useEffect, useRef, type ReactNode } from 'react';
 import { shouldSlicePresentationFonts } from '../../../shared/office-session/render/pptxSlicedFonts';
+import type { FontPolicyOption } from '../../../shared/pptxDefaultFonts';
 import type { FontOptionsOpen, FontRouteProps, LegacyFont } from './fontOptionsRoute';
 import type { PptxAsyncEditorProps } from './PptxEditor';
 import type { PptxBundledFont } from './bundledFonts';
 
-type SessionFontProps = Pick<FontRouteProps, 'defaultFonts' | 'loadFontFace'> & {
+type SessionFontProps = Pick<FontRouteProps, 'defaultFonts' | 'loadFontFace'> & FontPolicyOption & {
   fonts: readonly LegacyFont[];
   experimentalSlicedFonts: boolean;
 };
@@ -27,12 +28,17 @@ function explicitDefaults({ source, loading, faces }: FontEnvironment): Required
 
 function toSessionFontProps(environment: FontEnvironment, descriptors: PptxBundledFont[], {
   defaultFonts, loadFontFace, experimentalSlicedFonts,
-}: Omit<SessionFontProps, 'fonts'>): SessionFontProps {
+}: Omit<SessionFontProps, 'fonts' | 'fontPolicy'>): SessionFontProps {
+  const { source } = environment;
+  const fontPolicy = source.kind === 'bundled' && (source.packs.length !== 3 || source.baseUrl !== undefined)
+    ? { kind: source.kind, packs: source.packs, ...(source.baseUrl === undefined ? {} : { baseUrl: source.baseUrl }) }
+    : undefined;
   return {
     fonts: [...environment.faces.flatMap(({ family, bold, italic, data }) => data === undefined ? [] : [{
       family, bold, italic, bytes: data instanceof Uint8Array ? data : new Uint8Array(data),
     }]), ...descriptors],
-    defaultFonts, loadFontFace, experimentalSlicedFonts,
+    defaultFonts, loadFontFace, experimentalSlicedFonts: !fontPolicy && experimentalSlicedFonts,
+    ...(fontPolicy ? { fontPolicy } : {}),
   };
 }
 
@@ -41,7 +47,6 @@ function rawKey({ fontSource, fontLoading, fonts }: FontRouteProps) {
 }
 
 const snapshots = new WeakMap<FontOptionsOpen, { key: string; session: SessionFontProps | FontOptionsError }>();
-const noFontFace = async () => null;
 
 export function warnFontOptionsChange(warned: { current: boolean }) {
   if (warned.current || typeof process === 'undefined' || process.env?.NODE_ENV === 'production') return;
@@ -121,6 +126,5 @@ export function FontOptionsHost({ open, editorProps, warned, render, Failure }: 
   });
   return session instanceof FontOptionsError
     ? <Failure error={session} className={editorProps.className} style={editorProps.style} />
-    : render({ ...editorProps, ...session, loadFontFace: session.loadFontFace
-      ? editorProps.loadFontFace ?? noFontFace : undefined }, false, session.experimentalSlicedFonts);
+    : render({ ...editorProps, ...session }, false, session.experimentalSlicedFonts);
 }

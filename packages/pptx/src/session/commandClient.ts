@@ -10,7 +10,7 @@ import { cancelWorkerEditTicket, createWorkerEditSession,
 import type { CommandTicket } from '../../../../shared/office-session/commands/types';
 import type { PptxFontFace } from '../types';
 import type {
-  DefaultFontInstallation, DefaultFontInstallRequest, DefaultFontPayload, FontFaceLoading, FontFaceLoadRequest,
+  DefaultFontInstallation, DefaultFontInstallRequest, DefaultFontPayload, FontFaceLoading, FontFaceLoadRequest, FontPolicyOption,
 } from '../../../../shared/pptxDefaultFonts';
 import { createPresentationSharedAdapter,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
@@ -68,8 +68,8 @@ async function createCommandClient(
   transport: SessionTransport,
   shared: boolean
 ): Promise<PresentationCommandClient> {
-  const { pptxDefaultFontInstaller: installDefaultFonts, pptxFontFaceLoader: loadFontFace, ...wireOptions } =
-    options as CommandOpenInput & DefaultFontInstallation & FontFaceLoading;
+  const { pptxDefaultFontInstaller: installDefaultFonts, pptxFontFaceLoader: loadFontFace, fontPolicy, ...wireOptions } =
+    options as CommandOpenInput & DefaultFontInstallation & FontFaceLoading & FontPolicyOption;
   const pipe = createPresentationCollaborationPipe();
   type PendingPipeOutput = { batches: PipeOutputBatch<PptxPresencePeer>[]; ready: boolean };
   const pendingPipeOutputs: PendingPipeOutput[] = [];
@@ -189,7 +189,8 @@ async function createCommandClient(
   try {
     const document = copyBytes(bytes);
     const transfer: Transferable[] = [document];
-    const input: PresentationCommandOpenOptions = { ...wireOptions, ...(loadFontFace ? { hostFontFaces: true } : {}),
+    const input: PresentationCommandOpenOptions & FontPolicyOption = { ...wireOptions, ...(loadFontFace ? { hostFontFaces: true } : {}),
+      ...(fontPolicy ? { fontPolicy } : {}),
       fonts: options.fonts?.map((face) => {
         const bytes = copyBytes(face.bytes);
         transfer.push(bytes);

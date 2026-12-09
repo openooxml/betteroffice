@@ -116,6 +116,7 @@ export function usePeerlessPresentation(
   props: PptxAsyncEditorInternalProps, canvas: RefObject<HTMLCanvasElement | null>, allowsSelection: () => boolean,
 ): { presentation: PeerlessPresentation | null; pending: PeerlessPresentation | null; failure: Error | null } {
   const fonts = useStableFonts(props.fonts);
+  const { fontPolicy } = props;
   const collaboration = props.collaboration;
   const initialUpdate = useRef(collaboration?.initialUpdate);
   const update = collaboration?.initialUpdate;
@@ -452,7 +453,8 @@ export function usePeerlessPresentation(
           installedFonts, current, warnFonts, (family) => (loadsFontFaces || !suppliedFamilies.has(family.trim().toLowerCase())) &&
             (allowed?.(family) ?? true)),
       ...(loadsFontFaces ? { pptxFontFaceLoader: (request: FontFaceRequest) =>
-        callbacks.current.loadFontFace?.(request) ?? Promise.resolve(null) } : {}) }));
+        callbacks.current.loadFontFace?.(request) ?? Promise.resolve(null) } : {}),
+      ...(fontPolicy ? { fontPolicy } : {}) }));
       disposers.push(session.subscribeFailure(report));
       const owner = session;
       paintFonts.attach(owner);
@@ -654,9 +656,9 @@ export function usePeerlessPresentation(
             const journal = recovery.journal.slice();
             let source: Uint8Array | undefined = await readRecoveryBase();
             if (!currentFile()) throw new PptxWorkerEditorDisposedError();
-            const recovering = peerlessSessionOpener.open(source, { fonts, defaultFonts: props.defaultFonts,
+            const recovering = peerlessSessionOpener.open(source, Object.assign({ fonts, defaultFonts: props.defaultFonts,
               slicedFonts: props.experimentalSlicedFonts,
-              ...(baseline.kind === 'update' ? { initialUpdate: baseline.update } : {}) });
+              ...(baseline.kind === 'update' ? { initialUpdate: baseline.update } : {}) }, fontPolicy ? { fontPolicy } : {}));
             source = undefined;
             try {
               const replay = await recovering.ready;

@@ -1,4 +1,8 @@
+import type { FontPack } from '@betteroffice/fonts/options';
 import type { FontFaceLoader, FontFaceRequest } from './fontFaceRequest';
+
+export type FontPolicy = { kind: 'bundled'; packs: FontPack[]; baseUrl?: string };
+export type FontPolicyOption = { fontPolicy?: FontPolicy };
 
 export interface RequestedFontFace {
   family: string;

@@ -4,9 +4,11 @@ import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import * as fonts from '@betteroffice/fonts';
 import * as progressive from '@betteroffice/fonts/progressive';
-import { fontAssetResponse, withBrowserFontGlobals } from '../../../fonts/src/fontAssets.test-support';
+import { fontAssetResponse, fontRuntimeWithoutPacks, withBrowserFontGlobals } from '../../../fonts/src/fontAssets.test-support';
 import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
 import { createFontRuntime } from '../../../fonts/src/fontRuntime';
+import { packFor } from '../../../fonts/src/packed';
+import latinManifest from '../../../fonts-latin/assets/manifest.json';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import type { FontCdnDiagnostic } from '../../../../shared/fontCdnDiagnostics';
 import type { FontFaceRequest } from '../../../../shared/fontFaceRequest';
@@ -14,7 +16,7 @@ import { createInProcessPair } from '../../../../shared/office-session/testing/i
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
 import type { PptxPaintFont } from '../../../../shared/office-session/render/pptxWorkerRender';
 import { engineKind } from '../wasm/enginePng';
-import { defaultFontInstaller, fontFaceLoader, type DefaultFontFace, type DefaultFontPayload, type FontFaceLoading } from '../../../../shared/pptxDefaultFonts';
+import { defaultFontInstaller, fontFaceLoader, type DefaultFontFace, type DefaultFontPayload, type FontFaceLoading, type FontPolicy } from '../../../../shared/pptxDefaultFonts';
 import { decodeFontFace, initWasm, openPresentation } from '../wasm/loader';
 import { PptxDocument, PptxRenderer } from '../wasm/engine';
 import { defaultFontLayout, releaseDefaultFontLayout } from '../wasm/enginePngFonts';
@@ -23,6 +25,7 @@ import { paintSlide } from '../render/canvas';
 import { openPresentationSession, type PresentationSession } from '../worker';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
 import { commandFontProvider } from './commandDefaultFonts';
+import { fontPolicyAllowsFace } from './bundledFontPolicy';
 import { createPresentationSessionHost } from './host';
 import type { PresentationCommandClient, PresentationCommandOpenOptions } from './commandProtocol';
 import * as sessionWorker from './sessionWorker';
@@ -192,6 +195,70 @@ function blockStandaloneFontCdn(latinInstalled: boolean) {
 }
 
 const standaloneWasmTest = test.skipIf(engineKind === 'native');
+
+test('bundled font policy matches the pack of every catalog face', () => {
+  for (const packs of [['latin'], ['cjk'], ['intl']] satisfies FontPolicy['packs'][]) {
+    for (const face of [...fonts.BUNDLED_FONTS, ...fonts.BASE_LATIN_FONTS]) {
+      expect(fontPolicyAllowsFace({ kind: 'bundled', packs }, face)).toBe(packFor(face).pack === packs[0]);
+    }
+  }
+});
+
+for (const phase of ['open', 'renderPng'] as const) {
+  standaloneWasmTest(`bundled font policy constrains requests during ${phase}`, async () => {
+    const previous = getFontCdnConfiguration();
+    const runtime = fontRuntimeWithoutPacks();
+    const provider = spyOn(fonts, 'createFontProvider').mockImplementation(runtime.createFontProvider);
+    const installed = spyOn(fonts, 'bundledFaceInstalled').mockImplementation(runtime.bundledFaceInstalled);
+    const load = spyOn(fonts, 'loadBundledFontBytes').mockImplementation(runtime.loadBundledFontBytes);
+    const fetch = spyOnFontFetch(fontAssetResponse);
+    restorers.push(() => {
+      fetch.mockRestore(); load.mockRestore(); installed.mockRestore(); provider.mockRestore();
+      setFontCdnConfiguration(previous);
+    });
+    const painted = stubPngCanvas();
+    const bytes = await deck(['Calibri'], ['alpha', '日本語かな', 'مرحبا', 'ไทย'],
+      ['b="1"', '', '', ''], ['Calibri', 'MS Gothic', 'Simplified Arabic', 'Noto Sans Thai']);
+    const latinFiles = new Set(latinManifest.faces.map(({ file }) => file));
+    const baseUrl = `https://policy-${phase.toLowerCase()}.example.test/flat/`;
+    const cases: Array<FontPolicy | undefined> = [
+      undefined, { kind: 'bundled', packs: ['latin'] }, { kind: 'bundled', packs: ['latin', 'cjk', 'intl'], baseUrl },
+      { kind: 'bundled', packs: [] },
+    ];
+    for (const [index, fontPolicy] of cases.entries()) {
+      const fontCdn = { baseUrl: `https://policy-${phase.toLowerCase()}-${index}.example.test/cdn/`, timeoutMs: 10_000 };
+      fetch.mockClear();
+      const wire = connection();
+      const client = await createPresentationCommandClient(bytes, Object.assign({
+        ...options, fontCdn, defaultFonts: phase === 'open',
+      }, fontPolicy ? { fontPolicy } : {}), wire.transport);
+      clients.push(client);
+      if (phase === 'renderPng') {
+        expect(fetch).not.toHaveBeenCalled();
+        await expect(client.renderPng!({ slide: 0 })).resolves.toEqual(new TextEncoder().encode('png'));
+        expect(painted.mock.calls.map(([text]) => text).join('')).toContain('日本語かな');
+        painted.mockClear();
+      }
+      const urls = fetch.mock.calls.map(([url]) => String(url));
+      if (fontPolicy?.packs.length === 0) {
+        expect(urls).toEqual([]);
+      } else {
+        const files = urls.map((url) => new URL(url).pathname.split('/').pop()!);
+        expect(files).toContain('Carlito-Bold.ttf.zst');
+        expect(files).toContain('Carlito-Regular.ttf.zst');
+        expect(files.some((file) => file.startsWith('NotoNaskhArabic-'))).toBe(true);
+        if (fontPolicy?.baseUrl) expect(urls.every((url) => url.startsWith(baseUrl))).toBe(true);
+        else if (fontPolicy) expect(files.every((file) => latinFiles.has(file))).toBe(true);
+        else {
+          expect(files).toContain('NotoSansJP-Regular.otf.zst');
+          expect(files).toContain('NotoSansThai-Regular.ttf.zst');
+        }
+      }
+      await client.dispose();
+      clients.pop();
+    }
+  }, 20_000);
+}
 
 standaloneWasmTest('a stalled command PNG font fetch fails after 60 seconds of silence', async () => {
   const wire = connection();

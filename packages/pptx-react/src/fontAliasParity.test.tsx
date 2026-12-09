@@ -98,7 +98,8 @@ test('changing a bundled descriptor reopens', async () => {
   });
   const load = spyOn(bundledFonts, 'loadBundledFontBytes').mockResolvedValue(fontBytes.buffer);
   try {
-    const { view, props } = await mount({ fonts: [{ face }] });
+    const { view, props } = await mount({ defaultFonts: undefined, fonts: [{ face }] });
+    expect(prepare.mock.calls[0]![1]?.defaultFonts).toBeUndefined();
     const changed = { ...face, metricCompatWith: 'Arial' };
     view.rerender(<PptxEditor {...props} fonts={[{ face: changed }]} />);
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2), MOUNTED);
