@@ -9,11 +9,11 @@ export class HttpFontError extends Error {
 
 const packRequestsKey = Symbol.for('betteroffice.fonts.pack-requests');
 export const packRequests = (globalThis as {
-  [packRequestsKey]?: WeakMap<URL, 'face' | 'slice'>;
+  [packRequestsKey]?: WeakMap<URL, { pack: string; version: string }>;
 })[packRequestsKey] ??= new WeakMap();
 
-export function fontRequestKey(url: URL): string {
-  return packRequests.has(url) ? `redirect:error|${url.href}` : url.href;
+export function fontRequestKey(url: URL, rejectRedirects = packRequests.has(url)): string {
+  return rejectRedirects ? `redirect:error|${url.href}` : url.href;
 }
 
 interface NodeFsLike {
@@ -40,7 +40,7 @@ const OLD_NODE =
 let warnedOldNode = false;
 
 /** Node fetch cannot read file: package assets, so server imports use built-in I/O. */
-function readFileAsset(url: URL): ArrayBuffer | undefined {
+function readFileAsset(url: URL, rejectRedirects: boolean): ArrayBuffer | undefined {
   if (url.protocol !== 'file:') return undefined;
   const runtime = globalThis as {
     process?: { versions?: { node?: string }; getBuiltinModule?: unknown };
@@ -65,7 +65,7 @@ function readFileAsset(url: URL): ArrayBuffer | undefined {
       bytes.byteOffset + bytes.byteLength,
     ) as ArrayBuffer;
   } catch (error) {
-    if (packRequests.get(url) === 'face' && (error as { code?: string } | null)?.code === 'ENOENT') throw error;
+    if (rejectRedirects && (error as { code?: string } | null)?.code === 'ENOENT') throw error;
     return undefined;
   }
 }
@@ -90,15 +90,15 @@ export async function readFontBytes(
   timeoutMs?: number,
 ): Promise<ArrayBuffer> {
   const href = url.href;
-  const onDisk = readFileAsset(url);
+  const rejectRedirects = packRequests.has(url);
+  const onDisk = readFileAsset(url, rejectRedirects);
   if (onDisk) return onDisk;
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    return fetchFontBytes(file, url, timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs));
+    return fetchFontBytes(file, href, rejectRedirects, timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs));
   }
-  const lease = acquire(`bytes|${fontRequestKey(url)}|${timeoutMs ?? ''}`);
-  const requestUrl = () => packRequests.has(url) ? url : new URL(href);
+  const lease = acquire(`bytes|${fontRequestKey(url, rejectRedirects)}|${timeoutMs ?? ''}`);
   try {
-    if (timeoutMs === undefined) return await lease.read(() => fetchFontBytes(file, requestUrl()));
+    if (timeoutMs === undefined) return await lease.read(() => fetchFontBytes(file, href, rejectRedirects));
     const deadline = performance.now() + timeoutMs;
     let remaining = timeoutMs;
     for (;;) {
@@ -108,7 +108,7 @@ export async function readFontBytes(
           startedFetch = true;
           const signal = AbortSignal.timeout(remaining);
           try {
-            return await fetchFontBytes(file, requestUrl(), signal);
+            return await fetchFontBytes(file, href, rejectRedirects, signal);
           } catch (error) {
             if (signal.aborted && error === signal.reason) throw { [sharedFetchTimeout]: error };
             throw error;
@@ -125,10 +125,10 @@ export async function readFontBytes(
   }
 }
 
-async function fetchFontBytes(file: string, url: URL, signal?: AbortSignal): Promise<ArrayBuffer> {
-  const redirect = packRequests.has(url) ? { redirect: 'error' as const } : undefined;
+async function fetchFontBytes(file: string, href: string, rejectRedirects: boolean, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const redirect = rejectRedirects ? { redirect: 'error' as const } : undefined;
   const response = await fetch(
-    url,
+    new URL(href),
     signal === undefined
       ? redirect
       : {

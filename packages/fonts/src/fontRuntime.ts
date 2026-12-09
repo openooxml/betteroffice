@@ -64,9 +64,11 @@ function resolveBase(baseUrl: string | URL, locationHref: string | undefined, ve
   }
 }
 
-function packAssetUrl(face: BundledFontFace, file: string, root: URL, kind: 'face' | 'slice'): URL {
-  const url = fontCdnAssetUrl(packFor(face), file, root.href);
-  packRequests.set(url, kind);
+function packAssetUrl(face: BundledFontFace, file: string, root: URL): URL {
+  const { pack, version } = packFor(face);
+  const request = { pack, version };
+  const url = fontCdnAssetUrl(request, file, root.href);
+  packRequests.set(url, request);
   return url;
 }
 
@@ -180,7 +182,7 @@ export function createFontRuntime(lookup: FontPackLookup, {
     const base = assets?.url;
     const baseUrl = base instanceof URL ? base : undefined;
     const sliceUrl = (file: string, root: URL) => assets?.versioned
-      ? packAssetUrl(face, file, root, 'slice') : new URL(file, root);
+      ? packAssetUrl(face, file, root) : new URL(file, root);
     const sliceBase = (root: URL) => assets?.versioned ? `${root.href}#redirect-error` : root.href;
     const decoderUrl = (url: URL | undefined) => url && new URL('decoder/fontpack.wasm', url);
     return {
@@ -283,7 +285,7 @@ export function createFontRuntime(lookup: FontPackLookup, {
     let implicitCdnFace: string | undefined;
     const resolve = async (dependency: BundledFontFace) => {
       const url = baseUrl && base?.versioned
-        ? packAssetUrl(face, dependency.file, baseUrl, 'face')
+        ? packAssetUrl(face, dependency.file, baseUrl)
         : await assetUrl(dependency, baseUrl, skipImplicit, runtime);
       const implicit = typeof requestPolicy(url) === 'object';
       if (substituteOptionalCdnFailure && implicit && dependency === face) implicitCdnFace = url.href;

@@ -3,7 +3,7 @@ import intlManifest from '../../fonts-intl/assets/manifest.json';
 import cjkManifest from '../../fonts-cjk/assets/manifest.json';
 import baseLatinManifest from '../assets/base-latin.json';
 import { readFontAsset } from './asset';
-import { fontRequestKey, HttpFontError, packRequests } from './bytes';
+import { fontRequestKey } from './bytes';
 import type { FontDecoder } from './decode';
 import type { FontRequestPolicy } from './fontCdn';
 import type { BundledFontFace } from './manifest';
@@ -136,17 +136,7 @@ async function loadFace(
         }, checkDictionary);
       }
       checkDictionary?.();
-      let read = readFontAsset(face.file, url, request);
-      if (packRequests.get(url) === 'face') {
-        read = read.catch((cause: unknown) => {
-          const missing = cause instanceof HttpFontError ? cause.status === 404 || cause.status === 410
-            : url.protocol === 'file:' && (cause as { code?: string } | null)?.code === 'ENOENT';
-          if (!missing) throw cause;
-          throw Object.assign(new Error(
-            `Missing ${manifest.pack} font pack ${manifest.version} file ${face.file}. Copy it from @betteroffice/fonts-${manifest.pack}/assets to ${url.href}.`,
-          ), { name: 'MissingFontPack', code: 'MissingFontPack', cause });
-        });
-      }
+      const read = readFontAsset(face.file, url, request);
       const [encoded, prerequisite] = await Promise.all([read.then(checkLength), loadDictionary()]);
       return decode(encoded, prerequisite);
     })();

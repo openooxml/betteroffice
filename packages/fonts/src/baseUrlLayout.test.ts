@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { file } from 'bun';
 import latin from '../../fonts-latin/assets/manifest.json';
 import intl from '../../fonts-intl/assets/manifest.json';
@@ -7,6 +7,7 @@ import japaneseIndex from '../../fonts-cjk/assets/NotoSansJP-Regular/slices.json
 import { version as latinVersion } from '../../fonts-latin/package.json';
 import { version as intlVersion } from '../../fonts-intl/package.json';
 import { withinTestBudget } from '../../../shared/office-session/testing/loadBudget';
+import { packRequests, readFontBytes } from './bytes';
 import { createFontProvider as createCdnProvider } from './cdn';
 import { decodeFontFace, type FontDecoder } from './decode';
 import { fontAssetResponse, fontRuntimeWithoutPacks } from './fontAssets.test-support';
@@ -182,8 +183,10 @@ describe('fontSource.bundled.baseUrl', () => {
 
   test('uses the injected decoder for versioned CJK slices', async () => {
     const baseUrl = `${origin}/versioned/slices`;
+    const decode = mock(decoder);
     configureFontCdn({ baseUrl, timeoutMs: 1 });
-    await openJapanese(createFontProvider(bundled(baseUrl), runtime));
+    await openJapanese(createFontProvider(bundled(baseUrl), { ...runtime, decoder: decode }));
+    expect(decode).toHaveBeenCalledTimes(2);
     expect(requests.sort()).toEqual(sliceFiles.map((file) => versioned(baseUrl, cjk, file)).sort());
     expect(requestOptions).toEqual(sliceFiles.map(() => ({ redirect: 'error' })));
   });
@@ -197,12 +200,19 @@ describe('fontSource.bundled.baseUrl', () => {
 
   test('keeps Base Latin on the no-options asset and decoder path', async () => {
     const root = `${origin}/versioned/base-latin`;
-    const provider = createFontProvider(bundled(root));
-    const defaults = createFontProvider();
-    for (const face of BASE_LATIN_FONTS) {
-      expect(await loadFrom(provider, face)).toEqual(await loadFrom(defaults, face));
+    const host = globalThis.process as unknown as { getBuiltinModule?: (id: string) => unknown };
+    const original = host.getBuiltinModule;
+    host.getBuiltinModule = (id: string) => id === 'node:zlib' ? {} : original?.call(host, id);
+    try {
+      const provider = createFontProvider(bundled(root));
+      const defaults = createFontProvider();
+      for (const face of BASE_LATIN_FONTS) {
+        expect(await loadFrom(provider, face)).toEqual(await loadFrom(defaults, face));
+      }
+      expect(requests).toEqual([]);
+    } finally {
+      host.getBuiltinModule = original;
     }
-    expect(requests).toEqual([]);
   });
 
   test('trailing slash and URL objects preserve URLs', async () => {
@@ -263,10 +273,33 @@ describe('fontSource.bundled.baseUrl', () => {
     });
   });
 
-  test('an absent file under a file root preserves ENOENT as the cause', async () => {
+  test.each([[sliceFiles[0]!, 404], [japaneseIndex.skeleton.file, 410]] as const)(
+    'reports a missing slice file %s (HTTP %s)', async (file, status) => {
+      const root = `${origin}/versioned/missing-slice/${status}`;
+      missing = { href: versioned(root, cjk, file), status };
+      await expect(openJapanese(createFontProvider(bundled(root), runtime))).rejects.toMatchObject({
+        name: 'MissingFontPack',
+        code: 'MissingFontPack',
+        message: `Missing cjk font pack ${cjk.version} file ${file}. Copy it from @betteroffice/fonts-cjk/assets to ${missing.href}.`,
+        cause: expect.objectContaining({ status }),
+      });
+    },
+  );
+
+  test('recognizes a 404 from an error with a different constructor', async () => {
+    const cause = Object.assign(new Error('Missing asset'), { status: 404 });
+    spyOnFontFetch(async () => { throw cause; });
+    const provider = createFontProvider(bundled(`${origin}/versioned/foreign-404`), runtime);
+    await expect(loadFrom(provider, thai)).rejects.toMatchObject({ code: 'MissingFontPack', cause });
+  });
+
+  test.each(['face', 'slice'] as const)('an absent %s under a file root preserves ENOENT as the cause', async (asset) => {
     const root = new URL('./missing-font-pack-root/', import.meta.url);
-    await expect(loadFrom(createFontProvider(bundled(root), runtime), regular)).rejects.toMatchObject({
+    const provider = createFontProvider(bundled(root), runtime);
+    const pending = asset === 'face' ? loadFrom(provider, regular) : openJapanese(provider);
+    await expect(pending).rejects.toMatchObject({
       code: 'MissingFontPack',
+      message: expect.stringContaining(asset === 'face' ? regular.file : sliceFiles[0]!),
       cause: expect.objectContaining({ code: 'ENOENT' }),
     });
     expect(requests).toEqual([]);
@@ -359,10 +392,12 @@ describe('bundled provider options', () => {
 });
 
 describe('pack redirects', () => {
-  test.each([regular.file, sliceFiles[0]!, japaneseIndex.skeleton.file])('only the flat form follows redirects for %s', async (redirected) => {
+  const outline = japaneseIndex.chunks[0]!;
+  test.each([regular.file, sliceFiles[0]!, japaneseIndex.skeleton.file, outline.file])('only the flat form follows redirects for %s', async (redirected) => {
     const main: typeof import('./index') = await import(new URL('../dist/index.js', import.meta.url).href);
     const progressive: typeof import('./progressive-entry') = await import(new URL('../dist/progressive.js', import.meta.url).href);
     const destinations: string[] = [];
+    let redirects = 0;
     const target = Bun.serve({
       hostname: '127.0.0.1', port: 0,
       fetch(request) {
@@ -373,16 +408,23 @@ describe('pack redirects', () => {
     const root = Bun.serve({
       hostname: '127.0.0.1', port: 0,
       fetch(request) {
-        return new URL(request.url).pathname.endsWith(`/${redirected}`)
-          ? Response.redirect(new URL(redirected, target.url).href)
-          : layoutAssetResponse(request.url);
+        if (!new URL(request.url).pathname.endsWith(`/${redirected}`)) return layoutAssetResponse(request.url);
+        redirects++;
+        return Response.redirect(new URL(redirected, target.url).href, 302);
       },
     });
     try {
-      const load = (provider: BundledFontSource) => redirected === regular.file
-        ? loadFrom(provider, regular)
-        : progressive.openSlicedFace(provider.resolveScriptFallback('cjk-jp', false, false)!.slices!);
+      const load = async (provider: BundledFontSource) => {
+        if (redirected === regular.file) return loadFrom(provider, regular);
+        const face = await progressive.openSlicedFace(provider.resolveScriptFallback('cjk-jp', false, false)!.slices!);
+        if (redirected !== outline.file) return;
+        for (let glyph = 0; glyph < 0x10000; glyph++) {
+          if (face.chunksOfGlyphs([glyph]).includes(outline.id)) return face.ensureGlyphs([glyph]);
+        }
+        throw new Error(`No glyph in ${outline.file}`);
+      };
       await expect(load(main.createFontProvider(bundled(root.url), runtime))).rejects.toThrow();
+      expect(redirects).toBe(1);
       expect(destinations).toEqual([]);
       await load(main.createFontProvider({ baseUrl: root.url }, runtime));
       expect(destinations).toEqual([`/${redirected}`]);
@@ -390,6 +432,17 @@ describe('pack redirects', () => {
       root.stop(true);
       target.stop(true);
     }
+  });
+
+  test.each([undefined, 5_000])('a marked request snapshots the URL at entry (timeout: %s)', async (timeoutMs) => {
+    const href = versioned(`${origin}/versioned/mutable-url`, intl, thai.file);
+    const url = new URL(href);
+    packRequests.set(url, { pack: intl.pack, version: intl.version });
+    const pending = readFontBytes(thai.file, url, timeoutMs);
+    url.search = '?changed';
+    await pending;
+    expect(requests).toEqual([href]);
+    expect(requestOptions[0]?.redirect).toBe('error');
   });
 
   test('flat and versioned callers at the same href use separate in-flight requests', async () => {
