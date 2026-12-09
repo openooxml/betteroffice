@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
-import { configureFontCdn, type BundledFontFace } from '@betteroffice/fonts';
+import { configureFontCdn } from '@betteroffice/fonts';
 import * as fonts from '@betteroffice/fonts';
 import { initWasm, openWorkbook } from '@betteroffice/xlsx';
 import JSZip from 'jszip';
@@ -23,6 +23,8 @@ import { engineKind, renderPng } from '../../xlsx/src/wasm/enginePng';
 import { createXlsxCommandController } from './commands/createXlsxCommandStore';
 import { createInThreadAsyncEditorApi } from './createInThreadAsyncEditorApi';
 import type { XlsxEditorApi } from './XlsxEditor.types';
+
+type BundledFontFace = (typeof fonts.BUNDLED_FONTS)[number];
 
 const descriptors = ['document', 'FontFace', 'OffscreenCanvas'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
 const restorers: (() => void)[] = [];

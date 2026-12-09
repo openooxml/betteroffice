@@ -175,6 +175,13 @@ export declare function normalizeFontOptions(input: {
     browser?: boolean;
 }): FontEnvironment;
 /**
+ * Returns whether the configured font defaults differ from the runtime defaults.
+ * It reflects {@link configureFonts} only, regardless of an editor's props.
+ *
+ * @internal
+ */
+export declare function hasConfiguredFontDefaults(): boolean;
+/**
  * Editors read font props at the start of each document open. A change during or after an open
  * triggers one development warning and applies at the next open without automatically reopening the document.
  * Pass a stable custom provider, which is keyed by reference identity.
@@ -210,11 +217,15 @@ export {};
 import type { FontDecoder } from './decode';
 import { type BundledFontFace } from './manifest';
 import { type BundledFontSource } from './provider';
+import { type FontOptions } from './fontOptions';
 import type { FontPackDiagnostic } from '../../../shared/fontPackDiagnostics';
 import { type FontCdnConfiguration } from './fontCdn';
 import type { FontAssetKind } from '../../../shared/office-session/optionalFontPacks';
 export interface FontAssetOptions {
-    /** Relative asset roots resolve against the document. Server roots must be absolute. */
+    /**
+     * Relative roots resolve against the document. Server roots must be absolute.
+     * @deprecated For `createFontProvider`, use `fontSource.bundled.baseUrl` with the versioned pack layout.
+     */
     baseUrl?: string | URL;
 }
 export type FontAssetUrls = Record<string, () => URL>;
@@ -245,7 +256,7 @@ export declare function createFontRuntime(lookup: FontPackLookup, { inspectDisk,
         decoder?: FontDecoder; /** @internal Entries this call creates are dropped once settled; concurrent requests still share one decode. */
         retain?: boolean;
     }) => Promise<void>;
-    createFontProvider: (options?: FontAssetOptions, runtime?: FontLoadOptions) => RuntimeFontSource;
+    createFontProvider: (options?: FontAssetOptions | Pick<FontOptions, "fontSource">, runtime?: FontLoadOptions) => RuntimeFontSource;
     decodeFontFaceOutsideEngine: FontDecoder;
     checkFontPacks: () => Promise<FontPackDiagnostic[]>;
 };
@@ -267,7 +278,7 @@ export declare const bundledFaceInstalled: (face: import("./manifest").BundledFo
 }) => Promise<ArrayBuffer>, registerBundledFontFace: (face: import("./manifest").BundledFontFace, cssFamily?: string, options?: import("./fontRuntime").FontAssetOptions, runtime?: {
     decoder?: import("./decode").FontDecoder;
     retain?: boolean;
-}) => Promise<void>, createFontProvider: (options?: import("./fontRuntime").FontAssetOptions, runtime?: {
+}) => Promise<void>, createFontProvider: (options?: import("./fontRuntime").FontAssetOptions | Pick<import("./fontOptions").FontOptions, "fontSource">, runtime?: {
     decoder?: import("./decode").FontDecoder;
     retain?: boolean;
     strict?: boolean | "except-optional-cdn-failure";

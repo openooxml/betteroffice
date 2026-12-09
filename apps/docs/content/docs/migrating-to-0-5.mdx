@@ -64,7 +64,7 @@ for the limits of each replacement.
 | `setParagraphStyle` | `applyEdits` |
 | `onContentChange` | `onDocumentChange` |
 | `applyFormatting` | `commands` |
-| `insertBreak` | `commands` |
+| `insertBreak` | `applyEdits` with `insertPageBreakAfter` for page breaks at a paragraph or `insertSectionBreakAfter` for section breaks. |
 | `getEditorRef` | `getParagraphIdentities`, `resolveParagraphAnchors`, `readParagraphs`, `readSelectionInfo`, `findParagraphs`, `exportStructuredWithPages` or `proposeChanges` |
 
 Read-only and viewing sessions differ for some members: for example,
@@ -107,7 +107,7 @@ a behavior change to account for. `none` means the worker has no equivalent.
 | `DocxEditorRef` | `commands` | `commands.execute` and `commands.getState`. `open` returns `opened` for the file picker. `save` returns `requested` when `onSaveRequest` returns or resolves to anything other than `true`, and `executed` when the editor saves. `find` and `replace` return `opened` and prefill the search field with selected plain text. A selection containing an inline object such as an image, field, or line break clears the field. With a collapsed selection, the dialog reuses the last selection-based query in the current document, if any. | partial |
 | `DocxEditorRef` | `getDocument` | See [Read document content](#read-document-content) for async reads and parsing a DOCX snapshot. | none |
 | `DocxEditorRef` | `getEditorRef` | See [Tasks done through `getEditorRef()`](#tasks-done-through-geteditorref) and [Read document content](#read-document-content). To locate paragraphs, use `getParagraphIdentities` and `resolveParagraphAnchors`. | none |
-| `DocxEditorRef` | `readRevisions` | `readRevisions()` has the same signature and returns the same `{ revisions }` result on both routes. | same |
+| `DocxEditorRef` | `readRevisions` | `readRevisions()` has the same signature and returns the same `{ version, revisions }` result on both routes. | same |
 | `DocxEditorRef` | `validateEdits` | `validateEdits` can echo `expectVersion` in a mode refusal. See [Retry an edit batch](#retry-an-edit-batch). | partial |
 | `DocxEditorRef` | `applyEdits` | `applyEdits` can echo `expectVersion` in a mode refusal. See [Retry an edit batch](#retry-an-edit-batch). | partial |
 | `DocxEditorRef` | `exportStructuredWithPages` | `exportStructuredWithPages` waits for the worker's layout and can return a refusal if it is unavailable. | partial |
@@ -131,7 +131,7 @@ a behavior change to account for. `none` means the worker has no equivalent.
 | `DocxEditorRef` | `findInDocument` | `findParagraphs` | same |
 | `DocxEditorRef` | `applyFormatting` | `applyEdits` with a `formatText` step. `fontFamily` takes one font name for both character sets. | partial |
 | `DocxEditorRef` | `setParagraphStyle` | `applyEdits` with a `setParagraphStyle` step. The batch can refuse some styles or paragraphs. | partial |
-| `DocxEditorRef` | `insertBreak` | `applyEdits` with `insertSectionBreakAfter` for section breaks. In editing mode, `commands.execute("insertPageBreak", null)` inserts a page break in a top-level body paragraph and replaces any selected text. | partial |
+| `DocxEditorRef` | `insertBreak` | `applyEdits` with `insertPageBreakAfter` for page breaks at a paragraph or `insertSectionBreakAfter` for section breaks. The native Rust package refuses `insertPageBreakAfter` because it cannot save an inserted page break. In editing mode, `commands.execute("insertPageBreak", null)` inserts a page break at the selection in a top-level body paragraph and replaces any selected text. | partial |
 | `DocxEditorRef` | `getPageContent` | Use `exportStructuredWithPages`. The fragments are page-local, so reconstruct a paragraph split across pages from its fragments. `getPageContent` uses 1-based page numbers. Subtract 1 to get the corresponding export `pageIndex`. | partial |
 | `DocxEditorRef` | `getSelectionInfo` | `readSelectionInfo` | same |
 | `DocxEditorRef` | `getComments` | `getComments` returns a cached list without live anchor ranges or a document version. | partial |

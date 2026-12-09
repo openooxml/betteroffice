@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failureRecords, isFailureClass } from './failures.mjs';
+import { firstDivergenceFiles } from './first-divergence.mjs';
 import { assertNumberedMatchesAggregate, countValue, exactFields, FORMATS, numberedColumns, numberedStatus, roundSimilarity, similarityValue, validVisual, validateCompactNumbered } from './numbered-data.mjs';
 import { checked, reportComparison, runAttemptUrl, workflowRun } from './readme.mjs';
 import { validateComparison } from './results.mjs';
@@ -94,6 +95,7 @@ function rankNumbered(report, key, { runUrl, runAttempt }, detail) {
   const coarse = detail === 'coarse';
   const commit = checked('commit', report.commit, 'commit');
   const run_url = runAttemptUrl(runUrl, runAttempt);
+  const docx = orderedNumberedSamples(report.samples, key, 'docx');
   const formats = Object.fromEntries(FORMATS.map((format) => {
     const sequential = report.timing_benchmark?.[format];
     const timings = new Map((sequential?.samples ?? []).filter(completedTiming).map((sample) => [sample.id, sample]));
@@ -105,7 +107,7 @@ function rankNumbered(report, key, { runUrl, runAttempt }, detail) {
       return coarse ? rounded(comparison.penalized_ssim, 2) : comparison.penalized_ssim;
     };
     const pages = (value) => !coarse && countValue(value) ? value : null;
-    const ordered = orderedNumberedSamples(report.samples, key, format);
+    const ordered = format === 'docx' ? docx : orderedNumberedSamples(report.samples, key, format);
     const rows = ordered.map(({ sample, rank }, index) => {
       if (typeof sample.id !== 'string' || !sample.id || rank === ordered[index - 1]?.rank)
         throw new Error('Invalid numbered sample');
@@ -132,7 +134,7 @@ function rankNumbered(report, key, { runUrl, runAttempt }, detail) {
     });
     return [format, rows];
   }));
-  return { schema: 2, commit, run_url, formats };
+  return { ranked: { schema: 2, commit, run_url, formats }, docx: docx.map(({ sample }) => sample) };
 }
 
 function formatNumbered(numbered) {
@@ -146,7 +148,7 @@ function formatNumbered(numbered) {
 }
 
 export function numberReport(report, key, run, detail = DETAIL) {
-  return formatNumbered(rankNumbered(report, key, run, detail));
+  return formatNumbered(rankNumbered(report, key, run, detail).ranked);
 }
 
 export function numberedSummary(format, rows, aggregate, maxBytes = MAX_SUMMARY_BYTES, schema = 1) {
@@ -208,7 +210,7 @@ export async function writeNumbered(environment, { stdout, stderr }) {
     const load = async (path) => JSON.parse(await readFile(path, 'utf8'));
     const [report, aggregate] = await Promise.all([load(QUALITY_REPORT), load(QUALITY_AGGREGATE)]);
     const run = await sourceRun(environment, report, aggregate);
-    const ranked = rankNumbered(report, key, run, DETAIL);
+    const { ranked, docx } = rankNumbered(report, key, run, DETAIL);
     const numbered = formatNumbered(ranked);
     const compact = compactNumbered(ranked);
     assertNumberedMatchesAggregate(compact, {
@@ -216,7 +218,8 @@ export async function writeNumbered(environment, { stdout, stderr }) {
     });
     const files = [['numbered.json', JSON.stringify(numbered, null, 2) + '\n'],
       ['large-set-numbered.json', JSON.stringify(compact) + '\n'], ...FORMATS.map((format) =>
-      [`${format}.md`, numberedSummary(format, numbered.formats[format], aggregate.formats[format], MAX_SUMMARY_BYTES, numbered.schema)])];
+      [`${format}.md`, numberedSummary(format, numbered.formats[format], aggregate.formats[format], MAX_SUMMARY_BYTES, numbered.schema)]),
+      ...firstDivergenceFiles(ranked, docx)];
     const output = resolve(QUALITY_OUTPUT);
     await mkdir(dirname(output), { recursive: true });
     const stage = await mkdtemp(join(dirname(output), '.numbered-'));

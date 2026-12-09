@@ -1,5 +1,5 @@
 import { expect, mock, spyOn, test } from 'bun:test';
-import { createPeerlessShellController, LEGACY_SYNC_API_PROP } from './shellController';
+import { createPeerlessShellController, DocxEditorNotReadyError, LEGACY_SYNC_API_PROP, WorkerReadSupersededError } from './shellController';
 import { createPeerlessViewStore, type PeerlessViewSnapshot } from './viewStore';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import { PLAIN_CONTEXT } from '../../../commands/testing';
@@ -513,33 +513,80 @@ test('sync model APIs fail loudly and async reads flush worker input', async () 
   expect(read).toHaveBeenCalledTimes(1);
 });
 
-test('readRevisions flushes worker input and groups the worker revision sites', async () => {
+test.each(['readRevisions', 'readReview'] as const)('%s flushes input and groups the sites at the reply version', async (kind) => {
   const { controller, binding, flush, read } = fixture();
   const range = { story: 'body', start: { paraId: 'p', offset: 6 }, end: { paraId: 'p', offset: 10 } };
   const sites = [
     { revisionId: '123:4', kind: 'deletion', author: 'Ann', date: '2026-09-29T12:00:00Z', story: 'body', preview: 'beta', range },
     { revisionId: '123:4', kind: 'insertion', author: 'Ann', date: '2026-09-29T12:00:00Z', story: 'body', preview: 'BETA', range },
   ];
-  read.mockImplementation((async (request: { kind: string }) => ({ status: 'ok', version: '0',
-    value: request.kind === 'readRevisions' ? sites : { version: '0', paragraphs: [] } })) as never);
+  const comments = [{ id: 1, parentId: null, author: 'Bea', date: null, text: 'Check', done: false, anchors: [range] }];
+  read.mockImplementation((async () => ({ status: 'ok', version: 'read-version',
+    value: kind === 'readReview' ? { revisions: sites, comments } : sites })) as never);
   controller.attach(binding);
-  expect(await controller.ref.readRevisions()).toEqual({ revisions: [{ id: '123:4', kind: 'deletion', author: 'Ann',
+  expect(await controller.ref[kind]()).toEqual({ version: 'read-version', revisions: [{ id: '123:4', kind: 'deletion', author: 'Ann',
     date: '2026-09-29T12:00:00Z', preview: 'beta BETA',
-    sites: [{ kind: 'deletion', range, preview: 'beta' }, { kind: 'insertion', range, preview: 'BETA' }] }] });
+    sites: [{ kind: 'deletion', range, preview: 'beta' }, { kind: 'insertion', range, preview: 'BETA' }] }],
+    ...(kind === 'readReview' ? { comments } : {}) });
   expect(flush).toHaveBeenCalledTimes(1);
-  expect(read).toHaveBeenCalledWith({ kind: 'readRevisions' });
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledWith({ kind });
 });
 
-test.each(['reviewAccept', 'reviewReject'] as const)('onReady can execute %s by a freshly read revision id', async (command) => {
+test('readReview reports a controlled comment list with the ranges the document holds', async () => {
+  const { controller, binding, read } = fixture();
+  const range = { story: 'body', start: { paraId: 'p', offset: 0 }, end: { paraId: 'p', offset: 3 } };
+  read.mockImplementation((async () => ({ status: 'ok', version: '0', value: { revisions: [], comments: [
+    { id: 1, parentId: null, author: 'File', date: null, text: 'File', done: false, anchors: [range] },
+    { id: 2, parentId: null, author: 'File', date: null, text: 'Dropped', done: false, anchors: [range] },
+  ] } })) as never);
+  controller.update({ read: read as never, focus() {}, zoom: 1, hostComments: [
+    { id: 1, author: 'Host', content: [], done: true }, { id: 9, parentId: 1, author: 'Host', content: [] },
+  ] });
+  controller.attach(binding);
+  expect((await controller.ref.readReview()).comments).toEqual([
+    { id: 1, parentId: null, author: 'Host', date: null, text: '', done: true, anchors: [range] },
+    { id: 9, parentId: 1, author: 'Host', date: null, text: '', done: false, anchors: [range] },
+  ]);
+});
+
+test('readReview rejects before the worker is ready', async () => {
+  const { controller, binding, read } = fixture(-1);
+  controller.opening();
+  controller.attach(binding);
+  await expect(controller.ref.readReview()).rejects.toBeInstanceOf(DocxEditorNotReadyError);
+  expect(read).not.toHaveBeenCalled();
+});
+
+test('readReview rejects a reply from a replaced document', async () => {
+  const { controller, binding, read } = fixture();
+  const next = fixture();
+  const started = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<{ version: string; value: { revisions: []; comments: [] } }>();
+  read.mockImplementationOnce((() => { started.resolve(); return reply.promise; }) as never);
+  controller.attach(binding);
+  const pending = controller.ref.readReview();
+  await started.promise;
+  controller.opening('replacement');
+  controller.attach(next.binding);
+  reply.resolve({ version: 'old', value: { revisions: [], comments: [] } });
+  await expect(pending).rejects.toBeInstanceOf(WorkerReadSupersededError);
+});
+
+test.each([
+  ['reviewAccept', 'readRevisions'], ['reviewReject', 'readRevisions'],
+  ['reviewAccept', 'readReview'], ['reviewReject', 'readReview'],
+] as const)('onReady can execute %s by an id returned by %s', async (command, kind) => {
   const { controller, binding, viewStore, read } = fixture(-1);
   const range = { story: 'body', start: { paraId: 'p', offset: 0 }, end: { paraId: 'p', offset: 3 } };
   const sites = [{ revisionId: '123:4', kind: 'insertion', author: 'Ann', date: null, preview: 'New', range }];
-  read.mockImplementation((async () => ({ status: 'ok', version: '0', value: sites })) as never);
+  read.mockImplementation((async () => ({ status: 'ok', version: '0',
+    value: kind === 'readReview' ? { revisions: sites, comments: [] } : sites })) as never);
   const submit = mock(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'applied' }) } }));
   binding.commands = { submit } as never;
   let decision: Promise<DocxCommandResult> | undefined;
   controller.update({ read: read as never, focus() {}, zoom: 1, onReady(api) {
-    decision = api.readRevisions().then(({ revisions }) => api.commands.execute(command, { revisionId: revisions[0]!.id }));
+    decision = api[kind]().then(({ revisions }) => api.commands.execute(command, { revisionId: revisions[0]!.id }));
   } });
   announceLikeTheEditor(controller);
   controller.opening();

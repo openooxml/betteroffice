@@ -84,7 +84,7 @@ test.each([
     try {
       controller.attach({ session, viewStore, admission, commands, echoPainter,
         presentation: { hooks: echo, present, invalidate() {}, dispose() {} } });
-      const { revisions } = await controller.ref.readRevisions();
+      const { version: readVersion, revisions } = await controller.ref.readReview();
       expect(revisions.map(revision => revision.preview).sort()).toEqual(['First', 'Second']);
       const target = revisions.find(revision => revision.preview === 'First')!;
       const survivor = revisions.find(revision => revision.preview === 'Second')!;
@@ -108,7 +108,13 @@ test.each([
         expect.objectContaining({ kind: 'insertText', payload: { text: '!' } }),
         expect.objectContaining({ kind, payload: expect.objectContaining({ revisionId: target.id }) }),
       ]);
-      expect((await controller.ref.readRevisions()).revisions).toEqual([survivor]);
+      const after = await controller.ref.readRevisions();
+      expect(after.revisions).toEqual([survivor]);
+      const request = { steps: [{ op: 'insertText' as const, at: 'end' as const, text: '?',
+        target: { kind: 'search' as const, text: 'Seed!', within: { kind: 'story' as const, story: 'body' }, view: 'accepted' as const } }] };
+      expect(await controller.ref.validateEdits({ ...request, expectVersion: readVersion }))
+        .toMatchObject({ ok: false, failure: { code: 'stale-version' } });
+      expect(await controller.ref.validateEdits({ ...request, expectVersion: after.version })).toMatchObject({ ok: true });
       expect(engine.paragraphs('body').map(paragraph => paragraph.text)).toEqual(['Seed!', targetText, 'Second']);
     } finally {
       releaseTypingAck.resolve();

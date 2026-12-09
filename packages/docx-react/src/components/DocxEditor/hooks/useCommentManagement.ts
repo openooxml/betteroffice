@@ -109,6 +109,7 @@ export function useCommentManagement({
 
   return {
     comments,
+    commentsRef,
     setComments,
     isAddingComment,
     setIsAddingComment,

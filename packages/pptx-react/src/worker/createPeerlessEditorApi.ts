@@ -1,4 +1,5 @@
 import { PRESENTATION_COMMAND_MUTATIONS, hitGeometry, indexGeometry, PptxWorkerUnsupportedError } from '@betteroffice/pptx/worker';
+import { prepareDirectMutation } from '../../../../shared/pptxCommandArguments';
 import { StaleProposalError, type PptxEditRefusal, type PptxFontFace, type PresentationHandle } from '@betteroffice/pptx';
 import type {
   PresentationCommandAccessMethods, PresentationCommandMutationMethods, PresentationCommandMutation,
@@ -174,11 +175,20 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
   };
   const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [method, async (...args: unknown[]) => {
     admitMutation();
-    const ack = await invokePeerless(run, { method, args } as PresentationCommandMutation, caller);
+    const mutation = { method, args } as PresentationCommandMutation;
+    const direct = prepareDirectMutation(mutation);
+    const ack = await invokePeerless(run, direct ?? mutation, caller);
     run.require();
     const refused = ack.outcomes.find((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled');
     if (refused) {
       if (refused.staleProposalTargets) throw new StaleProposalError(refused.staleProposalTargets);
+      const result = ack.mutationResult as { seq: number; error: { name: string; message: string;
+        type?: 'type' | 'range' | 'syntax'; cause?: string } } | undefined;
+      if (direct && refused.reason === 'invalid-payload' && result?.seq === refused.seq && result.error) {
+        const { type, name, message, cause } = result.error;
+        const Constructor = type === 'type' ? TypeError : type === 'range' ? RangeError : type === 'syntax' ? SyntaxError : Error;
+        throw Object.assign(new Constructor(message), { name }, cause === undefined ? undefined : { cause });
+      }
       throw new PptxCommandAdmissionError(refused.reason === 'invalid-payload' ? 'invalid-arguments'
         : refused.reason === 'read-only' ? 'read-only' : 'target-changed');
     }

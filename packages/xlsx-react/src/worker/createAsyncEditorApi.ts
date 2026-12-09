@@ -1,6 +1,7 @@
 import type {
   CalculationStatus, Proposal, ProposalEdit, SaveResult, WorkbookCalculationContext, WorkbookHandle, XlsxPngOptions,
-  XlsxPngTarget, XlsxReadRequest, XlsxReadResult, XlsxFindRequest, XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxValidationResult,
+  XlsxPngTarget, XlsxReadRequest, XlsxReadResult, XlsxFindRequest, XlsxFindResult, XlsxEditRequest, XlsxEditResult,
+  XlsxFontFace, XlsxPngFont, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import { editorExportFaces } from '../useDefaultFonts';
 import type { XlsxPluginDocumentAccess } from '../plugins/createPluginDocumentAccess';
@@ -76,7 +77,8 @@ export interface XlsxAsyncExportBridge {
 export function createAsyncEditorApi(
   session: PeerlessWorkbookSession,
   commands: XlsxCommandStore,
-  bridge: () => WorkerEditorApiBridge & Partial<XlsxAsyncExportBridge>
+  bridge: () => WorkerEditorApiBridge & Partial<XlsxAsyncExportBridge>,
+  exportFonts?: (fonts: readonly XlsxPngFont[]) => Promise<XlsxFontFace[] | undefined>,
 ): XlsxAsyncEditorApi {
   const assertCurrent = () => {
     if (!session.current || session.retiring) throw new XlsxCommandAdmissionError('document-replaced');
@@ -281,8 +283,13 @@ export function createAsyncEditorApi(
       const wire = structuredClone(rest);
       const defaultFonts = bridge().defaultFonts?.();
       return async () => {
+        if (exportFonts) signal?.throwIfAborted();
         const call = session.session.call;
-        const fonts = wire.fonts ?? await editorExportFaces(await call.renderPngFonts(captured, wire), call.decodeFontFace, defaultFonts);
+        const fonts = wire.fonts ?? (exportFonts ? await call.renderPngFonts(captured, wire).then((requests) => {
+          assertCurrent();
+          signal?.throwIfAborted();
+          return exportFonts(requests);
+        }) : await editorExportFaces(await call.renderPngFonts(captured, wire), call.decodeFontFace, defaultFonts));
         return call.renderPng(captured, { ...wire, fonts, signal });
       };
     }),
