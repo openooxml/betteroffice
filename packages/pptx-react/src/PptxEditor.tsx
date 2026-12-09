@@ -1,7 +1,8 @@
 import type {
   CollaborationReplica, DeckSnapshot, HitTestResult, PptxEditRequest, PptxEditResult, PptxFindRequest, PptxFindResult,
-  PptxFontFace, PptxPresence, PptxReadRequest, PptxReadResult, PptxValidationResult, PresentationHandle,
+  PptxPresence, PptxReadRequest, PptxReadResult, PptxValidationResult, PresentationHandle,
 } from '@betteroffice/pptx';
+import type { FontDefinition, FontLoading, FontSource } from '@betteroffice/fonts/options';
 import type { Translations } from '@betteroffice/pptx-i18n';
 import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type JSX, type ReactNode } from 'react';
 import { LocaleProvider, useTranslation } from './i18n';
@@ -17,7 +18,8 @@ import { LEGACY_SYNC_API } from './runtimeOptions';
 import { warnPptxEngine } from './engineWarnings';
 import { PeerlessPptxEditorLoader } from './PeerlessPptxEditorLoader';
 import { PresentationFailure } from './components/PresentationFailure';
-import type { PptxBundledFont, ResolvedFontProps } from './bundledFonts';
+import type { ResolvedFontProps } from './bundledFonts';
+import { useFontRoute, type FontOptionsOpen, type LegacyFont } from './fontOptionsRoute';
 import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 
 export const pptxBundledFontsLoader = {
@@ -26,6 +28,7 @@ export const pptxBundledFontsLoader = {
     return import('./bundledFonts');
   },
 };
+export const pptxFontOptionsLoader = { load: () => import('./FontOptionsHost') };
 type BundledFontsModule = Awaited<ReturnType<typeof pptxBundledFontsLoader.load>>;
 type BundledFontsChunk = { module?: BundledFontsModule; error?: Error };
 
@@ -169,8 +172,8 @@ export interface PptxEditorCollaborationOptions {
 
 export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   file?: Uint8Array;
-  /** Font faces; equivalent inline arrays do not reopen the presentation. */
-  fonts: ReadonlyArray<PptxFontFace | PptxBundledFont>;
+  /** Font faces. Use FontDefinition entries in place of deprecated byte faces and bundled descriptors. */
+  fonts?: readonly (FontDefinition | LegacyFont)[];
   /** The font menu's families; absent, the menu lists the default families. */
   fontFamilies?: readonly string[];
   clientId?: number;
@@ -244,6 +247,8 @@ export interface PptxDocumentChange {
 }
 
 export interface PptxAsyncPresentationProps {
+  fontSource?: FontSource;
+  fontLoading?: FontLoading;
   /** Receives the version after a committed edit changes the presentation. */
   onDocumentChange?: (change: PptxDocumentChange) => void;
   /** Whether Save also downloads a copy. Defaults to true without onSave, false with it. */
@@ -258,12 +263,14 @@ export interface PptxAsyncPresentationProps {
    * Loads bundled faces before the first paint for document families that
    * `fonts` does not supply; supplied families keep the app's faces. Pass
    * false to fetch no default fonts. Defaults to true.
+   * @deprecated Use fontSource instead.
    */
   defaultFonts?: boolean;
   /**
    * Called when text needs a face that `fonts` does not supply. The bytes are used for that family,
    * before bundled or remote faces; null falls back to them. Not called when `defaultFonts`
    * is false; changing the function does not reopen.
+   * @deprecated Use a fontSource provider instead.
    */
   loadFontFace?: (request: FontFaceRequest) => Promise<ArrayBuffer | null>;
   /**
@@ -311,6 +318,10 @@ type GeneralEditorSessionProps = Omit<PptxLegacyEditorProps, 'experimentalWorker
 
 export type PptxEditorProps = PptxAsyncEditorProps | GeneralEditorSessionProps;
 
+type PptxEditorRuntimeProps =
+  PptxAsyncEditorProps | WorkerEditorSessionProps | PptxWorkerViewerProps | WorkerSessionProps |
+  CollaborationSessionProps | PptxLegacyEditorProps | GeneralEditorSessionProps;
+
 export function PptxEditor(props: PptxAsyncEditorProps): JSX.Element;
 export function PptxEditor(props: PptxLegacyEditorProps): JSX.Element;
 export function PptxEditor(props: CollaborationSessionProps): JSX.Element;
@@ -320,22 +331,46 @@ export function PptxEditor(props: WorkerEditorSessionProps & { plugins: readonly
 export function PptxEditor(props: PptxWorkerViewerProps): JSX.Element;
 export function PptxEditor(props: WorkerSessionProps): JSX.Element;
 export function PptxEditor(props: PptxEditorProps): JSX.Element;
-export function PptxEditor(props:
-  PptxAsyncEditorProps | WorkerEditorSessionProps | PptxWorkerViewerProps | WorkerSessionProps |
-  CollaborationSessionProps | PptxLegacyEditorProps | GeneralEditorSessionProps): JSX.Element {
-  const legacy = props[LEGACY_SYNC_API] === true;
-  const descriptors = props.fonts.some((font) => 'face' in font);
-  const experimentalSlicedFonts = !legacy && props.experimentalWorkerOpen !== false &&
-    shouldSlicePresentationFonts((props as PptxAsyncEditorProps).experimentalSlicedFonts);
-  const editorProps = { ...props, experimentalSlicedFonts };
+export function PptxEditor(props: PptxEditorRuntimeProps): JSX.Element {
   return (
     <LocaleProvider i18n={props.i18n}>
-      {descriptors ? <PptxBundledFontsEditor {...editorProps} legacy={legacy} /> : legacy ? (
-        <PptxLegacySessionLoader editorProps={props as ResolvedFontProps<GeneralEditorSessionProps>} />
-      ) : (
-        <PptxAsyncEditorRoot {...editorProps as ResolvedFontProps<PptxAsyncEditorProps>} />
-      )}
+      <PptxEditorInner editorProps={props} />
     </LocaleProvider>
+  );
+}
+
+function PptxEditorInner({ editorProps: props }: { editorProps: PptxEditorRuntimeProps }) {
+  const legacy = props[LEGACY_SYNC_API] === true;
+  const { host, fonts, warned } = useFontRoute(props, !legacy && props.experimentalWorkerOpen !== false,
+    pptxFontOptionsLoader.load);
+  return host ? <FontOptionsEditor open={host} editorProps={props as PptxAsyncEditorProps} warned={warned} />
+    : PptxEditorRoute((fonts === props.fonts ? props : { ...props, fonts }) as LegacyRouteProps, legacy);
+}
+
+function FontOptionsEditor({ open, editorProps, warned }: {
+  open: FontOptionsOpen; editorProps: PptxAsyncEditorProps; warned: { current: boolean };
+}) {
+  const [Host] = useState(() => lazy(() => pptxFontOptionsLoader.load().then(
+    (module) => ({ default: module.FontOptionsHost }),
+    (cause: unknown) => { throw new PptxWorkerEditorChunkLoadError(cause); })));
+  return <PeerlessEditorBoundary {...editorProps}>
+    <Suspense fallback={<PptxEditorFallback {...editorProps} />}>
+      <Host open={open} editorProps={editorProps} warned={warned} render={PptxEditorRoute} Failure={PeerlessEditorError} />
+    </Suspense>
+  </PeerlessEditorBoundary>;
+}
+
+type LegacyRouteProps = PptxEditorProps & { fonts: readonly LegacyFont[] };
+
+function PptxEditorRoute(props: LegacyRouteProps, legacy: boolean,
+  experimentalSlicedFonts = !legacy && props.experimentalWorkerOpen !== false &&
+    shouldSlicePresentationFonts((props as PptxAsyncEditorProps).experimentalSlicedFonts)) {
+  const descriptors = props.fonts.some((font) => 'face' in font);
+  const editorProps = { ...props, experimentalSlicedFonts };
+  return descriptors ? <PptxBundledFontsEditor {...editorProps} legacy={legacy} /> : legacy ? (
+    <PptxLegacySessionLoader editorProps={props as ResolvedFontProps<GeneralEditorSessionProps>} />
+  ) : (
+    <PptxAsyncEditorRoot {...editorProps as ResolvedFontProps<PptxAsyncEditorProps>} />
   );
 }
 
@@ -359,8 +394,7 @@ function ChunkError({ error }: { error: Error }): never {
   throw error;
 }
 
-function PptxBundledFontsEditor({ legacy, ...props }: (PptxEditorProps | WorkerEditorSessionProps | PptxWorkerViewerProps |
-  WorkerSessionProps | CollaborationSessionProps | PptxLegacyEditorProps) & { legacy: boolean }) {
+function PptxBundledFontsEditor({ legacy, ...props }: LegacyRouteProps & { legacy: boolean }) {
   const chunk = useBundledFontsChunk();
   const file = useMemo(() => props.file instanceof ArrayBuffer ? new Uint8Array(props.file) : props.file, [props.file]);
   const fallback = <PptxEditorFallback {...props} file={file} />;
