@@ -446,7 +446,9 @@ mod tests {
             family: "Calibri",
             bold: false,
             italic: false,
-            bytes: include_bytes!("../../betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2"),
+            bytes: include_bytes!(
+                "../../betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2"
+            ),
         };
         let unused = PngFontFace {
             family: "Not On The Sheet",
