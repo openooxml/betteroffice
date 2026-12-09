@@ -183,7 +183,7 @@ A fetched face is used for both measuring and painting, so layout always matches
 The spreadsheet editor measures and paints text in the browser with fetched faces. The document
 and presentation editors don't fetch remote faces: families without a bundled face lay out and
 paint with the generic family, unless the host supplies one: an app face in `fonts`, a custom
-`fontSource` provider, or the deprecated `loadFontFace` below.
+`fontSource` provider, or, in the presentation editor, the deprecated `loadFontFace` below.
 `setGoogleFontsEnabled` in `@betteroffice/docx` is deprecated; `true` selects `'google'` and
 `false` selects `'off'`.
 
