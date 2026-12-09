@@ -106,7 +106,8 @@ Support for `fontSource="google"`:
 `'backstop'` accepts only app faces supplied as `data` and stops the editor's own font downloads.
 The page's own `@font-face` rules can still download fonts. Bundled sources use the `'full'` profile.
 
-Available on the spreadsheet and document editors' worker routes; their in-thread routes keep their existing props.
+Available on the spreadsheet editor's worker route; the in-thread route keeps its existing props.
+Available on the document editor's worker route; its in-thread route keeps its existing props.
 
 Without a bundler, `@betteroffice/xlsx-react` and `@betteroffice/docx-react` need one more line in the page's import map, pointing at
 your copy of the fonts package:
