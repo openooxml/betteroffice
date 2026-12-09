@@ -161,6 +161,9 @@ export type DocxDocumentRead = {
 } | {
     kind: 'readReview';
 } | {
+    kind: 'commentLiveness';
+    includeComments?: boolean;
+} | {
     kind: 'rawSelectionInfo';
     selection: DocxCommandSelection;
 } | {
@@ -314,6 +317,10 @@ export interface DocxDocumentReadValues {
             done: boolean;
             anchors: YrsStoryRange[];
         }[];
+    };
+    commentLiveness: {
+        live: number[];
+        comments?: Comment[];
     };
     rawSelectionInfo: YrsSelectionText;
     clipboardSlice: DocxClipboardSlice;
