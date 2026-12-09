@@ -1,10 +1,14 @@
 import { expect, test, type Page } from 'playwright/test';
 import type { ClientMessage, HostMessage } from '../../../shared/office-session/protocol';
-import { XLSX_MAX_ROWS } from '../../../packages/xlsx/src/collaboration/validation';
-import type { CommandStatus, WorkbookCommand, WorkbookWireAck } from '../../../packages/xlsx/src/session/commandProtocol';
-import type { XlsxAsyncEditorApi } from '../../../packages/xlsx-react/src/worker/createAsyncEditorApi';
 import { pinnedEvaluate } from '../pinned-evaluate';
-import type {} from './xlsx-worker-editor-probe';
+import type { WorkerEditorApiProbe } from './xlsx-worker-editor-probe';
+
+type CommandStatus = { seq: number; status: string; reason?: string; committed?: boolean };
+type WorkbookCommand = { kind: string; seq: number; payload: { toolbar?: { id: string } } };
+type WorkbookWireAck = { statuses: CommandStatus[] };
+type HostCommands = { commands: { execute(id: string, args: unknown): Promise<{ ok: boolean }> } };
+
+const XLSX_MAX_ROWS = 1_048_576;
 
 type Cell = { row: number; col: number };
 type HostCommand = 'bold' | 'merge';
@@ -15,7 +19,7 @@ declare global {
       selectionSeq: number;
       format: CommandStatus | null;
       hostCommand?: Promise<{ ok: boolean }>;
-      busyBatch?: ReturnType<XlsxAsyncEditorApi['applyEdits']>;
+      busyBatch?: ReturnType<WorkerEditorApiProbe['applyEdits']>;
     };
   }
 }
@@ -41,8 +45,8 @@ async function open(page: Page) {
           return Reflect.apply(post, worker, args);
         }
         const command = message.args[0] as WorkbookCommand;
-        const format = command.kind === 'applyOps' && 'toolbar' in command.payload &&
-          (command.payload.toolbar.id === 'bold' || command.payload.toolbar.id === 'merge');
+        const toolbar = command.kind === 'applyOps' ? command.payload.toolbar?.id : undefined;
+        const format = toolbar === 'bold' || toolbar === 'merge';
         const select = command.kind === 'select';
         if (format || select) {
           const onReply = (event: MessageEvent<HostMessage>) => {
@@ -95,7 +99,7 @@ async function cellCenters(page: Page, cells: [number, number][]) {
 async function startHostCommand(page: Page, command: HostCommand) {
   await page.evaluate((command) => {
     const probe = window.__xlsxTypingLoss;
-    const editor = window.__xlsxWorkerEditor.peerless!.editor as unknown as XlsxAsyncEditorApi;
+    const editor = window.__xlsxWorkerEditor.peerless!.editor as unknown as HostCommands;
     probe.format = null;
     document.addEventListener('keydown', () => {
       probe.hostCommand = command === 'bold'
