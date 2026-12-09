@@ -40,8 +40,8 @@ import { PptxEditor } from "@betteroffice/pptx-react";
 <PptxEditor file={bytes} fonts={[{ family: "Inter", bytes: fontBytes }]} />;
 ```
 
-`fonts` is required and may be an empty array: by default `PptxEditor` loads bundled faces for
-the document families that `fonts` does not supply (`defaultFonts`, on unless you pass `false`).
+`fonts` is optional: by default `PptxEditor` loads bundled faces for the document families that
+`fonts` does not supply. See [Fonts](/docs/fonts) for `fontSource` and `fontLoading`.
 `onDocumentChange({ version })` fires
 alongside `onChange` after a committed edit; `downloadOnSave` (default: true
 only without `onSave`), `initialZoom`, `loadingIndicator` and `style` match

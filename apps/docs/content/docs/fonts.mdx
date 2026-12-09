@@ -168,6 +168,39 @@ OpenType bytes of at most 64 MiB: larger bytes, bytes the editor cannot read, an
 takes longer than 5 seconds fall back too. Their `fontFamilies` prop sets the families the font
 menu lists.
 
+### Presentation editor
+
+`PptxEditor` reads `fontSource`, `fontLoading` and `fonts` when a presentation opens; a change applies
+at the next open. Without any of them it uses the bundled faces, loaded on demand. An app face serves
+exactly its own weight and style; other styles of that family come from the font source.
+
+`fontLoading="preload"` loads every app face and every face of the selected packs before the
+presentation opens. With the default source that is all three packs, about 33 MB. Select fewer packs to
+load less:
+
+```tsx
+<PptxEditor file={file} fontSource={{ bundled: { packs: ['latin'] } }} fontLoading="preload" />
+```
+
+Preloading waits at most 30 seconds. A failure or timeout is reported once through `onError`, and the
+presentation then opens with fonts loaded on demand. Serve the files with caching allowed: the editor
+reads preloaded pack files from the browser cache.
+
+With `'backstop'` the editor makes no request to any font, stylesheet or decoder URL, PNG export
+included; its faces ship inside the editor's own code. Pass app faces as `data`. The editor reads
+TrueType and OpenType app faces, and reports `UnsupportedSource` for `'google'`.
+
+`loadFontFace`, `defaultFonts`, and `fonts` entries with `bytes` or `face` are deprecated and keep
+working on their own as before.
+Combined with the new font props or with configureFonts, the deprecated font props are also read when a document opens.
+
+Without a bundler, `@betteroffice/pptx-react` needs one more line in the page's import map, pointing at
+your copy of the fonts package:
+
+```json
+"@betteroffice/fonts/options": "/node_modules/@betteroffice/fonts/dist/options.js"
+```
+
 ## Font network access
 
 Call `configureFontCdn({ baseUrl: false, remote: 'off' })` from `@betteroffice/fonts` before the
