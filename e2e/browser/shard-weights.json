@@ -74,6 +74,7 @@
   "e2e/browser/plugin-host/xlsx-relay-join.browser.ts": 114,
   "e2e/browser/plugin-host/xlsx-session-frames.browser.ts": 1,
   "e2e/browser/plugin-host/xlsx-worker-editor.browser.ts": 145,
+  "e2e/browser/plugin-host/xlsx-worker-paint.browser.ts": 25,
   "e2e/browser/plugin-host/xlsx-worker-viewer.browser.ts": 17,
   "e2e/browser/pptx-async-clipboard.browser.ts": 20,
   "e2e/browser/pptx-fontblock.browser.ts": 6,
