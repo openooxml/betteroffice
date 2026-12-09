@@ -132,6 +132,7 @@ With `fontSource`, `fontLoading` or a `configureFonts` default in play, a docume
 
 ### Presentation editor
 
+`data` faces are registered before the first paint; `src` faces are fetched when text first needs them.
 An app face serves exactly its own weight and style; other styles of that family come from the font
 source. `fontLoading="preload"` loads every app face and every face of the selected packs before the
 presentation opens: with the default source that is all three packs, about 33 MB. Select fewer packs to
@@ -149,7 +150,8 @@ With `'backstop'` the editor makes no request to any font, stylesheet or decoder
 included; its faces ship inside the editor's own code.
 
 `loadFontFace`, `defaultFonts`, and `fonts` entries with `bytes` or `face` are deprecated and keep
-working on their own as before. `defaultFonts={false}` combined with a new prop means `'backstop'`.
+working on their own as before. Without `fontSource`, `defaultFonts={false}` combined with another new
+prop or with `configureFonts` means `'backstop'`.
 
 ## Fonts you don't bundle on the web
 
