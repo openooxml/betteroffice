@@ -114,16 +114,6 @@ fn open_package(bytes: &[u8]) -> EditingDoc {
     doc
 }
 
-fn saved_document_xml(doc: &EditingDoc) -> String {
-    let saved = doc.save_docx().unwrap();
-    let (_, xml) = ooxml_opc::unzip_parts(&saved.bytes)
-        .unwrap()
-        .into_iter()
-        .find(|(part, _)| part == "word/document.xml")
-        .unwrap();
-    String::from_utf8(xml).unwrap()
-}
-
 const RESTYLE_STYLES: &str = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="Heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:rPr><w:b/><w:color w:val="2F5496"/><w:sz w:val="56"/></w:rPr></w:style><w:style w:type="character" w:styleId="Large"><w:name w:val="Large"/><w:rPr><w:sz w:val="56"/></w:rPr></w:style>"#;
 
 fn open_restyle(body: &str) -> (EditingDoc, StyleResolver) {
