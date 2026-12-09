@@ -20,8 +20,6 @@ const register = GlobalRegistrator.register.bind(GlobalRegistrator);
 GlobalRegistrator.register = (...args: Parameters<typeof register>) => {
   const result = register(...args);
   installDomFormatter();
-  const { configure }: typeof import('@testing-library/dom') = require('@testing-library/dom');
-  configure({ asyncUtilTimeout: 2500 });
   return result;
 };
 installDomFormatter();
@@ -58,5 +56,9 @@ try {
     try {
       logTestStart(actScopeLog(), require.cache, writeStderr);
     } catch {}
+    const testingLibrary = require.cache[require.resolve('@testing-library/dom')]?.exports as
+      | typeof import('@testing-library/dom')
+      | undefined;
+    testingLibrary?.configure({ asyncUtilTimeout: 2500 });
   });
 } catch {}

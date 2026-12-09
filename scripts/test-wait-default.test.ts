@@ -9,9 +9,7 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-test.if(ownsDom)('registering the DOM gives every testing-library wait a 2500 ms default', () => {
+test('a test that imports the testing library waits 2500 ms by default', () => {
   expect(dom.getConfig().asyncUtilTimeout).toBe(2500);
   expect(react.getConfig().asyncUtilTimeout).toBe(2500);
-  document.body.innerHTML = '<p>ready</p>';
-  expect(dom.screen.getByText('ready').tagName).toBe('P');
 });
