@@ -125,7 +125,7 @@ The document editor's `measurementFontProvider`, `preloadFontScripts` and `confi
 applies to the open document. `fontLoading="preload"` loads app faces and every available face of the
 selected packs before the first frame.
 Combined with the new font props or with configureFonts, the deprecated font props are also read when a document opens.
-A document loaded through the ref keeps the font props of the last prop-driven open. The same applies to a file opened from the editor itself.
+With `fontSource`, `fontLoading` or a `configureFonts` default in play, a document loaded through the ref keeps the font props of the last prop-driven open. The same applies to a file opened from the editor itself.
 
 ## Fonts you don't bundle on the web
 

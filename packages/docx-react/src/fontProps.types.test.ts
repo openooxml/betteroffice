@@ -32,6 +32,6 @@ test('documents the document editor font props', async () => {
   expect(docs).toContain("Available on the document editor's worker route; its in-thread route keeps its existing props.");
   expect(docs).toContain("backstop makes no request to any font,\nstylesheet or decoder URL; its faces ship inside the editor's own code.");
   expect(docs).toContain('Combined with the new font props or with configureFonts, the deprecated font props are also read when a document opens.');
-  expect(docs).toContain('A document loaded through the ref keeps the font props of the last prop-driven open.');
+  expect(docs).toContain('With `fontSource`, `fontLoading` or a `configureFonts` default in play, a document loaded through the ref keeps the font props of the last prop-driven open.');
   expect(docs).toContain('| Document | Not yet: reports `UnsupportedSource` and uses the built-in faces | Same as on screen |');
 });
