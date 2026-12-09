@@ -450,7 +450,7 @@ for (const [pack, family] of [['cjk', 'MS Gothic'], ['intl', 'Noto Sans Devanaga
         .toHaveLength(cdnDisabled ? 0 : 1);
 
       if (cdnDisabled) {
-        const resolve = (source: ReturnType<typeof runtime.createFontProvider>) =>
+        const resolve = (source: Pick<ReturnType<typeof runtime.createFontProvider>, 'resolve' | 'resolveFamily'>) =>
           (source.resolve(family, false, false) ?? source.resolveFamily(family, false, false))!;
         const strict = runtime.createFontProvider(undefined, { decoder: decodeFontFace, strict: true });
         const missingAddon = await resolve(strict)().catch((error: unknown) => error);
