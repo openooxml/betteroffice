@@ -3646,7 +3646,7 @@ describe('peerless stage fit', () => {
         expect(frozenCanvases.filter((entry) => entry === canvas)).toHaveLength(1);
         expectIntact(canvas, rasters[index], calls(canvas).length);
         expect(rasters[index].width).toBeGreaterThan(0);
-        expect(rasterTiles(rasters[index]).some((tile) => tile.width > 0 && calls(tile).some((entry) =>
+        expect(rasterTiles(rasters[index]).some((tile) => tile.width === 0 && tile.height === 0 && calls(tile).some((entry) =>
           entry.kind === 'drawImage' && entry.args[0] === images.requests[index].source))).toBe(true);
       }
       expect(images.requests[0].close).not.toHaveBeenCalled();
@@ -3669,7 +3669,7 @@ describe('peerless stage fit', () => {
       expect(frozenCanvases.filter((entry) => entry === previews[1])).toHaveLength(2);
       const updated = drawnRaster(previews[1]);
       expect(updated.width).toBeGreaterThan(0);
-      expect(rasterTiles(updated).some((tile) => calls(tile).some((entry) =>
+      expect(rasterTiles(updated).some((tile) => tile.width === 0 && tile.height === 0 && calls(tile).some((entry) =>
         entry.kind === 'drawImage' && entry.args[0] === images.requests[31].source))).toBe(true);
       expect(images.requests.filter(({ close }) => close.mock.calls.length === 0)).toHaveLength(26);
       await flushStage(() => { view.unmount(); });
@@ -4004,7 +4004,7 @@ describe('peerless stage fit', () => {
     const oldRasters: { frame: PeerlessConfirmedFrame; scale: number;
       raster: NonNullable<ReturnType<typeof commandFrameRaster>>; tiles: HTMLCanvasElement[] }[] = [];
     const collect = () => {
-      for (const frame of new Set(paints)) for (const scale of [0.5, 0.25, 128 / 960]) {
+      for (const frame of new Set(paints)) for (const scale of [0.5, 0.25]) {
         const raster = commandFrameRaster(frame, scale);
         if (raster && !oldRasters.some((entry) => entry.raster === raster)) {
           oldRasters.push({ frame, scale, raster, tiles: rasterTiles(raster.canvas) });
@@ -4016,10 +4016,14 @@ describe('peerless stage fit', () => {
       await flushStage(images.releaseAll);
       await flushStage(images.releaseAll);
       expect(ready).toHaveBeenCalledTimes(1);
-      expect(view.container.querySelector('aside canvas')).not.toBeNull();
+      const thumbnailRasters = [...view.container.querySelectorAll<HTMLCanvasElement>('aside canvas')].map(drawnRaster);
+      expect(thumbnailRasters).toHaveLength(2);
+      const scratch = new Set(thumbnailRasters.flatMap(rasterTiles));
+      expect(scratch.size).toBe(thumbnailRasters.length);
+      for (const canvas of scratch) expect([canvas.width, canvas.height]).toEqual([0, 0]);
       expect(images.decode).toHaveBeenCalledTimes(2);
       collect();
-      expect(oldRasters).toHaveLength(3);
+      expect(oldRasters).toHaveLength(1);
       await flushStage(() => { value.client.ack(0, pictureFrame(coveringFrame(value.client, 'abc', 0), 'old-pending')); });
       expect(images.decode).toHaveBeenCalledTimes(3);
       collect();
@@ -4037,6 +4041,7 @@ describe('peerless stage fit', () => {
       });
       expect(value.owner.dispose).toHaveBeenCalledTimes(1);
       expect(view.container.querySelector('aside')).toBeNull();
+      for (const canvas of [...thumbnailRasters, ...scratch]) expect([canvas.width, canvas.height]).toEqual([0, 0]);
       for (const { frame, scale, raster, tiles } of oldRasters) {
         expect(commandFrameRaster(frame, scale)).toBeUndefined();
         expect([raster.canvas.width, raster.canvas.height]).toEqual([0, 0]);
