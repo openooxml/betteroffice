@@ -21,7 +21,7 @@ import type {
   GlyphRunPrimitive,
   TextRunPrimitive,
 } from './displayList';
-import { GlyphCache } from './glyphCache';
+import { GlyphCache } from '../../../../../shared/glyphCache';
 
 interface Bounds {
   left: number;

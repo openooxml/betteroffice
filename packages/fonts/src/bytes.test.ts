@@ -93,6 +93,23 @@ test('caller mutates its URL object after calling: HTTP fetch and concurrent loo
   }
 });
 
+test('a path-only bundler URL object reaches fetch as it is', async () => {
+  const href = '/_next/static/media/font.zst';
+  const url = { href, toString: () => href } as unknown as URL;
+  const inputs: unknown[] = [];
+  const fetch = spyOnFontFetch(async (input) => {
+    inputs.push(input);
+    return new Response(Uint8Array.of(42));
+  });
+  try {
+    expect(new Uint8Array(await readFontAsset('font.zst', url))[0]).toBe(42);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).toBe(url);
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
 test('HTTP transfer failure: every waiter sees the failure and the next read retries', async () => {
   const url = new URL('https://font-bytes.example/retry.zst');
   const gate = deferred<void>();

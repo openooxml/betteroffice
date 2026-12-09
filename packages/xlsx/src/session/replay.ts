@@ -104,6 +104,11 @@ function point(value: unknown): boolean {
   return record(value) && integer(value.row) && integer(value.col);
 }
 
+function copySource(value: unknown): boolean {
+  return record(value) && typeof value.sheetId === 'string' && typeof value.a1 === 'string' &&
+    Number.isInteger(value.row) && Number.isInteger(value.col);
+}
+
 function target(value: unknown): boolean {
   if (!record(value) || typeof value.sheetId !== 'string' || !record(value.range)) return false;
   return value.range.kind === 'a1' ? typeof value.range.a1 === 'string' :
@@ -245,11 +250,11 @@ function editRequest(value: unknown): boolean {
     }
     if (!target(step.target) || !optionalFields(step, { expect: editGuard })) return false;
     switch (step.op) {
-      case 'setCellInputs': return matrix(step.inputs);
+      case 'setCellInputs': return matrix(step.inputs) && optionalFields(step, { copyFrom: copySource });
       case 'setCellValues': return Array.isArray(step.values) && Array.from(step.values).every(
         row => Array.isArray(row) && Array.from(row).every(cell => record(cell) && guard({ value: cell }))
       );
-      case 'setFormulas': return matrix(step.formulas);
+      case 'setFormulas': return matrix(step.formulas) && optionalFields(step, { copyFrom: copySource });
       case 'setNumberFormat': return numberFormat(step.format);
       case 'patchStyle': return style(step.patch);
       case 'setColumnWidth': return step.width === null || typeof step.width === 'number';
