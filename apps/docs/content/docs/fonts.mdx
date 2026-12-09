@@ -132,8 +132,8 @@ With `fontSource`, `fontLoading` or a `configureFonts` default in play, a docume
 ### Presentation editor
 
 `data` faces are registered before the first paint; `src` faces are fetched when text first needs them.
-An app face serves exactly its own weight and style; other styles of that family come from the font
-source. `fontLoading="preload"` loads every app face and every face of the selected packs before the
+An app face serves its own style (regular, bold from weight 600, italic); other styles of that family
+come from the font source. `fontLoading="preload"` loads every app face and every face of the selected packs before the
 presentation opens: with the default source that is all three packs, about 33 MB. Select fewer packs to
 load less:
 
@@ -182,7 +182,7 @@ fetched.
 A fetched face is used for both measuring and painting, so layout always matches what is drawn.
 The spreadsheet editor measures and paints text in the browser with fetched faces. The document
 and presentation editors don't fetch remote faces: families without a bundled face lay out and
-paint with the generic family.
+paint with the generic family, unless a custom `fontSource` provider supplies one.
 `setGoogleFontsEnabled` in `@betteroffice/docx` is deprecated; `true` selects `'google'` and
 `false` selects `'off'`.
 
@@ -215,7 +215,7 @@ in workers and exports. A call that omits `remote` keeps the page's current remo
 | --- | --- |
 | Document | Use same-origin URLs for `fonts[].src` and any `baseUrl` passed to `configureDefaultFonts`. |
 | Spreadsheet | Set `remote: 'off'` with `configureFontCdn` to cover every editor and viewer on the page. A `remoteFonts` prop on an individual editor or viewer overrides the page setting. |
-| Presentation | Use same-origin URLs for any `baseUrl` in `fonts` descriptors, or pass font bytes. |
+| Presentation | Use same-origin URLs for `fonts[].src`, `fontSource.bundled.baseUrl` and any `baseUrl` in `fonts` descriptors, or pass font bytes. |
 
 Serve installed font assets and any fonts your app loads from your origin, and avoid
 `@betteroffice/fonts/cdn`, which ignores this setting and uses its own CDN URLs by default.
