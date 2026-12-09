@@ -73,7 +73,7 @@ pub fn render_page(
         .into_iter()
         .filter_map(|asset_id| package.part_bytes(asset_id).map(|bytes| (asset_id, bytes)))
         .collect();
-    render_list(Some(renderer), &list, &images, scale)
+    paint_list(Some(renderer), &list, &images, scale, true)
 }
 
 fn collect_images<'a>(primitive: &'a Primitive, out: &mut Vec<&'a str>) {
@@ -95,6 +95,16 @@ pub fn render_list(
     list: &VsdxDisplayList,
     images: &HashMap<&str, &[u8]>,
     scale: f32,
+) -> Result<RenderedPage, String> {
+    paint_list(fonts, list, images, scale, false)
+}
+
+fn paint_list(
+    fonts: Option<&Renderer>,
+    list: &VsdxDisplayList,
+    images: &HashMap<&str, &[u8]>,
+    scale: f32,
+    paint_glyph_runs: bool,
 ) -> Result<RenderedPage, String> {
     if !scale.is_finite() || scale <= 0.0 {
         return Err("png scale must be a finite positive number".to_owned());
@@ -137,6 +147,7 @@ pub fn render_list(
             pixmap: &mut pixmap,
             images,
             fonts,
+            paint_glyph_runs,
             fallback: fallback.as_ref(),
             glyphs: HashMap::new(),
             skipped_images: 0,
@@ -212,6 +223,7 @@ struct Painter<'a, 'b> {
     pixmap: &'a mut Pixmap,
     images: &'b HashMap<&'b str, &'b [u8]>,
     fonts: Option<&'b Renderer>,
+    paint_glyph_runs: bool,
     fallback: Option<&'b (FontStore, FontId)>,
     glyphs: HashMap<u64, GlyphCache>,
     skipped_images: usize,
@@ -284,11 +296,13 @@ impl<'b> Painter<'_, 'b> {
                     .compose(*transform)
                     .compose(translate(0.0, y * 2.0 + height))
                     .compose(FLIP_Y);
-                if let Some(renderer) = self.fonts {
+                if self.paint_glyph_runs
+                    && let Some(renderer) = self.fonts
+                {
                     for (fragment, glyphs) in raster_text_fragments(paragraphs, lines) {
-                        if !glyphs.is_some_and(|run| {
-                            self.positioned_text(renderer, &fragment, run, frame)
-                        }) {
+                        if !glyphs
+                            .is_some_and(|run| self.positioned_text(renderer.fonts(), run, frame))
+                        {
                             self.text(&fragment, frame);
                         }
                     }
@@ -366,18 +380,10 @@ impl<'b> Painter<'_, 'b> {
 
     fn positioned_text(
         &mut self,
-        renderer: &Renderer,
-        fragment: &TextFragment,
+        fonts: &FontStore,
         run: &PositionedGlyphRun,
         frame: Affine,
     ) -> bool {
-        let fonts = renderer.fonts();
-        let font = FontId::from_u32(run.font_id);
-        if renderer.font_id(&fragment.family, fragment.bold, fragment.italic) != Some(font)
-            || fonts.font_bytes(font).is_err()
-        {
-            return false;
-        }
         let device = device_scale(frame);
         let size_px = run.size_in * device;
         if !size_px.is_finite() || size_px <= 0.0 || size_px > MAX_GLYPH_PX {
@@ -386,6 +392,7 @@ impl<'b> Painter<'_, 'b> {
         let Some(color) = parse_color(&run.color) else {
             return true;
         };
+        let font = FontId::from_u32(run.font_id);
         let cache = self.glyphs.entry(fonts.id()).or_default();
         let mut outlines = Vec::new();
         for glyph in &run.glyphs {
@@ -1216,32 +1223,28 @@ mod tests {
     }
 
     #[test]
-    fn reordered_font_registrations_use_string_fallback() {
-        let faces = [
-            ("Calibri", FONT_BYTES),
-            (
-                "Other",
-                include_bytes!("../../../packages/fonts/assets/LiberationSerif-Regular.ttf")
-                    .as_slice(),
-            ),
-        ];
-        let mut layout = Renderer::default();
-        for (family, bytes) in faces {
-            layout
-                .register_font(family, false, false, bytes.to_vec())
-                .unwrap();
-        }
-        let mut raster = Renderer::default();
-        for (family, bytes) in faces.into_iter().rev() {
-            raster
-                .register_font(family, false, false, bytes.to_vec())
-                .unwrap();
-        }
-        let list = plain_text_layout(&layout);
+    fn render_list_ignores_positioned_glyphs() {
+        let mut renderer = Renderer::default();
+        renderer
+            .register_font("Calibri", false, false, FONT_BYTES.to_vec())
+            .unwrap();
+        let mut list = plain_text_layout(&renderer);
+        let glyph = list
+            .primitives
+            .iter_mut()
+            .filter_map(|primitive| match primitive {
+                Primitive::TextBox { lines, .. } => Some(lines),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|line| &mut line.glyph_runs)
+            .flat_map(|run| &mut run.glyphs)
+            .next()
+            .unwrap();
+        glyph.x += 0.25;
         let strings = without_glyph_runs(&list);
-        assert_ne!(list, strings);
-        let actual = render_list(Some(&raster), &list, &HashMap::new(), 1.0).unwrap();
-        let expected = render_list(Some(&raster), &strings, &HashMap::new(), 1.0).unwrap();
+        let actual = render_list(Some(&renderer), &list, &HashMap::new(), 1.0).unwrap();
+        let expected = render_list(Some(&renderer), &strings, &HashMap::new(), 1.0).unwrap();
         assert_eq!(actual.bytes, expected.bytes);
     }
 
@@ -1268,7 +1271,7 @@ mod tests {
             glyph.x += 0.25;
         }
         run.glyphs.last_mut().unwrap().id = u32::MAX;
-        let actual = render_list(Some(&renderer), &list, &HashMap::new(), 1.0).unwrap();
+        let actual = paint_list(Some(&renderer), &list, &HashMap::new(), 1.0, true).unwrap();
         let expected = render_list(Some(&renderer), &strings, &HashMap::new(), 1.0).unwrap();
         assert_eq!(actual.bytes, expected.bytes);
     }
@@ -1280,7 +1283,7 @@ mod tests {
             .register_font("Calibri", false, false, FONT_BYTES.to_vec())
             .unwrap();
         let mut list = plain_text_layout(&renderer);
-        let outlines = render_list(Some(&renderer), &list, &HashMap::new(), 1.0).unwrap();
+        let outlines = paint_list(Some(&renderer), &list, &HashMap::new(), 1.0, true).unwrap();
         let without_store = render_list(None, &list, &HashMap::new(), 1.0).unwrap();
         let strings = without_glyph_runs(&list);
         let fallback = render_list(Some(&renderer), &strings, &HashMap::new(), 1.0).unwrap();
@@ -1309,7 +1312,7 @@ mod tests {
             }
         }
         assert!(count > 0);
-        let moved = render_list(Some(&renderer), &list, &HashMap::new(), 1.0).unwrap();
+        let moved = paint_list(Some(&renderer), &list, &HashMap::new(), 1.0, true).unwrap();
         assert_ne!(outlines.bytes, moved.bytes);
     }
 }
