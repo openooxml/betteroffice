@@ -1341,7 +1341,9 @@ fn fill_text_units(sheet: &Sheet, source: CellRange, target: CellRange, remainin
         let row_copies = u64::from((target.end.row - at.row) / rows + 1);
         let col_copies = u64::from((target.end.col - at.col) / cols + 1);
         let copies = row_copies * col_copies - 1;
-        if copies > 0 && let Some(cell) = sheet.cell(at) {
+        if copies > 0
+            && let Some(cell) = sheet.cell(at)
+        {
             let value = match &cell.value {
                 CellValue::Text { value } => utf16_units(value),
                 _ => 0,
@@ -1659,8 +1661,9 @@ impl Workbook {
                     "fill source and target must be on the same sheet".to_owned(),
                 ));
             }
-            validate_fill_geometry(source.range, resolved.range)
-                .map_err(|error| at(EditFailureCode::InvalidStep, Error::from(error).to_string()))?;
+            validate_fill_geometry(source.range, resolved.range).map_err(|error| {
+                at(EditFailureCode::InvalidStep, Error::from(error).to_string())
+            })?;
             claims.fill_source = Some(source.range);
         }
         let layout = claims.layout.is_some();
@@ -2899,7 +2902,10 @@ impl Workbook {
                 );
             }
             if inverse.is_empty()
-                && matches!(planned.effect, Effect::ApplyFormat(_) | Effect::FillRange(_))
+                && matches!(
+                    planned.effect,
+                    Effect::ApplyFormat(_) | Effect::FillRange(_)
+                )
             {
                 continue;
             }
@@ -3433,7 +3439,10 @@ fn encode<T: Serialize>(outcome: &std::result::Result<T, EditRefusal>) -> Result
 fn needs_full_edit_recalculation(steps: &[Planned], changed: &[StepChanges]) -> bool {
     steps.iter().zip(changed).any(|(planned, change)| {
         !change.cells.is_empty()
-            && matches!(planned.effect, Effect::ApplyFormat(_) | Effect::FillRange(_))
+            && matches!(
+                planned.effect,
+                Effect::ApplyFormat(_) | Effect::FillRange(_)
+            )
     })
 }
 
@@ -3573,7 +3582,8 @@ mod tests {
             sheet.set_cell(CellRef::new(0, 0), cell);
             model.sheets.push(sheet);
             let mut workbook = Workbook::from_model(model).unwrap();
-            let target = |a1: &str| json!({"sheetId": "sheet:0", "range": {"kind": "a1", "a1": a1}});
+            let target =
+                |a1: &str| json!({"sheetId": "sheet:0", "range": {"kind": "a1", "a1": a1}});
             let request = |a1: &str| {
                 serde_json::from_value::<EditRequest>(json!({
                     "expectVersion": workbook.version(),
@@ -3592,7 +3602,10 @@ mod tests {
             for request in requests {
                 let refusal = workbook.validate_edits(&request).unwrap().unwrap_err();
                 assert_eq!(refusal.failure.code, EditFailureCode::LimitExceeded);
-                assert_eq!(workbook.apply_edits(&request).unwrap().unwrap_err(), refusal);
+                assert_eq!(
+                    workbook.apply_edits(&request).unwrap().unwrap_err(),
+                    refusal
+                );
             }
         }
     }
@@ -3605,7 +3618,11 @@ mod tests {
         else {
             unreachable!();
         };
-        assert!(rebuilt.set(Err("fill fixture package failure".to_owned())).is_ok());
+        assert!(
+            rebuilt
+                .set(Err("fill fixture package failure".to_owned()))
+                .is_ok()
+        );
         let request = serde_json::from_value(json!({
             "expectVersion": workbook.version(),
             "steps": [{
@@ -3655,7 +3672,8 @@ mod tests {
             },
         );
         model.sheets.push(sheet);
-        let bytes = ooxml_opc::rezip_parts(&xlsx_parse::serialize_workbook(&model).unwrap()).unwrap();
+        let bytes =
+            ooxml_opc::rezip_parts(&xlsx_parse::serialize_workbook(&model).unwrap()).unwrap();
         let mut workbook = Workbook::open(&bytes).unwrap();
         let request = serde_json::from_value(json!({
             "expectVersion": workbook.version(),
@@ -3749,10 +3767,17 @@ mod tests {
             workbook.model.value(sheet, CellRef::new(1, 0)),
             CellValue::Number { value: 7.0 },
         );
-        let b2 = workbook.sheet(sheet).unwrap().cell(CellRef::new(1, 1)).unwrap();
+        let b2 = workbook
+            .sheet(sheet)
+            .unwrap()
+            .cell(CellRef::new(1, 1))
+            .unwrap();
         assert_eq!(b2.formula.as_deref(), Some("A2+$A$1"));
         assert_eq!(b2.value, CellValue::Number { value: 15.0 });
-        assert_eq!(workbook.model.value(sheet, h1), CellValue::Number { value: 5.0 });
+        assert_eq!(
+            workbook.model.value(sheet, h1),
+            CellValue::Number { value: 5.0 }
+        );
         assert_eq!(workbook.history_state().undo_depth, 1);
     }
 

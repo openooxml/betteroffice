@@ -14,8 +14,8 @@ use xlsx_model::workbook::ColumnDefaults;
 use xlsx_model::{CellFormat, CellRange, CellRef, SheetId, Workbook as WorkbookModel};
 use xlsx_ops::{CellState, Op};
 
-use crate::workbook::PreservedSheetState;
 use crate::Error;
+use crate::workbook::PreservedSheetState;
 
 pub(crate) enum FillError {
     Workbook(Error),
