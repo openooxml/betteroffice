@@ -1,7 +1,8 @@
 import type { FontDecoder } from './decode';
 import { BASE_LATIN_FONTS, BUNDLED_FONTS, resolveMetricCompatFace, type BundledFontFace } from './manifest';
 import { fontProvider, type BundledFontSource } from './provider';
-import { loadFontBytes } from './bytes';
+import { loadFontBytes, packRequests } from './bytes';
+import { FontOptionsError, normalizeFontOptions, type FontOptions } from './fontOptions';
 import { loadPackedFontBytes, readPackedFontBytes, isBaseLatinFont, isLatinFont, packFor, sliceDecoder, sliceRefOf } from './packed';
 import type { SliceLocation } from './progressive';
 import { checkInstalledPacks } from './packDiagnostics';
@@ -14,7 +15,10 @@ import {
 import type { FontAssetKind } from '../../../shared/office-session/optionalFontPacks';
 
 export interface FontAssetOptions {
-  /** Relative asset roots resolve against the document. Server roots must be absolute. */
+  /**
+   * Relative roots resolve against the document. Server roots must be absolute.
+   * @deprecated For `createFontProvider`, use `fontSource.bundled.baseUrl` with the versioned pack layout.
+   */
   baseUrl?: string | URL;
 }
 
@@ -36,7 +40,7 @@ export type FontAssetUrls = Record<string, () => URL>;
 type FontPack = Exclude<FontAssetKind, 'decoder'>;
 type FontPackAssets = { urls?: FontAssetUrls; cdn?: FontCdnConfiguration };
 export type FontPackLookup = (pack: FontPack) => Promise<FontPackAssets>;
-type AssetBase = URL | Promise<URL> | undefined;
+type AssetBase = { url: URL | Promise<URL>; versioned: boolean } | undefined;
 type FontLoadOptions = { decoder?: FontDecoder; retain?: boolean; strict?: boolean | 'except-optional-cdn-failure' };
 type RuntimeFontLoadOptions = FontLoadOptions & {
   reportCdnFailure?: FontCdnReporter;
@@ -48,14 +52,22 @@ type RuntimeFontSource = BundledFontSource & {
   faceUnavailableUntil?(face: BundledFontFace): Promise<number | undefined>;
 };
 
-function resolveBase(baseUrl: string | URL, locationHref: string | undefined): URL {
+function resolveBase(baseUrl: string | URL, locationHref: string | undefined, versioned: boolean): URL {
   const href = typeof baseUrl === 'string' ? baseUrl : baseUrl.href;
   const base = href.endsWith('/') ? href : `${href}/`;
   try {
     return new URL(base, locationHref);
   } catch {
+    if (versioned) throw new FontOptionsError('InvalidFontOptions',
+      `fontSource.bundled.baseUrl must be absolute when no browser location exists: ${base}`);
     throw new TypeError(`Font baseUrl must be absolute when no browser location exists: ${base}`);
   }
+}
+
+function packAssetUrl(face: BundledFontFace, file: string, root: URL, kind: 'face' | 'slice'): URL {
+  const url = fontCdnAssetUrl(packFor(face), file, root.href);
+  packRequests.set(url, kind);
+  return url;
 }
 
 export function createFontRuntime(lookup: FontPackLookup, {
@@ -97,15 +109,18 @@ export function createFontRuntime(lookup: FontPackLookup, {
     return typeof request === 'number' ? request : undefined;
   }
 
-  function assetBase(baseUrl: string | URL | undefined): AssetBase {
+  function assetBase(baseUrl: string | URL | undefined, versioned = false): AssetBase {
     if (baseUrl === undefined) return undefined;
-    if (!pageLocation) return resolveBase(baseUrl, globalThis.location?.href);
+    if (versioned && /[?#]/.test(String(baseUrl))) {
+      throw new FontOptionsError('InvalidFontOptions', 'fontSource.bundled.baseUrl must not include a query or hash');
+    }
+    if (!pageLocation) return { url: resolveBase(baseUrl, globalThis.location?.href, versioned), versioned };
     try {
-      return resolveBase(baseUrl, undefined);
+      return { url: resolveBase(baseUrl, undefined, versioned), versioned };
     } catch {
-      const pinned = pageLocation().then((href) => resolveBase(baseUrl, href));
+      const pinned = pageLocation().then((href) => resolveBase(baseUrl, href, versioned));
       void pinned.catch(() => {});
-      return pinned;
+      return { url: pinned, versioned };
     }
   }
 
@@ -157,25 +172,29 @@ export function createFontRuntime(lookup: FontPackLookup, {
 
   function sliceLocation(
     face: BundledFontFace,
-    base: AssetBase,
+    assets: AssetBase,
     runtime?: RuntimeFontLoadOptions,
   ): SliceLocation | undefined {
     const ref = sliceRefOf(face.file);
     if (!ref) return undefined;
+    const base = assets?.url;
     const baseUrl = base instanceof URL ? base : undefined;
+    const sliceUrl = (file: string, root: URL) => assets?.versioned
+      ? packAssetUrl(face, file, root, 'slice') : new URL(file, root);
+    const sliceBase = (root: URL) => assets?.versioned ? `${root.href}#redirect-error` : root.href;
     const decoderUrl = (url: URL | undefined) => url && new URL('decoder/fontpack.wasm', url);
     return {
       ref,
-      base: baseUrl?.href ?? '',
+      base: baseUrl ? sliceBase(baseUrl) : '',
       url: async (file) => {
         const root = base instanceof Promise ? await base : base;
-        if (root) return new URL(file, root);
+        if (root) return sliceUrl(file, root);
         return sliceAssetUrl(face, file, await lookup('cjk'), runtime);
       },
       prepareUrls: baseUrl ? undefined : async () => {
         if (base instanceof Promise) {
           const root = await base;
-          return { base: root.href, url: async (file: string) => new URL(file, root),
+          return { base: sliceBase(root), url: async (file: string) => sliceUrl(file, root),
             decode: sliceDecoder(decoderUrl(root), runtime?.decoder) };
         }
         const assets = await lookup('cjk');
@@ -190,7 +209,7 @@ export function createFontRuntime(lookup: FontPackLookup, {
           timeoutMs: requestTimeout(indexUrl),
         };
       },
-      loadWholeForExport: () => bundledFontBytes(face, loadPackedFontBytes, base, { ...runtime, strict: true }),
+      loadWholeForExport: () => bundledFontBytes(face, loadPackedFontBytes, assets, { ...runtime, strict: true }),
       requestTimeoutMs: requestTimeout,
       decode: base instanceof Promise
         ? async (encoded, maxOutput) => sliceDecoder(decoderUrl(await base), runtime?.decoder)(encoded, maxOutput)
@@ -258,11 +277,14 @@ export function createFontRuntime(lookup: FontPackLookup, {
     skipImplicit = false,
     onCdnFailure?: () => void,
   ): Promise<ArrayBuffer> {
-    const baseUrl = base instanceof Promise ? await base : base;
+    const root = base?.url instanceof Promise ? await base.url : base?.url;
+    const baseUrl = base?.versioned && isBaseLatinFont(face.file) ? undefined : root;
     const substituteOptionalCdnFailure = runtime?.strict === 'except-optional-cdn-failure';
     let implicitCdnFace: string | undefined;
     const resolve = async (dependency: BundledFontFace) => {
-      const url = await assetUrl(dependency, baseUrl, skipImplicit, runtime);
+      const url = baseUrl && base?.versioned
+        ? packAssetUrl(face, dependency.file, baseUrl, 'face')
+        : await assetUrl(dependency, baseUrl, skipImplicit, runtime);
       const implicit = typeof requestPolicy(url) === 'object';
       if (substituteOptionalCdnFailure && implicit && dependency === face) implicitCdnFace = url.href;
       const slices = runtime?.strict && implicit && sliceRefOf(dependency.file);
@@ -372,16 +394,27 @@ export function createFontRuntime(lookup: FontPackLookup, {
     return promise;
   }
 
+  function providerAssetBase(options?: FontAssetOptions | Pick<FontOptions, 'fontSource'>): AssetBase {
+    const fontSource = options && 'fontSource' in options ? options.fontSource : undefined;
+    if (fontSource === undefined) return assetBase((options as FontAssetOptions | undefined)?.baseUrl);
+    const { source } = normalizeFontOptions({ options: { fontSource, fontLoading: 'on-demand', fonts: [] } });
+    if (source.kind !== 'bundled' || source.packs.length !== 3) {
+      throw new FontOptionsError('UnsupportedSource',
+        'createFontProvider supports only the full bundled source with all three packs (latin, intl, cjk), optionally with a baseUrl');
+    }
+    return assetBase(source.baseUrl, true);
+  }
+
   /** Creates a lazy provider with optional custom asset URLs. */
   function createFontProvider(
-    options?: FontAssetOptions,
+    options?: FontAssetOptions | Pick<FontOptions, 'fontSource'>,
     runtime?: FontLoadOptions,
   ): RuntimeFontSource;
   function createFontProvider(
-    options?: FontAssetOptions,
+    options?: FontAssetOptions | Pick<FontOptions, 'fontSource'>,
     runtime?: RuntimeFontLoadOptions,
   ): RuntimeFontSource {
-    const base = assetBase(options?.baseUrl);
+    const base = providerAssetBase(options);
     const source: RuntimeFontSource = fontProvider(
       (face) => bundledFontBytes(face, loadPackedFontBytes, base, runtime),
       (face) => bundledFontBytes(face, readPackedFontBytes, base, runtime),
