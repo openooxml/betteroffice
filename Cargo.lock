@@ -237,6 +237,7 @@ dependencies = [
  "betteroffice-fonts-cjk",
  "betteroffice-fonts-intl",
  "betteroffice-fonts-latin",
+ "brotli-decompressor",
  "cc",
  "lol_alloc",
  "quick-xml",

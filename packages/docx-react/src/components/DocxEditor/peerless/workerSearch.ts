@@ -12,7 +12,7 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
   let generation = 0;
   let pendingReplaces = 0;
   let disposed = false;
-  let state = { isOpen: false, replaceMode: false, result: null as FindResult | null, highlights: [] as Array<DocxEchoRect & { current: boolean }> };
+  let state = { isOpen: false, replaceMode: false, initialSearchText: '', result: null as FindResult | null, highlights: [] as Array<DocxEchoRect & { current: boolean }> };
   const listeners = new Set<() => void>();
   const hostListeners = new Set<(state: DocxSearchState | null) => void>();
   const hostState = (): DocxSearchState | null => run ? { query: run.query, options: { caseSensitive: run.options.matchCase }, total: run.hits.length, current: run.current } : null;
@@ -147,8 +147,10 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
     onSearchChange(listener) { hostListeners.add(listener); return () => hostListeners.delete(listener); },
   };
   let geometry = controller.getSnapshot().view?.geometry;
+  let session = controller.getSnapshot().view?.identity.session;
   const unsubscribe = controller.subscribe(() => {
-    const view = controller.getSnapshot().view;
+    const { view } = controller.getSnapshot();
+    if (view?.identity.session !== session) { session = view?.identity.session; state = { ...state, initialSearchText: '' }; }
     if (!run) return;
     if (!view || view.identity.session !== run.session) return clear();
     if (view.version !== run.version) {
@@ -166,7 +168,11 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
       return find(query, options);
     },
     subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
-    open(replaceMode: boolean) { state = { ...state, isOpen: true, replaceMode }; publish(); },
+    open(replaceMode: boolean, selectedText?: string) {
+      if (disposed) return;
+      state = { ...state, isOpen: true, replaceMode, initialSearchText: selectedText ?? state.initialSearchText };
+      publish();
+    },
     close(query: string, options: FindOptions) {
       if (!pendingReplaces && run && run.query === query && run.options.matchCase === options.matchCase && run.options.matchWholeWord === options.matchWholeWord) select(run);
       state = { ...state, isOpen: false }; clear();

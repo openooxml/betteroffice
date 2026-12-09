@@ -37,8 +37,8 @@ jobs:
   # BO_CI_SH_LIMIT/BO_CI_SH_STALL_S govern when kyora runners count as saturated.
   route:
     name: Route runners
-    # Set BO_CI_ROUTER_RUNNER=ubuntu-latest to move only the router to GitHub-hosted runners.
-    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_ROUTER_RUNNER || 'kyora-4x8' }}
+    # Set BO_CI_ROUTER_RUNNER to a kyora label to move the router back to kyora.
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_ROUTER_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       actions: read
@@ -174,6 +174,7 @@ jobs:
           bun scripts/api-surface.ts --check xlsx-native
           bun scripts/api-surface.ts --check pptx-native
           bun scripts/api-surface.ts --check docx
+          bun scripts/api-surface.ts --check fonts
 
       # What `bun run test` builds; the tests themselves run in the package-tests shards.
       - name: Build the Wasm modules
@@ -226,7 +227,7 @@ jobs:
       - name: Check plugin declarations against the built packages
         env:
           BETTEROFFICE_PACKAGE_DECLARATIONS: prebuilt
-        run: bun test scripts/docx-plugin-declarations.test.ts scripts/xlsx-plugin-declarations.test.ts scripts/pptx-plugin-declarations.test.ts
+        run: bun test scripts/docx-plugin-declarations.test.ts scripts/xlsx-plugin-declarations.test.ts scripts/pptx-plugin-declarations.test.ts scripts/worker-stub.test.ts
 
       - name: Build the demo app
         timeout-minutes: 15
@@ -346,6 +347,8 @@ jobs:
 
   audit:
     name: Security audit
+    needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-4x8' }}
     timeout-minutes: 10
     steps:
@@ -467,7 +470,7 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: |
           cargo fmt --check --all --manifest-path fuzz/Cargo.toml
-          cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features woff2 -- -D warnings
 
       - name: Test
         if: steps.ws.outputs.present == 'true'
@@ -563,6 +566,7 @@ jobs:
           cargo clippy -p betteroffice-xlsx-ops -p betteroffice-xlsx --all-targets --features unstable-track-moves,unstable-track-visibility -- -D warnings
           cargo clippy -p betteroffice-vsdx-edit --all-targets --all-features -- -D warnings
           cargo clippy -p betteroffice-fonts --all-targets --features build -- -D warnings
+          cargo clippy -p betteroffice-fonts --all-targets --features woff2 -- -D warnings
           cargo clippy -p betteroffice-fonts --all-targets --features manager -- -D warnings
           cargo clippy -p betteroffice-fonts --all-targets --features manager,fonts-latin,fonts-intl,fonts-cjk -- -D warnings
 
@@ -585,6 +589,7 @@ jobs:
           cargo test -p betteroffice-docx-layout --features base-latin --test base_latin
           cargo test -p betteroffice-docx-edit --features base-latin --test base_latin
           cargo test -p betteroffice-fonts --features build
+          cargo test -p betteroffice-fonts --features woff2
           cargo test -p betteroffice-fonts --features manager
           cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk
 
@@ -776,6 +781,8 @@ jobs:
 
   native-build:
     name: Native bindings build
+    needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 60
     outputs:
@@ -863,6 +870,8 @@ jobs:
 
   native-parity:
     name: Native crate and WASM parity
+    needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 45
     outputs:
@@ -971,6 +980,7 @@ jobs:
   native-packages:
     name: Native package tests
     needs: [native-build, native-parity]
+    if: ${{ !cancelled() && needs.native-build.result == 'success' && needs.native-parity.result == 'success' }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 60
     env:
@@ -1161,6 +1171,8 @@ jobs:
 
   native-hooks:
     name: Native panic hooks
+    needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 30
     steps:

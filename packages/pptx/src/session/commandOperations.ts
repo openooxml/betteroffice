@@ -1,9 +1,26 @@
 import { presentationContexts } from '../wasm/presentationContext';
+import { isDirectMutation, prepareDirectMutation, type DirectMutationMethod } from '../../../../shared/pptxCommandArguments';
 import type { PptxEditStep } from '../edits';
 import type { ProposalEdit } from '../proposals';
 import { presentationMetadata, type PresentationHandle } from '../wasm/loader';
 import type { PresentationCommandMutation } from './commandProtocol';
 import { findTopLevelShape } from './commandShapes';
+
+type DirectMutation = Extract<PresentationCommandMutation, { method: DirectMutationMethod }>;
+
+function isDirectCommandMutation(mutation: PresentationCommandMutation): mutation is DirectMutation {
+  return isDirectMutation(mutation.method);
+}
+
+/** @internal */
+export function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => unknown) | null {
+  if (!mutation || !Array.isArray(mutation.args)) return null;
+  if (isDirectCommandMutation(mutation)) return () => {
+    const direct = prepareDirectMutation(mutation)!;
+    return Reflect.apply(handle[direct.method], handle, direct.args);
+  };
+  return prepareOperation(handle, mutation);
+}
 
 function normalizeShapeColor(color: unknown): string | undefined {
   if (typeof color !== 'string') return;
@@ -11,8 +28,8 @@ function normalizeShapeColor(color: unknown): string | undefined {
   if (hex.length === 6 && /^[0-9a-f]{6}$/i.test(hex)) return `#${hex.toUpperCase()}`;
 }
 
-export function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => unknown) | null {
-  if (!mutation || !Array.isArray(mutation.args) || mutation.args.length > (mutation.method === 'insertTableColumn' ? 6 : 5)) return null;
+function prepareOperation(handle: PresentationHandle, mutation: Exclude<PresentationCommandMutation, DirectMutation>): (() => unknown) | null {
+  if (mutation.args.length > (mutation.method === 'insertTableColumn' ? 6 : 5)) return null;
   const { method, args } = mutation;
   const snapshot = handle.snapshot();
   const text = (value: unknown, limit = 1e6): value is string => typeof value === 'string' && value.length <= limit &&

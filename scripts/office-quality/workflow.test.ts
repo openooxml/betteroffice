@@ -121,6 +121,12 @@ test('native builds and paired DOCX shards are isolated from browser measurement
   expect(benchmark['runs-on']).toBe('ubuntu-24.04');
   expect(benchmark.steps.some((step: any) => step.run?.includes('playwright'))).toBe(false);
   expect(benchmark.steps.some((step: any) => step.run?.includes('chmod +x'))).toBe(true);
+  expect(build.steps.find((step: any) => step.name === 'Compile the complete native DOCX CLI').run)
+    .toContain('if [ "$CHANNEL" = "commit" ]; then options+=(--lines); fi');
+  const selfTest = benchmark.steps.find((step: any) => step.name === 'Check DOCX first divergence on synthetic pages');
+  expect(selfTest.run).toBe('python scripts/office-quality/first_divergence.py --self-test');
+  expect(benchmark.steps.indexOf(selfTest)).toBeLessThan(benchmark.steps.findIndex((step: any) =>
+    step.name === 'Measure native CLI times and LibreOffice fidelity'));
   expect(publish.if).toContain("needs.docx-benchmark.result == 'success'");
   const merge = publish.steps.find((step: any) => step.run?.includes('merge.mjs'));
   expect(merge.env.QUALITY_REQUIRE_DOCX_BENCHMARK).toBe('true');
@@ -221,12 +227,13 @@ test('a custom corpus origin never publishes renders, and a dispatch asking for 
 const steps = Object.entries<any>(workflow.jobs).flatMap(([job, definition]) =>
   (definition.steps ?? []).map((step: any) => ({ job, step })));
 const CORPUS_FREE = new Set(['build-native.mjs', 'build-format.mjs', 'build-roundtrip.mjs', 'native-fonts.ts',
-  'install-libreoffice.sh', 'fetch-libreoffice.sh', 'asset-cache.mjs', 'publish-renders.mjs', 'shards.mjs', 'readme.mjs']);
+  'install-libreoffice.sh', 'fetch-libreoffice.sh', 'asset-cache.mjs', 'publish-renders.mjs', 'shards.mjs', 'readme.mjs', 'first_divergence.py']);
 const BINARY_ARTIFACTS = new Map<string, readonly string[]>([
   ...['docx', 'pptx', 'xlsx'].map((format) => [
     format + '-native-${{ matrix.channel }}',
     ['${{ runner.temp }}/native/${{ matrix.channel }}/' + format + '-native-bench',
-      '${{ runner.temp }}/native/${{ matrix.channel }}/build.json'],
+      '${{ runner.temp }}/native/${{ matrix.channel }}/build.json',
+      ...(format === 'docx' ? ["${{ matrix.channel == 'commit' && format('{0}/native/commit/docx-native-lines', runner.temp) || '' }}"] : [])],
   ] as const),
   ['docx-native-fonts', ['${{ runner.temp }}/native-fonts']],
   ['roundtrip-native-${{ matrix.format }}-${{ matrix.channel }}', [
@@ -238,6 +245,8 @@ const README = '${{ inputs.private_corpus && inputs.publish_readme && !inputs.re
 const README_WRITER = 'Replace the generated README benchmark block';
 const PRIVATE_OFF = /(^|&& |^\$\{\{ )!inputs\.private_corpus( &&|$| \}\}$)/;
 const NUMBERED_OK = "inputs.private_corpus && steps.numbered.outcome == 'success'";
+const NUMBERED_PATHS = ['numbered.json', 'large-set-numbered.json', 'first-divergence.json']
+  .map((file) => '${{ runner.temp }}/fidelity-numbered/' + file + '\n').join('');
 const MEASUREMENT = "github.ref == 'refs/heads/main' && inputs.renumber_run == ''";
 const RENUMBER = "github.ref == 'refs/heads/main' && inputs.private_corpus && inputs.renumber_run != ''";
 const NUMBERING_ENV = {
@@ -362,8 +371,8 @@ test('all artifact uploads keep private plans, raw reports, renders and diagnost
   }
   expect(privateUploads.sort((a, b) => a.name.localeCompare(b.name))).toEqual([
     { job: 'publish', if: 'inputs.private_corpus', name: 'visual-fidelity', path: AGGREGATE_ONLY, 'if-no-files-found': 'error', 'retention-days': 30 },
-    { job: 'publish', if: NUMBERED_OK, name: 'visual-fidelity-numbered', path: '${{ runner.temp }}/fidelity-numbered/numbered.json\n${{ runner.temp }}/fidelity-numbered/large-set-numbered.json\n', 'if-no-files-found': 'ignore', 'retention-days': 30 },
-    { job: 'renumber', if: undefined, name: 'visual-fidelity-numbered', path: '${{ runner.temp }}/fidelity-numbered/numbered.json\n${{ runner.temp }}/fidelity-numbered/large-set-numbered.json\n', 'if-no-files-found': 'error', 'retention-days': 30 },
+    { job: 'publish', if: NUMBERED_OK, name: 'visual-fidelity-numbered', path: NUMBERED_PATHS, 'if-no-files-found': 'ignore', 'retention-days': 30 },
+    { job: 'renumber', if: undefined, name: 'visual-fidelity-numbered', path: NUMBERED_PATHS, 'if-no-files-found': 'error', 'retention-days': 30 },
   ]);
   const mint = publish.steps.find((step: any) => step.name === 'Mint the bot token');
   const mintPr = publish.steps.find((step: any) => step.name === 'Mint the bot token for a pull request');
@@ -425,6 +434,10 @@ test('private numbering writes summaries on success and reports failure after RE
     expect(summary.run).toBe(`if [ -f ${fragment} ]; then cat ${fragment} >> "$GITHUB_STEP_SUMMARY"; fi`);
     expect(publish.steps.indexOf(summary)).toBeGreaterThan(publish.steps.indexOf(numbering));
   }
+  const divergence = publish.steps.find((step: any) => step.name === 'Summarise DOCX first pagination divergence');
+  expect(divergence.if).toBe(NUMBERED_OK);
+  expect(divergence.run).toBe('if [ -f "$RUNNER_TEMP/fidelity-numbered/first-divergence.md" ]; then cat "$RUNNER_TEMP/fidelity-numbered/first-divergence.md" >> "$GITHUB_STEP_SUMMARY"; fi');
+  expect(publish.steps.indexOf(divergence)).toBeGreaterThan(publish.steps.indexOf(numbering));
   const failure = publish.steps.at(-1);
   expect(failure.if).toBe("always() && inputs.private_corpus && steps.numbered.outcome == 'failure'");
   expect(failure.run.trim()).toBe("echo 'numbered rows failed'\nexit 1");
@@ -440,6 +453,7 @@ test('only the approved summary steps can write summaries in private runs', () =
     'publish/Summarise numbered DOCX results',
     'publish/Summarise numbered PPTX results',
     'publish/Summarise numbered XLSX results',
+    'publish/Summarise DOCX first pagination divergence',
   ]);
 });
 
@@ -480,7 +494,7 @@ test('renumbering validates the run ID and only fetches, numbers and uploads tha
       run: 'node scripts/office-quality/private-step.mjs numbered -- node scripts/office-quality/numbered.mjs' },
     { uses: expect.stringMatching(/^actions\/upload-artifact@[a-f0-9]{40}$/), with: {
       name: 'visual-fidelity-numbered',
-      path: '${{ runner.temp }}/fidelity-numbered/numbered.json\n${{ runner.temp }}/fidelity-numbered/large-set-numbered.json\n',
+      path: NUMBERED_PATHS,
       'if-no-files-found': 'error', 'retention-days': 30,
     } },
   ]);

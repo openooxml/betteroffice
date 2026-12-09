@@ -534,7 +534,13 @@ impl Workbook {
             EditOperation::SetAutoFilter { .. } => {
                 self.layout_protection_refusal(target.sheet, "autoFilter")
             }
-            EditOperation::SetFreezePanes { .. } => None,
+            EditOperation::SetFreezePanes { .. }
+            | EditOperation::SetDefinedName { .. }
+            | EditOperation::DeleteDefinedName { .. } => None,
+            EditOperation::AddConditionalFormat { .. }
+            | EditOperation::RemoveConditionalFormat { .. } => {
+                self.sheet_write_refusal(target.sheet)
+            }
             _ => unreachable!("structure steps use their own planner"),
         }
     }
