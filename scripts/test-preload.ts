@@ -1,5 +1,4 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { configure } from '@testing-library/dom';
 import { type ActScopeLog, logTestStart, openSummaryLine } from './react-act-scope';
 import { formatDomNode } from './test-dom-format';
 
@@ -21,11 +20,11 @@ const register = GlobalRegistrator.register.bind(GlobalRegistrator);
 GlobalRegistrator.register = (...args: Parameters<typeof register>) => {
   const result = register(...args);
   installDomFormatter();
+  const { configure }: typeof import('@testing-library/dom') = require('@testing-library/dom');
+  configure({ asyncUtilTimeout: 2500 });
   return result;
 };
 installDomFormatter();
-
-configure({ asyncUtilTimeout: 3000 });
 
 // React flushes passive effects, unmount cleanups included, in scheduler macrotasks; they need the DOM globals to run.
 const unregister = GlobalRegistrator.unregister.bind(GlobalRegistrator);
