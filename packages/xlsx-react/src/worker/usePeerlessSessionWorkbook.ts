@@ -19,6 +19,8 @@ import { asError } from './asError';
 import { XlsxWorkerSessionFailedError } from './workerEditorErrors';
 import { editableWorkbookSessionBackend } from './workbookSessionBackend';
 import type { EditableSessionWorkbookProps, EditableWorkbookSessionOptions } from './useEditableSessionWorkbook';
+import { xlsxSessionPaint, xlsxSessionPaintEnabled, xlsxSessionPaintOf,
+  type XlsxSessionPaint } from '../../../../shared/office-session/xlsxSessionPaint';
 
 interface SessionWorkbookOptions {
   backend: 'legacy' | 'peerless';
@@ -337,15 +339,15 @@ function openFontEnvironment({ fontSource, fontLoading, fonts, defaultFonts, rem
 
 async function prepareWorkerFonts(
   source: FontEnvironment['source'], options: FontWorkerOptions, props: Pick<FontProps, 'remoteFonts' | 'loadFontFace'>,
-  decoder: WorkbookSession['call']['decodeFontFace'], signal: AbortSignal,
+  decoder: WorkbookSession['call']['decodeFontFace'], signal: AbortSignal, sessionPaint?: XlsxSessionPaint,
 ): Promise<WorkerFonts> {
   const { createDefaultFontPainter, xlsxDefaultFontManager } = await defaultFontPainterModule.load();
   signal.throwIfAborted();
   const prepared = options.faces.length || (options.loading === 'preload' && source.kind === 'bundled' && source.packs.length)
-    ? await xlsxDefaultFontManager.prepare(options, decoder, signal) : undefined;
+    ? await xlsxDefaultFontManager.prepare(options, decoder, signal, sessionPaint) : undefined;
   signal.throwIfAborted();
   const worker: WorkerFonts = { source, prepared, painter: createDefaultFontPainter(decoder, () => worker.repaint?.(), {
-    ...props, source, prepared, onSettled: () => worker.settled?.(),
+    ...props, source, prepared, onSettled: () => worker.settled?.(), ...(sessionPaint ? { sessionPaint } : {}),
   }) };
   signal.addEventListener('abort', () => worker.painter.dispose(), { once: true });
   return worker;
@@ -416,6 +418,7 @@ export function usePeerlessSessionWorkbook(
         opening = true;
         const session = await editableWorkbookSessionBackend.open(props.file!, {
           signal: controller.signal, png: false, includeEditState: true,
+          ...(xlsxSessionPaintEnabled() ? { [xlsxSessionPaint]: true } : {}),
           ...(collaboration ? { collaborative: true,
             clientId: collaborationClientId, initialUpdate: collaborationInitialUpdate?.slice() } : {}),
           ...(latest.current.options.initialViewport
@@ -439,7 +442,8 @@ export function usePeerlessSessionWorkbook(
         opened = peerless;
         if (!legacy && peerless.failure) { void opened.dispose(); return; }
         const workerFonts = preparation
-          ? await prepareWorkerFonts(environment.source, preparation.options, preparation.aliases, session.call.decodeFontFace, controller.signal)
+          ? await prepareWorkerFonts(environment.source, preparation.options, preparation.aliases,
+            session.call.decodeFontFace, controller.signal, xlsxSessionPaintOf(session))
           : undefined;
         if (!current() || controller.signal.aborted) return;
         const api = createAsyncEditorApi(peerless, commands, () => latest.current.bridge, workerFonts &&
