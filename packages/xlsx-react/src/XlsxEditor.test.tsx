@@ -5231,17 +5231,6 @@ describe('async editor host props', () => {
           expect(await api.mediaBytes(missing)).toBeUndefined();
           expect(await api.mediaBytes('xl/media/missing\uD800.png')).toBeUndefined();
           expect(await api.mediaBytes('xl/media/\uD800.png')).toBeUndefined();
-          if (!worker) {
-            const point = pointAt(fixtureFrom(file), { row: 0, col: 1 });
-            const { path, bytes } = media[0]!;
-            fireEvent.mouseDown(view.getByTestId('xlsx-scroll'), point);
-            try {
-              await expect(api.whenHydrated()).rejects.toMatchObject({ code: 'gesture-active' });
-              expect(await api.mediaBytes(path)).toEqual(bytes);
-            } finally {
-              fireEvent.mouseUp(window, point);
-            }
-          }
         } finally {
           view.unmount();
           open?.mockRestore();

@@ -452,7 +452,6 @@ export function XlsxEditorContent({
   onError,
   collaboration,
   onReady,
-  onAsyncReady,
   className,
   readOnly = false,
   showSheetHeaders = false,
@@ -470,10 +469,7 @@ export function XlsxEditorContent({
   onPluginError,
   shortcuts,
   onShortcutIssue,
-}: Omit<XlsxInThreadEditorProps, 'file'> & {
-  file?: Uint8Array;
-  onAsyncReady?: (api: XlsxEditorApi, afterInput: <T>(operation: () => T) => Promise<T>) => void | (() => void);
-}) {
+}: Omit<XlsxInThreadEditorProps, 'file'> & { file?: Uint8Array }) {
   const { t, lang } = useTranslation();
   const collaborationEnabled = collaboration !== undefined;
   const collaborationClientId = collaboration?.clientId;
@@ -539,8 +535,6 @@ export function XlsxEditorContent({
   // callback identity never reopens the workbook.
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
-  const onAsyncReadyRef = useRef(onAsyncReady);
-  onAsyncReadyRef.current = onAsyncReady;
   // the opened workbook's onReady, released by its first painted frame.
   const pendingReadyRef = useRef<PendingReady | null>(null);
   const onErrorRef = useRef(onError);
@@ -1148,9 +1142,7 @@ export function XlsxEditorContent({
             fire: () => {
               if (disposed || handleRef.current !== opened) return;
               try {
-                const cleanup = onAsyncReadyRef.current
-                  ? onAsyncReadyRef.current(api, (operation) => afterInput(opened, operation))
-                  : onReadyRef.current?.(api);
+                const cleanup = onReadyRef.current?.(api);
                 if (typeof cleanup === 'function') cleanupReady = cleanup;
               } catch (e) {
                 failOpen(e);
