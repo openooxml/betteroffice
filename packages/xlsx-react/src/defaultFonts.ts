@@ -956,7 +956,7 @@ export async function exportFaces(
       try {
         const bytes = await source.resolveLastResort(font.family, font.bold, font.italic, 'word')?.();
         if (bytes?.byteLength !== last.byteLength) return undefined;
-        return { ...font, bytes: new Uint8Array(bytes) };
+        return { family: font.family, bold: font.bold, italic: font.italic, bytes: new Uint8Array(bytes) };
       } catch { return undefined; }
     }));
     return { family, styles, supplied };

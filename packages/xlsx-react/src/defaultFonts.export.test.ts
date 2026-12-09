@@ -38,6 +38,12 @@ test('an export gets the faces the editor paints with, under the workbook family
   ]);
 });
 
+test('an export supplies only requested styles', async () => {
+  bundled(async () => new ArrayBuffer(3));
+  const calibri = { family: 'Calibri', bold: false, italic: false };
+  expect(await exportFaces([calibri], null)).toEqual([{ ...calibri, bytes: new Uint8Array(3) }]);
+});
+
 function lastResortPainter() {
   const globals = ['document', 'FontFace'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   const added: { family: string; weight?: string; style?: string }[] = [];
@@ -81,6 +87,22 @@ function lastResortPainter() {
     },
   };
 }
+
+test('an export preserves the requested last resort style when a request has extra fields', async () => {
+  const { lastResort, load, restore } = lastResortPainter();
+  const calibri = { family: 'Calibri', bold: false, italic: false };
+  const font = { family: 'Unbundled Sans', bold: true, italic: true };
+  const request = { ...font, face: { bold: false, italic: false } };
+  try {
+    await load([font]);
+    expect(await exportFaces([calibri, request], null)).toEqual([
+      { ...calibri, bytes: new Uint8Array(3) },
+      { ...font, bytes: new Uint8Array(lastResort(font.family, font.bold, font.italic).byteLength) },
+    ]);
+  } finally {
+    restore();
+  }
+});
 
 test('an export omits Verdana when bold italic has no exact last resort face', async () => {
   const { added, load, restore } = lastResortPainter();
