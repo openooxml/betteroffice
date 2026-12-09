@@ -4,6 +4,7 @@ import * as fonts from '@betteroffice/fonts';
 import JSZip from 'jszip';
 import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
 import { isHostMessage } from '../../../../shared/office-session/protocol';
+import { xlsxSessionPaint, xlsxSessionPaintOf } from '../../../../shared/office-session/xlsxSessionPaint';
 import type { XlsxExportResult } from '../exports';
 import { engineKind } from '../wasm/engine';
 import * as wasm from '../wasm/loader';
@@ -44,6 +45,83 @@ async function opened() {
   const session = await createWorkbookSession(bytes, {}, pair.client);
   return { session, transferred };
 }
+
+test('a replaced session paint face uses a versioned family only on the worker canvas', async () => {
+  const family = 'Synthetic Workbook Typeface';
+  const workbook = wasm.openWorkbook(bytes);
+  let source: Uint8Array;
+  try {
+    workbook.editCell(0, 0, 0, 'AliasProbe');
+    workbook.patchRangeStyle(0, 'A1', { fontFamily: family });
+    source = workbook.save();
+  } finally { workbook.dispose(); }
+  const pair = createInProcessPair();
+  const faces = new Set<FontFace>();
+  const paintFonts = {
+    add(face: FontFace) { faces.add(face); return this as unknown as FontFaceSet; },
+    delete(face: FontFace) { return faces.delete(face); },
+  };
+  createWorkbookSessionHost(pair.host, { paintFonts });
+  const options = { png: true, [xlsxSessionPaint]: true };
+  const session = await createWorkbookSession(source, options, pair.client);
+  const originalFace = globalThis.FontFace;
+  const originalCanvas = globalThis.OffscreenCanvas;
+  const drawn = new Map<string, string>();
+  class TestFace {
+    constructor(readonly family: string) {}
+    async load() { return this; }
+  }
+  class TestCanvas {
+    constructor(readonly width: number, readonly height: number) {}
+    getContext() {
+      const noop = () => {};
+      return {
+        font: '', canvas: this,
+        save: noop, restore: noop, beginPath: noop, setTransform: noop, rect: noop, clip: noop,
+        clearRect: noop, fillRect: noop, setLineDash: noop, moveTo: noop, lineTo: noop, stroke: noop,
+        measureText: (text: string) => ({ width: text.length * 5 }),
+        getImageData: () => ({ data: new Uint8ClampedArray(this.width * this.height * 4) }),
+        fillText(text: string) { drawn.set(text, this.font); },
+      };
+    }
+  }
+  globalThis.FontFace = TestFace as unknown as typeof FontFace;
+  globalThis.OffscreenCanvas = TestCanvas as unknown as typeof OffscreenCanvas;
+  try {
+    const print = () => session.call.printDisplayList(0, 'A1:B1', metrics, true);
+    const pngFonts = () => session.call.renderPngFonts({ sheet: 0, range: 'A1:B1' });
+    const before = await Promise.all([session.call.exportStructured(), session.call.exportMarkdown(), print(), pngFonts()]);
+    const frame = await session.call.frame(viewport);
+    const paint = xlsxSessionPaintOf(session)!;
+    const aliases: string[] = [];
+    for (const id of [1, 2]) {
+      const data = new Uint8Array([id]).buffer;
+      await paint.paint(frame.displayList, { id, width: 120, height: 48, scale: 1, attributes: {}, faces: [id],
+        addedFaces: [[id, { family, bytes: data, descriptors: {} }]], scriptFamilies: [], textStyles: [], images: [],
+      }, [data]);
+      expect(data.byteLength).toBe(0);
+      const [face] = faces;
+      const alias = face!.family;
+      expect(alias).toMatch(/^bo-xlsx-worker-font-[a-f0-9]+-v\d+$/);
+      expect(drawn.get('AliasProbe')).toContain(`"${alias}"`);
+      aliases.push(alias);
+    }
+    expect(new Set(aliases).size).toBe(2);
+    expect(faces.size).toBe(1);
+    expect(await paint.pixels(2)).toMatchObject({ width: 120, height: 48, fontBytes: 1 });
+    expect(JSON.stringify((await session.call.frame(viewport)).displayList)).not.toContain('bo-xlsx-worker-font-');
+    const after = await Promise.all([session.call.exportStructured(), session.call.exportMarkdown(), print(), pngFonts()]);
+    expect(after).toEqual(before);
+    expect(JSON.stringify(after)).not.toContain('bo-xlsx-worker-font-');
+    const saved = await JSZip.loadAsync(await session.save());
+    expect(await saved.file('xl/styles.xml')!.async('string')).toContain(family);
+    for (const part of saved.file(/\.(xml|rels)$/)) expect(await part.async('string')).not.toContain('bo-xlsx-worker-font-');
+  } finally {
+    globalThis.FontFace = originalFace;
+    globalThis.OffscreenCanvas = originalCanvas;
+    await session.dispose();
+  }
+});
 
 test('structured and Markdown exports match stored results, anchors and limits after edits', async () => {
   const { session } = await opened();

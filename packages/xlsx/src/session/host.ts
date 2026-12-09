@@ -45,12 +45,13 @@ import {
 import { WorkbookPeerHydrationError } from './peerHydrationError';
 import { decodeWorkbookRecovery, isCollaborativeWorkbookRecovery, restoreWorkbookCommandState, type WorkbookRecovery } from './recovery';
 import { isEngineTrap, nativeBudgetFailure } from '../../../../shared/office-session/trap';
+import { WorkbookSessionPainter, type WorkbookSessionPaintMethods } from './workerPaint';
 
 type Events = { [K in keyof WorkbookSessionEvents]: WorkbookSessionEvents[K] } & {
   peerOpened: { version: string; initialCalculation?: WorkbookCalculationContext | null };
   collaborationPipe: PipeOutputBatch<AwarenessPeer>[];
 };
-type Methods = WorkbookSessionMethods & WorkbookInternalSessionMethods;
+type Methods = WorkbookSessionMethods & WorkbookInternalSessionMethods & WorkbookSessionPaintMethods;
 export const workbookCollaborationHostLoader = { load: () => import('./collaborationHost') };
 
 /** A worker preview the engine refused; the refusal and its failure code cross the session with it. */
@@ -79,6 +80,7 @@ export function createWorkbookSessionHost(
   options: {
     initWasm?: (source?: ArrayBuffer | WebAssembly.Module, options?: WasmInitOptions) => Promise<void>;
     wasmModule?(): WebAssembly.Module | undefined;
+    paintFonts?: Pick<FontFaceSet, 'add' | 'delete'>;
   } = {}
 ): SessionHost<Events> {
   let handle: WorkbookHandle | undefined;
@@ -94,6 +96,7 @@ export function createWorkbookSessionHost(
   const commandIdentity = { session: commandId(), incarnation: commandId() };
   let commands: WorkbookCommandState | undefined;
   let commandHost: ReturnType<typeof createWorkbookCommandHost> | undefined;
+  let painter: WorkbookSessionPainter | undefined;
   let collaborative = false;
   let offUpdates = () => {};
   let pipe: CollaborationPipeHost<AwarenessCursor, AwarenessPeer> | undefined;
@@ -127,6 +130,8 @@ export function createWorkbookSessionHost(
 
   function dispose(): void {
     disposed = true;
+    painter?.dispose();
+    painter = undefined;
     if (pipeOutputTimer !== undefined) clearTimeout(pipeOutputTimer);
     pipeOutputTimer = undefined;
     pipe?.dispose();
@@ -166,8 +171,10 @@ export function createWorkbookSessionHost(
   function frame(viewport: Viewport, sheet: number) {
     const opened = workbook();
     checkSheet(opened, sheet);
-    const buffer = encoder.encode(workbookDisplayListJson(opened, viewport, sheet)).buffer;
+    const json = workbookDisplayListJson(opened, viewport, sheet);
+    const buffer = encoder.encode(json).buffer;
     epoch += 1;
+    painter?.remember(epoch, json);
     return { displayList: buffer, version: opened.version(), epoch,
       sequence: commands?.throughSeq || sequence, sheet, viewport,
       mergedRanges: opened.visibleMergedRanges(sheet, viewport) };
@@ -496,6 +503,9 @@ export function createWorkbookSessionHost(
           sheets: summaries, activeSheet: info.activeSheet, pngExport: isPngExportAvailable(),
           commandContext: { ...commandIdentity, basis: { epoch: commands.epoch, version: opened.version() } },
           ...(!retainPeerHydration && projection.editState ? { editState: projection.editState, selection: commands.selection } : {}) };
+        if ('sessionPaint' in input && input.sessionPaint === true && options.paintFonts) {
+          painter = new WorkbookSessionPainter(options.paintFonts, (id) => workbook().mediaBytes(id), commandIdentity.session);
+        }
         if (!initial) return state;
         const view = sheetView(info.activeSheet);
         const paint = { ...frame({ x: view.initialScrollX, y: view.initialScrollY,
@@ -508,6 +518,8 @@ export function createWorkbookSessionHost(
           sheetView: view, frame: paint, editState: projection.editState!,
         } }, [paint.displayList]);
       } catch (error) {
+        painter?.dispose();
+        painter = undefined;
         handle = undefined;
         commands = undefined;
         commandHost = undefined;
@@ -709,10 +721,22 @@ export function createWorkbookSessionHost(
       output ? [...(transfer ?? []), ...output.transfer] : transfer);
   } };
   const host = createSessionHost<Methods, Events, null>(replyTransport, {
-    handlers: { ...handlers, ...internalHandlers },
+    handlers: { ...handlers, ...internalHandlers,
+      paintSessionFrame(_, epoch, request) {
+        if (!painter) throw new Error('XLSX session painting is disabled');
+        return painter.paint(epoch, request);
+      },
+      sessionFramePixels(_, id) {
+        if (!painter) throw new Error('XLSX session painting is disabled');
+        const pixels = painter.pixels(id);
+        return transferable(pixels, [pixels.data.buffer]);
+      },
+    },
     policies: { ...WORKBOOK_SESSION_POLICIES, ...WORKBOOK_INTERNAL_SESSION_POLICIES,
       edit: (command) => commandHost?.policy(command) ?? { lane: 'input', reorderable: false },
       checkpoint: () => commandHost?.checkpointPolicy() ?? { lane: 'input', reorderable: false },
+      paintSessionFrame: { lane: 'interactive', reorderable: false },
+      sessionFramePixels: { lane: 'interactive', reorderable: false },
     },
     context: null, onDispose: dispose, trapFailure: engineOutOfMemory,
   });

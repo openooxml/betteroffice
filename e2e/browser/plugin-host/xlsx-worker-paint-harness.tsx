@@ -2,6 +2,8 @@ import { createRoot } from 'react-dom/client';
 import JSZip from 'jszip';
 import type { XlsxAsyncEditorApi } from '@betteroffice/xlsx-react';
 import { XlsxEditor } from '../../../packages/xlsx-react/src/XlsxEditor';
+import { xlsxSessionPaintPixels } from '../../../packages/xlsx-react/src/worker/sessionPaint';
+import { xlsxSessionPaint } from '../../../shared/office-session/xlsxSessionPaint';
 import chartsUrl from '../../../packages/xlsx/test-fixtures/charts.xlsx?url';
 import sampleUrl from '../../../packages/xlsx/test-fixtures/sample.xlsx?url';
 import showcaseUrl from '../../../apps/demo/public/showcase.xlsx?url';
@@ -21,6 +23,8 @@ const rtlText = 'ש 123';
 const hebrewFamily = 'bo-xlsx-editor-Noto Sans Hebrew';
 const syntheticFamily = 'BetterOffice Paint Synthetic';
 const syntheticGlyph = 'A';
+const missingFamily = 'BetterOffice Paint Missing 9b16d461';
+const mixedText = 'ABC עברית العربية 日本語 नमस्ते';
 const pictureColor = '#238d61';
 const stageTimeout = 30_000;
 
@@ -45,14 +49,14 @@ async function solidPng() {
   return (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer();
 }
 
-async function syntheticWorkbook(fixture: 'picture' | 'rtl') {
-  const zip = await JSZip.loadAsync(await pngFontsWorkbook());
-  const stylesPath = 'xl/styles.xml';
-  const styles = await zip.file(stylesPath)!.async('string');
-  zip.file(stylesPath, styles.replace('<name val="Calibri"/>', `<name val="${syntheticFamily}"/>`));
+async function syntheticWorkbook(fixture: Exclude<XlsxPaintFixture, keyof typeof fixtureUrls>) {
+  if (fixture === 'missing') return pngFontsWorkbook({ family: missingFamily, latinOnly: true });
+  const zip = await JSZip.loadAsync(await pngFontsWorkbook({ family: syntheticFamily }));
   const path = 'xl/worksheets/sheet1.xml';
   const sheet = await zip.file(path)!.async('string');
-  if (fixture === 'rtl') {
+  if (fixture === 'mixed') {
+    zip.file(path, sheet.replace('width="40"', 'width="88"').replace('日本語 नमस्ते', mixedText));
+  } else if (fixture === 'rtl') {
     zip.file(path, sheet.replace('<cols>', '<sheetViews><sheetView workbookViewId="0" rightToLeft="1"/></sheetViews><cols>')
       .replace('日本語 नमस्ते', rtlText));
   } else {
@@ -83,7 +87,7 @@ async function syntheticWorkbook(fixture: 'picture' | 'rtl') {
 }
 
 async function loadWorkbook(fixture: XlsxPaintFixture) {
-  if (fixture === 'picture' || fixture === 'rtl') return syntheticWorkbook(fixture);
+  if (fixture === 'picture' || fixture === 'rtl' || fixture === 'mixed' || fixture === 'missing') return syntheticWorkbook(fixture);
   const response = await fetch(fixtureUrls[fixture]);
   if (!response.ok) throw new Error(`${fixture} fetch failed: ${response.status}`);
   return new Uint8Array(await response.arrayBuffer());
@@ -142,12 +146,13 @@ async function mount(fixture: XlsxPaintFixture) {
   const hebrewControl = fixture === 'rtl' ? await loadFontBytes(hebrewControlUrl) : undefined;
   const root = createRoot(document.getElementById('worker-paint-root')!);
   const editor = await new Promise<XlsxAsyncEditorApi>((resolve, reject) => {
+    const fonts = fixture === 'mixed' ? [{ family: syntheticFamily, src: syntheticFontUrl }] : undefined;
     root.render(<XlsxEditor file={file} experimentalWorkerOpen readOnly showToolbar={false} loadFontFace={loadFontFace}
+      fonts={fonts} fontSource={fonts ? 'bundled' : undefined} remoteFonts={fixture === 'missing' ? 'off' : undefined}
       onReady={(api) => { resolve(api); }} onError={reject} />);
   });
   const scroll = document.querySelector<HTMLElement>('[data-testid="xlsx-scroll"]')!;
   const canvas = scroll.querySelector('canvas')!;
-  let worker: Worker | undefined;
 
   function waitForPaint(stage: string, zoom: number, x: number, y: number) {
     const state = () => {
@@ -226,10 +231,12 @@ async function mount(fixture: XlsxPaintFixture) {
       const clip = { list: displayList, scale: replay.scale };
       const main = replayXlsxFrame(replay);
       const pageComparison = compareXlsxPixels(page, main, fixture === 'charts' ? { ...clip, label: `${label} page vs main` } : clip);
-      const workerStage = `${label} worker replay`;
+      const workerStage = `${label} session worker pixels`;
       console.log(workerStage);
-      worker ??= startPaintWorker(workerStage);
-      const { pixels: offThread, glyphMetrics } = await paintInWorker(worker, { ...replay, glyphProbe }, workerStage);
+      const readPixels = xlsxSessionPaintPixels.get(canvas);
+      if (!readPixels) throw new Error(`${workerStage}: no session paint was requested`);
+      const offThread = await withDeadline(readPixels(), workerStage);
+      console.log(`${label} worker font bytes=${offThread.fontBytes}`);
       let glyphDiff = 0;
       let controlGlyphMetrics: XlsxWorkerPaintResult['glyphMetrics'];
       if (glyphProbe) {
@@ -261,7 +268,7 @@ async function mount(fixture: XlsxPaintFixture) {
         console.log(`${label} glyphDiff=0 ${JSON.stringify({
           glyph, family, fontString: glyphProbe?.font ?? null,
           command: text ? { x: text.x, y: text.y, w: rect?.w ?? null, h: rect?.h ?? null, clip: text.clip ?? null } : null,
-          rectInsideViewport, fonts, mainWorker: glyphMetrics ?? null, controlWorker: controlGlyphMetrics ?? null,
+          rectInsideViewport, fonts, controlWorker: controlGlyphMetrics ?? null,
         })}`);
       }
       return {
@@ -270,13 +277,16 @@ async function mount(fixture: XlsxPaintFixture) {
           displayList.charts?.some((chart) => !chart.placeholder)),
         merges: frame.mergedRanges.length,
         hasText: displayList.commands.some((command) => command.op === 'text' && command.text.length > 0),
+        fixtureText: displayList.commands.some((command) => command.op === 'text' &&
+          (fixture === 'mixed' ? command.text === mixedText : command.fontFamily === missingFamily)),
+        fontBytes: offThread.fontBytes,
         fontFamily, glyphDiff,
         pictureRgba: picturePixel === undefined ? [] : [...page.data.slice(picturePixel, picturePixel + 4)],
         page: pageComparison,
         worker: compareXlsxPixels(main, offThread),
       };
     },
-    close() { worker?.terminate(); root.unmount(); capture.dispose(); },
+    close() { root.unmount(); capture.dispose(); },
   };
 }
 
@@ -284,5 +294,6 @@ const fixture = new URLSearchParams(location.search).get('fixture') as XlsxPaint
 const fixtureLabel = `[xlsx-worker-paint] ${fixture} dpr=${devicePixelRatio}`;
 const mountStage = `${fixtureLabel} mount/load`;
 console.log(mountStage);
+(globalThis as Record<symbol, unknown>)[xlsxSessionPaint] = true;
 window.__xlsxWorkerPaint = withDeadline(mount(fixture), mountStage);
 void window.__xlsxWorkerPaint.catch(() => {});

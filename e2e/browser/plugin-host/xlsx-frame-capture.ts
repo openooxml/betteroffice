@@ -85,7 +85,7 @@ export function installXlsxFrameCapture() {
     scriptFonts: XlsxFrameReplay['scriptFonts'];
   }>();
   window.__captureXlsxFrame = (canvas, frame, list, context, resolveImage) => {
-    if (!frame || list.commands !== frame.displayList.commands) throw new Error('Canvas paint differs from source.painted');
+    if (!frame || list.commands.length !== frame.displayList.commands.length) throw new Error('Canvas paint differs from source.painted');
     const images = new Map<string, ImageBitmap>();
     let picturesReady = true;
     for (const command of list.commands) {
@@ -119,7 +119,7 @@ export function installXlsxFrameCapture() {
       const { width, height } = canvas;
       const replay: XlsxFrameReplay = {
         width, height, scale: frame.request.dpr * frame.request.zoom,
-        attributes: context.getContextAttributes(), displayListJson: JSON.stringify(frame.displayList),
+        attributes: context.getContextAttributes(), displayListJson: JSON.stringify(paint.list),
         scriptFonts, images: [...images], fonts,
       };
       const families = new Map(scriptFonts);

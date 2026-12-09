@@ -12,6 +12,8 @@ import { PngExportError, type DisplayList, type TextCmd, type WorkbookSession, t
 import { FontOptionsError, type FontEnvironment, type FontPack, type FontProvider, type FontWorkerOptions } from '@betteroffice/fonts/options';
 import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
 import type { FontFaceLoader } from '../../../shared/fontFaceRequest';
+import { recordXlsxPaintFont, xlsxPaintScriptFamilies, xlsxSessionPaintEnabled,
+  type XlsxSessionPaint } from '../../../shared/office-session/xlsxSessionPaint';
 
 export const xlsxDefaultFontManager = {
   load: importFonts,
@@ -287,6 +289,7 @@ function shareRegistration(key: string, owners: Set<symbol>, registration: Promi
 function registerFace(
   family: string, load: () => Promise<ArrayBuffer | null>, descriptors: FontFaceDescriptors,
   fontSet: FontFaceSet, owners: Set<symbol>, byteLength?: number, substitute?: SubstituteFace, added?: Set<FontFace>,
+  paintOwner?: XlsxSessionPaint,
 ): Promise<boolean> {
   const current = () => activeFontSet === fontSet && owners.size > 0;
   return (async () => {
@@ -300,6 +303,7 @@ function registerFace(
         facesOf(fontSet, family.trim()), substitute.weight, substitute.style,
       ))) return false;
       fontSet.add(loaded);
+      if (xlsxSessionPaintEnabled()) recordXlsxPaintFont(loaded, { family, bytes, descriptors, owner: paintOwner });
       editorFaces.add(loaded);
       added?.add(loaded);
       if (substitute) {
@@ -423,6 +427,7 @@ export function createDefaultFontPainter(
   options: {
     defaultFonts?: boolean; remoteFonts?: RemoteFontProvider; onSettled?: () => void; loadFontFace?: FontFaceLoader;
     source?: FontEnvironment['source']; prepared?: Awaited<ReturnType<typeof prepareFonts>>;
+    sessionPaint?: XlsxSessionPaint;
   } = {},
 ) {
   const owner = Symbol();
@@ -475,7 +480,7 @@ export function createDefaultFontPainter(
 
   async function registerSourceFace(
     request: Omit<FrameFontRequest, 'characters'>, fontSet: FontFaceSet, load: () => Promise<ArrayBuffer | null>,
-    weight: number, style: string, unicodeRange?: string, byteLength?: number,
+    weight: number, style: string, unicodeRange?: string, byteLength?: number, transferBytes = false,
   ) {
     const face = sourceFace(request);
     const owners = new Set([owner]);
@@ -483,7 +488,7 @@ export function createDefaultFontPainter(
     scopedFontSet = fontSet;
     try {
       const success = await registerFace(face.alias, load, { weight: String(weight), style, ...(unicodeRange ? { unicodeRange } : {}) },
-        fontSet, owners, byteLength, undefined, scopedFaces);
+        fontSet, owners, byteLength, undefined, scopedFaces, transferBytes ? options.sessionPaint : undefined);
       if (success && !disposed) {
         face.loaded = true;
         if (request.script) scriptFamilies.set(cellScriptFontKey({ ...request, script: request.script }), face.alias);
@@ -513,7 +518,7 @@ export function createDefaultFontPainter(
           signal.throwIfAborted();
           const [bytes] = await remote.fetchRemoteFontSlices([rule], opts);
           return bytes!;
-        }, Number(rule.weight), rule.style, rule.unicodeRange ?? undefined);
+        }, Number(rule.weight), rule.style, rule.unicodeRange ?? undefined, undefined, true);
         remoteRules.set(key, registration);
         void registration.then((success) => { if (!success) remoteRules.delete(key); });
       }
@@ -636,7 +641,9 @@ export function createDefaultFontPainter(
             : source.resolveFamily(fontFamily, bold, italic);
       if (selected) {
         const load = resolve();
-        return load ? await registerSourceFace(request, fontSet, load, face.weight, face.style, unicodeRange, face.byteLength) : false;
+        if (!load) return false;
+        const loadOwned = options.sessionPaint ? async () => (await load())?.slice(0) ?? null : load;
+        return await registerSourceFace(request, fontSet, loadOwned, face.weight, face.style, unicodeRange, face.byteLength, true);
       }
       const scriptFile = configuration?.baseUrl && !configuration.implicit
         && (script || (face.script && nonCjkScriptUnicodeRange(face.script)))
@@ -782,7 +789,8 @@ export function createDefaultFontPainter(
     if (selected) displayList = withFaces(displayList, familyFor);
     if (inactive() || !scriptFamilies.size) return displayList;
     const scripts: CellScriptCache = frameScripts ?? new Map();
-    return { ...displayList, cellScriptFamilies: (cmd) => cellScriptFamilies(cmd, scriptFamilies, scripts) };
+    return { ...displayList, cellScriptFamilies: (cmd) => cellScriptFamilies(cmd, scriptFamilies, scripts),
+      ...(xlsxSessionPaintEnabled() ? { [xlsxPaintScriptFamilies]: scriptFamilies } : {}) };
   }
 
   return {

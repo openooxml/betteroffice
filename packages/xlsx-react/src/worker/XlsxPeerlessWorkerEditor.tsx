@@ -85,6 +85,8 @@ import {
 } from './PeerlessWorkerSurface';
 import { PeerlessWorkerAnnouncer } from './PeerlessWorkerAnnouncer';
 import { sheetPictures } from './sheetPictures';
+import { mirrorSessionPaint } from './sessionPaint';
+import { xlsxSessionPaintOf } from '../../../../shared/office-session/xlsxSessionPaint';
 import { WorkbookFailure } from '../components/WorkbookFailure';
 import { LoadingLayer } from '../components/LoadingLayer';
 
@@ -1264,6 +1266,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (!run) return;
     const resolveImage = sheetPictures((assetId) => run.session.call.mediaBytes(assetId),
       () => { if (run.current && !run.failure) sourceRef.current?.schedule(); });
+    const workerPaint = xlsxSessionPaintOf(run.session);
+    const mirror = workerPaint && mirrorSessionPaint(workerPaint);
     picturesRef.current = resolveImage;
     const source = new PeerlessWorkerPaintSource({
       generation: run.generation, commandIdentity: run.session.commandIdentity,
@@ -1284,9 +1288,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         canvas.width = Math.round(request.width * request.dpr);
         canvas.height = Math.round(request.height * request.dpr);
         canvas.style.width = `${request.width}px`; canvas.style.height = `${request.height}px`;
-        canvas.dataset.defaultFonts = paintWithDefaultFonts(frame.displayList,
-          (list) => paintDisplayList(context, list, request.dpr * request.zoom, undefined, { resolveImage }))
-          ? 'settled' : 'pending';
+        canvas.dataset.defaultFonts = paintWithDefaultFonts(frame.displayList, (list) => {
+          paintDisplayList(context, list, request.dpr * request.zoom, undefined, { resolveImage });
+          mirror?.(canvas, context, frame.displayList, list, request.dpr * request.zoom, resolveImage);
+        }) ? 'settled' : 'pending';
         canvas.dataset.workerSequence = String(frame.sequence);
         canvas.dataset.commandCoverage = String(frame.coversThroughSeq ?? 0);
         canvas.dataset.paintSource = frame.source; canvas.dataset.workerZoom = String(request.zoom);

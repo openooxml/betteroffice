@@ -1,4 +1,5 @@
 import { parseRemoteFontCssUrl } from '../../../shared/office-session/remoteFontUrl';
+import { recordXlsxPaintFont, xlsxSessionPaintEnabled } from '../../../shared/office-session/xlsxSessionPaint';
 import { resolveWordFamilySubstitute } from './substitutes';
 
 export {
@@ -270,9 +271,11 @@ export function isRemoteFontFace(face: FontFace): boolean {
 }
 
 async function remoteFace(alias: string, rule: RemoteFontFaceRule, bytes: ArrayBuffer): Promise<FontFace> {
-  const face = await new FontFace(alias, bytes, {
+  const descriptors = {
     weight: rule.weight, style: rule.style, ...(rule.unicodeRange ? { unicodeRange: rule.unicodeRange } : {}),
-  }).load();
+  };
+  const face = await new FontFace(alias, bytes, descriptors).load();
+  if (xlsxSessionPaintEnabled()) recordXlsxPaintFont(face, { family: alias, bytes, descriptors });
   remoteFontFaces.add(face);
   return face;
 }

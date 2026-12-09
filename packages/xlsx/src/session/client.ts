@@ -53,12 +53,14 @@ import { localNowSerial } from './calculationClock';
 import { createWorkbookSessionRecovery, workbookSessionRecovery } from './clientRecovery';
 import { workbookCollaborationClientLoader } from './collaborationLoader';
 import type { FontDecoder } from '../../../../shared/office-session/fontDecoder';
+import { xlsxSessionPaint, type XlsxSessionPaint } from '../../../../shared/office-session/xlsxSessionPaint';
+import type { WorkbookSessionPaintMethods } from './workerPaint';
 
 type Events = { [K in keyof WorkbookSessionEvents]: WorkbookSessionEvents[K] } & {
   peerOpened: { version: string; initialCalculation?: WorkbookCalculationContext | null };
   collaborationPipe: PipeOutputBatch<AwarenessPeer>[];
 };
-type Methods = WorkbookSessionMethods & WorkbookInternalSessionMethods;
+type Methods = WorkbookSessionMethods & WorkbookInternalSessionMethods & WorkbookSessionPaintMethods;
 const wasmModules = new Map<string, WebAssembly.Module>();
 const PEER_SNAPSHOT_BUDGET = { records: 256, bytes: 16 * 1024 } as const;
 const PEER_SNAPSHOT_SLICE_MS = 8;
@@ -134,13 +136,6 @@ function copyBytes(bytes: Uint8Array | ArrayBuffer): Uint8Array<ArrayBuffer> {
   return ArrayBuffer.isView(bytes)
     ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).slice()
     : new Uint8Array(bytes).slice();
-}
-
-function decodeFrame(frame: WorkbookWireFrame): WorkbookFrame {
-  return {
-    ...frame,
-    displayList: JSON.parse(new TextDecoder().decode(frame.displayList)) as WorkbookFrame['displayList'],
-  };
 }
 
 async function pngBytes(render: Promise<ArrayBuffer>): Promise<Uint8Array> {
@@ -307,15 +302,23 @@ export async function createWorkbookSession(
     });
   } };
   let document: ArrayBuffer;
-  let input: WorkbookSessionOpenOptions;
+  let input: WorkbookSessionOpenOptions & { sessionPaint?: true };
   let transfer: Transferable[];
   let client: SessionClient<Methods, Events>;
   let peerSource: WorkbookPeerSource | undefined;
   let rejectHydration: ((error: WorkbookPeerHydrationError) => void) | undefined;
   let hydrationFailure: Promise<never> | undefined;
   let recoverySource: Uint8Array | undefined;
+  const paintEpochs = (options as Record<symbol, unknown>)[xlsxSessionPaint] === true
+    ? new WeakMap<WorkbookFrame['displayList'], number>() : undefined;
+  function decodeFrame(frame: WorkbookWireFrame): WorkbookFrame {
+    const displayList = JSON.parse(new TextDecoder().decode(frame.displayList)) as WorkbookFrame['displayList'];
+    if (frame.epoch > 0) paintEpochs?.set(displayList, frame.epoch);
+    return { ...frame, displayList };
+  }
   try {
     ({ document, input, transfer } = prepareOpen(bytes, options));
+    if (paintEpochs) input.sessionPaint = true;
     if (options.includeEditState && !options.retainPeerHydration && !input.collaborative) {
       recoverySource = new Uint8Array(document).slice();
     }
@@ -332,7 +335,8 @@ export async function createWorkbookSession(
       };
     }
     client = createSessionClient<Methods, Events>(pipeTransport, {
-      methods: { ...WORKBOOK_SESSION_METHODS, ...WORKBOOK_INTERNAL_SESSION_METHODS },
+      methods: { ...WORKBOOK_SESSION_METHODS, ...WORKBOOK_INTERNAL_SESSION_METHODS,
+        paintSessionFrame: true, sessionFramePixels: true },
       onWasmModuleMessage: ({ url, module, hydration, version, sequence }) => {
         if (url !== wasmAssetUrl(options.png !== false).href) return;
         if (peerSource) {
@@ -622,6 +626,17 @@ export async function createWorkbookSession(
       return edits.dispose();
     },
   };
+  if (paintEpochs) {
+    const paint: XlsxSessionPaint = {
+      paint(list, request, transfer) {
+        const epoch = paintEpochs.get(list);
+        if (epoch === undefined) throw new Error('The XLSX session did not build this frame');
+        return client.callWithTransfer('paintSessionFrame', [epoch, request], transfer);
+      },
+      pixels: (id) => client.call.sessionFramePixels(id),
+    };
+    Object.defineProperty(session, xlsxSessionPaint, { value: paint });
+  }
   if (clientId !== undefined && !peerSource) {
     const { attachCollaborationPipe, createAsyncCollaborationReplica } = collaboration!;
     let applyRemote: ((update: Uint8Array) => Promise<unknown>) | undefined;

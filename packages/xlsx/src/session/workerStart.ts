@@ -43,6 +43,8 @@ export function startSessionWorker(scope: SessionScope): void {
       return initializeLean(input);
     },
     wasmModule: () => module,
+    paintFonts: typeof OffscreenCanvas === 'function' && typeof FontFace === 'function'
+      ? (scope as SessionScope & { fonts?: FontFaceSet }).fonts : undefined,
   });
   Object.assign(globalThis, { __betterofficeEngineProgress: () => host.progress() });
 }

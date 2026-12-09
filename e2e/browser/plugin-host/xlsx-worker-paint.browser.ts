@@ -4,7 +4,7 @@ import { pinnedEvaluate } from '../pinned-evaluate';
 import { compareXlsxPixels } from './xlsx-frame-capture';
 import type { XlsxPaintFixture } from './xlsx-worker-paint-types';
 
-const fixtures: XlsxPaintFixture[] = ['charts', 'sample', 'showcase', 'picture', 'rtl'];
+const fixtures: XlsxPaintFixture[] = ['charts', 'sample', 'showcase', 'picture', 'rtl', 'mixed', 'missing'];
 const fractionalZoom = 1.25;
 
 function checkComparisons() {
@@ -54,7 +54,7 @@ function checkComparisons() {
   });
 }
 
-test('xlsx worker editor frames match OffscreenCanvas on the page and in a dedicated worker', async ({ browser, baseURL }) => {
+test('xlsx session worker pixels match the page OffscreenCanvas replay byte for byte', async ({ browser, baseURL }) => {
   test.setTimeout(600_000);
   await test.step('Known RGBA comparisons', checkComparisons);
   const failures: string[] = [];
@@ -95,6 +95,10 @@ test('xlsx worker editor frames match OffscreenCanvas on the page and in a dedic
             expect(result.viewport.y).toBe(view.scrolled ? 17 / view.zoom : 0);
             if (view.scrolled) expect(Number.isInteger(result.viewport.y)).toBe(false);
             expect(result.hasText).toBe(true);
+            if (fixture === 'mixed' || fixture === 'missing') {
+              expect(result.fixtureText).toBe(true);
+              expect(result.fontBytes).toBeGreaterThan(0);
+            }
             if (fixture === 'charts') expect(result.frozenChart).toBe(true);
             if (fixture === 'sample') expect(result.merges).toBeGreaterThan(0);
             if (fixture === 'picture') {
