@@ -44,7 +44,7 @@ export function formatDomNode(node: Node): string {
 
   try {
     const name = node.nodeName;
-    return typeof name === 'string' ? name : '#node';
+    return typeof name === 'string' ? truncate(name, OPENING_TAG_LIMIT) : '#node';
   } catch {
     return '#node';
   }

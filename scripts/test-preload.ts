@@ -6,12 +6,14 @@ const inspectCustom = Symbol.for('nodejs.util.inspect.custom');
 const installDomFormatter = () => {
   const prototype = globalThis.Node?.prototype;
   if (!prototype) return;
-  Object.defineProperty(prototype, inspectCustom, {
-    value(this: Node) { return formatDomNode(this); },
-    enumerable: false,
-    configurable: true,
-    writable: true,
-  });
+  try {
+    Object.defineProperty(prototype, inspectCustom, {
+      value(this: Node) { return formatDomNode(this); },
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  } catch {}
 };
 
 const register = GlobalRegistrator.register.bind(GlobalRegistrator);
