@@ -1179,7 +1179,10 @@ mod tests {
         let exact = render_page(&exact_renderer, &package, 0, 1.0).unwrap();
         let substituted = render_page(&substituted_renderer, &package, 0, 1.0).unwrap();
         ink_bounds(&substituted);
-        assert!(substituted.bytes == exact.bytes, "substitution changed the PNG");
+        assert!(
+            substituted.bytes == exact.bytes,
+            "substitution changed the PNG"
+        );
     }
 
     #[test]
