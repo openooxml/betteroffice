@@ -50,15 +50,16 @@ export function useFontRoute(props: FontRouteProps, worker: boolean, load: () =>
     setState(open);
   }
   const held = open.available && !open.host && usesOptions;
-  const previous = held && lastOpen.current === open.identity ? lastProps.current : undefined;
+  const committed = lastOpen.current === open.identity ? lastProps.current : undefined;
+  const previous = held ? committed : undefined;
   useCommitEffect(() => {
-    if (held) return;
+    if (held || !fonts) return;
     lastProps.current = props;
     lastOpen.current = open.identity;
   }, [held, open.identity, props.fonts, props.defaultFonts, props.loadFontFace, props.experimentalSlicedFonts]);
   const legacy = previous ? { fonts: legacyFonts(previous.fonts) ?? empty, defaultFonts: previous.defaultFonts,
     loadFontFace: previous.loadFontFace, experimentalSlicedFonts: previous.experimentalSlicedFonts }
-    : !fonts || held ? { fonts: empty } : fonts === props.fonts ? undefined : { fonts };
+    : !fonts || held ? { fonts: legacyFonts(committed?.fonts) ?? empty } : fonts === props.fonts ? undefined : { fonts };
   const shouldWarn = !!file && held;
   useEffect(() => {
     if (shouldWarn && !warned.current) {
