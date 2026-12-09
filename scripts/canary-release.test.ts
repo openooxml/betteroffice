@@ -1091,7 +1091,7 @@ describe('canary release gates', () => {
 });
 
 describe('canary path with main moving', () => {
-  test('walks both publish gates, the three native publishers and the refusal paths', () => {
+  function canaryFixture() {
     const sha = 'a'.repeat(40);
     const stamp = '20261209003000';
     const newer = '0.9.0-canary.20261209003001';
@@ -1121,14 +1121,16 @@ describe('canary path with main moving', () => {
     const tarballs = new Map(all.map((pkg) => [
       join(destination, 'tarballs', `${pkg.name.slice(1).replace('/', '-')}-${pkg.version}.tgz`), pkg
     ] as const));
-    function walk({ diverged = false, stable = false, laterRelease = false, newerJs, newerNative, stablePublished = false }: {
-      diverged?: boolean; stable?: boolean; laterRelease?: boolean; newerJs?: string; newerNative?: string; stablePublished?: boolean;
+    const xlsxPlatforms = natives.find(({ binding }) => binding === 'xlsx')!.platforms;
+
+    function createWalk({ diverged = false, stable = false, laterRelease = false, newerJs, newerNative, stablePublished = false, failXlsxUpload = false }: {
+      diverged?: boolean; stable?: boolean; laterRelease?: boolean; newerJs?: string; newerNative?: string;
+      stablePublished?: boolean; failXlsxUpload?: boolean;
     } = {}) {
       const parent = {
-        id: 98, run_attempt: 1, head_sha: sha, head_branch: 'main', event: 'schedule', path: '.github/workflows/release.yml'
+        id: 98, run_attempt: 0, head_sha: sha, head_branch: 'main', event: 'schedule', path: '.github/workflows/release.yml'
       };
       const parentPath = `actions/runs/${parent.id}`;
-      const parentRef = `${parent.id}/${parent.run_attempt}`;
       const actor = 'github-actions[bot]';
       const main = [diverged ? 'b'.repeat(40) : sha];
       let nextRunId = parent.id + 1;
@@ -1140,8 +1142,13 @@ describe('canary path with main moving', () => {
         return head;
       };
       let dispatchStatus = 'queued';
-      const dispatched: { id: number; head_sha: string; head_branch: string; actor: { login: string };
-        event: string; display_title: string }[] = [];
+      let dispatchConclusion: 'success' | 'failure' | undefined;
+      type NativeRun = {
+        id: number; head_sha: string; head_branch: string; actor: { login: string };
+        event: string; display_title: string; status: 'in_progress' | 'completed';
+        conclusion?: 'success' | 'failure' | 'cancelled';
+      };
+      const dispatched: NativeRun[] = [];
       const api = (path: string, paginated = false) => {
         if (path === `compare/main...${sha}`) {
           const index = main.indexOf(sha);
@@ -1155,7 +1162,8 @@ describe('canary path with main moving', () => {
         }
         if (path === parentPath) return parent;
         if (path === `${parentPath}/jobs?per_page=100`) return { jobs: [{
-          name: 'Publish the canary', status: 'in_progress', steps: [{ name: 'Dispatch native canaries', status: dispatchStatus }]
+          name: 'Publish the canary', status: 'in_progress',
+          steps: [{ name: 'Dispatch native canaries', status: dispatchStatus, conclusion: dispatchConclusion }]
         }] };
         if (path === 'actions/workflows/release.yml/runs?per_page=100') {
           const runs = [parent, ...pushRuns];
@@ -1166,7 +1174,7 @@ describe('canary path with main moving', () => {
         expect(path).toMatch(/^actions\/workflows\/(release|publish-native)\.yml\/runs\?status=(queued|in_progress|waiting|pending|requested)&per_page=100$/);
         if (path.includes('status=in_progress')) {
           if (path.includes('/release.yml/')) return [{ workflow_runs: [parent] }];
-          if (dispatchStatus === 'in_progress') return [{ workflow_runs: dispatched }];
+          return [{ workflow_runs: dispatched.filter(({ status }) => status === 'in_progress') }];
         }
         return [{ workflow_runs: [] }];
       };
@@ -1177,23 +1185,42 @@ describe('canary path with main moving', () => {
       const tags = new Map<string, string>();
       if (newerJs) tags.set(newerJs, newer);
       const uploads: string[] = [];
-      const published = new Set<string>();
+      const uploadAttempts: string[] = [];
+      const digestReads: string[] = [];
+      const tarballReads: string[] = [];
+      const published = new Map<string, { version: string; integrity: string }>();
+      const packedBytes = (path: string) => Buffer.from(path);
       let time = 0;
       const options = {
         view: (spec: string, field: string) => {
           if (field === 'dist-tags') return {
             latest: stablePublished && spec === docx ? newerLatest : builtVersions.get(spec), canary: tags.get(spec)
           };
+          if (field === 'dist') {
+            digestReads.push(spec);
+            return { integrity: published.get(spec)?.integrity };
+          }
           expect(field).toBe('version');
-          return published.has(spec) ? spec.slice(spec.lastIndexOf('@') + 1) : undefined;
+          return published.get(spec)?.version;
         },
         upload: (args: string[]) => {
           expect(args[0]).toBe('publish');
           expect(args.slice(2)).toEqual(['--tag', 'canary', '--access', 'public', '--provenance']);
           const { name, version } = tarballs.get(args[1])!;
-          uploads.push(`${name}@${version}`);
-          published.add(`${name}@${version}`);
+          const spec = `${name}@${version}`;
+          uploadAttempts.push(spec);
+          if (failXlsxUpload && parent.run_attempt === 1 && name === xlsxPlatforms[3]!.name) {
+            throw new Error('ENEEDAUTH');
+          }
+          const integrity = `sha512-${createHash('sha512').update(packedBytes(args[1])).digest('base64')}`;
+          uploads.push(spec);
+          published.set(spec, { version, integrity });
           tags.set(name, version);
+        },
+        readTarball: (path: string) => {
+          const { name, version } = tarballs.get(path)!;
+          tarballReads.push(`${name}@${version}`);
+          return packedBytes(path);
         },
         readManifest: (path: string) => {
           const { name, version } = tarballs.get(path)!;
@@ -1202,56 +1229,82 @@ describe('canary path with main moving', () => {
         sleep: (ms: number) => { time += ms; },
         now: () => time
       };
-      let stage = stable ? 'main-head gate' : 'first gate';
-      const result = (reason?: string) => ({ stage, reason, dispatched, uploads, tags });
       const runId = String(parent.id);
       const gate = (nativesPublished: boolean) => checkPublish(sha, runId, plan, api, { ...options, nativesPublished });
-      advanceMain();
-      const firstBlocker = stable ? commitBlocker(sha, api) : gate(false);
-      if (firstBlocker || stable) return result(firstBlocker);
-
-      dispatchStatus = 'in_progress';
-      const runs = natives.map(({ binding, root }) => {
-        const head = advanceMain();
-        const run = {
-          id: nextRunId++, head_sha: head, head_branch: 'main', actor: { login: actor },
-          event: 'workflow_dispatch', display_title: `Publish native canary ${root.name} @ ${sha} (release ${parentRef}, ${root.version})`
-        };
-        dispatched.push(run);
-        return { GITHUB_REF: 'refs/heads/main', GITHUB_SHA: run.head_sha, GITHUB_RUN_ID: String(run.id),
-          GITHUB_ACTOR: actor, BINDING: binding, CANARY_PARENT: parentRef };
-      });
-
-      for (const [{ binding, root, platforms, packages }, env] of natives.map((native, index) => [native, runs[index]] as const)) {
-        const checkContext = (commit: string) => checkNativeContext(commit, env, runGit, api, options.sleep);
-        stage = `pack ${binding}`;
-        advanceMain();
-        const packedParent = checkContext(sha);
-        checkNativeVersion(manifests.get(root.name), root.version, packedParent, plan);
-        checkNativePins({ ...root, optionalDependencies: Object.fromEntries(platforms.map(({ name, version }) => [name, version])) }, platforms, root.version);
-        checkPublishable(packages, sha, (entry) => ({ ...entry, gitHead: sha }));
-
-        stage = `publish ${binding}`;
-        advanceMain();
-        if (newerNative === root.name) tags.set(root.name, newer);
-        const beforeUpload = () => checkNativeUpload(sha, packedParent, checkContext, { ...options, root });
-        try {
-          beforeUpload();
-          publishTarballs(destination, packages, { ...options, beforeUpload: () => { advanceMain(); beforeUpload(); } }, true);
-        } catch (error) {
-          return result((error as Error).message);
+      const finishDispatch = (failedRun?: number) => {
+        dispatchStatus = 'completed';
+        dispatchConclusion = failedRun === undefined ? 'success' : 'failure';
+        for (const run of dispatched.filter(({ status }) => status === 'in_progress')) {
+          run.status = 'completed';
+          run.conclusion = failedRun === undefined ? 'success' : run.id === failedRun ? 'failure' : 'cancelled';
         }
-      }
+      };
 
-      dispatchStatus = 'completed';
-      advanceMain();
-      expect(gate(true)).toBeUndefined();
-      advanceMain();
-      publishCanaries(destination, plan, sha, { ...options, beforeUpload: () => { advanceMain(); gate(true); } });
-      stage = 'complete';
-      return result();
+      return function runAttempt() {
+        const parentRef = `${runId}/${++parent.run_attempt}`;
+        dispatchStatus = 'queued';
+        dispatchConclusion = undefined;
+        let stage = stable ? 'main-head gate' : 'first gate';
+        const result = (reason?: string) => ({
+          stage, reason, dispatchConclusion, dispatched: dispatched.map((run) => ({ ...run })), tags: new Map(tags),
+          uploads: [...uploads], uploadAttempts: [...uploadAttempts], digestReads: [...digestReads], tarballReads: [...tarballReads]
+        });
+        advanceMain();
+        const firstBlocker = stable ? commitBlocker(sha, api) : gate(false);
+        if (firstBlocker || stable) return result(firstBlocker);
+
+        dispatchStatus = 'in_progress';
+        const runs = natives.map((native) => {
+          const head = advanceMain();
+          const { binding, root } = native;
+          const run: NativeRun = {
+            id: nextRunId++, head_sha: head, head_branch: 'main', actor: { login: actor }, status: 'in_progress',
+            event: 'workflow_dispatch', display_title: `Publish native canary ${root.name} @ ${sha} (release ${parentRef}, ${root.version})`
+          };
+          dispatched.push(run);
+          const env = { GITHUB_REF: 'refs/heads/main', GITHUB_SHA: run.head_sha, GITHUB_RUN_ID: String(run.id),
+            GITHUB_ACTOR: actor, BINDING: binding, CANARY_PARENT: parentRef };
+          return { native, run, env };
+        });
+        const publishOrder = failXlsxUpload && parent.run_attempt === 1 ? [runs[1]!, runs[0]!, runs[2]!] : runs;
+        for (const { native: { binding, root, platforms, packages }, run, env } of publishOrder) {
+          const checkContext = (commit: string) => checkNativeContext(commit, env, runGit, api, options.sleep);
+          stage = `pack ${binding}`;
+          advanceMain();
+          const packedParent = checkContext(sha);
+          checkNativeVersion(manifests.get(root.name), root.version, packedParent, plan);
+          checkNativePins({ ...root, optionalDependencies: Object.fromEntries(platforms.map(({ name, version }) => [name, version])) }, platforms, root.version);
+          checkPublishable(packages, sha, (entry) => ({ ...entry, gitHead: sha }));
+
+          stage = `publish ${binding}`;
+          advanceMain();
+          if (newerNative === root.name) tags.set(root.name, newer);
+          const beforeUpload = () => checkNativeUpload(sha, packedParent, checkContext, { ...options, root });
+          try {
+            beforeUpload();
+            publishTarballs(destination, packages, { ...options, beforeUpload: () => { advanceMain(); beforeUpload(); } }, true);
+          } catch (error) {
+            finishDispatch(run.id);
+            return result((error as Error).message);
+          }
+        }
+
+        finishDispatch();
+        advanceMain();
+        expect(gate(true)).toBeUndefined();
+        advanceMain();
+        publishCanaries(destination, plan, sha, { ...options, beforeUpload: () => { advanceMain(); gate(true); } });
+        stage = 'complete';
+        return result();
+      };
     }
 
+    return { all, builtVersions, createWalk, docx, docxAtBuild, names, newer, newerLatest, sha, stamp, xlsxPlatforms };
+  }
+
+  test('walks both publish gates, the three native publishers and the refusal paths', () => {
+    const { all, builtVersions, createWalk, docx, docxAtBuild, names, newer, newerLatest, sha, stamp } = canaryFixture();
+    const walk = (settings?: Parameters<typeof createWalk>[0]) => createWalk(settings)();
     const success = walk();
     expect(success.stage).toBe('complete');
     expect(new Set(success.dispatched.map(({ head_sha }) => head_sha)).size).toBe(3);
@@ -1279,6 +1332,36 @@ describe('canary path with main moving', () => {
     expect(native.dispatched).toHaveLength(3);
     expect(native.reason).toContain(`a newer canary is already published: ${names[0]}@${newer}`);
     expect(native.uploads).toEqual([]);
+  });
+
+  test('retries the same canary plan after ENEEDAUTH on the fourth xlsx platform', () => {
+    const { all, createWalk, xlsxPlatforms } = canaryFixture();
+    const runAttempt = createWalk({ failXlsxUpload: true });
+    const platforms = xlsxPlatforms.map(({ name, version }) => `${name}@${version}`);
+    const alreadyPublished = platforms.slice(0, 3);
+
+    const failed = runAttempt();
+    expect(failed.stage).toBe('publish xlsx');
+    expect(failed.reason).toContain(`Failed to publish ${platforms[3]}: ENEEDAUTH`);
+    expect(failed.uploadAttempts).toEqual(platforms.slice(0, 4));
+    expect(failed.uploads).toEqual(alreadyPublished);
+    expect(failed.dispatchConclusion).toBe('failure');
+    expect(failed.dispatched.map(({ conclusion }) => conclusion)).toEqual(['cancelled', 'failure', 'cancelled']);
+    for (const run of failed.dispatched) expect(run.display_title).toContain('(release 98/1,');
+
+    const retry = runAttempt();
+    expect(retry.stage).toBe('complete');
+    expect(retry.dispatchConclusion).toBe('success');
+    expect(retry.dispatched).toHaveLength(6);
+    expect(new Set(retry.dispatched.map(({ id }) => id)).size).toBe(6);
+    expect(new Set(retry.dispatched.map(({ head_sha }) => head_sha)).size).toBe(6);
+    for (const run of retry.dispatched.slice(3)) expect(run.display_title).toContain('(release 98/2,');
+    expect(retry.digestReads).toEqual(alreadyPublished);
+    expect(retry.tarballReads).toEqual(alreadyPublished);
+    const planned = all.map(({ name, version }) => `${name}@${version}`);
+    expect(retry.uploadAttempts.sort()).toEqual([...planned, platforms[3]!].sort());
+    expect(retry.uploads.sort()).toEqual(planned.sort());
+    expect([...retry.tags].sort()).toEqual(all.map(({ name, version }) => [name, version]).sort());
   });
 });
 
