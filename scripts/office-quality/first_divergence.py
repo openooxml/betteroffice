@@ -12,7 +12,8 @@ MAX_HEIGHT = int(40 * PIXELS_PER_POINT)
 BINS = 96
 MIN_SIMILARITY = 0.84
 MAX_OFFSET = 150 * PIXELS_PER_POINT
-START_BANDS = 5
+START_BANDS = 3
+MAX_REPEATED = 5
 MAX_TAIL_STARTS = 10
 SAME_PLACE = 3 * PIXELS_PER_POINT
 ROW_FIELDS = ('status', 'page', 'side', 'category', 'script', 'offset_bucket',
@@ -143,12 +144,18 @@ def start_similarity(reference, ours):
 
 
 def continuation(tail, following, other):
-    """The best fit of the tail, then its next page, at the start of the other side's next page."""
-    sequence = (tail + following)[:MAX_TAIL_STARTS + START_BANDS]
-    return max(((start_similarity(sequence[k:], other[m:]), -k, -m)
-                for k in range(min(MAX_TAIL_STARTS, len(tail))) for m in range(min(START_BANDS, len(other)))
-                if not m or min(len(sequence) - k, len(other) - m) > 1),
-               default=(0.0, 0, 0))
+    """How well the tail, then its next page, fits the start of the other side's next page, past repeated table rows."""
+    best = (0.0, 0, 0)
+    for m in range(min(MAX_REPEATED + 1, len(other))):
+        if m and start_similarity(following[m - 1:m], other[m - 1:m]) < MIN_SIMILARITY:
+            break
+        same = start_similarity(following[m:], other[m:])
+        for k in range(min(MAX_TAIL_STARTS, len(tail))):
+            sequence = tail[k:k + START_BANDS] + following[m:m + START_BANDS]
+            score = start_similarity(sequence, other[m:])
+            if score > same + 0.03 and (not m or min(len(sequence), len(other) - m) > 1):
+                best = max(best, (score, -k, -m))
+    return best
 
 
 def header_moved(reference, ours, matches, first):
@@ -218,9 +225,9 @@ def _first_divergence(reference_pages, our_pages, lines, deadline=None):
         same = start_similarity(next_word, next_own)
         to_ours, to_word = continuation(word_tail, next_word, next_own), continuation(our_tail, next_own, next_word)
         best = max(to_ours, to_word)
-        if not exhausted and same >= MIN_SIMILARITY and same >= best[0] - 0.03:
-            continue
         confirmed = best[0] >= MIN_SIMILARITY
+        if not (exhausted or confirmed) and same >= MIN_SIMILARITY:
+            continue
         if exhausted:
             side = 1 if page >= len(our_pages) else 2
         elif confirmed:

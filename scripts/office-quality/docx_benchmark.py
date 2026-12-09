@@ -350,7 +350,7 @@ def main():
         print(f"DOCX shard {job['shard']}: {index + 1}/{len(job['samples'])} {sample['id']}", flush=True)
         chains = product_chains(chains_root, font_paths, sample) if chains_root else {}
         timings = measure_sample(sample, directory, binaries, manifest, soffice, job['trials'], index, chains=chains)
-        probes.append((directory, chains.get('commit'), sample['metadata']['reference']['pages']))
+        probes.append((directory, chains.get('commit'), len(sample['metadata']['reference_pages'])))
         for channel, path in chains.items():
             recorded = json.loads(path.read_text())
             timings[channel]['rejected_embedded'] = recorded['rejectedEmbedded']
