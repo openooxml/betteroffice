@@ -127,7 +127,7 @@ const EAST_ASIAN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
         &["yu gothic ui", "yu gothic ui semilight"],
         ea(2048, 2210, -514),
     ),
-    // BIZ UD and Ryumin: Office ships no Mac face, and Word lays every one of
+    // BIZ UD, Ryumin and HG Pop: Office ships no Mac face, and Word lays every one of
     // them out with Yu Gothic (measured off its own exports).
     (
         &[
@@ -140,6 +140,9 @@ const EAST_ASIAN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
             "biz udmincho medium",
             "biz udpmincho medium",
             "ryuminpr5-regular",
+            "hg創英角ﾎﾟｯﾌﾟ体",
+            "hgp創英角ﾎﾟｯﾌﾟ体",
+            "hgs創英角ﾎﾟｯﾌﾟ体",
         ],
         YU_2048,
     ),
@@ -156,9 +159,6 @@ const EAST_ASIAN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
             "hgpgothicm",
             "hgp創英角ｺﾞｼｯｸub",
             "hgpsoeikakugothicub",
-            "hg創英角ﾎﾟｯﾌﾟ体",
-            "hgp創英角ﾎﾟｯﾌﾟ体",
-            "hgs創英角ﾎﾟｯﾌﾟ体",
         ],
         JIS_256,
     ),
@@ -347,6 +347,18 @@ mod tests {
         let light = requested_line_metrics("Yu Gothic Light");
         assert!(light.is_some());
         assert_eq!(requested_line_metrics("游ゴシック Light"), light);
+    }
+
+    #[test]
+    fn hg_pop_measures_with_words_yu_gothic_stand_in() {
+        for family in [
+            "HG創英角ﾎﾟｯﾌﾟ体",
+            "HGP創英角ﾎﾟｯﾌﾟ体",
+            "HGS創英角ﾎﾟｯﾌﾟ体",
+        ] {
+            assert_eq!(requested_line_metrics(family), Some(YU_2048), "{family}");
+        }
+        assert_eq!(requested_line_metrics("HGPｺﾞｼｯｸM"), Some(JIS_256));
     }
 
     /// Every Word family `@betteroffice/fonts` substitutes a Noto CJK face for.
