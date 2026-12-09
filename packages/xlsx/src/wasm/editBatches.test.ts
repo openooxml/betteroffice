@@ -51,6 +51,72 @@ describe('xlsx edit batches', () => {
     } finally { handle.dispose(); }
   });
 
+  it('refuses conditional formats on disjoint ranges of the same sheet', () => {
+    const handle = openWorkbook(sampleBytes());
+    try {
+      const request = batch(handle, ['A1:A5', 'C1:C5'].map((a1): XlsxEditStep => ({
+        op: 'addConditionalFormat', target: target(a1),
+        rule: { type: 'expression', formulas: ['1'], format: { bold: true } },
+      })));
+      const before = handle.conditionalFormats(0);
+      const validation = handle.validateEdits(request);
+      expect(validation).toMatchObject({
+        ok: false, failure: { code: 'overlapping-steps', stepIndex: 1, conflictingStepIndex: 0 },
+      });
+      if (validation.ok) throw new Error('Expected an overlapping-steps refusal');
+      expect(handle.conditionalFormats(0)).toEqual(before);
+      expect(handle.applyEdits(request)).toEqual(validation);
+      expect(handle.conditionalFormats(0)).toEqual(before);
+    } finally { handle.dispose(); }
+  });
+
+  it('receipts identify committed conditional formats and name edits reach a peer', () => {
+    const bytes = sampleBytes();
+    const local = openWorkbook(bytes, { collaborative: true, clientId: 7111 });
+    const peer = openWorkbook(bytes, { collaborative: true, clientId: 7112 });
+    try {
+      local.onUpdate((update) => peer.applyUpdate(update));
+      const sheetId = local.sheetInfo().sheetIds[0]!;
+      const add: XlsxEditStep = {
+        op: 'addConditionalFormat', target: target('A20', sheetId),
+        rule: { type: 'expression', formulas: ['A20>0'], format: { fill: '#ff0011' } },
+      };
+      const before = local.conditionalFormats(0).map(({ id }) => id);
+      const adding = batch(local, [add]);
+      const preview = local.validateEdits(adding);
+      if (!preview.ok) throw new Error(preview.failure.message);
+      expect(preview.previews[0]).not.toHaveProperty('ruleId');
+      expect(local.conditionalFormats(0).map(({ id }) => id)).toEqual(before);
+      const added = local.applyEdits(adding);
+      if (!added.ok) throw new Error(added.failure.message);
+      const ruleId = added.receipts[0]?.ruleId;
+      if (!ruleId) throw new Error('Expected the committed conditional format id');
+      expect(before).not.toContain(ruleId);
+      expect(peer.conditionalFormats(0).map(({ id }) => id)).toContain(ruleId);
+
+      const remove: XlsxEditStep = { op: 'removeConditionalFormat', sheetId, ruleId };
+      const deleting = batch(local, [remove]);
+      expect(local.validateEdits(deleting)).toMatchObject({ ok: true, wouldApply: true });
+      expect(local.applyEdits(deleting)).toMatchObject({ ok: true, applied: true });
+      expect(peer.conditionalFormats(0).map(({ id }) => id)).toEqual(before);
+      const refusal = local.applyEdits(batch(local, [remove]));
+      expect(refusal).toMatchObject({ ok: false, failure: { code: 'missing-target', stepIndex: 0 } });
+      expect(refusal).not.toHaveProperty('receipts');
+
+      const set: XlsxEditStep = { op: 'setDefinedName', name: 'BatchRate', refersTo: '7', scope: sheetId };
+      const del: XlsxEditStep = { op: 'deleteDefinedName', name: 'BatchRate', scope: sheetId };
+      expect(local.applyEdits(batch(local, [set]))).toMatchObject({ ok: true, applied: true });
+      expect(peer.listDefinedNames().items.map(({ name }) => name)).toContain('BatchRate');
+      expect(local.applyEdits(batch(local, [del]))).toMatchObject({ ok: true, applied: true });
+      expect(peer.listDefinedNames().items.map(({ name }) => name)).not.toContain('BatchRate');
+      local.undo();
+      expect(peer.listDefinedNames().items.map(({ name }) => name)).toContain('BatchRate');
+    } finally {
+      local.dispose();
+      peer.dispose();
+    }
+  });
+
   it('accepts a dimension reset and leaves layout receipts free of cell addresses', () => {
     const handle = openWorkbook(sampleBytes());
     try {

@@ -4,6 +4,7 @@ import { importFonts } from '../../../../shared/office-session/fontModules';
 import { PngExportError } from '../../../../shared/office-session/pngExportError';
 import { pngFontKey, type PngFontFace, type PngRunFont } from '../../../../shared/office-session/pngFonts';
 import type { SheetFontRequest } from '../render/png';
+import { untilAborted } from '../render/untilAborted';
 import { decodeFontFace } from './loader';
 
 type Fonts = typeof import('@betteroffice/fonts');
@@ -137,16 +138,5 @@ export async function defaultSheetFaces(
       signal?.throwIfAborted();
     }
   });
-  if (!signal) return loading;
-  let stop: (() => void) | undefined;
-  const aborted = new Promise<never>((_, reject) => {
-    stop = () => reject(signal.reason);
-    signal.addEventListener('abort', stop, { once: true });
-  });
-  loading.catch(() => {});
-  try {
-    return await Promise.race([loading, aborted]);
-  } finally {
-    signal.removeEventListener('abort', stop!);
-  }
+  return untilAborted(loading, signal);
 }

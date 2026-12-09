@@ -2,6 +2,7 @@ import { lstat, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { largeSetRecalcTiming } from './recalc-timing.mjs';
 import { validateComparison } from './results.mjs';
 import { timingSummary } from './docx-benchmark.mjs';
 import { roundtripSummary } from './roundtrip.mjs';
@@ -773,7 +774,7 @@ export function largeSetTables(aggregate, {
       ['Scored/total', ...sides.map((side) => (side ? `${side.scored}/${side.total}` : '—'))],
     );
     if (format === 'xlsx') {
-      const timing = entry.timing?.channels ?? (engines.some((engine) => recalc?.[engine].mean_ms != null) ? recalc : undefined);
+      const { channels: timing } = largeSetRecalcTiming(entry.timing, recalc);
       rows.push(...(recalc ? recalcRows(engines, recalc, timing, recalcQualifier) : carried.rows));
     } else {
       const renderMs = (engine) => entry.timing ? entry.timing.channels[engine].mean_ms : entry.render_ms?.[engine] ?? null;

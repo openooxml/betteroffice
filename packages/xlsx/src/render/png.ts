@@ -1,11 +1,13 @@
 import { PngExportError } from '../../../../shared/office-session/pngExportError';
 import { fontUnavailable, installPngFaces, pngFontKey, pngFontSet, type PngFontFace, type PngRunFont } from '../../../../shared/office-session/pngFonts';
 import { textScripts } from '../../../../shared/office-session/textScripts';
+import { untilAborted } from './untilAborted';
 import { textWithNumberFormatParts } from '../../../../shared/office-session/xlsxTextRuns';
 import type { DisplayList, TextCmd } from '../display-list/types';
 import { MAX_PNG_PIXELS, MAX_PNG_SIDE } from '../wasm/pngResolve';
 import { paintDisplayList } from './canvas2d';
 import { fontString } from './fontString';
+import { createSheetPictures } from './pictures';
 import { runPieces, type PaintedTextRun } from './textRuns';
 
 export interface DisplayListToPngOptions {
@@ -31,7 +33,9 @@ export function canvasPngAvailable(): boolean {
 }
 
 /** Paints a sheet display list with the editor's painter on a white canvas and encodes it. */
-export async function displayListToPng(list: DisplayList, options: DisplayListToPngOptions): Promise<Uint8Array> {
+export async function displayListToPng(
+  list: DisplayList, options: DisplayListToPngOptions, mediaBytes?: (assetId: string) => Uint8Array,
+): Promise<Uint8Array> {
   const { width, height, dpr } = options;
   if (width > MAX_PNG_SIDE || height > MAX_PNG_SIDE || width * height > MAX_PNG_PIXELS) {
     throw new PngExportError('canvas-too-large', `A ${width}x${height}px PNG is over the ${MAX_PNG_SIDE}px side or ${MAX_PNG_PIXELS} pixel limit; lower the scale or set maxWidth and maxHeight.`);
@@ -41,13 +45,20 @@ export async function displayListToPng(list: DisplayList, options: DisplayListTo
     prefix: 'bo-xlsx-png', fonts: sheetFonts(list), faces: options.fonts ?? [], choose: sheetFace, fallbacks: options.fallbacks, subject: 'sheet',
     canvasFont: (font, family) => fontString({ op: 'text', x: 0, y: 0, text: '', color: '#000000', fontSize: 12, fontFamily: family, bold: font.bold, italic: font.italic }),
   });
+  const pictures = mediaBytes && createSheetPictures(mediaBytes);
   try {
     await loadChartFonts(list);
     options.signal?.throwIfAborted();
     const canvas = createCanvas(width, height);
     const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
     if (!ctx) throw canvasUnavailable('PNG export needs a 2d canvas context.');
-    paintDisplayList(ctx, withFaces(list, faces.families), dpr);
+    const assetIds: string[] = [];
+    if (pictures) {
+      for (const cmd of list.commands) if (cmd.op === 'image') assetIds.push(cmd.assetId);
+    }
+    const resolveImage = pictures && assetIds.length ? await untilAborted(pictures.loadAll(assetIds), options.signal) : undefined;
+    options.signal?.throwIfAborted();
+    paintDisplayList(ctx, withFaces(list, faces.families), dpr, undefined, { resolveImage });
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'destination-over';
@@ -56,7 +67,10 @@ export async function displayListToPng(list: DisplayList, options: DisplayListTo
     ctx.restore();
     options.signal?.throwIfAborted();
     return new Uint8Array(await (await encode(canvas)).arrayBuffer());
-  } finally { faces.release(); }
+  } finally {
+    pictures?.dispose();
+    faces.release();
+  }
 }
 
 /** The error for a runtime without a canvas. */
