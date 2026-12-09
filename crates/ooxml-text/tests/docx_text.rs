@@ -1421,12 +1421,12 @@ fn a_grid_rounds_a_line_up_to_a_whole_number_of_rows() {
 }
 
 #[test]
-fn east_asian_line_boxes_snap_to_words_grid_rows() {
+fn line_boxes_snap_to_words_grid_rows() {
     let (mut store, sans_2048) = store_with_font();
     let noto_1000 = store
         .register(include_bytes!("fonts/NotoSansKR-Subset.otf").to_vec())
         .expect("fixture font registers");
-    let cases: [(_, _, &[(f32, f32)]); 4] = [
+    let cases: [(_, _, &[(f32, f32)]); 9] = [
         (
             "Yu Gothic",
             11.0,
@@ -1447,13 +1447,18 @@ fn east_asian_line_boxes_snap_to_words_grid_rows() {
             12.0,
             &[(311.0, 2.0), (312.0, 1.0), (313.0, 1.0)],
         ),
+        ("Arial Black", 64.0, &[(1804.0, 2.0), (1805.0, 1.0)]),
+        ("Arial Black", 28.5, &[(402.0, 2.0)]),
+        ("Cambria", 18.0, &[(211.0, 3.0)]),
+        ("Verdana", 23.0, &[(559.0, 2.0)]),
+        ("Calibri Light", 29.0, &[(354.0, 3.0)]),
     ];
     for (family, size_pt, pitches) in cases {
         let requested = ooxml_text::word_fonts::requested_line_metrics(family).expect(family);
         for base in [sans_2048, noto_1000] {
             let view = store.register_substitute(base, requested).expect(family);
             let line = single_line_box(
-                store.metrics(view).unwrap(),
+                store.measured_face(view).unwrap().1,
                 size_pt * 96.0 / 72.0,
                 &CompatFlags::default(),
             );

@@ -1327,7 +1327,8 @@ mod tests {
     // metric-compatible Arial stand-in) to exercise the outline wasm surface.
     const LIBERATION_SANS: &[u8] =
         include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
-    const NOTO_KR_1000: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/NotoSansKR-Subset.otf");
+    const NOTO_KR_1000: &[u8] =
+        include_bytes!("../../ooxml-text/tests/fonts/NotoSansKR-Subset.otf");
 
     #[test]
     #[cfg(feature = "base-latin")]

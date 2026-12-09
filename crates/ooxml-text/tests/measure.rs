@@ -4904,7 +4904,11 @@ fn substitute_units_do_not_round_the_requested_line_box() {
                 (json!([{"kind": "text", "text": "A"}]), Value::Null, height),
                 (json!([]), Value::Null, height),
                 // a pitch of exactly one line box keeps one row
-                (json!([{"kind": "text", "text": "A"}]), json!(height), height),
+                (
+                    json!([{"kind": "text", "text": "A"}]),
+                    json!(height),
+                    height,
+                ),
                 (json!([]), json!(height), height),
             ] {
                 let input = json!({
