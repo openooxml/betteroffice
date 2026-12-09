@@ -36,7 +36,7 @@ function explicitDefaults({ source, loading, faces }: FontEnvironment): Required
 
 function toSessionFontProps(environment: FontEnvironment, descriptors: PptxBundledFont[], {
   defaultFonts, loadFontFace, experimentalSlicedFonts,
-}: Pick<SessionFontProps, 'defaultFonts' | 'loadFontFace' | 'experimentalSlicedFonts'>) {
+}: Pick<SessionFontProps, 'defaultFonts' | 'loadFontFace' | 'experimentalSlicedFonts'>, legacyBytes: ReadonlySet<object>) {
   const { source, faces: fontDefinitions, loading } = environment;
   const host = source.kind !== 'bundled';
   const provider = host ? adaptFontProvider(source.kind === 'provider' ? source.provider : undefined) : undefined;
@@ -50,7 +50,7 @@ function toSessionFontProps(environment: FontEnvironment, descriptors: PptxBundl
   const fonts: LegacyFont[] = [];
   for (const { family, bold, italic, data } of fontDefinitions) {
     if (data === undefined) continue;
-    const error = appFontError(data);
+    const error = legacyBytes.has(data) ? undefined : appFontError(data);
     if (error) { fontError ??= error; continue; }
     fonts.push({ family, bold, italic, bytes: data instanceof Uint8Array ? data : new Uint8Array(data) });
   }
@@ -136,6 +136,7 @@ function readOpen(open: FontOptionsOpen) {
   try {
     const descriptors: PptxBundledFont[] = [];
     const definitions: FontDefinition[] = [];
+    const legacyBytes = new Set<object>();
     const isArray = Array.isArray(fonts);
     if (isArray) {
       for (const font of fonts as NonNullable<FontRouteProps['fonts']>) {
@@ -145,6 +146,7 @@ function readOpen(open: FontOptionsOpen) {
             continue;
           }
           if ('bytes' in font) {
+            legacyBytes.add(font.bytes);
             definitions.push({ family: font.family, data: font.bytes,
               weight: font.bold ? 700 : 400, style: font.italic ? 'italic' : 'normal' });
             continue;
@@ -171,7 +173,7 @@ function readOpen(open: FontOptionsOpen) {
       defaultFonts: environment.source.kind === 'backstop' ? false : fontSource === undefined ? defaultFonts : undefined,
       loadFontFace: fontSource === undefined && aliasSource === 'bundled' ? loadFontFace : undefined,
       experimentalSlicedFonts: shouldSlicePresentationFonts(experimentalSlicedFonts),
-    });
+    }, legacyBytes);
     if (environment.source.kind === 'google') {
       notice = new FontOptionsError('UnsupportedSource', 'PptxEditor does not support fontSource "google"');
     }

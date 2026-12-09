@@ -703,6 +703,19 @@ test.each(['wOFF', 'wOF2'] as const)('unsupported inline %s bytes warn and open'
   } finally { warning.mockRestore(); await live.dispose(); }
 });
 
+test('deprecated byte faces keep their bytes on the configured route, WOFF2 included', async () => {
+  configureFonts({ fontSource: { bundled: { packs: ['latin'] } } });
+  const opened = spyOn(peerlessSessionOpener, 'open').mockReturnValue({
+    ready: new Promise(() => {}), failure: undefined, subscribeFailure: () => () => {}, dispose: async () => {},
+  });
+  const bytes = new TextEncoder().encode('wOF2');
+  try {
+    render(<PptxEditor file={await deck()} fonts={[{ family: 'Brand', bytes }]} />);
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(1), MOUNTED);
+    expect(opened.mock.calls[0]![1]!.fonts).toEqual([{ family: 'Brand', bold: false, italic: false, bytes }]);
+  } finally { opened.mockRestore(); }
+});
+
 test('preload fetches every selected Latin face and the unused app face before opening', async () => {
   const baseUrl = 'https://font-options.test/preload/';
   const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
