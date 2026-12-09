@@ -314,9 +314,7 @@ mod tests {
         let mut directory = Directory::parse(bytes, 1 << 20).unwrap();
         directory.stream_size = 0;
         directory.fixed_size = 0;
-        directory
-            .read_tables(&mut input, tables, 1 << 20)
-            .unwrap();
+        directory.read_tables(&mut input, tables, 1 << 20).unwrap();
         let compressed = input.take(compressed_size).unwrap();
 
         let mut refused = 0;
