@@ -37,8 +37,8 @@ export function useFontRoute(props: FontRouteProps, worker: boolean, load: () =>
     return { identity, update, host, available };
   };
   const [state, setState] = useState(start);
-  const last = useRef<{ identity: object; props: { fonts: readonly LegacyFont[] } &
-    Pick<FontRouteProps, 'defaultFonts' | 'loadFontFace' | 'experimentalSlicedFonts'> }>(undefined);
+  const lastProps = useRef<FontRouteProps>(undefined);
+  const lastOpen = useRef<object>(undefined);
   const warned = useRef(false);
   let open = state;
   if (!identity.every((value, index) => Object.is(value, state.identity[index])) ||
@@ -48,10 +48,14 @@ export function useFontRoute(props: FontRouteProps, worker: boolean, load: () =>
     setState(open);
   }
   const held = open.available && !open.host && usesOptions;
-  const previous = last.current?.identity === open.identity ? last.current.props : undefined;
-  const legacy = held && previous ? previous :
-    { fonts: fonts ?? previous?.fonts ?? empty, defaultFonts, loadFontFace, experimentalSlicedFonts };
-  useEffect(() => { last.current = { identity: open.identity, props: legacy }; });
+  const previous = held && lastOpen.current === open.identity ? lastProps.current : undefined;
+  if (!held) {
+    lastProps.current = props;
+    lastOpen.current = open.identity;
+  }
+  const legacy = previous ? { fonts: legacyFonts(previous.fonts) ?? empty, defaultFonts: previous.defaultFonts,
+    loadFontFace: previous.loadFontFace, experimentalSlicedFonts: previous.experimentalSlicedFonts }
+    : !fonts || held ? { fonts: empty } : fonts === props.fonts ? undefined : { fonts };
   const shouldWarn = !!file && held;
   useEffect(() => {
     if (shouldWarn && !warned.current) {

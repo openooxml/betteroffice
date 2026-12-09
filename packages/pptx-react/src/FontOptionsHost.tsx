@@ -222,10 +222,14 @@ export function FontOptionsHost({ open, editorProps, warned, render, Failure, fa
   useEffect(() => {
     if (!warned.current && typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production') {
       const current = rawKey(editorProps);
-      if (current.key !== key.key || current.bytes.some((bytes, index) => {
-        const original = key.bytes[index]!;
-        return bytes !== original && (bytes.length !== original.length || !bytes.every((byte, offset) => byte === original[offset]));
-      })) warnFontOptionsChange(warned);
+      let changed = current.key !== key.key;
+      try {
+        changed ||= current.bytes.some((bytes, index) => {
+          const original = key.bytes[index]!;
+          return bytes !== original && (bytes.length !== original.length || !bytes.every((byte, offset) => byte === original[offset]));
+        });
+      } catch { changed = true; }
+      if (changed) warnFontOptionsChange(warned);
     }
     if (error && error !== reported.current) {
       reported.current = error;

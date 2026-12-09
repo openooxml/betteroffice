@@ -350,7 +350,7 @@ function PptxEditorInner({ editorProps: props }: { editorProps: PptxEditorRuntim
   const { host, legacy: fontProps, warned } = useFontRoute(props, !legacy && props.experimentalWorkerOpen !== false,
     pptxFontOptionsLoader.load);
   return host ? <FontOptionsEditor open={host} editorProps={props as PptxAsyncEditorProps} warned={warned} />
-    : PptxEditorRoute({ ...props, ...fontProps } as LegacyRouteProps, legacy);
+    : PptxEditorRoute((fontProps ? { ...props, ...fontProps } : props) as LegacyRouteProps, legacy);
 }
 
 function FontOptionsEditor({ open, editorProps, warned }: {
