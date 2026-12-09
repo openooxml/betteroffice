@@ -1131,6 +1131,7 @@ function wrapWorkbookDocument(
   function pngEngine(reportedFontCdnErrors?: Set<Error>): XlsxPngEngine {
     return {
       reportedFontCdnErrors,
+      mediaBytes: (assetId) => handle.mediaBytes(assetId),
       doc: doc as unknown as XlsxPngEngine['doc'],
       onSheet: (sheet, read) => {
         const active = parseJson<SheetInfo>(() => doc.sheetInfoJson()).activeSheet;
