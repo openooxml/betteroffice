@@ -35,35 +35,44 @@ test('in-thread cleanup drops the list entries through undo and the next editor 
   const card = (id: number) => view.container.querySelector(`.docx-unified-sidebar [data-comment-id="${id}"]`);
   await until(() => !!ref.current?.getEditorRef()?.getYrsSession() && !!card(0) &&
     ref.current.getComments().some(comment => comment.id === 2));
-  const session = ref.current!.getEditorRef()!.getYrsSession()!;
+  const editor = ref.current!.getEditorRef()!;
+  const session = editor.getYrsSession()!;
   expect(session.resolveComment('0')).not.toHaveLength(0);
   const body = session.paragraphs('body')[0]!;
-  await act(async () => { session.insertText({ story: 'body', paraId: body.paraId, offset: 0 }, '!'); });
+  await act(async () => {
+    expect(await ref.current!.applyEdits({
+      expectVersion: session.version(),
+      steps: [{ op: 'insertText', target: { kind: 'paragraph', story: 'body', paraId: body.paraId }, at: 'start', text: '!' }],
+    })).toMatchObject({ ok: true, applied: true });
+  });
   await until(() => deleted.includes(2));
   const neverAnchoredPruned = !ref.current!.getComments().some(comment => comment.id === 2);
-  expect(neverAnchoredPruned).toBe(true);
   console.log(`FACT first unrelated edit pruned the never-anchored file comment = ${neverAnchoredPruned}`);
+  expect(neverAnchoredPruned).toBe(true);
   expect(card(0)).not.toBeNull();
 
-  session.beginUndoCapture();
-  session.addUndoBoundary();
-  await act(async () => { session.deleteTable({ story: 'body', tableIndex: 0 }); });
+  await act(async () => {
+    expect(editor.scrollToCommentId(0)).toBe(true);
+    expect(editor.applyYrsCommand({ type: 'tableDelete' })).toBe(true);
+  });
   await until(() => deleted.includes(0) && !card(0));
-  await act(async () => { expect(session.undo()).toBe(true); });
+  await act(async () => { expect(editor.undo()).toBe(true); });
   await settle(450);
   expect(session.resolveComment('0')).not.toHaveLength(0);
-  const inHost = changes.at(-1)?.some(comment => comment.id === 0);
+  const hostComments = changes.at(-1);
+  const inHost = hostComments?.some(comment => comment.id === 0) ?? false;
+  console.log(`FACT after undo the host list contains the comment = ${inHost}`);
+  expect(hostComments).toBeDefined();
   expect(inHost).toBe(false);
   expect(ref.current!.getComments().some(comment => comment.id === 0)).toBe(inHost);
-  console.log(`FACT after undo the host list contains the comment = ${inHost}`);
   const inSidebar = !!card(0);
-  expect(inSidebar).toBe(false);
   console.log(`FACT after undo the sidebar renders the comment = ${inSidebar}`);
+  expect(inSidebar).toBe(false);
   let saved: ArrayBuffer | null = null;
   await act(async () => { saved = await ref.current!.save(); });
   expect(saved).not.toBeNull();
   const reopened = await parseDocx(saved!, { preloadFonts: false });
   const inFile = reopened.package.document.comments?.some(comment => comment.id === 0) ?? false;
-  expect(inFile).toBe(false);
   console.log(`FACT the saved and reopened file contains the comment = ${inFile}`);
+  expect(inFile).toBe(false);
 }, 20_000);
