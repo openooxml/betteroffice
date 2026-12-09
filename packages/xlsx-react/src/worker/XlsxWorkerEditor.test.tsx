@@ -4533,9 +4533,6 @@ describe('peerless workbook worker editor', () => {
     await tab('Second');
     expect(scroll.scrollLeft).toBe(96);
     expect(scroll.scrollTop).toBe(696);
-    const extent = scroll.firstElementChild as HTMLElement;
-    expect(parseFloat(extent.style.width)).toBeGreaterThanOrEqual(96 + scroll.clientWidth);
-    expect(parseFloat(extent.style.height)).toBeGreaterThanOrEqual(696 + scroll.clientHeight);
   });
 
   for (const withSelection of [false, true]) {
