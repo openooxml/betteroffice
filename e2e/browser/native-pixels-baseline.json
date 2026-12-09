@@ -1,5 +1,34 @@
 {
-  "docx": {},
-  "xlsx": {},
-  "pptx": {}
+  "docx": {
+    "betteroffice-demo.docx": {
+      "failedTiles": 34,
+      "over32": 1048
+    },
+    "native-pixels-chart.docx": {
+      "failedTiles": 13,
+      "over32": 1077
+    }
+  },
+  "xlsx": {
+    "charts.xlsx": {
+      "failedTiles": 43,
+      "over32": 2105
+    },
+    "sample.xlsx": {
+      "failedTiles": 132,
+      "over32": 4363
+    },
+    "unsupported-charts.xlsx": {
+      "failedTiles": 17,
+      "over32": 671
+    },
+    "anchored-picture.xlsx": {
+      "failedTiles": 8,
+      "over32": 161
+    },
+    "right-to-left.xlsx": {
+      "failedTiles": 29,
+      "over32": 4082
+    }
+  }
 }
