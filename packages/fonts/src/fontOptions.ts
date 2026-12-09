@@ -77,6 +77,7 @@ const referenceIds = new WeakMap<object, number>();
 const copiedFaceDataIds = new WeakMap<AppFontFace, { data: Uint8Array; id: number }>();
 let nextReferenceId = 0;
 let configured = runtimeDefaults;
+let configuredDefaultsChanged = false;
 
 /**
  * Sets defaults for subsequent normalization. Omitted fields retain their current defaults.
@@ -89,6 +90,13 @@ export function configureFonts(options: FontOptions): void {
     if (!isPlainObject(options)) invalid('options', options);
     const resolved = resolveOptions(options, {}, true);
     if (resolved.faces !== configured.faces) resolved.faces = resolved.faces.map((face) => copyFace(face, false));
+    const { source, loading, faces } = resolved;
+    configuredDefaultsChanged = source.kind !== 'bundled'
+      || source.profile !== 'full'
+      || source.baseUrl !== undefined
+      || !allPacks.every((pack) => source.packs.includes(pack))
+      || loading !== runtimeDefaults.loading
+      || faces.length !== 0;
     configured = resolved;
   });
 }
@@ -96,6 +104,7 @@ export function configureFonts(options: FontOptions): void {
 /** @internal */
 export function resetFontOptionsForTests(): void {
   configured = runtimeDefaults;
+  configuredDefaultsChanged = false;
   warnedAliases.clear();
 }
 
@@ -134,6 +143,16 @@ export function normalizeFontOptions(input: {
     if (resolved.faces === configured.faces) resolved.faces = resolved.faces.map((face) => copyFace(face, true));
     return resolved;
   });
+}
+
+/**
+ * Returns whether the configured font defaults differ from the runtime defaults.
+ * It reflects {@link configureFonts} only, regardless of an editor's props.
+ *
+ * @internal
+ */
+export function hasConfiguredFontDefaults(): boolean {
+  return configuredDefaultsChanged;
 }
 
 /**
