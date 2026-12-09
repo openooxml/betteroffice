@@ -9,8 +9,9 @@ import { cancelWorkerEditTicket, createWorkerEditSession,
   sessionUnacknowledged } from '../../../../shared/office-session/commands/session';
 import type { CommandTicket } from '../../../../shared/office-session/commands/types';
 import type { PptxFontFace } from '../types';
-import type {
-  DefaultFontInstallation, DefaultFontInstallRequest, DefaultFontPayload, FontFaceLoading, FontFaceLoadRequest, FontPolicyOption,
+import {
+  HOST_FONT_MAX_BYTES, type DefaultFontFace, type DefaultFontInstallation, type DefaultFontInstallRequest,
+  type DefaultFontPayload, type FontFaceLoading, type FontFaceLoadRequest, type FontPolicyOption,
 } from '../../../../shared/pptxDefaultFonts';
 import { createPresentationSharedAdapter,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
@@ -40,7 +41,6 @@ type CommandOpenInput = Omit<PresentationCommandOpenOptions, 'fonts' | 'fallback
   fallbackFonts?: readonly CommandFont[];
 };
 
-const HOST_FONT_MAX_BYTES = 64 * 1024 * 1024;
 const familyKey = (family: string) => family.trim().toLowerCase();
 const faceKey = ({ family, bold = false, italic = false }: Omit<PptxFontFace, 'bytes'>) =>
   JSON.stringify([familyKey(family), bold, italic]);
@@ -136,14 +136,17 @@ async function createCommandClient(
       };
       return svgTransport.listen((message) => {
         if (isHostMessage(message) && message.kind === 'event' && message.name === 'fontFaceRequest') {
-          const { id, family, bold, italic } = message.payload as FontFaceLoadRequest;
-          const reply = (bytes: ArrayBuffer | null) => {
-            try { transport.post({ protocol: 1, kind: 'pptx-font-face', id, bytes }, bytes ? [bytes] : []); } catch {}
+          const { id, ...request } = message.payload as FontFaceLoadRequest;
+          const reply = (result: ArrayBuffer | DefaultFontFace | null) => {
+            try {
+              const { bytes: source, ...face } = result instanceof ArrayBuffer ? { bytes: result } : result ?? { bytes: null };
+              const bytes = source instanceof ArrayBuffer && source.byteLength <= HOST_FONT_MAX_BYTES ? source.slice(0) : null;
+              transport.post({ protocol: 1, kind: 'pptx-font-face', id, bytes,
+                ...(bytes && !(result instanceof ArrayBuffer) ? { face } : {}) }, bytes ? [bytes] : []);
+            } catch {}
           };
           try {
-            void (loadFontFace?.({ family, bold, italic }) ?? Promise.resolve(null))
-              .then((bytes) => reply(bytes instanceof ArrayBuffer && bytes.byteLength <= HOST_FONT_MAX_BYTES
-                ? bytes.slice(0) : null), () => reply(null));
+            void (loadFontFace?.(request) ?? Promise.resolve(null)).then(reply, () => reply(null));
           } catch { reply(null); }
           return;
         }

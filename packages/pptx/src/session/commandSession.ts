@@ -77,7 +77,7 @@ export function createPptxWorkerSession(
   let stopEngineFetch = () => {};
   if (cacheUrl && !wasm && preparedWorker) requestWasmCompile(transport);
   else if (cacheUrl && !wasm) stopEngineFetch = supplyWasmFetch(transport, engineFetchUrl(cacheUrl));
-  const fontCdn = getFontCdnConfiguration();
+  const fontCdn = fontPolicy?.kind === 'host' ? undefined : getFontCdnConfiguration();
   const input = {
     ...(fontCdn ? { fontCdn } : {}),
     ...(fontPolicy ? { fontPolicy } : {}),

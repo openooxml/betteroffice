@@ -1,5 +1,6 @@
-import type { FontFaceRequest } from '../../../../shared/fontFaceRequest';
-import type { DefaultFontFace, DefaultFontInstallRequest, FontFaceLoadRequest } from '../../../../shared/pptxDefaultFonts';
+import {
+  HOST_FONT_MAX_BYTES, type DefaultFontFace, type DefaultFontInstallRequest, type FontFaceLookup, type FontFaceLoadRequest,
+} from '../../../../shared/pptxDefaultFonts';
 
 export function createCommandFontInstallation(send: (request: DefaultFontInstallRequest, transfer: Transferable[]) => void) {
   let nextId = 0;
@@ -34,27 +35,34 @@ export function createCommandFontInstallation(send: (request: DefaultFontInstall
 /** Asks the main thread's font face loader for a face; a missing or late reply resolves null. */
 export function createCommandFontFaceLoader(send: (request: FontFaceLoadRequest) => void) {
   let nextId = 0;
-  const pending = new Map<number, (bytes: ArrayBuffer | null) => void>();
+  const pending = new Map<number, (bytes: ArrayBuffer | null, face?: Omit<DefaultFontFace, 'bytes'>) => void>();
   return {
-    load({ family, bold, italic }: FontFaceRequest): Promise<ArrayBuffer | null> {
+    load(request: FontFaceLookup): Promise<DefaultFontFace | null> {
       return new Promise((resolve) => {
         const id = ++nextId;
         const timer = setTimeout(() => finish(null), 5000);
-        const finish = (bytes: ArrayBuffer | null) => {
+        const finish = (bytes: ArrayBuffer | null, face?: Omit<DefaultFontFace, 'bytes'>) => {
           if (!pending.delete(id)) return;
           clearTimeout(timer);
-          resolve(bytes);
+          const { family, bold, italic } = request;
+          resolve(bytes ? { family, bold, italic, ...face, bytes } : null);
         };
         pending.set(id, finish);
-        try { send({ id, family, bold, italic }); }
+        try { send({ ...request, id }); }
         catch { finish(null); }
       });
     },
     receive(message: unknown): boolean {
       if (!message || typeof message !== 'object' || !('kind' in message) || message.kind !== 'pptx-font-face') return false;
       if ('id' in message && typeof message.id === 'number') {
-        pending.get(message.id)?.('bytes' in message && message.bytes instanceof ArrayBuffer && message.bytes.byteLength
-          ? message.bytes : null);
+        const face = 'face' in message ? message.face as Partial<Omit<DefaultFontFace, 'bytes'>> | null : undefined;
+        const metadata = typeof face?.family === 'string' && typeof face.bold === 'boolean' && typeof face.italic === 'boolean'
+          ? { family: face.family, bold: face.bold, italic: face.italic,
+            ...(face.kind === 'coverage' && { kind: face.kind }), ...(face.ownWeight === true && { ownWeight: true }),
+            ...(typeof face.paintFamily === 'string' && { paintFamily: face.paintFamily }) }
+          : undefined;
+        pending.get(message.id)?.('bytes' in message && message.bytes instanceof ArrayBuffer &&
+          message.bytes.byteLength && message.bytes.byteLength <= HOST_FONT_MAX_BYTES ? message.bytes : null, metadata);
       }
       return true;
     },

@@ -11,7 +11,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { pptxWorkerRenderClients } from '../../../../shared/office-session/render/pptxWorkerRender';
-import type { FontFaceRequest } from '../../../../shared/fontFaceRequest';
+import type { FontFaceLoading } from '../../../../shared/pptxDefaultFonts';
 import { createWorkerFramePainter, peerlessPrerenders } from './workerFramePainter';
 import { useFontWarning } from '../fontFaces';
 import type { PptxAsyncEditorInternalProps } from '../PptxEditor';
@@ -124,9 +124,10 @@ export function usePeerlessPresentation(
     initialUpdate.current.length !== update.length || !initialUpdate.current.every((byte, index) => byte === update[index]))) {
     initialUpdate.current = update;
   }
-  const loadsFontFaces = Boolean(props.loadFontFace);
+  const { loadHostFontFace } = props;
+  const loadsFontFaces = Boolean(props.loadFontFace || loadHostFontFace);
   const fileGeneration = useMemo(() => ({}), [props.file, fonts, props.defaultFonts, props.experimentalSlicedFonts,
-    loadsFontFaces, props.clientId, Boolean(collaboration), collaboration?.roomId, collaboration?.clientId, initialUpdate.current]);
+    loadsFontFaces, loadHostFontFace, props.clientId, Boolean(collaboration), collaboration?.roomId, collaboration?.clientId, initialUpdate.current]);
   const warnFonts = useFontWarning(fileGeneration);
   const latestFile = useRef(fileGeneration);
   latestFile.current = fileGeneration;
@@ -443,17 +444,22 @@ export function usePeerlessPresentation(
       if (dirty.get(slideId) === generation) dirty.delete(slideId);
     }
 
+    const fontFaceLoading: FontFaceLoading = loadsFontFaces ? {
+      pptxFontFaceLoader: (request) => 'kind' in request
+        ? loadHostFontFace?.(request, () => { if (current()) warnFonts(); }) ?? Promise.resolve(null)
+        : callbacks.current.loadFontFace?.(request) ?? Promise.resolve(null),
+    } : {};
     try {
       session = peerlessSessionOpener.open(props.file, Object.assign({
         fonts, defaultFonts: props.defaultFonts, slicedFonts: props.experimentalSlicedFonts, clientId: props.clientId, collaboration: sessionCollaboration,
         readOnly: mode.current, observeChanges: observedChanges,
         activeSlideIndex: Number.isInteger(props.initialSlide) ? Math.max(0, props.initialSlide! - 1) : 0,
       }, { pptxDefaultFontInstaller: (faces: Parameters<typeof installDefaultFonts>[0], allowed?: (family: string) => boolean) =>
-        installDefaultFonts(loadsFontFaces ? faces.filter((face) => !suppliedFaces.has(faceKey(face))) : faces,
+        installDefaultFonts(loadsFontFaces
+          ? faces.filter((face) => (loadHostFontFace && face.kind === 'coverage') || !suppliedFaces.has(faceKey(face))) : faces,
           installedFonts, current, warnFonts, (family) => (loadsFontFaces || !suppliedFamilies.has(family.trim().toLowerCase())) &&
             (allowed?.(family) ?? true)),
-      ...(loadsFontFaces ? { pptxFontFaceLoader: (request: FontFaceRequest) =>
-        callbacks.current.loadFontFace?.(request) ?? Promise.resolve(null) } : {}),
+      ...fontFaceLoading,
       ...(fontPolicy ? { fontPolicy } : {}) }));
       disposers.push(session.subscribeFailure(report));
       const owner = session;
@@ -658,7 +664,8 @@ export function usePeerlessPresentation(
             if (!currentFile()) throw new PptxWorkerEditorDisposedError();
             const recovering = peerlessSessionOpener.open(source, Object.assign({ fonts, defaultFonts: props.defaultFonts,
               slicedFonts: props.experimentalSlicedFonts,
-              ...(baseline.kind === 'update' ? { initialUpdate: baseline.update } : {}) }, fontPolicy ? { fontPolicy } : {}));
+              ...(baseline.kind === 'update' ? { initialUpdate: baseline.update } : {}) },
+            fontPolicy ? { fontPolicy } : {}, loadHostFontFace ? fontFaceLoading : {}));
             source = undefined;
             try {
               const replay = await recovering.ready;

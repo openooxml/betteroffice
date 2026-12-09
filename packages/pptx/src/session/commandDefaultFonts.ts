@@ -6,7 +6,7 @@ import { setFontCdnConfiguration, type FontCdnConfiguration } from '../../../../
 import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
 import { isImplicitFontCdnError, reportImplicitCdnFailure, type FontCdnDiagnostic, type FontCdnReporter } from '../../../../shared/fontCdnDiagnostics';
 import { scriptFontFace } from './commandScriptFonts';
-import type { DefaultFontFace, DefaultFontLanding, FontPolicy, RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
+import type { BundledFontPolicy, DefaultFontFace, DefaultFontLanding, HostFontFaceLoader, RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
 import type { FontDecoder } from '../../../../shared/office-session/fontDecoder';
 import type { FontFaceLoader } from '../../../../shared/fontFaceRequest';
 import { decodeFontFace } from '../wasm/loader';
@@ -46,7 +46,7 @@ type SessionFontSource = Omit<FontSource, 'resolveLastResort'> & {
   resolveLastResort(...args: Parameters<FontSource['resolveLastResort']>): BundledFontLoader | undefined;
 };
 
-function restrictProvider(fonts: typeof import('@betteroffice/fonts'), source: FontSource, policy: FontPolicy): SessionFontSource {
+function restrictProvider(fonts: typeof import('@betteroffice/fonts'), source: FontSource, policy: BundledFontPolicy): SessionFontSource {
   const restrict = <Args extends unknown[]>(
     resolveFace: (...args: Args) => BundledFontFace | undefined,
     resolveLoader: ((...args: Args) => BundledFontLoader | undefined) | undefined,
@@ -147,7 +147,7 @@ function fontSession(source: object) {
 export const commandFontProvider = {
   /** @internal */
   async load(
-    ...configuration: [fontCdn?: FontCdnConfiguration, fontPolicy?: FontPolicy]
+    ...configuration: [fontCdn?: FontCdnConfiguration, fontPolicy?: BundledFontPolicy]
   ): Promise<SessionFontSource> {
     if (configuration.length) setFontCdnConfiguration(configuration[0]);
     const fontPolicy = configuration[1];
@@ -216,6 +216,7 @@ export function createCommandDefaultFonts(
   shared?: () => ReturnType<typeof commandFontProvider.load>,
   sliced?: ReturnType<typeof createSlicedFontFaces>,
   loadFontFace?: FontFaceLoader,
+  loadHostFontFace?: HostFontFaceLoader,
 ) {
   const families = new Set(supplied.map((face) => face.family.trim().toLowerCase()));
   const attempts = new Map<string, { count: number; retryAt?: number }>();
@@ -236,7 +237,7 @@ export function createCommandDefaultFonts(
   const suppliedFaces = new Set(supplied.map(({ family, bold = false, italic = false }) => faceKey({ family, bold, italic })));
   const suppliedFamily = (face: FontRequest) => face.kind === 'primary' && families.has(face.family.trim().toLowerCase());
   const suppliedFace = (face: FontRequest) => face.kind === 'primary' && suppliedFaces.has(faceKey(face));
-  const isSupplied = (face: FontRequest) => loadFontFace ? suppliedFace(face) : suppliedFamily(face);
+  const isSupplied = (face: FontRequest) => loadFontFace || loadHostFontFace ? suppliedFace(face) : suppliedFamily(face);
 
   const retryable = (id: string) => {
     const attempt = attempts.get(id);
@@ -246,6 +247,18 @@ export function createCommandDefaultFonts(
     const attempt = attempts.get(id);
     if (attempt) attempt.retryAt ??= Date.now() + (DEFAULT_FONT_RETRY_DELAYS_MS[attempt.count - 1] ?? Infinity);
   };
+
+  function installFace(identity: string, face: SessionDefaultFontFace, substitute = false): Promise<boolean> {
+    let installation = installations.get(identity);
+    if (!installation) {
+      installation = Promise.resolve().then(async () => !disposed && (!install || (await install([face])).length > 0));
+      installations.set(identity, installation);
+      const current = installation;
+      const forget = () => { if (installations.get(identity) === current) installations.delete(identity); };
+      void installation.then((success) => { if (!success || substitute) forget(); }, forget);
+    }
+    return installation;
+  }
 
   function publish(wanted: FontRequest[], faces: (SessionDefaultFontFace | undefined)[]): DefaultFontLanding[] {
     if (disposed) return [];
@@ -308,6 +321,28 @@ export function createCommandDefaultFonts(
       const cancel = () => finish();
       const timer = setTimeout(cancel, 5000);
       cancellations.add(cancel);
+      const complete = (loaded?: SessionDefaultFontFace) => {
+        pending.delete(id);
+        if (finished && loaded) publish([face], [loaded]);
+        else finish(loaded);
+      };
+      if (loadHostFontFace) {
+        const { kind, bold, italic } = face;
+        const lookup = kind === 'coverage' ? { kind, bold, italic, script: face.script, family: face.requestedFamily ?? '' }
+          : kind === 'last-resort' ? { kind, bold, italic, family: face.family, office: 'powerpoint' as const }
+            : { kind, bold, italic, family: face.family };
+        void Promise.resolve().then(() => loadHostFontFace(lookup)).then(async (loaded) => {
+          if (!loaded || disposed || blocked()) return;
+          if (kind === 'primary' && loaded.kind !== 'coverage') faceStatus.set(loaded, 'preferred');
+          const installed = await installFace(faceKey(loaded, loaded.kind), loaded);
+          if (!installed && !disposed) failed(id);
+          return installed && !disposed && !blocked() ? loaded : undefined;
+        }).then(complete, () => {
+          failed(id);
+          complete();
+        });
+        return;
+      }
       provider ??= Promise.resolve().then(() => shared ? shared() : commandFontProvider.load()).catch((error) => {
         provider = undefined;
         throw error;
@@ -434,26 +469,13 @@ export function createCommandDefaultFonts(
         }
         const identity = JSON.stringify([family, loaded.bold, loaded.italic, loaded.paintFamily,
           hosted ? 'host' : Boolean(preferred), substitute !== undefined]);
-        let installation = installations.get(identity);
-        if (!installation) {
-          installation = Promise.resolve().then(async () => !disposed && (!install || (await install([loaded])).length > 0));
-          installations.set(identity, installation);
-          const current = installation;
-          const forget = () => { if (installations.get(identity) === current) installations.delete(identity); };
-          void installation.then((success) => { if (!success || substitute !== undefined) forget(); }, forget);
-        }
-        const installed = await installation;
+        const installed = await installFace(identity, loaded, substitute !== undefined);
         if (disposed || blocked()) return undefined;
         if (!installed) failed(id);
         return installed ? loaded : undefined;
-      }).then((loaded) => {
-        pending.delete(id);
-        if (finished && loaded) publish([face], [loaded]);
-        else finish(loaded);
-      }, async (error: unknown) => {
+      }).then(complete, async (error: unknown) => {
         await recordFailure(error);
-        pending.delete(id);
-        finish();
+        complete();
       });
     });
     pending.set(id, task);
@@ -468,13 +490,14 @@ export function createCommandDefaultFonts(
         const family = face.family.trim().toLowerCase();
         const scripts = face.scripts?.filter((script) => !UNCOVERED_EDITOR_SCRIPTS.has(script));
         const preferArabic = ARABIC_FAMILIES.has(family) && scripts?.includes('arabic') === true && !families.has(family);
-        const primary: FontRequest = { kind: 'primary', family: face.family, bold: face.bold, italic: face.italic, preferArabic };
+        const primary: FontRequest = { kind: 'primary', family: face.family, bold: face.bold, italic: face.italic,
+          preferArabic: preferArabic && !loadHostFontFace };
         wanted.set(key(primary), primary);
         for (const script of scripts ?? []) {
           if (script === 'arabic' && preferArabic) {
             const fallback: FontRequest = { kind: 'last-resort', family: face.family, bold: face.bold, italic: face.italic };
             wanted.set(key(fallback), fallback);
-            continue;
+            if (!loadHostFontFace) continue;
           }
           const coverage: FontRequest = { kind: 'coverage', script, bold: face.bold, italic: face.italic,
             requestedFamily: script === 'arabic' ? face.family : undefined };

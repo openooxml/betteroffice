@@ -22,6 +22,7 @@ import type { ResolvedFontProps } from './bundledFonts';
 import { useFontRoute, type FontOptionsOpen, type LegacyFont } from './fontOptionsRoute';
 import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 import type { FontPolicyOption } from '../../../shared/pptxDefaultFonts';
+import type { FontOptionsFaceLoader } from './fontOptionsProvider';
 
 export const pptxBundledFontsLoader = {
   load: () => {
@@ -293,7 +294,10 @@ export type PptxAsyncEditorProps = Omit<PptxInThreadEditorProps,
   onReady?: (api: PptxAsyncEditorApi) => void | (() => void);
 };
 
-export type PptxAsyncEditorInternalProps = ResolvedFontProps<Omit<PptxAsyncEditorProps, 'file'>> & FontPolicyOption & { file?: Uint8Array };
+type FontSessionOptions = FontPolicyOption & {
+  loadHostFontFace?: FontOptionsFaceLoader;
+};
+export type PptxAsyncEditorInternalProps = ResolvedFontProps<Omit<PptxAsyncEditorProps, 'file'>> & FontSessionOptions & { file?: Uint8Array };
 
 /** @deprecated Removed in 0.7.0. Use PptxAsyncEditorProps. */
 export type PptxLegacyEditorProps = PptxInThreadEditorProps & {
@@ -361,7 +365,7 @@ function FontOptionsEditor({ open, editorProps, warned }: {
   </PeerlessEditorBoundary>;
 }
 
-type LegacyRouteProps = PptxEditorProps & FontPolicyOption & { fonts: readonly LegacyFont[] };
+type LegacyRouteProps = PptxEditorProps & FontSessionOptions & { fonts: readonly LegacyFont[] };
 
 function PptxEditorRoute(props: LegacyRouteProps, legacy: boolean,
   experimentalSlicedFonts = !legacy && props.experimentalWorkerOpen !== false &&
@@ -371,11 +375,11 @@ function PptxEditorRoute(props: LegacyRouteProps, legacy: boolean,
   return descriptors ? <PptxBundledFontsEditor {...editorProps} legacy={legacy} /> : legacy ? (
     <PptxLegacySessionLoader editorProps={props as ResolvedFontProps<GeneralEditorSessionProps>} />
   ) : (
-    <PptxAsyncEditorRoot {...editorProps as ResolvedFontProps<PptxAsyncEditorProps> & FontPolicyOption} />
+    <PptxAsyncEditorRoot {...editorProps as ResolvedFontProps<PptxAsyncEditorProps> & FontSessionOptions} />
   );
 }
 
-function PptxAsyncEditorRoot(props: ResolvedFontProps<PptxAsyncEditorProps> & FontPolicyOption) {
+function PptxAsyncEditorRoot(props: ResolvedFontProps<PptxAsyncEditorProps> & FontSessionOptions) {
   const file = useMemo(() => props.file instanceof ArrayBuffer ? new Uint8Array(props.file) : props.file, [props.file]);
   return <PptxAsyncEditorSession {...props} file={file} />;
 }

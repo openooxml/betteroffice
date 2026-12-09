@@ -984,6 +984,7 @@ function openPresentationInternal(
       return renderEnginePng({
         doc, renderer,
         ...(context?.fontPolicy ? { fontPolicy: context.fontPolicy } : {}),
+        ...(context?.loadHostFontFace ? { loadHostFontFace: context.loadHostFontFace } : {}),
         displayList: (index) => jsonWasmCall<SlideDisplayList>(() => renderer.exportSlideJson(doc, index)),
         media: (assetId, deadline) => {
           assertAlive();

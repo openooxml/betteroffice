@@ -16,7 +16,7 @@ import { createInProcessPair } from '../../../../shared/office-session/testing/i
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
 import type { PptxPaintFont } from '../../../../shared/office-session/render/pptxWorkerRender';
 import { engineKind } from '../wasm/enginePng';
-import { defaultFontInstaller, fontFaceLoader, type DefaultFontFace, type DefaultFontPayload, type FontFaceLoading, type FontPolicy } from '../../../../shared/pptxDefaultFonts';
+import { defaultFontInstaller, fontFaceLoader, type BundledFontPolicy, type DefaultFontFace, type DefaultFontPayload, type FontFaceLoading } from '../../../../shared/pptxDefaultFonts';
 import { decodeFontFace, initWasm, openPresentation } from '../wasm/loader';
 import { PptxDocument, PptxRenderer } from '../wasm/engine';
 import { defaultFontLayout, releaseDefaultFontLayout } from '../wasm/enginePngFonts';
@@ -197,7 +197,7 @@ function blockStandaloneFontCdn(latinInstalled: boolean) {
 const standaloneWasmTest = test.skipIf(engineKind === 'native');
 
 test('bundled font policy matches the pack of every catalog face', () => {
-  for (const packs of [['latin'], ['cjk'], ['intl']] satisfies FontPolicy['packs'][]) {
+  for (const packs of [['latin'], ['cjk'], ['intl']] satisfies BundledFontPolicy['packs'][]) {
     for (const face of [...fonts.BUNDLED_FONTS, ...fonts.BASE_LATIN_FONTS]) {
       expect(fontPolicyAllowsFace({ kind: 'bundled', packs }, face)).toBe(packFor(face).pack === packs[0]);
     }
@@ -221,7 +221,7 @@ for (const phase of ['open', 'renderPng'] as const) {
       ['b="1"', '', '', ''], ['Calibri', 'MS Gothic', 'Simplified Arabic', 'Noto Sans Thai']);
     const latinFiles = new Set(latinManifest.faces.map(({ file }) => file));
     const baseUrl = `https://policy-${phase.toLowerCase()}.example.test/flat/`;
-    const cases: Array<FontPolicy | undefined> = [
+    const cases: Array<BundledFontPolicy | undefined> = [
       undefined, { kind: 'bundled', packs: ['latin'] }, { kind: 'bundled', packs: ['latin', 'cjk', 'intl'], baseUrl },
       { kind: 'bundled', packs: [] },
     ];
