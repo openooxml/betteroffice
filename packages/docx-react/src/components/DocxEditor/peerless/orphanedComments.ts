@@ -20,7 +20,7 @@ export function withRetainedComments(comments: Comment[], threads: Iterable<Thre
       if (ids.has(comment.id)) continue;
       const position = order.indexOf(comment.id);
       const following = order.slice(position + 1).find(id => ids.has(id));
-      const previous = order.slice(0, position).findLast(id => ids.has(id));
+      const previous = order.slice(0, position).reverse().find(id => ids.has(id));
       const index = following !== undefined ? result.findIndex(({ id }) => id === following)
         : previous !== undefined ? result.findIndex(({ id }) => id === previous) + 1 : result.length;
       result.splice(index, 0, comment);
