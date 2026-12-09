@@ -1514,10 +1514,11 @@ describe('workbook commands', () => {
       changed: ['D1', 'E1', 'A2', 'B2', 'C2', 'D2', 'E2', 'A3', 'B3', 'C3', 'D3', 'E3'], insertSheet: true },
     { name: 'row and column styles on blanks', from: 'L8:M9', to: 'L8:M11', changed: ['L10', 'M10', 'L11'] },
     { name: 'a plain blank over a column style', from: 'K8:K9', to: 'K8:L9', changed: ['L8', 'L9'] },
+    { name: 'an already pinned plain blank', from: 'K9', to: 'K9:L9', changed: [], pinPlain: true },
     { name: 'an unchanged extension', from: 'P6', to: 'P6:Q7', changed: [] },
     { name: 'identical ranges', from: 'A1:B1', to: 'A1:B1', changed: [] },
   ];
-  for (const { name, from, to, changed, insertSheet } of fillCases) {
+  for (const { name, from, to, changed, insertSheet, pinPlain } of fillCases) {
     test(`fillRange edit matches legacy fill ${name}`, async () => {
       const fixture = await fillEditBytes();
       const legacy = wasm.openWorkbook(fixture);
@@ -1533,6 +1534,12 @@ describe('workbook commands', () => {
             .toMatchObject({ status: 'applied', committed: true });
         }
         const sheet = Number(!!insertSheet);
+        if (pinPlain) {
+          expect(legacy.fillRange(sheet, from, to).applied).toBe(true);
+          expect(local.fillRange(sheet, from, to).applied).toBe(true);
+          expect(await session.submit(command(session, ++seq, 'fillRange', { args: [sheet, from, to] })))
+            .toMatchObject({ status: 'applied', committed: true });
+        }
         const sheetId = `sheet:${sheet}`;
         const workerSheetId = session.state.sheets[sheet].id;
         const request = (expectVersion: string, id: string): XlsxEditRequest => ({
@@ -1572,6 +1579,10 @@ describe('workbook commands', () => {
         const ack = await session.submit(command(session, ++seq, 'applyEdits', { args: [workerRequest] }));
         expect(ack).toMatchObject({ status: applied ? 'applied' : 'noop', committed: applied });
         checkReceipt(ack.result as XlsxEditResult, workerSheetId);
+        if (!applied) {
+          expect(local.version()).toBe(localRequest.expectVersion);
+          expect(await session.call.version()).toBe(workerRequest.expectVersion);
+        }
         expect(await snapshot(local, sheetId)).toEqual(filled);
         expect(await snapshot(session.call, workerSheetId)).toEqual(filled);
         expect([legacy, local, worker].map((route) => route.historyState().undoDepth))
@@ -1605,21 +1616,24 @@ describe('workbook commands', () => {
       { steps: [fill('A1', 'A1:A2', 'sheet:0', 'missing')], code: 'missing-target' },
       { steps: [fill('XFE1', 'A1:A2')], code: 'invalid-step' },
       { steps: [fill('A1', 'A1:A1048577')], code: 'invalid-step' },
-      { steps: [fill('J2', 'J2:K2')], code: 'locked-target', message: 'fill cannot safely preserve merged cells' },
+      { steps: [fill('J2', 'J2:K2')], code: 'unsupported', message: 'fill cannot safely preserve merged cells' },
       { steps: [fill('J2', 'J2:J3')], code: 'unsupported', message: 'fill cannot safely preserve merged cells' },
-      { steps: [fill('J4', 'J4:K4')], code: 'locked-target', message: 'fill cannot safely preserve array formulas' },
+      { steps: [fill('J2:K2', 'J2:K3')], code: 'unsupported', message: 'fill cannot safely preserve merged cells' },
+      { steps: [fill('J4', 'J4:K4')], code: 'unsupported', message: 'fill cannot safely preserve array formulas' },
+      { steps: [fill('J4:K4', 'J4:K5')], code: 'unsupported', message: 'fill cannot safely preserve array formulas' },
       { steps: [fill('N1', 'N1:O1')], code: 'unsupported', message: 'fill cannot safely preserve Excel tables' },
       { steps: [fill('A1', 'A1:A100001')], code: 'limit-exceeded' },
       { steps: [fill('A1:A100001', 'A1:B100001')], code: 'limit-exceeded' },
-      { steps: [fill('B9', 'B9:B10')], code: 'limit-exceeded', message: 'fill cannot copy a formula above the length limit' },
+      { steps: [fill('B9', 'B9:B10')], code: 'invalid-step', message: 'fill cannot copy a formula above the length limit' },
       { steps: [fill('A1', 'A1:B2'), fill('B1', 'B1:B3')], code: 'overlapping-steps' },
       { steps: [fill('A1', 'A1:B2'), { op: 'patchStyle', target: a1Target('sheet:0', 'B1'), patch: { bold: true } }],
         code: 'overlapping-steps' },
       { steps: [{ op: 'setNumberFormat', target: a1Target('sheet:0', 'B1'), format: 'percent' }, fill('A1', 'A1:B2')],
         code: 'overlapping-steps' },
     ];
-    const protectedCases = [
-      { steps: [fill('B1', 'B1:C1')], code: 'locked-target', message: 'C1 is locked on protected sheet "Protected"' },
+    const protectedCases: typeof cases = [
+      { steps: [{ ...fill('B1', 'B1:C1'), expect: { cells: [[{}, { displayText: 'wrong' }]] } }],
+        code: 'locked-target', message: 'C1 is locked on protected sheet "Protected"' },
       { steps: [fill('A1', 'A1:B1')], code: 'locked-target', message: 'sheet "Protected" is protected' },
     ];
     for (const { fixture, refusals } of [

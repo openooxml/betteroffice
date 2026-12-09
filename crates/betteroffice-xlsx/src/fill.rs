@@ -19,6 +19,7 @@ use crate::Error;
 
 pub(crate) enum FillError {
     Workbook(Error),
+    LockedTarget(String),
     Geometry,
     FormulaLimit,
     Array,
@@ -28,7 +29,10 @@ pub(crate) enum FillError {
 
 impl From<Error> for FillError {
     fn from(error: Error) -> Self {
-        Self::Workbook(error)
+        match error {
+            Error::LockedTarget(message) => Self::LockedTarget(message),
+            error => Self::Workbook(error),
+        }
     }
 }
 
@@ -36,6 +40,7 @@ impl From<FillError> for Error {
     fn from(error: FillError) -> Self {
         let feature = match error {
             FillError::Workbook(error) => return error,
+            FillError::LockedTarget(message) => return Self::LockedTarget(message),
             FillError::Geometry => {
                 return Self::InvalidOperation(
                     "fill destination must start at the source's top-left cell and contain it"
@@ -181,26 +186,7 @@ pub(crate) fn fill_range_ops(
         }
     }
 
-    let rows = (source.end.row - source.start.row + 1) as usize;
-    let cols = (source.end.col - source.start.col + 1) as usize;
     let mut defaults = ColumnDefaults::new(target);
-    let mut tile = Vec::with_capacity(rows * cols);
-    for row in source.start.row..=source.end.row {
-        for col in source.start.col..=source.end.col {
-            let at = CellRef::new(row, col);
-            let state = match target.cell(at) {
-                Some(cell) => CellState::from(cell),
-                None => CellState {
-                    // an absent source cell displays its row/column default,
-                    // which the fill carries to the cells it writes.
-                    style: defaults.effective_style(at),
-                    ..CellState::default()
-                },
-            };
-            tile.push(state);
-        }
-    }
-
     let mut ops = Vec::new();
     for row in destination.start.row..=destination.end.row {
         for col in destination.start.col..=destination.end.col {
@@ -209,9 +195,13 @@ pub(crate) fn fill_range_ops(
                 continue;
             }
             let origin = tiled_source(source, row, col);
-            let index = (origin.row - source.start.row) as usize * cols
-                + (origin.col - source.start.col) as usize;
-            let mut state = tile[index].clone();
+            let mut state = match target.cell(origin) {
+                Some(cell) => CellState::from(cell),
+                None => CellState {
+                    style: defaults.effective_style(origin),
+                    ..CellState::default()
+                },
+            };
             if let Some(formula) = state.formula.take() {
                 let translated = xlsx_parse::translate_formula(&formula, origin, at)
                     .map_err(|_| FillError::FormulaLimit)?;

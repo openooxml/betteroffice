@@ -495,6 +495,7 @@ impl Workbook {
         operation: &EditOperation,
         target: Resolved,
         allow_protected: bool,
+        fill_source: Option<CellRange>,
     ) -> Option<(EditFailureCode, String)> {
         let workbook_wide = matches!(
             operation,
@@ -509,7 +510,15 @@ impl Workbook {
             SheetLock::Protected { format_cells } => format_cells,
         };
         match operation {
-            EditOperation::ReplaceText { .. } | EditOperation::FillRange { .. } => None,
+            EditOperation::ReplaceText { .. } => None,
+            EditOperation::FillRange { .. } => self
+                .locked_cell(
+                    target.sheet,
+                    target
+                        .iter()
+                        .filter(|at| fill_source.is_none_or(|source| !source.contains(*at))),
+                )
+                .map(|message| (EditFailureCode::LockedTarget, message)),
             EditOperation::SetCellInputs { .. }
             | EditOperation::SetCopiedCellInputs { .. }
             | EditOperation::SetCellValues { .. }
