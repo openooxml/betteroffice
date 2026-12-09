@@ -471,51 +471,57 @@ test('typing cancellation is unchanged after a refused row insert', async () => 
   expect(await cellInput(run.session)).toBe('0');
 }, 20_000);
 
-async function cancelDraftBehindRefusedInsert(run: MountedEditor, value: string) {
+async function cancelDraftBehindRefusedInsert(run: MountedEditor, value: string, commit: 'read' | 'blur') {
   const before = run.session.throughSeq;
   const dependency: CommandMatch = (command) => command.seq > before && insertRows(command);
-  await typeWhilePending(run, () => run.api.commands.execute('insertRows', { position: 'above' }), [dependency], async () => {
+  const { input, insertion } = await run.withHeldReplies(async (reply) => {
+    const insertion = run.api.commands.execute('insertRows', { position: 'above' });
+    await reply(dependency);
     const input = await openDraft(run);
     fireEvent.change(input, { target: { value } });
-    fireEvent.blur(input);
+    return { input, insertion };
   });
+  expect(await insertion).toMatchObject({ ok: false });
   expect(await run.status(dependency)).toMatchObject({ status: 'refused', reason: 'unsupported' });
+  await paintFrames();
+  const dependencyBanner = run.view.getByRole('alert');
+  if (commit === 'blur') fireEvent.blur(input);
+  else await expect(run.api.version()).rejects.toMatchObject({ code: 'input-failed', message: 'dependency-refused' });
   expect(await run.status(edit(value))).toMatchObject({ status: 'cancelled', reason: 'dependency-refused' });
   await paintFrames();
+  const alerts = run.view.getAllByRole('alert');
+  expect(alerts).toHaveLength(1);
+  const banner = alerts[0]!;
+  expect(banner).not.toBe(dependencyBanner);
+  expect(banner.textContent).toBe('The change could not be applied.');
+  return banner;
 }
 
-test('a draft behind a refused dependency shows one refusal banner', async () => {
+test('blurring a draft behind a refused dependency shows one refusal banner', async () => {
   const run = await mount('A1', await workbookWithInvalidFormula());
-  await cancelDraftBehindRefusedInsert(run, 'be');
-  expect(run.view.getByTestId('xlsx-input-refusal').textContent).toBe('The change could not be applied.');
+  await cancelDraftBehindRefusedInsert(run, 'be', 'blur');
   expect(run.view.queryByTestId('xlsx-cell-editor')).toBeNull();
   expect(await cellInput(run.session)).toBe('0');
 }, 20_000);
 
-test('two drafts cancelled in a row each show a refusal banner', async () => {
+test('two drafts submitted by host reads each show a cancellation banner', async () => {
   const run = await mount('A1', await workbookWithInvalidFormula());
-  await cancelDraftBehindRefusedInsert(run, 'be');
-  const first = run.view.getByTestId('xlsx-input-refusal');
-  expect(first.textContent).toBe('The change could not be applied.');
-
-  await cancelDraftBehindRefusedInsert(run, 'bee');
-  const second = run.view.getByTestId('xlsx-input-refusal');
+  const first = await cancelDraftBehindRefusedInsert(run, 'be', 'read');
+  const second = await cancelDraftBehindRefusedInsert(run, 'bee', 'read');
   expect(second).not.toBe(first);
-  expect(second.textContent).toBe('The change could not be applied.');
+  expect(await cellInput(run.session)).toBe('0');
 }, 20_000);
 
 test('more typing does not repeat the cancellation banner', async () => {
   const run = await mount('A1', await workbookWithInvalidFormula());
-  await cancelDraftBehindRefusedInsert(run, 'be');
-  const banner = run.view.getByTestId('xlsx-input-refusal');
-  expect(banner.textContent).toBe('The change could not be applied.');
+  const banner = await cancelDraftBehindRefusedInsert(run, 'be', 'read');
 
   const input = await openDraft(run);
   fireEvent.change(input, { target: { value: 'bu' } });
   fireEvent.change(input, { target: { value: 'bun' } });
   await paintFrames();
   expect(input.value).toBe('bun');
-  expect(run.view.getByTestId('xlsx-input-refusal')).toBe(banner);
+  expect(run.view.getByRole('alert')).toBe(banner);
   expect(banner.textContent).toBe('The change could not be applied.');
 }, 20_000);
 
@@ -602,14 +608,20 @@ test('a draft still depends on a refused command after 260 more commands', async
   expect(await cellInput(run.session)).toBe('0');
 }, 45_000);
 
-test('Enter sends afterSeq while the selection reply is still held', async () => {
+test('Enter submits afterSeq while the selection reply is still held', async () => {
   const run = await mount('A1');
+  const submit = spyOn(run.session, 'submit');
+  restore.push(() => submit.mockRestore());
   const before = run.session.throughSeq;
   await run.withHeldReplies(async (reply) => {
     selectColumn(run.view, 0);
     const dependency = await reply((command) => select(command) && command.seq > before);
     commitDraft(await openDraft(run));
-    expect((await reply(edit('be'))).afterSeq).toBe(dependency.seq);
+    await waitFor(() => {
+      const command = submit.mock.calls.map(([command]) => command).find(edit('be'));
+      expect(command?.afterSeq).toBe(dependency.seq);
+    }, MOUNTED);
+    expect(run.session.throughSeq).toBeLessThan(dependency.seq);
   });
   await expectKept(run);
 }, 20_000);
