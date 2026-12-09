@@ -1040,7 +1040,7 @@ export function createPeerlessShellController(initial: Options) {
     readReview: async () => {
       const { version, value } = await readVersioned({ kind: 'readReview' }, flushComments);
       return groupReview(version, options.hostComments
-        ? { ...value, comments: hostReviewComments(options.hostComments, value.comments) } : value);
+        ? { ...value, comments: hostReviewComments(withRetainedComments(options.hostComments, orphans.threads.values()), value.comments) } : value);
     },
     getParagraphIdentities: () => read({ kind: 'paragraphIdentities' }),
     resolveParagraphAnchors: async (anchors) => {
