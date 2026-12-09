@@ -60,7 +60,15 @@ impl Renderer {
         let mut emit = |clusters| {
             let top = y + lines.len() as f32 * height;
             lines.push(line(
-                &text, clusters, &spans, x, top, height, offset, paragraph.align, available,
+                &text,
+                clusters,
+                &spans,
+                x,
+                top,
+                height,
+                offset,
+                paragraph.align,
+                available,
             ));
         };
         for (index, cluster) in clusters.iter().enumerate() {
@@ -193,7 +201,11 @@ impl Renderer {
         let first = clusters.len();
         let mut at = if rtl { 0 } else { glyphs.len() };
         let mut groups = glyphs.chunk_by(|a, b| a.cluster == b.cluster);
-        while let Some(group) = if rtl { groups.next() } else { groups.next_back() } {
+        while let Some(group) = if rtl {
+            groups.next()
+        } else {
+            groups.next_back()
+        } {
             let first_glyph = if rtl { at } else { at - group.len() };
             at = if rtl { at + group.len() } else { first_glyph };
             let byte = group[0].cluster as usize;
@@ -353,7 +365,11 @@ impl Span<'_> {
         let baseline = y + self.baseline;
         let mut pen = 0.0;
         let mut ordered = clusters.iter();
-        while let Some(cluster) = if self.rtl { ordered.next_back() } else { ordered.next() } {
+        while let Some(cluster) = if self.rtl {
+            ordered.next_back()
+        } else {
+            ordered.next()
+        } {
             let mut inside = 0.0;
             for (index, glyph) in self.glyphs[cluster.glyphs.clone()].iter().enumerate() {
                 let last = index + 1 == cluster.glyphs.len();

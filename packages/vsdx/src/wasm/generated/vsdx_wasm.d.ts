@@ -67,6 +67,7 @@ export class VsdxRenderer {
      */
     masterPreviewsJson(document: VsdxDocument): string;
     constructor();
+    outlineGlyphJson(font_id: number, glyph_id: number, synthetic_bold?: boolean | null): string;
     /**
      * The page's display list, leaving the page `hitTestJson` reads untouched.
      */
@@ -155,6 +156,7 @@ export interface InitOutput {
     readonly vsdxrenderer_layoutPageJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly vsdxrenderer_masterPreviewsJson: (a: number, b: number) => [number, number, number, number];
     readonly vsdxrenderer_new: () => number;
+    readonly vsdxrenderer_outlineGlyphJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly vsdxrenderer_pageDisplayListJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly vsdxrenderer_pageLayersJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly vsdxrenderer_registerFont: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];

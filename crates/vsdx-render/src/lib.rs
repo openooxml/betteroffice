@@ -2583,7 +2583,9 @@ mod tests {
         }
         for run in &runs {
             assert_eq!(
-                renderer.cached_font_for(run, &mut cache).map(|face| face.id),
+                renderer
+                    .cached_font_for(run, &mut cache)
+                    .map(|face| face.id),
                 renderer.font_for(&run.family, run.bold, run.italic)
             );
         }
@@ -2694,9 +2696,7 @@ mod tests {
         assert_eq!(line.glyph_runs.len(), 2);
         assert_eq!(line.glyph_runs[1].start, 3);
         assert!((line.width - 0.75).abs() < 1e-6);
-        assert!(
-            (line.caret_stops[3].x + glyph_extent(&line.glyph_runs[1]) - 0.75).abs() < 1e-6
-        );
+        assert!((line.caret_stops[3].x + glyph_extent(&line.glyph_runs[1]) - 0.75).abs() < 1e-6);
         let paragraph = shaped_paragraph(vec![styled_run("fi fi", "Calibri", false, false)], 2);
         let natural = renderer.wrap_paragraph(&paragraph, 1.0, 0.0, 0.0, 0, &mut cache);
         let width = natural[0].caret_stops[3].x - natural[0].x + 0.001;

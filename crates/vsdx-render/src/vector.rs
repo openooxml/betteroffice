@@ -369,10 +369,7 @@ fn visit_line_runs<'a>(
         .collect();
     let mut next = 0;
     for line in lines {
-        while runs
-            .get(next)
-            .is_some_and(|&(_, _, end)| end <= line.start)
-        {
+        while runs.get(next).is_some_and(|&(_, _, end)| end <= line.start) {
             next += 1;
         }
         let mut first = true;
