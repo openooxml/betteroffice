@@ -137,6 +137,9 @@ async function createCommandClient(
       return svgTransport.listen((message) => {
         if (isHostMessage(message) && message.kind === 'event' && message.name === 'fontFaceRequest') {
           const { id, ...request } = message.payload as FontFaceLoadRequest;
+          const retry = () => {
+            try { transport.post({ protocol: 1, kind: 'pptx-font-face', id, retry: true }); } catch {}
+          };
           const reply = (result: ArrayBuffer | DefaultFontFace | null) => {
             try {
               const { bytes: source, ...face } = result instanceof ArrayBuffer ? { bytes: result } : result ?? { bytes: null };
@@ -146,7 +149,7 @@ async function createCommandClient(
             } catch {}
           };
           try {
-            void (loadFontFace?.(request) ?? Promise.resolve(null)).then(reply, () => reply(null));
+            void (loadFontFace?.(request, retry) ?? Promise.resolve(null)).then(reply, () => reply(null));
           } catch { reply(null); }
           return;
         }

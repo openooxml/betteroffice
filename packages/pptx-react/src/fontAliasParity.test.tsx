@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { act, render, waitFor } from '@testing-library/react';
 import * as bundledFonts from '@betteroffice/fonts';
 import * as pptxWorker from '@betteroffice/pptx/worker';
+import JSZip from 'jszip';
 import { PptxEditor, type PptxAsyncEditorProps } from './PptxEditor';
 import { peerlessSessionOpener } from './worker/usePeerlessPresentation';
 import { MOUNTED } from './__fixtures__/mounted';
@@ -11,6 +12,7 @@ import { fontFaceLoader, type FontFaceLoading } from '../../../shared/pptxDefaul
 import { createInProcessPair } from '../../../shared/office-session/testing/inProcessTransport';
 import { createSharedPresentationCommandClient } from '../../pptx/src/session/commandClient';
 import { createPresentationSessionHost } from '../../pptx/src/session/host';
+import { commandFontProvider } from '../../pptx/src/session/commandDefaultFonts';
 
 let opened: ReturnType<typeof spyOn<typeof peerlessSessionOpener, 'open'>>;
 
@@ -85,6 +87,31 @@ test('defaultFonts false skips loadFontFace during open', async () => {
       expect(loadFontFace).not.toHaveBeenCalled();
     } finally { await client.dispose(); }
   } finally { transport.client.close(); }
+});
+
+test('a legacy regular byte face supplies the whole family, including bold text', async () => {
+  const zip = await JSZip.loadAsync(await deck());
+  for (const index of [1, 2]) {
+    const path = `ppt/slides/slide${index}.xml`;
+    zip.file(path, (await zip.file(path)!.async('string')).replace(/sz="2400"/g, 'sz="2400" b="1"'));
+  }
+  const file = await zip.generateAsync({ type: 'uint8array' });
+  const bundled = spyOn(commandFontProvider, 'load');
+  const transport = createInProcessPair();
+  createPresentationSessionHost(transport.host, { initWasm: async () => {} });
+  try {
+    await mount({ file, defaultFonts: true, fonts: [{ family: 'Liberation Sans', bytes: new Uint8Array(await readFont()) }] });
+    const [bytes, options] = opened.mock.calls[0]!;
+    const client = await createSharedPresentationCommandClient(bytes,
+      { ...options, session: 'fonts', incarnation: 'test', collaboration: false }, transport.client);
+    try {
+      await client.flush();
+      const list = pptxWorker.decodeCommandDisplayList(client.state.frame!);
+      expect(list.primitives.some((item) => item.kind === 'textBox' && item.lines.some((line) =>
+        line.runs.some((run) => run.fontFamily === 'Liberation Sans' && run.bold)))).toBe(true);
+      expect(bundled).not.toHaveBeenCalled();
+    } finally { await client.dispose(); }
+  } finally { transport.client.close(); bundled.mockRestore(); }
 });
 
 test('changing a bundled descriptor reopens', async () => {

@@ -1,9 +1,11 @@
 import type { BundledFontLoader, BundledFontScript } from '@betteroffice/fonts';
 import type { FontProvider } from '@betteroffice/fonts/options';
-import { hostFallbackFamily, type DefaultFontFace, type HostFontLookup } from '../../../shared/pptxDefaultFonts';
+import { hostFallbackFamily, type DefaultFontFace, type FontFaceLookup, type HostFontLookup } from '../../../shared/pptxDefaultFonts';
 
 type Provider = Partial<FontProvider>;
-export type FontOptionsFaceLoader = (request: HostFontLookup, warn: () => void) => Promise<DefaultFontFace | null>;
+export type FontOptionsFaceLoader = (
+  request: FontFaceLookup, warn: (error?: Error) => void, signal: AbortSignal, retry?: () => void,
+) => Promise<DefaultFontFace | null>;
 
 const backstop: Provider = {
   resolveLastResort(_family, bold, italic) {
@@ -12,7 +14,8 @@ const backstop: Provider = {
   },
 };
 
-export function adaptFontProvider(provider: Provider = backstop): FontOptionsFaceLoader {
+export function adaptFontProvider(provider: Provider = backstop):
+  (request: HostFontLookup, warn: () => void) => Promise<DefaultFontFace | null> {
   return async (request, warn) => {
     const attempt = async (resolve: () => BundledFontLoader | undefined): Promise<ArrayBuffer | undefined> => {
       try {

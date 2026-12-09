@@ -114,7 +114,7 @@ export interface PresentationCommandHostOptions {
   onSlicedFaces?(): void;
   installDefaultFonts?(faces: readonly DefaultFontFace[]): Promise<readonly DefaultFontFace[]>;
   /** Asks the main thread for a face; used only when the session opened with `hostFontFaces`. */
-  loadFontFace?(request: FontFaceLookup): Promise<DefaultFontFace | null>;
+  loadFontFace?(request: FontFaceLookup, retry?: () => void): Promise<DefaultFontFace | null>;
   svgDecoder?: Pick<ReturnType<typeof createCommandSvgDecoder>, 'decodeCanvas' | 'signal'>;
   pictureProgress?(): void;
 }
@@ -216,7 +216,7 @@ export function registerPresentationCommandHandlers(
   const suppliedFonts: { family: string; bold?: boolean; italic?: boolean }[] = [];
   let hostFontFaces = false;
   const prefetchedCoverage = new Map<string, Promise<DefaultFontFace | null>>();
-  const loadHostFontFace: HostFontFaceLoader = (request) => {
+  const loadHostFontFace = (request: Parameters<HostFontFaceLoader>[0], retry?: () => void) => {
     if (!hostFontFaces || disposed) return Promise.resolve(null);
     if (request.kind === 'coverage' && !request.family && !request.bold && !request.italic) {
       const prefetched = prefetchedCoverage.get(request.script);
@@ -225,7 +225,7 @@ export function registerPresentationCommandHandlers(
         return prefetched;
       }
     }
-    return options.loadFontFace?.(request) ?? Promise.resolve(null);
+    return options.loadFontFace?.(request, retry) ?? Promise.resolve(null);
   };
   let fontTimer: ReturnType<typeof setTimeout> | undefined;
   const fontSlides = new Set<string>();
@@ -419,8 +419,8 @@ export function registerPresentationCommandHandlers(
             }
           }, options.installDefaultFonts, () => presentationEnableBrowserCoverageFallback(presentation()),
           sessionFontProvider(fonts), slicedFonts,
-          loadFontFace && fontPolicy?.kind !== 'host' ? async (request) => {
-            const bytes = (await loadFontFace(request))?.bytes ?? null;
+          loadFontFace && fontPolicy?.kind !== 'host' ? async (request, retry) => {
+            const bytes = (await loadFontFace(request, retry))?.bytes ?? null;
             return bytes && decodeWoff2FontFace(bytes).catch(() => null);
           } : undefined,
           fontPolicy?.kind === 'host' ? loadHostFontFace : undefined);

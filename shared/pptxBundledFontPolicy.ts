@@ -1,5 +1,5 @@
 import type { BundledFontFace } from '@betteroffice/fonts';
-import type { BundledFontPolicy } from '../../../../shared/pptxDefaultFonts';
+import type { BundledFontPolicy } from './pptxDefaultFonts';
 
 export function fontPolicyAllowsFace(policy: BundledFontPolicy, face: BundledFontFace): boolean {
   if (face.family === 'BetterOffice Base Latin') return false;

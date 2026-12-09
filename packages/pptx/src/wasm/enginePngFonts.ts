@@ -8,7 +8,7 @@ import {
   hostFallbackFamily, type BundledFontPolicy, type FontPolicy, type HostFontFaceLoader, type HostFontLookup,
   type RequestedFontFace,
 } from '../../../../shared/pptxDefaultFonts';
-import { fontPolicyAllowsFace } from '../session/bundledFontPolicy';
+import { fontPolicyAllowsFace } from '../../../../shared/pptxBundledFontPolicy';
 import type { PptxFontFace, SlideDisplayList } from '../types';
 import type { PptxDocument } from './generated/pptx_wasm.js';
 import { PptxRenderer } from './engine';

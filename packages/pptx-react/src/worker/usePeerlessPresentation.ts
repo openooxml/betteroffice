@@ -128,7 +128,8 @@ export function usePeerlessPresentation(
   const loadsFontFaces = Boolean(props.loadFontFace || loadHostFontFace);
   const fileGeneration = useMemo(() => ({}), [props.file, fonts, props.defaultFonts, props.experimentalSlicedFonts,
     loadsFontFaces, loadHostFontFace, props.clientId, Boolean(collaboration), collaboration?.roomId, collaboration?.clientId, initialUpdate.current]);
-  const warnFonts = useFontWarning(fileGeneration);
+  const defaultWarnFonts = useFontWarning(fileGeneration);
+  const warnFonts = props.warnFontFaces ?? defaultWarnFonts;
   const latestFile = useRef(fileGeneration);
   latestFile.current = fileGeneration;
   const callbacks = useRef(props);
@@ -444,10 +445,13 @@ export function usePeerlessPresentation(
       if (dirty.get(slideId) === generation) dirty.delete(slideId);
     }
 
+    const fontRequests = loadHostFontFace && new AbortController();
     const fontFaceLoading: FontFaceLoading = loadsFontFaces ? {
-      pptxFontFaceLoader: (request) => 'kind' in request
-        ? loadHostFontFace?.(request, () => { if (current()) warnFonts(); }) ?? Promise.resolve(null)
-        : callbacks.current.loadFontFace?.(request) ?? Promise.resolve(null),
+      pptxFontFaceLoader: async (request, retry) => {
+        const face = fontRequests && await loadHostFontFace?.(request, (error) => { if (current()) warnFonts(error); },
+          fontRequests.signal, retry);
+        return face ?? (fontRequests?.signal.aborted || 'kind' in request ? null : await callbacks.current.loadFontFace?.(request) ?? null);
+      },
     } : {};
     try {
       session = peerlessSessionOpener.open(props.file, Object.assign({
@@ -456,7 +460,7 @@ export function usePeerlessPresentation(
         activeSlideIndex: Number.isInteger(props.initialSlide) ? Math.max(0, props.initialSlide! - 1) : 0,
       }, { pptxDefaultFontInstaller: (faces: Parameters<typeof installDefaultFonts>[0], allowed?: (family: string) => boolean) =>
         installDefaultFonts(loadsFontFaces
-          ? faces.filter((face) => (loadHostFontFace && face.kind === 'coverage') || !suppliedFaces.has(faceKey(face))) : faces,
+          ? faces.filter((face) => (fontPolicy?.kind === 'host' && face.kind === 'coverage') || !suppliedFaces.has(faceKey(face))) : faces,
           installedFonts, current, warnFonts, (family) => (loadsFontFaces || !suppliedFamilies.has(family.trim().toLowerCase())) &&
             (allowed?.(family) ?? true)),
       ...fontFaceLoading,
@@ -794,6 +798,7 @@ export function usePeerlessPresentation(
     } catch (error) { report(error); }
     return () => {
       alive = false;
+      fontRequests?.abort();
       recoveryBase = undefined;
       if (requestMode.current === setReadOnly) requestMode.current = null;
       signal();

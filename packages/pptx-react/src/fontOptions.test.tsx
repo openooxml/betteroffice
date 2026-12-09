@@ -22,7 +22,10 @@ import { commandFontProvider } from '../../pptx/src/session/commandDefaultFonts'
 import { fontAssetResponse, fontRuntimeWithoutPacks } from '../../fonts/src/fontAssets.test-support';
 import { spyOnFontFetch } from '../../fonts/src/fontFetch.test-support';
 import { FONT_FALLBACK_MESSAGE } from './fontFaces';
+import { fontOptionsDeadline } from './fontOptionsFaces';
 import type { PptxAsyncEditorApi } from './worker/createPeerlessEditorApi';
+import latinPack from '../../fonts-latin/assets/manifest.json';
+import { decodeFontFace } from '../../pptx/src/wasm/loader';
 
 afterEach(resetFontOptionsForTests);
 
@@ -305,22 +308,22 @@ test('invalid options report once in StrictMode and a correction waits for anoth
   } finally { warn.mockRestore(); }
 });
 
-async function fontDeck(family: string | readonly [string, string], text = 'alpha beta', bold = false) {
+async function fontDeck(family: string | readonly [string, string], text = 'alpha beta', bold: boolean | 'mixed' = false) {
   const zip = await JSZip.loadAsync(await deck());
   for (const index of [1, 2]) {
     const path = `ppt/slides/slide${index}.xml`;
     const typeface = typeof family === 'string' ? family : family[index - 1]!;
-    zip.file(path, (await zip.file(path)!.async('string')).replace(/Liberation Sans/g, typeface)
-      .replace(/alpha beta/g, text).replace(/sz="2400"/g, bold ? 'sz="2400" b="1"' : 'sz="2400"'));
+    const xml = (await zip.file(path)!.async('string')).replace(/Liberation Sans/g, typeface).replace(/alpha beta/g, text);
+    zip.file(path, bold ? xml.replace(bold === 'mixed' ? 'sz="2400"' : /sz="2400"/g, 'sz="2400" b="1"') : xml);
   }
   return zip.generateAsync({ type: 'uint8array' });
 }
 
-function liveFontOptions() {
+function liveFontOptions(requestFont: Parameters<typeof spyOnFontFetch>[0] = fontAssetResponse) {
   const requests: FontFaceLoadRequest[] = [];
   const sessions: pptxWorker.PptxWorkerSession[] = [];
   const views: ReturnType<typeof render>[] = [];
-  const fetch = spyOnFontFetch(fontAssetResponse);
+  const fetch = spyOnFontFetch(requestFont);
   const runtime = fontRuntimeWithoutPacks();
   const provider = spyOn(bundledFonts, 'createFontProvider').mockImplementation(runtime.createFontProvider);
   const bundled = spyOn(commandFontProvider, 'load');
@@ -362,18 +365,22 @@ function liveFontOptions() {
   }
   const stylesheets = () => [...document.querySelectorAll('link[rel="stylesheet"]')];
   const links = stylesheets();
-  async function open(props: Partial<PptxAsyncEditorProps>, strict = false) {
+  function mount(props: Partial<PptxAsyncEditorProps>, strict = false) {
     const onReady = mock((_api: PptxAsyncEditorApi) => {});
     const editor = <PptxEditor fonts={[]} {...props} onReady={onReady} />;
     const view = render(strict ? <StrictMode>{editor}</StrictMode> : editor);
     views.push(view);
+    return { view, onReady };
+  }
+  async function open(props: Partial<PptxAsyncEditorProps>, strict = false) {
+    const { view, onReady } = mount(props, strict);
     await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
     const session = sessions[sessions.length - 1]!;
     return { view, api: onReady.mock.calls[0]![0], client: await session.ready,
       async close() { view.unmount(); await session.dispose(); } };
   }
   return {
-    open, requests,
+    mount, open, requests, fetch, opener, decoder,
     async control() {
       const { close } = await open({ file: await fontDeck('Calibri'),
         fontSource: { bundled: { packs: ['latin'], baseUrl: `https://font-options.test/${crypto.randomUUID()}/` } } });
@@ -401,6 +408,224 @@ function liveFontOptions() {
     },
   };
 }
+
+function responseControl() {
+  let release!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => { release = resolve; });
+  return { pending, release };
+}
+
+const brandUrl = 'https://font-options.test/brand.ttf';
+const brand = { family: 'Brand Sans', src: brandUrl };
+const emptyPacks: FontSource = { bundled: { packs: [] } };
+
+test.each(['bundled', 'provider'] as const)('on-demand src is shared by exact %s requests and unused faces stay idle', async (kind) => {
+  const response = responseControl();
+  const live = liveFontOptions(() => response.pending);
+  const resolve = mock(() => undefined);
+  const provider: FontProvider = { resolve, resolveFamily: resolve, resolveScriptFallback: resolve,
+    resolveLastResort: () => async () => null! };
+  try {
+    const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+    const { onReady } = live.mount({ file: await fontDeck(brand.family), fontSource: kind === 'bundled' ? emptyPacks : provider,
+      fonts: [brand, { ...brand, weight: 'bold', src: `${brandUrl}?bold` }, { ...brand, style: 'italic', src: `${brandUrl}?italic` },
+        { family: 'Unused', src: `${brandUrl}?unused` }] });
+    await waitFor(() => expect(live.fetch).toHaveBeenCalledTimes(1), MOUNTED);
+    const [request] = live.requests;
+    expect(request).toMatchObject({ family: brand.family, bold: false, italic: false });
+    const { id: _id, ...lookup } = request!;
+    expect(live.fetch.mock.calls[0]![0]).toBe(brandUrl);
+    expect(onReady).not.toHaveBeenCalled();
+    const load = (live.opener.mock.calls[0]![1] as FontFaceLoading)[fontFaceLoader]!;
+    const duplicate = load(lookup);
+    expect(live.fetch).toHaveBeenCalledTimes(1);
+    await act(async () => { response.release(new Response(baseLatinFaces.Regular.slice())); await duplicate; });
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
+    expect(live.fetch).toHaveBeenCalledTimes(1);
+    expect(resolve).not.toHaveBeenCalled();
+  } finally { await live.dispose(); }
+});
+
+test('on-demand leaves an entirely unused src unfetched', async () => {
+  const live = liveFontOptions();
+  try {
+    await live.open({ file: await fontDeck('Calibri'), fontSource: emptyPacks, fonts: [brand] });
+    expect(live.fetch).not.toHaveBeenCalled();
+  } finally { await live.dispose(); }
+});
+
+test('an app regular face leaves bold to the exact bundled face', async () => {
+  const baseUrl = 'https://font-options.test/exact/';
+  const live = liveFontOptions();
+  try {
+    const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+    const { client } = await live.open({ file: await fontDeck('Calibri', 'alpha beta', 'mixed'),
+      fontSource: { bundled: { packs: ['latin'], baseUrl } }, fonts: [{ family: 'Calibri', data: baseLatinFaces.Regular }] });
+    const runs = pptxWorker.decodeCommandDisplayList(client.state.frame!).primitives.flatMap((item) =>
+      item.kind === 'textBox' ? item.lines.flatMap((line) => line.runs) : []);
+    const bold = runs.find((run) => run.fontFamily === 'Calibri' && run.bold);
+    const regular = runs.find((run) => run.fontFamily === 'Calibri' && !run.bold);
+    expect(bold?.fontId).toBeDefined();
+    expect(regular?.fontId).toBeDefined();
+    expect(bold?.fontId).not.toBe(0xffffffff);
+    expect(bold?.fontId).not.toBe(regular?.fontId);
+    expect(live.fetch.mock.calls.map(([url]) => String(url))).toContain(`${baseUrl}Carlito-Bold.ttf.zst`);
+  } finally { await live.dispose(); }
+});
+
+test('the deprecated loader follows app faces', async () => {
+  const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+  const live = liveFontOptions(async () => new Response(baseLatinFaces.Regular.slice()));
+  const loadFontFace = mock(async () => baseLatinFaces.Regular.slice().buffer);
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await live.open({ file: await fontDeck(brand.family), fonts: [brand], loadFontFace });
+    expect(live.fetch).toHaveBeenCalledTimes(1);
+    expect(loadFontFace).not.toHaveBeenCalled();
+    const load = (live.opener.mock.calls[0]![1] as FontFaceLoading)[fontFaceLoader]!;
+    const missing = { family: brand.family, bold: true, italic: false };
+    expect(await load(missing)).toBeInstanceOf(ArrayBuffer);
+    expect(loadFontFace).toHaveBeenCalledWith(missing);
+  } finally { warn.mockRestore(); await live.dispose(); }
+});
+
+function controlDeadline(ms: number) {
+  const start = fontOptionsDeadline.start;
+  let fire: (() => void) | undefined;
+  const timer = spyOn(fontOptionsDeadline, 'start').mockImplementation((delay, expire) => {
+    if (delay !== ms) return start(delay, expire);
+    fire = expire;
+    return () => {};
+  });
+  return { fire: () => { expect(fire).toBeDefined(); fire?.(); }, restore: () => timer.mockRestore() };
+}
+
+test.each(['404', 'WOFF2', 'unsettled'] as const)('an on-demand %s face warns once and opens', async (failure) => {
+  const response = failure === '404' ? new Response(null, { status: 404 }) : new Response('wOF2');
+  const live = liveFontOptions(async () => failure === 'unsettled' ? new Promise<Response>(() => {}) : response);
+  const deadline = controlDeadline(4_000);
+  const warning = spyOn(console, 'warn').mockImplementation(() => {});
+  const onError = mock((_error: Error) => {});
+  try {
+    const { onReady } = live.mount({ file: await fontDeck(brand.family), fontSource: emptyPacks, fonts: [brand], onError });
+    await waitFor(() => expect(live.fetch).toHaveBeenCalledTimes(1));
+    if (failure === 'unsettled') await act(async () => { deadline.fire(); });
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+    expect(onError).not.toHaveBeenCalled();
+    expect(warning.mock.calls).toEqual([[failure === 'WOFF2'
+      ? `${FONT_FALLBACK_MESSAGE} PptxEditor does not support WOFF2 fonts yet.` : FONT_FALLBACK_MESSAGE]]);
+  } finally { deadline.restore(); warning.mockRestore(); await live.dispose(); }
+});
+
+test('an on-demand fetch can retry on a later slide after the face fails', async () => {
+  const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+  let failed = false;
+  const live = liveFontOptions(async () => failed ? new Response(baseLatinFaces.Regular.slice()) : new Response(null, { status: 404 }));
+  const now = Date.now();
+  const clock = spyOn(Date, 'now').mockReturnValue(now);
+  const warning = spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const { api, client } = await live.open({ file: await fontDeck(brand.family), fontSource: emptyPacks, fonts: [brand] });
+    expect(live.fetch).toHaveBeenCalledTimes(1);
+    failed = true;
+    clock.mockReturnValue(now + 2_001);
+    await act(async () => { expect(await api.goToSlide(2)).toBe(true); });
+    expect(live.fetch).toHaveBeenCalledTimes(2);
+    const list = pptxWorker.decodeCommandDisplayList(client.state.frame!);
+    expect(list.primitives.some((item) => item.kind === 'textBox' && item.lines.some((line) =>
+      line.runs.some((run) => run.fontFamily === brand.family && run.fontId !== 0xffffffff)))).toBe(true);
+    expect(warning.mock.calls).toEqual([[FONT_FALLBACK_MESSAGE]]);
+  } finally { clock.mockRestore(); warning.mockRestore(); await live.dispose(); }
+});
+
+test.each(['wOFF', 'wOF2'] as const)('unsupported inline %s bytes warn and open', async (signature) => {
+  const live = liveFontOptions();
+  const warning = spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await live.open({ file: await fontDeck(brand.family), fontSource: 'backstop',
+      fonts: [{ family: brand.family, data: new TextEncoder().encode(signature) }] });
+    expect(live.opener.mock.calls[0]![1]!.fonts).toEqual([]);
+    expect(warning.mock.calls).toEqual([[`${FONT_FALLBACK_MESSAGE} PptxEditor does not support ${signature === 'wOFF' ? 'WOFF' : 'WOFF2'} fonts yet.`]]);
+  } finally { warning.mockRestore(); await live.dispose(); }
+});
+
+test('preload fetches every selected Latin face and the unused app face before opening', async () => {
+  const baseUrl = 'https://font-options.test/preload/';
+  const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+  const response = responseControl();
+  const live = liveFontOptions((input) => String(input) === brandUrl ? response.pending : fontAssetResponse(input));
+  const release = mock(() => {});
+  const onError = mock((_error: Error) => {});
+  live.decoder.mockReturnValue({ decoder: decodeFontFace, release, take: () => ({} as Worker) });
+  const requested = () => live.fetch.mock.calls.map(([url]) => String(url)).sort();
+  const expected = [brandUrl, ...latinPack.faces.map(({ file }) => `${baseUrl}${file}`)].sort();
+  try {
+    const { onReady } = live.mount({ file: await fontDeck('Calibri'), fonts: [brand], fontLoading: 'preload', onError,
+      fontSource: { bundled: { packs: ['latin'], baseUrl } } });
+    await waitFor(() => {
+      expect(requested()).toEqual(expected);
+      expect(release).toHaveBeenCalledTimes(1);
+    }, { timeout: 8_000 });
+    expect(live.opener).not.toHaveBeenCalled();
+    await act(async () => { response.release(new Response(baseLatinFaces.Regular.slice())); });
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
+    expect(live.opener.mock.calls[0]![1]!.fonts).toEqual([]);
+    expect(onError).not.toHaveBeenCalled();
+  } finally { await live.dispose(); }
+}, 15_000);
+
+test('provider preload warms the app bytes before any session lookup', async () => {
+  const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+  const response = responseControl();
+  const live = liveFontOptions(() => response.pending);
+  const resolve = mock(() => undefined);
+  const provider: FontProvider = { resolve, resolveFamily: resolve, resolveScriptFallback: resolve,
+    resolveLastResort: () => async () => null! };
+  try {
+    const { onReady } = live.mount({ file: await fontDeck(brand.family), fonts: [brand], fontLoading: 'preload', fontSource: provider });
+    await waitFor(() => expect(live.fetch).toHaveBeenCalledTimes(1));
+    expect(live.opener).not.toHaveBeenCalled();
+    expect(live.decoder).not.toHaveBeenCalled();
+    await act(async () => { response.release(new Response(baseLatinFaces.Regular.slice())); });
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
+    expect(live.fetch).toHaveBeenCalledTimes(1);
+    expect(resolve).not.toHaveBeenCalled();
+  } finally { await live.dispose(); }
+});
+
+test.each(['failure', 'timeout', 'unmount', 'new file'] as const)('preload handles %s while the session is held', async (outcome) => {
+  const response = responseControl();
+  const failure = new Error('Font unavailable');
+  const live = liveFontOptions(async () => {
+    if (outcome === 'failure') throw failure;
+    return response.pending;
+  });
+  const deadline = controlDeadline(30_000);
+  const onError = mock((_error: Error) => {});
+  try {
+    const file = await fontDeck('Calibri');
+    const { view, onReady } = live.mount({ file, fonts: [brand], fontLoading: 'preload', fontSource: emptyPacks, onError });
+    await waitFor(() => expect(live.fetch).toHaveBeenCalledTimes(1));
+    const signal = live.fetch.mock.calls[0]![1]!.signal!;
+    if (outcome === 'timeout') await act(async () => { expect(live.opener).not.toHaveBeenCalled(); deadline.fire(); });
+    if (outcome === 'unmount' || outcome === 'new file') {
+      expect(live.opener).not.toHaveBeenCalled();
+      if (outcome === 'unmount') view.unmount();
+      else view.rerender(<PptxEditor file={file.slice()} fonts={[]} fontSource={emptyPacks} onReady={onReady} onError={onError} />);
+      await act(async () => { response.release(new Response('wOF2')); });
+      expect(signal.aborted).toBe(true);
+      expect(onError).not.toHaveBeenCalled();
+      if (outcome === 'unmount') { expect(live.opener).not.toHaveBeenCalled(); return; }
+    } else {
+      await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+      if (outcome === 'failure') expect(onError.mock.calls[0]![0]).toBe(failure);
+      else expect(onError.mock.calls[0]![0]).toEqual(new Error('Timed out preloading presentation fonts'));
+    }
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
+    expect(live.opener).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(outcome === 'failure' || outcome === 'timeout' ? 1 : 0);
+  } finally { deadline.restore(); await live.dispose(); }
+});
 
 test('backstop uses embedded Base Latin through navigation, editing, presentation and both PNG paths', async () => {
   const live = liveFontOptions();

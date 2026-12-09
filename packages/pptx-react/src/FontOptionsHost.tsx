@@ -2,18 +2,23 @@ import {
   FontOptionsError, fontPropsKey, normalizeFontOptions,
   type FontDefinition, type FontEnvironment, type FontOptions,
 } from '@betteroffice/fonts/options';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { shouldSlicePresentationFonts } from '../../../shared/office-session/render/pptxSlicedFonts';
 import type { FontPolicyOption } from '../../../shared/pptxDefaultFonts';
 import type { FontOptionsOpen, FontRouteProps, LegacyFont } from './fontOptionsRoute';
 import type { PptxAsyncEditorProps } from './PptxEditor';
 import type { PptxBundledFont } from './bundledFonts';
 import { adaptFontProvider, type FontOptionsFaceLoader } from './fontOptionsProvider';
+import { useFontWarning } from './fontFaces';
+import { createAppFontLoader, fontOptionsDeadline, UnsupportedAppFont, unsupportedAppFont, untilAborted } from './fontOptionsFaces';
+
+const PRELOAD_WAIT_MS = 30_000;
+const APP_FACE_WAIT_MS = 4_000;
 
 type SessionFontProps = Pick<FontRouteProps, 'defaultFonts' | 'loadFontFace'> & FontPolicyOption & {
   fonts: readonly LegacyFont[];
-  fontDefinitions: FontEnvironment['faces'];
   loadHostFontFace?: FontOptionsFaceLoader;
+  warnFontFaces?: (error?: Error) => void;
   experimentalSlicedFonts: boolean;
 };
 
@@ -31,22 +36,58 @@ function explicitDefaults({ source, loading, faces }: FontEnvironment): Required
 
 function toSessionFontProps(environment: FontEnvironment, descriptors: PptxBundledFont[], {
   defaultFonts, loadFontFace, experimentalSlicedFonts,
-}: Pick<SessionFontProps, 'defaultFonts' | 'loadFontFace' | 'experimentalSlicedFonts'>): SessionFontProps {
-  const { source } = environment;
+}: Pick<SessionFontProps, 'defaultFonts' | 'loadFontFace' | 'experimentalSlicedFonts'>) {
+  const { source, faces: fontDefinitions, loading } = environment;
   const host = source.kind !== 'bundled';
+  const provider = host ? adaptFontProvider(source.kind === 'provider' ? source.provider : undefined) : undefined;
   const fontPolicy = host ? { kind: 'host' as const }
     : source.kind === 'bundled' && (source.packs.length !== 3 || source.baseUrl !== undefined)
       ? { kind: source.kind, packs: source.packs, ...(source.baseUrl === undefined ? {} : { baseUrl: source.baseUrl }) }
       : undefined;
-  return {
-    fonts: [...environment.faces.flatMap(({ family, bold, italic, data }) => data === undefined ? [] : [{
-      family, bold, italic, bytes: data instanceof Uint8Array ? data : new Uint8Array(data),
-    }]), ...(source.kind === 'google' ? [] : descriptors)],
-    fontDefinitions: environment.faces,
-    defaultFonts, loadFontFace, experimentalSlicedFonts: !fontPolicy && experimentalSlicedFonts,
+  const loadAppFont = createAppFontLoader();
+  const remote = fontDefinitions.filter((face) => face.src !== undefined);
+  let fontError: Error | undefined;
+  const fonts: LegacyFont[] = [];
+  for (const { family, bold, italic, data } of fontDefinitions) {
+    if (data === undefined) continue;
+    const error = unsupportedAppFont(data);
+    if (error) { fontError ??= error; continue; }
+    fonts.push({ family, bold, italic, bytes: data instanceof Uint8Array ? data : new Uint8Array(data) });
+  }
+  if (source.kind !== 'google') fonts.push(...descriptors);
+  const loadHostFontFace: FontOptionsFaceLoader | undefined = provider || fontDefinitions.length ? async (request, warn, signal, retry) => {
+    if (signal.aborted) return null;
+    const { family, bold, italic } = request;
+    if (!('kind' in request) || request.kind === 'primary') {
+      const name = family.trim().toLowerCase();
+      const face = remote.find((font) => font.family.toLowerCase() === name && font.bold === bold && font.italic === italic);
+      if (face) {
+        try { return { family, bold, italic, bytes: await loadAppFont(face.src!, signal, APP_FACE_WAIT_MS) }; }
+        catch (error) {
+          if (signal.aborted) return null;
+          warn(error instanceof UnsupportedAppFont ? error : undefined);
+          retry?.();
+        }
+      }
+    }
+    return provider && 'kind' in request ? provider(request, warn) : null;
+  } : undefined;
+  const props: SessionFontProps = {
+    fonts, loadHostFontFace,
+    defaultFonts, loadFontFace, experimentalSlicedFonts: !fontPolicy && loading !== 'preload' && experimentalSlicedFonts,
     ...(fontPolicy ? { fontPolicy } : {}),
-    ...(host ? { loadHostFontFace: adaptFontProvider(source.kind === 'provider' ? source.provider : undefined) } : {}),
   };
+  const preload = loading === 'preload' && (fontDefinitions.length > 0 || source.kind === 'bundled' && source.packs.length > 0)
+    ? async (file: Uint8Array | ArrayBuffer, signal: AbortSignal) => {
+      signal.throwIfAborted();
+      if (fontError) throw fontError;
+      await Promise.all([
+        source.kind === 'bundled' && source.packs.length > 0
+          ? import('./bundledFontsLoad').then(({ warmBundledFonts }) => warmBundledFonts(file, source, signal)) : undefined,
+        ...remote.map(({ src }) => loadAppFont(src!, signal)),
+      ]);
+    } : undefined;
+  return { props, preload, fontError };
 }
 
 function rawKey({ fontSource, fontLoading, fonts }: FontRouteProps) {
@@ -54,7 +95,7 @@ function rawKey({ fontSource, fontLoading, fonts }: FontRouteProps) {
 }
 
 const snapshots = new WeakMap<FontOptionsOpen, {
-  key: string; session: SessionFontProps | FontOptionsError; notice?: FontOptionsError;
+  key: string; session: ReturnType<typeof toSessionFontProps> | FontOptionsError; notice?: FontOptionsError;
 }>();
 
 export function warnFontOptionsChange(warned: { current: boolean }) {
@@ -69,7 +110,7 @@ function readOpen(open: FontOptionsOpen) {
   const { props, defaults } = open;
   const { fontSource, fontLoading, fonts, defaultFonts, loadFontFace, experimentalSlicedFonts } = props;
   const key = rawKey(props);
-  let session: SessionFontProps | FontOptionsError;
+  let session: ReturnType<typeof toSessionFontProps> | FontOptionsError;
   let notice: FontOptionsError | undefined;
   try {
     const descriptors: PptxBundledFont[] = [];
@@ -121,16 +162,42 @@ function readOpen(open: FontOptionsOpen) {
   return snapshot;
 }
 
-export function FontOptionsHost({ open, editorProps, warned, render, Failure }: {
+export function FontOptionsHost({ open, editorProps, warned, render, Failure, fallback }: {
   open: FontOptionsOpen;
   editorProps: PptxAsyncEditorProps;
   warned: { current: boolean };
   render: (props: PptxAsyncEditorProps & SessionFontProps, legacy: boolean, sliced: boolean) => ReactNode;
   Failure: (props: Pick<PptxAsyncEditorProps, 'className' | 'style'> & { error: Error }) => ReactNode;
+  fallback: ReactNode;
 }) {
   const { key, session, notice } = readOpen(open);
   const error = session instanceof FontOptionsError ? session : notice;
   const reported = useRef<FontOptionsError | undefined>(undefined);
+  const onError = useRef(editorProps.onError);
+  onError.current = editorProps.onError;
+  const warnFontFaces = useFontWarning(open);
+  const [preloaded, setPreloaded] = useState<FontOptionsOpen>();
+  const { preload, fontError } = session instanceof FontOptionsError ? {} : session;
+  useLayoutEffect(() => {
+    const file = open.props.file;
+    if (fontError) warnFontFaces(fontError);
+    if (!file || !preload) return;
+    let active = true;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const stop = fontOptionsDeadline.start(PRELOAD_WAIT_MS, () => controller.abort(new Error('Timed out preloading presentation fonts')));
+    const loading = Promise.resolve().then(() => preload(file, signal));
+    void untilAborted(loading, signal).catch((error: unknown) => {
+      if (!active) return;
+      if (error instanceof UnsupportedAppFont) warnFontFaces(error);
+      try { onError.current?.(error instanceof Error ? error : new Error(String(error))); } catch {}
+    }).finally(() => {
+      stop();
+      controller.abort();
+      if (active) setPreloaded(open);
+    });
+    return () => { active = false; stop(); controller.abort(); };
+  }, [open, preload, fontError, warnFontFaces]);
   useEffect(() => {
     if (!warned.current && rawKey(editorProps) !== key) warnFontOptionsChange(warned);
     if (error && error !== reported.current) {
@@ -140,5 +207,6 @@ export function FontOptionsHost({ open, editorProps, warned, render, Failure }: 
   });
   return session instanceof FontOptionsError
     ? <Failure error={session} className={editorProps.className} style={editorProps.style} />
-    : render({ ...editorProps, ...session }, false, session.experimentalSlicedFonts);
+    : preload && preloaded !== open ? fallback
+      : render({ ...editorProps, ...session.props, warnFontFaces }, false, session.props.experimentalSlicedFonts);
 }

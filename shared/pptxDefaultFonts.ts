@@ -56,7 +56,7 @@ export type HostFontFaceLoader = (request: HostFontLookup) => Promise<DefaultFon
 export type FontFaceLookup = FontFaceRequest | HostFontLookup;
 export type FontFaceLoadRequest = FontFaceLookup & { id: number };
 export type FontFaceLoading = {
-  [fontFaceLoader]?: (request: FontFaceLookup) => Promise<ArrayBuffer | DefaultFontFace | null>;
+  [fontFaceLoader]?: (request: FontFaceLookup, retry?: () => void) => Promise<ArrayBuffer | DefaultFontFace | null>;
 };
 
 export function hostFallbackFamily(request: Exclude<HostFontLookup, { kind: 'primary' }>): string {

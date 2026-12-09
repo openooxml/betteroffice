@@ -11,7 +11,7 @@ import type { FontDecoder } from '../../../../shared/office-session/fontDecoder'
 import type { FontFaceLoader } from '../../../../shared/fontFaceRequest';
 import { decodeFontFace } from '../wasm/loader';
 import { sessionFontDecoder } from './sessionFontDecoder';
-import { fontPolicyAllowsFace } from './bundledFontPolicy';
+import { fontPolicyAllowsFace } from '../../../../shared/pptxBundledFontPolicy';
 import type { createSlicedFontFaces } from './commandSlicedFonts';
 
 type SessionDefaultFontFace = DefaultFontPaintFace & Pick<PngFontFace, 'face'>;
@@ -215,8 +215,8 @@ export function createCommandDefaultFonts(
   beforeRegister?: () => void,
   shared?: () => ReturnType<typeof commandFontProvider.load>,
   sliced?: ReturnType<typeof createSlicedFontFaces>,
-  loadFontFace?: FontFaceLoader,
-  loadHostFontFace?: HostFontFaceLoader,
+  loadFontFace?: (request: Parameters<FontFaceLoader>[0], retry?: () => void) => ReturnType<FontFaceLoader>,
+  loadHostFontFace?: (request: Parameters<HostFontFaceLoader>[0], retry?: () => void) => ReturnType<HostFontFaceLoader>,
 ) {
   const families = new Set(supplied.map((face) => face.family.trim().toLowerCase()));
   const attempts = new Map<string, { count: number; retryAt?: number }>();
@@ -331,10 +331,12 @@ export function createCommandDefaultFonts(
         const lookup = kind === 'coverage' ? { kind, bold, italic, script: face.script, family: face.requestedFamily ?? '' }
           : kind === 'last-resort' ? { kind, bold, italic, family: face.family, office: 'powerpoint' as const }
             : { kind, bold, italic, family: face.family };
-        void Promise.resolve().then(() => loadHostFontFace(lookup)).then(async (loaded) => {
+        let retry = false;
+        void Promise.resolve().then(() => loadHostFontFace(lookup, () => { retry = true; failed(id); })).then(async (loaded) => {
           if (!loaded || disposed || blocked()) return;
-          if (kind === 'primary' && loaded.kind !== 'coverage') faceStatus.set(loaded, 'preferred');
-          const installed = await installFace(faceKey(loaded, loaded.kind), loaded);
+          const primary = kind === 'primary' && loaded.kind !== 'coverage';
+          if (primary) faceStatus.set(loaded, retry ? 'substitute' : 'preferred');
+          const installed = await installFace(primary && retry ? `substitute:${faceKey(loaded)}` : faceKey(loaded, loaded.kind), loaded);
           if (!installed && !disposed) failed(id);
           return installed && !disposed && !blocked() ? loaded : undefined;
         }).then(complete, () => {
@@ -360,21 +362,27 @@ export function createCommandDefaultFonts(
         let preferred: SessionDefaultFontFace | undefined;
         let lastResort: BundledFontFace | undefined;
         let usingLastResort = false;
+        let appFailed = false;
         if (face.kind === 'primary' && loadFontFace) {
           const registeredKey = faceKey(face);
           preferred = hostFaces.get(registeredKey);
           if (!preferred) {
-            const bytes = await loadFontFace({ family: face.family, bold, italic });
+            const bytes = await loadFontFace({ family: face.family, bold, italic }, () => { appFailed = true; failed(id); });
             if (disposed || blocked()) return undefined;
             preferred = hostFaces.get(registeredKey);
             if (!preferred && bytes) {
               const hosted = { family: face.family, bold, italic, bytes };
-              try {
-                register(hosted, true);
-                hostFaces.set(registeredKey, hosted);
-                faceStatus.set(hosted, 'preferred');
+              if (appFailed) {
+                faceStatus.set(hosted, 'substitute');
                 preferred = hosted;
-              } catch {}
+              } else {
+                try {
+                  register(hosted, true);
+                  hostFaces.set(registeredKey, hosted);
+                  faceStatus.set(hosted, 'preferred');
+                  preferred = hosted;
+                } catch {}
+              }
             }
           }
         }
@@ -409,7 +417,7 @@ export function createCommandDefaultFonts(
                 preferred = { family: face.family, bold, italic, bytes,
                   ...(bold !== arabicFace.bold || italic !== arabicFace.italic
                     ? { face: { bold: arabicFace.bold, italic: arabicFace.italic } } : {}) };
-                faceStatus.set(preferred, 'preferred');
+                faceStatus.set(preferred, appFailed ? 'substitute' : 'preferred');
               }
             }
           }
@@ -463,10 +471,8 @@ export function createCommandDefaultFonts(
         const previous = registered.get(registeredKey);
         if (!preferred && previous === 'preferred') return undefined;
         if (!hosted && (!load?.slices || substituteFailure !== 'retry')) sliced?.plain(loaded.family, loaded.bold, loaded.italic);
-        if (substituteFailure) {
-          if (previous) return undefined;
-          faceStatus.set(loaded, 'substitute');
-        }
+        if (substituteFailure) faceStatus.set(loaded, 'substitute');
+        if (previous && faceStatus.get(loaded) === 'substitute') return undefined;
         const identity = JSON.stringify([family, loaded.bold, loaded.italic, loaded.paintFamily,
           hosted ? 'host' : Boolean(preferred), substitute !== undefined]);
         const installed = await installFace(identity, loaded, substitute !== undefined);

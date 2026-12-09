@@ -296,6 +296,7 @@ export type PptxAsyncEditorProps = Omit<PptxInThreadEditorProps,
 
 type FontSessionOptions = FontPolicyOption & {
   loadHostFontFace?: FontOptionsFaceLoader;
+  warnFontFaces?: (error?: Error) => void;
 };
 export type PptxAsyncEditorInternalProps = ResolvedFontProps<Omit<PptxAsyncEditorProps, 'file'>> & FontSessionOptions & { file?: Uint8Array };
 
@@ -358,9 +359,10 @@ function FontOptionsEditor({ open, editorProps, warned }: {
   const [Host] = useState(() => lazy(() => pptxFontOptionsLoader.load().then(
     (module) => ({ default: module.FontOptionsHost }),
     (cause: unknown) => { throw new PptxWorkerEditorChunkLoadError(cause); })));
+  const fallback = <PptxEditorFallback {...editorProps} />;
   return <PeerlessEditorBoundary {...editorProps}>
-    <Suspense fallback={<PptxEditorFallback {...editorProps} />}>
-      <Host open={open} editorProps={editorProps} warned={warned} render={PptxEditorRoute} Failure={PeerlessEditorError} />
+    <Suspense fallback={fallback}>
+      <Host open={open} editorProps={editorProps} warned={warned} render={PptxEditorRoute} Failure={PeerlessEditorError} fallback={fallback} />
     </Suspense>
   </PeerlessEditorBoundary>;
 }

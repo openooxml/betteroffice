@@ -25,7 +25,7 @@ import { paintSlide } from '../render/canvas';
 import { openPresentationSession, type PresentationSession } from '../worker';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
 import { commandFontProvider } from './commandDefaultFonts';
-import { fontPolicyAllowsFace } from './bundledFontPolicy';
+import { fontPolicyAllowsFace } from '../../../../shared/pptxBundledFontPolicy';
 import { createPresentationSessionHost } from './host';
 import type { PresentationCommandClient, PresentationCommandOpenOptions } from './commandProtocol';
 import * as sessionWorker from './sessionWorker';
