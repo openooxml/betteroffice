@@ -109,6 +109,7 @@ function editorHarness(value: WorkbookSession, width = 800, height = 600) {
   globalThis.cancelAnimationFrame = (id) => { frames.delete(id); };
   globalThis.ResizeObserver = class {
     observe() {}
+    unobserve() {}
     disconnect() {}
   } as unknown as typeof ResizeObserver;
   restorers.push(() => {

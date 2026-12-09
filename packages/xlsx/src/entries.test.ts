@@ -4,7 +4,7 @@ import * as worker from './worker';
 
 const publicWorker = ['PngExportError', 'WorkbookEditPeerFailedError', 'WorkbookPeerHydrationError', 'WorkbookPngUnavailableError',
   'WorkbookRecoveryReplayError', 'createWorkbookEditSession', 'openWorkbookSession', 'workbookSessionRecovery'];
-const internalWorker = ['WorkbookRecoveryRefusal', 'createWorkbookEditPeer', 'createWorkbookRecoveryMutators',
+const internalWorker = ['WorkbookRecoveryRefusal', 'createSheetPictures', 'createWorkbookEditPeer', 'createWorkbookRecoveryMutators',
   'failWorkbookEditPeer', 'hydratePeer', 'localNowSerial', 'workbookEditPeerOperations', 'workbookSessionInternals'];
 
 test('root re-exports the public worker entry', () => {

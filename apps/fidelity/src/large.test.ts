@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
-import { largeImagePair, numberedDocumentIdentity, selectNumberedDocument, selectNumberedRows } from './large';
-import { validateCompactNumbered } from '../../../scripts/office-quality/numbered-data.mjs';
+import { parseCompactNumbered } from '../../../scripts/office-quality/numbered-data.mjs';
+import { numberedFixture } from './fixtures/numbered';
+import { numberedDocumentIdentity, selectNumberedDocument, selectNumberedRows } from './large';
 import { sitemap } from './site';
 
 const columns = {
@@ -45,50 +46,28 @@ test('the large-set page sorts all six columns and filters by values without ren
   expect(rows({ key: 'n', direction: 'ascending', max: 0.6 })).toEqual([3]);
 });
 
+test('schema 2 preserves the numbered page anchors, filters and BetterOffice row values', () => {
+  const { formats } = parseCompactNumbered(JSON.stringify(numberedFixture));
+  const workbook = selectNumberedDocument('xlsx', formats.xlsx, '#xlsx-0008');
+  expect(workbook).toMatchObject({ name: 'XLSX 0008', row: { n: 8, pages: 1, status: 'scored' } });
+  const failures = selectNumberedRows(formats.docx, { key: 'n', direction: 'ascending', status: 'render/capture' });
+  expect(failures.map(({ n }) => n)).toEqual([17, 34]);
+});
+
 test('the private aggregate and numbered page is built and discoverable from the index', async () => {
   const [page, index, manifest] = await Promise.all([
     readFile(new URL('./large.html', import.meta.url), 'utf8'),
     readFile(new URL('./index.html', import.meta.url), 'utf8'),
     readFile(new URL('../package.json', import.meta.url), 'utf8'),
   ]);
-  expect(page).toContain('<title>Large-set documents · BetterOffice Benchmarks</title>');
+  expect(page).toContain('<title>Large set: numbers only</title>');
   expect(page).toContain('<link rel="canonical" href="https://benchmarks.betteroffice.dev/large" />');
-  expect(page).toContain('id="large-documents"');
+  expect(page).toMatch(/Documents of the large set are listed by number; their contents are not published\.[\s\S]*id="large-documents"/);
   expect(page).not.toMatch(/<img\b|\bdownload\b|href="\/compare|type="search"/);
-  expect(index).toContain('href="/large"');
+  expect(index).toContain('Large set: numbered per-document results');
+  expect(index).toMatch(/href="\/compare">compare<\/a>/);
   const build = JSON.parse(manifest).scripts.build;
   expect(build).toContain('src/large.ts');
   expect(build).toContain('src/large.html');
-  expect(sitemap('2026-10-27')).not.toContain('<loc>https://benchmarks.betteroffice.dev/large</loc>');
-});
-
-test('only manifest-listed ranks and paired pages get compare URLs', () => {
-  const commit = 'a'.repeat(40);
-  const token = 'b'.repeat(32);
-  const numbered = {
-    schema: 1, commit, run_url: 'https://github.com/openooxml/betteroffice/actions/runs/10/attempts/1',
-    formats: { docx: columns, pptx: columns, xlsx: columns },
-  };
-  const withImages = { ...numbered, images: { docx: { 3: { token, pages: 2 } } } };
-  const parsed = validateCompactNumbered(withImages);
-  const prefix = `/large/${commit}/10-1/docx/${token}/page_0002`;
-  expect(largeImagePair(parsed, 'docx', 3, 2)).toEqual({ ours: `${prefix}.ours.png`, ref: `${prefix}.ref.png` });
-  const rerun = validateCompactNumbered({ ...withImages, run_url: numbered.run_url.replace('/attempts/1', '/attempts/2') });
-  expect(largeImagePair(rerun, 'docx', 3, 2)?.ours).toBe(`${prefix.replace('/10-1/', '/10-2/')}.ours.png`);
-  expect(largeImagePair(parsed, 'docx', 1, 1)).toBeNull();
-  expect(largeImagePair(parsed, 'docx', 3, 3)).toBeNull();
-  expect(largeImagePair(parsed, 'pptx', 3, 1)).toBeNull();
-  expect(largeImagePair(validateCompactNumbered(numbered), 'docx', 3, 1)).toBeNull();
-  for (const images of [
-    { docx: { 3: { token, pages: 3 } } },
-    { docx: { 3: { token, pages: 1, title: 'CANARY' } } },
-    { docx: { 9: { token, pages: 1 } } },
-    { docx: { 3: { token: 'CANARY.docx', pages: 1 } } },
-  ]) expect(() => validateCompactNumbered({ ...numbered, images })).toThrow('Invalid large-set-numbered.json');
-});
-
-test('single-image comparison modes remove the other image from layout regardless of page aspect', async () => {
-  const styles = await readFile(new URL('./styles.css', import.meta.url), 'utf8');
-  expect(styles).toMatch(/\.large-compare-sheet\[data-mode='BetterOffice'\] img:first-child,\s*\.large-compare-sheet\[data-mode='Office'\] img \+ img\s*\{\s*display: none;/);
-  expect(styles).not.toContain(".large-compare-sheet[data-mode='Office']:hover");
+  expect(sitemap('2026-10-27')).toContain('<loc>https://benchmarks.betteroffice.dev/large</loc>');
 });

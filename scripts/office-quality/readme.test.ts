@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { parseLargeSet } from '../../shared/large-set';
 import { mergeReports } from './merge.mjs';
+import { parseCompactNumbered } from './numbered-data.mjs';
 import { compactNumbered, numberReport } from './numbered.mjs';
 import { aggregateReport, renderLargeSection, renderSection, updateReadme } from './readme.mjs';
 
@@ -914,6 +915,7 @@ test('the large set writer saves the commit and run attempt in a reproducible su
     const input = fullReport();
     await writeFile(join(dir, 'aggregate.json'), JSON.stringify({ ...merged(input), run_url: RUN }));
     const numbered = compactNumbered(numberReport({ ...input, timing_benchmark: undefined }, 'synthetic-key', { runUrl, runAttempt: '2' }));
+    expect(numbered.schema).toBe(2);
     const numberedText = JSON.stringify(numbered);
     await writeFile(join(dir, 'large-set-numbered.json'), numberedText);
     ok(cli(['--as', 'large', 'aggregate.json', '--run-url', runUrl, '--run-attempt', '2', '--date', DATE, 'README.md'], dir, true, {
@@ -936,6 +938,77 @@ test('the large set writer saves the commit and run attempt in a reproducible su
     expect(readme).toContain(`\n${largeIntro('1 DOCX, 2 XLSX and 0 PPTX', runUrl)}\n`);
     expect(aggregate.formats.xlsx.recalc.published).toBeDefined();
     expect(await readFile(join(dir, 'large-set-numbered.json'), 'utf8')).toBe(numberedText);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the numbered writer validates both schemas', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'readme-numbered-'));
+  try {
+    const report = fullReport();
+    report.samples.find((sample: any) => sample.id === 'w1').comparisons[1].penalized_ssim = 0.9;
+    const run = { runUrl: RUN, runAttempt: '2' };
+    const aggregate = { ...merged(report), run_url: run.runUrl, run_attempt: run.runAttempt };
+    const aggregateText = JSON.stringify(aggregate);
+    const readme = shell(renderSection(report));
+    const aggregatePath = join(dir, 'large-set.json');
+    const readmePath = join(dir, 'README.md');
+    const numberedPath = join(dir, 'large-set-numbered.json');
+    await writeFile(aggregatePath, aggregateText);
+    await writeFile(readmePath, readme);
+    const compact = compactNumbered(numberReport({ ...report, timing_benchmark: undefined }, 'synthetic-key', run));
+    const check = () => cli(['--as', 'numbered', 'large-set.json', 'large-set-numbered.json'], dir, true);
+    await writeFile(numberedPath, JSON.stringify(compact));
+    ok(check());
+    const formats = Object.fromEntries(Object.entries(compact.formats).map(([format, columns]) => {
+      const { similarity, pages, reference_pages, timing_ms, status } = columns;
+      return [format, { similarity, pages, reference_pages, timing_ms, status }];
+    }));
+    const schemaOne = { ...compact, schema: 1, formats };
+    await writeFile(numberedPath, JSON.stringify(schemaOne));
+    ok(check());
+    await writeFile(numberedPath, JSON.stringify({ ...compact, formats }));
+    refused(check(), 'Invalid large-set-numbered.json');
+
+    expect(await readFile(aggregatePath, 'utf8')).toBe(aggregateText);
+    expect(await readFile(readmePath, 'utf8')).toBe(readme);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the numbered writer checks the committed columns when run from another directory', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'readme-numbered-cwd-'));
+  try {
+    const stored = parseCompactNumbered(await readFile(new URL('./large-set-numbered.json', import.meta.url), 'utf8'));
+    const formats = Object.fromEntries(Object.entries(stored.formats).map(([format, columns]) => {
+      const empty = () => columns.status.map(() => null);
+      return [format, { ...columns, libreoffice_similarity: empty(), libreoffice_pages: empty(),
+        libreoffice_status: empty(), libreoffice_timing_ms: empty() }] as const;
+    }));
+    const compact = { schema: 2, commit: stored.commit, run_url: stored.run_url, formats };
+    const aggregate = { commit: compact.commit, run_url: compact.run_url, formats: Object.fromEntries(
+      Object.entries(formats).map(([format, { status }]) => [format, {
+        samples: status.length, fidelity: { commit: { scored: status.filter((value) => value === 'scored').length } },
+      }]),
+    ) };
+    const aggregatePath = join(dir, 'large-set.json');
+    const numberedPath = join(dir, 'large-set-numbered.json');
+    const check = () => cli(['--as', 'numbered', 'large-set.json', 'large-set-numbered.json'], dir, true);
+    await writeFile(aggregatePath, JSON.stringify(aggregate));
+    await writeFile(numberedPath, JSON.stringify(compact));
+    ok(check());
+
+    const pages = formats.docx.reference_pages;
+    pages[0] = (pages[0] ?? 0) + 1;
+    await writeFile(numberedPath, JSON.stringify(compact));
+    refused(check(), 'would change docx.reference_pages for the same run');
+
+    const run_url = `${compact.run_url}0`;
+    await writeFile(aggregatePath, JSON.stringify({ ...aggregate, run_url }));
+    await writeFile(numberedPath, JSON.stringify({ ...compact, run_url }));
+    ok(check());
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

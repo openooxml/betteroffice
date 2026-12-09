@@ -159,6 +159,11 @@ export type DocxDocumentRead = {
 } | {
     kind: 'readRevisions';
 } | {
+    kind: 'readReview';
+} | {
+    kind: 'commentLiveness';
+    includeComments?: boolean;
+} | {
     kind: 'rawSelectionInfo';
     selection: DocxCommandSelection;
 } | {
@@ -301,6 +306,22 @@ export interface DocxDocumentReadValues {
     };
     readParagraphs: DocxReadParagraphsResult;
     readRevisions: YrsRevisionInfo[];
+    readReview: {
+        revisions: YrsRevisionInfo[];
+        comments: {
+            id: number;
+            parentId: number | null;
+            author: string;
+            date: string | null;
+            text: string;
+            done: boolean;
+            anchors: YrsStoryRange[];
+        }[];
+    };
+    commentLiveness: {
+        live: number[];
+        comments?: Comment[];
+    };
     rawSelectionInfo: YrsSelectionText;
     clipboardSlice: DocxClipboardSlice;
     listStories: DocxListStoriesResult;

@@ -132,6 +132,26 @@ test('retains LibreOffice failures without inventing a score', () => {
   expect(() => mergeDocxBenchmarks(f.plan, f.report, f.parts, f.hash)).toThrow();
 });
 
+test('marks native page count disagreements at merge and retains only coarse divergence fields', () => {
+  const { plan, report, parts, hash } = fixture();
+  const divergence = { status: 1, page: 0, side: 2, category: 8, script: 1,
+    offset_bucket: 0, step_category: 10, step_bucket: 2 };
+  const row = parts[0].samples[0];
+  const sample = report.samples.find((sample) => sample.id === row.id)!;
+  Object.assign(row, { first_divergence: divergence, native_pages: 2 });
+  Object.assign(sample, { comparisons: [{ channel: 'commit', renderer_source_commit: plan.commit,
+    status: 'ok', actual_pages: 3 }] });
+  const merged = () => mergeDocxBenchmarks(plan, report, parts, hash).samples.find((sample) => sample.id === row.id)!;
+  expect(merged().first_divergence).toEqual({ ...divergence, status: 3 });
+  expect(merged()).not.toHaveProperty('native_pages');
+  Object.assign(row, { native_pages: 3 });
+  expect(merged().first_divergence).toEqual(divergence);
+  for (const native_pages of ['3', 0, null, 2.5])
+    expect(() => { Object.assign(row, { native_pages }); merged(); }).toThrow('native probe page count');
+  Object.assign(row, { native_pages: 3, first_divergence: { ...divergence, step: 17 } });
+  expect(merged).toThrow('Invalid first divergence data');
+});
+
 test('builds older and current Rust APIs with the same native host', () => {
   expect(nativeFeatures('')).toEqual([]);
   expect(nativeFeatures('pub fn register_substitute_measure_font(id: u32, name: &str) {}')).toEqual(['substitute-metrics']);

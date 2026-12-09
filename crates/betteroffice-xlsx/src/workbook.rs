@@ -355,6 +355,13 @@ struct PreservedStateHistory {
     after: PreservedSheetState,
     proposals_before: Option<Vec<Proposal>>,
     proposals_after: Option<Vec<Proposal>>,
+    active_sheet: Option<ActiveSheetHistory>,
+}
+
+#[derive(Clone, Copy)]
+struct ActiveSheetHistory {
+    before: SheetId,
+    after: SheetId,
 }
 
 struct SheetInfoCache {
@@ -2983,14 +2990,82 @@ impl Workbook {
         if ops.is_empty() {
             return Ok(MutationResult::default());
         }
-        for op in &ops {
+        self.check_ops_available(&ops)?;
+        let preview = self.with_staged_model(WorkbookModel::clone);
+        let StagedOps {
+            apply,
+            origins,
+            axes,
+            auxiliary_changed,
+        } = self.stage_ops(&mut ops, entry, preview, false)?;
+        let StagedApply { mut model, inverse } = apply;
+        if !auxiliary_changed && self.with_staged_model(|baseline| *baseline == model) {
+            if axes != self.preserved.axes || origins != self.preserved.origins {
+                self.validate_alternate_projection(&self.model, &origins, &axes)?;
+            }
+            if self.is_collaborative() {
+                let dimensions = dimension_changes(&ops);
+                if !dimensions.is_empty() {
+                    for &index in dimensions.keys() {
+                        let prior = &self.model.sheets[index];
+                        let sheet = &mut model.sheets[index];
+                        sheet
+                            .hidden_row_heights
+                            .clone_from(&prior.hidden_row_heights);
+                        sheet.hidden_col_widths.clone_from(&prior.hidden_col_widths);
+                    }
+                    let mut batch = xlsx_ops::InPlaceBatch::without_inverse(&mut model);
+                    for op in &ops {
+                        batch.apply(op)?;
+                    }
+                    let mut candidate = self
+                        .needs_alternate_preview_in(&origins)
+                        .then(|| self.model.clone());
+                    let target = candidate.as_mut().unwrap_or(&mut self.model);
+                    for (index, changes) in dimensions {
+                        adopt_authored_sizes(
+                            &mut target.sheets[index],
+                            AuthoredDimensions {
+                                sizes: HiddenSizes::take(&mut model.sheets[index]),
+                                changes,
+                            },
+                        );
+                    }
+                    if let Some(candidate) = candidate {
+                        self.validate_alternate_projection(&candidate, &origins, &axes)?;
+                        self.model = candidate;
+                    }
+                }
+            }
+            return Ok(MutationResult::default());
+        }
+        mark(EditStage::Validated);
+        let prepared = self.prepare_ops(
+            ops,
+            StagedApply::new(model, inverse),
+            options,
+            moved_answers,
+        )?;
+        self.commit_ops(prepared, options, moved_answers, mark)
+    }
+
+    fn check_ops_available(&self, ops: &[Op]) -> Result<()> {
+        for op in ops {
             xlsx_ops::ensure_op_available(op)?;
         }
-        let collaborative = self.is_collaborative();
-        if collaborative {
-            refuse_collaborative_structure(&ops, self.model.sheets.len())?;
+        if self.is_collaborative() {
+            refuse_collaborative_structure(ops, self.model.sheets.len())?;
         }
-        let mut preview = self.with_staged_model(WorkbookModel::clone);
+        Ok(())
+    }
+
+    fn stage_ops(
+        &self,
+        ops: &mut [Op],
+        entry: FormulaEntry,
+        mut preview: WorkbookModel,
+        allow_protected: bool,
+    ) -> Result<StagedOps> {
         let mut origins = self.preserved.origins.clone();
         let mut axes = self.preserved.axes.clone();
         let mut drawings_move = false;
@@ -2998,7 +3073,7 @@ impl Workbook {
         let mut names = self.sheet_names();
         let defined = DefinedFunctionNames::new(&preview.defined_names);
         let mut batch = xlsx_ops::InPlaceBatch::new(&mut preview);
-        for op in &mut ops {
+        for op in ops.iter_mut() {
             keep_stored_formula(&mut batch, &defined, op);
             if entry == FormulaEntry::Introduced
                 && let Op::SetCell { sheet, at, cell } = op
@@ -3010,7 +3085,9 @@ impl Workbook {
             if let Some(sheet) = worksheet_edit_target(op) {
                 self.ensure_worksheet_sheet_in(staged, &origins, sheet)?;
             }
-            self.ensure_structure_allowed(staged, &origins, op)?;
+            if !allow_protected {
+                self.ensure_structure_allowed(staged, &origins, op)?;
+            }
             self.ensure_references_stay_valid(&names, op)?;
             drawings_move |= self.ensure_drawings_follow(&origins, &axes, op)?;
 
@@ -3108,70 +3185,35 @@ impl Workbook {
             });
         }
         let proposals_changed = self
-            .rebased_proposals(&ops)
+            .rebased_proposals(ops)
             .is_some_and(|proposals| proposals != self.proposals.list());
-        if !proposals_changed
-            && !drawings_move
-            && !annotations_move
-            && self.with_staged_model(|baseline| *baseline == preview)
-        {
-            if axes != self.preserved.axes || origins != self.preserved.origins {
-                self.validate_alternate_projection(&self.model, &origins, &axes)?;
-            }
-            if collaborative {
-                let dimensions = dimension_changes(&ops);
-                if !dimensions.is_empty() {
-                    for &index in dimensions.keys() {
-                        let prior = &self.model.sheets[index];
-                        let sheet = &mut preview.sheets[index];
-                        sheet
-                            .hidden_row_heights
-                            .clone_from(&prior.hidden_row_heights);
-                        sheet.hidden_col_widths.clone_from(&prior.hidden_col_widths);
-                    }
-                    let mut batch = xlsx_ops::InPlaceBatch::without_inverse(&mut preview);
-                    for op in &ops {
-                        batch.apply(op)?;
-                    }
-                    let mut candidate = self
-                        .needs_alternate_preview_in(&origins)
-                        .then(|| self.model.clone());
-                    let model = candidate.as_mut().unwrap_or(&mut self.model);
-                    for (index, changes) in dimensions {
-                        adopt_authored_sizes(
-                            &mut model.sheets[index],
-                            AuthoredDimensions {
-                                sizes: HiddenSizes::take(&mut preview.sheets[index]),
-                                changes,
-                            },
-                        );
-                    }
-                    if let Some(candidate) = candidate {
-                        self.validate_alternate_projection(&candidate, &origins, &axes)?;
-                        self.model = candidate;
-                    }
-                }
-            }
-            return Ok(MutationResult::default());
-        }
-        mark(EditStage::Validated);
+        Ok(StagedOps {
+            apply: StagedApply::new(preview, inverse),
+            origins,
+            axes,
+            auxiliary_changed: proposals_changed || drawings_move || annotations_move,
+        })
+    }
+
+    fn prepare_ops(
+        &self,
+        ops: Vec<Op>,
+        staged: StagedApply,
+        options: CalculationOptions,
+        moved_answers: &[(SheetId, CellRef, CellRef, String)],
+    ) -> Result<PreparedOps> {
         // replicas holding stale results converge only through the full
         // recalculation every one of them runs on each exchange
-        let scope = if collaborative {
+        let scope = if self.is_collaborative() {
             CalculationScope::Full
         } else {
             CalculationScope::of(&self.model, &ops)
         };
         let reached = reached_sheets(&ops);
         let active_sheet = self.active_sheet_after_ops(&ops);
-        let rewritten = rewritten_formulas(&inverse);
-        let mut prepared = self.prepare_commit(
-            ops,
-            StagedApply::new(preview, inverse),
-            SyncOrigin::User,
-            CommitHistory::Separate,
-            None,
-        )?;
+        let rewritten = rewritten_formulas(&staged.inverse);
+        let mut prepared =
+            self.prepare_commit(ops, staged, SyncOrigin::User, CommitHistory::Separate, None)?;
         let inputs = CalculationInputs::of(&self.model, &reached);
         let scope = scope.confirmed(&inputs, &prepared.model);
         let staged_calculation =
@@ -3209,7 +3251,37 @@ impl Workbook {
             } else {
                 None
             };
-        let update = self.commit_prepared(prepared)?;
+        Ok(PreparedOps {
+            commit: prepared,
+            active_sheet,
+            active_sheet_history: None,
+            scope,
+            rewritten,
+            staged_calculation,
+        })
+    }
+
+    fn commit_ops(
+        &mut self,
+        prepared: PreparedOps,
+        options: CalculationOptions,
+        moved_answers: &[(SheetId, CellRef, CellRef, String)],
+        mark: &mut dyn FnMut(EditStage),
+    ) -> Result<MutationResult> {
+        let PreparedOps {
+            commit,
+            active_sheet,
+            active_sheet_history,
+            scope,
+            rewritten,
+            staged_calculation,
+        } = prepared;
+        let update = self.commit_prepared(commit)?;
+        if let Some(active) = active_sheet_history
+            && let Some(history) = self.preserved_undo.last_mut()
+        {
+            history.active_sheet = Some(active);
+        }
         self.restore_active_sheet(active_sheet);
         mark(EditStage::Applied);
         let result = match staged_calculation {
@@ -3321,7 +3393,12 @@ impl Workbook {
             &ops,
             self.preserved_undo.last().map(|entry| &entry.before),
         )?;
-        let active_sheet = self.active_sheet_after_ops(&ops);
+        let active_sheet = self
+            .preserved_undo
+            .last()
+            .and_then(|history| history.active_sheet)
+            .map(|active| active.before)
+            .or_else(|| self.active_sheet_after_ops(&ops));
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
@@ -3429,7 +3506,12 @@ impl Workbook {
             &ops,
             self.preserved_redo.last().map(|entry| &entry.after),
         )?;
-        let active_sheet = self.active_sheet_after_ops(&ops);
+        let active_sheet = self
+            .preserved_redo
+            .last()
+            .and_then(|history| history.active_sheet)
+            .map(|active| active.after)
+            .or_else(|| self.active_sheet_after_ops(&ops));
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
@@ -5244,6 +5326,7 @@ impl Workbook {
                 after: self.preserved.clone(),
                 proposals_before: None,
                 proposals_after: None,
+                active_sheet: None,
             });
             self.preserved_redo.clear();
         }
@@ -6339,6 +6422,22 @@ fn validate_model(model: &WorkbookModel) -> Result<()> {
 struct StagedApply {
     model: WorkbookModel,
     inverse: Vec<Op>,
+}
+
+struct StagedOps {
+    apply: StagedApply,
+    origins: Vec<Option<usize>>,
+    axes: Vec<Option<xlsx_parse::SheetAxes>>,
+    auxiliary_changed: bool,
+}
+
+struct PreparedOps {
+    commit: PreparedCommit,
+    active_sheet: Option<SheetId>,
+    active_sheet_history: Option<ActiveSheetHistory>,
+    scope: CalculationScope,
+    rewritten: Vec<(SheetId, CellRef)>,
+    staged_calculation: Option<(DepGraph, RecalcResult, Option<CalculationResult>)>,
 }
 
 enum PreviousDimensions<'a> {

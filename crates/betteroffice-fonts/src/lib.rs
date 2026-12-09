@@ -32,10 +32,14 @@ mod manager;
 mod resolution;
 #[cfg(any(target_arch = "wasm32", test))]
 mod rust_zstd;
+#[cfg(feature = "woff2")]
+mod sfnt;
 pub mod slices;
 mod substitution;
 #[cfg(all(target_arch = "wasm32", feature = "wasm"))]
 mod wasm;
+#[cfg(feature = "woff2")]
+mod woff2;
 mod woff2t;
 
 pub use face::{
@@ -59,6 +63,7 @@ pub const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 pub enum Codec {
     Zstd,
     Woff2tZstd,
+    Woff2,
 }
 
 impl Codec {
@@ -66,6 +71,7 @@ impl Codec {
         match self {
             Self::Zstd => "zstd",
             Self::Woff2tZstd => "woff2t+zstd",
+            Self::Woff2 => "woff2",
         }
     }
 }
@@ -77,6 +83,7 @@ impl core::str::FromStr for Codec {
         match value {
             "zstd" => Ok(Self::Zstd),
             "woff2t+zstd" => Ok(Self::Woff2tZstd),
+            "woff2" => Ok(Self::Woff2),
             _ => Err("unsupported font face codec"),
         }
     }
@@ -276,38 +283,38 @@ pub fn decode_face(
     codec: Codec,
     max_output: usize,
 ) -> Result<Decoded, DecodeError> {
-    let max_output = face_limit(codec, max_output);
-    if codec == Codec::Woff2tZstd
-        && (frame.len() > max_output || dict.is_some_and(|dict| dict.len() > max_output))
-    {
+    match codec {
+        Codec::Zstd => Ok(Decoded {
+            font: decode(frame, dict, max_output)?,
+            payload: None,
+        }),
+        Codec::Woff2tZstd => decode_woff2t(frame, dict, max_output.min(WOFF2T_MAX_OUTPUT)),
+        #[cfg(feature = "woff2")]
+        Codec::Woff2 => woff2::decode(frame, dict, max_output.min(WOFF2T_MAX_OUTPUT)),
+        #[cfg(not(feature = "woff2"))]
+        Codec::Woff2 => Err(DecodeError::Woff2Reconstruction),
+    }
+}
+
+pub const WOFF2T_MAX_OUTPUT: usize = 64 << 20;
+
+fn decode_woff2t(
+    frame: &[u8],
+    dict: Option<&[u8]>,
+    max_output: usize,
+) -> Result<Decoded, DecodeError> {
+    if frame.len() > max_output || dict.is_some_and(|dict| dict.len() > max_output) {
         return Err(DecodeError::TooLarge {
             size: frame.len().max(dict.map_or(0, <[u8]>::len)) as u64,
             max: max_output,
         });
     }
     let payload = decode(frame, dict, max_output)?;
-    match codec {
-        Codec::Zstd => Ok(Decoded {
-            font: payload,
-            payload: None,
-        }),
-        Codec::Woff2tZstd => {
-            let font = reconstruct_woff2t(&payload, max_output)?;
-            Ok(Decoded {
-                font,
-                payload: Some(payload),
-            })
-        }
-    }
-}
-
-pub const WOFF2T_MAX_OUTPUT: usize = 64 << 20;
-
-fn face_limit(codec: Codec, max_output: usize) -> usize {
-    match codec {
-        Codec::Zstd => max_output,
-        Codec::Woff2tZstd => max_output.min(WOFF2T_MAX_OUTPUT),
-    }
+    let font = reconstruct_woff2t(&payload, max_output)?;
+    Ok(Decoded {
+        font,
+        payload: Some(payload),
+    })
 }
 
 fn reconstruct_woff2t(payload: &[u8], max_output: usize) -> Result<Vec<u8>, DecodeError> {

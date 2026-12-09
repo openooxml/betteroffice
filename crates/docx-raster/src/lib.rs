@@ -77,7 +77,8 @@ const MASK_BYTES_PER_PIXEL: u64 = 1;
 const CLIP_BYTES_PER_PIXEL: u64 = 5;
 // Keeps the affordable wave step count under f32 stagnation: raising the scratch
 // budget per pixel or lowering this turns `paint_wave`'s loop into a hang.
-const PATH_SEGMENT_BYTES: u64 = 40;
+#[doc(hidden)]
+pub const PATH_SEGMENT_BYTES: u64 = 40;
 const MAX_CACHED_CROP_MASKS: usize = 16;
 const MAX_CACHED_CROP_MASK_BYTES_PER_PIXEL: u64 = 8;
 const CLIP_SURFACE_SLACK: u64 = 4;

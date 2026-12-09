@@ -14930,6 +14930,21 @@ impl EngineSession {
         ),
         String,
     > {
+        self.retained_pages_display_list(font_chains, &|index| index == page)
+    }
+
+    #[doc(hidden)]
+    pub fn retained_pages_display_list(
+        &self,
+        font_chains: &BTreeMap<String, Vec<u32>>,
+        build: &dyn Fn(usize) -> bool,
+    ) -> Result<
+        (
+            DisplayList,
+            Vec<docx_layout::display_list::UnreadableDisplayInput>,
+        ),
+        String,
+    > {
         let pagination = self.pagination.borrow();
         let input = pagination
             .input
@@ -14948,7 +14963,7 @@ impl EngineSession {
             input,
             layout,
             &extras.to_string(),
-            &|index| index == page,
+            build,
             &mut || {},
         )
         .map(|(resident, list)| (list, resident.unreadable().to_vec()))

@@ -288,7 +288,7 @@ fn capped_cell_targets(keys: &[String], cells: &[CellAddress]) -> (Vec<CellTarge
     (targets, cells.len() > MAX_DIAGNOSTIC_CELLS)
 }
 
-fn parse_cell(text: &str) -> Option<CellRef> {
+pub(super) fn parse_cell(text: &str) -> Option<CellRef> {
     CellRef::parse_a1(&text.to_ascii_uppercase())
         .ok()
         .map(|cell| CellRef::new(cell.row, cell.col))
@@ -448,19 +448,27 @@ impl Workbook {
 
     /// Whether a search over every sheet covers `sheet`: a worksheet that is not hidden.
     pub(super) fn searched_by_default(&self, index: usize) -> bool {
+        self.is_worksheet(SheetId(index as u32)) && self.sheet_is_visible(index)
+    }
+
+    fn sheet_is_visible(&self, index: usize) -> bool {
         let facts = self.source_package.as_ref().map(|slot| slot.facts());
-        let visibility = crate::structured::sheet_visibility(
-            self.preserved.origins.get(index).copied().flatten(),
-            facts
-                .as_ref()
-                .map(|facts| move |origin| facts.source_sheet_visibility(origin)),
-            self.preserved.created.get(index).copied().unwrap_or(false),
-        );
-        self.is_worksheet(SheetId(index as u32))
-            && !matches!(
-                visibility,
-                XlsxSheetVisibility::Hidden | XlsxSheetVisibility::VeryHidden
-            )
+        !matches!(
+            crate::structured::sheet_visibility(
+                self.preserved.origins.get(index).copied().flatten(),
+                facts
+                    .as_ref()
+                    .map(|facts| move |origin| facts.source_sheet_visibility(origin)),
+                self.preserved.created.get(index).copied().unwrap_or(false),
+            ),
+            XlsxSheetVisibility::Hidden | XlsxSheetVisibility::VeryHidden
+        )
+    }
+
+    pub(super) fn visible_sheet_neighbor(&self, index: usize) -> Option<usize> {
+        (index + 1..self.model.sheets.len())
+            .chain((0..index).rev())
+            .find(|&neighbor| self.sheet_is_visible(neighbor))
     }
 
     /// `at` when a protected sheet's cell style leaves it locked. `None` on an unprotected
@@ -503,8 +511,10 @@ impl Workbook {
         match operation {
             EditOperation::ReplaceText { .. } => None,
             EditOperation::SetCellInputs { .. }
+            | EditOperation::SetCopiedCellInputs { .. }
             | EditOperation::SetCellValues { .. }
-            | EditOperation::SetFormulas { .. } => self
+            | EditOperation::SetFormulas { .. }
+            | EditOperation::SetCopiedFormulas { .. } => self
                 .locked_cell(target.sheet, target.iter())
                 .map(|message| (EditFailureCode::LockedTarget, message)),
             EditOperation::SetNumberFormat { .. } | EditOperation::PatchStyle { .. } => {
@@ -526,7 +536,14 @@ impl Workbook {
             EditOperation::SetAutoFilter { .. } => {
                 self.layout_protection_refusal(target.sheet, "autoFilter")
             }
-            EditOperation::SetFreezePanes { .. } => None,
+            EditOperation::SetFreezePanes { .. }
+            | EditOperation::SetDefinedName { .. }
+            | EditOperation::DeleteDefinedName { .. } => None,
+            EditOperation::AddConditionalFormat { .. }
+            | EditOperation::RemoveConditionalFormat { .. } => {
+                self.sheet_write_refusal(target.sheet)
+            }
+            _ => unreachable!("structure steps use their own planner"),
         }
     }
 

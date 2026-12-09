@@ -1,10 +1,11 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseLargeSet } from '../../../shared/large-set';
 import { readLargeSetFile } from '../../../shared/large-set-file';
 import { BEGIN, END, renderLargeSection } from '../../../scripts/office-quality/readme.mjs';
+import { aggregateFixture, numberedFixture } from './fixtures/numbered';
 import { renderLargeSet } from './large-set';
 import { buildLargeSetHeadline, writeLargeSet } from './large-set-build';
 
@@ -52,12 +53,84 @@ const aggregate = JSON.parse(await readFile(new URL('../../../scripts/office-qua
 const readme = await readFile(readmePath, 'utf8');
 const summary = () => buildLargeSetHeadline(aggregate, readme);
 
+test('deploys schema 2 rows and rejects mismatched LibreOffice coverage', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'large-set-v2-'));
+  try {
+    const source = join(dir, 'large-set.json');
+    const target = join(dir, 'dist', 'large-set.json');
+    const scope = join(dir, 'scope.json');
+    const numbered = join(dir, 'large-set-numbered.json');
+    await writeFile(scope, JSON.stringify({ mode: 'none', allow: {}, max_width_px: null }));
+    await writeFile(numbered, JSON.stringify(numberedFixture));
+    await writeFile(source, JSON.stringify(aggregateFixture));
+    await writeLargeSet(source, target, scope);
+    expect(JSON.parse(await readFile(join(dir, 'dist', 'large-set-numbered.json'), 'utf8'))).toEqual(numberedFixture);
+
+    const mismatch = structuredClone(aggregateFixture);
+    mismatch.formats.pptx.fidelity.libreoffice.scored -= 1;
+    await writeFile(source, JSON.stringify(mismatch));
+    await expect(writeLargeSet(source, target, scope)).rejects.toThrow('pptx LibreOffice scored count');
+    await expect(access(target)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('builds without stale recalc rows and rejects a malformed same-commit block', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'large-set-recalc-'));
+  const warning = spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const source = join(dir, 'large-set.json');
+    const recalcPath = join(dir, 'large-set-recalc.json');
+    const target = join(dir, 'dist', 'large-set.json');
+    const summaryPath = join(dir, 'dist', 'large-summary.json');
+    const previousCommit = 'b'.repeat(40);
+    const calculation = {
+      source_commit: previousCommit, cohort: 1,
+      commit: { ...recalc(16, 20), fully_matching: 1 }, libreoffice: recalc(12, 40),
+    };
+    const report = {
+      ...aggregateFixture,
+      formats: { ...aggregateFixture.formats, xlsx: { ...aggregateFixture.formats.xlsx, recalc: calculation } },
+    };
+    const block = {
+      schema: 1, commit: previousCommit, measured: '2026-03-10', source: 'test', match_rule: 'test', rounding: 'test',
+      totals: {
+        workbooks: 1, cells_compared: 16, betteroffice_correct: 16, libreoffice_correct: 12,
+        betteroffice_fully_correct: 1, libreoffice_fully_correct: 0,
+      },
+      workbooks: [{ cells: 16, betteroffice_correct: 16, libreoffice_correct: 12 }],
+    };
+    await writeFile(source, JSON.stringify(report));
+    await writeFile(join(dir, 'large-set-numbered.json'), JSON.stringify(numberedFixture));
+    await writeLargeSet(source, target);
+    const baseline = await readFile(summaryPath, 'utf8');
+    expect(JSON.parse(baseline).formats.xlsx.calculation.workbooks).toBe(1);
+
+    await writeFile(recalcPath, JSON.stringify(block));
+    await writeLargeSet(source, target);
+    expect(await readFile(summaryPath, 'utf8')).toBe(baseline);
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning.mock.calls[0]?.join(' ')).toMatch(/^[^\n]*large-set-recalc\.json[^\n]*commit[^\n]*$/);
+
+    calculation.source_commit = report.commit;
+    await writeFile(source, JSON.stringify(report));
+    await writeFile(recalcPath, JSON.stringify({ ...block, commit: report.commit, workbooks: [] }));
+    await expect(writeLargeSet(source, target)).rejects.toThrow('cohort');
+    expect(warning).toHaveBeenCalledTimes(1);
+    await expect(access(summaryPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    warning.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('renders counts, Office references and benchmark links on both large-set views', () => {
   const headline = buildLargeSetHeadline(fixture, '');
   const index = renderLargeSet(headline);
   const details = renderLargeSet(headline, false);
   for (const html of [index, details]) {
-    expect(html).toContain('Documents are listed by number.');
+    expect(html).toContain('Documents of this set are private. They are shown as numbers only.');
     expect(html).toMatch(/<h3[^>]*>DOCX · 12 documents<\/h3>/);
     expect(html).toMatch(/<h3[^>]*>PPTX · 3 documents<\/h3>/);
     expect(html).toMatch(/<h3[^>]*>XLSX · 6 documents<\/h3>/);
@@ -104,7 +177,7 @@ test('renders the visible text of every README table cell from the committed agg
   expect(expected).toHaveLength(3);
   expect(cells(html)).toEqual(expected);
   expect(html).toContain('<a href="/large"');
-  expect(html).toContain('Large-set results');
+  expect(html).toContain('Large set: numbers only');
   expect(html).toContain(`href="${aggregate.run_url}/attempts/${aggregate.run_attempt}"`);
 });
 
@@ -143,14 +216,14 @@ test('renders only the README commit link in recalculation labels', () => {
   expect(injected).toContain(`>Recalc time (avg) (at &lt;a href=&quot;https://example.test/openooxml/betteroffice/commit/${source}&quot;&gt;1234abcd&lt;/a&gt;)</th>`);
 });
 
-test('keeps a public recalculation row in the README and out of the site headline', () => {
+test('renders the visible text of a carried README recalc row', () => {
   const carriedRow = '<tr><td>Recalc time (avg, public set)</td><td align="right">64&nbsp;ms</td><td align="right">405&nbsp;ms</td></tr>';
   const previous = [BEGIN, '### XLSX', '<table>', carriedRow, '</table>', END].join('\n');
   const { recalc, timing, ...untimed } = xlsx;
   const input = { ...fixture, formats: { ...formats, xlsx: untimed } };
   expect(renderLargeSection(input, { readme: previous })).toContain(carriedRow);
   const html = renderLargeSet(buildLargeSetHeadline(input, previous));
-  expect(html).not.toContain('public set');
+  expect(html).toMatch(/>Recalc time \(avg, public set\)<\/th><td[^>]*>64\u00a0ms<\/td><td[^>]*>405\u00a0ms<\/td>/);
   expect(html).not.toContain('&amp;nbsp;');
 });
 
@@ -253,6 +326,7 @@ test('publishes only validated aggregate and compact data and clears stale outpu
   const output = join(dir, 'dist');
   const target = join(output, 'large-set.json');
   const numberedTarget = join(output, 'large-set-numbered.json');
+  const summaryTarget = join(output, 'large-summary.json');
   const numbered = {
     schema: 1, commit: aggregate.commit, run_url: `${aggregate.run_url}/attempts/${aggregate.run_attempt}`,
     formats: Object.fromEntries(Object.entries<{ samples: number; fidelity: { commit: { scored: number } } }>(aggregate.formats)
@@ -263,7 +337,7 @@ test('publishes only validated aggregate and compact data and clears stale outpu
       }])),
   };
   try {
-    const report = { ...aggregate, extra: 'CANARY-SECRET', documents: [{ name: 'CANARY-SECRET.docx' }] };
+    const report = { ...aggregate, extra: 'CANARY-SECRET', documents: [{ id: 'SOURCE-DOCUMENT-ID', name: 'CANARY-SECRET.docx' }] };
     const scoredMismatch = structuredClone(report);
     const xlsxCommit = scoredMismatch.formats.xlsx.fidelity.commit;
     xlsxCommit.scored = xlsxCommit.scored === 0 ? 1 : xlsxCommit.scored - 1;
@@ -282,9 +356,11 @@ test('publishes only validated aggregate and compact data and clears stale outpu
       if (candidate !== undefined) await writeFile(numberedPath, typeof candidate === 'string' ? candidate : JSON.stringify(candidate));
       await writeFile(target, 'stale');
       await writeFile(numberedTarget, 'stale');
+      await writeFile(summaryTarget, 'stale');
       await expect(writeLargeSet(source, target)).rejects.toThrow(message);
       await expect(access(target)).rejects.toMatchObject({ code: 'ENOENT' });
       await expect(access(numberedTarget)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(access(summaryTarget)).rejects.toMatchObject({ code: 'ENOENT' });
     }
     await writeFile(source, JSON.stringify(report));
     await writeFile(numberedPath, JSON.stringify(numbered, null, 2));
@@ -293,9 +369,12 @@ test('publishes only validated aggregate and compact data and clears stale outpu
     await writeLargeSet(source, target);
     const deployed = await readFile(target, 'utf8');
     const deployedNumbered = await readFile(numberedTarget, 'utf8');
+    const deployedSummary = await readFile(summaryTarget, 'utf8');
     expect(deployed).toBe(JSON.stringify(summary()));
     expect(JSON.parse(deployed)).toEqual({ ...JSON.parse(inlined), tables: summary().tables });
     expect(deployedNumbered).toBe(JSON.stringify(numbered) + '\n');
+    expect(deployedSummary).not.toMatch(/SOURCE-DOCUMENT-ID|CANARY-SECRET/);
+    expect(JSON.parse(deployedSummary).formats.docx.rows[0]).toMatchObject({ id: 'DOCX 0001', anchor: 'docx-0001' });
     for (const output of [inlined, deployed, deployedNumbered])
       expect(output).not.toMatch(/CANARY-SECRET|"documents"|"extra"|"published"/);
     expect(renderLargeSet(JSON.parse(deployed))).toContain(`DOCX · ${aggregate.formats.docx.samples.toLocaleString('en-US')} documents`);
@@ -319,20 +398,24 @@ test('publishes only validated aggregate and compact data and clears stale outpu
     for (const invalid of ['{', JSON.stringify({ ...aggregate, formats: { docx: aggregate.formats.docx } })]) {
       await writeFile(target, deployed);
       await writeFile(numberedTarget, deployedNumbered);
+      await writeFile(summaryTarget, deployedSummary);
       await writeFile(source, invalid);
       expect(readLargeSetFile(source)).toBe('');
       await expect(writeLargeSet(source, target)).rejects.toThrow('Invalid large-set.json');
       expect(await access(target).then(() => true, () => false)).toBe(false);
       expect(await access(numberedTarget).then(() => true, () => false)).toBe(false);
+      expect(await access(summaryTarget).then(() => true, () => false)).toBe(false);
     }
 
     await writeFile(target, deployed);
     await writeFile(numberedTarget, deployedNumbered);
+    await writeFile(summaryTarget, deployedSummary);
     await rm(source);
     expect(readLargeSetFile(source)).toBe('');
     await writeLargeSet(source, target);
     expect(await access(target).then(() => true, () => false)).toBe(false);
     expect(await access(numberedTarget).then(() => true, () => false)).toBe(false);
+    expect(await access(summaryTarget).then(() => true, () => false)).toBe(false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

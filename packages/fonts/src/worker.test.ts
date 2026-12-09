@@ -29,6 +29,7 @@ test('the inlined modules expose the page font and progressive selectors', async
   for (const name of Object.keys(fonts)) {
     if (name !== 'fontAssetUrls') expect(Object.prototype.hasOwnProperty.call(worker, name)).toBe(true);
   }
+  expect(Object.keys(worker).filter((name) => !Object.prototype.hasOwnProperty.call(fonts, name))).toEqual([]);
 });
 
 test('base Latin and the optional Latin pack have separate URL maps', async () => {
@@ -153,6 +154,28 @@ test('a relative font root without a page URL rejects even with a worker script 
   }
 });
 
+test('a versioned worker root is pinned to the page and reports a missing page as invalid options', async () => {
+  const { FontOptionsError } = await import('./fontOptions');
+  const page = Promise.withResolvers<string | undefined>();
+  const source = mock<WorkerFontPackSource>(async () => ({ pageUrl: await page.promise }));
+  setWorkerFontAssets(source);
+  const options = { fontSource: { bundled: { baseUrl: './packs' } } };
+  const provider = worker.createFontProvider(options, { decoder });
+  const slices = provider.resolveScriptFallback('cjk-jp', false, false)!.slices!;
+  page.resolve('https://page.example/editor/document');
+  const expected = `https://page.example/editor/packs/cjk/${cjk.version}/${slices.ref.index}`;
+  expect((await slices.url(slices.ref.index)).href).toBe(expected);
+  const prepared = await slices.prepareUrls!();
+  expect((await prepared.url(slices.ref.index)).href).toBe(expected);
+  expect(source.mock.calls).toEqual([['base', { fresh: true }]]);
+
+  setWorkerFontAssets(async () => undefined);
+  const invalid = worker.createFontProvider(options, { decoder });
+  const error = await invalid.resolve('Calibri', false, false)!().catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(FontOptionsError);
+  expect(error).toMatchObject({ code: 'InvalidFontOptions' });
+});
+
 test('the decoder URL comes from its own request and retries misses', async () => {
   const href = 'https://page.example/assets/published-decoder.wasm';
   const source = mock<WorkerFontPackSource>(async () => ({ urls: { 'fontpack.wasm': href } })).mockResolvedValueOnce({});
@@ -188,12 +211,19 @@ test('the worker decoder recognizes Deno NotFound without Node file APIs', async
   }
 });
 
-test('the published main entry leaves all five slice manifests in the CJK add-on', async () => {
+test('the published main entry shares font options and leaves all five slice manifests in the CJK add-on', async () => {
   expect(Object.keys(fontsPackage.exports)).not.toContain('./worker');
   const types = await readFile(new URL('../dist/index.d.ts', import.meta.url), 'utf8');
   expect(types).toContain('fontAssetUrls');
   const bundle = await readFile(new URL('../dist/index.js', import.meta.url), 'utf8');
+  expect(bundle).toMatch(/\b(?:import|export)\s+\{[^}]*\}\s+from\s+['"]\.\/options\.js['"]/);
+  expect(bundle).not.toContain('function normalizeFontOptions');
+  const options = await readFile(new URL('../dist/options.js', import.meta.url), 'utf8');
+  expect(options).toContain('function normalizeFontOptions');
   const main: typeof fonts = await import(new URL('../dist/index.js', import.meta.url).href);
+  const publishedOptions: typeof import('./fontOptions') = await import(new URL('../dist/options.js', import.meta.url).href);
+  expect(main.configureFonts).toBe(publishedOptions.configureFonts);
+  expect(() => main.createFontProvider({ fontSource: 'google' })).toThrow(publishedOptions.FontOptionsError);
   expect(await main.fontAssetUrls('decoder')).toEqual({ 'fontpack.wasm': new URL('../dist/decoder/fontpack.wasm', import.meta.url).href });
   const urls = await main.fontAssetUrls('cjk');
   const manifests = cjk.faces.flatMap(({ slices }) => slices ? [slices.index] : []);
@@ -202,6 +232,34 @@ test('the published main entry leaves all five slice manifests in the CJK add-on
     const index = JSON.parse(await readFile(new URL(urls![file]!), 'utf8')) as { chunks: { sha256: string }[] };
     expect(bundle).not.toContain(index.chunks[0]!.sha256);
   }
+});
+
+test('the published font options entry has no module dependencies', async () => {
+  const { dirname, extname } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { default: config } = await import('../tsup.config');
+  const entries = typeof config === 'object' && !Array.isArray(config) ? config.entry : undefined;
+  const optionsEntry = entries && !Array.isArray(entries) ? entries.options : undefined;
+  if (!optionsEntry) throw new Error('Missing tsup options entry');
+
+  const root = new URL('../', import.meta.url);
+  const entry = fileURLToPath(new URL(optionsEntry, root));
+  const files = new Set([entry]);
+  const loaders = new Map<string, 'ts' | 'tsx' | 'jsx'>([
+    ['.ts', 'ts'], ['.mts', 'ts'], ['.cts', 'ts'], ['.tsx', 'tsx'], ['.jsx', 'jsx'],
+  ]);
+  for (const file of files) {
+    const source = await readFile(file, 'utf8');
+    const transpiler = new Bun.Transpiler({ loader: loaders.get(extname(file)) ?? 'js' });
+    for (const { path } of transpiler.scanImports(source)) {
+      expect(path).toMatch(/^\.\.?(?:\/|$)/);
+      files.add(Bun.resolveSync(path, dirname(file)));
+    }
+  }
+  expect(files).toEqual(new Set([entry, fileURLToPath(new URL('src/fontOptions.ts', root))]));
+
+  const bundle = await readFile(new URL(fontsPackage.exports['./options'].import, root), 'utf8');
+  expect(new Bun.Transpiler({ loader: 'js' }).scanImports(bundle)).toEqual([]);
 });
 
 test('published font declarations keep CDN session hooks internal', async () => {
