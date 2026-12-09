@@ -19,7 +19,8 @@ const NATIVE_ROOTS = new Map(NATIVE_FORMATS.map((binding, index) => [
   binding, { name: `@betteroffice/${binding}-native`, directory: NATIVE_PACKAGES[index] }
 ]));
 const NATIVE_NAMES = new Set([...NATIVE_ROOTS.values()].map(({ name }) => name));
-const SNAPSHOT_VERSION = /^\d+\.\d+\.\d+(-canary\.\d{14})$/;
+const SNAPSHOT_VERSION = /^\d+\.\d+\.\d+(-canary\.(\d{14}))$/;
+const GATE_READ_TIMEOUT = 10_000;
 const NATIVE_CANARY_TITLE = /^Publish native canary @betteroffice\/(\w+)-native @ ([0-9a-f]{40}) \(release (\d+\/\d+), (\S+)\)$/;
 const NATIVE_PARENT_GONE = 'The canary release that requested these tarballs is no longer waiting for them';
 
@@ -211,26 +212,31 @@ function git(args) {
   });
 }
 
-function gh(args, exec = execFileSync) {
+function gh(args, exec = execFileSync, timeout = 60_000) {
   return exec('gh', args, {
-    cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 60_000, maxBuffer: 256 * 1024 * 1024
+    cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout, maxBuffer: 256 * 1024 * 1024
   });
 }
 
 /**
- * @param {{ repo?: string, jq?: string, exec?: (command: string, args: string[],
+ * @param {{ repo?: string, jq?: string, timeout?: number, exec?: (command: string, args: string[],
  *   options: import('node:child_process').ExecFileSyncOptionsWithStringEncoding) => string }} [options]
  */
-export function githubApi(path, paginated = false, { repo = process.env.GITHUB_REPOSITORY, jq, exec } = {}) {
+export function githubApi(path, paginated = false, { repo = process.env.GITHUB_REPOSITORY, jq, exec, timeout } = {}) {
   if (!repo) throw new Error('GITHUB_REPOSITORY is required');
   const args = ['api', ...(paginated ? ['--paginate', '--slurp'] : []), ...(jq ? ['--jq', jq] : []), `repos/${repo}/${path}`];
-  return JSON.parse(gh(args, exec));
+  return JSON.parse(gh(args, exec, timeout));
 }
 
-export function commitBlocker(sha, api = githubApi) {
-  if (!COMMIT_SHA.test(sha)) throw new Error('A full commit SHA is required');
+function mainHeadBlocker(sha, api) {
   const head = api('git/ref/heads/main').object.sha;
   if (head !== sha) return `main has moved on from ${sha} to ${head}`;
+}
+
+export function commitBlocker(sha, api = githubApi, mainBlocker = mainHeadBlocker) {
+  if (!COMMIT_SHA.test(sha)) throw new Error('A full commit SHA is required');
+  const blocker = mainBlocker(sha, api);
+  if (blocker) return blocker;
   const ci = api(`actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=1`);
   const conclusion = ci.workflow_runs[0]?.conclusion;
   if (conclusion !== 'success') return `CI on ${sha} is ${conclusion ?? 'not finished'}`;
@@ -262,17 +268,71 @@ function checkIdle(runId) {
   writeOutput({ idle });
 }
 
-function publishBlocker(sha, runId, api) {
-  const blocker = commitBlocker(sha, api);
+function retryGateRead(read, sleep) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return read();
+    } catch (error) {
+      if (attempt === 3) throw error;
+      sleep(2_000);
+    }
+  }
+}
+
+function mainAncestryBlocker(sha, api, sleep) {
+  let status;
+  try {
+    status = retryGateRead(() => api(`compare/main...${sha}`, false, { timeout: GATE_READ_TIMEOUT }), sleep)?.status;
+  } catch (error) {
+    return `Could not read GitHub compare for ${sha}: ${error?.message ?? error}`;
+  }
+  if (status === 'behind' || status === 'identical') return;
+  if (status === 'ahead' || status === 'diverged') return `${sha} is not on main (${status})`;
+  return `Unexpected GitHub compare status for ${sha}: ${status ?? 'missing'}`;
+}
+
+function registryBlocker(set, view, sleep) {
+  const packages = [...set];
+  for (const [binding, { name }] of NATIVE_ROOTS) {
+    const entry = set.find((entry) => entry.name === name);
+    if (entry) packages.push(...nativeEntries(binding, entry.version).platforms);
+  }
+  const newer = [];
+  for (const { name, version } of packages) {
+    const planned = SNAPSHOT_VERSION.exec(version)?.[2];
+    if (!planned) return `Cannot parse planned canary stamp for ${name}@${version}`;
+    let tags;
+    try {
+      tags = retryGateRead(() => {
+        const tags = view(name, 'dist-tags', GATE_READ_TIMEOUT);
+        if (tags !== undefined && (!tags || typeof tags !== 'object' || Array.isArray(tags))) {
+          throw new Error('invalid dist-tags response');
+        }
+        return tags;
+      }, sleep);
+    } catch (error) {
+      return `Could not read the registry for ${name}: ${error?.message ?? error}`;
+    }
+    const published = tags?.[CANARY_TAG];
+    if (published === undefined) continue;
+    const stamp = typeof published === 'string' && SNAPSHOT_VERSION.exec(published)?.[2];
+    if (!stamp) return `Cannot parse published canary stamp for ${name}@${published}`;
+    if (stamp > planned) newer.push(`${name}@${published} (planned ${name}@${version})`);
+  }
+  if (newer.length) return `a newer canary is already published: ${newer.join(', ')}`;
+}
+
+function publishBlocker(sha, runId, api, sleep) {
+  const blocker = commitBlocker(sha, api, () => mainAncestryBlocker(sha, api, sleep));
   if (blocker) return blocker;
   const ids = api('actions/workflows/release.yml/runs?per_page=100', false, { jq: '.workflow_runs | map(.id)' });
   if (ids.some((id) => id > Number(runId))) return 'A later release run exists';
   if (busyReleaseRuns(api).some(({ id }) => String(id) !== runId)) return 'A release run is in progress';
 }
 
-export function checkPublish(sha, runId, set, api = githubApi) {
-  const reason = publishBlocker(sha, runId, api);
-  if (reason && set) {
+export function checkPublish(sha, runId, set, api = githubApi, { view = npmView, sleep = pause, nativesPublished = true } = {}) {
+  const reason = publishBlocker(sha, runId, api, sleep) ?? (set && registryBlocker(set, view, sleep));
+  if (reason && set && nativesPublished) {
     const natives = set.filter(isNative).map(({ name, version }) => `${name}@${version}`);
     throw new Error(`${reason}. Native canaries already published: ${natives.join(', ')} and their platform packages.`);
   }
@@ -287,12 +347,12 @@ function isNativeCanarySibling(run, sha, env) {
     parent === env.CANARY_PARENT && SNAPSHOT_VERSION.test(version);
 }
 
-export function checkNativeContext(sha, env = process.env, runGit = git, api = githubApi) {
+export function checkNativeContext(sha, env = process.env, runGit = git, api = githubApi, sleep = pause) {
   if (env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_SHA !== sha ||
       runGit(['rev-parse', 'HEAD']).trim() !== sha) {
     throw new Error('The native canary must build the commit that dispatched this workflow on main');
   }
-  const blocker = commitBlocker(sha, api);
+  const blocker = commitBlocker(sha, api, () => mainAncestryBlocker(sha, api, sleep));
   if (blocker) throw new Error(blocker);
   const running = busyReleaseRuns(api).filter(({ id }) => String(id) !== env.GITHUB_RUN_ID);
   const releases = running.filter(({ workflow }) => workflow === 'release.yml');
@@ -672,7 +732,8 @@ const GATES = {
   'check-commit': checkCommit,
   'check-idle': checkIdle,
   'check-publish': (sha, runId, destination) => {
-    const reason = checkPublish(sha, runId, destination ? plan(resolve(destination)) : undefined);
+    const set = plan(resolve(destination ?? join(process.env.RUNNER_TEMP, 'canary')));
+    const reason = checkPublish(sha, runId, set, githubApi, { nativesPublished: destination !== undefined });
     if (reason) console.log(`::notice::${reason}; this canary is not published.`);
     writeOutput({ go: !reason });
   }
