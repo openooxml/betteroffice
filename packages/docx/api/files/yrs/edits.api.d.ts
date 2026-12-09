@@ -140,7 +140,13 @@ export type DocxEditOperation = ({
     story: string;
     firstParaId: string;
     lastParaId: string;
-} | {
+}
+/**
+ * Inserts a page break after an empty body paragraph's leading blocks, or in a new paragraph
+ * when the target has inline content. The native Rust package refuses this step because it
+ * cannot save an inserted page break.
+ */
+ | {
     op: 'insertPageBreakAfter';
     target: DocxParagraphTarget;
 } | {
