@@ -526,30 +526,26 @@ describe('queued composition snapshots', () => {
 });
 
 describe('peerless worker input', () => {
-  test('omits a calculation pin waiting on composition while a draft is rejected', async () => {
-    const { coordinator, draft, state, ack, failSession } = peerlessHarness();
-    const refused = coordinator.submit(draft('refused'));
-    ack(refused.seq!, 'refused');
-    state.seal = { composition: deferred<boolean>().promise };
+  test('recovers queued edits around a calculation context waiting behind a gate', async () => {
+    const { coordinator, draft, sent, failSession } = peerlessHarness();
+    const entered = deferred<void>();
+    const reading = coordinator.runAfterPendingInput(() => {
+      entered.resolve();
+      return new Promise<void>(() => {});
+    }, 'read');
+    await entered.promise;
+    const before = coordinator.submit(draft('before'));
     const pin = coordinator.setCalculationContext({ nowSerial: 45_000, randSeed: 42 }, () => {});
+    const after = coordinator.submit(draft('after'));
+    expect(coordinator.pendingSelectionGeometryStable).toBe(true);
+    expect(sent).toEqual([]);
 
     const failure = new SessionFailure('crash', 'Worker stopped');
     failSession(failure);
-    await expect(pin).rejects.toBe(failure);
-    expect(coordinator.recoveryCommands).toEqual([]);
-  });
-
-  test('omits a calculation pin when its sealed draft ticket was cancelled', async () => {
-    const { coordinator, draft, sent, ack, failSession } = peerlessHarness();
-    coordinator.setDraft(draft('cancelled'));
-    const saving = coordinator.save();
-    const pin = coordinator.setCalculationContext({ nowSerial: 45_000, randSeed: 42 }, () => {});
-    expect(sent).toHaveLength(1);
-    ack(sent[0].seq, 'cancelled');
-
-    failSession(new SessionFailure('crash', 'Worker stopped'));
-    await Promise.allSettled([saving, pin]);
-    expect(coordinator.recoveryCommands).toEqual([]);
+    const outcomes = await Promise.allSettled([reading, before.result, pin, after.result]);
+    for (const outcome of outcomes) expect(outcome).toEqual({ status: 'rejected', reason: failure });
+    expect(coordinator.recoveryCommands.map((command) => command.kind === 'editCell' ? command.payload.args : command.kind))
+      .toEqual([[0, 0, 0, 'before'], [0, 0, 0, 'after']]);
   });
 
   test('refuses overlapping plugin edits behind invalid input and accepts a correction', async () => {

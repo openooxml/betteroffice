@@ -211,7 +211,6 @@ interface PeerlessGate {
   run(): void | Promise<void>;
   reject(error: unknown): void;
   recoveryInput?(): PeerlessWorkerCommandInput | null;
-  followingInput?(): PeerlessWorkerCommandInput | undefined;
 }
 
 interface PeerlessInputBarrier {
@@ -378,10 +377,9 @@ export function createPeerlessWorkerInputCoordinator(
     if (failure || retired) return;
     const pending = blocked && !('ticket' in blocked) ? [blocked, ...queue] : queue;
     recoveryCommands = pending.flatMap((entry) => {
-      if ('ticket' in entry) {
-        return entry.input && !entry.ticket.failure && !dependencyFailed(entry) ? [structuredClone(entry.input)] : [];
-      }
-      return [entry.recoveryInput?.(), entry.followingInput?.()].flatMap((input) => input ? [structuredClone(input)] : []);
+      if ('ticket' in entry && (entry.ticket.failure || dependencyFailed(entry))) return [];
+      const input = 'ticket' in entry ? entry.input : entry.recoveryInput?.();
+      return input ? [structuredClone(input)] : [];
     });
     failure = { error };
     localReadOnly = true;
@@ -652,7 +650,7 @@ export function createPeerlessWorkerInputCoordinator(
     return ticket;
   };
   const runAfterPendingInput = <T>(operation: () => T | Promise<T>, fence: boolean | 'posted' | 'settled' | 'read' = false,
-    reservedInput?: PeerlessWorkerPendingInput, followingInput?: PeerlessWorkerCommandInput): Promise<T> => {
+    reservedInput?: PeerlessWorkerPendingInput, preservesMerges = fence === 'read' || Boolean(reservedInput)): Promise<T> => {
     const result = deferred<T>();
     try {
       check();
@@ -751,11 +749,7 @@ export function createPeerlessWorkerInputCoordinator(
         finally { insertion = previousInsertion; pumping = previousPumping; }
         await completion;
       };
-      enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput || followingInput),
-        reject: result.reject, followingInput: () => {
-          const dependency = (sealed ?? input.ticket ?? previousInput?.ticket ?? after.boundary) as PeerlessTicket | null;
-          return rejected.length || dependency?.failure ? undefined : followingInput;
-        }, recoveryInput: () => {
+      enqueue({ preservesMerges, reject: result.reject, recoveryInput: () => {
         if (!composition || compositionSubmitted || readOnly ||
           (input.ticket as PeerlessTicket | undefined)?.failure ||
           (previousInput?.ticket as PeerlessTicket | undefined)?.failure) return null;
@@ -913,7 +907,7 @@ export function createPeerlessWorkerInputCoordinator(
         assertCurrent();
         if (rejected.length) throw refusals.get(rejected[0]) ?? new XlsxCommandAdmissionError('input-failed');
         return accept(input, null, { frame: undefined, dispatch(write) { assertCurrent(); return write(); } }).result;
-      }, false, undefined, input);
+      }, false, undefined, true);
     },
     runAfterPendingInput,
     flush: () => runAfterPendingInput(() => {}, true),

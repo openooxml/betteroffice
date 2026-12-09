@@ -62,14 +62,11 @@ import {
 } from './XlsxEditor';
 import { editableWorkbookSessionBackend } from './worker/useEditableSessionWorkbook';
 import { createTestWorkbookSession } from '../../xlsx/src/session/testHelpers';
-import { createWorkbookRecoverySession, workbookRecoveryBackend } from '../../xlsx/src/session/clientRecovery';
-import { createWorkbookSessionHost } from '../../xlsx/src/session/host';
 import * as workbookLoader from '../../xlsx/src/wasm/loader';
 import { XlsxWorkerEditor } from './worker/XlsxWorkerEditor';
 import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { MOUNTED } from './__fixtures__/mounted';
 import { isClientMessage } from '../../../shared/office-session/protocol';
-import { createInProcessPair } from '../../../shared/office-session/testing/inProcessTransport';
 
 const WASM = resolve(import.meta.dir, '../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm');
 const FIXTURE = resolve(import.meta.dir, '../../xlsx/test-fixtures/sample.xlsx');
@@ -5280,55 +5277,6 @@ describe('async editor host props', () => {
       } finally { opening?.mockRestore(); }
     }, 20_000);
   }
-
-  it('recoverySave replays a queued calculation pin before later typing', async () => {
-    const file = await hostProposalWorkbook([{ name: 'Data' }]);
-    let crash!: () => void;
-    let markHeld!: () => void;
-    const held = new Promise<void>((resolve) => { markHeld = resolve; });
-    const open = spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
-      createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), (transport) => {
-        crash = () => transport.post({ protocol: 1, kind: 'failure', code: 'crash', message: 'Worker stopped' });
-        return { ...transport, listen: (listener) => transport.listen((message) => {
-          if (isClientMessage(message) && message.kind === 'call' && message.method === 'saveWithWarnings') markHeld();
-          else listener(message);
-        }) };
-      }, options));
-    const restart = spyOn(workbookRecoveryBackend, 'open').mockImplementation((source, options, checkpoint, version) => {
-      const { host, client } = createInProcessPair();
-      createWorkbookSessionHost(host);
-      return createWorkbookRecoverySession(source, options, client, checkpoint, version);
-    });
-    let api!: XlsxAsyncEditorApi;
-    const view = render(<XlsxWorkerEditor file={file} backend="peerless" defaultFonts={false}
-      onReady={(ready) => { api = ready; }} />);
-    try {
-      await waitFor(() => expect(api).toBeDefined(), MOUNTED);
-      const saving = api.save();
-      void saving.catch(() => {});
-      await held;
-      const pinned = { nowSerial: 45_000.75, randSeed: 42 };
-      await act(async () => {
-        const pin = api.setCalculationContext(pinned);
-        fireEvent.change(view.getByTestId('xlsx-formula-input'), { target: { value: '=NOW()' } });
-        const reading = api.calculationStatus();
-        crash();
-        const outcomes = await Promise.allSettled([saving, pin, reading]);
-        expect(outcomes.map((outcome) => outcome.status)).toEqual(['rejected', 'rejected', 'rejected']);
-      });
-      const saved = await api.recoverySave();
-      expect(saved.recovery).toBe(true);
-      const archive = await JSZip.loadAsync(saved.bytes);
-      const sheet = await archive.file('xl/worksheets/sheet1.xml')!.async('string');
-      const xml = new DOMParser().parseFromString(sheet, 'application/xml');
-      expect(xml.querySelector('c[r="A1"] f')?.textContent).toBe('NOW()');
-      expect(xml.querySelector('c[r="A1"] v')?.textContent).toBe(String(pinned.nowSerial));
-    } finally {
-      view.unmount();
-      restart.mockRestore();
-      open.mockRestore();
-    }
-  }, 20_000);
 
   for (const worker of [false, true]) {
     const route = worker ? 'worker' : 'in-thread';
