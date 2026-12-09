@@ -517,6 +517,24 @@ for (const commit of ['read', 'blur'] as const) {
   }, 20_000);
 }
 
+test('cancelling a draft on blur replaces an unrelated menu refusal', async () => {
+  const run = await mount('A1', await workbookWithInvalidFormula());
+  const { input } = await draftBehindRefusedInsert(run, 'be');
+  await act(async () => {
+    expect(await run.api.commands.execute('proposalsPanel', { open: true }))
+      .toMatchObject({ ok: false, failure: { code: 'unsupported-command' } });
+  });
+  expect(run.view.getByRole('alert').textContent).toBe('Not supported yet.');
+  expect(input.value).toBe('be');
+
+  await cancelDraftBehindRefusedInsert(run, input, 'be', 'blur');
+  const alerts = run.view.getAllByRole('alert');
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0]!.textContent).toBe(draftCancellation);
+  expect(run.view.queryByTestId('xlsx-cell-editor')).toBeNull();
+  expect(await cellInput(run.session)).toBe('0');
+}, 20_000);
+
 test('the dependency refusal replaces an earlier draft cancellation banner', async () => {
   const run = await mount('A1', await workbookWithInvalidFormula());
   const insertion = await run.withHeldReplies(async (reply, release) => {

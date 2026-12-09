@@ -373,19 +373,19 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       .catch(() => { if (!cancelled) setChartSheetExtent(null); });
     return () => { cancelled = true; };
   }, [run, run?.ready, active, selectedChart, chartResizing]);
-  const report = useCallback((error: unknown) => {
-    const commandSequence = error instanceof PeerlessWorkerCommandRefusal ? error.status.seq : undefined;
+  const report = useCallback((error: unknown, commandSequence: number | null | undefined =
+    error instanceof PeerlessWorkerCommandRefusal ? error.status.seq : undefined) => {
     if (error instanceof PeerlessWorkerCommandRefusal && error.draft && error.status.status === 'cancelled') return;
     if (error instanceof XlsxHostRefusalError) {
-      setRefusal({ code: error.code, message: error.message });
+      setRefusal({ code: error.code, message: error.message, commandSequence });
     } else if (error instanceof PeerlessWorkerCommandRefusal && error.status.reason === 'read-only') {
       setRefusal({ code: 'read-only', commandSequence });
     } else if (error instanceof PeerlessWorkerCommandRefusal && error.code === 'edit-unsupported') {
       setRefusal({ code: error.code, cause: error.cause ?? 'other', commandSequence });
     } else if (error instanceof WorkerInputRefusal) {
       setRefusal({ code: error.code, detail: error.code === 'sheet-protected' ? undefined : error.message, commandSequence });
-    } else if (error instanceof XlsxCommandAdmissionError) setRefusal({ code: error.code });
-    else setRefusal({ code: 'input-failed', detail: error instanceof Error ? error.message : String(error) });
+    } else if (error instanceof XlsxCommandAdmissionError) setRefusal({ code: error.code, commandSequence });
+    else setRefusal({ code: 'input-failed', detail: error instanceof Error ? error.message : String(error), commandSequence });
   }, []);
   const rangeTarget = (sheet: number, selected: Selection): WorkbookCommandSelection => {
     const sheetId = ownerRef.current?.session.editState.sheets?.find((entry) => entry.index === sheet)?.id ??
@@ -1008,11 +1008,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (event.seq !== null) echoRef.current?.refuse(event.seq);
       if (event.type === 'refused' && event.draft) {
         draftController.refused(event.seq, event.draft);
-        report(event.error ?? new PeerlessWorkerCommandRefusal(event.status ?? { seq: event.seq ?? 0, status: 'refused' }, event.target, event.draft));
+        report(event.error ?? new PeerlessWorkerCommandRefusal(event.status ?? { seq: event.seq ?? 0, status: 'refused' },
+          event.target, event.draft), event.seq);
       } else if (event.draft && command && event.status?.reason === 'dependency-refused') {
         const dependency = command.afterSeq;
-        setRefusal((current) => current && current.code !== 'command-failed' &&
-          (dependency === undefined || current.commandSequence === null || current.commandSequence === dependency)
+        setRefusal((current) => dependency !== undefined && current?.commandSequence === dependency
           ? current : { code: 'command-failed', draftSequence: command.seq });
       }
       return;
@@ -1756,9 +1756,38 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     document: () => ownerRef.current?.current ? ownerRef.current : null,
     onSaveRequest: props.onSaveRequest, fail: report,
   });
+  const { menuCoordinator, menuRefusalSequences } = useMemo(() => {
+    const menuRefusalSequences = new WeakMap<object, number>();
+    let captureTicket: ((ticket: PeerlessWorkerCommandTicket) => void) | undefined;
+    const command: typeof coordinator.command = (input, options) => {
+      const ticket = coordinator.command(input, options);
+      captureTicket?.(ticket);
+      return ticket;
+    };
+    const runAfterPendingInput: typeof coordinator.runAfterPendingInput = (operation, fence) =>
+      coordinator.runAfterPendingInput(() => {
+        let sequence: number | undefined;
+        const previous = captureTicket;
+        captureTicket = (ticket) => {
+          void ticket.result.catch((error: unknown) => {
+            if (ticket.seq !== null && error instanceof PeerlessWorkerCommandRefusal &&
+              error.status.status === 'refused' && error.status.seq === ticket.seq) sequence = ticket.seq;
+          });
+        };
+        try {
+          return Promise.resolve(operation()).then((result) => {
+            if (sequence !== undefined && result && typeof result === 'object' && 'failure' in result &&
+              result.failure && typeof result.failure === 'object') menuRefusalSequences.set(result.failure, sequence);
+            return result;
+          });
+        } finally { captureTicket = previous; }
+      }, fence);
+    const menuCoordinator = Object.assign(Object.create(coordinator) as typeof coordinator, { command, runAfterPendingInput });
+    return { menuCoordinator, menuRefusalSequences };
+  }, [coordinator]);
   usePeerlessWorkerXlsxCommands(commands, {
     requestSave,
-    session: () => run?.session ?? null, coordinator,
+    session: () => run?.session ?? null, coordinator: menuCoordinator,
     status: () => run?.ready ? 'ready' : run && !run.failure || loading ? 'loading' : 'empty',
     readOnly: () => propsRef.current.readOnly ?? false,
     allowHostProposals: () => propsRef.current.allowHostProposals ?? false, collaborative: () => propsRef.current.collaboration !== undefined,
@@ -1798,9 +1827,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       anchor.download = `${(propsRef.current.fileName ?? 'workbook.xlsx').replace(/\.xlsx$/i, '')}.png`;
       document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);
     },
-    focusGrid: focus, refuse: (reason) => setRefusal(reason.code === 'edit-unsupported'
-      ? { code: reason.code, message: reason.message, commandSequence: null }
-      : { code: reason.code as XlsxCommandFailureCode, commandSequence: null }),
+    focusGrid: focus, refuse: (reason) => setRefusal({
+      code: reason.code as XlsxCommandFailureCode,
+      message: reason.code === 'edit-unsupported' ? reason.message : undefined,
+      commandSequence: menuRefusalSequences.get(reason),
+    }),
     menu: {
       clipboard: menuClipboard,
       clear: () => clear() ?? Promise.resolve(),
