@@ -46,6 +46,13 @@ function requestedFamily({ chart, fontFamily }: TextCmd): string | undefined {
 type FontModule = Awaited<ReturnType<typeof importFonts>>;
 type BundledFontFace = FontModule['BUNDLED_FONTS'][number];
 
+function versionedBundledProvider(
+  fonts: FontModule, baseUrl: string, decoder: WorkbookSession['call']['decodeFontFace'] | null | undefined,
+) {
+  return fonts.createFontProvider({ fontSource: { bundled: { baseUrl } } },
+    { decoder: decoder ?? undefined, retain: true, strict: true });
+}
+
 function inPacks(face: BundledFontFace | undefined, packs: readonly FontPack[] | undefined): face is BundledFontFace {
   if (!face) return false;
   if (!packs) return true;
@@ -376,13 +383,21 @@ async function prepareFonts(
 
     if (source.kind === 'bundled' && loading === 'preload' && source.packs.length) {
       const packs = await xlsxDefaultFontManager.load();
+      const { baseUrl } = source;
+      const provider = baseUrl === undefined ? undefined : versionedBundledProvider(packs, baseUrl, decoder);
       for (const face of packs.BUNDLED_FONTS) {
         if (!inPacks(face, source.packs)) continue;
         signal.throwIfAborted();
         try {
-          await packs.loadBundledFontBytes(face, { baseUrl: source.baseUrl }, { decoder, retain: true, strict: true });
+          if (provider) {
+            const family = face.family === 'Selawik' ? face.metricCompatWith! : face.family;
+            await provider.resolveFamily(family, face.weight === 700, face.style === 'italic')!();
+          } else {
+            await packs.loadBundledFontBytes(face, { baseUrl }, { decoder, retain: true, strict: true });
+          }
         } catch (error) {
           signal.throwIfAborted();
+          if (baseUrl !== undefined && (error as { code?: unknown } | null)?.code === 'MissingFontPack') throw error;
           if (packs.isMissingFontAddon(error)) continue;
           if (isImplicitFontCdnError(error)) {
             reportImplicitCdnFailure(error);
@@ -625,8 +640,9 @@ export function createDefaultFontPainter(
       }
       if (!provider) {
         const loading = xlsxDefaultFontManager.load().then((fonts) => ({
-          fonts, source: fonts.createFontProvider(baseUrl === undefined ? undefined : { baseUrl },
-            { ...(decoder ? { decoder, retain: false } : {}), strict: true }),
+          fonts, source: baseUrl === undefined
+            ? fonts.createFontProvider(undefined, { ...(decoder ? { decoder, retain: false } : {}), strict: true })
+            : versionedBundledProvider(fonts, baseUrl, decoder),
         }));
         provider = loading;
         void loading.catch(() => { if (provider === loading) provider = undefined; });
@@ -918,8 +934,9 @@ export async function exportFaces(
   const bundled = selected?.kind === 'provider' ? undefined : await xlsxDefaultFontManager.load();
   const baseUrl = selected?.kind === 'bundled' ? selected.baseUrl : undefined;
   const packs = selected?.kind === 'bundled' ? selected.packs : undefined;
-  const source = bundled?.createFontProvider(baseUrl === undefined ? undefined : { baseUrl },
-    { ...(decoder ? { decoder, retain: false } : {}), strict: true });
+  const source = bundled && (baseUrl === undefined
+    ? bundled.createFontProvider(undefined, { ...(decoder ? { decoder, retain: false } : {}), strict: true })
+    : versionedBundledProvider(bundled, baseUrl, decoder));
   const faces: XlsxFontFace[] = [];
   for (const font of fonts) {
     const { family, bold, italic } = font;

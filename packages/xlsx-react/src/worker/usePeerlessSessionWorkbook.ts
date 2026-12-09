@@ -1,7 +1,7 @@
 import { workbookSessionRecovery, WorkbookRecoveryReplayError } from '@betteroffice/xlsx';
 import type { OpenWorkbookSessionOptions, WorkbookSession } from '@betteroffice/xlsx';
 import {
-  fontOptionsKey, fontPropsKey, normalizeFontOptions, toFontWorkerOptions,
+  fontOptionsKey, fontPropsKey, hasConfiguredFontDefaults, normalizeFontOptions, toFontWorkerOptions,
   type FontEnvironment, type FontOptions, type FontWorkerOptions,
 } from '@betteroffice/fonts/options';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -318,9 +318,7 @@ function openFontEnvironment({ fontSource, fontLoading, fonts, defaultFonts, rem
   const browser = typeof document !== 'undefined';
   if (fontSource === undefined && fontLoading === undefined && fonts === undefined) {
     const environment = normalizeFontOptions({ browser: defaultFonts !== undefined || browser });
-    const { source } = environment;
-    const legacy = environment.loading === 'on-demand' && !environment.faces.length
-      && source.kind === 'bundled' && source.baseUrl === undefined && source.packs.length === 3;
+    const legacy = !hasConfiguredFontDefaults();
     if (legacy || defaultFonts === undefined) return { environment, aliases, legacy };
   }
   if (warnAliases) {
