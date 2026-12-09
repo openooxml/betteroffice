@@ -205,15 +205,15 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     if (!worker.current) return Promise.reject(new Error('The document worker is not ready'));
     return worker.current.documentReadAt(request, token);
   }, []);
-  const save = useCallback(async (onSaveReport: (info: DocxEditorSaveInfo | undefined) => void, hostComments?: NonNullable<DocxEditorProps['comments']>) => {
+  const save = useCallback(async (onSaveReport: (info: DocxEditorSaveInfo | undefined) => void) => {
     if (!worker.current) throw new Error('The document worker is not ready');
     const request = {
-      comments: [...(hostComments ?? sourceComments.current)],
-      commentsSource: hostComments ? 'host' as const : undefined,
+      comments: [...(props.comments ?? sourceComments.current)],
+      commentsSource: props.comments ? 'host' as const : undefined,
       onSaveReport,
     };
     return (await worker.current.save(request)).bytes;
-  }, []);
+  }, [props.comments]);
   const printCaptures = useRef(new Set<ReturnType<typeof createWorkerPrintCapture>>());
   const print = useCallback(async (preview = false) => {
     const popup = openPrintWindow('Print', '');
@@ -253,7 +253,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const [commentsOpen, setCommentsOpen] = useControllableBoolean(props.commentsSidebarOpen, props.onCommentsSidebarOpenChange);
   const [expandedSidebarItem, setExpandedSidebarItem] = useState<string | null>(null);
   const controllerOptions = { ...recoverableProps, zoom, focus, read, readAt, save, loadBuffer, loadDocument, print, onZoom: setZoom, isDark,
-    comments: () => sourceComments.current, hostComments: props.comments,
+    comments: () => props.comments ?? sourceComments.current, hostComments: props.comments,
     commentsSidebar: { open: commentsOpen, control: props.commentsSidebarOpen === undefined ? 'internal' as const : props.onCommentsSidebarOpenChange ? 'host' as const : 'fixed' as const,
       toggle: () => { setCommentsOpen(open => !open); setExpandedSidebarItem(null); } },
     tableGridlines, onTableGridlines: setTableGridlines,
@@ -1238,7 +1238,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   }, [controller, pluginGeometry, zoom]);
   const workerComments = useWorkerComments({ controller, documentKey: shellState.view?.identity.session, readOnly: effectiveReadOnly, setOpen: setCommentsOpen,
     setExpanded: setExpandedSidebarItem, selectionAnchor, focus, onError: reportRecoverableError });
-  useLayoutEffect(() => controller.commentComposer(workerComments.adding), [controller, workerComments.adding]);
+  const composerVisible = commentsOpen && workerComments.adding && !workerComments.composerHidden;
+  useLayoutEffect(() => controller.commentComposer(composerVisible), [controller, composerVisible]);
   const pictureMoves = useMemo(() => ({
     canMove: () => { const environment = controller.environment(); return !environment.readOnly && environment.mode === 'editing'; },
     canMoveInline: () => { const environment = controller.environment(); return !props.collaboration && !environment.readOnly && environment.mode === 'editing'; },

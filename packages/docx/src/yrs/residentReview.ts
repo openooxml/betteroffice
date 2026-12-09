@@ -87,29 +87,19 @@ function reviewComments(engine: ResidentEngineSession) {
   };
 }
 
-function rawCommentRanges(engine: ResidentEngineSession, id: string) {
-  try { return engine.resolveComment(id); }
-  catch (error) { if (isEngineTrap(error)) throw error; return []; }
-}
-
-export function readResidentLiveCommentIds(engine: ResidentEngineSession) {
-  return new Set(engine.listComments().filter(({ id }) => rawCommentRanges(engine, id).length > 0).map(({ id }) => id));
-}
-
 export function readResidentReviewComments(engine: ResidentEngineSession) {
   const { comments, sessionIds, bodyOf } = reviewComments(engine);
   return readReviewComments(commentReader(engine), comments, sessionIds, bodyOf);
 }
 
-export function readResidentCommentLiveness(engine: ResidentEngineSession, initialLive: ReadonlySet<string> | null) {
+export function readResidentCommentLiveness(engine: ResidentEngineSession, includeComments?: boolean) {
   const { comments, sessionIds } = reviewComments(engine);
   const live: number[] = [];
-  const initiallyLive: number[] = [];
   for (const [id, nativeId] of sessionIds) {
-    if (rawCommentRanges(engine, nativeId).length) live.push(id);
-    if (initialLive?.has(nativeId)) initiallyLive.push(id);
+    try { if (engine.resolveComment(nativeId).length) live.push(id); }
+    catch (error) { if (isEngineTrap(error)) throw error; }
   }
-  return { comments, live, initiallyLive };
+  return { live, ...(includeComments ? { comments } : {}) };
 }
 
 export function readReviewTarget(engine: ResidentEngineSession, target: DocxReviewTarget): DocxReviewTargetRanges | null {

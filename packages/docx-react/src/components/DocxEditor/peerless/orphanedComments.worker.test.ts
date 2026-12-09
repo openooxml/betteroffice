@@ -7,12 +7,12 @@ import { preloadOpcWasm } from '@betteroffice/docx/wasm/opc';
 import { createYrsSession } from '@betteroffice/docx/yrs';
 import { residentWorkerFactory } from '@betteroffice/docx/yrs/__fixtures__/residentWorker';
 import { preloadEditWasm } from '@betteroffice/docx/yrs/wasm/index';
-import { createDocxCommandConnection, createDocxWorkerEditSession, discardCommandPresentation, DocxSourceWorkerClient, type DocxCommandFrame } from '@betteroffice/docx/worker';
+import { createDocxCommandConnection, createDocxWorkerEditSession, discardCommandPresentation, DocxSourceWorkerClient, SessionFailure, type DocxCommandFrame } from '@betteroffice/docx/worker';
 import { orphanedCommentDocument } from '../__fixtures__/orphanedCommentDocument';
 import { createPeerlessCommandBinding } from './commandBinding';
 import { createEchoPainter, type PeerlessEchoIntent } from './echoPainter';
 import { createInputAdmission } from './inputAdmission';
-import { createPeerlessShellController } from './shellController';
+import { createPeerlessShellController, WorkerReadSupersededError } from './shellController';
 import { createPeerlessViewStore } from './viewStore';
 
 const generated = resolve(import.meta.dir, '../../../../../docx/src/wasm/generated');
@@ -27,6 +27,10 @@ beforeAll(async () => {
 const ids = (comments: Comment[]) => comments.map(comment => comment.id);
 const kept = (comments: Comment[]) => comments.filter(comment => comment.id !== 0 && comment.parentId !== 0);
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const waitFor = async (condition: () => boolean) => {
+  for (let attempt = 0; !condition() && attempt < 150; attempt++) await sleep(20);
+  expect(condition()).toBe(true);
+};
 
 async function open(controlled = false, collaboration = false) {
   const id = ++clientId;
@@ -43,7 +47,7 @@ async function open(controlled = false, collaboration = false) {
     const cell = { story: cellStory, paraId: engine.paragraphs(cellStory)[0]!.paraId, offset: 1 };
     const fonts = [new Uint8Array(readFileSync(resolve(import.meta.dir, '../../../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf')))];
     const connection = await createDocxCommandConnection(client, {
-      session: 'orphaned-comments', incarnation: 1, epoch: 1, readOnly: false, selection: { anchor: body, focus: body },
+      session: `orphaned-comments-${id}`, incarnation: 1, epoch: 1, readOnly: false, selection: { anchor: body, focus: body },
       fonts, layoutWithRegions: true, layoutRevision: 1, extras: '{}',
       layoutInput: JSON.stringify({ bodyStory: 'body', regions: { sections: [{ sectionId: 'main', properties: {} }] },
         measurement: { defaults: { fontSize: 11, fontFamily: 'Liberation Sans' }, fontChains: { 'liberation sans|0|0': [0] } }, renderEnv: {} }),
@@ -62,18 +66,37 @@ async function open(controlled = false, collaboration = false) {
     const commands = createPeerlessCommandBinding(admission);
     const events: unknown[] = [];
     const errors: Error[] = [];
+    const reads: boolean[] = [];
+    let hostComments = controlled ? comments : undefined;
+    const intercept = { liveness: undefined as ((version: string) => string | Promise<string>) | undefined,
+      target: undefined as (() => Promise<void>) | undefined };
     const options: Parameters<typeof createPeerlessShellController>[0] = {
-      read: client.documentRead.bind(client), readAt: client.documentReadAt.bind(client), focus() {}, zoom: 1,
-      comments: () => comments, hostComments: controlled ? comments : undefined,
+      read: async request => {
+        const reply = await client.documentRead(request);
+        if (request.kind === 'commentLiveness') {
+          reads.push(request.includeComments === true);
+          if (intercept.liveness) reply.version = await intercept.liveness(reply.version);
+        }
+        return reply;
+      },
+      readAt: async (request, version) => {
+        if (request.kind === 'reviewTarget') await intercept.target?.();
+        return client.documentReadAt(request, version);
+      },
+      focus() {}, zoom: 1, comments: () => hostComments ?? comments, hostComments,
       onCommentDelete: (comment: Comment) => events.push(['delete', comment.id]),
       onCommentAdd: (comment: Comment) => events.push(['add', comment.id]),
+      onCommentResolve: (comment: Comment) => events.push(['resolve', comment.id, comment.done]),
       onCommentsChange: (next: Comment[]) => {
         events.push(['change', ids(next)]);
-        if (controlled) controller.update({ ...options, hostComments: next });
+        if (controlled) {
+          hostComments = next;
+          controller.update({ ...options, hostComments });
+        }
       },
       onError: (error: Error) => errors.push(error),
-      save: async (_report: unknown, host?: Comment[]) => (await client.save({
-        comments: host ?? comments, ...(host ? { commentsSource: 'host' as const } : {}),
+      save: async () => (await client.save({
+        comments: hostComments ?? comments, ...(hostComments ? { commentsSource: 'host' as const } : {}),
       })).bytes,
     };
     const controller = createPeerlessShellController(options);
@@ -83,7 +106,7 @@ async function open(controlled = false, collaboration = false) {
       expect((await controller.submit({ kind: 'select', payload: { selection: { anchor, focus } } })).ok).toBe(true);
     };
     return {
-      controller, engine, comments, events, body, select,
+      controller, engine, comments, events, errors, reads, intercept, viewStore, body, cell, select,
       async deleteAnchor() {
         await select(cell);
         expect(await controller.submit({ kind: 'deleteTable', payload: {} })).toEqual({ ok: true, status: 'executed' });
@@ -97,7 +120,7 @@ async function open(controlled = false, collaboration = false) {
         expect((await ticket.ack).status).toBe('applied');
       },
       async waitForEvents(count: number) {
-        for (let attempt = 0; events.length < count && attempt < 150; attempt++) await sleep(20);
+        await waitFor(() => events.length >= count);
         expect(errors).toEqual([]);
         expect(events).toHaveLength(count);
       },
@@ -117,38 +140,66 @@ async function open(controlled = false, collaboration = false) {
   }
 }
 
-for (const controlled of [false, true]) {
-  test(`worker prunes, restores and saves a whole thread with controlled comments=${controlled}`, async () => {
-    const editor = await open(controlled);
-    try {
-      const { controller, comments, events, engine } = editor;
-      const expected = ids(comments);
-      const survivors = ids(kept(comments));
-      expect(ids(controller.ref.getComments())).toEqual(expected);
-      expect(events).toEqual([]);
-      await editor.deleteAnchor();
-      await editor.waitForEvents(2);
-      expect(events).toEqual([['delete', 0], ['change', survivors]]);
-      expect(ids(controller.ref.getComments())).toEqual(survivors);
-      expect(controller.displayComments().map(comment => comment.id)).toEqual(survivors);
-      expect(engine.listComments().some(comment => comment.id === '0')).toBe(true);
-      const review = await controller.ref.readReview();
-      expect(review.comments.map(comment => comment.id)).toEqual(expected);
-      for (const id of [0, 1, 2]) expect(review.comments).toContainEqual(expect.objectContaining({ id, anchors: [] }));
-      expect(await editor.savedIds()).toEqual([...expected].sort());
-      await editor.history('undo');
-      await editor.waitForEvents(3);
-      expect(events[2]).toEqual(['change', expected]);
-      expect(ids(controller.ref.getComments())).toEqual(expected);
-      expect(await editor.savedIds()).toEqual([...expected].sort());
-      await editor.history('redo');
-      await editor.waitForEvents(5);
-      expect(events.slice(3)).toEqual([['delete', 0], ['change', survivors]]);
-      expect(ids(controller.ref.getComments())).toEqual(survivors);
-      expect(await editor.savedIds()).toEqual([...expected].sort());
-    } finally { await editor.dispose(); }
-  }, 20_000);
-}
+test('worker delists and restores a whole thread without changing review or save', async () => {
+  const editor = await open();
+  try {
+    const { controller, comments, events, engine } = editor;
+    const expected = ids(comments);
+    const survivors = ids(kept(comments));
+    expect(ids(controller.ref.getComments())).toEqual(expected);
+    expect(events).toEqual([]);
+    await editor.deleteAnchor();
+    await editor.waitForEvents(2);
+    expect(events).toEqual([['delete', 0], ['change', survivors]]);
+    expect(ids(controller.ref.getComments())).toEqual(survivors);
+    const displayed = controller.displayComments();
+    expect(ids(displayed)).toEqual(survivors);
+    expect(controller.displayComments()).toBe(displayed);
+    expect(engine.listComments().some(comment => comment.id === '0')).toBe(true);
+    const review = await controller.ref.readReview();
+    expect(review.comments.map(comment => comment.id)).toEqual(expected);
+    for (const id of [0, 1, 2]) expect(review.comments).toContainEqual(expect.objectContaining({ id, anchors: [] }));
+    expect(await editor.savedIds()).toEqual([...expected].sort());
+    await editor.history('undo');
+    await editor.waitForEvents(3);
+    expect(events[2]).toEqual(['change', expected]);
+    expect(ids(controller.ref.getComments())).toEqual(expected);
+    expect(await editor.savedIds()).toEqual([...expected].sort());
+    await editor.history('redo');
+    await editor.waitForEvents(5);
+    expect(events.slice(3)).toEqual([['delete', 0], ['change', survivors]]);
+    expect(ids(controller.ref.getComments())).toEqual(survivors);
+    expect(await editor.savedIds()).toEqual([...expected].sort());
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('controlled comments keep their list and save behavior through anchor edits and comment commands', async () => {
+  const editor = await open(true);
+  const { controller, comments, events, errors, reads } = editor;
+  const expected = ids(comments);
+  const remaining = expected.filter(id => id !== 3);
+  try {
+    await editor.deleteAnchor();
+    await sleep(500);
+    expect(events).toEqual([]);
+    expect(controller.ref.getComments()).toEqual(comments);
+    expect(await editor.savedIds()).toEqual([...expected].sort());
+    await editor.history('undo');
+    await sleep(500);
+    expect(events).toEqual([]);
+    expect(controller.ref.getComments()).toEqual(comments);
+    expect(await editor.savedIds()).toEqual([...expected].sort());
+    expect(await controller.comment({ kind: 'resolve', id: 3 })).toEqual({ ok: true, status: 'executed' });
+    expect(controller.ref.getComments()).toEqual(comments.map(comment => comment.id === 3 ? { ...comment, done: true } : comment));
+    expect(await controller.comment({ kind: 'delete', id: 3 })).toEqual({ ok: true, status: 'executed' });
+    await sleep(500);
+    expect(events).toEqual([['change', expected], ['resolve', 3, true], ['change', remaining], ['delete', 3]]);
+    expect(controller.ref.getComments()).toEqual(comments.filter(comment => comment.id !== 3));
+    expect(await editor.savedIds()).toEqual([...remaining].sort());
+    expect(reads).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally { await editor.dispose(); }
+}, 20_000);
 
 test('worker waits for the composer and leaves quick undo, selection changes and a text cut and paste alone', async () => {
   const editor = await open();
@@ -206,4 +257,136 @@ test('worker prunes a thread after remote deletion and respects explicit deletio
     expect(editor.events).toEqual([]);
     expect(ids(editor.controller.ref.getComments())).toEqual(ids(kept(editor.comments)));
   } finally { peer.destroy(); await editor.dispose(); }
+}, 20_000);
+
+test('a newly acknowledged comment can lose its anchor before the first cleanup', async () => {
+  const editor = await open();
+  const { controller, cell, comments, events, reads } = editor;
+  try {
+    const id = await controller.ref.insertComment({ paraId: cell.paraId, author: 'Ada', text: 'New comment' });
+    expect(id).not.toBeNull();
+    expect(reads).toEqual([false]);
+    expect(events.splice(0)).toEqual([['change', [...ids(comments), id]]]);
+    await editor.deleteAnchor();
+    await editor.waitForEvents(3);
+    expect(events).toEqual([['delete', 0], ['delete', id], ['change', ids(kept(comments))]]);
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('an explicit delete emits once when cleanup returns while the delete is pending', async () => {
+  const editor = await open();
+  const { controller, comments, events, reads, intercept } = editor;
+  const cleanup = Promise.withResolvers<void>();
+  const deletion = Promise.withResolvers<void>();
+  try {
+    await waitFor(() => reads.length === 1);
+    intercept.liveness = async version => { await cleanup.promise; return version; };
+    await editor.deleteAnchor();
+    await waitFor(() => reads.length === 2);
+    intercept.target = () => deletion.promise;
+    const pending = controller.comment({ kind: 'delete', id: 0 });
+    cleanup.resolve();
+    await sleep(500);
+    expect(events).toEqual([]);
+    deletion.resolve();
+    expect(await pending).toEqual({ ok: true, status: 'executed' });
+    await sleep(500);
+    expect(events).toEqual([['change', ids(kept(comments))], ['delete', 0]]);
+  } finally {
+    cleanup.resolve(); deletion.resolve();
+    await editor.dispose();
+  }
+}, 20_000);
+
+for (const action of ['document replacement', 'editor disposal'] as const) {
+  test(`an in-flight cleanup stays silent after ${action}`, async () => {
+    const editor = await open();
+    const { controller, events, errors, reads, intercept } = editor;
+    const held = Promise.withResolvers<void>();
+    try {
+      await waitFor(() => reads.length === 1);
+      intercept.liveness = async version => { await held.promise; return version; };
+      await editor.deleteAnchor();
+      await waitFor(() => reads.length === 2);
+      if (action === 'document replacement') controller.opening('replacement');
+      else controller.dispose();
+      held.resolve();
+      await sleep(500);
+      expect(events).toEqual([]);
+      expect(errors).toEqual([]);
+    } finally { held.resolve(); await editor.dispose(); }
+  }, 20_000);
+}
+
+test('cleanup retries after save advances the native version without a view version change', async () => {
+  const editor = await open();
+  const { controller, events, reads, intercept, viewStore } = editor;
+  try {
+    await waitFor(() => reads.length === 1);
+    intercept.liveness = () => 'saved-version';
+    await editor.deleteAnchor();
+    await waitFor(() => reads.length === 2);
+    expect(events).toEqual([]);
+    const view = viewStore.getSnapshot();
+    expect(view.editState?.documentVersion).toBeDefined();
+    viewStore.installFrameGeometry({ identity: view.identity, documentVersion: 'saved-version',
+      coversThroughSeq: view.throughSeq, frameEpoch: 1, layoutRevision: 1, pages: [], caret: null, selectionRects: [] });
+    expect(viewStore.getSnapshot().version).toBe(view.version);
+    await editor.waitForEvents(2);
+    expect(reads).toHaveLength(3);
+    expect(ids(controller.ref.getComments())).toEqual(ids(kept(editor.comments)));
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('superseded and recovering liveness reads retry silently after recovery', async () => {
+  const editor = await open();
+  const { events, errors, reads, intercept, viewStore } = editor;
+  try {
+    await waitFor(() => reads.length === 1);
+    intercept.liveness = version => {
+      if (reads.length === 2) throw new WorkerReadSupersededError('Worker read was superseded');
+      if (reads.length === 3) {
+        viewStore.setRecovering?.(true);
+        throw new SessionFailure('disposed', 'Worker command document was replaced');
+      }
+      return version;
+    };
+    await editor.deleteAnchor();
+    await waitFor(() => reads.length === 3);
+    await sleep(500);
+    expect(errors).toEqual([]);
+    expect(events).toEqual([]);
+    expect(reads).toHaveLength(3);
+    viewStore.setRecovering?.(false);
+    await editor.waitForEvents(2);
+    expect(reads).toHaveLength(4);
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('cleanup reports an engine trap', async () => {
+  const editor = await open();
+  const { events, errors, reads, intercept } = editor;
+  const trap = new SessionFailure('trap', 'unreachable');
+  try {
+    await waitFor(() => reads.length === 1);
+    intercept.liveness = () => { throw trap; };
+    await editor.deleteAnchor();
+    await waitFor(() => errors.length > 0);
+    expect(errors).toEqual([trap]);
+    expect(events).toEqual([]);
+  } finally { await editor.dispose(); }
+}, 20_000);
+
+test('a collapsed anchor stays listed', async () => {
+  const editor = await open();
+  const { body, controller, engine, comments, events, reads, errors } = editor;
+  try {
+    const selection = { anchor: body, focus: { ...body, offset: 'Head seed tail'.length } };
+    expect((await controller.submit({ kind: 'replaceSelection', payload: { text: '', selection } })).ok).toBe(true);
+    await waitFor(() => reads.length >= 2);
+    expect(engine.resolveComment('3')).toEqual([{ story: 'body', start: 0, end: 0 }]);
+    expect(ids(controller.ref.getComments())).toEqual(ids(comments));
+    expect(events).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally { await editor.dispose(); }
 }, 20_000);

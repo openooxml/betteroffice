@@ -140,7 +140,7 @@ export type DocxDocumentRead =
   | { kind: 'readParagraphs'; request: DocxReadParagraphsRequest }
   | { kind: 'readRevisions' }
   | { kind: 'readReview' }
-  | { kind: 'commentLiveness' }
+  | { kind: 'commentLiveness'; includeComments?: boolean }
   | { kind: 'rawSelectionInfo'; selection: DocxCommandSelection }
   | {
       kind: 'clipboardSlice';
@@ -215,8 +215,7 @@ export interface DocxDocumentReadValues {
       anchors: YrsStoryRange[];
     }[];
   };
-  /** The comments, the ids whose anchors resolve now, and those that resolved when commands started. */
-  commentLiveness: { comments: Comment[]; live: number[]; initiallyLive: number[] };
+  commentLiveness: { live: number[]; comments?: Comment[] };
   rawSelectionInfo: YrsSelectionText;
   clipboardSlice: DocxClipboardSlice;
   listStories: DocxListStoriesResult;

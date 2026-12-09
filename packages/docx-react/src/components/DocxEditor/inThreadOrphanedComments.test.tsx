@@ -47,7 +47,6 @@ test('in-thread cleanup drops the list entries through undo and the next editor 
   });
   await until(() => deleted.includes(2));
   const neverAnchoredPruned = !ref.current!.getComments().some(comment => comment.id === 2);
-  console.log(`FACT first unrelated edit pruned the never-anchored file comment = ${neverAnchoredPruned}`);
   expect(neverAnchoredPruned).toBe(true);
   expect(card(0)).not.toBeNull();
 
@@ -61,18 +60,15 @@ test('in-thread cleanup drops the list entries through undo and the next editor 
   expect(session.resolveComment('0')).not.toHaveLength(0);
   const hostComments = changes.at(-1);
   const inHost = hostComments?.some(comment => comment.id === 0) ?? false;
-  console.log(`FACT after undo the host list contains the comment = ${inHost}`);
   expect(hostComments).toBeDefined();
   expect(inHost).toBe(false);
   expect(ref.current!.getComments().some(comment => comment.id === 0)).toBe(inHost);
   const inSidebar = !!card(0);
-  console.log(`FACT after undo the sidebar renders the comment = ${inSidebar}`);
   expect(inSidebar).toBe(false);
   let saved: ArrayBuffer | null = null;
   await act(async () => { saved = await ref.current!.save(); });
   expect(saved).not.toBeNull();
   const reopened = await parseDocx(saved!, { preloadFonts: false });
   const inFile = reopened.package.document.comments?.some(comment => comment.id === 0) ?? false;
-  console.log(`FACT the saved and reopened file contains the comment = ${inFile}`);
   expect(inFile).toBe(false);
 }, 20_000);

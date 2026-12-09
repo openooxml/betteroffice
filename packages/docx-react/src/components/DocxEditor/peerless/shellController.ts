@@ -18,7 +18,7 @@ import type { DocxCommandEnvironment } from '../../../commands/evaluate';
 import type { DocxCommandArgs, DocxCommandId, DocxCommandResult, DocxImageTransform } from '../../../commands/types';
 import type { DocxCommentInsertion, DocxDocumentChange, DocxEditorProps, DocxEditorRef, DocxEditorSaveInfo } from '../../DocxEditor';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
-import type { PeerlessViewSnapshot } from './viewStore';
+import { geometryMatchesDocument, type PeerlessViewSnapshot } from './viewStore';
 import { sameShellView } from './shellSnapshot';
 import { readWorkerSelection } from './clipboard';
 import type { PeerlessInputIntent } from './inputEvents';
@@ -28,11 +28,12 @@ import type { SelectionState } from '../types';
 import { yrsSelectionState } from '../hooks/useSelectionTracker';
 import { groupReview, groupRevisions } from '../revisionGroups';
 import { hostReviewComments } from '../../../../../../shared/office-session/docxReview';
-import { readPresentedReview, reviewDescribes, reviewMatches } from './workerReview';
+import { readPresentedReview, reviewDescribes, reviewMatches, reviewVersionOf } from './workerReview';
 import { workerRevisions, type WorkerRevisionState } from './workerRevisions';
 import type { DocxProposalResult, DocxProposalSnapshot, DocxReviewSnapshot, DocxReviewTarget, YrsStoryRange } from '@betteroffice/docx/yrs';
 import type { Comment } from '@betteroffice/docx/types/content';
-import { acceptHostComments, checkOrphanedComments, forgetComment, noOrphanedComments, withoutOrphanedComments, withRetainedComments } from './orphanedComments';
+import { withoutOrphanedComments } from './orphanedComments';
+import { isWorkerEngineTrap } from '../../../../../../shared/office-session/trap';
 
 import { LAYOUT_POLL_MS, LAYOUT_REFUSALS, LAYOUT_WAIT_MS, VIEWER_LAYOUT_WAIT_MS, type WorkerPageExportResult } from '../internals/workerOpenExport';
 import { routeViewerRefAccess } from '../hooks/useDocxEditorRefApi';
@@ -43,6 +44,7 @@ export class WorkerReadSupersededError extends Error {}
 
 const OPEN_WAIT_MS = 120_000;
 const MAX_WAITING_ROUNDS = 64;
+const COMMENT_CLEANUP_MS = 400;
 const PROPOSAL_FAILURES = {
   'stale-version': true, 'missing-target': true, 'ambiguous-target': true, 'content-mismatch': true, 'overlapping-steps': true,
   'locked-target': true, 'read-only': true, 'tracked-revision-conflict': true, unsupported: true, 'invalid-step': true,
@@ -80,7 +82,7 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   readAt?: ResidentEngineWorkerClient['documentReadAt'];
   layoutRequest?(): string | null;
   search?: DocxHostSearch;
-  save?(onSaveReport: (info: DocxEditorSaveInfo | undefined) => void, hostComments?: Comment[]): Promise<ArrayBuffer>;
+  save?(onSaveReport: (info: DocxEditorSaveInfo | undefined) => void): Promise<ArrayBuffer>;
   loadBuffer?(buffer: DocxInput): Promise<void>;
   loadDocument?(document: NonNullable<DocxEditorProps['document']>): Promise<void>;
   print?(preview?: boolean): Promise<void>;
@@ -169,7 +171,7 @@ export function createPeerlessShellController(initial: Options) {
     clearRevisionRead();
     fontRevision = 0; fontFamilies = []; metadata = null; revisions = null; firstPainted = false; readyAnnounced = false; workerMemory = null;
     unsubscribe?.(); binding = null; reviewValue = null; reviewBinding = null; reviewIdentity = null; nativeProbe = null;
-    resetCommentCleanup();
+    resetCommentCleanup(); commentComposerOpen = false;
     batchResults.clear(); commentResults.clear(); appliedBatches.clear(); commentList = null; snapshot = { status, view: null, error, recoveryFailed, mode: mode(), preview: null, previewPainted: false, readyFor: null }; publish();
     if (selected) selectionChanged(null);
   };
@@ -685,58 +687,111 @@ export function createPeerlessShellController(initial: Options) {
   const appliedBatches = new Map<{ readonly seq: number | undefined }, { binding: PeerlessEditSessionBinding; applied: (view: PeerlessViewSnapshot) => void }>();
   const commentResults = new Map<number, { id?: number; comments: Comment[] }>();
   let commentTail: Promise<unknown> = Promise.resolve();
-  let orphans = noOrphanedComments;
+  let hadLiveAnchor = new Set<number>();
+  const delisted = new Set<number>();
+  const emptyComments: Comment[] = [];
+  let displayed: { comments: Comment[]; filtered: Comment[] } | undefined;
   let commentComposerOpen = false;
   let orphanTimer: ReturnType<typeof setTimeout> | undefined;
-  let orphanCheck: { binding: PeerlessEditSessionBinding; view: PeerlessViewSnapshot; reading: boolean } | null = null;
+  let orphanCheck: { view: PeerlessViewSnapshot; running: boolean; retries: number } | undefined;
   const cancelCommentCleanup = () => {
-    clearTimeout(orphanTimer); orphanTimer = undefined; orphanCheck = null;
+    clearTimeout(orphanTimer); orphanTimer = undefined; orphanCheck = undefined;
   };
   const resetCommentCleanup = () => {
     cancelCommentCleanup();
-    orphans = noOrphanedComments; commentComposerOpen = false;
+    hadLiveAnchor = new Set(); delisted.clear(); displayed = undefined;
   };
-  const runCommentCleanup = async () => {
-    const pending = orphanCheck;
-    if (!pending || pending.reading || commentComposerOpen) return;
-    const { binding: current, view } = pending;
-    const valid = () => {
-      const latest = current.viewStore.getSnapshot();
-      return orphanCheck === pending && current === binding && latest.version === view.version && sameIdentity(latest.identity, view.identity);
-    };
-    if (!valid()) return;
-    pending.reading = true;
-    try {
-      const { version, value: projection } = await options.read({ kind: 'commentLiveness' });
-      if (!valid() || commentComposerOpen) return;
-      orphanCheck = null;
-      if (!projection?.live || (view.editState?.documentVersion && view.editState.documentVersion !== version)) return;
-      const result = checkOrphanedComments(orphans, projection, options.hostComments);
-      orphans = result.state;
-      rememberComments(current, view, projection.comments);
-      if (result.comments) {
-        const document = generation;
-        for (const comment of result.removed) {
-          if (current !== binding || generation !== document) return;
-          emit(options.onCommentDelete, comment);
-        }
-        if (current === binding && generation === document) emit(options.onCommentsChange, result.comments);
-      }
-      if (current === binding) publish();
-    } catch (error) {
+  const transientCommentRead = (current: PeerlessEditSessionBinding, error: unknown) => {
+    const code = error instanceof Error && 'code' in error ? error.code : undefined;
+    return !isWorkerEngineTrap(error) && code !== 'trap' && code !== 'out-of-memory' &&
+      (current.viewStore.getRecovering?.() || code === 'disposed' || code === 'superseded' || error instanceof WorkerReadSupersededError);
+  };
+  const seedCommentAnchors = (current: PeerlessEditSessionBinding, view: PeerlessViewSnapshot) => {
+    if (options.hostComments || !engineComments().length) return;
+    const known = hadLiveAnchor;
+    const valid = () => current === binding && known === hadLiveAnchor &&
+      sameIdentity(view.identity, current.viewStore.getSnapshot().identity);
+    void options.read({ kind: 'commentLiveness' }).then(({ value }) => {
+      if (valid()) for (const id of value.live) known.add(id);
+    }).catch((error: unknown) => {
       if (!valid()) return;
-      orphanCheck = null;
-      emit(options.onError, error instanceof Error ? error : new Error(String(error)));
-    } finally { pending.reading = false; }
+      if (transientCommentRead(current, error)) scheduleCommentCleanup(current.viewStore.getSnapshot());
+      else emit(options.onError, error instanceof Error ? error : new Error(String(error)));
+    });
   };
-  const scheduleCommentCleanup = (current: PeerlessEditSessionBinding, view: PeerlessViewSnapshot) => {
+  const queueCommentCleanup = () => {
     clearTimeout(orphanTimer);
-    orphanCheck = null;
     orphanTimer = setTimeout(() => {
       orphanTimer = undefined;
-      orphanCheck = { binding: current, view, reading: false };
       void runCommentCleanup();
-    }, 400);
+    }, COMMENT_CLEANUP_MS);
+  };
+  const runCommentCleanup = async () => {
+    const current = binding;
+    const pending = orphanCheck;
+    if (!current || !pending || pending.running || commentComposerOpen || current.viewStore.getRecovering?.()) return;
+    const { view } = pending;
+    const known = hadLiveAnchor;
+    const sameDocument = () => current === binding && known === hadLiveAnchor &&
+      sameIdentity(current.viewStore.getSnapshot().identity, view.identity);
+    const valid = () => {
+      const latest = current.viewStore.getSnapshot();
+      return orphanCheck === pending && sameDocument() && latest.version === view.version;
+    };
+    const retry = () => { if (pending.retries++ < 3) queueCommentCleanup(); };
+    pending.running = true;
+    try {
+      const tail = commentTail;
+      await tail;
+      if (!valid() || commentComposerOpen || current.viewStore.getRecovering?.()) return;
+      if (commentTail !== tail) { queueCommentCleanup(); return; }
+      if (!engineComments().length) { orphanCheck = undefined; return; }
+      const includeComments = !commentsMatch(view) || commentList!.version !== view.version;
+      const { version, value } = await options.read({ kind: 'commentLiveness', includeComments });
+      if (!valid() || commentComposerOpen || current.viewStore.getRecovering?.()) return;
+      if (commentTail !== tail) { queueCommentCleanup(); return; }
+      const latest = current.viewStore.getSnapshot();
+      const expected = reviewVersionOf(latest).version;
+      if (expected && expected !== version &&
+        !(latest.geometry?.documentVersion === version && geometryMatchesDocument(latest))) {
+        retry();
+        return;
+      }
+      orphanCheck = undefined;
+      rememberComments(current, latest, value.comments);
+      const live = new Set(value.live);
+      for (const id of live) known.add(id);
+      const removed: Comment[] = [];
+      let restored = false;
+      for (const comment of engineComments()) {
+        if (comment.parentId != null || live.has(comment.id)) {
+          if (delisted.delete(comment.id)) restored = true;
+        } else if (known.has(comment.id) && !delisted.has(comment.id)) {
+          delisted.add(comment.id);
+          removed.push(comment);
+        }
+      }
+      if (!restored && !removed.length) return;
+      displayed = undefined;
+      for (const comment of removed) {
+        if (!sameDocument()) return;
+        emit(options.onCommentDelete, comment);
+      }
+      if (sameDocument()) emit(options.onCommentsChange, displayComments());
+      if (sameDocument()) publish();
+    } catch (error) {
+      if (!valid()) return;
+      if (transientCommentRead(current, error)) retry();
+      else {
+        orphanCheck = undefined;
+        emit(options.onError, error instanceof Error ? error : new Error(String(error)));
+      }
+    } finally { pending.running = false; }
+  };
+  const scheduleCommentCleanup = (view: PeerlessViewSnapshot) => {
+    if (options.hostComments || !engineComments().length) { cancelCommentCleanup(); return; }
+    orphanCheck = { view, running: false, retries: 0 };
+    queueCommentCleanup();
   };
   let commentList: { binding: PeerlessEditSessionBinding; identity: PeerlessViewSnapshot['identity']; version: number; comments: Comment[] } | null = null;
   const commentsMatch = (view: PeerlessViewSnapshot) => commentList?.binding === binding &&
@@ -777,15 +832,18 @@ export function createPeerlessShellController(initial: Options) {
     return { result, comment: result.ok && result.status === 'executed' && binding === current ? comment : undefined };
   };
   const engineComments = (): Comment[] =>
-    (snapshot.view && commentsMatch(snapshot.view) ? commentList!.comments : options.comments?.() ?? []);
-  const displayComments = () => withoutOrphanedComments(engineComments(), orphans);
-  const knownComments = () => options.hostComments ?? displayComments();
-  const commentsChanged = (current: PeerlessEditSessionBinding, receipt: { comments: Comment[] } | undefined, change: (comments: Comment[]) => Comment[]) => {
-    const next = options.hostComments ? change(options.hostComments) : receipt?.comments;
-    if (next && binding === current) emit(options.onCommentsChange, withoutOrphanedComments(next, orphans));
+    (snapshot.view && commentsMatch(snapshot.view) ? commentList!.comments : options.comments?.() ?? emptyComments);
+  const displayComments = () => {
+    const comments = engineComments();
+    if (!displayed || displayed.comments !== comments) displayed = { comments, filtered: withoutOrphanedComments(comments, delisted) };
+    return displayed.filtered;
   };
-  const hostOnly = (commentId: number) => !!options.hostComments && withRetainedComments(options.hostComments, orphans.threads.values())
-    .some(comment => comment.id === commentId);
+  const knownComments = () => options.hostComments ?? engineComments();
+  const commentsChanged = (current: PeerlessEditSessionBinding, receipt: { comments: Comment[] } | undefined, change: (comments: Comment[]) => Comment[]) => {
+    const next = options.hostComments ? change(options.hostComments) : receipt && withoutOrphanedComments(receipt.comments, delisted);
+    if (next && binding === current) emit(options.onCommentsChange, next);
+  };
+  const hostOnly = (commentId: number) => !!options.hostComments?.some(comment => comment.id === commentId);
   const addComment = async (current: PeerlessEditSessionBinding, payload: Extract<PeerlessInputIntent, { kind: 'addComment' }>['payload']) => {
     const { result, comment } = await commentTicket(current, { kind: 'addComment', payload });
     const added = comment?.comments.find(entry => entry.id === comment.id);
@@ -822,7 +880,7 @@ export function createPeerlessShellController(initial: Options) {
   const unknownComment: DocxCommandResult = { ok: false, failure: { code: 'command-failed', message: 'unknown-comment' } };
   const replacedComment: DocxCommandResult = { ok: false, failure: { code: 'document-replaced', message: 'Document was replaced.' } };
   const changeComments = (commentIds: number[], intent: (id: string, expectVersion: string) => PeerlessInputIntent,
-    change: (comments: Comment[], changed: number[]) => Comment[], deleting = false): Promise<DocxCommandResult> =>
+    change: (comments: Comment[], changed: number[]) => Comment[]): Promise<DocxCommandResult> =>
     commentRound(refusedComment, async current => {
       let receipt: { comments: Comment[] } | undefined;
       const changed: number[] = [];
@@ -830,10 +888,7 @@ export function createPeerlessShellController(initial: Options) {
         const target = await query({ kind: 'reviewTarget', target: { kind: 'comment', id: commentId } });
         if (current !== binding) return replacedComment;
         if (!target.value) {
-          if (hostOnly(commentId)) {
-            if (deleting) orphans = forgetComment(orphans, commentId);
-            changed.push(commentId); continue;
-          }
+          if (hostOnly(commentId)) { changed.push(commentId); continue; }
           if (commentId !== commentIds.at(-1)) continue;
           if (changed.length) commentsChanged(current, receipt, comments => change(comments, changed));
           return unknownComment;
@@ -843,8 +898,6 @@ export function createPeerlessShellController(initial: Options) {
           if (changed.length) commentsChanged(current, receipt, comments => change(comments, changed));
           return step.result;
         }
-        if (current !== binding) return replacedComment;
-        if (deleting) orphans = forgetComment(orphans, commentId);
         receipt = step.comment ?? receipt;
         changed.push(commentId);
       }
@@ -858,12 +911,11 @@ export function createPeerlessShellController(initial: Options) {
   /** Removes a comment through the worker command queue. */
   const removeComment = (commentId: number) => changeComments([commentId],
     (id, expectVersion) => ({ kind: 'removeComment', payload: { id, expectVersion } }),
-    comments => comments.filter(comment => comment.id !== commentId), true);
+    comments => comments.filter(comment => comment.id !== commentId));
   const removeThread = (commentId: number) => changeComments(
-    [...withRetainedComments(options.hostComments ?? engineComments(), orphans.threads.values())
-      .filter(comment => comment.parentId === commentId).map(comment => comment.id), commentId],
+    [...knownComments().filter(comment => comment.parentId === commentId).map(comment => comment.id), commentId],
     (id, expectVersion) => ({ kind: 'removeComment', payload: { id, expectVersion } }),
-    (comments, removed) => comments.filter(comment => !removed.includes(comment.id) && !(removed.includes(commentId) && comment.parentId === commentId)), true);
+    (comments, removed) => comments.filter(comment => !removed.includes(comment.id) && !(removed.includes(commentId) && comment.parentId === commentId)));
   const commentable = (range: YrsStoryRange | null): range is YrsStoryRange => !!range && (range.story === 'body' || range.story.startsWith('body:')) &&
     (range.start.paraId !== range.end.paraId || range.start.offset !== range.end.offset);
   const editable = () => { const env = environment(); return !env.readOnly && env.mode !== 'viewing'; };
@@ -910,7 +962,7 @@ export function createPeerlessShellController(initial: Options) {
     if (result.ok && action.kind === 'resolve' && target) emit(options.onCommentResolve, { ...target, done: true });
     return result;
   };
-  const getComments = (): Comment[] => snapshot.status !== 'ready' ? [] : structuredClone(knownComments());
+  const getComments = (): Comment[] => snapshot.status !== 'ready' ? [] : structuredClone(options.hostComments ?? displayComments());
   /** Selects a comment's or revision's first anchored range and scrolls it into view; false when it does not exist. */
   const revealReviewTarget = (target: DocxReviewTarget): Promise<boolean> =>
     options.scrollToReviewTarget?.(target) ?? Promise.resolve(false);
@@ -1040,7 +1092,7 @@ export function createPeerlessShellController(initial: Options) {
     readReview: async () => {
       const { version, value } = await readVersioned({ kind: 'readReview' }, flushComments);
       return groupReview(version, options.hostComments
-        ? { ...value, comments: hostReviewComments(withRetainedComments(options.hostComments, orphans.threads.values()), value.comments) } : value);
+        ? { ...value, comments: hostReviewComments(options.hostComments, value.comments) } : value);
     },
     getParagraphIdentities: () => read({ kind: 'paragraphIdentities' }),
     resolveParagraphAnchors: async (anchors) => {
@@ -1069,8 +1121,7 @@ export function createPeerlessShellController(initial: Options) {
     save: async () => {
       const current = await flushComments();
       let info: DocxEditorSaveInfo | undefined;
-      const host = options.hostComments;
-      const result = await options.save?.(report => { info = report; }, host && withRetainedComments(host, orphans.threads.values()));
+      const result = await options.save?.(report => { info = report; });
       if (current !== binding) throw new Error('Document was replaced');
       if (result) options.onSave?.(result, {
         keptUnchanged: info?.keptUnchanged,
@@ -1138,7 +1189,7 @@ export function createPeerlessShellController(initial: Options) {
     commentComposer(open: boolean) {
       if (open === commentComposerOpen) return;
       commentComposerOpen = open;
-      if (!open) void runCommentCleanup();
+      if (!open && orphanTimer === undefined) void runCommentCleanup();
     },
     review: async () => readReview(await flush()),
     getSnapshot: () => snapshot,
@@ -1148,8 +1199,12 @@ export function createPeerlessShellController(initial: Options) {
     /** @internal Notifies when shell state changes; full frame consumers use subscribe. */
     subscribeShell(listener: () => void) { shellListeners.add(listener); return () => { shellListeners.delete(listener); }; },
     update(next: Options) {
-      if (next.hostComments && next.hostComments !== options.hostComments && orphans.threads.size) orphans = acceptHostComments(orphans, next.hostComments);
+      const controlChanged = !!next.hostComments !== !!options.hostComments;
       options = next; translate = translation(next); syncBorderPen();
+      if (controlChanged) {
+        resetCommentCleanup();
+        if (binding && snapshot.view) seedCommentAnchors(binding, snapshot.view);
+      }
       if (snapshot.mode !== mode()) publish(); else { updateAuthor(); commands.refresh(); }
       reportMemory();
     },
@@ -1210,12 +1265,16 @@ export function createPeerlessShellController(initial: Options) {
     attach(next: PeerlessEditSessionBinding) {
       if (next === binding) return;
       clearRevisionRead();
-      let interruptedCleanup = orphanTimer !== undefined || orphanCheck !== null;
+      let interruptedCleanup = orphanCheck !== undefined;
       cancelCommentCleanup();
       unsubscribe?.(); binding = next;
       const accept = () => {
         if (binding !== next) return;
         const view = next.viewStore.getSnapshot();
+        const previous = snapshot.view;
+        const identityChanged = previous && !sameIdentity(previous.identity, view.identity);
+        const newDocument = previous && previous.identity.session !== view.identity.session;
+        if (newDocument) resetCommentCleanup();
         if (!commentsMatch(view)) commentList = null;
         if (view.editState?.batch) {
           batchResults.set(view.editState.batch.seq, view.editState.batch.result);
@@ -1224,24 +1283,24 @@ export function createPeerlessShellController(initial: Options) {
         for (const comment of [view.editState?.comment, view.editState?.commentChange]) {
           if (!comment || comment === snapshot.view?.editState?.comment || comment === snapshot.view?.editState?.commentChange) continue;
           rememberComments(next, view, comment.comments);
+          if (!options.hostComments && 'id' in comment) hadLiveAnchor.add(comment.id);
           commentResults.set(comment.seq, comment);
           if (commentResults.size > 256) commentResults.delete(commentResults.keys().next().value!);
         }
-        const previous = snapshot.view;
-        const identityChanged = previous && !sameIdentity(previous.identity, view.identity);
-        const newDocument = previous && previous.identity.session !== view.identity.session;
-        if (identityChanged) {
-          fontRevision = 0;
-          if (newDocument) resetCommentCleanup();
-        }
-        if (previous && !newDocument && (view.version !== previous.version ||
-          interruptedCleanup || (identityChanged && (orphanTimer !== undefined || orphanCheck)))) scheduleCommentCleanup(next, view);
-        interruptedCleanup = false;
+        if (identityChanged) fontRevision = 0;
         const ready = view.presentedThroughSeq >= 0;
         if (identityChanged || (!ready && snapshot.status === 'ready')) clearRevisionRead();
         const presented = ready && view.geometry?.pages.some(page => page.displayPage?.unbuilt !== true);
         snapshot = { ...snapshot, status: ready ? 'ready' : 'opening', view, error: null, mode: mode(),
           preview: ready ? null : snapshot.preview, readyFor: presented || snapshot.readyFor === next ? next : null };
+        if (!previous || newDocument) seedCommentAnchors(next, view);
+        else if (identityChanged || view.version !== previous.version || interruptedCleanup ||
+          (orphanCheck && orphanTimer === undefined &&
+            (reviewVersionOf(view).version !== reviewVersionOf(previous).version ||
+              view.geometry?.documentVersion !== previous.geometry?.documentVersion))) {
+          scheduleCommentCleanup(view);
+        }
+        interruptedCleanup = false;
         syncBorderPen();
         const batch = view.editState?.batch;
         if (batch?.result.ok) {
@@ -1262,7 +1321,13 @@ export function createPeerlessShellController(initial: Options) {
           (JSON.stringify(previous?.workerSelection) !== JSON.stringify(view.workerSelection) ||
             JSON.stringify(previous?.editState?.toolbar) !== JSON.stringify(view.editState?.toolbar))) selectionChanged(view);
       };
-      unsubscribe = next.viewStore.subscribe(accept);
+      const stop = next.viewStore.subscribe(accept);
+      const stopRecovering = next.viewStore.subscribeRecovering?.(() => {
+        if (orphanCheck && orphanTimer === undefined && !next.viewStore.getRecovering?.()) {
+          scheduleCommentCleanup(next.viewStore.getSnapshot());
+        }
+      });
+      unsubscribe = () => { stop(); stopRecovering?.(); };
       accept();
     },
     detach(previous: PeerlessEditSessionBinding) {

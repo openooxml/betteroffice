@@ -19,6 +19,7 @@ function fixture(readOnly = false, worker: { staleReview?: boolean; typing?: boo
     if (request.kind === 'readParagraphs' && worker.typing && comments.length) type();
     return { status: 'ok', version: 'native', value:
       request.kind === 'readParagraphs' ? { ok: true, version: 'native', paragraphs: [{ paraId: 'p', text: 'Seed' }] } :
+      request.kind === 'commentLiveness' ? { live: [7] } :
       request.kind === 'commentInsertionRange' ? range : worker.staleReview ? null :
       { comments: structuredClone(comments), uiComments: projected, commentIds: { 'client:1': 7 }, frameEpoch: 1, layoutRevision: 1 } };
   });
@@ -76,6 +77,7 @@ function reviewFixture(options: { readOnly?: boolean; mode?: 'viewing' } = {}) {
     throughSeq: 0, presentedThroughSeq: 0, workerSelection: null, anchors: null, editState, geometry: null });
   const read = mock(async (request: { kind: string; target?: { kind: string; id?: number } }) => ({ status: 'ok', version: 'native', value:
     request.kind === 'readParagraphs' ? { ok: true, version: 'native', paragraphs: [] } :
+    request.kind === 'commentLiveness' ? { live: comments.map(comment => comment.id) } :
     request.kind === 'reviewTarget' ? request.target?.id === 7 ? { id: 'native-7', ranges } : null :
     request.kind === 'reviewSnapshot' ? { comments: [], uiComments: structuredClone(comments), commentIds: { 'native-7': 7 } } : null }));
   const submit = mock((intent: { kind: string; payload: Record<string, unknown> & { author?: string; patch?: { done: boolean } } }) => {
@@ -279,6 +281,7 @@ function sidebarFixture(options: { hostComments?: Note[]; readOnly?: boolean; mo
     throughSeq: 0, presentedThroughSeq: 0, workerSelection: selection, anchors: null, editState, geometry: null });
   const read = mock(async (request: { kind: string; target?: { id: number }; selection?: unknown }) => ({ status: 'ok', version: `native-${version}`, value:
     request.kind === 'readParagraphs' ? { ok: true, version: `native-${version}`, paragraphs: [] } :
+    request.kind === 'commentLiveness' ? { live: projected.map(comment => comment.id) } :
     request.kind === 'commentSelectionRange' ? anchored :
     request.kind === 'reviewTarget' ? projected.some(comment => comment.id === request.target!.id) ? { id: `n${request.target!.id}`, ranges: [range] } : null :
     request.kind === 'reviewSnapshot' ? { comments: [], uiComments: structuredClone(projected), commentIds: {}, frameEpoch: 1, layoutRevision: 1 } : null }));

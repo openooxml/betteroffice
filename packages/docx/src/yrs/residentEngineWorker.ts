@@ -6,7 +6,7 @@ import { resolveReservations, validReservationsPayload, type DocxResolvedReserva
 import { readParsedToolbarMetadata, readResidentToolbarMetadata, type DocxToolbarMetadata } from './residentToolbarMetadata';
 import { readResidentRangeHighlights } from './residentRangeHighlights';
 import { releaseResidentDisplayListQueries, residentDisplayListQueries } from './residentDisplayListQueries';
-import { readResidentCommentLiveness, readResidentLiveCommentIds, readResidentReviewComments, readResidentReviewSnapshot, readReviewTarget } from './residentReview';
+import { readResidentCommentLiveness, readResidentReviewComments, readResidentReviewSnapshot, readReviewTarget } from './residentReview';
 import { createResidentCollaboration, readResidentCollaborationState, readResidentPresence } from './residentCollaboration';
 import { stateVectorClock } from '../collaboration/protocol';
 import { LAYOUT_META_VERSION, type LayoutMetaV1, type RetainedLayoutMeta } from './layoutMeta';
@@ -153,7 +153,6 @@ const deferredSelectionFrames = new WeakSet<DocxCommandAck>();
 let releaseCommandHost: (() => void) | null = null;
 let commandQueries: ((frame: RetainedFrame, version: string) => ReturnType<typeof createDisplayListQueries>) | null = null;
 let commandInit: DocxCommandInitRequest | null = null;
-let initiallyLiveComments: ReadonlySet<string> | null = null;
 /** Pictures the host decoded because this worker cannot (SVG), by media token and by data URL. */
 const hostImages = new Map<string, ImageBitmap>();
 /** The opened document's SVG pictures: data URL by media token. */
@@ -1838,7 +1837,6 @@ async function handle(request: ScheduledRequest): Promise<void> {
     }
     if (commandHost) throw new Error('Worker commands are already initialized');
     session.initializeComments(request.request.recoveryState?.comments);
-    initiallyLiveComments = readResidentLiveCommentIds(session);
     if (!commandHooksFactory) setResidentCommandHooksFactory(createResidentDocxCommandHooks);
     const { hostImages: decoded, ...init } = request.request;
     adoptHostImages(decoded);
@@ -2512,7 +2510,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
         value = engine.readParagraphs(request.read.request);
         break;
       case 'commentLiveness':
-        value = readResidentCommentLiveness(session, initiallyLiveComments);
+        value = readResidentCommentLiveness(session, request.read.includeComments);
         break;
       case 'readRevisions':
       case 'readReview': {
@@ -3696,7 +3694,6 @@ function destroySession(keepSurfaces = false): void {
   session = null;
   commandHost = null;
   commandInit = null;
-  initiallyLiveComments = null;
   commandLayout = null;
   sessionFonts?.dispose();
   sessionFonts = null;
