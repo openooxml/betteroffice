@@ -3,6 +3,7 @@ import intlManifest from '../../fonts-intl/assets/manifest.json';
 import cjkManifest from '../../fonts-cjk/assets/manifest.json';
 import baseLatinManifest from '../assets/base-latin.json';
 import { readFontAsset } from './asset';
+import { fontRequestKey } from './bytes';
 import type { FontDecoder } from './decode';
 import type { FontRequestPolicy } from './fontCdn';
 import type { BundledFontFace } from './manifest';
@@ -87,7 +88,7 @@ async function loadFace(
   const entry = manifest.faces.find((entry) => entry.file === face.file);
   if (entry === undefined) throw new Error(`Unknown bundled font asset: ${face.file}`);
   const policyKey = typeof request === 'object' ? 'implicit' : request ?? '';
-  const key = `${manifest.pack}|${manifest.version}|${url.href}|${entry.codec}|${entry.dict}|${entry.encodedLength}|${face.byteLength}|${entry.sha256}|${policyKey}|${wasmUrl?.href ?? ''}`;
+  const key = `${manifest.pack}|${manifest.version}|${fontRequestKey(url)}|${entry.codec}|${entry.dict}|${entry.encodedLength}|${face.byteLength}|${entry.sha256}|${policyKey}|${wasmUrl?.href ?? ''}`;
   let pending = cache.get(key);
   if (pending === undefined) {
     pending = (async () => {
@@ -135,9 +136,8 @@ async function loadFace(
         }, checkDictionary);
       }
       checkDictionary?.();
-      const [encoded, prerequisite] = await Promise.all([
-        readFontAsset(face.file, url, request).then(checkLength), loadDictionary(),
-      ]);
+      const read = readFontAsset(face.file, url, request);
+      const [encoded, prerequisite] = await Promise.all([read.then(checkLength), loadDictionary()]);
       return decode(encoded, prerequisite);
     })();
     cache.set(key, pending);
