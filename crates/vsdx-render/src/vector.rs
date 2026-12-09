@@ -314,6 +314,8 @@ pub(crate) fn fragments(paragraphs: &[TextParagraph], lines: &[PositionedLine]) 
     out
 }
 
+/// Internal to the diagram raster crate, not a stable interface.
+#[doc(hidden)]
 pub fn raster_text_fragments<'a>(
     paragraphs: &[TextParagraph],
     lines: &'a [PositionedLine],

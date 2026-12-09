@@ -402,6 +402,8 @@ impl PositionedLine {
     }
 }
 
+/// Internal to the diagram raster crate, not a stable interface.
+#[doc(hidden)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PositionedGlyphRun {
@@ -417,6 +419,8 @@ pub struct PositionedGlyphRun {
     pub underline: Option<UnderlineRect>,
 }
 
+/// Internal to the diagram raster crate, not a stable interface.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PositionedGlyph {
@@ -427,6 +431,8 @@ pub struct PositionedGlyph {
     pub advance: f32,
 }
 
+/// Internal to the diagram raster crate, not a stable interface.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UnderlineRect {
     pub x: f32,

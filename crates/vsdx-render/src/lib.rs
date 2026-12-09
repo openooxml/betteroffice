@@ -578,6 +578,8 @@ impl Renderer {
         &self.fonts
     }
 
+    /// Internal to the diagram raster crate, not a stable interface.
+    #[doc(hidden)]
     pub fn outline_glyph_json(
         &self,
         font_id: u32,
