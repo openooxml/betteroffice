@@ -657,6 +657,31 @@ test('command frames reuse metadata until activation or topology changes', async
   } finally { metadata.mockRestore(); await host.dispose(); }
 });
 
+test('invoke setSlideLayout publishes slide metadata through undo and redo', async () => {
+  const zip = await JSZip.loadAsync(await deck());
+  await addSourceLayouts(zip);
+  const host = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+  try {
+    const { id: slideId, layoutPartPath: originalLayout } = host.state.slides[0]!;
+    const targetLayout = 'ppt/slideLayouts/slideLayout2.xml';
+    expect(originalLayout).toBe('ppt/slideLayouts/slideLayout1.xml');
+    const mutation = { method: 'setSlideLayout', args: [slideId, targetLayout] } as unknown as PresentationCommandMutation;
+    const changed = await host.rpc.call.command(envelope(host.state, 1, { kind: 'invoke', payload: { ...input, ...mutation } }));
+    expect(changed.outcomes).toEqual([{ seq: 1, status: 'applied', committed: true }]);
+    const layout = (ack: PresentationCommandAck) => ack.slides?.find((slide) => slide.id === slideId)?.layoutPartPath;
+    expect(layout(changed)).toBe(targetLayout);
+
+    const metadata = spyOn(wasm, 'presentationMetadata');
+    try {
+      const undone = await host.rpc.call.command(envelope(changed, 2, { kind: 'undo', payload: input }));
+      expect(layout(undone)).toBe(originalLayout);
+      const redone = await host.rpc.call.command(envelope(undone, 3, { kind: 'redo', payload: input }));
+      expect(layout(redone)).toBe(targetLayout);
+      expect(metadata).not.toHaveBeenCalled();
+    } finally { metadata.mockRestore(); }
+  } finally { await host.dispose(); }
+});
+
 test('undoing plain typing does not read presentation metadata', async () => {
   const host = await open();
   const metadata = spyOn(wasm, 'presentationMetadata');
