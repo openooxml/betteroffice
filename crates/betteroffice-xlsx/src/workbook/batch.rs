@@ -21,7 +21,8 @@ use xlsx_model::{
     SheetId,
 };
 use xlsx_ops::{
-    CellState, NumberFormatMutation, Op, OpError, StylePatch, StyleProperty, table_header_at,
+    CapturedFormat, CellState, NumberFormatMutation, Op, OpError, StylePatch, StyleProperty,
+    table_header_at,
 };
 use xlsx_parse::{DefinedFunctionNames, FormulaNames, display_formula};
 use xlsx_render::{display_text, format_code_for_cell};
@@ -222,6 +223,10 @@ pub enum EditOperation {
         target: RangeTarget,
         patch: StylePatch,
     },
+    ApplyFormat {
+        target: RangeTarget,
+        source: RangeTarget,
+    },
     #[serde(rename = "setColumnWidth")]
     SetColumnWidth {
         target: RangeTarget,
@@ -376,6 +381,7 @@ impl EditOperation {
             | Self::SetCopiedFormulas { target, .. }
             | Self::SetNumberFormat { target, .. }
             | Self::PatchStyle { target, .. }
+            | Self::ApplyFormat { target, .. }
             | Self::SetColumnWidth { target, .. }
             | Self::SetRowHeight { target, .. }
             | Self::SetColumnsHidden { target, .. }
@@ -948,6 +954,7 @@ struct Claims {
     content: bool,
     number_format: bool,
     style: Vec<StyleProperty>,
+    all_style: bool,
     layout: Option<LayoutClaim>,
 }
 
@@ -971,6 +978,11 @@ impl Claims {
                 style: style_claims(patch),
                 ..Self::default()
             },
+            EditOperation::ApplyFormat { .. } => Self {
+                number_format: true,
+                all_style: true,
+                ..Self::default()
+            },
             _ => Self {
                 layout: LayoutClaim::of(operation),
                 ..Self::default()
@@ -989,6 +1001,8 @@ impl Claims {
                 || (self.content && other.layout == Some(LayoutClaim::Merge))
                 || (other.content && self.layout == Some(LayoutClaim::Merge))
                 || (self.number_format && other.number_format)
+                || (self.all_style && !other.style.is_empty())
+                || (other.all_style && !self.style.is_empty())
                 || self
                     .style
                     .iter()
@@ -1002,7 +1016,15 @@ enum Effect {
     NumberFormat(NumberFormatMutation),
     /// `None` for a patch that writes nothing.
     Style(Option<StylePatch>),
+    ApplyFormat(Option<CapturedFormat>),
     Layout(Vec<Op>),
+}
+
+#[derive(Default)]
+struct EditBudget {
+    visits: u64,
+    format_sources: u64,
+    units: u64,
 }
 
 struct Planned {
@@ -1569,13 +1591,17 @@ impl Workbook {
         step: &EditStep,
         keys: &[String],
         planned: &[Planned],
-        budget: (&mut u64, &mut u64),
+        budget: &mut EditBudget,
         policy: (Option<f64>, bool),
     ) -> std::result::Result<Planned, EditFailure> {
         if step.operation.is_defined_name() {
             return self.plan_defined_name(index, step, keys);
         }
-        let (visits, units) = budget;
+        let EditBudget {
+            visits,
+            format_sources,
+            units,
+        } = budget;
         let (now_serial, allow_protected) = policy;
         let requested = step.operation.target();
         let at = |code, message: String| failure(code, message, Some(requested.clone()));
@@ -1763,6 +1789,7 @@ impl Workbook {
         let sheet = &self.model.sheets[resolved.sheet.0 as usize];
         if !replaces
             && !layout
+            && !matches!(step.operation, EditOperation::ApplyFormat { .. })
             && let Some((cell, reason)) = write_lock(sheet, resolved.range)
         {
             return Err(at(
@@ -1969,6 +1996,26 @@ impl Workbook {
             EditOperation::SetNumberFormat { format, .. } => Effect::NumberFormat(format.clone()),
             EditOperation::PatchStyle { patch, .. } => {
                 Effect::Style((!claims.style.is_empty()).then(|| patch.clone()))
+            }
+            EditOperation::ApplyFormat { source, .. } => {
+                let resolved = self.resolve_target(keys, source)?;
+                let at_source = |code, message| failure(code, message, Some(source.clone()));
+                *format_sources = format_sources.saturating_add(resolved.cells());
+                if *format_sources > MAX_CELL_VISITS {
+                    return Err(at_source(
+                        EditFailureCode::LimitExceeded,
+                        format!("a batch captures at most {MAX_CELL_VISITS} source cells"),
+                    ));
+                }
+                if let Some((EditFailureCode::Unsupported, message)) =
+                    self.sheet_write_refusal(resolved.sheet)
+                {
+                    return Err(at_source(EditFailureCode::Unsupported, message));
+                }
+                let format = self
+                    .capture_format(resolved.sheet, resolved.range)
+                    .map_err(|error| at_source(EditFailureCode::InvalidStep, error.to_string()))?;
+                Effect::ApplyFormat(Some(format))
             }
             EditOperation::ReplaceText {
                 query,
@@ -2557,8 +2604,7 @@ impl Workbook {
         let version = self.version();
         let refuse = |failure: EditFailure| Ok(Err(refusal(version.clone(), failure)));
         let keys = self.sheet_keys();
-        let mut visits = 0;
-        let mut units = 0;
+        let mut budget = EditBudget::default();
         let mut steps: Vec<Planned> = Vec::with_capacity(request.steps.len());
         for (index, step) in request.steps.iter().enumerate() {
             let index = index as u32;
@@ -2567,7 +2613,7 @@ impl Workbook {
                 step,
                 &keys,
                 &steps,
-                (&mut visits, &mut units),
+                &mut budget,
                 (request.calculation.now_serial, allow_protected),
             ) {
                 Ok(planned) => steps.push(planned),
@@ -2612,6 +2658,20 @@ impl Workbook {
                         sheet: planned.resolved.sheet,
                         range: planned.resolved.range,
                         patch: patch.clone(),
+                    },
+                ));
+            }
+        }
+        for planned in &mut steps {
+            if let Effect::ApplyFormat(format) = &mut planned.effect
+                && let Some(format) = format.take()
+            {
+                ops.push((
+                    planned.index,
+                    Op::ApplyRangeFormat {
+                        sheet: planned.resolved.sheet,
+                        range: planned.resolved.range,
+                        format,
                     },
                 ));
             }
@@ -2726,6 +2786,9 @@ impl Workbook {
                     )
                     .at(step),
                 );
+            }
+            if inverse.is_empty() && matches!(planned.effect, Effect::ApplyFormat(_)) {
+                continue;
             }
             if layout {
                 if !layout_changed(&preview, planned.resolved.sheet, &inverse) {
@@ -2900,7 +2963,7 @@ impl Workbook {
         if self.needs_alternate_preview()
             && let Some(prepared) = &mut plan.staged
         {
-            let seeds = edit_seeds(&plan.steps, &plan.changed);
+            let seeds = edit_seeds(&plan.steps, &plan.changed, self.model.full_precision);
             self.recalculate_edit_preview(prepared, &seeds, request.calculation.now_serial);
             match self.validate_alternate_preview(&prepared.model, &self.preserved) {
                 Ok(()) => {}
@@ -2995,7 +3058,7 @@ impl Workbook {
                 calculation: EditCalculation::default(),
             }));
         };
-        let seeds = edit_seeds(&steps, &changed);
+        let seeds = edit_seeds(&steps, &changed, self.model.full_precision);
         let (graph, recalculated) =
             self.recalculate_edit_preview(&mut prepared, &seeds, request.calculation.now_serial);
         let changed_sheets = steps
@@ -3225,11 +3288,18 @@ fn encode<T: Serialize>(outcome: &std::result::Result<T, EditRefusal>) -> Result
 }
 
 /// Calculation diagnostics beyond the written `seeds`, each list capped.
-fn edit_seeds(steps: &[Planned], changed: &[StepChanges]) -> Vec<(SheetId, CellRef)> {
+fn edit_seeds(
+    steps: &[Planned],
+    changed: &[StepChanges],
+    full_precision: bool,
+) -> Vec<(SheetId, CellRef)> {
     steps
         .iter()
         .zip(changed)
-        .filter(|(planned, _)| planned.claims.content)
+        .filter(|(planned, _)| {
+            planned.claims.content
+                || (!full_precision && matches!(planned.effect, Effect::ApplyFormat(_)))
+        })
         .flat_map(|(planned, change)| {
             change
                 .cells
@@ -3300,6 +3370,99 @@ mod tests {
     use super::*;
     use crate::RangeAddress;
     use serde_json::json;
+
+    #[test]
+    fn apply_format_round_trips_and_names_the_destination() {
+        let target = json!({"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "B2:D4"}});
+        let wire = json!({
+            "op": "applyFormat",
+            "target": target,
+            "source": {"sheetId": "sheet:1", "range": {
+                "kind": "rowCol", "start": {"row": 0, "col": 0}, "end": {"row": 1, "col": 1}
+            }},
+        });
+        let step: EditStep = serde_json::from_value(wire.clone()).unwrap();
+        assert!(matches!(step.operation, EditOperation::ApplyFormat { .. }));
+        assert_eq!(
+            serde_json::to_value(step.operation.target()).unwrap(),
+            target
+        );
+        assert_eq!(serde_json::to_value(step).unwrap(), wire);
+    }
+
+    #[test]
+    fn apply_format_tiles_the_frozen_source_and_reports_changed_cells() {
+        let mut model = xlsx_model::Workbook::default();
+        let mut sheet = Sheet::new("Data");
+        let source_styles: Vec<_> = (0..4)
+            .map(|index| {
+                let mut format = xlsx_model::CellFormat::default();
+                format.font.size_pt = Some(10.0 + f64::from(index));
+                let style = model.styles.intern_cell_format(&format).unwrap();
+                sheet.set_cell(
+                    CellRef::new(index / 2, index % 2),
+                    xlsx_model::Cell {
+                        style,
+                        value: CellValue::Number {
+                            value: f64::from(index),
+                        },
+                        ..Default::default()
+                    },
+                );
+                style
+            })
+            .collect();
+        model.sheets.push(sheet);
+        let mut workbook = Workbook::from_model(model).unwrap();
+        let request: EditRequest = serde_json::from_value(json!({
+            "expectVersion": workbook.version(),
+            "steps": [{
+                "op": "applyFormat",
+                "target": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "B1:F3"}},
+                "source": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "A1:B2"}},
+            }],
+        }))
+        .unwrap();
+        let applied = workbook.apply_edits(&request).unwrap().unwrap();
+        assert_eq!(applied.receipts[0].changed_cells.len(), 15);
+        let sheet = workbook.sheet(SheetId(0)).unwrap();
+        for row in 0..3 {
+            for col in 1..6 {
+                let cell = sheet.cell(CellRef::new(row, col)).unwrap();
+                assert_eq!(
+                    cell.style,
+                    source_styles[((row % 2) * 2 + (col - 1) % 2) as usize],
+                );
+            }
+        }
+        assert_eq!(
+            sheet.cell(CellRef::new(0, 1)).unwrap().value,
+            CellValue::Number { value: 1.0 },
+        );
+    }
+
+    #[test]
+    fn apply_format_budgets_source_cells_separately_and_cumulatively() {
+        let mut model = xlsx_model::Workbook::default();
+        model.sheets.push(Sheet::new("Data"));
+        let workbook = Workbook::from_model(model).unwrap();
+        let target = |a1: &str| json!({"sheetId": "sheet:0", "range": {"kind": "a1", "a1": a1}});
+        let paint = |destination: &str, source: &str| json!({
+            "op": "applyFormat", "target": target(destination), "source": target(source),
+        });
+        let request = |steps: Vec<Value>| -> EditRequest {
+            serde_json::from_value(json!({"expectVersion": workbook.version(), "steps": steps}))
+                .unwrap()
+        };
+        let boundary = request(vec![paint("B1:B100000", "A1")]);
+        let preview = workbook.validate_edits(&boundary).unwrap().unwrap();
+        assert!(!preview.would_apply);
+
+        let excessive = request(vec![paint("B1", "A1"), paint("C1", "A1:A100000")]);
+        let refusal = workbook.validate_edits(&excessive).unwrap().unwrap_err();
+        assert_eq!(refusal.failure.code, EditFailureCode::LimitExceeded);
+        assert_eq!(refusal.failure.step_index, Some(1));
+    }
 
     #[test]
     fn copied_steps_round_trip_with_the_existing_wire_tags() {
