@@ -15,7 +15,7 @@ import type {
   ValidationSuccess,
 } from '../../../shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
-import type { NumberFormatMutation, RangeStylePatch } from './wasm/loader';
+import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 
 export type {
   EditSuccess,
@@ -131,6 +131,14 @@ export type XlsxEditOperation =
   | { op: 'unmergeCells'; target: XlsxRangeTarget }
   | { op: 'setAutoFilter'; target: XlsxRangeTarget; enabled: boolean }
   | {
+      op: 'addConditionalFormat';
+      target: XlsxRangeTarget;
+      rule: ConditionalFormatRuleInput & { format: DifferentialFormatInput };
+    }
+  | { op: 'removeConditionalFormat'; sheetId: string; ruleId: string }
+  | { op: 'setDefinedName'; name: string; refersTo: string; scope?: string | null; hidden?: boolean }
+  | { op: 'deleteDefinedName'; name: string; scope?: string | null }
+  | {
       /**
        * Literal replacement in each cell's entered text inside `target`, case-insensitive
        * unless `matchCase`; the result is entered as if typed, as `setCellInputs` does.
@@ -228,6 +236,8 @@ export interface XlsxEditReceipt {
   changedCells: XlsxCellAddress[];
   replace?: XlsxReplaceStats;
   sheetId?: string;
+  /** The committed rule ID from `addConditionalFormat`. */
+  ruleId?: string;
 }
 
 /** What one step would do; it cannot be committed later. */
