@@ -10,7 +10,7 @@ const directArgCounts = {
 export type DirectMutationMethod = keyof typeof directArgCounts;
 
 export function isDirectMutation(method: string): method is DirectMutationMethod {
-  return Object.prototype.hasOwnProperty.call(directArgCounts, method);
+  return typeof method === 'string' && Object.prototype.hasOwnProperty.call(directArgCounts, method);
 }
 
 function preparePictureArguments(slideId: string, draft: PictureDraft): [string, PictureDraft] {

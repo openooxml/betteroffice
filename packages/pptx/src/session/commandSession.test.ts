@@ -257,6 +257,25 @@ test('invoke addPicture rejects unmeasurable or oversized media sent directly to
   } finally { await session.dispose(); }
 });
 
+test('invoke refuses a method that is not a string and serves the next command', async () => {
+  const session = await open();
+  try {
+    const { storyId } = (await session.read()).stories[0]!;
+    let ack: PresentationCommandAck = session.state;
+    let seq = 0;
+    const invoke = (method: unknown) => session.rpc.call.command(envelope(ack, ++seq, { kind: 'invoke',
+      payload: { ...input, ...{ method, args: [storyId, 0, 'Next '] } as unknown as PresentationCommandMutation } }));
+    for (const method of [{ toString: null, valueOf: null }, ['insertText'], null, 42]) {
+      ack = await invoke(method);
+      expect(ack.outcomes).toEqual([{ seq, status: 'refused', reason: 'invalid-payload', committed: false }]);
+      expect(session.rpc.failure).toBeUndefined();
+    }
+    ack = await invoke('insertText');
+    expect(ack.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+    expect(session.handle().story(storyId).text.startsWith('Next ')).toBe(true);
+  } finally { await session.dispose(); }
+});
+
 test('invoke groups direct text mutations into separate undo steps', async () => {
   const session = await open();
   try {
