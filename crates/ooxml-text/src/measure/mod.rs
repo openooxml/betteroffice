@@ -781,6 +781,42 @@ mod authoritative_tests {
     }
 
     #[test]
+    fn line_metric_experiments_measure_a_substitute_in_its_own_em() {
+        let mut store = FontStore::new();
+        let base = store
+            .register(include_bytes!("../../tests/fonts/NotoSansKR-Subset.otf").to_vec())
+            .unwrap();
+        let requested = crate::word_fonts::requested_line_metrics("Cambria").unwrap();
+        let view = store.register_substitute(base, requested).unwrap();
+        let mut input: MeasureInput = serde_json::from_value(serde_json::json!({
+            "block": {
+                "kind": "paragraph",
+                "runs": [{ "kind": "text", "text": "Cambria" }]
+            },
+            "maxWidth": 1000.0,
+            "fontChains": { "cambria|0|0": [view.to_u32()] },
+            "defaults": { "fontSize": 11.0, "fontFamily": "Cambria" }
+        }))
+        .unwrap();
+        input.compat.gdi_line_metrics = true;
+        input.compat.typo_line_spacing = true;
+        let flags = crate::word_metrics::CompatFlags {
+            gdi_line_metrics: true,
+            typo_line_spacing: true,
+            ..crate::word_metrics::CompatFlags::default()
+        };
+        let expected = crate::word_metrics::single_line_box(
+            store.metrics(view).unwrap(),
+            pt_to_px(11.0),
+            &flags,
+        );
+
+        let line = &measure_paragraph(&store, &input).unwrap().lines[0];
+        assert_eq!(line.ascent, expected.ascent);
+        assert_eq!(line.line_height, expected.height());
+    }
+
+    #[test]
     fn rotated_inline_image_uses_transformed_footprint_for_flow() {
         let store = FontStore::new();
         let input: MeasureInput = serde_json::from_value(serde_json::json!({
