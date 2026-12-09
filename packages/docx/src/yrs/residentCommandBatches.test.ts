@@ -81,7 +81,7 @@ test('a page break batch refuses a table cell', async () => {
     };
     const refusal = batch.validateEdits(request);
     expect(refusal).toMatchObject({ ok: false, failure: { code: 'unsupported' } });
-    expect(batch.applyEdits(request)).toEqual(refusal);
+    expect(batch.applyEdits(request)).toEqual(refusal as typeof refusal & { ok: false });
     expect(batch.version()).toBe(request.expectVersion);
   } finally {
     batch.destroy();
