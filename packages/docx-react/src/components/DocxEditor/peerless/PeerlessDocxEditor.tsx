@@ -195,9 +195,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const blur = useCallback(() => {
     const input = documentInput.current;
     const scrollContainer = scroller.current;
-    const active = (input ?? scrollContainer)?.ownerDocument.activeElement;
-    if (input && active === input) input.blur();
-    else if (scrollContainer && active === scrollContainer) scrollContainer.blur();
+    if (input?.matches(':focus')) input.blur();
+    else if (scrollContainer?.matches(':focus')) scrollContainer.blur();
   }, []);
   const read = useCallback<ResidentEngineWorkerClient['documentRead']>((request) => {
     if (!worker.current) return Promise.reject(new Error('The document worker is not ready'));

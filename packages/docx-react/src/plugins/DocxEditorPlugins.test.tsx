@@ -566,10 +566,17 @@ describe.each(editorEngines)('DocxEditor plugins (%s engine)', (_engine, experim
       await act(async () => { ref.current!.focus(); });
       expect(document.activeElement).toBe(input);
       await until(() => events.some((event) => event.type === 'focus-change' && event.focused));
-      await act(async () => { ref.current!.blur(); });
-      expect(document.activeElement).not.toBe(input);
+      await act(async () => { panel.focus(); });
       await until(() => events.some((event) => event.type === 'focus-change' && !event.focused));
       expect(snapshots).toEqual([true, false]);
+
+      await act(async () => { ref.current!.focus(); });
+      expect(document.activeElement).toBe(input);
+      await until(() => snapshots.length === 3);
+      await act(async () => { ref.current!.blur(); });
+      expect(document.activeElement).not.toBe(input);
+      await until(() => snapshots.length === 4);
+      expect(snapshots).toEqual([true, false, true, false]);
     });
   }
 
