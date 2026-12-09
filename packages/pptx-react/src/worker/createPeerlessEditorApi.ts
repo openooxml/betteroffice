@@ -177,10 +177,6 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     admitMutation();
     const mutation = { method, args } as PresentationCommandMutation;
     const direct = prepareDirectMutation(mutation);
-    if (direct) {
-      await run.store.fence();
-      admitMutation();
-    }
     const ack = await invokePeerless(run, direct ?? mutation, caller);
     run.require();
     const refused = ack.outcomes.find((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled');
@@ -188,7 +184,7 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
       if (refused.staleProposalTargets) throw new StaleProposalError(refused.staleProposalTargets);
       const result = ack.mutationResult as { seq: number; error: { name: string; message: string;
         type?: 'type' | 'range' | 'syntax'; cause?: string } } | undefined;
-      if (refused.reason === 'invalid-payload' && result?.seq === refused.seq && result.error) {
+      if (direct && refused.reason === 'invalid-payload' && result?.seq === refused.seq && result.error) {
         const { type, name, message, cause } = result.error;
         const Constructor = type === 'type' ? TypeError : type === 'range' ? RangeError : type === 'syntax' ? SyntaxError : Error;
         throw Object.assign(new Constructor(message), { name }, cause === undefined ? undefined : { cause });

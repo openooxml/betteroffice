@@ -19,7 +19,7 @@ export function asyncCollaboration(options?: PptxAsyncCollaborationOptions): Ppt
   } : null) };
 }
 
-export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () => boolean, requireActive: () => void,
+export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () => boolean,
   saved?: (bytes: Uint8Array) => void): PptxAsyncEditorApi {
   const handle = api.handle;
   async function read<T>(operation: () => T | PromiseLike<T>): Promise<T> {
@@ -29,30 +29,27 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
   function requireWritable(): void {
     if (readOnly()) throw new PptxCommandAdmissionError('read-only');
   }
-  const mutate = async (mutation: PresentationCommandMutation) => {
-    const direct = isDirectMutation(mutation.method);
-    if (direct) {
-      requireActive();
-      requireWritable();
-    }
-    const prepared = prepareDirectMutation(mutation) ?? mutation;
-    return read(() => {
-      if (direct) requireActive();
-      requireWritable();
-      checkProposalPictureMedia(prepared);
-      const operation = prepareCommandOperation(handle, prepared);
-      if (!operation) throw new PptxCommandAdmissionError('invalid-arguments');
-      handle.addUndoBoundary();
-      const result = operation();
-      handle.addUndoBoundary();
-      api.refresh();
-      return result;
-    });
+  const mutate = (mutation: PresentationCommandMutation) => read(() => {
+    requireWritable();
+    checkProposalPictureMedia(mutation);
+    const operation = prepareCommandOperation(handle, mutation);
+    if (!operation) throw new PptxCommandAdmissionError('invalid-arguments');
+    handle.addUndoBoundary();
+    const value = operation();
+    handle.addUndoBoundary();
+    api.refresh();
+    return value;
+  });
+  const mutateDirect = async (mutation: PresentationCommandMutation) => {
+    requireWritable();
+    return mutate(prepareDirectMutation(mutation)!);
   };
   const operations = Object.fromEntries(PRESENTATION_COMMAND_ACCESS_METHODS.map((method) => [
     method, (...args: unknown[]) => read(() => Reflect.apply(handle[method], handle, args)),
   ])) as Pick<PptxAsyncEditorAccess, (typeof PRESENTATION_COMMAND_ACCESS_METHODS)[number]>;
-  const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [
+  const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => isDirectMutation(method) ? [
+    method, (...args: unknown[]) => mutateDirect({ method, args } as PresentationCommandMutation),
+  ] : [
     method, (...args: unknown[]) => mutate({ method, args } as PresentationCommandMutation),
   ])) as Pick<PptxAsyncEditorAccess, (typeof PRESENTATION_COMMAND_MUTATIONS)[number]>;
   const register = (face: PptxFontFace, fallback: boolean) => read(() => {

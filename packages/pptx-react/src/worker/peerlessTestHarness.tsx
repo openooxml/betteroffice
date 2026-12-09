@@ -27,7 +27,6 @@ const restorers: (() => void)[] = [];
 let client: PresentationCommandClient;
 let recoveryUpdate: ArrayBuffer | undefined;
 let commands: PresentationCommandEnvelope[];
-let postedMessages = 0;
 let owner: PptxWorkerSession | undefined;
 let holding = false;
 let unknownNext = false;
@@ -85,7 +84,6 @@ beforeEach(() => {
   });
   restorers.push(() => toolbarRect.mockRestore());
   commands = [];
-  postedMessages = 0;
   openBudgetMs = 5000;
   holding = false; unknownNext = false; held = []; suspensions = 0;
 
@@ -129,7 +127,6 @@ beforeEach(() => {
     const commandIds = new Set<number>();
     const endpoint = new class extends EventTarget {
       postMessage(message: unknown, transfer?: Transferable[]) {
-        postedMessages++;
         const call = message as { kind: string; method: string; id: number };
         if (call.kind === 'call' && (call.method === 'command' || call.method === 'edit')) commandIds.add(call.id);
         pair.client.post(message, transfer);
@@ -239,7 +236,5 @@ export function type(input: HTMLElement, text: string): void {
 
 export const replyControl = { hold() { holding = true; }, count() { return held.length; }, release() { releaseReplies(); },
   releaseNext() { (held.shift() as (() => void) | undefined)?.(); } };
-
-export function postedWorkerMessageCount(): number { return postedMessages; }
 
 export const faultControl = { unknown() { unknownNext = true; }, crash() { crashWorker(); } };

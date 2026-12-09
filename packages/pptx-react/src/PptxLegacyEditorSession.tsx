@@ -37,8 +37,7 @@ export function PptxEditorSession(props: ResolvedFontProps<Exclude<PptxEditorPro
   useEffect(() => { if (engine.reason && engine.reason !== 'in-thread') warnPptxEngine(engine.reason); }, [engine.reason]);
   const Editor = PptxWorkerEditor as (props: ResolvedFontProps<WorkerEditorSessionProps>) => JSX.Element;
   return engine.reason ? (
-    <PptxEditorContent {...props as ResolvedFontProps<PptxInThreadEditorProps>}
-      onReady={(api) => (props as PptxInThreadEditorProps).onReady?.(api)} />
+    <PptxEditorContent {...props as ResolvedFontProps<PptxInThreadEditorProps>} />
   ) : editable ? (
     <Editor {...props as ResolvedFontProps<WorkerEditorSessionProps>} />
   ) : (

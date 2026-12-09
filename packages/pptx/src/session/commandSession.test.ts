@@ -13,7 +13,7 @@ import type { SlideDisplayList } from '../types';
 import { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection } from '../textFormatting';
 import type { PptxDocument } from '../wasm/engine';
 import * as wasm from '../wasm/loader';
-import { directMutationCases, directMutationDeck, directMutationError, pictureTransportCases } from './__fixtures__/directMutations';
+import { directMutationCases, directMutationError, pictureTransportCases } from './__fixtures__/directMutations';
 import { addSourceLayouts } from './__fixtures__/sourceLayouts';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
 import { registerPresentationCommandHandlers } from './commandHost';
@@ -189,16 +189,16 @@ async function open(texts?: string[], readOnly = false, bytes?: Uint8Array) {
   }
 }
 
-test('invoke routes direct text, layout and shape mutations and refuses engine validation failures', async () => {
-  const file = await directMutationDeck(await deck());
+test('invoke routes direct text and shape mutations and refuses engine validation failures', async () => {
+  const file = await deck();
   const session = await open(undefined, false, file);
   const handle = session.handle();
   const direct = wasm.openPresentation(file, { clientId: session.options.clientId });
   try {
     let ack: PresentationCommandAck = session.state;
     let seq = 0;
-    const { slideId, shapeId, storyId } = (await session.read()).stories[0]!;
-    const cases = directMutationCases(slideId, shapeId, storyId);
+    const { slideId, storyId } = (await session.read()).stories[0]!;
+    const cases = directMutationCases(slideId, storyId);
     const invoke = (method: string, args: unknown[]) => session.rpc.call.command(envelope(ack, ++seq, {
       kind: 'invoke', payload: { ...input, ...{ method, args } as PresentationCommandMutation },
     }));
@@ -233,7 +233,7 @@ test('invoke routes direct text, layout and shape mutations and refuses engine v
 test('invoke addPicture rejects unmeasurable or oversized media sent directly to the host', async () => {
   const session = await open();
   try {
-    const { slideId, shapeId, storyId } = (await session.read()).stories[0]!;
+    const { slideId, storyId } = (await session.read()).stories[0]!;
     let ack: PresentationCommandAck = session.state;
     let seq = 0;
     const addPicture = spyOn(session.handle(), 'addPicture');
@@ -248,7 +248,7 @@ test('invoke addPicture rejects unmeasurable or oversized media sent directly to
     }
     expect(addPicture).not.toHaveBeenCalled();
     expect(session.rpc.failure).toBeUndefined();
-    const { valid } = directMutationCases(slideId, shapeId, storyId).addPicture;
+    const { valid } = directMutationCases(slideId, storyId).addPicture;
     ack = await session.rpc.call.command(envelope(ack, ++seq, { kind: 'invoke',
       payload: { ...input, method: 'addPicture', args: valid } }));
     expect(ack.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
@@ -634,6 +634,24 @@ test('command frames reuse metadata until activation or topology changes', async
     await host.rpc.call.flushCommandEditor(host.fence(3));
     expect(metadata).toHaveBeenCalledTimes(2);
     expect(activated.outcomes[0]?.status).toBe('applied');
+  } finally { metadata.mockRestore(); await host.dispose(); }
+});
+
+test('undoing plain typing does not read presentation metadata', async () => {
+  const host = await open();
+  const metadata = spyOn(wasm, 'presentationMetadata');
+  try {
+    const target = selection((await host.read()).stories[0]!);
+    const original = host.handle().story(target.storyId);
+    const selected = await host.rpc.call.command(envelope(host.state, 1,
+      { kind: 'setSelection', payload: { ...input, selection: target } }));
+    const edited = await host.rpc.call.command(envelope(selected, 2, insert(target, 'typed ')));
+    expect(edited.outcomes).toMatchObject([{ status: 'applied', committed: true }]);
+    metadata.mockClear();
+    const undone = await host.rpc.call.command(envelope(edited, 3, { kind: 'undo', payload: input }));
+    expect(undone.outcomes).toMatchObject([{ status: 'applied', committed: true }]);
+    expect(host.handle().story(target.storyId)).toEqual(original);
+    expect(metadata).not.toHaveBeenCalled();
   } finally { metadata.mockRestore(); await host.dispose(); }
 });
 

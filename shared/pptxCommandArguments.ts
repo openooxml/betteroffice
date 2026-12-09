@@ -3,7 +3,7 @@ import type { PictureDraft } from '../packages/pptx/src/types';
 
 const MAX_PICTURE_BYTES = 8 * 1024 * 1024;
 const directArgCounts = {
-  setStoryParagraphs: 2, insertParagraphBreak: 2, setSlideLayout: 3, addTextBox: 2,
+  setStoryParagraphs: 2, insertParagraphBreak: 2, addTextBox: 2,
   addShape: 2, addLine: 2, addPicture: 2, insertText: 4,
 };
 
@@ -37,19 +37,6 @@ export function prepareDirectMutation(mutation: PresentationCommandMutation): Pr
   const { method, args } = mutation;
   if (!isDirectMutation(method)) return;
   if (method === 'addPicture') return { method, args: preparePictureArguments(args[0], args[1]) };
-  if (method === 'setSlideLayout') {
-    const [slide, layout, mapping] = args;
-    if (typeof slide !== 'string' || typeof layout !== 'string') throw new TypeError('Expected slide and layout IDs');
-    if (mapping === undefined) return { method, args: [slide, layout] };
-    if (!Array.isArray(mapping)) throw new TypeError('Expected an array of layout placeholder mappings');
-    const pairs = Array.from(mapping, ([shape, target]) => {
-      if (typeof shape !== 'string' || typeof target !== 'string') {
-        throw new TypeError('Expected a pair of shape and layout placeholder IDs');
-      }
-      return [shape, target] as [string, string];
-    });
-    return { method, args: [slide, layout, pairs] };
-  }
   const prepared = args.slice(0, directArgCounts[method]).map((value) => {
     const json = JSON.stringify(value);
     return json === undefined ? undefined : JSON.parse(json);

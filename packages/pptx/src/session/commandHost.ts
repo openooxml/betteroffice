@@ -499,7 +499,7 @@ export function registerPresentationCommandHandlers(
       }
       const appeared = selectAppeared ? metadata.slides.find((slide) => !previous.has(slide.id)) : undefined;
       if (appeared) activeSlideId = appeared.id;
-    } else if (selectAppeared) refreshMetadata();
+    }
     const content = opened.readCommandContent({ slideIds: [...dirty].filter((id) => revisions.has(id)) });
     if (!content.ok) throw new Error(`Presentation history read refused: ${content.failure.message}`);
     for (const id of dirty) {
@@ -1603,7 +1603,6 @@ export function registerPresentationCommandHandlers(
       }
       opened.addUndoBoundary();
       if (admitted.error || before === opened.version()) return false;
-      if (admitted.method === 'setSlideLayout') refreshMetadata();
       admitted.receipt = { applied: true, changedSlideIds: [...revisions.keys()], deckSizeChanged: false,
         slideOrderChanged: ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'acceptProposal'].includes(admitted.method) };
       refreshHistory(command.seq, admitted.receipt);
@@ -1800,7 +1799,7 @@ export function registerPresentationCommandHandlers(
       outcomes.set(command.seq, outcome);
       if (error) mutationErrors.set(outcome, error);
       trim();
-      return reply(outcome);
+      return error ? reply(outcome) : ack([outcome]);
     };
     const admitted = admit(command);
     if (typeof admitted === 'string') return refuse(admitted);
