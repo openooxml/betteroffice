@@ -190,7 +190,7 @@ pub enum EditOperation {
         inputs: Vec<Vec<String>>,
     },
     #[doc(hidden)]
-    #[serde(skip)]
+    #[serde(rename(serialize = "setCellInputs"), skip_deserializing)]
     SetCopiedCellInputs {
         target: RangeTarget,
         inputs: Vec<Vec<String>>,
@@ -206,7 +206,7 @@ pub enum EditOperation {
         formulas: Vec<Vec<String>>,
     },
     #[doc(hidden)]
-    #[serde(skip)]
+    #[serde(rename(serialize = "setFormulas"), skip_deserializing)]
     SetCopiedFormulas {
         target: RangeTarget,
         formulas: Vec<Vec<String>>,
@@ -572,11 +572,9 @@ pub struct CopyFrom {
 }
 
 impl CopyFrom {
-    fn origin(&self, rows: usize, cols: usize) -> std::result::Result<CellRef, &'static str> {
-        if self.row < 0
-            || self.col < 0
-            || self.row > i64::from(MAX_ROWS) - rows as i64
-            || self.col > i64::from(MAX_COLS) - cols as i64
+    fn origin(&self) -> std::result::Result<CellRef, &'static str> {
+        if !(0..i64::from(MAX_ROWS)).contains(&self.row)
+            || !(0..i64::from(MAX_COLS)).contains(&self.col)
         {
             return Err("the copy source is outside the grid");
         }
@@ -588,23 +586,23 @@ impl CopyFrom {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(
     tag = "op",
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
-enum CopiedEdit<T, M, C> {
+enum CopiedEdit {
     SetCellInputs {
-        target: T,
-        inputs: M,
-        copy_from: C,
+        target: RangeTarget,
+        inputs: Vec<Vec<String>>,
+        copy_from: CopyFrom,
     },
     SetFormulas {
-        target: T,
-        formulas: M,
-        copy_from: C,
+        target: RangeTarget,
+        formulas: Vec<Vec<String>>,
+        copy_from: CopyFrom,
     },
 }
 
@@ -626,28 +624,7 @@ impl EditStep {
 
 impl Serialize for EditStep {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let mut value = match &self.operation {
-            EditOperation::SetCopiedCellInputs {
-                target,
-                inputs,
-                copy_from,
-            } => serde_json::to_value(CopiedEdit::SetCellInputs {
-                target,
-                inputs,
-                copy_from,
-            }),
-            EditOperation::SetCopiedFormulas {
-                target,
-                formulas,
-                copy_from,
-            } => serde_json::to_value(CopiedEdit::SetFormulas {
-                target,
-                formulas,
-                copy_from,
-            }),
-            operation => serde_json::to_value(operation),
-        }
-        .map_err(S::Error::custom)?;
+        let mut value = serde_json::to_value(&self.operation).map_err(S::Error::custom)?;
         if let (Some(expect), Value::Object(object)) = (&self.expect, &mut value) {
             object.insert(
                 "expect".to_owned(),
@@ -1822,14 +1799,23 @@ impl Workbook {
             }
             Some(
                 source
-                    .origin(resolved.rows(), resolved.cols())
+                    .origin()
                     .map_err(|message| at(EditFailureCode::InvalidStep, message.to_owned()))?,
             )
         } else {
             None
         };
         let shift = |source: &str, origin: CellRef, cell: CellRef| {
-            xlsx_parse::translate_formula(source, origin, resolved.range.start).map_err(|_| {
+            let destination = resolved.range.start;
+            if cell.row - destination.row >= MAX_ROWS - origin.row
+                || cell.col - destination.col >= MAX_COLS - origin.col
+            {
+                return Err(at(
+                    EditFailureCode::InvalidStep,
+                    "the copy source is outside the grid".to_owned(),
+                ));
+            }
+            xlsx_parse::translate_formula(source, origin, destination).map_err(|_| {
                 at(
                     EditFailureCode::InvalidStep,
                     format!(
@@ -3319,7 +3305,7 @@ mod tests {
     fn copied_steps_round_trip_with_the_existing_wire_tags() {
         let target = json!({"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "B2"}});
         let copy_from = json!({"sheetId": "sheet:1", "row": 0, "col": 0, "a1": "A1"});
-        for wire in [
+        for mut wire in [
             json!({
                 "op": "setCellInputs", "target": target, "inputs": [["=A1"]],
                 "copyFrom": copy_from, "expect": {"cells": [[{"formula": null}]]}
@@ -3332,7 +3318,9 @@ mod tests {
             let step: EditStep = serde_json::from_value(wire.clone()).unwrap();
             assert!(step.operation.copy_from().is_some());
             assert_eq!(step.operation.target().sheet_id, "sheet:0");
-            assert_eq!(serde_json::to_value(step).unwrap(), wire);
+            assert_eq!(serde_json::to_value(&step).unwrap(), wire);
+            wire.as_object_mut().unwrap().remove("expect");
+            assert_eq!(serde_json::to_value(&step.operation).unwrap(), wire);
         }
         let unsupported = json!({
             "op": "setCellValues", "target": target, "values": [[{"kind": "empty"}]],

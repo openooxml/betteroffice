@@ -21,9 +21,9 @@ import type { XlsxPngTarget } from '../wasm/pngTarget';
 import { workbookPngFonts } from '../wasm/pngDisplayList';
 import { localNowSerial } from './calculationClock';
 import { settledDisplayListJson } from './settledFrame';
-import { createWorkbookCommandState, projectEditState, translateStructureEditResult, translateWorkbookSheetIds, withStructureEditTargets, type WorkbookCommandState } from './commandHandlers';
+import { createWorkbookCommandState, hasCopyFromEdit, projectEditState, translateStructureEditResult, translateWorkbookSheetIds, withStructureEditTargets, type WorkbookCommandState } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
-import { hasConditionalFormatOrNameEdit, hasCopyFromEdit, isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
+import { hasConditionalFormatOrNameEdit, isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
 import {
   WORKBOOK_SESSION_POLICIES,
   type WorkbookPngOptions,

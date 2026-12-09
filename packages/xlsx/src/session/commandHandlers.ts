@@ -5,7 +5,7 @@ import { SessionFailure } from '../../../../shared/office-session/types';
 import type { XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget, XlsxValidationResult } from '../edits';
 import { StaleProposalError, type CapturedFormat, type CellPoint, type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import {
-  hasConditionalFormatOrNameEdit, hasCopyFromEdit, isConditionalFormatOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
+  hasConditionalFormatOrNameEdit, isConditionalFormatOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
   type CommandBasis, type CommandIdentity, type CommandStatus, type WorkbookCommand,
   type WorkbookCommandSelection, type WorkbookEditState, type WorkbookFormatTokenResult, type WorkbookWireAck,
 } from './commandProtocol';
@@ -29,6 +29,14 @@ function editSheetId(step: XlsxEditStep | undefined): string | undefined {
 
 function copySource(step: XlsxEditStep | undefined) {
   return step?.op === 'setCellInputs' || step?.op === 'setFormulas' ? step.copyFrom : undefined;
+}
+
+export function hasCopyFromEdit(steps: unknown): boolean {
+  return Array.isArray(steps) && Array.prototype.some.call(steps, (step) => {
+    if (!step || typeof step !== 'object') return false;
+    const prototype = Object.getPrototypeOf(step);
+    return (prototype === null || prototype === Object.prototype) && step.copyFrom !== undefined;
+  });
 }
 
 export function translateWorkbookSheetIds<T>(value: T, from: string[], to: string[], strict?: boolean): T;

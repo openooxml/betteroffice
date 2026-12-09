@@ -1157,6 +1157,7 @@ describe('workbook commands', () => {
         from?: { a1: string; row: number; col: number };
         targetA1?: string;
         targetRow?: number;
+        targetCol?: number;
         inputOnly?: boolean;
         crossSheet?: boolean;
       }[] = [
@@ -1171,6 +1172,9 @@ describe('workbook commands', () => {
           from: { a1: 'G4', row: 3, col: 6 }, targetA1: 'F3:G5' },
         { inputs: [['=A1', 'plain A1'], ["'=A1", '=A2']], expected: [['B2', null], [null, 'B3']],
           targetA1: 'F3:G4', inputOnly: true },
+        { inputs: [['=A1'], ['plain']], expected: [['#REF!'], [null]],
+          from: { a1: 'A1048576', row: 1_048_575, col: 0 },
+          targetA1: 'B1:B2', targetRow: 0, targetCol: 1, inputOnly: true },
         { inputs: [[opened]], expected: [['"a\u0001b"&C3']], from: { a1: 'D1', row: 0, col: 3 } },
         { inputs: [['=A1+1']], expected: [['B2+1']], crossSheet: true },
         { inputs: [['=A1']], expected: [[null]], from: { a1: 'E1', row: 0, col: 4 },
@@ -1179,7 +1183,7 @@ describe('workbook commands', () => {
       for (const item of cases) {
         const from = item.from ?? { a1: 'E2', row: 1, col: 4 };
         const row = item.targetRow ?? 2;
-        const col = 5;
+        const col = item.targetCol ?? 5;
         const workerTarget = { sheetId: data.id, range: { kind: 'a1' as const, a1: item.targetA1 ?? 'F3' } };
         const localTarget = { ...workerTarget, sheetId: 'sheet:1' };
         const before = await read(legacy, localTarget);
@@ -1240,26 +1244,29 @@ describe('workbook commands', () => {
       const target = { ...selected, range: { kind: 'a1' as const, a1: 'B1' } };
       const copyFrom = { sheetId: 'sheet:0', a1: 'A1', row: 0, col: 0 };
       const step = { op: 'setCellInputs', target, inputs: [['=A1']], copyFrom } satisfies XlsxEditStep;
-      const requests: { step: XlsxEditStep; code: string }[] = [
+      const requests: { step: XlsxEditStep; code: string; message?: string }[] = [
         { step: { ...step, copyFrom: { ...copyFrom, sheetId: 'missing-sheet' } }, code: 'missing-target' },
         { step: { ...step, copyFrom: { ...copyFrom, row: -1 } }, code: 'invalid-step' },
         { step: { ...step, copyFrom: { ...copyFrom, a1: 'B1' } }, code: 'invalid-step' },
-        { step: { ...step, target: { ...target, range: { kind: 'a1', a1: 'B1:B2' } }, inputs: [['=A1'], ['plain']],
+        { step: { ...step, target: { ...target, range: { kind: 'a1', a1: 'B1:B2' } }, inputs: [['plain'], ['=A1']],
           copyFrom: { ...copyFrom, a1: 'A1048576', row: 1_048_575 } }, code: 'invalid-step' },
-        { step: { op: 'setFormulas', target, formulas: [['Z1+'.repeat(7_000) + '1']], copyFrom },
-          code: 'invalid-step' },
+        { step: { op: 'setFormulas', target, formulas: [['ZZ99999+'.repeat(4095) + '1']], copyFrom },
+          code: 'invalid-step', message: 'exceeds the formula length limit' },
         { step: { ...step, target: selected }, code: 'locked-target' },
       ];
       const localVersion = handle.version();
       const workerVersion = await session.call.version();
-      for (const { step, code } of requests) {
+      for (const { step, code, message } of requests) {
         const local = { expectVersion: localVersion, steps: [step] };
         const worker = { ...local, expectVersion: workerVersion };
+        const failure = {
+          code, stepIndex: 0, ...(message === undefined ? {} : { message: expect.stringContaining(message) }),
+        };
         const preview = handle.validateEdits(local);
-        expect(preview).toMatchObject({ ok: false, failure: { code, stepIndex: 0 } });
+        expect(preview).toMatchObject({ ok: false, failure });
         expect(handle.applyEdits(local)).toEqual(preview as XlsxEditRefusal);
         const workerPreview = await session.call.validateEdits(worker);
-        expect(workerPreview).toMatchObject({ ok: false, failure: { code, stepIndex: 0 } });
+        expect(workerPreview).toMatchObject({ ok: false, failure });
         expect(await session.call.applyEdits(worker)).toEqual(workerPreview as XlsxEditRefusal);
       }
       const extra = { op: 'setCellValues' as const, target, values: [[{ kind: 'empty' as const }]], copyFrom };

@@ -210,11 +210,6 @@ export function hasConditionalFormatOrNameEdit(steps: unknown): boolean {
   return Array.isArray(steps) && Array.prototype.some.call(steps, isConditionalFormatOrNameEdit);
 }
 
-export function hasCopyFromEdit(steps: unknown): boolean {
-  return Array.isArray(steps) && Array.prototype.some.call(steps,
-    (step) => record(step) && step.copyFrom !== undefined);
-}
-
 function batchValue(value: unknown): boolean {
   let remaining = 1_000_000;
   let textRemaining = 16_777_216;
