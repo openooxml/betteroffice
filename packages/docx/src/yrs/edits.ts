@@ -138,6 +138,7 @@ export type DocxEditOperation =
       paragraphs: readonly DocxParagraphInput[];
     }
   | { op: 'deleteParagraphs'; story: string; firstParaId: string; lastParaId: string }
+  /** Inserts a page break in a new paragraph after the target, including an empty target. */
   | { op: 'insertPageBreakAfter'; target: DocxParagraphTarget }
   | { op: 'insertSectionBreakAfter'; target: DocxParagraphTarget; kind: SectionStartKind }
   | { op: 'setSectionProperties'; section: string; properties: SectionPropertyPatch }

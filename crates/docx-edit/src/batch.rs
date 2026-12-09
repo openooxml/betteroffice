@@ -825,7 +825,6 @@ enum Effect {
     },
     PageBreak {
         at: u32,
-        split: bool,
     },
     RemoveParagraphs {
         start: u32,
@@ -2913,11 +2912,21 @@ fn plan_page_break<T: ReadTxn>(
             &requested,
         ));
     }
-    if let Some(source) = source {
-        opaque_anchors(source, &story, &[], &requested)?;
+    let source = require_source(source, &requested)?;
+    opaque_anchors(source, &story, &[], &requested)?;
+    let text = story_ref(views.txn(), &target.story)
+        .map_err(|error| unsupported(error.to_string(), &requested))?;
+    if story
+        .paragraphs
+        .last()
+        .is_none_or(|last| last.pilcrow + 1 != text.len(views.txn()))
+    {
+        return Err(unsupported(
+            "the body story does not end in a paragraph mark",
+            &requested,
+        ));
     }
     let at = paragraph.pilcrow;
-    let split = at > paragraph.start;
     Ok(Planned {
         index,
         story: target.story.clone(),
@@ -2925,10 +2934,10 @@ fn plan_page_break<T: ReadTxn>(
         claims: vec![Claim::Point(at)],
         touched: vec![target.para_id.clone()],
         exclusive: true,
-        effect: Some(Effect::PageBreak { at, split }),
+        effect: Some(Effect::PageBreak { at }),
         shape: Shape::Replacement { start: at, len: 1 },
         removed: Vec::new(),
-        new_paragraph_count: u32::from(split),
+        new_paragraph_count: 1,
         suggest: false,
         control: None,
         also_changes: None,
@@ -3321,24 +3330,29 @@ fn execute(stage: &EditingDoc, steps: &[Planned]) -> EditResult<Vec<Option<Execu
                     .insert_paragraph_records(story, *at, records)
                     .map_err(fail)?;
             }
-            Some(Effect::PageBreak { at, split }) => {
+            Some(Effect::PageBreak { at }) => {
                 let ctx = EditCtx::local("", "");
-                if *split {
-                    let split = stage
-                        .split_paragraph(&ctx, Position::new(story, *at), None)
-                        .map_err(fail)?;
-                    outcome.new_ids.push(split.second_para_id);
-                    outcome.inserted_offset = 1;
+                let result = stage
+                    .split_paragraph(&ctx, Position::new(story, *at), None)
+                    .and_then(|split| {
+                        outcome.new_ids.push(split.second_para_id);
+                        outcome.inserted_offset = 1;
+                        stage.insert_embed(
+                            &ctx,
+                            Position::new(story, *at + 1),
+                            "pageBreak",
+                            Vec::new(),
+                        )
+                    });
+                match result {
+                    Ok(receipt) => outcome.new_ids.extend(receipt.new_para_ids),
+                    Err(error) => {
+                        outcome.refused =
+                            Some(unsupported(error.to_string(), &planned.target).at(planned.index));
+                        executed[slot] = Some(outcome);
+                        break;
+                    }
                 }
-                let receipt = stage
-                    .insert_embed(
-                        &ctx,
-                        Position::new(story, *at + outcome.inserted_offset),
-                        "pageBreak",
-                        Vec::new(),
-                    )
-                    .map_err(fail)?;
-                outcome.new_ids.extend(receipt.new_para_ids);
             }
             Some(Effect::RemoveParagraphs { start, end }) => {
                 stage

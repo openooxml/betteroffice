@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use docx_edit::save::session::{SessionSaveError, Unsupported};
 use docx_edit::{
     AtomKind, ChangeTarget, DocumentVersion, EditApplication, EditCtx, EditFailureCode, EditGuard,
     EditHistory, EditOperation, EditRefusal, EditRequest, EditSource, EditStep, EditSuggestion,
@@ -96,6 +97,7 @@ fn r(text: &str) -> String {
 }
 
 const BREAK: &str = "<w:r><w:br/></w:r>";
+const PAGE_BREAK: &str = r#"<w:br w:type="page"/>"#;
 const IMAGE: &str = r#"<w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="one"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdImage"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#;
 const INLINE_CONTROL: &str = r#"<w:sdt><w:sdtPr><w:tag w:val="inline"/></w:sdtPr><w:sdtContent><w:r><w:t>ctl</w:t></w:r></w:sdtContent></w:sdt>"#;
 const NOTE_REFERENCE: &str = r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#;
@@ -110,6 +112,16 @@ fn open_package(bytes: &[u8]) -> EditingDoc {
     let doc = EditingDoc::new(7001);
     seed_from_docx(&doc, bytes).unwrap();
     doc
+}
+
+fn saved_document_xml(doc: &EditingDoc) -> String {
+    let saved = doc.save_docx().unwrap();
+    let (_, xml) = ooxml_opc::unzip_parts(&saved.bytes)
+        .unwrap()
+        .into_iter()
+        .find(|(part, _)| part == "word/document.xml")
+        .unwrap();
+    String::from_utf8(xml).unwrap()
 }
 
 const RESTYLE_STYLES: &str = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="Heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:rPr><w:b/><w:color w:val="2F5496"/><w:sz w:val="56"/></w:rPr></w:style><w:style w:type="character" w:styleId="Large"><w:name w:val="Large"/><w:rPr><w:sz w:val="56"/></w:rPr></w:style>"#;
@@ -4532,7 +4544,7 @@ fn page_break_after_preserves_the_body_and_section_boundaries() {
     for (id, expected, new_count) in [
         ("00000001", &["First", "", "Closing", "", "Last"][..], 1),
         ("00000002", &["First", "Closing", "", "", "Last"], 1),
-        ("00000003", &["First", "Closing", "", "Last"], 0),
+        ("00000003", &["First", "Closing", "", "", "Last"], 1),
         ("00000004", &["First", "Closing", "", "Last", "", ""], 2),
     ] {
         let doc = open(&fixture);
@@ -4555,6 +4567,121 @@ fn page_break_after_preserves_the_body_and_section_boundaries() {
         assert_eq!(accepted(&doc), expected.to_vec());
         assert_eq!(properties(&doc, "00000002"), section);
         assert!(!active(&embed_marks(&doc, "pageBreak"), "ins"));
+        let xml = saved_document_xml(&doc);
+        assert!(xml.contains(&closing));
+        assert_eq!(xml.matches(PAGE_BREAK).count(), 1);
+        let (_, after_target) = xml.split_once(&format!(r#"w14:paraId="{id}""#)).unwrap();
+        assert!(after_target.find("</w:p>").unwrap() < after_target.find(PAGE_BREAK).unwrap());
+    }
+}
+
+#[test]
+fn page_break_after_an_empty_paragraph_preserves_its_source_content() {
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>"#,
+        p("0000C001", &r("Cell")),
+    );
+    let existing_break = format!("<w:r>{PAGE_BREAK}</w:r>");
+    let last = p("00000002", &r("Last"));
+    for (preceding, content, count) in [
+        (
+            "",
+            r#"<w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr>"#,
+            1,
+        ),
+        ("", existing_break.as_str(), 2),
+        (
+            "",
+            r#"<w:bookmarkStart w:id="7" w:name="Mark"/><w:bookmarkEnd w:id="7"/>"#,
+            1,
+        ),
+        (table.as_str(), "", 1),
+    ] {
+        let target = p("00000001", content);
+        let doc = open(&format!("{preceding}{target}{last}"));
+        assert_eq!(accepted(&doc), ["", "Last"]);
+        let target_properties = properties(&doc, "00000001");
+        let result = apply(
+            &doc,
+            &UndoSession::new(),
+            vec![page_break_after(body("00000001"))],
+        );
+        let [inserted] = result.receipts[0].new_paragraphs.as_slice() else {
+            panic!("expected one new paragraph: {result:?}");
+        };
+        assert_eq!(para_ids(&doc), ["00000001", &inserted.para_id, "00000002"]);
+        assert_eq!(accepted(&doc), ["", "", "Last"]);
+        assert_eq!(properties(&doc, "00000001"), target_properties);
+
+        let xml = saved_document_xml(&doc);
+        assert_eq!(xml.matches(PAGE_BREAK).count(), count);
+        let (_, after_target) = xml
+            .split_once(&format!("{preceding}{target}"))
+            .unwrap_or_else(|| panic!("source paragraph changed: {xml}"));
+        let (inserted_paragraph, _) = after_target.split_once(&last).unwrap();
+        assert_eq!(inserted_paragraph.matches("</w:p>").count(), 1);
+        assert_eq!(inserted_paragraph.matches(PAGE_BREAK).count(), 1);
+    }
+}
+
+#[test]
+fn page_break_after_a_final_source_break_or_tracked_change_refuses() {
+    let trailing_break = format!("{}<w:r>{PAGE_BREAK}</w:r>", r("Last"));
+    let tracked = r#"<w:ins w:id="7" w:author="Ann"><w:r><w:t>Last</w:t></w:r></w:ins>"#;
+    for (content, code) in [
+        (trailing_break.as_str(), EditFailureCode::Unsupported),
+        (tracked, EditFailureCode::TrackedRevisionConflict),
+    ] {
+        let bytes = docx(&p("00000001", content));
+        let doc = open_package(&bytes);
+        let undo = UndoSession::new();
+        let before = doc.encode_state_as_update_v1();
+        let request = request(&doc, vec![page_break_after(body("00000001"))]);
+        let preview = doc.validate_edits(&request).unwrap().unwrap_err();
+        assert_eq!(preview.failure.code, code);
+        assert_eq!(preview.failure.step_index, Some(0));
+        assert_eq!(
+            doc.apply_edits(&request, &undo).unwrap().unwrap_err(),
+            preview
+        );
+        assert_eq!(doc.encode_state_as_update_v1(), before);
+        assert_eq!(doc.version(), request.expect_version);
+        assert!(!undo.can_undo());
+        assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+    }
+}
+
+#[test]
+fn save_defers_a_page_break_relocated_from_a_deleted_source_paragraph() {
+    let first = p(
+        "00000001",
+        &format!("{}<w:r><w:rPr><w:b/></w:rPr>{PAGE_BREAK}</w:r>", r("First")),
+    );
+    let second = p("00000002", &r("Second"));
+    for edit_second in [false, true] {
+        let doc = open(&format!("{first}{second}"));
+        let mut steps = vec![delete_paragraphs("00000001", "00000001")];
+        if edit_second {
+            steps.push(replace(search("Second", "00000002"), "Edited"));
+        }
+        apply(&doc, &UndoSession::new(), steps);
+        assert_eq!(para_ids(&doc), ["00000002"]);
+        if edit_second {
+            assert_eq!(accepted(&doc), ["Edited"]);
+            assert!(matches!(
+                doc.save_docx(),
+                Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+                    kind,
+                    paragraph: 0,
+                    ..
+                })) if kind == "pageBreak"
+            ));
+        } else {
+            let xml = saved_document_xml(&doc);
+            assert!(!xml.contains("First"));
+            assert!(!xml.contains(PAGE_BREAK));
+            assert!(xml.contains(&second));
+        }
     }
 }
 
@@ -4579,14 +4706,8 @@ fn page_break_saves_and_undoes_with_the_rest_of_the_batch() {
     let applied = apply_request(&doc, &undo, &request);
     assert_eq!(applied.receipts[0].new_paragraphs.len(), 1);
     assert_eq!(accepted(&doc), ["First", "", "Last"]);
-    let saved = doc.save_docx().unwrap();
-    let parts = ooxml_opc::unzip_parts(&saved.bytes).unwrap();
-    let (_, xml) = parts
-        .iter()
-        .find(|(part, _)| part == "word/document.xml")
-        .unwrap();
-    let xml = std::str::from_utf8(xml).unwrap();
-    let page_break = xml.find(r#"<w:br w:type="page"/>"#).unwrap();
+    let xml = saved_document_xml(&doc);
+    let page_break = xml.find(PAGE_BREAK).unwrap();
     assert!(xml.find("First").unwrap() < page_break);
     assert!(page_break < xml.find("Last").unwrap());
     assert!(undo.undo());

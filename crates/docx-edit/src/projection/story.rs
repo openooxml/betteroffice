@@ -9,7 +9,7 @@ use docx_parse::s9::S9DocumentBodyWire;
 use docx_parse::serializer::xml_writer::js_number;
 use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
 use yrs::branch::{Branch, BranchID};
-use yrs::{Any, Assoc};
+use yrs::{Any, Assoc, Map};
 
 use super::{
     Attrs, HOOKS, Lowered, LoweringInput, ProjectionContext, ProjectionError, ProjectionFamily,
@@ -650,6 +650,29 @@ fn lower_items(
                         }
                         Lowered::Inline(source.into_iter().collect())
                     }
+                    Lowered::Deferred
+                        if kind == "pageBreak"
+                            && story.id == "body"
+                            && source.is_none()
+                            && source_key.is_some()
+                            && payload.is_empty()
+                            && item
+                                .attributes
+                                .values()
+                                .all(|value| matches!(value, Any::Null | Any::Undefined))
+                            && authored_page_break(context, placed.offset) =>
+                    {
+                        Lowered::Inline(vec![runs::inline(Run {
+                            node_type: RunType::Run,
+                            formatting: None,
+                            property_changes: None,
+                            content: vec![RunContent::Break {
+                                break_type: Some("page".to_owned()),
+                                clear: None,
+                            }],
+                            direction_scopes: Vec::new(),
+                        })])
+                    }
                     Lowered::Deferred => {
                         let mut source = fallback.take(story, hook.family(), kind, payload);
                         if kind == "noteRef"
@@ -677,6 +700,31 @@ fn lower_items(
     }
     story.state.offset = paragraph_end;
     Ok(content)
+}
+
+fn authored_page_break(context: &ProjectionContext<'_, '_>, offset: usize) -> bool {
+    let Some((clock, len)) = context
+        .source_metadata
+        .and_then(|source| source.seed_identity("body"))
+    else {
+        return false;
+    };
+    let (Ok(text), Ok(offset)) = (crate::story_ref(context.txn, "body"), u32::try_from(offset))
+    else {
+        return false;
+    };
+    let BranchID::Nested(origin) = AsRef::<Branch>::as_ref(&text).id() else {
+        return false;
+    };
+    let Ok(embed) = crate::ops::embed::embed_map_at(&text, context.txn, offset) else {
+        return false;
+    };
+    let BranchID::Nested(id) = AsRef::<Branch>::as_ref(&embed).id() else {
+        return false;
+    };
+    origin.clock < clock
+        && (id.client != origin.client || id.clock >= clock.saturating_add(len))
+        && embed.len(context.txn) == 1
 }
 
 /// The wrapper type and info of a text segment's insertion or deletion, when nothing else marks it;
@@ -1026,28 +1074,16 @@ impl SourceInlines {
         kind: &str,
         payload: &Attrs,
     ) -> Option<ParagraphContent> {
-        let source_kind =
+        story.defer_here(family, kind);
+        let kind =
             if kind == "field" && attr_string(payload, "modelKind") == Some("commentReference") {
                 "commentReference"
             } else {
                 kind
             };
-        let source = self.find(source_kind, payload);
-        if source.is_none() && kind == "pageBreak" && story.id == "body" {
-            return Some(runs::inline(Run {
-                node_type: RunType::Run,
-                formatting: None,
-                property_changes: None,
-                content: vec![RunContent::Break {
-                    break_type: Some("page".to_owned()),
-                    clear: None,
-                }],
-                direction_scopes: Vec::new(),
-            }));
-        }
-        story.defer_here(family, kind);
+        let source = self.find(kind, payload);
         if source.is_none() {
-            story.defer_here(family, &unsourced(source_kind));
+            story.defer_here(family, &unsourced(kind));
         }
         source
     }
