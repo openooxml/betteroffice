@@ -648,6 +648,7 @@ dependencies = [
  "betteroffice-vsdx-eval",
  "betteroffice-vsdx-parse",
  "betteroffice-vsdx-resolve",
+ "rustybuzz",
  "serde",
  "serde_json",
  "thiserror",

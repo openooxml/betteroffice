@@ -13,8 +13,8 @@ use tiny_skia::{
 };
 use vsdx_parse::VsdxPackage;
 use vsdx_render::{
-    Affine, Paint as VsPaint, Primitive, Renderer, Stroke as VsStroke, TextFragment,
-    VsdxDisplayList, linear_gradient, text_fragments, z_order,
+    Affine, Paint as VsPaint, PositionedGlyphRun, Primitive, Renderer, Stroke as VsStroke,
+    TextFragment, VsdxDisplayList, linear_gradient, raster_text_fragments, text_fragments, z_order,
 };
 
 /// Carlito Regular (OFL), metric-compatible with Calibri.
@@ -284,8 +284,18 @@ impl<'b> Painter<'_, 'b> {
                     .compose(*transform)
                     .compose(translate(0.0, y * 2.0 + height))
                     .compose(FLIP_Y);
-                for fragment in text_fragments(paragraphs, lines) {
-                    self.text(&fragment, frame);
+                if let Some(renderer) = self.fonts {
+                    for (fragment, glyphs) in raster_text_fragments(paragraphs, lines) {
+                        if !glyphs
+                            .is_some_and(|run| self.positioned_text(renderer.fonts(), run, frame))
+                        {
+                            self.text(&fragment, frame);
+                        }
+                    }
+                } else {
+                    for fragment in text_fragments(paragraphs, lines) {
+                        self.text(&fragment, frame);
+                    }
                 }
             }
             Primitive::Image {
@@ -352,6 +362,85 @@ impl<'b> Painter<'_, 'b> {
                 }
             }
         }
+    }
+
+    fn positioned_text(
+        &mut self,
+        fonts: &FontStore,
+        run: &PositionedGlyphRun,
+        frame: Affine,
+    ) -> bool {
+        let device = device_scale(frame);
+        let size_px = run.size_in * device;
+        if !size_px.is_finite() || size_px <= 0.0 || size_px > MAX_GLYPH_PX {
+            return true;
+        }
+        let Some(color) = parse_color(&run.color) else {
+            return true;
+        };
+        let font = FontId::from_u32(run.font_id);
+        if fonts.metrics(font).is_err() {
+            return false;
+        }
+        let cache = self.glyphs.entry(fonts.id()).or_default();
+        let paint = solid_paint(color);
+        for glyph in &run.glyphs {
+            let id = || u16::try_from(glyph.id).map_err(|error| error.to_string());
+            let path = |commands: &[ooxml_text::PathCmd]| Ok(ooxml_raster::outline_path(commands));
+            let cached = if run.synthetic_bold {
+                cache.lookup_emboldened(fonts, font, glyph.id, id, path)
+            } else {
+                cache.lookup(fonts, font, glyph.id, id, path)
+            };
+            let Ok(cached) = cached else {
+                continue;
+            };
+            if let Some(path) = cached
+                .bold_path
+                .as_ref()
+                .filter(|_| run.synthetic_bold)
+                .or(cached.path.as_ref())
+            {
+                let scale = run.size_in / cached.upem;
+                let placed = Affine {
+                    a: scale,
+                    b: 0.0,
+                    c: if run.synthetic_italic {
+                        ITALIC_SHEAR * scale
+                    } else {
+                        0.0
+                    },
+                    d: -scale,
+                    e: glyph.x,
+                    f: glyph.y,
+                };
+                self.pixmap.fill_path(
+                    path,
+                    &paint,
+                    FillRule::Winding,
+                    tiny(frame.compose(placed)),
+                    None,
+                );
+            }
+        }
+        if let Some(rect) = run.underline {
+            let height = rect.height.max(0.5 / device);
+            if let Some(rect) = Rect::from_xywh(
+                rect.x,
+                rect.y + (rect.height - height) / 2.0,
+                rect.width,
+                height,
+            ) {
+                self.pixmap.fill_path(
+                    &PathBuilder::from_rect(rect),
+                    &paint,
+                    FillRule::Winding,
+                    tiny(frame),
+                    None,
+                );
+            }
+        }
+        true
     }
 
     fn text(&mut self, fragment: &TextFragment, frame: Affine) {
@@ -1040,6 +1129,59 @@ mod tests {
             "the registered face must reach the glyph painter"
         );
         ink_bounds(&registered);
+    }
+
+    #[test]
+    fn positioned_outlines_and_string_fallback_agree_for_plain_text() {
+        let package = vsdx_parse::parse_vsdx(include_bytes!(
+            "../../vsdx-parse/tests/fixtures/export-mixed-pages.vsdx"
+        ))
+        .unwrap();
+        let mut renderer = Renderer::default();
+        renderer
+            .register_font("Calibri", false, false, FONT_BYTES.to_vec())
+            .unwrap();
+        let mut list = renderer
+            .layout_page(&package, &package.page_part_paths[0])
+            .unwrap();
+        let outlines = render_list(Some(&renderer), &list, &HashMap::new(), 1.0).unwrap();
+        let without_store = render_list(None, &list, &HashMap::new(), 1.0).unwrap();
+        let mut strings = list.clone();
+        for primitive in &mut strings.primitives {
+            if let Primitive::TextBox { lines, .. } = primitive {
+                for line in lines {
+                    line.glyph_runs.clear();
+                }
+            }
+        }
+        let fallback = render_list(Some(&renderer), &strings, &HashMap::new(), 1.0).unwrap();
+        assert_eq!(fallback.bytes, without_store.bytes);
+        let pixels = |page: &RenderedPage| image::load_from_memory(&page.bytes).unwrap().to_rgba8();
+        let outlined_pixels = pixels(&outlines);
+        let fallback_pixels = pixels(&fallback);
+        assert!(
+            outlined_pixels
+                .as_raw()
+                .iter()
+                .zip(fallback_pixels.as_raw())
+                .all(|(&outline, &string)| outline.abs_diff(string) <= 1)
+        );
+        let mut count = 0;
+        for primitive in &mut list.primitives {
+            if let Primitive::TextBox { lines, .. } = primitive {
+                for glyph in lines
+                    .iter_mut()
+                    .flat_map(|line| &mut line.glyph_runs)
+                    .flat_map(|run| &mut run.glyphs)
+                {
+                    glyph.x += 0.25;
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 0);
+        let moved = render_list(Some(&renderer), &list, &HashMap::new(), 1.0).unwrap();
+        assert_ne!(outlines.bytes, moved.bytes);
     }
 }
 

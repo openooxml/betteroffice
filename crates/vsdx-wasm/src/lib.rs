@@ -44,7 +44,6 @@ pub fn decode_font_face(
 pub struct VsdxRenderer {
     renderer: vsdx_render::Renderer,
     rendered: Option<vsdx_render::VsdxDisplayList>,
-    font_count: u32,
 }
 
 #[wasm_bindgen]
@@ -54,7 +53,6 @@ impl VsdxRenderer {
         Self {
             renderer: vsdx_render::Renderer::default(),
             rendered: None,
-            font_count: 0,
         }
     }
 
@@ -66,16 +64,23 @@ impl VsdxRenderer {
         italic: bool,
         bytes: Vec<u8>,
     ) -> Result<u32, JsValue> {
-        let handle = self.font_count;
-        let next_font_count = self
-            .font_count
-            .checked_add(1)
-            .ok_or_else(|| JsValue::from_str("font handle limit exceeded"))?;
         self.renderer
             .register_font(family, bold, italic, bytes)
-            .map_err(js_error)?;
-        self.font_count = next_font_count;
-        Ok(handle)
+            .map(|id| id.to_u32())
+            .map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = outlineGlyphJson)]
+    pub fn outline_glyph_json(
+        &self,
+        font_id: u32,
+        glyph_id: u32,
+        synthetic_bold: Option<bool>,
+    ) -> Result<String, JsValue> {
+        let glyph_id = u16::try_from(glyph_id).map_err(js_error)?;
+        self.renderer
+            .outline_glyph_json(font_id, glyph_id, synthetic_bold.unwrap_or_default())
+            .map_err(js_error)
     }
 
     #[wasm_bindgen(js_name = layoutPageJson)]

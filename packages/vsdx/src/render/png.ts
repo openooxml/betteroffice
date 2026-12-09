@@ -1,7 +1,9 @@
 import { PngExportError } from '../../../../shared/office-session/pngExportError';
 import { installPngFaces, pngFontKey } from '../../../../shared/office-session/pngFonts';
+import type { GlyphCache } from '../../../../shared/glyphCache';
 import type { PageDisplayList, PagePrimitive, TextRun, VsdxFontFace } from '../types';
 import { canvasFontFor, effectiveDprForSurface, paintPage, type TextFace } from './canvas';
+import { glyphSources, resolveGlyphs, visitTextFragments } from './text';
 
 export interface PageToPngOptions {
   scale?: number;
@@ -65,12 +67,17 @@ async function decodeImage(assetId: string, media: (assetId: string) => Uint8Arr
   } catch { return null; }
 }
 
-function collectRunFonts(primitives: PagePrimitive[], fonts: Map<string, RunFont>): void {
+function collectRunFonts(primitives: PagePrimitive[], fonts: Map<string, RunFont>, cache: GlyphCache | undefined): void {
+  const add = ({ family, bold, italic }: TextRun) => fonts.set(pngFontKey({ family, bold, italic }), { family, bold, italic });
   for (const primitive of primitives) {
-    if (primitive.kind === 'group') collectRunFonts(primitive.primitives, fonts);
+    if (primitive.kind === 'group') collectRunFonts(primitive.primitives, fonts, cache);
     if (primitive.kind !== 'textBox') continue;
-    for (const paragraph of primitive.paragraphs) {
-      for (const { family, bold, italic } of paragraph.runs) fonts.set(pngFontKey({ family, bold, italic }), { family, bold, italic });
+    if (cache && primitive.lines.some(line => line.glyphRuns?.length)) {
+      visitTextFragments(primitive, (run, _line, _start, value, glyphs) => {
+        if ((!glyphs || !resolveGlyphs(cache, glyphs)) && value()) add(run);
+      });
+    } else {
+      for (const paragraph of primitive.paragraphs) for (const run of paragraph.runs) add(run);
     }
   }
 }
@@ -112,7 +119,7 @@ interface InstalledFaces { face(run: TextRun): TextFace | undefined; release(): 
 
 async function installFaces(list: PageDisplayList, faces: ReadonlyArray<VsdxFontFace>): Promise<InstalledFaces> {
   const fonts = new Map<string, RunFont>();
-  collectRunFonts(list.primitives, fonts);
+  collectRunFonts(list.primitives, fonts, glyphSources.get(list)?.cache);
   const installed = await installPngFaces({
     prefix: 'bo-vsdx-png', fonts: fonts.values(), faces, choose: layoutFace, subject: 'page',
     canvasFont: (font, family) => canvasFontFor({ ...font, family }, 16),

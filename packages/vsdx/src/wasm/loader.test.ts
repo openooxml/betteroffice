@@ -4,6 +4,8 @@ import { resolve } from 'node:path';
 import JSZip from 'jszip';
 import { VsdxDocument, VsdxRenderer } from './generated/vsdx_wasm.js';
 import { initWasm, openDiagram, shapeDataRows, shapeDataValueFormula, visibleShapeDataRows } from '../index';
+import { paintPage } from '../render/canvas';
+import { textFallbacks } from '../render/text';
 import type { FormulaShapeDraft } from '../types';
 
 const root = resolve(import.meta.dir, '../../../..');
@@ -160,6 +162,50 @@ describe('VSDX wasm boundary', () => {
     } finally {
       diagram.dispose();
       restore.restore();
+    }
+  });
+
+  test('paints engine outlines on screen and in PNG, then falls back for a disposed handle', async () => {
+    const [bytes, fixture] = await Promise.all([
+      readFile(resolve(root, 'packages/fonts/assets/Carlito-Regular.ttf')),
+      readFile(resolve(root, 'crates/vsdx-parse/tests/fixtures/export-mixed-pages.vsdx')),
+    ]);
+    const diagram = openDiagram(fixture, { clientId: 9081 });
+    const canvas = stubOffscreenCanvas();
+    const original = globalThis.Path2D;
+    class Path {
+      moveTo() {}
+      lineTo() {}
+      quadraticCurveTo() {}
+      bezierCurveTo() {}
+      closePath() {}
+    }
+    globalThis.Path2D = Path as unknown as typeof Path2D;
+    try {
+      const id = diagram.registerFont({ family: 'Calibri', bytes });
+      const list = diagram.layoutPage(0);
+      const glyphRuns = list.primitives.flatMap(primitive => primitive.kind === 'textBox'
+        ? primitive.lines.flatMap(line => line.glyphRuns ?? []) : []);
+      expect(glyphRuns.length).toBeGreaterThan(0);
+      expect(glyphRuns.every(run => run.fontId === id)).toBe(true);
+      await paintPage(canvas.context(), list);
+      const screenPaths = canvas.draws.filter(draw => draw === 'path').length;
+      expect(screenPaths).toBeGreaterThan(0);
+      expect(canvas.draws).not.toContain('fillText');
+      await diagram.renderPng({ page: 0 });
+      expect(canvas.draws.filter(draw => draw === 'path')).toHaveLength(2 * screenPaths);
+      expect(canvas.draws).not.toContain('fillText');
+
+      diagram.dispose();
+      await paintPage(canvas.context(), list);
+      const fallbacks = canvas.draws.filter(draw => draw === 'fillText').length;
+      expect(fallbacks).toBeGreaterThan(0);
+      expect(textFallbacks.get(list)).toBe(fallbacks);
+      expect(canvas.draws.filter(draw => draw === 'path')).toHaveLength(2 * screenPaths);
+    } finally {
+      diagram.dispose();
+      canvas.restore();
+      globalThis.Path2D = original;
     }
   });
 
@@ -1006,21 +1052,23 @@ test('an export paints with the faces as registered, not as the caller changed t
 
 function stubOffscreenCanvas() {
   const sizes: [number, number][] = [];
+  const draws: string[] = [];
   const original = globalThis.OffscreenCanvas;
+  const context = () => new Proxy({} as Record<string, unknown>, {
+    get(target, property) {
+      if (property === 'measureText') return () => ({ width: 1 });
+      if (property === 'fill') return (path?: Path2D) => { if (path) draws.push('path'); };
+      if (property === 'fillText') return () => { draws.push('fillText'); };
+      if (property === 'createLinearGradient' || property === 'createRadialGradient') return () => ({ addColorStop: () => undefined });
+      return property in target ? target[property as string] : () => undefined;
+    },
+    set(target, property, value) { target[property as string] = value; return true; },
+  }) as unknown as CanvasRenderingContext2D;
   class Stub {
     constructor(width: number, height: number) { sizes.push([width, height]); }
-    getContext() {
-      return new Proxy({} as Record<string, unknown>, {
-        get(target, property) {
-          if (property === 'measureText') return () => ({ width: 1 });
-          if (property === 'createLinearGradient' || property === 'createRadialGradient') return () => ({ addColorStop: () => undefined });
-          return property in target ? target[property as string] : () => undefined;
-        },
-        set(target, property, value) { target[property as string] = value; return true; },
-      });
-    }
+    getContext() { return context(); }
     convertToBlob(options: { type: string }) { return Promise.resolve(new Blob(['png'], { type: options.type })); }
   }
   (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = Stub;
-  return { sizes, restore() { (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = original; } };
+  return { sizes, draws, context, restore() { (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = original; } };
 }
