@@ -158,7 +158,6 @@ const FontOptionsPeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>
   useLayoutEffect(() => {
     committed.current = opened;
     onErrorRef.current = onError;
-    return () => { committed.current = null; };
   }, [opened, onError]);
 
   const reported = useRef<FontOptionsError | undefined>(undefined);
