@@ -505,7 +505,7 @@ test.each(['rejects', 'never settles'] as const)('a provider that %s still opens
   const warning = spyOn(console, 'warn').mockImplementation(() => {});
   const onError = mock((_error: Error) => {});
   const timeout = setTimeout;
-  const timer = spyOn(globalThis, 'setTimeout');
+  let deadlines = 0;
   const bytes = mock(() => behavior === 'rejects' ? Promise.reject(new Error('Unavailable'))
     : new Promise<ArrayBuffer>(() => {}));
   const provider: FontProvider = {
@@ -514,18 +514,20 @@ test.each(['rejects', 'never settles'] as const)('a provider that %s still opens
   };
   try {
     await live.control();
-    warning.mockClear(); timer.mockClear();
-    timer.mockImplementation(((callback, delay, ...args) =>
-      timeout(callback, delay === 5000 ? 80 : delay, ...args)) as typeof setTimeout);
+    warning.mockClear();
+    globalThis.setTimeout = ((callback: () => void, delay?: number) => {
+      if (delay === 5000) deadlines += 1;
+      return timeout(callback, delay === 5000 ? 80 : delay);
+    }) as typeof setTimeout;
     const { api } = await live.open({ file: await fontDeck('Calibri'), fontSource: provider, onError });
     expect(bytes).toHaveBeenCalled();
-    expect(timer.mock.calls.some(([, delay]) => delay === 5000)).toBe(true);
+    expect(deadlines).toBeGreaterThan(0);
     expect(await (await api.handleAsync()).renderPng({ slide: 0 })).toEqual(new TextEncoder().encode('png'));
     expect(onError).not.toHaveBeenCalled();
     expect(warning.mock.calls.filter(([message]) => message === FONT_FALLBACK_MESSAGE))
       .toHaveLength(behavior === 'rejects' ? 1 : 0);
     live.expectOffline();
-  } finally { timer.mockRestore(); warning.mockRestore(); await live.dispose(); }
+  } finally { globalThis.setTimeout = timeout; warning.mockRestore(); await live.dispose(); }
 });
 
 test.each(['prop', 'configured'] as const)('google from %s reports UnsupportedSource once and opens', async (kind) => {
