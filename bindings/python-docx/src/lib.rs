@@ -1959,10 +1959,7 @@ mod tests {
     #[test]
     fn pdf_warning_kind_names_match_stub() {
         let cases = [
-            (
-                PdfWarningKind::TextShadowDropped,
-                "text_shadow_dropped",
-            ),
+            (PdfWarningKind::TextShadowDropped, "text_shadow_dropped"),
             (PdfWarningKind::EffectDropped, "effect_dropped"),
             (PdfWarningKind::PictureRasterized, "picture_rasterized"),
             (PdfWarningKind::ImageUndecodable, "image_undecodable"),
@@ -2012,8 +2009,7 @@ mod tests {
             .enumerate()
             .filter_map(|(index, part)| (index % 2 == 1).then_some(part))
             .collect();
-        let mut mapped: BTreeSet<&str> =
-            cases.iter().map(|(_, name)| *name).collect();
+        let mut mapped: BTreeSet<&str> = cases.iter().map(|(_, name)| *name).collect();
         mapped.insert("other");
         assert_eq!(mapped, stub_names);
     }
