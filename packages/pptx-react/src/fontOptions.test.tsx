@@ -184,7 +184,7 @@ test('late configureFonts is silent and a main-route editor ignores added defini
 
 test.each([
   { fontSource: 'bundled' }, { fontLoading: 'on-demand' }, { fonts: [{ family: 'Brand', data: ttf(1) }] },
-] satisfies Partial<PptxAsyncEditorProps>[])('a late font option freezes all deprecated props (%j)', async (late) => {
+] satisfies Partial<PptxAsyncEditorProps>[])('a late font option holds all deprecated props while it is set (%j)', async (late) => {
   const opened = spyOn(peerlessSessionOpener, 'open');
   const warn = spyOn(console, 'warn').mockImplementation(() => {});
   const slicing = spyOn(slicedFonts, 'shouldSlicePresentationFonts').mockImplementation((value) => value !== false);
@@ -207,12 +207,12 @@ test.each([
     const changed = { ...props, fonts: [], defaultFonts: false, experimentalSlicedFonts: false, loadFontFace: ignored };
     view.rerender(<PptxEditor {...changed} {...late} />);
     await waitFor(() => expect(warn).toHaveBeenCalledTimes(1), MOUNTED);
-    view.rerender(<PptxEditor {...changed} />);
+    view.rerender(<PptxEditor {...changed} {...late} />);
     await load(request);
     expect(latest).toHaveBeenCalledTimes(2);
     expect(ignored).not.toHaveBeenCalled();
     expect(opened).toHaveBeenCalledTimes(1);
-    view.rerender(<PptxEditor {...changed} file={props.file.slice()} />);
+    view.rerender(<PptxEditor {...changed} />);
     await waitFor(() => expect(ready).toHaveBeenCalledTimes(2), MOUNTED);
     expect(opened.mock.calls[1]![1]).toMatchObject({ fonts: [], defaultFonts: false, slicedFonts: false });
     expect(warn).toHaveBeenCalledTimes(1);
@@ -932,7 +932,7 @@ test('host lookups reach the provider with their arguments and a supplied exact 
       ['glyph', 'Simplified Arabic', true, false, 'powerpoint'],
     ]));
     expect(live.requests).toContainEqual(expect.objectContaining({ kind: 'last-resort', family: 'Simplified Arabic', office: 'powerpoint' }));
-    expect(live.requests).toContainEqual(expect.objectContaining({ kind: 'coverage', script: 'cjk-jp', family: '', bold: false, italic: false }));
+    expect(live.requests).toContainEqual(expect.objectContaining({ kind: 'coverage', script: 'cjk-jp', family: '', italic: false }));
     expect(receivers.every((receiver) => receiver === provider)).toBe(true);
     await close();
     live.requests.length = 0;

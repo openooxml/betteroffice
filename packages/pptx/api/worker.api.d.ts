@@ -3041,6 +3041,7 @@ export type FontPolicy = BundledFontPolicy | {
 };
 export type FontPolicyOption = {
     fontPolicy?: FontPolicy;
+    appFontFaces?: true;
 };
 export interface RequestedFontFace {
     family: string;
