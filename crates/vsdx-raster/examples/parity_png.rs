@@ -27,10 +27,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut rendered = 0;
     for entry in fs::read_dir(fixtures)? {
         let path = entry?.path();
-        if !path.extension().is_some_and(|extension| extension == "vsdx") {
+        if !path
+            .extension()
+            .is_some_and(|extension| extension == "vsdx")
+        {
             continue;
         }
-        let package = parse_vsdx(&fs::read(&path)?).map_err(|error| format!("{path:?}: {error}"))?;
+        let package =
+            parse_vsdx(&fs::read(&path)?).map_err(|error| format!("{path:?}: {error}"))?;
         let page = render_page(&renderer, &package, 0, scale)
             .map_err(|error| format!("{path:?}: {error}"))?;
         if page.skipped_images != 0 {
