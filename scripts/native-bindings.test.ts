@@ -283,6 +283,11 @@ describe('native package release wiring', () => {
           'case "$*" in',
           '  "api repos/"*/actions/runs/*|"run watch "*)',
           '    if [ "$1" = api ]; then id=${2##*/}; else id=$3; fi',
+          '    if [ "$1" = api ] && [ "$4" = "[.status, .conclusion] | @tsv" ]; then',
+          '      conclusion=success',
+          `      if [ -f "${directory}/watch-failed-$id" ]; then conclusion=failure; fi`,
+          '      printf "completed\\t%s\\n" "$conclusion"; exit 0',
+          '    fi',
           `    if [ "$id" = ${runIds[0]} ] && [ "$(grep -Ec "^(api repos/.*/actions/runs/$id |run watch $id )" "${log}")" -le ${visibilityDelay} ]; then`,
           `      echo "${visibilityError}" >&2; exit 1`,
           '    fi',
@@ -292,7 +297,7 @@ describe('native package release wiring', () => {
             '      attempts=0',
             `      until [ "$(grep -c '^run watch ' "${log}")" -eq ${watchCountBeforeCompletion} ]; do`,
             '        attempts=$((attempts + 1))',
-            '        [ "$attempts" -le 40 ] || exit 1',
+            `        [ "$attempts" -le 40 ] || { : > "${directory}/watch-failed-$id"; exit 1; }`,
             '        sleep 0.05',
             '      done',
             `      echo "${watchFinished} $id" >> "${log}"`,
@@ -307,7 +312,7 @@ describe('native package release wiring', () => {
         ].join('\n'),
         { mode: 0o755 }
       );
-      writeFileSync(join(directory, 'timeout'), '#!/bin/sh\n[ "$1:$2" = -k:5s ] || exit 2\nshift 2\ncase "$1:$3" in 125m:run|*s:api) ;; *) exit 2 ;; esac\nshift\nexec "$@"\n', { mode: 0o755 });
+      writeFileSync(join(directory, 'timeout'), '#!/bin/sh\n[ "$1:$2" = -k:5s ] || exit 2\nshift 2\ncase "$1:$3" in 125m:run|*s:run|*s:api) ;; *) exit 2 ;; esac\nshift\nexec "$@"\n', { mode: 0o755 });
       const check = join(directory, 'check-publisher-files.sh');
       writeFileSync(check, [
         `echo check-publisher-files >> "${log}"`,
@@ -334,7 +339,9 @@ describe('native package release wiring', () => {
           NATIVE_BINDINGS: bindings,
           CANARY_VERSIONS: '',
           DISPATCH_VISIBLE_SECONDS: '4',
-          DISPATCH_VISIBLE_INTERVAL_SECONDS: '0'
+          DISPATCH_VISIBLE_INTERVAL_SECONDS: '0',
+          DISPATCH_WATCH_RETRY_SECONDS: '2',
+          DISPATCH_WATCH_INTERVAL_SECONDS: '0'
         }
       });
       return { ...result, log: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) };

@@ -167,6 +167,8 @@ describe('canary native dispatcher', () => {
     `Publish native canary @betteroffice/${binding}-native @ ${sha} (release ${parentRef}, ${version})`;
   const run = (id: number, display_title: string, login = 'github-actions[bot]') => ({ id, display_title, actor: { login } });
   const visibility = (id: number) => `api repos/${repo}/actions/runs/${id} --jq .id // empty`;
+  const readsState = (id: number) => (call: string) =>
+    call.startsWith(`api repos/${repo}/actions/runs/${id} --jq `) && call !== visibility(id);
   const post = (binding: string) => [
     'api --method POST -H X-GitHub-Api-Version: 2026-03-10',
     `repos/${repo}/actions/workflows/${workflow}/dispatches`,
@@ -222,10 +224,28 @@ describe('canary native dispatcher', () => {
         JSON.stringify(listed),
         'JSON',
         '  ;;',
-        '  "api repos/"*/actions/runs/*) read_run "${2##*/}"; echo "${2##*/}" ;;',
+        '  "api repos/"*/actions/runs/*)',
+        '    id=${2##*/}',
+        '    if [ "$4" = ".id // empty" ]; then read_run "$id"; echo "$id"; exit 0; fi',
+        '    if [ "$id" = 4201 ] && [ "$WATCH_RESULT" = 1 ]; then printf "completed\\tfailure\\n"; exit 0; fi',
+        '    if [ "$id" != 4202 ]; then exit 2; fi',
+        '    case "$WATCH_SCENARIO" in',
+        '      404-then-success)',
+        '        if [ "$(grep -Fxc "$*" "$GH_LOG")" -gt 1 ]; then printf "completed\\tsuccess\\n"; exit 0; fi',
+        '        ;;',
+        '      in-progress-then-success) printf "in_progress\\t\\n"; exit 0 ;;',
+        '    esac',
+        '    echo "gh: Not Found (HTTP 404)" >&2; exit 1',
+        '  ;;',
         '  "run watch")',
-        '    [ "$WATCH_RESULT" != 0 ] || exit 0',
-        '    if [ "$3" = 4201 ]; then',
+        '    if [ "$3" = 4202 ]; then',
+        '      case "$WATCH_SCENARIO" in',
+        '        404-then-success|unreadable) echo "failed to get jobs: HTTP 404: Not Found" >&2; exit 1 ;;',
+        '        in-progress-then-success) [ "$(grep -Fxc "$*" "$GH_LOG")" -gt 1 ]; exit "$?" ;;',
+        '      esac',
+        '    fi',
+        '    [ "$WATCH_RESULT" != 0 ] || [ "$WATCH_SCENARIO" = unreadable ] || exit 0',
+        '    if [ "$3" = 4201 ] && [ "$WATCH_RESULT" != 0 ]; then',
         '      case "$READ_BLOCK" in',
         '        request) docx_call="^api repos/.*/actions/runs/4200 " ;;',
         '        sleep) docx_call="^visibility sleep started$" ;;',
@@ -287,6 +307,7 @@ describe('canary native dispatcher', () => {
           DRY_RUN: 'true',
           POST_RESULT: '',
           WATCH_RESULT: '0',
+          WATCH_SCENARIO: '',
           RETRY_CANCEL: 'false',
           LIST_DELAY: '0',
           FIRST_LIST_STATUS: '0',
@@ -299,6 +320,8 @@ describe('canary native dispatcher', () => {
           VIEW_ERROR: '',
           DISPATCH_VISIBLE_SECONDS: '4',
           DISPATCH_VISIBLE_INTERVAL_SECONDS: '0',
+          DISPATCH_WATCH_RETRY_SECONDS: '3',
+          DISPATCH_WATCH_INTERVAL_SECONDS: '1',
           ...env
         }
       });
@@ -409,15 +432,65 @@ describe('canary native dispatcher', () => {
     expect(result.stdout).toContain(error);
   });
 
-  test.each([
-    ['1', ['run cancel 4200', 'run cancel 4202'], '@betteroffice/xlsx-native watch failed'],
-    ['124', ['run cancel 4200', 'run cancel 4201', 'run cancel 4202'], '@betteroffice/xlsx-native timed out']
-  ] as const)('stops watching siblings after a watch exits %s', (exitCode, cancels, message) => {
-    const result = dispatch({ WATCH_RESULT: exitCode });
+  test('recovers from a canary watch and state read returning HTTP 404', () => {
+    const result = dispatch({ WATCH_SCENARIO: '404-then-success' });
+    expect(result.status).toBe(0);
+    expect(result.posts).toHaveLength(3);
+    expect(result.calls.filter(readsState(4202))).toHaveLength(2);
+    expect(result.stdout).toContain('@betteroffice/pptx-native succeeded');
+    expect(result.cancels).toEqual([]);
+  });
+
+  test('cancels siblings after the state read confirms a failed run', () => {
+    const result = dispatch({ WATCH_RESULT: '1' });
     expect(result.status).toBe(1);
     expect(result.watches).toHaveLength(3);
-    expect(result.cancels).toEqual(cancels);
-    expect(result.stdout).toContain(message);
+    expect(result.calls.filter(readsState(4201))).toHaveLength(1);
+    expect(result.cancels).toEqual(['run cancel 4200', 'run cancel 4202']);
+    expect(result.stdout).toContain('@betteroffice/xlsx-native watch failed (failure, run 4201)');
+    expect(result.calls.some((call) => call.startsWith('watch finished '))).toBe(false);
+  });
+
+  test('cancels siblings when the run outcome stays unreadable', () => {
+    const result = dispatch({ WATCH_SCENARIO: 'unreadable' });
+    expect(result.status).toBe(1);
+    expect(result.calls.filter(readsState(4202)).length).toBeGreaterThan(1);
+    expect(result.stdout).toContain(
+      `::error::@betteroffice/pptx-native (run 4202) could not be read for 3 seconds; its outcome is unknown: https://github.com/${repo}/actions/runs/4202`
+    );
+    expect(result.stdout).not.toContain('watch failed');
+    expect(result.stdout).not.toContain('did not publish');
+    expect(result.cancels).toEqual(['run cancel 4200', 'run cancel 4201', 'run cancel 4202']);
+  });
+
+  test('recovers from a stable watch and state read returning HTTP 404', () => {
+    const result = dispatch({ CANARY_VERSIONS: '', WATCH_SCENARIO: '404-then-success' });
+    expect(result.status).toBe(0);
+    expect(result.posts).toHaveLength(3);
+    expect(result.calls.filter(readsState(4202))).toHaveLength(2);
+    expect(result.cancels).toEqual([]);
+  });
+
+  test('watches again after the state read shows the run in progress', () => {
+    const result = dispatch({ WATCH_SCENARIO: 'in-progress-then-success' });
+    expect(result.status).toBe(0);
+    const watch = 'run watch 4202 --exit-status';
+    const isStateRead = readsState(4202);
+    const stateReads = result.calls.filter(isStateRead);
+    expect(stateReads).toHaveLength(1);
+    expect(result.calls.filter((call) => call === watch || isStateRead(call))).toEqual([
+      watch, ...stateReads, watch
+    ]);
+    expect(result.stdout).toContain('@betteroffice/pptx-native succeeded');
+    expect(result.cancels).toEqual([]);
+  });
+
+  test('stops watching siblings after a watch exits 124', () => {
+    const result = dispatch({ WATCH_RESULT: '124' });
+    expect(result.status).toBe(1);
+    expect(result.watches).toHaveLength(3);
+    expect(result.cancels).toEqual(['run cancel 4200', 'run cancel 4201', 'run cancel 4202']);
+    expect(result.stdout).toContain('@betteroffice/xlsx-native timed out');
     expect(result.calls.some((call) => call.startsWith('watch finished '))).toBe(false);
   });
 

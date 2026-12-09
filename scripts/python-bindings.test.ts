@@ -67,7 +67,15 @@ function dispatch({ failDispatchAt = 0, failing = 0, timedOut = 0, failCheckAt =
         '  "api --method") case "$*" in',
         ...ids,
         '    esac ;;',
-        '  "api repos/"*/actions/runs/*) echo "${2##*/}" ;;',
+        '  "api repos/"*/actions/runs/*)',
+        '    id=${2##*/}',
+        '    if [ "$4" = "[.status, .conclusion] | @tsv" ]; then',
+        '      conclusion=success',
+        `      if [ "$id" = "${failing}" ]; then conclusion=failure; fi`,
+        '      printf "completed\\t%s\\n" "$conclusion"',
+        '    else',
+        '      echo "$id"',
+        '    fi ;;',
         `  "run watch") [ "$3" = "${timedOut}" ] && exit 124; [ "$3" = "${failing}" ] && exit 1 ;;`,
         'esac',
         'exit 0'
@@ -91,7 +99,9 @@ function dispatch({ failDispatchAt = 0, failing = 0, timedOut = 0, failCheckAt =
         SHA,
         GITHUB_SERVER_URL: 'https://github.com',
         CHECK_PUBLISHER_FILES: check,
-        CANARY_VERSIONS: ''
+        CANARY_VERSIONS: '',
+        DISPATCH_WATCH_RETRY_SECONDS: '2',
+        DISPATCH_WATCH_INTERVAL_SECONDS: '0'
       }
     });
     return { ...result, log: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) };
