@@ -23,12 +23,12 @@ import {
   RustDisplayListSourceError,
   type DisplayList,
   type DisplayListQueries,
-  type GlyphOutlineProvider,
   type ImageResolver,
   type RustDisplayListEngine,
   type RetainedFrame,
   type ResidentDisplayListQueryEngine,
 } from '@betteroffice/docx/layout/render';
+import type { GlyphOutlineProvider } from '../../../../../../shared/glyphCache';
 import {
   getLayoutKernelInputs,
   workerLayoutComputation,
