@@ -137,7 +137,9 @@ function withoutSlices(provider: FontProvider, appFaces: EmbeddedFontFace[]): Fo
   };
 }
 
-export async function prepareFontSource(source: PreparedSource, loading: FontLoading, faces: AppFaces) {
+export async function prepareFontSource(
+  source: PreparedSource, loading: FontLoading, faces: AppFaces,
+): Promise<{ provider: FontProvider; appFaces: EmbeddedFontFace[] }> {
   const preload = loading === 'preload';
   const appFaces = preload ? await preloadAppFaces(faces) : [];
   const provider = source.kind === 'bundled' ? await bundledProvider(source, preload, faces) : source.provider;
