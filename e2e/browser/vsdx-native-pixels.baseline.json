@@ -2,5 +2,5 @@
   "parity-shapes": { "allowedFailedTiles": 23 },
   "parity-connectors": { "allowedFailedTiles": 0 },
   "parity-picture": { "allowedFailedTiles": 0 },
-  "parity-text": { "allowedFailedTiles": 45 }
+  "parity-text": { "allowedFailedTiles": 3 }
 }
