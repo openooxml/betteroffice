@@ -55,7 +55,7 @@ beforeAll(async () => {
   const globals = {
     window: browser,
     document,
-    ResizeObserver: class { observe() {} },
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     fetch(path: string) {
       if (path === '/large-summary.json') return Promise.resolve(Response.json(summary));
       if (path === './large-set.json') onRendered();

@@ -408,6 +408,7 @@ beforeEach(() => {
     disconnect = mock(() => {});
     constructor() { observers.push(this); }
     observe() {}
+    unobserve() {}
   } as unknown as typeof ResizeObserver;
   restorers.push(() => {
     globalThis.requestAnimationFrame = originalRaf; globalThis.cancelAnimationFrame = originalCancel;
