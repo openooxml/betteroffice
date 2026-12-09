@@ -46,8 +46,7 @@ type AsyncReplica = Pick<AsyncDiagramSession,
   applyUpdate(update: Uint8Array): Promise<unknown>;
 };
 type ReplicaTurn = (current: () => boolean) => void | Promise<void>;
-type AsyncMessage = Exclude<DecodedProtocolMessage, { type: 'auth' | 'awareness' }> |
-  { type: 'awareness'; entries: ReturnType<typeof decodeAwarenessUpdate> };
+type AsyncMessage = Exclude<DecodedProtocolMessage, { type: 'auth' }>;
 
 export function createAsyncCollaborationProvider(
   replica: AsyncReplica,
@@ -634,9 +633,7 @@ export class CollaborationProvider {
             message.reason ? `Authentication denied: ${message.reason}` : 'Authentication denied'
           );
         }
-        return message.type === 'awareness'
-          ? { type: message.type, entries: decodeAwarenessUpdate(message.update, this.maxMessagesPerFrame) }
-          : message;
+        return message;
       });
     } catch (cause) {
       this.failConnection(token, normalizeError('protocol', 'Invalid collaboration frame', cause));
@@ -662,10 +659,16 @@ export class CollaborationProvider {
             await replica.applyUpdate(message.update);
             if (message.type === 'sync-step-2' && current()) this.setStatus('connected', true);
             break;
-          case 'awareness':
-            if (this.remotePresence.apply(message.entries, Date.now())) this.emitPresence();
-            this.schedulePresenceExpiry();
+          case 'awareness': {
+            try {
+              const entries = decodeAwarenessUpdate(message.update, this.maxMessagesPerFrame);
+              if (this.remotePresence.apply(entries, Date.now())) this.emitPresence();
+              this.schedulePresenceExpiry();
+            } catch (cause) {
+              this.report(normalizeError('protocol', 'Invalid awareness update', cause));
+            }
             break;
+          }
           case 'query-awareness':
             this.broadcastLocalPresence(false);
             break;

@@ -280,7 +280,7 @@ describe('CollaborationProvider async replica', () => {
 
   it('rejects invalid frames immediately and invalidates queued sync steps', async () => {
     for (const data of [
-      Uint8Array.of(0, 2, 2, 1), Uint8Array.of(9), Uint8Array.of(1, 1, 1), new Uint8Array(257),
+      Uint8Array.of(0, 2, 2, 1), Uint8Array.of(9), new Uint8Array(257),
     ]) {
       const started = deferred();
       const release = deferred();
@@ -307,6 +307,28 @@ describe('CollaborationProvider async replica', () => {
         release.resolve();
         provider.destroy();
       }
+    }
+  });
+
+  it('applies SyncStep2 after malformed awareness in the same frame', async () => {
+    const applied: Uint8Array[] = [];
+    const update = Uint8Array.of(7);
+    const { provider, transport } = openAsync(async (bytes) => { applied.push(bytes); });
+    try {
+      const errors: CollaborationError[] = [];
+      provider.onError((error) => errors.push(error));
+      transport.emit({ type: 'message', data: concat(Uint8Array.of(1, 1, 1), encodeSyncStep2(update)) });
+      await Bun.sleep(0);
+      expect(applied).toEqual([update]);
+      expect(provider.status).toBe('connected');
+      expect(provider.synced).toBe(true);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatchObject({
+        code: 'protocol',
+        message: 'Invalid awareness update: Truncated varUint',
+      });
+    } finally {
+      provider.destroy();
     }
   });
 
