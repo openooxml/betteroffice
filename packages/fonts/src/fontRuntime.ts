@@ -43,6 +43,7 @@ export type FontPackLookup = (pack: FontPack) => Promise<FontPackAssets>;
 type AssetBase = { url: URL | Promise<URL>; versioned: boolean } | undefined;
 type FontLoadOptions = { decoder?: FontDecoder; retain?: boolean; strict?: boolean | 'except-optional-cdn-failure' };
 type RuntimeFontLoadOptions = FontLoadOptions & {
+  onMissingFontPack?: (error: Error) => void;
   reportCdnFailure?: FontCdnReporter;
   checkImplicitCdnPack?: (pack: FontCdnDiagnostic['pack']) => void;
   onSubstitute?: (bytes: ArrayBuffer, error: unknown) => void;
@@ -185,10 +186,10 @@ export function createFontRuntime(lookup: FontPackLookup, {
       ? packAssetUrl(face, file, root) : new URL(file, root);
     const sliceBase = (root: URL) => assets?.versioned ? `${root.href}#redirect-error` : root.href;
     const decoderUrl = (url: URL | undefined) => url && new URL('decoder/fontpack.wasm', url);
-    return {
+    const location = {
       ref,
       base: baseUrl ? sliceBase(baseUrl) : '',
-      url: async (file) => {
+      url: async (file: string) => {
         const root = base instanceof Promise ? await base : base;
         if (root) return sliceUrl(file, root);
         return sliceAssetUrl(face, file, await lookup('cjk'), runtime);
@@ -218,7 +219,9 @@ export function createFontRuntime(lookup: FontPackLookup, {
         : sliceDecoder(decoderUrl(baseUrl), runtime?.decoder),
       decoder: runtime?.decoder,
       retain: runtime?.retain,
+      onMissingFontPack: runtime?.onMissingFontPack,
     };
+    return location;
   }
 
   /**
@@ -304,7 +307,10 @@ export function createFontRuntime(lookup: FontPackLookup, {
       if (implicitCdnFace) substitutedCdnFaces.delete(implicitCdnFace);
       return bytes;
     } catch (error) {
-      if (baseUrl !== undefined) throw error;
+      if (baseUrl !== undefined) {
+        if (error instanceof Error && 'code' in error && error.code === 'MissingFontPack') runtime?.onMissingFontPack?.(error);
+        throw error;
+      }
       if (isImplicitFontCdnError(error)) {
         const optional = error.diagnostic.pack !== 'latin';
         if (runtime?.strict && !(substituteOptionalCdnFailure && optional)) throw error;

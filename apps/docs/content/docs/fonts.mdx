@@ -109,6 +109,9 @@ The page's own `@font-face` rules can still download fonts. Bundled sources use 
 Available on the spreadsheet editor's worker route; the in-thread route keeps its existing props.
 Available on the document editor's worker route; its in-thread route keeps its existing props.
 
+On the document editor's worker route, `fontSource.bundled.baseUrl` loads pack files from
+`<root>/<pack>/<exact-version>/<file>`. A missing face file under that root triggers `onError`.
+
 Without a bundler, `@betteroffice/xlsx-react` and `@betteroffice/docx-react` need one more line in the page's import map, pointing at
 your copy of the fonts package:
 

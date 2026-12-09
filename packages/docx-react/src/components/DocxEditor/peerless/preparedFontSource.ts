@@ -53,18 +53,23 @@ async function preloadAppFaces(faces: AppFaces): Promise<EmbeddedFontFace[]> {
 
 async function bundledProvider(
   { baseUrl, packs }: Extract<PreparedSource, { kind: 'bundled' }>, preload: boolean, faces: AppFaces,
+  reportError?: (error: Error) => void,
 ): Promise<FontProvider> {
   const manager = await import('@betteroffice/fonts');
-  const options = { baseUrl };
-  const runtime = { retain: preload, strict: true };
-  const provider = manager.createFontProvider(options, runtime);
+  const runtime = {
+    retain: preload, strict: true as const,
+    onMissingFontPack: baseUrl !== undefined && !preload ? reportError : undefined,
+  };
+  const provider = manager.createFontProvider({ fontSource: { bundled: { baseUrl } } }, runtime);
   const unavailable = new Set<string>();
   if (preload) {
     for (const face of manager.BUNDLED_FONTS) {
       if (!inPacks(face, packs)) continue;
       try {
-        await manager.loadBundledFontBytes(face, options, runtime);
+        await provider.resolveFamily(face.family === 'Selawik' ? face.metricCompatWith! : face.family,
+          face.weight === 700, face.style === 'italic')!();
       } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'MissingFontPack') throw error;
         if (isImplicitFontCdnError(error)) {
           reportImplicitCdnFailure(error);
           if (error.diagnostic.pack === 'latin') throw loadError(`bundled font "${face.family}"`, error);
@@ -139,9 +144,10 @@ function withoutSlices(provider: FontProvider, appFaces: EmbeddedFontFace[]): Fo
 
 export async function prepareFontSource(
   source: PreparedSource, loading: FontLoading, faces: AppFaces,
+  reportError?: (error: Error) => void,
 ): Promise<{ provider: FontProvider; appFaces: EmbeddedFontFace[] }> {
   const preload = loading === 'preload';
   const appFaces = preload ? await preloadAppFaces(faces) : [];
-  const provider = source.kind === 'bundled' ? await bundledProvider(source, preload, faces) : source.provider;
+  const provider = source.kind === 'bundled' ? await bundledProvider(source, preload, faces, reportError) : source.provider;
   return { provider: preload ? withoutSlices(provider, appFaces) : provider, appFaces };
 }

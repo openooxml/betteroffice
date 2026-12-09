@@ -148,9 +148,9 @@ export class ResidentProgressiveFonts {
     for (const spec of specs) {
       const id = ids[spec.slot];
       if (id === null || id === undefined) continue;
-      const source = spec.source as ProgressiveFontSource & { implicitCdnFiles?: string[] };
+      const source = spec.source as ProgressiveFontSource & { implicitCdnFiles?: string[]; rejectRedirects?: true };
       const implicitCdnFiles = new Set(source.implicitCdnFiles);
-      const key = JSON.stringify([source.ref.format, source.ref.index, source.ref.indexSha256, source.timeoutMs,
+      const key = JSON.stringify([source.ref.format, source.ref.index, source.ref.indexSha256, source.timeoutMs, source.rejectRedirects,
         Object.keys(source.urls).sort().map(file => [file, source.urls[file]]), [...implicitCdnFiles].sort()]);
       liveSources.add(key);
       const known = bySource.get(key);
@@ -177,7 +177,17 @@ export class ResidentProgressiveFonts {
         let created = shared.get(key);
         if (created === undefined) {
           const transport = {
-            read: async (file: string) => readFontAsset(file, await url(file), source.timeoutMs),
+            read: async (file: string) => {
+              const asset = await url(file);
+              if (!source.rejectRedirects || (asset.protocol !== 'http:' && asset.protocol !== 'https:')) {
+                return readFontAsset(file, asset, source.timeoutMs);
+              }
+              const response = await fetch(asset, source.timeoutMs === undefined ? { redirect: 'error' } : {
+                redirect: 'error', signal: AbortSignal.timeout(source.timeoutMs), credentials: 'omit', referrerPolicy: 'no-referrer',
+              });
+              if (!response.ok) throw new Error(`Failed to fetch bundled font ${file}: HTTP ${response.status}`);
+              return response.arrayBuffer();
+            },
             url,
             decode,
           };

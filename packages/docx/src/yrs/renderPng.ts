@@ -2,7 +2,7 @@ import { fontCdnCacheKey, pngFontCdnCacheKey } from '../../../../shared/office-s
 import { buildResidentRegionLayoutRequest, computeLayout, documentRenderEnv } from '../editor/computeLayout';
 import { createRustMeasureSource, type BundledFontProvider, type ResidentFontRequirement } from '../layout/measure';
 import { resolveCompleteFontSelection } from '../layout/measure/defaultFontProvider';
-import type { EmbeddedFaceInput } from '../layout/measure/fontRegistry';
+import type { BundledFontLoader, EmbeddedFaceInput } from '../layout/measure/fontRegistry';
 import { fontUnavailable, pngPage, pngScale, type DocxPngFontFace, type DocxPngOptions, type DocxPngTarget } from '../layout/render/png';
 import { openPagedDisplay } from '../layout/render/rustDisplayList';
 import { extractEmbeddedFontFaces } from '../utils';
@@ -30,6 +30,34 @@ function appFaces(fonts: ReadonlyArray<DocxPngFontFace> | undefined): EmbeddedFa
     family: face.family, weight: face.bold ? 'bold' : 'normal', style: face.italic ? 'italic' : 'normal',
     data: face.bytes.slice().buffer as ArrayBuffer, subsetted: false,
   }));
+}
+
+function watchMissingFontPack(provider: BundledFontProvider, report: (error: Error) => void): BundledFontProvider {
+  const loaders = new WeakMap<BundledFontLoader, BundledFontLoader>();
+  const watch = (load: () => Promise<ArrayBuffer>) => async () => {
+    try { return await load(); }
+    catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'MissingFontPack') report(error);
+      throw error;
+    }
+  };
+  return new Proxy(provider, {
+    get(target, key, receiver) {
+      const resolve: unknown = Reflect.get(target, key, receiver);
+      if (typeof resolve !== 'function') return resolve;
+      return (...args: unknown[]) => {
+        const loader = resolve.apply(target, args) as BundledFontLoader | undefined;
+        if (!loader) return loader;
+        let wrapped = loaders.get(loader);
+        if (!wrapped) {
+          wrapped = Object.assign(watch(() => loader()), loader);
+          if (loader.readOnlyBytes) wrapped.readOnlyBytes = watch(() => loader.readOnlyBytes!());
+          loaders.set(loader, wrapped);
+        }
+        return wrapped;
+      };
+    },
+  });
 }
 
 /**
@@ -66,8 +94,11 @@ export function createPngExporter(session: YrsSession) {
       const complete = fontProvider ? undefined : await resolveCompleteFontSelection(exportFontRuntime);
       const recorded = complete?.provider && !complete.configured
         ? await recordProviderFaceLoads(complete.provider, fonts) : undefined;
-      const bundled = fontProvider ?? recorded?.provider ?? complete?.provider;
+      const provider = fontProvider ?? complete?.provider;
+      let missing: Error | undefined;
+      const bundled = recorded?.provider ?? (provider && watchMissingFontPack(provider, error => { missing ??= error; }));
       const rejectFailedLoads = async () => {
+        if (missing) throw missing;
         if (!recorded) return;
         await recorded.settled();
         const failed = faceLoadFailure(recorded.failures);

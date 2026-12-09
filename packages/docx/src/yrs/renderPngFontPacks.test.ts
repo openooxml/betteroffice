@@ -385,6 +385,18 @@ for (const { kind } of ENGINES) {
       expect([...asked]).toContain(face.file);
     });
 
+    test('an explicit versioned pack root rejects export when a face is missing', async () => {
+      stubBrowser();
+      const baseUrl = 'https://missing-docx-png.example/';
+      const fetch = spyOnFontFetch(async (input, init) => String(input).startsWith(baseUrl)
+        ? new Response(null, { status: 404 }) : originalFetch(input, init));
+      try {
+        const fontProvider = fonts.createFontProvider({ fontSource: { bundled: { baseUrl } } });
+        await expect(exported([{ family: 'Arial', text: 'Plain text' }], { fontProvider }))
+          .rejects.toMatchObject({ code: 'MissingFontPack' });
+      } finally { fetch.mockRestore(); }
+    });
+
     test('an explicit fontProvider exports Latin text when Arial\'s regular face cannot load, as before', async () => {
       stubBrowser();
       const fontProvider = await resolveCompleteFontProvider();

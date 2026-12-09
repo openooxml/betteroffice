@@ -47,8 +47,14 @@ function prepareForOpen(
 ): NonNullable<MeasurementProvider> {
   let pending: Promise<NonNullable<MeasurementProvider>> | undefined;
   let appFaces: EmbeddedFontFace[] = [];
+  let reportedMissingPack = false;
+  const reportMissingPack = (error: Error) => {
+    if (reportedMissingPack) return;
+    reportedMissingPack = true;
+    try { reportError(error); } catch {}
+  };
   const getProvider = () => pending ??= import('./preparedFontSource')
-    .then(({ prepareFontSource }) => prepareFontSource(source, loading, faces))
+    .then(({ prepareFontSource }) => prepareFontSource(source, loading, faces, reportMissingPack))
     .then(prepared => {
       appFaces = prepared.appFaces;
       return prepared.provider;
