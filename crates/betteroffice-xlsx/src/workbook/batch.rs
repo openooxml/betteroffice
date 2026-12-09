@@ -28,7 +28,7 @@ use xlsx_render::{display_text, format_code_for_cell};
 
 use super::staging::CommitHistory;
 use super::target::{
-    CellTarget, FindRequest, RangeAddress, RangeTarget, ReadRequest, Resolved, cell_target,
+    CellTarget, FindRequest, RangeAddress, RangeTarget, ReadRequest, Resolved, cell_target, parse_cell,
 };
 use super::{
     ActiveSheetHistory, FILTER_DATABASE_NAME, FormulaEntry, HiddenSizes, PreparedOps, StagedApply,
@@ -188,6 +188,13 @@ pub enum EditOperation {
         target: RangeTarget,
         inputs: Vec<Vec<String>>,
     },
+    #[doc(hidden)]
+    #[serde(skip)]
+    SetCopiedCellInputs {
+        target: RangeTarget,
+        inputs: Vec<Vec<String>>,
+        copy_from: CopyFrom,
+    },
     SetCellValues {
         target: RangeTarget,
         values: Vec<Vec<CellValue>>,
@@ -196,6 +203,13 @@ pub enum EditOperation {
     SetFormulas {
         target: RangeTarget,
         formulas: Vec<Vec<String>>,
+    },
+    #[doc(hidden)]
+    #[serde(skip)]
+    SetCopiedFormulas {
+        target: RangeTarget,
+        formulas: Vec<Vec<String>>,
+        copy_from: CopyFrom,
     },
     /// Relative mutations resolve against each cell's current format.
     SetNumberFormat {
@@ -355,8 +369,10 @@ impl EditOperation {
     pub fn target(&self) -> &RangeTarget {
         match self {
             Self::SetCellInputs { target, .. }
+            | Self::SetCopiedCellInputs { target, .. }
             | Self::SetCellValues { target, .. }
             | Self::SetFormulas { target, .. }
+            | Self::SetCopiedFormulas { target, .. }
             | Self::SetNumberFormat { target, .. }
             | Self::PatchStyle { target, .. }
             | Self::SetColumnWidth { target, .. }
@@ -383,6 +399,14 @@ impl EditOperation {
                     LazyLock::new(|| sheet_anchor_for(String::new()));
                 scope.as_ref().unwrap_or(&WORKBOOK_ANCHOR)
             }
+        }
+    }
+
+    fn copy_from(&self) -> Option<&CopyFrom> {
+        match self {
+            Self::SetCopiedCellInputs { copy_from, .. }
+            | Self::SetCopiedFormulas { copy_from, .. } => Some(copy_from),
+            _ => None,
         }
     }
 
@@ -536,6 +560,53 @@ fn number_format<'de, D: Deserializer<'de>>(
     serde_json::from_value(value).map_err(D::Error::custom)
 }
 
+#[doc(hidden)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopyFrom {
+    sheet_id: String,
+    row: i64,
+    col: i64,
+    a1: String,
+}
+
+impl CopyFrom {
+    fn origin(&self, rows: usize, cols: usize) -> std::result::Result<CellRef, &'static str> {
+        if self.row < 0
+            || self.col < 0
+            || self.row > i64::from(MAX_ROWS) - rows as i64
+            || self.col > i64::from(MAX_COLS) - cols as i64
+        {
+            return Err("the copy source is outside the grid");
+        }
+        let origin = CellRef::new(self.row as u32, self.col as u32);
+        if parse_cell(&self.a1) != Some(origin) {
+            return Err("copyFrom.a1 does not match its row and column");
+        }
+        Ok(origin)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(
+    tag = "op",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum CopiedEdit<T, M, C> {
+    SetCellInputs {
+        target: T,
+        inputs: M,
+        copy_from: C,
+    },
+    SetFormulas {
+        target: T,
+        formulas: M,
+        copy_from: C,
+    },
+}
+
 /// One batch step; on the wire the operation's fields sit beside `expect`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditStep {
@@ -554,7 +625,28 @@ impl EditStep {
 
 impl Serialize for EditStep {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let mut value = serde_json::to_value(&self.operation).map_err(S::Error::custom)?;
+        let mut value = match &self.operation {
+            EditOperation::SetCopiedCellInputs {
+                target,
+                inputs,
+                copy_from,
+            } => serde_json::to_value(CopiedEdit::SetCellInputs {
+                target,
+                inputs,
+                copy_from,
+            }),
+            EditOperation::SetCopiedFormulas {
+                target,
+                formulas,
+                copy_from,
+            } => serde_json::to_value(CopiedEdit::SetFormulas {
+                target,
+                formulas,
+                copy_from,
+            }),
+            operation => serde_json::to_value(operation),
+        }
+        .map_err(S::Error::custom)?;
         if let (Some(expect), Value::Object(object)) = (&self.expect, &mut value) {
             object.insert(
                 "expect".to_owned(),
@@ -572,10 +664,37 @@ impl<'de> Deserialize<'de> for EditStep {
             .as_object_mut()
             .ok_or_else(|| D::Error::custom("an edit step must be an object"))?;
         let expect = object.remove("expect").unwrap_or(Value::Null);
-        Ok(Self {
-            expect: serde_json::from_value(expect).map_err(D::Error::custom)?,
-            operation: serde_json::from_value(value).map_err(D::Error::custom)?,
-        })
+        let expect = serde_json::from_value(expect).map_err(D::Error::custom)?;
+        let operation = if object.contains_key("copyFrom")
+            && matches!(
+                object.get("op").and_then(Value::as_str),
+                Some("setCellInputs" | "setFormulas")
+            )
+        {
+            match serde_json::from_value(value).map_err(D::Error::custom)? {
+                CopiedEdit::SetCellInputs {
+                    target,
+                    inputs,
+                    copy_from,
+                } => EditOperation::SetCopiedCellInputs {
+                    target,
+                    inputs,
+                    copy_from,
+                },
+                CopiedEdit::SetFormulas {
+                    target,
+                    formulas,
+                    copy_from,
+                } => EditOperation::SetCopiedFormulas {
+                    target,
+                    formulas,
+                    copy_from,
+                },
+            }
+        } else {
+            serde_json::from_value(value).map_err(D::Error::custom)?
+        };
+        Ok(Self { operation, expect })
     }
 }
 
@@ -859,8 +978,10 @@ impl Claims {
     fn of(operation: &EditOperation) -> Self {
         match operation {
             EditOperation::SetCellInputs { .. }
+            | EditOperation::SetCopiedCellInputs { .. }
             | EditOperation::SetCellValues { .. }
             | EditOperation::SetFormulas { .. }
+            | EditOperation::SetCopiedFormulas { .. }
             | EditOperation::ReplaceText { .. } => Self {
                 content: true,
                 ..Self::default()
@@ -1538,7 +1659,11 @@ impl Workbook {
             });
         match &step.operation {
             EditOperation::SetCellInputs { inputs: matrix, .. }
+            | EditOperation::SetCopiedCellInputs { inputs: matrix, .. }
             | EditOperation::SetFormulas {
+                formulas: matrix, ..
+            }
+            | EditOperation::SetCopiedFormulas {
                 formulas: matrix, ..
             } => {
                 if !matrix_fits(matrix, resolved) {
@@ -1678,37 +1803,86 @@ impl Workbook {
                 }
             }
         }
+        let copy_origin = if let Some(source) = step.operation.copy_from() {
+            if !keys
+                .iter()
+                .take(self.model.sheets.len())
+                .any(|id| id == &source.sheet_id)
+            {
+                return Err(failure(
+                    EditFailureCode::MissingTarget,
+                    format!("no sheet has the id {:?}", source.sheet_id),
+                    Some(RangeTarget {
+                        sheet_id: source.sheet_id.clone(),
+                        range: RangeAddress::A1 {
+                            a1: source.a1.clone(),
+                        },
+                    }),
+                ));
+            }
+            Some(
+                source
+                    .origin(resolved.rows(), resolved.cols())
+                    .map_err(|message| at(EditFailureCode::InvalidStep, message.to_owned()))?,
+            )
+        } else {
+            None
+        };
+        let shift = |source: &str, origin: CellRef, cell: CellRef| {
+            xlsx_parse::translate_formula(source, origin, resolved.range.start).map_err(|_| {
+                at(
+                    EditFailureCode::InvalidStep,
+                    format!(
+                        "the formula for {} exceeds the formula length limit",
+                        cell.to_a1()
+                    ),
+                )
+            })
+        };
         let mut replace = None;
         let effect = match &step.operation {
-            EditOperation::SetCellInputs { inputs, .. } => {
+            EditOperation::SetCellInputs { inputs, .. }
+            | EditOperation::SetCopiedCellInputs { inputs, .. } => {
                 let mut states = Vec::new();
                 for (cell, input) in resolved.iter().zip(inputs.iter().flatten()) {
                     let header =
                         table_header_at(&self.model.tables, resolved.sheet, cell).is_some();
+                    let translated = input
+                        .strip_prefix('=')
+                        .zip(copy_origin)
+                        .map(|(formula, origin)| shift(formula, origin, cell))
+                        .transpose()?
+                        .map(|formula| format!("={formula}"));
                     let (mut state, format) = edit_cell_state(
                         &self.model,
                         &defined,
                         resolved.sheet,
                         cell,
-                        input,
+                        translated.as_deref().unwrap_or(input),
                         now_serial,
                     );
-                    entered_formula(&self.model, resolved.sheet, cell, state.formula.take())
-                        .and_then(|formula| {
-                            state.formula = formula;
-                            validate_cell_input_state(&state, header)
-                        })
-                        .map_err(|error| {
-                            let message = if matches!(
-                                error,
-                                Error::Operation(OpError::TableHeaderUnsupported(_))
-                            ) {
-                                error.to_string()
-                            } else {
-                                format!("the input for {}: {error}", cell.to_a1())
-                            };
-                            at(EditFailureCode::InvalidStep, message)
-                        })?;
+                    let checked = (|| {
+                        if translated.is_none() {
+                            state.formula = entered_formula(
+                                &self.model,
+                                resolved.sheet,
+                                cell,
+                                state.formula.take(),
+                            )?;
+                        }
+                        validate_cell_input_state(&state, header)
+                    })();
+                    checked.map_err(|error| {
+                        let message = if matches!(
+                            error,
+                            Error::Operation(OpError::TableHeaderUnsupported(_))
+                        ) {
+                            error.to_string()
+                        } else {
+                            format!("the input for {}: {error}", cell.to_a1())
+                        };
+                        at(EditFailureCode::InvalidStep, message)
+                    })?;
                     if format.is_some()
                         || header
                         || !cell_states_semantically_equal(
@@ -1754,37 +1928,51 @@ impl Workbook {
                 }
                 Effect::Content(states)
             }
-            EditOperation::SetFormulas { formulas, .. } => {
+            EditOperation::SetFormulas { formulas, .. }
+            | EditOperation::SetCopiedFormulas { formulas, .. } => {
                 let mut states = Vec::new();
                 for (cell, source) in resolved.iter().zip(formulas.iter().flatten()) {
                     let current = current_cell_state(&self.model, resolved.sheet, cell);
-                    let formula = entered_formula(
-                        &self.model,
-                        resolved.sheet,
-                        cell,
-                        Some(committed_formula(
-                            source.clone(),
-                            current.formula.as_deref(),
-                            names,
-                        )),
-                    )
-                    .map_err(|error| {
-                        let message = if matches!(
-                            error,
-                            Error::Operation(OpError::TableHeaderUnsupported(_))
-                        ) {
-                            error.to_string()
-                        } else {
-                            format!("the formula for {}: {error}", cell.to_a1())
-                        };
-                        at(EditFailureCode::InvalidStep, message)
-                    })?;
+                    let source = if let Some(origin) = copy_origin {
+                        let source = shift(source, origin, cell)?;
+                        validate_formula(&source, &self.model, resolved.sheet).map_err(|problem| {
+                            at(
+                                EditFailureCode::InvalidStep,
+                                format!("the formula for {} {problem}", cell.to_a1()),
+                            )
+                        })?;
+                        source
+                    } else {
+                        source.clone()
+                    };
+                    let formula =
+                        Some(committed_formula(source, current.formula.as_deref(), names));
+                    let formula = if copy_origin.is_some() {
+                        formula
+                    } else {
+                        entered_formula(&self.model, resolved.sheet, cell, formula).map_err(
+                            |error| {
+                                let message = if matches!(
+                                    error,
+                                    Error::Operation(OpError::TableHeaderUnsupported(_))
+                                ) {
+                                    error.to_string()
+                                } else {
+                                    format!("the formula for {}: {error}", cell.to_a1())
+                                };
+                                at(EditFailureCode::InvalidStep, message)
+                            },
+                        )?
+                    };
                     let state = CellState {
                         value: CellValue::Empty,
                         formula,
                         style: written_cell_style(&self.model, resolved.sheet, cell, false),
                     };
-                    if !cell_states_semantically_equal(&current, &state) {
+                    if (copy_origin.is_some()
+                        && table_header_at(&self.model.tables, resolved.sheet, cell).is_some())
+                        || !cell_states_semantically_equal(&current, &state)
+                    {
                         states.push((cell, state, None));
                     }
                 }
@@ -3123,6 +3311,78 @@ mod tests {
     use super::super::CELL_WRITE_CHECKS;
     use super::*;
     use crate::RangeAddress;
+    use serde_json::json;
+
+    #[test]
+    fn copied_steps_round_trip_with_the_existing_wire_tags() {
+        let target = json!({"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "B2"}});
+        let copy_from = json!({"sheetId": "sheet:1", "row": 0, "col": 0, "a1": "A1"});
+        for wire in [
+            json!({
+                "op": "setCellInputs", "target": target, "inputs": [["=A1"]],
+                "copyFrom": copy_from, "expect": {"cells": [[{"formula": null}]]}
+            }),
+            json!({
+                "op": "setFormulas", "target": target, "formulas": [["A1"]],
+                "copyFrom": copy_from
+            }),
+        ] {
+            let step: EditStep = serde_json::from_value(wire.clone()).unwrap();
+            assert!(step.operation.copy_from().is_some());
+            assert_eq!(step.operation.target().sheet_id, "sheet:0");
+            assert_eq!(serde_json::to_value(step).unwrap(), wire);
+        }
+        let unsupported = json!({
+            "op": "setCellValues", "target": target, "values": [[{"kind": "empty"}]],
+            "copyFrom": copy_from
+        });
+        let error = serde_json::from_value::<EditStep>(unsupported).unwrap_err();
+        assert!(error.to_string().contains("unknown field `copyFrom`"));
+    }
+
+    #[test]
+    fn copied_steps_shift_by_one_offset_and_keep_carried_formula_text() {
+        let mut model = xlsx_model::Workbook::default();
+        model.sheets.extend([Sheet::new("Data"), Sheet::new("Other")]);
+        let mut workbook = Workbook::from_model(model).unwrap();
+        let request: EditRequest = serde_json::from_value(json!({
+            "expectVersion": workbook.version(),
+            "steps": [
+                {
+                    "op": "setFormulas",
+                    "target": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "B2:C2"}},
+                    "formulas": [["A3+$A$1+A$1+$A3", "Other!A1&\"a\u{1}b\""]],
+                    "copyFrom": {"sheetId": "sheet:1", "row": 0, "col": 0, "a1": "A1"}
+                },
+                {
+                    "op": "setCellInputs",
+                    "target": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "A1:B1"}},
+                    "inputs": [["=A1", "'=A1"]],
+                    "copyFrom": {"sheetId": "sheet:0", "row": 1, "col": 1, "a1": "B2"}
+                }
+            ]
+        }))
+        .unwrap();
+        let outcome = workbook.apply_edits(&request).unwrap().unwrap();
+        assert!(outcome.applied);
+        let sheet = workbook.sheet(SheetId(0)).unwrap();
+        for (row, col, expected) in [
+            (0, 0, "#REF!"),
+            (1, 1, "B4+$A$1+B$1+$A4"),
+            (1, 2, "Other!B2&\"a\u{1}b\""),
+        ] {
+            let cell = sheet.cell(CellRef::new(row, col)).unwrap();
+            assert_eq!(cell.formula.as_deref(), Some(expected));
+        }
+        let text = sheet.cell(CellRef::new(0, 1)).unwrap();
+        assert_eq!(text.formula, None);
+        assert_eq!(
+            text.value,
+            CellValue::Text {
+                value: "=A1".into()
+            }
+        );
+    }
 
     #[test]
     fn a_table_free_batch_skips_the_header_write_comparison() {

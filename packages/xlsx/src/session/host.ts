@@ -23,7 +23,7 @@ import { localNowSerial } from './calculationClock';
 import { settledDisplayListJson } from './settledFrame';
 import { createWorkbookCommandState, projectEditState, translateStructureEditResult, translateWorkbookSheetIds, withStructureEditTargets, type WorkbookCommandState } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
-import { hasConditionalFormatOrNameEdit, isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
+import { hasConditionalFormatOrNameEdit, hasCopyFromEdit, isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
 import {
   WORKBOOK_SESSION_POLICIES,
   type WorkbookPngOptions,
@@ -540,7 +540,7 @@ export function createWorkbookSessionHost(
           (resolved) => opened.validateEdits(resolved));
       }
       if (commands && ((commands.throughSeq || commands.sheetRevision) && hasLayoutEdit(request) ||
-        hasConditionalFormatOrNameEdit(request.steps))) {
+        hasConditionalFormatOrNameEdit(request.steps) || hasCopyFromEdit(request.steps))) {
         return translateWorkbookSheetIds(request, commands.sheetIds, opened.sheetInfo().sheetIds,
           (resolved) => opened.validateEdits(resolved));
       }
@@ -553,13 +553,13 @@ export function createWorkbookSessionHost(
       const step = findStructureEdit(request);
       const structure = step && commands ? { step, beforeSheetIds: [...commands.sheetIds],
         beforeEngineIds: opened.sheetInfo().sheetIds } : undefined;
-      const formatOrNameEdit = commands && hasConditionalFormatOrNameEdit(request.steps);
-      const currentCatalog = (structure || commands?.sheetRevision || formatOrNameEdit) &&
+      const engineBatch = commands && (hasConditionalFormatOrNameEdit(request.steps) || hasCopyFromEdit(request.steps));
+      const currentCatalog = (structure || commands?.sheetRevision || engineBatch) &&
         request.expectVersion === opened.version();
       const result = !currentCatalog ? opened.applyEdits(request)
         : structure ? withStructureEditTargets(request, structure.beforeSheetIds, structure.beforeEngineIds,
           (resolved) => opened.applyEdits(resolved))
-        : commands && (formatOrNameEdit || hasLayoutEdit(request))
+        : commands && (engineBatch || hasLayoutEdit(request))
           ? translateWorkbookSheetIds(request, commands.sheetIds, opened.sheetInfo().sheetIds,
             (resolved) => opened.applyEdits(resolved))
           : orderedRequest(request, (resolved) => opened.applyEdits(resolved));

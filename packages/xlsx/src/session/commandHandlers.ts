@@ -5,7 +5,7 @@ import { SessionFailure } from '../../../../shared/office-session/types';
 import type { XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget, XlsxValidationResult } from '../edits';
 import { StaleProposalError, type CapturedFormat, type CellPoint, type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import {
-  hasConditionalFormatOrNameEdit, isConditionalFormatOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
+  hasConditionalFormatOrNameEdit, hasCopyFromEdit, isConditionalFormatOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
   type CommandBasis, type CommandIdentity, type CommandStatus, type WorkbookCommand,
   type WorkbookCommandSelection, type WorkbookEditState, type WorkbookFormatTokenResult, type WorkbookWireAck,
 } from './commandProtocol';
@@ -27,6 +27,10 @@ function editSheetId(step: XlsxEditStep | undefined): string | undefined {
   return 'target' in step ? step.target?.sheetId : undefined;
 }
 
+function copySource(step: XlsxEditStep | undefined) {
+  return step?.op === 'setCellInputs' || step?.op === 'setFormulas' ? step.copyFrom : undefined;
+}
+
 export function translateWorkbookSheetIds<T>(value: T, from: string[], to: string[], strict?: boolean): T;
 export function translateWorkbookSheetIds<T extends XlsxEditResult | XlsxValidationResult>(
   value: XlsxEditRequest, from: string[], to: string[], read: (request: XlsxEditRequest) => T,
@@ -37,14 +41,23 @@ export function translateWorkbookSheetIds(
 ): unknown {
   if (typeof strict === 'function') {
     const request = value as XlsxEditRequest;
+    const translateId = (id: string, reserved?: string) => {
+      const engineId = to[from.indexOf(id)];
+      if (engineId !== undefined) return engineId;
+      let escaped = id;
+      while (to.includes(escaped) || escaped === reserved) escaped += '#';
+      return escaped;
+    };
     const steps = request.steps.map((step) => {
       const sheetId = editSheetId(step);
-      if (typeof sheetId !== 'string') return step;
-      let translated = to[from.indexOf(sheetId)];
-      if (translated === undefined) {
-        translated = sheetId;
-        while (to.includes(translated)) translated += '#';
+      const translated = typeof sheetId === 'string' ? translateId(sheetId) : undefined;
+      const source = copySource(step);
+      if (source && typeof source.sheetId === 'string') {
+        const reserved = sheetId !== source.sheetId ? translated : undefined;
+        const copyFrom = { ...source, sheetId: translateId(source.sheetId, reserved) };
+        if (step.op === 'setCellInputs' || step.op === 'setFormulas') step = { ...step, copyFrom };
       }
+      if (translated === undefined) return step;
       if (step.op === 'setDefinedName' || step.op === 'deleteDefinedName') return { ...step, scope: translated };
       if (step.op === 'removeConditionalFormat') return { ...step, sheetId: translated };
       return 'target' in step ? { ...step, target: { ...step.target, sheetId: translated } } : step;
@@ -52,11 +65,16 @@ export function translateWorkbookSheetIds(
     const result = strict({ ...request, steps });
     if (!result.ok && result.failure.code === 'missing-target' && result.failure.stepIndex !== undefined) {
       const { stepIndex, target } = result.failure;
-      const original = editSheetId(request.steps[stepIndex]);
-      const translated = editSheetId(steps[stepIndex]);
-      if (target && original !== undefined && translated !== undefined && !from.includes(original)) {
-        const message = translated === original ? result.failure.message : `no sheet has the id ${JSON.stringify(original)}`;
-        return { ...result, failure: { ...result.failure, message, target: { ...target, sheetId: original } } };
+      const originalStep = request.steps[stepIndex];
+      const translatedStep = steps[stepIndex];
+      const original = ([
+        [editSheetId(originalStep), editSheetId(translatedStep)],
+        [copySource(originalStep)?.sheetId, copySource(translatedStep)?.sheetId],
+      ] as const).find(([id, translated]) => id !== undefined && !from.includes(id) && target?.sheetId === translated);
+      if (target && original?.[0] !== undefined) {
+        const sheetId = original[0];
+        const message = original[1] === sheetId ? result.failure.message : `no sheet has the id ${JSON.stringify(sheetId)}`;
+        return { ...result, failure: { ...result.failure, message, target: { ...target, sheetId } } };
       }
     }
     return translateWorkbookSheetIds(result, to, from);
@@ -851,7 +869,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
   const structure = op.method === 'applyEdits' ? findStructureEdit(op.args[0]) : undefined;
   const layoutBatch = !structure && op.method === 'applyEdits' && hasLayoutEdit(op.args[0]);
   const engineBatch = !!structure || layoutBatch ||
-    op.method === 'applyEdits' && hasConditionalFormatOrNameEdit(op.args[0].steps);
+    op.method === 'applyEdits' && (hasConditionalFormatOrNameEdit(op.args[0].steps) || hasCopyFromEdit(op.args[0].steps));
   preflight(handle, state, op, engineBatch);
   if (op.method === 'setActiveSheet' && command.payload.selection &&
     state.sheetIds[op.args[0]] !== command.payload.selection.sheetId) throw new WorkbookCommandRefusal('invalid-command');
