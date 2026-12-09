@@ -415,7 +415,8 @@ pub fn snap_line_height(line_height_px: f32, grid_pitch_px: f32) -> f32 {
     if !grid_pitch_px.is_finite() || grid_pitch_px <= 0.0 {
         return line_height_px;
     }
-    let rows = (line_height_px / grid_pitch_px - GRID_ROW_SLACK)
+    let rows = line_height_px / grid_pitch_px;
+    let rows = (rows - GRID_ROW_SLACK.max(rows * 4.0 * f32::EPSILON))
         .ceil()
         .max(1.0);
     (rows * grid_pitch_px).max(line_height_px)

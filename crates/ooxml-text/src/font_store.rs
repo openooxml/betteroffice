@@ -706,13 +706,25 @@ impl FontStore {
                 metrics.os2_win_ascent = metrics.hhea_ascender.max(0) as u16;
                 metrics.os2_win_descent = metrics.hhea_descender.saturating_neg().max(0) as u16;
             }
+            let em = f32::from(requested.units_per_em) / f32::from(metrics.units_per_em);
+            let signed = |design: i16| (f32::from(design) * em).round() as i16;
+            let unsigned = |design: u16| (f32::from(design) * em).round() as u16;
             line_metrics = FontMetrics {
                 units_per_em: requested.units_per_em,
                 hhea_ascender: requested.hhea_ascender,
                 hhea_descender: requested.hhea_descender,
                 hhea_line_gap: requested.hhea_line_gap,
+                os2_typo_ascender: signed(metrics.os2_typo_ascender),
+                os2_typo_descender: signed(metrics.os2_typo_descender),
+                os2_typo_line_gap: signed(metrics.os2_typo_line_gap),
+                os2_win_ascent: unsigned(metrics.os2_win_ascent),
+                os2_win_descent: unsigned(metrics.os2_win_descent),
                 ..metrics
             };
+            if !requested.east_asian {
+                line_metrics.os2_win_ascent = requested.hhea_ascender.max(0) as u16;
+                line_metrics.os2_win_descent = requested.hhea_descender.saturating_neg().max(0) as u16;
+            }
         }
 
         let id = FontId(self.fonts.len() as u32);

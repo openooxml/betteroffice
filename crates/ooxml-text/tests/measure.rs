@@ -4898,6 +4898,7 @@ fn substitute_units_do_not_round_the_requested_line_box() {
     ] {
         let requested = ooxml_text::word_fonts::requested_line_metrics(family).unwrap();
         let height = (ascent + descent) / upem * pitch * size_pt * 96.0 / 72.0;
+        let ascent_px = (ascent + (ascent + descent) * (pitch - 1.0) / 2.0) / upem * size_pt * 96.0 / 72.0;
         for base in bases {
             let view = store.register_substitute(base, requested).unwrap();
             for (runs, grid, expected) in [
@@ -4926,6 +4927,11 @@ fn substitute_units_do_not_round_the_requested_line_box() {
                     (f64::from(line.line_height) - expected).abs() < 1e-3,
                     "{family} on {base:?}: expected {expected}, got {}",
                     line.line_height
+                );
+                assert!(
+                    (f64::from(line.ascent) - ascent_px).abs() < 1e-3,
+                    "{family} on {base:?}: expected ascent {ascent_px}, got {}",
+                    line.ascent
                 );
             }
         }

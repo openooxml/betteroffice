@@ -1448,10 +1448,10 @@ fn line_boxes_snap_to_words_grid_rows() {
             &[(311.0, 2.0), (312.0, 1.0), (313.0, 1.0)],
         ),
         ("Arial Black", 64.0, &[(1804.0, 2.0), (1805.0, 1.0)]),
-        ("Arial Black", 28.5, &[(402.0, 2.0)]),
-        ("Cambria", 18.0, &[(211.0, 3.0)]),
-        ("Verdana", 23.0, &[(559.0, 2.0)]),
-        ("Calibri Light", 29.0, &[(354.0, 3.0)]),
+        ("Arial Black", 28.5, &[(401.0, 3.0), (402.0, 2.0)]),
+        ("Cambria", 18.0, &[(211.0, 3.0), (212.0, 2.0)]),
+        ("Verdana", 23.0, &[(559.0, 2.0), (560.0, 1.0)]),
+        ("Calibri Light", 29.0, &[(354.0, 3.0), (355.0, 2.0)]),
     ];
     for (family, size_pt, pitches) in cases {
         let requested = ooxml_text::word_fonts::requested_line_metrics(family).expect(family);
@@ -1510,4 +1510,41 @@ fn a_grid_grown_box_keeps_ascent_and_descent() {
     assert_eq!(two_rows.ascent, 36.0);
     assert_eq!(two_rows.descent, 9.0);
     assert_eq!(two_rows.height(), 80.0, "content past one row takes two");
+}
+
+#[test]
+fn substitute_line_metrics_keep_one_em_for_every_line_rule() {
+    let (mut store, sans_2048) = store_with_font();
+    let noto_1000 = store
+        .register(include_bytes!("fonts/NotoSansKR-Subset.otf").to_vec())
+        .expect("fixture font registers");
+    let requested = ooxml_text::word_fonts::requested_line_metrics("Cambria").unwrap();
+    let boxes = |compat: &CompatFlags| {
+        [sans_2048, noto_1000].map(|base| {
+            let view = store.register_substitute(base, requested).unwrap();
+            single_line_box(store.measured_face(view).unwrap().1, 11.0 * 96.0 / 72.0, compat)
+        })
+    };
+    let gdi = CompatFlags {
+        gdi_line_metrics: true,
+        ..CompatFlags::default()
+    };
+    let [wide, narrow] = boxes(&gdi);
+    assert!((wide.ascent - narrow.ascent).abs() <= 1.0, "{wide:?} {narrow:?}");
+    assert!((wide.height() - narrow.height()).abs() <= 1.0, "{wide:?} {narrow:?}");
+}
+
+#[test]
+fn grid_rows_survive_float_error_on_tall_lines() {
+    let (mut store, sans_2048) = store_with_font();
+    let requested = ooxml_text::word_fonts::requested_line_metrics("Cambria").unwrap();
+    let view = store.register_substitute(sans_2048, requested).unwrap();
+    let line = single_line_box(
+        store.measured_face(view).unwrap().1,
+        512.0 * 96.0 / 72.0,
+        &CompatFlags::default(),
+    );
+    let pitch_px = 35.0 / 15.0;
+    let rows = snap_line_box(line, pitch_px).height() / pitch_px;
+    assert!((rows - 343.0).abs() < 1e-3, "{rows}");
 }
