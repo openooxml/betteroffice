@@ -258,6 +258,7 @@ function guardedContext(ctx: CanvasRenderingContext2D, current: () => boolean,
   transform?: () => void, size?: RasterSize): CanvasRenderingContext2D {
   const methods = new Map<PropertyKey, (...args: unknown[]) => unknown>();
   return new Proxy(ctx, {
+    has: (target, property) => property === rasterSurfaceSize ? size !== undefined : property in target,
     get(target, property) {
       if (property === rasterSurfaceSize) return size;
       const cached = methods.get(property);

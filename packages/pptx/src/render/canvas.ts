@@ -278,9 +278,9 @@ function paintShadowLayer(
     * Math.max(Math.abs(shadowScaleX), Math.abs(shadowScaleY)) * 2;
   const dx = (shadow.dx ?? 0) * deviceScale;
   const dy = (shadow.dy ?? 0) * deviceScale;
-  const { width, height } = (ctx as CanvasRenderingContext2D & {
-    [rasterSurfaceSize]?: { width: number; height: number };
-  })[rasterSurfaceSize] ?? ctx.canvas;
+  const { width, height } = rasterSurfaceSize in ctx
+    ? (ctx as CanvasRenderingContext2D & { [rasterSurfaceSize]: { width: number; height: number } })[rasterSurfaceSize]
+    : ctx.canvas;
   const left = Math.floor(Math.max(minX - outline, -spread - dx));
   const top = Math.floor(Math.max(minY - outline, -spread - dy));
   const right = Math.ceil(Math.min(maxX + outline, width + spread - dx));
