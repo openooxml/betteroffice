@@ -157,7 +157,7 @@ impl Directory {
         if expected != self.stream_size {
             return Err(INVALID);
         }
-        let output = decompress_brotli(compressed, expected)?;
+        let output = decompress_brotli(compressed, expected, BROTLI_HEAP_BUDGET)?;
         let mut sfnt_size = self.fixed_size;
         let mut glyphs = None;
         if let Some(range) = &self.glyf {
@@ -203,7 +203,7 @@ fn block_end(offset: usize, length: usize, previous_end: usize, file_len: usize)
     }
 }
 
-fn decompress_brotli(compressed: &[u8], expected: usize) -> Result<Vec<u8>> {
+fn decompress_brotli(compressed: &[u8], expected: usize, budget: usize) -> Result<Vec<u8>> {
     let mut output = Vec::new();
     output.try_reserve_exact(expected).map_err(|_| INVALID)?;
     output.resize(expected, 0);
@@ -212,7 +212,7 @@ fn decompress_brotli(compressed: &[u8], expected: usize) -> Result<Vec<u8>> {
     let mut available_out = expected;
     let mut output_offset = 0;
     let mut total_out = 0;
-    let budget = Cell::new(BROTLI_HEAP_BUDGET);
+    let budget = Cell::new(budget);
     let mut state = BrotliState::new_strict(Heap(&budget), Heap(&budget), Heap(&budget));
     let result = BrotliDecompressStream(
         &mut available_in,
@@ -300,5 +300,36 @@ mod tests {
         assert_eq!(budget.get(), 16);
         heap.free_cell(held);
         assert_eq!(budget.get(), 64);
+    }
+
+    #[test]
+    fn refused_brotli_allocations_return_an_error() {
+        let bytes = include_bytes!("../tests/fixtures/Synthetic-Regular.woff2");
+        let mut input = Reader(bytes);
+        input.take(12).unwrap();
+        let tables = input.u16().unwrap();
+        input.take(6).unwrap();
+        let compressed_size = input.u32().unwrap();
+        input.take(24).unwrap();
+        let mut directory = Directory::parse(bytes, 1 << 20).unwrap();
+        directory.stream_size = 0;
+        directory.fixed_size = 0;
+        directory
+            .read_tables(&mut input, tables, 1 << 20)
+            .unwrap();
+        let compressed = input.take(compressed_size).unwrap();
+
+        let mut refused = 0;
+        for budget in (0..=BROTLI_HEAP_BUDGET).step_by(1024) {
+            match decompress_brotli(compressed, directory.stream_size, budget) {
+                Ok(output) => {
+                    assert_eq!(output.len(), directory.stream_size);
+                    break;
+                }
+                Err(error) => assert_eq!(error, INVALID),
+            }
+            refused += 1;
+        }
+        assert!((2..=BROTLI_HEAP_BUDGET / 1024).contains(&refused));
     }
 }
