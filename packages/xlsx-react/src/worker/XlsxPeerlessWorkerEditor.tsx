@@ -946,7 +946,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       while (requests.size > 256) requests.delete(requests.keys().next().value!);
       if (command.kind === 'select' || command.kind === 'setActiveSheet' || command.kind === 'undo' || command.kind === 'redo' ||
         'selection' in command.payload) {
-        selectionCommands.add(event.seq); causalSelection.current = event.seq;
+        selectionCommands.add(event.seq);
+        // Refused, these change nothing, so a draft depends only on what they depended on.
+        const keepsActiveCell = command.kind === 'patchRangeStyle' || command.kind === 'setNumberFormat' ||
+          command.kind === 'applyFormat' || command.kind === 'applyOps' && 'toolbar' in command.payload;
+        causalSelection.current = keepsActiveCell ? command.afterSeq ?? null : event.seq;
       }
       if (command.kind === 'applyOps' && 'toolbar' in command.payload && command.payload.toolbar.id === 'paintFormat') {
         const target = command.payload.toolbar.target;

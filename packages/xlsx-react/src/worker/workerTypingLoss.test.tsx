@@ -1,0 +1,455 @@
+import { GlobalRegistrator } from '@happy-dom/global-registrator';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test';
+import { readFile } from 'node:fs/promises';
+import JSZip from 'jszip';
+import * as xlsx from '@betteroffice/xlsx';
+import { XLSX_MAX_ROWS } from '@betteroffice/xlsx/collaboration';
+import type { CommandStatus, WorkbookCommand } from '@betteroffice/xlsx/worker';
+import { isClientMessage, isHostMessage } from '../../../../shared/office-session';
+import { capturedWorkbookCommand, createTestWorkbookSession, numbersWorkbook } from '../../../xlsx/src/session/testHelpers';
+import { initWasm } from '../../../xlsx/src/wasm/loader';
+import { MOUNTED } from '../__fixtures__/mounted';
+import { isMacPlatform } from '../commands/descriptors';
+import type { XlsxAsyncEditorApi } from './createAsyncEditorApi';
+import { editableWorkbookSessionBackend } from './useEditableSessionWorkbook';
+import { XlsxWorkerEditor } from './XlsxWorkerEditor';
+
+const ownsDom = !GlobalRegistrator.isRegistered;
+if (ownsDom) GlobalRegistrator.register();
+const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
+
+const restore: (() => void)[] = [];
+let frames: Map<number, FrameRequestCallback>;
+let sessionToDispose: xlsx.WorkbookSession | undefined;
+
+beforeAll(async () => {
+  await initWasm(await readFile(new URL('../../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm', import.meta.url)));
+});
+
+beforeEach(() => {
+  frames = new Map();
+  let nextFrame = 0;
+  const raf = globalThis.requestAnimationFrame;
+  const cancel = globalThis.cancelAnimationFrame;
+  const resize = globalThis.ResizeObserver;
+  globalThis.requestAnimationFrame = (callback) => { const id = ++nextFrame; frames.set(id, callback); return id; };
+  globalThis.cancelAnimationFrame = (id) => { frames.delete(id); };
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  restore.push(() => {
+    globalThis.requestAnimationFrame = raf;
+    globalThis.cancelAnimationFrame = cancel;
+    globalThis.ResizeObserver = resize;
+  });
+  for (const [key, value] of [['clientWidth', 800], ['clientHeight', 600]] as const) {
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, key);
+    Object.defineProperty(HTMLElement.prototype, key, { configurable: true, get: () => value });
+    restore.push(() => {
+      if (original) Object.defineProperty(HTMLElement.prototype, key, original);
+      else Reflect.deleteProperty(HTMLElement.prototype, key);
+    });
+  }
+  const context = spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    save() {}, restore() {}, setTransform() {}, beginPath() {}, rect() {}, clip() {},
+  } as unknown as CanvasRenderingContext2D);
+  const paint = spyOn(xlsx, 'paintDisplayList').mockImplementation(() => {});
+  const proposals = spyOn(xlsx, 'isProposalsAvailable').mockReturnValue(false);
+  restore.push(() => context.mockRestore(), () => paint.mockRestore(), () => proposals.mockRestore());
+});
+
+afterEach(async () => {
+  try {
+    await act(async () => { cleanup(); });
+    await sessionToDispose?.dispose();
+  } finally {
+    sessionToDispose = undefined;
+    for (const reset of restore.splice(0).reverse()) reset();
+  }
+});
+afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
+
+async function paintFrames() {
+  await act(async () => {
+    const callbacks = [...frames.values()];
+    frames.clear();
+    for (const callback of callbacks) callback(0);
+  });
+}
+
+type CommandMatch = (command: WorkbookCommand) => boolean;
+
+const toolbar = (id: string): CommandMatch => (command) =>
+  command.kind === 'applyOps' && 'toolbar' in command.payload && command.payload.toolbar.id === id;
+const edit = (value: string, col = 0): CommandMatch => (command) =>
+  command.kind === 'editCell' && command.payload.args[1] === 0 &&
+  command.payload.args[2] === col && command.payload.args[3] === value;
+
+async function workbookWithSheet(change: (xml: string) => string) {
+  const zip = await JSZip.loadAsync(await numbersWorkbook(1));
+  const sheet = 'xl/worksheets/sheet1.xml';
+  zip.file(sheet, change(await zip.file(sheet)!.async('string')));
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+function selectColumn(view: ReturnType<typeof render>, col: number, shiftKey = false) {
+  const header = view.getByTestId('xlsx-column-headers').querySelector(`[data-col="${col}"]`)!;
+  fireEvent.mouseDown(header, { button: 0, shiftKey });
+}
+
+async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Array) {
+  bytes ??= await numbersWorkbook(1);
+  const calls = new Map<number, WorkbookCommand>();
+  const statuses = new Map<number, CommandStatus>();
+  let held: Map<WorkbookCommand, () => void> | undefined;
+  const session = await createTestWorkbookSession(bytes, (transport) => ({
+    ...transport,
+    listen: (listener) => transport.listen((message) => {
+      if (isClientMessage(message) && message.kind === 'call') {
+        const command = capturedWorkbookCommand(message);
+        if (command) calls.set(message.id, command);
+      }
+      listener(message);
+    }),
+    post(message, transfer) {
+      const command = isHostMessage(message) && message.kind === 'reply' ? calls.get(message.id) : undefined;
+      if (held && command) held.set(command, () => transport.post(message, transfer));
+      else transport.post(message, transfer);
+    },
+  }), { includeEditState: true });
+  sessionToDispose = session;
+  restore.push(session.onAck((ack) => {
+    for (const status of ack.statuses) statuses.set(status.seq, status);
+  }));
+  const open = spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
+  restore.push(() => open.mockRestore());
+  let api: XlsxAsyncEditorApi | undefined;
+  const view = render(<XlsxWorkerEditor backend="peerless" file={bytes} showSheetHeaders
+    onReady={(ready) => { api = ready; }} />);
+  await waitFor(async () => {
+    await paintFrames();
+    expect(api).toBeDefined();
+  }, MOUNTED);
+
+  if (selection === 'columnA') {
+    selectColumn(view, 0);
+  } else {
+    const name = view.getByTestId('xlsx-name-box');
+    fireEvent.change(name, { target: { value: selection } });
+    fireEvent.keyDown(name, { key: 'Enter' });
+  }
+  const col = selection.startsWith('B') ? 1 : 0;
+  const row = selection === 'B2' ? 1 : 0;
+  await waitFor(() => expect(session.selection?.range).toEqual({ kind: 'rowCol',
+    start: { row, col }, end: { row: selection === 'columnA' ? XLSX_MAX_ROWS - 1 : row, col },
+  }), MOUNTED);
+  await paintFrames();
+  const grid = view.getByTestId('xlsx-scroll');
+  act(() => { grid.focus(); });
+
+  return {
+    api: api!, view, session, grid,
+    status(match: CommandMatch) {
+      return waitFor(() => {
+        const command = [...calls.values()].find(match);
+        const status = command && statuses.get(command.seq);
+        expect(status).toBeDefined();
+        return status!;
+      }, MOUNTED);
+    },
+    async withHeldReplies<T>(work: (reply: (match: CommandMatch) => Promise<void>) => Promise<T>) {
+      const replies = new Map<WorkbookCommand, () => void>();
+      held = replies;
+      try {
+        return await work((match) => waitFor(() => {
+          expect([...replies.keys()].some(match)).toBe(true);
+        }, MOUNTED));
+      } finally {
+        held = undefined;
+        for (const release of replies.values()) release();
+      }
+    },
+  };
+}
+
+type MountedEditor = Awaited<ReturnType<typeof mount>>;
+
+function startDraft({ grid }: MountedEditor) {
+  act(() => { grid.focus(); });
+  fireEvent.keyDown(grid, { key: 'b' });
+}
+
+async function startedDraft({ view }: MountedEditor) {
+  const input = await waitFor(() => view.getByTestId('xlsx-cell-editor') as HTMLInputElement, MOUNTED);
+  expect(input.value).toBe('b');
+  return input;
+}
+
+async function openDraft(run: MountedEditor) {
+  startDraft(run);
+  return startedDraft(run);
+}
+
+function commitDraft(input: HTMLInputElement, value = 'be', key = { key: 'Enter', shiftKey: false }) {
+  fireEvent.change(input, { target: { value } });
+  expect(fireEvent.keyDown(input, key)).toBe(false);
+}
+
+async function typeCell(run: MountedEditor, value = 'be', key = { key: 'Enter', shiftKey: false }) {
+  commitDraft(await openDraft(run), value, key);
+}
+
+async function typeWhilePending<T>(run: MountedEditor, trigger: () => T, pending: CommandMatch[],
+  type: (run: MountedEditor) => Promise<void> = typeCell) {
+  const { result } = await run.withHeldReplies(async (reply) => {
+    const result = trigger();
+    for (const match of pending) await reply(match);
+    await type(run);
+    return { result };
+  });
+  return result;
+}
+
+async function cellInput(session: xlsx.WorkbookSession, address = 'A1') {
+  return (await session.call.cellInputs(0, address)).cells[0][0].input;
+}
+
+async function expectKept(run: MountedEditor, value = 'be') {
+  expect(await run.status(edit(value))).toMatchObject({ status: 'applied', committed: true });
+  expect(await cellInput(run.session)).toBe(value);
+}
+
+async function expectLimitRefusal(run: MountedEditor, match: CommandMatch) {
+  expect(await run.status(match)).toMatchObject({ status: 'refused', reason: 'limit-exceeded' });
+}
+
+async function expectRefusalUnchanged(run: MountedEditor, trigger: (run: MountedEditor) => unknown, match: CommandMatch) {
+  const { session, view } = run;
+  const version = session.state.version;
+  const engineVersion = session.confirmedBasis.version;
+  const anchor = structuredClone(session.selection?.activeCell);
+  const nameBox = view.getByTestId('xlsx-name-box') as HTMLInputElement;
+  const activeAddress = nameBox.value;
+  expect(anchor).toBeDefined();
+  await trigger(run);
+  await expectLimitRefusal(run, match);
+  await paintFrames();
+  expect(session.state.version).toBe(version);
+  expect(session.confirmedBasis.version).toBe(engineVersion);
+  expect(session.selection?.activeCell).toEqual(anchor);
+  expect(nameBox.value).toBe(activeAddress);
+}
+
+async function undo(run: MountedEditor) {
+  const before = run.session.throughSeq;
+  expect(await run.api.commands.execute('undo', null)).toEqual({ ok: true, status: 'executed' });
+  expect(await run.status((command) => command.kind === 'undo' && command.seq > before))
+    .toMatchObject({ status: 'applied', committed: true });
+}
+
+test('A1 typing survives a worker refusal to bold the whole column', async () => {
+  const run = await mount('columnA');
+  const result = await typeWhilePending(run, () => run.api.commands.execute('bold', null), [toolbar('bold')]);
+  expect(result).toMatchObject({ ok: false, failure: { code: 'edit-unsupported' } });
+  await expectLimitRefusal(run, toolbar('bold'));
+  await waitFor(async () => {
+    await paintFrames();
+    const stored = await cellInput(run.session);
+    const draft = run.view.queryByTestId('xlsx-cell-editor') as HTMLInputElement | null;
+    expect([stored, draft?.value]).toContain('be');
+  }, MOUNTED);
+}, 20_000);
+
+test('A1 typing survives an accepted worker bold command', async () => {
+  const run = await mount('A1');
+  const result = await typeWhilePending(run, () => run.api.commands.execute('bold', null), [toolbar('bold')]);
+  expect(result).toEqual({ ok: true, status: 'executed' });
+  expect(await run.status(toolbar('bold'))).toMatchObject({ status: 'applied', committed: true });
+  await waitFor(async () => expect(await cellInput(run.session)).toBe('be'), MOUNTED);
+}, 20_000);
+
+const merge = ({ api }: MountedEditor) => api.commands.execute('merge', { value: 'all' });
+const deleteCells = ({ grid }: MountedEditor) => fireEvent.keyDown(grid, { key: 'Delete' });
+const boldShortcut = ({ grid }: MountedEditor) =>
+  fireEvent.keyDown(grid, { key: 'b', code: 'KeyB', ctrlKey: !isMacPlatform(), metaKey: isMacPlatform() });
+
+async function typeThroughMerge(run: MountedEditor) {
+  const { result } = await run.withHeldReplies(async (reply) => {
+    const result = merge(run);
+    await reply(toolbar('merge'));
+    startDraft(run);
+    await paintFrames();
+    expect(run.view.queryByTestId('xlsx-cell-editor')).toBeNull();
+    return { result };
+  });
+  commitDraft(await startedDraft(run));
+  return result;
+}
+
+const formats: [string, (run: MountedEditor) => unknown, CommandMatch][] = [
+  ['Bold shortcut', boldShortcut, toolbar('bold')],
+  ['fill color', ({ api }) => api.commands.execute('fillColor', { color: '#ff0000' }),
+    (command) => command.kind === 'patchRangeStyle' && command.payload.args[2].fillColor === '#ff0000'],
+  ['built-in number format', ({ api }) => api.commands.execute('numberFormat', { value: 'percent' }),
+    (command) => command.kind === 'setNumberFormat' && command.payload.args[2] === 'percent'],
+  ['merge', merge, toolbar('merge')],
+];
+
+for (const [name, trigger, match] of formats) {
+  test(`typing is kept after refused ${name}`, async () => {
+    const run = await mount('columnA');
+    await typeWhilePending(run, () => trigger(run), [match]);
+    await expectLimitRefusal(run, match);
+    await expectKept(run);
+  }, 20_000);
+  test(`version and anchor are unchanged after refused ${name}`, async () => {
+    await expectRefusalUnchanged(await mount('columnA'), trigger, match);
+  }, 20_000);
+}
+
+async function mountLargeUsedColumn() {
+  const bytes = await workbookWithSheet((xml) => xml.replace('</sheetData>',
+    '<row r="100001"><c r="A100001"><v>1</v></c></row></sheetData>'));
+  const run = await mount('columnA', bytes);
+  const { usedRange } = await run.session.call.selectionData(0, 0, 0, 'usedRange');
+  expect(usedRange).toMatchObject({ top: 0, left: 0, bottom: 100_000 });
+  return run;
+}
+
+test('typing is kept after Delete is refused for a large used range', async () => {
+  const run = await mountLargeUsedColumn();
+  await typeWhilePending(run, () => deleteCells(run), [toolbar('clear')]);
+  await expectLimitRefusal(run, toolbar('clear'));
+  await expectKept(run);
+}, 20_000);
+
+test('version and anchor are unchanged after refused Delete', async () => {
+  await expectRefusalUnchanged(await mountLargeUsedColumn(), deleteCells, toolbar('clear'));
+}, 20_000);
+
+test('typing during an accepted merge from B2 to A1', async () => {
+  const run = await mount('B2');
+  fireEvent.keyDown(run.grid, { key: 'ArrowLeft', shiftKey: true });
+  fireEvent.keyDown(run.grid, { key: 'ArrowUp', shiftKey: true });
+  const range = { start: { row: 0, col: 0 }, end: { row: 1, col: 1 } };
+  await waitFor(() => expect(run.session.selection).toMatchObject({
+    activeCell: range.end, range: { kind: 'rowCol', ...range },
+  }), MOUNTED);
+  await paintFrames();
+
+  const result = await typeThroughMerge(run);
+  expect(result).toEqual({ ok: true, status: 'executed' });
+  expect(await run.status(toolbar('merge'))).toMatchObject({ status: 'applied', committed: true });
+  await run.status((command) => command.kind === 'editCell' && command.payload.args[3] === 'be');
+  const { cells } = await run.session.call.cellInputs(0, 'A1:B2');
+  const { mergedRanges: merges = [] } = await run.session.call.frame({ x: 0, y: 0, width: 800, height: 600 }, { sheet: 0 });
+  await paintFrames();
+  const open = run.view.queryByTestId('xlsx-cell-editor') as HTMLInputElement | null;
+  const refused = run.view.queryAllByTestId('xlsx-refused-draft').map((draft) => ({
+    row: draft.getAttribute('data-row'), col: draft.getAttribute('data-col'), value: draft.textContent,
+  }));
+  expect({ cells: Object.fromEntries(cells.flat().map(({ a1, input }) => [a1, input])), open: open?.value ?? null, refused })
+    .toEqual({ cells: { A1: 'be', B1: '0', A2: '', B2: '' }, open: null, refused: [] });
+  expect(merges).toEqual([range]);
+}, 20_000);
+
+test('typing is kept in B1 after a refused merge of columns A and B', async () => {
+  const run = await mount('B1');
+  selectColumn(run.view, 0, true);
+  await waitFor(() => expect(run.session.selection).toMatchObject({
+    activeCell: { row: 0, col: 1 }, range: { kind: 'rowCol',
+      start: { row: 0, col: 0 }, end: { row: XLSX_MAX_ROWS - 1, col: 1 } },
+  }), MOUNTED);
+  await paintFrames();
+
+  await typeThroughMerge(run);
+  await expectLimitRefusal(run, toolbar('merge'));
+  expect(await run.status(edit('be', 1))).toMatchObject({ status: 'applied', committed: true });
+  expect(await cellInput(run.session, 'B1')).toBe('be');
+  expect(await cellInput(run.session)).toBe('0');
+}, 20_000);
+
+test('typing during accepted Delete is kept and undo restores each edit separately', async () => {
+  const run = await mount('A1');
+  const original = await cellInput(run.session);
+  await typeWhilePending(run, () => deleteCells(run), [toolbar('clear')]);
+  expect(await run.status(toolbar('clear'))).toMatchObject({ status: 'applied', committed: true });
+  expect(await run.status(edit('be'))).toMatchObject({ status: 'applied', committed: true });
+  const typed = await cellInput(run.session);
+  await undo(run);
+  const firstUndo = await cellInput(run.session);
+  await undo(run);
+  const secondUndo = await cellInput(run.session);
+  expect([typed, firstUndo, secondUndo]).toEqual(['be', '', original]);
+}, 20_000);
+
+test('typing is kept after two refused formats in a row', async () => {
+  const run = await mount('columnA');
+  const pending = [toolbar('bold'), toolbar('italic')];
+  await typeWhilePending(run, () => Promise.all([
+    run.api.commands.execute('bold', null), run.api.commands.execute('italic', null),
+  ]), pending);
+  for (const match of pending) await expectLimitRefusal(run, match);
+  await expectKept(run);
+}, 20_000);
+
+test('formula bar typing is kept after a refused format', async () => {
+  const run = await mount('columnA');
+  await typeWhilePending(run, () => run.api.commands.execute('bold', null), [toolbar('bold')], async () => {
+    const input = run.view.getByTestId('xlsx-formula-input');
+    act(() => { input.focus(); });
+    fireEvent.change(input, { target: { value: 'be' } });
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false);
+  });
+  await expectLimitRefusal(run, toolbar('bold'));
+  await expectKept(run);
+}, 20_000);
+
+test('IME composition text is kept after a refused format', async () => {
+  const run = await mount('columnA');
+  await typeWhilePending(run, () => run.api.commands.execute('bold', null), [toolbar('bold')], async () => {
+    const input = await openDraft(run);
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: '日本語' } });
+    await act(async () => { fireEvent.compositionEnd(input, { data: '日本語' }); });
+  });
+  await expectLimitRefusal(run, toolbar('bold'));
+  await expectKept(run, '日本語');
+}, 20_000);
+
+test('undo removes only the text kept after a refused format', async () => {
+  const run = await mount('columnA');
+  const before = await Promise.all(['A1', 'B1'].map((address) => cellInput(run.session, address)));
+  await typeWhilePending(run, () => run.api.commands.execute('bold', null), [toolbar('bold')]);
+  await expectLimitRefusal(run, toolbar('bold'));
+  await expectKept(run);
+  await undo(run);
+  expect(await Promise.all(['A1', 'B1'].map((address) => cellInput(run.session, address)))).toEqual(before);
+  expect(run.session.editState.canUndo).toBe(false);
+}, 20_000);
+
+test('a refused Shift+Tab edit cancels the queued edit in the next cell', async () => {
+  const run = await mount('B1');
+  const oversized = 'x'.repeat(32_768);
+  const first = edit(oversized, 1);
+  await run.withHeldReplies(async (reply) => {
+    await typeCell(run, oversized, { key: 'Tab', shiftKey: true });
+    await reply(first);
+    expect((run.view.getByTestId('xlsx-name-box') as HTMLInputElement).value).toBe('A1');
+    await typeCell(run);
+  });
+  expect(await run.status(first)).toMatchObject({ status: 'refused', reason: 'invalid-step' });
+  expect(await run.status(edit('be'))).toMatchObject({ status: 'cancelled', reason: 'dependency-refused' });
+  expect(await cellInput(run.session)).toBe('0');
+  expect(await cellInput(run.session, 'B1')).toBe('0');
+}, 20_000);
+
+test('typing cancellation is unchanged after a refused row insert', async () => {
+  const bytes = await workbookWithSheet((xml) => xml.replace('<c r="B1"><v>0</v></c>',
+    '<c r="B1"><f>SUM(</f><v>0</v></c>'));
+  const run = await mount('A1', bytes);
+  const insert: CommandMatch = (command) => command.kind === 'applyOps' && 'args' in command.payload &&
+    command.payload.args[0].some((op) => (op as { type: string }).type === 'insertRows');
+  await typeWhilePending(run, () => run.api.commands.execute('insertRows', { position: 'above' }), [insert]);
+  expect(await run.status(insert)).toMatchObject({ status: 'refused', reason: 'unsupported' });
+  expect(await run.status(edit('be'))).toMatchObject({ status: 'cancelled', reason: 'dependency-refused' });
+  expect(await cellInput(run.session)).toBe('0');
+}, 20_000);
