@@ -222,7 +222,9 @@ impl VsdxRenderer {
             .checked_add(1)
             .ok_or("font handle limit exceeded")?;
         if bytes.starts_with(b"wOF2") {
-            return Err(betteroffice_fonts::FaceError::UnsupportedCodec("woff2".into()).to_string());
+            return Err(
+                betteroffice_fonts::FaceError::UnsupportedCodec("woff2".into()).to_string(),
+            );
         }
         self.renderer
             .register_font(family, bold, italic, bytes)
