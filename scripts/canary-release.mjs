@@ -291,7 +291,63 @@ function mainAncestryBlocker(sha, api, sleep) {
   return `Unexpected GitHub compare status for ${sha}: ${status ?? 'missing'}`;
 }
 
-function registryBlocker(set, view, sleep) {
+function checkoutVersionReader() {
+  let versions;
+  return (name) => {
+    if (!versions) {
+      const manifests = workspaceEntries().map(({ manifest }) => manifest);
+      for (const binding of NATIVE_ROOTS.keys()) {
+        for (const { directory } of nativeEntries(binding).platforms) {
+          manifests.push(readJson(join(directory, 'package.json')));
+        }
+      }
+      versions = new Map(manifests.map(({ name, version }) => [name, version]));
+    }
+    return versions.get(name);
+  };
+}
+
+function compareReleaseVersions(left, right) {
+  const parse = (version) => {
+    const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(version);
+    const prerelease = match?.[4]?.split('.') ?? [];
+    if (!match || prerelease.some((identifier) => /^0\d+$/.test(identifier))) {
+      throw new Error(`${version} is not a release version`);
+    }
+    return { core: match.slice(1, 4).map(BigInt), prerelease };
+  };
+  const a = parse(left);
+  const b = parse(right);
+  for (let index = 0; index < a.core.length; index++) {
+    if (a.core[index] !== b.core[index]) return a.core[index] < b.core[index] ? -1 : 1;
+  }
+  if (!a.prerelease.length || !b.prerelease.length) return Number(!a.prerelease.length) - Number(!b.prerelease.length);
+  for (let index = 0; index < Math.min(a.prerelease.length, b.prerelease.length); index++) {
+    const x = a.prerelease[index];
+    const y = b.prerelease[index];
+    if (x === y) continue;
+    const numericX = /^\d+$/.test(x);
+    const numericY = /^\d+$/.test(y);
+    if (numericX !== numericY) return numericX ? -1 : 1;
+    return (numericX ? BigInt(x) < BigInt(y) : x < y) ? -1 : 1;
+  }
+  return a.prerelease.length - b.prerelease.length;
+}
+
+function stableReleaseBlocker(sha, name, latest, versionOf) {
+  let built;
+  try {
+    built = versionOf(name);
+    if (typeof latest !== 'string' || typeof built !== 'string') throw new Error('expected version strings');
+    if (compareReleaseVersions(latest, built) > 0) {
+      return `a stable release was published after this canary was built: ${name} latest ${latest} > ${built} at ${sha}`;
+    }
+  } catch (error) {
+    return `Could not compare ${name} latest ${latest} to ${built} at ${sha}: ${error?.message ?? error}`;
+  }
+}
+
+function registryBlocker(set, view, sleep, checkLatest) {
   const packages = [...set];
   for (const [binding, { name }] of NATIVE_ROOTS) {
     const entry = set.find((entry) => entry.name === name);
@@ -313,6 +369,10 @@ function registryBlocker(set, view, sleep) {
     } catch (error) {
       return `Could not read the registry for ${name}: ${error?.message ?? error}`;
     }
+    if (tags?.latest !== undefined) {
+      const blocker = checkLatest?.(name, tags.latest);
+      if (blocker) return blocker;
+    }
     const published = tags?.[CANARY_TAG];
     if (published === undefined) continue;
     const stamp = typeof published === 'string' && SNAPSHOT_VERSION.exec(published)?.[2];
@@ -325,13 +385,18 @@ function registryBlocker(set, view, sleep) {
 function publishBlocker(sha, runId, api, sleep) {
   const blocker = commitBlocker(sha, api, () => mainAncestryBlocker(sha, api, sleep));
   if (blocker) return blocker;
-  const ids = api('actions/workflows/release.yml/runs?per_page=100', false, { jq: '.workflow_runs | map(.id)' });
-  if (ids.some((id) => id > Number(runId))) return 'A later release run exists';
+  const runs = api('actions/workflows/release.yml/runs?per_page=100', false, { jq: '.workflow_runs | map({id, event})' });
+  if (runs.some(({ id, event }) => id > Number(runId) && (event === 'schedule' || event === 'workflow_dispatch'))) {
+    return 'A later release run exists';
+  }
   if (busyReleaseRuns(api).some(({ id }) => String(id) !== runId)) return 'A release run is in progress';
 }
 
-export function checkPublish(sha, runId, set, api = githubApi, { view = npmView, sleep = pause, nativesPublished = true } = {}) {
-  const reason = publishBlocker(sha, runId, api, sleep) ?? (set && registryBlocker(set, view, sleep));
+export function checkPublish(sha, runId, set, api = githubApi, {
+  view = npmView, sleep = pause, nativesPublished = true, builtVersion = checkoutVersionReader()
+} = {}) {
+  const reason = publishBlocker(sha, runId, api, sleep) ??
+    (set && registryBlocker(set, view, sleep, (name, latest) => stableReleaseBlocker(sha, name, latest, builtVersion)));
   if (reason && set && nativesPublished) {
     const natives = set.filter(isNative).map(({ name, version }) => `${name}@${version}`);
     throw new Error(`${reason}. Native canaries already published: ${natives.join(', ')} and their platform packages.`);
@@ -341,19 +406,34 @@ export function checkPublish(sha, runId, set, api = githubApi, { view = npmView,
 
 function isNativeCanarySibling(run, sha, env) {
   if (env.GITHUB_ACTOR !== 'github-actions[bot]' || run.actor?.login !== env.GITHUB_ACTOR ||
-      run.event !== 'workflow_dispatch' || run.head_branch !== 'main' || run.head_sha !== sha) return false;
+      run.event !== 'workflow_dispatch' || run.head_branch !== 'main') return false;
   const [, binding, commit, parent, version] = NATIVE_CANARY_TITLE.exec(run.display_title) ?? [];
   return NATIVE_ROOTS.has(binding) && binding !== env.BINDING && commit === sha &&
     parent === env.CANARY_PARENT && SNAPSHOT_VERSION.test(version);
 }
 
+function checkNativeParent(sha, reference, api, sleep) {
+  const [, id, attempt] = /^([1-9]\d*)\/([1-9]\d*)$/.exec(reference) ?? [];
+  if (!id) throw new Error('CANARY_PARENT must be a release run ID and attempt (id/attempt)');
+  let run;
+  try {
+    run = retryGateRead(() => api(`actions/runs/${id}`, false, { timeout: GATE_READ_TIMEOUT }), sleep);
+  } catch (error) {
+    throw new Error(`Could not read the canary parent run ${reference}: ${error?.message ?? error}`, { cause: error });
+  }
+  if (String(run?.id) !== id || String(run?.run_attempt) !== attempt ||
+      run.path !== '.github/workflows/release.yml' || run.head_branch !== 'main' || run.head_sha !== sha) {
+    throw new Error(`Canary parent run ${reference} must be a release.yml run on main for ${sha}`);
+  }
+}
+
 export function checkNativeContext(sha, env = process.env, runGit = git, api = githubApi, sleep = pause) {
-  if (env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_SHA !== sha ||
-      runGit(['rev-parse', 'HEAD']).trim() !== sha) {
-    throw new Error('The native canary must build the commit that dispatched this workflow on main');
+  if (env.GITHUB_REF !== 'refs/heads/main' || runGit(['rev-parse', 'HEAD']).trim() !== sha) {
+    throw new Error('The native canary must run on main and check out the requested commit');
   }
   const blocker = commitBlocker(sha, api, () => mainAncestryBlocker(sha, api, sleep));
   if (blocker) throw new Error(blocker);
+  checkNativeParent(sha, env.CANARY_PARENT, api, sleep);
   const running = busyReleaseRuns(api).filter(({ id }) => String(id) !== env.GITHUB_RUN_ID);
   const releases = running.filter(({ workflow }) => workflow === 'release.yml');
   const [parent] = releases;
@@ -362,8 +442,7 @@ export function checkNativeContext(sha, env = process.env, runGit = git, api = g
       !(sameParent && isNativeCanarySibling(run, sha, env)))) {
     throw new Error('A native publish run is in progress, so the native canary cannot publish');
   }
-  if (!releases.length && !env.CANARY_PARENT) return;
-  if (releases.length === 1 && (!env.CANARY_PARENT || sameParent)) {
+  if (sameParent) {
     const { id, head_sha: head, head_branch: branch, event } = parent;
     if (head === sha && branch === 'main' && ['schedule', 'workflow_dispatch'].includes(event)) {
       const { jobs } = api(`actions/runs/${id}/jobs?per_page=100`);
@@ -371,7 +450,7 @@ export function checkNativeContext(sha, env = process.env, runGit = git, api = g
           job.steps?.some((step) => step.name === 'Dispatch native canaries' && step.status === 'in_progress'))) return id;
     }
   }
-  if (env.CANARY_PARENT && releases.length <= 1) throw new Error(NATIVE_PARENT_GONE);
+  if (releases.length <= 1) throw new Error(NATIVE_PARENT_GONE);
   throw new Error('A release run is in progress, so the native canary cannot publish');
 }
 
@@ -707,20 +786,24 @@ function packNative(destination, sha, binding, version) {
   writeJson(join(destination, PLAN), { parent });
 }
 
-export function checkNativeUpload(sha, parent, checkContext = checkNativeContext) {
+export function checkNativeUpload(sha, parent, checkContext = checkNativeContext, { root, view = npmView, sleep = pause } = {}) {
   const liveParent = checkContext(sha);
   if (liveParent == null || liveParent !== parent) {
     throw new Error(NATIVE_PARENT_GONE);
   }
+  const blocker = root && registryBlocker([root], view, sleep);
+  if (blocker) throw new Error(blocker);
 }
 
 function publishNative(destination, sha, binding, version) {
   const { root, platforms } = nativeEntries(binding, version);
   checkPackedNative(destination, root, platforms, sha);
   const { parent } = plan(destination);
+  const beforeUpload = () => checkNativeUpload(sha, parent, checkNativeContext, { root });
+  beforeUpload();
   publishTarballs(destination, nativePublishOrder(root, platforms), {
     ...registry,
-    beforeUpload: () => checkNativeUpload(sha, parent)
+    beforeUpload
   }, true);
 }
 
