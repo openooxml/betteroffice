@@ -28,7 +28,7 @@ export function createInThreadAsyncEditorApi(
     } catch (error) { assertCurrent(); throw error; }
   };
   const handle = api.handle;
-  const calculation = <T>(operation: () => T): Promise<T> => host(() => (afterInput ?? read)(() => {
+  const hostAfterInput = <T>(operation: () => T): Promise<T> => host(() => (afterInput ?? read)(() => {
     assertCurrent();
     return operation();
   }));
@@ -67,11 +67,11 @@ export function createInThreadAsyncEditorApi(
     hydrated: true,
     failure: null,
     version: () => host(() => api.version()),
-    calculationStatus: () => calculation(() => handle.calculationStatus()),
+    calculationStatus: () => hostAfterInput(() => handle.calculationStatus()),
     async setCalculationContext(ctx) {
       assertCurrent();
       const captured = copyWorkbookCalculationContext(ctx);
-      return calculation(() => handle.setCalculationContext(captured));
+      return hostAfterInput(() => handle.setCalculationContext(captured));
     },
     readCells(request) {
       const captured = structuredClone(request);
@@ -81,6 +81,13 @@ export function createInThreadAsyncEditorApi(
       const captured = structuredClone(request);
       return host(() => api.findText(captured));
     },
+    readProposals: () => hostAfterInput(() => {
+      const version = handle.version();
+      const proposals = handle.listProposals().map((proposal) => ({
+        ...proposal, stale: handle.isProposalStale(proposal.id),
+      }));
+      return { ok: true as const, version, proposals };
+    }),
     validateEdits(request) {
       const captured = structuredClone(request);
       return host(() => api.validateEdits(captured));

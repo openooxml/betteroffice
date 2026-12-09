@@ -1,6 +1,6 @@
 import type { MethodPolicies } from '../../../../shared/office-session';
 import type { XlsxEditRequest, XlsxEditStep } from '../edits';
-import type { StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
+import type { Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
 
@@ -58,11 +58,12 @@ export type WorkbookInternalSessionMethods = {
   detachPeer(): void;
   replay(envelope: WorkbookReplayEnvelope): WorkbookReplayReply;
   preview(viewport: Viewport, sheet: number, ops: readonly WorkbookReplayOp[]): WorkbookWireFrame;
+  readProposals(): { ok: true; version: string; proposals: (Proposal & { stale: boolean })[] };
 };
 
 export const WORKBOOK_INTERNAL_SESSION_METHODS = {
   beginPeerSnapshot: true, pullPeerSnapshot: true, endPeerSnapshot: true,
-  attachPeer: true, detachPeer: true, replay: true, preview: true,
+  attachPeer: true, detachPeer: true, replay: true, preview: true, readProposals: true,
 } as const;
 
 export const WORKBOOK_INTERNAL_SESSION_POLICIES: MethodPolicies<WorkbookInternalSessionMethods> = {
@@ -70,6 +71,7 @@ export const WORKBOOK_INTERNAL_SESSION_POLICIES: MethodPolicies<WorkbookInternal
   pullPeerSnapshot: { lane: 'interactive', reorderable: false },
   endPeerSnapshot: { lane: 'interactive', reorderable: false },
   preview: { lane: 'input', reorderable: false },
+  readProposals: { lane: 'interactive' },
   attachPeer: { lane: 'input', reorderable: false },
   detachPeer: { lane: 'input', reorderable: false },
   replay: { lane: 'input', mutates: true, userInput: true, reorderable: false },
@@ -84,6 +86,7 @@ export const workbookSessionInternals = new WeakMap<WorkbookSession, {
   cellInput?(sheet: number, row: number, col: number): Promise<string>;
   initialCalculation?: WorkbookCalculationContext | null;
   preview?(viewport: Viewport, sheet: number, ops: readonly WorkbookReplayOp[]): Promise<WorkbookFrame>;
+  readProposals?(): Promise<ReturnType<WorkbookInternalSessionMethods['readProposals']>>;
 }>();
 
 function record(value: unknown): value is Record<string, unknown> {

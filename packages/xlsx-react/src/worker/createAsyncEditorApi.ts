@@ -45,6 +45,7 @@ export interface XlsxAsyncEditorApi {
   readCells(request: XlsxReadRequest): Promise<XlsxReadResult>;
   /** Searches display text after pending input commits. */
   findText(request: XlsxFindRequest): Promise<XlsxFindResult>;
+  readProposals(): Promise<{ ok: true; version: string; proposals: (Proposal & { stale: boolean })[] }>;
   /** Refuses with `read-only` while the editor is read-only. */
   validateEdits(request: XlsxEditRequest): Promise<XlsxValidationResult>;
   /** Applies against `expectVersion` after pending input commits; notifies once if applied. */
@@ -227,6 +228,7 @@ export function createAsyncEditorApi(
         return result;
       });
     },
+    readProposals: () => hostRead(() => session.readProposals()),
     validateEdits(request) {
       const captured = structuredClone(request);
       return hostRead(async (document) => {

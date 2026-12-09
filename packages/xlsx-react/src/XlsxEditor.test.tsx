@@ -5876,6 +5876,120 @@ describe('async editor host props', () => {
     });
 
     for (const collaborative of [false, true]) {
+      const mode = collaborative ? 'collaborative' : 'standalone';
+      it(`reads pending proposals and staleness through the ${route} route (${mode})`, async () => {
+        const file = await hostProposalWorkbook();
+        const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+          createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+        const openWorkbookHandle = workbookLoader.openWorkbook;
+        let handle: WorkbookHandle | undefined;
+        const opening = spyOn(workbookLoader, 'openWorkbook').mockImplementation((...args) => {
+          handle = openWorkbookHandle(...args);
+          return handle;
+        });
+        let api!: XlsxAsyncEditorApi;
+        const props = { file, showToolbar: false, defaultFonts: false,
+          collaboration: collaborative ? { clientId: 710 } : undefined,
+          onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+        const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+          : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+        try {
+          await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+          const workbook = handle;
+          if (!workbook) throw new Error('Expected the editor workbook');
+          const legacyProposals = () => workbook.listProposals().map((proposal) => ({
+            ...proposal, stale: workbook.isProposalStale(proposal.id),
+          }));
+          const empty = await api.readProposals();
+          expect(empty).toEqual({ ok: true, version: await api.version(), proposals: [] });
+          expect(empty.proposals).toEqual(legacyProposals());
+
+          const catalog = await api.readCells({ ranges: [] });
+          if (!catalog.ok) throw new Error(catalog.failure.message);
+          const sheetId = catalog.sheets[0].sheetId;
+          const setInputs = (a1: string, inputs: string[][]): XlsxEditStep => ({
+            op: 'setCellInputs', target: { sheetId, range: { kind: 'a1', a1 } }, inputs,
+          });
+          await act(async () => {
+            expect(await api.applyEdits({ expectVersion: empty.version, steps: [
+              setInputs('B2:E2', [['120', '135', '150', '=SUM(B2:D2)']]),
+            ] })).toMatchObject({ ok: true, applied: true });
+          });
+
+          const ids: string[] = [];
+          await act(async () => {
+            for (const edit of [
+              { row: 6, col: 4, input: '10' },
+              { row: 1, col: 1, input: '200' },
+              { row: 0, col: 0, input: '50' },
+            ]) {
+              const result = await api.proposeChanges!({ agentId: 'Audit agent', edits: [{ sheet: 0, ...edit }] });
+              if (!result.ok) throw new Error('Expected a pending proposal');
+              ids.push(result.proposal.id);
+            }
+          });
+          const fresh = await api.readProposals();
+          expect(fresh).toEqual({ ok: true, version: await api.version(), proposals: legacyProposals() });
+          expect(fresh.proposals.map(({ id, stale }) => [id, stale])).toEqual(ids.map((id) => [id, false]));
+
+          await act(async () => {
+            const [edit, read] = await Promise.all([
+              api.applyEdits({ expectVersion: fresh.version, steps: [
+                setInputs('E7', [['999']]), setInputs('C2', [['140']]),
+              ] }),
+              api.readProposals(),
+            ]);
+            if (!edit.ok || !edit.applied) throw new Error('Expected committed cell edits');
+            expect(read).toEqual({ ok: true, version: edit.version, proposals: legacyProposals() });
+            expect(read.proposals.map(({ id, stale }) => [id, stale])).toEqual([
+              [ids[0], true], [ids[1], true], [ids[2], false],
+            ]);
+          });
+
+          const beforeDraft = workbook.version();
+          fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' });
+          const input = await waitFor(() => view.getByTestId('xlsx-cell-editor'));
+          fireEvent.change(input, { target: { value: '75' } });
+          expect(workbook.version()).toBe(beforeDraft);
+          expect(workbook.cell(0, 0, 0).input).toBe('');
+          await act(async () => {
+            const read = await api.readProposals();
+            expect(workbook.cell(0, 0, 0).input).toBe('75');
+            expect(read).toEqual({ ok: true, version: workbook.version(), proposals: legacyProposals() });
+            expect(read.version).not.toBe(beforeDraft);
+            expect(read.proposals.find(({ id }) => id === ids[2])?.stale).toBe(true);
+          });
+        } finally {
+          view.unmount();
+          opening.mockRestore();
+          open?.mockRestore();
+        }
+      });
+
+      if (collaborative) it(`rejects a non-stale proposal accept error through the ${route} route`, async () => {
+        const file = await hostProposalWorkbook();
+        const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+          createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+        let api!: XlsxAsyncEditorApi;
+        const props = { file, showToolbar: false, defaultFonts: false, collaboration: { clientId: 710 },
+          onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+        const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+          : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+        try {
+          await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+          await act(async () => {
+            const result = await api.proposeChanges!({ agentId: 'Audit agent', edits: [{
+              sheet: 0, row: 2, col: 1, input: '5', numberFormat: { type: 'custom', pattern: '0'.repeat(70_000) },
+            }] });
+            expect(result.ok).toBe(true);
+            await expect(api.readProposals()).rejects.toThrow('invalid collaborative workbook state');
+          });
+        } finally {
+          view.unmount();
+          open?.mockRestore();
+        }
+      });
+
       it(`disables Undo after a host read drains cell edits on the ${route} route (${collaborative ? 'collaborative' : 'standalone'})`, async () => {
         const file = await hostProposalWorkbook();
         let workerSession: xlsx.WorkbookSession | undefined;
