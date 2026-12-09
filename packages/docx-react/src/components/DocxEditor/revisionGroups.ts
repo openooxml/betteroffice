@@ -1,4 +1,4 @@
-import type { YrsRevisionInfo } from '@betteroffice/docx/yrs';
+import type { DocxDocumentReadValues, YrsRevisionInfo } from '@betteroffice/docx/yrs';
 
 /**
  * One tracked change, grouped across every site that shares its revision id.
@@ -42,4 +42,8 @@ export function groupRevisions(
     revision.preview = [...revision.sites.map((site) => site.preview).filter(Boolean).join(' ')].slice(0, 80).join('');
   }
   return [...grouped.values()];
+}
+
+export function groupReview(version: string, { revisions, comments }: DocxDocumentReadValues['readReview'], excluded?: ReadonlySet<string>) {
+  return { version, revisions: groupRevisions(revisions, excluded), comments };
 }
