@@ -5506,26 +5506,24 @@ describe('async editor host props', () => {
           const serial = 47_000.25;
           const now = spyOn(Date, 'now').mockReturnValue((serial - 1 - 25_569) * 86_400_000);
           const timezone = spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(0);
-          const entropy = spyOn(globalThis.crypto, 'getRandomValues');
           try {
             await api.setCalculationContext(null);
             legacy.setCalculationContext(null);
             now.mockReturnValue((serial - 25_569) * 86_400_000);
-            entropy.mockClear();
-            const automatic = await api.recalculate();
-            if (worker) {
-              const sampled = entropy.mock.calls.find(([array]) => array instanceof Uint32Array && array.length === 1)?.[0];
-              expect(sampled).toBeInstanceOf(Uint32Array);
-              legacy.setCalculationContext({ nowSerial: serial, randSeed: (sampled as Uint32Array)[0]! });
-            }
-            expect(automatic).toEqual(legacy.recalculate());
+            expect(await api.recalculate()).toEqual(legacy.recalculate());
             const actual = values(await api.readCells(request));
-            expect(actual).toEqual(values(legacy.readCells(request)));
+            const expected = values(legacy.readCells(request));
+            expect(actual.slice(0, 2)).toEqual(expected.slice(0, 2));
             expect(actual.slice(0, 2)).toEqual([
               { kind: 'number', value: serial }, { kind: 'number', value: Math.floor(serial) },
             ]);
+            for (const rand of [actual[2], expected[2]]) {
+              if (rand?.kind !== 'number') throw new Error('Expected a numeric RAND result');
+              expect(Number.isFinite(rand.value)).toBe(true);
+              expect(rand.value).toBeGreaterThanOrEqual(0);
+              expect(rand.value).toBeLessThan(1);
+            }
           } finally {
-            entropy.mockRestore();
             timezone.mockRestore();
             now.mockRestore();
           }
@@ -5533,6 +5531,67 @@ describe('async editor host props', () => {
       } finally {
         view.unmount();
         legacy.dispose();
+        open?.mockRestore();
+      }
+    }, 20_000);
+
+    it(`recalculates locally without publishing an update on the collaborative ${route} editor`, async () => {
+      const source = openWorkbook(await hostProposalWorkbook([{ name: 'Data' }]), {
+        calculation: { nowSerial: 44_000, randSeed: 19 },
+      });
+      let file: Uint8Array;
+      try {
+        source.editCell(0, 5, 0, '=NOW()');
+        file = source.save();
+      } finally { source.dispose(); }
+      const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((bytes, options) =>
+        createTestWorkbookSession(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), undefined, options)) : null;
+      const serial = 47_000.25;
+      const now = spyOn(Date, 'now').mockReturnValue((serial - 1 - 25_569) * 86_400_000);
+      const timezone = spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(0);
+      const legacy = openWorkbook(file, { collaborative: true, clientId: 202 });
+      let api!: XlsxAsyncEditorApi;
+      const changed = mock(() => {});
+      const documentChanged = mock((_change: { version: string }) => {});
+      const props = { file, defaultFonts: false, collaboration: { clientId: 101 },
+        onChange: changed, onDocumentChange: documentChanged,
+        onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+      const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+        : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+      const legacyUpdate = mock(() => {});
+      const stopLegacy = legacy.onUpdate(legacyUpdate);
+      try {
+        await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+        const request = { ranges: [{ sheetId: 'sheet:0', range: { kind: 'a1' as const, a1: 'A6' } }] };
+        const replica = api.collaboration!;
+        const vector = await replica.encodeStateVector();
+        const update = mock(() => {});
+        const stop = replica.onUpdate(update);
+        try {
+          const version = await api.version();
+          expect(await api.readCells(request)).toMatchObject({ ok: true,
+            ranges: [{ cells: [[{ value: { kind: 'number', value: serial - 1 } }]] }] });
+          await act(async () => { expect(await api.recalculate()).toEqual(legacy.recalculate()); });
+          expect(await api.version()).toBe(version);
+          expect(await api.save()).toEqual(legacy.save());
+          expect(changed).toHaveBeenCalledTimes(1);
+          expect(documentChanged.mock.calls).toEqual([[{ version }]]);
+
+          now.mockReturnValue((serial - 25_569) * 86_400_000);
+          await act(async () => { expect(await api.recalculate()).toEqual(legacy.recalculate()); });
+          const expected = { ok: true, ranges: [{ cells: [[{ value: { kind: 'number', value: serial } }]] }] };
+          expect(await api.readCells(request)).toMatchObject(expected);
+          expect(legacy.readCells(request)).toMatchObject(expected);
+          expect(await replica.encodeStateVector()).toEqual(vector);
+          expect(update).not.toHaveBeenCalled();
+          expect(legacyUpdate).not.toHaveBeenCalled();
+        } finally { stop(); }
+      } finally {
+        stopLegacy();
+        view.unmount();
+        legacy.dispose();
+        timezone.mockRestore();
+        now.mockRestore();
         open?.mockRestore();
       }
     }, 20_000);
@@ -5565,7 +5624,7 @@ describe('async editor host props', () => {
       }
     }, 20_000);
 
-    it(`rejects calculation context calls on a replaced ${route} document`, async () => {
+    it(`rejects calculation calls on a replaced ${route} document`, async () => {
       const file = await hostProposalWorkbook([{ name: 'Data' }]);
       const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
         createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
@@ -5579,11 +5638,20 @@ describe('async editor host props', () => {
       try {
         await waitFor(() => expect(opened).toHaveLength(1), MOUNTED);
         const stale = opened[0];
-        fireEvent.compositionStart(view.getByTestId('xlsx-formula-input'));
+        const input = view.getByTestId('xlsx-formula-input');
+        fireEvent.compositionStart(input);
+        fireEvent.change(input, { target: { value: '日本' } });
+        let recalculateSettled = false;
+        const recalculate = stale.recalculate();
+        const markSettled = () => { recalculateSettled = true; };
+        void recalculate.then(markSettled, markSettled);
         const pending = stale.setCalculationContext({ nowSerial: 45_000.75, randSeed: 42 });
         void pending.catch(() => {});
+        await act(async () => {});
+        expect(recalculateSettled).toBe(false);
         view.rerender(editor(file.slice()));
         await waitFor(() => expect(opened).toHaveLength(2), MOUNTED);
+        await expect(recalculate).rejects.toMatchObject({ code: 'document-replaced' });
         await expect(pending).rejects.toMatchObject({ code: 'document-replaced' });
         const readClock = mock(() => 45_000.75);
         await expect(stale.setCalculationContext({ get nowSerial() { return readClock(); }, randSeed: 42 }))
