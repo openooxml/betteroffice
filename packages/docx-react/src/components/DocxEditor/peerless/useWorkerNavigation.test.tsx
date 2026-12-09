@@ -104,8 +104,8 @@ function paragraphNavigation(values: Record<string, unknown>, parts?: PeerlessFr
     ack: Promise.resolve({ status: 'applied' }), presented: Promise.resolve('presented'),
   } }));
   const response = (kind: string) => ({ status: 'ok', version: 'native', value: values[kind] ?? null });
-  const read = mock(async (request: { kind: string }) => response(request.kind));
-  const readAt = mock(async (request: { kind: string; story?: string }, _version: string) =>
+  const read = mock(async (request: { kind: string; story?: string; paraId?: string }) => response(request.kind));
+  const readAt = mock(async (request: { kind: string; story?: string; paraId?: string }, _version: string) =>
     response(request.kind === 'navigationTarget' && request.story !== 'body' ? 'childNavigationTarget' : request.kind));
   const binding = { viewStore, admission: {}, session: { flush: async () => {} }, commands: { submit } } as unknown as PeerlessEditSessionBinding;
   const controller = createPeerlessShellController({ zoom: 1, focus() {}, read: read as never, readAt: readAt as never });
