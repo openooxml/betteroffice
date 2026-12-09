@@ -1,8 +1,11 @@
 import { test, expect, type Page } from 'playwright/test';
-import type { PptxAsyncEditorAccess } from '../../../packages/pptx-react/src/worker/createPeerlessEditorApi';
 import { pinnedEvaluate } from '../pinned-evaluate';
 import type {} from './pptx-peerless-editor-probe';
 
+type HostHandle = {
+  setShapeFill(slideId: string, shapeId: string, color: string): Promise<unknown>;
+  setSlideNotes(slideId: string, notes: string): Promise<unknown>;
+};
 type HostCalls = { stop: boolean; refused: number; merges: number };
 
 test.use({ launchOptions: { executablePath: process.env.CHROME || undefined } });
@@ -23,7 +26,7 @@ for (const [color, remote] of [['not a color', false], ['FF0000', false], ['FF00
     await open(page, remote ? '&collaboration' : '');
     await pinnedEvaluate(page, async (color) => {
       const probe = window.__pptxPeerlessEditor;
-      const handle = await probe.editor().handleAsync() as unknown as PptxAsyncEditorAccess;
+      const handle = await probe.editor().handleAsync() as unknown as HostHandle;
       const { slideId, shapeId } = (await probe.content()).stories[0]!;
       const state: HostCalls = { stop: false, refused: 0, merges: 0 };
       Object.assign(window, { hostCalls: state });
@@ -38,7 +41,7 @@ for (const [color, remote] of [['not a color', false], ['FF0000', false], ['FF00
     }, color);
     if (remote) await pinnedEvaluate(page, async () => {
       const probe = window.__pptxPeerlessEditor;
-      const peer = await probe.editor(1).handleAsync() as unknown as PptxAsyncEditorAccess;
+      const peer = await probe.editor(1).handleAsync() as unknown as HostHandle;
       const { slideId } = (await probe.content(1)).stories[1]!;
       const { hostCalls } = window as unknown as { hostCalls: HostCalls };
       void (async () => {
