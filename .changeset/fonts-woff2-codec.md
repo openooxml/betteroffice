@@ -4,4 +4,4 @@
 '@betteroffice/rust-crates': minor
 ---
 
-The document and presentation engines' font decoder accepts standard WOFF2 faces. In Rust, `betteroffice-fonts` gains `Codec::Woff2` behind the `woff2` feature; exhaustive matches on `Codec` need the new variant.
+The document and presentation WebAssembly engines decode standard WOFF2 through `decodeFontFace`. In Rust, `betteroffice-fonts` gains `Codec::Woff2`, so exhaustive matches on `Codec` need the new variant; decoding it needs the opt-in `woff2` feature.
