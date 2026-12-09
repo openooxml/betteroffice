@@ -1,4 +1,5 @@
-import { initWasm, openWorkbook, type FontDefinition } from '@betteroffice/xlsx';
+import type { FontDefinition } from '@betteroffice/fonts';
+import { initWasm, openWorkbook } from '@betteroffice/xlsx';
 import { XlsxEditor, type XlsxAsyncEditorApi } from '@betteroffice/xlsx-react';
 import { createRoot } from 'react-dom/client';
 
