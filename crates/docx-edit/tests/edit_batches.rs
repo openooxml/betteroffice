@@ -4567,7 +4567,11 @@ fn page_break_saves_and_undoes_with_the_rest_of_the_batch() {
         &doc,
         vec![
             page_break_after(body("00000001")),
-            insert_paragraphs("00000001", TargetEdge::End, vec![new_paragraph("Last", None)]),
+            insert_paragraphs(
+                "00000001",
+                TargetEdge::End,
+                vec![new_paragraph("Last", None)],
+            ),
         ],
     );
     let validation = doc.validate_edits(&request).unwrap().unwrap();
@@ -4609,10 +4613,7 @@ fn page_break_refusals_leave_the_batch_unchanged() {
     for (request, code) in [
         (stale, EditFailureCode::StaleVersion),
         (
-            request(
-                &doc,
-                vec![valid.clone(), page_break_after(body("missing"))],
-            ),
+            request(&doc, vec![valid.clone(), page_break_after(body("missing"))]),
             EditFailureCode::MissingTarget,
         ),
         (
