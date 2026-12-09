@@ -1004,27 +1004,30 @@ impl PyPdfWarning {
         };
         Self {
             page: warning.page,
-            kind: pdf_warning_kind(&warning.kind),
+            kind: pdf_warning_kind(&warning.kind).to_owned(),
             name,
         }
     }
 }
 
-fn pdf_warning_kind(kind: &PdfWarningKind) -> String {
-    let debug = format!("{kind:?}");
-    let variant = debug.split([' ', '{']).next().unwrap_or_default();
-    let mut snake = String::with_capacity(variant.len() + 4);
-    for (index, character) in variant.chars().enumerate() {
-        if character.is_ascii_uppercase() {
-            if index > 0 {
-                snake.push('_');
-            }
-            snake.push(character.to_ascii_lowercase());
-        } else {
-            snake.push(character);
-        }
+fn pdf_warning_kind(kind: &PdfWarningKind) -> &'static str {
+    match kind {
+        PdfWarningKind::TextShadowDropped => "text_shadow_dropped",
+        PdfWarningKind::EffectDropped => "effect_dropped",
+        PdfWarningKind::PictureRasterized => "picture_rasterized",
+        PdfWarningKind::ImageUndecodable => "image_undecodable",
+        PdfWarningKind::FontSubstituted => "font_substituted",
+        PdfWarningKind::FontCollectionIndexIgnored => "font_collection_index_ignored",
+        PdfWarningKind::FontVariationIgnored => "font_variation_ignored",
+        PdfWarningKind::FontEmbeddedWhole => "font_embedded_whole",
+        PdfWarningKind::LinkSchemeRejected => "link_scheme_rejected",
+        PdfWarningKind::DestinationMissing { .. } => "destination_missing",
+        PdfWarningKind::VerticalTextUnsupported => "vertical_text_unsupported",
+        PdfWarningKind::OpUnsupported => "op_unsupported",
+        PdfWarningKind::TextUnmapped => "text_unmapped",
+        PdfWarningKind::Other => "other",
+        _ => "other",
     }
-    snake
 }
 
 #[pymethods]
@@ -1944,4 +1947,74 @@ fn _betteroffice_docx(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_PIXMAP_DIM", betteroffice_docx::MAX_PIXMAP_DIM)?;
     module.add("MAX_PIXMAP_PIXELS", betteroffice_docx::MAX_PIXMAP_PIXELS)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::PdfWarningKind;
+    use super::pdf_warning_kind;
+
+    #[test]
+    fn pdf_warning_kind_names_match_stub() {
+        let cases = [
+            (
+                PdfWarningKind::TextShadowDropped,
+                "text_shadow_dropped",
+            ),
+            (PdfWarningKind::EffectDropped, "effect_dropped"),
+            (PdfWarningKind::PictureRasterized, "picture_rasterized"),
+            (PdfWarningKind::ImageUndecodable, "image_undecodable"),
+            (PdfWarningKind::FontSubstituted, "font_substituted"),
+            (
+                PdfWarningKind::FontCollectionIndexIgnored,
+                "font_collection_index_ignored",
+            ),
+            (
+                PdfWarningKind::FontVariationIgnored,
+                "font_variation_ignored",
+            ),
+            (PdfWarningKind::FontEmbeddedWhole, "font_embedded_whole"),
+            (PdfWarningKind::LinkSchemeRejected, "link_scheme_rejected"),
+            (
+                PdfWarningKind::DestinationMissing {
+                    name: String::new(),
+                },
+                "destination_missing",
+            ),
+            (
+                PdfWarningKind::VerticalTextUnsupported,
+                "vertical_text_unsupported",
+            ),
+            (PdfWarningKind::OpUnsupported, "op_unsupported"),
+            (PdfWarningKind::TextUnmapped, "text_unmapped"),
+            (PdfWarningKind::Other, "other"),
+        ];
+        for (kind, expected) in &cases {
+            assert_eq!(pdf_warning_kind(kind), *expected);
+        }
+        let stub = include_str!("../python/betteroffice_docx/_betteroffice_docx.pyi");
+        let warning = stub
+            .split("class PdfWarning:")
+            .nth(1)
+            .expect("PdfWarning stub");
+        let after_kind = warning.split("kind").nth(1).expect("PdfWarning kind");
+        let literal = after_kind
+            .split("Literal[")
+            .nth(1)
+            .expect("PdfWarning kind Literal")
+            .split(']')
+            .next()
+            .expect("PdfWarning kind Literal end");
+        let stub_names: BTreeSet<&str> = literal
+            .split('"')
+            .enumerate()
+            .filter_map(|(index, part)| (index % 2 == 1).then_some(part))
+            .collect();
+        let mut mapped: BTreeSet<&str> =
+            cases.iter().map(|(_, name)| *name).collect();
+        mapped.insert("other");
+        assert_eq!(mapped, stub_names);
+    }
 }

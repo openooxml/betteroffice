@@ -217,3 +217,23 @@ def test_pdf_warning_kinds_match_stub() -> None:
     assert literal is not None
     assert set(re.findall(r'"([^"]+)"', literal.group(1))) == PDF_WARNING_KINDS
     assert len(re.findall(r'"([^"]+)"', literal.group(1))) == 14
+
+
+def test_pdf_warning_kind_rust_names_match_stub() -> None:
+    lib = (Path(__file__).resolve().parents[1] / "src" / "lib.rs").read_text(
+        encoding="utf-8"
+    )
+    function = re.search(r"fn pdf_warning_kind\(.*?\n\}", lib, re.DOTALL)
+    assert function is not None
+    rust_kinds = set(re.findall(r'=>\s*"([^"]+)"', function.group(0)))
+    stub = (
+        Path(__file__).resolve().parents[1]
+        / "python"
+        / "betteroffice_docx"
+        / "_betteroffice_docx.pyi"
+    ).read_text(encoding="utf-8")
+    warning_stub = stub.split("class PdfWarning:", 1)[1].split("@final", 1)[0]
+    literal = re.search(r"Literal\[(.*?)\]", warning_stub, re.DOTALL)
+    assert literal is not None
+    stub_kinds = set(re.findall(r'"([^"]+)"', literal.group(1)))
+    assert rust_kinds == stub_kinds
