@@ -277,7 +277,12 @@ fn is_combining_mark(ch: char) -> bool {
 fn is_right_to_left(ch: char) -> bool {
     matches!(
         bidi_class(ch),
-        BidiClass::R | BidiClass::AL | BidiClass::AN | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI
+        BidiClass::R
+            | BidiClass::AL
+            | BidiClass::AN
+            | BidiClass::RLE
+            | BidiClass::RLO
+            | BidiClass::RLI
     )
 }
 

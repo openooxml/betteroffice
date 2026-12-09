@@ -4,7 +4,7 @@ import type { PageDisplayList, PositionedLine, TextBoxPrimitive, TextRun } from 
 type GlyphRun = NonNullable<PositionedLine['glyphRuns']>[number];
 
 export const glyphSources = {
-  textBoxes: new WeakMap<TextBoxPrimitive, { cache?: GlyphCache }>(),
+  lines: new WeakMap<PositionedLine, { cache?: GlyphCache }>(),
   exports: new WeakMap<CanvasRenderingContext2D, ReadonlyMap<GlyphRun, GlyphOutline[]>>(),
 };
 export const textFallbacks = new WeakMap<PageDisplayList, number>();

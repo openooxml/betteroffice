@@ -154,7 +154,7 @@ export function openDiagram(bytes: Uint8Array, options: OpenDiagramOptions = {})
     if (list.contractVersion !== 7) throw new Error(`unsupported VSDX display-list contract version ${list.contractVersion}`);
     const register = (primitives: PageDisplayList['primitives']) => {
       for (const primitive of primitives) {
-        if (primitive.kind === 'textBox') glyphSources.textBoxes.set(primitive, glyphSource);
+        if (primitive.kind === 'textBox') for (const line of primitive.lines) glyphSources.lines.set(line, glyphSource);
         if (primitive.kind === 'group') register(primitive.primitives);
       }
     };

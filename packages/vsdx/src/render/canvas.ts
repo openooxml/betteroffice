@@ -121,11 +121,10 @@ function paintStyle(ctx: CanvasRenderingContext2D, paint: Paint, box: { x: numbe
 }
 function stroke(ctx: CanvasRenderingContext2D, value: Stroke): void { ctx.strokeStyle = value.color; ctx.lineWidth = value.width; ctx.setLineDash(value.dashed ? [Math.max(3, value.width * 2), Math.max(2, value.width)] : []); ctx.stroke(); }
 function paintTextBox(ctx: CanvasRenderingContext2D, text: TextBoxPrimitive, paint: TextPaint, device: number, textFace?: (run: TextRun) => TextFace | undefined): void {
-  const cache = paint.outlines ? undefined : glyphSources.textBoxes.get(text)?.cache;
   ctx.translate(0, 2 * text.y + text.height); ctx.scale(1, -1); ctx.textBaseline = 'top';
   visitTextFragments(text, (run, line, start, value, glyphs) => {
     if (glyphs) {
-      const outlines = paint.outlines ? paint.outlines.get(glyphs) : resolveGlyphs(cache, glyphs);
+      const outlines = paint.outlines ? paint.outlines.get(glyphs) : resolveGlyphs(glyphSources.lines.get(line)?.cache, glyphs);
       if (outlines) {
         ctx.fillStyle = glyphs.color;
         for (const [index, outline] of outlines.entries()) {

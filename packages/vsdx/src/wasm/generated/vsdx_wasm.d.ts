@@ -67,6 +67,9 @@ export class VsdxRenderer {
      */
     masterPreviewsJson(document: VsdxDocument): string;
     constructor();
+    /**
+     * Internal to the diagram raster crate, not a stable interface.
+     */
     outlineGlyphJson(font_id: number, glyph_id: number, synthetic_bold?: boolean | null): string;
     /**
      * The page's display list, leaving the page `hitTestJson` reads untouched.

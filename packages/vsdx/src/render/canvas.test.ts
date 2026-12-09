@@ -99,23 +99,24 @@ function installOutlines(list: PageDisplayList, failOn?: number) {
   const requests: unknown[][] = [];
   const box = list.primitives[0];
   if (box.kind !== 'textBox') throw new Error('expected a text box');
-  glyphSources.textBoxes.set(box, { cache: new GlyphCache({
+  const source = { cache: new GlyphCache({
     provider(font, glyph, bold) {
       requests.push([font, glyph, bold]);
       if (glyph === failOn) throw new Error('missing outline');
       return '{"upem":4,"cmds":[{"t":"M","x":0,"y":0}]}';
     },
     createPath: () => ({ moveTo() {} }) as unknown as Path2D,
-  }) });
+  }) };
+  for (const line of box.lines) glyphSources.lines.set(line, source);
   return requests;
 }
 
-test('keeps outlines in shallow display-list and group copies', async () => {
+test('keeps outlines in shallow display-list, group and text-box copies', async () => {
   const list = outlinedPage();
   const requests = installOutlines(list);
   const group = { kind: 'group' as const, id: 'group', zOrder: 1, primitives: list.primitives };
   const original = { ...list, primitives: [group] };
-  const copy = { ...original, primitives: [{ ...group, primitives: [...group.primitives] }] };
+  const copy = { ...original, primitives: [{ ...group, primitives: group.primitives.map(primitive => ({ ...primitive })) }] };
   const log: string[] = [];
   await paintPage(context(log), copy);
   expect(requests).toEqual([[7, 8, true], [7, 9, true]]);
