@@ -1,0 +1,1168 @@
+use std::collections::{HashMap, HashSet};
+
+use docx_layout::display_list::{
+    DecorationPrimitive, DisplayBorderStyle, DisplayPage, DocAttrs, LinePrimitive,
+    PageBorderPrimitive, PageBorderZOrder, Primitive, TableCellRef,
+};
+use docx_layout::text_placement::{FontChains, FontSpecCache};
+use ooxml_pdf::{Artifact, ArtifactKind, GlyphRun, LinkTarget, Metadata, Op, Page};
+use ooxml_text::{FontId, FontStore};
+
+use super::budget::MAX_IMAGE_CACHE_BYTES;
+use super::geometry::{BoxPx, PT, clip, fill, line, number, optional, paint, stroke};
+use super::pictures::{PagePictures, Picture, PictureKey};
+use super::{PdfWarning, PdfWarningKind};
+use crate::{Error, Result};
+
+pub(super) struct AgreementRun {
+    pub baseline: f32,
+    pub top: f32,
+    pub bottom: f32,
+    pub left: f32,
+    pub right: f32,
+    pub text: String,
+    pub ink: Option<[i64; 5]>,
+    pub cell: Option<Box<TableCellRef>>,
+    pub list_marker: bool,
+    pub note_ref: bool,
+}
+
+pub(super) struct Resources<'a> {
+    pub document: ooxml_pdf::Document,
+    pub warnings: Vec<PdfWarning>,
+    pub fonts: HashMap<FontId, ooxml_pdf::FontId>,
+    pub pictures: HashMap<PictureKey, Picture>,
+    pub image_bytes_left: u64,
+    pub registered_images: Option<&'a HashMap<String, Vec<u8>>>,
+    pub agreement: Vec<Vec<AgreementRun>>,
+    pub text_counts: Vec<[usize; 4]>,
+    pub collect_agreement: bool,
+    pub unmapped_runs: usize,
+    pub unmapped_pages: HashSet<u32>,
+}
+
+impl<'a> Resources<'a> {
+    pub(super) fn new(
+        lang: Option<String>,
+        metadata: Option<Metadata>,
+        registered_images: Option<&'a HashMap<String, Vec<u8>>>,
+    ) -> Self {
+        Self {
+            document: ooxml_pdf::Document {
+                pages: Vec::new(),
+                fonts: Vec::new(),
+                images: Vec::new(),
+                outline: Vec::new(),
+                lang,
+                metadata,
+            },
+            warnings: Vec::new(),
+            fonts: HashMap::new(),
+            pictures: HashMap::new(),
+            image_bytes_left: MAX_IMAGE_CACHE_BYTES,
+            registered_images,
+            agreement: Vec::new(),
+            text_counts: Vec::new(),
+            collect_agreement: false,
+            unmapped_runs: 0,
+            unmapped_pages: HashSet::new(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum ScopeKey {
+    Body,
+    HeaderFooter(String),
+    Notes(bool),
+}
+
+#[derive(Clone)]
+struct GlyphCandidate {
+    op: usize,
+    doc_start: Option<i64>,
+    doc_end: Option<i64>,
+    source_utf16: i64,
+    scope: ScopeKey,
+    artifact: Option<ArtifactKind>,
+    clip: Option<[f32; 4]>,
+    context: Vec<Op>,
+    cell: Option<Box<TableCellRef>>,
+    line_index: Option<u64>,
+    fragment_doc_start: Option<i64>,
+    para_id: Option<String>,
+    blocked: bool,
+    separator_before: bool,
+    separator_after: bool,
+    rtl: bool,
+}
+
+#[derive(Clone)]
+struct GapInfo {
+    text: String,
+    doc_start: Option<i64>,
+    doc_end: Option<i64>,
+    scope: ScopeKey,
+    artifact: Option<ArtifactKind>,
+    clip: Option<[f32; 4]>,
+    blocked: bool,
+    cell: Option<Box<TableCellRef>>,
+    line_index: Option<u64>,
+    fragment_doc_start: Option<i64>,
+    para_id: Option<String>,
+    level: u8,
+    rtl: bool,
+    separator_before: bool,
+    separator_after: bool,
+}
+
+#[derive(Clone)]
+enum MergeItem {
+    Glyph(usize),
+    Gap(GapInfo),
+}
+
+enum MergeEvent {
+    Glyph(usize),
+    Gap(GapInfo),
+    Barrier,
+}
+
+pub(super) struct Painter<'a, 'r> {
+    pub resources: &'a mut Resources<'r>,
+    pub fonts: &'a FontStore,
+    pub chains: &'a FontChains,
+    pub specs: FontSpecCache,
+    pub ops: Vec<Op>,
+    pub pictures: PagePictures,
+    pub glyphs_left: u64,
+    pub reading_runs: Vec<(usize, usize, usize)>,
+    paths_left: u64,
+    page: u32,
+    missing_destinations: HashSet<String>,
+    warned_unmapped_text: bool,
+    bounds: BoxPx,
+    artifacts: Vec<Artifact>,
+    glyph_candidates: Vec<GlyphCandidate>,
+    merge_events: Vec<MergeEvent>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Scope<'a> {
+    Body,
+    HeaderFooter(&'a str),
+    Notes(bool),
+}
+
+pub(super) fn paint_page(
+    page: &DisplayPage,
+    index: u32,
+    fonts: &FontStore,
+    chains: &FontChains,
+    resources: &mut Resources<'_>,
+) -> Result<Page> {
+    let bounds = BoxPx::new(0.0, 0.0, number(&page.width)?, number(&page.height)?)?;
+    let mut painter = Painter::new(bounds, index, fonts, chains, resources);
+    painter
+        .ops
+        .push(fill(bounds.path(), paint("#ffffff", 1.0)?));
+    if let Some(background) = &page.background {
+        painter
+            .ops
+            .push(fill(bounds.path(), paint(background, 1.0)?));
+    }
+    for border in page
+        .page_borders
+        .iter()
+        .filter(|border| border.z_order == Some(PageBorderZOrder::Back))
+    {
+        painter.page_border(border)?;
+    }
+    let watermark_count = page
+        .watermark_primitive_count
+        .unwrap_or(0)
+        .min(page.primitives.len());
+    let (watermark, body) = page.primitives.split_at(watermark_count);
+    painter.region(
+        watermark,
+        Scope::Body,
+        body.len(),
+        Some(ArtifactKind::Other),
+    )?;
+    let mut next_index = page.primitives.len();
+    for (region, kind) in [
+        (&page.header, ArtifactKind::Header),
+        (&page.footer, ArtifactKind::Footer),
+    ] {
+        if let Some(region) = region {
+            painter.region(
+                &region.primitives,
+                Scope::HeaderFooter(&region.r_id),
+                next_index,
+                Some(kind),
+            )?;
+            next_index += region.primitives.len();
+        }
+    }
+    painter.region(body, Scope::Body, 0, None)?;
+    for area in &page.note_areas {
+        let scope = Scope::Notes(area.kind.as_deref() == Some("endnote"));
+        painter.region(&area.separator_primitives, scope, next_index, None)?;
+        next_index += area.separator_primitives.len();
+        painter.region(&area.primitives, scope, next_index, None)?;
+        next_index += area.primitives.len();
+    }
+    for border in page
+        .page_borders
+        .iter()
+        .filter(|border| border.z_order != Some(PageBorderZOrder::Back))
+    {
+        painter.page_border(border)?;
+    }
+    let rect = bounds.rect();
+    painter.merge_glyph_runs();
+    painter.assign_reading_indices()?;
+    Ok(Page {
+        width: rect.width,
+        height: rect.height,
+        label: page.page_label.clone(),
+        ops: painter.ops,
+        artifacts: painter.artifacts,
+    })
+}
+
+fn attrs(primitive: &Primitive) -> &DocAttrs {
+    match primitive {
+        Primitive::Text(run) => &run.attrs,
+        Primitive::GlyphRun(run) => &run.attrs,
+        Primitive::Rect(rect) => &rect.attrs,
+        Primitive::Line(line) => &line.attrs,
+        Primitive::Image(image) => &image.attrs,
+        Primitive::Shape(shape) => &shape.attrs,
+        Primitive::Decoration(decoration) => &decoration.attrs,
+    }
+}
+
+impl<'a, 'r> Painter<'a, 'r> {
+    pub(super) fn new(
+        bounds: BoxPx,
+        page: u32,
+        fonts: &'a FontStore,
+        chains: &'a FontChains,
+        resources: &'a mut Resources<'r>,
+    ) -> Self {
+        Self {
+            resources,
+            fonts,
+            chains,
+            specs: FontSpecCache::default(),
+            page,
+            missing_destinations: HashSet::new(),
+            warned_unmapped_text: false,
+            bounds,
+            ops: Vec::new(),
+            pictures: PagePictures::default(),
+            glyphs_left: super::budget::MAX_PAGE_GLYPHS,
+            reading_runs: Vec::new(),
+            paths_left: super::budget::page_path_segments(bounds.w, bounds.h),
+            artifacts: Vec::new(),
+            glyph_candidates: Vec::new(),
+            merge_events: Vec::new(),
+        }
+    }
+
+    fn region(
+        &mut self,
+        primitives: &[Primitive],
+        scope: Scope<'_>,
+        offset: usize,
+        artifact: Option<ArtifactKind>,
+    ) -> Result<()> {
+        self.merge_events.push(MergeEvent::Barrier);
+        let mut next_start = i64::MAX;
+        let mut order: Vec<_> = primitives
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(index, primitive)| {
+                let attrs = attrs(primitive);
+                if let Some(start) = attrs.doc_start {
+                    next_start = start;
+                }
+                let start = if attrs.list_marker == Some(true) && attrs.doc_start.is_none() {
+                    attrs.fragment_doc_start.unwrap_or(next_start)
+                } else {
+                    next_start
+                };
+                (start, attrs.doc_start.is_some(), attrs.logical_order, index)
+            })
+            .collect();
+        order.sort_unstable();
+        let mut ranks = vec![0; primitives.len()];
+        for (rank, (_, _, _, index)) in order.into_iter().enumerate() {
+            ranks[index] = offset + rank;
+        }
+        let mut shared: Option<[f32; 4]> = None;
+        for (primitive, rank) in primitives.iter().zip(ranks) {
+            let key = self.clip_key(primitive)?;
+            match key {
+                Some(key) if shared == Some(key) => {
+                    self.primitive_shared(primitive, scope, rank, artifact.clone(), false)?;
+                }
+                Some(key) => {
+                    if shared.is_some() {
+                        self.ops.push(Op::PopState);
+                    }
+                    let visible = self.visible(primitive)?.unwrap_or(self.bounds);
+                    self.ops.push(Op::PushState);
+                    self.ops.push(clip(visible.path()));
+                    shared = Some(key);
+                    self.primitive_shared(primitive, scope, rank, artifact.clone(), false)?;
+                }
+                None => {
+                    if shared.take().is_some() {
+                        self.ops.push(Op::PopState);
+                    }
+                    self.primitive_shared(primitive, scope, rank, artifact.clone(), true)?;
+                }
+            }
+        }
+        if shared.is_some() {
+            self.ops.push(Op::PopState);
+        }
+        Ok(())
+    }
+
+    fn visible(&self, primitive: &Primitive) -> Result<Option<BoxPx>> {
+        let attrs = attrs(primitive);
+        let Some(rect) = attrs
+            .clip_group
+            .as_deref()
+            .and_then(|group| group.clip.as_ref())
+        else {
+            return Ok(None);
+        };
+        let clipped = self.bounds.intersect(BoxPx::new(
+            optional(rect.x.as_ref(), 0.0)?,
+            optional(rect.y.as_ref(), 0.0)?,
+            optional(rect.w.as_ref(), 0.0)?.max(0.0),
+            optional(rect.h.as_ref(), 0.0)?.max(0.0),
+        )?);
+        Ok((clipped.w != 0.0 && clipped.h != 0.0).then_some(clipped))
+    }
+
+    fn clip_key(&self, primitive: &Primitive) -> Result<Option<[f32; 4]>> {
+        Ok(self
+            .visible(primitive)?
+            .map(|visible| [visible.x, visible.y, visible.w, visible.h]))
+    }
+
+    fn record_merge_event(
+        &mut self,
+        primitive: &Primitive,
+        scope: Scope<'_>,
+        artifact: Option<ArtifactKind>,
+        start: usize,
+    ) {
+        let scope = match scope {
+            Scope::Body => ScopeKey::Body,
+            Scope::HeaderFooter(id) => ScopeKey::HeaderFooter(id.to_owned()),
+            Scope::Notes(endnote) => ScopeKey::Notes(endnote),
+        };
+        let Primitive::GlyphRun(run) = primitive else {
+            self.merge_events.push(MergeEvent::Barrier);
+            return;
+        };
+        let clip = self.clip_key(primitive).ok().flatten();
+        let effects = run.text_shadow.is_some()
+            || run.text_outline
+            || run.emphasis_mark.is_some()
+            || run.text_effect.is_some()
+            || run.attrs.modern_effects.is_some()
+            || run.attrs.leader_glyphs.is_some()
+            || !run.attrs.effects.is_empty();
+        let linked_or_field = run.attrs.href.is_some()
+            || run.attrs.field.is_some()
+            || run.attrs.list_marker == Some(true);
+        if run.glyphs.is_empty() {
+            let clean = !run.text.is_empty()
+                && run
+                    .text
+                    .chars()
+                    .all(|ch| ch.is_whitespace() && !matches!(ch, '\n' | '\r' | '\t'))
+                && !effects
+                && !linked_or_field;
+            self.merge_events.push(if clean {
+                MergeEvent::Gap(GapInfo {
+                    text: run.text.clone(),
+                    doc_start: run.attrs.doc_start,
+                    doc_end: run.attrs.doc_end,
+                    scope,
+                    artifact,
+                    clip,
+                    blocked: false,
+                    cell: run.attrs.cell.clone(),
+                    line_index: run.attrs.line_index,
+                    fragment_doc_start: run.attrs.fragment_doc_start,
+                    para_id: run.attrs.para_id.clone(),
+                    level: run
+                        .attrs
+                        .bidi_level
+                        .unwrap_or(u8::from(run.rtl == Some(true))),
+                    rtl: run.rtl == Some(true),
+                    separator_before: run.attrs.separator_before.is_some(),
+                    separator_after: run.attrs.separator_after.is_some(),
+                })
+            } else {
+                MergeEvent::Barrier
+            });
+            return;
+        }
+        let cores: Vec<usize> = (start..self.ops.len())
+            .filter(|&index| matches!(self.ops[index], Op::GlyphRun(_)))
+            .collect();
+        if cores.len() != 1 {
+            self.merge_events.push(MergeEvent::Barrier);
+            return;
+        }
+        let op = cores[0];
+        let context: Vec<Op> = self.ops[start..op]
+            .iter()
+            .filter(|op| matches!(op, Op::Clip { .. } | Op::Transform(_)))
+            .cloned()
+            .collect();
+        let empty_text = match &self.ops[op] {
+            Op::GlyphRun(emitted) => emitted.text.is_empty(),
+            _ => true,
+        };
+        let blocked = effects
+            || linked_or_field
+            || empty_text
+            || context.iter().any(|op| matches!(op, Op::Transform(_)))
+            || run.glyphs.iter().any(|glyph| glyph.id == 0);
+        let index = self.glyph_candidates.len();
+        self.glyph_candidates.push(GlyphCandidate {
+            op,
+            doc_start: run.attrs.doc_start,
+            doc_end: run.attrs.doc_end,
+            source_utf16: run.text.encode_utf16().count() as i64,
+            scope,
+            artifact,
+            clip,
+            context,
+            cell: run.attrs.cell.clone(),
+            line_index: run.attrs.line_index,
+            fragment_doc_start: run.attrs.fragment_doc_start,
+            para_id: run.attrs.para_id.clone(),
+            blocked,
+            separator_before: run.attrs.separator_before.is_some(),
+            separator_after: run.attrs.separator_after.is_some(),
+            rtl: run.rtl == Some(true),
+        });
+        self.merge_events.push(MergeEvent::Glyph(index));
+    }
+
+    fn merged_group_run(&self, items: &[MergeItem]) -> Option<GlyphRun> {
+        let candidates: Vec<&GlyphCandidate> = items
+            .iter()
+            .filter_map(|item| match item {
+                MergeItem::Glyph(index) => self.glyph_candidates.get(*index),
+                MergeItem::Gap(_) => None,
+            })
+            .collect();
+        if candidates.len() < 2
+            || candidates.iter().any(|candidate| candidate.blocked)
+            || candidates.iter().any(|candidate| candidate.separator_after)
+        {
+            return None;
+        }
+        let first = candidates[0];
+        if first.artifact.is_some() {
+            return None;
+        }
+        if candidates.iter().any(|candidate| {
+            candidate.scope != first.scope
+                || candidate.artifact != first.artifact
+                || candidate.clip != first.clip
+                || candidate.context != first.context
+                || candidate.cell != first.cell
+                || candidate.line_index != first.line_index
+                || candidate.fragment_doc_start != first.fragment_doc_start
+                || candidate.para_id != first.para_id
+                || candidate.rtl != first.rtl
+        }) {
+            return None;
+        }
+        let runs: Vec<&GlyphRun> = candidates
+            .iter()
+            .map(|candidate| match &self.ops[candidate.op] {
+                Op::GlyphRun(run) => Some(run),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let head = runs[0];
+        if runs.iter().zip(&candidates).any(|(run, candidate)| {
+            run.text.encode_utf16().count() as i64 != candidate.source_utf16
+        }) {
+            return None;
+        }
+        let rtl = head.level % 2 == 1;
+        let logically_later: &[&GlyphCandidate] = if rtl {
+            &candidates[..candidates.len() - 1]
+        } else {
+            &candidates[1..]
+        };
+        if logically_later
+            .iter()
+            .any(|candidate| candidate.separator_before)
+        {
+            return None;
+        }
+        if runs.iter().any(|run| {
+            run.font != head.font
+                || run.size != head.size
+                || run.paint != head.paint
+                || run.mode != head.mode
+                || run.level != head.level
+                || run.origin.y != head.origin.y
+                || run.glyphs.is_empty()
+                || run.text.is_empty()
+        }) {
+            return None;
+        }
+        for run in &runs {
+            let mut end = 0;
+            for cluster in &run.clusters {
+                if cluster.glyphs.start != end
+                    || cluster.glyphs.end < end
+                    || cluster.text.start > cluster.text.end
+                    || cluster.text.end as usize > run.text.len()
+                {
+                    return None;
+                }
+                end = cluster.glyphs.end;
+            }
+            if end as usize != run.glyphs.len() {
+                return None;
+            }
+        }
+        let mut pieces: Vec<(i64, i64, i64, usize)> = Vec::new();
+        for (position, item) in items.iter().enumerate() {
+            let (start, end, utf16, text_len) = match item {
+                MergeItem::Glyph(index) => {
+                    let candidate = &self.glyph_candidates[*index];
+                    let run = runs[candidates
+                        .iter()
+                        .position(|entry| std::ptr::eq(*entry, candidate))
+                        .unwrap()];
+                    (
+                        candidate.doc_start?,
+                        candidate.doc_end?,
+                        candidate.source_utf16,
+                        run.text.len(),
+                    )
+                }
+                MergeItem::Gap(gap) => {
+                    if gap.blocked
+                        || gap.scope != first.scope
+                        || gap.artifact != first.artifact
+                        || gap.clip != first.clip
+                        || gap.cell != first.cell
+                        || gap.line_index != first.line_index
+                        || gap.fragment_doc_start != first.fragment_doc_start
+                        || gap.para_id != first.para_id
+                        || gap.level != head.level
+                        || gap.rtl != first.rtl
+                        || gap.separator_before
+                        || gap.separator_after
+                    {
+                        return None;
+                    }
+                    (
+                        gap.doc_start?,
+                        gap.doc_end?,
+                        gap.text.encode_utf16().count() as i64,
+                        gap.text.len(),
+                    )
+                }
+            };
+            if end <= start || end - start != utf16 {
+                return None;
+            }
+            pieces.push((start, end, text_len as i64, position));
+        }
+        let mut source_order = pieces.clone();
+        source_order.sort_by_key(|piece| piece.0);
+        if source_order.windows(2).any(|pair| pair[1].0 != pair[0].1) {
+            return None;
+        }
+        if source_order.iter().enumerate().any(|(index, piece)| {
+            matches!(items[piece.3], MergeItem::Gap(_))
+                && (index == 0 || index + 1 == source_order.len())
+        }) {
+            return None;
+        }
+        let candidate_starts: Vec<i64> = candidates
+            .iter()
+            .map(|candidate| candidate.doc_start.unwrap())
+            .collect();
+        if candidate_starts.windows(2).any(|pair| {
+            if rtl {
+                pair[1] >= pair[0]
+            } else {
+                pair[1] <= pair[0]
+            }
+        }) {
+            return None;
+        }
+        let mut byte_offsets = vec![0usize; items.len()];
+        let mut text = String::new();
+        for (_, _, _, position) in &source_order {
+            byte_offsets[*position] = text.len();
+            match &items[*position] {
+                MergeItem::Glyph(index) => {
+                    let candidate = &self.glyph_candidates[*index];
+                    let run = match &self.ops[candidate.op] {
+                        Op::GlyphRun(run) => run,
+                        _ => return None,
+                    };
+                    text.push_str(&run.text);
+                }
+                MergeItem::Gap(gap) => text.push_str(&gap.text),
+            }
+        }
+        let mut merged = head.clone();
+        merged.text = text;
+        merged.glyphs = Vec::new();
+        merged.clusters = Vec::new();
+        let mut glyph_offset = 0u32;
+        for (position, item) in items.iter().enumerate() {
+            let text_offset = u32::try_from(byte_offsets[position]).ok()?;
+            match item {
+                MergeItem::Gap(gap) => merged.clusters.push(ooxml_pdf::Cluster {
+                    glyphs: glyph_offset..glyph_offset,
+                    text: text_offset..text_offset + u32::try_from(gap.text.len()).ok()?,
+                }),
+                MergeItem::Glyph(index) => {
+                    let candidate = &self.glyph_candidates[*index];
+                    let run = match &self.ops[candidate.op] {
+                        Op::GlyphRun(run) => run,
+                        _ => return None,
+                    };
+                    for glyph in &run.glyphs {
+                        let mut glyph = glyph.clone();
+                        glyph.x = run.origin.x + glyph.x - head.origin.x;
+                        glyph.y = run.origin.y + glyph.y - head.origin.y;
+                        if !glyph.x.is_finite() || !glyph.y.is_finite() {
+                            return None;
+                        }
+                        merged.glyphs.push(glyph);
+                    }
+                    for cluster in &run.clusters {
+                        merged.clusters.push(ooxml_pdf::Cluster {
+                            glyphs: cluster.glyphs.start + glyph_offset
+                                ..cluster.glyphs.end + glyph_offset,
+                            text: cluster.text.start + text_offset..cluster.text.end + text_offset,
+                        });
+                    }
+                    glyph_offset += u32::try_from(run.glyphs.len()).ok()?;
+                }
+            }
+        }
+        Some(merged)
+    }
+
+    fn merge_glyph_runs(&mut self) {
+        let mut merged_runs: HashMap<usize, GlyphRun> = HashMap::new();
+        let mut skip: HashSet<usize> = HashSet::new();
+        let mut dropped_reading_ops: HashSet<usize> = HashSet::new();
+        let mut index = 0;
+        while index < self.merge_events.len() {
+            let MergeEvent::Glyph(first) = &self.merge_events[index] else {
+                index += 1;
+                continue;
+            };
+            let mut items = vec![MergeItem::Glyph(*first)];
+            let mut end = index;
+            loop {
+                let mut next = end + 1;
+                let mut tentative = items.clone();
+                if let Some(MergeEvent::Gap(gap)) = self.merge_events.get(next) {
+                    tentative.push(MergeItem::Gap(gap.clone()));
+                    next += 1;
+                }
+                let Some(MergeEvent::Glyph(candidate)) = self.merge_events.get(next) else {
+                    break;
+                };
+                tentative.push(MergeItem::Glyph(*candidate));
+                if self.merged_group_run(&tentative).is_none() {
+                    break;
+                }
+                items = tentative;
+                end = next;
+            }
+            if items
+                .iter()
+                .filter(|item| matches!(item, MergeItem::Glyph(_)))
+                .count()
+                >= 2
+                && let Some(merged) = self.merged_group_run(&items)
+            {
+                let ops: Vec<usize> = items
+                    .iter()
+                    .filter_map(|item| match item {
+                        MergeItem::Glyph(candidate) => Some(self.glyph_candidates[*candidate].op),
+                        MergeItem::Gap(_) => None,
+                    })
+                    .collect();
+                let (first_op, last_op) = (*ops.first().unwrap(), *ops.last().unwrap());
+                for op in (first_op + 1)..=last_op {
+                    skip.insert(op);
+                }
+                dropped_reading_ops.extend(ops[1..].iter().copied());
+                if let Some(best) = self
+                    .reading_runs
+                    .iter()
+                    .filter(|(_, _, op)| ops.contains(op))
+                    .min()
+                    .copied()
+                {
+                    for entry in &mut self.reading_runs {
+                        if entry.2 == first_op {
+                            entry.0 = best.0;
+                            entry.1 = best.1;
+                        }
+                    }
+                }
+                merged_runs.insert(first_op, merged);
+            }
+            index = end + 1;
+        }
+        if merged_runs.is_empty() {
+            return;
+        }
+        let mut kept_before = vec![0usize; self.ops.len() + 1];
+        for (index, _) in self.ops.iter().enumerate() {
+            kept_before[index + 1] = kept_before[index] + usize::from(!skip.contains(&index));
+        }
+        let mut remapped = vec![usize::MAX; self.ops.len()];
+        let old_ops = std::mem::take(&mut self.ops);
+        for (index, op) in old_ops.into_iter().enumerate() {
+            if skip.contains(&index) {
+                continue;
+            }
+            remapped[index] = self.ops.len();
+            self.ops.push(match merged_runs.remove(&index) {
+                Some(run) => Op::GlyphRun(run),
+                None => op,
+            });
+        }
+        self.artifacts.retain_mut(|artifact| {
+            let range = kept_before[artifact.ops.start]..kept_before[artifact.ops.end];
+            if range.is_empty() {
+                false
+            } else {
+                artifact.ops = range;
+                true
+            }
+        });
+        self.reading_runs
+            .retain(|(_, _, op)| !dropped_reading_ops.contains(op));
+        for (_, _, op) in &mut self.reading_runs {
+            if remapped[*op] != usize::MAX {
+                *op = remapped[*op];
+            }
+        }
+    }
+
+    fn assign_reading_indices(&mut self) -> Result<()> {
+        self.reading_runs.sort_unstable();
+        for (index, &(_, _, op)) in self.reading_runs.iter().enumerate() {
+            let op = match &mut self.ops[op] {
+                Op::Group { ops, .. } => &mut ops[0],
+                op => op,
+            };
+            if let Op::GlyphRun(run) = op {
+                run.reading_index = u32::try_from(index)
+                    .map_err(|_| Error::ResourceLimit("too many PDF glyph runs".into()))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn charge_paths(&mut self, segments: u64) -> Result<()> {
+        self.paths_left = self
+            .paths_left
+            .checked_sub(segments)
+            .ok_or_else(|| Error::Render("page exceeds its path segment budget".into()))?;
+        Ok(())
+    }
+
+    pub(super) fn warn(&mut self, kind: PdfWarningKind) {
+        self.resources.warnings.push(PdfWarning {
+            page: Some(self.page),
+            kind,
+        });
+    }
+
+    pub(super) fn warn_unmapped_text(&mut self) {
+        if !self.warned_unmapped_text {
+            self.warned_unmapped_text = true;
+            self.warn(PdfWarningKind::TextUnmapped);
+        }
+    }
+
+    pub(super) fn add_text_counts(&mut self, counts: [usize; 4]) {
+        let page = self.page as usize;
+        if self.resources.text_counts.len() <= page {
+            self.resources.text_counts.resize_with(page + 1, || [0; 4]);
+        }
+        for (total, count) in self.resources.text_counts[page].iter_mut().zip(counts) {
+            *total += count;
+        }
+    }
+
+    pub(super) fn count_unmapped_run(&mut self, text: &str) {
+        self.add_text_counts(super::text::text_counts(text, &[]));
+    }
+
+    pub(super) fn note_unmapped_text(&mut self, is_leader: bool) {
+        if is_leader {
+            return;
+        }
+        self.resources.unmapped_runs += 1;
+        self.resources.unmapped_pages.insert(self.page);
+        self.warn_unmapped_text();
+    }
+
+    pub(super) fn record_agreement(
+        &mut self,
+        text: Option<&str>,
+        frame: BoxPx,
+        baseline: f32,
+        inked: bool,
+        attrs: &DocAttrs,
+    ) {
+        if !self.resources.collect_agreement {
+            return;
+        }
+        let ink = inked.then(|| {
+            let x0 = (frame.x * PT).floor().max(0.0) as i64;
+            let y0 = (frame.y * PT).floor().max(0.0) as i64;
+            let x1 = ((frame.x + frame.w) * PT)
+                .ceil()
+                .min((self.bounds.w * PT).floor()) as i64;
+            let y1 = ((frame.y + frame.h) * PT)
+                .ceil()
+                .min((self.bounds.h * PT).floor()) as i64;
+            (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1, 1])
+        });
+        let ink = ink.flatten();
+        if text.is_none() && ink.is_none() {
+            return;
+        }
+        let page = self.page as usize;
+        if self.resources.agreement.len() <= page {
+            self.resources.agreement.resize_with(page + 1, Vec::new);
+        }
+        self.resources.agreement[page].push(AgreementRun {
+            baseline,
+            top: frame.y,
+            bottom: frame.y + frame.h,
+            left: frame.x,
+            right: frame.x + frame.w,
+            text: text.unwrap_or_default().to_owned(),
+            ink,
+            cell: attrs.cell.clone(),
+            list_marker: attrs.list_marker == Some(true),
+            note_ref: attrs.note_ref.is_some(),
+        });
+    }
+
+    #[cfg(test)]
+    fn primitive(
+        &mut self,
+        primitive: &Primitive,
+        scope: Scope<'_>,
+        reading_index: usize,
+        artifact: Option<ArtifactKind>,
+    ) -> Result<()> {
+        self.primitive_shared(primitive, scope, reading_index, artifact, true)
+    }
+
+    fn primitive_shared(
+        &mut self,
+        primitive: &Primitive,
+        scope: Scope<'_>,
+        reading_index: usize,
+        artifact: Option<ArtifactKind>,
+        emit_clip: bool,
+    ) -> Result<()> {
+        let attrs = attrs(primitive);
+        let group = attrs.clip_group.as_deref();
+        let bounds = self.bounds;
+        let group_clip = group.and_then(|group| group.clip.as_ref());
+        let visible = match self.visible(primitive)? {
+            Some(visible) => visible,
+            None if group_clip.is_some() => {
+                self.merge_events.push(MergeEvent::Barrier);
+                return Ok(());
+            }
+            None => bounds,
+        };
+        let (own, hidden) = match primitive {
+            Primitive::Text(run) => (run.opacity.as_ref(), run.hidden),
+            Primitive::GlyphRun(run) => (run.opacity.as_ref(), run.hidden),
+            Primitive::Line(line) => (line.opacity.as_ref(), false),
+            Primitive::Image(image) => (image.opacity.as_ref(), false),
+            _ => (None, false),
+        };
+        let opacity = optional(own, if hidden { 0.4 } else { 1.0 })?.clamp(0.0, 1.0)
+            * optional(attrs.primitive_opacity.as_ref(), 1.0)?.clamp(0.0, 1.0)
+            * optional(group.and_then(|group| group.opacity.as_ref()), 1.0)?.clamp(0.0, 1.0);
+        let start = self.ops.len();
+        self.ops.push(Op::PushState);
+        if emit_clip && group_clip.is_some() {
+            self.ops.push(clip(visible.path()));
+        }
+        let link_box = match primitive {
+            Primitive::Text(run) => self.text_run(run, visible, opacity, reading_index)?,
+            Primitive::GlyphRun(run) => self.glyph_run(run, visible, opacity, reading_index)?,
+            Primitive::Rect(rect) => {
+                let frame = BoxPx::read(&rect.x, &rect.y, &rect.w, &rect.h)?;
+                self.ops
+                    .push(fill(frame.path(), paint(&rect.fill, opacity)?));
+                Some(frame)
+            }
+            Primitive::Line(line) => {
+                self.rule(line, opacity)?;
+                None
+            }
+            Primitive::Image(image) => self.image(image, scope, opacity)?,
+            Primitive::Shape(shape) => self.shape(shape, scope, opacity)?,
+            Primitive::Decoration(decoration) => {
+                self.decoration(decoration, opacity)?;
+                None
+            }
+        };
+        self.ops.push(Op::PopState);
+        self.record_merge_event(primitive, scope, artifact.clone(), start);
+        let page_field = matches!(scope, Scope::HeaderFooter(_))
+            && attrs.field.as_ref().is_some_and(|field| {
+                [&field.category, &field.r#type]
+                    .into_iter()
+                    .flatten()
+                    .any(|value| value.eq_ignore_ascii_case("PAGE"))
+            });
+        if let Some(kind) = if page_field {
+            Some(ArtifactKind::PageNumber)
+        } else {
+            artifact
+        } {
+            self.artifacts.push(Artifact {
+                ops: start..self.ops.len(),
+                kind,
+            });
+        }
+        if let (Some(href), Some(frame)) = (&attrs.href, link_box) {
+            self.link(href, frame.intersect(visible));
+        }
+        Ok(())
+    }
+
+    fn link(&mut self, href: &str, frame: BoxPx) {
+        let href = href.trim();
+        if frame.w == 0.0 || frame.h == 0.0 {
+            return;
+        }
+        if let Some(name) = href.strip_prefix('#') {
+            if self.missing_destinations.insert(name.to_owned()) {
+                self.warn(PdfWarningKind::DestinationMissing {
+                    name: name.to_owned(),
+                });
+            }
+            return;
+        }
+        let target = if href.split_once(':').is_some_and(|(scheme, _)| {
+            ["http", "https", "mailto"]
+                .iter()
+                .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+        }) {
+            LinkTarget::Uri(href.to_owned())
+        } else {
+            self.warn(PdfWarningKind::LinkSchemeRejected);
+            return;
+        };
+        self.ops.push(Op::Link {
+            rects: vec![frame.rect()],
+            target,
+        });
+    }
+
+    fn rule(&mut self, rule: &LinePrimitive, opacity: f32) -> Result<()> {
+        let dash = rule
+            .dash
+            .as_ref()
+            .map(|array| array.iter().map(number).collect())
+            .transpose()?;
+        self.border(
+            [
+                (number(&rule.x1)?, number(&rule.y1)?),
+                (number(&rule.x2)?, number(&rule.y2)?),
+            ],
+            number(&rule.stroke_width)?.max(0.5),
+            rule.border_style.unwrap_or(DisplayBorderStyle::Solid),
+            dash,
+            paint(&rule.color, opacity)?,
+        )
+    }
+
+    fn decoration(&mut self, deco: &DecorationPrimitive, opacity: f32) -> Result<()> {
+        let frame = BoxPx::read(&deco.x, &deco.y, &deco.w, &deco.h)?;
+        let paint = paint(&deco.color, opacity)?;
+        let style = deco.attrs.style.unwrap_or(DisplayBorderStyle::Solid);
+        if style != DisplayBorderStyle::Solid || deco.dashed || deco.dotted {
+            let y = frame.y + frame.h / 2.0;
+            let width = frame.h.max(1.0);
+            let unit = (width * 2.0).round().max(2.0);
+            let dash = (style == DisplayBorderStyle::Solid)
+                .then(|| vec![if deco.dotted { width } else { unit }, unit]);
+            self.border(
+                [(frame.x, y), (frame.x + frame.w, y)],
+                width,
+                style,
+                dash,
+                paint,
+            )
+        } else {
+            self.ops.push(fill(frame.path(), paint));
+            Ok(())
+        }
+    }
+
+    fn page_border(&mut self, border: &PageBorderPrimitive) -> Result<()> {
+        let BoxPx { x, y, w, h } = BoxPx::read(&border.x, &border.y, &border.w, &border.h)?;
+        for (side, points) in [
+            (&border.top, [(x, y), (x + w, y)]),
+            (&border.right, [(x + w, y), (x + w, y + h)]),
+            (&border.bottom, [(x, y + h), (x + w, y + h)]),
+            (&border.left, [(x, y), (x, y + h)]),
+        ] {
+            let Some(side) = side else { continue };
+            let style = match side.style.as_str() {
+                "solid" => DisplayBorderStyle::Solid,
+                "double" => DisplayBorderStyle::Double,
+                "dotted" => DisplayBorderStyle::Dotted,
+                "dashed" => DisplayBorderStyle::Dashed,
+                "groove" => DisplayBorderStyle::Groove,
+                "ridge" => DisplayBorderStyle::Ridge,
+                "inset" => DisplayBorderStyle::Inset,
+                "outset" => DisplayBorderStyle::Outset,
+                other => {
+                    return Err(Error::Render(format!(
+                        "unsupported page border style {other}"
+                    )));
+                }
+            };
+            self.border(
+                points,
+                number(&side.width)?.max(0.5),
+                style,
+                None,
+                paint(&side.color, 1.0)?,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn border(
+        &mut self,
+        [start, end]: [(f32, f32); 2],
+        width: f32,
+        style: DisplayBorderStyle,
+        dash: Option<Vec<f32>>,
+        paint: ooxml_pdf::Paint,
+    ) -> Result<()> {
+        use DisplayBorderStyle::*;
+        let thin = (width / 3.0).max(0.5);
+        let lanes: &[(f32, f32)] = match style {
+            Double => &[(-width / 2.0, thin), (width / 2.0, thin)],
+            Triple => &[(-width, thin), (0.0, thin), (width, thin)],
+            ThinThick => &[
+                (-width * 0.45, (width * 0.25).max(0.5)),
+                (width * 0.3, (width * 0.55).max(0.75)),
+            ],
+            ThickThin => &[
+                (-width * 0.3, (width * 0.55).max(0.75)),
+                (width * 0.45, (width * 0.25).max(0.5)),
+            ],
+            _ => &[],
+        };
+        if !lanes.is_empty() {
+            let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+            let length = dx.hypot(dy);
+            for &(offset, width) in lanes {
+                let shift = |(x, y)| {
+                    if length == 0.0 {
+                        (x, y)
+                    } else {
+                        (x - dy / length * offset, y + dx / length * offset)
+                    }
+                };
+                self.ops.push(Op::StrokePath {
+                    path: line(shift(start), shift(end)),
+                    stroke: stroke(width, None)?,
+                    paint: paint.clone(),
+                });
+            }
+            return Ok(());
+        }
+        if matches!(style, Wave | DoubleWave | Groove | Ridge | Inset | Outset) {
+            self.warn(PdfWarningKind::EffectDropped);
+        }
+        let dash = dash.or_else(|| match style {
+            Dotted => Some(vec![width.max(1.0), (width * 1.5).max(1.5)]),
+            Dashed => Some(vec![(width * 4.0).max(2.0), (width * 2.0).max(2.0)]),
+            DashDot => Some(vec![width * 4.0, width * 1.5, width, width * 1.5]),
+            DashDotDot => Some(vec![
+                width * 4.0,
+                width * 1.5,
+                width,
+                width * 1.5,
+                width,
+                width * 1.5,
+            ]),
+            _ => None,
+        });
+        self.ops.push(Op::StrokePath {
+            path: line(start, end),
+            stroke: stroke(width, dash)?,
+            paint,
+        });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pdf::tests::shape;
+
+    #[test]
+    fn shapes_share_the_pages_path_budget() {
+        let mut resources = Resources::new(None, None, None);
+        let fonts = Default::default();
+        let chains = Default::default();
+        let bounds = BoxPx::new(0.0, 0.0, 96.0, 96.0).unwrap();
+        let mut page = Painter::new(bounds, 0, &fonts, &chains, &mut resources);
+        let primitive: Primitive = serde_json::from_value(shape(10, 10)).unwrap();
+        page.charge_paths(page.paths_left - 4).unwrap();
+        page.primitive(&primitive, Scope::Body, 0, None).unwrap();
+        assert!(matches!(
+            page.primitive(&primitive, Scope::Body, 1, None),
+            Err(Error::Render(error)) if error.contains("path segment budget")
+        ));
+        let mut next = Painter::new(bounds, 1, &fonts, &chains, &mut resources);
+        next.primitive(&primitive, Scope::Body, 0, None).unwrap();
+    }
+}

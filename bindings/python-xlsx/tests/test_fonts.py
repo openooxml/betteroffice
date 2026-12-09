@@ -1,3 +1,4 @@
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,20 @@ def test_woff2t_preserves_payloads_with_and_without_dictionary():
     assert decode_font_face(
         fixture("Synthetic-Bold.nodict.zst"), "woff2t+zstd"
     ) == (bold, bold_payload)
+
+
+def test_woff2_decodes_to_the_reference_font():
+    font, payload = decode_font_face(fixture("Synthetic-Regular.woff2"), "woff2")
+    assert sha256(font).hexdigest() == (
+        "82f68c00d05d85acb6393df3a6ced1b89cd44bb879b505b69eff507236209cd0"
+    )
+    assert payload is None
+
+
+@pytest.mark.parametrize("limit", [0, 64, 0x80000000, -1, 1 << 100, 1.5])
+def test_woff2_respects_the_output_limit(limit):
+    with pytest.raises(ValueError):
+        decode_font_face(fixture("Synthetic-Regular.woff2"), "woff2", max_output=limit)
 
 
 @pytest.mark.parametrize("limit", [0x80000000, -1, 1 << 100, 1.5])

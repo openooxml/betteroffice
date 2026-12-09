@@ -126,6 +126,274 @@ export function mount(container: HTMLElement, build: (width: number) => Element)
   return () => observer.disconnect();
 }
 
+export interface SwarmSeries {
+  key: string;
+  cls: string;
+  label: string;
+  sub: string;
+  hollow?: boolean;
+}
+
+export interface SwarmPoint {
+  id: string;
+  values: Record<string, number | null>;
+}
+
+interface Placed {
+  id: string;
+  value: number;
+  x: number;
+  y: number;
+}
+
+interface SwarmHit {
+  id: string;
+  cx: number;
+  cy: number;
+  cls: string;
+}
+
+const LARGE_SWARM_THRESHOLD = 300;
+const STRIP_ROW_WIDE = 80;
+const STRIP_ROW_NARROW = 127;
+const SWARM_HIT_RADIUS = 12;
+const STRIP_OVERLAP_RADIUS = 1.5;
+const utf8 = new TextEncoder();
+
+function hashOffset(id: string): number {
+  let hash = 0x811c9dc5;
+  for (const byte of utf8.encode(id)) hash = Math.imul(hash ^ byte, 0x01000193);
+  return ((hash >>> 0) / 0xffffffff) * 2 - 1;
+}
+
+/** Places each dot at the smallest offset that touches no earlier dot. */
+function dodge(points: { id: string; value: number; x: number }[], radius: number): Placed[] {
+  const distance = 2 * radius + 0.9;
+  const placed: Placed[] = [];
+  let start = 0;
+  for (const point of [...points].sort((left, right) => left.x - right.x)) {
+    while (start < placed.length && point.x - placed[start]!.x > distance) start += 1;
+    const near = placed.slice(start);
+    const candidates = [0];
+    for (const other of near) {
+      const dy = Math.sqrt(Math.max(0, distance ** 2 - (point.x - other.x) ** 2));
+      candidates.push(other.y + dy, other.y - dy);
+    }
+    const flip = placed.length % 2 ? 1 : -1;
+    candidates.sort((left, right) => Math.abs(left) - Math.abs(right) || flip * (left - right));
+    const y =
+      candidates.find((candidate) =>
+        near.every((other) => (point.x - other.x) ** 2 + (candidate - other.y) ** 2 >= distance ** 2 - 1e-6)
+      ) ?? 0;
+    placed.push({ ...point, y });
+  }
+  return placed;
+}
+
+export function beeswarm(
+  points: SwarmPoint[],
+  series: SwarmSeries[],
+  width: number,
+  options: { format: (value: number) => string; onPick: (id: string) => void; describe: (id: string) => Node }
+): SVGSVGElement {
+  const narrow = width < 560;
+  const labelWidth = narrow ? 0 : 148;
+  const left = labelWidth + 10;
+  const right = width - 14;
+  const all = points
+    .flatMap((point) => series.map((entry) => point.values[entry.key]))
+    .filter((value): value is number => value !== null && value !== undefined)
+    .sort((a, b) => a - b);
+  const floor = all[Math.floor(all.length * 0.01)] ?? 0.5;
+  const low = Math.max(0, Math.floor((floor - 0.01) * 20) / 20);
+  const clipped = all.length > 0 && all[0]! < low;
+  const lane = clipped ? 24 : 0;
+  const scale = linear(low, 1, left + lane, right);
+  const x = (value: number) => (value < low ? left + 8 : scale(value));
+  const bands = series.map((entry) =>
+    points
+      .filter((point) => typeof point.values[entry.key] === 'number')
+      .map((point) => ({ id: point.id, value: point.values[entry.key]!, x: x(point.values[entry.key]!) }))
+  );
+  const count = bands.reduce((max, band) => Math.max(max, band.length), 0);
+  const strip = count > LARGE_SWARM_THRESHOLD;
+  const dodgeRadius = narrow ? 2.3 : points.length > 150 ? 2.9 : 3.4;
+  const radius = strip ? (narrow ? 1.6 : 2) : dodgeRadius;
+  const header = narrow ? 18 : 0;
+  const stripRow = narrow ? STRIP_ROW_NARROW : STRIP_ROW_WIDE;
+  const stripSpread = (stripRow - header - 14) / 2 - radius;
+  const swarms = bands.map((band) =>
+    strip ? band.map((dot) => ({ ...dot, y: hashOffset(dot.id) * stripSpread })) : dodge(band, radius)
+  );
+  const spread = strip ? stripSpread : Math.max(8, ...swarms.flat().map((dot) => Math.abs(dot.y)));
+  const row = strip ? stripRow : Math.max(narrow ? 34 : 46, 2 * (spread + radius) + 14) + header;
+  const top = 6;
+  const height = top + series.length * row + 28;
+  const svg = s('svg', {
+    width,
+    height,
+    viewBox: `0 0 ${width} ${height}`,
+    class: strip ? 'chart swarm swarm-strip' : 'chart swarm',
+    role: 'img',
+  });
+  if (strip) {
+    const opacity = 0.35 * Math.sqrt(3300 / count) * (width / 1060) ** 0.45;
+    svg.style.setProperty('--swarm-fill-opacity', String(Math.min(0.6, Math.max(0.18, opacity))));
+  }
+  const grid = s('g', { class: 'grid' });
+  if (clipped)
+    grid.append(
+      s('line', { x1: left + lane - 6, x2: left + lane - 6, y1: top, y2: top + series.length * row, class: 'lane' }),
+      s('text', { x: left + 8, y: top + series.length * row + 18, class: 'axis', 'text-anchor': 'middle' }, `<${low.toFixed(2)}`)
+    );
+  for (let value = low; value <= 1.0001; value += 0.05) {
+    const major = Math.abs((value * 10) % 1) < 1e-6 || Math.abs((value * 10) % 1) > 1 - 1e-6;
+    const px = x(value);
+    grid.append(s('line', { x1: px, x2: px, y1: top, y2: top + series.length * row, class: major ? 'major' : '' }));
+    if ((major || !narrow) && !(clipped && value === low))
+      grid.append(
+        s('text', { x: px, y: top + series.length * row + 18, class: 'axis', 'text-anchor': 'middle' }, value.toFixed(2))
+      );
+  }
+  svg.append(grid);
+  const layer = s('g');
+  const means = strip ? s('g') : layer;
+  const positions = new Map<string, SwarmHit[]>();
+  const hits: SwarmHit[] = [];
+  series.forEach((entry, index) => {
+    const band = top + index * row;
+    const cy = band + header + (row - header) / 2;
+    if (index % 2 === 0)
+      svg.insertBefore(s('rect', { x: 0, y: band, width, height: row, class: 'band' }), grid);
+    const values = swarms[index]!.map((dot) => dot.value);
+    const mean = values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+    const labelY = narrow ? band + 12 : cy;
+    svg.append(
+      s(
+        'text',
+        { x: narrow ? left : 0, y: labelY - (narrow ? 0 : 4), class: `series-label ${entry.cls}` },
+        entry.label,
+        s('tspan', { class: 'series-sub', dx: narrow ? 6 : 0, x: narrow ? undefined : 0, dy: narrow ? 0 : 15 }, entry.sub)
+      )
+    );
+    if (mean !== null) {
+      const mx = x(mean);
+      const line = { x1: mx, x2: mx, y1: band + header + 3, y2: band + row - 3 };
+      if (strip) means.append(s('line', { ...line, class: 'mean-halo' }));
+      means.append(
+        s('line', { ...line, class: `mean ${entry.cls}` }),
+        s('text', { x: mx + 5, y: band + header + 11, class: `mean-label ${entry.cls}` }, `μ ${options.format(mean)}`)
+      );
+    }
+    const dots = s('g', { class: `dots ${entry.cls}${entry.hollow ? ' hollow' : ''}` });
+    for (const dot of swarms[index]!) {
+      const cyDot = cy + dot.y;
+      const drawnX = dot.x.toFixed(1);
+      const drawnY = cyDot.toFixed(1);
+      dots.append(s('circle', { cx: drawnX, cy: drawnY, r: radius, class: 'dot' }));
+      const hit = { id: dot.id, cx: strip ? Number(drawnX) : dot.x, cy: strip ? Number(drawnY) : cyDot, cls: entry.cls };
+      const list = positions.get(dot.id) ?? [];
+      if (!list.length) positions.set(dot.id, list);
+      list.push(hit);
+      if (strip) hits.push(hit);
+    }
+    layer.append(dots);
+  });
+  if (strip) layer.append(means);
+  svg.append(layer);
+  const focus = s('g', { class: 'focus' });
+  svg.append(focus);
+
+  if (strip) hits.sort((left, right) => left.cx - right.cx);
+  let active: string | null = null;
+  const nearest = (event: MouseEvent): string | null => {
+    const box = svg.getBoundingClientRect();
+    const px = event.clientX - box.left;
+    const py = event.clientY - box.top;
+    let best: string | null = null;
+    let bestDistance = SWARM_HIT_RADIUS ** 2;
+    for (const [id, list] of positions)
+      for (const dot of list) {
+        const distance = (dot.cx - px) ** 2 + (dot.cy - py) ** 2;
+        if (distance < bestDistance) [best, bestDistance] = [id, distance];
+      }
+    return best;
+  };
+  const firstHitAtOrAfter = (x: number): number => {
+    let start = 0;
+    let end = hits.length;
+    while (start < end) {
+      const mid = Math.floor((start + end) / 2);
+      if (hits[mid]!.cx < x) start = mid + 1;
+      else end = mid;
+    }
+    return start;
+  };
+  const nearestStrip = (event: MouseEvent): SwarmHit | null => {
+    const box = svg.getBoundingClientRect();
+    const px = event.clientX - box.left;
+    const py = event.clientY - box.top;
+    let best: SwarmHit | null = null;
+    let bestDistance = SWARM_HIT_RADIUS ** 2;
+    const start = firstHitAtOrAfter(px - SWARM_HIT_RADIUS);
+    for (let index = start; index < hits.length && hits[index]!.cx <= px + SWARM_HIT_RADIUS; index += 1) {
+      const hit = hits[index]!;
+      const distance = (hit.cx - px) ** 2 + (hit.cy - py) ** 2;
+      if (distance < bestDistance || (distance === bestDistance && best !== null && hit.id < best.id)) {
+        best = hit;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  };
+  const describeStrip = (hit: SwarmHit): Node => {
+    const card = options.describe(hit.id);
+    const overlaps = new Set<string>();
+    const start = firstHitAtOrAfter(hit.cx - STRIP_OVERLAP_RADIUS);
+    for (let index = start; index < hits.length && hits[index]!.cx <= hit.cx + STRIP_OVERLAP_RADIUS; index += 1) {
+      const other = hits[index]!;
+      const distance = (other.cx - hit.cx) ** 2 + (other.cy - hit.cy) ** 2;
+      if (other.id !== hit.id && distance <= STRIP_OVERLAP_RADIUS ** 2) overlaps.add(other.id);
+    }
+    if (!overlaps.size) return card;
+    const labels = [...overlaps].slice(0, 3);
+    if (overlaps.size > labels.length) labels.push(`+${overlaps.size - labels.length} more`);
+    return h('div', {}, card, h('div', { class: 'mt-1 text-dim wrap-anywhere' }, `Also here: ${labels.join(', ')}`));
+  };
+  svg.addEventListener('pointermove', (event) => {
+    const hit = strip ? nearestStrip(event) : null;
+    const id = strip ? hit?.id ?? null : nearest(event);
+    if (id !== active) {
+      active = id;
+      focus.replaceChildren();
+      svg.classList.toggle('focused', !!id);
+      if (id) {
+        const list = positions.get(id)!;
+        if (list.length > 1)
+          focus.append(
+            s('path', { d: list.map((dot, index) => `${index ? 'L' : 'M'}${dot.cx},${dot.cy}`).join(''), class: 'trace' })
+          );
+        for (const dot of list)
+          focus.append(s('circle', { cx: dot.cx, cy: dot.cy, r: radius + 3.5, class: `ring ${dot.cls}` }));
+      }
+    }
+    if (id) tip(hit ? describeStrip(hit) : options.describe(id), event.clientX, event.clientY);
+    else tip(null);
+    svg.style.cursor = id ? 'pointer' : 'default';
+  });
+  svg.addEventListener('pointerleave', () => {
+    active = null;
+    focus.replaceChildren();
+    svg.classList.remove('focused');
+    tip(null);
+  });
+  svg.addEventListener('click', (event) => {
+    const id = strip ? nearestStrip(event)?.id : nearest(event);
+    if (id) options.onPick(id);
+  });
+  return svg;
+}
+
 export interface CdfSeries {
   cls: string;
   label: string;
@@ -302,30 +570,51 @@ export function spectrum(rows: SpectrumRow[], width: number, options: { cls: str
 }
 
 export interface WaffleCell {
-  id: string;
+  id?: string;
   state: string;
   describe: () => Node;
 }
 
 /** One square per item; hovering an item lights the same item in sibling waffles. */
-export function waffle(cells: WaffleCell[], columns: number): HTMLElement {
-  const grid = h('div', { class: 'waffle', style: `--columns:${columns}` });
-  cells.forEach((cell) => {
-    grid.append(h('i', { class: `cell s-${cell.state}`, 'data-id': cell.id }));
+export function waffle(cells: WaffleCell[], columns: number, onPick?: (id: string) => void): HTMLElement {
+  const grid = h('div', { class: 'waffle', style: `--columns:${columns}${columns > 30 ? ';--gap:1px' : ''}` });
+  const byKey = new Map<string, WaffleCell>();
+  cells.forEach((cell, index) => {
+    const key = cell.id ?? String(index);
+    byKey.set(key, cell);
+    grid.append(h('i', { class: `cell s-${cell.state}`, 'data-cell': key }));
   });
-  const byId = new Map(cells.map((cell) => [cell.id, cell]));
   grid.addEventListener('pointermove', (event) => {
-    const target = (event.target as HTMLElement).closest<HTMLElement>('.cell');
+    const key = (event.target as HTMLElement).closest<HTMLElement>('.cell')?.dataset.cell;
     const panel = grid.closest('figure') ?? grid;
     for (const lit of panel.querySelectorAll('.cell.lit')) lit.classList.remove('lit');
-    if (!target?.dataset.id) return tip(null);
-    for (const same of panel.querySelectorAll(`.cell[data-id="${CSS.escape(target.dataset.id)}"]`))
+    if (!key) return tip(null);
+    for (const same of panel.querySelectorAll(`.cell[data-cell="${CSS.escape(key)}"]`))
       same.classList.add('lit');
-    tip(byId.get(target.dataset.id)!.describe(), event.clientX, event.clientY);
+    tip(byKey.get(key)!.describe(), event.clientX, event.clientY);
   });
   grid.addEventListener('pointerleave', () => {
     for (const lit of (grid.closest('figure') ?? grid).querySelectorAll('.cell.lit')) lit.classList.remove('lit');
     tip(null);
   });
+  if (onPick) grid.addEventListener('click', (event) => {
+    const key = (event.target as HTMLElement).closest<HTMLElement>('.cell')?.dataset.cell;
+    const id = key && byKey.get(key)?.id;
+    if (id) onPick(id);
+  });
   return grid;
+}
+
+/** A release-to-main dumbbell for one document. */
+export function dumbbell(from: number | null, to: number, low: number, high: number): SVGSVGElement {
+  const width = 84;
+  const x = linear(low, high, 5, width - 5);
+  const svg = s('svg', { width, height: 12, viewBox: `0 0 ${width} 12`, class: 'dumbbell', 'aria-hidden': 'true' });
+  svg.append(s('line', { x1: 5, x2: width - 5, y1: 6, y2: 6, class: 'rail' }));
+  if (from !== null) {
+    svg.append(s('line', { x1: x(from), x2: x(to), y1: 6, y2: 6, class: to >= from ? 'gain' : 'loss' }));
+    svg.append(s('circle', { cx: x(from), cy: 6, r: 3, class: 'from' }));
+  }
+  svg.append(s('circle', { cx: x(to), cy: 6, r: 3.4, class: 'to' }));
+  return svg;
 }

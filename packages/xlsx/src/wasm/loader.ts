@@ -1131,6 +1131,7 @@ function wrapWorkbookDocument(
   function pngEngine(reportedFontCdnErrors?: Set<Error>): XlsxPngEngine {
     return {
       reportedFontCdnErrors,
+      mediaBytes: (assetId) => handle.mediaBytes(assetId),
       doc: doc as unknown as XlsxPngEngine['doc'],
       onSheet: (sheet, read) => {
         const active = parseJson<SheetInfo>(() => doc.sheetInfoJson()).activeSheet;
@@ -1533,7 +1534,33 @@ function wrapWorkbookDocument(
       if (hasCalculationContext && request.calculation !== undefined) {
         validateCalculationOverride(request.calculation);
       }
-      return parseJson(() => doc.applyEditsJson(editRequestJson(request)), true);
+      return mutatingWasmCall(() => {
+        const result: XlsxEditResult = JSON.parse(doc.applyEditsJson(editRequestJson(request)));
+        const steps = request.steps;
+        if (result.ok && result.applied) {
+          const step = steps?.[0];
+          if (step?.op === 'addSheet') {
+            const { sheetIds }: SheetInfo = JSON.parse(doc.sheetInfoJson());
+            result.receipts[0].sheetId = sheetIds[step.index ?? sheetIds.length - 1];
+          }
+          const additions = result.receipts.filter(({ changed, stepIndex }) =>
+            changed && steps[stepIndex]?.op === 'addConditionalFormat');
+          if (additions.length > 0) {
+            const { sheetIds }: SheetInfo = JSON.parse(doc.sheetInfoJson());
+            for (const receipt of additions) {
+              const sheet = sheetIds.indexOf(receipt.target.sheetId);
+              if (sheet < 0) continue;
+              const rules: ConditionalFormatInfo[] = JSON.parse(doc.conditionalFormatsJson(sheet));
+              let added: ConditionalFormatInfo | undefined;
+              for (const rule of rules) {
+                if (!added || rule.priority > added.priority) added = rule;
+              }
+              if (added) receipt.ruleId = added.id;
+            }
+          }
+        }
+        return result;
+      });
     },
     exportStructured(options: XlsxExportOptions = {}): XlsxExportResult<XlsxStructuredContent> {
       return parseJson(() => doc.exportStructuredJson(JSON.stringify(options)));

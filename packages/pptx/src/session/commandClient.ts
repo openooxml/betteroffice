@@ -15,6 +15,7 @@ import type {
 import { createPresentationSharedAdapter,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
 import { presentationSharedInputs, type PresentationSharedInput } from './commandSharedInput';
+import { withCommandSvgDecoding } from './commandSvgDecoding';
 import {
   CommandOutcomeUnknown, PRESENTATION_COMMAND_METHODS,
   type PresentationCommandAck,
@@ -103,6 +104,7 @@ async function createCommandClient(
   const transportErrors = new Set<(error: unknown) => void>();
   const outstandingCalls = new Set<number>();
   const suppliedFaces = new Set(options.fonts?.map(faceKey));
+  const svgTransport = withCommandSvgDecoding(transport);
   const guarded: SessionTransport = {
     post(message, transfer) {
       if (installDefaultFonts && isClientMessage(message) && message.kind === 'call' &&
@@ -132,7 +134,7 @@ async function createCommandClient(
         }
         listener(message);
       };
-      return transport.listen((message) => {
+      return svgTransport.listen((message) => {
         if (isHostMessage(message) && message.kind === 'event' && message.name === 'fontFaceRequest') {
           const { id, family, bold, italic } = message.payload as FontFaceLoadRequest;
           const reply = (bytes: ArrayBuffer | null) => {

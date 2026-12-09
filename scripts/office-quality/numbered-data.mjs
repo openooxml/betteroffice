@@ -2,12 +2,15 @@ import { isFailureClass } from './failures.mjs';
 
 /** @typedef {'docx' | 'pptx' | 'xlsx'} NumberedFormat */
 /** @typedef {{similarity: (number | null)[], pages: (number | null)[], reference_pages: (number | null)[], timing_ms: (number | null)[], status: string[]}} NumberedColumns */
+/** @typedef {NumberedColumns & {libreoffice_similarity: (number | null)[], libreoffice_pages: (number | null)[], libreoffice_timing_ms: (number | null)[], libreoffice_status: (string | null)[]}} VisualColumns */
 /** @typedef {{token: string, pages: number}} NumberedImages */
 /** @typedef {Partial<Record<NumberedFormat, Record<string, NumberedImages>>>} ImageManifest */
-/** @typedef {{schema: 1, commit: string, run_url: string, formats: Record<NumberedFormat, NumberedColumns>, images?: ImageManifest}} CompactNumbered */
+/** @typedef {{commit: string, run_url: string, images?: ImageManifest} & ({schema: 1, formats: Record<NumberedFormat, NumberedColumns>} | {schema: 2, formats: Record<NumberedFormat, VisualColumns>})} CompactNumbered */
 
 export const FORMATS = /** @type {const} */ (['docx', 'pptx', 'xlsx']);
 export const NUMBERED_COLUMNS = ['similarity', 'pages', 'reference_pages', 'timing_ms', 'status'];
+const VISUAL_COLUMNS = [...NUMBERED_COLUMNS, 'libreoffice_similarity', 'libreoffice_pages', 'libreoffice_timing_ms', 'libreoffice_status'];
+export const numberedColumns = (schema) => schema === 1 ? NUMBERED_COLUMNS : VISUAL_COLUMNS;
 const RUN_URL = /^(https:\/\/github\.com\/(?!\.+\/)[\w.-]+\/(?!\.+\/)[\w.-]+\/actions\/runs\/([1-9]\d*))(?:\/attempts\/([1-9]\d*))?$/;
 const validAttempt = (value) => typeof value === 'string' && value[0] !== '0' && value.length > 0 && !/\D/.test(value);
 
@@ -66,24 +69,31 @@ export function parseCompactNumbered(text) {
 export function validateCompactNumbered(value) {
   const fields = ['schema', 'commit', 'run_url', 'formats'];
   if (value && Object.hasOwn(value, 'images')) fields.push('images');
-  if (!exactFields(value, fields) || value.schema !== 1 ||
+  if (!exactFields(value, fields) || ![1, 2].includes(value.schema) ||
       typeof value.commit !== 'string' || value.commit.length !== 40 || !/^[a-f0-9]{40}$/.test(value.commit) ||
       normalizedRun(value.run_url) === null || !exactFields(value.formats, FORMATS)) invalid();
+  const keys = numberedColumns(value.schema);
   for (const format of FORMATS) {
     const columns = value.formats[format];
-    if (!exactFields(columns, NUMBERED_COLUMNS) || !Array.isArray(columns.status) ||
-        !NUMBERED_COLUMNS.every((key) => Array.isArray(columns[key]) && columns[key].length === columns.status.length)) invalid();
-    const { similarity, pages, reference_pages, timing_ms, status } = columns;
-    for (let index = 0; index < status.length; index += 1) {
-      const score = similarity[index];
-      if (!numberedStatus(status[index]) || (status[index] === 'scored') !== (score !== null) ||
-          !nullable((number) => similarityValue(number) && roundSimilarity(number) === number, score) ||
-          !nullable(countValue, pages[index]) || !nullable(countValue, reference_pages[index]) ||
-          !nullable(countValue, timing_ms[index])) invalid();
+    if (!exactFields(columns, keys) || !Array.isArray(columns.status) ||
+        !keys.every((key) => Array.isArray(columns[key]) && columns[key].length === columns.status.length)) invalid();
+    const validSimilarity = (number) => similarityValue(number) && roundSimilarity(number) === number;
+    for (let index = 0; index < columns.status.length; index += 1) {
+      if (!numberedStatus(columns.status[index]) ||
+          !validVisual(columns.status[index], columns.similarity[index], columns.pages[index], columns.timing_ms[index], validSimilarity, countValue) ||
+          !nullable(countValue, columns.reference_pages[index])) invalid();
+      if (value.schema === 1) continue;
+      if (!validVisual(columns.libreoffice_status[index], columns.libreoffice_similarity[index], columns.libreoffice_pages[index],
+        columns.libreoffice_timing_ms[index], validSimilarity, countValue)) invalid();
     }
   }
   if (fields.includes('images')) validateImages(value.images, value.formats);
   return value;
+}
+
+export function validVisual(status, score, pages, ms, validSimilarity, validMs) {
+  return nullable(numberedStatus, status) && (status === 'scored') === (score !== null) &&
+    nullable(validSimilarity, score) && nullable(countValue, pages) && nullable(validMs, ms);
 }
 
 function validateImages(images, formats) {
@@ -117,5 +127,13 @@ export function assertNumberedMatchesAggregate(numbered, aggregate) {
       throw new Error(`large-set-numbered.json ${format} sample count does not match large-set.json`);
     if (status.filter((value) => value === 'scored').length !== entry.fidelity?.commit?.scored)
       throw new Error(`large-set-numbered.json ${format} scored count does not match large-set.json`);
+    if (numbered.schema === 1) continue;
+    const office = entry.fidelity?.libreoffice;
+    const { libreoffice_status, libreoffice_similarity, libreoffice_pages, libreoffice_timing_ms } = numbered.formats[format];
+    if (libreoffice_status.filter((value) => value === 'scored').length !== (office == null ? 0 : office.scored))
+      throw new Error(`large-set-numbered.json ${format} LibreOffice scored count does not match large-set.json`);
+    if (office == null && [libreoffice_status, libreoffice_similarity, libreoffice_pages, libreoffice_timing_ms]
+      .some((column) => column.some((value) => value !== null)))
+      throw new Error(`large-set-numbered.json ${format} LibreOffice values without fidelity in large-set.json`);
   }
 }

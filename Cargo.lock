@@ -101,14 +101,20 @@ dependencies = [
 name = "betteroffice-docx"
 version = "0.6.0"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-docx-edit",
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
  "betteroffice-docx-raster",
+ "betteroffice-drawingml",
  "betteroffice-fonts",
+ "betteroffice-metafile",
  "betteroffice-ooxml-fidelity",
+ "betteroffice-ooxml-pdf",
+ "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
+ "image",
  "png",
  "serde_json",
  "sha2",
@@ -231,6 +237,7 @@ dependencies = [
  "betteroffice-fonts-cjk",
  "betteroffice-fonts-intl",
  "betteroffice-fonts-latin",
+ "brotli-decompressor",
  "cc",
  "lol_alloc",
  "quick-xml",

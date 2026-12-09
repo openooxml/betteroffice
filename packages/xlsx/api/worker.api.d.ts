@@ -540,7 +540,7 @@ export interface DisplayList {
  */
 import type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess } from '../../../shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
-import type { NumberFormatMutation, RangeStylePatch } from './wasm/loader';
+import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 export type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess, } from '../../../shared/host-contracts/edits';
 /** Provenance only: it neither grants permission nor selects history. */
 export type XlsxEditSource = 'host' | 'agent';
@@ -610,6 +610,8 @@ export type XlsxEditOperation = {
     op: 'setCellInputs';
     target: XlsxRangeTarget;
     inputs: string[][];
+    /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+    copyFrom?: XlsxCellAddress;
 } | {
     op: 'setCellValues';
     target: XlsxRangeTarget;
@@ -619,6 +621,8 @@ export type XlsxEditOperation = {
     op: 'setFormulas';
     target: XlsxRangeTarget;
     formulas: string[][];
+    /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+    copyFrom?: XlsxCellAddress;
 } | {
     /** Relative mutations resolve against each cell's current format. */
     op: 'setNumberFormat';
@@ -662,6 +666,26 @@ export type XlsxEditOperation = {
     target: XlsxRangeTarget;
     enabled: boolean;
 } | {
+    op: 'addConditionalFormat';
+    target: XlsxRangeTarget;
+    rule: ConditionalFormatRuleInput & {
+        format: DifferentialFormatInput;
+    };
+} | {
+    op: 'removeConditionalFormat';
+    sheetId: string;
+    ruleId: string;
+} | {
+    op: 'setDefinedName';
+    name: string;
+    refersTo: string;
+    scope?: string | null;
+    hidden?: boolean;
+} | {
+    op: 'deleteDefinedName';
+    name: string;
+    scope?: string | null;
+} | {
     /**
      * Literal replacement in each cell's entered text inside `target`, case-insensitive
      * unless `matchCase`; the result is entered as if typed, as `setCellInputs` does.
@@ -683,6 +707,35 @@ export type XlsxEditOperation = {
     matchCase?: boolean;
     /** Defaults to `sheet`. `workbook` skips a hidden, very hidden or non-worksheet target. */
     within?: 'sheet' | 'workbook';
+} | {
+    op: 'insertRows';
+    target: XlsxRangeTarget;
+    position: 'above' | 'below';
+} | {
+    op: 'insertColumns';
+    target: XlsxRangeTarget;
+    position: 'left' | 'right';
+} | {
+    op: 'deleteRows';
+    target: XlsxRangeTarget;
+} | {
+    op: 'deleteColumns';
+    target: XlsxRangeTarget;
+} | {
+    op: 'addSheet';
+    name?: string;
+    index?: number;
+} | {
+    op: 'removeSheet';
+    sheetId: string;
+} | {
+    op: 'moveSheet';
+    sheetId: string;
+    index: number;
+} | {
+    op: 'renameSheet';
+    sheetId: string;
+    name: string;
 };
 export type XlsxEditStep = XlsxEditOperation & {
     expect?: {
@@ -741,6 +794,9 @@ export interface XlsxEditReceipt {
     /** Row-major. */
     changedCells: XlsxCellAddress[];
     replace?: XlsxReplaceStats;
+    sheetId?: string;
+    /** The committed rule ID from `addConditionalFormat`. */
+    ruleId?: string;
 }
 /** What one step would do; it cannot be committed later. */
 export interface XlsxEditPreview {
@@ -1099,6 +1155,15 @@ export type XlsxExportResult<T> = {
     content: T;
 } | OperationRefusal<XlsxExportFailure>;
 export type { XlsxHeaderFooterText, XlsxHeaderFooterPair, XlsxSheetHeaderFooter } from './edits';
+
+// ---- render/pictures.d.ts ----
+type PictureBytes = ArrayBuffer | Uint8Array;
+type PictureResolver = (assetId: string) => ImageBitmap | null;
+export declare function createSheetPictures(read: (assetId: string) => PictureBytes | Promise<PictureBytes>, repaint?: () => void): PictureResolver & {
+    loadAll(assetIds: Iterable<string>): Promise<PictureResolver>;
+    dispose(): void;
+};
+export {};
 
 // ---- saveWarnings.d.ts ----
 export type { SaveResult, SaveWarning, SaveWarningCode } from '../../../shared/office-session/saveWarnings';
@@ -1494,6 +1559,8 @@ export type WorkbookCommandTicket = Omit<CommandTicket, 'ack'> & {
 };
 export type WorkbookSubmitOptions<X = unknown> = SubmitOptions<X>;
 export type WorkbookEchoHooks<X = unknown> = EchoHooks<X, WorkbookCommandFrame>;
+export declare function isConditionalFormatOrNameEdit(step: unknown): boolean;
+export declare function hasConditionalFormatOrNameEdit(steps: unknown): boolean;
 export declare function isWorkbookCommandFrameRequest(value: unknown): value is WorkbookCommandFrameRequest;
 export declare function validateWorkbookCommandEnvelope(value: unknown): asserts value is WorkbookCommand;
 export declare function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFrameBytes?: ReadonlyMap<number, number>): void;
@@ -1722,6 +1789,8 @@ export interface WorkbookSessionEvents {
     changed: {
         version: number;
         dirty: boolean;
+        sheets?: WorkbookSheetSummary[];
+        activeSheet?: number;
     };
     collaborationUpdate: {
         update: Uint8Array;
@@ -1836,6 +1905,7 @@ export declare class WorkbookPeerHydrationError extends Error {
 
 // ---- session/replay.d.ts ----
 import type { MethodPolicies } from '../../../../shared/office-session';
+import type { XlsxEditRequest, XlsxEditStep } from '../edits';
 import type { StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
@@ -1918,6 +1988,8 @@ export declare const workbookSessionInternals: WeakMap<WorkbookSession, {
     initialCalculation?: WorkbookCalculationContext | null;
     preview?(viewport: Viewport, sheet: number, ops: readonly WorkbookReplayOp[]): Promise<WorkbookFrame>;
 }>;
+export declare function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | undefined;
+export declare function hasLayoutEdit(request: XlsxEditRequest): boolean;
 export declare function validateWorkbookReplayEnvelope(value: unknown): asserts value is WorkbookReplayEnvelope;
 export declare function workbookReplayRefused(result: unknown): boolean;
 export declare function applyWorkbookReplayOp(handle: WorkbookHandle, op: WorkbookReplayOp): WorkbookReplayReply['result'];
@@ -4342,6 +4414,8 @@ export interface XlsxPngOptions {
 
 // ---- worker.d.ts ----
 export * from './workerSession';
+/** @internal */
+export { createSheetPictures } from './render/pictures';
 /** @internal */
 export type { CommandBasis, CommandIdentity, CommandStatus, WorkbookAck, WorkbookCommand, WorkbookCommandContext, WorkbookCommandFrame, WorkbookCommandFrameRequest, WorkbookCommandKind, WorkbookCommandPayload, WorkbookCommandSelection, WorkbookEditState, WorkbookEditPayload, WorkbookEditConnection, WorkbookEditFrame, WorkbookSharedCommand, WorkbookSharedAck, WorkbookSharedWireAck, WorkbookSharedOutcome, WorkbookCommandTicket, WorkbookEchoHooks, WorkbookSubmitOptions, WorkbookTicketOutcome, } from './session/commandProtocol';
 /** @internal */

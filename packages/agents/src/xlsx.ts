@@ -236,7 +236,7 @@ export class XlsxAgentWorkbook extends PrototypeDocument<CellChange, XlsxEditSte
         target.version = current.version;
       }
       const calculation = this.handle.calculationStatus();
-      return { applied: result.applied, version: this.currentVersion(), changedSheets: result.applied ? new Set(steps.map(step => step.target.sheetId)).size : 0, calculation: { changedCells: result.changed?.length ?? 0, cycleCells: 0, limitedCells: calculation.limitedCells.length, truncated: calculation.budgetExhausted ?? false } };
+      return { applied: result.applied, version: this.currentVersion(), changedSheets: result.applied ? new Set(steps.flatMap(step => 'target' in step ? [step.target.sheetId] : [])).size : 0, calculation: { changedCells: result.changed?.length ?? 0, cycleCells: 0, limitedCells: calculation.limitedCells.length, truncated: calculation.budgetExhausted ?? false } };
     } catch (error) {
       if ((this.ownsHandle && error instanceof engines.get('xlsx').module.StaleProposalError) || (!this.ownsHandle && error instanceof Error && error.name === 'StaleProposalError' && 'cells' in error && 'targets' in error)) throw new DocumentToolError('STALE_TARGET', 'Target cells changed. Read fresh cells and create a new proposal.', { cells: (error as { cells: unknown }).cells, targets: (error as { targets: unknown }).targets });
       if ((error instanceof Error ? error.message : String(error)).startsWith('Stale proposal:')) throw new DocumentToolError('STALE_TARGET', 'Target cells changed. Read fresh cells and create a new proposal.');

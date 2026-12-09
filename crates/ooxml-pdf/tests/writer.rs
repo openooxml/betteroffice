@@ -171,6 +171,8 @@ fn writes_two_pages_with_their_own_media_boxes_and_model_coordinates() {
         "/Count 2",
         "/MediaBox [0 0 120 80]",
         "/MediaBox [0 0 70 90]",
+        "/CropBox [0 0 120 80]",
+        "/CropBox [0 0 70 90]",
     ] {
         assert!(position(&output.bytes, value.as_bytes()).is_some());
     }
@@ -366,25 +368,6 @@ fn writes_even_odd_clip_and_stroke_attributes() {
         "\nS",
     ] {
         assert!(content[0].contains(value), "missing {value:?}");
-    }
-}
-
-#[test]
-fn unsupported_ops_and_document_features_warn_once_per_scope() {
-    let dest = Op::Dest {
-        name: "example".into(),
-        point: Point { x: 4.0, y: 20.0 },
-    };
-    let mut doc = document(vec![dest.clone(), dest]);
-    doc.lang = Some("en".into());
-    doc.pages[0].label = Some("A".into());
-    let output = write(&doc, &WriteOptions::default()).unwrap();
-    assert_eq!(output.warnings.len(), 2);
-    for page in [Some(0), None] {
-        assert!(output.warnings.contains(&Warning {
-            page,
-            kind: WarningKind::OpUnsupported
-        }));
     }
 }
 

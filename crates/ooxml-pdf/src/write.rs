@@ -7,6 +7,7 @@ mod content;
 mod document;
 mod gradient;
 mod image;
+mod navigation;
 mod validate;
 
 /// Resource limits for writing a PDF.

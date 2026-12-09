@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 
 export const ORIGIN = 'https://benchmarks.betteroffice.dev';
-export const PAGES = ['/'];
+export const PAGES = ['/', '/compare', '/large'];
 
 export const robots = () => `User-agent: *\nAllow: /\nDisallow: /large/\n\nSitemap: ${ORIGIN}/sitemap.xml\n`;
 

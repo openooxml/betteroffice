@@ -118,6 +118,7 @@ const EAST_ASIAN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
             "yu gothic medium",
             "yu gothic light",
             "游ゴシック",
+            "游ゴシック light",
         ],
         YU_2048,
     ),
@@ -340,6 +341,13 @@ pub fn requested_line_metrics(family: &str) -> Option<RequestedLineMetrics> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yu_gothic_light_measures_the_same_under_its_japanese_name() {
+        let light = requested_line_metrics("Yu Gothic Light");
+        assert!(light.is_some());
+        assert_eq!(requested_line_metrics("游ゴシック Light"), light);
+    }
 
     /// Every Word family `@betteroffice/fonts` substitutes a Noto CJK face for.
     /// A miss measures that family with Noto's 1.448 em span.

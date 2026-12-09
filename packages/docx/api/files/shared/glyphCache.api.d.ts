@@ -1,4 +1,4 @@
-// @betteroffice/docx declaration layout/render/glyphCache.d.ts
+// @betteroffice/docx declaration shared/glyphCache.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
 /** outline path commands in font units, y-up (font convention). */
 export type OutlineCommand = {

@@ -26,7 +26,8 @@ import { flushAdmittedInput, type PeerlessAdmissionResult, type PeerlessFormatti
 import type { DocxHostSearch } from '../hooks/useHostSearch';
 import type { SelectionState } from '../types';
 import { yrsSelectionState } from '../hooks/useSelectionTracker';
-import { groupRevisions } from '../revisionGroups';
+import { groupReview, groupRevisions } from '../revisionGroups';
+import { hostReviewComments } from '../../../../../../shared/office-session/docxReview';
 import { readPresentedReview, reviewDescribes, reviewMatches } from './workerReview';
 import { workerRevisions, type WorkerRevisionState } from './workerRevisions';
 import type { DocxProposalResult, DocxProposalSnapshot, DocxReviewSnapshot, DocxReviewTarget, YrsStoryRange } from '@betteroffice/docx/yrs';
@@ -84,7 +85,7 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   print?(preview?: boolean): Promise<void>;
   currentPage?(): number;
   scrollToPage?(number: number): void;
-  scrollToParagraph?(paraId: string): Promise<boolean>;
+  scrollToParagraph?: DocxEditorRef['scrollToParagraph'];
   scrollToReviewTarget?(target: DocxReviewTarget): Promise<boolean>;
   comments?(): Comment[];
   hostComments?: Comment[];
@@ -269,23 +270,29 @@ export function createPeerlessShellController(initial: Options) {
     if (current !== binding) throw new WorkerReadSupersededError('Document was replaced');
     return current;
   };
-  const read = async <K extends DocxDocumentRead['kind']>(request: DocxDocumentRead & { kind: K }): Promise<DocxDocumentReadValues[K]> => {
-    const current = await flush();
+  const readVersioned = async <K extends DocxDocumentRead['kind']>(request: DocxDocumentRead & { kind: K }, settle = flush): Promise<{ version: string; value: DocxDocumentReadValues[K] }> => {
+    const readGeneration = generation;
+    const current = await settle();
+    if (current !== binding || readGeneration !== generation) throw new WorkerReadSupersededError('Document was replaced');
     const view = current.viewStore.getSnapshot();
     const revisionReadAtStart = revisionRead;
     const result = await options.read<K>(request);
-    if (current !== binding) throw new WorkerReadSupersededError('Document was replaced');
+    if (current !== binding || readGeneration !== generation) throw new WorkerReadSupersededError('Document was replaced');
     if (view.version !== current.viewStore.getSnapshot().version || !sameIdentity(view.identity, current.viewStore.getSnapshot().identity)) throw new WorkerReadSupersededError('Worker read was superseded');
-    if (request.kind === 'readRevisions' && revisionReadAtStart === revisionRead) {
+    const sites = request.kind === 'readRevisions' ? result.value as DocxDocumentReadValues['readRevisions']
+      : request.kind === 'readReview' ? (result.value as DocxDocumentReadValues['readReview']).revisions : null;
+    if (sites && revisionReadAtStart === revisionRead) {
       revisionRead.value = {
-        ids: new Set((result.value as DocxDocumentReadValues['readRevisions']).map(site => site.revisionId)),
+        ids: new Set(sites.map(site => site.revisionId)),
         version: result.version,
         viewVersion: view.version,
       };
       emit(commands.refresh, undefined);
     }
-    return result.value;
+    return { version: result.version, value: result.value };
   };
+  const read = async <K extends DocxDocumentRead['kind']>(request: DocxDocumentRead & { kind: K }): Promise<DocxDocumentReadValues[K]> =>
+    (await readVersioned<K>(request)).value;
   const readAt = async <K extends DocxDocumentRead['kind']>(request: DocxDocumentRead & { kind: K }, token: string): Promise<DocxDocumentReadValues[K]> => {
     const current = await flush();
     const view = current.viewStore.getSnapshot();
@@ -962,7 +969,15 @@ export function createPeerlessShellController(initial: Options) {
     exportStructuredWithPages,
     flushPendingInput: async () => { await flushComments(); },
     readParagraphs: (request) => read({ kind: 'readParagraphs', request }),
-    readRevisions: async () => ({ revisions: groupRevisions(await read({ kind: 'readRevisions' })) }),
+    readRevisions: async () => {
+      const { version, value } = await readVersioned({ kind: 'readRevisions' });
+      return { version, revisions: groupRevisions(value) };
+    },
+    readReview: async () => {
+      const { version, value } = await readVersioned({ kind: 'readReview' }, flushComments);
+      return groupReview(version, options.hostComments
+        ? { ...value, comments: hostReviewComments(options.hostComments, value.comments) } : value);
+    },
     getParagraphIdentities: () => read({ kind: 'paragraphIdentities' }),
     resolveParagraphAnchors: async (anchors) => {
       const current = await flush();
@@ -1005,7 +1020,7 @@ export function createPeerlessShellController(initial: Options) {
     getCurrentPage: () => options.currentPage?.() ?? 1,
     getTotalPages: () => snapshot.view?.geometry?.pages.length ?? 0,
     scrollToPage: (number) => options.scrollToPage?.(number),
-    scrollToParagraph: (paraId) => options.scrollToParagraph?.(paraId) ?? Promise.resolve(false),
+    scrollToParagraph: (...args) => options.scrollToParagraph?.(...args) ?? Promise.resolve(false),
     scrollToComment: (commentId) => Number.isSafeInteger(commentId) ? revealReviewTarget({ kind: 'comment', id: commentId }) : Promise.resolve(false),
     scrollToChange: (revisionId) => revealReviewTarget({ kind: 'revision', revisionId: String(revisionId) }),
     focus: () => options.focus(),

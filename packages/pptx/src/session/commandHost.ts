@@ -5,11 +5,15 @@ import { validPresenceCursor } from '../collaboration/presence';
 import type { PptxPresenceCursor } from '../collaboration/types';
 import { createPresentationCollaboration } from './collaboration';
 import { createMetafileSvg, isMetafileSource } from './metafileSvg';
+import type { createCommandSvgDecoder } from './commandSvgDecoding';
+import { presentationContexts } from '../wasm/presentationContext';
+import { beforePictureDeadline } from '../render/png';
 import { pngExportReply } from './pngExportReply';
 import { PptxDocument, engineKind } from '../wasm/engine';
 import { deferReply, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
 import { isCommandEnvelope } from '../../../../shared/office-session/commands/types';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { isDirectMutation } from '../../../../shared/pptxCommandArguments';
 import { setFontCdnConfiguration, type FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { fontCdnCacheKey } from '../../../../shared/office-session/fontCdnRuntime';
 import { slicedFacesSupported } from '../../../../shared/office-session/render/pptxSlicedFonts';
@@ -45,7 +49,7 @@ import { createPresentationCommandProjection,
 import { findLine, hitGeometry, indexHitGeometry, navigateGeometry, transformedRect,
   type CommandHitGeometryIndex } from './commandGeometry';
 import {
-  CommandOutcomeUnknown, PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_ADMISSION,
+  CommandOutcomeUnknown, PptxResourceLimitError, PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_ADMISSION,
   type PresentationCommandAccessResult,
   type PresentationCommandAck,
   type PresentationCommandEditState,
@@ -71,6 +75,7 @@ const DEFAULT_FONT_RETRY_DELAYS_MS = [2000, 8000];
 
 const MIN_FONT_SIZE_PT = 1;
 const MAX_FONT_SIZE_PT = 4000;
+const MAX_FONT_BYTES = 64 * 1024 * 1024;
 const PIPE_OPTION_KEYS = new Set(['maxFrameBytes', 'maxMessagesPerFrame', 'user']);
 
 export const commandDefaultFontModule = { load: (): Promise<FontModule> => import('./commandDefaultFonts') };
@@ -80,6 +85,16 @@ const COVERAGE_SCRIPTS = new Set<unknown>(['cjk-jp', 'cjk-kr', 'cjk-sc', 'cjk-tc
 function ownedBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
     ? bytes.buffer : bytes.slice().buffer;
+}
+
+async function decodeWoff2FontFace(bytes: ArrayBuffer): Promise<ArrayBuffer> {
+  if (!(bytes instanceof ArrayBuffer)) return bytes;
+  const view = new Uint8Array(bytes);
+  if (view[0] !== 0x77 || view[1] !== 0x4f || view[2] !== 0x46 || view[3] !== 0x32) return bytes;
+  if (bytes.byteLength > MAX_FONT_BYTES) {
+    throw new PptxResourceLimitError(`render resource limit exceeded: font exceeds ${MAX_FONT_BYTES} bytes`);
+  }
+  return (await decodeFontFace(bytes, { codec: 'woff2' })).font;
 }
 
 function normalizeFontSize(size: number): number {
@@ -98,6 +113,8 @@ export interface PresentationCommandHostOptions {
   installDefaultFonts?(faces: readonly DefaultFontFace[]): Promise<readonly DefaultFontFace[]>;
   /** Asks the main thread for a face; used only when the session opened with `hostFontFaces`. */
   loadFontFace?: FontFaceLoader;
+  svgDecoder?: Pick<ReturnType<typeof createCommandSvgDecoder>, 'decodeCanvas' | 'signal'>;
+  pictureProgress?(): void;
 }
 
 export interface PresentationCommandRegistration {
@@ -122,9 +139,11 @@ export function registerPresentationCommandHandlers(
     anchor: PptxCaretAnchor;
     focus: PptxCaretAnchor;
   };
+  type DirectMutationError = { name: string; message: string; type?: 'type' | 'range' | 'syntax'; cause?: string };
   type Admission =
     | { kind: 'observer'; enabled: boolean }
-    | { kind: 'invoke'; run(): unknown; result?: unknown; method: string; receipt?: PresentationHistoryReceipt }
+    | { kind: 'invoke'; run(): unknown; result?: unknown; method: string; receipt?: PresentationHistoryReceipt;
+      error?: DirectMutationError }
     | { kind: 'remote'; bytes?: readonly ArrayBuffer[]; pipe?: PipeCommandPayload<PptxPresenceCursor>; receipt?: PresentationHistoryReceipt }
     | { kind: 'batch'; request: PptxEditRequest; result?: PptxEditResult; receipt?: PresentationHistoryReceipt }
     | { kind: 'font'; font: { family: string; bytes: ArrayBuffer; bold?: boolean; italic?: boolean }; fallback: boolean; fontId?: number }
@@ -219,6 +238,7 @@ export function registerPresentationCommandHandlers(
   const projection = createPresentationCommandProjection();
   let retainedBasis: { version: string; seq: number } | undefined;
   const outcomes = new Map<number, PresentationCommandOutcome>();
+  const mutationErrors = new WeakMap<PresentationCommandOutcome, DirectMutationError>();
   const sharedReasons = new Map<number, string>();
   const mutations = new Map<number, Mutation>();
   const storyMutations = new Map<string, Map<number, Mutation>>();
@@ -229,10 +249,12 @@ export function registerPresentationCommandHandlers(
   const revisions = new Map<string, number>();
   const sentMedia = new Set<string>();
   const pendingMetafiles = new Set<string>();
-  const metafileConverter: ReturnType<typeof createMetafileSvg> = engineKind === 'native' ? {
+  const nativeMetafile = (assetId: string) => presentation().metafileSvg(assetId);
+  const wasmMetafiles = engineKind === 'native' ? undefined : createMetafileSvg();
+  const metafileConverter = wasmMetafiles ?? {
     start: async () => {}, ready: () => true, retryIn: () => undefined,
-    convert: (assetId: string, _bytes: Uint8Array) => presentation().metafileSvg(assetId),
-  } : createMetafileSvg();
+    convert: (assetId: string, _bytes: Uint8Array) => nativeMetafile(assetId),
+  };
   const metafiles = engineKind === 'native' ? metafileConverter : {
     ...metafileConverter,
     convert(assetId: string, bytes: Uint8Array) {
@@ -273,6 +295,14 @@ export function registerPresentationCommandHandlers(
       if (!opening) idleMetafiles();
     });
     return metafileLoad;
+  }
+
+  async function convertExportMetafile(assetId: string, source: Uint8Array, deadline: number): Promise<Uint8Array | undefined> {
+    if (disposed || Date.now() >= deadline || !isMetafileSource(source)) return undefined;
+    if (!wasmMetafiles) return nativeMetafile(assetId);
+    if (!metafiles.ready() && !(await beforePictureDeadline(deadline, loadMetafiles().then(() => true)))) return undefined;
+    if (disposed || Date.now() >= deadline) return undefined;
+    return wasmMetafiles.convertForExport(source);
   }
 
   async function readMetafileSvg(opened: PresentationHandle, partPath: string) {
@@ -342,6 +372,7 @@ export function registerPresentationCommandHandlers(
       void Promise.resolve().then(() => commandDefaultFontModule.load()).then((fonts) => {
         if (disposed || !requestedFonts) { finish(); return; }
         const late = finished;
+        const loadFontFace = hostFontFaces ? options.loadFontFace : undefined;
         defaultFonts = fonts.createCommandDefaultFonts(suppliedFonts, requestedFonts,
           (face, fromHost) => {
             const font = { ...face, bytes: new Uint8Array(face.bytes) };
@@ -371,7 +402,10 @@ export function registerPresentationCommandHandlers(
               options.onDefaultFonts(transferable({ ...result.value, defaultFonts: faces }, result.transfer));
             }
           }, options.installDefaultFonts, () => presentationEnableBrowserCoverageFallback(presentation()),
-          sessionFontProvider(fonts), slicedFonts, hostFontFaces ? options.loadFontFace : undefined);
+          sessionFontProvider(fonts), slicedFonts, loadFontFace ? async (request) => {
+            const bytes = await loadFontFace(request);
+            return bytes && decodeWoff2FontFace(bytes).catch(() => null);
+          } : undefined);
         finish(defaultFonts);
         creatingDefaultFonts = undefined;
         if (late) loadDefaultFonts();
@@ -1052,7 +1086,7 @@ export function registerPresentationCommandHandlers(
     if (command.kind === 'registerFont') {
       const { font, fallback } = command.payload;
       if (!font || !validText(font.family) || !/[^\s\u0085]/u.test(font.family) || !(font.bytes instanceof ArrayBuffer) ||
-        font.bytes.byteLength === 0 || font.bytes.byteLength > 64 * 1024 * 1024 ||
+        font.bytes.byteLength === 0 || font.bytes.byteLength > MAX_FONT_BYTES ||
         font.bold !== undefined && typeof font.bold !== 'boolean' || font.italic !== undefined && typeof font.italic !== 'boolean' ||
         fallback !== undefined && typeof fallback !== 'boolean') return 'invalid-payload';
       return { kind: 'font', font, fallback: fallback ?? false };
@@ -1573,9 +1607,17 @@ export function registerPresentationCommandHandlers(
       const object = objectSelection;
       const before = opened.version();
       opened.addUndoBoundary();
-      admitted.result = admitted.run();
+      try {
+        admitted.result = admitted.run();
+      } catch (error) {
+        if (!isDirectMutation(admitted.method) || !(error instanceof Error) || isEngineTrap(error) || before !== opened.version()) throw error;
+        const type = error instanceof TypeError ? 'type' : error instanceof RangeError ? 'range'
+          : error instanceof SyntaxError ? 'syntax' : undefined;
+        admitted.error = { name: error.name, message: error.message, type,
+          ...('cause' in error && typeof error.cause === 'string' ? { cause: error.cause } : {}) };
+      }
       opened.addUndoBoundary();
-      if (before === opened.version()) return false;
+      if (admitted.error || before === opened.version()) return false;
       admitted.receipt = { applied: true, changedSlideIds: [...revisions.keys()], deckSizeChanged: false,
         slideOrderChanged: ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'acceptProposal'].includes(admitted.method) };
       refreshHistory(command.seq, admitted.receipt);
@@ -1751,12 +1793,18 @@ export function registerPresentationCommandHandlers(
     presentation();
     if (command.kind !== 'activateSlide') refreshTopology();
     if (!matches(command) || !Number.isSafeInteger(command.seq) || command.seq < 1) return ack();
+    function reply(outcome: PresentationCommandOutcome): TransferResult<PresentationCommandAck> {
+      const result = ack([{ ...outcome }]);
+      const error = mutationErrors.get(outcome);
+      if (error) result.value.mutationResult = { seq: outcome.seq, error };
+      return result;
+    }
     const cached = outcomes.get(command.seq);
-    if (cached) return ack([{ ...cached }]);
+    if (cached) return reply(cached);
     if (command.seq <= throughSeq) return ack([{ seq: command.seq, status: 'refused',
       reason: 'stale-basis', committed: false }]);
     if (command.seq !== throughSeq + 1) return ack();
-    const refuse = (reason: PresentationCommandRefusalReason, staleProposalTargets?: string[]) => {
+    const refuse = (reason: PresentationCommandRefusalReason, staleProposalTargets?: string[], error?: DirectMutationError) => {
       if (command.kind === 'compositionCommit' && composition &&
         composition.id === command.payload?.compositionId) composition = undefined;
       const outcome: PresentationCommandOutcome = { seq: command.seq,
@@ -1764,8 +1812,9 @@ export function registerPresentationCommandHandlers(
         reason, committed: false, ...(staleProposalTargets ? { staleProposalTargets } : {}) };
       throughSeq = command.seq;
       outcomes.set(command.seq, outcome);
+      if (error) mutationErrors.set(outcome, error);
       trim();
-      return ack([outcome]);
+      return error ? reply(outcome) : ack([outcome]);
     };
     const admitted = admit(command);
     if (typeof admitted === 'string') return refuse(admitted);
@@ -1776,6 +1825,7 @@ export function registerPresentationCommandHandlers(
     try {
       const beforeText = admitted.kind === 'text' ? target(admitted.selection)!.text : '';
       const committed = apply(command, admitted);
+      if (admitted.kind === 'invoke' && admitted.error) return refuse('invalid-payload', undefined, admitted.error);
       const historyDirtySlideIds = committed && admitted.kind === 'history'
         ? refreshHistory(command.seq, admitted.receipt!, true)
         : admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide'
@@ -1955,11 +2005,22 @@ export function registerPresentationCommandHandlers(
         await wasmReady;
         if (slicing) slicedFonts = await slicing;
         if (disposed) throw new Error('Presentation command session is disposed');
+        const appFonts = input.fonts && await Promise.all(input.fonts.map(async (face) => {
+          const bytes = await decodeWoff2FontFace(face.bytes);
+          return { ...face, bytes: bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes };
+        }));
+        if (disposed) throw new Error('Presentation command session is disposed');
         const source = new Uint8Array(bytes);
-        handle = openPresentation(source, { clientId: input.clientId,
-          fonts: input.fonts?.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })),
+        handle = openPresentation(source, { clientId: input.clientId, fonts: appFonts,
           fallbackFonts: input.fallbackFonts?.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })),
           initialUpdate: input.initialUpdate, retainSource: false });
+        const context = presentationContexts.get(handle);
+        if (context) context.pngPictures = {
+          decodeSvg: options.svgDecoder?.decodeCanvas,
+          signal: options.svgDecoder?.signal,
+          progress: options.pictureProgress,
+          convertMetafile: convertExportMetafile,
+        };
         if (input.defaultFonts !== false) {
           for (const face of input.fonts ?? []) suppliedFonts.push({ family: face.family, bold: face.bold, italic: face.italic });
           hostFontFaces = input.hostFontFaces === true;
@@ -2107,12 +2168,12 @@ export function registerPresentationCommandHandlers(
     return transferable({ ...identity!, epoch: documentEpoch, throughSeq, version,
       ...(updates.length ? { updates } : {}), bytes }, [bytes]);
     },
-    renderCommandPng(_, request, target, options) {
+    renderCommandPng(_, request, target, pngOptions) {
       fence(request);
       const opened = presentation();
       const rendered = slicedFonts ? slicedFonts.completeExport(opened).then((byFamily) =>
-        opened.renderPng(target, { ...options, fonts: [...(options?.fonts ?? []), ...byFamily] }))
-        : opened.renderPng(target, options ?? {});
+        opened.renderPng(target, { ...pngOptions, fonts: [...(pngOptions?.fonts ?? []), ...byFamily] }))
+        : opened.renderPng(target, pngOptions ?? {});
       return pngExportReply(rendered);
     },
     accessCommandEditor(_, request, method, args) {

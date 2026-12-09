@@ -6,7 +6,7 @@ import { resolveReservations, validReservationsPayload, type DocxResolvedReserva
 import { readParsedToolbarMetadata, readResidentToolbarMetadata, type DocxToolbarMetadata } from './residentToolbarMetadata';
 import { readResidentRangeHighlights } from './residentRangeHighlights';
 import { releaseResidentDisplayListQueries, residentDisplayListQueries } from './residentDisplayListQueries';
-import { readResidentReviewSnapshot, readReviewTarget } from './residentReview';
+import { readResidentReviewComments, readResidentReviewSnapshot, readReviewTarget } from './residentReview';
 import { createResidentCollaboration, readResidentCollaborationState, readResidentPresence } from './residentCollaboration';
 import { stateVectorClock } from '../collaboration/protocol';
 import { LAYOUT_META_VERSION, type LayoutMetaV1, type RetainedLayoutMeta } from './layoutMeta';
@@ -121,7 +121,7 @@ import {
   retainedFramePageById,
   type RetainedFrame,
 } from '../layout/render/frameDelta';
-import { GlyphCache } from '../layout/render/glyphCache';
+import { GlyphCache } from '../../../../shared/glyphCache';
 import { wasmModuleMemories } from '../wasm/loadWasmAsset';
 import { saveWarmupPolicy, type SaveWarmupPolicy } from './saveWarmupPolicy';
 import {
@@ -2517,10 +2517,12 @@ async function handle(request: ScheduledRequest): Promise<void> {
       case 'readParagraphs':
         value = engine.readParagraphs(request.read.request);
         break;
-      case 'readRevisions': {
+      case 'readRevisions':
+      case 'readReview': {
         const owned = new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds));
-        value = session.geometryReader.listRevisions()
+        const revisions = session.geometryReader.listRevisions()
           .filter((revision) => !owned.has(revision.revisionId));
+        value = request.read.kind === 'readReview' ? { revisions, comments: readResidentReviewComments(session) } : revisions;
         break;
       }
       case 'listStories':

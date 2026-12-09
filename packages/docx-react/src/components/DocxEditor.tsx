@@ -572,6 +572,17 @@ export interface DocxInThreadEditorProps extends Omit<DocxEditorBaseProps, 'expe
 
 export type DocxEditorProps = DocxAsyncEditorProps | DocxLegacyEditorProps | DocxInThreadEditorProps;
 
+/** A comment and its live document ranges. */
+export interface DocxReviewComment {
+  id: number;
+  parentId: number | null;
+  author: string;
+  date: string | null;
+  text: string;
+  done: boolean;
+  anchors: DocxRevision['sites'][number]['range'][];
+}
+
 /**
  * DocxEditor ref interface
  */
@@ -593,10 +604,16 @@ export interface DocxEditorRef {
    */
   readParagraphs: (request: DocxReadParagraphsRequest) => Promise<DocxReadParagraphsResult>;
   /**
-   * Flushes pending input, then reads the pending tracked changes, one entry per revision id.
-   * Revisions owned by host proposals are left out.
+   * Flushes pending input, then reads the pending tracked changes, one entry per revision id, with the
+   * version they were read at. Revisions owned by host proposals are left out.
    */
-  readRevisions: () => Promise<{ revisions: DocxRevision[] }>;
+  readRevisions: () => Promise<{ version: string; revisions: DocxRevision[] }>;
+  /**
+   * Flushes pending input and reads tracked changes and all comments at one document version. With a
+   * controlled `comments` list, the comments are the host's, with the document's ranges.
+   * Revisions owned by host proposals are left out. Replies without anchors inherit their thread's ranges.
+   */
+  readReview(): Promise<{ version: string; revisions: DocxRevision[]; comments: DocxReviewComment[] }>;
   /** Reads paragraph identities from the current document. */
   getParagraphIdentities: () => Promise<DocxParagraphIdentitySnapshot>;
   /** Resolves paragraph anchors in input order at the current version. */
@@ -1101,6 +1118,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
 
   const {
     comments,
+    commentsRef,
     setComments,
     isAddingComment,
     setIsAddingComment,
@@ -2226,6 +2244,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     loadParsedDocument,
     loadBuffer,
     comments,
+    commentsRef,
     setComments,
     setShowCommentsSidebar,
     contentChangeSubscribersRef,
