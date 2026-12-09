@@ -528,7 +528,7 @@ for (const formatAccepted of [false, true]) {
   const formatStatus = formatAccepted ? 'accepted' : 'refused';
   const selection = formatAccepted ? 'A1' : 'columnA';
 
-  test(`typing is applied after a refused row insert and ${formatStatus} format`, async () => {
+  test(`typing around a refused row insert and ${formatStatus} format is applied once both are answered`, async () => {
     const run = await mount('A1', await workbookWithInvalidFormula());
     if (!formatAccepted) {
       const header = await waitFor(async () => {

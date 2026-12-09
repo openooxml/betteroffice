@@ -145,7 +145,7 @@ async function expectInput(page: Page, value: string) {
 for (const { name, accepted, rounds } of [
   { name: 'refused-host', accepted: false, rounds: 10 },
   { name: 'accepted-host', accepted: true, rounds: 10 },
-  { name: 'busy-worker', accepted: false, rounds: 3 },
+  { name: 'busy-worker-smoke', accepted: false, rounds: 3 },
 ]) {
   test(`xlsx typing loss: ${name}`, async ({ page }) => {
     await open(page);
@@ -154,7 +154,7 @@ for (const { name, accepted, rounds } of [
       if (accepted) await select(page, () => canvas(page).click({ position: { x: 12, y: 12 } }), a1);
       else await select(page, () => columnA(page).click(), a1, lastRowA);
 
-      if (name === 'busy-worker') {
+      if (name === 'busy-worker-smoke') {
         await startBusyBatch(page, round);
         await page.keyboard.press('ControlOrMeta+b');
       } else {
@@ -163,7 +163,7 @@ for (const { name, accepted, rounds } of [
       await typeAndCommit(page, value);
 
       await expectFormat(page, accepted);
-      if (name === 'busy-worker') {
+      if (name === 'busy-worker-smoke') {
         expect(await pinnedEvaluate(page, () => window.__xlsxTypingLoss.busyBatch!)).toMatchObject({ ok: true });
       } else {
         expect(await pinnedEvaluate(page, () => window.__xlsxTypingLoss.hostCommand!)).toMatchObject({ ok: accepted });
