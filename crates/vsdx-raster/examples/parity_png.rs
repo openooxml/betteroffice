@@ -11,8 +11,11 @@ use vsdx_render::Renderer;
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [fixtures, out, scale, fonts @ ..] = args.as_slice() else {
-        return Err("usage: parity_png <fixtures dir> <out dir> <scale> [font files...]".into());
+        return Err("usage: parity_png <fixtures dir> <out dir> <scale> <font files...>".into());
     };
+    if fonts.is_empty() {
+        return Err("no font files".into());
+    }
     let scale = scale.to_str().ok_or("invalid PNG scale")?.parse::<f32>()?;
     let out = Path::new(out);
     let mut renderer = Renderer::default();

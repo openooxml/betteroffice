@@ -97,7 +97,9 @@ test.describe('VSDX native pixel parity', () => {
     test(name, async ({ page }) => {
       const { native, browser } = await capture(page, name, true);
       for (const raster of [native, browser!]) {
-        expect(raster.rgba.some((channel, index) => index % 4 !== 3 && channel < 223), `${name} paints ink`).toBe(true);
+        expect([...raster.rgba.subarray(0, 4)], `${name} has an opaque white corner`).toEqual([255, 255, 255, 255]);
+        const ink = raster.rgba.some((channel, index) => index % 4 === 3 && channel === 255 && raster.rgba[index - 3] < 223);
+        expect(ink, `${name} paints ink`).toBe(true);
       }
       const { failedTiles, worstTile } = compare(native, browser!);
       const message = `${name} measured ${failedTiles} failing tiles (allowed ${allowedFailedTiles}). Worst tile ${JSON.stringify(worstTile)}`;
