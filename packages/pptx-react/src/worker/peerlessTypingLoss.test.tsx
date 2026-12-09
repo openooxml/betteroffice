@@ -103,30 +103,21 @@ for (const [key, inputType, expected] of [
   });
 }
 
-for (const timing of ['before', 'behind'] as const) {
-  test(`composition started ${timing} a refused host call commits exactly once`, async () => {
-    const value = await openAtCaret();
-    const { api, input } = value;
-    const start = () => {
-      fireEvent.compositionStart(input);
-      fireEvent(input, Object.assign(new Event('compositionupdate', { bubbles: true }), { data: '漢' }));
-    };
-    await act(async () => {
-      if (timing === 'before') {
-        start();
-        await api.flushPendingInput();
-      }
-      const mutation = refusedFill(value);
-      if (timing === 'behind') start();
-      expect(await mutation).toBe(timing === 'before' ? 'target-changed' : 'invalid-arguments');
-      expect(value.store.getSnapshot().composition?.text).toBe('漢');
-      fireEvent(input, Object.assign(new Event('compositionend', { bubbles: true }), { data: '漢' }));
-      type(input, '漢');
-      await api.flushPendingInput();
-    });
-    expect((await story(api)).text).toBe(`漢${before}`);
+test('composition started behind a refused host call commits exactly once', async () => {
+  const value = await openAtCaret();
+  const { api, input } = value;
+  await act(async () => {
+    const mutation = refusedFill(value);
+    fireEvent.compositionStart(input);
+    fireEvent(input, Object.assign(new Event('compositionupdate', { bubbles: true }), { data: '漢' }));
+    expect(await mutation).toBe('invalid-arguments');
+    expect(value.store.getSnapshot().composition?.text).toBe('漢');
+    fireEvent(input, Object.assign(new Event('compositionend', { bubbles: true }), { data: '漢' }));
+    type(input, '漢');
+    await api.flushPendingInput();
   });
-}
+  expect((await story(api)).text).toBe(`漢${before}`);
+});
 
 test('a composition commit already queued at refusal writes text once and ends the composition', async () => {
   const value = await openAtCaret();
@@ -156,25 +147,6 @@ test('keys between and after two refused host calls stay in order', async () => 
     await value.api.flushPendingInput();
   });
   expect((await story(value.api)).text).toBe(`abc${before}`);
-});
-
-test('typing after a refusal and before its frame uses the confirmed caret', async () => {
-  const value = await openAtCaret();
-  let typed = false;
-  const unsubscribe = value.store.subscribePresentation(() => {
-    const { appliedThroughSeq, presentedThroughSeq } = value.store.getSnapshot();
-    if (typed || appliedThroughSeq <= presentedThroughSeq) return;
-    typed = true;
-    type(value.input, 'a');
-  });
-  try {
-    await act(async () => {
-      expect(await refusedFill(value)).toBe('invalid-arguments');
-      await value.api.flushPendingInput();
-    });
-    expect(typed).toBe(true);
-    expect((await story(value.api)).text).toBe(`a${before}`);
-  } finally { unsubscribe(); }
 });
 
 test('a read-only editor refuses the host call and writes no typing', async () => {

@@ -3,6 +3,8 @@ import type { PptxAsyncEditorAccess } from '../../../packages/pptx-react/src/wor
 import { pinnedEvaluate } from '../pinned-evaluate';
 import type {} from './pptx-peerless-editor-probe';
 
+type HostCalls = { stop: boolean; refused: number; merges: number };
+
 test.use({ launchOptions: { executablePath: process.env.CHROME || undefined } });
 
 async function open(page: Page, query = '') {
@@ -23,11 +25,13 @@ for (const [color, remote] of [['not a color', false], ['FF0000', false], ['FF00
       const probe = window.__pptxPeerlessEditor;
       const handle = await probe.editor().handleAsync() as unknown as PptxAsyncEditorAccess;
       const { slideId, shapeId } = (await probe.content()).stories[0]!;
-      const state = { stop: false };
+      const state: HostCalls = { stop: false, refused: 0, merges: 0 };
       Object.assign(window, { hostCalls: state });
       void (async () => {
         while (!state.stop) {
-          await handle.setShapeFill(slideId, shapeId, color).catch(() => {});
+          await handle.setShapeFill(slideId, shapeId, color).catch((error: unknown) => {
+            if ((error as { code?: string })?.code === 'invalid-arguments') state.refused += 1;
+          });
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
       })();
@@ -36,14 +40,14 @@ for (const [color, remote] of [['not a color', false], ['FF0000', false], ['FF00
       const probe = window.__pptxPeerlessEditor;
       const peer = await probe.editor(1).handleAsync() as unknown as PptxAsyncEditorAccess;
       const { slideId } = (await probe.content(1)).stories[1]!;
-      const { hostCalls } = window as unknown as { hostCalls: { stop: boolean } };
+      const { hostCalls } = window as unknown as { hostCalls: HostCalls };
       void (async () => {
-        let merges = 0;
         while (!hostCalls.stop) {
           try {
-            await peer.setSlideNotes(slideId, `note ${merges}`);
+            await peer.setSlideNotes(slideId, `note ${hostCalls.merges}`);
             await probe.queueRemoteMerge();
-            merges += 1;
+            await probe.settleRemoteMerge();
+            hostCalls.merges += 1;
           } catch {}
           await new Promise((resolve) => setTimeout(resolve, 5));
         }
@@ -51,11 +55,14 @@ for (const [color, remote] of [['not a color', false], ['FF0000', false], ['FF00
     });
     const typed = 'the quick brown fox jumps over the lazy dog '.repeat(5);
     await page.keyboard.type(typed, { delay: 30 });
-    await page.evaluate(() => {
-      const { hostCalls } = window as unknown as { hostCalls: { stop: boolean } };
+    const { refused, merges } = await page.evaluate(() => {
+      const { hostCalls } = window as unknown as { hostCalls: HostCalls };
       hostCalls.stop = true;
+      return { refused: hostCalls.refused, merges: hostCalls.merges };
     });
     await pinnedEvaluate(page, () => window.__pptxPeerlessEditor.flush());
+    if (color === 'not a color') expect(refused).toBeGreaterThan(0);
+    if (remote) expect(merges).toBeGreaterThan(0);
     expect(await text(page)).toBe(`${typed}initial`);
   });
 }

@@ -2,4 +2,4 @@
 "@betteroffice/pptx-react": patch
 ---
 
-Keystrokes and IME text typed during a refused PowerPoint host edit now continue at the confirmed caret when the edit leaves the presentation unchanged.
+PowerPoint keeps queued typing and IME input when a refused host edit leaves the document unchanged and the worker confirms the expected text target.
