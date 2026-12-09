@@ -22,6 +22,7 @@ from raster import RASTERIZER, open_pdf, render_page
 CHANNELS = ['published', 'commit', 'libreoffice']
 PROBE_TIMEOUT = 180
 PROBE_BUDGET = 12 * 60
+PROBE_JOB_END = 80 * 60
 
 
 def sha256(path):
@@ -362,7 +363,8 @@ def main():
         write_json(root / 'report.json', report)
         print(f"{sample['id']}: fidelity {fidelity['status']}, SSIM {fidelity.get('penalized_ssim', '—')}", flush=True)
     if probe.is_file():
-        deadline = time.monotonic() + PROBE_BUDGET
+        started = float(os.environ.get('QUALITY_JOB_STARTED') or time.time())
+        deadline = time.monotonic() + min(PROBE_BUDGET, started + PROBE_JOB_END - time.time())
         for row, (directory, chain, pages) in zip(report['samples'], probes, strict=True):
             row.update(probe_divergence(probe, directory, manifest, chain, pages, deadline))
         write_json(root / 'report.json', report)

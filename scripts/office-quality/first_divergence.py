@@ -14,7 +14,6 @@ MIN_SIMILARITY = 0.84
 MAX_OFFSET = 150 * PIXELS_PER_POINT
 START_BANDS = 3
 MAX_REPEATED = 5
-MAX_TAIL_STARTS = 10
 SAME_PLACE = 3 * PIXELS_PER_POINT
 ROW_FIELDS = ('status', 'page', 'side', 'category', 'script', 'offset_bucket',
               'step_category', 'step_bucket')
@@ -111,11 +110,11 @@ def align(reference, ours):
 
 
 def pair_repeats(reference, ours, matches):
-    """Pair headers, footers and notes by place: a page total reads differently when the counts differ."""
+    """Pair headers and footers by place: a page total reads differently when the counts differ."""
     free = set(range(len(reference))) - {i for i, _ in matches}
     paired = {j for _, j in matches}
     for j, band in enumerate(ours):
-        if band.category in NON_BODY and j not in paired:
+        if band.category == 10 and j not in paired:
             i = min(free, key=lambda i: abs(reference[i].top - band.top), default=None)
             if i is not None and abs(reference[i].top - band.top) <= SAME_PLACE:
                 free.remove(i)
@@ -146,12 +145,17 @@ def start_similarity(reference, ours):
 def continuation(tail, following, other):
     """How well the tail, then its next page, fits the start of the other side's next page, past repeated table rows."""
     best = (0.0, 0, 0)
+    repeated = True
     for m in range(min(MAX_REPEATED + 1, len(other))):
-        if m and start_similarity(following[m - 1:m], other[m - 1:m]) < MIN_SIMILARITY:
+        repeated = repeated and (not m or start_similarity(following[m - 1:m], other[m - 1:m]) >= MIN_SIMILARITY)
+        if m >= START_BANDS and not repeated:
             break
-        same = start_similarity(following[m:], other[m:])
-        for k in range(min(MAX_TAIL_STARTS, len(tail))):
-            sequence = tail[k:k + START_BANDS] + following[m:m + START_BANDS]
+        rest = following[m:] if repeated else following
+        same = start_similarity(rest, other[m:])
+        for k, band in enumerate(tail):
+            if band.descriptor @ other[m].descriptor < MIN_SIMILARITY:
+                continue
+            sequence = tail[k:k + START_BANDS] + rest[:START_BANDS]
             score = start_similarity(sequence, other[m:])
             if score > same + 0.03 and (not m or min(len(sequence), len(other) - m) > 1):
                 best = max(best, (score, -k, -m))
@@ -190,11 +194,18 @@ def _first_divergence(reference_pages, our_pages, lines, deadline=None):
     if len(layout) != len(our_pages):
         raise ValueError('Inconsistent probe output')
 
-    @lru_cache(maxsize=2)
-    def read(page):
+    def check_time():
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError
+
+    @lru_cache(maxsize=2)
+    def read(page):
+        check_time()
         return read_pair(reference_pages, our_pages, layout, page)
+
+    def has_ink(page):
+        check_time()
+        return bool(ink_bands(page))
 
     matched = possible = 0
     reference_ink = our_ink = False
@@ -244,7 +255,7 @@ def _first_divergence(reference_pages, our_pages, lines, deadline=None):
                       category=moved.category if moved else 0, script=moved.script if moved else 0,
                       offset=offset, step_category=step_category, step=step)
         break
-    if not reference_ink and our_ink and not any(map(ink_bands, reference_pages)):
+    if not reference_ink and our_ink and not any(map(has_ink, reference_pages)):
         raise ValueError('Empty reference')
     if result['status'] == 0 and (not comparable(matched, possible) or
                                   not possible and (reference_ink or our_ink)):

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -76,6 +76,7 @@ lto = "thin"
   assertNoBackstop(resolve(build, 'Cargo.toml'), 'docx-native-bench', ...(features.length ? ['--features', features.join(',')] : []));
   const binary = resolve(output, 'docx-native-bench');
   await copyFile(resolve(target, 'release/docx-native-bench'), binary);
+  await rm(resolve(output, 'docx-native-lines'), { force: true });
   if (lines) {
     try {
       await cargo('docx-native-lines');

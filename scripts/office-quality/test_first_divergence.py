@@ -106,6 +106,17 @@ class FirstDivergenceTest(unittest.TestCase):
         row = compare([long, follow], [short, moved])
         self.assertEqual((row['status'], row['page'], row['side'], row['category']), (1, 0, 1, 2))
 
+    def test_table_header_repeated_on_one_side_only(self):
+        long, short = _synthetic_page([0, 1, 2, 3, 4]), _synthetic_page([0, 1, 2, 3])
+        follow, moved = _synthetic_page([5, 6, 7]), _synthetic_page([0, 4, 5, 6, 7], {1: 2})
+        row = compare([long, follow], [short, moved])
+        self.assertEqual((row['status'], row['page'], row['side'], row['category']), (1, 0, 1, 2))
+
+    def test_a_note_in_the_place_of_a_moved_line_does_not_hide_it(self):
+        row = compare([_synthetic_page([0, 1, 2, 3, 4]), _synthetic_page([5, 6, 7])],
+                      [_synthetic_page([0, 1, 2, 3, 9], {4: 9}), _synthetic_page([4, 5, 6, 7])])
+        self.assertEqual((row['status'], row['page'], row['side']), (1, 0, 1))
+
     def test_a_page_without_lines_on_one_side_is_not_comparable(self):
         blank, body = _synthetic_page([]), _synthetic_page([0, 1, 2])
         self.assertEqual(compare([body], [blank]), status_row(4))
