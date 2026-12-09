@@ -329,6 +329,7 @@ function worker() {
     memories: [{ label: 'docx-edit', bufferBytes: 65536, liveBytes: 100, peakBytes: 100, failedAllocationBytes: 0 }],
     session: {
       initializeComments() {},
+      listComments: () => [],
       primeSaveSeedStates: mock(() => true),
       primeSaveSeedStatesSlice: mock((_paragraphs: number, _inflated: number, _bytes: number) => 0),
       primeLastSliceCost: mock(() => 0),
