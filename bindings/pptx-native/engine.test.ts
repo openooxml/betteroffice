@@ -946,6 +946,52 @@ describe('host WOFF2 faces', () => {
     }
   });
 
+  function overExpandingWoff2(bytes: Uint8Array): Uint8Array {
+    const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    expect(header.getUint32(28)).toBe(0);
+    expect(header.getUint32(40)).toBe(0);
+    let offset = 48;
+    for (let table = 0; table < header.getUint16(12); table++) {
+      const flags = bytes[offset++]!;
+      const tag = flags & 0x3f;
+      const version = flags >>> 6;
+      if (tag === 63) offset += 4;
+      const start = offset;
+      while ((bytes[offset++]! & 0x80) !== 0) {}
+      if (tag === 10 && version === 0) {
+        const origLength64MiBPlusOne = [0xa0, 0x80, 0x80, 0x01];
+        const patched = new Uint8Array(bytes.length + origLength64MiBPlusOne.length - (offset - start));
+        patched.set(bytes.subarray(0, start));
+        patched.set(origLength64MiBPlusOne, start);
+        patched.set(bytes.subarray(offset), start + origLength64MiBPlusOne.length);
+        new DataView(patched.buffer).setUint32(8, patched.length);
+        return patched;
+      }
+      if ((tag === 11 && version === 0) || (tag === 3 && version === 1)) {
+        while ((bytes[offset++]! & 0x80) !== 0) {}
+      }
+    }
+    throw new Error('Expected transformed glyf in the synthetic WOFF2 fixture');
+  }
+
+  test('over-expanding WOFF2 is rejected and the renderer can still register a TTF', () => {
+    const overExpanding = overExpandingWoff2(face('Synthetic-Regular.woff2'));
+    expect(overExpanding.length).toBeLessThan(64 * 1024 * 1024);
+    expect(() => native.decodeFontFace(overExpanding, 'woff2'))
+      .toThrow(/^font face WOFF2 reconstruction failed$/);
+    const renderer = new native.PptxRenderer();
+    try {
+      const ttf = face('Synthetic-Regular.ttf');
+      for (const register of ['registerFont', 'registerFallbackFont'] as const) {
+        const error = caughtValue(() => renderer[register]('Synthetic Host', false, false, overExpanding));
+        expect(error).toBe('font error: font parse error: Invalid sfnt version 0x774F4632');
+        expect(renderer[register]('Synthetic Host', false, false, ttf)).toBeGreaterThanOrEqual(0);
+      }
+    } finally {
+      renderer.free();
+    }
+  });
+
   const layoutWith = (engine: Engine, register: 'registerFont' | 'registerFallbackFont', font: Uint8Array) => {
     const doc = engine.PptxDocument.openCollaborative(bytes(), 7);
     const renderer = new engine.PptxRenderer();

@@ -309,3 +309,43 @@ def test_corrupt_woff2_face_keeps_renderer_usable(sample_bytes):
             register("Synthetic Host", corrupt)
     ttf = (fixtures / "Synthetic-Regular.ttf").read_bytes()
     assert deck.register_font("Synthetic Host", ttf) >= 0
+
+
+def over_expanding_woff2(data):
+    assert struct.unpack_from(">I", data, 28)[0] == 0
+    assert struct.unpack_from(">I", data, 40)[0] == 0
+    offset = 48
+    for _ in range(struct.unpack_from(">H", data, 12)[0]):
+        flags = data[offset]
+        tag, version = flags & 0x3F, flags >> 6
+        start = offset + (5 if tag == 63 else 1)
+        offset = start
+        while data[offset] & 0x80:
+            offset += 1
+        offset += 1
+        if (tag, version) == (10, 0):
+            orig_length_64_mib_plus_one = b"\xa0\x80\x80\x01"
+            patched = bytearray(data[:start] + orig_length_64_mib_plus_one + data[offset:])
+            struct.pack_into(">I", patched, 8, len(patched))
+            return bytes(patched)
+        if (tag, version) in ((11, 0), (3, 1)):
+            while data[offset] & 0x80:
+                offset += 1
+            offset += 1
+    raise AssertionError("Expected transformed glyf in the synthetic WOFF2 fixture")
+
+
+def test_over_expanding_woff2_face_keeps_renderer_usable(sample_bytes):
+    fixtures = Path(__file__).resolve().parents[3] / "crates/betteroffice-fonts/tests/fixtures"
+    over_expanding = over_expanding_woff2((fixtures / "Synthetic-Regular.woff2").read_bytes())
+    assert len(over_expanding) < 64 * 1024 * 1024
+    with pytest.raises(ValueError, match="^font face WOFF2 reconstruction failed$"):
+        bo.decode_font_face(over_expanding, "woff2")
+
+    deck = bo.Presentation.open(sample_bytes)
+    ttf = (fixtures / "Synthetic-Regular.ttf").read_bytes()
+    for register in (deck.register_font, deck.register_fallback_font):
+        with pytest.raises(bo.RenderError) as error:
+            register("Synthetic Host", over_expanding)
+        assert str(error.value) == "font error: font parse error: Invalid sfnt version 0x774F4632"
+        assert register("Synthetic Host", ttf) >= 0
