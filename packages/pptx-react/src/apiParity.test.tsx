@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import JSZip from 'jszip';
 import { openPresentation, ProposalPictureMediaTooLargeError, StaleProposalError, type AsyncCollaborationReplica, type PresentationHandle } from '@betteroffice/pptx';
 import { PRESENTATION_COMMAND_MUTATIONS } from '@betteroffice/pptx/worker';
@@ -13,7 +13,7 @@ import { pngPicturesFixture } from '../../pptx/test/__fixtures__/pngPicturesFixt
 import * as engine from '../../pptx/src/wasm/engine';
 import { asyncReadsFixture, emfPart, pngPart, truncatedEmfPart, unrenderedEmfPart } from './__fixtures__/asyncReads';
 import { deck, open, postedWorkerMessageCount, replyControl, story, type as typeText } from './worker/peerlessTestHarness';
-import { peerlessSessionOpener } from './worker/usePeerlessPresentation';
+import { peerlessSessionOpener, peerlessViewStoreFactory } from './worker/usePeerlessPresentation';
 import { PptxEditor } from './PptxEditor';
 import * as publicApi from './index';
 import type { PptxAsyncEditorAccess, PptxAsyncEditorApi } from './worker/createPeerlessEditorApi';
@@ -223,6 +223,34 @@ async function openAsyncEditor(route: EditorRoute, readOnly = false, file?: Uint
   return { api: api!, view };
 }
 
+async function openEchoingWorker() {
+  const create = peerlessViewStoreFactory.create;
+  const factory = spyOn(peerlessViewStoreFactory, 'create').mockImplementation((client, painters, options, allowsSelection) =>
+    create(client, painters, { ...options, echoEnabled: true }, allowsSelection));
+  try {
+    const worker = await open();
+    const store = factory.mock.results[factory.mock.results.length - 1]!.value as ReturnType<typeof create>;
+    const { slideId, shapeId, storyId, paragraphs } = await story(worker.api);
+    await act(async () => {
+      const ack = await store.dispatch({ kind: 'replaceText', payload: {
+        at: { source: 'confirmed', selection: { slideId, shapeId, storyId,
+          anchor: 0, focus: paragraphs[0]!.end, affinity: 'downstream' } },
+        text: 'abc', style: { bold: false, italic: false, underline: 'none', fontSizePt: 24,
+          color: '#000000', fontFamily: 'Liberation Sans' }, inputTime: 0, undoGroup: 'setup',
+      } });
+      expect(ack.outcomes).toMatchObject([{ status: 'applied', committed: true }]);
+    });
+    return { ...worker, store };
+  } finally { factory.mockRestore(); }
+}
+
+async function selectStoryStart(api: PptxAsyncEditorApi) {
+  const target = await story(api);
+  const { shapeId, storyId } = target;
+  await act(async () => { expect(await api.selectText({ slide: 1, shapeId, storyId, start: 0, end: 0 })).toBe(true); });
+  return target;
+}
+
 const missingPart = 'ppt/media/missing.emf';
 const asyncReadCases = {
   async renderPng(access, direct) {
@@ -312,11 +340,11 @@ async function expectAdmissionError(operation: Promise<unknown>, code = 'invalid
   await expect(operation).rejects.toMatchObject({ name: 'PptxCommandAdmissionError', message: code, code });
 }
 
-async function expectDirectError(operation: Promise<unknown>, expected: Error) {
+async function expectDirectError(operation: Promise<unknown>, expected: Error, message = expected.message) {
   const actual = await operation.catch((error: unknown) => error);
   expect(actual).toBeInstanceOf(Error);
   expect(Object.getPrototypeOf(actual)).toBe(Object.getPrototypeOf(expected));
-  expect(actual).toMatchObject({ name: expected.name, message: expected.message });
+  expect(actual).toMatchObject({ name: expected.name, message });
 }
 
 const directMutationMembers = Object.keys(directMutationCases('', '', '')) as (keyof ReturnType<typeof directMutationCases>)[];
@@ -381,9 +409,12 @@ for (const route of ['worker', 'in-thread'] as const) {
     const direct = openPresentation(file, { clientId });
     try {
       const access = await api.handleAsync();
-      const { slideId } = await story(api);
+      const { slideId, shapeId, storyId } = await story(api);
+      const [, draft] = directMutationCases(slideId, shapeId, storyId).addPicture.valid;
+      const columnCase = 'extra key before invalid name';
+      const cases = { ...pictureMutationCases(slideId), [columnCase]: [slideId, { extra: true, ...draft, name: 42 }] };
       await act(async () => {
-        for (const args of Object.values(pictureMutationCases(slideId))) {
+        for (const [label, args] of Object.entries(cases)) {
           const before = await access.version();
           let receipt: ReturnType<PresentationHandle['addPicture']> | undefined;
           let error: Error | undefined;
@@ -394,7 +425,13 @@ for (const route of ['worker', 'in-thread'] as const) {
           }
           const posted = postedWorkerMessageCount();
           const operation = Reflect.apply(access.addPicture, access, args);
-          if (error) await expectDirectError(operation, error);
+          if (label === columnCase) {
+            if (!error) throw new Error('Expected the direct picture draft to fail parsing');
+            const message = error.message.replace(/(\bcolumn )(\d+)$/, (_match, prefix, column) =>
+              prefix + (Number(column) - '"extra":true,'.length));
+            expect(message).not.toBe(error.message);
+            await expectDirectError(operation, error, message);
+          } else if (error) await expectDirectError(operation, error);
           else expect(await operation).toEqual(receipt);
           if (route === 'worker') expect(postedWorkerMessageCount()).toBeGreaterThan(posted);
           if (error) expect(await access.version()).toBe(before);
@@ -961,24 +998,160 @@ test('in-thread handleAsync preserves the typed proposal picture media limit', a
   } finally { view.unmount(); }
 }, 30_000);
 
+for (const route of ['worker', 'in-thread'] as const) {
+  for (const method of ['addTextBox', 'insertText'] as const) {
+    test(`${route} handleAsync ${method} applies once after typing`, async () => {
+      const worker = route === 'worker' ? await openEchoingWorker() : undefined;
+      const { api, view } = worker ?? await openAsyncEditor('in-thread');
+      try {
+        const access = await api.handleAsync();
+        const target = await selectStoryStart(api);
+        const { slideId, shapeId, storyId, text } = target;
+        const args = directMutationCases(slideId, shapeId, storyId).addTextBox.valid;
+        const before = (await access.snapshot()).slides[0]!.shapes;
+        const mutate = () => method === 'addTextBox' ? access.addTextBox(...args) : access.insertText(storyId, 1, 'X');
+
+        if (worker) {
+          const { client, commands, store } = worker;
+          const start = commands.length;
+          const initialVersion = client.state.version;
+          replyControl.hold();
+          act(() => { typeText(view.getByRole('textbox', { name: 'Slide text' }), 'a'); });
+          await waitFor(() => expect(replyControl.count()).toBe(1));
+          expect(store.getSnapshot().pending).toMatchObject([
+            { status: 'pending', echoed: true, intent: { kind: 'insertText', payload: { text: 'a' } } },
+          ]);
+          let operation!: ReturnType<typeof mutate>;
+          await act(async () => { operation = mutate(); });
+          const typing = commands[start]!;
+          expect(commands.slice(start)).toMatchObject([{ kind: 'insertText', payload: { text: 'a' } }]);
+
+          await act(async () => { replyControl.releaseNext(); });
+          await waitFor(() => expect(replyControl.count()).toBe(1));
+          const typingVersion = client.state.version;
+          expect(typingVersion).not.toBe(initialVersion);
+          expect(client.state.throughSeq).toBe(typing.seq);
+          await act(async () => { replyControl.release(); await operation; });
+          const invokes = commands.slice(start).filter((command) => command.kind === 'invoke');
+          expect(invokes).toHaveLength(1);
+          expect(invokes).toMatchObject([{ seq: typing.seq + 1, payload: { method }, basis: { version: typingVersion } }]);
+        } else {
+          await act(async () => {
+            fireEvent.keyDown(view.getByRole('application'), { key: 'a' });
+            await mutate();
+          });
+        }
+
+        expect(await story(api)).toMatchObject({ storyId, text: `${method === 'insertText' ? 'aX' : 'a'}${text}` });
+        const after = (await access.snapshot()).slides[0]!.shapes;
+        const added = after.filter((shape) => !before.some((existing) => existing.id === shape.id));
+        expect(after).toHaveLength(before.length + (method === 'addTextBox' ? 1 : 0));
+        expect(added).toMatchObject(method === 'addTextBox' ? [{ name: args[1].name }] : []);
+      } finally { if (worker) replyControl.release(); view.unmount(); }
+    }, 30_000);
+  }
+}
+
+test('worker handleAsync refuses addTextBox when typing begun during the fence is still pending', async () => {
+  const { api, client, commands, store, view } = await openEchoingWorker();
+  try {
+    const access = await api.handleAsync();
+    const { slideId, shapeId, storyId, text } = await selectStoryStart(api);
+    const args = directMutationCases(slideId, shapeId, storyId).addTextBox.valid;
+    const before = (await access.snapshot()).slides[0]!.shapes.map((shape) => shape.id);
+    const input = view.getByRole('textbox', { name: 'Slide text' });
+    const start = commands.length;
+
+    replyControl.hold();
+    act(() => { typeText(input, 'a'); });
+    await waitFor(() => expect(replyControl.count()).toBe(1));
+    const refusal = access.addTextBox(...args);
+    act(() => { typeText(input, 'b'); });
+    await waitFor(() => expect(replyControl.count()).toBe(2));
+    expect(store.getSnapshot().pending).toMatchObject(['a', 'b'].map((character) =>
+      ({ status: 'pending', echoed: true, intent: { kind: 'insertText', payload: { text: character } } })));
+    const typing = commands.slice(start);
+    expect(typing).toMatchObject(['a', 'b'].map((character) =>
+      ({ kind: 'insertText', payload: { text: character } })));
+
+    await act(async () => { replyControl.releaseNext(); });
+    await waitFor(() => expect(replyControl.count()).toBe(2));
+    const invoke = commands[start + 2]!;
+    expect(client.state.throughSeq).toBe(typing[0]!.seq);
+    expect(invoke).toMatchObject({ kind: 'invoke', seq: typing[1]!.seq + 1,
+      payload: { method: 'addTextBox' }, basis: { version: client.state.version } });
+
+    await act(async () => {
+      replyControl.release();
+      await expectAdmissionError(refusal, 'target-changed');
+    });
+    expect(client.state.outcomes).toMatchObject([
+      { seq: invoke.seq, status: 'refused', reason: 'stale-basis', committed: false },
+    ]);
+    expect((await access.snapshot()).slides[0]!.shapes.map((shape) => shape.id)).toEqual(before);
+    expect(await story(api)).toMatchObject({ storyId, text: `ab${text}` });
+  } finally { replyControl.release(); view.unmount(); }
+}, 30_000);
+
+test('worker handleAsync discards text typed while a refused addTextBox is in flight', async () => {
+  const { api, bytes, commands, store, view } = await openEchoingWorker();
+  const direct = openPresentation(bytes);
+  try {
+    const access = await api.handleAsync();
+    const { slideId, shapeId, storyId, text } = await selectStoryStart(api);
+    const [, draft] = directMutationCases(slideId, shapeId, storyId).addTextBox.valid;
+    const expected = directMutationError(() => direct.addTextBox('missing-slide', draft));
+    const start = commands.length;
+    replyControl.hold();
+    const refusal = access.addTextBox('missing-slide', draft);
+    await waitFor(() => expect(replyControl.count()).toBe(1));
+    act(() => { typeText(view.getByRole('textbox', { name: 'Slide text' }), 'x'); });
+    expect(store.getSnapshot().waitingInputCount).toBe(1);
+    await act(async () => {
+      replyControl.release();
+      await expectDirectError(refusal, expected);
+    });
+    expect(store.getSnapshot().waitingInputCount).toBe(0);
+    expect(commands.slice(start).filter((command) => command.kind === 'insertText')).toHaveLength(0);
+    expect(await story(api)).toMatchObject({ storyId, text });
+  } finally { direct.dispose(); replyControl.release(); view.unmount(); }
+}, 30_000);
+
+for (const route of ['worker', 'in-thread'] as const) {
+  test(`${route} handleAsync addPicture ignores a slide ID inside the draft`, async () => {
+    const file = await deck();
+    const { api, view } = await openAsyncEditor(route, false, file);
+    const direct = openPresentation(file);
+    try {
+      const access = await api.handleAsync();
+      const { slideId, shapeId, storyId } = await story(api);
+      const [, valid] = directMutationCases(slideId, shapeId, storyId).addPicture.valid;
+      const draft = { ...valid, slideId: 'missing-slide' };
+      directMutationError(() => direct.addPicture(slideId, draft));
+      const before = (await access.snapshot()).slides[0]!.shapes.length;
+      await act(async () => { await access.addPicture(slideId, draft); });
+      expect((await access.snapshot()).slides[0]!.shapes).toHaveLength(before + 1);
+    } finally { direct.dispose(); view.unmount(); }
+  }, 30_000);
+}
+
 test('worker handleAsync refuses a picture for a missing slide while text input is pending', async () => {
   const { api, bytes, commands, view } = await open();
   const direct = openPresentation(bytes);
   try {
     const access = await api.handleAsync();
-    const { shapeId, storyId, slideId } = await story(api);
+    const { shapeId, storyId, slideId } = await selectStoryStart(api);
     const [, draft] = directMutationCases(slideId, shapeId, storyId).addPicture.valid;
-    await act(async () => { expect(await api.selectText({ slide: 1, shapeId, storyId, start: 0, end: 0 })).toBe(true); });
+    const expected = directMutationError(() => direct.addPicture('missing-slide', draft));
     replyControl.hold();
     act(() => { typeText(view.getByRole('textbox', { name: 'Slide text' }), 'a'); });
-    await waitFor(() => expect(replyControl.count()).toBeGreaterThan(0));
-    const expected = directMutationError(() => direct.addPicture('missing-slide', draft));
+    await waitFor(() => expect(replyControl.count()).toBe(1));
     const refusal = access.addPicture('missing-slide', draft);
     await act(async () => {
       replyControl.release();
       await expectDirectError(refusal, expected);
     });
-    expect(commands.some((command) => command.kind === 'invoke' && command.payload.method === 'addPicture')).toBe(true);
+    expect(commands.filter((command) => command.kind === 'invoke')).toMatchObject([{ payload: { method: 'addPicture' } }]);
   } finally { direct.dispose(); replyControl.release(); view.unmount(); }
 }, 30_000);
 

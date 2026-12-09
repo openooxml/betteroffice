@@ -10,7 +10,6 @@ import type {
   PresentationCommandSelectionReference, CommandGeometryLine, CommandRect,
 } from '@betteroffice/pptx/worker';
 import { measureEchoPosition } from './localEchoPainter';
-import { isDirectMutation } from '../../../../shared/pptxCommandArguments';
 import type { DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
 import type { CommandTicket } from '../../../../shared/office-session/commands/types';
 import { PptxCommandRefusedError } from '../commands/PptxCommandRefusedError';
@@ -538,10 +537,9 @@ export function createPeerlessViewStore(
     for (const seq of echoContexts.keys()) if (seq <= throughSeq) echoContexts.delete(seq);
   }
 
-  function blocked(intent: PresentationCommandIntent): boolean {
-    const needsCurrentBasis = intent.kind === 'invoke' && isDirectMutation(intent.payload.method);
+  function blocked(): boolean {
     return view.pending.length >= PEERLESS_PENDING_INTENTS || view.pending.some((record) =>
-      record.status === 'pending' && (needsCurrentBasis || !record.echoed && isTextMutation(record.intent)));
+      record.status === 'pending' && !record.echoed && isTextMutation(record.intent));
   }
 
   function fail(error: unknown): void {
@@ -641,7 +639,7 @@ export function createPeerlessViewStore(
     if (draining || disposed || failure) return;
     draining = true;
     try {
-      while (waiting.length && !blocked(waiting[0]!.intent)) {
+      while (waiting.length && !blocked()) {
         const input = waiting.shift()!;
         view = { ...view, waitingInputCount: waiting.length };
         send(input);
@@ -722,7 +720,7 @@ export function createPeerlessViewStore(
         localSelectionSeq = seq;
         localOnlySelection = false;
       }
-      const echoed = waiting.length === 0 && intent.kind === 'insertText' && !blocked(intent) &&
+      const echoed = waiting.length === 0 && !blocked() && intent.kind === 'insertText' &&
         intent.payload.style === undefined && canEchoText(intent.payload.text) &&
         view.selection !== null &&
         view.selection.anchor === view.selection.focus && !!view.activeLine &&
@@ -757,7 +755,7 @@ export function createPeerlessViewStore(
         void operation.then(settled, settled);
       }
       if (!preservesSelection(intent)) chainTailInput = input;
-      if (waiting.length || blocked(intent)) {
+      if (waiting.length || blocked()) {
         waiting.push(input);
         view = { ...view, waitingInputCount: waiting.length };
         if (intent.kind !== 'collabPipe') notify(presentation);

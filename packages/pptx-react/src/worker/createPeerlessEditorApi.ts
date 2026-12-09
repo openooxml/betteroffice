@@ -176,7 +176,12 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
   const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [method, async (...args: unknown[]) => {
     admitMutation();
     const mutation = { method, args } as PresentationCommandMutation;
-    const ack = await invokePeerless(run, prepareDirectMutation(mutation) ?? mutation, caller);
+    const direct = prepareDirectMutation(mutation);
+    if (direct) {
+      await run.store.fence();
+      admitMutation();
+    }
+    const ack = await invokePeerless(run, direct ?? mutation, caller);
     run.require();
     const refused = ack.outcomes.find((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled');
     if (refused) {
