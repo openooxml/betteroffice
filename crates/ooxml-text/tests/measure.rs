@@ -4937,9 +4937,11 @@ fn substitute_units_do_not_round_the_requested_line_box() {
                     "{family} on {base:?}: expected {expected}, got {}",
                     line.line_height
                 );
+                // a snapped line centres its added rows around the text
+                let ascent = ascent_px + (expected - height) / 2.0;
                 assert!(
-                    (f64::from(line.ascent) - ascent_px).abs() < 1e-3,
-                    "{family} on {base:?}: expected ascent {ascent_px}, got {}",
+                    (f64::from(line.ascent) - ascent).abs() < 1e-3,
+                    "{family} on {base:?}: expected ascent {ascent}, got {}",
                     line.ascent
                 );
             }
