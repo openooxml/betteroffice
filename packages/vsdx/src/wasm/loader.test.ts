@@ -1004,6 +1004,24 @@ test('an export paints with the faces as registered, not as the caller changed t
   }
 });
 
+test('opening a diagram and registering a font both reject WOFF2 faces', async () => {
+  const bytes = new Uint8Array(await readFile(resolve(root, 'crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2')));
+  const face = { family: 'Synthetic', bytes };
+  const message = 'unsupported font face codec: woff2';
+  expect(() => openDiagram(foundation, { fonts: [face] })).toThrow(new Error(message));
+
+  const diagram = openDiagram(foundation);
+  let failure: unknown;
+  try {
+    diagram.registerFont(face);
+  } catch (error) {
+    failure = error;
+  } finally {
+    diagram.dispose();
+  }
+  expect(failure).toBe(message);
+});
+
 function stubOffscreenCanvas() {
   const sizes: [number, number][] = [];
   const original = globalThis.OffscreenCanvas;
