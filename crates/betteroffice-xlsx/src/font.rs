@@ -4,7 +4,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use std::collections::BTreeMap;
 
 use betteroffice_fonts::{
-    FontPolicy, FontSubstitution, LastResortOffice, SubstitutionReason,
+    FaceError, FontPolicy, FontSubstitution, LastResortOffice, SubstitutionReason,
     resolve_metric_compat_family,
 };
 use xlsx_raster::RasterFonts;
@@ -46,6 +46,15 @@ struct StandIn {
     reason: SubstitutionReason,
 }
 
+fn check_raster_font_codec(bytes: &[u8]) -> Result<()> {
+    if bytes.starts_with(b"wOF2") {
+        return Err(Error::Raster(
+            FaceError::UnsupportedCodec("woff2".into()).to_string(),
+        ));
+    }
+    Ok(())
+}
+
 impl Workbook {
     pub fn register_font(
         &mut self,
@@ -65,6 +74,7 @@ impl Workbook {
                 "more than {MAX_FONT_REGISTRATIONS} font registrations"
             )));
         }
+        check_raster_font_codec(bytes)?;
         let data = registry
             .application
             .iter()
@@ -341,6 +351,7 @@ pub(crate) fn supplied_fonts(
             if let Some(face) = suppliable_family(family, *chart)
                 .and_then(|name| supplied_face(faces, name, bold, italic))
             {
+                check_raster_font_codec(face.bytes)?;
                 fonts
                     .register_font(
                         family,
@@ -433,11 +444,67 @@ mod tests {
         assert_eq!(suppliable_family("", false), None);
     }
 
+    #[test]
+    fn woff2_faces_fail_when_selected_or_registered() {
+        let bytes = fixture();
+        let mut workbook = Workbook::open(&bytes).unwrap();
+        let display = workbook.display_list(&viewport()).unwrap();
+        let unsupported = "unsupported font face codec: woff2";
+        let face = PngFontFace {
+            family: "Calibri",
+            bold: false,
+            italic: false,
+            bytes: include_bytes!(
+                "../../betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2"
+            ),
+        };
+        let unused = PngFontFace {
+            family: "Not On The Sheet",
+            ..face
+        };
+
+        let fonts = supplied_fonts(&display, &[unused]).unwrap();
+        assert_eq!(fonts.registration_count(), 0);
+        let error = workbook
+            .render_png_with_faces(
+                crate::PngTarget::Viewport {
+                    sheet: SheetId(0),
+                    viewport: viewport(),
+                },
+                &crate::RenderOptions::default(),
+                Some(&[face]),
+            )
+            .expect_err("selected WOFF2 face should fail");
+        assert!(matches!(error, Error::Raster(message) if message == unsupported));
+
+        let error = workbook
+            .register_font(face.family, face.bold, face.italic, face.bytes)
+            .expect_err("registering a WOFF2 face should fail");
+        assert!(matches!(error, Error::Raster(message) if message == unsupported));
+
+        let error = Workbook::open_with_options(
+            &bytes,
+            &OpenOptions {
+                font_source: FontSource::Backstop,
+                fonts: vec![FontDefinition {
+                    family: face.family.to_owned(),
+                    data: face.bytes.to_vec(),
+                    bold: face.bold,
+                    italic: face.italic,
+                }],
+                ..FontOptions::default()
+            },
+        )
+        .err()
+        .expect("opening with a WOFF2 face should fail");
+        assert!(matches!(error, Error::Raster(message) if message == unsupported));
+    }
+
     use super::*;
     use crate::{Cell, CellRef, CellValue, OpenOptions, Sheet, SheetId, Viewport, WorkbookModel};
     #[cfg(feature = "fonts-latin")]
     use betteroffice_fonts::{BundledFonts, FontProvider};
-    use betteroffice_fonts::{FontSource, OpenOptions as FontOptions};
+    use betteroffice_fonts::{FontDefinition, FontSource, OpenOptions as FontOptions};
     use xlsx_model::{CellFormat, Font};
 
     fn fixture() -> Vec<u8> {
