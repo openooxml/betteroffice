@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { FontOptionsError, fontOptionsKey, fontPropsKey, normalizeFontOptions, toFontWorkerOptions } from '@betteroffice/fonts/options';
+import { FontOptionsError, fontPropsKey, normalizeFontOptions, toFontWorkerOptions } from '@betteroffice/fonts/options';
 import type { FontDefinition, FontEnvironment, FontProvider, FontWorkerOptions } from '@betteroffice/fonts/options';
 import type { EmbeddedFontFace } from '@betteroffice/docx/utils';
 import type { DocxEditorProps, DocxEditorRef } from '../../DocxEditor';
@@ -13,6 +13,12 @@ type MeasurementProvider = DocxEditorProps['measurementFontProvider'];
 
 function rawFontProps({ fontSource, fontLoading, fonts }: DocxEditorProps) {
   return { fontSource, fontLoading, fonts: fonts as readonly FontDefinition[] | undefined };
+}
+
+function withoutStringWeight(font: NonNullable<DocxEditorProps['fonts']>[number]): FontDefinition {
+  const { weight } = font;
+  if (typeof weight !== 'string' || weight === 'normal' || weight === 'bold') return font as FontDefinition;
+  return { ...font, weight: weight === 'bolder' || Number(weight) >= 600 ? 'bold' : 'normal' } as FontDefinition;
 }
 
 function isRuntimeDefault({ source, loading, faces }: FontEnvironment): boolean {
@@ -78,7 +84,7 @@ function snapshotFonts(props: DocxEditorProps, reportError: (error: Error) => vo
   const { measurementFontProvider, preloadFontScripts } = props;
   const alias = hostedFontKey(measurementFontProvider) ? undefined : measurementFontProvider;
   const environment = normalizeFontOptions({
-    options,
+    options: { ...options, fonts: props.fonts?.map(withoutStringWeight) },
     aliases: { fontSource: alias && aliasSource(alias) },
     aliasNames: { fontSource: 'measurementFontProvider' },
     browser: true,
@@ -89,20 +95,16 @@ function snapshotFonts(props: DocxEditorProps, reportError: (error: Error) => vo
   const faces: FontDefinition[] = workerOptions.faces.map(({ family, weight, style, src, data }) =>
     data === undefined ? { family, weight, style, src: src! } : { family, weight, style, data });
   const fonts = faces.length ? faces : undefined;
-  const liveAlias = fontSource === undefined && alias !== undefined;
   const prepared = (source.kind === 'bundled' || source.kind === 'provider') &&
-    ((!liveAlias && workerOptions.loading === 'preload') ||
+    (workerOptions.loading === 'preload' ||
       (source.kind === 'bundled' && (source.packs.length !== 3 || source.baseUrl !== undefined)))
     ? prepareForOpen(source, workerOptions, fonts, reportError) : undefined;
   return {
-    key: fontOptionsKey({ environment, aliases: { measurementFontProvider, preloadFontScripts } }),
     propsKey: fontPropsKey(options),
-    fontLoading: workerOptions.loading,
     fonts,
-    provider: prepared ?? (backstop ? backstopProvider : fontSource !== undefined && source.kind === 'provider'
-      ? aliasSource(source.provider) : hostedFontProvider(undefined, fonts)),
-    backstop,
-    liveProvider: !prepared && !backstop && fontSource === undefined,
+    measurementFontProvider: prepared ?? (backstop ? backstopProvider : source.kind !== 'provider'
+      ? hostedFontProvider(undefined, fonts) : fontSource === undefined && alias ? alias : source.provider),
+    preloadFontScripts: backstop ? undefined : preloadFontScripts,
     unsupported: source.kind === 'google'
       ? new FontOptionsError('UnsupportedSource', 'DocxEditor does not load Google fonts yet') : undefined,
   };
@@ -121,7 +123,7 @@ const emptyOverrides = {};
 const invalidOverrides = { documentBuffer: undefined, document: undefined };
 
 const FontOptionsPeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function FontOptionsPeerlessDocxEditor(props, ref) {
-  const { documentBuffer, collaboration, measurementFontProvider, onError } = props;
+  const { documentBuffer, collaboration, onError } = props;
   const document = documentBuffer ? null : props.document;
   const collaborative = collaboration !== undefined;
   const clientId = collaboration?.clientId;
@@ -135,16 +137,12 @@ const FontOptionsPeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>
     }), identity,
   };
   const { snapshot, invalid } = opened;
-  const liveProvider = snapshot?.liveProvider && !hostedFontKey(measurementFontProvider) ? measurementFontProvider : undefined;
   const overrides = useMemo(() => {
     if (invalid) return invalidOverrides;
     if (!snapshot) return emptyOverrides;
-    return {
-      fonts: snapshot.fonts,
-      measurementFontProvider: liveProvider ?? snapshot.provider,
-      ...(snapshot.backstop && { preloadFontScripts: undefined }),
-    };
-  }, [invalid, snapshot, liveProvider]);
+    const { fonts, measurementFontProvider, preloadFontScripts } = snapshot;
+    return { fonts, measurementFontProvider, preloadFontScripts };
+  }, [invalid, snapshot]);
   useLayoutEffect(() => {
     committed.current = opened;
     onErrorRef.current = onError;

@@ -42,7 +42,8 @@ the `FontPack` values `'latin'`, `'intl'`, and `'cjk'`. The default profile is `
 The document editor reads `fontSource`, `fontLoading`, and `fonts` when a document opens.
 When `fonts` is used on its own, changes apply to the open document.
 `fontLoading="preload"` loads app faces and all available faces in the selected bundled packs before
-the first frame, and is ignored when `measurementFontProvider` is supplied without `fontSource`.
+the first frame.
+Combined with the new font props or with configureFonts, the deprecated font props are also read when a document opens.
 
 Without a bundler, `@betteroffice/docx-react` needs one more line in the page's import map, pointing at
 your copy of the fonts package:

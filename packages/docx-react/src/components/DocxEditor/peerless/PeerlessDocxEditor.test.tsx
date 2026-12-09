@@ -4178,18 +4178,50 @@ describe('FontOptionsPeerlessDocxEditor', () => {
     expect(commandInitCount()).toBe(1);
   });
 
-  test('measurementFontProvider refreshes live on the new route without a font-prop warning', async () => {
+  test('a deprecated font provider used alone refreshes the open document', async () => {
     const { environments, measure, warn } = observeFonts();
-    const view = render(<DocxEditor {...peerlessProps} fontLoading="on-demand" />);
+    const view = render(<DocxEditor {...peerlessProps} />);
     await waitFor(() => expect(binding).toBeDefined());
     await act(async () => {});
     const before = environments.length;
     const measurementFontProvider = { resolve: () => undefined };
-    view.rerender(<DocxEditor {...peerlessProps} fontLoading="on-demand" measurementFontProvider={measurementFontProvider} />);
+    view.rerender(<DocxEditor {...peerlessProps} measurementFontProvider={measurementFontProvider} />);
     await waitFor(() => expect(environments).toHaveLength(before + 1));
     expect(measure.mock.calls.at(-1)?.[0].bundled).toBe(measurementFontProvider);
     expect(warn).not.toHaveBeenCalled();
     expect(openCount()).toBe(1);
+  });
+
+  test('deprecated font props combined with a new font prop are read when a document opens', async () => {
+    const { environments, measure, warn } = observeFonts();
+    const first = { resolve: () => undefined };
+    const next = { resolve: () => undefined };
+    const view = render(<DocxEditor {...peerlessProps} fontLoading="on-demand" measurementFontProvider={first} preloadFontScripts={['arabic']} />);
+    await waitFor(() => expect(binding).toBeDefined());
+    await act(async () => {});
+    const before = environments.length;
+    view.rerender(<DocxEditor {...peerlessProps} fontLoading="on-demand" measurementFontProvider={next} preloadFontScripts={['hebrew']} />);
+    await act(async () => {});
+    expect(environments).toHaveLength(before);
+    expect(measure.mock.calls.every(([options]) => options.bundled === first)).toBe(true);
+    expect(openCount()).toBe(1);
+
+    view.rerender(<DocxEditor documentBuffer={Uint8Array.of(4, 5, 6)} fontLoading="on-demand" measurementFontProvider={next} preloadFontScripts={['hebrew']} />);
+    await waitFor(() => expect(measure.mock.calls.at(-1)?.[0].bundled).toBe(next));
+    expect(openCount()).toBe(2);
+    expect(warn.mock.calls.flat()).not.toContain(changeWarning);
+  });
+
+  test('a provider from configureFonts and string weights both work at open', async () => {
+    const { configureFonts } = await import('@betteroffice/fonts/options');
+    const { environments, measure } = observeFonts();
+    const configured = provider();
+    configureFonts({ fontSource: configured });
+    const onError = mock(() => {});
+    render(<DocxEditor {...peerlessProps} onError={onError} fonts={[{ family: 'App Sans', src: '/bold.ttf', weight: '700' }]} />);
+    await waitFor(() => expect(environments.at(-1)?.faces).toMatchObject([{ weight: 'bold', style: 'normal' }]));
+    expect(measure.mock.calls.at(-1)?.[0].bundled).toBe(configured);
+    expect(onError).not.toHaveBeenCalled();
   });
 
   test('configureFonts changes apply on the next open without warning or remounting', async () => {

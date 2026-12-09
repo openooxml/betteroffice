@@ -232,22 +232,3 @@ test('preload with a custom provider loads app faces before using the provider f
   expect(firstFace('calibri|0|0')).toEqual(appFace);
   expect(urls).toEqual([appUrl]);
 }, 20_000);
-
-test('a live measurement provider alias keeps its refresh behavior with preload selected', async () => {
-  const urls = watchFonts();
-  const preparation = spyOn(await import('./preparedFontSource'), 'prepareFontSource');
-  restorers.push(() => preparation.mockRestore());
-  const provider = { resolve: () => undefined, resolveLastResort: () => async () => baseLatin.buffer };
-  const editor = mountEditor({ fontLoading: 'preload', measurementFontProvider: provider,
-    fonts: [{ family: 'Calibri', src: appUrl }] });
-  await editor.rendered();
-  await waitForFontRefresh();
-  expect(firstFace('calibri|0|0')).toEqual(baseLatin);
-  expect(urls).toEqual([appUrl]);
-
-  const resolve = mock(() => undefined);
-  editor.rerender('Same document', { measurementFontProvider: { ...provider, resolve } });
-  await waitFor(() => expect(resolve).toHaveBeenCalled());
-  expect(preparation).not.toHaveBeenCalled();
-  expect(workerRequests.filter(request => request.type === 'openSource')).toHaveLength(1);
-}, 20_000);
