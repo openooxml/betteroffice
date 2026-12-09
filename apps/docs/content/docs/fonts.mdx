@@ -102,14 +102,17 @@ Support for `fontSource="google"`:
 | --- | --- | --- |
 | Spreadsheet | Yes | Draws the bundled faces |
 | Document | Not yet: reports `UnsupportedSource` and uses the built-in faces | Same as on screen |
+| Presentation | Not yet: reports `UnsupportedSource` and uses the backstop | Same as on screen |
 
 `'backstop'` accepts only app faces supplied as `data` and stops the editor's own font downloads.
 The page's own `@font-face` rules can still download fonts. Bundled sources use the `'full'` profile.
 
 Available on the spreadsheet editor's worker route; the in-thread route keeps its existing props.
 Available on the document editor's worker route; its in-thread route keeps its existing props.
+The same holds for the presentation editor.
 
-Without a bundler, `@betteroffice/xlsx-react` and `@betteroffice/docx-react` need one more line in the page's import map, pointing at
+Without a bundler, `@betteroffice/xlsx-react`, `@betteroffice/docx-react` and `@betteroffice/pptx-react` need one more line in the page's
+import map, pointing at
 your copy of the fonts package:
 
 ```json
@@ -126,6 +129,27 @@ applies to the open document. `fontLoading="preload"` loads app faces and every 
 selected packs before the first frame.
 Combined with the new font props or with configureFonts, the deprecated font props are also read when a document opens.
 With `fontSource`, `fontLoading` or a `configureFonts` default in play, a document loaded through the ref keeps the font props of the last prop-driven open. The same applies to a file opened from the editor itself.
+
+### Presentation editor
+
+An app face serves exactly its own weight and style; other styles of that family come from the font
+source. `fontLoading="preload"` loads every app face and every face of the selected packs before the
+presentation opens: with the default source that is all three packs, about 33 MB. Select fewer packs to
+load less:
+
+```tsx
+<PptxEditor file={file} fontSource={{ bundled: { packs: ['latin'] } }} fontLoading="preload" />
+```
+
+Preloading waits at most 30 seconds. A failure or timeout is reported once through `onError`, and the
+presentation then opens with fonts loaded on demand. Serve the files with caching allowed: the editor
+reads preloaded pack files from the browser cache. App faces must be TrueType or OpenType for now.
+
+With `'backstop'` the editor makes no request to any font, stylesheet or decoder URL, PNG export
+included; its faces ship inside the editor's own code.
+
+`loadFontFace`, `defaultFonts`, and `fonts` entries with `bytes` or `face` are deprecated and keep
+working on their own as before. `defaultFonts={false}` combined with a new prop means `'backstop'`.
 
 ## Fonts you don't bundle on the web
 
@@ -167,40 +191,6 @@ for that family before bundled or remote faces; `null` falls back to them. Retur
 OpenType bytes of at most 64 MiB: larger bytes, bytes the editor cannot read, and a reply that
 takes longer than 5 seconds fall back too. Their `fontFamilies` prop sets the families the font
 menu lists.
-
-### Presentation editor
-
-`PptxEditor` reads `fontSource`, `fontLoading` and `fonts` when a presentation opens; a change applies
-at the next open. Without any of them it uses the bundled faces, loaded on demand. An app face serves
-exactly its own weight and style; other styles of that family come from the font source.
-
-`fontLoading="preload"` loads every app face and every face of the selected packs before the
-presentation opens. With the default source that is all three packs, about 33 MB. Select fewer packs to
-load less:
-
-```tsx
-<PptxEditor file={file} fontSource={{ bundled: { packs: ['latin'] } }} fontLoading="preload" />
-```
-
-Preloading waits at most 30 seconds. A failure or timeout is reported once through `onError`, and the
-presentation then opens with fonts loaded on demand. Serve the files with caching allowed: the editor
-reads preloaded pack files from the browser cache.
-
-With `'backstop'` the editor makes no request to any font, stylesheet or decoder URL, PNG export
-included; its faces ship inside the editor's own code. The page's own `@font-face` rules still apply.
-Pass app faces as `data`. The editor reads
-TrueType and OpenType app faces, and reports `UnsupportedSource` for `'google'`.
-
-`loadFontFace`, `defaultFonts`, and `fonts` entries with `bytes` or `face` are deprecated and keep
-working on their own as before.
-Combined with the new font props or with configureFonts, the deprecated font props are also read when a document opens.
-
-Without a bundler, `@betteroffice/pptx-react` needs one more line in the page's import map, pointing at
-your copy of the fonts package:
-
-```json
-"@betteroffice/fonts/options": "/node_modules/@betteroffice/fonts/dist/options.js"
-```
 
 ## Font network access
 
