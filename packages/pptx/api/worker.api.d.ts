@@ -3029,7 +3029,19 @@ export declare class SessionFailure extends Error {
 }
 
 // ---- shared/pptxDefaultFonts.d.ts ----
-import type { FontFaceLoader, FontFaceRequest } from './fontFaceRequest';
+import type { FontPack } from '@betteroffice/fonts/options';
+import type { FontFaceRequest } from './fontFaceRequest';
+export type BundledFontPolicy = {
+    kind: 'bundled';
+    packs: FontPack[];
+    baseUrl?: string;
+};
+export type FontPolicy = BundledFontPolicy | {
+    kind: 'host';
+};
+export type FontPolicyOption = {
+    fontPolicy?: FontPolicy;
+};
 export interface RequestedFontFace {
     family: string;
     bold: boolean;
@@ -3042,11 +3054,12 @@ export interface DefaultFontFace {
     italic: boolean;
     bytes: ArrayBuffer;
     kind?: 'primary' | 'coverage';
+    paintFamily?: string;
     /** A lighter family's regular face drawn at its own weight whatever weight the run claims. */
     ownWeight?: boolean;
 }
 /** A default face the worker registered; its bytes reach the main thread only in the install request. */
-export type DefaultFontLanding = Omit<DefaultFontFace, 'bytes'>;
+export type DefaultFontLanding = Omit<DefaultFontFace, 'bytes' | 'paintFamily'>;
 export interface DefaultFontPayload {
     defaultFonts?: DefaultFontLanding[];
 }
@@ -3059,12 +3072,27 @@ export interface DefaultFontInstallRequest {
     faces: DefaultFontFace[];
 }
 export declare const fontFaceLoader = "pptxFontFaceLoader";
-export type FontFaceLoading = {
-    [fontFaceLoader]?: FontFaceLoader;
-};
-export interface FontFaceLoadRequest extends FontFaceRequest {
+export declare const HOST_FONT_MAX_BYTES: number;
+export type HostFontLookup = FontFaceRequest & ({
+    kind: 'primary';
+} | {
+    kind: 'coverage';
+    script: string;
+} | {
+    kind: 'glyph' | 'last-resort';
+    office: 'powerpoint';
+});
+export type HostFontFaceLoader = (request: HostFontLookup) => Promise<DefaultFontFace | null>;
+export type FontFaceLookup = FontFaceRequest | HostFontLookup;
+export type FontFaceLoadRequest = FontFaceLookup & {
     id: number;
-}
+};
+export type FontFaceLoading = {
+    [fontFaceLoader]?: (request: FontFaceLookup, retry?: () => void) => Promise<ArrayBuffer | DefaultFontFace | null>;
+};
+export declare function hostFallbackFamily(request: Exclude<HostFontLookup, {
+    kind: 'primary';
+}>): string;
 
 // ---- structuredExport.d.ts ----
 /**
