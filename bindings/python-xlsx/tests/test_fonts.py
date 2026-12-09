@@ -43,6 +43,12 @@ def test_woff2_decodes_to_the_reference_font():
     assert payload is None
 
 
+@pytest.mark.parametrize("limit", [0, 64, 0x80000000, -1, 1 << 100, 1.5])
+def test_woff2_respects_the_output_limit(limit):
+    with pytest.raises(ValueError):
+        decode_font_face(fixture("Synthetic-Regular.woff2"), "woff2", max_output=limit)
+
+
 @pytest.mark.parametrize("limit", [0x80000000, -1, 1 << 100, 1.5])
 @pytest.mark.parametrize("codec", ["zstd", "woff2t+zstd"])
 @pytest.mark.parametrize("name", ["Synthetic-Regular.ttf", "Synthetic-Regular.woff2", None])
