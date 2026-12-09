@@ -379,16 +379,18 @@ pub(super) fn empty_paragraph_extent(
     floats: (&[FloatZoneIn], f32),
     marker_ascent: Option<f32>,
 ) -> Result<ParagraphExtentOut, MeasureError> {
+    let flags = to_flags(compat);
     let metrics = store
-        .metrics(font)
+        .line_metrics(font, &flags)
         .map_err(|e| MeasureError::Invalid(e.to_string()))?;
     let size_px = pt_to_px(size_pt);
-    let content = wm::single_line_box(metrics, size_px, &to_flags(compat));
+    let content = wm::single_line_box(metrics, size_px, &flags);
     let rule = rule_from_spacing(spacing);
     // Pinned boxes (`exact` fixed, `atLeast` author-floored) never snap;
     // only automatically-determined heights do.
     let snap_pitch_px = snap_pitch_px.filter(|_| matches!(rule, wm::LineSpacingRule::Auto { .. }));
     let snapped = match snap_pitch_px {
+        Some(pitch) if exact_metrics(&flags) => wm::snap_exact_line_box(content, pitch),
         Some(pitch) => wm::snap_line_box(content, pitch),
         None => content,
     };
@@ -793,7 +795,7 @@ impl Filler<'_> {
     }
 
     fn font_box(&self, size_pt: f32, font: FontId) -> Option<wm::LineBox> {
-        let metrics = self.p.store.metrics(font).ok()?;
+        let metrics = self.p.store.line_metrics(font, &self.compat).ok()?;
         Some(wm::single_line_box(
             metrics,
             pt_to_px(size_pt),
@@ -998,6 +1000,9 @@ impl Filler<'_> {
     /// spacing rule scales it.
     fn snap_content_box(&self, content: wm::LineBox) -> wm::LineBox {
         match (self.p.snap_pitch_px, self.line_may_snap()) {
+            (Some(pitch), true) if exact_metrics(&self.compat) => {
+                wm::snap_exact_line_box(content, pitch)
+            }
             (Some(pitch), true) => wm::snap_line_box(content, pitch),
             _ => content,
         }
@@ -1007,6 +1012,9 @@ impl Filler<'_> {
     /// put; the caller grows only the box.
     fn snap_line_height(&self, height: f32) -> f32 {
         match (self.p.snap_pitch_px, self.line_may_snap()) {
+            (Some(pitch), true) if exact_metrics(&self.compat) => {
+                wm::snap_exact_line_height(height, pitch)
+            }
             (Some(pitch), true) => wm::snap_line_height(height, pitch),
             _ => height,
         }
@@ -1015,7 +1023,7 @@ impl Filler<'_> {
     /// Word sizes a line with no font-bearing run from the paragraph mark.
     fn markless_box(&self, size_px: f32) -> wm::LineBox {
         if let Some((font, size_pt)) = self.p.mark_font
-            && let Ok(metrics) = self.p.store.metrics(font)
+            && let Ok(metrics) = self.p.store.line_metrics(font, &self.compat)
         {
             return wm::single_line_box(metrics, pt_to_px(size_pt), &self.compat);
         }
@@ -1662,6 +1670,12 @@ fn max_fitting(chars: &[CharAdv], letter_spacing: f32, max_width: f32) -> usize 
         }
     }
     best
+}
+
+/// Whether line boxes come from exact metrics, which the line-metric
+/// experiments do not read.
+fn exact_metrics(compat: &wm::CompatFlags) -> bool {
+    !compat.gdi_line_metrics && !compat.typo_line_spacing
 }
 
 fn to_flags(compat: &CompatIn) -> wm::CompatFlags {
