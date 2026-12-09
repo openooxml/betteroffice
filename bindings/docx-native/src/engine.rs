@@ -24,36 +24,41 @@ use crate::host_font;
 const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
 
 fn decode_private_fonts(fonts: &[u8], font_lengths: &[u32]) -> Option<(Vec<u8>, Vec<u32>)> {
-    let mut remaining = fonts;
+    if fonts.len() > MAX_FONT_BYTES {
+        return None;
+    }
+    let total = font_lengths
+        .iter()
+        .try_fold(0usize, |sum, &length| sum.checked_add(length as usize))?;
+    if total != fonts.len() {
+        return None;
+    }
+    let mut offset = 0;
+    let any_woff2 = font_lengths.iter().any(|&length| {
+        let face = &fonts[offset..offset + length as usize];
+        offset += length as usize;
+        face.starts_with(b"wOF2")
+    });
+    if !any_woff2 {
+        return None;
+    }
     let mut budget = MAX_FONT_BYTES;
-    let mut decoded = None;
-    for (index, &length) in font_lengths.iter().enumerate() {
-        if budget == 0 {
-            break;
+    let mut bytes = Vec::with_capacity(fonts.len());
+    let mut lengths = Vec::with_capacity(font_lengths.len());
+    let mut remaining = fonts;
+    for &length in font_lengths {
+        let (face, tail) = remaining.split_at(length as usize);
+        let face_bytes = host_font::decode(face, budget);
+        match &face_bytes {
+            Cow::Owned(font) => budget -= font.len(),
+            Cow::Borrowed(_) if face.starts_with(b"wOF2") => return None,
+            Cow::Borrowed(_) => {}
         }
-        let (face, tail) = remaining.split_at_checked(length as usize)?;
-        let face = host_font::decode(face, MAX_FONT_BYTES);
-        if let Cow::Owned(bytes) = &face {
-            let Some(left) = budget.checked_sub(bytes.len()) else {
-                break;
-            };
-            budget = left;
-        }
-        if decoded.is_some() || matches!(face, Cow::Owned(_)) {
-            let (bytes, lengths) = decoded.get_or_insert_with(|| {
-                let offset = fonts.len() - remaining.len();
-                (fonts[..offset].to_vec(), font_lengths[..index].to_vec())
-            });
-            bytes.extend_from_slice(&face);
-            lengths.push(u32::try_from(face.len()).ok()?);
-        }
+        bytes.extend_from_slice(&face_bytes);
+        lengths.push(u32::try_from(face_bytes.len()).ok()?);
         remaining = tail;
     }
-    if let Some((bytes, lengths)) = &mut decoded {
-        bytes.extend_from_slice(remaining);
-        lengths.extend_from_slice(&font_lengths[lengths.len()..]);
-    }
-    decoded
+    Some((bytes, lengths))
 }
 
 #[napi(object)]
