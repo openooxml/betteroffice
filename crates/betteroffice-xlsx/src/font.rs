@@ -4,7 +4,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use std::collections::BTreeMap;
 
 use betteroffice_fonts::{
-    FontPolicy, FontSubstitution, LastResortOffice, SubstitutionReason,
+    FaceError, FontPolicy, FontSubstitution, LastResortOffice, SubstitutionReason,
     resolve_metric_compat_family,
 };
 use xlsx_raster::RasterFonts;
@@ -341,6 +341,11 @@ pub(crate) fn supplied_fonts(
             if let Some(face) = suppliable_family(family, *chart)
                 .and_then(|name| supplied_face(faces, name, bold, italic))
             {
+                if face.bytes.starts_with(b"wOF2") {
+                    return Err(Error::Raster(
+                        FaceError::UnsupportedCodec("woff2".into()).to_string(),
+                    ));
+                }
                 fonts
                     .register_font(
                         family,
@@ -431,6 +436,29 @@ mod tests {
         assert_eq!(suppliable_family("sans-serif, Aptos", true), None);
         assert_eq!(suppliable_family("A, B", false), Some("A, B"));
         assert_eq!(suppliable_family("", false), None);
+    }
+
+    #[test]
+    fn only_a_selected_woff2_face_fails() {
+        let workbook = Workbook::open(&fixture()).unwrap();
+        let display = workbook.display_list(&viewport()).unwrap();
+        let face = PngFontFace {
+            family: "Calibri",
+            bold: false,
+            italic: false,
+            bytes: include_bytes!("../../betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2"),
+        };
+        let unused = PngFontFace {
+            family: "Not On The Sheet",
+            ..face
+        };
+
+        let fonts = supplied_fonts(&display, &[unused]).unwrap();
+        assert_eq!(fonts.registration_count(), 0);
+        let error = supplied_fonts(&display, &[face])
+            .err()
+            .expect("selected WOFF2 face should fail");
+        assert_eq!(error.to_string(), "unsupported font face codec: woff2");
     }
 
     use super::*;
