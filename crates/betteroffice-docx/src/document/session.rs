@@ -212,6 +212,7 @@ impl Replica {
                 },
                 EditOperation::InsertParagraphs { target, .. }
                 | EditOperation::SetParagraphStyle { target, .. }
+                | EditOperation::InsertPageBreakAfter { target }
                 | EditOperation::InsertSectionBreakAfter { target, .. } => {
                     translate(&target.story, &mut target.para_id);
                 }

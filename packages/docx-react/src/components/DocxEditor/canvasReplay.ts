@@ -1,4 +1,5 @@
-import type { GlyphCache, ImageResolver, RetainedFrame } from '@betteroffice/docx/layout/render';
+import type { ImageResolver, RetainedFrame } from '@betteroffice/docx/layout/render';
+import type { GlyphCache } from '../../../../../shared/glyphCache';
 
 export interface CanvasRasterEnvironment {
   dpr: number;
