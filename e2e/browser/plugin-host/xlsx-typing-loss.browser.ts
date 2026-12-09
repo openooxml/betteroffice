@@ -190,15 +190,14 @@ test('xlsx typing started with an accepted host merge of a reverse selection', a
   expect(await pinnedEvaluate(page, () => window.__xlsxTypingLoss.hostCommand!)).toMatchObject({ ok: true });
   const seq = await page.evaluate(() => window.__xlsxTypingLoss.format!.seq);
   await expect.poll(async () => Number(await canvas(page).getAttribute('data-command-coverage'))).toBeGreaterThanOrEqual(seq);
-  const snapshot = await pinnedEvaluate(page, async () => {
+  await expect.poll(() => pinnedEvaluate(page, async () => {
     const [[A1, B1], [A2, B2]] = await window.__xlsxWorkerEditor.peerless!.cells(0, 'A1:B2');
     return {
       A1, B1, A2, B2,
       open: document.querySelector<HTMLInputElement>('[data-testid="xlsx-cell-editor"]')?.value ?? null,
       refused: document.querySelector<HTMLElement>('[data-testid="xlsx-refused-draft"]')?.textContent ?? null,
     };
-  });
-  expect(snapshot).toEqual({ A1: 'be', B1: '1', A2: '', B2: '', open: null, refused: null });
+  })).toEqual({ A1: 'be', B1: '1', A2: '', B2: '', open: null, refused: null });
 });
 
 test('xlsx typing stays in B1 when a host merge of columns A and B is refused', async ({ page }) => {
