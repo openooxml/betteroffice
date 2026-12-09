@@ -227,7 +227,7 @@ jobs:
       - name: Check plugin declarations against the built packages
         env:
           BETTEROFFICE_PACKAGE_DECLARATIONS: prebuilt
-        run: bun test scripts/docx-plugin-declarations.test.ts scripts/xlsx-plugin-declarations.test.ts scripts/pptx-plugin-declarations.test.ts
+        run: bun test scripts/docx-plugin-declarations.test.ts scripts/xlsx-plugin-declarations.test.ts scripts/pptx-plugin-declarations.test.ts scripts/worker-stub.test.ts
 
       - name: Build the demo app
         timeout-minutes: 15
