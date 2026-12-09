@@ -509,7 +509,7 @@ impl Workbook {
             SheetLock::Protected { format_cells } => format_cells,
         };
         match operation {
-            EditOperation::ReplaceText { .. } => None,
+            EditOperation::ReplaceText { .. } | EditOperation::FillRange { .. } => None,
             EditOperation::SetCellInputs { .. }
             | EditOperation::SetCopiedCellInputs { .. }
             | EditOperation::SetCellValues { .. }

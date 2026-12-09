@@ -29,8 +29,8 @@ use xlsx_render::{display_text, format_code_for_cell};
 
 use super::staging::CommitHistory;
 use super::target::{
-    CellTarget, FindRequest, RangeAddress, RangeTarget, ReadRequest, Resolved, cell_target,
-    parse_cell,
+    CellTarget, FindRequest, ProtectedSheets, RangeAddress, RangeTarget, ReadRequest, Resolved,
+    cell_target, parse_cell,
 };
 use super::{
     ActiveSheetHistory, FILTER_DATABASE_NAME, FormulaEntry, HiddenSizes, PreparedOps, StagedApply,
@@ -41,6 +41,7 @@ use super::{
     validate_sheet_name, written_cell_style,
 };
 use crate::authority::{SyncOrigin, cell_format_fits};
+use crate::fill::{FillError, validate_fill_geometry};
 use crate::{CalculationOptions, CellAddress, Error, MutationResult, Result};
 
 const MAX_STEPS: usize = 128;
@@ -227,6 +228,10 @@ pub enum EditOperation {
         target: RangeTarget,
         source: RangeTarget,
     },
+    FillRange {
+        source: RangeTarget,
+        target: RangeTarget,
+    },
     #[serde(rename = "setColumnWidth")]
     SetColumnWidth {
         target: RangeTarget,
@@ -382,6 +387,7 @@ impl EditOperation {
             | Self::SetNumberFormat { target, .. }
             | Self::PatchStyle { target, .. }
             | Self::ApplyFormat { target, .. }
+            | Self::FillRange { target, .. }
             | Self::SetColumnWidth { target, .. }
             | Self::SetRowHeight { target, .. }
             | Self::SetColumnsHidden { target, .. }
@@ -955,6 +961,7 @@ struct Claims {
     number_format: bool,
     style: Vec<StyleProperty>,
     all_style: bool,
+    fill_source: Option<CellRange>,
     layout: Option<LayoutClaim>,
 }
 
@@ -978,7 +985,8 @@ impl Claims {
                 style: style_claims(patch),
                 ..Self::default()
             },
-            EditOperation::ApplyFormat { .. } => Self {
+            EditOperation::ApplyFormat { .. } | EditOperation::FillRange { .. } => Self {
+                content: matches!(operation, EditOperation::FillRange { .. }),
                 number_format: true,
                 all_style: true,
                 ..Self::default()
@@ -996,7 +1004,15 @@ impl Claims {
         {
             return layout.overlaps(left, right);
         }
-        left.overlaps(&right)
+        let Some(shared) = overlap(left, right) else {
+            return false;
+        };
+        // A fill source covers the overlap exactly when it contains its bottom-right corner.
+        self.fill_source
+            .is_none_or(|source| !source.contains(shared.end))
+            && other
+                .fill_source
+                .is_none_or(|source| !source.contains(shared.end))
             && ((self.content && other.content)
                 || (self.content && other.layout == Some(LayoutClaim::Merge))
                 || (other.content && self.layout == Some(LayoutClaim::Merge))
@@ -1017,6 +1033,7 @@ enum Effect {
     /// `None` for a patch that writes nothing.
     Style(Option<StylePatch>),
     ApplyFormat(Option<CapturedFormat>),
+    FillRange(Vec<Op>),
     Layout(Vec<Op>),
 }
 
@@ -1610,7 +1627,19 @@ impl Workbook {
         let defined = DefinedFunctionNames::new(&self.model.defined_names);
         let names = defined.visible_from(Some(resolved.sheet));
         let replaces = matches!(step.operation, EditOperation::ReplaceText { .. });
-        let claims = Claims::of(&step.operation);
+        let mut claims = Claims::of(&step.operation);
+        if let EditOperation::FillRange { source, .. } = &step.operation {
+            let source = self.resolve_target(keys, source)?;
+            if source.sheet != resolved.sheet {
+                return Err(at(
+                    EditFailureCode::InvalidStep,
+                    "fill source and target must be on the same sheet".to_owned(),
+                ));
+            }
+            validate_fill_geometry(source.range, resolved.range)
+                .map_err(|error| at(EditFailureCode::InvalidStep, Error::from(error).to_string()))?;
+            claims.fill_source = Some(source.range);
+        }
         let layout = claims.layout.is_some();
         if (replaces || layout) && step.expect.is_some() {
             return Err(at(
@@ -1789,6 +1818,7 @@ impl Workbook {
         let sheet = &self.model.sheets[resolved.sheet.0 as usize];
         if !replaces
             && !layout
+            && claims.fill_source.is_none()
             && !matches!(step.operation, EditOperation::ApplyFormat { .. })
             && let Some((cell, reason)) = write_lock(sheet, resolved.range)
         {
@@ -2016,6 +2046,54 @@ impl Workbook {
                     .capture_format(resolved.sheet, resolved.range)
                     .map_err(|error| at_source(EditFailureCode::InvalidStep, error.to_string()))?;
                 Effect::ApplyFormat(Some(format))
+            }
+            EditOperation::FillRange { .. } => {
+                let protection = if allow_protected {
+                    ProtectedSheets::Allow
+                } else {
+                    ProtectedSheets::Refuse
+                };
+                let mut ops = self
+                    .plan_fill_range(
+                        resolved.sheet,
+                        claims.fill_source.unwrap_or(resolved.range),
+                        resolved.range,
+                        protection,
+                    )
+                    .map_err(|error| {
+                        let code = match &error {
+                            FillError::Geometry
+                            | FillError::Workbook(Error::CellOutOfRange(_)) => {
+                                EditFailureCode::InvalidStep
+                            }
+                            FillError::Workbook(Error::SheetOutOfRange(_)) => {
+                                EditFailureCode::MissingTarget
+                            }
+                            FillError::FormulaLimit
+                            | FillError::Workbook(Error::RangeTooLarge { .. }) => {
+                                EditFailureCode::LimitExceeded
+                            }
+                            FillError::Array | FillError::Workbook(Error::LockedTarget(_)) => {
+                                EditFailureCode::LockedTarget
+                            }
+                            FillError::Merge if write_lock(sheet, resolved.range).is_some() => {
+                                EditFailureCode::LockedTarget
+                            }
+                            _ => EditFailureCode::Unsupported,
+                        };
+                        at(code, Error::from(error).to_string())
+                    })?;
+                ops.retain_mut(|op| {
+                    let Op::SetCell { sheet, at, cell } = op else {
+                        return true;
+                    };
+                    let current = current_cell_state(&self.model, *sheet, *at);
+                    cell.formula = cell.formula.take().map(|formula| {
+                        committed_formula(formula, current.formula.as_deref(), names)
+                    });
+                    *cell != current
+                });
+                Effect::FillRange(ops)
             }
             EditOperation::ReplaceText {
                 query,
@@ -2621,7 +2699,7 @@ impl Workbook {
             }
         }
         let mut ops = Vec::new();
-        for planned in &steps {
+        for planned in &mut steps {
             if let Effect::Content(states) = &planned.effect {
                 for (at, state, format) in states {
                     ops.push((
@@ -2636,6 +2714,10 @@ impl Workbook {
                         ops.push((planned.index, format.clone()));
                     }
                 }
+            }
+            if let Effect::FillRange(fill) = &mut planned.effect {
+                let fill = std::mem::take(fill);
+                ops.extend(fill.into_iter().map(|op| (planned.index, op)));
             }
         }
         for planned in &steps {
@@ -2787,7 +2869,9 @@ impl Workbook {
                     .at(step),
                 );
             }
-            if inverse.is_empty() && matches!(planned.effect, Effect::ApplyFormat(_)) {
+            if inverse.is_empty()
+                && matches!(planned.effect, Effect::ApplyFormat(_) | Effect::FillRange(_))
+            {
                 continue;
             }
             if layout {
@@ -2960,7 +3044,6 @@ impl Workbook {
             Ok(plan) => plan,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let format_changed = apply_format_changed(&plan.steps, &plan.changed);
         if self.needs_alternate_preview()
             && let Some(prepared) = &mut plan.staged
         {
@@ -2969,7 +3052,7 @@ impl Workbook {
                 prepared,
                 &seeds,
                 request.calculation.now_serial,
-                format_changed,
+                needs_full_edit_recalculation(&plan.steps, &plan.changed),
             );
             match self.validate_alternate_preview(&prepared.model, &self.preserved) {
                 Ok(()) => {}
@@ -3069,7 +3152,7 @@ impl Workbook {
             &mut prepared,
             &seeds,
             request.calculation.now_serial,
-            apply_format_changed(&steps, &changed),
+            needs_full_edit_recalculation(&steps, &changed),
         );
         let changed_sheets = steps
             .iter()
@@ -3144,9 +3227,9 @@ impl Workbook {
         prepared: &mut super::staging::PreparedCommit,
         seeds: &[(SheetId, CellRef)],
         now_serial: Option<f64>,
-        format_changed: bool,
+        full_recalculation: bool,
     ) -> (DepGraph, RecalcResult) {
-        if format_changed || (self.is_collaborative() && self.needs_alternate_preview()) {
+        if full_recalculation || (self.is_collaborative() && self.needs_alternate_preview()) {
             return xlsx_calc::rebuild_and_recalc_all_after(
                 &mut prepared.model,
                 self.graph.as_ref(),
@@ -3298,9 +3381,10 @@ fn encode<T: Serialize>(outcome: &std::result::Result<T, EditRefusal>) -> Result
     outcome_json(outcome).map_err(|error| Error::InvalidOperation(error.to_string()))
 }
 
-fn apply_format_changed(steps: &[Planned], changed: &[StepChanges]) -> bool {
+fn needs_full_edit_recalculation(steps: &[Planned], changed: &[StepChanges]) -> bool {
     steps.iter().zip(changed).any(|(planned, change)| {
-        !change.cells.is_empty() && matches!(planned.effect, Effect::ApplyFormat(_))
+        !change.cells.is_empty()
+            && matches!(planned.effect, Effect::ApplyFormat(_) | Effect::FillRange(_))
     })
 }
 
@@ -3399,6 +3483,103 @@ mod tests {
             target
         );
         assert_eq!(serde_json::to_value(step).unwrap(), wire);
+    }
+
+    #[test]
+    fn fill_range_round_trips_and_names_the_destination() {
+        let target = json!({"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "B2:D4"}});
+        let wire = json!({
+            "op": "fillRange",
+            "source": {"sheetId": "sheet:0", "range": {
+                "kind": "rowCol", "start": {"row": 1, "col": 1}, "end": {"row": 1, "col": 2}
+            }},
+            "target": target,
+        });
+        let step: EditStep = serde_json::from_value(wire.clone()).unwrap();
+        assert!(matches!(step.operation, EditOperation::FillRange { .. }));
+        assert_eq!(
+            serde_json::to_value(step.operation.target()).unwrap(),
+            target
+        );
+        assert_eq!(serde_json::to_value(step).unwrap(), wire);
+    }
+
+    #[test]
+    fn fill_range_plans_from_the_original_source_and_recalculates_all_formulas() {
+        let mut model = xlsx_model::Workbook::default();
+        let mut sheet = Sheet::new("Data");
+        for (col, value, formula) in [
+            (0, 7.0, None),
+            (1, 14.0, Some("A1+$A$1")),
+            (7, 999.0, Some("2+3")),
+        ] {
+            sheet.set_cell(
+                CellRef::new(0, col),
+                xlsx_model::Cell {
+                    value: CellValue::Number { value },
+                    formula: formula.map(str::to_owned),
+                    ..Default::default()
+                },
+            );
+        }
+        model.sheets.push(sheet);
+        let parts = xlsx_parse::serialize_workbook(&model).unwrap();
+        let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+        let mut workbook = Workbook::open(&bytes).unwrap();
+        let target = |a1| json!({"sheetId": "sheet:0", "range": {"kind": "a1", "a1": a1}});
+        let request = serde_json::from_value(json!({
+            "expectVersion": workbook.version(),
+            "steps": [
+                {"op": "setCellValues", "target": target("A1"), "values": [[{"kind": "number", "value": 8.0}]]},
+                {"op": "fillRange", "source": target("A1:B1"), "target": target("A1:B3")},
+            ],
+        }))
+        .unwrap();
+        {
+            let plan = workbook.plan(&request, false).unwrap().unwrap();
+            assert!(needs_full_edit_recalculation(&plan.steps, &plan.changed));
+            assert_eq!(
+                plan.changed[1].cells,
+                BTreeSet::from([(1, 0), (1, 1), (2, 0), (2, 1)]),
+            );
+        }
+        let sheet = SheetId(0);
+        let h1 = CellRef::new(0, 7);
+        assert_eq!(
+            workbook.model.value(sheet, h1),
+            CellValue::Number { value: 999.0 },
+        );
+        assert!(
+            workbook
+                .sheet(sheet)
+                .unwrap()
+                .cell(CellRef::new(1, 0))
+                .is_none()
+        );
+
+        let applied = workbook.apply_edits(&request).unwrap().unwrap();
+        assert!(applied.applied);
+        assert_eq!(
+            applied.receipts[1]
+                .changed_cells
+                .iter()
+                .map(|cell| cell.a1.as_str())
+                .collect::<Vec<_>>(),
+            ["A2", "B2", "A3", "B3"],
+        );
+        assert_eq!(
+            workbook.model.value(sheet, CellRef::new(0, 0)),
+            CellValue::Number { value: 8.0 },
+        );
+        assert_eq!(
+            workbook.model.value(sheet, CellRef::new(1, 0)),
+            CellValue::Number { value: 7.0 },
+        );
+        let b2 = workbook.sheet(sheet).unwrap().cell(CellRef::new(1, 1)).unwrap();
+        assert_eq!(b2.formula.as_deref(), Some("A2+$A$1"));
+        assert_eq!(b2.value, CellValue::Number { value: 15.0 });
+        assert_eq!(workbook.model.value(sheet, h1), CellValue::Number { value: 5.0 });
+        assert_eq!(workbook.history_state().undo_depth, 1);
     }
 
     #[test]
