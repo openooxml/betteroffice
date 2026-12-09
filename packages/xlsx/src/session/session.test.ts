@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { runInNewContext } from 'node:vm';
 import JSZip from 'jszip';
 import {
@@ -6,9 +6,12 @@ import {
   type MethodPolicy, type SessionTransport,
 } from '../../../../shared/office-session';
 import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+import { SET_WORKBOOK_CALCULATION_CONTEXT } from '../../../../shared/office-session/workbookCalculationContext';
 import type { XlsxEditRequest, XlsxRangeTarget, XlsxReadResult } from '../edits';
-import { initWasm, openWorkbook, type Viewport, type WorkbookHandle } from '../wasm/loader';
+import { initWasm, openWorkbook, openWorkbookRecoveryCheckpoint, type Viewport, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import { createWorkbookSession, type WorkbookSession } from './client';
+import { createWorkbookRecoverySession, workbookRecoveryBackend, workbookSessionRecovery } from './clientRecovery';
+import type { WorkbookCommand } from './commandProtocol';
 import { createWorkbookSessionHost } from './host';
 import {
   WORKBOOK_SESSION_METHODS,
@@ -18,7 +21,8 @@ import {
   type WorkbookSessionMethods,
   type WorkbookSheetView,
 } from './methods';
-import { batchRequests, createTestWorkbookSession, loadWorkbookSessionFixtures } from './testHelpers';
+import { decodeWorkbookRecovery } from './recovery';
+import { batchRequests, createTestWorkbookSession, loadWorkbookSessionFixtures, numbersWorkbook } from './testHelpers';
 
 let fixture: Uint8Array;
 let chartFixture: Uint8Array;
@@ -463,6 +467,104 @@ describe('workbook sessions', () => {
       await worker?.dispose();
     }
   });
+
+  test.each(['source', 'pinned checkpoint', 'cleared checkpoint'] as const)(
+    'replays calculation context changes and live argument edits from %s', async (start) => {
+      const bytes = await numbersWorkbook(1);
+      const pinned = { nowSerial: 45_000.75, randSeed: 42 };
+      const changed = { nowSerial: 46_000.25, randSeed: 73 };
+      const options = start === 'cleared checkpoint' ? { calculation: { nowSerial: 44_000, randSeed: 19 } } : {};
+      const worker = await createTestWorkbookSession(bytes, undefined, { includeEditState: true, ...options });
+      const legacy = openWorkbook(bytes, options);
+      const recovery = workbookSessionRecovery.get(worker)!;
+      const restart = spyOn(workbookRecoveryBackend, 'open').mockImplementation((source, settings, checkpoint, version) => {
+        const pair = createInProcessPair();
+        createWorkbookSessionHost(pair.host);
+        return createWorkbookRecoverySession(source, settings, pair.client, checkpoint, version);
+      });
+      let seq = 0;
+      const identity = () => ({ ...worker.commandIdentity, seq: ++seq, basis: worker.confirmedBasis });
+      const set = (context: WorkbookCalculationContext | null) => worker.submit({
+        ...identity(), kind: SET_WORKBOOK_CALCULATION_CONTEXT, payload: { context },
+      } as unknown as WorkbookCommand);
+      const formulas = ['=NOW()', '=TODAY()', '=RAND()', '=RANDBETWEEN(1,1000000)'];
+      const edit = (a1: string) => {
+        const steps: XlsxEditRequest['steps'] = [{ op: 'setCellInputs', target: target(a1), inputs: [formulas] }];
+        return worker.submit({ ...identity(), kind: 'applyEdits', payload: { args: [{ expectVersion: worker.confirmedBasis.version, steps }] } });
+      };
+      const query = (a1: string) => ({ ranges: [target(a1)] });
+      const values = (result: XlsxReadResult) => read(result).ranges[0].cells[0].map((cell) => cell.value);
+      const times = (serial: number) => [
+        { kind: 'number', value: serial }, { kind: 'number', value: Math.floor(serial) },
+      ];
+      const now = spyOn(Date, 'now');
+      const timezone = spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(0);
+      const clock = (serial: number) => now.mockReturnValue((serial - 25_569) * 86_400_000);
+      try {
+        const initial = await worker.call.calculationStatus();
+        expect(await set(pinned)).toMatchObject({ status: 'noop', committed: false });
+        legacy.setCalculationContext(pinned);
+        expect(await worker.call.calculationStatus()).toEqual(initial);
+        expect(worker.state.dirty).toBe(false);
+        expect(worker.editState.canUndo).toBe(false);
+        const writing = edit('A2:D2');
+        const status = worker.call.calculationStatus();
+        expect(await writing).toMatchObject({ status: 'applied', committed: true });
+        expect(legacy.applyEdits({ expectVersion: legacy.version(),
+          steps: [{ op: 'setCellInputs', target: target('A2:D2'), inputs: [formulas] }] }))
+          .toMatchObject({ ok: true, applied: true });
+        expect(await status).toEqual(legacy.calculationStatus());
+        expect(values(await worker.call.readCells(query('A2:D2')))).toEqual(values(legacy.readCells(query('A2:D2'))));
+        if (start === 'pinned checkpoint') expect(await recovery.capture(() => true)).toBe(true);
+
+        expect(await set(changed)).toMatchObject({ status: 'noop', committed: false });
+        expect(await edit('A3:D3')).toMatchObject({ status: 'applied', committed: true });
+        const beforeClear = values(await worker.call.readCells(query('A3:D3')));
+        expect(beforeClear.slice(0, 2)).toEqual(times(changed.nowSerial));
+        const statusBeforeClear = await worker.call.calculationStatus();
+        expect(await set(null)).toMatchObject({ status: 'noop', committed: false });
+        expect(await worker.call.calculationStatus()).toEqual(statusBeforeClear);
+        expect(values(await worker.call.readCells(query('A3:D3')))).toEqual(beforeClear);
+        if (start === 'cleared checkpoint') expect(await recovery.capture(() => true)).toBe(true);
+
+        clock(47_000.25);
+        const replaySeed = { replaySeed: 42 };
+        expect(await set(replaySeed as unknown as WorkbookCalculationContext)).toMatchObject({ result: expect.any(String) });
+        expect(await worker.submit({ ...identity(), basis: { ...worker.confirmedBasis, version: 'expired' },
+          kind: SET_WORKBOOK_CALCULATION_CONTEXT, payload: { context: pinned },
+        } as unknown as WorkbookCommand)).toMatchObject({ status: 'refused', reason: 'stale-basis' });
+        expect(await edit('A4:D4')).toMatchObject({ status: 'applied', committed: true });
+        expect(values(await worker.call.readCells(query('A4:D4'))).slice(0, 2)).toEqual(times(47_000.25));
+        for (const serial of [47_001.5, 47_002.75]) {
+          clock(serial);
+          expect(await worker.submit({ ...identity(), kind: 'editCell', payload: { args: [0, 0, 2, String(serial)] } }))
+            .toMatchObject({ status: 'applied', committed: true });
+          expect(values(await worker.call.readCells(query('A4:D4'))).slice(0, 2)).toEqual(times(serial));
+        }
+        const sheetXml = async (saved: Uint8Array) =>
+          (await JSZip.loadAsync(saved)).file('xl/worksheets/sheet1.xml')!.async('string');
+        const expected = await sheetXml(await worker.save());
+        clock(48_000.5);
+        expect(await sheetXml(await recovery.save(() => {}))).toBe(expected);
+        const checkpoint = restart.mock.calls[0][2];
+        expect(checkpoint?.throughSeq).toBe(start === 'source' ? undefined : start === 'pinned checkpoint' ? 2 : 5);
+        if (start === 'cleared checkpoint') {
+          const { engine, throughSeq } = decodeWorkbookRecovery(checkpoint!.state);
+          const restored = openWorkbookRecoveryCheckpoint(engine, throughSeq);
+          try {
+            restored.editCell(0, 0, 2, '1');
+            expect(values(restored.readCells(query('A3:B3')))).toEqual(times(48_000.5));
+          } finally { restored.dispose(); }
+        }
+      } finally {
+        timezone.mockRestore();
+        now.mockRestore();
+        restart.mockRestore();
+        legacy.dispose();
+        await worker.dispose();
+      }
+    },
+  );
 
   for (const name of ['sample.xlsx', 'charts.xlsx'] as const) {
     test(`matches ${name} frames at open and after edits with increasing epochs`, async () => {

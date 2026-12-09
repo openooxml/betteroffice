@@ -1,12 +1,13 @@
 import { XlsxCommandAdmissionError, XlsxHostRefusalError } from './createXlsxCommandStore';
 import type { InputCoordinatorHooks, InputDraft, InputSeal } from './inputCoordinator';
-import type { WorkbookSession, XlsxRangeTarget } from '@betteroffice/xlsx';
+import type { WorkbookCalculationContext, WorkbookSession, XlsxRangeTarget } from '@betteroffice/xlsx';
 import type {
   CommandStatus, WorkbookAck, WorkbookCommand, WorkbookCommandFrameRequest, WorkbookCommandSelection,
 } from '@betteroffice/xlsx/worker';
 
 import { refusalCause, refusedEdit, type XlsxRefusalCause } from './refusalCause';
 import { isSheetProtectedMessage, SHEET_PROTECTED_MESSAGE, WorkerInputRefusal } from './workerInputErrors';
+import { isWorkbookCalculationContextCommand, SET_WORKBOOK_CALCULATION_CONTEXT } from '../../../../shared/office-session/workbookCalculationContext';
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -170,6 +171,7 @@ export interface PeerlessWorkerInputCoordinator {
     options?: PeerlessWorkerCommandOptions
   ): PeerlessWorkerCommandTicket;
   setReadOnly(readOnly: boolean, allowHostProposals?: boolean): PeerlessWorkerCommandTicket;
+  setCalculationContext(context: WorkbookCalculationContext | null, assertCurrent: () => void): Promise<CommandStatus>;
   runAfterPendingInput<T>(operation: () => T | Promise<T>, fence?: boolean | 'posted' | 'settled' | 'read'): Promise<T>;
   flush(): Promise<void>;
   whenApplied(seq?: number): Promise<void>;
@@ -209,6 +211,7 @@ interface PeerlessGate {
   run(): void | Promise<void>;
   reject(error: unknown): void;
   recoveryInput?(): PeerlessWorkerCommandInput | null;
+  followingInput?: PeerlessWorkerCommandInput;
 }
 
 interface PeerlessInputBarrier {
@@ -256,6 +259,7 @@ export function createPeerlessWorkerInputCoordinator(
   let nextSeq = 1;
   let throughSeq = 0;
   let presentationSeq = 0;
+  let calculationContextSeq = 0;
   let inputBarrier: PeerlessInputBarrier | undefined;
   let boundary: PeerlessWorkerCommandTicket | undefined;
   let last: PeerlessWorkerCommandTicket | undefined;
@@ -315,6 +319,7 @@ export function createPeerlessWorkerInputCoordinator(
     }
     queue = [];
     outstanding = new Map();
+    calculationContextSeq = 0;
     acknowledgements.clear();
     recoveryCommands = [];
     blocked = null;
@@ -373,9 +378,10 @@ export function createPeerlessWorkerInputCoordinator(
     if (failure || retired) return;
     const pending = blocked && !('ticket' in blocked) ? [blocked, ...queue] : queue;
     recoveryCommands = pending.flatMap((entry) => {
-      if ('ticket' in entry && (entry.ticket.failure || dependencyFailed(entry))) return [];
-      const input = 'ticket' in entry ? entry.input : entry.recoveryInput?.();
-      return input ? [structuredClone(input)] : [];
+      if ('ticket' in entry) {
+        return entry.input && !entry.ticket.failure && !dependencyFailed(entry) ? [structuredClone(entry.input)] : [];
+      }
+      return [entry.recoveryInput?.(), entry.followingInput].flatMap((input) => input ? [structuredClone(input)] : []);
     });
     failure = { error };
     localReadOnly = true;
@@ -439,7 +445,7 @@ export function createPeerlessWorkerInputCoordinator(
     if (pumping || blocked || failure || retired || suspended) return;
     pumping = true;
     try {
-      while (queue.length && !failure && !retired) {
+      while (queue.length && !failure && !retired && !outstanding.has(calculationContextSeq)) {
         const entry = queue[0];
         if ('ticket' in entry) {
           if (entry.ticket.failure) { queue.shift(); continue; }
@@ -492,8 +498,11 @@ export function createPeerlessWorkerInputCoordinator(
           queue.shift();
           const dispatch = () => {
             const seq = nextSeq++;
-            if (entry.frame || !(entry.input?.kind === 'applyOps' && 'toolbar' in entry.input.payload &&
-              entry.input.payload.toolbar.id === 'refreshProposals')) presentationSeq = seq;
+            const setsCalculationContext = entry.input && isWorkbookCalculationContextCommand(entry.input.kind);
+            if (setsCalculationContext) calculationContextSeq = seq;
+            if (entry.frame || !setsCalculationContext &&
+              !(entry.input?.kind === 'applyOps' && 'toolbar' in entry.input.payload &&
+                entry.input.payload.toolbar.id === 'refreshProposals')) presentationSeq = seq;
             Object.defineProperty(entry.ticket, 'seq', { value: seq, configurable: true });
             const command = { ...structuredClone(entry.input!), ...session!.commandIdentity, seq,
               basis: { ...session!.confirmedBasis }, ...(afterSeq ? { afterSeq } : {}),
@@ -557,6 +566,7 @@ export function createPeerlessWorkerInputCoordinator(
       ticket.lease = cycle;
       if ((admittedReadOnly ?? localReadOnly) && (prepare || gate || input &&
         input.kind !== 'select' && input.kind !== 'setActiveSheet' && input.kind !== 'setReadOnly' && input.kind !== 'applyUpdate' && input.kind !== 'collabPipe' &&
+        !isWorkbookCalculationContextCommand(input.kind) &&
         !(hooks.allowHostProposals?.() && (input.kind === 'propose' || input.kind === 'acceptProposal' || input.kind === 'rejectProposal')) &&
         !(input.kind === 'applyOps' && 'toolbar' in input.payload && input.payload.toolbar.id === 'refreshProposals'))) {
         throw new XlsxCommandAdmissionError('input-failed');
@@ -642,7 +652,7 @@ export function createPeerlessWorkerInputCoordinator(
     return ticket;
   };
   const runAfterPendingInput = <T>(operation: () => T | Promise<T>, fence: boolean | 'posted' | 'settled' | 'read' = false,
-    reservedInput?: PeerlessWorkerPendingInput): Promise<T> => {
+    reservedInput?: PeerlessWorkerPendingInput, followingInput?: PeerlessWorkerCommandInput): Promise<T> => {
     const result = deferred<T>();
     try {
       check();
@@ -741,7 +751,8 @@ export function createPeerlessWorkerInputCoordinator(
         finally { insertion = previousInsertion; pumping = previousPumping; }
         await completion;
       };
-      enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput), reject: result.reject, recoveryInput: () => {
+      enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput || followingInput),
+        reject: result.reject, followingInput, recoveryInput: () => {
         if (!composition || compositionSubmitted || readOnly ||
           (input.ticket as PeerlessTicket | undefined)?.failure ||
           (previousInput?.ticket as PeerlessTicket | undefined)?.failure) return null;
@@ -810,6 +821,7 @@ export function createPeerlessWorkerInputCoordinator(
       current();
       return [...queue, ...outstanding.values(), ...(blocked ? [blocked] : [])].every((entry) =>
         'ticket' in entry ? entry.input !== null && (['select', 'setActiveSheet', 'editCell', 'editCells'].includes(entry.input.kind) ||
+          isWorkbookCalculationContextCommand(entry.input.kind) ||
           entry.input.kind === 'applyOps' && 'toolbar' in entry.input.payload &&
           ['refreshProposals', 'paintFormat'].includes(entry.input.payload.toolbar.id)) : entry.preservesMerges === true);
     },
@@ -891,6 +903,14 @@ export function createPeerlessWorkerInputCoordinator(
       });
       localReadOnly = value;
       return ticket;
+    },
+    setCalculationContext(context, assertCurrent) {
+      const input = { kind: SET_WORKBOOK_CALCULATION_CONTEXT, payload: { context } } as unknown as PeerlessWorkerCommandInput;
+      return runAfterPendingInput(() => {
+        assertCurrent();
+        if (rejected.length) throw refusals.get(rejected[0]) ?? new XlsxCommandAdmissionError('input-failed');
+        return accept(input, null, { frame: undefined, dispatch(write) { assertCurrent(); return write(); } }).result;
+      }, false, undefined, input);
     },
     runAfterPendingInput,
     flush: () => runAfterPendingInput(() => {}, true),

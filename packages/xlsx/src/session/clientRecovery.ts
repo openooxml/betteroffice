@@ -5,6 +5,7 @@ import { createWorkerTransport, type SessionTransport } from '../../../../shared
 import { createSessionWorker } from './sessionWorker';
 import { SessionFailure } from '../../../../shared/office-session/types';
 import { warnSaveWarnings } from '../../../../shared/office-session/saveWarnings';
+import { isWorkbookCalculationContextCommand, isValidWorkbookCalculationContext } from '../../../../shared/office-session/workbookCalculationContext';
 import type { OpenWorkbookSessionOptions, WorkbookSession } from './client';
 import type { CommandStatus, WorkbookAck, WorkbookCommand, WorkbookCommandContext, WorkbookSharedCommand } from './commandProtocol';
 import { localNowSerial } from './calculationClock';
@@ -130,8 +131,14 @@ export function createWorkbookSessionRecovery(
   let retryStep = 0;
   let captureMark = CHECKPOINT_MARK;
   const active = () => { if (disposed) throw new SessionFailure('disposed', 'Workbook recovery was disposed'); };
-  const normalizePayload = (payload: WorkbookCommand['payload']): WorkbookCommand['payload'] => {
-    if (!liveCalculation || !('args' in payload) || payload.calculation) return payload;
+  const calculationMode = (live: boolean, kind: string, payload: WorkbookCommand['payload']): boolean => {
+    if (settings.collaborative || !isWorkbookCalculationContextCommand(kind) ||
+      !payload || typeof payload !== 'object' || !('context' in payload)) return live;
+    if (payload.context === null) return true;
+    return isValidWorkbookCalculationContext(payload.context) ? false : live;
+  };
+  const stampPayload = (payload: WorkbookCommand['payload'], live: boolean): WorkbookCommand['payload'] => {
+    if (!live || !('args' in payload) || payload.calculation) return payload;
     return { ...payload, calculation: { nowSerial: localNowSerial(Date.now()),
       randSeed: globalThis.crypto.getRandomValues(new Uint32Array(1))[0] >>> 0 } };
   };
@@ -184,9 +191,14 @@ export function createWorkbookSessionRecovery(
       if (saving) return saving;
       saving = (async () => {
         const entries = [...log.values()].sort((left, right) => left.command.seq - right.command.seq);
+        let pendingLiveCalculation = liveCalculation;
+        for (const { command, outcome } of entries) {
+          if (!outcome) pendingLiveCalculation = calculationMode(pendingLiveCalculation, command.kind, command.payload.payload);
+        }
         for (const [index, input] of pending.entries()) {
           const seq = highSeq + index + 1;
-          const payload = normalizePayload(structuredClone(input.payload));
+          const payload = stampPayload(structuredClone(input.payload), pendingLiveCalculation);
+          pendingLiveCalculation = calculationMode(pendingLiveCalculation, input.kind, payload);
           entries.push({ pending: true, command: { session: '', incarnation: 1, seq, basis: { epoch, version: 0 },
             kind: input.kind, payload: { payload, compatibility: {
               session: '', incarnation: '', seq, basis: { epoch, version: '' },
@@ -245,7 +257,7 @@ export function createWorkbookSessionRecovery(
   };
   return {
     recovery,
-    normalizePayload,
+    normalizePayload: (payload: WorkbookCommand['payload']) => stampPayload(payload, liveCalculation),
     admit(input: WorkbookSharedCommand) {
       active();
       if (input.seq <= highSeq) return;
@@ -261,6 +273,9 @@ export function createWorkbookSessionRecovery(
       for (const status of ack.statuses) {
         const entry = log.get(status.seq);
         if (!entry) continue;
+        if (!entry.outcome && status.status === 'noop' && status.result === undefined) {
+          liveCalculation = calculationMode(liveCalculation, entry.command.kind, entry.command.payload.payload);
+        }
         entry.outcome = structuredClone(status);
         entry.identifier = identifier(status);
       }

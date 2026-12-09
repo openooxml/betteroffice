@@ -1,6 +1,6 @@
 import type {
-  Proposal, ProposalEdit, SaveResult, WorkbookHandle, XlsxPngOptions, XlsxPngTarget, XlsxReadRequest, XlsxReadResult, XlsxFindRequest,
-  XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxValidationResult,
+  CalculationStatus, Proposal, ProposalEdit, SaveResult, WorkbookCalculationContext, WorkbookHandle, XlsxPngOptions,
+  XlsxPngTarget, XlsxReadRequest, XlsxReadResult, XlsxFindRequest, XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import { editorExportFaces } from '../useDefaultFonts';
 import type { XlsxPluginDocumentAccess } from '../plugins/createPluginDocumentAccess';
@@ -13,6 +13,7 @@ import { PeerlessWorkerCommandRefusal, type PeerlessWorkerInputCoordinator } fro
 import type { WorkerEditorApiBridge } from './createWorkerEditorApi';
 import type { PeerlessWorkbookSession } from './usePeerlessSessionWorkbook';
 import type { AsyncCollaborationReplica } from '@betteroffice/xlsx/collaboration';
+import { copyWorkbookCalculationContext } from '../../../../shared/office-session/workbookCalculationContext';
 
 export interface XlsxProposalRequest {
   agentId: string;
@@ -37,6 +38,8 @@ export interface XlsxAsyncEditorApi {
   recoverySave(): Promise<{ bytes: Uint8Array; recovery: true }>;
   /** Commits pending input before reading the workbook version. */
   version(): Promise<string>;
+  calculationStatus(): Promise<CalculationStatus>;
+  setCalculationContext(ctx: WorkbookCalculationContext | null): Promise<void>;
   /** Reads cells after pending input commits. */
   readCells(request: XlsxReadRequest): Promise<XlsxReadResult>;
   /** Searches display text after pending input commits. */
@@ -193,6 +196,19 @@ export function createAsyncEditorApi(
       if (!result.ok) throw new XlsxCommandAdmissionError('input-failed');
       return result.version;
     }),
+    calculationStatus: () => hostRead(() => session.session.call.calculationStatus()),
+    setCalculationContext(ctx) {
+      return call(async () => {
+        const captured = copyWorkbookCalculationContext(ctx);
+        const document = editorDocument();
+        const input = bridge().exportCoordinator?.();
+        if (!input) throw new XlsxCommandAdmissionError('editor-unavailable');
+        const status = await input.setCalculationContext(captured, () => {
+          if (document.identity() !== session) throw new XlsxCommandAdmissionError('document-replaced');
+        });
+        if (typeof status.result === 'string') throw new TypeError(status.result);
+      });
+    },
     readCells(request) {
       const captured = structuredClone(request);
       return hostRead(async (document) => {
