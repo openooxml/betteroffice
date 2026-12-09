@@ -39,20 +39,6 @@ For the bundled source, `packs`, `profile`, and `baseUrl` are optional. `packs` 
 the `FontPack` values `'latin'`, `'intl'`, and `'cjk'`. The default profile is `'full'`.
 `configureFonts` rejects `'lean'` because that profile is not yet supported.
 
-The document editor reads `fontSource`, `fontLoading`, and `fonts` when a document opens.
-When `fonts` is used on its own, changes apply to the open document.
-`fontLoading="preload"` loads app faces and all available faces in the selected bundled packs before
-the first frame.
-Combined with the new font props or with configureFonts, the deprecated font props are also read when a document opens.
-A document loaded through the ref keeps the font props of the last prop-driven open. The same applies to a file opened from the editor itself.
-
-Without a bundler, `@betteroffice/docx-react` needs one more line in the page's import map, pointing at
-your copy of the fonts package:
-
-```json
-"@betteroffice/fonts/options": "/node_modules/@betteroffice/fonts/dist/options.js"
-```
-
 `'backstop'` provides no external faces. In the document editor, backstop makes no request to any font,
 stylesheet or decoder URL; its faces ship inside the editor's own code. Use `data` for app-supplied faces
 with `'backstop'`. The document and presentation editors do not load Google faces yet and report `UnsupportedSource`.
@@ -115,13 +101,14 @@ Support for `fontSource="google"`:
 | Editor | On screen | PNG export |
 | --- | --- | --- |
 | Spreadsheet | Yes | Draws the bundled faces |
+| Document | Not yet: reports `UnsupportedSource` and uses the built-in faces | Same as on screen |
 
 `'backstop'` accepts only app faces supplied as `data` and stops the editor's own font downloads.
 The page's own `@font-face` rules can still download fonts. Bundled sources use the `'full'` profile.
 
-Available on the spreadsheet editor's worker route; the in-thread route keeps its existing props.
+Available on the spreadsheet and document editors' worker routes; their in-thread routes keep their existing props.
 
-Without a bundler, `@betteroffice/xlsx-react` needs one more line in the page's import map, pointing at
+Without a bundler, `@betteroffice/xlsx-react` and `@betteroffice/docx-react` need one more line in the page's import map, pointing at
 your copy of the fonts package:
 
 ```json
@@ -132,7 +119,12 @@ The spreadsheet editor's worker route aliases `defaultFonts`, `remoteFonts` and 
 deprecated for removal in 0.7.0. Use `fontSource="backstop"` in place of `defaultFonts={false}` and
 use `fonts` to provide faces that were loaded through `loadFontFace`.
 Bundled sources still honor `remoteFonts` as a remote supplement.
+The document editor's `measurementFontProvider`, `preloadFontScripts` and `configureDefaultFonts`, and string
+`weight` values in `fonts`, are deprecated for removal in 0.7.0. Used on its own, its `fonts` prop still
+applies to the open document. `fontLoading="preload"` loads app faces and every available face of the
+selected packs before the first frame.
 Combined with the new font props or with configureFonts, the deprecated font props are also read when a document opens.
+A document loaded through the ref keeps the font props of the last prop-driven open. The same applies to a file opened from the editor itself.
 
 ## Fonts you don't bundle on the web
 
