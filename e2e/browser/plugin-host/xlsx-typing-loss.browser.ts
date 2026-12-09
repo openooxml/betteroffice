@@ -1,7 +1,6 @@
 import { expect, test, type Page } from 'playwright/test';
 import type { ClientMessage, HostMessage } from '../../../shared/office-session/protocol';
 import { pinnedEvaluate } from '../pinned-evaluate';
-import type { WorkerEditorApiProbe } from './xlsx-worker-editor-probe';
 
 type CommandStatus = { seq: number; status: string; reason?: string; committed?: boolean };
 type WorkbookCommand = { kind: string; seq: number; payload: { toolbar?: { id: string } } };
@@ -19,10 +18,10 @@ declare global {
       selectionSeq: number;
       format: CommandStatus | null;
       holdSelection?: boolean;
-      releaseSelection?: () => void;
+      releaseSelection?: () => number;
       onRefresh?: (status: CommandStatus) => void;
       hostCommand?: Promise<{ ok: boolean }>;
-      busyBatch?: ReturnType<WorkerEditorApiProbe['applyEdits']>;
+      busyBatch?: Promise<{ ok: boolean }>;
     };
   }
 }
@@ -60,23 +59,20 @@ async function open(page: Page) {
             if (!reply.ok) return;
             const status = (reply.value as WorkbookWireAck).statuses.find(({ seq }) => seq === command.seq);
             if (!status) return;
-            if (select && (status.status === 'applied' || status.status === 'noop')) {
-              if (probe.holdSelection) {
-                event.stopImmediatePropagation();
-                probe.holdSelection = false;
-                probe.releaseSelection = () => {
-                  probe.releaseSelection = undefined;
-                  probe.selectionSeq = status.seq;
-                  worker.dispatchEvent(new MessageEvent('message', { data: reply }));
-                };
-                return;
-              }
-              probe.selectionSeq = status.seq;
-            }
+            if (select && (status.status === 'applied' || status.status === 'noop')) probe.selectionSeq = status.seq;
             if (format) probe.format = status;
             if (refresh) probe.onRefresh?.(status);
           };
           worker.addEventListener('message', onReply, true);
+        }
+        if (select && probe.holdSelection) {
+          probe.holdSelection = false;
+          probe.releaseSelection = () => {
+            probe.releaseSelection = undefined;
+            Reflect.apply(post, worker, args);
+            return command.seq;
+          };
+          return;
         }
         return Reflect.apply(post, worker, args);
       },
@@ -235,17 +231,19 @@ test('xlsx typing stays in B1 when a host merge of columns A and B is refused', 
   await expect.poll(() => readCells(page, 'A1:B1')).toEqual([[originalA1, 'be']]);
 });
 
-test('xlsx typing survives 260 proposal refreshes after a held selection reply', async ({ page }) => {
+test('xlsx typing survives 260 proposal refreshes after starting during a pending selection', async ({ page }) => {
   test.setTimeout(60_000);
   await open(page);
+  const original = await readCells(page, 'A1');
   await page.evaluate(() => { window.__xlsxTypingLoss.holdSelection = true; });
   await columnA(page).click();
   await page.waitForFunction(() => Boolean(window.__xlsxTypingLoss.releaseSelection));
   await expect(grid(page)).toBeFocused();
-  await page.keyboard.type('b');
+  await page.keyboard.press('b');
   const input = page.getByTestId('xlsx-cell-editor');
   await expect(input).toHaveValue('b');
-  await page.evaluate(() => window.__xlsxTypingLoss.releaseSelection!());
+  const selectionSeq = await page.evaluate(() => window.__xlsxTypingLoss.releaseSelection!());
+  await expect.poll(() => page.evaluate(() => window.__xlsxTypingLoss.selectionSeq)).toBe(selectionSeq);
 
   const refreshed = await pinnedEvaluate(page, async () => {
     const probe = window.__xlsxTypingLoss;
@@ -260,10 +258,11 @@ test('xlsx typing survives 260 proposal refreshes after a held selection reply',
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
     } finally { probe.onRefresh = undefined; }
-    return { selectionSeq: probe.selectionSeq, statuses };
+    return statuses;
   });
-  expect(refreshed.statuses.map(({ seq, status }) => ({ seq, status }))).toEqual(
-    Array.from({ length: 260 }, (_, index) => ({ seq: refreshed.selectionSeq + index + 1, status: 'applied' })));
+  expect(refreshed.map(({ seq, status }) => ({ seq, status }))).toEqual(
+    Array.from({ length: 260 }, (_, index) => ({ seq: selectionSeq + index + 1, status: 'applied' })));
+  expect(await readCells(page, 'A1')).toEqual(original);
   await expect(input).toHaveValue('b');
   await expect(input).toBeFocused();
   await page.keyboard.type('e');
