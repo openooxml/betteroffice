@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import {
-  configureFonts, fontOptionsKey, fontPropsKey, normalizeFontOptions, resetFontOptionsForTests,
+  configureFonts, fontOptionsKey, fontPropsKey, hasConfiguredFontDefaults, normalizeFontOptions, resetFontOptionsForTests,
   type FontDefinition, type FontEnvironment, type FontOptions, type FontProvider,
 } from './fontOptions';
 
@@ -248,6 +248,51 @@ const bundledProps = (change: Record<string, unknown> = {}) => ({
   fontSource: { bundled: { packs: ['latin', 'intl'], profile: 'full', baseUrl: new URL('https://example.test/fonts'), ...change } },
 });
 const dataProps = (data: ArrayBuffer | Uint8Array) => ({ fonts: [{ family: 'Georgia', data }] });
+
+const configuredDefaultsCases: [string, boolean, (() => void)?][] = [
+  ['runtime defaults', false],
+  ['empty options', false, () => configureFonts({})],
+  ['a custom provider', true, () => configureFonts({ fontSource: propsProvider })],
+  ['a data face', true, () => configureFonts(dataProps(propsBytes))],
+  ['a src face', true, () => configureFonts({ fonts: [srcFace] })],
+  ['Google', true, () => configureFonts({ fontSource: 'google' })],
+  ['backstop', true, () => configureFonts({ fontSource: 'backstop' })],
+  ['a subset of packs', true, () => configureFonts({ fontSource: { bundled: { packs: ['latin'] } } })],
+  ['a base URL', true, () => configureFonts({ fontSource: { bundled: { baseUrl: '/fonts' } } })],
+  ['preload', true, () => configureFonts({ fontLoading: 'preload' })],
+  ['omitted fields after configuration', true, () => {
+    configureFonts({ fontLoading: 'preload' });
+    configureFonts({});
+  }],
+  ['explicit runtime defaults', false, () => {
+    configureFonts({ fontSource: 'google', fontLoading: 'preload', fonts: [srcFace] });
+    configureFonts({ fontSource: 'bundled', fontLoading: 'on-demand', fonts: [] });
+  }],
+  ['reordered default packs', false, () => {
+    configureFonts({ fontSource: 'google' });
+    configureFonts({ fontSource: { bundled: { packs: ['cjk', 'latin', 'intl'], profile: 'full' } } });
+  }],
+  ['reset', false, () => {
+    configureFonts({ fontSource: 'google' });
+    resetFontOptionsForTests();
+  }],
+  ['a failed configuration from runtime defaults', false, () => {
+    expect(hasConfiguredFontDefaults()).toBe(false);
+    expect(() => configureFonts({ fontSource: 'backstop', fonts: [srcFace] })).toThrow('incompatible');
+  }],
+  ['a failed configuration from changed defaults', true, () => {
+    configureFonts({ fontSource: 'google' });
+    expect(hasConfiguredFontDefaults()).toBe(true);
+    const options = { fontSource: 'bundled', fonts: [{ ...srcFace, family: null }] };
+    expect(() => configureFonts(options as unknown as FontOptions)).toThrow('fonts[0].family');
+  }],
+];
+
+test.each(configuredDefaultsCases)('reports configured font defaults for %s', (_name, expected, setup) => {
+  setup?.();
+  expect(hasConfiguredFontDefaults()).toBe(expected);
+});
+
 const providerProps = () => ({
   fontSource: propsProvider, fontLoading: 'on-demand', fonts: [{ ...srcFace }, ...dataProps(propsBytes).fonts],
 });
