@@ -450,7 +450,10 @@ pub fn snap_line_box(content: LineBox, grid_pitch_px: f32) -> LineBox {
 
 /// [`snap_line_box`] for a box measured from exact metrics.
 pub(crate) fn snap_exact_line_box(content: LineBox, grid_pitch_px: f32) -> LineBox {
-    fill_line_box(content, snap_exact_line_height(content.height(), grid_pitch_px))
+    fill_line_box(
+        content,
+        snap_exact_line_height(content.height(), grid_pitch_px),
+    )
 }
 
 fn fill_line_box(content: LineBox, snapped: f32) -> LineBox {
