@@ -100,12 +100,12 @@ test('xlsx session worker pixels match the page OffscreenCanvas replay byte for 
               expect(result.fontBytes).toBeGreaterThan(0);
               expect(result.transferredBytes).toBeGreaterThan(0);
               expect(result.copiedBytes).toBeGreaterThan(0);
-              expect(result.scriptFaces.map(({ script }) => script)).toEqual(['hebrew', 'arabic', 'devanagari', 'cjk-sc']);
+              expect(result.scriptFaces.map(({ script }) => script)).toEqual(['hebrew', 'arabic', 'devanagari']);
               for (const { script, page, worker: family } of result.scriptFaces) {
                 expect(page, `${script} loaded on the page`).toBeTruthy();
                 expect(family, `${script} loaded in the session worker`).toEqual(page);
               }
-              expect(new Set(result.scriptFaces.map(({ page }) => page)).size).toBe(4);
+              expect(new Set(result.scriptFaces.map(({ page }) => page)).size).toBe(3);
               expect(worker.differingPixels).toBe(0);
             }
             if (fixture === 'missing') {

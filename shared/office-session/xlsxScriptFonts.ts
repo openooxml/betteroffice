@@ -24,9 +24,8 @@ const SCRIPT_CACHE_CAPACITY = 1024;
 const SCRIPT_CACHE_MAX_TEXT_LENGTH = 512;
 const scriptsByText = new Map<string, readonly BundledFontScript[]>();
 
-function scriptsForText(text: string, includeCjk: boolean): readonly BundledFontScript[] {
+function scriptsForText(text: string): readonly BundledFontScript[] {
   if (/^[\u0000-\u02ff]*$/u.test(text)) return NO_SCRIPTS;
-  if (includeCjk) return textScripts(text) as BundledFontScript[];
   const known = scriptsByText.get(text);
   if (known) return known;
   const scripts = textScripts(text).filter((script) => nonCjkScriptUnicodeRange(script)) as BundledFontScript[];
@@ -37,11 +36,11 @@ function scriptsForText(text: string, includeCjk: boolean): readonly BundledFont
   return scripts;
 }
 
-function cellScripts(cmd: TextCmd, frameScripts: CellScriptCache | undefined, includeCjk: boolean): readonly BundledFontScript[] {
+function cellScripts(cmd: TextCmd, frameScripts?: CellScriptCache): readonly BundledFontScript[] {
   const text = textWithNumberFormatParts(cmd);
   const known = frameScripts?.get(text);
   if (known) return known;
-  const scripts = scriptsForText(text, includeCjk);
+  const scripts = scriptsForText(text);
   frameScripts?.set(text, scripts);
   return scripts;
 }
@@ -54,10 +53,9 @@ export function cellScriptFontKey({ script, fontFamily, bold, italic }: CellScri
   return `${script}\0${cellFontKey(fontFamily, bold, italic)}`;
 }
 
-export function cellScriptFamilies(cmd: TextCmd, families: ReadonlyMap<string, string>, frameScripts?: CellScriptCache,
-  includeCjk = false): string[] | undefined {
+export function cellScriptFamilies(cmd: TextCmd, families: ReadonlyMap<string, string>, frameScripts?: CellScriptCache): string[] | undefined {
   if (cmd.chart) return undefined;
-  const scripts = cellScripts(cmd, frameScripts, includeCjk);
+  const scripts = cellScripts(cmd, frameScripts);
   if (!scripts.length) return undefined;
   const style = cellFontKey(cmd.fontFamily ?? '', cmd.bold === true, cmd.italic === true);
   const names: string[] = [];
@@ -69,8 +67,7 @@ export function cellScriptFamilies(cmd: TextCmd, families: ReadonlyMap<string, s
   return names;
 }
 
-export function cellScriptFontRequests(displayList: DisplayList, target: 'editor' | 'png', frameScripts?: CellScriptCache,
-  includeCjk = false): CellScriptFontRequest[] {
+export function cellScriptFontRequests(displayList: DisplayList, target: 'editor' | 'png', frameScripts?: CellScriptCache): CellScriptFontRequest[] {
   const requests = new Map<string, CellScriptFontRequest>();
   const add = (cmd: TextCmd, scripts: readonly BundledFontScript[]) => {
     if (!scripts.length) return;
@@ -88,8 +85,8 @@ export function cellScriptFontRequests(displayList: DisplayList, target: 'editor
     if (cmd.op !== 'text' || cmd.chart) continue;
     const pieces = runPieces(cmd);
     if (pieces) {
-      for (const piece of pieces) add(piece.cmd, cellScripts(piece.cmd, frameScripts, includeCjk));
-    } else add(cmd, cellScripts(cmd, frameScripts, includeCjk));
+      for (const piece of pieces) add(piece.cmd, cellScripts(piece.cmd, frameScripts));
+    } else add(cmd, cellScripts(cmd, frameScripts));
   }
   return [...requests.values()];
 }

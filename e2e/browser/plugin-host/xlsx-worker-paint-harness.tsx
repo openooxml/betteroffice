@@ -10,6 +10,7 @@ import chartsUrl from '../../../packages/xlsx/test-fixtures/charts.xlsx?url';
 import sampleUrl from '../../../packages/xlsx/test-fixtures/sample.xlsx?url';
 import showcaseUrl from '../../../apps/demo/public/showcase.xlsx?url';
 import syntheticFontUrl from '../../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.ttf?url';
+import syntheticBoldUrl from '../../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Bold.ttf?url';
 import hebrewControlUrl from '../../../packages/fonts/assets/NotoSansHebrew-Bold.ttf?url';
 import type { FontFaceLoader } from '../../../shared/fontFaceRequest';
 import { pngFontsWorkbook } from '../../xlsx-png-fonts';
@@ -27,7 +28,7 @@ const syntheticFamily = 'BetterOffice Paint Synthetic';
 const syntheticGlyph = 'A';
 const missingFamily = 'BetterOffice Paint Missing 9b16d461';
 const mixedText = 'ABC עברית العربية 日本語 नमस्ते';
-const mixedScripts = [['hebrew', 'עברית'], ['arabic', 'العربية'], ['devanagari', 'नमस्ते'], ['cjk-sc', '日本語']] as const;
+const mixedScripts = [['hebrew', 'עברית'], ['arabic', 'العربية'], ['devanagari', 'नमस्ते']] as const;
 const pictureColor = '#238d61';
 const stageTimeout = 30_000;
 
@@ -316,14 +317,23 @@ async function mount(fixture: XlsxPaintFixture) {
     },
     async pngEqual() {
       const target = { sheet: 0, range: 'A1' };
-      const options = { fonts: [{ family: syntheticFamily, bytes: new Uint8Array(await loadFontBytes(syntheticFontUrl)) }] };
-      const mirrored = await editor.renderPng(target, options);
+      const empty = { fonts: [] };
+      const bold = { fonts: [{ family: syntheticFamily, bytes: new Uint8Array(await loadFontBytes(syntheticBoldUrl)) }] };
+      const regular = { fonts: [{ family: syntheticFamily, bytes: new Uint8Array(await loadFontBytes(syntheticFontUrl)) }] };
+      const workerEmpty = await editor.renderPng(target, empty);
+      const workerBold = await editor.renderPng(target, bold);
+      style?.remove();
       await initWasm(undefined, { png: false });
       const workbook = openWorkbook(file);
       try {
-        const reference = await workbook.renderPng(target, options);
-        return mirrored[0] === 137 && mirrored[1] === 80 && mirrored[2] === 78 && mirrored[3] === 71
-          && mirrored.length === reference.length && mirrored.every((byte, index) => byte === reference[index]);
+        const referenceEmpty = await workbook.renderPng(target, empty);
+        const referenceBold = await workbook.renderPng(target, bold);
+        const referenceRegular = await workbook.renderPng(target, regular);
+        const equal = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, index) => byte === b[index]);
+        return workerEmpty[0] === 137 && workerEmpty[1] === 80 && workerEmpty[2] === 78 && workerEmpty[3] === 71
+          && equal(workerEmpty, referenceEmpty) && equal(workerBold, referenceBold)
+          && !equal(referenceRegular, referenceEmpty) && !equal(referenceRegular, referenceBold)
+          && !equal(referenceBold, referenceEmpty);
       } finally { workbook.dispose(); }
     },
     close() {

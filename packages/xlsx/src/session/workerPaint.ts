@@ -138,7 +138,7 @@ export class WorkbookSessionPainter {
     const images = await this.pictures.loadAll(requestedImages);
     if (this.disposed) throw new Error('XLSX worker paint session is disposed');
     const paint: ScriptFontDisplayList = { ...list,
-      cellScriptFamilies: (command: TextCmd) => cellScriptFamilies(command, scriptMap, undefined, true),
+      cellScriptFamilies: (command: TextCmd) => cellScriptFamilies(command, scriptMap),
     };
     paintDisplayList(context as unknown as CanvasRenderingContext2D, paint, request.scale, undefined,
       { resolveImage: (id) => requestedImages.has(id) ? images(id) : null });

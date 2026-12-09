@@ -57,8 +57,13 @@ test('session paint keeps retained frames and per-paint pixels, yields to edits 
   } finally { workbook.dispose(); }
   const pair = createInProcessPair();
   const faces = new Set<FontFace>();
+  const aliases: string[] = [];
   const paintFonts = {
-    add(face: FontFace) { faces.add(face); return this as unknown as FontFaceSet; },
+    add(face: FontFace) {
+      faces.add(face);
+      aliases.push(face.family);
+      return this as unknown as FontFaceSet;
+    },
     delete(face: FontFace) { return faces.delete(face); },
   };
   createWorkbookSessionHost(pair.host, { paintFonts });
@@ -66,7 +71,7 @@ test('session paint keeps retained frames and per-paint pixels, yields to edits 
   const session = await createWorkbookSession(source, options, pair.client);
   const originalFace = globalThis.FontFace;
   const originalCanvas = globalThis.OffscreenCanvas;
-  const drawn = new Map<string, string>();
+  const drawn = new Map<number, string>();
   let startFont!: () => void;
   let releaseFont!: () => void;
   const fontStarted = new Promise<void>((resolve) => { startFont = resolve; });
@@ -88,7 +93,7 @@ test('session paint keeps retained frames and per-paint pixels, yields to edits 
     constructor(readonly width: number, readonly height: number) {}
     getContext() {
       const noop = () => {};
-      const texts = this.texts;
+      const { texts, width } = this;
       let font = '';
       return {
         get font() { return font; },
@@ -98,7 +103,10 @@ test('session paint keeps retained frames and per-paint pixels, yields to edits 
         clearRect: noop, fillRect: noop, setLineDash: noop, moveTo: noop, lineTo: noop, stroke: noop,
         measureText: (text: string) => ({ width: text.length * 5 }),
         getImageData: () => ({ data: new Uint8ClampedArray(this.width * this.height * 4) }),
-        fillText(text: string) { drawn.set(text, this.font); texts.push(text, this.font); },
+        fillText(text: string) {
+          if (text === 'AliasProbe') drawn.set(width, this.font);
+          texts.push(text, this.font);
+        },
       };
     }
     convertToBlob() { return Promise.resolve(new Blob(this.texts, { type: 'image/png' })); }
@@ -114,42 +122,38 @@ test('session paint keeps retained frames and per-paint pixels, yields to edits 
     const beforePng = await png();
     expect(beforePng.byteLength).toBeGreaterThan(0);
     const paint = xlsxSessionPaintOf(session)!;
-    const aliases: string[] = [];
-    const readers: Array<ReturnType<typeof paint.paint>> = [];
-    let before: unknown;
-    for (const id of [1, 2]) {
+    const readers = [1, 2].map((id) => {
       const data = new Uint8Array([id]).buffer;
       const painting = paint.paint(frame.displayList, { width: 120 + id, height: 48, scale: 1, attributes: {}, faces: [id],
         addedFaces: [[id, { family: ' Synthetic   Workbook Typeface ', bytes: data, descriptors: {} }]],
         scriptFamilies: [], textStyles: [], images: [],
       }, [data]);
       void painting.catch(() => {});
-      readers.push(painting);
-      if (id === 1) {
-        await fontStarted;
-        const edit = session.submit({ ...session.commandIdentity, basis: session.confirmedBasis, seq: 1,
-          kind: 'editCell', payload: { args: [1, 0, 0, '17'] } });
-        const wait = setTimeout(releaseFont, 1_000);
-        try {
-          expect(await Promise.race([edit, fontReleased])).toMatchObject({ status: 'applied' });
-          before = await Promise.all([session.call.exportStructured(), session.call.exportMarkdown(), print(), pngFonts()]);
-        } finally {
-          clearTimeout(wait);
-          releaseFont();
-        }
-      }
-      await painting;
       expect(data.byteLength).toBe(0);
-      const [face] = faces;
-      const alias = face!.family;
+      return painting;
+    });
+    await fontStarted;
+    const edit = session.submit({ ...session.commandIdentity, basis: session.confirmedBasis, seq: 1,
+      kind: 'editCell', payload: { args: [1, 0, 0, '17'] } });
+    const wait = setTimeout(releaseFont, 1_000);
+    let before: unknown;
+    try {
+      expect(await Promise.race([edit, fontReleased])).toMatchObject({ status: 'applied' });
+      before = await Promise.all([session.call.exportStructured(), session.call.exportMarkdown(), print(), pngFonts()]);
+    } finally {
+      clearTimeout(wait);
+      releaseFont();
+    }
+    const [firstPixels, secondPixels] = await Promise.all(readers);
+    expect(firstPixels).toMatchObject({ width: 121, height: 48, fontBytes: 1 });
+    expect(secondPixels).toMatchObject({ width: 122, height: 48, fontBytes: 1 });
+    expect(aliases).toHaveLength(2);
+    for (const [index, alias] of aliases.entries()) {
       expect(alias).toMatch(/^bo-xlsx-worker-font-[a-f0-9]+-v\d+$/);
-      expect(drawn.get('AliasProbe')).toContain(`"${alias}"`);
-      aliases.push(alias);
+      expect(drawn.get(121 + index)).toContain(`"${alias}"`);
     }
     expect(new Set(aliases).size).toBe(2);
     expect(faces.size).toBe(1);
-    expect(await readers[0]).toMatchObject({ width: 121, height: 48, fontBytes: 1 });
-    expect(await readers[1]).toMatchObject({ width: 122, height: 48, fontBytes: 1 });
     expect(await png()).toEqual(beforePng);
     expect(JSON.stringify((await session.call.frame(viewport)).displayList)).not.toContain('bo-xlsx-worker-font-');
     const after = await Promise.all([session.call.exportStructured(), session.call.exportMarkdown(), print(), pngFonts()]);

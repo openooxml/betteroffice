@@ -745,7 +745,7 @@ export function createDefaultFontPainter(
       if (['\t', '\n', '\f', '\r'].some((character) => face.characters.has(character))) face.characters.add(' ');
     }
     if (includeScriptFallbacks) {
-      for (const request of cellScriptFontRequests(displayList, 'editor', frameScripts, Boolean(options.sessionPaint))) {
+      for (const request of cellScriptFontRequests(displayList, 'editor', frameScripts)) {
         if (selected && genericFamily(request.fontFamily)) continue;
         faces.set(`${cdn}\0${cellScriptFontKey(request)}`, { ...request, characters: new Set() });
       }
@@ -811,7 +811,7 @@ export function createDefaultFontPainter(
     if (selected) displayList = withFaces(displayList, familyFor);
     if (inactive() || !scriptFamilies.size) return displayList;
     const scripts: CellScriptCache = frameScripts ?? new Map();
-    return { ...displayList, cellScriptFamilies: (cmd) => cellScriptFamilies(cmd, scriptFamilies, scripts, Boolean(options.sessionPaint)),
+    return { ...displayList, cellScriptFamilies: (cmd) => cellScriptFamilies(cmd, scriptFamilies, scripts),
       ...(options.sessionPaint ? { [xlsxPaintScriptFamilies]: scriptFamilies } : {}) };
   }
 
