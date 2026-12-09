@@ -2823,7 +2823,7 @@ impl Workbook {
         }
         let mut preview = self.model.clone();
         let mut changed = vec![StepChanges::default(); steps.len()];
-        let mut staged = Vec::with_capacity(ops.len());
+        let mut pending = Vec::with_capacity(ops.len());
         for (step, op) in ops {
             let planned = &steps[step as usize];
             let change = &mut changed[step as usize];
@@ -2917,7 +2917,7 @@ impl Workbook {
                     }
                 }
             }
-            staged.push((step, op, inverse));
+            pending.push((step, op, inverse));
         }
         for (planned, change) in steps.iter().zip(&mut changed) {
             if matches!(planned.effect, Effect::FillRange(_)) && change.any() {
@@ -2933,9 +2933,9 @@ impl Workbook {
         if !changed.iter().any(StepChanges::any) {
             return unchanged(steps);
         }
-        let mut per_op = Vec::with_capacity(staged.len());
-        let mut staged_ops = Vec::with_capacity(staged.len());
-        for (step, op, inverse) in staged {
+        let mut per_op = Vec::with_capacity(pending.len());
+        let mut staged_ops = Vec::with_capacity(pending.len());
+        for (step, op, inverse) in pending {
             let planned = &steps[step as usize];
             if matches!(planned.effect, Effect::FillRange(_)) && !changed[step as usize].any() {
                 continue;
