@@ -32,7 +32,7 @@ const waitFor = async (condition: () => boolean) => {
   expect(condition()).toBe(true);
 };
 
-async function open(controlled = false, collaboration = false) {
+async function open(controlled = false, collaboration = false, listed = true) {
   const id = ++clientId;
   const worker = startWorker(id);
   const client = new DocxSourceWorkerClient(worker);
@@ -81,9 +81,10 @@ async function open(controlled = false, collaboration = false) {
       },
       readAt: async (request, version) => {
         if (request.kind === 'reviewTarget') await intercept.target?.();
+        if (request.kind === 'reviewSnapshot') return { status: 'ok', version, value: { uiComments: comments } } as never;
         return client.documentReadAt(request, version);
       },
-      focus() {}, zoom: 1, comments: () => hostComments ?? comments, hostComments,
+      focus() {}, zoom: 1, comments: () => hostComments ?? (listed ? comments : []), hostComments,
       onCommentDelete: (comment: Comment) => events.push(['delete', comment.id]),
       onCommentAdd: (comment: Comment) => events.push(['add', comment.id]),
       onCommentResolve: (comment: Comment) => events.push(['resolve', comment.id, comment.done]),
@@ -257,6 +258,26 @@ test('worker prunes a thread after remote deletion and respects explicit deletio
     expect(editor.events).toEqual([]);
     expect(ids(editor.controller.ref.getComments())).toEqual(ids(kept(editor.comments)));
   } finally { peer.destroy(); await editor.dispose(); }
+}, 20_000);
+
+test('comments first learned from a review snapshot lose and regain their place with their anchor', async () => {
+  const editor = await open(false, true, false);
+  const { controller, comments, events, reads } = editor;
+  try {
+    expect(controller.ref.getComments()).toEqual([]);
+    await sleep(500);
+    expect(reads).toEqual([]);
+    await controller.query({ kind: 'reviewSnapshot' });
+    await waitFor(() => reads.length === 1);
+    await sleep(20);
+    expect(events).toEqual([]);
+    await editor.deleteAnchor();
+    await editor.waitForEvents(2);
+    expect(events).toEqual([['delete', 0], ['change', ids(kept(comments))]]);
+    await editor.history('undo');
+    await editor.waitForEvents(3);
+    expect(events[2]).toEqual(['change', ids(comments)]);
+  } finally { await editor.dispose(); }
 }, 20_000);
 
 test('a newly acknowledged comment can lose its anchor before the first cleanup', async () => {

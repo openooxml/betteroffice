@@ -800,7 +800,9 @@ export function createPeerlessShellController(initial: Options) {
     const latest = current.viewStore.getSnapshot();
     if (!comments || current !== binding || !sameIdentity(view.identity, latest.identity) || view.version !== latest.version) return;
     if (commentList?.binding === current && sameIdentity(commentList.identity, view.identity) && commentList.version > view.version) return;
+    const first = comments.length > 0 && !engineComments().length;
     commentList = { binding: current, identity: { ...view.identity }, version: view.version, comments };
+    if (first) scheduleCommentCleanup(view);
   };
   const flushComments = async () => {
     const current = ready();
