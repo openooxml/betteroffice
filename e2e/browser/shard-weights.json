@@ -64,6 +64,7 @@
   "e2e/browser/plugin-host/pptx-props.browser.ts": 5,
   "e2e/browser/plugin-host/pptx-relay-join.browser.ts": 10,
   "e2e/browser/plugin-host/pptx-session-frames.browser.ts": 3,
+  "e2e/browser/plugin-host/pptx-typing-loss.browser.ts": 20,
   "e2e/browser/plugin-host/pptx-worker-editor.browser.ts": 135,
   "e2e/browser/plugin-host/pptx-worker-viewer.browser.ts": 20,
   "e2e/browser/plugin-host/xlsx-async-collab-edges.browser.ts": 37,
