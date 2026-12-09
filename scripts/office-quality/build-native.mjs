@@ -67,15 +67,23 @@ lto = "thin"
   const args = ['build', '--release', '--manifest-path', resolve(build, 'Cargo.toml')];
   if (features.length) args.push('--features', features.join(','));
   const { spawn } = await import('node:child_process');
-  await new Promise((accept, reject) => {
-    const child = spawn('cargo', args, { stdio: 'inherit', env: { ...process.env, CARGO_TARGET_DIR: target } });
+  const cargo = (bin) => new Promise((accept, reject) => {
+    const child = spawn('cargo', [...args, '--bin', bin], { stdio: 'inherit', env: { ...process.env, CARGO_TARGET_DIR: target } });
     child.on('error', reject);
     child.on('exit', (code) => code === 0 ? accept() : reject(new Error(`Native build failed: ${code}`)));
   });
+  await cargo('docx-native-bench');
   assertNoBackstop(resolve(build, 'Cargo.toml'), 'docx-native-bench', ...(features.length ? ['--features', features.join(',')] : []));
   const binary = resolve(output, 'docx-native-bench');
   await copyFile(resolve(target, 'release/docx-native-bench'), binary);
-  if (lines) await copyFile(resolve(target, 'release/docx-native-lines'), resolve(output, 'docx-native-lines'));
+  if (lines) {
+    try {
+      await cargo('docx-native-lines');
+      await copyFile(resolve(target, 'release/docx-native-lines'), resolve(output, 'docx-native-lines'));
+    } catch {
+      console.error('::warning::The DOCX line probe did not build; this run records no first divergence');
+    }
+  }
   const sha = (await execute('git', ['-C', source, 'rev-parse', 'HEAD'])).stdout.trim();
   const metadata = {
     source_sha: sha,

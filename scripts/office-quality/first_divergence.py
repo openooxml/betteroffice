@@ -1,5 +1,7 @@
 import argparse
+import time
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -10,7 +12,9 @@ MAX_HEIGHT = int(40 * PIXELS_PER_POINT)
 BINS = 96
 MIN_SIMILARITY = 0.84
 MAX_OFFSET = 150 * PIXELS_PER_POINT
-START_BANDS = 3
+START_BANDS = 5
+MAX_TAIL_STARTS = 10
+SAME_PLACE = 3 * PIXELS_PER_POINT
 ROW_FIELDS = ('status', 'page', 'side', 'category', 'script', 'offset_bucket',
               'step_category', 'step_bucket')
 NON_BODY = (9, 10)
@@ -105,12 +109,25 @@ def align(reference, ours):
     return pairs
 
 
+def pair_repeats(reference, ours, matches):
+    """Pair headers, footers and notes by place: a page total reads differently when the counts differ."""
+    free = set(range(len(reference))) - {i for i, _ in matches}
+    paired = {j for _, j in matches}
+    for j, band in enumerate(ours):
+        if band.category in NON_BODY and j not in paired:
+            i = min(free, key=lambda i: abs(reference[i].top - band.top), default=None)
+            if i is not None and abs(reference[i].top - band.top) <= SAME_PLACE:
+                free.remove(i)
+                matches.append((i, j))
+    return sorted(matches)
+
+
 def read_pair(reference_pages, our_pages, layout, page):
     reference = ink_bands(reference_pages[page]) if page < len(reference_pages) else []
     ours = ink_bands(our_pages[page]) if page < len(our_pages) else []
     if ours:
         annotate(ours, layout[page])
-    matches = align(reference, ours)
+    matches = pair_repeats(reference, ours, align(reference, ours))
     reference_non_body = {i for i, j in matches if ours[j].category in NON_BODY}
     return (reference, ours,
             [i for i in range(len(reference)) if i not in reference_non_body],
@@ -127,8 +144,10 @@ def start_similarity(reference, ours):
 
 def continuation(tail, following, other):
     """The best fit of the tail, then its next page, at the start of the other side's next page."""
-    return max(((start_similarity(tail[k:] + following, other[m:]), -k, -m)
-                for k in range(len(tail)) for m in range(min(START_BANDS, len(other)))),
+    sequence = (tail + following)[:MAX_TAIL_STARTS + START_BANDS]
+    return max(((start_similarity(sequence[k:], other[m:]), -k, -m)
+                for k in range(min(MAX_TAIL_STARTS, len(tail))) for m in range(min(START_BANDS, len(other)))
+                if not m or min(len(sequence) - k, len(other) - m) > 1),
                default=(0.0, 0, 0))
 
 
@@ -157,17 +176,24 @@ def comparable(matched, possible):
     return matched >= min(2, possible) and matched >= 0.6 * possible
 
 
-def _first_divergence(reference_pages, our_pages, lines):
+def _first_divergence(reference_pages, our_pages, lines, deadline=None):
     if not len(reference_pages):
         raise ValueError('Empty reference')
     layout = lines['pages']
     if len(layout) != len(our_pages):
         raise ValueError('Inconsistent probe output')
+
+    @lru_cache(maxsize=2)
+    def read(page):
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError
+        return read_pair(reference_pages, our_pages, layout, page)
+
     matched = possible = 0
     reference_ink = our_ink = False
     result = dict(status=0)
     for page in range(max(len(reference_pages), len(our_pages))):
-        reference, ours, word_body, our_body, matches, moved_header = read_pair(reference_pages, our_pages, layout, page)
+        reference, ours, word_body, our_body, matches, moved_header = read(page)
         reference_ink |= bool(reference)
         our_ink |= bool(ours)
         matched += len(matches)
@@ -184,8 +210,7 @@ def _first_divergence(reference_pages, our_pages, lines):
                 continue
             result = dict(status=4)
             break
-        next_reference, next_ours, next_word_body, next_our_body, *_ = read_pair(
-            reference_pages, our_pages, layout, page + 1)
+        next_reference, next_ours, next_word_body, next_our_body, *_ = read(page + 1)
         reference_ink |= bool(next_reference)
         our_ink |= bool(next_ours)
         next_word = [next_reference[i] for i in next_word_body]
@@ -212,10 +237,10 @@ def _first_divergence(reference_pages, our_pages, lines):
                       category=moved.category if moved else 0, script=moved.script if moved else 0,
                       offset=offset, step_category=step_category, step=step)
         break
-    if not reference_ink and our_ink:
-        if not any(ink_bands(reference_pages[index]) for index in range(page + 2, len(reference_pages))):
-            raise ValueError('Empty reference')
-    if result['status'] == 0 and not comparable(matched, possible):
+    if not reference_ink and our_ink and not any(map(ink_bands, reference_pages)):
+        raise ValueError('Empty reference')
+    if result['status'] == 0 and (not comparable(matched, possible) or
+                                  not possible and (reference_ink or our_ink)):
         result = dict(status=4)
     return result
 
@@ -231,8 +256,8 @@ def status_row(status):
     return dict.fromkeys(ROW_FIELDS) | dict(status=status)
 
 
-def first_divergence(reference_pages, our_pages, lines, scored_pages=None):
-    fine = _first_divergence(reference_pages, our_pages, lines)
+def first_divergence(reference_pages, our_pages, lines, scored_pages=None, deadline=None):
+    fine = _first_divergence(reference_pages, our_pages, lines, deadline)
     row = status_row(fine['status'])
     for key in ('page', 'side', 'category', 'script', 'step_category'):
         row[key] = fine.get(key)

@@ -20,6 +20,8 @@ from first_divergence import first_divergence, status_row
 from raster import RASTERIZER, open_pdf, render_page
 
 CHANNELS = ['published', 'commit', 'libreoffice']
+PROBE_TIMEOUT = 180
+PROBE_BUDGET = 12 * 60
 
 
 def sha256(path):
@@ -240,14 +242,18 @@ def product_chains(chains_root, paths, sample):
     return chains
 
 
-def probe_divergence(binary, directory, manifest, chain, reference_count):
+def probe_divergence(binary, directory, manifest, chain, reference_count, deadline):
     try:
+        remaining = min(PROBE_TIMEOUT, deadline - time.monotonic())
+        if remaining <= 0:
+            raise TimeoutError
+        deadline = time.monotonic() + remaining
         with tempfile.TemporaryDirectory() as output:
             output = Path(output)
             command = [binary, directory / 'source.docx', output, manifest]
             if chain is not None:
                 command.append(chain)
-            subprocess.run(command, timeout=180, check=True,
+            subprocess.run(command, timeout=remaining, check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             lines = json.loads((output / 'lines.json').read_text())
             native_pages = len(lines['pages'])
@@ -256,7 +262,7 @@ def probe_divergence(binary, directory, manifest, chain, reference_count):
             references = [directory / 'reference' / f'page_{i:04d}.png'
                           for i in range(1, reference_count + 1)]
             images = [output / f'page_{i:04d}.png' for i in range(1, native_pages + 1)]
-            return dict(first_divergence=first_divergence(references, images, lines),
+            return dict(first_divergence=first_divergence(references, images, lines, deadline=deadline),
                         native_pages=native_pages)
     except Exception:
         return dict(first_divergence=status_row(5), native_pages=None)
@@ -333,6 +339,7 @@ def main():
                                      numpy=numpy.__version__, pillow=PIL.__version__, skimage=skimage.__version__,
                                      font_policy='bundled-fontconfig' if platform.system() == 'Linux' else 'system-fonts')),
                   runner=dict(processors=os.cpu_count()))
+    probes = []
     for index, sample in enumerate(job['samples']):
         directory = root / sample['id']
         if sha256(directory / 'source.docx') != sample['metadata']['source']['sha256']:
@@ -343,8 +350,7 @@ def main():
         print(f"DOCX shard {job['shard']}: {index + 1}/{len(job['samples'])} {sample['id']}", flush=True)
         chains = product_chains(chains_root, font_paths, sample) if chains_root else {}
         timings = measure_sample(sample, directory, binaries, manifest, soffice, job['trials'], index, chains=chains)
-        divergence = (probe_divergence(probe, directory, manifest, chains.get('commit'),
-                                       sample['metadata']['reference']['pages']) if probe.is_file() else {})
+        probes.append((directory, chains.get('commit'), sample['metadata']['reference']['pages']))
         for channel, path in chains.items():
             recorded = json.loads(path.read_text())
             timings[channel]['rejected_embedded'] = recorded['rejectedEmbedded']
@@ -352,9 +358,14 @@ def main():
         print(f"{sample['id']}: LibreOffice fidelity", flush=True)
         fidelity = libreoffice_fidelity(sample, directory, soffice, version)
         report['samples'].append(dict(id=sample['id'], source_sha256=sample['metadata']['source']['sha256'],
-                                      libreoffice=fidelity, timings=timings, **divergence))
+                                      libreoffice=fidelity, timings=timings))
         write_json(root / 'report.json', report)
         print(f"{sample['id']}: fidelity {fidelity['status']}, SSIM {fidelity.get('penalized_ssim', '—')}", flush=True)
+    if probe.is_file():
+        deadline = time.monotonic() + PROBE_BUDGET
+        for row, (directory, chain, pages) in zip(report['samples'], probes, strict=True):
+            row.update(probe_divergence(probe, directory, manifest, chain, pages, deadline))
+        write_json(root / 'report.json', report)
     summarize_font_paths(report['samples'], job['method'], font_paths)
 
 

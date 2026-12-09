@@ -16,7 +16,7 @@ const STATUSES = ['None', 'Confirmed', 'Unconfirmed', 'Native page count differe
 const CATEGORIES = ['Unknown', 'Plain text', 'Table row', 'Explicit break', 'Section break',
   'Field', 'Floating object', 'List item', 'Heading or keep chain', 'Footnote', 'Header or footer'];
 const SCRIPTS = ['None', 'Latin', 'CJK', 'Right-to-left', 'Mixed'];
-const BUCKETS = ['<2 pt', '2–<6 pt', '6–<14 pt', '14–30 pt', '>30 pt'];
+const BUCKETS = ['<2 pt', '2–<6 pt', '6–<14 pt', '14–30 pt', '>30 pt', 'No matched line'];
 
 function invalid() {
   throw new Error('Invalid first divergence data');
@@ -66,8 +66,7 @@ export function validateFirstDivergence(value) {
 function categoryTable(rows, field, title) {
   const counts = CATEGORIES.map(() => BUCKETS.map(() => 0));
   for (const row of rows)
-    if (row[field] !== null && row.step_bucket !== null)
-      counts[row[field]][row.step_bucket] += 1;
+    if (row[field] !== null) counts[row[field]][row.step_bucket ?? BUCKETS.length - 1] += 1;
   return [
     `| ${title} | ${BUCKETS.join(' | ')} |`,
     `| --- | ${BUCKETS.map(() => '---:').join(' | ')} |`,

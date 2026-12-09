@@ -152,12 +152,12 @@ fn page_lines<'a>(
         for primitive in primitives {
             let (attrs, text, baseline, size, left, right): (&DocAttrs, &str, _, _, _, _) =
                 match primitive {
-                    Primitive::GlyphRun(run) if !run.hidden && !run.glyphs.is_empty() => {
+                    Primitive::GlyphRun(run) if !run.hidden && run.rotation_deg.is_none() && !run.glyphs.is_empty() => {
                         let left = run.glyphs.iter().map(|g| g.x.min(g.x + g.advance)).fold(f64::INFINITY, f64::min);
                         let right = run.glyphs.iter().map(|g| g.x.max(g.x + g.advance)).fold(f64::NEG_INFINITY, f64::max);
                         (&run.attrs, &run.text, run.glyphs[0].y, run.size, left, right)
                     }
-                    Primitive::Text(run) if !run.hidden => {
+                    Primitive::Text(run) if !run.hidden && run.rotation_deg.is_none() => {
                         let size = run.font.split_whitespace().find_map(|part| part.strip_suffix("px")?.parse().ok()).unwrap_or(14.0);
                         let left = number(&run.x);
                         (&run.attrs, &run.text, number(&run.baseline_y), size, left, left + number(&run.width))
@@ -225,12 +225,9 @@ fn run() -> Result<()> {
     for entry in entries(&inputs["measured"]) {
         anchor = blocks.record(&entry["block"], &headings, anchor, &mut pending);
     }
-    let (mut display, _) = engine.retained_pages_display_list(&fonts.ids, &|_| true)?;
+    let (display, _) = engine.retained_pages_display_list(&fonts.ids, &|_| true)?;
     if display.pages.is_empty() {
         return Err("missing pages".into());
-    }
-    for page in &mut display.pages {
-        page.background = None;
     }
     fs::create_dir_all(output)?;
     let images = ImageMap::new();

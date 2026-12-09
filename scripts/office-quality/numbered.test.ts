@@ -387,7 +387,7 @@ test('writes first divergence in numbered order without changing the existing ex
     expect(artifact).not.toContain(marker);
     const summary = await readFile(join(after, 'first-divergence.md'), 'utf8');
     expect(summary).toContain('| Confirmed | 1 |');
-    expect(summary.split('| Table row | 0 | 0 | 1 | 0 | 0 |')).toHaveLength(3);
+    expect(summary.split('| Table row | 0 | 0 | 1 | 0 | 0 | 0 |')).toHaveLength(3);
     expect(summary).not.toContain(marker);
   } finally {
     await rm(root, { recursive: true, force: true });

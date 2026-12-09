@@ -94,6 +94,28 @@ class FirstDivergenceTest(unittest.TestCase):
         near, far = _synthetic_page([0]), _synthetic_page([0], shift=330)
         self.assertEqual(align(ink_bands(near[0]), ink_bands(far[0])), [])
 
+    def test_header_and_footer_with_another_page_total_are_not_body(self):
+        pages = [[0, 1, 2, 3, 9], [0, 4, 5, 6, 9]]
+        ours = [_synthetic_page(rows, {0: 10, 4: 10}) for rows in pages]
+        reference = [_synthetic_page([8, *rows[1:4], 7]) for rows in pages]
+        self.assertEqual(compare(reference, ours), status_row(0))
+
+    def test_repeated_table_header_does_not_hide_a_moved_row(self):
+        long, short = _synthetic_page([0, 1, 2, 3, 4]), _synthetic_page([0, 1, 2, 3])
+        follow, moved = _synthetic_page([0, 1, 2, 5, 6, 7]), _synthetic_page([0, 1, 2, 4, 5, 6, 7], {3: 2})
+        row = compare([long, follow], [short, moved])
+        self.assertEqual((row['status'], row['page'], row['side'], row['category']), (1, 0, 1, 2))
+
+    def test_a_page_without_lines_on_one_side_is_not_comparable(self):
+        blank, body = _synthetic_page([]), _synthetic_page([0, 1, 2])
+        self.assertEqual(compare([body], [blank]), status_row(4))
+        self.assertEqual(compare([blank, body], [body, body]), status_row(4))
+
+    def test_deadline(self):
+        page = _synthetic_page([0, 1, 2])
+        with self.assertRaises(TimeoutError):
+            compare([page], [page], deadline=0)
+
     def test_stops_loading_after_confirmation(self):
         long, short = _synthetic_page([0, 1, 2, 3]), _synthetic_page([0, 1, 2])
         follow, moved = _synthetic_page([4, 5]), _synthetic_page([3, 4, 5])
