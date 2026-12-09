@@ -631,6 +631,12 @@ export declare function clampCrop(value: number | undefined): number;
 /** `getImageData` hands back straight alpha, which is what these are defined on. */
 export declare function applyImageEffects(data: Uint8ClampedArray, effects: ImageEffect[]): void;
 
+// ---- render/textFamilies.d.ts ----
+import type { SlideDisplayList } from '../types';
+import type { PaintFontCoverage, TextFamilies } from './canvas';
+/** Every family a display list draws text with, mapped to the family its prepared face is installed under. */
+export declare function prepareTextFamilies(list: SlideDisplayList, coverage: PaintFontCoverage): Promise<TextFamilies>;
+
 // ---- session/client.d.ts ----
 import type { PptxPngOptions, PptxPngTarget } from '../wasm/pngOptions';
 import { type SessionTransport } from '../../../../shared/office-session/transport';
@@ -803,6 +809,7 @@ export {};
 // ---- session/commandOperations.d.ts ----
 import { type PresentationHandle } from '../wasm/loader';
 import type { PresentationCommandMutation } from './commandProtocol';
+/** @internal */
 export declare function prepareCommandOperation(handle: PresentationHandle, mutation: PresentationCommandMutation): (() => unknown) | null;
 
 // ---- session/commandProtocol.d.ts ----
@@ -823,8 +830,8 @@ export declare const PRESENTATION_COMMAND_ACCESS_METHODS: readonly ["snapshot", 
 export type PresentationCommandAccessMethods = Pick<PresentationHandle, (typeof PRESENTATION_COMMAND_ACCESS_METHODS)[number]>;
 export type PresentationCommandAccessMethod = keyof PresentationCommandAccessMethods;
 export type PresentationCommandAccessResult = ReturnType<PresentationCommandAccessMethods[PresentationCommandAccessMethod]>;
-export type PresentationCommandMutationMethods = Pick<PresentationHandle, 'insertTableRow' | 'deleteTableRow' | 'insertTableColumn' | 'deleteTableColumn' | 'setShapeFill' | 'setShapeStroke' | 'setShapeAdjust' | 'removeShape' | 'bringShapeToFront' | 'sendShapeToBack' | 'bringShapeForward' | 'sendShapeBackward' | 'insertSlide' | 'deleteSlide' | 'moveSlide' | 'duplicateSlide' | 'setSlideNotes' | 'addComment' | 'replyToComment' | 'setCommentStatus' | 'setCommentPosition' | 'removeComment' | 'setCommentFlavor' | 'propose' | 'acceptProposal' | 'rejectProposal'>;
-export declare const PRESENTATION_COMMAND_MUTATIONS: readonly ["insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "setShapeFill", "setShapeStroke", "setShapeAdjust", "removeShape", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "insertSlide", "deleteSlide", "moveSlide", "duplicateSlide", "setSlideNotes", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal"];
+export declare const PRESENTATION_COMMAND_MUTATIONS: readonly ["insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "setShapeFill", "setShapeStroke", "setShapeAdjust", "removeShape", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "insertSlide", "deleteSlide", "moveSlide", "duplicateSlide", "setSlideNotes", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "setStoryParagraphs", "insertParagraphBreak", "addTextBox", "addShape", "addLine", "addPicture", "insertText"];
+export type PresentationCommandMutationMethods = Pick<PresentationHandle, (typeof PRESENTATION_COMMAND_MUTATIONS)[number]>;
 export type PresentationCommandMutation = {
     [K in keyof PresentationCommandMutationMethods]: {
         method: K;
@@ -4939,6 +4946,8 @@ export type { EffectiveTextStyle, SelectionTextFormatting } from './textFormatti
 export { presentationMetadata, presentationStoryFormatting } from './wasm/loader';
 /** @internal */
 export { browserFrameImages } from './render/browserFrameImages';
+/** @internal */
+export { prepareTextFamilies } from './render/textFamilies';
 export { decodeBrowserPresentationImage } from './render/browserImage';
 /** @experimental */
 export { createPptxWorkerEditorSession } from './session/editorSession';

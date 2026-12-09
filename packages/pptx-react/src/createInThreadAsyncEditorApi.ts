@@ -1,4 +1,5 @@
 import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
+import { isDirectMutation, prepareDirectMutation } from '../../../shared/pptxCommandArguments';
 import type { PptxFontFace } from '@betteroffice/pptx';
 import type { PptxAsyncCollaborationOptions, PptxContentCollaborationOptions, PptxEditorApi } from './PptxEditor';
 import { checkProposalPictureMedia } from './worker/peerlessObjectCommands';
@@ -39,10 +40,16 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
     api.refresh();
     return value;
   });
+  const mutateDirect = async (mutation: PresentationCommandMutation) => {
+    requireWritable();
+    return mutate(prepareDirectMutation(mutation)!);
+  };
   const operations = Object.fromEntries(PRESENTATION_COMMAND_ACCESS_METHODS.map((method) => [
     method, (...args: unknown[]) => read(() => Reflect.apply(handle[method], handle, args)),
   ])) as Pick<PptxAsyncEditorAccess, (typeof PRESENTATION_COMMAND_ACCESS_METHODS)[number]>;
-  const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [
+  const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => isDirectMutation(method) ? [
+    method, (...args: unknown[]) => mutateDirect({ method, args } as PresentationCommandMutation),
+  ] : [
     method, (...args: unknown[]) => mutate({ method, args } as PresentationCommandMutation),
   ])) as Pick<PptxAsyncEditorAccess, (typeof PRESENTATION_COMMAND_MUTATIONS)[number]>;
   const register = (face: PptxFontFace, fallback: boolean) => read(() => {

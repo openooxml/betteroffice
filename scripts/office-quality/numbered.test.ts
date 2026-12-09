@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { compactNumbered, DETAIL, numberReport, numberedSummary, numberedToken, validateNumberedRow, writeNumbered } from './numbered.mjs';
+import { validateFirstDivergence, validateFirstDivergenceRow } from './first-divergence.mjs';
 import { assertNumberedMatchesAggregate, parseCompactNumbered, roundSimilarity } from './numbered-data.mjs';
 import { aggregateReport, FORMATS, renderLargeSection, renderSection, reportComparison, workflowRun } from './readme.mjs';
 import { METHOD, ROUNDS, SAMPLE_SIZE, summarizeTiming } from './timing.mjs';
@@ -323,6 +324,74 @@ test('invalid page counts become null while zero remains a count', () => {
   }
   Object.assign(comparison, { actual_pages: 0, reference_pages: 0 });
   expect(numberReport(report, dedicated, run, 'full').formats.xlsx[0]).toMatchObject({ pages: 0, reference_pages: 0 });
+});
+
+const divergence = { status: 1, page: 0, side: 2, category: 2, script: 1,
+  offset_bucket: 0, step_category: 10, step_bucket: 2 };
+
+test('first divergence validates exact numeric rows and synchronized columns', () => {
+  expect(validateFirstDivergenceRow(divergence)).toEqual(divergence);
+  for (const fields of [
+    { status: '1' }, { status: 0 }, { status: 6 }, { page: -1 }, { side: 0 },
+    { category: 11 }, { script: 1.5 }, { step_bucket: 5 }, { offset_bucket: NaN },
+    { step_category: null }, { offset: 1.5 }, { name: marker },
+  ]) expect(() => validateFirstDivergenceRow({ ...divergence, ...fields })).toThrow();
+  const missing = Object.fromEntries(Object.entries(divergence).filter(([field]) => field !== 'side'));
+  expect(() => validateFirstDivergenceRow(missing)).toThrow();
+  const docx = Object.fromEntries(Object.entries(divergence).map(([field, value]) => [field, [null, value]]));
+  const data = { schema: 1, commit, run_url: numberedInput.run_url, docx };
+  expect(validateFirstDivergence(data)).toEqual(data);
+  for (const fields of [
+    { page: [0, 0] }, { page: [null, '0'] }, { page: [null, 1.5] }, { status: [1] },
+    { category: [null, 11] }, { step: [null, 1] }, { side: [, 2] },
+  ]) expect(() => validateFirstDivergence({ ...data, docx: { ...docx, ...fields } })).toThrow();
+  expect(() => validateFirstDivergence({ ...data, extra: marker })).toThrow();
+});
+
+test('writes first divergence in numbered order without changing the existing exports', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'benchmarks-first-divergence-'));
+  try {
+    const report: any = fixture();
+    const sample = report.samples[0];
+    const version = '26.2.3';
+    report.source_sha = commit;
+    report.docx_benchmark = { libreoffice_version: version, published_version: report.versions.docx,
+      builds: { commit: { source_sha: commit } } };
+    for (const doc of report.samples.filter((row: any) => row.format === 'docx'))
+      doc.native_timings = Object.fromEntries(['published', 'commit', 'libreoffice']
+        .map((channel) => [channel, { status: 'failed', error: 'timing unavailable' }]));
+    sample.comparisons.push({ ...sample.comparisons[0], channel: 'libreoffice', version, penalized_ssim: 0.9 });
+    const environment = { ...github, BENCHMARK_NUMBERING_KEY: dedicated,
+      QUALITY_REPORT: join(root, 'report.json'), QUALITY_AGGREGATE: join(root, 'aggregate.json') };
+    const sink = { write() {} };
+    await writeFile(environment.QUALITY_AGGREGATE, JSON.stringify(aggregateReport(report)));
+    const write = async (name: string) => {
+      await writeFile(environment.QUALITY_REPORT, JSON.stringify(report));
+      const output = join(root, name);
+      expect(await writeNumbered({ ...environment, QUALITY_OUTPUT: output }, { stdout: sink, stderr: sink })).toBe(0);
+      return output;
+    };
+    const before = await write('before');
+    expect((await readdir(before)).filter((name) => name.startsWith('first-divergence.'))).toEqual([]);
+    sample.first_divergence = divergence;
+    const after = await write('after');
+    for (const name of ['numbered.json', 'large-set-numbered.json'])
+      expect(await readFile(join(after, name), 'utf8')).toBe(await readFile(join(before, name), 'utf8'));
+    const artifact = await readFile(join(after, 'first-divergence.json'), 'utf8');
+    const data = validateFirstDivergence(JSON.parse(artifact));
+    const numbered = numberReport(report, dedicated, run);
+    const index = numbered.formats.docx.findIndex((row) => row.pages === 2);
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(data.docx.status).toEqual(numbered.formats.docx.map((_, n) => n === index ? 1 : null));
+    expect(data.docx.category[index]).toBe(2);
+    expect(artifact).not.toContain(marker);
+    const summary = await readFile(join(after, 'first-divergence.md'), 'utf8');
+    expect(summary).toContain('| Confirmed | 1 |');
+    expect(summary.split('| Table row | 0 | 0 | 1 | 0 | 0 | 0 |')).toHaveLength(3);
+    expect(summary).not.toContain(marker);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('the numbered CLI keeps archived run metadata and omits document identifiers from logs and files', async () => {

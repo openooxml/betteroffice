@@ -5535,6 +5535,53 @@ describe('async editor host props', () => {
     });
 
     for (const collaborative of [false, true]) {
+      it(`disables Undo after a host read drains cell edits on the ${route} route (${collaborative ? 'collaborative' : 'standalone'})`, async () => {
+        const file = await hostProposalWorkbook();
+        let workerSession: xlsx.WorkbookSession | undefined;
+        const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation(async (source, options) => {
+          workerSession = await createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options);
+          return workerSession;
+        }) : null;
+        let api!: XlsxAsyncEditorApi;
+        const props = { file, showToolbar: false, defaultFonts: false,
+          collaboration: collaborative ? { clientId: 710 } : undefined,
+          onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+        const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+          : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+        try {
+          await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+          const catalog = await api.readCells({ ranges: [] });
+          if (!catalog.ok) throw new Error(catalog.failure.message);
+          const target: XlsxRangeTarget = { sheetId: catalog.sheets[0].sheetId, range: { kind: 'a1', a1: 'B3' } };
+          const editAndRead = (expectVersion: string, input: string) => Promise.all([
+            api.applyEdits({ expectVersion, steps: [{ op: 'setCellInputs', target, inputs: [[input]] }] }),
+            api.readCells({ ranges: [target] }),
+          ]);
+
+          await act(async () => {
+            const [edit, read] = await editAndRead(catalog.version, '125');
+            expect(edit).toMatchObject({ ok: true, applied: true });
+            expect(read).toMatchObject({ ok: true, ranges: [{ cells: [[{ displayText: '125' }]] }] });
+          });
+          expect(api.commands.getState('undo').enabled).toBe(true);
+          await act(async () => {
+            expect(await api.commands.execute('undo', null)).toEqual({ ok: true, status: 'executed' });
+          });
+
+          await act(async () => {
+            const [edit, read] = await editAndRead(await api.version(), '100');
+            expect(edit).toMatchObject({ ok: true, applied: false });
+            expect(read).toMatchObject({ ok: true, ranges: [{ cells: [[{ displayText: '100' }]] }] });
+            if (worker) expect(workerSession?.editState).toMatchObject({ canUndo: false, canRedo: true });
+            expect(api.commands.getState('redo').enabled).toBe(true);
+            expect(api.commands.getState('undo').enabled).toBe(false);
+          });
+        } finally {
+          view.unmount();
+          open?.mockRestore();
+        }
+      });
+
       const undoCheck = worker ? 'empty engine undo history' : 'disabled Undo command';
       it(`matches structure edit previews and receipts through the ${route} route (${collaborative ? 'collaborative' : 'standalone'}, ${undoCheck})`, async () => {
         const file = await hostProposalWorkbook([{ name: 'Data' }, { name: 'Other' }, { name: 'Locked', protected: true }]);

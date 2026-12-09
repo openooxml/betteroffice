@@ -27,3 +27,8 @@ test('the engine exports its linked font decoder with known answers', () => {
       .toThrow(new Error(entry.message));
   }
 });
+
+test('the engine names WOFF2 as an unsupported codec', () => {
+  const bytes = new Uint8Array(readFileSync(new URL('../../../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2', import.meta.url)));
+  expect(() => decodeFontFace(bytes, 'woff2')).toThrow(new Error('unsupported font face codec: woff2'));
+});
