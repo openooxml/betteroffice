@@ -73,6 +73,9 @@ const runtimeDefaults: FontEnvironment = {
 };
 const optionFields = ['fontSource', 'fontLoading', 'fonts'] as const;
 const warnedAliases = new Set<string>();
+const referenceIds = new WeakMap<object, number>();
+const copiedFaceDataIds = new WeakMap<AppFontFace, { data: Uint8Array; id: number }>();
+let nextReferenceId = 0;
 let configured = runtimeDefaults;
 
 /**
@@ -85,7 +88,7 @@ export function configureFonts(options: FontOptions): void {
   validateOptions(() => {
     if (!isPlainObject(options)) invalid('options', options);
     const resolved = resolveOptions(options, {}, true);
-    if (resolved.faces !== configured.faces) resolved.faces = resolved.faces.map(copyFace);
+    if (resolved.faces !== configured.faces) resolved.faces = resolved.faces.map((face) => copyFace(face, false));
     configured = resolved;
   });
 }
@@ -128,9 +131,96 @@ export function normalizeFontOptions(input: {
       }
     }
     const resolved = resolveOptions(options, aliases, browser);
-    if (resolved.faces === configured.faces) resolved.faces = resolved.faces.map(copyFace);
+    if (resolved.faces === configured.faces) resolved.faces = resolved.faces.map((face) => copyFace(face, true));
     return resolved;
   });
+}
+
+/**
+ * Editors read font props at the start of each document open. A change during or after an open
+ * triggers one development warning and applies at the next open without automatically reopening the document.
+ * Pass a stable custom provider, which is keyed by reference identity.
+ *
+ * @internal
+ */
+export function fontOptionsKey(input: { environment: FontEnvironment; aliases?: Record<string, unknown> }): string {
+  try {
+    const { environment: { source, loading, faces }, aliases } = input;
+    const sourceKey = source.kind === 'bundled' ? [source.kind, source.packs, source.profile, source.baseUrl]
+      : source.kind === 'provider' ? [source.kind, referenceId(source.provider)] : [source.kind];
+    const faceKeys = faces.map((face) => {
+      const { family, weight, style, src, data } = face;
+      return [family, weight, style, src, data === undefined ? undefined : [byteLength(data), faceDataId(face, data)]];
+    });
+    return JSON.stringify([sourceKey, loading, faceKeys, aliasKeys(aliases)]);
+  } catch {
+    return fallbackKey(input);
+  }
+}
+
+/**
+ * Editors store this key of their three raw font props at open and warn once in development
+ * if a later render has a different key while a document is open.
+ * Deprecated aliases and {@link configureFonts} defaults are excluded.
+ *
+ * @internal
+ */
+export function fontPropsKey(props: {
+  fontSource?: FontSource;
+  fontLoading?: FontLoading;
+  fonts?: readonly FontDefinition[];
+}): string {
+  const valueKey = (value: unknown) => typeof value === 'function' ? 'function' : fallbackKey(value);
+  const memberKey = (owner: object, name: PropertyKey, project: (value: unknown) => unknown = valueKey): unknown => {
+    let value: unknown = owner;
+    try {
+      value = Reflect.get(owner, name);
+      return project(value);
+    } catch {
+      return ['unreadable', fallbackKey(value)];
+    }
+  };
+  const hrefKey = (value: unknown) => {
+    if (isObject(value) && ((typeof URL !== 'undefined' && value instanceof URL)
+      || Object.prototype.toString.call(value) === '[object URL]')) {
+      return memberKey(value, 'href', (href) => fallbackKey(typeof href === 'string' ? href : value));
+    }
+    return valueKey(value);
+  };
+  const arrayKey = (value: unknown, project: (entry: unknown) => unknown) => {
+    if (!Array.isArray(value)) return valueKey(value);
+    const length = value.length;
+    if (!Number.isInteger(length) || length < 0 || length > 0xffffffff) return fallbackKey(value);
+    return Array.from({ length }, (_, index) => memberKey(value, index, project));
+  };
+
+  try {
+    const source = memberKey(props, 'fontSource', (value) => {
+      if (isProvider(value) || !isPlainObject(value) || findExtraSourceKey(value) !== undefined) return fallbackKey(value);
+      const { bundled } = value;
+      if (!isPlainObject(bundled) || findExtraBundledKey(bundled) !== undefined) return fallbackKey(value);
+      return ['bundled', [
+        memberKey(bundled, 'packs', (packs) => arrayKey(packs, valueKey)),
+        memberKey(bundled, 'profile'),
+        memberKey(bundled, 'baseUrl', hrefKey),
+      ]];
+    });
+    const loading = memberKey(props, 'fontLoading');
+    const fonts = memberKey(props, 'fonts', (value) => arrayKey(value, (face) => isObject(face) ? [
+      memberKey(face, 'family'),
+      memberKey(face, 'weight'),
+      memberKey(face, 'style'),
+      memberKey(face, 'src', hrefKey),
+      memberKey(face, 'data', (data) => {
+        if (typeof data !== 'object' || data === null) return valueKey(data);
+        const length = byteLength(data);
+        return length === undefined ? fallbackKey(data) : [length, referenceId(data)];
+      }),
+    ] : valueKey(face)));
+    return JSON.stringify([source, loading, fonts]) ?? fallbackKey(props);
+  } catch {
+    return fallbackKey(props);
+  }
 }
 
 /**
@@ -153,6 +243,85 @@ export function toFontWorkerOptions({ source, loading, faces }: FontEnvironment)
 }
 
 type FontOptionsInput = NonNullable<Parameters<typeof normalizeFontOptions>[0]['options']>;
+
+function referenceId(value: object): number {
+  let id = referenceIds.get(value);
+  if (id === undefined) {
+    id = ++nextReferenceId;
+    referenceIds.set(value, id);
+  }
+  return id;
+}
+
+function fallbackKey(value: unknown): string {
+  try {
+    if ((typeof value === 'object' && value !== null) || typeof value === 'function') {
+      return 'reference:' + referenceId(value);
+    }
+    return 'primitive:' + typeof value + ':' + String(value);
+  } catch {
+    return 'unreadable:' + typeof value;
+  }
+}
+
+function aliasKeys(aliases: Record<string, unknown> | undefined): unknown[] {
+  if (aliases === undefined) return [];
+  let names: string[];
+  try {
+    names = Object.keys(aliases).sort();
+  } catch {
+    return [fallbackKey(aliases)];
+  }
+  return names.flatMap<unknown[]>((name) => {
+    let value: unknown;
+    try {
+      value = aliases[name];
+    } catch {
+      return [[name, ['unreadable', referenceId(aliases)]]];
+    }
+    if (value === undefined) return [];
+    if (typeof value === 'function') return [[name, true]];
+    try {
+      return [[name, stringifyAlias(value)]];
+    } catch {
+      return [[name, fallbackKey(value)]];
+    }
+  });
+}
+
+function stringifyAlias(value: unknown): unknown {
+  const byteRefs: [position: number, length: number, id: number][] = [];
+  let position = 0;
+  const json = JSON.stringify(value, function (this: unknown, _key: string, member: unknown) {
+    const length = aliasByteLength(member);
+    if (length !== undefined) {
+      byteRefs.push([position++, length, referenceId(member as object)]);
+      return null;
+    }
+    if ((member !== undefined && typeof member !== 'function' && typeof member !== 'symbol') || Array.isArray(this)) {
+      position++;
+    }
+    return member;
+  });
+  return byteRefs.length === 0 ? json : [json, byteRefs];
+}
+
+function aliasByteLength(value: unknown): number | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  try {
+    if (ArrayBuffer.isView(value)) {
+      const getter = typedArrayTag?.call(value) === undefined ? dataViewByteLength : typedArrayByteLength;
+      return getter?.call(value);
+    }
+    try {
+      return arrayBufferByteLength?.call(value);
+    } catch {
+      return sharedArrayBufferByteLength?.call(value);
+    }
+  } catch {
+    return undefined;
+  }
+}
 
 function validateOptions<T>(validate: () => T): T {
   try {
@@ -215,6 +384,14 @@ function isProvider(value: unknown): value is FontProvider {
     && typeof value.resolveLastResort === 'function';
 }
 
+function findExtraSourceKey(value: object): PropertyKey | undefined {
+  return Reflect.ownKeys(value).find((key) => key !== 'bundled');
+}
+
+function findExtraBundledKey(value: object): PropertyKey | undefined {
+  return Reflect.ownKeys(value).find((key) => key !== 'packs' && key !== 'profile' && key !== 'baseUrl');
+}
+
 function invalid(field: string, value: unknown): never {
   let description: string;
   try {
@@ -251,12 +428,12 @@ function normalizeSource(value: unknown): FontEnvironment['source'] {
     return { kind: 'provider', provider: value };
   }
   if (!isPlainObject(value)) return invalid('fontSource', value);
-  const extraKey = Reflect.ownKeys(value).find((key) => key !== 'bundled');
+  const extraKey = findExtraSourceKey(value);
   if (extraKey !== undefined) invalid(`fontSource.${String(extraKey)}`, value[extraKey]);
 
   const { bundled } = value;
   if (!isPlainObject(bundled)) return invalid('fontSource.bundled', bundled);
-  const extraBundledKey = Reflect.ownKeys(bundled).find((key) => key !== 'packs' && key !== 'profile' && key !== 'baseUrl');
+  const extraBundledKey = findExtraBundledKey(bundled);
   if (extraBundledKey !== undefined) invalid(`fontSource.bundled.${String(extraBundledKey)}`, bundled[extraBundledKey]);
   const { packs, profile = 'full', baseUrl } = bundled;
   if (profile === 'lean') {
@@ -304,6 +481,9 @@ const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength')?.get;
 const typedArrayTag = Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag)?.get;
 const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')?.get;
+const dataViewByteLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')?.get;
+const sharedArrayBufferByteLength = typeof SharedArrayBuffer === 'undefined' ? undefined
+  : Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get;
 
 function byteLength(value: unknown): number | undefined {
   try {
@@ -324,8 +504,16 @@ function copyBytes(data: ArrayBuffer | Uint8Array): Uint8Array<ArrayBuffer> {
   return new Uint8Array(bytes);
 }
 
-function copyFace({ data, ...face }: AppFontFace): AppFontFace {
-  return data === undefined ? face : { ...face, data: copyBytes(data) };
+function faceDataId(face: AppFontFace, data: ArrayBuffer | Uint8Array): number {
+  const copied = copiedFaceDataIds.get(face);
+  return copied?.data === data ? copied.id : referenceId(data);
+}
+
+function copyFace({ data, ...face }: AppFontFace, preserveDataId: boolean): AppFontFace {
+  if (data === undefined) return face;
+  const copy = { ...face, data: copyBytes(data) };
+  if (preserveDataId) copiedFaceDataIds.set(copy, { data: copy.data, id: referenceId(data) });
+  return copy;
 }
 
 function normalizeFace(value: unknown, field: string): AppFontFace {
