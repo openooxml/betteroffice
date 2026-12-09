@@ -141,6 +141,9 @@ export type DocxEditOperation = ({
     firstParaId: string;
     lastParaId: string;
 } | {
+    op: 'insertPageBreakAfter';
+    target: DocxParagraphTarget;
+} | {
     op: 'insertSectionBreakAfter';
     target: DocxParagraphTarget;
     kind: SectionStartKind;
@@ -181,11 +184,13 @@ export interface DocxFormatTextOperation {
     onUnsupported?: 'refuse' | 'skip';
 }
 export type DocxEditStep = (Exclude<DocxEditOperation, {
-    op: 'setContentControlText';
+    op: 'insertPageBreakAfter' | 'setContentControlText';
 }> & {
     expect?: DocxEditGuard;
     suggest?: DocxEditSuggestion;
-}) | DocxSetContentControlTextStep;
+}) | Extract<DocxEditOperation, {
+    op: 'insertPageBreakAfter';
+}> | DocxSetContentControlTextStep;
 export interface DocxEditRequest {
     /** The version the targets were read at; a changed document refuses with `stale-version`. */
     expectVersion: string;
