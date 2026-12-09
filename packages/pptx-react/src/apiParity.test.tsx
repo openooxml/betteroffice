@@ -728,7 +728,7 @@ for (const route of ['worker', 'in-thread'] as const) {
           acceptProposal: ['missing-proposal'],
           rejectProposal: [null],
           ...Object.fromEntries(Object.entries(directMutationCases(slide.id, slide.shapes[0]!.textStories[0]!.id))
-            .map(([member, { valid }]) => [member, valid])) as
+            .map(([member, { valid }]) => [member, valid])) as unknown as
             Record<typeof directMutationMembers[number], unknown[]>,
           registerFont: [font],
           registerFallbackFont: [font],
@@ -750,7 +750,7 @@ for (const route of ['worker', 'in-thread'] as const) {
         expect(refusals).toEqual(methods.map((method) => ({ method, code })));
         if (code === 'read-only') {
           await act(async () => { await expectAdmissionError(access.setSlideNotes(slide.id, 'Valid notes'), 'read-only'); });
-          expect(await access.version()).toBe(before);
+          expect(await access.version()).toBe(before!);
           expect((await access.snapshot()).slides[0]!.notes).toBe(slide.notes);
         }
       } finally { view.unmount(); }
