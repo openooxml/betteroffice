@@ -1156,6 +1156,15 @@ export type XlsxExportResult<T> = {
 } | OperationRefusal<XlsxExportFailure>;
 export type { XlsxHeaderFooterText, XlsxHeaderFooterPair, XlsxSheetHeaderFooter } from './edits';
 
+// ---- render/pictures.d.ts ----
+type PictureBytes = ArrayBuffer | Uint8Array;
+type PictureResolver = (assetId: string) => ImageBitmap | null;
+export declare function createSheetPictures(read: (assetId: string) => PictureBytes | Promise<PictureBytes>, repaint?: () => void): PictureResolver & {
+    loadAll(assetIds: Iterable<string>): Promise<PictureResolver>;
+    dispose(): void;
+};
+export {};
+
 // ---- saveWarnings.d.ts ----
 export type { SaveResult, SaveWarning, SaveWarningCode } from '../../../shared/office-session/saveWarnings';
 
@@ -4405,6 +4414,8 @@ export interface XlsxPngOptions {
 
 // ---- worker.d.ts ----
 export * from './workerSession';
+/** @internal */
+export { createSheetPictures } from './render/pictures';
 /** @internal */
 export type { CommandBasis, CommandIdentity, CommandStatus, WorkbookAck, WorkbookCommand, WorkbookCommandContext, WorkbookCommandFrame, WorkbookCommandFrameRequest, WorkbookCommandKind, WorkbookCommandPayload, WorkbookCommandSelection, WorkbookEditState, WorkbookEditPayload, WorkbookEditConnection, WorkbookEditFrame, WorkbookSharedCommand, WorkbookSharedAck, WorkbookSharedWireAck, WorkbookSharedOutcome, WorkbookCommandTicket, WorkbookEchoHooks, WorkbookSubmitOptions, WorkbookTicketOutcome, } from './session/commandProtocol';
 /** @internal */
