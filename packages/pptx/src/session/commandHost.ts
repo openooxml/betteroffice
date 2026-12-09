@@ -49,7 +49,7 @@ import { createPresentationCommandProjection,
 import { findLine, hitGeometry, indexHitGeometry, navigateGeometry, transformedRect,
   type CommandHitGeometryIndex } from './commandGeometry';
 import {
-  CommandOutcomeUnknown, PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_ADMISSION,
+  CommandOutcomeUnknown, PptxResourceLimitError, PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_ADMISSION,
   type PresentationCommandAccessResult,
   type PresentationCommandAck,
   type PresentationCommandEditState,
@@ -75,6 +75,7 @@ const DEFAULT_FONT_RETRY_DELAYS_MS = [2000, 8000];
 
 const MIN_FONT_SIZE_PT = 1;
 const MAX_FONT_SIZE_PT = 4000;
+const MAX_FONT_BYTES = 64 * 1024 * 1024;
 const PIPE_OPTION_KEYS = new Set(['maxFrameBytes', 'maxMessagesPerFrame', 'user']);
 
 export const commandDefaultFontModule = { load: (): Promise<FontModule> => import('./commandDefaultFonts') };
@@ -84,6 +85,16 @@ const COVERAGE_SCRIPTS = new Set<unknown>(['cjk-jp', 'cjk-kr', 'cjk-sc', 'cjk-tc
 function ownedBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
     ? bytes.buffer : bytes.slice().buffer;
+}
+
+async function decodeWoff2FontFace(bytes: ArrayBuffer): Promise<ArrayBuffer> {
+  if (!(bytes instanceof ArrayBuffer)) return bytes;
+  const view = new Uint8Array(bytes);
+  if (view[0] !== 0x77 || view[1] !== 0x4f || view[2] !== 0x46 || view[3] !== 0x32) return bytes;
+  if (bytes.byteLength > MAX_FONT_BYTES) {
+    throw new PptxResourceLimitError(`render resource limit exceeded: font exceeds ${MAX_FONT_BYTES} bytes`);
+  }
+  return (await decodeFontFace(bytes, { codec: 'woff2' })).font;
 }
 
 function normalizeFontSize(size: number): number {
@@ -361,6 +372,7 @@ export function registerPresentationCommandHandlers(
       void Promise.resolve().then(() => commandDefaultFontModule.load()).then((fonts) => {
         if (disposed || !requestedFonts) { finish(); return; }
         const late = finished;
+        const loadFontFace = hostFontFaces ? options.loadFontFace : undefined;
         defaultFonts = fonts.createCommandDefaultFonts(suppliedFonts, requestedFonts,
           (face, fromHost) => {
             const font = { ...face, bytes: new Uint8Array(face.bytes) };
@@ -390,7 +402,10 @@ export function registerPresentationCommandHandlers(
               options.onDefaultFonts(transferable({ ...result.value, defaultFonts: faces }, result.transfer));
             }
           }, options.installDefaultFonts, () => presentationEnableBrowserCoverageFallback(presentation()),
-          sessionFontProvider(fonts), slicedFonts, hostFontFaces ? options.loadFontFace : undefined);
+          sessionFontProvider(fonts), slicedFonts, loadFontFace ? async (request) => {
+            const bytes = await loadFontFace(request);
+            return bytes && decodeWoff2FontFace(bytes).catch(() => null);
+          } : undefined);
         finish(defaultFonts);
         creatingDefaultFonts = undefined;
         if (late) loadDefaultFonts();
@@ -1071,7 +1086,7 @@ export function registerPresentationCommandHandlers(
     if (command.kind === 'registerFont') {
       const { font, fallback } = command.payload;
       if (!font || !validText(font.family) || !/[^\s\u0085]/u.test(font.family) || !(font.bytes instanceof ArrayBuffer) ||
-        font.bytes.byteLength === 0 || font.bytes.byteLength > 64 * 1024 * 1024 ||
+        font.bytes.byteLength === 0 || font.bytes.byteLength > MAX_FONT_BYTES ||
         font.bold !== undefined && typeof font.bold !== 'boolean' || font.italic !== undefined && typeof font.italic !== 'boolean' ||
         fallback !== undefined && typeof fallback !== 'boolean') return 'invalid-payload';
       return { kind: 'font', font, fallback: fallback ?? false };
@@ -1990,9 +2005,13 @@ export function registerPresentationCommandHandlers(
         await wasmReady;
         if (slicing) slicedFonts = await slicing;
         if (disposed) throw new Error('Presentation command session is disposed');
+        const appFonts = input.fonts && await Promise.all(input.fonts.map(async (face) => {
+          const bytes = await decodeWoff2FontFace(face.bytes);
+          return { ...face, bytes: bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes };
+        }));
+        if (disposed) throw new Error('Presentation command session is disposed');
         const source = new Uint8Array(bytes);
-        handle = openPresentation(source, { clientId: input.clientId,
-          fonts: input.fonts?.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })),
+        handle = openPresentation(source, { clientId: input.clientId, fonts: appFonts,
           fallbackFonts: input.fallbackFonts?.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })),
           initialUpdate: input.initialUpdate, retainSource: false });
         const context = presentationContexts.get(handle);
