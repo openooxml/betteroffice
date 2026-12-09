@@ -761,6 +761,10 @@ export type XlsxEditOperation = {
     target: XlsxRangeTarget;
     patch: RangeStylePatch;
 } | {
+    op: 'applyFormat';
+    target: XlsxRangeTarget;
+    source: XlsxRangeTarget;
+} | {
     op: 'setColumnWidth';
     target: XlsxRangeTarget;
     width: number | null;

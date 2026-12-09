@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import { docxFontsPlugin } from '../../../scripts/office-quality/renderer.mjs';
+import { xlsx } from '../../../scripts/compare/sheets/gen.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
 const fromReact = createRequire(resolve(root, 'packages/docx-react/package.json'));
@@ -36,6 +37,13 @@ export default defineConfig({
     {
       name: 'main-document-load-probe',
       enforce: 'pre',
+      configureServer(server) {
+        let wmedia: ReturnType<typeof xlsx> | undefined;
+        server.middlewares.use('/xlsx-worker-paint-wmedia.xlsx', (_, response) => {
+          response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+          response.end(wmedia ??= xlsx('wmedia'));
+        });
+      },
       resolveId(source, importer) {
         if (importer && paintCaptureImports.get(basename(importer)) === source) {
           return `${resolve(dirname(importer), `${source}.tsx`)}${paintCapture}`;
@@ -44,13 +52,10 @@ export default defineConfig({
       transform(source, id) {
         const file = id.split('?')[0];
         if (id.endsWith(`/xlsx-react/src/worker/XlsxPeerlessWorkerEditor.tsx${paintCapture}`)) {
-          const paint = 'paintDisplayList(context, list, request.dpr * request.zoom, undefined, { resolveImage })';
-          const callback = `(list) => ${paint}`;
-          if (!source.includes(callback)) this.error('Update the XLSX worker frame capture for publish()');
-          return source.replace(callback, `(list) => {
-            ${paint};
-            globalThis.__captureXlsxFrame?.(canvas, source.painted, list, context, resolveImage);
-          }`);
+          const paint = 'paintDisplayList(context, list, request.dpr * request.zoom, undefined, { resolveImage });';
+          if (!source.includes(paint)) this.error('Update the XLSX worker frame capture for publish()');
+          return source.replace(paint, `${paint}
+            globalThis.__captureXlsxFrame?.(canvas, source.painted, list, context, resolveImage);`);
         }
         if (file.endsWith('/pptx/src/wasm/loader.ts')) {
           const construction = 'renderer = construct(() => new PptxRenderer());';

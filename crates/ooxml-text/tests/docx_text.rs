@@ -1506,3 +1506,25 @@ fn a_grid_grown_box_keeps_ascent_and_descent() {
     assert_eq!(two_rows.descent, 9.0);
     assert_eq!(two_rows.height(), 80.0, "content past one row takes two");
 }
+
+#[test]
+fn grid_rows_survive_float_error_on_tall_lines() {
+    let (mut store, sans_2048) = store_with_font();
+    let requested = ooxml_text::word_fonts::requested_line_metrics("Cambria").unwrap();
+    let view = store.register_substitute(sans_2048, requested).unwrap();
+    let line = single_line_box(
+        store.measured_face(view).unwrap().1,
+        512.0 * 96.0 / 72.0,
+        &CompatFlags::default(),
+    );
+    let pitch_px = 35.0 / 15.0;
+    let rows = snap_line_box(line, pitch_px).height() / pitch_px;
+    assert!((rows - 343.0).abs() < 1e-3, "{rows}");
+}
+
+#[test]
+fn grid_rows_never_take_more_slack_than_before() {
+    let pitch_px = 3.0_f32 / 15.0;
+    let rows = snap_line_height(819.200_3, pitch_px) / pitch_px;
+    assert!((rows - 4097.0).abs() < 1e-2, "{rows}");
+}

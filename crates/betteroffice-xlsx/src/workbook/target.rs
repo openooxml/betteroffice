@@ -517,7 +517,9 @@ impl Workbook {
             | EditOperation::SetCopiedFormulas { .. } => self
                 .locked_cell(target.sheet, target.iter())
                 .map(|message| (EditFailureCode::LockedTarget, message)),
-            EditOperation::SetNumberFormat { .. } | EditOperation::PatchStyle { .. } => {
+            EditOperation::SetNumberFormat { .. }
+            | EditOperation::PatchStyle { .. }
+            | EditOperation::ApplyFormat { .. } => {
                 if format_cells {
                     None
                 } else {
