@@ -94,11 +94,11 @@ export async function readFontBytes(
   const onDisk = readFileAsset(url, rejectRedirects);
   if (onDisk) return onDisk;
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    return fetchFontBytes(file, href, rejectRedirects, timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs));
+    return fetchFontBytes(file, url, rejectRedirects, timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs));
   }
   const lease = acquire(`bytes|${fontRequestKey(url, rejectRedirects)}|${timeoutMs ?? ''}`);
   try {
-    if (timeoutMs === undefined) return await lease.read(() => fetchFontBytes(file, href, rejectRedirects));
+    if (timeoutMs === undefined) return await lease.read(() => fetchFontBytes(file, new URL(href), rejectRedirects));
     const deadline = performance.now() + timeoutMs;
     let remaining = timeoutMs;
     for (;;) {
@@ -108,7 +108,7 @@ export async function readFontBytes(
           startedFetch = true;
           const signal = AbortSignal.timeout(remaining);
           try {
-            return await fetchFontBytes(file, href, rejectRedirects, signal);
+            return await fetchFontBytes(file, new URL(href), rejectRedirects, signal);
           } catch (error) {
             if (signal.aborted && error === signal.reason) throw { [sharedFetchTimeout]: error };
             throw error;
@@ -125,10 +125,10 @@ export async function readFontBytes(
   }
 }
 
-async function fetchFontBytes(file: string, href: string, rejectRedirects: boolean, signal?: AbortSignal): Promise<ArrayBuffer> {
+async function fetchFontBytes(file: string, url: URL, rejectRedirects: boolean, signal?: AbortSignal): Promise<ArrayBuffer> {
   const redirect = rejectRedirects ? { redirect: 'error' as const } : undefined;
   const response = await fetch(
-    new URL(href),
+    url,
     signal === undefined
       ? redirect
       : {
