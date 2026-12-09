@@ -1507,7 +1507,6 @@ fn a_grid_grown_box_keeps_ascent_and_descent() {
     assert_eq!(two_rows.height(), 80.0, "content past one row takes two");
 }
 
-
 #[test]
 fn grid_rows_survive_float_error_on_tall_lines() {
     let (mut store, sans_2048) = store_with_font();

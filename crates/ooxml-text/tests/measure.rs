@@ -4915,7 +4915,11 @@ fn substitute_units_do_not_round_the_requested_line_box() {
                 ),
                 (json!([]), json!(height), height),
                 // Word adds a row for a box 0.002% over one
-                (json!([]), json!(height * (1.0 - 2e-5)), 2.0 * height * (1.0 - 2e-5)),
+                (
+                    json!([]),
+                    json!(height * (1.0 - 2e-5)),
+                    2.0 * height * (1.0 - 2e-5),
+                ),
             ] {
                 let input = json!({
                     "block": {"kind": "paragraph", "runs": runs, "attrs": {

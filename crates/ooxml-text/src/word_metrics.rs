@@ -419,9 +419,7 @@ pub fn snap_line_height(line_height_px: f32, grid_pitch_px: f32) -> f32 {
     }
     let rows = line_height_px / grid_pitch_px;
     let slack = (rows * 4.0 * f32::EPSILON).clamp(GRID_ROW_SLACK, MAX_GRID_ROW_SLACK);
-    let rows = (rows - slack)
-        .ceil()
-        .max(1.0);
+    let rows = (rows - slack).ceil().max(1.0);
     (rows * grid_pitch_px).max(line_height_px)
 }
 
