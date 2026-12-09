@@ -227,6 +227,15 @@ test('paints a linear gradient across the shape box along its angle', async () =
   for (const [index, expected] of [1, 0, 1, 1].entries()) expect(gradients[0].args[index]).toBeCloseTo(expected, 10);
 });
 
+test('dashes a stroke in the stroke width units, as the raster backend does', async () => {
+  const log: string[] = [];
+  await paintPage(context(log), {
+    contractVersion: 7, width: 100, height: 100, printWidth: 100, printHeight: 100, paintTransform: transform,
+    primitives: [{ kind: 'shape', id: 'dashed', zOrder: 0, path: [{ type: 'move', x: 0, y: 0 }, { type: 'line', x: 1, y: 1 }], stroke: { color: '#000000', width: 0.02, dashed: true } }],
+  });
+  expect(log).toContain('setLineDash:0.04,0.04');
+});
+
 const shadow = { color: '#11223380', blurIn: 0.5, offsetXIn: 0.125, offsetYIn: -0.125 };
 
 function shadowedPage(primitives: PageDisplayList['primitives']): PageDisplayList {
