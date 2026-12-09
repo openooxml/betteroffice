@@ -39,7 +39,10 @@ export function visitTextFragments(
       const end = Math.min(line.end, runEnd);
       const emit = (from: number, to: number, glyphRun?: GlyphRun) => {
         if (from >= to) return;
-        visit(run, line, from, () => decoder.decode(bytes.subarray(from - runStart, to - runStart)), glyphRun);
+        visit(run, line, from, () => {
+          const value = decoder.decode(bytes.subarray(from - runStart, to - runStart));
+          return glyphs.length ? value.replace(/[\t\n\r]/g, '') : value;
+        }, glyphRun);
       };
       while (glyphIndex < glyphs.length && glyphs[glyphIndex].start < end) {
         const glyphRun = glyphs[glyphIndex++];

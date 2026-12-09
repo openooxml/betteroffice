@@ -144,7 +144,9 @@ function paintTextBox(ctx: CanvasRenderingContext2D, text: TextBoxPrimitive, pai
       }
     }
     const x = line.caretStops.find(stop => stop.position === start)?.x ?? line.x;
-    paintTextRun(ctx, run, textFace?.(run), value(), x, line.y, paint.fallback);
+    const fallback = value();
+    if (!fallback) return;
+    paintTextRun(ctx, run, textFace?.(run), fallback, x, line.y, paint.fallback);
   });
 }
 const TEXT_UNITS_PER_INCH = 96;

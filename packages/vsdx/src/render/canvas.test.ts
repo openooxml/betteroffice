@@ -124,6 +124,21 @@ test('keeps outlines in shallow display-list, group and text-box copies', async 
   expect(textFallbacks.get(copy) ?? 0).toBe(0);
 });
 
+test('a tab between glyph runs is neither painted with fillText nor counted', async () => {
+  const list = outlinedPage();
+  const box = list.primitives[0];
+  if (box.kind !== 'textBox') throw new Error('expected a text box');
+  const [line] = box.lines;
+  box.paragraphs[0].runs[0].text = 'é\tX';
+  box.lines = [{ ...line, end: 4, glyphRuns: [line.glyphRuns![0], { ...line.glyphRuns![1], start: 3, end: 4 }] }];
+  installOutlines(list);
+  const log: string[] = [];
+  await paintPage(context(log), list);
+  expect(log.filter(entry => entry.startsWith('fillText'))).toEqual([]);
+  expect(log.filter(entry => entry.startsWith('fill:'))).toHaveLength(2);
+  expect(textFallbacks.get(list) ?? 0).toBe(0);
+});
+
 test('paints engine paths with synthetic style and underline, reusing cached outlines', async () => {
   const list = outlinedPage();
   const requests = installOutlines(list);

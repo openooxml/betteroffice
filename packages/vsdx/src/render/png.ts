@@ -78,7 +78,7 @@ function collectRunFonts(primitives: PagePrimitive[], fonts: Map<string, RunFont
   for (const primitive of primitives) {
     if (primitive.kind === 'group') collectRunFonts(primitive.primitives, fonts, outlines);
     if (primitive.kind !== 'textBox') continue;
-    visitTextFragments(primitive, (run, line, _start, _value, glyphs) => {
+    visitTextFragments(primitive, (run, line, _start, value, glyphs) => {
       const cache = glyphSources.lines.get(line)?.cache;
       if (glyphs && cache) {
         const resolved = resolveGlyphs(cache, glyphs);
@@ -87,7 +87,7 @@ function collectRunFonts(primitives: PagePrimitive[], fonts: Map<string, RunFont
           return;
         }
       }
-      add(run);
+      if (value()) add(run);
     });
   }
 }
