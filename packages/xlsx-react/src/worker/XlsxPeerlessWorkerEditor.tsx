@@ -239,7 +239,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const [catalog, setCatalog, catalogRef] = useSyncedState<WorkbookSheetSummary[]>([]);
   const [zoom, setZoom, zoomRef] = useSyncedState(initialZoomScale(props.initialZoom));
   const [refusal, setRefusal] = useState<{
-    code: XlsxCommandFailureCode; detail?: string; message?: string; cause?: XlsxRefusalCause;
+    code: XlsxCommandFailureCode; detail?: string; message?: string; cause?: XlsxRefusalCause; draftSequence?: number;
   } | null>(null);
   const [selectedChart, setSelectedChart, chartRef] = useSyncedState<SelectedChart | null>(null);
   const [chartPreview, setChartPreview] = useState<ChartDragPreview | null>(null);
@@ -372,7 +372,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       .catch(() => { if (!cancelled) setChartSheetExtent(null); });
     return () => { cancelled = true; };
   }, [run, run?.ready, active, selectedChart, chartResizing]);
-  const report = useCallback((error: unknown) => {
+  const report = useCallback((error: unknown, source?: 'draft-event') => {
+    if (error instanceof PeerlessWorkerCommandRefusal && error.draft && error.status.status === 'cancelled') {
+      if (source === 'draft-event' && error.status.reason === 'dependency-refused') {
+        setRefusal({ code: 'command-failed', draftSequence: error.status.seq });
+      }
+      return;
+    }
     if (error instanceof XlsxHostRefusalError) {
       setRefusal({ code: error.code, message: error.message });
     } else if (error instanceof PeerlessWorkerCommandRefusal && error.status.reason === 'read-only') {
@@ -1005,6 +1011,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (event.type === 'refused' && event.draft) {
         draftController.refused(event.seq, event.draft);
         report(event.error ?? new PeerlessWorkerCommandRefusal(event.status ?? { seq: event.seq ?? 0, status: 'refused' }, event.target, event.draft));
+      } else if (event.draft && event.status) {
+        report(new PeerlessWorkerCommandRefusal(event.status, event.target, event.draft), 'draft-event');
       }
       return;
     }
@@ -2313,7 +2321,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         </div>
         <PeerlessWorkerAccessibility store={presentation} active={active} sheets={sheets} onFollowLink={followLinkFromMirror} />
         <PeerlessWorkerAnnouncer store={presentation} active={active} sheets={tabs} focusTarget={scrollRef} announceRef={announceRef} />
-        {refusal && <div data-testid="xlsx-input-refusal" role="alert">
+        {refusal && <div key={refusal.draftSequence} data-testid="xlsx-input-refusal" role="alert">
           {refusal.message ?? (refusal.cause ? t(REFUSAL_CAUSE_KEYS[refusal.cause])
             : <>{commandReason(refusal.code, { translate: t }).message}{refusal.detail ? `: ${refusal.detail}` : ''}</>)}
         </div>}

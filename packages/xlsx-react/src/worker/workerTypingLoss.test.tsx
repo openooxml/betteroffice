@@ -471,6 +471,65 @@ test('typing cancellation is unchanged after a refused row insert', async () => 
   expect(await cellInput(run.session)).toBe('0');
 }, 20_000);
 
+async function cancelDraftBehindRefusedInsert(run: MountedEditor, value: string) {
+  const before = run.session.throughSeq;
+  const dependency: CommandMatch = (command) => command.seq > before && insertRows(command);
+  await typeWhilePending(run, () => run.api.commands.execute('insertRows', { position: 'above' }), [dependency], async () => {
+    const input = await openDraft(run);
+    fireEvent.change(input, { target: { value } });
+    fireEvent.blur(input);
+  });
+  expect(await run.status(dependency)).toMatchObject({ status: 'refused', reason: 'unsupported' });
+  expect(await run.status(edit(value))).toMatchObject({ status: 'cancelled', reason: 'dependency-refused' });
+  await paintFrames();
+}
+
+test('a draft behind a refused dependency shows one refusal banner', async () => {
+  const run = await mount('A1', await workbookWithInvalidFormula());
+  await cancelDraftBehindRefusedInsert(run, 'be');
+  expect(run.view.getByTestId('xlsx-input-refusal').textContent).toBe('The change could not be applied.');
+  expect(run.view.queryByTestId('xlsx-cell-editor')).toBeNull();
+  expect(await cellInput(run.session)).toBe('0');
+}, 20_000);
+
+test('two drafts cancelled in a row each show a refusal banner', async () => {
+  const run = await mount('A1', await workbookWithInvalidFormula());
+  await cancelDraftBehindRefusedInsert(run, 'be');
+  const first = run.view.getByTestId('xlsx-input-refusal');
+  expect(first.textContent).toBe('The change could not be applied.');
+
+  await cancelDraftBehindRefusedInsert(run, 'bee');
+  const second = run.view.getByTestId('xlsx-input-refusal');
+  expect(second).not.toBe(first);
+  expect(second.textContent).toBe('The change could not be applied.');
+}, 20_000);
+
+test('more typing does not repeat the cancellation banner', async () => {
+  const run = await mount('A1', await workbookWithInvalidFormula());
+  await cancelDraftBehindRefusedInsert(run, 'be');
+  const banner = run.view.getByTestId('xlsx-input-refusal');
+  expect(banner.textContent).toBe('The change could not be applied.');
+
+  const input = await openDraft(run);
+  fireEvent.change(input, { target: { value: 'bu' } });
+  fireEvent.change(input, { target: { value: 'bun' } });
+  await paintFrames();
+  expect(input.value).toBe('bun');
+  expect(run.view.getByTestId('xlsx-input-refusal')).toBe(banner);
+  expect(banner.textContent).toBe('The change could not be applied.');
+}, 20_000);
+
+test('cancelling a draft with Escape stays silent', async () => {
+  const run = await mount('A1');
+  const input = await openDraft(run);
+  fireEvent.change(input, { target: { value: 'be' } });
+  fireEvent.keyDown(input, { key: 'Escape' });
+  await paintFrames();
+  expect(run.view.queryByTestId('xlsx-cell-editor')).toBeNull();
+  expect(run.view.queryByTestId('xlsx-input-refusal')).toBeNull();
+  expect(await cellInput(run.session)).toBe('0');
+}, 20_000);
+
 const select: CommandMatch = (command) => command.kind === 'select';
 const refreshProposals = toolbar('refreshProposals');
 
