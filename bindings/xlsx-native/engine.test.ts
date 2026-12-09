@@ -198,6 +198,10 @@ describe('xlsx native engine parity', () => {
           code: 'font-unavailable',
           message: 'unsupported font face codec: woff2',
         });
+        const reason = new DOMException('unsupported font face codec: woff2', 'AbortError');
+        const signal = AbortSignal.abort(reason);
+        await expect(workbook.renderPng(PNG_FONT_TARGET, { fonts: [{ family: 'Calibri', bytes }], signal }))
+          .rejects.toBe(reason);
       } finally {
         workbook.dispose();
       }

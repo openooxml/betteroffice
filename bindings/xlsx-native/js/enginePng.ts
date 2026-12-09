@@ -18,18 +18,20 @@ type NativePngDocument = XlsxNativeExtras['members']['XlsxDocument'];
  * the PNG is encoded. Native errors pass through as they are. The native call
  * returns a fresh Uint8Array, so it is not copied again.
  */
-export function renderPng(engine: XlsxPngEngine, target: ResolvedPngTarget, options: XlsxPngOptions): Promise<Uint8Array> {
+export async function renderPng(engine: XlsxPngEngine, target: ResolvedPngTarget, options: XlsxPngOptions): Promise<Uint8Array> {
+  options.signal?.throwIfAborted();
+  const doc = engine.doc as unknown as NativePngDocument;
+  const { signal: _signal, fonts, ...native } = options;
+  const targetJson = JSON.stringify(target);
+  const optionsJson = JSON.stringify(native);
   try {
-    options.signal?.throwIfAborted();
-    const doc = engine.doc as unknown as NativePngDocument;
-    const { signal: _signal, fonts, ...native } = options;
-    return Promise.resolve(doc.renderPngTarget(JSON.stringify(target), JSON.stringify(native), fonts));
+    return doc.renderPngTarget(targetJson, optionsJson, fonts);
   } catch (error) {
     const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
     if (message === 'unsupported font face codec: woff2') {
-      return Promise.reject(new PngExportError('font-unavailable', message));
+      throw new PngExportError('font-unavailable', message);
     }
-    return Promise.reject(message.startsWith(UNAVAILABLE) ? fontUnavailable(message.slice(UNAVAILABLE.length), 'sheet') : error);
+    throw message.startsWith(UNAVAILABLE) ? fontUnavailable(message.slice(UNAVAILABLE.length), 'sheet') : error;
   }
 }
 
