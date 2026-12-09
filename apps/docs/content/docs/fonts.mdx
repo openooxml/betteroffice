@@ -111,9 +111,8 @@ Available on the spreadsheet editor's worker route; the in-thread route keeps it
 Available on the document editor's worker route; its in-thread route keeps its existing props.
 The same holds for the presentation editor.
 
-Without a bundler, `@betteroffice/xlsx-react`, `@betteroffice/docx-react` and `@betteroffice/pptx-react` need one more line in the page's
-import map, pointing at
-your copy of the fonts package:
+Without a bundler, `@betteroffice/xlsx-react`, `@betteroffice/docx-react` and `@betteroffice/pptx-react` need one
+more line in the page's import map, pointing at your copy of the fonts package:
 
 ```json
 "@betteroffice/fonts/options": "/node_modules/@betteroffice/fonts/dist/options.js"

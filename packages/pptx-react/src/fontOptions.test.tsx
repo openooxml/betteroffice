@@ -38,6 +38,17 @@ afterEach(resetFontOptionsForTests);
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 const ttf = (value: number) => Uint8Array.of(0, 1, 0, 0, value);
 
+test('the fonts page documents the presentation editor', async () => {
+  const docs = await Bun.file(new URL('../../../apps/docs/content/docs/fonts.mdx', import.meta.url)).text();
+  expect(docs).toContain('| Presentation | Not yet: reports `UnsupportedSource` and uses the backstop | Same as on screen |');
+  expect(docs).toContain('The same holds for the presentation editor.');
+  expect(docs).toContain('`@betteroffice/pptx-react` need one');
+  expect(docs).toContain('### Presentation editor');
+  expect(docs).toContain('with the default source that is all three packs, about 33 MB.');
+  expect(docs).toContain("With `'backstop'` the editor makes no request to any font, stylesheet or decoder URL, PNG export\nincluded;");
+  expect(docs).toContain('`data` faces are registered before the first paint; `src` faces are fetched when text first needs them.');
+});
+
 test('public font options have exact prop types', () => {
   const fonts: Equal<PptxEditorProps['fonts'], readonly (FontDefinition | PptxFontFace | PptxBundledFont)[] | undefined> = true;
   const source: Equal<PptxAsyncEditorProps['fontSource'], FontSource | undefined> = true;
