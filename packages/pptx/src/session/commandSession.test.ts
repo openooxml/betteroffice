@@ -261,6 +261,7 @@ test('invoke refuses a method that is not a string and serves the next command',
   const session = await open();
   try {
     const { storyId } = (await session.read()).stories[0]!;
+    const { length } = session.handle().story(storyId);
     let ack: PresentationCommandAck = session.state;
     let seq = 0;
     const invoke = (method: unknown) => session.rpc.call.command(envelope(ack, ++seq, { kind: 'invoke',
@@ -272,7 +273,7 @@ test('invoke refuses a method that is not a string and serves the next command',
     }
     ack = await invoke('insertText');
     expect(ack.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
-    expect(session.handle().story(storyId).text.startsWith('Next ')).toBe(true);
+    expect(session.handle().story(storyId).length).toBe(length + 'Next '.length);
   } finally { await session.dispose(); }
 });
 
