@@ -868,7 +868,7 @@ describe('worker editor font props', () => {
     expect(warn.mock.calls.filter(([message]) => String(message).includes('remoteFonts'))).toHaveLength(1);
   });
 
-  it('exports bundled PNG faces alongside a requested app face with the Google source', async () => {
+  it('exports only the requested app face with the Google source, as before', async () => {
     const host = peerlessHarness();
     fakeFontBrowser();
     const source = bundledFonts('fangsong');
@@ -882,15 +882,12 @@ describe('worker editor font props', () => {
     const api = await readyEditor(host, { fontSource: 'google', fonts: [{ family: arial.family, data: appBytes }] });
 
     await expect(api.renderPng(pngTarget)).resolves.toEqual(png);
-    expect(renderPng.mock.lastCall?.[1]?.fonts).toEqual([
-      { ...regular, bytes }, { ...arial, bytes: appBytes },
-    ]);
-    expect(source.resolve).not.toHaveBeenCalledWith('fangsong', false, false);
+    expect(renderPng.mock.lastCall?.[1]?.fonts).toEqual([{ ...arial, bytes: appBytes }]);
+    expect(source.resolve).not.toHaveBeenCalled();
 
     renderPngFonts.mockResolvedValue([regular]);
     await expect(api.renderPng(pngTarget)).resolves.toEqual(png);
     expect(renderPng.mock.lastCall?.[1]?.fonts).toBeUndefined();
-    expect(source.create).toHaveBeenCalledTimes(1);
   });
 
   it('resolves a custom provider on the host for both canvas and PNG', async () => {

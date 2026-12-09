@@ -943,7 +943,7 @@ export async function exportFaces(
   fonts: readonly XlsxPngFont[], decoder: WorkbookSession['call']['decodeFontFace'] | null | undefined,
   reported = new Set<Error>(), selected?: FontEnvironment['source'],
 ): Promise<XlsxFontFace[]> {
-  if (fonts.length === 0 || selected?.kind === 'backstop') return [];
+  if (fonts.length === 0 || (selected && selected.kind !== 'bundled' && selected.kind !== 'provider')) return [];
   const bundled = selected?.kind === 'provider' ? undefined : await xlsxDefaultFontManager.load();
   const baseUrl = selected?.kind === 'bundled' ? selected.baseUrl : undefined;
   const packs = selected?.kind === 'bundled' ? selected.packs : undefined;

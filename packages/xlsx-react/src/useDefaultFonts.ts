@@ -102,7 +102,6 @@ export async function editorExportFaces(
     return false;
   }) : fonts;
   if (backstop) return appFaces;
-  if (source?.kind === 'google' && !appFaces.length) return undefined;
   const { exportFaces } = await defaultFontPainterModule.load();
   const reported = new Set<Error>();
   const faces = await exportFaces(requests, decoder, reported, source);
