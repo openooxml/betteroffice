@@ -132,8 +132,8 @@ With `fontSource`, `fontLoading` or a `configureFonts` default in play, a docume
 ### Presentation editor
 
 `data` faces are registered before the first paint; `src` faces are fetched when text first needs them.
-An app face serves its own style (regular, bold from weight 600, italic); other styles of that family
-come from the font source. `fontLoading="preload"` loads every app face and every face of the selected packs before the
+An app face serves its own style (regular, bold from weight 600, italic, or bold italic); other styles
+of that family come from the font source. `fontLoading="preload"` loads every app face and every face of the selected packs before the
 presentation opens: with the default source that is all three packs, about 33 MB. Select fewer packs to
 load less:
 
@@ -182,7 +182,8 @@ fetched.
 A fetched face is used for both measuring and painting, so layout always matches what is drawn.
 The spreadsheet editor measures and paints text in the browser with fetched faces. The document
 and presentation editors don't fetch remote faces: families without a bundled face lay out and
-paint with the generic family, unless a custom `fontSource` provider supplies one.
+paint with the generic family, unless an app face in `fonts` or a custom `fontSource` provider
+supplies one.
 `setGoogleFontsEnabled` in `@betteroffice/docx` is deprecated; `true` selects `'google'` and
 `false` selects `'off'`.
 
