@@ -4338,6 +4338,34 @@ describe('peerless workbook worker editor', () => {
     });
   }
 
+  it('keeps the content width when revisiting a frozen sheet scrolled to its right edge', async () => {
+    const host = peerlessHarness();
+    const initial = await host.sheetView(0);
+    const frozen = { ...initial, frozenCols: 1, frozenWidth: 96 };
+    host.sheetView.mockImplementation(async (sheet) => sheet === 0 ? frozen : { ...initial, sheet });
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    Object.defineProperty(scroll, 'offsetWidth', { value: scroll.clientWidth + 16 });
+    const extent = scroll.firstElementChild as HTMLElement;
+    const tab = async (label: string) => {
+      await act(async () => fireEvent.click(view.getByRole('tab', { name: label })));
+      const command = host.sent[host.sent.length - 1];
+      if (command.kind !== 'setActiveSheet') throw new Error('Expected a sheet tab command');
+      await act(async () => host.ack(command, { selection: command.payload.selection }));
+    };
+    const width = parseFloat(extent.style.width);
+    expect(width).toBe(frozen.contentWidth);
+    const rightEdge = width - scroll.clientWidth;
+    scroll.scrollLeft = rightEdge;
+    for (let visit = 0; visit < 3; visit++) {
+      await tab('Second');
+      expect(scroll.scrollLeft).toBe(0);
+      await tab('First');
+      expect(scroll.scrollLeft).toBe(rightEdge);
+      expect(parseFloat(extent.style.width)).toBe(width);
+    }
+  });
+
   it('opens a sparse sheet at its saved scroll position with room for the viewport', async () => {
     const host = peerlessHarness();
     const initial = await host.sheetView(0);

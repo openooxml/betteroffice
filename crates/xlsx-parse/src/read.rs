@@ -1005,10 +1005,16 @@ fn parse_worksheet(
                     }
                     if in_sheet_views && depth == 3 && !seen_scroll_view {
                         seen_scroll_view = true;
-                        facts.saved_scroll_cell = attr(&e, b"topLeftCell")
+                        facts.saved_scroll_cell = e
+                            .try_get_attribute(b"topLeftCell")
                             .ok()
                             .flatten()
-                            .and_then(|value| CellRef::parse_a1(&value).ok())
+                            .and_then(|attribute| {
+                                let value = attribute
+                                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                    .ok()?;
+                                CellRef::parse_a1(&value).ok()
+                            })
                             .filter(|cell| cell.row != 0 || cell.col != 0)
                             .map(|cell| CellRef::new(cell.row, cell.col));
                     }

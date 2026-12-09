@@ -2783,6 +2783,15 @@ fn saved_scroll_ignores_sheet_views_outside_the_worksheet_views() {
 }
 
 #[test]
+fn saved_scroll_ignores_a_prefixed_top_left_cell() {
+    let workbook = workbook_with_worksheet_body(
+        r#"<sheetViews><sheetView xmlns:x="urn:x" x:topLeftCell="C40"/></sheetViews><sheetData/>"#,
+    );
+    let info = workbook.sheet_info().unwrap();
+    assert_eq!((info.initial_scroll_x, info.initial_scroll_y), (0.0, 0.0));
+}
+
+#[test]
 fn saved_scroll_skips_hidden_tracks_and_falls_back_after_the_last_visible_track() {
     for (saved, visible) in [("C2", "C3"), ("C40", "C1"), ("B3", "C3"), ("D3", "A3")] {
         let body = format!(

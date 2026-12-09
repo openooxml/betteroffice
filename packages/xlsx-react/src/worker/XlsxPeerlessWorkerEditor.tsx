@@ -339,14 +339,14 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const x = position?.x ?? view.initialScrollX;
     const y = position?.y ?? view.initialScrollY;
     const paneFree = view.frozenCols === 0 && view.frozenRows === 0;
-    const extentX = Math.max(paneFree ? view.initialScrollX : 0, position?.x ?? 0);
-    const extentY = Math.max(paneFree ? view.initialScrollY : 0, position?.y ?? 0);
+    const extentX = paneFree ? view.initialScrollX : 0;
+    const extentY = paneFree ? view.initialScrollY : 0;
     const scale = zoomRef.current;
     const extended = extendScrollExtent(scroll, view, {
       x: extentX,
       y: extentY,
-      w: extentX ? Math.max(scroll.clientWidth, scroll.offsetWidth) / scale : 0,
-      h: extentY ? Math.max(scroll.clientHeight, scroll.offsetHeight) / scale : 0,
+      w: extentX ? scroll.clientWidth / scale : 0,
+      h: extentY ? scroll.clientHeight / scale : 0,
     }, scale);
     if (extended.contentWidth !== view.contentWidth || extended.contentHeight !== view.contentHeight) {
       revealedExtent.current = { sheet: view.sheet, contentWidth: extended.contentWidth, contentHeight: extended.contentHeight };
