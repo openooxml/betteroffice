@@ -252,14 +252,18 @@ def test_inspection_errors_and_public_exports():
         assert name in bo.__all__
 
 
-@pytest.mark.parametrize("method", ["register_font", "register_fallback_font"])
+@pytest.mark.parametrize("method", [
+    "register_font",
+    pytest.param("register_fallback_font", marks=pytest.mark.without_font_packs),
+])
 def test_woff2_face_renders_like_its_decoded_face(sample_bytes, font_bytes, method):
     fixtures = Path(__file__).resolve().parents[3] / "crates/betteroffice-fonts/tests/fixtures"
 
     def runs_with(face):
         deck = bo.Presentation.open(sample_bytes)
-        for bold in (False, True):
-            deck.register_font("Arial", font_bytes, bold=bold)
+        if method == "register_font":
+            for bold in (False, True):
+                deck.register_font("Arial", font_bytes, bold=bold)
         deck.set_story_paragraphs(first_story(deck).id, [{"runs": [{
             "text": "ABC CBA",
             "style": {
