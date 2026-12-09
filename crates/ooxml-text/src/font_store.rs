@@ -321,7 +321,7 @@ struct FontEntry {
     metrics: FontMetrics,
     /// What Word's default line box is measured from: `metrics`, except that a view
     /// made for a requested face keeps that face's own em and unrounded `hhea`
-    /// values. Only its em and `hhea` fields are read.
+    /// values; its other fields are those of `metrics`.
     line_metrics: FontMetrics,
     /// Horizontal multiplier for fallback advances, offsets and outlines.
     advance_scale: f32,
