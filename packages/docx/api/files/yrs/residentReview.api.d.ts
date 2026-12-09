@@ -62,6 +62,17 @@ export declare function readResidentReviewComments(engine: ResidentEngineSession
         };
     }[];
 }[];
+export declare function readResidentCommentLiveness(engine: ResidentEngineSession, includeComments?: boolean): {
+    comments?: Comment[] | {
+        id: number;
+        parentId: number | undefined;
+        author: string;
+        date: string;
+        done: boolean;
+        content: unknown;
+    }[] | undefined;
+    live: number[];
+};
 export declare function readReviewTarget(engine: ResidentEngineSession, target: DocxReviewTarget): DocxReviewTargetRanges | null;
 export declare function readResidentReviewSnapshot(engine: ResidentEngineSession, registry: DocxProposalRegistry, frame: RetainedFrame, layoutRevision: number, reads?: {
     queries?: (frame: RetainedFrame, version: string) => DisplayListQueries | undefined;
