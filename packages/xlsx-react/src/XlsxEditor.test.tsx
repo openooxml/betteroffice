@@ -5170,9 +5170,9 @@ async function layoutTestWorkbook(): Promise<Uint8Array> {
 async function mediaTestWorkbook() {
   const zip = await JSZip.loadAsync(await hostProposalWorkbook([{ name: 'Pictures' }]));
   const pictures = [
-    { extension: 'png', mime: 'image/png', bytes: Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) },
-    { extension: 'jpg', mime: 'image/jpeg', bytes: Uint8Array.of(0xff, 0xd8, 0xff, 0xd9) },
-    { extension: 'wmf', mime: 'image/x-wmf', bytes: Uint8Array.of(0xd7, 0xcd, 0xc6, 0x9a) },
+    { name: '\uFFFD.png', extension: 'png', mime: 'image/png', bytes: Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) },
+    { name: 'image2.jpg', extension: 'jpg', mime: 'image/jpeg', bytes: Uint8Array.of(0xff, 0xd8, 0xff, 0xd9) },
+    { name: 'image3.wmf', extension: 'wmf', mime: 'image/x-wmf', bytes: Uint8Array.of(0xd7, 0xcd, 0xc6, 0x9a) },
   ];
   const officeRels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const relationships = (links: string) =>
@@ -5187,8 +5187,7 @@ async function mediaTestWorkbook() {
   zip.file(sheetPath, sheet.replace('</worksheet>', `<drawing xmlns:r="${officeRels}" r:id="rIdDrawing"/></worksheet>`));
   zip.file('xl/worksheets/_rels/sheet1.xml.rels', relationships(
     `<Relationship Id="rIdDrawing" Type="${officeRels}/drawing" Target="../drawings/drawing1.xml"/>`));
-  const media = pictures.map(({ extension, bytes }, index) => {
-    const name = `image${index + 1}.${extension}`;
+  const media = pictures.map(({ name, bytes }, index) => {
     const path = `xl/media/${name}`;
     zip.file(path, bytes);
     return { name, path, bytes, id: index + 1 };
@@ -5210,8 +5209,10 @@ async function mediaTestWorkbook() {
 describe('async editor host props', () => {
   it('reads the original PNG, JPEG and WMF bytes through both async routes', async () => {
     const { file, media } = await mediaTestWorkbook();
+    const missing = 'xl/media/missing.png';
     const legacy = openWorkbook(file);
     try {
+      expect(() => legacy.mediaBytes(missing)).toThrow(`no picture draws ${missing}`);
       for (const worker of [false, true]) {
         const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
           createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
@@ -5227,7 +5228,20 @@ describe('async editor host props', () => {
             expect(expected).toEqual(bytes);
             expect(await api.mediaBytes(path)).toEqual(expected);
           }
-          expect(await api.mediaBytes('xl/media/missing.png')).toBeUndefined();
+          expect(await api.mediaBytes(missing)).toBeUndefined();
+          expect(await api.mediaBytes('xl/media/missing\uD800.png')).toBeUndefined();
+          expect(await api.mediaBytes('xl/media/\uD800.png')).toBeUndefined();
+          if (!worker) {
+            const point = pointAt(fixtureFrom(file), { row: 0, col: 1 });
+            const { path, bytes } = media[0]!;
+            fireEvent.mouseDown(view.getByTestId('xlsx-scroll'), point);
+            try {
+              await expect(api.whenHydrated()).rejects.toMatchObject({ code: 'gesture-active' });
+              expect(await api.mediaBytes(path)).toEqual(bytes);
+            } finally {
+              fireEvent.mouseUp(window, point);
+            }
+          }
         } finally {
           view.unmount();
           open?.mockRestore();

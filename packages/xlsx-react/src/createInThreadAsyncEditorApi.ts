@@ -5,11 +5,13 @@ import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { guardAsyncEditorApi } from './worker/guardAsyncEditorApi';
 import { XlsxCommandAdmissionError, xlsxCommandController } from './commands/createXlsxCommandStore';
 import { commandReason } from './commands/evaluate';
+import { hasLoneSurrogate } from './mediaPath';
 
 export function createInThreadAsyncEditorApi(
   api: XlsxEditorApi, collaborative: boolean, assertCurrent: () => void,
   onSave: () => ((bytes: Uint8Array) => void) | undefined = () => undefined,
   defaultFonts: () => boolean | undefined = () => undefined,
+  afterInput?: <T>(operation: () => T) => Promise<T>,
 ): XlsxAsyncEditorApi {
   async function read<T>(operation: () => T): Promise<T> {
     await api.flushPendingInput();
@@ -36,7 +38,8 @@ export function createInThreadAsyncEditorApi(
       const captured = structuredClone(request);
       return host(() => api.findText(captured));
     },
-    mediaBytes: (path) => host(() => read(() => {
+    mediaBytes: (path) => host(() => (afterInput ?? read)(() => {
+      if (hasLoneSurrogate(path)) return undefined;
       try { return handle.mediaBytes(path); }
       catch (error) {
         if (error instanceof Error && error.message === `no picture draws ${path}`) return undefined;

@@ -3,6 +3,7 @@ import type {
   XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxFontFace, XlsxPngFont, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import { editorExportFaces } from '../useDefaultFonts';
+import { hasLoneSurrogate } from '../mediaPath';
 import type { XlsxPluginDocumentAccess } from '../plugins/createPluginDocumentAccess';
 import type { XlsxAdmission } from '../plugins/createPluginClients';
 import { guardAsyncEditorApi } from './guardAsyncEditorApi';
@@ -187,6 +188,7 @@ export function createAsyncEditorApi(
       });
     },
     mediaBytes: (path) => hostRead(async () => {
+      if (hasLoneSurrogate(path)) return undefined;
       try {
         const bytes = await session.session.call.mediaBytes(path);
         return bytes === undefined ? undefined : new Uint8Array(bytes);
