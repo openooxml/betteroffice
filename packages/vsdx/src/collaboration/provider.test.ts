@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'bun:test';
+import { Buffer } from 'node:buffer';
+import { SessionFailure } from '../../../../shared/office-session/types';
 import {
   decodeAwarenessUpdate,
   decodeMessages,
@@ -12,6 +14,7 @@ import { PRESENCE_CLOCK_RETENTION_MS } from './presence';
 import { CollaborationProvider, createAsyncCollaborationProvider } from './provider';
 import type {
   CollaborationError,
+  CollaborationProviderOptions,
   CollaborationReplica,
   CollaborationStatusChange,
   CollaborationTransport,
@@ -196,25 +199,159 @@ function deferred() {
   return { promise, resolve };
 }
 
-function openAsync(applyUpdate: (update: Uint8Array) => Promise<void>, isActive = () => true) {
+function openAsync(applyUpdate: (update: Uint8Array) => Promise<void>, {
+  encodeStateVector = async () => Uint8Array.of(7),
+  ...options
+}: CollaborationProviderOptions & { encodeStateVector?: () => Promise<Uint8Array> } = {}) {
   const transport = new FakeTransport();
   const replica = new FakeReplica();
   const diff = deferred();
+  let failure: SessionFailure | undefined;
+  const failureListeners = new Set<(error: SessionFailure) => void>();
   const provider = createAsyncCollaborationProvider({
     clientId: replica.clientId,
-    encodeStateVector: async () => replica.stateVector,
+    get failure() { return failure; },
+    onFailure: (listener) => {
+      failureListeners.add(listener);
+      return () => failureListeners.delete(listener);
+    },
+    encodeStateVector,
     encodeStateAsUpdate: async () => replica.stateUpdate,
     encodeDiff: async () => { diff.resolve(); return Uint8Array.of(9); },
     applyUpdate,
     onUpdate: (listener) => replica.onUpdate(listener),
     onResync: () => () => {},
-  }, isActive, transport);
+  }, transport, options);
   provider.connect();
   transport.emit({ type: 'open' });
-  return { provider, transport, diff };
+  return {
+    provider, transport, diff, replica,
+    fail(error: SessionFailure) {
+      failure = error;
+      for (const listener of failureListeners) listener(error);
+    },
+  };
 }
 
 describe('CollaborationProvider async replica', () => {
+  it('awaits a marked replica encoder that returns a thenable', async () => {
+    const bytes = Uint8Array.of(7);
+    const thenable = { then: (resolve: (value: Uint8Array) => void) => resolve(bytes) };
+    const { provider, transport } = openAsync(async () => {}, {
+      encodeStateVector: () => thenable as unknown as Promise<Uint8Array>,
+    });
+    try {
+      await Bun.sleep(0);
+      expect(transport.sent[0]).toEqual(encodeSyncStep1(bytes));
+      expect(provider.status).toBe('connected');
+    } finally {
+      provider.destroy();
+    }
+  });
+
+  it('copies reused Buffer frames and bounds queued inbound bytes', async () => {
+    const release = deferred();
+    const applied: number[] = [];
+    const frame = Buffer.from(encodeUpdate(Uint8Array.of(1)));
+    const { provider, transport } = openAsync(async ([value]) => { applied.push(value); }, {
+      encodeStateVector: async () => { await release.promise; return Uint8Array.of(7); },
+      maxPendingBytes: frame.byteLength,
+    });
+    try {
+      transport.emit({ type: 'message', data: frame });
+      frame[frame.byteLength - 1] = 9;
+      release.resolve();
+      await Bun.sleep(0);
+      expect(applied).toEqual([1]);
+
+      const errors: string[] = [];
+      provider.onError(({ code }) => errors.push(code));
+      transport.emit({ type: 'message', data: frame });
+      transport.emit({ type: 'message', data: frame });
+      expect(provider.status).toBe('disconnected');
+      expect(errors).toEqual(['backpressure']);
+      await Bun.sleep(0);
+      expect(applied).toEqual([1]);
+    } finally {
+      release.resolve();
+      provider.destroy();
+    }
+  });
+
+  it('rejects invalid frames immediately and invalidates queued sync steps', async () => {
+    for (const data of [
+      Uint8Array.of(0, 2, 2, 1), Uint8Array.of(9), Uint8Array.of(1, 1, 1), new Uint8Array(257),
+    ]) {
+      const started = deferred();
+      const release = deferred();
+      const applied: number[] = [];
+      const { provider, transport } = openAsync(async ([value]) => {
+        applied.push(value);
+        started.resolve();
+        await release.promise;
+      }, { maxFrameBytes: 256 });
+      try {
+        const errors: string[] = [];
+        provider.onError(({ code }) => errors.push(code));
+        transport.emit({ type: 'message', data: encodeSyncStep2(Uint8Array.of(1)) });
+        await started.promise;
+        transport.emit({ type: 'message', data: encodeSyncStep2(Uint8Array.of(2)) });
+        transport.emit({ type: 'message', data });
+        expect(provider.status).toBe('disconnected');
+        expect(errors).toEqual(['protocol']);
+        release.resolve();
+        await Bun.sleep(0);
+        expect(provider.synced).toBe(false);
+        expect(applied).toEqual([1]);
+      } finally {
+        release.resolve();
+        provider.destroy();
+      }
+    }
+  });
+
+  it('holds local updates and cursor presence until both handshake frames', async () => {
+    const release = deferred();
+    const { provider, transport, replica } = openAsync(async () => {}, {
+      encodeStateVector: async () => { await release.promise; return Uint8Array.of(7); },
+    });
+    try {
+      provider.setCursor({ pageId: 'page:1' });
+      replica.emit(Uint8Array.of(5), 'local');
+      expect(transport.sent).toEqual([]);
+      release.resolve();
+      await Bun.sleep(0);
+      expect(sentMessageTypes(transport)).toEqual([
+        'sync-step-1', 'sync-step-2', 'awareness', 'query-awareness', 'update',
+      ]);
+      const [awareness] = decodeMessages(lastAwarenessFrame(transport));
+      if (awareness.type !== 'awareness') throw new Error('Expected awareness');
+      expect(decodeAwarenessUpdate(awareness.update)[0].state?.cursor).toEqual({ pageId: 'page:1' });
+    } finally {
+      release.resolve();
+      provider.destroy();
+    }
+  });
+
+  it('does not send a leave ahead of backpressured handshake frames', async () => {
+    const release = deferred();
+    const { provider, transport } = openAsync(async () => {}, {
+      encodeStateVector: async () => { await release.promise; return Uint8Array.of(7); },
+    });
+    try {
+      transport.accept = false;
+      release.resolve();
+      await Bun.sleep(0);
+      expect(provider.pendingBytes).toBeGreaterThan(0);
+      transport.accept = true;
+      provider.disconnect();
+      expect(transport.sent).toEqual([]);
+    } finally {
+      release.resolve();
+      provider.destroy();
+    }
+  });
+
   it('awaits replies and applies inbound updates in order', async () => {
     const firstStarted = deferred();
     const releaseFirst = deferred();
@@ -282,18 +419,23 @@ describe('CollaborationProvider async replica', () => {
     }
   });
 
-  it('ignores late apply completion after the replica is disposed', async () => {
+  it('fails the connection on worker failure with queued frames', async () => {
     const started = deferred();
     const release = deferred();
-    let active = true;
-    const { provider, transport } = openAsync(async () => {
+    const { provider, transport, fail } = openAsync(async () => {
       started.resolve();
       await release.promise;
-    }, () => active);
+    });
     try {
+      const errors: CollaborationError[] = [];
+      provider.onError((error) => errors.push(error));
       transport.emit({ type: 'message', data: encodeSyncStep2(Uint8Array.of(1)) });
       await started.promise;
-      active = false;
+      transport.emit({ type: 'message', data: encodeSyncStep2(Uint8Array.of(2)) });
+      const failure = new SessionFailure('disposed', 'Session was disposed');
+      fail(failure);
+      expect(provider.status).toBe('disconnected');
+      expect(errors).toMatchObject([{ code: 'replica', cause: failure }]);
       release.resolve();
       await Bun.sleep(0);
       expect(provider.synced).toBe(false);
@@ -302,9 +444,61 @@ describe('CollaborationProvider async replica', () => {
       provider.destroy();
     }
   });
+
+  it('reports a rejected worker call as a replica failure', async () => {
+    for (const code of ['crash', 'trap', 'out-of-memory', 'silence'] as const) {
+      const failure = new SessionFailure(code, 'Worker failed');
+      const { provider, transport } = openAsync(async () => { throw failure; });
+      try {
+        const errors: CollaborationError[] = [];
+        provider.onError((error) => errors.push(error));
+        transport.emit({ type: 'message', data: encodeSyncStep2(Uint8Array.of(1)) });
+        await Bun.sleep(0);
+        expect(provider.status).toBe('disconnected');
+        expect(provider.synced).toBe(false);
+        expect(errors).toMatchObject([{ code: 'replica', cause: failure }]);
+      } finally {
+        provider.destroy();
+      }
+    }
+  });
 });
 
 describe('CollaborationProvider sync', () => {
+  it('rejects a Promise from an unmarked encoder synchronously', () => {
+    const replica = new FakeReplica();
+    replica.encodeStateVector = () => Promise.resolve(replica.stateVector) as unknown as Uint8Array;
+    const transport = new FakeTransport();
+    const provider = new CollaborationProvider(replica, transport);
+    const errors: string[] = [];
+    provider.onError(({ code }) => errors.push(code));
+    try {
+      provider.connect();
+      transport.emit({ type: 'open' });
+      expect(provider.status).toBe('disconnected');
+      expect(errors).toEqual(['replica']);
+      expect(transport.disconnectCount).toBe(1);
+      expect(transport.sent).toEqual([]);
+    } finally {
+      provider.destroy();
+    }
+  });
+
+  it('marks a synchronous SyncStep2 applied across a reentrant close as synced', () => {
+    const replica = new Proxy(new FakeReplica(), {
+      has() { throw new Error('Unexpected replica capability check'); },
+    });
+    const { provider, transport } = open(replica);
+    try {
+      replica.applyUpdate = () => transport.emit({ type: 'close' });
+      transport.emit({ type: 'message', data: encodeSyncStep2(Uint8Array.of(1)) });
+      expect(provider.status).toBe('connected');
+      expect(provider.synced).toBe(true);
+    } finally {
+      provider.destroy();
+    }
+  });
+
   it('starts unsynced and sends an exact Step1 frame on open', () => {
     const replica = new FakeReplica();
     replica.stateVector = Uint8Array.of(1, 2);

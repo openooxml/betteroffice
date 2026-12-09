@@ -1,8 +1,12 @@
-import { beforeAll, expect, test } from 'bun:test';
+import { beforeAll, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
+import { PngExportError } from '../../../../shared/office-session/pngExportError';
+import { isHostMessage } from '../../../../shared/office-session/protocol';
 import { initWasm, openDiagram, type OpenDiagramOptions } from '../wasm/loader';
+import { VsdxDocument } from '../wasm/generated/vsdx_wasm.js';
 import type { DiagramSnapshot } from '../types';
 import { openDiagramSession, readDiagramSessionMirror } from './client';
+import { startSessionWorker } from './workerStart';
 
 const page = 'page:1';
 const shape = 'page:1:shape:1';
@@ -18,9 +22,9 @@ beforeAll(async () => {
   fixture = source;
 });
 
-function withoutWorker<T>(run: () => T): T {
+function withWorker<T>(value: unknown, run: () => T): T {
   const worker = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
-  Object.defineProperty(globalThis, 'Worker', { value: undefined, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'Worker', { value, configurable: true, writable: true });
   try {
     return run();
   } finally {
@@ -30,7 +34,32 @@ function withoutWorker<T>(run: () => T): T {
 }
 
 function openNode(options: OpenDiagramOptions = {}) {
-  return withoutWorker(() => openDiagramSession(fixture, options));
+  return withWorker(undefined, () => openDiagramSession(fixture, options));
+}
+
+async function openLocal() {
+  const { port1, port2 } = new MessageChannel();
+  const events: string[] = [];
+  const close = () => { port1.close(); port2.close(); };
+  startSessionWorker({
+    addEventListener: port2.addEventListener.bind(port2),
+    removeEventListener: port2.removeEventListener.bind(port2),
+    start: () => port2.start(),
+    close,
+    postMessage(message, transfer) {
+      if (isHostMessage(message) && message.kind === 'event') events.push(message.name);
+      port2.postMessage(message, transfer);
+    },
+  });
+  function LocalWorker() {
+    return Object.assign(port1, { terminate: close });
+  }
+  try {
+    return { session: await withWorker(LocalWorker, () => openDiagramSession(fixture)), events };
+  } catch (error) {
+    close();
+    throw error;
+  }
 }
 
 function formula(snapshot: DiagramSnapshot): string | undefined {
@@ -46,7 +75,7 @@ test('opens the same snapshot in the worker as in the sync handle', async () => 
     expect(session.clientId).toBe(sync.clientId);
     expect(await session.snapshot()).toEqual(sync.snapshot());
     expect(readDiagramSessionMirror(session)).toEqual({
-      snapshot: sync.snapshot(), canUndo: false, canRedo: false,
+      canUndo: false, canRedo: false,
     });
     const face = { family: 'Liberation Sans', bytes: font };
     expect(await session.registerFont(face)).toBe(sync.registerFont(face));
@@ -61,20 +90,21 @@ test('orders edits before reads, updates history in the mirror and reopens saved
   const session = await openNode();
   try {
     const before = await session.snapshot();
-    const editsSeen: Array<string | undefined> = [];
+    const editsSeen: Array<boolean | undefined> = [];
     session.onUpdate((_update, origin) => {
-      if (origin === 'local') editsSeen.push(formula(readDiagramSessionMirror(session)!.snapshot));
+      if (origin === 'local') editsSeen.push(readDiagramSessionMirror(session)?.canUndo);
     });
     const edit = session.setCellFormula(page, shape, cell, '43');
     const read = session.snapshot();
     await edit;
     expect(formula(await read)).toBe('43');
-    expect(editsSeen).toEqual(['43']);
+    expect(editsSeen).toEqual([true]);
     expect(readDiagramSessionMirror(session)).toMatchObject({ canUndo: true, canRedo: false });
     expect(await session.canUndo()).toBe(true);
 
     await session.undo();
-    expect(readDiagramSessionMirror(session)).toEqual({ snapshot: before, canUndo: false, canRedo: true });
+    expect(await session.snapshot()).toEqual(before);
+    expect(readDiagramSessionMirror(session)).toEqual({ canUndo: false, canRedo: true });
     await session.redo();
     expect(readDiagramSessionMirror(session)).toMatchObject({ canUndo: true, canRedo: false });
 
@@ -90,24 +120,24 @@ test('orders edits before reads, updates history in the mirror and reopens saved
   }
 });
 
-test('transfers state updates between worker sessions and mirrors remote changes', async () => {
+test('transfers state updates between worker sessions', async () => {
   const source = await openNode({ clientId: 121 });
   try {
     const initialUpdate = await source.encodeStateAsUpdate();
     const peer = await openNode({ clientId: 122, initialUpdate });
     try {
       expect(initialUpdate.byteLength).toBeGreaterThan(0);
-      const observed: Array<{ origin: string; formula: string | undefined }> = [];
+      const observed: string[] = [];
       peer.onUpdate((_update, origin) => {
-        observed.push({ origin, formula: formula(readDiagramSessionMirror(peer)!.snapshot) });
+        observed.push(origin);
       });
       await source.setCellFormula(page, shape, cell, '53');
       const update = await source.encodeStateAsUpdate();
       expect(await peer.applyUpdate(update)).toEqual(await source.snapshot());
       expect(readDiagramSessionMirror(peer)).toEqual({
-        snapshot: await source.snapshot(), canUndo: false, canRedo: false,
+        canUndo: false, canRedo: false,
       });
-      expect(observed).toEqual([{ origin: 'remote', formula: '53' }]);
+      expect(observed).toEqual(['remote']);
       expect(update.byteLength).toBeGreaterThan(0);
     } finally {
       peer.dispose();
@@ -117,11 +147,94 @@ test('transfers state updates between worker sessions and mirrors remote changes
   }
 });
 
+test('skips renderer mirrors and flushes updates in order before reporting an original trap', async () => {
+  const { session, events } = await openLocal();
+  const part = (await session.snapshot()).pages[0].sourcePartPath;
+  const snapshot = spyOn(VsdxDocument.prototype, 'snapshotJson');
+  const history = spyOn(VsdxDocument.prototype, 'canUndo');
+  const drain = spyOn(VsdxDocument.prototype, 'drainUpdateEvent');
+  const original = VsdxDocument.prototype.setCellFormulaJson;
+  const edit = spyOn(VsdxDocument.prototype, 'setCellFormulaJson');
+  const peer = openDiagram(fixture);
+  try {
+    const font = await readFile(new URL('../../../fonts/assets/LiberationSans-Regular.ttf', import.meta.url));
+    await session.registerFont({ family: 'Arial', bytes: font });
+    await session.setLayerVisible(part, 1, true);
+    await session.clearLayerVisibility();
+    expect(events).toEqual([]);
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(history).not.toHaveBeenCalled();
+
+    const updates: Array<string | undefined> = [];
+    const resyncs: Uint8Array[] = [];
+    session.onUpdate((update) => { updates.push(formula(peer.applyUpdate(update))); });
+    session.onResync(({ update }) => resyncs.push(update));
+    edit.mockReturnValueOnce('invalid JSON');
+    drain.mockReturnValueOnce(Uint8Array.of(2)).mockReturnValueOnce(new Uint8Array());
+    await expect(session.setCellFormula(page, shape, cell, '53')).rejects.toMatchObject({ name: 'SyntaxError' });
+    expect(resyncs).toHaveLength(1);
+    expect(events).toEqual(['resync']);
+
+    history.mockImplementation(() => { throw new Error('Mirror failed'); });
+    edit.mockImplementation(function (this: VsdxDocument, args: string) {
+      original.call(this, args);
+      original.call(this, JSON.stringify({ pageId: page, shapeId: shape, locator: cell, formula: '63' }));
+      return { toString() { throw new WebAssembly.RuntimeError('Original trap'); } } as unknown as string;
+    });
+    await expect(session.setCellFormula(page, shape, cell, '53')).rejects.toMatchObject({
+      code: 'trap', message: 'Original trap',
+    });
+    expect(updates).toEqual(['53', '63']);
+    expect(events).toEqual(['resync', 'update', 'update']);
+  } finally {
+    edit.mockRestore();
+    drain.mockRestore();
+    history.mockRestore();
+    snapshot.mockRestore();
+    peer.dispose();
+    session.dispose();
+  }
+});
+
+test('observes updates only between the first subscription and last unsubscribe', async () => {
+  const start = spyOn(VsdxDocument.prototype, 'startUpdateObservation');
+  const clear = spyOn(VsdxDocument.prototype, 'clearUpdateObservation');
+  let opened: Awaited<ReturnType<typeof openLocal>> | undefined;
+  try {
+    opened = await openLocal();
+    const { session, events } = opened;
+    await session.setCellFormula(page, shape, cell, '43');
+    expect(start).not.toHaveBeenCalled();
+    expect(events).toEqual(['changed']);
+
+    const updates: number[] = [];
+    const offFirst = session.onUpdate(() => updates.push(1));
+    const offSecond = session.onUpdate(() => updates.push(2));
+    const offResync = session.onResync(() => {});
+    await session.setCellFormula(page, shape, cell, '53');
+    offFirst();
+    await session.setCellFormula(page, shape, cell, '63');
+    offSecond();
+    await session.setCellFormula(page, shape, cell, '73');
+    expect(updates).toEqual([1, 2, 2]);
+    expect(events.filter((event) => event === 'update')).toHaveLength(2);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(clear).not.toHaveBeenCalled();
+    offResync();
+    await session.canUndo();
+    expect(clear).toHaveBeenCalledTimes(1);
+  } finally {
+    opened?.session.dispose();
+    clear.mockRestore();
+    start.mockRestore();
+  }
+});
+
 test('rejects with WorkerUnavailable when the browser has no Worker', async () => {
   const builtin = Object.getOwnPropertyDescriptor(process, 'getBuiltinModule');
   Object.defineProperty(process, 'getBuiltinModule', { value: undefined, configurable: true });
   try {
-    await expect(withoutWorker(() => openDiagramSession(fixture))).rejects.toMatchObject({
+    await expect(openNode()).rejects.toMatchObject({
       code: 'WorkerUnavailable',
     });
   } finally {
@@ -130,11 +243,60 @@ test('rejects with WorkerUnavailable when the browser has no Worker', async () =
   }
 });
 
+test('rejects with WorkerUnavailable when browser and deferred Node constructors throw', async () => {
+  class UnavailableWorker {
+    constructor() { throw new Error('Worker construction failed'); }
+  }
+  const expected = { code: 'WorkerUnavailable', message: 'Worker construction failed' };
+  await expect(withWorker(UnavailableWorker, () => openDiagramSession(fixture))).rejects.toMatchObject(expected);
+  const builtin = Object.getOwnPropertyDescriptor(process, 'getBuiltinModule');
+  Object.defineProperty(process, 'getBuiltinModule', {
+    value: () => ({ Worker: UnavailableWorker }), configurable: true,
+  });
+  try {
+    await expect(openNode()).rejects.toMatchObject(expected);
+  } finally {
+    if (builtin) Object.defineProperty(process, 'getBuiltinModule', builtin);
+    else Reflect.deleteProperty(process, 'getBuiltinModule');
+  }
+});
+
+test('rehydrates the sync PNG export error with and without a signal', async () => {
+  const session = await openNode();
+  const sync = openDiagram(fixture);
+  try {
+    const target = { page: 0 };
+    const scale = 1e6;
+    const expected: unknown = await sync.renderPng(target, { scale }).catch((error: unknown) => error);
+    expect(expected).toBeInstanceOf(PngExportError);
+    for (const signal of [undefined, new AbortController().signal]) {
+      const error: unknown = await session.renderPng(target, { scale, signal }).catch((error: unknown) => error);
+      expect(error).toBeInstanceOf(PngExportError);
+      expect(error).toMatchObject({ code: 'canvas-too-large', message: (expected as Error).message });
+    }
+  } finally {
+    sync.dispose();
+    session.dispose();
+  }
+});
+
+test('declares worker fonts and uses the browser worker font bundling', async () => {
+  const [manifest, config] = await Promise.all([
+    readFile(new URL('../../package.json', import.meta.url), 'utf8'),
+    readFile(new URL('../../tsup.config.ts', import.meta.url), 'utf8'),
+  ]);
+  expect(JSON.parse(manifest).dependencies).toMatchObject({ '@betteroffice/fonts': 'workspace:^' });
+  expect(config).toMatch(/buildWorkerStubs\('vsdx', out, \{ browserFonts: true \}\)/);
+});
+
 test('disposal rejects pending updates and further calls', async () => {
   const session = await openNode();
   const update = await session.encodeStateAsUpdate();
+  const failures: string[] = [];
+  session.onFailure(({ code }) => failures.push(code));
   const applying = session.applyUpdate(update);
   session.dispose();
+  expect(failures).toEqual(['disposed']);
   await expect(applying).rejects.toMatchObject({ code: 'disposed' });
   await expect(session.snapshot()).rejects.toMatchObject({ code: 'disposed' });
   await expect(session.applyUpdate(update)).rejects.toMatchObject({ code: 'disposed' });

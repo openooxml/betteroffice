@@ -1,5 +1,5 @@
-import type { Promisified } from '../../../../shared/office-session/types';
-import type { CollaborationUpdateOrigin, DiagramSnapshot } from '../types';
+import type { Promisified, SessionFailure } from '../../../../shared/office-session/types';
+import type { CollaborationUpdateOrigin } from '../types';
 import type { CollaborationResync, DiagramHandle, OpenDiagramOptions } from '../wasm/loader';
 
 type Subscriptions = Pick<DiagramHandle, 'onUpdate' | 'onResync' | 'dispose'>;
@@ -7,16 +7,19 @@ type DiagramMethods = Omit<DiagramHandle, keyof Subscriptions | 'clientId'>;
 
 export type AsyncDiagramSession = Promisified<DiagramMethods> & Subscriptions & {
   readonly clientId: number;
+  readonly failure: SessionFailure | undefined;
+  onFailure(listener: (failure: SessionFailure) => void): () => void;
 };
 
 export interface DiagramMirror {
-  readonly snapshot: DiagramSnapshot;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
 }
 
 export type DiagramWorkerMethods = Omit<DiagramMethods, 'renderPng'> & {
   open(bytes: Uint8Array, options: OpenDiagramOptions): DiagramMirror & { clientId: number };
+  subscribe(event: 'update' | 'resync'): void;
+  unsubscribe(event: 'update' | 'resync'): void;
   renderPng(target: Parameters<DiagramHandle['renderPng']>[0], scale?: number, abort?: MessagePort): Uint8Array;
 };
 
@@ -29,15 +32,15 @@ export type DiagramEvents = {
 export const diagramOperations = {
   snapshot: 'read',
   masters: 'read',
-  registerFont: 'change',
+  registerFont: 'read',
   layoutPage: 'read',
   exportPdf: 'read',
   exportSvg: 'read',
   pageLayers: 'read',
   validate: 'read',
   validatePage: 'read',
-  setLayerVisible: 'change',
-  clearLayerVisibility: 'change',
+  setLayerVisible: 'read',
+  clearLayerVisibility: 'read',
   hitTest: 'read',
   mediaBytes: 'read',
   setCellFormula: 'change',

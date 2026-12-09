@@ -15,7 +15,7 @@ export default defineConfig((options) => ({
   sourcemap: false, clean: true, treeshake: true, minify: true,
   onSuccess: async () => {
     const out = options.outDir ?? 'dist';
-    await buildWorkerStubs('vsdx', out);
+    await buildWorkerStubs('vsdx', out, { browserFonts: true });
     await rename(join(out, 'vsdxSessionWorker.node.js'), join(out, 'vsdxSessionWorker.node.mjs'));
     await mkdir(join(out, 'generated'), { recursive: true });
     await copyFile('src/wasm/generated/vsdx_wasm_bg.wasm', join(out, 'generated/vsdx_wasm_bg.wasm'));

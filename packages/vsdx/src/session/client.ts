@@ -1,5 +1,7 @@
 import { createSessionClient } from '../../../../shared/office-session/client';
+import { PngExportError } from '../../../../shared/office-session/pngExportError';
 import { createWorkerTransport } from '../../../../shared/office-session/transport';
+import type { SessionFailure } from '../../../../shared/office-session/types';
 import type { VsdxFontFace } from '../types';
 import type { OpenDiagramOptions } from '../wasm/loader';
 import { diagramOperationNames, type AsyncDiagramSession, type DiagramEvents, type DiagramMirror, type DiagramWorkerMethods } from './protocol';
@@ -34,21 +36,46 @@ export async function openDiagramSession(
     initialUpdate: options.initialUpdate && copyBytes(options.initialUpdate, transfer),
   };
   const methods = Object.fromEntries(
-    ['open', 'renderPng', ...diagramOperationNames].map((name) => [name, true]),
+    ['open', 'renderPng', 'subscribe', 'unsubscribe', ...diagramOperationNames].map((name) => [name, true]),
   ) as Record<keyof DiagramWorkerMethods, true>;
   const client = createSessionClient<DiagramWorkerMethods, DiagramEvents>(
-    createWorkerTransport(createSessionWorker()), { methods },
+    createWorkerTransport(await createSessionWorker()), { methods },
   );
-  const { open: _open, ...call } = client.call;
+  const { open: _open, subscribe, unsubscribe, ...call } = client.call;
   const assertActive = () => { if (client.failure) throw client.failure; };
   try {
     const { clientId, ...initialMirror } = await client.callWithTransfer('open', [document, input], transfer);
     let mirror: DiagramMirror = initialMirror;
     client.on('changed', (change) => { mirror = change; });
+    const failureListeners = new Set<(failure: SessionFailure) => void>();
+    const notifyFailure = (failure: SessionFailure) => {
+      for (const listener of failureListeners) {
+        try { listener(failure); } catch {}
+      }
+      failureListeners.clear();
+    };
+    client.onFailure(notifyFailure);
+    const subscribers = { update: 0, resync: 0 };
+    function observe<K extends keyof typeof subscribers>(event: K, listener: (data: DiagramEvents[K]) => void) {
+      const off = client.on(event, listener);
+      if (subscribers[event]++ === 0) void subscribe(event).catch(() => {});
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        off();
+        if (--subscribers[event] === 0 && !client.failure) void unsubscribe(event).catch(() => {});
+      };
+    }
 
     const session: AsyncDiagramSession = {
       ...call,
       clientId,
+      get failure() { return client.failure; },
+      onFailure(listener) {
+        if (!client.failure) failureListeners.add(listener);
+        return () => { failureListeners.delete(listener); };
+      },
       async registerFont(face) {
         assertActive();
         const transfer: Transferable[] = [];
@@ -57,20 +84,26 @@ export async function openDiagramSession(
       async renderPng(target, { scale, signal } = {}) {
         assertActive();
         signal?.throwIfAborted();
-        if (!signal) return call.renderPng(target, scale);
-        const { port1, port2 } = new MessageChannel();
-        const abort = () => port1.postMessage(null);
-        signal.addEventListener('abort', abort, { once: true });
+        const channel = signal && new MessageChannel();
+        const abort = () => channel?.port1.postMessage(null);
+        signal?.addEventListener('abort', abort, { once: true });
         try {
-          const bytes = await client.callWithTransfer('renderPng', [target, scale, port2], [port2]);
-          signal.throwIfAborted();
+          const bytes = channel
+            ? await client.callWithTransfer('renderPng', [target, scale, channel.port2], [channel.port2])
+            : await call.renderPng(target, scale);
+          signal?.throwIfAborted();
           return bytes;
         } catch (error) {
-          signal.throwIfAborted();
+          signal?.throwIfAborted();
+          if (error instanceof Error && error.name === 'PngExportError' && 'code' in error &&
+            (error.code === 'canvas-unavailable' || error.code === 'canvas-too-large' ||
+             error.code === 'font-unavailable' || error.code === 'picture-unavailable')) {
+            throw new PngExportError(error.code, error.message);
+          }
           throw error;
         } finally {
-          signal.removeEventListener('abort', abort);
-          port1.close();
+          signal?.removeEventListener('abort', abort);
+          channel?.port1.close();
         }
       },
       async encodeStateAsUpdate(vector) {
@@ -92,16 +125,18 @@ export async function openDiagramSession(
       onUpdate(listener) {
         assertActive();
         if (typeof listener !== 'function') throw new TypeError('update listener must be a function');
-        return client.on('update', ({ update, origin }) => listener(update.slice(), origin));
+        return observe('update', ({ update, origin }) => listener(update.slice(), origin));
       },
       onResync(listener) {
         assertActive();
         if (typeof listener !== 'function') throw new TypeError('resync listener must be a function');
-        return client.on('resync', ({ update }) => listener({ update: update.slice() }));
+        return observe('resync', ({ update }) => listener({ update: update.slice() }));
       },
       dispose() {
         mirrors.delete(session);
+        const active = !client.failure;
         void client.dispose();
+        if (active && client.failure) notifyFailure(client.failure);
       },
     };
     mirrors.set(session, () => client.failure ? undefined : mirror);

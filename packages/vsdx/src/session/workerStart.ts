@@ -12,7 +12,7 @@ import {
 const WORKER_STARTED = Symbol.for('betteroffice.vsdx.worker.started');
 
 function mirror(diagram: DiagramHandle): DiagramMirror {
-  return { snapshot: diagram.snapshot(), canUndo: diagram.canUndo(), canRedo: diagram.canRedo() };
+  return { canUndo: diagram.canUndo(), canRedo: diagram.canRedo() };
 }
 
 function transferBytes(value: unknown): unknown {
@@ -28,6 +28,7 @@ export function startSessionWorker(scope: SessionScope): void {
   let diagram: DiagramHandle | undefined;
   let disposed = false;
   const events: Array<() => void> = [];
+  const subscriptions: Partial<Record<'update' | 'resync', () => void>> = {};
 
   function requireDiagram(): DiagramHandle {
     if (!diagram) throw new Error('Diagram session is not open');
@@ -38,18 +39,16 @@ export function startSessionWorker(scope: SessionScope): void {
     method,
     (_context: undefined, ...args: unknown[]) => {
       const current = requireDiagram();
-      if (diagramOperations[method] === 'read') {
-        return transferBytes(Reflect.apply(current[method], current, args));
-      }
       try {
-        return Reflect.apply(current[method], current, args);
+        const result = Reflect.apply(current[method], current, args);
+        if (diagramOperations[method] === 'change') host.emit('changed', mirror(current));
+        return transferBytes(result);
       } finally {
-        host.emit('changed', mirror(current));
         for (const emit of events.splice(0)) emit();
       }
     },
   ])) as Pick<MethodHandlers<DiagramWorkerMethods, undefined>, keyof typeof diagramOperations>;
-  const operations = ['open', 'renderPng', ...diagramOperationNames];
+  const operations = ['open', 'renderPng', 'subscribe', 'unsubscribe', ...diagramOperationNames];
   const policies = Object.fromEntries(
     operations.map((method) => [method, { lane: 'input' }]),
   ) as MethodPolicies<DiagramWorkerMethods>;
@@ -64,13 +63,24 @@ export function startSessionWorker(scope: SessionScope): void {
         await initWasm(packagedWasmInput(wasmAssetUrl()));
         if (disposed) throw new Error('Diagram session was disposed');
         diagram = openDiagram(bytes, options);
-        diagram.onUpdate((update, origin) => {
-          events.push(() => host.emit('update', { update, origin }, [update.buffer as ArrayBuffer]));
-        });
-        diagram.onResync((resync) => {
-          events.push(() => host.emit('resync', resync, [resync.update.buffer as ArrayBuffer]));
-        });
         return { clientId: diagram.clientId, ...mirror(diagram) };
+      },
+      subscribe(_context, event) {
+        const current = requireDiagram();
+        if (event === 'update' && !subscriptions.update) {
+          subscriptions.update = current.onUpdate((update, origin) => {
+            events.push(() => host.emit('update', { update, origin }, [update.buffer as ArrayBuffer]));
+          });
+        } else if (event === 'resync' && !subscriptions.resync) {
+          subscriptions.resync = current.onResync((resync) => {
+            events.push(() => host.emit('resync', resync, [resync.update.buffer as ArrayBuffer]));
+          });
+        }
+      },
+      unsubscribe(_context, event) {
+        if (event !== 'update' && event !== 'resync') return;
+        subscriptions[event]?.();
+        delete subscriptions[event];
       },
       async renderPng(_context, target, scale, abort) {
         const controller = abort && new AbortController();
