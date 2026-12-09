@@ -136,10 +136,11 @@ test('session paint keeps retained frames and per-paint pixels, yields to edits 
     const edit = session.submit({ ...session.commandIdentity, basis: session.confirmedBasis, seq: 1,
       kind: 'editCell', payload: { args: [1, 0, 0, '17'] } });
     const wait = setTimeout(releaseFont, 1_000);
-    let before: unknown;
+    const outputs = () => Promise.all([session.call.exportStructured(), session.call.exportMarkdown(), print(), pngFonts()]);
+    let before: Awaited<ReturnType<typeof outputs>> | undefined;
     try {
       expect(await Promise.race([edit, fontReleased])).toMatchObject({ status: 'applied' });
-      before = await Promise.all([session.call.exportStructured(), session.call.exportMarkdown(), print(), pngFonts()]);
+      before = await outputs();
     } finally {
       clearTimeout(wait);
       releaseFont();
@@ -156,7 +157,7 @@ test('session paint keeps retained frames and per-paint pixels, yields to edits 
     expect(faces.size).toBe(1);
     expect(await png()).toEqual(beforePng);
     expect(JSON.stringify((await session.call.frame(viewport)).displayList)).not.toContain('bo-xlsx-worker-font-');
-    const after = await Promise.all([session.call.exportStructured(), session.call.exportMarkdown(), print(), pngFonts()]);
+    const after = await outputs();
     expect(after).toEqual(before);
     expect(JSON.stringify(after)).not.toContain('bo-xlsx-worker-font-');
     const saved = await JSZip.loadAsync(await session.save());

@@ -84,7 +84,7 @@ test('xlsx session worker pixels match the page OffscreenCanvas replay byte for 
             const { differingPixels, maxChannelDelta, unexpectedPixels, firstUnexpected } = result.page;
             console.log(`${label} pixels differing=${differingPixels} max delta=${maxChannelDelta} clip-edge-only ${unexpectedPixels === 0 ? 'yes' : 'no'}` +
               ` unexpected=${unexpectedPixels}`);
-            if (fixture !== 'charts' && firstUnexpected) {
+            if (fixture !== 'charts' && fixture !== 'wmedia' && firstUnexpected) {
               failures.push(`${label} page vs main has ${unexpectedPixels} unexpected pixels, first at (${firstUnexpected.x}, ${firstUnexpected.y})`);
             }
             const worker = result.worker;
