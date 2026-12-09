@@ -13,6 +13,7 @@ import { PptxDocument, engineKind } from '../wasm/engine';
 import { deferReply, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
 import { isCommandEnvelope } from '../../../../shared/office-session/commands/types';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { isDirectMutation } from '../../../../shared/pptxCommandArguments';
 import { setFontCdnConfiguration, type FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { fontCdnCacheKey } from '../../../../shared/office-session/fontCdnRuntime';
 import { slicedFacesSupported } from '../../../../shared/office-session/render/pptxSlicedFonts';
@@ -127,9 +128,11 @@ export function registerPresentationCommandHandlers(
     anchor: PptxCaretAnchor;
     focus: PptxCaretAnchor;
   };
+  type DirectMutationError = { name: string; message: string; type?: 'type' | 'range' | 'syntax'; cause?: string };
   type Admission =
     | { kind: 'observer'; enabled: boolean }
-    | { kind: 'invoke'; run(): unknown; result?: unknown; method: string; receipt?: PresentationHistoryReceipt }
+    | { kind: 'invoke'; run(): unknown; result?: unknown; method: string; receipt?: PresentationHistoryReceipt;
+      error?: DirectMutationError }
     | { kind: 'remote'; bytes?: readonly ArrayBuffer[]; pipe?: PipeCommandPayload<PptxPresenceCursor>; receipt?: PresentationHistoryReceipt }
     | { kind: 'batch'; request: PptxEditRequest; result?: PptxEditResult; receipt?: PresentationHistoryReceipt }
     | { kind: 'font'; font: { family: string; bytes: ArrayBuffer; bold?: boolean; italic?: boolean }; fallback: boolean; fontId?: number }
@@ -224,6 +227,7 @@ export function registerPresentationCommandHandlers(
   const projection = createPresentationCommandProjection();
   let retainedBasis: { version: string; seq: number } | undefined;
   const outcomes = new Map<number, PresentationCommandOutcome>();
+  const mutationErrors = new WeakMap<PresentationCommandOutcome, DirectMutationError>();
   const sharedReasons = new Map<number, string>();
   const mutations = new Map<number, Mutation>();
   const storyMutations = new Map<string, Map<number, Mutation>>();
@@ -1588,9 +1592,17 @@ export function registerPresentationCommandHandlers(
       const object = objectSelection;
       const before = opened.version();
       opened.addUndoBoundary();
-      admitted.result = admitted.run();
+      try {
+        admitted.result = admitted.run();
+      } catch (error) {
+        if (!isDirectMutation(admitted.method) || !(error instanceof Error) || isEngineTrap(error) || before !== opened.version()) throw error;
+        const type = error instanceof TypeError ? 'type' : error instanceof RangeError ? 'range'
+          : error instanceof SyntaxError ? 'syntax' : undefined;
+        admitted.error = { name: error.name, message: error.message, type,
+          ...('cause' in error && typeof error.cause === 'string' ? { cause: error.cause } : {}) };
+      }
       opened.addUndoBoundary();
-      if (before === opened.version()) return false;
+      if (admitted.error || before === opened.version()) return false;
       admitted.receipt = { applied: true, changedSlideIds: [...revisions.keys()], deckSizeChanged: false,
         slideOrderChanged: ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'acceptProposal'].includes(admitted.method) };
       refreshHistory(command.seq, admitted.receipt);
@@ -1766,12 +1778,18 @@ export function registerPresentationCommandHandlers(
     presentation();
     if (command.kind !== 'activateSlide') refreshTopology();
     if (!matches(command) || !Number.isSafeInteger(command.seq) || command.seq < 1) return ack();
+    function reply(outcome: PresentationCommandOutcome): TransferResult<PresentationCommandAck> {
+      const result = ack([{ ...outcome }]);
+      const error = mutationErrors.get(outcome);
+      if (error) result.value.mutationResult = { seq: outcome.seq, error };
+      return result;
+    }
     const cached = outcomes.get(command.seq);
-    if (cached) return ack([{ ...cached }]);
+    if (cached) return reply(cached);
     if (command.seq <= throughSeq) return ack([{ seq: command.seq, status: 'refused',
       reason: 'stale-basis', committed: false }]);
     if (command.seq !== throughSeq + 1) return ack();
-    const refuse = (reason: PresentationCommandRefusalReason, staleProposalTargets?: string[]) => {
+    const refuse = (reason: PresentationCommandRefusalReason, staleProposalTargets?: string[], error?: DirectMutationError) => {
       if (command.kind === 'compositionCommit' && composition &&
         composition.id === command.payload?.compositionId) composition = undefined;
       const outcome: PresentationCommandOutcome = { seq: command.seq,
@@ -1779,8 +1797,9 @@ export function registerPresentationCommandHandlers(
         reason, committed: false, ...(staleProposalTargets ? { staleProposalTargets } : {}) };
       throughSeq = command.seq;
       outcomes.set(command.seq, outcome);
+      if (error) mutationErrors.set(outcome, error);
       trim();
-      return ack([outcome]);
+      return error ? reply(outcome) : ack([outcome]);
     };
     const admitted = admit(command);
     if (typeof admitted === 'string') return refuse(admitted);
@@ -1791,6 +1810,7 @@ export function registerPresentationCommandHandlers(
     try {
       const beforeText = admitted.kind === 'text' ? target(admitted.selection)!.text : '';
       const committed = apply(command, admitted);
+      if (admitted.kind === 'invoke' && admitted.error) return refuse('invalid-payload', undefined, admitted.error);
       const historyDirtySlideIds = committed && admitted.kind === 'history'
         ? refreshHistory(command.seq, admitted.receipt!, true)
         : admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide'

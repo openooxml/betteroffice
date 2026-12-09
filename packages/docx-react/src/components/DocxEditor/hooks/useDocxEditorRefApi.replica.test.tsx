@@ -383,6 +383,10 @@ test('readRevisions groups tracked changes by revision id and keeps ids across u
   });
   const second = await api.readRevisions();
   expect(second.revisions.map(({ id }) => id)).toEqual(first.revisions.map(({ id }) => id));
+  const steps = [{ op: 'insertText' as const, target: search('gamma'), at: 'end' as const, text: '?' }];
+  expect(await api.applyEdits({ expectVersion: first.version, steps }))
+    .toMatchObject({ ok: false, failure: { code: 'stale-version' } });
+  expect(await api.applyEdits({ expectVersion: second.version, steps })).toMatchObject({ ok: true, applied: true });
 });
 
 test('async reads, exports and write refusals wait for the main replica while save stays independent', async () => {

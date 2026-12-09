@@ -108,6 +108,9 @@ export type PeerlessWorkerInputEvent = {
   throughSeq: number;
   coversThroughSeq?: number;
   ack: WorkbookAck;
+} | {
+  type: 'drained';
+  seq: null;
 };
 
 export interface PeerlessWorkerInputSeal extends InputSeal {
@@ -206,6 +209,7 @@ interface PeerlessEntry {
 
 interface PeerlessGate {
   preservesMerges?: boolean;
+  settled: Promise<unknown>;
   run(): void | Promise<void>;
   reject(error: unknown): void;
   recoveryInput?(): PeerlessWorkerCommandInput | null;
@@ -268,16 +272,45 @@ export function createPeerlessWorkerInputCoordinator(
   let offFailure = () => {};
   let pumping = false;
   let blocked: PeerlessEntry | PeerlessGate | null = null;
+  let wasPending = false;
+  let pendingDrain: object | undefined;
   let insertion: number | null = null;
   let admittedReadOnly: boolean | null = null;
   let admittedAfter: { last: PeerlessWorkerCommandTicket | null;
     boundary: PeerlessWorkerCommandTicket | null } | undefined;
 
+  const hasPending = () => queue.length > 0 || outstanding.size > 0 || blocked !== null;
+  const sessionKey = (value: PeerlessWorkerCommandSession | null) => value
+    ? `${value.commandIdentity.session}:${value.commandIdentity.incarnation}:${value.confirmedBasis.epoch}` : '';
+  const finish = (settled?: Promise<unknown>) => {
+    if (!wasPending || hasPending() || failure || retired || suspended) return;
+    wasPending = false;
+    const drain = pendingDrain = {};
+    const lease = cycle;
+    const owner = session;
+    const key = identity;
+    const documentGeneration = generation;
+    const schedule = () => queueMicrotask(() => {
+      const event: PeerlessWorkerInputEvent = { type: 'drained', seq: null };
+      for (const listener of listeners) {
+        if (pendingDrain !== drain || lease !== cycle || failure || retired || suspended || !owner || owner.failure ||
+          hooks.session() !== owner || sessionKey(owner) !== key || hooks.generation() !== documentGeneration) break;
+        try { listener(event); } catch {}
+      }
+      if (pendingDrain === drain) pendingDrain = undefined;
+    });
+    if (settled) void settled.then(schedule, schedule);
+    else schedule();
+  };
   const emit = (event: PeerlessWorkerInputEvent) => {
     let published = false;
     const publish = () => {
       if (published) return;
       published = true;
+      if (!hasPending()) {
+        wasPending = false;
+        pendingDrain = undefined;
+      }
       for (const listener of listeners) { try { listener(event); } catch {} }
     };
     try { hooks.onEvent?.(event, publish); } catch {}
@@ -315,6 +348,8 @@ export function createPeerlessWorkerInputCoordinator(
     }
     queue = [];
     outstanding = new Map();
+    wasPending = false;
+    pendingDrain = undefined;
     acknowledgements.clear();
     recoveryCommands = [];
     blocked = null;
@@ -332,7 +367,7 @@ export function createPeerlessWorkerInputCoordinator(
   const current = () => {
     if (retired) return;
     const next = hooks.session();
-    const key = next ? `${next.commandIdentity.session}:${next.commandIdentity.incarnation}:${next.confirmedBasis.epoch}` : '';
+    const key = sessionKey(next);
     if (next === session && key === identity && generation === hooks.generation()) return;
     invalidate(new XlsxCommandAdmissionError('document-replaced'));
     session = next;
@@ -433,10 +468,13 @@ export function createPeerlessWorkerInputCoordinator(
     if (queue.length >= maxQueued) throw new WorkerInputRefusal('Worker input queue is full');
     if (insertion === null) queue.push(entry);
     else queue.splice(insertion++, 0, entry);
+    wasPending = true;
+    pendingDrain = undefined;
   };
-  const pump = () => {
+  const pump = (settled?: Promise<unknown>) => {
     current();
     if (pumping || blocked || failure || retired || suspended) return;
+    if (!queue.length) { finish(settled); return; }
     pumping = true;
     try {
       while (queue.length && !failure && !retired) {
@@ -521,6 +559,7 @@ export function createPeerlessWorkerInputCoordinator(
           if (failure || retired) break;
         } else {
           queue.shift();
+          settled = entry.settled;
           insertion = 0;
           try {
             const result = entry.run();
@@ -529,11 +568,11 @@ export function createPeerlessWorkerInputCoordinator(
               const lease = cycle;
               void lease.wait(result).then(() => {
                 if (lease !== cycle || blocked !== entry) return;
-                blocked = null; pump();
+                blocked = null; pump(entry.settled);
               }, (error) => {
                 entry.reject(error);
                 if (lease !== cycle || blocked !== entry) return;
-                blocked = null; pump();
+                blocked = null; pump(entry.settled);
               });
               break;
             }
@@ -541,7 +580,10 @@ export function createPeerlessWorkerInputCoordinator(
           finally { insertion = null; }
         }
       }
-    } finally { pumping = false; }
+    } finally {
+      pumping = false;
+      finish(settled);
+    }
   };
   const accept = (
     input: PeerlessWorkerCommandInput | null, value: InputDraft | null,
@@ -741,7 +783,7 @@ export function createPeerlessWorkerInputCoordinator(
         finally { insertion = previousInsertion; pumping = previousPumping; }
         await completion;
       };
-      enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput), reject: result.reject, recoveryInput: () => {
+      enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput), settled: result.promise, reject: result.reject, recoveryInput: () => {
         if (!composition || compositionSubmitted || readOnly ||
           (input.ticket as PeerlessTicket | undefined)?.failure ||
           (previousInput?.ticket as PeerlessTicket | undefined)?.failure) return null;
@@ -778,13 +820,14 @@ export function createPeerlessWorkerInputCoordinator(
               sealed ??= previousInput?.ticket;
               reserved!.resolve(sealed?.result ?? { seq: 0, status: 'noop', committed: false });
               input.composition = undefined;
-              if (fence) enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput), run: fencedInvoke, reject: result.reject });
+              if (fence) enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput),
+                settled: result.promise, run: fencedInvoke, reject: result.reject });
               else invoke();
             } finally {
               insertion = null;
               pumping = false;
               blocked = null;
-              pump();
+              pump(result.promise);
             }
             return;
           }
@@ -805,7 +848,7 @@ export function createPeerlessWorkerInputCoordinator(
         .flatMap((entry) => entry.draft && !entry.ticket.failure ? [entry.draft] : []);
     },
     get rejected() { current(); return rejected; },
-    get pending() { current(); return queue.length > 0 || outstanding.size > 0 || blocked !== null; },
+    get pending() { current(); return hasPending(); },
     get pendingSelectionGeometryStable() {
       current();
       return [...queue, ...outstanding.values(), ...(blocked ? [blocked] : [])].every((entry) =>
