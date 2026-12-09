@@ -870,6 +870,15 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
     (command.kind === 'propose' || command.kind === 'acceptProposal' || command.kind === 'rejectProposal');
   if (state.readOnly && !hostProposal && command.kind !== 'setActiveSheet' && !refreshProposals) throw new WorkbookCommandRefusal('read-only');
   if (command.payload.selection) validateSelection(handle, state, command.payload.selection);
+  if (command.kind === 'recalculate') {
+    const before = handle.version();
+    const { calculation } = command.payload;
+    if (calculation) handle.setCalculationContext(calculation);
+    const result = handle.recalculate();
+    if (calculation) state.calculation = { ...calculation };
+    const committed = handle.version() !== before;
+    return { seq: command.seq, status: committed ? 'applied' : 'noop', committed, result };
+  }
   if (refreshProposals) {
     return { seq: command.seq, status: 'applied', committed: false, result: { proposals: handle.listProposals() } };
   }

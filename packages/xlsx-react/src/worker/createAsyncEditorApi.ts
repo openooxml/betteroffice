@@ -5,6 +5,7 @@ import type {
 } from '@betteroffice/xlsx';
 import { editorExportFaces } from '../useDefaultFonts';
 import type { XlsxPluginDocumentAccess } from '../plugins/createPluginDocumentAccess';
+import type { createPeerlessPluginDocument } from '../plugins/createPeerlessPluginDocument';
 import type { XlsxAdmission } from '../plugins/createPluginClients';
 import { guardAsyncEditorApi } from './guardAsyncEditorApi';
 import { XlsxCommandAdmissionError, xlsxCommandController } from '../commands/createXlsxCommandStore';
@@ -41,6 +42,7 @@ export interface XlsxAsyncEditorApi {
   version(): Promise<string>;
   calculationStatus(): Promise<CalculationStatus>;
   setCalculationContext(ctx: WorkbookCalculationContext | null): Promise<void>;
+  recalculate(): Promise<CalculationStatus>;
   /** Reads cells after pending input commits. */
   readCells(request: XlsxReadRequest): Promise<XlsxReadResult>;
   /** Searches display text after pending input commits. */
@@ -67,7 +69,7 @@ export interface XlsxAsyncEditorApi {
 export { XlsxAsyncApiSyncAccessError } from './asyncApiErrors';
 
 export interface XlsxAsyncExportBridge {
-  editorDocument?(): XlsxPluginDocumentAccess | null;
+  editorDocument?(): ReturnType<typeof createPeerlessPluginDocument> | null;
   saved?(bytes: Uint8Array): void;
   exportCoordinator(): PeerlessWorkerInputCoordinator | null;
   /** The editor's `defaultFonts` setting, which decides the faces a PNG export forwards. */
@@ -211,6 +213,14 @@ export function createAsyncEditorApi(
         if (typeof status.result === 'string') throw new TypeError(status.result);
       });
     },
+    recalculate: () => call(async () => {
+      const document = editorDocument();
+      const result = admittedValue(await document.admitEdits(session, 'recalculate'));
+      if ('failure' in result) {
+        throw Object.assign(new Error(result.failure.message), result, { code: result.failure.code });
+      }
+      return result;
+    }),
     readCells(request) {
       const captured = structuredClone(request);
       return hostRead(async (document) => {
