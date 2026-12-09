@@ -7,7 +7,7 @@ import { closeCommandBitmap, echoBackgroundPage, stageCommandPresentation } from
 import type { DocxCommandEchoContext, DocxCommandFrame, DocxEchoGlyphSet } from './residentCommandProtocol';
 import type { DisplayPrimitive, GlyphRunPrimitive } from '../layout/render/displayList';
 import { drawGlyphRunPrimitive } from '../layout/render/canvasBackend';
-import { GlyphCache } from '../layout/render/glyphCache';
+import { GlyphCache } from '../../../../shared/glyphCache';
 import { indexEchoGlyphSet, leadingWordWidth, placeEchoGlyphs, placeEchoLine } from './residentEchoGlyphs';
 import { readCellSelection } from './residentCommandTableSelection';
 import { readResidentCellSelectionRects } from './residentObjectGeometry';

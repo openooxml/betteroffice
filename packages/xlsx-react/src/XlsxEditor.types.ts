@@ -2,6 +2,7 @@ import type {
   Selection, WorkbookHandle, XlsxEditRequest, XlsxEditResult, XlsxFindRequest, XlsxFindResult,
   XlsxReadRequest, XlsxReadResult, XlsxValidationResult,
 } from '@betteroffice/xlsx';
+import type { FontDefinition, FontLoading, FontSource } from '@betteroffice/fonts/options';
 import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
 import type { CollaborationAwareness, CollaborationReplica } from '@betteroffice/xlsx/collaboration';
 import type { Translations } from '@betteroffice/xlsx-i18n';
@@ -129,11 +130,12 @@ interface XlsxHostProps {
 
 /** Props for XlsxEditor. */
 export interface XlsxInThreadEditorProps extends XlsxEditorPluginProps, XlsxHostProps {
-  /** Load bundled workbook fonts. Defaults to true. */
+  /** Load bundled workbook fonts. Defaults to true. @deprecated use fontSource; removal in 0.7.0 */
   defaultFonts?: boolean;
   /**
    * Where fonts with no bundled metric-compatible face are fetched from. Defaults to the page-wide
    * value from `configureFontCdn`, or `'bunny'` when unset. Use `'off'` to disable these requests.
+   * @deprecated use fontSource; removal in 0.7.0
    */
   remoteFonts?: RemoteFontProvider;
   /**
@@ -142,6 +144,7 @@ export interface XlsxInThreadEditorProps extends XlsxEditorPluginProps, XlsxHost
    * is false; changing the function does not reopen, nor ask again for a face already
    * answered. Faces are registered by family for the whole page, so editors on one page must
    * serve the same bytes for a family.
+   * @deprecated use fonts or a fontSource provider; removal in 0.7.0
    */
   loadFontFace?: (request: FontFaceRequest) => Promise<ArrayBuffer | null>;
   /** The font menu's families; absent, the menu lists the default families. */
@@ -216,7 +219,13 @@ export type XlsxWorkerEditorProps = Omit<XlsxWorkerViewerProps, 'onReady' | 'rea
   onReady?: (api: XlsxWorkerEditorApi) => void | (() => void);
 };
 
-export type XlsxAsyncEditorProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'experimentalWorkerOpen'> & {
+type XlsxFontProps = {
+  fontSource?: FontSource;
+  fontLoading?: FontLoading;
+  fonts?: readonly FontDefinition[];
+};
+
+export type XlsxAsyncEditorProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'experimentalWorkerOpen'> & XlsxFontProps & {
   /** @deprecated Removed in 0.7.0. Omit for the async editor. */
   [LEGACY_SYNC_API]?: false;
   /** @deprecated False selects the in-thread engine. */
@@ -239,4 +248,4 @@ export type GeneralEditorSessionProps = Omit<XlsxLegacyEditorProps, 'experimenta
   onReady?: (api: XlsxEditorApi | XlsxWorkerEditorApi | XlsxWorkerViewerApi) => void | (() => void);
 };
 
-export type XlsxEditorProps = XlsxAsyncEditorProps | GeneralEditorSessionProps;
+export type XlsxEditorProps = XlsxAsyncEditorProps | (GeneralEditorSessionProps & Partial<Record<keyof XlsxFontProps, never>>);

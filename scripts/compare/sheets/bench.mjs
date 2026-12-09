@@ -2,31 +2,72 @@
 // Per session (fresh browser): open + accepts-input, settle, memory, wheel scroll, 10 cell edits, Ctrl+Down jump,
 // recalc of the J running-total chain, memory. Timeouts are kept as null + timedOut and rank as +inf.
 import { chromium } from 'playwright';
-import { access, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { readFileSync, readdirSync } from 'node:fs';
-import { extname, relative, resolve } from 'node:path';
-import { execSync } from 'node:child_process';
+import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import os from 'node:os';
-import { WORKBOOKS, numeric, total, value } from './gen.mjs';
+import { WORKBOOKS, layout, numeric, total, value } from './gen.mjs';
 
 const env = process.env;
 const here = import.meta.dirname;
+const root = await realpath(resolve(here, '../../..'));
 const dist = resolve(here, 'dist');
 const gen = resolve(here, 'gen');
 const output = resolve(here, env.CMP_OUT ?? 'out/local');
 const smoke = env.CMP_SMOKE === '1';
-const reps = Number(env.CMP_N ?? (smoke ? 1 : 6));
+const reps = Number(env.CMP_N ?? (smoke && !env.CMP_BO_REFS ? 1 : 6));
 const burners = Number(env.CMP_BURN ?? (smoke ? 0 : 1));
 const edits = Number(env.CMP_EDITS ?? 10);
-const wbs = (env.CMP_WBS ?? 'w100k').split(',');
-const arms = (env.CMP_ARMS ?? 'bo-xlsx,univer-sheets').split(',');
+const generated = (env.CMP_WBS ?? 'w100k').split(',').filter(Boolean);
+const boRefs = env.CMP_BO_REFS ? env.CMP_BO_REFS.split(',').map((entry) => entry.split('=')[0]) : null;
+const arms = (env.CMP_ARMS ?? boRefs?.join(',') ?? 'bo-xlsx,univer-sheets').split(',');
+if (generated.includes('wmedia') && arms.includes('univer-sheets')) {
+  console.error('wmedia is XLSX-only and requires CMP_ARMS without univer-sheets');
+  process.exit(1);
+}
+const trace = env.CMP_TRACE === '1';
+const injectMs = Number(env.CMP_INJECT_MS ?? 0);
+const injectArms = (env.CMP_INJECT_ARMS ?? '').split(',').filter(Boolean);
+if (!Number.isFinite(injectMs) || injectMs < 0) throw new Error('CMP_INJECT_MS must be a nonnegative number');
+if (arms.some((arm) => !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(arm)) || new Set(arms).size !== arms.length) {
+  throw new Error('CMP_ARMS must list distinct arm names');
+}
+if (injectMs > 0 && (!injectArms.length || injectArms.some((arm) => !arms.includes(arm)))) {
+  throw new Error('CMP_INJECT_ARMS must select at least one arm from CMP_ARMS');
+}
 const budgetMs = Number(env.CMP_WB_BUDGET_MS ?? 55 * 60_000);
 const edge = env.CMP_EDGE === '1' ? JSON.parse(readFileSync(resolve(gen, 'edge.json'), 'utf8')) : null;
 const colName = (c) => { let s = ''; for (c += 1; c; c = Math.floor((c - 1) / 26)) s = String.fromCharCode(65 + ((c - 1) % 26)) + s; return s; };
 const viewport = { width: 1180, height: 760 };
-const OPEN_CEIL = 60_000, KEY_CEIL = 30_000, RECALC_CEIL = 30_000, JUMP_CEIL = 30_000;
+const OPEN_CEIL = 60_000, KEY_CEIL = 30_000, RECALC_CEIL = 30_000, JUMP_CEIL = 30_000, SCROLL_CEIL = 3000;
+const SCROLL_MS = 5000, WHEEL_MS = 50, WHEEL_DELTA = 100;
 const P = { x: 400, y: 400 };
 const MARKER = '--cmp-sheets-bench';
+
+function isWithin(dir, path) {
+  const rel = relative(dir, path);
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+const publicFiles = new Map();
+const publicRoutes = new Map();
+for (const wb of (env.CMP_XLSX_FILES ?? '').split(',').filter(Boolean)) {
+  const path = await realpath(resolve(root, wb));
+  if (!isWithin(root, path) || extname(wb).toLowerCase() !== '.xlsx' || !(await stat(path)).isFile()) {
+    throw new Error(`Expected a repository .xlsx file: ${wb}`);
+  }
+  if (publicFiles.has(wb)) continue;
+  const id = `public-${publicFiles.size + 1}`;
+  publicFiles.set(wb, id);
+  publicRoutes.set(`/docs/${id}.xlsx`, path);
+}
+const wbs = [...new Set([...generated, ...publicFiles.keys()])];
+if (!wbs.length) throw new Error('Select at least one workbook');
+if (publicFiles.size && arms.every((arm) => arm === 'univer-sheets')) {
+  throw new Error('CMP_XLSX_FILES requires a BetterOffice arm');
+}
+for (const wb of generated) {
+  if (!Object.hasOwn(edge ?? WORKBOOKS, wb)) throw new Error(`Unknown generated workbook: ${wb}`);
+}
 await mkdir(resolve(output, 'shots'), { recursive: true });
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -34,14 +75,17 @@ const within = (promise, ms, label) => Promise.race([promise, sleep(ms).then(() 
 const loadavg = () => os.loadavg().map((v) => v.toFixed(2)).join(' ');
 
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
-  '.wasm': 'application/wasm', '.json': 'application/json', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.svg': 'image/svg+xml' };
+  '.wasm': 'application/wasm', '.json': 'application/json', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.svg': 'image/svg+xml',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
 const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
   const pathname = decodeURIComponent(new URL(request.url).pathname);
-  const path = pathname.startsWith('/docs/') ? resolve(gen, `.${pathname.slice(5)}`) : resolve(dist, `.${pathname}`);
-  if (relative(here, path).startsWith('..')) return new Response('Invalid path', { status: 400 });
+  const docs = pathname.startsWith('/docs/');
+  const dir = docs ? gen : dist;
+  const path = publicRoutes.get(pathname) ?? resolve(dir, `.${docs ? pathname.slice(5) : pathname}`);
+  if (!publicRoutes.has(pathname) && !isWithin(dir, path)) return new Response('Invalid path', { status: 400 });
   const file = Bun.file(path);
   if (!await file.exists()) return new Response('Missing', { status: 404 });
-  return new Response(file, { headers: { 'Content-Type': types[extname(path)] ?? 'application/octet-stream' } });
+  return new Response(file, { headers: { 'Content-Type': types[extname(pathname)] ?? 'application/octet-stream' } });
 } });
 
 let executablePath = env.CHROME;
@@ -151,6 +195,173 @@ function sendClick(cdp, x, y) {
 }
 const evaluate = (page, fn, arg, ms = 5000) => within(page.evaluate(fn, arg), ms, 'evaluate');
 
+const TRACE_START = 'cmp-bench-start';
+const TRACE_END = 'cmp-bench-end';
+const traceNames = new Set(['RunTask', 'HandlePostMessage', 'RunMicrotasks', TRACE_START]);
+
+async function startWindow(browser, page, arm, scrollAxis = null) {
+  const ms = injectArms.includes(arm) ? injectMs : 0;
+  if (!trace && !ms && !scrollAxis) return null;
+  const cdp = trace ? await browser.newBrowserCDPSession() : null;
+  const events = [];
+  let complete;
+  if (cdp) {
+    cdp.on('Tracing.dataCollected', ({ value }) => {
+      for (const { name, pid, tid, ph, ts, dur } of value) {
+        if (traceNames.has(name) || ph === 'B' || ph === 'E') events.push({ name, pid, tid, ph, ts, dur });
+      }
+    });
+    complete = new Promise((done) => cdp.once('Tracing.tracingComplete', done));
+    await cdp.send('Tracing.start', {
+      categories: 'devtools.timeline,disabled-by-default-devtools.timeline,blink.user_timing,v8.execute',
+      transferMode: 'ReportEvents',
+    });
+  }
+  const duration = scrollAxis ? SCROLL_MS : edits * (KEY_CEIL + 3000);
+  const { startEpoch, endEpoch } = await evaluate(page, ({ ms, mark, axis, duration }) => {
+    if (axis) window.cmp.rafStart(axis);
+    const startEpoch = window.cmp.traceMark(mark);
+    const endEpoch = startEpoch + duration;
+    if (ms) {
+      const deadline = endEpoch - performance.timeOrigin;
+      let request;
+      function spin() {
+        const now = performance.now();
+        if (now >= deadline) return;
+        const until = Math.min(now + ms, deadline);
+        while (performance.now() < until) {}
+        if (performance.now() < deadline) request = requestAnimationFrame(spin);
+      }
+      request = requestAnimationFrame(spin);
+      window.cmpStopInjection = () => cancelAnimationFrame(request);
+    }
+    return { startEpoch, endEpoch };
+  }, { ms, mark: TRACE_START, axis: scrollAxis, duration });
+  return {
+    startEpoch,
+    endEpoch,
+    async stop() {
+      const stoppedAt = await evaluate(page, (mark) => {
+        const end = window.cmp.traceMark(mark);
+        window.cmpStopInjection?.();
+        delete window.cmpStopInjection;
+        return end;
+      }, TRACE_END, 30_000);
+      return Math.min(stoppedAt, endEpoch);
+    },
+    async collect(endEpoch) {
+      if (!cdp) return null;
+      try {
+        await cdp.send('Tracing.end');
+        const { dataLossOccurred } = await within(complete, 30_000, 'tracingComplete');
+        if (dataLossOccurred) throw new Error('incomplete trace');
+        return { events, startEpoch, endEpoch };
+      } finally {
+        await cdp.detach().catch(() => {});
+      }
+    },
+  };
+}
+
+function traceStats(recording, frames = []) {
+  if (!recording) return null;
+  const { events, startEpoch, endEpoch } = recording;
+  const start = events.find((e) => e.name === TRACE_START);
+  if (!start) throw new Error('missing renderer main-thread trace start');
+  const end = start.ts + (endEpoch - startEpoch) * 1000;
+
+  const scopes = [];
+  const stack = [];
+  for (const e of events.filter((e) => e.pid === start.pid && e.tid === start.tid).sort((a, b) => a.ts - b.ts)) {
+    if (e.ph === 'X' && traceNames.has(e.name)) scopes.push(e);
+    if (e.ph === 'B') stack.push(e);
+    if (e.ph === 'E') {
+      const begin = stack.pop();
+      if (begin && traceNames.has(begin.name)) scopes.push({ ...begin, dur: e.ts - begin.ts });
+    }
+  }
+  for (const begin of stack) {
+    if (begin.ts < end && traceNames.has(begin.name)) scopes.push({ ...begin, dur: end - begin.ts });
+  }
+  const sum = (spans, from, to) => spans.reduce((ms, [a, b]) => ms + Math.max(0, Math.min(to, b) - Math.max(from, a)), 0) / 1000;
+  function mergedSpans(name) {
+    const merged = [];
+    for (const { ts, dur } of scopes.filter((e) => e.name === name && e.dur > 0)) {
+      const last = merged.at(-1);
+      if (last && last[1] >= ts) last[1] = Math.max(last[1], ts + dur);
+      else merged.push([ts, ts + dur]);
+    }
+    return merged;
+  }
+  scopes.sort((a, b) => a.ts - b.ts);
+  const tasks = mergedSpans('RunTask');
+  if (!tasks.length) throw new Error('missing renderer main-thread RunTask events');
+  const presentations = frames.filter((f) => f.ts > startEpoch && f.ts < endEpoch)
+    .map((f) => start.ts + (f.ts - startEpoch) * 1000);
+  const ticks = [start.ts, ...presentations, end];
+  return {
+    busyMs: sum(tasks, start.ts, end),
+    busyPerFrameP95: presentations.length ? pct(ticks.slice(1).map((t, i) => sum(tasks, ticks[i], t)), 95) : null,
+    handlePostMessageMs: sum(mergedSpans('HandlePostMessage'), start.ts, end),
+    runMicrotasksMs: sum(mergedSpans('RunMicrotasks'), start.ts, end),
+  };
+}
+
+function scrollTimings(frames, wheels, positions) {
+  const lastWheel = wheels.at(-1);
+  const deadline = lastWheel + SCROLL_CEIL;
+  const baseline = positions[0]?.position;
+  const baselineFrame = before(frames, wheels[0]);
+  let lastChange = null;
+  let endAt = null;
+  let nextWheel = 0;
+  let position = 0;
+  const samples = wheels.map(() => null);
+  if (baselineFrame && baseline && baseline.painted != null && Math.abs(baseline.offset - baseline.painted) <= 1) {
+    const paints = positions.flatMap(({ at, position }) => position?.painted == null ? []
+      : [{ at: position.paintedAt ?? at, offset: position.painted }]);
+    let previousOffset = baseline.painted;
+    if (baseline.painted >= baseline.max - 1) endAt = baselineFrame.ts;
+    for (const frame of frames) {
+      if (frame.ts < wheels[0]) continue;
+      if (frame.ts > deadline) break;
+      while (paints[position + 1]?.at <= frame.ts) position++;
+      const painted = paints[position].offset;
+      if (painted === previousOffset) continue;
+      previousOffset = painted;
+      lastChange = frame.ts;
+      if (painted >= baseline.max - 1 && endAt == null) endAt = frame.ts;
+      while (nextWheel < wheels.length && wheels[nextWheel] <= frame.ts &&
+        painted >= Math.min(baseline.max, baseline.offset + (nextWheel + 1) * WHEEL_DELTA) - 1) {
+        const ms = frame.ts - wheels[nextWheel];
+        if (ms <= SCROLL_CEIL) samples[nextWheel] = +ms.toFixed(1);
+        nextWheel++;
+      }
+    }
+  }
+  const atEnd = endAt != null;
+  const latencies = samples.flatMap((ms, i) => atEnd && wheels[i] > endAt ? [] : [ms ?? Infinity]);
+  const finalWheelAtEnd = atEnd && endAt < lastWheel;
+  let settle = timedOut({ atEnd });
+  if ((samples.at(-1) != null || finalWheelAtEnd) && (lastChange ?? endAt) <= deadline - 500) {
+    settle = { ms: lastChange >= lastWheel ? +(lastChange - lastWheel).toFixed(1) : null, atEnd };
+  }
+  return {
+    settle,
+    toPresent: {
+      samples,
+      p50: scrollPercentile(latencies, 50),
+      p95: scrollPercentile(latencies, 95),
+      missed: latencies.filter((ms) => ms === Infinity).length,
+      atEnd: samples.length - latencies.length,
+    },
+  };
+}
+function scrollPercentile(latencies, p) {
+  const ms = pct(latencies, p);
+  return ms == null ? null : ms === Infinity ? timedOut() : { ms };
+}
+
 function processes() {
   const out = new Map();
   for (const name of readdirSync('/proc')) {
@@ -228,11 +439,22 @@ const cropAt = (p) => ({ x: p.x - 60, y: p.y - 14, width: 220, height: 28 });
 const timedOut = (extra = {}) => ({ ms: null, timedOut: true, ...extra });
 
 async function runSession(arm, wb, rep, measured) {
-  const rows = edge ? edge[wb].rows : WORKBOOKS[wb];
-  const session = { arm, wb, rep, measured, started: new Date().toISOString(), loadStart: loadavg(), errors: [] };
+  const browser = await chromium.launch({ executablePath, headless: true, args: [...launchArgs, MARKER] });
+  try {
+    return await measureSession(browser, arm, wb, rep, measured);
+  } finally {
+    if (browser.isConnected()) await browser.close().catch(() => {});
+  }
+}
+
+async function measureSession(browser, arm, wb, rep, measured) {
+  const publicId = publicFiles.get(wb);
+  const rows = publicId ? null : edge?.[wb]?.rows ?? WORKBOOKS[wb];
+  const chainCheck = !publicId && !edge && layout(wb).chainCol === 9;
+  const id = publicId ?? wb;
+  const session = { arm, wb, rep, measured, chainCheck, started: new Date().toISOString(), loadStart: loadavg(), errors: [] };
   const modified = new Map();
   const model = (r, c) => (modified.has(`${r}:${c}`) ? modified.get(`${r}:${c}`) : value(r, c));
-  const browser = await chromium.launch({ executablePath, headless: true, args: [...launchArgs, MARKER] });
   session.chromium = browser.version();
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1 });
   const page = await context.newPage();
@@ -240,12 +462,12 @@ async function runSession(arm, wb, rep, measured) {
   const cdp = await context.newCDPSession(page);
   const frames = [];
   cdp.on('Page.screencastFrame', ({ data, metadata, sessionId }) => {
-    frames.push({ ts: metadata.timestamp * 1000, data });
+    if (Number.isFinite(metadata.timestamp)) frames.push({ ts: metadata.timestamp * 1000, data });
     cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {});
   });
   await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 85, maxWidth: viewport.width, maxHeight: viewport.height, everyNthFrame: 1 });
   const navStart = Date.now();
-  page.goto(`http://127.0.0.1:${server.port}/${arm}.html?wb=${wb}`, { waitUntil: 'commit', timeout: OPEN_CEIL }).catch((error) => session.errors.push(`goto: ${error.message.slice(0, 120)}`));
+  page.goto(`http://127.0.0.1:${server.port}/${arm}.html?wb=${encodeURIComponent(id)}`, { waitUntil: 'commit', timeout: OPEN_CEIL }).catch((error) => session.errors.push(`goto: ${error.message.slice(0, 120)}`));
 
   // Open: wait for the probe, then click + digit every 250 ms until the in-cell editor shows the digit.
   let t0 = null;
@@ -283,7 +505,7 @@ async function runSession(arm, wb, rep, measured) {
     return session;
   }
   sendKey(cdp, 'Escape'); await sleep(100); sendKey(cdp, 'Escape');
-  if (edge?.[wb].sheet) {
+  if (edge?.[wb]?.sheet) {
     session.sheet = await evaluate(page, (n) => window.cmp.activateSheet?.(n) ?? false, edge[wb].sheet, 30_000).catch((e) => String(e).slice(0, 120));
     await sleep(2000);
     sendClick(cdp, P.x, P.y); await sleep(200); sendKey(cdp, 'Escape');
@@ -298,31 +520,47 @@ async function runSession(arm, wb, rep, measured) {
     const a1 = `${colName(probeCell.col)}${probeCell.row + 1}`;
     const v = await evaluate(page, (x) => window.cmp.read(x), a1).catch((e) => ({ error: String(e) }));
     session.acceptCell = { ...probeCell, a1, value: v };
-    if (!edge && probeCell.col < 8) modified.set(`${probeCell.row}:${probeCell.col}`, num(v) ?? model(probeCell.row, probeCell.col));
+    if (chainCheck && probeCell.col < 8) modified.set(`${probeCell.row}:${probeCell.col}`, num(v) ?? model(probeCell.row, probeCell.col));
   }
   session.memSettled = await memory(browser, cdp);
-  if (rep === 1 || smoke) await page.screenshot({ path: resolve(output, 'shots', `${arm}-${wb}-open.png`) }).catch(() => {});
+  if (rep === 1 || smoke) await page.screenshot({ path: resolve(output, 'shots', `${arm}-${id}-open.png`) }).catch(() => {});
   const openFrames = frames.splice(0);
 
   // Scroll: API to the middle, then 5 s of steady wheel at P.
-  await evaluate(page, (r) => window.cmp.scrollToRow(r), Math.floor(rows / 2), 30_000).catch((e) => session.errors.push(`scrollToRow: ${String(e).slice(0, 120)}`));
-  await sleep(1000);
-  await evaluate(page, () => window.cmp.rafStart());
-  const scrollStart = Date.now();
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: P.x, y: P.y }).catch(() => {});
-  for (let i = 0; i < 100; i++) {
-    cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: P.x, y: P.y, ...(edge?.[wb].axis === 'x' ? { deltaX: 100, deltaY: 0 } : { deltaX: 0, deltaY: 100 }) }).catch(() => {});
-    await sleep(Math.max(0, scrollStart + (i + 1) * 50 - Date.now()));
+  if (rows != null) {
+    await evaluate(page, (r) => window.cmp.scrollToRow(r), Math.floor(rows / 2), 30_000).catch((e) => session.errors.push(`scrollToRow: ${String(e).slice(0, 120)}`));
   }
-  const scrollEnd = Date.now();
-  await sleep(500);
+  await sleep(1000);
+  const baseline = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 85 })
+    .then(({ data }) => ({ ts: Date.now(), data }), () => null);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: P.x, y: P.y }).catch(() => {});
+  frames.length = 0;
+  const axis = edge?.[wb]?.axis === 'x' ? 'x' : 'y';
+  const scrollWindow = await startWindow(browser, page, arm, axis);
+  const { startEpoch: scrollStart, endEpoch: scrollEnd } = scrollWindow;
+  const wheels = [];
+  for (let scheduled = scrollStart; scheduled < scrollEnd && Date.now() < scrollEnd; scheduled += WHEEL_MS) {
+    wheels.push(Math.max(scrollStart, Date.now()));
+    cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: P.x, y: P.y,
+      deltaX: axis === 'x' ? WHEEL_DELTA : 0, deltaY: axis === 'y' ? WHEEL_DELTA : 0 }).catch(() => {});
+    const wait = scheduled + WHEEL_MS - Date.now();
+    if (wait > 0) await sleep(wait);
+  }
+  await sleep(Math.max(0, scrollEnd - Date.now()));
+  const scrollTrace = await scrollWindow.collect(scrollEnd).catch((e) => { session.errors.push(`scroll trace: ${e.message}`); });
+  await sleep(Math.max(0, (wheels.at(-1) ?? scrollEnd) + SCROLL_CEIL - Date.now()));
   const raf = await evaluate(page, () => window.cmp.rafStop(), null, 30_000).catch(() => []);
   const longtasks = await evaluate(page, () => window.cmp.longtasks).catch(() => []);
-  const scrollFrames = frames.splice(0);
-  if (rep === 1 || smoke) await page.screenshot({ path: resolve(output, 'shots', `${arm}-${wb}-scrolled.png`) }).catch(() => {});
+  const scrollFrames = [baseline, ...frames.splice(0)].filter(Boolean);
+  if (rep === 1 || smoke) await page.screenshot({ path: resolve(output, 'shots', `${arm}-${id}-scrolled.png`) }).catch(() => {});
 
   // Edits: click a mid-sheet cell, 5 digits at 100 ms, Enter.
+  if (wb === 'wmedia') {
+    await evaluate(page, (r) => window.cmp.scrollToRow(r), Math.floor(rows / 2) + 2, 30_000);
+    await sleep(1000);
+  }
   const editLog = [];
+  const typingWindow = await startWindow(browser, page, arm);
   for (let k = 0; k < edits; k++) {
     const point = { x: Math.round(grid.x + (k < 5 ? 250 : 430)), y: Math.round(grid.y + 140 + 45 * (k % 5)) };
     sendClick(cdp, point.x, point.y);
@@ -342,13 +580,15 @@ async function runSession(arm, wb, rep, measured) {
       await sleep(50);
     }
     await sleep(400);
-    if (cell && cell.col < 8 && committed) modified.set(`${cell.row}:${cell.col}`, typed);
+    if (chainCheck && cell && cell.col < 8 && committed) modified.set(`${cell.row}:${cell.col}`, typed);
     editLog.push({ k, point, cell, a1, typed, keys: sent, enter, committed, value: committed ? typed : value, settledAt: Date.now() });
   }
+  const typingEnd = await typingWindow?.stop();
+  const typingTrace = await typingWindow?.collect(typingEnd).catch((e) => { session.errors.push(`typing trace: ${e.message}`); });
   const editFrames = [scrollFrames.at(-1), ...frames.splice(0)].filter(Boolean);
 
   let jumpKey = null, jumpRow = null, jumpFrames = editFrames, recalcStart = null, recalcFrames = editFrames, a1Before, newA1, expected, setResult, jLast = null, correct = false, valueMs = null;
-  if (!edge) {
+  if (chainCheck) {
   // Jump: Ctrl+Down from a cell in A-H lands on the last row with column J on screen.
   sendClick(cdp, Math.round(grid.x + 250), Math.round(grid.y + 140));
   await sleep(400);
@@ -403,7 +643,8 @@ async function runSession(arm, wb, rep, measured) {
 
   const inWindow = scrollFrames.filter((f) => f.ts >= scrollStart && f.ts <= scrollEnd);
   const frameGaps = inWindow.slice(1).map((f, i) => f.ts - inWindow[i].ts);
-  const rafGaps = raf.slice(1).map((t, i) => t - raf[i]).filter((_, i) => raf[i + 1] <= scrollEnd);
+  const rafWindow = raf.filter(({ at }) => at >= scrollStart && at <= scrollEnd);
+  const rafGaps = rafWindow.slice(1).map(({ at }, i) => at - rafWindow[i].at);
   let blank = 0;
   const blankRatios = [];
   for (const f of inWindow) {
@@ -411,13 +652,24 @@ async function runSession(arm, wb, rep, measured) {
     blankRatios.push(+ink.light.toFixed(4));
     if (ink.light < 0.01) blank++;
   }
-  const scrollTasks = longtasks.filter(([start]) => start >= scrollStart && start <= scrollEnd);
+  const scrollTasks = longtasks.flatMap(([start, duration]) => {
+    const from = Math.max(start, scrollStart);
+    const to = Math.min(start + duration, scrollEnd);
+    return to > from ? [[from, to - from]] : [];
+  });
   session.scroll = {
     durationMs: scrollEnd - scrollStart, frames: inWindow.length, fps: +(inWindow.length / ((scrollEnd - scrollStart) / 1000)).toFixed(1),
     frameGapP50: pct(frameGaps, 50), frameGapP95: pct(frameGaps, 95),
     rafP50: pct(rafGaps, 50), rafP95: pct(rafGaps, 95), rafOver50: rafGaps.filter((g) => g > 50).length, rafCount: rafGaps.length,
     longtasks: taskStats(scrollTasks), blankFrames: blank, lightRatios: blankRatios,
+    ...scrollTimings(scrollFrames, wheels, raf),
   };
+  for (const [phase, recording, presentations] of [['scroll', scrollTrace, inWindow], ['typing', typingTrace, editFrames]]) {
+    if (!recording) continue;
+    try {
+      (session.trace ??= {})[phase] = traceStats(recording, presentations);
+    } catch (e) { session.errors.push(`${phase} trace: ${e.message}`); }
+  }
 
   session.edits = [];
   for (const e of editLog) {
@@ -429,11 +681,11 @@ async function runSession(arm, wb, rep, measured) {
     }
     const target = before(editFrames, e.settledAt);
     const f = target ? await firstMatch(editFrames, e.enter, region, target, e.enter + KEY_CEIL) : null;
-    session.edits.push({ cell: e.cell, typed: e.typed, committed: e.committed, value: e.value, colOk: e.cell ? e.cell.col < 8 : false,
+    session.edits.push({ cell: e.cell, typed: e.typed, committed: e.committed, value: e.value, colOk: Boolean(e.cell && (publicId || e.cell.col < 8)),
       keys, commit: e.committed && f ? { ms: Math.round(f.ts - e.enter) } : timedOut() });
   }
 
-  if (edge) {
+  if (!chainCheck) {
     session.ended = new Date().toISOString();
     session.loadEnd = loadavg();
     return session;
@@ -483,21 +735,25 @@ function taskStats(tasks) {
 const meta = {
   started: new Date().toISOString(), smoke, reps, burners, edits, wbs, arms, viewport, deviceScaleFactor: 1,
   boSha: env.CMP_BO_SHA ?? null, region: env.CMP_REGION ?? null, host: os.hostname(), nproc: os.availableParallelism(),
+  boShas: Object.fromEntries((env.CMP_BO_SHAS ?? '').split(',').filter(Boolean).map((entry) => entry.split('='))),
+  publicFiles: Object.fromEntries(publicFiles), trace, injectMs, injectArms,
   loadStart: loadavg(), executablePath,
   univer: (() => { try { return JSON.parse(readFileSync(resolve(here, 'site/node_modules/@univerjs/presets/package.json'), 'utf8')).version; } catch { return null; } })(),
-  ceilings: { openMs: OPEN_CEIL, keyMs: KEY_CEIL, recalcMs: RECALC_CEIL, jumpMs: JUMP_CEIL },
+  ceilings: { openMs: OPEN_CEIL, keyMs: KEY_CEIL, recalcMs: RECALC_CEIL, jumpMs: JUMP_CEIL, scrollMs: SCROLL_CEIL },
 };
 const sessions = [];
 const save = () => writeFile(resolve(output, 'results.json'), JSON.stringify({ meta, sessions }, null, 1));
 for (const wb of wbs) {
   const wbStart = Date.now();
-  for (let rep = burners ? 0 : 1; rep <= reps; rep++) {
-    const order = rep % 2 === 1 ? arms : [...arms].reverse();
+  const workbookArms = publicFiles.has(wb) ? arms.filter((arm) => arm !== 'univer-sheets') : arms;
+  for (let rep = 1 - burners; rep <= reps; rep++) {
+    const order = rep % 2 !== 0 ? workbookArms : [...workbookArms].reverse();
     for (const arm of order) {
       const measured = rep >= 1;
-      if (Date.now() - wbStart > budgetMs) { sessions.push({ arm, wb, rep, measured, skipped: 'budget' }); continue; }
+      const partial = { arm, wb, rep, measured, ...(wb === 'wmedia' && { chainCheck: false }) };
+      if (Date.now() - wbStart > budgetMs) { sessions.push({ ...partial, skipped: 'budget' }); continue; }
       let s;
-      try { s = await runSession(arm, wb, rep, measured); } catch (error) { s = { arm, wb, rep, measured, crashed: String(error).slice(0, 300) }; }
+      try { s = await runSession(arm, wb, rep, measured); } catch (error) { s = { ...partial, crashed: String(error).slice(0, 300) }; }
       sessions.push(s);
       console.log(`${wb} rep${rep} ${arm}: fp=${s.firstPaint?.ms ?? 'TO'} acc=${s.acceptsInput?.ms ?? 'TO'} fps=${s.scroll?.fps ?? '-'} blank=${s.scroll?.blankFrames ?? '-'} `
         + `k2p=${pct((s.edits ?? []).flatMap((e) => e.keys.map((k) => k.ms ?? Infinity)), 50)} commit=${pct((s.edits ?? []).map((e) => e.commit.ms ?? Infinity), 50)} `
