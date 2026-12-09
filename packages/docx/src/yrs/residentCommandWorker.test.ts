@@ -3034,6 +3034,10 @@ test('worker safety never labels an old frame with a queued proposal preview ver
       search: 'Seed', replaceWith: 'Bud', suggest: { author: 'Ada', date: '2026-01-01' },
     }] }));
     const before = (await client.documentRead({ kind: 'reviewSnapshot' })).value!;
+    expect(before.proposals.proposals[0]!.revisionIds.length).toBeGreaterThan(0);
+    expect(await client.documentRead({ kind: 'readReview' })).toEqual({
+      version: before.version, value: { revisions: [], comments: [] },
+    });
     const decided = client.edit(intent(2, 1, 'setProposalStates', { expectVersion: before.version, expectPreviewVersion: before.previewVersion, changes: [{ id: 'one', state: 'accepted' }] }));
     const read = client.documentRead({ kind: 'reviewSnapshot', expectPreviewVersion: before.previewVersion + 1 });
     const selected = editWithFrame(client, { ...intent(3, 2, 'select', { selection: { anchor: point, focus: point } }), afterSeq: 2 });
@@ -4853,6 +4857,45 @@ test('worker refuses table structure commands in header stories', async () => {
 
 const TRACKED_PARAGRAPH = '<w:p w14:paraId="00000003"><w:r><w:t>Old </w:t></w:r>' +
   '<w:ins w:id="9" w:author="A" w:date="2026-10-01T00:00:00Z"><w:r><w:t>new</w:t></w:r></w:ins></w:p>';
+
+test('one layout-independent review read returns revisions and live comment threads at the engine version', async () => {
+  const worker = startWorker(8301);
+  const client = new ResidentEngineWorkerClient(worker);
+  const source = syntheticDocument(true, false, false, RESOLVED_THREAD.bodies[0] + TRACKED_PARAGRAPH, undefined,
+    RESOLVED_THREAD.comments.replace('<w:p w14:paraId="0C000001"><w:r><w:t>Parent',
+      '<w:p><w:r><w:t>Parent</w:t></w:r></w:p><w:p w14:paraId="0C000001"><w:r><w:t>Second line') +
+    '<w:comment w:id="2" w:author="C"><w:p><w:r><w:t>Unanchored</w:t></w:r></w:p></w:comment>',
+    RESOLVED_THREAD.extended, false,
+    '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Head</w:t></w:r>' +
+    '<w:ins w:id="10" w:author="D"><w:r><w:t>er</w:t></w:r></w:ins></w:p></w:hdr>');
+  try {
+    await client.open(source, { generation: 'review-read' });
+    const engine = worker.sessions[0]!;
+    const body = engine.paragraphs('body')[0]!.paraId;
+    const story = 'hf:rIdHeader';
+    const at = { paraId: engine.paragraphs(story)[0]!.paraId, offset: 1 };
+    const collapsed = { story, start: at, end: at };
+    const { commentId } = engine.addComment([collapsed], 'D', '', ' Header ');
+    const requestCount = worker.requests.length;
+    const spans = spyOn(engine.geometryReader, 'paragraphSpans');
+    const { version, value } = await client.documentRead({ kind: 'readReview' });
+    expect(worker.requests.slice(requestCount)).toEqual(['documentRead']);
+    expect(version).toBe(engine.proposalEngine.version());
+    expect(value.revisions).toEqual(engine.geometryReader.listRevisions());
+    expect(value.revisions.map(revision => revision.story).sort()).toEqual(['body', story]);
+    const anchors = [{ story: 'body', start: { paraId: body, offset: 0 }, end: { paraId: body, offset: 4 } }];
+    expect(value.comments).toEqual([
+      { id: 0, parentId: null, author: 'A', date: '2026-01-01T00:00:00Z', text: 'Parent\nSecond line', done: true, anchors },
+      { id: 1, parentId: 0, author: 'B', date: '2026-01-02T00:00:00Z', text: 'Reply', done: true, anchors },
+      { id: 2, parentId: null, author: 'C', date: null, text: 'Unanchored', done: false, anchors: [] },
+      { id: engine.commentProjection()!.ids[commentId]!, parentId: null, author: 'D', date: null,
+        text: ' Header ', done: false, anchors: [collapsed] },
+    ]);
+    expect(spans.mock.calls).toEqual([['body'], [story]]);
+    engine.updateComment('0', { body: 'Updated comment' });
+    expect((await client.documentRead({ kind: 'readReview' })).value.comments[0]?.text).toBe('Updated comment');
+  } finally { client.destroy(); }
+}, TIMEOUT);
 
 test('review target reads resolve a comment by its public id and a revision by its id', async () => {
   const { client, engine } = await openWorker({ bodyXml: SOURCE_COMMENT.body + TRACKED_PARAGRAPH, commentsXml: SOURCE_COMMENT.comments });

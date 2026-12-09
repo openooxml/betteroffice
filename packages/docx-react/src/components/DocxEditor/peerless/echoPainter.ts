@@ -1,6 +1,7 @@
 import type { EchoEntry } from '../../../../../../shared/office-session/commands/types';
 import { textScripts } from '../../../../../../shared/office-session/textScripts';
-import { drawGlyphRunPrimitive, GlyphCache, type GlyphRunPrimitive } from '@betteroffice/docx/layout/render';
+import { GlyphCache } from '../../../../../../shared/glyphCache';
+import { drawGlyphRunPrimitive, type GlyphRunPrimitive } from '@betteroffice/docx/layout/render';
 import {
   indexEchoGlyphSet, leadingWordWidth, placeEchoFaceGlyphs, placeEchoLine, type EchoGlyphIndex,
 } from '@betteroffice/docx/worker';
