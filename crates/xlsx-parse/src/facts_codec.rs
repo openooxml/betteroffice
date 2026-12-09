@@ -927,9 +927,8 @@ mod tests {
         builder.push(&stream.0).unwrap();
         let facts = builder.finish().unwrap();
         assert_eq!(facts.sheets[0].header_footer, Some(None));
+        assert_eq!(facts.sheets[0].saved_scroll_cell, None);
         let mut encoder = PackageFactsEncoder::new();
-        header.0[1] = 3;
-        sheet.bool(false);
         let mut expected = Writer::default();
         expected.bytes(&header.0);
         expected.bytes(&sheet.0);
