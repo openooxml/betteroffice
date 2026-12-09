@@ -1422,7 +1422,10 @@ fn a_grid_rounds_a_line_up_to_a_whole_number_of_rows() {
 
 #[test]
 fn east_asian_line_boxes_snap_to_words_grid_rows() {
-    let (mut store, base) = store_with_font();
+    let (mut store, sans_2048) = store_with_font();
+    let noto_1000 = store
+        .register(include_bytes!("fonts/NotoSansKR-Subset.otf").to_vec())
+        .expect("fixture font registers");
     let cases: [(_, _, &[(f32, f32)]); 4] = [
         (
             "Yu Gothic",
@@ -1447,20 +1450,22 @@ fn east_asian_line_boxes_snap_to_words_grid_rows() {
     ];
     for (family, size_pt, pitches) in cases {
         let requested = ooxml_text::word_fonts::requested_line_metrics(family).expect(family);
-        let view = store.register_substitute(base, requested).expect(family);
-        let line = single_line_box(
-            store.metrics(view).unwrap(),
-            size_pt * 96.0 / 72.0,
-            &CompatFlags::default(),
-        );
-        for &(pitch_twips, rows) in pitches {
-            let pitch_px = pitch_twips / 15.0;
-            let height = snap_line_box(line, pitch_px).height();
-            assert!(
-                (height - rows * pitch_px).abs() < 1e-3,
-                "{family} {size_pt} pt at {pitch_twips} twips: expected {rows} rows, got {}",
-                height / pitch_px
+        for base in [sans_2048, noto_1000] {
+            let view = store.register_substitute(base, requested).expect(family);
+            let line = single_line_box(
+                store.metrics(view).unwrap(),
+                size_pt * 96.0 / 72.0,
+                &CompatFlags::default(),
             );
+            for &(pitch_twips, rows) in pitches {
+                let pitch_px = pitch_twips / 15.0;
+                let height = snap_line_box(line, pitch_px).height();
+                assert!(
+                    (height - rows * pitch_px).abs() < 1e-3,
+                    "{family} {size_pt} pt at {pitch_twips} twips: expected {rows} rows, got {}",
+                    height / pitch_px
+                );
+            }
         }
     }
 }
