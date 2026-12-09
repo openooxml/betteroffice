@@ -120,6 +120,7 @@ export type XlsxEditOperation =
       format: NumberFormatMutation;
     }
   | { op: 'patchStyle'; target: XlsxRangeTarget; patch: RangeStylePatch }
+  | { op: 'applyFormat'; target: XlsxRangeTarget; source: XlsxRangeTarget }
   | { op: 'setColumnWidth'; target: XlsxRangeTarget; width: number | null }
   | { op: 'setRowHeight'; target: XlsxRangeTarget; height: number | null }
   | { op: 'setColumnsHidden'; target: XlsxRangeTarget; hidden: boolean }

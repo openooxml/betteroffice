@@ -21,9 +21,9 @@ import type { XlsxPngTarget } from '../wasm/pngTarget';
 import { workbookPngFonts } from '../wasm/pngDisplayList';
 import { localNowSerial } from './calculationClock';
 import { settledDisplayListJson } from './settledFrame';
-import { createWorkbookCommandState, hasCopyFromEdit, projectEditState, translateStructureEditResult, translateWorkbookSheetIds, withStructureEditTargets, type WorkbookCommandState } from './commandHandlers';
+import { createWorkbookCommandState, hasEngineBatchEdit, projectEditState, translateStructureEditResult, translateWorkbookSheetIds, withStructureEditTargets, type WorkbookCommandState } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
-import { hasConditionalFormatOrNameEdit, isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
+import { isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
 import {
   WORKBOOK_SESSION_POLICIES,
   type WorkbookPngOptions,
@@ -540,7 +540,7 @@ export function createWorkbookSessionHost(
           (resolved) => opened.validateEdits(resolved));
       }
       if (commands && ((commands.throughSeq || commands.sheetRevision) && hasLayoutEdit(request) ||
-        hasConditionalFormatOrNameEdit(request.steps) || hasCopyFromEdit(request.steps))) {
+        hasEngineBatchEdit(request.steps))) {
         return translateWorkbookSheetIds(request, commands.sheetIds, opened.sheetInfo().sheetIds,
           (resolved) => opened.validateEdits(resolved));
       }
@@ -553,7 +553,7 @@ export function createWorkbookSessionHost(
       const step = findStructureEdit(request);
       const structure = step && commands ? { step, beforeSheetIds: [...commands.sheetIds],
         beforeEngineIds: opened.sheetInfo().sheetIds } : undefined;
-      const engineBatch = commands && (hasConditionalFormatOrNameEdit(request.steps) || hasCopyFromEdit(request.steps));
+      const engineBatch = commands && hasEngineBatchEdit(request.steps);
       const currentCatalog = (structure || commands?.sheetRevision || engineBatch) &&
         request.expectVersion === opened.version();
       const result = !currentCatalog ? opened.applyEdits(request)
