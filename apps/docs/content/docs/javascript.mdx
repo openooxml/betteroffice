@@ -965,13 +965,17 @@ const { bytes: saved } = await saveYrsDocx(session);
 Offsets are UTF-16 positions in the paragraph text, where each inline atom (hard
 break, image, content control, note reference, field) is one U+FFFC. Steps insert,
 replace and delete text within one paragraph, insert or delete complete
-paragraphs, and apply paragraph styles; text steps can be recorded as tracked
+paragraphs, insert page breaks after body paragraphs with `insertPageBreakAfter`,
+and apply paragraph styles. Text steps can be recorded as tracked
 changes. Versions belong to one session and change with every committed edit.
 The React editor exposes the same `readParagraphs`, `findText`, `validateEdits`
-and `applyEdits` on its ref, flushing pending input first. Paragraph and style
-steps need a session opened from DOCX bytes, inline atoms cannot be replaced, and
-list numbering is not supported: numbered paragraphs and styles that define or
-inherit numbering refuse with `unsupported`. Steps also refuse content-locked
+and `applyEdits` on its ref, flushing pending input first. `insertPageBreakAfter`
+puts the break after an empty target's leading blocks. A target with inline
+content gets the break in a new paragraph. It refuses in suggesting mode.
+The native Rust package refuses this step because it cannot save an inserted page break.
+Paragraph insertion, deletion, page breaks and styling need a session opened from
+DOCX bytes. Inline atoms cannot be replaced. Numbered paragraphs and styles that
+define or inherit numbering refuse with `unsupported`. Steps also refuse content-locked
 controls, existing tracked changes they would touch (tracked run formatting
 included) and pending paragraph-mark revisions; paragraph and style steps
 cannot be suggested, and an inserted
@@ -1098,6 +1102,11 @@ if (!result.ok) console.warn(result.failure.code);
 Cell steps are `setCellInputs`, `setCellValues`, `setFormulas`, `setNumberFormat`,
 `patchStyle` and `replaceText`. Inputs are parsed against each cell's current
 number format, and formulas are stored as formulas regardless of format.
+`setCellInputs` and `setFormulas` accept an optional `copyFrom` cell address
+(`sheetId`, `row`, `col` and `a1`) for the matrix's top-left entry.
+The source sheet must exist. Every formula shifts by the same source-to-target offset.
+A paste whose cells come from different sources takes one step per source block;
+the synchronous `editCells` could name a source for each cell in one call.
 Range targets name a sheet id from the current catalog and an
 A1 range or zero-based corners; value matrices and guards match the target
 exactly. Guards compare a cell's value, formula or display text before the

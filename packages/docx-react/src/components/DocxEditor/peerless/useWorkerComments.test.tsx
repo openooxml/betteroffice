@@ -46,6 +46,7 @@ function heldWorker() {
   const viewStore = createPeerlessViewStore({ identity, version: 0, throughSeq: 0, presentedThroughSeq: 0, workerSelection: selection, anchors: null, editState, geometry: null });
   const read = async (request: { kind: string }) => ({ status: 'ok', version: 'native', value:
     request.kind === 'readParagraphs' ? { ok: true, version: 'native', paragraphs: [] } :
+    request.kind === 'commentLiveness' ? { live: [21, 22] } :
     request.kind === 'commentSelectionRange' ? { story: 'body', start: { paraId: 'p', offset: 1 }, end: { paraId: 'p', offset: 4 } } :
     request.kind === 'reviewSnapshot' ? { comments: [], uiComments: [], commentIds: {}, frameEpoch: 1, layoutRevision: 1 } : null });
   const acks: ((outcome: { status: 'applied' | 'refused'; seq: number; reason?: string }) => void)[] = [];

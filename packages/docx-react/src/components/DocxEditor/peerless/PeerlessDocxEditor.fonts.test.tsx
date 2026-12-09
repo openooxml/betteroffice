@@ -12,7 +12,7 @@ import { stageCommandPresentation } from '../../../../../docx/src/yrs/residentCo
 import { openCommandEngine, closeCommandEngines } from '../../../../../docx/src/yrs/residentCommandTestSupport';
 import { projectCommandEchoContext } from '../../../../../docx/src/yrs/residentCommandViewProjection';
 import { EchoGlyphSources } from '../../../../../docx/src/yrs/residentEchoGlyphSource';
-import { buildGlyphPath, parseOutlineJson } from '../../../../../docx/src/layout/render/glyphCache';
+import { buildGlyphPath, parseOutlineJson } from '../../../../../../shared/glyphCache';
 import { customWorkerFontFaces, fontEnvironmentForRegistrations, uncoveredFontRequirements, type prepareWorkerFontEnvironment } from './workerFonts';
 import { createEchoPainter, type PeerlessEchoIntent } from './echoPainter';
 import { createFramePresentation } from './framePresentation';

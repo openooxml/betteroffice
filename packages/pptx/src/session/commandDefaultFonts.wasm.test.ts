@@ -9,11 +9,12 @@ import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
 import { createFontRuntime } from '../../../fonts/src/fontRuntime';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import type { FontCdnDiagnostic } from '../../../../shared/fontCdnDiagnostics';
+import type { FontFaceRequest } from '../../../../shared/fontFaceRequest';
 import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
 import type { PptxPaintFont } from '../../../../shared/office-session/render/pptxWorkerRender';
 import { engineKind } from '../wasm/enginePng';
-import { defaultFontInstaller, type DefaultFontFace, type DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
+import { defaultFontInstaller, fontFaceLoader, type DefaultFontFace, type DefaultFontPayload, type FontFaceLoading } from '../../../../shared/pptxDefaultFonts';
 import { decodeFontFace, initWasm, openPresentation } from '../wasm/loader';
 import { PptxDocument, PptxRenderer } from '../wasm/engine';
 import { defaultFontLayout, releaseDefaultFontLayout } from '../wasm/enginePngFonts';
@@ -531,6 +532,62 @@ test('opting out keeps app supplied sessions free of default fonts', async () =>
   await client.flush();
   expect(manager.imported).not.toHaveBeenCalled();
   expect(manager.fetch).not.toHaveBeenCalled();
+});
+
+test('a WOFF2 app face opens and lays out like its decoded TrueType face', async () => {
+  const woff2 = new Uint8Array(await readFile(new URL('../../../../crates/docx-edit/tests/fonts/LiberationSans-Regular.woff2', import.meta.url))).buffer;
+  const open = async (bytes: ArrayBuffer) => {
+    const client = await createPresentationCommandClient(await deck(['Arial']), {
+      ...options, fonts: [{ family: 'Arial', bytes }], defaultFonts: false,
+    }, connection().transport);
+    clients.push(client);
+    return JSON.parse(new TextDecoder().decode(client.state.frame!.displayList)) as SlideDisplayList;
+  };
+  const expected = await open((await decodeFontFace(woff2.slice(0), { codec: 'woff2' })).font);
+  const actual = await open(woff2);
+  const runs = actual.primitives.filter((primitive) => primitive.kind === 'textBox')
+    .flatMap((box) => box.lines.flatMap((line) => line.runs));
+  expect(runs.length).toBeGreaterThan(0);
+  expect(runs.every((run) => run.fontId !== 0xffffffff)).toBe(true);
+  expect(actual).toEqual(expected);
+});
+
+test('a truncated WOFF2 app face rejects the open', async () => {
+  const woff2 = new Uint8Array(await readFile(new URL('../../../../crates/docx-edit/tests/fonts/LiberationSans-Regular.woff2', import.meta.url))).buffer;
+  await expect(createPresentationCommandClient(await deck(['Arial']), {
+    ...options, fonts: [{ family: 'Arial', bytes: woff2.slice(0, 200) }], defaultFonts: false,
+  }, connection().transport)).rejects.toMatchObject({ name: 'Error', message: 'font face WOFF2 reconstruction failed' });
+});
+
+test('an oversized WOFF2 app face rejects the open', async () => {
+  const maxFontBytes = 64 * 1024 * 1024;
+  const woff2 = new Uint8Array(maxFontBytes + 1);
+  woff2.set([0x77, 0x4f, 0x46, 0x32]);
+  await expect(createPresentationCommandClient(await deck(['Arial']), {
+    ...options, fonts: [{ family: 'Arial', bytes: woff2.buffer }], defaultFonts: false,
+  }, connection().transport)).rejects.toMatchObject({
+    name: 'PptxResourceLimitError', message: `render resource limit exceeded: font exceeds ${maxFontBytes} bytes`,
+  });
+});
+
+test('a WOFF2 font face reply is registered and used for layout', async () => {
+  const woff2 = new Uint8Array(await readFile(new URL('../../../../crates/docx-edit/tests/fonts/LiberationSans-Regular.woff2', import.meta.url))).buffer;
+  source({});
+  const register = spyOn(PptxRenderer.prototype, 'registerFont');
+  restorers.push(() => register.mockRestore());
+  const load = mock(async ({ family }: FontFaceRequest) => family === 'Arial' ? woff2 : null);
+  const client = await createPresentationCommandClient(await deck(['Arial']), Object.assign({ ...options }, {
+    [fontFaceLoader]: load,
+  } satisfies FontFaceLoading), connection().transport);
+  clients.push(client);
+  expect(load).toHaveBeenCalledWith({ family: 'Arial', bold: false, italic: false });
+  expect(register).toHaveBeenCalledWith('Arial', false, false, expect.any(Uint8Array));
+  const registered = register.mock.calls.find(([family]) => family === 'Arial')![3] as Uint8Array;
+  expect([...registered.subarray(0, 4)]).toEqual([0, 1, 0, 0]);
+  const list = JSON.parse(new TextDecoder().decode(client.state.frame!.displayList)) as SlideDisplayList;
+  const runs = list.primitives.filter((primitive) => primitive.kind === 'textBox')
+    .flatMap((box) => box.lines.flatMap((line) => line.runs));
+  expect(runs.some((run) => run.fontFamily === 'Arial' && run.fontId !== 0xffffffff)).toBe(true);
 });
 
 test('default sessions enable browser coverage once before registering faces', async () => {

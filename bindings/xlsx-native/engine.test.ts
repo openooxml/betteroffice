@@ -186,6 +186,26 @@ describe('xlsx native engine parity', () => {
       }
       expect(pngFontOutcomeFailures(results)).toEqual([]);
     });
+
+    test('names the unsupported codec of a selected WOFF2 face', async () => {
+      const entry = await import('./dist/index.js') as typeof import('../../packages/xlsx/src/index');
+      await entry.initWasm();
+      const bytes = new Uint8Array(readFileSync(new URL('../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2', import.meta.url)));
+      const workbook = entry.openWorkbook(await pngFontsWorkbook());
+      try {
+        await expect(workbook.renderPng(PNG_FONT_TARGET, { fonts: [{ family: 'Calibri', bytes }] })).rejects.toMatchObject({
+          name: 'PngExportError',
+          code: 'font-unavailable',
+          message: 'unsupported font face codec: woff2',
+        });
+        const reason = new DOMException('unsupported font face codec: woff2', 'AbortError');
+        const signal = AbortSignal.abort(reason);
+        await expect(workbook.renderPng(PNG_FONT_TARGET, { fonts: [{ family: 'Calibri', bytes }], signal }))
+          .rejects.toBe(reason);
+      } finally {
+        workbook.dispose();
+      }
+    });
   });
 
   test('the package renders installed CJK and Devanagari faces without fetching', async () => {
