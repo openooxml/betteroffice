@@ -6,6 +6,7 @@ use docx_edit::{EngineSession, seed_from_docx};
 use docx_raster::FontChains;
 use ooxml_text::{FontId, FontStore};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
