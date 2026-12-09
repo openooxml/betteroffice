@@ -1,7 +1,8 @@
 import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
 import { isDirectMutation, prepareDirectMutation } from '../../../shared/pptxCommandArguments';
-import type { PptxFontFace, PresentationHandle, SavePresentationOptions } from '@betteroffice/pptx';
+import type { PptxFontFace, SavePresentationOptions } from '@betteroffice/pptx';
 import type { PptxAsyncCollaborationOptions, PptxContentCollaborationOptions, PptxEditorApi } from './PptxEditor';
+import { guardedSaves } from './guardedSaves';
 import { checkProposalPictureMedia, copyExportFaceBytes } from './worker/peerlessObjectCommands';
 import { PptxCommandAdmissionError } from './commands/createPptxCommandStore';
 import type { PptxAsyncEditorApi, PptxAsyncEditorAccess } from './worker/createPeerlessEditorApi';
@@ -19,7 +20,7 @@ export function asyncCollaboration(options?: PptxAsyncCollaborationOptions): Ppt
   } : null) };
 }
 
-export function createInThreadAsyncEditorApi(api: PptxEditorApi & { save: PresentationHandle['save'] }, readOnly: () => boolean,
+export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () => boolean,
   saved?: (bytes: Uint8Array) => void): PptxAsyncEditorApi {
   const handle = api.handle;
   async function read<T>(operation: () => T | PromiseLike<T>): Promise<T> {
@@ -76,7 +77,11 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi & { save: Presen
   const navigate = (slide: number) => read(() => api.goToSlide(slide));
   const save = async (options?: SavePresentationOptions) => {
     const snapshot = options ? structuredClone(options) : undefined;
-    return read(() => { const bytes = api.save(snapshot); saved?.(bytes); return bytes; });
+    return read(() => {
+      const bytes = snapshot === undefined ? api.save() : guardedSaves.get(handle)!(snapshot);
+      saved?.(bytes);
+      return bytes;
+    });
   };
   return {
     commands: api.commands,

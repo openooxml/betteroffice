@@ -16,7 +16,7 @@ import * as exportFaces from '../../pptx/src/wasm/exportFaces';
 import { asyncReadsFixture, emfPart, pngPart, truncatedEmfPart, unrenderedEmfPart } from './__fixtures__/asyncReads';
 import { deck, open, replyControl, story, type as typeText } from './worker/peerlessTestHarness';
 import { peerlessSessionOpener, peerlessViewStoreFactory } from './worker/usePeerlessPresentation';
-import { PptxEditor } from './PptxEditor';
+import { PptxEditor, type PptxEditorApi } from './PptxEditor';
 import * as publicApi from './index';
 import type { PptxAsyncEditorAccess, PptxAsyncEditorApi } from './worker/createPeerlessEditorApi';
 import type { PptxPluginContext } from './plugins/types';
@@ -331,6 +331,19 @@ async function expectDirectError(operation: Promise<unknown>, expected: Error, m
 }
 
 const directMutationMembers = Object.keys(directMutationCases('', '')) as (keyof ReturnType<typeof directMutationCases>)[];
+
+test('legacy sync save ignores a click event', async () => {
+  const file = await deck();
+  const font = await readFile(fontPath);
+  let api: PptxEditorApi | undefined;
+  const view = render(<PptxEditor legacySyncApi experimentalWorkerOpen={false} file={file}
+    fonts={[{ family: 'Liberation Sans', bytes: new Uint8Array(font) }]} onReady={(ready) => { api = ready; }} />);
+  try {
+    await waitFor(() => expect(api).toBeDefined(), { timeout: 15_000 });
+    const plain = api!.save();
+    expect(Reflect.apply(api!.save, api, [new MouseEvent('click')])).toEqual(plain);
+  } finally { view.unmount(); }
+}, 30_000);
 
 for (const route of ['worker', 'in-thread'] as const) {
   for (const member of directMutationMembers) {

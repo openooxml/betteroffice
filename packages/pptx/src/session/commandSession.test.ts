@@ -746,6 +746,7 @@ test('client save options apply only to that save', async () => {
       await client.save(options);
       expect(save).toHaveBeenCalledWith(options);
       expect(await client.save()).toEqual(plain);
+      expect(save).toHaveBeenNthCalledWith(2, undefined);
     } finally { save.mockRestore(); }
   } finally { try { await client?.dispose(); } finally { host.dispose(); } }
 });
