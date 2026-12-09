@@ -152,8 +152,9 @@ function assertBackstopRegistered() {
   const slots = init?.fontRegistrationSlots;
   const chain = typeof slots === 'object' ? slots.fontChains?.['calibri|0|0'] : undefined;
   expect(chain).toHaveLength(1);
-  const plain = init?.fonts[chain![0]!];
-  expect(Buffer.from(plain instanceof Uint8Array ? plain : new Uint8Array()).equals(regularBackstop)).toBe(true);
+  const face = init!.fonts[chain![0]!]!;
+  const bytes = face instanceof Uint8Array ? face : init!.fonts[face.substituteOf];
+  expect(bytes instanceof Uint8Array && Buffer.from(bytes).equals(regularBackstop)).toBe(true);
 }
 
 async function printPages(ref: ReturnType<typeof mountEditor>['ref']) {
