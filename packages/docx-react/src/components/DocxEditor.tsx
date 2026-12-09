@@ -688,6 +688,8 @@ export interface DocxEditorRef {
   getZoom: () => number;
   /** Focus the editor */
   focus: () => void;
+  /** Removes keyboard focus from the editor and commits any text being composed. Has no effect when the editor is unfocused. */
+  blur(): void;
   /** Get current page number */
   getCurrentPage: () => number;
   /**

@@ -98,6 +98,7 @@ export const DOCX_REF_REPLICA_ACCESS = {
   setZoom: 'independent',
   getZoom: 'independent',
   focus: 'sync',
+  blur: 'independent',
   getCurrentPage: 'independent',
   getTotalPages: 'independent',
   getMemoryStats: 'independent',
@@ -826,6 +827,7 @@ export function useDocxEditorRefApi({
       setZoom,
       getZoom: () => zoom,
       focus: () => pagedEditorRef.current?.focus(),
+      blur: () => pagedEditorRef.current?.blur(),
       getCurrentPage: () => readCurrentPage?.() ?? scrollPageInfo.currentPage,
       // A preview's layouts are partial, so the count is the full document's even
       // before its pages replace the preview's, as `whenLayoutComplete` reports it.

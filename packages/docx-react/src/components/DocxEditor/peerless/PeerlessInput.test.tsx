@@ -11,6 +11,7 @@ import type { DocxClipboardFragment, DocxTableFragment } from '@betteroffice/doc
 import { admitIntent, createInputAdmission, submitFormattingIntent, submitInputIntent, submitPasteFragment, type PeerlessInputAdmission } from './inputAdmission';
 import { clipboardFragmentPlainText, plainTextClipboardFragment } from '../pasteOptions/pasteText';
 import { installCompositionEventPolyfill } from './compositionEventPolyfill.testing';
+import { createPeerlessShellController } from './shellController';
 import { PLAIN_CONTEXT } from '../../../commands/testing';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -1265,6 +1266,43 @@ test('d2b_terminal_failure_settles_admission_and_recovers_composition_text', asy
   expect(recovered).toEqual(['日本語']);
   expect(phases.at(-1)).toBe('refused');
   expect(input.submitted).toEqual(['replaceSelection']);
+});
+
+test('ref blur commits the active composition exactly once', async () => {
+  const committed: string[] = [];
+  const input = mount(false, {
+    onCompositionChange(state) {
+      if (state?.phase === 'committed') committed.push(state.text);
+    },
+  });
+  const controller = createPeerlessShellController({
+    zoom: 1,
+    read: async () => { throw new Error('No worker reads expected'); },
+    focus: () => input.textarea.focus(),
+    blur: () => input.textarea.blur(),
+  });
+  const { ref } = controller;
+  try {
+    act(() => { ref.focus(); });
+    expect(document.activeElement).toBe(input.textarea);
+    fireEvent.compositionStart(input.textarea);
+    fireEvent.compositionUpdate(input.textarea, { data: '日本語' });
+    expect(committed).toEqual([]);
+
+    act(() => { ref.blur(); });
+    expect(document.activeElement).not.toBe(input.textarea);
+    expect(committed).toEqual(['日本語']);
+    fireEvent.compositionEnd(input.textarea, { data: '日本語' });
+    act(() => { ref.blur(); });
+    expect(committed).toEqual(['日本語']);
+    expect(input.submitted).toEqual(['replaceSelection']);
+    expect(input.entries[0]!.payload).toMatchObject({ text: '日本語' });
+    await act(async () => { input.entries[0]!.settle({ status: 'applied', seq: 1 }); });
+  } finally {
+    controller.dispose();
+    input.unmount();
+    input.admission.dispose();
+  }
 });
 
 test('d2b_disposed_composition_recovers_text_and_removes_listeners', () => {
