@@ -1235,8 +1235,7 @@ impl PptxRenderer {
     ) -> Result<u32> {
         let _call = EngineCall::new(env);
         let renderer = self.renderer_mut(env)?;
-        let bytes = host_font::decode(&bytes, MAX_FONT_BYTES)
-            .map_err(|error| map_error(env, EngineError::message(error.to_string())))?;
+        let bytes = host_font::decode(&bytes, MAX_FONT_BYTES);
         renderer
             .register_font(&family, bold, italic, bytes.into_owned())
             .map_err(|error| map_error(env, error))
@@ -1253,8 +1252,7 @@ impl PptxRenderer {
     ) -> Result<u32> {
         let _call = EngineCall::new(env);
         let renderer = self.renderer_mut(env)?;
-        let bytes = host_font::decode(&bytes, MAX_FONT_BYTES)
-            .map_err(|error| map_error(env, EngineError::message(error.to_string())))?;
+        let bytes = host_font::decode(&bytes, MAX_FONT_BYTES);
         renderer
             .register_fallback_font(&family, bold, italic, bytes.into_owned())
             .map_err(|error| map_error(env, error))

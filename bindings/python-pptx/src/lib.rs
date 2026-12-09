@@ -2733,9 +2733,7 @@ impl PyPresentation {
         let deck = DetachedDeck(&mut self.presentation);
         py.detach(move || {
             let deck = deck;
-            let data = host_font::decode(data, MAX_FONT_BYTES).map_err(|error| {
-                CoreError::Render(betteroffice_pptx::RenderError::Font(error.to_string()))
-            })?;
+            let data = host_font::decode(data, MAX_FONT_BYTES);
             deck.0.register_font(&family, bold, italic, &data)
         })
         .map_err(map_error)
@@ -2756,9 +2754,7 @@ impl PyPresentation {
         let deck = DetachedDeck(&mut self.presentation);
         py.detach(move || {
             let deck = deck;
-            let data = host_font::decode(data, MAX_FONT_BYTES).map_err(|error| {
-                CoreError::Render(betteroffice_pptx::RenderError::Font(error.to_string()))
-            })?;
+            let data = host_font::decode(data, MAX_FONT_BYTES);
             deck.0.register_fallback_font(&family, bold, italic, &data)
         })
         .map_err(map_error)

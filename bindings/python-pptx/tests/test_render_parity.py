@@ -305,7 +305,7 @@ def test_corrupt_woff2_face_keeps_renderer_usable(sample_bytes):
     deck = bo.Presentation.open(sample_bytes)
     corrupt = (fixtures / "Synthetic-Regular.woff2").read_bytes()[:64]
     for register in (deck.register_font, deck.register_fallback_font):
-        with pytest.raises(bo.RenderError, match="WOFF2 reconstruction failed"):
+        with pytest.raises(bo.RenderError, match="Invalid sfnt version 0x774F4632"):
             register("Synthetic Host", corrupt)
     ttf = (fixtures / "Synthetic-Regular.ttf").read_bytes()
     assert deck.register_font("Synthetic Host", ttf) >= 0

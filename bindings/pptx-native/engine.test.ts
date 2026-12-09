@@ -937,7 +937,7 @@ describe('host WOFF2 faces', () => {
       const corrupt = face('Synthetic-Regular.woff2').subarray(0, 64);
       for (const register of ['registerFont', 'registerFallbackFont'] as const) {
         const error = caughtValue(() => renderer[register]('Synthetic Host', false, false, corrupt));
-        expect(error).toBe('font face WOFF2 reconstruction failed');
+        expect(error).toBe('font error: font parse error: Invalid sfnt version 0x774F4632');
       }
       const ttf = face('Synthetic-Regular.ttf');
       expect(renderer.registerFont('Synthetic Host', false, false, ttf)).toBeGreaterThanOrEqual(0);
