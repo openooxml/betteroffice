@@ -759,7 +759,10 @@ mod tests {
         assert_eq!(snap_line_box(content, row).height(), over);
         assert!((snap_exact_line_box(content, row).height() - 2.0 * row).abs() < 1e-4);
         assert_eq!(snap_exact_line_height(row, row), row);
-        let tall = 343.0 * (35.0 / 15.0);
-        assert!((snap_exact_line_height(tall, 35.0 / 15.0) / (35.0 / 15.0) - 343.0).abs() < 1e-3);
+        // one ulp over 343 rows: float error a fixed 1e-5 slack would round up
+        let pitch: f32 = 35.0 / 15.0;
+        let tall = (343.0 * pitch).next_up();
+        assert!(tall / pitch - 343.0 > 1e-5);
+        assert!((snap_exact_line_height(tall, pitch) / pitch - 343.0).abs() < 1e-3);
     }
 }
