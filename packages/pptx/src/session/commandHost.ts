@@ -1789,7 +1789,7 @@ export function registerPresentationCommandHandlers(
     return start !== end || text.length > 0;
   }
 
-  async function runCommand(command: PresentationCommandEnvelope): Promise<TransferResult<PresentationCommandAck>> {
+  function runCommand(command: PresentationCommandEnvelope): TransferResult<PresentationCommandAck> | Promise<TransferResult<PresentationCommandAck>> {
     presentation();
     if (command.kind !== 'activateSlide') refreshTopology();
     if (!matches(command) || !Number.isSafeInteger(command.seq) || command.seq < 1) return ack();
@@ -1818,15 +1818,6 @@ export function registerPresentationCommandHandlers(
     };
     const admitted = admit(command);
     if (typeof admitted === 'string') return refuse(admitted);
-    if (admitted.kind === 'font') {
-      try {
-        const bytes = await decodeWoff2FontFace(admitted.font.bytes);
-        admitted.font = { ...admitted.font, bytes };
-      } catch (error) {
-        return refuse('invalid-payload', undefined, error instanceof Error
-          ? { name: error.name, message: error.message } : { name: 'Error', message: String(error) });
-      }
-    }
     const previous = { version, selection, objectSelection, activeSlideId, editState: lastEditState };
     const changedSlideId = 'selection' in admitted ? admitted.selection?.slideId
       : 'object' in admitted ? admitted.object.slideId : undefined;
@@ -2177,19 +2168,12 @@ export function registerPresentationCommandHandlers(
     return transferable({ ...identity!, epoch: documentEpoch, throughSeq, version,
       ...(updates.length ? { updates } : {}), bytes }, [bytes]);
     },
-    async renderCommandPng(_, request, target, pngOptions) {
+    renderCommandPng(_, request, target, pngOptions) {
       fence(request);
       const opened = presentation();
-      const fonts = pngOptions?.fonts && await Promise.all(pngOptions.fonts.map(async (face) => {
-        const bytes = face?.bytes;
-        if (!(bytes instanceof ArrayBuffer) && !(bytes instanceof Uint8Array)) return face;
-        const buffer = bytes instanceof ArrayBuffer ? bytes : ownedBuffer(bytes);
-        const decoded = await decodeWoff2FontFace(buffer);
-        return decoded === buffer ? face : { ...face, bytes: new Uint8Array(decoded) };
-      }));
       const rendered = slicedFonts ? slicedFonts.completeExport(opened).then((byFamily) =>
-        opened.renderPng(target, { ...pngOptions, fonts: [...(fonts ?? []), ...byFamily] }))
-        : opened.renderPng(target, fonts ? { ...pngOptions, fonts } : pngOptions ?? {});
+        opened.renderPng(target, { ...pngOptions, fonts: [...(pngOptions?.fonts ?? []), ...byFamily] }))
+        : opened.renderPng(target, pngOptions ?? {});
       return pngExportReply(rendered);
     },
     accessCommandEditor(_, request, method, args) {

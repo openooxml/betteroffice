@@ -590,39 +590,6 @@ test('a WOFF2 font face reply is registered and used for layout', async () => {
   expect(runs.some((run) => run.fontFamily === 'Arial' && run.fontId !== 0xffffffff)).toBe(true);
 });
 
-test('a WOFF2 app face registered after open is used for layout', async () => {
-  const woff2 = new Uint8Array(await readFile(new URL('../../../../crates/docx-edit/tests/fonts/LiberationSans-Regular.woff2', import.meta.url))).buffer;
-  const client = await createSharedPresentationCommandClient(await deck(['Arial']), {
-    ...options, defaultFonts: false,
-  }, connection().transport);
-  clients.push(client);
-  const refused = client.dispatch({ kind: 'registerFont', payload: { inputTime: 1, undoGroup: 'app-font',
-    font: { family: 'Arial', bytes: woff2.slice(0, 200) } } });
-  const applied = client.dispatch({ kind: 'registerFont', payload: { inputTime: 2, undoGroup: 'app-font',
-    font: { family: 'Arial', bytes: woff2 } } });
-  const [failed, registered] = await Promise.all([refused, applied]);
-  expect(failed.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
-  expect(failed.mutationResult).toMatchObject({ error: { message: 'font face WOFF2 reconstruction failed' } });
-  expect(registered.outcomes[0].status).toBe('applied');
-  expect(registered.fontId).toBeDefined();
-  const list = JSON.parse(new TextDecoder().decode(client.state.frame!.displayList)) as SlideDisplayList;
-  const runs = list.primitives.filter((primitive) => primitive.kind === 'textBox')
-    .flatMap((box) => box.lines.flatMap((line) => line.runs));
-  expect(runs.some((run) => run.fontFamily === 'Arial' && run.fontId === registered.fontId)).toBe(true);
-});
-
-standaloneWasmTest('PNG export accepts a WOFF2 face in its font options', async () => {
-  const woff2 = new Uint8Array(await readFile(new URL('../../../../crates/docx-edit/tests/fonts/LiberationSans-Regular.woff2', import.meta.url)));
-  const painted = stubPngCanvas();
-  const client = await createPresentationCommandClient(await deck(['Arial']), {
-    ...options, defaultFonts: false,
-  }, connection().transport);
-  clients.push(client);
-  await expect(client.renderPng!({ slide: 0 }, { fonts: [{ family: 'Arial', bytes: woff2 }] }))
-    .resolves.toEqual(new TextEncoder().encode('png'));
-  expect(painted.mock.calls.map(([text]) => text).join('')).toContain('alpha');
-});
-
 test('default sessions enable browser coverage once before registering faces', async () => {
   source({ Calibri: async () => font, Cambria: async () => font });
   const calls: string[] = [];
