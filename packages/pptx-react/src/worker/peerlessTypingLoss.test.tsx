@@ -1,7 +1,7 @@
 import { open, story, type } from './peerlessTestHarness';
 import { expect, spyOn, test } from 'bun:test';
 import type { PptxAsyncEditorAccess } from './createPeerlessEditorApi';
-import { peerlessInputReference, type PeerlessViewStore } from './peerlessViewStore';
+import type { PeerlessViewStore } from './peerlessViewStore';
 import { peerlessViewStoreFactory } from './usePeerlessPresentation';
 const { act, fireEvent } = await import('@testing-library/react');
 
@@ -177,17 +177,12 @@ test('typing after a refusal and before its frame uses the confirmed caret', asy
   } finally { unsubscribe(); }
 });
 
-test('a read-only host still cancels queued edits and blocks typing', async () => {
+test('a read-only editor refuses the host call and writes no typing', async () => {
   const value = await openAtCaret({ readOnly: true });
   await act(async () => {
+    const refused = refusedFill(value);
     type(value.input, 'a');
-    expect(await refusedFill(value)).toBe('read-only');
-    const host = value.store.dispatch({ kind: 'invoke', payload: { method: 'setShapeFill',
-      args: [value.slideId, value.shapeId, 'FF0000'], inputTime: 1, undoGroup: 'host' } }, { reportRefusal: false });
-    const queued = value.store.dispatch({ kind: 'insertText', payload: { text: 'b',
-      at: peerlessInputReference(value.store)!, inputTime: 2, undoGroup: 'typing' } }, { reportRefusal: false });
-    expect((await host).outcomes).toMatchObject([{ status: 'refused', reason: 'read-only' }]);
-    expect((await queued).outcomes).toMatchObject([{ status: 'cancelled', reason: 'dependency-refused' }]);
+    expect(await refused).toBe('read-only');
     await value.api.flushPendingInput();
   });
   expect((await story(value.api)).text).toBe(before);

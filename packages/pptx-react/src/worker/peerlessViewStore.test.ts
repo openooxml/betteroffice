@@ -600,6 +600,7 @@ test('shared input waits for an unsequenced host and rebases its text after refu
 for (const [reason, overrides] of [
   ['moved version', { version: 'v1' }],
   ['null caret', { selection: null }],
+  ['a read-only document', { editState: { ...new FakeCommandClient().state.editState, readOnly: true } }],
   ['object selection', { selection: { ...selection(2), kind: 'object', token: 'token',
     bounds: { x: 0, y: 0, width: 10, height: 10 }, rect: null, canMove: false, canResize: false, units: { x: 1, y: 1 } } }],
 ] as const satisfies readonly (readonly [string, Partial<PresentationCommandAck>])[]) {
