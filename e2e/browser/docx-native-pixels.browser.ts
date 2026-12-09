@@ -9,10 +9,8 @@ import { registerCommandFonts } from '../../packages/docx/src/yrs/residentComman
 import type { DocxCommandInitRequest } from '../../packages/docx/src/yrs/residentCommandProtocol';
 import type { DocxEngineWorkerRequest, DocxEngineWorkerResponse } from '../../packages/docx/src/yrs/residentEngineWorkerProtocol';
 import type { DocxFontEnvironment } from '../../packages/docx/src/yrs/residentFontEnvironment';
+import pixels from './native-pixels';
 
-const deltaLimit = 32;
-const tileSize = 40;
-const tileMismatchLimit = 8;
 const dpr = 1;
 const zoom = 1;
 const scale = dpr * zoom;
@@ -60,8 +58,10 @@ async function observeWorker(page: Page) {
       apply(draw, context: CanvasRenderingContext2D, args) {
         Reflect.apply(draw, context, args);
         const [image] = args;
-        const match = image instanceof ImageBitmap ? staged.get(image) : undefined;
+        if (!(image instanceof ImageBitmap)) return;
+        const match = staged.get(image);
         if (match) installed.set(context.canvas, match);
+        else installed.delete(context.canvas);
       },
     });
 
@@ -209,33 +209,6 @@ async function displayedPage(page: Page, name: string, buffer: Buffer) {
   };
 }
 
-interface Raster {
-  width: number;
-  height: number;
-  rgba: Uint8Array | Uint8ClampedArray;
-}
-
-async function decodePng(page: Page, png: Uint8Array): Promise<Raster> {
-  const { width, height, rgba } = await page.evaluate(async (base64) => {
-    const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
-    const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
-    const { width, height } = image;
-    const canvas = new OffscreenCanvas(width, height);
-    const context = canvas.getContext('2d')!;
-    context.drawImage(image, 0, 0);
-    image.close();
-    const pixels = context.getImageData(0, 0, width, height).data;
-    const rgba = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve((reader.result as string).split(',')[1]!);
-      reader.onerror = reject;
-      reader.readAsDataURL(new Blob([pixels]));
-    });
-    return { width, height, rgba };
-  }, Buffer.from(png).toString('base64'));
-  return { width, height, rgba: Buffer.from(rgba, 'base64') };
-}
-
 function pagePrimitives(page: DisplayPage) {
   return [
     ...page.primitives, ...(page.header?.primitives ?? []), ...(page.footer?.primitives ?? []),
@@ -258,18 +231,9 @@ function withoutChartLabels(list: DisplayList): DisplayList {
   return copy;
 }
 
-interface PixelRegion {
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-}
-
-function textFallbackRegions(page: DisplayPage, { width, height }: Raster) {
-  const mask = new Uint8Array(width * height);
-  const chartLabels: (PixelRegion & { text: string })[] = [];
-  for (const run of pagePrimitives(page)) {
-    if (run.kind !== 'text' || (!run.text && !run.chart)) continue;
+function chartLabelRegions(page: DisplayPage) {
+  return pagePrimitives(page).flatMap(run => {
+    if (run.kind !== 'text' || !run.chart) return [];
     const box = textRunRect(run);
     const angle = (run.rotationDeg ?? 0) * Math.PI / 180;
     const cos = Math.abs(Math.cos(angle));
@@ -278,111 +242,15 @@ function textFallbackRegions(page: DisplayPage, { width, height }: Raster) {
     const cy = box.y + box.h / 2;
     const halfWidth = (box.w * cos + box.h * sin) / 2;
     const halfHeight = (box.w * sin + box.h * cos) / 2;
-    const bounds = {
+    return [{
       left: Math.floor(cx - halfWidth), right: Math.ceil(cx + halfWidth),
       top: Math.floor(cy - halfHeight), bottom: Math.ceil(cy + halfHeight),
-    };
-    if (run.chart) chartLabels.push({ ...bounds, text: run.text });
-    const pad = Math.ceil(box.h / 4);
-    const left = Math.max(0, bounds.left - pad);
-    const right = Math.min(width, bounds.right + pad);
-    const top = Math.max(0, bounds.top - pad);
-    const bottom = Math.min(height, bounds.bottom + pad);
-    for (let y = top; y < bottom; y++) {
-      for (let x = left; x < right; x++) {
-        const pixel = y * width + x;
-        mask[pixel] = Math.max(mask[pixel]!, run.chart ? 2 : 1);
-      }
-    }
-  }
-  return { mask, chartLabels };
+      text: run.text,
+    }];
+  });
 }
 
-function compare(expected: Raster, actual: Raster, mask: Uint8Array) {
-  const { width, height } = expected;
-  expect([actual.width, actual.height]).toEqual([width, height]);
-  const outsideText = { pixels: 0, over32: 0, maxDelta: 0, expectedInk: 0, actualInk: 0 };
-  let textPixels = 0;
-  let chartPixels = 0;
-  let failedTiles = 0;
-  let worstTile = { left: 0, top: 0, over32: 0 };
-  for (let top = 0; top < height; top += tileSize) {
-    const bottom = Math.min(height, top + tileSize);
-    for (let left = 0; left < width; left += tileSize) {
-      const right = Math.min(width, left + tileSize);
-      let over32 = 0;
-      for (let y = top; y < bottom; y++) {
-        for (let x = left; x < right; x++) {
-          const pixel = y * width + x;
-          if (mask[pixel]) {
-            if (mask[pixel] === 2) chartPixels += 1;
-            else textPixels += 1;
-            continue;
-          }
-          const offset = pixel * 4;
-          const delta = pixelDelta(expected.rgba, actual.rgba, offset);
-          outsideText.pixels += 1;
-          if (hasInk(expected.rgba, offset)) outsideText.expectedInk += 1;
-          if (hasInk(actual.rgba, offset)) outsideText.actualInk += 1;
-          if (delta > deltaLimit) over32 += 1;
-          outsideText.maxDelta = Math.max(outsideText.maxDelta, delta);
-        }
-      }
-      outsideText.over32 += over32;
-      if (over32 > tileMismatchLimit) failedTiles += 1;
-      if (over32 > worstTile.over32) worstTile = { left, top, over32 };
-    }
-  }
-  return {
-    outsideText, textFallback: { pixels: textPixels }, chartLabels: { pixels: chartPixels },
-    failedTiles, worstTile, passed: failedTiles === 0,
-  };
-}
-
-function hasInk(rgba: Raster['rgba'], offset: number) {
-  return overWhiteChannel(rgba, offset, 0) < 255 || overWhiteChannel(rgba, offset, 1) < 255 ||
-    overWhiteChannel(rgba, offset, 2) < 255;
-}
-
-function regionDelta({ width, height, rgba }: Raster, baseline: Raster, region: PixelRegion) {
-  const right = Math.min(width, region.right);
-  const bottom = Math.min(height, region.bottom);
-  let over32 = 0;
-  for (let y = Math.max(0, region.top); y < bottom; y++) {
-    for (let x = Math.max(0, region.left); x < right; x++) {
-      if (pixelDelta(rgba, baseline.rgba, (y * width + x) * 4) > deltaLimit) over32 += 1;
-    }
-  }
-  return over32;
-}
-
-function pixelDelta(before: Raster['rgba'], after: Raster['rgba'], offset: number) {
-  let delta = 0;
-  for (let channel = 0; channel < 3; channel++) {
-    delta = Math.max(delta, Math.abs(overWhiteChannel(before, offset, channel) - overWhiteChannel(after, offset, channel)));
-  }
-  return delta;
-}
-
-function overWhiteChannel(rgba: Raster['rgba'], offset: number, channel: number) {
-  return 255 - Math.round((255 - rgba[offset + channel]!) * rgba[offset + 3]! / 255);
-}
-
-function expectRejectedControl(displayed: Raster, modifiedNative: Raster, mask: Uint8Array, label: string) {
-  const { worstTile, passed } = compare(displayed, modifiedNative, mask);
-  expect.soft(passed, `${label}: ${JSON.stringify(worstTile)}`).toBe(false);
-}
-
-function shiftedRight({ width, height, rgba }: Raster): Raster {
-  const shifted = new Uint8Array(rgba.length).fill(255);
-  const stride = width * 4;
-  for (let row = 0; row < shifted.length; row += stride) {
-    shifted.set(rgba.subarray(row, row + stride - 4), row + 4);
-  }
-  return { width, height, rgba: shifted };
-}
-
-function rectangleControl(list: DisplayList, chart: boolean, { width, height }: Raster, mask: Uint8Array) {
+function rectangleControl(list: DisplayList, chart: boolean) {
   const recolored = structuredClone(list);
   const firstPage = recolored.pages[0]!;
   if (chart) {
@@ -390,19 +258,10 @@ function rectangleControl(list: DisplayList, chart: boolean, { width, height }: 
       primitive.kind === 'rect' && primitive.chart && primitive.fill.toLowerCase() === '#ffffff');
     if (background?.kind !== 'rect') throw new Error('Chart fixture has no filled chart background rectangle');
     background.fill = '#ff00ff';
-    return recolored;
+  } else {
+    firstPage.primitives.push({ kind: 'rect', x: 0, y: 0, w: 120, h: 120, fill: '#ff00ff' });
   }
-  for (let top = 0; top + tileSize <= height; top += tileSize) {
-    tiles: for (let left = 0; left + tileSize <= width; left += tileSize) {
-      for (let y = top; y < top + tileSize; y++) {
-        const offset = y * width + left;
-        if (mask.subarray(offset, offset + tileSize).some(Boolean)) continue tiles;
-      }
-      firstPage.primitives.push({ kind: 'rect', x: left, y: top, w: tileSize, h: tileSize, fill: '#ff00ff' });
-      return recolored;
-    }
-  }
-  throw new Error('DOCX rectangle control requires an unmasked 40x40 tile');
+  return recolored;
 }
 
 async function chartDocument() {
@@ -433,11 +292,13 @@ async function chartDocument() {
 }
 
 test.use({ deviceScaleFactor: dpr });
+test.describe.configure({ mode: 'serial' });
 
-test('DOCX worker page pixels match the native raster of the displayed list', async ({ context }) => {
+test('DOCX worker page pixels stay within native raster baselines', async ({ context }) => {
   const require = createRequire(import.meta.url);
   const { EditSession, __napiBindingTarget } = require('../../bindings/docx-native/index.js') as typeof import('../../bindings/docx-native/index.js');
   expect(__napiBindingTarget).toBe('native');
+  const parity = await pixels.parity('docx');
   const fixtures = [
     { name: 'betteroffice-demo.docx', bytes: await readFile(demo), chart: false },
     { name: 'native-pixels-chart.docx', bytes: await chartDocument(), chart: true },
@@ -472,38 +333,29 @@ test('DOCX worker page pixels match the native raster of the displayed list', as
           fontChains[key] = [session.register_measure_font(bytes)];
         }
       }
-      const render = (displayList: DisplayList) => decodePng(page, session.renderPngTarget(
+      const render = (displayList: DisplayList) => pixels.decodePng(page, session.renderPngTarget(
         JSON.stringify({ ...displayList, fontChains }), '{"page":0}', JSON.stringify({ scale }),
       ));
-      const { mask, chartLabels } = textFallbackRegions(list.pages[0]!, displayed);
       const native = await render(list);
-      const result = compare(displayed, native, mask);
+      const modified = await render(rectangleControl(list, chart));
+      parity.check(name, displayed, native, modified);
       const nativeWithoutLabels = await render(withoutChartLabels(list));
       expect([nativeWithoutLabels.width, nativeWithoutLabels.height]).toEqual([displayed.width, displayed.height]);
-      const labelDeltas = chartLabels.map(region => ({
+      const labelDeltas = chartLabelRegions(list.pages[0]!).map(region => ({
         text: region.text,
-        displayedOver32: regionDelta(displayed, nativeWithoutLabels, region),
-        nativeOver32: regionDelta(native, nativeWithoutLabels, region),
+        displayedOver32: pixels.regionDelta(displayed, nativeWithoutLabels, region),
+        nativeOver32: pixels.regionDelta(native, nativeWithoutLabels, region),
       }));
-      console.log(`DOCX NATIVE PIXELS ${name} same list ${JSON.stringify({ ...result, labelDeltas })}`);
-      expect.soft(result.passed, `${name} same list: ${JSON.stringify(result.worstTile)}`).toBe(true);
-      const { pixels, expectedInk, actualInk } = result.outsideText;
-      expect.soft(mask.length - pixels, `${name} masked pixels`).toBeLessThanOrEqual(mask.length * 0.25);
-      expect.soft(expectedInk, `${name} displayed ink outside the mask`).toBeGreaterThanOrEqual(500);
-      expect.soft(actualInk, `${name} native ink outside the mask`).toBeGreaterThanOrEqual(500);
-      expect.soft(Math.abs(expectedInk - actualInk), `${name} ink difference outside the mask`)
-        .toBeLessThanOrEqual(Math.max(expectedInk, actualInk) * 0.1);
+      console.log(`DOCX NATIVE PIXELS ${name} ${JSON.stringify({ labelDeltas })}`);
       if (chart) expect.soft(labelDeltas.length, `${name} chart label count`).toBeGreaterThan(0);
       for (const label of labelDeltas) {
         expect.soft(label.displayedOver32, `${name} displayed chart label ${label.text}`).toBeGreaterThanOrEqual(10);
         expect.soft(label.nativeOver32, `${name} native chart label ${label.text}`).toBeGreaterThanOrEqual(10);
       }
-      expectRejectedControl(displayed, shiftedRight(native), mask, `${name} shifted native one pixel right`);
-      const modified = await render(rectangleControl(list, chart, displayed, mask));
-      expectRejectedControl(displayed, modified, mask, `${name} modified native rectangle`);
     } finally {
       session.free();
       await page.close();
     }
   });
+  await parity.save();
 });

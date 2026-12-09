@@ -34,7 +34,7 @@ interface Raster {
 }
 
 type Counts = { failedTiles: number; over32: number };
-type Format = 'xlsx' | 'pptx';
+type Format = 'docx' | 'xlsx' | 'pptx';
 type Baseline = Record<Format, Record<string, Counts>>;
 
 async function decodePng(page: Page, png: string | Uint8Array): Promise<Raster> {
@@ -74,6 +74,28 @@ function crop(raster: Raster, width: number, height: number, label: string): Ras
 
 function overWhiteChannel(rgba: Uint8Array, offset: number, channel: number) {
   return 255 - Math.round((255 - rgba[offset + channel]!) * rgba[offset + 3]! / 255);
+}
+
+function regionDelta({ width, height, rgba }: Raster, baseline: Raster, region: {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}) {
+  const right = Math.min(width, region.right);
+  const bottom = Math.min(height, region.bottom);
+  let over32 = 0;
+  for (let y = Math.max(0, region.top); y < bottom; y++) {
+    for (let x = Math.max(0, region.left); x < right; x++) {
+      const offset = (y * width + x) * 4;
+      let delta = 0;
+      for (let channel = 0; channel < 3; channel++) {
+        delta = Math.max(delta, Math.abs(overWhiteChannel(rgba, offset, channel) - overWhiteChannel(baseline.rgba, offset, channel)));
+      }
+      if (delta > deltaLimit) over32++;
+    }
+  }
+  return over32;
 }
 
 function inkDelta(rgba: Uint8Array, offset: number) {
@@ -177,7 +199,7 @@ async function parity(format: Format) {
   const baseline = (await readBaseline())[format];
   const measured: Record<string, Counts> = {};
   return {
-    check(name: string, displayed: Raster, native: Raster) {
+    check(name: string, displayed: Raster, native: Raster, modifiedNative?: Raster) {
       const label = `${format.toUpperCase()} NATIVE PIXELS ${name}`;
       expect([native.width, native.height], `${name} raster dimensions`).toEqual([displayed.width, displayed.height]);
       const { failedTiles, over32, displayedInk, nativeInk } = compare(displayed, native);
@@ -191,8 +213,10 @@ async function parity(format: Format) {
       check(label, counts, base);
       expect(() => check(label, compare(displayed, shifted(native)), base), `${name} one-pixel shift control`)
         .toThrow(/pixel baseline exceeded/);
-      const recolor = compare(displayed, recolored(displayed, native));
-      expect(() => check(label, recolor, base), `${name} 120x120 recolor control`).toThrow(/pixel baseline exceeded/);
+      const rectangle = modifiedNative ?? recolored(displayed, native);
+      const control = modifiedNative ? 'modified native rectangle' : '120x120 recolor control';
+      expect([rectangle.width, rectangle.height], `${name} ${control} raster dimensions`).toEqual([displayed.width, displayed.height]);
+      expect(() => check(label, compare(displayed, rectangle), base), `${name} ${control}`).toThrow(/pixel baseline exceeded/);
       if (update) measured[name] = counts;
     },
     async save() {
@@ -204,4 +228,4 @@ async function parity(format: Format) {
   };
 }
 
-export default { configureFonts, localFonts, crop, decodePng, parity };
+export default { configureFonts, localFonts, crop, decodePng, parity, regionDelta };
