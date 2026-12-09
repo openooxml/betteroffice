@@ -51,8 +51,12 @@ export function useFontRoute(props: FontRouteProps, worker: boolean, load: () =>
   const committed = lastOpen.current === open.identity ? lastProps.current : undefined;
   const previous = held ? committed : undefined;
   useInsertionEffect(() => {
-    if (held || !fonts) return;
-    lastProps.current = props;
+    if (held || !fonts) {
+      if (lastOpen.current !== open.identity) lastProps.current = undefined;
+      return;
+    }
+    const { fonts: current, defaultFonts, loadFontFace, experimentalSlicedFonts } = props;
+    lastProps.current = { fonts: current, defaultFonts, loadFontFace, experimentalSlicedFonts };
     lastOpen.current = open.identity;
   }, [held, open.identity, props.fonts, props.defaultFonts, props.loadFontFace, props.experimentalSlicedFonts]);
   const legacy = previous ? { fonts: legacyFonts(previous.fonts) ?? empty, defaultFonts: previous.defaultFonts,
