@@ -120,6 +120,15 @@ function sameOpen(committed: OpenIdentity | undefined, current: OpenIdentity): b
   return committed !== undefined && committed.every((value, index) => Object.is(value, current[index]));
 }
 
+type OpenEntry = ReturnType<typeof readOpenFonts> & { identity: OpenIdentity };
+
+function openFonts(
+  props: DocxEditorProps, identity: OpenIdentity, onError: (entry: OpenEntry) => (error: Error) => void,
+): OpenEntry {
+  const entry = { identity } as OpenEntry;
+  return Object.assign(entry, readOpenFonts(props, onError(entry)));
+}
+
 const FontOptionsPeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function FontOptionsPeerlessDocxEditor(props, ref) {
   const { documentBuffer, collaboration, onError } = props;
   const document = documentBuffer ? null : props.document;
@@ -127,18 +136,16 @@ const FontOptionsPeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>
   const clientId = collaboration?.clientId;
   const initialUpdate = collaboration?.initialUpdate;
   const identity: OpenIdentity = [documentBuffer, document, collaborative, clientId, initialUpdate];
-  const committed = useRef<(ReturnType<typeof readOpenFonts> & { identity: OpenIdentity }) | null>(null);
+  const committed = useRef<OpenEntry | null>(null);
   const onErrorRef = useRef(onError);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const opened = sameOpen(committed.current?.identity, identity) ? committed.current! : {
-    ...readOpenFonts(props, error => {
-      if (mounted.current && sameOpen(committed.current?.identity, identity)) onErrorRef.current?.(error, { recoverable: true });
-    }), identity,
-  };
+  const opened = sameOpen(committed.current?.identity, identity) ? committed.current! : openFonts(props, identity, entry => error => {
+    if (mounted.current && committed.current === entry) onErrorRef.current?.(error, { recoverable: true });
+  });
   const { snapshot, invalid } = opened;
   const liveFonts = snapshot || invalid ? undefined : props.fonts;
   const keyedLiveFonts = useMemo(() => withFontKeys(liveFonts), [liveFonts]);
@@ -151,6 +158,7 @@ const FontOptionsPeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>
   useLayoutEffect(() => {
     committed.current = opened;
     onErrorRef.current = onError;
+    return () => { committed.current = null; };
   }, [opened, onError]);
 
   const reported = useRef<FontOptionsError | undefined>(undefined);

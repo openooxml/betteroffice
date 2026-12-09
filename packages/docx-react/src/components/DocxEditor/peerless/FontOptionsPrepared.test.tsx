@@ -262,6 +262,24 @@ test('a preload failure after unmount does not call onError', async () => {
   expect(onError).not.toHaveBeenCalled();
 }, 20_000);
 
+test('a preload failure of an earlier open does not reach a later open of the same buffer', async () => {
+  watchFonts();
+  let rejectPreparation!: (error: Error) => void;
+  const preparation = spyOn(await import('./preparedFontSource'), 'prepareFontSource')
+    .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPreparation = reject; }));
+  restorers.push(() => preparation.mockRestore());
+  const onError = mock((_error: Error) => {});
+  const editor = mountEditor({ fontSource: { bundled: { packs: [] } }, fontLoading: 'preload', onError });
+  await waitFor(() => expect(preparation).toHaveBeenCalledTimes(1));
+  editor.rerender('Other document', { documentBuffer: new Uint8Array(source) } as EditorOptions);
+  await settleFonts();
+  editor.rerender('Same buffer again', { fontSource: 'backstop', fontLoading: 'on-demand' });
+  await settleFonts();
+  rejectPreparation(new Error('Preload failed'));
+  await settleFonts();
+  expect(onError).not.toHaveBeenCalled();
+}, 20_000);
+
 test('preload with a custom provider loads app faces before using the provider for document requirements', async () => {
   const urls = watchFonts();
   const requestsAtResolve: string[][] = [];
