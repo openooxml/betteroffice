@@ -529,7 +529,8 @@ test.each(['readRevisions', 'readReview'] as const)('%s flushes input and groups
     sites: [{ kind: 'deletion', range, preview: 'beta' }, { kind: 'insertion', range, preview: 'BETA' }] }],
     ...(kind === 'readReview' ? { comments } : {}) });
   expect(flush).toHaveBeenCalledTimes(1);
-  expect(read.mock.calls).toEqual([[{ kind }]]);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledWith({ kind });
 });
 
 test('readReview rejects before the worker is ready', async () => {
