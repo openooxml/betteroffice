@@ -11,15 +11,11 @@ try {
   }).observe({ type: 'longtask', buffered: true });
 } catch {}
 
-let rafTimes: number[] | null = null;
-function tick(now: number) {
-  if (rafTimes) rafTimes.push(performance.timeOrigin + now);
-  requestAnimationFrame(tick);
-}
-requestAnimationFrame(tick);
-
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface Cell { row: number; col: number }
+type ScrollAxis = 'x' | 'y';
+interface ScrollPosition { offset: number; painted: number | null; max: number; paintedAt?: number }
+interface ScrollSample { at: number; position: ScrollPosition | null }
 export interface ArmProbe {
   /** The painted cell area (headers included); used for content and blank-frame crops. */
   gridRect(): Rect | null;
@@ -31,6 +27,7 @@ export interface ArmProbe {
   setA1(value: number): Promise<unknown>;
   /** Scrolls so `row` is at the top; zero-based. */
   scrollToRow(row: number): Promise<unknown>;
+  scrollPosition(axis: ScrollAxis): ScrollPosition | null;
   /** '' while no in-cell editor is open, its text while open, null when the arm can't tell. */
   editorText(): string | null;
   /** Makes the named sheet active; resolves true once asked. */
@@ -46,8 +43,9 @@ export interface Cmp extends ArmProbe {
   longtasks: [number, number][];
   errors: string[];
   info: Record<string, unknown>;
-  rafStart(): void;
-  rafStop(): number[];
+  rafStart(axis: ScrollAxis): void;
+  rafStop(): ScrollSample[];
+  traceMark(name: string): number;
 }
 
 export const rectOf = (element: Element): Rect => {
@@ -64,10 +62,20 @@ export function largestCanvas(root: ParentNode = document) {
 export const nextFrame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
 
 export function expose(arm: string, t0: number, probe: ArmProbe, ready: Promise<unknown>, info: Record<string, unknown> = {}) {
+  let samples: ScrollSample[] = [];
+  let request = 0;
   const cmp: Cmp = {
     ...probe, arm, wb: workbookName, t0Epoch: performance.timeOrigin + t0, ready, longtasks, errors, info,
-    rafStart() { rafTimes = []; },
-    rafStop() { const out = rafTimes ?? []; rafTimes = null; return out; },
+    rafStart(axis) {
+      samples = [];
+      function tick() {
+        samples.push({ at: performance.timeOrigin + performance.now(), position: probe.scrollPosition(axis) });
+        request = requestAnimationFrame(tick);
+      }
+      tick();
+    },
+    rafStop() { cancelAnimationFrame(request); return samples; },
+    traceMark(name) { return performance.timeOrigin + performance.mark(name).startTime; },
   };
   ready.then(() => { cmp.readyEpoch = performance.timeOrigin + performance.now(); }, (error) => errors.push(`ready: ${String(error)}`));
   Object.assign(window, { cmp });

@@ -288,7 +288,7 @@ fn capped_cell_targets(keys: &[String], cells: &[CellAddress]) -> (Vec<CellTarge
     (targets, cells.len() > MAX_DIAGNOSTIC_CELLS)
 }
 
-fn parse_cell(text: &str) -> Option<CellRef> {
+pub(super) fn parse_cell(text: &str) -> Option<CellRef> {
     CellRef::parse_a1(&text.to_ascii_uppercase())
         .ok()
         .map(|cell| CellRef::new(cell.row, cell.col))
@@ -511,8 +511,10 @@ impl Workbook {
         match operation {
             EditOperation::ReplaceText { .. } => None,
             EditOperation::SetCellInputs { .. }
+            | EditOperation::SetCopiedCellInputs { .. }
             | EditOperation::SetCellValues { .. }
-            | EditOperation::SetFormulas { .. } => self
+            | EditOperation::SetFormulas { .. }
+            | EditOperation::SetCopiedFormulas { .. } => self
                 .locked_cell(target.sheet, target.iter())
                 .map(|message| (EditFailureCode::LockedTarget, message)),
             EditOperation::SetNumberFormat { .. } | EditOperation::PatchStyle { .. } => {

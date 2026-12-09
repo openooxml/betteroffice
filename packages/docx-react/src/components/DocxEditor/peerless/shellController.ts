@@ -26,7 +26,8 @@ import { flushAdmittedInput, type PeerlessAdmissionResult, type PeerlessFormatti
 import type { DocxHostSearch } from '../hooks/useHostSearch';
 import type { SelectionState } from '../types';
 import { yrsSelectionState } from '../hooks/useSelectionTracker';
-import { groupRevisions } from '../revisionGroups';
+import { groupReview, groupRevisions } from '../revisionGroups';
+import { hostReviewComments } from '../../../../../../shared/office-session/docxReview';
 import { readPresentedReview, reviewDescribes, reviewMatches } from './workerReview';
 import { workerRevisions, type WorkerRevisionState } from './workerRevisions';
 import type { DocxProposalResult, DocxProposalSnapshot, DocxReviewSnapshot, DocxReviewTarget, YrsStoryRange } from '@betteroffice/docx/yrs';
@@ -269,16 +270,20 @@ export function createPeerlessShellController(initial: Options) {
     if (current !== binding) throw new WorkerReadSupersededError('Document was replaced');
     return current;
   };
-  const readVersioned = async <K extends DocxDocumentRead['kind']>(request: DocxDocumentRead & { kind: K }): Promise<{ version: string; value: DocxDocumentReadValues[K] }> => {
-    const current = await flush();
+  const readVersioned = async <K extends DocxDocumentRead['kind']>(request: DocxDocumentRead & { kind: K }, settle = flush): Promise<{ version: string; value: DocxDocumentReadValues[K] }> => {
+    const readGeneration = generation;
+    const current = await settle();
+    if (current !== binding || readGeneration !== generation) throw new WorkerReadSupersededError('Document was replaced');
     const view = current.viewStore.getSnapshot();
     const revisionReadAtStart = revisionRead;
     const result = await options.read<K>(request);
-    if (current !== binding) throw new WorkerReadSupersededError('Document was replaced');
+    if (current !== binding || readGeneration !== generation) throw new WorkerReadSupersededError('Document was replaced');
     if (view.version !== current.viewStore.getSnapshot().version || !sameIdentity(view.identity, current.viewStore.getSnapshot().identity)) throw new WorkerReadSupersededError('Worker read was superseded');
-    if (request.kind === 'readRevisions' && revisionReadAtStart === revisionRead) {
+    const sites = request.kind === 'readRevisions' ? result.value as DocxDocumentReadValues['readRevisions']
+      : request.kind === 'readReview' ? (result.value as DocxDocumentReadValues['readReview']).revisions : null;
+    if (sites && revisionReadAtStart === revisionRead) {
       revisionRead.value = {
-        ids: new Set((result.value as DocxDocumentReadValues['readRevisions']).map(site => site.revisionId)),
+        ids: new Set(sites.map(site => site.revisionId)),
         version: result.version,
         viewVersion: view.version,
       };
@@ -967,6 +972,11 @@ export function createPeerlessShellController(initial: Options) {
     readRevisions: async () => {
       const { version, value } = await readVersioned({ kind: 'readRevisions' });
       return { version, revisions: groupRevisions(value) };
+    },
+    readReview: async () => {
+      const { version, value } = await readVersioned({ kind: 'readReview' }, flushComments);
+      return groupReview(version, options.hostComments
+        ? { ...value, comments: hostReviewComments(options.hostComments, value.comments) } : value);
     },
     getParagraphIdentities: () => read({ kind: 'paragraphIdentities' }),
     resolveParagraphAnchors: async (anchors) => {

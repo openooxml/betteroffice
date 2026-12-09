@@ -64,10 +64,8 @@ impl VsdxRenderer {
         italic: bool,
         bytes: Vec<u8>,
     ) -> Result<u32, JsValue> {
-        self.renderer
-            .register_font(family, bold, italic, bytes)
-            .map(|id| id.to_u32())
-            .map_err(js_error)
+        self.register_font_inner(family, bold, italic, bytes)
+            .map_err(|error| JsValue::from_str(&error))
     }
 
     #[wasm_bindgen(js_name = outlineGlyphJson)]
@@ -221,6 +219,26 @@ impl VsdxRenderer {
     }
 }
 
+impl VsdxRenderer {
+    fn register_font_inner(
+        &mut self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+        bytes: Vec<u8>,
+    ) -> Result<u32, String> {
+        if bytes.starts_with(b"wOF2") {
+            return Err(
+                betteroffice_fonts::FaceError::UnsupportedCodec("woff2".into()).to_string(),
+            );
+        }
+        self.renderer
+            .register_font(family, bold, italic, bytes)
+            .map(|id| id.to_u32())
+            .map_err(|error| error.to_string())
+    }
+}
+
 impl Default for VsdxRenderer {
     fn default() -> Self {
         Self::new()
@@ -246,6 +264,19 @@ fn js_error(error: impl std::fmt::Display) -> JsValue {
 mod tests {
     use super::{VsdxDocument, VsdxRenderer, parse_vsdx_json};
     use vsdx_edit::EditCtx;
+
+    #[test]
+    fn register_font_rejects_woff2_as_an_unsupported_codec() {
+        let bytes =
+            include_bytes!("../../betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2");
+        let mut renderer = VsdxRenderer::new();
+        let fonts = renderer.renderer.fonts().font_count();
+        let error = renderer
+            .register_font_inner("Synthetic", false, false, bytes.to_vec())
+            .unwrap_err();
+        assert_eq!(error, "unsupported font face codec: woff2");
+        assert_eq!(renderer.renderer.fonts().font_count(), fonts);
+    }
 
     fn nested_document() -> VsdxDocument {
         VsdxDocument::open_collaborative(

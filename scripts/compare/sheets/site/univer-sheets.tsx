@@ -2,6 +2,7 @@ import '@univerjs/preset-sheets-core/lib/index.css';
 import * as presets from '@univerjs/presets';
 import * as sheetsCore from '@univerjs/preset-sheets-core';
 import enUS from '@univerjs/preset-sheets-core/locales/en-US';
+import { IRenderManagerService } from '@univerjs/engine-render';
 import { errors, expose, largestCanvas, nextFrame, rectOf, workbookName } from '../common/probe';
 
 const { createUniver, LocaleType, mergeLocales } = presets;
@@ -52,6 +53,15 @@ const ready = (async () => {
 
 expose('univer-sheets', t0, {
   gridRect: () => { const canvas = largestCanvas(container); return canvas ? rectOf(canvas) : null; },
+  scrollPosition(axis) {
+    const scene = injector.get(IRenderManagerService).getRenderById(workbook.getId())?.scene;
+    const viewport = scene?.getViewport('viewMain');
+    if (!viewport) return null;
+    const offset = axis === 'x' ? viewport.viewportScrollX : viewport.viewportScrollY;
+    const bounds = viewport.getBounding();
+    const max = offset + (axis === 'x' ? scene.width - bounds.right : scene.height - bounds.bottom);
+    return Number.isFinite(offset) && Number.isFinite(max) ? { offset, painted: offset, max: Math.max(0, max) } : null;
+  },
   async active() {
     const range = any(univerAPI).getActiveWorkbook()?.getActiveRange?.();
     return range ? { row: range.getRow(), col: range.getColumn() } : null;
