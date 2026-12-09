@@ -69,7 +69,7 @@ test('exported union narrows and forwards through React wrappers', () => {
   const check = (props: XlsxEditorProps) => {
     if (!props.legacySyncApi) {
       assertType<Equal<typeof props, XlsxAsyncEditorProps>>();
-      props.onReady?.({ mediaBytes: async (): Promise<Uint8Array | undefined> => undefined } as XlsxAsyncEditorApi);
+      props.onReady?.({} as XlsxAsyncEditorApi);
     }
     const options: XlsxEditorProps = { onReady: (api) => {
       assertType<Equal<typeof api, XlsxAsyncEditorApi>>();
