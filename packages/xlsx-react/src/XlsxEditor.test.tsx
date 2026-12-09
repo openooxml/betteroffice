@@ -5523,6 +5523,12 @@ describe('async editor host props', () => {
               expect(rand.value).toBeGreaterThanOrEqual(0);
               expect(rand.value).toBeLessThan(1);
             }
+            for (const between of [actual[3], expected[3]]) {
+              if (between?.kind !== 'number') throw new Error('Expected a numeric RANDBETWEEN result');
+              expect(Number.isInteger(between.value)).toBe(true);
+              expect(between.value).toBeGreaterThanOrEqual(1);
+              expect(between.value).toBeLessThanOrEqual(1_000_000);
+            }
           } finally {
             timezone.mockRestore();
             now.mockRestore();
@@ -5574,8 +5580,8 @@ describe('async editor host props', () => {
           await act(async () => { expect(await api.recalculate()).toEqual(legacy.recalculate()); });
           expect(await api.version()).toBe(version);
           expect(await api.save()).toEqual(legacy.save());
-          expect(changed).toHaveBeenCalledTimes(1);
-          expect(documentChanged.mock.calls).toEqual([[{ version }]]);
+          expect(changed).not.toHaveBeenCalled();
+          expect(documentChanged).not.toHaveBeenCalled();
 
           now.mockReturnValue((serial - 25_569) * 86_400_000);
           await act(async () => { expect(await api.recalculate()).toEqual(legacy.recalculate()); });
