@@ -6,7 +6,7 @@ import { act, render, waitFor } from '@testing-library/react';
 import JSZip from 'jszip';
 import { openPresentation, ProposalPictureMediaTooLargeError, StaleProposalError, type AsyncCollaborationReplica, type PresentationHandle } from '@betteroffice/pptx';
 import { PRESENTATION_COMMAND_MUTATIONS } from '@betteroffice/pptx/worker';
-import { directMutationCases, directMutationDeck, directMutationError, invalidPictureDrafts } from '../../pptx/src/session/__fixtures__/directMutations';
+import { directMutationCases, directMutationDeck, directMutationError, pictureMutationCases, pictureTransportCases } from '../../pptx/src/session/__fixtures__/directMutations';
 import { commandMetafileSvgModule, type MetafileSvgModule } from '../../pptx/src/session/metafileSvg';
 import { metafileWasmAssetUrl } from '../../pptx/src/wasm/asset';
 import { pngPicturesFixture } from '../../pptx/test/__fixtures__/pngPicturesFixture';
@@ -358,46 +358,71 @@ for (const route of ['worker', 'in-thread'] as const) {
       try {
         const access = await api.handleAsync();
         const { slideId, shapeId, storyId } = await story(api);
-        const { invalid } = directMutationCases(slideId, shapeId, storyId)[member];
+        const mutation = directMutationCases(slideId, shapeId, storyId)[member];
+        const invalidCases = 'missingSlide' in mutation ? [mutation.invalid, mutation.missingSlide] : [mutation.invalid];
         const before = await access.version();
         await act(async () => {
-          const rejected = Reflect.apply(access[member], access, invalid);
-          if (member === 'addPicture') await expectAdmissionError(rejected, 'target-changed');
-          else await expectDirectError(rejected, directMutationError(() => Reflect.apply(direct[member], direct, invalid)));
+          for (const args of invalidCases) {
+            const expected = directMutationError(() => Reflect.apply(direct[member], direct, args));
+            const posted = postedWorkerMessageCount();
+            await expectDirectError(Reflect.apply(access[member], access, args), expected);
+            if (route === 'worker') expect(postedWorkerMessageCount()).toBeGreaterThan(posted);
+            expect(await access.version()).toBe(before);
+          }
         });
-        expect(await access.version()).toBe(before);
       } finally { direct.dispose(); view.unmount(); }
     }, 30_000);
   }
 
-  test(`${route} handleAsync addPicture rejects invalid drafts before posting to the worker`, async () => {
+  test(`${route} handleAsync addPicture matches direct draft outcomes`, async () => {
+    const file = await deck();
+    const clientId = 7811;
+    const { api, view } = await openAsyncEditor(route, false, file, undefined, clientId);
+    const direct = openPresentation(file, { clientId });
+    try {
+      const access = await api.handleAsync();
+      const { slideId } = await story(api);
+      await act(async () => {
+        for (const args of Object.values(pictureMutationCases(slideId))) {
+          const before = await access.version();
+          let receipt: ReturnType<PresentationHandle['addPicture']> | undefined;
+          let error: Error | undefined;
+          try { receipt = Reflect.apply(direct.addPicture, direct, args); }
+          catch (caught) {
+            if (!(caught instanceof Error)) throw caught;
+            error = caught;
+          }
+          const posted = postedWorkerMessageCount();
+          const operation = Reflect.apply(access.addPicture, access, args);
+          if (error) await expectDirectError(operation, error);
+          else expect(await operation).toEqual(receipt);
+          if (route === 'worker') expect(postedWorkerMessageCount()).toBeGreaterThan(posted);
+          if (error) expect(await access.version()).toBe(before);
+        }
+      });
+      expect(await access.snapshot()).toEqual(direct.snapshot());
+    } finally { direct.dispose(); view.unmount(); }
+  }, 30_000);
+
+  test(`${route} handleAsync addPicture refuses unmeasurable or oversized media before posting`, async () => {
     const file = await deck();
     const { api, view } = await openAsyncEditor(route, false, file);
     const direct = openPresentation(file);
     try {
       const access = await api.handleAsync();
-      const { slideId, shapeId, storyId } = await story(api);
-      const { invalid: missingSlide } = directMutationCases(slideId, shapeId, storyId).addPicture;
+      const { slideId } = await story(api);
       const before = await access.version();
       await act(async () => {
-        for (const [label, draft] of Object.entries(invalidPictureDrafts())) {
+        for (const { args, message } of Object.values(pictureTransportCases(slideId))) {
+          const expected = directMutationError(() => Reflect.apply(direct.addPicture, direct, args));
+          if (message !== undefined) expect(expected.message).not.toBe(message);
           const posted = postedWorkerMessageCount();
-          const args = [slideId, label === 'XML-invalid name'
-            ? { ...draft, rect: Object.assign(Object.create({}), draft.rect) }
-            : draft];
-          const rejected = Reflect.apply(access.addPicture, access, args);
-          if (label === 'XML-invalid name') {
-            const error = directMutationError(() => Reflect.apply(direct.addPicture, direct, args));
-            expect(error.message).toBe('invalid text: character U+0000 cannot be stored in a PPTX file');
-            await expectDirectError(rejected, error);
-          } else await expect(rejected).rejects.toThrow();
+          await expectDirectError(Reflect.apply(access.addPicture, access, args),
+            message === undefined ? expected : new Error(message));
           expect(postedWorkerMessageCount()).toBe(posted);
+          expect(await access.version()).toBe(before);
         }
-        const posted = postedWorkerMessageCount();
-        await expectAdmissionError(Reflect.apply(access.addPicture, access, missingSlide), 'target-changed');
-        expect(postedWorkerMessageCount()).toBe(posted);
       });
-      expect(await access.version()).toBe(before);
     } finally { direct.dispose(); view.unmount(); }
   }, 30_000);
 
@@ -419,8 +444,12 @@ for (const route of ['worker', 'in-thread'] as const) {
       const rects = [new Rectangle(), runInNewContext('({ x: 200000, y: 200000, width: 1500000, height: 900000 })') as Rectangle];
       await act(async () => {
         for (const rect of rects) {
-          expect(await access.addPicture(slideId, { ...draft, rect }))
-            .toEqual(direct.addPicture(slideId, { ...draft, rect }));
+          const input = { ...draft, rect, extra: () => {} };
+          const expected = direct.addPicture(slideId, input);
+          const operation = access.addPicture(slideId, input);
+          input.name = 'Changed name';
+          input.rect.x = 0;
+          expect(await operation).toEqual(expected);
         }
       });
       expect(await access.snapshot()).toEqual(direct.snapshot());
@@ -933,7 +962,8 @@ test('in-thread handleAsync preserves the typed proposal picture media limit', a
 }, 30_000);
 
 test('worker handleAsync refuses a picture for a missing slide while text input is pending', async () => {
-  const { api, commands, view } = await open();
+  const { api, bytes, commands, view } = await open();
+  const direct = openPresentation(bytes);
   try {
     const access = await api.handleAsync();
     const { shapeId, storyId, slideId } = await story(api);
@@ -942,14 +972,14 @@ test('worker handleAsync refuses a picture for a missing slide while text input 
     replyControl.hold();
     act(() => { typeText(view.getByRole('textbox', { name: 'Slide text' }), 'a'); });
     await waitFor(() => expect(replyControl.count()).toBeGreaterThan(0));
+    const expected = directMutationError(() => direct.addPicture('missing-slide', draft));
     const refusal = access.addPicture('missing-slide', draft);
     await act(async () => {
       replyControl.release();
-      await refusal.catch(() => {});
+      await expectDirectError(refusal, expected);
     });
-    await expectAdmissionError(refusal, 'target-changed');
-    expect(commands.some((command) => command.kind === 'invoke' && command.payload.method === 'addPicture')).toBe(false);
-  } finally { replyControl.release(); view.unmount(); }
+    expect(commands.some((command) => command.kind === 'invoke' && command.payload.method === 'addPicture')).toBe(true);
+  } finally { direct.dispose(); replyControl.release(); view.unmount(); }
 }, 30_000);
 
 test('worker handleAsync starts browser font installation while registration is pending', async () => {

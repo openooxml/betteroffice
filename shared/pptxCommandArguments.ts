@@ -2,9 +2,6 @@ import type { PresentationCommandMutation } from '../packages/pptx/src/session/c
 import type { PictureDraft } from '../packages/pptx/src/types';
 
 const MAX_PICTURE_BYTES = 8 * 1024 * 1024;
-const MAX_COORDINATE = 1_000_000_000_000_000;
-const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const pictureTypes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/bmp', 'image/tiff', 'image/webp', 'image/svg+xml']);
 const directArgCounts = {
   setStoryParagraphs: 2, insertParagraphBreak: 2, setSlideLayout: 3, addTextBox: 2,
   addShape: 2, addLine: 2, addPicture: 2, insertText: 4,
@@ -16,61 +13,30 @@ export function isDirectMutation(method: string): method is DirectMutationMethod
   return Object.prototype.hasOwnProperty.call(directArgCounts, method);
 }
 
-function pictureMediaLength(value: string): number {
-  const invalid = /[^A-Za-z0-9+/=]/u.exec(value);
-  const bytes = invalid && /[^\x00-\x7f]/.test(value) ? new TextEncoder().encode(value) : undefined;
-  const length = bytes ? bytes.length : value.length;
-  const last = bytes?.[length - 1] ?? value.charCodeAt(length - 1);
-  const invalidSymbol = (offset: number) => new Error(
-    `invalid image data: Invalid symbol ${bytes ? bytes[offset] : value.charCodeAt(offset)}, offset ${offset}.`);
-  if (invalid && length % 4 === 1 && last !== 61 && !BASE64_ALPHABET.includes(String.fromCharCode(last))) {
-    throw invalidSymbol(length - 1);
+function preparePictureArguments(slideId: string, draft: PictureDraft): [string, PictureDraft] {
+  const keys = Object.keys(draft ?? {});
+  const hasMedia = keys.includes('mediaBase64');
+  const mediaBase64 = hasMedia ? draft.mediaBase64 : undefined;
+  if (hasMedia) {
+    if (typeof mediaBase64 !== 'string') throw new Error('a picture needs a base64 string');
+    const padding = mediaBase64.endsWith('==') ? 2 : mediaBase64.endsWith('=') ? 1 : 0;
+    const length = Math.floor(mediaBase64.length * 3 / 4) - padding;
+    if (length > MAX_PICTURE_BYTES) throw new Error(`invalid deck state: image is ${length} bytes, exceeds the ${MAX_PICTURE_BYTES}-byte limit`);
   }
-  const equals = value.indexOf('=');
-  const terminal = Math.max(0, Math.ceil(length / 4) * 4 - 4);
-  const badPadding = equals !== -1 && (equals < terminal + 2 || /[^=]/.test(value.slice(equals)));
-  if (invalid || badPadding) throw invalidSymbol(Math.min(invalid?.index ?? length, badPadding ? equals : length));
-  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
-  const end = length - padding;
-  if (end % 4 === 1) throw new Error(`invalid image data: Invalid input length: ${length}`);
-  if (length % 4 !== 0) throw new Error('invalid image data: Invalid padding');
-  const trailingBits = padding === 2 ? 15 : padding === 1 ? 3 : 0;
-  if (BASE64_ALPHABET.indexOf(value[end - 1] ?? '') & trailingBits) {
-    throw new Error(`invalid image data: Invalid last symbol ${value.charCodeAt(end - 1)}, offset ${end - 1}.`);
+  const fields: Record<string, unknown> = { slideId };
+  for (const key of keys) {
+    if (key === 'mediaBase64') fields[key] = '';
+    else if (key === 'name' || key === 'rect' || key === 'contentType') fields[key] = draft[key];
   }
-  return length / 4 * 3 - padding;
-}
-
-function preparePictureDraft(slideId: string, draft: PictureDraft): PictureDraft {
-  if (typeof slideId !== 'string') throw new Error('a picture needs a slide ID string');
-  if (!draft || typeof draft !== 'object') throw new Error('a picture needs a draft');
-  const { name, rect, contentType, mediaBase64 } = draft;
-  if (typeof name !== 'string') throw new Error('a picture needs a name string');
-  if (typeof contentType !== 'string') throw new Error('a picture needs an image type string');
-  if (typeof mediaBase64 !== 'string') throw new Error('a picture needs a base64 string');
-  if (!rect || typeof rect !== 'object') throw new Error('a picture needs a rectangle object');
-  const { x, y, width, height } = rect;
-  if (![x, y, width, height].every(Number.isFinite)) throw new Error('picture rectangle coordinates must be finite numbers');
-  const length = pictureMediaLength(mediaBase64);
-  const coordinate = [x, y].find((value) => Math.abs(value) > MAX_COORDINATE) ??
-    (width > 0 && height > 0 ? [width, height].find((value) => value > MAX_COORDINATE) : undefined);
-  if (coordinate !== undefined) throw new Error(`invalid shape geometry: coordinate ${coordinate} exceeds the safe range`);
-  if (width <= 0 || height <= 0) throw new Error('invalid shape geometry: shape width and height must be positive');
-  const invalidName = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.exec(name);
-  if (invalidName) {
-    const code = invalidName[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, '0');
-    throw new Error(`invalid text: character U+${code} cannot be stored in a PPTX file`);
-  }
-  if (length === 0) throw new Error('invalid deck state: a picture needs image data');
-  if (length > MAX_PICTURE_BYTES) throw new Error(`invalid deck state: image is ${length} bytes, exceeds the ${MAX_PICTURE_BYTES}-byte limit`);
-  if (!pictureTypes.has(contentType)) throw new Error(`invalid deck state: unsupported image type ${JSON.stringify(contentType)}`);
-  return { name, rect: { x, y, width, height }, contentType, mediaBase64 };
+  const { slideId: copySlideId, ...copyDraft }: PictureDraft & { slideId: string } = JSON.parse(JSON.stringify(fields));
+  if (mediaBase64 !== undefined) copyDraft.mediaBase64 = mediaBase64;
+  return [copySlideId, copyDraft];
 }
 
 export function prepareDirectMutation(mutation: PresentationCommandMutation): PresentationCommandMutation | undefined {
   const { method, args } = mutation;
   if (!isDirectMutation(method)) return;
-  if (method === 'addPicture') return { method, args: [args[0], preparePictureDraft(args[0], args[1])] };
+  if (method === 'addPicture') return { method, args: preparePictureArguments(args[0], args[1]) };
   if (method === 'setSlideLayout') {
     const [slide, layout, mapping] = args;
     if (typeof slide !== 'string' || typeof layout !== 'string') throw new TypeError('Expected slide and layout IDs');

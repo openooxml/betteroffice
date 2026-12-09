@@ -8,6 +8,8 @@ const picture = {
   name: 'Picture', rect, contentType: 'image/png',
   mediaBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
 };
+const mediaAtLimit = 'A'.repeat(4 * Math.ceil(8 * 1024 * 1024 / 3) - 1);
+const pictureOverLimit = { ...picture, mediaBase64: mediaAtLimit + 'A' };
 
 export async function directMutationDeck(bytes: Uint8Array): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(bytes);
@@ -32,13 +34,21 @@ export function directMutationCases(slideId: string, shapeId: string, storyId: s
     setSlideLayout: {
       valid: [slideId, layoutPath, [[shapeId, '8']]],
       invalid: [slideId, 'ppt/slideLayouts/missing.xml'],
+      missingSlide: ['missing-slide', layoutPath],
     },
-    addTextBox: { valid: [slideId, textBox], invalid: [slideId, { ...textBox, rect: { ...rect, width: 0 } }] },
+    addTextBox: {
+      valid: [slideId, textBox],
+      invalid: [slideId, { ...textBox, rect: { ...rect, width: 0 } }],
+      missingSlide: ['missing-slide', textBox],
+    },
     addShape: {
       valid: [slideId, { name: 'Ellipse', rect, geometry: 'ellipse', fill: '#123456' }],
       invalid: [slideId, { name: 'Invalid shape', rect, geometry: 'not-a-geometry' }],
+      missingSlide: ['missing-slide', { name: 'Ellipse', rect, geometry: 'ellipse' }],
     },
-    addLine: { valid: [slideId, line], invalid: [slideId, { ...line, to: from }] },
+    addLine: {
+      valid: [slideId, line], invalid: [slideId, { ...line, to: from }], missingSlide: ['missing-slide', line],
+    },
     addPicture: { valid: [slideId, picture], invalid: ['missing-slide', picture] },
     insertText: {
       valid: [storyId, 1, 'Inserted', { bold: true, italic: true, color: '#123456' }],
@@ -47,20 +57,66 @@ export function directMutationCases(slideId: string, shapeId: string, storyId: s
   } satisfies { [K in keyof PresentationCommandMutationMethods]?: {
     valid: Parameters<PresentationCommandMutationMethods[K]>;
     invalid: unknown[];
+    missingSlide?: unknown[];
   } };
 }
 
-export function invalidPictureDrafts() {
+export function pictureMutationCases(slideId: string): Record<string, unknown[]> {
+  const { name, contentType, mediaBase64 } = picture;
   return {
-    'over-limit': { ...picture, mediaBase64: 'A'.repeat(4 * Math.ceil(8 * 1024 * 1024 / 3)) },
-    'malformed base64': { ...picture, mediaBase64: 'AA?=' },
-    'non-canonical base64': { ...picture, mediaBase64: 'AB==' },
-    'non-string media': { ...picture, mediaBase64: Uint8Array.of(0) },
-    'unsupported MIME type': { ...picture, contentType: 'image/unknown' },
-    'zero width': { ...picture, rect: { ...rect, width: 0 } },
-    'out-of-range coordinate': { ...picture, rect: { ...rect, x: -1_000_000_000_000_001 } },
-    'XML-invalid name': { ...picture, name: 'Picture\u0000' },
-    'array rect': { ...picture, rect: [rect.x, rect.y, rect.width, rect.height] },
+    'non-string slide ID': [42, picture],
+    'null draft': [slideId, null],
+    'missing name': [slideId, { rect, contentType, mediaBase64 }],
+    'non-string name': [slideId, { mediaBase64, rect, contentType, name: 42 }],
+    'missing content type': [slideId, { name, rect, mediaBase64 }],
+    'non-string content type': [slideId, { ...picture, contentType: 42 }],
+    'missing media': [slideId, { name, rect, contentType }],
+    'missing rect': [slideId, { name, contentType, mediaBase64 }],
+    'null rect': [slideId, { ...picture, rect: null }],
+    'missing coordinate': [slideId, { ...picture, rect: { ...rect, x: undefined } }],
+    'string coordinate': [slideId, { ...picture, rect: { ...rect, x: '200000' } }],
+    'NaN coordinate': [slideId, { ...picture, rect: { ...rect, x: NaN } }],
+    'infinite coordinate': [slideId, { ...picture, rect: { ...rect, x: Infinity } }],
+    'fractional coordinate': [slideId, { ...picture, rect: { ...rect, x: 1.5 } }],
+    'too large positive coordinate': [slideId, { ...picture, rect: { ...rect, x: 1_000_000_000_000_001 } }],
+    'too large negative coordinate': [slideId, { ...picture, rect: { ...rect, x: -1_000_000_000_000_001 } }],
+    'zero width': [slideId, { ...picture, rect: { ...rect, width: 0 } }],
+    'negative width': [slideId, { ...picture, rect: { ...rect, width: -1 } }],
+    'zero height': [slideId, { ...picture, rect: { ...rect, height: 0 } }],
+    'negative height': [slideId, { ...picture, rect: { ...rect, height: -1 } }],
+    'name with U+0000': [slideId, { ...picture, name: 'Picture\u0000' }],
+    'name with lone surrogate': [slideId, { ...picture, name: 'Picture\ud800' }],
+    'name with U+FFFF': [slideId, { ...picture, name: 'Picture\uffff' }],
+    'empty media': [slideId, { ...picture, mediaBase64: '' }],
+    'invalid base64 symbol at start': [slideId, { ...picture, mediaBase64: '?AAA' }],
+    'invalid base64 symbol in middle': [slideId, { ...picture, mediaBase64: 'A?AA' }],
+    'invalid base64 symbol at end': [slideId, { ...picture, mediaBase64: 'AAAA?' }],
+    'non-ASCII base64': [slideId, { ...picture, mediaBase64: 'AéA=' }],
+    'invalid base64 length': [slideId, { ...picture, mediaBase64: 'A' }],
+    'missing base64 padding': [slideId, { ...picture, mediaBase64: 'AA' }],
+    'misplaced base64 padding': [slideId, { ...picture, mediaBase64: 'AA=A' }],
+    'invalid base64 last symbol': [slideId, { ...picture, mediaBase64: 'AB==' }],
+    'unsupported MIME type': [slideId, { ...picture, contentType: 'image/unknown' }],
+    'MIME type with a quote': [slideId, { ...picture, contentType: "image/'" }],
+    'array rect': [slideId, { ...picture, rect: [rect.x, rect.y, rect.width, rect.height] }],
+    'rect with toJSON': [slideId, { ...picture, rect: { ...rect, toJSON: () => ({ ...rect, x: rect.x + 50000 }) } }],
+    'exactly 8 MiB on a missing slide': ['missing-slide', { ...picture, mediaBase64: mediaAtLimit + '=' }],
+  };
+}
+
+export function pictureTransportCases(slideId: string) {
+  const mediaTypeError = 'a picture needs a base64 string';
+  const limitError = 'invalid deck state: image is 8388609 bytes, exceeds the 8388608-byte limit';
+  return {
+    'one byte over the limit': { args: [slideId, pictureOverLimit], message: undefined },
+    'non-string media': { args: [slideId, { ...picture, mediaBase64: Uint8Array.of(0) }], message: mediaTypeError },
+    'null media': { args: [slideId, { ...picture, mediaBase64: null }], message: mediaTypeError },
+    'oversized media with invalid geometry': {
+      args: [slideId, { ...pictureOverLimit, rect: { ...rect, width: 0 } }], message: limitError,
+    },
+    'oversized invalid base64': {
+      args: [slideId, { ...pictureOverLimit, mediaBase64: '?' + mediaAtLimit }], message: limitError,
+    },
   };
 }
 

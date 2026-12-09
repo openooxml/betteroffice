@@ -176,20 +176,7 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
   const mutations = Object.fromEntries(PRESENTATION_COMMAND_MUTATIONS.map((method) => [method, async (...args: unknown[]) => {
     admitMutation();
     const mutation = { method, args } as PresentationCommandMutation;
-    const prepared = prepareDirectMutation(mutation);
-    if (prepared && (prepared.method === 'addPicture' || prepared.method === 'addTextBox' || prepared.method === 'addShape' ||
-        prepared.method === 'addLine' || prepared.method === 'setSlideLayout')) {
-      const [slideId] = prepared.args;
-      const { pending, waitingInputCount } = run.store.getSnapshot();
-      if (pending.length || waitingInputCount) {
-        await run.store.fence();
-        admitMutation();
-      }
-      if (typeof slideId === 'string' && !run.client.state.slides.some((slide) => slide.id === slideId)) {
-        throw new PptxCommandAdmissionError('target-changed');
-      }
-    }
-    const ack = await invokePeerless(run, prepared ?? mutation, caller);
+    const ack = await invokePeerless(run, prepareDirectMutation(mutation) ?? mutation, caller);
     run.require();
     const refused = ack.outcomes.find((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled');
     if (refused) {

@@ -13,7 +13,7 @@ import type { SlideDisplayList } from '../types';
 import { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection } from '../textFormatting';
 import type { PptxDocument } from '../wasm/engine';
 import * as wasm from '../wasm/loader';
-import { directMutationCases, directMutationDeck, directMutationError, invalidPictureDrafts } from './__fixtures__/directMutations';
+import { directMutationCases, directMutationDeck, directMutationError, pictureTransportCases } from './__fixtures__/directMutations';
 import { addSourceLayouts } from './__fixtures__/sourceLayouts';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
 import { registerPresentationCommandHandlers } from './commandHost';
@@ -230,15 +230,16 @@ test('invoke routes direct text, layout and shape mutations and refuses engine v
   } finally { direct.dispose(); await session.dispose(); }
 }, 30_000);
 
-test('invoke addPicture rejects invalid media sent directly to the host', async () => {
+test('invoke addPicture rejects unmeasurable or oversized media sent directly to the host', async () => {
   const session = await open();
   try {
     const { slideId, shapeId, storyId } = (await session.read()).stories[0]!;
     let ack: PresentationCommandAck = session.state;
     let seq = 0;
     const addPicture = spyOn(session.handle(), 'addPicture');
-    for (const draft of Object.values(invalidPictureDrafts())) {
-      const args = [slideId, draft] as Extract<PresentationCommandMutation, { method: 'addPicture' }>['args'];
+    const cases = pictureTransportCases(slideId);
+    for (const testCase of [cases['one byte over the limit'], cases['non-string media']]) {
+      const args = testCase.args as Extract<PresentationCommandMutation, { method: 'addPicture' }>['args'];
       ack = await session.rpc.call.command(envelope(ack, ++seq, { kind: 'invoke',
         payload: { ...input, method: 'addPicture', args } }));
       expect(ack.outcomes).toEqual([{ seq, status: 'refused', reason: 'invalid-payload', committed: false }]);

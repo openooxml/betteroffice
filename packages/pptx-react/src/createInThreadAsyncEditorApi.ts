@@ -1,4 +1,4 @@
-import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, presentationMetadata, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
+import { PRESENTATION_COMMAND_ACCESS_METHODS, PRESENTATION_COMMAND_MUTATIONS, prepareCommandOperation, type PresentationCommandMutation } from '@betteroffice/pptx/worker';
 import { isDirectMutation, prepareDirectMutation } from '../../../shared/pptxCommandArguments';
 import type { PptxFontFace } from '@betteroffice/pptx';
 import type { PptxAsyncCollaborationOptions, PptxContentCollaborationOptions, PptxEditorApi } from './PptxEditor';
@@ -40,13 +40,6 @@ export function createInThreadAsyncEditorApi(api: PptxEditorApi, readOnly: () =>
       if (direct) requireActive();
       requireWritable();
       checkProposalPictureMedia(prepared);
-      if (prepared.method === 'addPicture' || prepared.method === 'addTextBox' || prepared.method === 'addShape' ||
-          prepared.method === 'addLine' || prepared.method === 'setSlideLayout') {
-        const [slideId] = prepared.args;
-        if (typeof slideId === 'string' && !presentationMetadata(handle).slides.some((slide) => slide.id === slideId)) {
-          throw new PptxCommandAdmissionError('target-changed');
-        }
-      }
       const operation = prepareCommandOperation(handle, prepared);
       if (!operation) throw new PptxCommandAdmissionError('invalid-arguments');
       handle.addUndoBoundary();
