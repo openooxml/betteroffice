@@ -488,7 +488,11 @@ fn word_deleted_picture_paints_an_author_colored_horizontal_strike() {
         .ops
         .iter()
         .filter_map(|op| match op {
-            Op::StrokePath { path, stroke, paint } => Some((path, stroke.width, paint)),
+            Op::StrokePath {
+                path,
+                stroke,
+                paint,
+            } => Some((path, stroke.width, paint)),
             _ => None,
         })
         .collect();
