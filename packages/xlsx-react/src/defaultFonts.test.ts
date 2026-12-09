@@ -108,19 +108,17 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer | null> 
   } as unknown as Awaited<ReturnType<typeof xlsxDefaultFontManager.load>>;
   const imported = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue(module);
   const remoteGate = { wait: Promise.resolve() as Promise<void> };
-  /** What the look-alike serves: the requested face, only its regular face, one slice of that with another failing, or nothing. */
-  const remoteServes = { faces: 'requested' as 'requested' | 'regular' | 'partial' | 'none' };
+  /** What the look-alike serves: the requested face, only its regular face, or nothing. */
+  const remoteServes = { faces: 'requested' as 'requested' | 'regular' | 'none' };
   const lookAlike = (family: string) => family === 'Tahoma' || family === 'Arial Black';
   const remoteLoads = mock(async (family: string, alias: string, face: { weight: number; style: string }, fontSet: FontFaceSet,
     options: { provider?: unknown; signal?: AbortSignal }) => {
     if (!lookAlike(family) || remoteServes.faces === 'none') return [];
     await remoteGate.wait;
     options.signal?.throwIfAborted();
-    const served = remoteServes.faces === 'requested' ? face : { weight: 400, style: 'normal' };
+    const served = remoteServes.faces === 'regular' ? { weight: 400, style: 'normal' } : face;
     const font = { family: alias, remote: 'Open Sans', weight: served.weight, style: served.style, provider: options.provider };
     fontSet.add(font as unknown as FontFace);
-    // as `RemoteFontLoadError` does, a load with a failed slice rejects with the faces it registered.
-    if (remoteServes.faces === 'partial') throw Object.assign(new Error('Some remote font slices failed to load'), { faces: [font] });
     return [font as unknown as FontFace];
   });
   const remote = {
@@ -452,7 +450,7 @@ describe.skipIf(engineKind === 'native')('editor PNG fonts', () => {
     } finally { painter.dispose(); handle.dispose(); }
   }, 30_000);
 
-  test('an editor PNG draws italic Segoe UI in the last resort face the editor drew it with, beside Selawik', async () => {
+  test('an editor PNG draws italic Segoe UI in the last resort face the editor drew it with, beside Calibri', async () => {
     const handle = await singleCellWorkbook();
     const { remove } = browser();
     const { painted } = canvasText();
@@ -462,7 +460,7 @@ describe.skipIf(engineKind === 'native')('editor PNG fonts', () => {
       handle.editCell(0, 0, 0, 'Slanted');
       handle.patchRangeStyle(0, 'A1', { fontFamily: 'Segoe UI', italic: true });
       handle.editCell(0, 0, 1, 'Upright');
-      handle.patchRangeStyle(0, 'B1', { fontFamily: 'Segoe UI' });
+      handle.patchRangeStyle(0, 'B1', { fontFamily: 'Calibri' });
       await painter.load(display({ family: 'Segoe UI', italic: true }));
       await painter.load(display({ family: 'Segoe UI' }));
 
@@ -1231,23 +1229,6 @@ test('remote fonts off, a last resort face does not count as the family installe
   expect(added.map((face) => [face.family, face.descriptors.weight])).toEqual([['Verdana', '400'], ['Verdana', '700']]);
 });
 
-test('remote fonts off, a look-alike face of another style does not count as the family installed', async () => {
-  const { added } = browser();
-  const { fonts: fontSet } = (globalThis as unknown as { document: { fonts: FontFaceSet } }).document;
-  // a registered face makes its family measure as installed, as a canvas does.
-  Object.defineProperty(globalThis, 'document', { configurable: true, value: { fonts: fontSet, createElement: () => ({ getContext: () => {
-    let font = '';
-    return { set font(value: string) { font = value; }, get font() { return font; },
-      measureText: () => ({ width: font.includes('"Tahoma"') && added.some((face) => face.family === 'Tahoma') ? 2 : 1 }) };
-  } }) } });
-  const { lastResort } = provider();
-  await createDefaultFontPainter(decoder(), mock(() => {})).load(display({ family: 'Tahoma' }));
-  // the look-alike's regular face blocks only regular, as when this editor had substituted Tahoma first.
-  await createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' }).load(display({ family: 'Tahoma', bold: true }));
-  expect(lastResort).toHaveBeenCalledWith('Tahoma', true, false, 'word');
-  expect(added.map((face) => 'remote' in face)).toEqual([true, false]);
-});
-
 test('a remote provider loads over the last resort face registered while remote fonts were off', async () => {
   const { added } = browser();
   const { remoteLoads } = provider();
@@ -1276,11 +1257,8 @@ test('a look-alike without the requested style replaces that style\'s last resor
   // as on a page opened with remote fonts on, bold cells draw the remote regular face, emboldened.
   await paintBold({});
   expect(faces()).toEqual(['remote 400']);
-  const offline = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
-  await offline.load(display({ family: 'Tahoma', bold: true }));
+  await paintBold({ remoteFonts: 'off' });
   expect(faces()).toEqual(['remote 400', 'last resort 700']);
-  offline.dispose();
-  expect(faces()).toEqual(['remote 400']);
 });
 
 test('a last resort face stays while a live painter with remote fonts off draws with it', async () => {
@@ -1310,41 +1288,6 @@ test('a last resort face a remote face would replace goes with its last live pai
   expect(added.map((face) => 'remote' in face)).toEqual([true, false]);
 });
 
-test('a last resort face of a style the look-alike lacks, added after the remote face, goes with its last live painter', async () => {
-  const { added } = browser();
-  const { remoteServes } = provider();
-  remoteServes.faces = 'regular';
-  const faces = () => added.map((face) => 'remote' in face
-    ? `remote ${(face as unknown as { weight: number }).weight}` : `last resort ${face.descriptors.weight}`);
-  const offline = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
-  await offline.load(display({ family: 'Tahoma' }));
-  const repaint = mock(() => {});
-  await createDefaultFontPainter(decoder(), repaint).load(display({ family: 'Tahoma', bold: true }));
-  await offline.load(display({ family: 'Tahoma', bold: true }));
-  expect(faces()).toEqual(['last resort 400', 'remote 400', 'last resort 700']);
-  const repaints = repaint.mock.calls.length;
-  offline.dispose();
-  expect(faces()).toEqual(['last resort 400', 'remote 400']);
-  expect(repaint).toHaveBeenCalledTimes(repaints + 1);
-});
-
-test('a last resort face of a style a partly loaded look-alike lacks goes with its last live painter', async () => {
-  const { added } = browser();
-  const { remoteServes } = provider();
-  remoteServes.faces = 'partial';
-  const faces = () => added.map((face) => 'remote' in face
-    ? `remote ${(face as unknown as { weight: number }).weight}` : `last resort ${face.descriptors.weight}`);
-  const repaint = mock(() => {});
-  await createDefaultFontPainter(decoder(), repaint).load(display({ family: 'Tahoma', bold: true }));
-  const offline = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
-  await offline.load(display({ family: 'Tahoma', bold: true }));
-  expect(faces()).toEqual(['remote 400', 'last resort 700']);
-  const repaints = repaint.mock.calls.length;
-  offline.dispose();
-  expect(faces()).toEqual(['remote 400']);
-  expect(repaint).toHaveBeenCalledTimes(repaints + 1);
-});
-
 test('a remote load that brings no face keeps the last resort face', async () => {
   const { added } = browser();
   const { remoteLoads, remoteServes } = provider();
@@ -1372,7 +1315,7 @@ test('remote fonts off, a family with no bundled face draws in the last resort f
   expect(added).toHaveLength(1);
 });
 
-test('an export supplies the last resort face of a style its bundled family lacks while the page draws it', async () => {
+test('an export supplies italic Segoe UI only when every requested Segoe UI style has a last resort face', async () => {
   const { added } = browser();
   provider();
   const painter = createDefaultFontPainter(decoder(), mock(() => {}), { remoteFonts: 'off' });
@@ -1380,15 +1323,20 @@ test('an export supplies the last resort face of a style its bundled family lack
   await painter.load(display({ family: 'Segoe UI', italic: true }));
   await painter.load(display({ family: 'Segoe UI' }));
   expect(added.map((face) => face.descriptors.style)).toEqual(['italic', 'normal']);
-  const exported = async () => (await exportFaces([false, true].map((italic) => ({ family: 'Segoe UI', bold: false, italic })), null))
+  const italic = { family: 'Segoe UI', bold: false, italic: true };
+  const calibri = { family: 'Calibri', bold: false, italic: false };
+  const exported = async (upright: typeof calibri) => (await exportFaces([upright, italic], null))
     .map(({ bytes, ...face }) => ({ ...face, byteLength: bytes.byteLength }));
-  expect(await exported()).toEqual([
+  expect(await exported({ ...italic, italic: false })).toEqual([
     { family: 'Segoe UI', bold: false, italic: false, byteLength: 4 },
-    { family: 'Segoe UI', bold: false, italic: true, byteLength: fonts.resolveLastResortFace('Segoe UI', false, true, 'word').byteLength },
+  ]);
+  expect(await exported(calibri)).toEqual([
+    { ...calibri, byteLength: 4 },
+    { ...italic, byteLength: fonts.resolveLastResortFace('Segoe UI', false, true, 'word').byteLength },
   ]);
   // an italic face the host registered since draws the italic cells, so the export supplies no face for them.
   document.fonts.add(await new FontFace('Segoe UI', new ArrayBuffer(4), { style: 'italic' }).load());
-  expect(await exported()).toEqual([{ family: 'Segoe UI', bold: false, italic: false, byteLength: 4 }]);
+  expect(await exported(calibri)).toEqual([{ ...calibri, byteLength: 4 }]);
 });
 
 test('an export with no bundled family fetches no last resort face', async () => {
