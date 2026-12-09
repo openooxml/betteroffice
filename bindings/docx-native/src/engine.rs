@@ -1,5 +1,6 @@
 #![allow(clippy::too_many_arguments)]
 
+use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::VecDeque;
 use std::ops::{Deref, DerefMut};
@@ -17,6 +18,29 @@ use napi::bindgen_prelude::{
 };
 use napi::{Env, Error, Result, Status, Unknown, ValueType};
 use napi_derive::napi;
+
+use crate::host_font;
+
+const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
+
+fn decode_private_fonts(fonts: &[u8], font_lengths: &[u32]) -> Option<(Vec<u8>, Vec<u32>)> {
+    let mut remaining = fonts;
+    let mut decoded = None;
+    for (index, &length) in font_lengths.iter().enumerate() {
+        let (face, tail) = remaining.split_at_checked(length as usize)?;
+        let face = host_font::decode(face, MAX_FONT_BYTES);
+        if decoded.is_some() || matches!(face, Cow::Owned(_)) {
+            let (bytes, lengths) = decoded.get_or_insert_with(|| {
+                let offset = fonts.len() - remaining.len();
+                (fonts[..offset].to_vec(), font_lengths[..index].to_vec())
+            });
+            bytes.extend_from_slice(&face);
+            lengths.push(u32::try_from(face.len()).ok()?);
+        }
+        remaining = tail;
+    }
+    decoded
+}
 
 #[napi(object)]
 pub struct DecodedFontFace {
@@ -850,8 +874,10 @@ impl EditSession {
     #[napi(catch_unwind, js_name = "register_measure_font")]
     pub fn register_measure_font(&self, env: Env, bytes: Uint8Array) -> Result<u32> {
         let _call = EngineCall::new(env);
-        self.document_unclocked(env)?
-            .register_measure_font(&bytes[..])
+        let document = self.document_unclocked(env)?;
+        let bytes = host_font::decode(&bytes, MAX_FONT_BYTES);
+        document
+            .register_measure_font(bytes)
             .map_err(|error| map_error(env, error))
     }
 
@@ -2015,8 +2041,14 @@ impl EditSession {
         options: String,
     ) -> Result<String> {
         let _call = EngineCall::new(env);
-        self.document_unclocked(env)?
-            .export_snapshot_with_private_fonts_json(&fonts, &font_lengths, &request, &options)
+        let document = self.document_unclocked(env)?;
+        let decoded = decode_private_fonts(&fonts, &font_lengths);
+        let (fonts, font_lengths) = match &decoded {
+            Some((bytes, lengths)) => (bytes.as_slice(), lengths.as_slice()),
+            None => (&fonts[..], &font_lengths[..]),
+        };
+        document
+            .export_snapshot_with_private_fonts_json(fonts, font_lengths, &request, &options)
             .map_err(|error| map_error(env, error))
     }
 
@@ -3912,6 +3944,7 @@ pub fn measure_paragraph_json(env: Env, input: String) -> Result<String> {
 #[napi(catch_unwind, js_name = "register_measure_font")]
 pub fn register_measure_font(env: Env, bytes: Uint8Array) -> Result<u32> {
     let _call = EngineCall::function(env);
+    let bytes = host_font::decode(&bytes, MAX_FONT_BYTES);
     docx_engine::register_measure_font(&bytes).map_err(|error| map_error(env, error))
 }
 
