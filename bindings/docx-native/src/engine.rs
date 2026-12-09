@@ -25,10 +25,20 @@ const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
 
 fn decode_private_fonts(fonts: &[u8], font_lengths: &[u32]) -> Option<(Vec<u8>, Vec<u32>)> {
     let mut remaining = fonts;
+    let mut budget = MAX_FONT_BYTES;
     let mut decoded = None;
     for (index, &length) in font_lengths.iter().enumerate() {
+        if budget == 0 {
+            break;
+        }
         let (face, tail) = remaining.split_at_checked(length as usize)?;
         let face = host_font::decode(face, MAX_FONT_BYTES);
+        if let Cow::Owned(bytes) = &face {
+            let Some(left) = budget.checked_sub(bytes.len()) else {
+                break;
+            };
+            budget = left;
+        }
         if decoded.is_some() || matches!(face, Cow::Owned(_)) {
             let (bytes, lengths) = decoded.get_or_insert_with(|| {
                 let offset = fonts.len() - remaining.len();
@@ -38,6 +48,10 @@ fn decode_private_fonts(fonts: &[u8], font_lengths: &[u32]) -> Option<(Vec<u8>, 
             lengths.push(u32::try_from(face.len()).ok()?);
         }
         remaining = tail;
+    }
+    if let Some((bytes, lengths)) = &mut decoded {
+        bytes.extend_from_slice(remaining);
+        lengths.extend_from_slice(&font_lengths[lengths.len()..]);
     }
     decoded
 }

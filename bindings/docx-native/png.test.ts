@@ -244,6 +244,8 @@ const syntheticFace = (suffix: 'ttf' | 'woff2') => new Uint8Array(readFileSync(n
   `../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.${suffix}`, import.meta.url,
 )));
 
+const structuredFont = (key: string, data: Uint8Array) => ({ key, data: Buffer.from(data).toString('base64') });
+
 function syntheticTextDocx(): Uint8Array {
   const parts = raw.unzip_docx(fixture) as Record<string, Uint8Array>;
   parts['word/document.xml'] = encoder.encode(new TextDecoder().decode(parts['word/document.xml'])
@@ -277,13 +279,12 @@ test('native structured export accepts a WOFF2 layout face', async () => {
   const bytes = syntheticTextDocx();
   const ttf = syntheticFace('ttf');
   const woff2 = syntheticFace('woff2');
-  const font = (key: string, data: Uint8Array) => ({ key, data: Buffer.from(data).toString('base64') });
   const snapshot = (face: Uint8Array) => exportDocxStructuredWithPages(
     bytes,
     { revisionView: 'accepted', includeGeometry: true },
     {
-      fonts: [font('first', ttf), font('host', face), font('last', ttf)],
-      defaultChain: ['host', 'last'],
+      fonts: [structuredFont('first', ttf), structuredFont('host', face), structuredFont('last', ttf)],
+      defaultChain: ['host'],
     },
   );
   const reference = await snapshot(ttf);
@@ -293,6 +294,23 @@ test('native structured export accepts a WOFF2 layout face', async () => {
   expect(result.layout.pages).toEqual(reference.layout.pages);
   expect(result.layout.fragments).toEqual(reference.layout.fragments);
   expect(await snapshot(woff2.subarray(0, 64)).catch((error: unknown) => error))
+    .toBe('font 1: font parse error: Invalid sfnt version 0x774F4632');
+});
+
+test('native structured export accepts repeated WOFF2 faces and preserves rejection indexes', async () => {
+  const bytes = syntheticTextDocx();
+  const woff2 = syntheticFace('woff2');
+  const faces = Array.from({ length: 64 }, (_, index) => structuredFont(`face-${index}`, woff2));
+  const snapshot = (fonts: typeof faces) => exportDocxStructuredWithPages(
+    bytes,
+    { revisionView: 'accepted', includeGeometry: true },
+    { fonts, defaultChain: ['face-63'] },
+  );
+  const result = await snapshot(faces);
+  expect(result.layout.fragments.some((fragment) => fragment.geometry !== null)).toBe(true);
+  const first = structuredFont('first', syntheticFace('ttf'));
+  const corrupt = structuredFont('corrupt', woff2.subarray(0, 64));
+  expect(await snapshot([first, corrupt, ...faces]).catch((error: unknown) => error))
     .toBe('font 1: font parse error: Invalid sfnt version 0x774F4632');
 });
 
