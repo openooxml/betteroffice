@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import type { GlyphCache, RetainedFrame } from '@betteroffice/docx/layout/render';
+import type { RetainedFrame } from '@betteroffice/docx/layout/render';
+import type { GlyphCache } from '../../../../../shared/glyphCache';
 import { applyFrameDeltaOwned } from '../../../../docx/src/layout/render/frameDelta';
 import {
   CanvasReplayState,

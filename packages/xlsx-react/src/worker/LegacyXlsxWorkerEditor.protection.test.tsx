@@ -41,7 +41,7 @@ beforeEach(() => {
   const resize = globalThis.ResizeObserver;
   globalThis.requestAnimationFrame = (callback) => { const id = ++nextFrame; frames.set(id, callback); return id; };
   globalThis.cancelAnimationFrame = (id) => { frames.delete(id); };
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   restorers.push(() => {
     globalThis.requestAnimationFrame = raf;
     globalThis.cancelAnimationFrame = cancel;
