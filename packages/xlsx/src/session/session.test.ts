@@ -522,12 +522,22 @@ describe('workbook sessions', () => {
         const beforeClear = values(await worker.call.readCells(query('A3:D3')));
         expect(beforeClear.slice(0, 2)).toEqual(times(changed.nowSerial));
         const statusBeforeClear = await worker.call.calculationStatus();
+        const clearSerial = 47_000;
+        clock(clearSerial);
         expect(await set(null)).toMatchObject({ status: 'noop', committed: false });
         expect(await worker.call.calculationStatus()).toEqual(statusBeforeClear);
         expect(values(await worker.call.readCells(query('A3:D3')))).toEqual(beforeClear);
         if (start === 'cleared checkpoint') expect(await recovery.capture(() => true)).toBe(true);
 
         clock(47_000.25);
+        expect(await worker.submit({ ...identity(), kind: 'applyOps',
+          payload: { toolbar: { id: 'clear', args: null, target: target('A1') } },
+        })).toMatchObject({ status: 'applied', committed: true });
+        expect(values(await worker.call.readCells(query('A3:B3')))).toEqual(times(clearSerial));
+        const sheetXml = async (saved: Uint8Array) =>
+          (await JSZip.loadAsync(saved)).file('xl/worksheets/sheet1.xml')!.async('string');
+        expect(await sheetXml(await recovery.save(() => {}))).toBe(await sheetXml(await worker.save()));
+
         const replaySeed = { replaySeed: 42 };
         expect(await set(replaySeed as unknown as WorkbookCalculationContext)).toMatchObject({ result: expect.any(String) });
         expect(await worker.submit({ ...identity(), basis: { ...worker.confirmedBasis, version: 'expired' },
@@ -541,8 +551,6 @@ describe('workbook sessions', () => {
             .toMatchObject({ status: 'applied', committed: true });
           expect(values(await worker.call.readCells(query('A4:D4'))).slice(0, 2)).toEqual(times(serial));
         }
-        const sheetXml = async (saved: Uint8Array) =>
-          (await JSZip.loadAsync(saved)).file('xl/worksheets/sheet1.xml')!.async('string');
         const expected = await sheetXml(await worker.save());
         clock(48_000.5);
         expect(await sheetXml(await recovery.save(() => {}))).toBe(expected);
@@ -553,7 +561,7 @@ describe('workbook sessions', () => {
           const restored = openWorkbookRecoveryCheckpoint(engine, throughSeq);
           try {
             restored.editCell(0, 0, 2, '1');
-            expect(values(restored.readCells(query('A3:B3')))).toEqual(times(48_000.5));
+            expect(values(restored.readCells(query('A3:B3')))).toEqual(times(clearSerial));
           } finally { restored.dispose(); }
         }
       } finally {

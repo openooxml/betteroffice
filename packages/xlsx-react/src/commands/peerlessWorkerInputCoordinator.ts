@@ -211,7 +211,7 @@ interface PeerlessGate {
   run(): void | Promise<void>;
   reject(error: unknown): void;
   recoveryInput?(): PeerlessWorkerCommandInput | null;
-  followingInput?: PeerlessWorkerCommandInput;
+  followingInput?(): PeerlessWorkerCommandInput | undefined;
 }
 
 interface PeerlessInputBarrier {
@@ -381,7 +381,7 @@ export function createPeerlessWorkerInputCoordinator(
       if ('ticket' in entry) {
         return entry.input && !entry.ticket.failure && !dependencyFailed(entry) ? [structuredClone(entry.input)] : [];
       }
-      return [entry.recoveryInput?.(), entry.followingInput].flatMap((input) => input ? [structuredClone(input)] : []);
+      return [entry.recoveryInput?.(), entry.followingInput?.()].flatMap((input) => input ? [structuredClone(input)] : []);
     });
     failure = { error };
     localReadOnly = true;
@@ -752,7 +752,10 @@ export function createPeerlessWorkerInputCoordinator(
         await completion;
       };
       enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput || followingInput),
-        reject: result.reject, followingInput, recoveryInput: () => {
+        reject: result.reject, followingInput: () => {
+          const dependency = (sealed ?? input.ticket ?? previousInput?.ticket ?? after.boundary) as PeerlessTicket | null;
+          return rejected.length || dependency?.failure ? undefined : followingInput;
+        }, recoveryInput: () => {
         if (!composition || compositionSubmitted || readOnly ||
           (input.ticket as PeerlessTicket | undefined)?.failure ||
           (previousInput?.ticket as PeerlessTicket | undefined)?.failure) return null;

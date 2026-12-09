@@ -773,7 +773,9 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
   validateWorkbookCommandPayload(command, state.pipeFrameBytes);
   if (command.frame && command.frame.sheet >= handle.sheetCount()) throw new WorkbookCommandRefusal('missing-target');
   if (isWorkbookCalculationContextCommand(command.kind) && 'context' in command.payload) {
-    const context = command.payload.context as WorkbookCalculationContext | null;
+    const payload = command.payload;
+    const context = payload.context === null && 'calculation' in payload
+      ? payload.calculation as WorkbookCalculationContext : payload.context as WorkbookCalculationContext | null;
     const status = { seq: command.seq, status: 'noop' as const, committed: false };
     try { handle.setCalculationContext(context); }
     catch (error) {

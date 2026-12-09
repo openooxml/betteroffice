@@ -1,5 +1,5 @@
 import { validPipePayload, type PipeCommandPayload } from '../../../../shared/collaboration-pipe/protocol';
-import { isWorkbookCalculationContextCommand } from '../../../../shared/office-session/workbookCalculationContext';
+import { isValidWorkbookCalculationContext, isWorkbookCalculationContextCommand } from '../../../../shared/office-session/workbookCalculationContext';
 import { DEFAULT_MAX_FRAME_BYTES, validAwarenessCursor } from '../collaboration/validation';
 import type { AwarenessCursor } from '../collaboration/types';
 import type { XlsxRangeTarget } from '../edits';
@@ -291,8 +291,10 @@ export function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFra
     if (command.kind === 'setActiveSheet' && payload.expectVersion !== undefined) {
       valid &&= typeof payload.expectVersion === 'string';
     }
-    if (isWorkbookCalculationContextCommand(command.kind)) valid &&= Object.hasOwn(payload, 'context');
-    else if (command.kind === 'select') valid &&= selection(payload.selection);
+    if (isWorkbookCalculationContextCommand(command.kind)) {
+      valid &&= Object.hasOwn(payload, 'context') && (!Object.hasOwn(payload, 'calculation') ||
+        payload.context === null && isValidWorkbookCalculationContext(payload.calculation));
+    } else if (command.kind === 'select') valid &&= selection(payload.selection);
     else if (command.kind === 'collabPipe') {
       valid &&= validWorkbookPipePayload(payload, pipeFrameBytes);
     } else if (command.kind === 'applyUpdate') {

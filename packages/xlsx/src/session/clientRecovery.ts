@@ -8,7 +8,7 @@ import { warnSaveWarnings } from '../../../../shared/office-session/saveWarnings
 import { isWorkbookCalculationContextCommand, isValidWorkbookCalculationContext } from '../../../../shared/office-session/workbookCalculationContext';
 import type { OpenWorkbookSessionOptions, WorkbookSession } from './client';
 import type { CommandStatus, WorkbookAck, WorkbookCommand, WorkbookCommandContext, WorkbookSharedCommand } from './commandProtocol';
-import { localNowSerial } from './calculationClock';
+import { sampleCalculationContext } from './calculationClock';
 import { WORKBOOK_SESSION_METHODS, type WorkbookCheckpoint, type WorkbookSessionMethods } from './methods';
 
 const CHECKPOINT_MARK = 256;
@@ -139,8 +139,12 @@ export function createWorkbookSessionRecovery(
   };
   const stampPayload = (payload: WorkbookCommand['payload'], live: boolean): WorkbookCommand['payload'] => {
     if (!live || !('args' in payload) || payload.calculation) return payload;
-    return { ...payload, calculation: { nowSerial: localNowSerial(Date.now()),
-      randSeed: globalThis.crypto.getRandomValues(new Uint32Array(1))[0] >>> 0 } };
+    return { ...payload, calculation: sampleCalculationContext() };
+  };
+  const stampCalculationClear = (payload: WorkbookCommand['payload']): WorkbookCommand['payload'] => {
+    if (settings.collaborative || !payload || typeof payload !== 'object' ||
+      !('context' in payload) || payload.context !== null) return payload;
+    return { ...payload, calculation: sampleCalculationContext() } as WorkbookCommand['payload'];
   };
   const recovery: WorkbookSessionRecovery = {
     get throughSeq() { return captured?.throughSeq ?? 0; },
@@ -197,7 +201,9 @@ export function createWorkbookSessionRecovery(
         }
         for (const [index, input] of pending.entries()) {
           const seq = highSeq + index + 1;
-          const payload = stampPayload(structuredClone(input.payload), pendingLiveCalculation);
+          const capturedPayload = structuredClone(input.payload);
+          const payload = isWorkbookCalculationContextCommand(input.kind)
+            ? stampCalculationClear(capturedPayload) : stampPayload(capturedPayload, pendingLiveCalculation);
           pendingLiveCalculation = calculationMode(pendingLiveCalculation, input.kind, payload);
           entries.push({ pending: true, command: { session: '', incarnation: 1, seq, basis: { epoch, version: 0 },
             kind: input.kind, payload: { payload, compatibility: {
@@ -257,6 +263,7 @@ export function createWorkbookSessionRecovery(
   };
   return {
     recovery,
+    stampCalculationClear,
     normalizePayload: (payload: WorkbookCommand['payload']) => stampPayload(payload, liveCalculation),
     admit(input: WorkbookSharedCommand) {
       active();

@@ -69,6 +69,7 @@ export function createInThreadAsyncEditorApi(
     version: () => host(() => api.version()),
     calculationStatus: () => calculation(() => handle.calculationStatus()),
     async setCalculationContext(ctx) {
+      assertCurrent();
       const captured = copyWorkbookCalculationContext(ctx);
       return calculation(() => handle.setCalculationContext(captured));
     },

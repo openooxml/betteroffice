@@ -526,6 +526,32 @@ describe('queued composition snapshots', () => {
 });
 
 describe('peerless worker input', () => {
+  test('omits a calculation pin waiting on composition while a draft is rejected', async () => {
+    const { coordinator, draft, state, ack, failSession } = peerlessHarness();
+    const refused = coordinator.submit(draft('refused'));
+    ack(refused.seq!, 'refused');
+    state.seal = { composition: deferred<boolean>().promise };
+    const pin = coordinator.setCalculationContext({ nowSerial: 45_000, randSeed: 42 }, () => {});
+
+    const failure = new SessionFailure('crash', 'Worker stopped');
+    failSession(failure);
+    await expect(pin).rejects.toBe(failure);
+    expect(coordinator.recoveryCommands).toEqual([]);
+  });
+
+  test('omits a calculation pin when its sealed draft ticket was cancelled', async () => {
+    const { coordinator, draft, sent, ack, failSession } = peerlessHarness();
+    coordinator.setDraft(draft('cancelled'));
+    const saving = coordinator.save();
+    const pin = coordinator.setCalculationContext({ nowSerial: 45_000, randSeed: 42 }, () => {});
+    expect(sent).toHaveLength(1);
+    ack(sent[0].seq, 'cancelled');
+
+    failSession(new SessionFailure('crash', 'Worker stopped'));
+    await Promise.allSettled([saving, pin]);
+    expect(coordinator.recoveryCommands).toEqual([]);
+  });
+
   test('refuses overlapping plugin edits behind invalid input and accepts a correction', async () => {
     const { coordinator, session, draft, sent, ack } = peerlessHarness();
     const owner = { current: true, retiring: false, ready: true, failure: null,

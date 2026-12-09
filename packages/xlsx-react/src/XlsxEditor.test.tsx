@@ -31,7 +31,6 @@ import type {
   GridMeta,
   SaveResult,
   Selection,
-  WorkbookCalculationContext,
   WorkbookHandle,
   XlsxEditFailureCode,
   XlsxEditRefusal,
@@ -63,11 +62,14 @@ import {
 } from './XlsxEditor';
 import { editableWorkbookSessionBackend } from './worker/useEditableSessionWorkbook';
 import { createTestWorkbookSession } from '../../xlsx/src/session/testHelpers';
+import { createWorkbookRecoverySession, workbookRecoveryBackend } from '../../xlsx/src/session/clientRecovery';
+import { createWorkbookSessionHost } from '../../xlsx/src/session/host';
 import * as workbookLoader from '../../xlsx/src/wasm/loader';
 import { XlsxWorkerEditor } from './worker/XlsxWorkerEditor';
 import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { MOUNTED } from './__fixtures__/mounted';
 import { isClientMessage } from '../../../shared/office-session/protocol';
+import { createInProcessPair } from '../../../shared/office-session/testing/inProcessTransport';
 
 const WASM = resolve(import.meta.dir, '../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm');
 const FIXTURE = resolve(import.meta.dir, '../../xlsx/test-fixtures/sample.xlsx');
@@ -5279,10 +5281,102 @@ describe('async editor host props', () => {
     }, 20_000);
   }
 
+  it('recoverySave replays a queued calculation pin before later typing', async () => {
+    const file = await hostProposalWorkbook([{ name: 'Data' }]);
+    let crash!: () => void;
+    let markHeld!: () => void;
+    const held = new Promise<void>((resolve) => { markHeld = resolve; });
+    const open = spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+      createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), (transport) => {
+        crash = () => transport.post({ protocol: 1, kind: 'failure', code: 'crash', message: 'Worker stopped' });
+        return { ...transport, listen: (listener) => transport.listen((message) => {
+          if (isClientMessage(message) && message.kind === 'call' && message.method === 'saveWithWarnings') markHeld();
+          else listener(message);
+        }) };
+      }, options));
+    const restart = spyOn(workbookRecoveryBackend, 'open').mockImplementation((source, options, checkpoint, version) => {
+      const { host, client } = createInProcessPair();
+      createWorkbookSessionHost(host);
+      return createWorkbookRecoverySession(source, options, client, checkpoint, version);
+    });
+    let api!: XlsxAsyncEditorApi;
+    const view = render(<XlsxWorkerEditor file={file} backend="peerless" defaultFonts={false}
+      onReady={(ready) => { api = ready; }} />);
+    try {
+      await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+      const saving = api.save();
+      void saving.catch(() => {});
+      await held;
+      const pinned = { nowSerial: 45_000.75, randSeed: 42 };
+      await act(async () => {
+        const pin = api.setCalculationContext(pinned);
+        fireEvent.change(view.getByTestId('xlsx-formula-input'), { target: { value: '=NOW()' } });
+        const reading = api.calculationStatus();
+        crash();
+        const outcomes = await Promise.allSettled([saving, pin, reading]);
+        expect(outcomes.map((outcome) => outcome.status)).toEqual(['rejected', 'rejected', 'rejected']);
+      });
+      const saved = await api.recoverySave();
+      expect(saved.recovery).toBe(true);
+      const archive = await JSZip.loadAsync(saved.bytes);
+      const sheet = await archive.file('xl/worksheets/sheet1.xml')!.async('string');
+      const xml = new DOMParser().parseFromString(sheet, 'application/xml');
+      expect(xml.querySelector('c[r="A1"] f')?.textContent).toBe('NOW()');
+      expect(xml.querySelector('c[r="A1"] v')?.textContent).toBe(String(pinned.nowSerial));
+    } finally {
+      view.unmount();
+      restart.mockRestore();
+      open.mockRestore();
+    }
+  }, 20_000);
+
   for (const worker of [false, true]) {
     const route = worker ? 'worker' : 'in-thread';
 
-    it(`matches legacy calculation controls and input order on the ${route} editor`, async () => {
+    it(`orders the first pin and clear before immediate typing on the ${route} editor`, async () => {
+      const file = await hostProposalWorkbook([{ name: 'Data' }]);
+      const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+        createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+      let api!: XlsxAsyncEditorApi;
+      const props = { file, defaultFonts: false, onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+      const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+        : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+      try {
+        await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+        const formula = view.getByTestId('xlsx-formula-input');
+        const request = { ranges: [{ sheetId: 'sheet:0', range: { kind: 'a1' as const, a1: 'A1' } }] };
+        await act(async () => {
+          const pinned = { nowSerial: 45_000.75, randSeed: 42 };
+          const setting = api.setCalculationContext(pinned);
+          fireEvent.change(formula, { target: { value: '=NOW()' } });
+          const first = api.readCells(request);
+          await setting;
+          expect(await first).toMatchObject({
+            ok: true, ranges: [{ cells: [[{ value: { kind: 'number', value: pinned.nowSerial } }]] }],
+          });
+          const serial = 47_000.25;
+          const clock = spyOn(Date, 'now').mockReturnValue((serial - 25_569) * 86_400_000);
+          const timezone = spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(0);
+          try {
+            const clearing = api.setCalculationContext(null);
+            fireEvent.change(formula, { target: { value: '=NOW()+1' } });
+            const after = api.readCells(request);
+            await clearing;
+            expect(await after).toMatchObject({
+              ok: true, ranges: [{ cells: [[{ value: { kind: 'number', value: serial + 1 } }]] }],
+            });
+          } finally {
+            timezone.mockRestore();
+            clock.mockRestore();
+          }
+        });
+      } finally {
+        view.unmount();
+        open?.mockRestore();
+      }
+    }, 20_000);
+
+    it(`orders calculation controls with batches and history on the ${route} editor`, async () => {
       const file = await hostProposalWorkbook([{ name: 'Data' }]);
       const calls: string[] = [];
       const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
@@ -5310,18 +5404,9 @@ describe('async editor host props', () => {
         const formulas = ['=NOW()', '=TODAY()', '=RAND()', '=RANDBETWEEN(1,1000000)'];
         const first = { nowSerial: 45_000.75, randSeed: 42 };
         const next = { nowSerial: 46_000.25, randSeed: 73 };
-        const batch = async (a1: string, inputs: string[], context?: WorkbookCalculationContext, nowSerial?: number) => {
-          const expectVersion = await api.version();
-          const steps: XlsxEditStep[] = [{ op: 'setCellInputs', target: query(a1).ranges[0], inputs: [inputs] }];
-          const setting = context === undefined ? undefined : api.setCalculationContext(context);
-          const calculation = nowSerial === undefined ? {} : { calculation: { nowSerial } };
-          const applying = api.applyEdits({ expectVersion, steps, ...(worker ? {} : calculation) });
-          if (context !== undefined) legacy.setCalculationContext(context);
-          expect(legacy.applyEdits({ expectVersion: legacy.version(), steps, ...calculation }))
-            .toMatchObject({ ok: true, applied: true });
-          await setting;
-          expect(await applying).toMatchObject({ ok: true, applied: true });
-        };
+        const batch = (a1: string, inputs: string[], expectVersion: string): XlsxEditRequest => ({
+          expectVersion, steps: [{ op: 'setCellInputs', target: query(a1).ranges[0], inputs: [inputs] }],
+        });
         await act(async () => {
           expect(await api.calculationStatus()).toEqual(legacy.calculationStatus());
           const version = await api.version();
@@ -5329,55 +5414,75 @@ describe('async editor host props', () => {
           const pin = api.setCalculationContext(context);
           context.nowSerial = next.nowSerial;
           context.randSeed = next.randSeed;
-          await pin;
+          const applying = api.applyEdits(batch('A6:D6', formulas, version));
           legacy.setCalculationContext(first);
+          expect(legacy.applyEdits(batch('A6:D6', formulas, legacy.version())))
+            .toMatchObject({ ok: true, applied: true });
+          await pin;
+          expect(await applying).toMatchObject({ ok: true, applied: true });
           expect(await api.calculationStatus()).toEqual(legacy.calculationStatus());
-          expect(await api.version()).toBe(version);
-          expect(changed).not.toHaveBeenCalled();
-          expect(api.commands.getState('undo').enabled).toBe(false);
           for (const invalid of [{ ...first, nowSerial: NaN }, { ...first, randSeed: -1 }, { ...first, extra: () => {} }]) {
             let failure: unknown;
             try { legacy.setCalculationContext(invalid); } catch (error) { failure = error; }
             expect(failure).toBeInstanceOf(TypeError);
             await expect(api.setCalculationContext(invalid)).rejects.toEqual(failure);
           }
-          await batch('A6:D6', formulas);
           const pinned = values(await api.readCells(query('A6:D6')));
           expect(pinned).toEqual(values(legacy.readCells(query('A6:D6'))));
           expect(pinned.slice(0, 2)).toEqual([
             { kind: 'number', value: first.nowSerial }, { kind: 'number', value: Math.floor(first.nowSerial) },
           ]);
+          expect(await api.commands.execute('undo', null)).toMatchObject({ ok: true });
+          expect(values(await api.readCells(query('A6')))).toEqual([{ kind: 'empty' }]);
+          expect(api.commands.getState('undo').enabled).toBe(false);
+          expect(await api.commands.execute('redo', null)).toMatchObject({ ok: true });
+          expect(values(await api.readCells(query('A6:D6')))).toEqual(pinned);
 
           fireEvent.change(view.getByTestId('xlsx-formula-input'), { target: { value: '=UNKNOWNFUNCTION()' } });
           const status = api.calculationStatus();
           legacy.editCell(0, 0, 0, '=UNKNOWNFUNCTION()');
           expect(await status).toEqual(legacy.calculationStatus());
           expect((await status).unevaluatedCells).toContainEqual({ address: 'A1', functions: ['UNKNOWNFUNCTION'] });
+          expect(values(await api.readCells(query('A6:D6')))).toEqual(pinned);
           if (worker) expect(calls).toContain('calculationStatus');
 
-          await batch('E6', ['1'], next);
+          const versionBeforePin = await api.version();
+          changed.mockClear();
+          await api.setCalculationContext(next);
+          expect(await api.version()).toBe(versionBeforePin);
+          expect(changed).not.toHaveBeenCalled();
+          legacy.setCalculationContext(next);
+          expect(await api.applyEdits(batch('E6', ['1'], versionBeforePin))).toMatchObject({ ok: true, applied: true });
+          expect(legacy.applyEdits(batch('E6', ['1'], legacy.version()))).toMatchObject({ ok: true, applied: true });
           const updated = values(await api.readCells(query('A6:D6')));
           expect(updated).toEqual(values(legacy.readCells(query('A6:D6'))));
           expect(updated).not.toEqual(pinned);
-          const beforeClear = await api.calculationStatus();
-          await api.setCalculationContext(null);
-          legacy.setCalculationContext(null);
-          expect(await api.calculationStatus()).toEqual(beforeClear);
-          expect(values(await api.readCells(query('A6:D6')))).toEqual(updated);
+          const versionBeforeClear = await api.version();
           const now = spyOn(Date, 'now');
           const timezone = spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(0);
           try {
             const serial = 47_000.25;
             now.mockReturnValue((serial - 25_569) * 86_400_000);
-            await batch('A7:D7', formulas, undefined, serial);
-            const cleared = values(await api.readCells(query('A7:D7')));
-            expect(cleared.slice(0, 2)).toEqual([
-              { kind: 'number', value: serial }, { kind: 'number', value: Math.floor(serial) },
-            ]);
-            expect(cleared.slice(0, 2)).toEqual(values(legacy.readCells(query('A7:D7'))).slice(0, 2));
-            expect(cleared[2]).toMatchObject({ kind: 'number', value: expect.any(Number) });
-            expect(cleared[3]).toMatchObject({ kind: 'number', value: expect.any(Number) });
-            expect(await api.calculationStatus()).toEqual(legacy.calculationStatus());
+            const clear = api.setCalculationContext(null);
+            const afterClear = api.applyEdits(batch('A7:B7', formulas.slice(0, 2), versionBeforeClear));
+            legacy.setCalculationContext(null);
+            expect(legacy.applyEdits(batch('A7:B7', formulas.slice(0, 2), legacy.version())))
+              .toMatchObject({ ok: true, applied: true });
+            await clear;
+            expect(await afterClear).toMatchObject({ ok: true, applied: true });
+            const cleared = values(await api.readCells(query('A7:B7')));
+            const unevaluated = { address: 'A7', functions: ['NOW'] };
+            const legacyStatus = legacy.calculationStatus();
+            expect(legacyStatus.unevaluatedCells).toContainEqual(unevaluated);
+            if (worker) {
+              expect(cleared).toEqual([
+                { kind: 'number', value: serial }, { kind: 'number', value: Math.floor(serial) },
+              ]);
+              expect((await api.calculationStatus()).unevaluatedCells).not.toContainEqual(unevaluated);
+            } else {
+              expect(cleared).toEqual(values(legacy.readCells(query('A7:B7'))));
+              expect(await api.calculationStatus()).toEqual(legacyStatus);
+            }
 
             for (const editSerial of [47_001.5, 47_002.75]) {
               now.mockReturnValue((editSerial - 25_569) * 86_400_000);
@@ -5401,12 +5506,13 @@ describe('async editor host props', () => {
       }
     }, 20_000);
 
-    it(`matches legacy calculation context validation in the read-only collaborative ${route} editor`, async () => {
+    for (const collaborative of [false, true]) it(`handles calculation context in the read-only ${collaborative ? 'collaborative' : 'non-collaborative'} ${route} editor`, async () => {
       const file = await hostProposalWorkbook([{ name: 'Data' }]);
       const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
         createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
       let api!: XlsxAsyncEditorApi;
-      const props = { file, readOnly: true, collaboration: { clientId: 101 }, showToolbar: false, defaultFonts: false,
+      const props = { file, readOnly: true, collaboration: collaborative ? { clientId: 101 } : undefined,
+        showToolbar: false, defaultFonts: false,
         onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
       const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
         : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
@@ -5414,11 +5520,44 @@ describe('async editor host props', () => {
         await waitFor(() => expect(api).toBeDefined(), MOUNTED);
         const status = await api.calculationStatus();
         const version = await api.version();
-        await expect(api.setCalculationContext({ nowSerial: 45_000.75, randSeed: 42 })).rejects.toEqual(
+        const setting = api.setCalculationContext({ nowSerial: 45_000.75, randSeed: 42 });
+        if (collaborative) await expect(setting).rejects.toEqual(
           new TypeError('calculation context is unavailable for collaborative workbooks'));
+        else await setting;
         await api.setCalculationContext(null);
         expect(await api.calculationStatus()).toEqual(status);
         expect(await api.version()).toBe(version);
+      } finally {
+        view.unmount();
+        open?.mockRestore();
+      }
+    }, 20_000);
+
+    it(`rejects calculation context calls on a replaced ${route} document`, async () => {
+      const file = await hostProposalWorkbook([{ name: 'Data' }]);
+      const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+        createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+      const opened: XlsxAsyncEditorApi[] = [];
+      const editor = (bytes: Uint8Array) => {
+        const props = { file: bytes, defaultFonts: false, onReady: (ready: XlsxAsyncEditorApi) => { opened.push(ready); } };
+        return worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+          : <XlsxEditor {...props} experimentalWorkerOpen={false} />;
+      };
+      const view = render(editor(file));
+      try {
+        await waitFor(() => expect(opened).toHaveLength(1), MOUNTED);
+        const stale = opened[0];
+        fireEvent.compositionStart(view.getByTestId('xlsx-formula-input'));
+        const pending = stale.setCalculationContext({ nowSerial: 45_000.75, randSeed: 42 });
+        void pending.catch(() => {});
+        view.rerender(editor(file.slice()));
+        await waitFor(() => expect(opened).toHaveLength(2), MOUNTED);
+        await expect(pending).rejects.toMatchObject({ code: 'document-replaced' });
+        const readClock = mock(() => 45_000.75);
+        await expect(stale.setCalculationContext({ get nowSerial() { return readClock(); }, randSeed: 42 }))
+          .rejects.toMatchObject({ code: 'document-replaced' });
+        expect(readClock).not.toHaveBeenCalled();
+        await expect(stale.calculationStatus()).rejects.toMatchObject({ code: 'document-replaced' });
       } finally {
         view.unmount();
         open?.mockRestore();

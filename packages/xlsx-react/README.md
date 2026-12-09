@@ -74,7 +74,7 @@ workbook, and its command store is shared with the toolbar and host controls.
 | `failure` | Current engine failure, or `null`. |
 | `commands` | Inspect command availability and execute actions asynchronously. |
 | `version()`, `readCells`, `findText` | Read after pending input commits. |
-| `calculationStatus()`, `setCalculationContext(ctx)` | Read live status or pin the clock and random seed for later edits after pending input commits. Pass `null` to clear the context. |
+| `calculationStatus()`, `setCalculationContext(ctx)` | Read live status or pin the clock and random seed for later edits after pending input commits. Pass `null` to return to the automatic clock and seed. |
 | `validateEdits`, `applyEdits` | Validate or apply version-checked batches; refuse while read-only. |
 | `save()` | Commit input, return bytes and call `onSave` without downloading or consulting `onSaveRequest`. |
 | `save({ warnings: true })` | Save the same way and return `{ bytes, warnings }`. |
