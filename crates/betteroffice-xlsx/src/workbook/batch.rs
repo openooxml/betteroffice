@@ -2960,11 +2960,17 @@ impl Workbook {
             Ok(plan) => plan,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        if self.needs_alternate_preview()
+        let format_changed = apply_format_changed(&plan.steps, &plan.changed);
+        if (format_changed || self.needs_alternate_preview())
             && let Some(prepared) = &mut plan.staged
         {
-            let seeds = edit_seeds(&plan.steps, &plan.changed, self.model.full_precision);
-            self.recalculate_edit_preview(prepared, &seeds, request.calculation.now_serial);
+            let seeds = edit_seeds(&plan.steps, &plan.changed);
+            self.recalculate_edit_preview(
+                prepared,
+                &seeds,
+                request.calculation.now_serial,
+                format_changed,
+            );
             match self.validate_alternate_preview(&prepared.model, &self.preserved) {
                 Ok(()) => {}
                 Err(error @ Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) => {
@@ -3058,9 +3064,13 @@ impl Workbook {
                 calculation: EditCalculation::default(),
             }));
         };
-        let seeds = edit_seeds(&steps, &changed, self.model.full_precision);
-        let (graph, recalculated) =
-            self.recalculate_edit_preview(&mut prepared, &seeds, request.calculation.now_serial);
+        let seeds = edit_seeds(&steps, &changed);
+        let (graph, recalculated) = self.recalculate_edit_preview(
+            &mut prepared,
+            &seeds,
+            request.calculation.now_serial,
+            apply_format_changed(&steps, &changed),
+        );
         let changed_sheets = steps
             .iter()
             .zip(&changed)
@@ -3134,8 +3144,9 @@ impl Workbook {
         prepared: &mut super::staging::PreparedCommit,
         seeds: &[(SheetId, CellRef)],
         now_serial: Option<f64>,
+        format_changed: bool,
     ) -> (DepGraph, RecalcResult) {
-        if self.is_collaborative() && self.needs_alternate_preview() {
+        if format_changed || (self.is_collaborative() && self.needs_alternate_preview()) {
             return xlsx_calc::rebuild_and_recalc_all_after(
                 &mut prepared.model,
                 self.graph.as_ref(),
@@ -3287,19 +3298,18 @@ fn encode<T: Serialize>(outcome: &std::result::Result<T, EditRefusal>) -> Result
     outcome_json(outcome).map_err(|error| Error::InvalidOperation(error.to_string()))
 }
 
+fn apply_format_changed(steps: &[Planned], changed: &[StepChanges]) -> bool {
+    steps.iter().zip(changed).any(|(planned, change)| {
+        !change.cells.is_empty() && matches!(planned.effect, Effect::ApplyFormat(_))
+    })
+}
+
 /// Calculation diagnostics beyond the written `seeds`, each list capped.
-fn edit_seeds(
-    steps: &[Planned],
-    changed: &[StepChanges],
-    full_precision: bool,
-) -> Vec<(SheetId, CellRef)> {
+fn edit_seeds(steps: &[Planned], changed: &[StepChanges]) -> Vec<(SheetId, CellRef)> {
     steps
         .iter()
         .zip(changed)
-        .filter(|(planned, _)| {
-            planned.claims.content
-                || (!full_precision && matches!(planned.effect, Effect::ApplyFormat(_)))
-        })
+        .filter(|(planned, _)| planned.claims.content)
         .flat_map(|(planned, change)| {
             change
                 .cells
@@ -3370,6 +3380,7 @@ mod tests {
     use super::*;
     use crate::RangeAddress;
     use serde_json::json;
+    use xlsx_model::CellProvider;
 
     #[test]
     fn apply_format_round_trips_and_names_the_destination() {
@@ -3439,6 +3450,93 @@ mod tests {
             sheet.cell(CellRef::new(0, 1)).unwrap().value,
             CellValue::Number { value: 1.0 },
         );
+    }
+
+    #[test]
+    fn apply_format_matches_legacy_for_a_style_only_blank_and_cached_formulas() {
+        let mut model = xlsx_model::Workbook::default();
+        let mut sheet = Sheet::new("Data");
+        let mut format = xlsx_model::CellFormat::default();
+        format.font.size_pt = Some(14.0);
+        let style = model.styles.intern_cell_format(&format).unwrap();
+        for (col, formula, value, style) in [
+            (0, None, 1.0, style),
+            (1, Some("2+3"), 999.0, None),
+            (2, Some(r#"SUMPRODUCT((A1:A10="")*1)"#), 99.0, None),
+        ] {
+            sheet.set_cell(
+                CellRef::new(0, col),
+                xlsx_model::Cell {
+                    value: CellValue::Number { value },
+                    formula: formula.map(str::to_owned),
+                    style,
+                },
+            );
+        }
+        model.sheets.push(sheet);
+        let parts = xlsx_parse::serialize_workbook(&model).unwrap();
+        let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+        let sheet = SheetId(0);
+        let a1 = CellRef::new(0, 0);
+        let a4 = CellRef::new(3, 0);
+        let options = CalculationOptions::default();
+        let values = |workbook: &Workbook| {
+            [1, 2].map(|col| workbook.model.value(sheet, CellRef::new(0, col)))
+        };
+        for collaborative in [false, true] {
+            let open = |id| {
+                if collaborative {
+                    Workbook::open_collaborative(&bytes, id).unwrap()
+                } else {
+                    Workbook::open(&bytes).unwrap()
+                }
+            };
+            let (mut legacy, mut batch) = (open(123), open(456));
+            assert!(batch.model.full_precision);
+            let cached = [999.0, 99.0].map(|value| CellValue::Number { value });
+            assert_eq!(values(&legacy), cached);
+            assert_eq!(values(&batch), cached);
+            assert!(batch.sheet(sheet).unwrap().cell(a4).is_none());
+
+            let sheet_id = batch.sheet_keys()[0].clone();
+            let request = serde_json::from_value(json!({
+                "expectVersion": batch.version(),
+                "steps": [{
+                    "op": "applyFormat",
+                    "target": {"sheetId": sheet_id, "range": {"kind": "a1", "a1": "A4"}},
+                    "source": {"sheetId": sheet_id, "range": {"kind": "a1", "a1": "A1"}},
+                }],
+            }))
+            .unwrap();
+            let preview = batch.validate_edits(&request).unwrap().unwrap();
+            assert!(preview.would_apply);
+            assert_eq!(values(&batch), cached);
+            let captured = legacy
+                .capture_format(sheet, CellRange::new(a1, a1))
+                .unwrap();
+            let painted = legacy
+                .apply_format(sheet, CellRange::new(a4, a4), captured, options)
+                .unwrap();
+            assert!(painted.applied);
+            assert!(batch.apply_edits(&request).unwrap().unwrap().applied);
+            let blank = legacy.sheet(sheet).unwrap().cell(a4).unwrap();
+            assert_eq!(blank.value, CellValue::Empty);
+            assert_eq!(
+                blank.style,
+                legacy.sheet(sheet).unwrap().cell(a1).unwrap().style,
+            );
+            assert_eq!(batch.sheet(sheet).unwrap().cell(a4), Some(blank));
+            let calculated = [5.0, 9.0].map(|value| CellValue::Number { value });
+            assert_eq!(values(&legacy), calculated);
+            assert_eq!(values(&batch), values(&legacy));
+
+            assert!(legacy.undo(options).unwrap().applied);
+            assert!(batch.undo(options).unwrap().applied);
+            assert!(legacy.sheet(sheet).unwrap().cell(a4).is_none());
+            assert!(batch.sheet(sheet).unwrap().cell(a4).is_none());
+            assert_eq!(values(&legacy), calculated);
+            assert_eq!(values(&batch), values(&legacy));
+        }
     }
 
     #[test]

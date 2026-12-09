@@ -1112,11 +1112,13 @@ exactly. Guards compare a cell's value, formula or display text before the
 batch, and steps may combine content with formatting on the same cells but not
 write one property twice. `findText` searches display text, ignoring case unless `matchCase` is set,
 and skips hidden sheets when neither `sheetIds` nor `range` is given. Volatile functions see only `calculation.nowSerial`. Versions
-and sheet ids belong to one session. Content writes refuse merged-cell
-followers, array-formula cells and locked cells of protected sheets. Cell formats on
-a protected sheet need its protection to allow formatting cells. The React editor's
-`onReady` API exposes the same operations, plus `save()`, which returns the bytes
-and calls `onSave` without downloading. They commit pending drafts, nudges and
+and sheet ids belong to one session. Content writes, `patchStyle` and
+`setNumberFormat` still refuse merged-cell followers and array-formula cells.
+Only `applyFormat` paints those cells. Content writes refuse locked cells of
+protected sheets. Cell formats on a protected sheet need its protection to allow
+formatting cells. The React editor's `onReady` API exposes the same operations,
+plus `save()`, which returns the bytes and calls `onSave` without downloading.
+They commit pending drafts, nudges and
 pastes first, and reject with `XlsxCommandAdmissionError` when that input
 cannot be written or the workbook is replaced meanwhile.
 

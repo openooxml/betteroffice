@@ -99,7 +99,8 @@ async function formatPaintBytes(fullPrecision = true, formatProtectedCells = fal
         <c r="O1" t="inlineStr"><is><t>Region</t></is></c></row>
       <row r="2"><c r="A2" s="3"/><c r="B2" s="4"/><c r="J2"><v>2</v></c></row>
       <row r="4"><c r="D4"><v>1.2345</v></c><c r="E4"><f>D4*2</f><v>2.469</v></c><c r="F4" s="1"/>
-        <c r="J4"><f t="array" ref="J4:K4">{1,2}</f><v>1</v></c><c r="K4"><v>2</v></c></row>
+        <c r="J4"><f t="array" ref="J4:K4">{1,2.12345}</f><v>1</v></c><c r="K4"><v>2.12345</v></c>
+        <c r="M4"><f>K4*2</f><v>4.2469</v></c></row>
       <row r="8" s="2" customFormat="1"/>
     </sheetData>
     <mergeCells count="1"><mergeCell ref="J2:K2"/></mergeCells>
@@ -1391,11 +1392,12 @@ describe('workbook commands', () => {
     { name: 'table header', source: 'A1', target: 'O1' },
     { name: 'locked cell with formatting permission', source: 'A1', target: 'B1', protectedTarget: true },
     { name: 'precision as displayed', source: 'A1', target: 'D4:E4', rounded: true },
+    { name: 'precision as displayed on an array follower', source: 'A1', target: 'K4', roundedFollower: true },
     { name: 'no-op', source: 'A1', target: 'A1', noop: true },
   ];
   for (const item of paintCases) {
     test(`applyFormat matches legacy paint for ${item.name}`, async () => {
-      const fixture = await formatPaintBytes(!item.rounded, item.protectedTarget);
+      const fixture = await formatPaintBytes(!(item.rounded || item.roundedFollower), item.protectedTarget);
       const legacy = wasm.openWorkbook(fixture);
       const local = wasm.openWorkbook(fixture);
       const { session, handle: worker } = await trackedSession(undefined, fixture);
@@ -1416,9 +1418,13 @@ describe('workbook commands', () => {
         const workerSource = a1Target(session.state.sheets[sourceSheet].id, item.source);
         const snapshot = async (route: Pick<wasm.WorkbookHandle, 'captureFormat' | 'readCells'> | WorkbookSession['call'],
           range: XlsxRangeTarget) => {
-          const read = await route.readCells({ ranges: [range] });
+          const ranges = item.roundedFollower ? [range, a1Target(range.sheetId, 'M4')] : [range];
+          const read = await route.readCells({ ranges });
           if (!read.ok) throw new Error(read.failure.message);
-          return { style: await route.captureFormat(sheet, item.target), cells: read.ranges[0].cells };
+          return {
+            style: await route.captureFormat(sheet, item.target), cells: read.ranges[0].cells,
+            dependent: read.ranges[1]?.cells[0][0],
+          };
         };
         const request = (expectVersion: string, destination: XlsxRangeTarget, origin: XlsxRangeTarget): XlsxEditRequest =>
           ({ expectVersion, steps: [{ op: 'applyFormat', target: destination, source: origin }] });
@@ -1442,6 +1448,9 @@ describe('workbook commands', () => {
         const values = (cells: typeof painted.cells) => cells.flat().map(({ value, formula }) => ({ value, formula }));
         if (item.rounded) {
           expect(painted.cells[0][1]).toMatchObject({ formula: 'D4*2', value: { kind: 'number', value: 2.47 } });
+        } else if (item.roundedFollower) {
+          expect(painted.cells[0][0].value).toEqual({ kind: 'number', value: 2.12 });
+          expect(painted.dependent).toMatchObject({ formula: 'K4*2', value: { kind: 'number', value: 4.24 } });
         } else expect(values(painted.cells)).toEqual(values(before.cells));
 
         const localRequest = request(local.version(), target, source);
