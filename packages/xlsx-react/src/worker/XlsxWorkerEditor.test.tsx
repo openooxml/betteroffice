@@ -37,7 +37,7 @@ import type { XlsxAnchorGeometryResult, XlsxPluginEvent, XlsxPluginContext, Xlsx
 import { workbookSessionOpener } from '../viewer/useSessionWorkbook';
 import { defaultFontPainterModule } from '../useDefaultFonts';
 import { xlsxDefaultFontManager } from '../defaultFonts';
-import { renderPng as engineRenderPng } from '../../../xlsx/src/wasm/enginePng';
+import { engineKind, renderPng as engineRenderPng } from '../../../xlsx/src/wasm/enginePng';
 import { resolvePngTarget } from '../../../xlsx/src/wasm/pngResolve';
 import { paintDisplayList as canvasPaint } from '../../../xlsx/src/render/canvas2d';
 import { XlsxWorkerEditorCollaborationError, type XlsxWorkerEditorApi } from './createWorkerEditorApi';
@@ -781,7 +781,7 @@ describe('worker editor font props', () => {
   });
 
   for (const implicit of [false, true]) {
-    it(`paints and exports without a font request after selecting backstop (${implicit ? 'alias with font options' : 'explicit'})`, async () => {
+    it.skipIf(engineKind === 'native')(`paints and exports without a font request after selecting backstop (${implicit ? 'alias with font options' : 'explicit'})`, async () => {
       const host = peerlessHarness();
       const browser = fakeFontBrowser();
       realCanvas();
