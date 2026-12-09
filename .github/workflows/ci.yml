@@ -37,8 +37,8 @@ jobs:
   # BO_CI_SH_LIMIT/BO_CI_SH_STALL_S govern when kyora runners count as saturated.
   route:
     name: Route runners
-    # Set BO_CI_ROUTER_RUNNER=ubuntu-latest to move only the router to GitHub-hosted runners.
-    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_ROUTER_RUNNER || 'kyora-4x8' }}
+    # Set BO_CI_ROUTER_RUNNER to a kyora label to move the router back to kyora.
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_ROUTER_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       actions: read
@@ -347,6 +347,8 @@ jobs:
 
   audit:
     name: Security audit
+    needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-4x8' }}
     timeout-minutes: 10
     steps:
@@ -777,6 +779,8 @@ jobs:
 
   native-build:
     name: Native bindings build
+    needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 60
     outputs:
@@ -864,6 +868,8 @@ jobs:
 
   native-parity:
     name: Native crate and WASM parity
+    needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 45
     outputs:
@@ -972,6 +978,7 @@ jobs:
   native-packages:
     name: Native package tests
     needs: [native-build, native-parity]
+    if: ${{ !cancelled() && needs.native-build.result == 'success' && needs.native-parity.result == 'success' }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 60
     env:
@@ -1162,6 +1169,8 @@ jobs:
 
   native-hooks:
     name: Native panic hooks
+    needs: route
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.BO_CI_RUNNER || 'kyora-8x16' }}
     timeout-minutes: 30
     steps:
