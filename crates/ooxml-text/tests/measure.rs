@@ -4895,6 +4895,8 @@ fn substitute_units_do_not_round_the_requested_line_box() {
         ("Arial Black", 64.0, 2254.0, 634.0, 2048.0, 1.0),
         ("Cambria", 11.0, 1946.0, 455.0, 2048.0, 1.0),
         ("MS Mincho", 10.5, 220.0, 36.0, 256.0, 1.3),
+        ("Verdana", 23.0, 2059.0, 430.0, 2048.0, 1.0),
+        ("Calibri Light", 29.0, 1536.0 + 452.0, 512.0, 2048.0, 1.0),
     ] {
         let requested = ooxml_text::word_fonts::requested_line_metrics(family).unwrap();
         let height = (ascent + descent) / upem * pitch * size_pt * 96.0 / 72.0;
@@ -4912,6 +4914,8 @@ fn substitute_units_do_not_round_the_requested_line_box() {
                     height,
                 ),
                 (json!([]), json!(height), height),
+                // Word adds a row for a box 0.002% over one
+                (json!([]), json!(height * (1.0 - 2e-5)), 2.0 * height * (1.0 - 2e-5)),
             ] {
                 let input = json!({
                     "block": {"kind": "paragraph", "runs": runs, "attrs": {

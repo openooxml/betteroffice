@@ -1429,10 +1429,10 @@ mod tests {
     }
 
     #[test]
-    fn measurement_face_descriptors_distinguish_metrics_that_round_alike() {
+    fn substitutes_whose_metrics_round_alike_stay_separate_faces() {
         clear_measure_fonts();
         let base = register_measure_font_bytes(NOTO_KR_1000).unwrap();
-        let (views, same) = with_measure_fonts(|store| {
+        let same = with_measure_fonts(|store| {
             let mut store = store.borrow_mut();
             let mut requested = ooxml_text::word_fonts::requested_line_metrics("Cambria").unwrap();
             requested.units_per_em = 4096;
@@ -1447,14 +1447,9 @@ mod tests {
                 store.metrics(views[0]).unwrap(),
                 store.metrics(views[1]).unwrap()
             );
-            let same = views.map(|id| store.canonical_face(id) == views[0]);
-            (views.map(|id| id.to_u32()), same)
+            views.map(|id| store.canonical_face(id) == views[0])
         });
         assert_eq!(same, [true, false, true]);
-        let [a, b, c] =
-            views.map(|id| with_measure_face(id, |_, descriptor| descriptor.to_owned()).unwrap());
-        assert_ne!(a, b);
-        assert_eq!(a, c);
         clear_measure_fonts();
     }
 

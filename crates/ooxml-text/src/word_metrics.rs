@@ -276,8 +276,10 @@ const MAX_SIZE_PX: f32 = 2184.0;
 
 /// Slack on the grid row count, so a box that lands on a row boundary in
 /// exact arithmetic is not pushed to the next row by float error. Word adds
-/// a row for a box as little as 0.002% over.
+/// a row for a box as little as 0.002% over. The slack grows with the row
+/// count to cover f32 error on tall lines, up to the earlier fixed slack.
 const GRID_ROW_SLACK: f32 = 1e-5;
+const MAX_GRID_ROW_SLACK: f32 = 5e-4;
 
 /// Rule 1a: the East Asian line box, or `None` for a face Word measures the
 /// Latin way. The extra 0.3 em-span is half-leading, so the baseline sits
@@ -416,7 +418,8 @@ pub fn snap_line_height(line_height_px: f32, grid_pitch_px: f32) -> f32 {
         return line_height_px;
     }
     let rows = line_height_px / grid_pitch_px;
-    let rows = (rows - GRID_ROW_SLACK.max(rows * 4.0 * f32::EPSILON))
+    let slack = (rows * 4.0 * f32::EPSILON).clamp(GRID_ROW_SLACK, MAX_GRID_ROW_SLACK);
+    let rows = (rows - slack)
         .ceil()
         .max(1.0);
     (rows * grid_pitch_px).max(line_height_px)

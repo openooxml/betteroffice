@@ -379,11 +379,12 @@ pub(super) fn empty_paragraph_extent(
     floats: (&[FloatZoneIn], f32),
     marker_ascent: Option<f32>,
 ) -> Result<ParagraphExtentOut, MeasureError> {
+    let flags = to_flags(compat);
     let metrics = store
-        .line_metrics(font)
+        .line_metrics(font, &flags)
         .map_err(|e| MeasureError::Invalid(e.to_string()))?;
     let size_px = pt_to_px(size_pt);
-    let content = wm::single_line_box(metrics, size_px, &to_flags(compat));
+    let content = wm::single_line_box(metrics, size_px, &flags);
     let rule = rule_from_spacing(spacing);
     // Pinned boxes (`exact` fixed, `atLeast` author-floored) never snap;
     // only automatically-determined heights do.
@@ -793,7 +794,7 @@ impl Filler<'_> {
     }
 
     fn font_box(&self, size_pt: f32, font: FontId) -> Option<wm::LineBox> {
-        let metrics = self.p.store.line_metrics(font).ok()?;
+        let metrics = self.p.store.line_metrics(font, &self.compat).ok()?;
         Some(wm::single_line_box(
             metrics,
             pt_to_px(size_pt),
@@ -1015,7 +1016,7 @@ impl Filler<'_> {
     /// Word sizes a line with no font-bearing run from the paragraph mark.
     fn markless_box(&self, size_px: f32) -> wm::LineBox {
         if let Some((font, size_pt)) = self.p.mark_font
-            && let Ok(metrics) = self.p.store.line_metrics(font)
+            && let Ok(metrics) = self.p.store.line_metrics(font, &self.compat)
         {
             return wm::single_line_box(metrics, pt_to_px(size_pt), &self.compat);
         }

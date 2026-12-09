@@ -1421,12 +1421,12 @@ fn a_grid_rounds_a_line_up_to_a_whole_number_of_rows() {
 }
 
 #[test]
-fn line_boxes_snap_to_words_grid_rows() {
+fn east_asian_line_boxes_snap_to_words_grid_rows() {
     let (mut store, sans_2048) = store_with_font();
     let noto_1000 = store
         .register(include_bytes!("fonts/NotoSansKR-Subset.otf").to_vec())
         .expect("fixture font registers");
-    let cases: [(_, _, &[(f32, f32)]); 9] = [
+    let cases: [(_, _, &[(f32, f32)]); 4] = [
         (
             "Yu Gothic",
             11.0,
@@ -1447,18 +1447,13 @@ fn line_boxes_snap_to_words_grid_rows() {
             12.0,
             &[(311.0, 2.0), (312.0, 1.0), (313.0, 1.0)],
         ),
-        ("Arial Black", 64.0, &[(1804.0, 2.0), (1805.0, 1.0)]),
-        ("Arial Black", 28.5, &[(401.0, 3.0), (402.0, 2.0)]),
-        ("Cambria", 18.0, &[(211.0, 3.0), (212.0, 2.0)]),
-        ("Verdana", 23.0, &[(559.0, 2.0), (560.0, 1.0)]),
-        ("Calibri Light", 29.0, &[(354.0, 3.0), (355.0, 2.0)]),
     ];
     for (family, size_pt, pitches) in cases {
         let requested = ooxml_text::word_fonts::requested_line_metrics(family).expect(family);
         for base in [sans_2048, noto_1000] {
             let view = store.register_substitute(base, requested).expect(family);
             let line = single_line_box(
-                store.measured_face(view).unwrap().1,
+                store.metrics(view).unwrap(),
                 size_pt * 96.0 / 72.0,
                 &CompatFlags::default(),
             );
@@ -1512,35 +1507,6 @@ fn a_grid_grown_box_keeps_ascent_and_descent() {
     assert_eq!(two_rows.height(), 80.0, "content past one row takes two");
 }
 
-#[test]
-fn substitute_line_metrics_keep_one_em_for_every_line_rule() {
-    let (mut store, sans_2048) = store_with_font();
-    let noto_1000 = store
-        .register(include_bytes!("fonts/NotoSansKR-Subset.otf").to_vec())
-        .expect("fixture font registers");
-    let requested = ooxml_text::word_fonts::requested_line_metrics("Cambria").unwrap();
-    let gdi = CompatFlags {
-        gdi_line_metrics: true,
-        ..CompatFlags::default()
-    };
-    let views =
-        [sans_2048, noto_1000].map(|base| store.register_substitute(base, requested).unwrap());
-    let [wide, narrow] = views.map(|view| {
-        single_line_box(
-            store.measured_face(view).unwrap().1,
-            11.0 * 96.0 / 72.0,
-            &gdi,
-        )
-    });
-    assert!(
-        (wide.ascent - narrow.ascent).abs() <= 1.0,
-        "{wide:?} {narrow:?}"
-    );
-    assert!(
-        (wide.height() - narrow.height()).abs() <= 1.0,
-        "{wide:?} {narrow:?}"
-    );
-}
 
 #[test]
 fn grid_rows_survive_float_error_on_tall_lines() {
@@ -1555,4 +1521,11 @@ fn grid_rows_survive_float_error_on_tall_lines() {
     let pitch_px = 35.0 / 15.0;
     let rows = snap_line_box(line, pitch_px).height() / pitch_px;
     assert!((rows - 343.0).abs() < 1e-3, "{rows}");
+}
+
+#[test]
+fn grid_rows_never_take_more_slack_than_before() {
+    let pitch_px = 3.0_f32 / 15.0;
+    let rows = snap_line_height(819.200_3, pitch_px) / pitch_px;
+    assert!((rows - 4097.0).abs() < 1e-2, "{rows}");
 }

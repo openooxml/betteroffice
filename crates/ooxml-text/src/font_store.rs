@@ -319,8 +319,9 @@ struct FontEntry {
     face: Option<Box<rustybuzz::Face<'static>>>,
     data: FontBytes,
     metrics: FontMetrics,
-    /// What Word line boxes are measured from: `metrics`, except that a view made
-    /// for a requested face keeps that face's own em and unrounded `hhea` values.
+    /// What Word's default line box is measured from: `metrics`, except that a view
+    /// made for a requested face keeps that face's own em and unrounded `hhea`
+    /// values. Only its em and `hhea` fields are read.
     line_metrics: FontMetrics,
     /// Horizontal multiplier for fallback advances, offsets and outlines.
     advance_scale: f32,
@@ -706,26 +707,13 @@ impl FontStore {
                 metrics.os2_win_ascent = metrics.hhea_ascender.max(0) as u16;
                 metrics.os2_win_descent = metrics.hhea_descender.saturating_neg().max(0) as u16;
             }
-            let em = f32::from(requested.units_per_em) / f32::from(metrics.units_per_em);
-            let signed = |design: i16| (f32::from(design) * em).round() as i16;
-            let unsigned = |design: u16| (f32::from(design) * em).round() as u16;
             line_metrics = FontMetrics {
                 units_per_em: requested.units_per_em,
                 hhea_ascender: requested.hhea_ascender,
                 hhea_descender: requested.hhea_descender,
                 hhea_line_gap: requested.hhea_line_gap,
-                os2_typo_ascender: signed(metrics.os2_typo_ascender),
-                os2_typo_descender: signed(metrics.os2_typo_descender),
-                os2_typo_line_gap: signed(metrics.os2_typo_line_gap),
-                os2_win_ascent: unsigned(metrics.os2_win_ascent),
-                os2_win_descent: unsigned(metrics.os2_win_descent),
                 ..metrics
             };
-            if !requested.east_asian {
-                line_metrics.os2_win_ascent = requested.hhea_ascender.max(0) as u16;
-                line_metrics.os2_win_descent =
-                    requested.hhea_descender.saturating_neg().max(0) as u16;
-            }
         }
 
         let id = FontId(self.fonts.len() as u32);
@@ -752,13 +740,12 @@ impl FontStore {
         self.entry(id).map(|entry| entry.advance_scale)
     }
 
-    /// The bytes, line metrics and fallback advance scale of `id`. A substitute
-    /// view reports the requested face's own em and `hhea` values here.
+    /// The bytes, metrics and fallback advance scale of `id`.
     pub fn measured_face(&self, id: FontId) -> Result<(&[u8], &FontMetrics, f32), FontError> {
         let entry = self.entry(id)?;
         Ok((
             &self.byte_entry(id)?.data,
-            &entry.line_metrics,
+            &entry.metrics,
             entry.advance_scale,
         ))
     }
@@ -798,8 +785,19 @@ impl FontStore {
     }
 
     /// Metrics for a Word line box: `hhea` values in the em they are given in.
-    pub(crate) fn line_metrics(&self, id: FontId) -> Result<&FontMetrics, FontError> {
-        self.entry(id).map(|e| &e.line_metrics)
+    /// The opt-in experiments keep reading the metrics in the bytes' em.
+    pub(crate) fn line_metrics(
+        &self,
+        id: FontId,
+        compat: &crate::word_metrics::CompatFlags,
+    ) -> Result<&FontMetrics, FontError> {
+        self.entry(id).map(|e| {
+            if compat.gdi_line_metrics || compat.typo_line_spacing {
+                &e.metrics
+            } else {
+                &e.line_metrics
+            }
+        })
     }
 
     #[cfg(test)]
