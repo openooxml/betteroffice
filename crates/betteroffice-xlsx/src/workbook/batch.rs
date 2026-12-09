@@ -2961,7 +2961,7 @@ impl Workbook {
             Err(refusal) => return Ok(Err(refusal)),
         };
         let format_changed = apply_format_changed(&plan.steps, &plan.changed);
-        if (format_changed || self.needs_alternate_preview())
+        if self.needs_alternate_preview()
             && let Some(prepared) = &mut plan.staged
         {
             let seeds = edit_seeds(&plan.steps, &plan.changed);
