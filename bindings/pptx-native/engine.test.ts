@@ -909,3 +909,54 @@ test('native and wasm decode standard WOFF2 to the reference font', () => {
     expect(payload).toBeUndefined();
   }
 });
+
+describe('host WOFF2 faces', () => {
+  const face = (name: string) => new Uint8Array(readFileSync(new URL(
+    `../../crates/betteroffice-fonts/tests/fixtures/${name}`, import.meta.url,
+  )));
+
+  test('corrupt WOFF2 is rejected and the renderer can still register a TTF', () => {
+    const renderer = new native.PptxRenderer();
+    try {
+      const corrupt = face('Synthetic-Regular.woff2').subarray(0, 64);
+      for (const register of ['registerFont', 'registerFallbackFont'] as const) {
+        const error = caughtValue(() => renderer[register]('Synthetic Host', false, false, corrupt));
+        expect(error).toBe('font face WOFF2 reconstruction failed');
+      }
+      const ttf = face('Synthetic-Regular.ttf');
+      expect(renderer.registerFont('Synthetic Host', false, false, ttf)).toBeGreaterThanOrEqual(0);
+    } finally {
+      renderer.free();
+    }
+  });
+
+  const layoutWith = (engine: Engine, register: 'registerFont' | 'registerFallbackFont', font: Uint8Array) => {
+    const doc = engine.PptxDocument.openCollaborative(bytes(), 7);
+    const renderer = new engine.PptxRenderer();
+    try {
+      const slideId = (JSON.parse(doc.snapshotJson()) as Snapshot).slides[0].id;
+      const { shapeId } = JSON.parse(doc.addTextBoxJson(JSON.stringify({ slideId, draft: {
+        name: 'Host face', rect: { x: 100000, y: 100000, width: 3000000, height: 1000000 },
+        text: 'ABC CBA', style: { fontFamily: 'Synthetic Host', fontSizePt: 18, color: '#000000' },
+      } }))) as { shapeId: string };
+      const fontId = renderer[register]('Synthetic Host', false, false, font);
+      const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+      const runs = list.primitives.filter((primitive) => primitive.kind === 'textBox' && primitive.shapeId === shapeId)
+        .flatMap((box) => box.kind === 'textBox' ? box.lines.flatMap((line) => line.runs) : []);
+      return { fontId, runs };
+    } finally {
+      renderer.free();
+      doc.free();
+    }
+  };
+
+  for (const register of ['registerFont', 'registerFallbackFont'] as const) {
+    test(`${register} takes a WOFF2 face and lays it out like the decoded face in wasm`, () => {
+      const reference = layoutWith(wasm, register, face('Synthetic-Regular.ttf'));
+      const nativeWoff2 = layoutWith(native, register, face('Synthetic-Regular.woff2'));
+      expect(reference.runs.length).toBeGreaterThan(0);
+      expect(reference.runs.every((run) => run.fontId === reference.fontId)).toBe(true);
+      expect(nativeWoff2.runs).toEqual(reference.runs);
+    });
+  }
+});

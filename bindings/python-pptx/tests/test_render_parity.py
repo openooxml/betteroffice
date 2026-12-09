@@ -250,3 +250,46 @@ def test_inspection_errors_and_public_exports():
         "PresentationInspection", "ShapeHit", "TextHit", "SlideDisplayList",
     ):
         assert name in bo.__all__
+
+
+@pytest.mark.parametrize("method", ["register_font", "register_fallback_font"])
+def test_woff2_face_renders_like_its_decoded_face(sample_bytes, font_bytes, method):
+    fixtures = Path(__file__).resolve().parents[3] / "crates/betteroffice-fonts/tests/fixtures"
+
+    def runs_with(face):
+        deck = bo.Presentation.open(sample_bytes)
+        for bold in (False, True):
+            deck.register_font("Arial", font_bytes, bold=bold)
+        deck.set_story_paragraphs(first_story(deck).id, [{"runs": [{
+            "text": "ABC CBA",
+            "style": {
+                "fontFamily": "Synthetic Host", "fontSizePt": 18.0,
+                "bold": False, "italic": False,
+            },
+        }]}])
+        font_id = getattr(deck, method)("Synthetic Host", face)
+        rendered = deck.render_slide(0).to_dict()
+        runs = [
+            run
+            for item in rendered["primitives"] if item["kind"] == "textBox"
+            for line in item.get("lines", []) for run in line["runs"]
+            if run.get("fontId") == font_id
+        ]
+        return font_id, runs
+
+    reference_id, reference = runs_with((fixtures / "Synthetic-Regular.ttf").read_bytes())
+    woff2_id, woff2 = runs_with((fixtures / "Synthetic-Regular.woff2").read_bytes())
+    assert reference
+    assert woff2_id == reference_id
+    assert woff2 == reference
+
+
+def test_corrupt_woff2_face_keeps_renderer_usable(sample_bytes):
+    fixtures = Path(__file__).resolve().parents[3] / "crates/betteroffice-fonts/tests/fixtures"
+    deck = bo.Presentation.open(sample_bytes)
+    corrupt = (fixtures / "Synthetic-Regular.woff2").read_bytes()[:64]
+    for register in (deck.register_font, deck.register_fallback_font):
+        with pytest.raises(bo.RenderError, match="WOFF2 reconstruction failed"):
+            register("Synthetic Host", corrupt)
+    ttf = (fixtures / "Synthetic-Regular.ttf").read_bytes()
+    assert deck.register_font("Synthetic Host", ttf) >= 0
