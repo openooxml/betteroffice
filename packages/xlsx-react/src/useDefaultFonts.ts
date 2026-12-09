@@ -4,6 +4,7 @@ import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
 import type { FontEnvironment } from '@betteroffice/fonts/options';
 import type { createDefaultFontPainter, xlsxDefaultFontManager } from './defaultFonts';
 import type { FontFaceLoader } from '../../../shared/fontFaceRequest';
+import type { XlsxSessionPaint } from '../../../shared/office-session/xlsxSessionPaint';
 
 export const defaultFontPainterModule = { load: () => import('./defaultFonts') };
 
@@ -19,6 +20,7 @@ export function useDefaultFonts(
   owner: unknown, decoder: WorkbookSession['call']['decodeFontFace'] | null | undefined,
   defaultFonts: boolean | undefined, repaint: () => void, settled?: () => void,
   remoteFonts?: RemoteFontProvider, loadFontFace?: FontFaceLoader, worker?: WorkerFonts,
+  sessionPaint?: XlsxSessionPaint,
 ) {
   const remote = JSON.stringify(remoteFonts);
   const loadFontFaceRef = useRef(loadFontFace);
@@ -53,6 +55,7 @@ export function useDefaultFonts(
       if (state.current !== current) return;
       current.painter = createDefaultFontPainter(decoder, () => repaintRef.current(),
         { onSettled: () => settledRef.current?.(),
+          ...(sessionPaint ? { sessionPaint } : {}),
           remoteFonts: remote === undefined ? undefined : JSON.parse(remote) as RemoteFontProvider,
           ...(hostFaces ? { loadFontFace: (request) => loadFontFaceRef.current?.(request) ?? Promise.resolve(null) } : {}) });
       if (current.last) current.painter.adopt(current.last);
@@ -66,7 +69,7 @@ export function useDefaultFonts(
       current.painter?.dispose();
       if (state.current === current) state.current = undefined;
     };
-  }, [owner, decoder, defaultFonts, remote, hostFaces, worker]);
+  }, [owner, decoder, defaultFonts, remote, hostFaces, worker, sessionPaint]);
   const paintWithFonts = useCallback((displayList: DisplayList, paint: (list: DisplayList) => void): boolean => {
     const current = state.current;
     if (current && current.owner == null) openingFrame.current = displayList;
