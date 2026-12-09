@@ -276,10 +276,15 @@ const configuredDefaultsCases: [string, boolean, (() => void)?][] = [
     configureFonts({ fontSource: 'google' });
     resetFontOptionsForTests();
   }],
-  ['a failed configuration', true, () => {
+  ['a failed configuration from runtime defaults', false, () => {
+    expect(hasConfiguredFontDefaults()).toBe(false);
+    expect(() => configureFonts({ fontSource: 'backstop', fonts: [srcFace] })).toThrow('incompatible');
+  }],
+  ['a failed configuration from changed defaults', true, () => {
     configureFonts({ fontSource: 'google' });
     expect(hasConfiguredFontDefaults()).toBe(true);
-    expect(() => configureFonts({ fontSource: 'backstop', fonts: [srcFace] })).toThrow('incompatible');
+    const options = { fontSource: 'bundled', fonts: [{ ...srcFace, family: null }] };
+    expect(() => configureFonts(options as unknown as FontOptions)).toThrow('fonts[0].family');
   }],
 ];
 
