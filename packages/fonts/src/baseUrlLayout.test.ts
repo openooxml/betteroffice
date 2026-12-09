@@ -263,6 +263,20 @@ describe('fontSource.bundled.baseUrl', () => {
     expect(requests).toEqual([missing.href]);
   });
 
+  test('public runtime and slice properties cannot register a missing-pack callback', async () => {
+    const root = `${origin}/versioned/ignored-callback`;
+    missing = { href: versioned(root, intl, thai.file), status: 404 };
+    const onMissingFontPack = mock(() => {});
+    const runtimeWithCallback = { ...runtime, onMissingFontPack };
+    const provider = createFontProvider(bundled(root), runtimeWithCallback);
+    await expect(loadFrom(provider, thai)).rejects.toMatchObject({ code: 'MissingFontPack' });
+    const slices = provider.resolveScriptFallback('cjk-jp', false, false)!.slices!;
+    missing = { href: versioned(root, cjk, slices.ref.index), status: 404 };
+    const locationWithCallback = { ...slices, onMissingFontPack };
+    await expect(openSlicedFace(locationWithCallback)).rejects.toMatchObject({ code: 'MissingFontPack' });
+    expect(onMissingFontPack).not.toHaveBeenCalled();
+  });
+
   test('a 410 names the missing dictionary file', async () => {
     const root = `${origin}/versioned/missing-dictionary`;
     const dictionary = faceCases[3]!.files[1]!;

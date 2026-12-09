@@ -2,6 +2,11 @@ import { isImplicitFontCdnError } from '../../../../shared/fontCdnDiagnostics';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
 import { importProgressiveFonts } from '../../../../shared/office-session/fontModules';
 
+const packRequestsKey = Symbol.for('betteroffice.fonts.pack-requests');
+const packRequests = (globalThis as {
+  [packRequestsKey]?: WeakMap<URL, { pack: string; version: string }>;
+})[packRequestsKey] ??= new WeakMap();
+
 /** A sliced face's pack files, as `sliceSourceOf` from `@betteroffice/fonts/progressive` describes them. */
 export interface ProgressiveFontSource {
   ref: { format: number; index: string; indexSha256: string };
@@ -169,7 +174,17 @@ export class ResidentProgressiveFonts {
       const url = Object.assign(async (file: string) => {
         const href = source.urls[file];
         if (href === undefined) throw new Error(`Font slice ${file} has no URL`);
-        return new URL(href);
+        const asset = new URL(href);
+        if (source.rejectRedirects) {
+          const suffix = new URL(file, 'https://font-slice.invalid/').pathname;
+          const path = asset.pathname.slice(0, -suffix.length);
+          const [, pack, version] = /\/(latin|intl|cjk)\/([^/]+)$/.exec(path) ?? [];
+          if (!asset.pathname.endsWith(suffix) || !pack || !version) {
+            throw new Error(`Invalid versioned font slice URL for ${file}`);
+          }
+          packRequests.set(asset, { pack, version });
+        }
+        return asset;
       }, { implicitCdn: (file: string) => implicitCdnFiles.has(file) });
       let opening: Promise<OutlineFace> | undefined;
       const open = ({ openProgressiveFace, readFontAsset }: ProgressiveModule): Promise<OutlineFace> => {
@@ -177,17 +192,7 @@ export class ResidentProgressiveFonts {
         let created = shared.get(key);
         if (created === undefined) {
           const transport = {
-            read: async (file: string) => {
-              const asset = await url(file);
-              if (!source.rejectRedirects || (asset.protocol !== 'http:' && asset.protocol !== 'https:')) {
-                return readFontAsset(file, asset, source.timeoutMs);
-              }
-              const response = await fetch(asset, source.timeoutMs === undefined ? { redirect: 'error' } : {
-                redirect: 'error', signal: AbortSignal.timeout(source.timeoutMs), credentials: 'omit', referrerPolicy: 'no-referrer',
-              });
-              if (!response.ok) throw new Error(`Failed to fetch bundled font ${file}: HTTP ${response.status}`);
-              return response.arrayBuffer();
-            },
+            read: async (file: string) => readFontAsset(file, await url(file), source.timeoutMs),
             url,
             decode,
           };

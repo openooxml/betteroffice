@@ -23,6 +23,10 @@ export interface FontAssetOptions {
 }
 
 const MISSING_ADDON = Symbol.for('@betteroffice/fonts/missing-addon');
+const missingFontPackKey = Symbol.for('betteroffice.fonts.on-missing-pack');
+const missingFontPack = (globalThis as {
+  [missingFontPackKey]?: WeakMap<object, (error: Error) => void>;
+})[missingFontPackKey] ??= new WeakMap();
 
 /** @internal A face whose optional add-on package is not installed. */
 class MissingFontAddonError extends Error {
@@ -43,7 +47,6 @@ export type FontPackLookup = (pack: FontPack) => Promise<FontPackAssets>;
 type AssetBase = { url: URL | Promise<URL>; versioned: boolean } | undefined;
 type FontLoadOptions = { decoder?: FontDecoder; retain?: boolean; strict?: boolean | 'except-optional-cdn-failure' };
 type RuntimeFontLoadOptions = FontLoadOptions & {
-  onMissingFontPack?: (error: Error) => void;
   reportCdnFailure?: FontCdnReporter;
   checkImplicitCdnPack?: (pack: FontCdnDiagnostic['pack']) => void;
   onSubstitute?: (bytes: ArrayBuffer, error: unknown) => void;
@@ -219,8 +222,9 @@ export function createFontRuntime(lookup: FontPackLookup, {
         : sliceDecoder(decoderUrl(baseUrl), runtime?.decoder),
       decoder: runtime?.decoder,
       retain: runtime?.retain,
-      onMissingFontPack: runtime?.onMissingFontPack,
     };
+    const report = runtime && missingFontPack.get(runtime);
+    if (report) missingFontPack.set(location, report);
     return location;
   }
 
@@ -308,7 +312,9 @@ export function createFontRuntime(lookup: FontPackLookup, {
       return bytes;
     } catch (error) {
       if (baseUrl !== undefined) {
-        if (error instanceof Error && 'code' in error && error.code === 'MissingFontPack') runtime?.onMissingFontPack?.(error);
+        if (runtime && error instanceof Error && 'code' in error && error.code === 'MissingFontPack') {
+          missingFontPack.get(runtime)?.(error);
+        }
         throw error;
       }
       if (isImplicitFontCdnError(error)) {

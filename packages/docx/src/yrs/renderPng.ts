@@ -41,23 +41,25 @@ function watchMissingFontPack(provider: BundledFontProvider, report: (error: Err
       throw error;
     }
   };
-  return new Proxy(provider, {
-    get(target, key, receiver) {
-      const resolve: unknown = Reflect.get(target, key, receiver);
-      if (typeof resolve !== 'function') return resolve;
-      return (...args: unknown[]) => {
-        const loader = resolve.apply(target, args) as BundledFontLoader | undefined;
-        if (!loader) return loader;
-        let wrapped = loaders.get(loader);
-        if (!wrapped) {
-          wrapped = Object.assign(watch(() => loader()), loader);
-          if (loader.readOnlyBytes) wrapped.readOnlyBytes = watch(() => loader.readOnlyBytes!());
-          loaders.set(loader, wrapped);
-        }
-        return wrapped;
-      };
-    },
-  });
+  const wrap = (loader: BundledFontLoader | undefined) => {
+    if (!loader) return undefined;
+    let wrapped = loaders.get(loader);
+    if (!wrapped) {
+      wrapped = Object.assign(watch(loader), loader);
+      if (loader.readOnlyBytes) wrapped.readOnlyBytes = watch(() => loader.readOnlyBytes!());
+      loaders.set(loader, wrapped);
+    }
+    return wrapped;
+  };
+  const { resolveFamily, resolveScriptFallback, resolveGlyphFallback, resolveBaseLatin, resolveLastResort } = provider;
+  return {
+    resolve: (...args) => wrap(provider.resolve(...args)),
+    ...(resolveFamily && { resolveFamily: (...args: Parameters<typeof resolveFamily>) => wrap(resolveFamily.apply(provider, args)) }),
+    ...(resolveScriptFallback && { resolveScriptFallback: (...args: Parameters<typeof resolveScriptFallback>) => wrap(resolveScriptFallback.apply(provider, args)) }),
+    ...(resolveGlyphFallback && { resolveGlyphFallback: (...args: Parameters<typeof resolveGlyphFallback>) => wrap(resolveGlyphFallback.apply(provider, args)) }),
+    ...(resolveBaseLatin && { resolveBaseLatin: (...args: Parameters<typeof resolveBaseLatin>) => wrap(resolveBaseLatin.apply(provider, args)) }),
+    ...(resolveLastResort && { resolveLastResort: (...args: Parameters<typeof resolveLastResort>) => wrap(resolveLastResort.apply(provider, args)) }),
+  };
 }
 
 /**

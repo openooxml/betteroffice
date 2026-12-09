@@ -391,10 +391,16 @@ for (const { kind } of ENGINES) {
       const fetch = spyOnFontFetch(async (input, init) => String(input).startsWith(baseUrl)
         ? new Response(null, { status: 404 }) : originalFetch(input, init));
       try {
-        const fontProvider = fonts.createFontProvider({ fontSource: { bundled: { baseUrl } } });
+        const fontProvider = Object.freeze(fonts.createFontProvider({ fontSource: { bundled: { baseUrl } } }));
         await expect(exported([{ family: 'Arial', text: 'Plain text' }], { fontProvider }))
           .rejects.toMatchObject({ code: 'MissingFontPack' });
       } finally { fetch.mockRestore(); }
+    });
+
+    test('a frozen fontProvider can export PNG', async () => {
+      stubBrowser();
+      const fontProvider = Object.freeze(fonts.createFontProvider());
+      await expect(exported([{ family: 'Arial', text: 'Plain text' }], { fontProvider })).resolves.toBeInstanceOf(Uint8Array);
     });
 
     test('an explicit fontProvider exports Latin text when Arial\'s regular face cannot load, as before', async () => {

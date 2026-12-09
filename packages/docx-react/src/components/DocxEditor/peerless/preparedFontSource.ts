@@ -8,6 +8,7 @@ export type PreparedSource = Extract<FontEnvironment['source'], { kind: 'bundled
 type BundledFace = (typeof import('@betteroffice/fonts'))['BUNDLED_FONTS'][number];
 type Loader = ReturnType<FontProvider['resolveLastResort']>;
 type AppFaces = FontWorkerOptions['faces'];
+const missingFontPackKey = Symbol.for('betteroffice.fonts.on-missing-pack');
 
 function inPacks(face: BundledFace, packs: readonly FontPack[]): boolean {
   const { script } = face;
@@ -56,10 +57,11 @@ async function bundledProvider(
   reportError?: (error: Error) => void,
 ): Promise<FontProvider> {
   const manager = await import('@betteroffice/fonts');
-  const runtime = {
-    retain: preload, strict: true as const,
-    onMissingFontPack: baseUrl !== undefined && !preload ? reportError : undefined,
-  };
+  const runtime = { retain: preload, strict: true as const };
+  if (baseUrl !== undefined && !preload && reportError) {
+    const global = globalThis as { [missingFontPackKey]?: WeakMap<object, (error: Error) => void> };
+    (global[missingFontPackKey] ??= new WeakMap()).set(runtime, reportError);
+  }
   const provider = manager.createFontProvider({ fontSource: { bundled: { baseUrl } } }, runtime);
   const unavailable = new Set<string>();
   if (preload) {

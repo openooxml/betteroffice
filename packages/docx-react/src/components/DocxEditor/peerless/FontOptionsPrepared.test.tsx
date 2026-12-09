@@ -1,7 +1,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { useLayoutEffect } from 'react';
+import { createRef, useLayoutEffect } from 'react';
 import { rezipPartsToArrayBuffer, toBytes } from '@betteroffice/docx/docx/rezip/parts';
 import { residentWorkerFactory, type InProcessResidentWorker } from '@betteroffice/docx/yrs/__fixtures__/residentWorker';
 import { preloadEditWasm } from '@betteroffice/docx/yrs/wasm/index';
@@ -13,7 +13,7 @@ import { fontAssetResponse } from '../../../../../fonts/src/test-assets';
 import { createFontRuntime } from '../../../../../fonts/src/fontRuntime';
 import intlManifest from '../../../../../fonts-intl/assets/manifest.json';
 import latinManifest from '../../../../../fonts-latin/assets/manifest.json';
-import { DocxEditor, type DocxEditorProps, type DocxErrorInfo } from '../../DocxEditor';
+import { DocxEditor, type DocxEditorProps, type DocxEditorRef, type DocxErrorInfo } from '../../DocxEditor';
 import { usePeerlessEditSession, type PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import { resetEngineChoiceForTests, setMissingWorkerCapabilitiesForTests } from '../internals/engineChoice';
 import * as paged from './PeerlessPagedEditor';
@@ -112,6 +112,7 @@ function watchFonts(baseUrl?: string, fail?: string) {
 type EditorOptions = Pick<DocxEditorProps, 'documentBuffer' | 'fontSource' | 'fontLoading' | 'fonts' | 'onError' | 'measurementFontProvider'>;
 
 function mountEditor(props: EditorOptions, onPaint = () => {}) {
+  const ref = createRef<DocxEditorRef>();
   let binding: PeerlessEditSessionBinding | undefined;
   const canvas = document.createElement('canvas');
   const canvasForPage = () => canvas;
@@ -127,10 +128,11 @@ function mountEditor(props: EditorOptions, onPaint = () => {}) {
     return null;
   });
   restorers.push(() => context.mockRestore(), () => surface.mockRestore());
-  const editor = (name?: string, options?: EditorOptions) => <DocxEditor documentBuffer={source} {...props} {...options}
+  const editor = (name?: string, options?: EditorOptions) => <DocxEditor ref={ref} documentBuffer={source} {...props} {...options}
     documentName={name} showToolbar={false} />;
   const view = render(editor());
   return {
+    ref,
     rerender(name: string, options?: EditorOptions) { view.rerender(editor(name, options)); },
     unmount: view.unmount,
     async rendered() {
@@ -256,6 +258,13 @@ for (const explicitRoot of [true, false]) {
     urls.length = 0;
     editor.rerender('New document', { documentBuffer: documentBytes() });
     await checkOpen(2);
+    if (explicitRoot) {
+      urls.length = 0;
+      let loaded!: Promise<void>;
+      act(() => { loaded = editor.ref.current!.loadDocumentBuffer(documentBytes()); });
+      await loaded;
+      await checkOpen(3);
+    }
   }, 20_000);
 }
 
