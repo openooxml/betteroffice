@@ -314,13 +314,6 @@ async function navigationDocx() {
   const cell = (id: string, text: string) => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${paragraph(id, text)}</w:tc>`;
   const table = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>' +
     cell('7F000003', 'Table cell') + cell('00000001', 'Duplicate table ID') + '</w:tr></w:tbl>';
-  const header = 'word/header1.xml';
-  const headerXml = await zip.file(header)!.async('string');
-  const inline = `<w:sdt><w:sdtPr><w:id w:val="43"/><w:text/></w:sdtPr><w:sdtContent>${run('Inline control')}</w:sdtContent></w:sdt>`;
-  const headerTable = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr>' +
-    cell('7F000008', 'Header table') + '</w:tr></w:tbl>';
-  const inlineHeader = `<w:p w14:paraId="7F000009">${run('Header start')}${inline}${run('Header tail')}</w:p>`;
-  zip.file(header, headerXml.replace('<w:p ', `${headerTable}${inlineHeader}<w:p `));
   const control = `<w:sdt><w:sdtPr><w:id w:val="42"/></w:sdtPr><w:sdtContent>${paragraph('7F000004', 'Block control')}</w:sdtContent></w:sdt>`;
   const textBox = '<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" id="box" style="width:100pt;height:40pt">' +
     `<v:textbox><w:txbxContent>${paragraph('7F000007', 'Text box interior')}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`;
@@ -348,30 +341,6 @@ async function navigationDocx() {
     `<Relationship Id="rId-${part}" Type="${r}/${part}" Target="${part}.xml"/>`
   ).join('') + '</Relationships>'));
   zip.forEach((_, entry) => { entry.date = new Date('2026-09-30T00:00:00Z'); });
-  return zip.generateAsync({ type: 'arraybuffer' });
-}
-
-async function lateHeaderDocx() {
-  const zip = await JSZip.loadAsync(await pagedDocx(16, 2, { headerFooter: true }));
-  const documentPart = 'word/document.xml';
-  const xml = await zip.file(documentPart)!.async('string');
-  const ref = (id: string, type = 'default') => `<w:headerReference w:type="${type}" r:id="${id}"/>`;
-  const section = `<w:pPr><w:sectPr>${ref('rIdHeader')}<w:type w:val="nextPage"/></w:sectPr></w:pPr>`;
-  zip.file(documentPart, xml.replace('<w:p w14:paraId="0000001a">', `<w:p w14:paraId="0000001a">${section}`)
-    .replace('<w:p w14:paraId="0000001b"><w:pPr><w:pageBreakBefore/></w:pPr>', '<w:p w14:paraId="0000001b">')
-    .replace(ref('rIdHeader') + '<w:footerReference', ref('rIdLate') + ref('rIdEven', 'even') + '<w:footerReference'));
-  const header = await zip.file('word/header1.xml')!.async('string');
-  const rels = 'word/_rels/document.xml.rels';
-  const relationships = await zip.file(rels)!.async('string');
-  const types = await zip.file('[Content_Types].xml')!.async('string');
-  const parts = [['rIdLate', '7F000010'], ['rIdEven', '7F000011'], ['rIdUnused', '7F000012']] as const;
-  for (const [id, paraId] of parts) zip.file(`word/${id}.xml`, header.replace('7F000001', paraId).replace('Document header', id));
-  zip.file(rels, relationships.replace('</Relationships>', parts.map(([id]) =>
-    `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="${id}.xml"/>`
-  ).join('') + '</Relationships>'));
-  zip.file('[Content_Types].xml', types.replace('</Types>', parts.map(([id]) =>
-    `<Override PartName="/word/${id}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>`
-  ).join('') + '</Types>'));
   return zip.generateAsync({ type: 'arraybuffer' });
 }
 
@@ -585,9 +554,9 @@ for (const route of ['worker', 'in-thread'] as const) {
     }, 30_000);
   }
 
-  const mountNavigationStories = async (buffer?: ArrayBuffer, pageCount = 3) => {
-    const mounted = await mountCommands(undefined, buffer ?? await navigationDocx());
-    expect(await mounted.api.whenLayoutComplete({ timeoutMs: 20_000 })).toBe(pageCount);
+  const mountNavigationStories = async () => {
+    const mounted = await mountCommands(undefined, await navigationDocx());
+    expect(await mounted.api.whenLayoutComplete({ timeoutMs: 20_000 })).toBe(3);
     const scroller = mounted.view.container.querySelector<HTMLElement>('.docx-editor__scroll-container')!;
     Object.defineProperties(scroller, {
       clientHeight: { value: 200 },
@@ -636,59 +605,53 @@ for (const route of ['worker', 'in-thread'] as const) {
   }, 60_000);
 
   if (route === 'worker') {
-    for (const [label, paraId, page] of [
-      ['repeated header', '7F000001', 1], ['repeated footer', '7F000002', 1],
-    ] as const) {
-      test(`worker paragraph navigation reveals the ${label} on page ${page}`, async () => {
-        const { api, scroller, restoreBounds } = await mountNavigationStories();
-        try {
-          await act(async () => { expect(await api.scrollToParagraph('00000005')).toBe(true); });
-          const selection = await api.readSelectionInfo();
-          scroller.scrollTop = 2300;
-          expect(api.getCurrentPage()).toBe(3);
-          await act(async () => { expect(await api.scrollToParagraph(paraId)).toBe(true); });
-          expect(api.getCurrentPage()).toBe(page);
-          expect(await api.readSelectionInfo()).toEqual(selection);
-        } finally { restoreBounds(); }
-      }, 60_000);
-    }
-
-    test('worker navigation finds a later header without probing intervening pages or unpainted parts', async () => {
-      const { api, scroller, restoreBounds, worker } = await mountNavigationStories(await lateHeaderDocx(), 16);
-      const post = spyOn(worker!, 'postMessage');
+    test('worker paragraph navigation ignores headers, footers and footnotes without changing selection or scroll', async () => {
+      const { api, scroller, restoreBounds } = await mountNavigationStories();
       try {
-        const viewportRequests = () => post.mock.calls.filter(([request]) => request.type === 'commandViewport');
-        const scrollTop = scroller.scrollTop;
-        for (const paraId of ['7F000012', '7F000011']) {
+        await act(async () => { expect(await api.scrollToParagraph('00000005')).toBe(true); });
+        const selection = await api.readSelectionInfo();
+        expect(selection).toMatchObject({ paraId: '00000005' });
+        scroller.scrollTop = 2300;
+        for (const paraId of ['7F000001', '7F000002', '7F000005']) {
           await act(async () => { expect(await api.scrollToParagraph(paraId)).toBe(false); });
-          expect(scroller.scrollTop).toBe(scrollTop);
-          expect(viewportRequests()).toHaveLength(0);
+          expect(scroller.scrollTop).toBe(2300);
+          expect(await api.readSelectionInfo()).toEqual(selection);
         }
-        await act(async () => { expect(await api.scrollToParagraph('7F000010')).toBe(true); });
-        expect(api.getCurrentPage()).toBe(14);
-        expect(viewportRequests().some(([request]) => request.type === 'commandViewport' &&
-          request.request.end === request.request.start + 1)).toBe(false);
-      } finally { post.mockRestore(); restoreBounds(); }
-    }, 60_000);
-
-    test('worker navigation flashes a header paragraph with an inline control after a table', async () => {
-      const { api, view, restoreBounds } = await mountNavigationStories();
-      try {
-        await act(async () => { expect(await api.scrollToParagraph('7F000009', { highlight: { color: 'red' } })).toBe(true); });
-        const fragment = view.container.querySelector<HTMLElement>('.docx-canvas-paragraph-flash');
-        expect(fragment?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe('red');
-        expect(Number.parseFloat(fragment?.style.width ?? '0')).toBeGreaterThan(0);
       } finally { restoreBounds(); }
     }, 60_000);
 
-    test('worker navigation declines a footnote paragraph and preserves selection and scroll', async () => {
-      const { api, scroller, restoreBounds } = await mountNavigationStories();
+    test('worker paragraph navigation finds a table cell after splitting a paragraph and saving', async () => {
+      const { api, view, restoreBounds } = await mountNavigationStories();
       try {
-        const selection = await api.readSelectionInfo();
-        const scrollTop = scroller.scrollTop;
-        await act(async () => { expect(await api.scrollToParagraph('7F000005')).toBe(false); });
-        expect(scroller.scrollTop).toBe(scrollTop);
-        expect(await api.readSelectionInfo()).toEqual(selection);
+        const bodyParagraphs = async () => (await api.getParagraphIdentities()).paragraphs.filter(({ session }) => session?.story === 'body');
+        const count = (await bodyParagraphs()).length;
+        await act(async () => {
+          expect(await api.scrollToParagraph('00000002')).toBe(true);
+          const input = view.getByRole('textbox', { name: 'Document input' });
+          fireEvent.keyDown(input, { key: 'ArrowRight', code: 'ArrowRight' });
+          fireEvent.keyUp(input, { key: 'ArrowRight', code: 'ArrowRight' });
+          expect(await api.commands.execute('insertPageBreak', null)).toEqual({ ok: true, status: 'executed' });
+          expect(await api.save()).toBeInstanceOf(ArrayBuffer);
+          expect(await api.scrollToParagraph('7F000003')).toBe(true);
+        });
+        expect(await bodyParagraphs()).toHaveLength(count + 1);
+        expect(await api.readSelectionInfo()).toMatchObject({ paraId: '7F000003', paragraphText: 'Table cell', before: '' });
+      } finally { restoreBounds(); }
+    }, 60_000);
+
+    test('worker paragraph navigation flashes a visible table cell fragment', async () => {
+      const { api, view, scroller, restoreBounds } = await mountNavigationStories();
+      try {
+        await act(async () => {
+          expect(await api.scrollToParagraph('7F000003', { highlight: { color: 'red' } })).toBe(true);
+        });
+        const fragments = view.container.querySelectorAll<HTMLElement>('.docx-canvas-paragraph-flash');
+        const visible = Array.from(fragments).find(({ style }) => {
+          const top = Number.parseFloat(style.top) - scroller.scrollTop;
+          const height = Number.parseFloat(style.height);
+          return Number.parseFloat(style.width) > 0 && height > 0 && top < scroller.clientHeight && top + height > 0;
+        });
+        expect(visible?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe('red');
       } finally { restoreBounds(); }
     }, 60_000);
   }
