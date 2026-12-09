@@ -98,8 +98,8 @@ export function readReviewTarget(engine: ResidentEngineSession, target: DocxRevi
     return ranges.length ? { id: target.revisionId, ranges } : null;
   }
   const { comments, sessionIds } = reviewComments(engine);
-  const id = sessionIds.get(target.id);
-  if (id === undefined) return null;
+  const id = sessionIds.get(target.id) ?? String(target.id);
+  if (!engine.listComments().some(comment => comment.id === id)) return null;
   return { id, ranges: commentThreadRanges(commentReader(engine), comments, sessionIds)(target.id) };
 }
 

@@ -609,7 +609,8 @@ export interface DocxEditorRef {
    */
   readRevisions: () => Promise<{ version: string; revisions: DocxRevision[] }>;
   /**
-   * Flushes pending input and reads tracked changes and all comments at one document version.
+   * Flushes pending input and reads tracked changes and all comments at one document version. With a
+   * controlled `comments` list, the comments are the host's, with the document's ranges.
    * Revisions owned by host proposals are left out. Replies without anchors inherit their thread's ranges.
    */
   readReview(): Promise<{ version: string; revisions: DocxRevision[]; comments: DocxReviewComment[] }>;

@@ -533,6 +533,23 @@ test.each(['readRevisions', 'readReview'] as const)('%s flushes input and groups
   expect(read).toHaveBeenCalledWith({ kind });
 });
 
+test('readReview reports a controlled comment list with the ranges the document holds', async () => {
+  const { controller, binding, read } = fixture();
+  const range = { story: 'body', start: { paraId: 'p', offset: 0 }, end: { paraId: 'p', offset: 3 } };
+  read.mockImplementation((async () => ({ status: 'ok', version: '0', value: { revisions: [], comments: [
+    { id: 1, parentId: null, author: 'File', date: null, text: 'File', done: false, anchors: [range] },
+    { id: 2, parentId: null, author: 'File', date: null, text: 'Dropped', done: false, anchors: [range] },
+  ] } })) as never);
+  controller.update({ read: read as never, focus() {}, zoom: 1, hostComments: [
+    { id: 1, author: 'Host', content: [], done: true }, { id: 9, parentId: 1, author: 'Host', content: [] },
+  ] });
+  controller.attach(binding);
+  expect((await controller.ref.readReview()).comments).toEqual([
+    { id: 1, parentId: null, author: 'Host', date: null, text: '', done: true, anchors: [range] },
+    { id: 9, parentId: 1, author: 'Host', date: null, text: '', done: false, anchors: [range] },
+  ]);
+});
+
 test('readReview rejects before the worker is ready', async () => {
   const { controller, binding, read } = fixture(-1);
   controller.opening();

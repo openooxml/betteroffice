@@ -27,6 +27,7 @@ import type { DocxHostSearch } from '../hooks/useHostSearch';
 import type { SelectionState } from '../types';
 import { yrsSelectionState } from '../hooks/useSelectionTracker';
 import { groupReview, groupRevisions } from '../revisionGroups';
+import { hostReviewComments } from '../../../../../../shared/office-session/docxReview';
 import { readPresentedReview, reviewDescribes, reviewMatches } from './workerReview';
 import { workerRevisions, type WorkerRevisionState } from './workerRevisions';
 import type { DocxProposalResult, DocxProposalSnapshot, DocxReviewSnapshot, DocxReviewTarget, YrsStoryRange } from '@betteroffice/docx/yrs';
@@ -973,8 +974,10 @@ export function createPeerlessShellController(initial: Options) {
       return { version, revisions: groupRevisions(value) };
     },
     readReview: async () => {
+      await flushComments();
       const { version, value } = await readVersioned({ kind: 'readReview' });
-      return groupReview(version, value);
+      return groupReview(version, options.hostComments
+        ? { ...value, comments: hostReviewComments(options.hostComments, value.comments) } : value);
     },
     getParagraphIdentities: () => read({ kind: 'paragraphIdentities' }),
     resolveParagraphAnchors: async (anchors) => {
