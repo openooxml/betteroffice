@@ -79,6 +79,6 @@ test('a throwing getter falls back to the node name', () => {
 });
 
 test('nodes described by their name alone cut it to 200 characters', () => {
-  const attribute = document.createAttribute('a'.repeat(1000));
-  expect(formatDomNode(attribute)).toBe(`${'a'.repeat(199)}…`);
+  const node = { nodeType: 10, nodeName: 'a'.repeat(1000) } as unknown as Node;
+  expect(formatDomNode(node)).toBe(`${'a'.repeat(199)}…`);
 });
