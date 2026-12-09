@@ -270,9 +270,9 @@ export function createPeerlessShellController(initial: Options) {
     if (current !== binding) throw new WorkerReadSupersededError('Document was replaced');
     return current;
   };
-  const readVersioned = async <K extends DocxDocumentRead['kind']>(request: DocxDocumentRead & { kind: K }): Promise<{ version: string; value: DocxDocumentReadValues[K] }> => {
+  const readVersioned = async <K extends DocxDocumentRead['kind']>(request: DocxDocumentRead & { kind: K }, settle = flush): Promise<{ version: string; value: DocxDocumentReadValues[K] }> => {
     const readGeneration = generation;
-    const current = await flush();
+    const current = await settle();
     if (current !== binding || readGeneration !== generation) throw new WorkerReadSupersededError('Document was replaced');
     const view = current.viewStore.getSnapshot();
     const revisionReadAtStart = revisionRead;
@@ -974,8 +974,7 @@ export function createPeerlessShellController(initial: Options) {
       return { version, revisions: groupRevisions(value) };
     },
     readReview: async () => {
-      await flushComments();
-      const { version, value } = await readVersioned({ kind: 'readReview' });
+      const { version, value } = await readVersioned({ kind: 'readReview' }, flushComments);
       return groupReview(version, options.hostComments
         ? { ...value, comments: hostReviewComments(options.hostComments, value.comments) } : value);
     },
