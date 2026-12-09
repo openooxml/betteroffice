@@ -970,9 +970,11 @@ and apply paragraph styles. Text steps can be recorded as tracked
 changes. Versions belong to one session and change with every committed edit.
 The React editor exposes the same `readParagraphs`, `findText`, `validateEdits`
 and `applyEdits` on its ref, flushing pending input first. `insertPageBreakAfter`
-creates a paragraph for the break even when its target is empty. It refuses in
-suggesting mode. Paragraph insertion,
-deletion, page breaks and styling need a session opened from DOCX bytes. Inline
+puts the break in an empty target after any leading blocks. A non-empty target
+or an empty target that closes a section or holds a marker or its own page break
+keeps its paragraph and gets the break in a new paragraph. It refuses in
+suggesting mode. Paragraph insertion, deletion, page breaks and styling need
+a session opened from DOCX bytes. Inline
 atoms cannot be replaced. Numbered paragraphs and styles that define or inherit
 numbering refuse with `unsupported`. Steps also refuse content-locked
 controls, existing tracked changes they would touch (tracked run formatting

@@ -31,6 +31,7 @@ use docx_parse::paragraph_identity::{
 };
 use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1};
 use docx_parse::serializer::{ParagraphPatchSource, S13TablePatch};
+use docx_parse::xml::XmlElement;
 use ooxml_opc::PackageBytes;
 use yrs::branch::Branch;
 use yrs::types::text::YChange;
@@ -533,7 +534,7 @@ pub(crate) struct SourceIndex {
     #[serde(skip)]
     run_size_sources: Mutex<BTreeMap<String, Option<Arc<ParagraphSizes>>>>,
     #[serde(skip)]
-    run_size_paragraphs: Mutex<BTreeMap<usize, BTreeMap<u32, docx_parse::xml::XmlElement>>>,
+    source_paragraphs: Mutex<BTreeMap<usize, BTreeMap<u32, XmlElement>>>,
     #[serde(skip)]
     run_size_seeded: OnceLock<SeededUnitDigests>,
     /// Seeded digests of paragraphs read from the session while it was unchanged since seeding,
@@ -728,7 +729,37 @@ impl SourceIndex {
     }
 
     fn collect_run_sizes(&self, key: &str, fingerprint: [u8; 32]) -> Option<ParagraphSizes> {
-        use docx_parse::xml::{ParseBudget, ParseLimits, XmlElement, parse_xml};
+        self.with_source_paragraph(key, |paragraph| {
+            crate::bridge::run_size_provenance::paragraph_sizes(paragraph, fingerprint)
+        })?
+    }
+
+    pub(crate) fn page_break_needs_own_paragraph(&self, key: &str) -> bool {
+        fn holds_boundary(node: &XmlElement) -> bool {
+            let name = node.local_name();
+            (node.matches_name("w", name)
+                && (matches!(
+                    name,
+                    "sectPr"
+                        | "bookmarkStart"
+                        | "bookmarkEnd"
+                        | "permStart"
+                        | "permEnd"
+                        | "proofErr"
+                        | "commentReference"
+                        | "lastRenderedPageBreak"
+                ) || name.ends_with("RangeStart")
+                    || name.ends_with("RangeEnd")
+                    || (name == "br" && node.attribute(Some("w"), "type") == Some("page"))))
+                || node.child_elements().any(holds_boundary)
+        }
+
+        self.with_source_paragraph(key, holds_boundary)
+            .unwrap_or(false)
+    }
+
+    fn with_source_paragraph<T>(&self, key: &str, read: impl FnOnce(&XmlElement) -> T) -> Option<T> {
+        use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
 
         fn paragraphs(node: &XmlElement, output: &mut BTreeMap<u32, XmlElement>) {
             if node.local_name() == "p"
@@ -746,7 +777,7 @@ impl SourceIndex {
         let limits = ParseLimits::default();
         let mut budget = ParseBudget::new(&limits);
         budget.record_source_ordinals();
-        let mut cache = self.run_size_paragraphs.lock().unwrap();
+        let mut cache = self.source_paragraphs.lock().unwrap();
         let nodes = cache.entry(part_index).or_insert_with(|| {
             #[cfg(test)]
             RUN_SIZE_SOURCE_PARTS.with(|count| count.set(count.get() + 1));
@@ -765,7 +796,7 @@ impl SourceIndex {
             }
             nodes
         });
-        crate::bridge::run_size_provenance::paragraph_sizes(nodes.get(&ordinal)?, fingerprint)
+        nodes.get(&ordinal).map(read)
     }
 
     pub(crate) fn new(
@@ -842,7 +873,7 @@ impl SourceIndex {
             group_pictures: OnceLock::new(),
             render_theme: OnceLock::new(),
             run_size_sources: Mutex::new(BTreeMap::new()),
-            run_size_paragraphs: Mutex::new(BTreeMap::new()),
+            source_paragraphs: Mutex::new(BTreeMap::new()),
             run_size_seeded: OnceLock::new(),
             run_size_unchanged: Mutex::new(BTreeMap::new()),
         }

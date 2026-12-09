@@ -4544,7 +4544,7 @@ fn page_break_after_preserves_the_body_and_section_boundaries() {
     for (id, expected, new_count) in [
         ("00000001", &["First", "", "Closing", "", "Last"][..], 1),
         ("00000002", &["First", "Closing", "", "", "Last"], 1),
-        ("00000003", &["First", "Closing", "", "", "Last"], 1),
+        ("00000003", &["First", "Closing", "", "Last"], 0),
         ("00000004", &["First", "Closing", "", "Last", "", ""], 2),
     ] {
         let doc = open(&fixture);
@@ -4571,34 +4571,31 @@ fn page_break_after_preserves_the_body_and_section_boundaries() {
         assert!(xml.contains(&closing));
         assert_eq!(xml.matches(PAGE_BREAK).count(), 1);
         let (_, after_target) = xml.split_once(&format!(r#"w14:paraId="{id}""#)).unwrap();
-        assert!(after_target.find("</w:p>").unwrap() < after_target.find(PAGE_BREAK).unwrap());
+        assert_eq!(
+            after_target.find(PAGE_BREAK).unwrap() < after_target.find("</w:p>").unwrap(),
+            new_count == 0
+        );
     }
 }
 
 #[test]
 fn page_break_after_an_empty_paragraph_preserves_its_source_content() {
-    let table = format!(
-        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>"#,
-        p("0000C001", &r("Cell")),
-    );
     let existing_break = format!("<w:r>{PAGE_BREAK}</w:r>");
     let last = p("00000002", &r("Last"));
-    for (preceding, content, count) in [
+    for (content, count) in [
         (
-            "",
             r#"<w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr>"#,
             1,
         ),
-        ("", existing_break.as_str(), 2),
+        (existing_break.as_str(), 2),
         (
-            "",
             r#"<w:bookmarkStart w:id="7" w:name="Mark"/><w:bookmarkEnd w:id="7"/>"#,
             1,
         ),
-        (table.as_str(), "", 1),
+        (r#"<w:proofErr w:type="spellStart"/>"#, 1),
     ] {
         let target = p("00000001", content);
-        let doc = open(&format!("{preceding}{target}{last}"));
+        let doc = open(&format!("{target}{last}"));
         assert_eq!(accepted(&doc), ["", "Last"]);
         let target_properties = properties(&doc, "00000001");
         let result = apply(
@@ -4616,12 +4613,35 @@ fn page_break_after_an_empty_paragraph_preserves_its_source_content() {
         let xml = saved_document_xml(&doc);
         assert_eq!(xml.matches(PAGE_BREAK).count(), count);
         let (_, after_target) = xml
-            .split_once(&format!("{preceding}{target}"))
+            .split_once(&target)
             .unwrap_or_else(|| panic!("source paragraph changed: {xml}"));
         let (inserted_paragraph, _) = after_target.split_once(&last).unwrap();
         assert_eq!(inserted_paragraph.matches("</w:p>").count(), 1);
         assert_eq!(inserted_paragraph.matches(PAGE_BREAK).count(), 1);
     }
+}
+
+#[test]
+fn page_break_stays_in_the_empty_paragraph_after_a_table() {
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>"#,
+        p("0000C001", &r("Cell")),
+    );
+    let last = p("00000002", &r("Last"));
+    let doc = open(&format!("{table}{}{last}", p("00000001", "")));
+    let request = request(&doc, vec![page_break_after(body("00000001"))]);
+    let preview = doc.validate_edits(&request).unwrap().unwrap();
+    assert_eq!(preview.previews[0].new_paragraph_count, 0);
+    let result = apply_request(&doc, &UndoSession::new(), &request);
+    assert!(result.receipts[0].new_paragraphs.is_empty());
+    assert_eq!(para_ids(&doc), ["00000001", "00000002"]);
+
+    let xml = saved_document_xml(&doc);
+    assert_eq!(xml.matches(PAGE_BREAK).count(), 1);
+    assert!(xml.contains(&format!(
+        "{table}{}{last}",
+        p("00000001", &format!("<w:r>{PAGE_BREAK}</w:r>"))
+    )));
 }
 
 #[test]

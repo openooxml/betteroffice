@@ -1,17 +1,95 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, beforeAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
+import { makeDocx } from './__fixtures__/structureKeptDocx';
 import { textRunFixture } from './__fixtures__/textRuns';
-import type { DocxEditRequest } from './edits';
-import { createYrsSession } from './index';
+import type { DocxEditRequest, DocxParagraphTarget } from './edits';
+import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 import type { DocxCommandEnvelope } from './residentCommandProtocol';
 import { closeCommandEngines, command, execute, openCommandEngine, snapshot, texts, TIMEOUT } from './residentCommandTestSupport';
 import { ResidentEngineWorkerClient } from './residentEngineWorkerClient';
 import { preloadEditWasm } from './wasm/index';
 
+const load = (path: string) => new Uint8Array(readFileSync(resolve(import.meta.dir, path)));
+
+beforeAll(async () => {
+  await Promise.all([
+    preloadEditWasm(load('../wasm/generated/edit/docx_edit_bg.wasm')),
+    preloadOpcWasm(load('../wasm/generated/opc/ooxml_opc_bg.wasm')),
+  ]);
+}, TIMEOUT);
+
 afterEach(closeCommandEngines);
+
+function legacyPageBreak(session: YrsSession, target: DocxParagraphTarget): boolean {
+  if (target.story !== 'body') return false;
+  const span = session.locateParagraph(target.story, target.paraId);
+  session.insertPageBreak({ ...target, offset: span.end - span.start });
+  return true;
+}
+
+async function savedPageBreakXml(session: YrsSession): Promise<string> {
+  const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+  const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+  let nextId = 0;
+  return xml.replace(/w14:paraId="[0-9a-f]{8}"/gi, () => `w14:paraId="minted-${++nextId}"`);
+}
+
+const textParagraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+const pageBreak = '<w:br w:type="page"/>';
+const table = `<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>${textParagraph('Cell')}</w:tc></w:tr></w:tbl>`;
+
+test.each([
+  ['an empty paragraph', '<w:p/>', true],
+  ['a non-empty paragraph', textParagraph('Target'), true],
+  ['the last paragraph', textParagraph('Target'), false],
+  ['an empty paragraph after a table', `${table}<w:p/>`, true],
+  ['a non-final paragraph ending in a page break', `<w:p><w:r><w:t>Target</w:t>${pageBreak}</w:r></w:p>`, true],
+] as const)('a page break batch saves the same XML as direct insertion at %s', async (_name, content, followed) => {
+  const bytes = makeDocx(`${textParagraph('Before')}${content}${followed ? textParagraph('After') : ''}`);
+  const legacy = await createYrsSession();
+  const batch = await createYrsSession();
+  try {
+    legacy.openDocx(bytes, true);
+    batch.openDocx(bytes, true);
+    const target = { story: 'body', paraId: legacy.paragraphs('body')[1]!.paraId };
+    expect(legacyPageBreak(legacy, target)).toBe(true);
+    expect(batch.applyEdits({
+      expectVersion: batch.version(), steps: [{ op: 'insertPageBreakAfter', target }],
+    })).toMatchObject({ ok: true, applied: true });
+    const xml = await savedPageBreakXml(batch);
+    expect(xml).toContain(pageBreak);
+    expect(xml).toBe(await savedPageBreakXml(legacy));
+  } finally {
+    legacy.destroy();
+    batch.destroy();
+  }
+}, TIMEOUT);
+
+test('a page break at a table cell refuses in both APIs', async () => {
+  const bytes = makeDocx(`${textParagraph('Before')}${table}${textParagraph('After')}`);
+  const legacy = await createYrsSession();
+  const batch = await createYrsSession();
+  try {
+    legacy.openDocx(bytes, true);
+    batch.openDocx(bytes, true);
+    const story = 'body:t0:r0c0';
+    const target = { story, paraId: legacy.paragraphs(story)[0]!.paraId };
+    const legacyVersion = legacy.version();
+    const batchVersion = batch.version();
+    expect(legacyPageBreak(legacy, target)).toBe(false);
+    expect(batch.applyEdits({
+      expectVersion: batchVersion, steps: [{ op: 'insertPageBreakAfter', target }],
+    })).toMatchObject({ ok: false, failure: { code: 'unsupported' } });
+    expect(legacy.version()).toBe(legacyVersion);
+    expect(batch.version()).toBe(batchVersion);
+  } finally {
+    legacy.destroy();
+    batch.destroy();
+  }
+}, TIMEOUT);
 
 test('ordered_batches_return_receipts_and_preserve_atomicity_history_and_readonly', async () => {
   const arm = await openCommandEngine(['Seed']);
@@ -32,11 +110,6 @@ test('ordered_batches_return_receipts_and_preserve_atomicity_history_and_readonl
 }, TIMEOUT);
 
 test('a worker page break batch matches legacy insertion at the end of the paragraph', async () => {
-  const load = (path: string) => new Uint8Array(readFileSync(resolve(import.meta.dir, path)));
-  await Promise.all([
-    preloadEditWasm(load('../wasm/generated/edit/docx_edit_bg.wasm')),
-    preloadOpcWasm(load('../wasm/generated/opc/ooxml_opc_bg.wasm')),
-  ]);
   const bytes = await textRunFixture();
   const worker = (await residentWorkerFactory())(8301);
   const client = new ResidentEngineWorkerClient(worker);
@@ -47,9 +120,7 @@ test('a worker page break batch matches legacy insertion at the end of the parag
     client.edit({ session, incarnation: 1, seq, basis: { epoch: 1, version }, kind, payload });
   try {
     legacy.openDocx(bytes, true);
-    const span = legacy.locateParagraph(target.story, target.paraId);
-    const split = legacy.splitParagraph({ ...target, offset: span.end - span.start });
-    legacy.insertPageBreak({ ...target, paraId: split.secondParaId, offset: 0 });
+    expect(legacyPageBreak(legacy, target)).toBe(true);
 
     await client.open(bytes, { generation: session });
     const engine = worker.sessions[0]!;

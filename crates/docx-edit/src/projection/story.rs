@@ -470,6 +470,7 @@ fn lower_items(
         }
     }
     offsets.push(live.len());
+    let otherwise_empty = live.is_empty();
     let mapped = runs::MappedSourceRuns::new(&authored, live);
     let live_range = |start: usize, end: usize| offsets[start]..offsets[end];
     let mut fallback = SourceInlines::new(source);
@@ -653,7 +654,7 @@ fn lower_items(
                     Lowered::Deferred
                         if kind == "pageBreak"
                             && story.id == "body"
-                            && source.is_none()
+                            && (source.is_none() || otherwise_empty)
                             && source_key.is_some()
                             && payload.is_empty()
                             && item
