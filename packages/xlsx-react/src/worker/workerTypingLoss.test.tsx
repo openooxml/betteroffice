@@ -284,24 +284,39 @@ async function typeThroughMerge(run: MountedEditor) {
   return result;
 }
 
-const formats: [string, (run: MountedEditor) => unknown, CommandMatch][] = [
+async function mountFormatPainter() {
+  const run = await mount('A1');
+  await act(async () => {
+    expect(await run.api.commands.execute('paintFormat', null)).toEqual({ ok: true, status: 'executed' });
+  });
+  return run;
+}
+
+const formats: [string, (run: MountedEditor) => unknown, CommandMatch, (() => Promise<MountedEditor>)?][] = [
   ['Bold shortcut', boldShortcut, toolbar('bold')],
   ['fill color', ({ api }) => api.commands.execute('fillColor', { color: '#ff0000' }),
     (command) => command.kind === 'patchRangeStyle' && command.payload.args[2].fillColor === '#ff0000'],
   ['built-in number format', ({ api }) => api.commands.execute('numberFormat', { value: 'percent' }),
     (command) => command.kind === 'setNumberFormat' && command.payload.args[2] === 'percent'],
+  ['custom number format', ({ api }) => api.commands.execute('numberFormat', { value: 'custom' }), toolbar('numberFormat')],
+  ['format painter apply', ({ view }) => selectColumn(view, 0), (command) => {
+    if (command.kind !== 'applyFormat' || !('formatToken' in command.payload)) return false;
+    const { range } = command.payload.target;
+    return range.kind === 'rowCol' && range.start.row === 0 && range.start.col === 0 &&
+      range.end.row === XLSX_MAX_ROWS - 1 && range.end.col === 0;
+  }, mountFormatPainter],
   ['merge', merge, toolbar('merge')],
 ];
 
-for (const [name, trigger, match] of formats) {
+for (const [name, trigger, match, setup = () => mount('columnA')] of formats) {
   test(`typing is kept after refused ${name}`, async () => {
-    const run = await mount('columnA');
+    const run = await setup();
     await typeWhilePending(run, () => trigger(run), [match]);
     await expectLimitRefusal(run, match);
     await expectKept(run);
   }, 20_000);
   test(`version and anchor are unchanged after refused ${name}`, async () => {
-    await expectRefusalUnchanged(await mount('columnA'), trigger, match);
+    await expectRefusalUnchanged(await setup(), trigger, match);
   }, 20_000);
 }
 

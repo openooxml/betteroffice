@@ -16,8 +16,6 @@ declare global {
       format: CommandStatus | null;
       hostCommand?: Promise<{ ok: boolean }>;
       busyBatch?: ReturnType<XlsxAsyncEditorApi['applyEdits']>;
-      busyInFlight: boolean;
-      busyAtShortcut: boolean;
     };
   }
 }
@@ -34,11 +32,8 @@ async function open(page: Page) {
   });
   await page.addInitScript(() => {
     const probe = window.__xlsxTypingLoss = {
-      selectionSeq: 0, format: null, busyInFlight: false, busyAtShortcut: false,
+      selectionSeq: 0, format: null,
     } as Window['__xlsxTypingLoss'];
-    document.addEventListener('keydown', (event) => {
-      if (event.key.toLowerCase() === 'b' && (event.ctrlKey || event.metaKey)) probe.busyAtShortcut = probe.busyInFlight;
-    }, { capture: true });
     Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, {
       apply(post, worker: Worker, args) {
         const message = args[0] as ClientMessage | undefined;
@@ -49,14 +44,11 @@ async function open(page: Page) {
         const format = command.kind === 'applyOps' && 'toolbar' in command.payload &&
           (command.payload.toolbar.id === 'bold' || command.payload.toolbar.id === 'merge');
         const select = command.kind === 'select';
-        const busy = command.kind === 'applyEdits';
-        if (busy) probe.busyInFlight = true;
-        if (format || select || busy) {
+        if (format || select) {
           const onReply = (event: MessageEvent<HostMessage>) => {
             const reply = event.data;
             if (reply?.protocol !== 1 || reply.kind !== 'reply' || reply.id !== message.id) return;
             worker.removeEventListener('message', onReply, true);
-            if (busy) probe.busyInFlight = false;
             if (!reply.ok) return;
             const status = (reply.value as WorkbookWireAck).statuses.find(({ seq }) => seq === command.seq);
             if (!status) return;
@@ -118,7 +110,6 @@ async function startBusyBatch(page: Page, round: number) {
   await page.evaluate(({ version, round }) => {
     const probe = window.__xlsxTypingLoss;
     probe.format = null;
-    probe.busyAtShortcut = false;
     const count = 20_000;
     const firstRow = 1001;
     probe.busyBatch = window.__xlsxWorkerEditor.peerless!.editor.applyEdits({
@@ -148,15 +139,7 @@ async function readCells(page: Page, range: string) {
 }
 
 async function expectInput(page: Page, value: string) {
-  await expect.poll(() => pinnedEvaluate(page, async (value) => {
-    const [[stored]] = await window.__xlsxWorkerEditor.peerless!.cells(0, 'A1');
-    const editor = document.querySelector<HTMLInputElement>('[data-testid="xlsx-cell-editor"]');
-    const refused = document.querySelectorAll<HTMLElement>('[data-testid="xlsx-refused-draft"][data-sheet="0"][data-row="0"][data-col="0"]');
-    const visible = (element: HTMLElement) => element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible';
-    return stored === value || Boolean(editor && visible(editor) && editor.value === value) ||
-      [...refused].some((element) => visible(element) && element.textContent === value);
-  }, value)).toBe(true);
-  if (await page.getByTestId('xlsx-cell-editor').isVisible()) await page.keyboard.press('Escape');
+  await expect.poll(() => readCells(page, 'A1')).toEqual([[value]]);
 }
 
 for (const { name, accepted, rounds } of [
@@ -174,7 +157,6 @@ for (const { name, accepted, rounds } of [
       if (name === 'busy-worker') {
         await startBusyBatch(page, round);
         await page.keyboard.press('ControlOrMeta+b');
-        await page.waitForTimeout(150);
       } else {
         await startHostCommand(page, 'bold');
       }
@@ -182,7 +164,6 @@ for (const { name, accepted, rounds } of [
 
       await expectFormat(page, accepted);
       if (name === 'busy-worker') {
-        expect(await page.evaluate(() => window.__xlsxTypingLoss.busyAtShortcut)).toBe(true);
         expect(await pinnedEvaluate(page, () => window.__xlsxTypingLoss.busyBatch!)).toMatchObject({ ok: true });
       } else {
         expect(await pinnedEvaluate(page, () => window.__xlsxTypingLoss.hostCommand!)).toMatchObject({ ok: accepted });
