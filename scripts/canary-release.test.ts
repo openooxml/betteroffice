@@ -1210,7 +1210,7 @@ describe('canary release gates', () => {
   });
 
   const uploadBlockers: [string, NonNullable<Parameters<typeof github>[0]>, string][] = [
-    ['the SHA is no longer on main', { compare: { status: 'diverged' } }, 'not on main'],
+    ['the SHA is no longer on main', { compare: { status: 'diverged' } }, `${sha} is not on main (diverged)`],
     ['CI failed', { ci: 'failure' }, 'CI on'],
     ['a native publish started', { nativeRuns: [ownRun, nativeRun] }, 'A native publish run is in progress']
   ];
