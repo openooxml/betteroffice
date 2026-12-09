@@ -10,11 +10,11 @@ export const preloadedAppFontFaces = new WeakMap<NonNullable<DocxEditorProps['fo
 export async function customWorkerFontFaces(fonts: ReadonlyArray<FontDefinition | LegacyFontDefinition> | undefined, signal: AbortSignal): Promise<EmbeddedFontFace[]> {
   return Promise.all((fonts ?? []).map(async font => {
     let data: ArrayBuffer;
-    if ('data' in font) {
+    if ('data' in font && font.data !== undefined) {
       const bytes = ArrayBuffer.isView(font.data) ? font.data : new Uint8Array(font.data);
       data = new Uint8Array(bytes).buffer;
     } else {
-      const response = await fetch(String(font.src), { signal });
+      const response = await fetch(String('src' in font ? font.src : undefined), { signal });
       if (!response.ok) throw new Error(`DOCX font ${font.family} failed to load: ${response.status}`);
       data = await response.arrayBuffer();
     }
@@ -118,7 +118,7 @@ export async function prepareWorkerFontEnvironment(options: {
     const preloaded = options.fonts && preloadedAppFontFaces.get(options.fonts);
     const custom = await (preloaded ? preloaded() : customWorkerFontFaces(options.fonts, options.signal));
     options.signal.throwIfAborted();
-    measurement.setEmbeddedFaces(options.embedded, preloaded ? undefined : custom);
+    measurement.setEmbeddedFaces(options.embedded, custom);
     const requirements = [...options.requirements, ...appFontRequirements(custom)];
     await measurement.prepareFontRequirements(requirements);
     options.signal.throwIfAborted();

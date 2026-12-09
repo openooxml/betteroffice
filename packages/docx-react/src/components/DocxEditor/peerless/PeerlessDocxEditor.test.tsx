@@ -4053,7 +4053,7 @@ test('a worker editor without plugins tracks no focus and commits nothing when i
 });
 
 describe('FontOptionsPeerlessDocxEditor', () => {
-  const changeWarning = 'DocxEditor font props changed after the document opened; the change applies at the next open.';
+  const changeWarning = 'DocxEditor font props changed after the document opened; the change applies at the next open through props.';
   const openCount = () => requests.filter(request => request.type === 'openSource').length;
   const commandInitCount = () => requests.filter(request => request.type === 'commandInit').length;
   const provider = (): FontProvider => ({
@@ -4063,6 +4063,10 @@ describe('FontOptionsPeerlessDocxEditor', () => {
     resolveLastResort: () => async () => Uint8Array.of(1).buffer,
   });
   const appBytes = Uint8Array.of(1, 2, 3);
+
+  async function settleFonts() {
+    await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 50)); });
+  }
 
   function observeFonts() {
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
@@ -4103,19 +4107,30 @@ describe('FontOptionsPeerlessDocxEditor', () => {
   test('50 parent renders with inline font definitions and providers keep a single open', async () => {
     const { configureFonts } = await import('@betteroffice/fonts/options');
     configureFonts({ fontLoading: 'preload' });
-    const { fetch } = observeFonts();
+    const { environments, fetch, measure } = observeFonts();
+    const providers: FontProvider[] = [];
     function Parent({ revision }: { revision: number }) {
+      const inlineProvider = provider();
+      providers.push(inlineProvider);
       return <DocxEditor {...peerlessProps} documentName={String(revision)}
-        fontSource={provider()} fonts={[{ family: 'App Sans', src: '/app.ttf' }]} />;
+        fontSource={inlineProvider} fonts={[{ family: 'App Sans', src: '/app.ttf' }]} />;
     }
 
     const view = render(<Parent revision={0} />);
-    await waitFor(() => expect(binding).toBeDefined());
+    await waitFor(() => expect(environments).toHaveLength(1));
     for (let revision = 1; revision <= 50; revision++) view.rerender(<Parent revision={revision} />);
-    await act(async () => {});
+    await settleFonts();
     expect(openCount()).toBe(1);
     expect(commandInitCount()).toBe(1);
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(environments).toHaveLength(1);
+    const selected = measure.mock.calls[0]?.[0].bundled;
+    expect(selected).toBeFunction();
+    expect(measure.mock.calls.every(([{ bundled }]) => bundled === selected)).toBe(true);
+    const prepared = await (selected as unknown as () => Promise<FontProvider>)();
+    prepared.resolve('Unconfigured Family', false, false);
+    expect(providers[0]!.resolve).toHaveBeenCalledTimes(1);
+    expect(providers.at(-1)!.resolve).not.toHaveBeenCalled();
   });
 
   test('a suspended fontSource transition leaves the first open in flight', async () => {
@@ -4287,6 +4302,24 @@ describe('FontOptionsPeerlessDocxEditor', () => {
       { family: 'App Sans', data: appBytes, weight: 'bold', style: 'italic' },
     ]));
     expect(environments[0]!.chains['app sans|1|1']).toEqual([0]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(openCount()).toBe(1);
+  });
+
+  test('fonts alone refresh for a new buffer and ignore a new inline array with the same buffer', async () => {
+    const { environments, fetch, warn } = observeFonts();
+    const data = appBytes.slice().buffer;
+    const view = render(<DocxEditor {...peerlessProps} fonts={[{ family: 'App Sans', data }]} />);
+    await waitFor(() => expect(environments).toHaveLength(1));
+
+    view.rerender(<DocxEditor {...peerlessProps} fonts={[{ family: 'App Sans', data }]} />);
+    await settleFonts();
+    expect(environments).toHaveLength(1);
+
+    view.rerender(<DocxEditor {...peerlessProps} fonts={[{ family: 'App Sans', data: data.slice(0) }]} />);
+    await waitFor(() => expect(environments).toHaveLength(2));
+    expect(environments[1]?.faces).toMatchObject([{ family: 'App Sans', data: appBytes }]);
     expect(fetch).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
     expect(openCount()).toBe(1);

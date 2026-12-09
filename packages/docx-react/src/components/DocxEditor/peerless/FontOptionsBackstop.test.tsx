@@ -142,6 +142,10 @@ function mountEditor(props: Pick<DocxEditorProps, 'fontSource' | 'fonts' | 'onEr
   };
 }
 
+async function settleFonts() {
+  await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 50)); });
+}
+
 function assertBackstopRegistered() {
   const init = requests.find(request => request.type === 'commandInit')?.request;
   expect(init).toBeDefined();
@@ -172,11 +176,15 @@ async function printPages(ref: ReturnType<typeof mountEditor>['ref']) {
 test("backstop makes no request to any font, stylesheet or decoder URL; its faces ship inside the editor's own code", async () => {
   const noFetch = watchFetch();
   const onError = mock((_error: Error) => {});
+  const fontStyles = () => [...document.querySelectorAll('link[rel="stylesheet"], style')]
+    .filter(element => element.tagName === 'LINK' || element.textContent?.includes('@font-face'));
+  const initialStyles = fontStyles();
   const editor = mountEditor({ fontSource: 'backstop', onError });
   await editor.rendered();
   assertBackstopRegistered();
   await printPages(editor.ref);
   noFetch();
+  expect(fontStyles().filter(element => !initialStyles.includes(element))).toEqual([]);
   expect(onError).not.toHaveBeenCalled();
 }, 20_000);
 
@@ -194,17 +202,24 @@ test('backstop sends a data app face to the worker without fetching', async () =
   noFetch();
 }, 20_000);
 
-test('backstop rejects an app face URL before opening', async () => {
+test('a ref load after backstop rejects an app face URL uses the backstop without fetching', async () => {
   const noFetch = watchFetch();
   const onError = mock((_error: Error) => {});
-  mountEditor({ fontSource: 'backstop', fonts: [{ family: 'App Sans', src: '/fonts/app.ttf' }], onError });
+  const editor = mountEditor({ fontSource: 'backstop', fonts: [{ family: 'App Sans', src: '/fonts/app.ttf' }], onError });
   await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
   await act(async () => {});
   expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(FontOptionsError);
   expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: 'InvalidFontOptions' });
   expect(requests.some(request => request.type === 'openSource')).toBe(false);
+  let loaded!: Promise<void>;
+  act(() => { loaded = editor.ref.current!.loadDocumentBuffer(source); });
+  await loaded;
+  await editor.rendered();
+  await settleFonts();
+  assertBackstopRegistered();
   noFetch();
-});
+  expect(onError).toHaveBeenCalledTimes(1);
+}, 20_000);
 
 test('google reports UnsupportedSource once across rerenders and uses the backstop for rendering and printing', async () => {
   const noFetch = watchFetch();

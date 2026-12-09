@@ -10,36 +10,31 @@ import type { PreparedSource } from './preparedFontSource';
 import { preloadedAppFontFaces } from './workerFonts';
 
 type MeasurementProvider = DocxEditorProps['measurementFontProvider'];
+type EditorFont = NonNullable<DocxEditorProps['fonts']>[number];
 
 function rawFontProps({ fontSource, fontLoading, fonts }: DocxEditorProps) {
   return { fontSource, fontLoading, fonts: fonts as readonly FontDefinition[] | undefined };
 }
 
-function withoutStringWeight(font: NonNullable<DocxEditorProps['fonts']>[number]): FontDefinition {
+function withFontKeys<T extends EditorFont>(fonts: readonly T[] | undefined): readonly T[] | undefined {
+  if (!fonts?.some(font => 'data' in font && font.data !== undefined)) return fonts;
+  return fonts.map(font => 'data' in font && font.data !== undefined
+    ? { ...font, toJSON: () => fontPropsKey({ fonts: [font as FontDefinition] }) } : font);
+}
+
+function withoutStringWeight(font: EditorFont): FontDefinition {
   const { weight } = font;
   if (typeof weight !== 'string' || weight === 'normal' || weight === 'bold') return font as FontDefinition;
   return { ...font, weight: weight === 'bolder' || Number(weight) >= 600 ? 'bold' : 'normal' } as FontDefinition;
 }
 
 function aliasSource(provider: NonNullable<MeasurementProvider>): FontProvider {
-  const resolveScriptFallback = provider.resolveScriptFallback?.bind(provider);
+  const resolveScriptFallback = provider.resolveScriptFallback?.bind(provider) as FontProvider['resolveScriptFallback'] | undefined;
   const resolveLastResort = provider.resolveLastResort?.bind(provider);
   return {
     resolve: provider.resolve.bind(provider),
     resolveFamily: provider.resolveFamily?.bind(provider) ?? (() => undefined),
-    resolveScriptFallback(script, ...args) {
-      switch (script) {
-        case 'arabic':
-        case 'hebrew':
-        case 'cjk-sc':
-        case 'cjk-tc':
-        case 'cjk-jp':
-        case 'cjk-kr':
-          return resolveScriptFallback?.(script, ...args);
-        default:
-          return undefined;
-      }
-    },
+    resolveScriptFallback: (...args) => resolveScriptFallback?.(...args),
     resolveLastResort: (...args) => resolveLastResort?.(...args)!,
     resolveBaseLatin: provider.resolveBaseLatin?.bind(provider),
     resolveGlyphFallback: provider.resolveGlyphFallback?.bind(provider),
@@ -89,11 +84,13 @@ function snapshotFonts(props: DocxEditorProps, reportError: (error: Error) => vo
   const workerOptions = toFontWorkerOptions(environment);
   const faces: FontDefinition[] = workerOptions.faces.map(({ family, weight, style, src, data }) =>
     data === undefined ? { family, weight, style, src: src! } : { family, weight, style, data });
-  const fonts = faces.length ? faces : undefined;
-  const prepared = (source.kind === 'bundled' || source.kind === 'provider') &&
+  const fonts = withFontKeys(faces.length ? faces : undefined);
+  const preparedSource: PreparedSource | undefined = source.kind === 'bundled' || source.kind === 'provider' ? source
+    : workerOptions.loading === 'preload' && fonts ? { kind: 'provider', provider: aliasSource(backstopProvider) } : undefined;
+  const prepared = preparedSource &&
     (workerOptions.loading === 'preload' ||
-      (source.kind === 'bundled' && (source.packs.length !== 3 || source.baseUrl !== undefined)))
-    ? prepareForOpen(source, workerOptions, fonts, reportError) : undefined;
+      (preparedSource.kind === 'bundled' && (preparedSource.packs.length !== 3 || preparedSource.baseUrl !== undefined)))
+    ? prepareForOpen(preparedSource, workerOptions, fonts, reportError) : undefined;
   return {
     propsKey: fontPropsKey(options),
     fonts,
@@ -114,8 +111,8 @@ function readOpenFonts(props: DocxEditorProps, reportError: (error: Error) => vo
   }
 }
 
-const emptyOverrides = {};
-const invalidOverrides = { documentBuffer: undefined, document: undefined };
+const invalidOverrides = { documentBuffer: undefined, document: undefined, fonts: undefined,
+  preloadFontScripts: undefined, measurementFontProvider: backstopProvider };
 
 const FontOptionsPeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function FontOptionsPeerlessDocxEditor(props, ref) {
   const { documentBuffer, collaboration, onError } = props;
@@ -126,18 +123,25 @@ const FontOptionsPeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>
   const identity = useMemo(() => ({}), [documentBuffer, document, collaborative, clientId, initialUpdate]);
   const committed = useRef<(ReturnType<typeof readOpenFonts> & { identity: object }) | null>(null);
   const onErrorRef = useRef(onError);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const opened = committed.current?.identity === identity ? committed.current : {
     ...readOpenFonts(props, error => {
-      if (committed.current?.identity === identity) onErrorRef.current?.(error, { recoverable: true });
+      if (mounted.current && committed.current?.identity === identity) onErrorRef.current?.(error, { recoverable: true });
     }), identity,
   };
   const { snapshot, invalid } = opened;
+  const liveFonts = snapshot || invalid ? undefined : props.fonts;
+  const keyedLiveFonts = useMemo(() => withFontKeys(liveFonts), [liveFonts]);
   const overrides = useMemo(() => {
     if (invalid) return invalidOverrides;
-    if (!snapshot) return emptyOverrides;
+    if (!snapshot) return { fonts: keyedLiveFonts };
     const { fonts, measurementFontProvider, preloadFontScripts } = snapshot;
     return { fonts, measurementFontProvider, preloadFontScripts };
-  }, [invalid, snapshot]);
+  }, [invalid, snapshot, keyedLiveFonts]);
   useLayoutEffect(() => {
     committed.current = opened;
     onErrorRef.current = onError;
@@ -157,7 +161,7 @@ const FontOptionsPeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>
     if (!snapshot || warned.current || typeof process === 'undefined' || process.env?.NODE_ENV === 'production' ||
       snapshot.propsKey === fontPropsKey(rawFontProps(props))) return;
     warned.current = true;
-    console.warn('DocxEditor font props changed after the document opened; the change applies at the next open.');
+    console.warn('DocxEditor font props changed after the document opened; the change applies at the next open through props.');
   });
 
   return <PeerlessDocxEditor {...props} {...overrides} ref={ref} />;

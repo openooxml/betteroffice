@@ -56,7 +56,7 @@ async function bundledProvider(
 ): Promise<FontProvider> {
   const manager = await import('@betteroffice/fonts');
   const options = { baseUrl };
-  const runtime = { retain: preload, strict: true } as const;
+  const runtime = { retain: preload, strict: preload };
   const provider = manager.createFontProvider(options, runtime);
   const unavailable = new Set<string>();
   if (preload) {
@@ -94,7 +94,6 @@ async function bundledProvider(
         ? provider.resolveLightVariant?.(family, bold, italic) : undefined;
     },
     resolveScriptFallback(script, bold, italic, family) {
-      if (family !== undefined && hosted.has(familyKey(family))) return undefined;
       return allowed(manager.resolveScriptFallbackFace(script, bold, italic, family))
         ? provider.resolveScriptFallback(script, bold, italic, family) : undefined;
     },
@@ -125,7 +124,11 @@ function withoutSlices(provider: FontProvider, appFaces: EmbeddedFontFace[]): Fo
   const app = new Map(appFaces.map(({ family, weight, style, data }) =>
     [faceKey(family, weight === 'bold', style === 'italic'), async () => data.slice(0)]));
   return {
-    resolve: (family, bold, italic) => app.get(faceKey(family, bold, italic)) ?? loadWhole(provider.resolve(family, bold, italic)),
+    resolve: (family, bold, italic) => app.get(faceKey(family, bold, italic))
+      ?? app.get(faceKey(family, bold, !italic))
+      ?? app.get(faceKey(family, !bold, italic))
+      ?? app.get(faceKey(family, !bold, !italic))
+      ?? loadWhole(provider.resolve(family, bold, italic)),
     resolveFamily: (...args) => loadWhole(provider.resolveFamily(...args)),
     resolveLightVariant: (...args) => loadWhole(provider.resolveLightVariant?.(...args)),
     resolveScriptFallback: (...args) => loadWhole(provider.resolveScriptFallback(...args)),

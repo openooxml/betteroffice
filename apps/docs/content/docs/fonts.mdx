@@ -44,6 +44,7 @@ When `fonts` is used on its own, changes apply to the open document.
 `fontLoading="preload"` loads app faces and all available faces in the selected bundled packs before
 the first frame.
 Combined with the new font props or with configureFonts, the deprecated font props are also read when a document opens.
+A document loaded through the ref keeps the font props of the last prop-driven open. The same applies to a file opened from the editor itself.
 
 Without a bundler, `@betteroffice/docx-react` needs one more line in the page's import map, pointing at
 your copy of the fonts package:

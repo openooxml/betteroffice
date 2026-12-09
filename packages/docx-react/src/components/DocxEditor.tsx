@@ -435,8 +435,8 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    * the same family and style; document-embedded faces still win.
    *
    * With `fontSource`, `fontLoading` or a `configureFonts` default, the faces are read when a document
-   * opens and a later change applies at the next open; with `fonts` alone, a change applies to the open
-   * document as before.
+   * opens and a later change applies at the next open through props. With `fonts` alone, a change
+   * applies to the open document as before.
    *
    * Entries in the earlier `{ family, src, weight }` form with a string `weight` are deprecated and keep
    * working until 0.7.0.
@@ -555,12 +555,12 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    */
   measurementFontProvider?: BundledFontProvider;
   /**
-   * Where the editor loads font faces from. Read when a document opens; a later change applies at the next open.
+   * Where the editor loads font faces from. Read when a document opens. A later change applies at the next open through props.
    * @defaultValue 'bundled'
    */
   fontSource?: FontSource;
   /**
-   * When the editor loads font faces. Read when a document opens; a later change applies at the next open.
+   * When the editor loads font faces. Read when a document opens. A later change applies at the next open through props.
    * @defaultValue 'on-demand'
    */
   fontLoading?: FontLoading;
