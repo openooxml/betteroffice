@@ -1,6 +1,6 @@
 import { hasConfiguredFontDefaults, normalizeFontOptions, type FontEnvironment } from '@betteroffice/fonts/options';
 import type { PptxFontFace } from '@betteroffice/pptx';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useInsertionEffect, useRef, useState } from 'react';
 import type { PptxAsyncCollaborationOptions, PptxAsyncEditorProps } from './PptxEditor';
 import type { PptxBundledFont } from './bundledFonts';
 
@@ -23,8 +23,6 @@ function legacyFonts(fonts: FontRouteProps['fonts']): readonly LegacyFont[] | un
     }
   } catch {}
 }
-
-const useCommitEffect = typeof document === 'undefined' ? useEffect : useLayoutEffect;
 
 export function useFontRoute(props: FontRouteProps, worker: boolean, load: () => Promise<typeof import('./FontOptionsHost')>) {
   const { file, clientId, collaboration } = props;
@@ -52,7 +50,7 @@ export function useFontRoute(props: FontRouteProps, worker: boolean, load: () =>
   const held = open.available && !open.host && usesOptions;
   const committed = lastOpen.current === open.identity ? lastProps.current : undefined;
   const previous = held ? committed : undefined;
-  useCommitEffect(() => {
+  useInsertionEffect(() => {
     if (held || !fonts) return;
     lastProps.current = props;
     lastOpen.current = open.identity;
