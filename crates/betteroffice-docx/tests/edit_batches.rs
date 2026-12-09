@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use betteroffice_docx::{
     ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, Error, SessionSaveError,
-    StoryRange, get_paragraph_text,
+    StoryRange, Unsupported, get_paragraph_text,
 };
 use ooxml_fidelity::{element_census, losses};
 use serde_json::{Value, json};
@@ -467,6 +467,41 @@ fn a_batch_the_save_cannot_write_changes_nothing() {
     assert!(refused(&validated), "{validated:?}");
     let applied = document.apply_edits(&batch).map(|_| ());
     assert!(refused(&applied), "{applied:?}");
+    assert_eq!(document.version(), version);
+    assert_eq!(document.save().unwrap(), source);
+}
+
+#[test]
+fn a_page_break_batch_returns_the_save_error_without_changing_the_document() {
+    let source = package_with(concat!(
+        r#"<w:p w14:paraId="1A000001"><w:r><w:t>First</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000002"><w:r><w:t>Last</w:t></w:r></w:p>"#,
+    ));
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    let batch = request(
+        &document,
+        json!([{
+            "op": "insertPageBreakAfter",
+            "target": { "story": "body", "paraId": "1A000001" },
+        }]),
+    );
+    let refused = |result: Result<(), Error>| {
+        assert!(
+            matches!(
+                &result,
+                Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::Paragraph {
+                    kind, paragraph: 1, ..
+                }))) if kind == "pageBreak"
+            ),
+            "{result:?}"
+        );
+    };
+    refused(document.validate_edits(&batch).map(|_| ()));
+    assert_eq!(document.version(), version);
+    assert_eq!(document.save().unwrap(), source);
+
+    refused(document.apply_edits(&batch).map(|_| ()));
     assert_eq!(document.version(), version);
     assert_eq!(document.save().unwrap(), source);
 }
