@@ -139,8 +139,9 @@ export type DocxEditOperation =
     }
   | { op: 'deleteParagraphs'; story: string; firstParaId: string; lastParaId: string }
   /**
-   * Inserts a page break in an empty target after its leading blocks. The break goes in a
-   * new paragraph if the target has inline content, closes a section, or holds a marker or page break.
+   * Inserts a page break after an empty body paragraph's leading blocks, or in a new paragraph
+   * when the target has inline content. The native Rust package refuses this step because it
+   * cannot save an inserted page break.
    */
   | { op: 'insertPageBreakAfter'; target: DocxParagraphTarget }
   | { op: 'insertSectionBreakAfter'; target: DocxParagraphTarget; kind: SectionStartKind }

@@ -23,11 +23,9 @@ beforeAll(async () => {
 
 afterEach(closeCommandEngines);
 
-function legacyPageBreak(session: YrsSession, target: DocxParagraphTarget): boolean {
-  if (target.story !== 'body') return false;
+function insertPageBreakAtEnd(session: YrsSession, target: DocxParagraphTarget): void {
   const span = session.locateParagraph(target.story, target.paraId);
   session.insertPageBreak({ ...target, offset: span.end - span.start });
-  return true;
 }
 
 async function savedPageBreakXml(session: YrsSession): Promise<string> {
@@ -47,46 +45,45 @@ test.each([
   ['the last paragraph', textParagraph('Target'), false],
   ['an empty paragraph after a table', `${table}<w:p/>`, true],
   ['a non-final paragraph ending in a page break', `<w:p><w:r><w:t>Target</w:t>${pageBreak}</w:r></w:p>`, true],
+  ['an empty paragraph closing a continuous section', '<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr></w:p>', true],
+  ['an empty paragraph holding a bookmark', '<w:p><w:bookmarkStart w:id="7" w:name="Mark"/><w:bookmarkEnd w:id="7"/></w:p>', true],
+  ['a paragraph holding only its own page break', `<w:p><w:r>${pageBreak}</w:r></w:p>`, true],
 ] as const)('a page break batch saves the same XML as direct insertion at %s', async (_name, content, followed) => {
   const bytes = makeDocx(`${textParagraph('Before')}${content}${followed ? textParagraph('After') : ''}`);
-  const legacy = await createYrsSession();
+  const direct = await createYrsSession();
   const batch = await createYrsSession();
   try {
-    legacy.openDocx(bytes, true);
+    direct.openDocx(bytes, true);
     batch.openDocx(bytes, true);
-    const target = { story: 'body', paraId: legacy.paragraphs('body')[1]!.paraId };
-    expect(legacyPageBreak(legacy, target)).toBe(true);
+    const target = { story: 'body', paraId: direct.paragraphs('body')[1]!.paraId };
+    insertPageBreakAtEnd(direct, target);
     expect(batch.applyEdits({
       expectVersion: batch.version(), steps: [{ op: 'insertPageBreakAfter', target }],
     })).toMatchObject({ ok: true, applied: true });
     const xml = await savedPageBreakXml(batch);
-    expect(xml).toContain(pageBreak);
-    expect(xml).toBe(await savedPageBreakXml(legacy));
+    expect(xml.split(pageBreak)).toHaveLength(content.split(pageBreak).length + 1);
+    expect(xml).toBe(await savedPageBreakXml(direct));
   } finally {
-    legacy.destroy();
+    direct.destroy();
     batch.destroy();
   }
 }, TIMEOUT);
 
-test('a page break at a table cell refuses in both APIs', async () => {
+test('a page break batch refuses a table cell', async () => {
   const bytes = makeDocx(`${textParagraph('Before')}${table}${textParagraph('After')}`);
-  const legacy = await createYrsSession();
   const batch = await createYrsSession();
   try {
-    legacy.openDocx(bytes, true);
     batch.openDocx(bytes, true);
     const story = 'body:t0:r0c0';
-    const target = { story, paraId: legacy.paragraphs(story)[0]!.paraId };
-    const legacyVersion = legacy.version();
-    const batchVersion = batch.version();
-    expect(legacyPageBreak(legacy, target)).toBe(false);
-    expect(batch.applyEdits({
-      expectVersion: batchVersion, steps: [{ op: 'insertPageBreakAfter', target }],
-    })).toMatchObject({ ok: false, failure: { code: 'unsupported' } });
-    expect(legacy.version()).toBe(legacyVersion);
-    expect(batch.version()).toBe(batchVersion);
+    const target = { story, paraId: batch.paragraphs(story)[0]!.paraId };
+    const request: DocxEditRequest = {
+      expectVersion: batch.version(), steps: [{ op: 'insertPageBreakAfter', target }],
+    };
+    const refusal = batch.validateEdits(request);
+    expect(refusal).toMatchObject({ ok: false, failure: { code: 'unsupported' } });
+    expect(batch.applyEdits(request)).toEqual(refusal);
+    expect(batch.version()).toBe(request.expectVersion);
   } finally {
-    legacy.destroy();
     batch.destroy();
   }
 }, TIMEOUT);
@@ -120,7 +117,7 @@ test('a worker page break batch matches legacy insertion at the end of the parag
     client.edit({ session, incarnation: 1, seq, basis: { epoch: 1, version }, kind, payload });
   try {
     legacy.openDocx(bytes, true);
-    expect(legacyPageBreak(legacy, target)).toBe(true);
+    insertPageBreakAtEnd(legacy, target);
 
     await client.open(bytes, { generation: session });
     const engine = worker.sessions[0]!;

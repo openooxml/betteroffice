@@ -2928,12 +2928,7 @@ fn plan_page_break<T: ReadTxn>(
         ));
     }
     let at = paragraph.pilcrow;
-    let split = paragraph.node_start != at
-        || paragraph.mark.section()
-        || views
-            .doc()
-            .source_index()
-            .is_some_and(|source| source.page_break_needs_own_paragraph(&paragraph.para_id));
+    let split = paragraph.node_start < at;
     Ok(Planned {
         index,
         story: target.story.clone(),

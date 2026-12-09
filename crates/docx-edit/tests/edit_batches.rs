@@ -4562,62 +4562,60 @@ fn page_break_after_preserves_the_body_and_section_boundaries() {
         let applied = apply_request(&doc, &undo, &request);
         assert_eq!(validation.would_apply, applied.applied);
         assert_eq!(preview.would_change, applied.receipts[0].changed);
-        assert_eq!(applied.receipts[0].new_paragraphs.len(), new_count as usize);
+        assert_eq!(
+            applied.receipts[0].new_paragraphs.len(),
+            preview.new_paragraph_count as usize
+        );
         assert_eq!(applied.changed_stories, ["body"]);
         assert_eq!(accepted(&doc), expected.to_vec());
         assert_eq!(properties(&doc, "00000002"), section);
-        assert!(!active(&embed_marks(&doc, "pageBreak"), "ins"));
-        let xml = saved_document_xml(&doc);
-        assert!(xml.contains(&closing));
-        assert_eq!(xml.matches(PAGE_BREAK).count(), 1);
-        let (_, after_target) = xml.split_once(&format!(r#"w14:paraId="{id}""#)).unwrap();
-        assert_eq!(
-            after_target.find(PAGE_BREAK).unwrap() < after_target.find("</w:p>").unwrap(),
-            new_count == 0
-        );
+        let break_id = applied.receipts[0]
+            .new_paragraphs
+            .first()
+            .map_or(id, |paragraph| paragraph.para_id.as_str());
+        let ids = para_ids(&doc);
+        let slot = ids.iter().position(|para_id| para_id == id).unwrap();
+        assert_eq!(ids[slot + usize::from(new_count != 0)], break_id);
+        let segments = doc.paragraph_segments("body", break_id).unwrap().unwrap();
+        assert!(matches!(
+            &segments[..],
+            [embed, mark] if matches!(&embed.content, SegmentContent::OtherEmbed { kind, .. } if kind == "pageBreak")
+                && !active(&embed.attributes, "ins")
+                && matches!(&mark.content, SegmentContent::Pilcrow(_))
+        ));
     }
 }
 
 #[test]
-fn page_break_after_an_empty_paragraph_preserves_its_source_content() {
+fn page_break_stays_in_an_empty_paragraph_with_existing_markup() {
     let existing_break = format!("<w:r>{PAGE_BREAK}</w:r>");
     let last = p("00000002", &r("Last"));
-    for (content, count) in [
-        (
-            r#"<w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr>"#,
-            1,
-        ),
-        (existing_break.as_str(), 2),
-        (
-            r#"<w:bookmarkStart w:id="7" w:name="Mark"/><w:bookmarkEnd w:id="7"/>"#,
-            1,
-        ),
-        (r#"<w:proofErr w:type="spellStart"/>"#, 1),
+    for content in [
+        r#"<w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr>"#,
+        existing_break.as_str(),
+        r#"<w:bookmarkStart w:id="7" w:name="Mark"/><w:bookmarkEnd w:id="7"/>"#,
+        r#"<w:proofErr w:type="spellStart"/>"#,
     ] {
         let target = p("00000001", content);
         let doc = open(&format!("{target}{last}"));
         assert_eq!(accepted(&doc), ["", "Last"]);
         let target_properties = properties(&doc, "00000001");
-        let result = apply(
-            &doc,
-            &UndoSession::new(),
-            vec![page_break_after(body("00000001"))],
-        );
-        let [inserted] = result.receipts[0].new_paragraphs.as_slice() else {
-            panic!("expected one new paragraph: {result:?}");
-        };
-        assert_eq!(para_ids(&doc), ["00000001", &inserted.para_id, "00000002"]);
-        assert_eq!(accepted(&doc), ["", "", "Last"]);
+        let before = doc.story_segments("body").unwrap();
+        let request = request(&doc, vec![page_break_after(body("00000001"))]);
+        let preview = doc.validate_edits(&request).unwrap().unwrap();
+        assert_eq!(preview.previews[0].new_paragraph_count, 0);
+        let result = apply_request(&doc, &UndoSession::new(), &request);
+        assert!(result.receipts[0].new_paragraphs.is_empty());
+        assert_eq!(para_ids(&doc), ["00000001", "00000002"]);
+        assert_eq!(accepted(&doc), ["", "Last"]);
         assert_eq!(properties(&doc, "00000001"), target_properties);
 
-        let xml = saved_document_xml(&doc);
-        assert_eq!(xml.matches(PAGE_BREAK).count(), count);
-        let (_, after_target) = xml
-            .split_once(&target)
-            .unwrap_or_else(|| panic!("source paragraph changed: {xml}"));
-        let (inserted_paragraph, _) = after_target.split_once(&last).unwrap();
-        assert_eq!(inserted_paragraph.matches("</w:p>").count(), 1);
-        assert_eq!(inserted_paragraph.matches(PAGE_BREAK).count(), 1);
+        let mut segments = doc.story_segments("body").unwrap();
+        assert!(matches!(
+            segments.remove(0).content,
+            SegmentContent::OtherEmbed { kind, .. } if kind == "pageBreak"
+        ));
+        assert_eq!(segments, before);
     }
 }
 
@@ -4636,29 +4634,60 @@ fn page_break_stays_in_the_empty_paragraph_after_a_table() {
     assert!(result.receipts[0].new_paragraphs.is_empty());
     assert_eq!(para_ids(&doc), ["00000001", "00000002"]);
 
-    let xml = saved_document_xml(&doc);
-    assert_eq!(xml.matches(PAGE_BREAK).count(), 1);
-    assert!(xml.contains(&format!(
-        "{table}{}{last}",
-        p("00000001", &format!("<w:r>{PAGE_BREAK}</w:r>"))
-    )));
+    let segments = doc.paragraph_segments("body", "00000001").unwrap().unwrap();
+    let [table, page_break, mark] = segments.as_slice() else {
+        panic!("expected a table, a page break and a paragraph mark: {segments:?}");
+    };
+    assert!(matches!(
+        &table.content,
+        SegmentContent::OtherEmbed { kind, .. } if kind == "table"
+    ));
+    assert!(matches!(
+        &page_break.content,
+        SegmentContent::OtherEmbed { kind, .. } if kind == "pageBreak"
+    ));
+    assert!(matches!(&mark.content, SegmentContent::Pilcrow(_)));
 }
 
 #[test]
-fn page_break_after_a_final_source_break_or_tracked_change_refuses() {
+fn page_break_refuses_without_a_final_mark_or_on_a_tracked_change_or_field_result() {
     let trailing_break = format!("{}<w:r>{PAGE_BREAK}</w:r>", r("Last"));
     let tracked = r#"<w:ins w:id="7" w:author="Ann"><w:r><w:t>Last</w:t></w:r></w:ins>"#;
-    for (content, code) in [
-        (trailing_break.as_str(), EditFailureCode::Unsupported),
-        (tracked, EditFailureCode::TrackedRevisionConflict),
+    let field = concat!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+        r#"<w:r><w:instrText xml:space="preserve"> 0 </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+    );
+    let field_result = format!(
+        "{}{}{}",
+        p("00000002", field),
+        p("00000001", &r("Cached")),
+        p("00000003", r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#),
+    );
+    for (fixture, code, message) in [
+        (
+            p("00000001", &trailing_break),
+            EditFailureCode::Unsupported,
+            "the body story does not end in a paragraph mark",
+        ),
+        (
+            p("00000001", tracked),
+            EditFailureCode::TrackedRevisionConflict,
+            "the paragraph carries a tracked change",
+        ),
+        (
+            field_result,
+            EditFailureCode::Unsupported,
+            "the paragraph holds a field's cached result",
+        ),
     ] {
-        let bytes = docx(&p("00000001", content));
-        let doc = open_package(&bytes);
+        let doc = open(&fixture);
         let undo = UndoSession::new();
         let before = doc.encode_state_as_update_v1();
         let request = request(&doc, vec![page_break_after(body("00000001"))]);
         let preview = doc.validate_edits(&request).unwrap().unwrap_err();
         assert_eq!(preview.failure.code, code);
+        assert_eq!(preview.failure.message, message);
         assert_eq!(preview.failure.step_index, Some(0));
         assert_eq!(
             doc.apply_edits(&request, &undo).unwrap().unwrap_err(),
@@ -4667,49 +4696,38 @@ fn page_break_after_a_final_source_break_or_tracked_change_refuses() {
         assert_eq!(doc.encode_state_as_update_v1(), before);
         assert_eq!(doc.version(), request.expect_version);
         assert!(!undo.can_undo());
-        assert_eq!(doc.save_docx().unwrap().bytes, bytes);
     }
 }
 
 #[test]
-fn save_defers_a_page_break_relocated_from_a_deleted_source_paragraph() {
-    let first = p(
-        "00000001",
-        &format!("{}<w:r><w:rPr><w:b/></w:rPr>{PAGE_BREAK}</w:r>", r("First")),
+fn native_save_refuses_a_session_inserted_page_break() {
+    let doc = open(&format!(
+        "{}{}",
+        p("00000001", &r("First")),
+        p("00000002", &r("Last")),
+    ));
+    apply(
+        &doc,
+        &UndoSession::new(),
+        vec![page_break_after(body("00000001"))],
     );
-    let second = p("00000002", &r("Second"));
-    for edit_second in [false, true] {
-        let doc = open(&format!("{first}{second}"));
-        let mut steps = vec![delete_paragraphs("00000001", "00000001")];
-        if edit_second {
-            steps.push(replace(search("Second", "00000002"), "Edited"));
-        }
-        apply(&doc, &UndoSession::new(), steps);
-        assert_eq!(para_ids(&doc), ["00000002"]);
-        if edit_second {
-            assert_eq!(accepted(&doc), ["Edited"]);
-            assert!(matches!(
-                doc.save_docx(),
-                Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
-                    kind,
-                    paragraph: 0,
-                    ..
-                })) if kind == "pageBreak"
-            ));
-        } else {
-            let xml = saved_document_xml(&doc);
-            assert!(!xml.contains("First"));
-            assert!(!xml.contains(PAGE_BREAK));
-            assert!(xml.contains(&second));
-        }
-    }
+    let saved = doc.save_docx();
+    assert!(
+        matches!(
+            &saved,
+            Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, paragraph: 1, .. }))
+                if kind == "pageBreak"
+        ),
+        "{saved:?}"
+    );
 }
 
 #[test]
-fn page_break_saves_and_undoes_with_the_rest_of_the_batch() {
+fn page_break_undoes_with_the_rest_of_the_batch() {
     let doc = open(&p("00000001", &r("First")));
     let undo = UndoSession::new();
     let before = doc.paragraphs("body").unwrap();
+    let segments_before = doc.story_segments("body").unwrap();
     let request = request(
         &doc,
         vec![
@@ -4726,16 +4744,13 @@ fn page_break_saves_and_undoes_with_the_rest_of_the_batch() {
     let applied = apply_request(&doc, &undo, &request);
     assert_eq!(applied.receipts[0].new_paragraphs.len(), 1);
     assert_eq!(accepted(&doc), ["First", "", "Last"]);
-    let xml = saved_document_xml(&doc);
-    let page_break = xml.find(PAGE_BREAK).unwrap();
-    assert!(xml.find("First").unwrap() < page_break);
-    assert!(page_break < xml.find("Last").unwrap());
+    let break_id = &applied.receipts[0].new_paragraphs[0].para_id;
+    assert_eq!(&para_ids(&doc)[1], break_id);
+    assert!(!active(&embed_marks(&doc, "pageBreak"), "ins"));
     assert!(undo.undo());
     assert!(!undo.can_undo());
     assert_eq!(doc.paragraphs("body").unwrap(), before);
-    assert!(doc.story_segments("body").unwrap().iter().all(|segment| {
-        !matches!(&segment.content, SegmentContent::OtherEmbed { kind, .. } if kind == "pageBreak")
-    }));
+    assert_eq!(doc.story_segments("body").unwrap(), segments_before);
 }
 
 #[test]
