@@ -114,23 +114,29 @@ function readOpenFonts(props: DocxEditorProps, reportError: (error: Error) => vo
 const invalidOverrides = { documentBuffer: undefined, document: undefined, fonts: undefined,
   preloadFontScripts: undefined, measurementFontProvider: backstopProvider };
 
+type OpenIdentity = readonly unknown[];
+
+function sameOpen(committed: OpenIdentity | undefined, current: OpenIdentity): boolean {
+  return committed !== undefined && committed.every((value, index) => Object.is(value, current[index]));
+}
+
 const FontOptionsPeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function FontOptionsPeerlessDocxEditor(props, ref) {
   const { documentBuffer, collaboration, onError } = props;
   const document = documentBuffer ? null : props.document;
   const collaborative = collaboration !== undefined;
   const clientId = collaboration?.clientId;
   const initialUpdate = collaboration?.initialUpdate;
-  const identity = useMemo(() => ({}), [documentBuffer, document, collaborative, clientId, initialUpdate]);
-  const committed = useRef<(ReturnType<typeof readOpenFonts> & { identity: object }) | null>(null);
+  const identity: OpenIdentity = [documentBuffer, document, collaborative, clientId, initialUpdate];
+  const committed = useRef<(ReturnType<typeof readOpenFonts> & { identity: OpenIdentity }) | null>(null);
   const onErrorRef = useRef(onError);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const opened = committed.current?.identity === identity ? committed.current : {
+  const opened = sameOpen(committed.current?.identity, identity) ? committed.current! : {
     ...readOpenFonts(props, error => {
-      if (mounted.current && committed.current?.identity === identity) onErrorRef.current?.(error, { recoverable: true });
+      if (mounted.current && sameOpen(committed.current?.identity, identity)) onErrorRef.current?.(error, { recoverable: true });
     }), identity,
   };
   const { snapshot, invalid } = opened;
