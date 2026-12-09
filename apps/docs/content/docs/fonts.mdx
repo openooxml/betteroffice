@@ -99,6 +99,13 @@ The page's own `@font-face` rules can still download fonts. Bundled sources use 
 
 Available on the spreadsheet editor's worker route; the in-thread route keeps its existing props.
 
+Without a bundler, `@betteroffice/xlsx-react` needs one more line in the page's import map, pointing at
+your copy of the fonts package:
+
+```json
+"@betteroffice/fonts/options": "/node_modules/@betteroffice/fonts/dist/options.js"
+```
+
 The spreadsheet editor's worker route aliases `defaultFonts`, `remoteFonts` and `loadFontFace` are
 deprecated for removal in 0.7.0. Use `fontSource="backstop"` in place of `defaultFonts={false}` and
 use `fonts` to provide faces that were loaded through `loadFontFace`.
