@@ -647,7 +647,7 @@ test('a WOFF2 font face reply is registered and used for layout', async () => {
     [fontFaceLoader]: load,
   } satisfies FontFaceLoading), connection().transport);
   clients.push(client);
-  expect(load).toHaveBeenCalledWith({ family: 'Arial', bold: false, italic: false });
+  expect(load).toHaveBeenCalledWith({ family: 'Arial', bold: false, italic: false }, expect.any(Function));
   expect(register).toHaveBeenCalledWith('Arial', false, false, expect.any(Uint8Array));
   const registered = register.mock.calls.find(([family]) => family === 'Arial')![3] as Uint8Array;
   expect([...registered.subarray(0, 4)]).toEqual([0, 1, 0, 0]);
