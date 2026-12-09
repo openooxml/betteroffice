@@ -631,6 +631,12 @@ export declare function clampCrop(value: number | undefined): number;
 /** `getImageData` hands back straight alpha, which is what these are defined on. */
 export declare function applyImageEffects(data: Uint8ClampedArray, effects: ImageEffect[]): void;
 
+// ---- render/textFamilies.d.ts ----
+import type { SlideDisplayList } from '../types';
+import type { PaintFontCoverage, TextFamilies } from './canvas';
+/** Every family a display list draws text with, mapped to the family its prepared face is installed under. */
+export declare function prepareTextFamilies(list: SlideDisplayList, coverage: PaintFontCoverage): Promise<TextFamilies>;
+
 // ---- session/client.d.ts ----
 import type { PptxPngOptions, PptxPngTarget } from '../wasm/pngOptions';
 import { type SessionTransport } from '../../../../shared/office-session/transport';
@@ -4939,6 +4945,8 @@ export type { EffectiveTextStyle, SelectionTextFormatting } from './textFormatti
 export { presentationMetadata, presentationStoryFormatting } from './wasm/loader';
 /** @internal */
 export { browserFrameImages } from './render/browserFrameImages';
+/** @internal */
+export { prepareTextFamilies } from './render/textFamilies';
 export { decodeBrowserPresentationImage } from './render/browserImage';
 /** @experimental */
 export { createPptxWorkerEditorSession } from './session/editorSession';

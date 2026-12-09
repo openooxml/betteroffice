@@ -595,7 +595,10 @@ jobs:
         env:
           CHANNEL: ${{ matrix.channel }}
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/native-benchmark
-        run: node scripts/office-quality/build-native.mjs .source/native-source "${RUNNER_TEMP}/native/${CHANNEL}"
+        run: |
+          options=()
+          if [ "$CHANNEL" = "commit" ]; then options+=(--lines); fi
+          node scripts/office-quality/build-native.mjs .source/native-source "${RUNNER_TEMP}/native/${CHANNEL}" "${options[@]}"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -603,6 +606,7 @@ jobs:
           path: |
             ${{ runner.temp }}/native/${{ matrix.channel }}/docx-native-bench
             ${{ runner.temp }}/native/${{ matrix.channel }}/build.json
+            ${{ matrix.channel == 'commit' && format('{0}/native/commit/docx-native-lines', runner.temp) || '' }}
           if-no-files-found: error
           retention-days: 7
 
@@ -804,6 +808,7 @@ jobs:
           bash scripts/office-quality/install-libreoffice.sh
           python -m pip install -r scripts/office-quality/requirements.txt
           chmod +x "${RUNNER_TEMP}/native/published/docx-native-bench" "${RUNNER_TEMP}/native/commit/docx-native-bench"
+          if [ -f "${RUNNER_TEMP}/native/commit/docx-native-lines" ]; then chmod +x "${RUNNER_TEMP}/native/commit/docx-native-lines"; fi
           "$SOFFICE" --version
 
       - name: Restore DOCX source and reference assets
@@ -916,6 +921,9 @@ jobs:
           QUALITY_PRODUCT_PUBLISHED: ${{ runner.temp }}/docx-published/node_modules/@betteroffice/docx
           QUALITY_PRODUCT_COMMIT: ${{ github.workspace }}/packages/docx
         run: node scripts/office-quality/private-step.mjs docx-native-chains -- bun scripts/office-quality/native-chains.ts
+
+      - name: Check DOCX first divergence on synthetic pages
+        run: python scripts/office-quality/first_divergence.py --self-test
 
       - name: Measure native CLI times and LibreOffice fidelity
         env:
@@ -1936,6 +1944,10 @@ jobs:
         if: inputs.private_corpus && steps.numbered.outcome == 'success'
         run: if [ -f "$RUNNER_TEMP/fidelity-numbered/xlsx.md" ]; then cat "$RUNNER_TEMP/fidelity-numbered/xlsx.md" >> "$GITHUB_STEP_SUMMARY"; fi
 
+      - name: Summarise DOCX first pagination divergence
+        if: inputs.private_corpus && steps.numbered.outcome == 'success'
+        run: if [ -f "$RUNNER_TEMP/fidelity-numbered/first-divergence.md" ]; then cat "$RUNNER_TEMP/fidelity-numbered/first-divergence.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
       - if: inputs.private_corpus && steps.numbered.outcome == 'success'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -1943,6 +1955,7 @@ jobs:
           path: |
             ${{ runner.temp }}/fidelity-numbered/numbered.json
             ${{ runner.temp }}/fidelity-numbered/large-set-numbered.json
+            ${{ runner.temp }}/fidelity-numbered/first-divergence.json
           if-no-files-found: ignore
           retention-days: 30
 
@@ -2117,5 +2130,6 @@ jobs:
           path: |
             ${{ runner.temp }}/fidelity-numbered/numbered.json
             ${{ runner.temp }}/fidelity-numbered/large-set-numbered.json
+            ${{ runner.temp }}/fidelity-numbered/first-divergence.json
           if-no-files-found: error
           retention-days: 30
