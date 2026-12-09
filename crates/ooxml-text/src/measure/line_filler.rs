@@ -390,6 +390,7 @@ pub(super) fn empty_paragraph_extent(
     // only automatically-determined heights do.
     let snap_pitch_px = snap_pitch_px.filter(|_| matches!(rule, wm::LineSpacingRule::Auto { .. }));
     let snapped = match snap_pitch_px {
+        Some(pitch) if exact_metrics(&flags) => wm::snap_exact_line_box(content, pitch),
         Some(pitch) => wm::snap_line_box(content, pitch),
         None => content,
     };
@@ -999,6 +1000,9 @@ impl Filler<'_> {
     /// spacing rule scales it.
     fn snap_content_box(&self, content: wm::LineBox) -> wm::LineBox {
         match (self.p.snap_pitch_px, self.line_may_snap()) {
+            (Some(pitch), true) if exact_metrics(&self.compat) => {
+                wm::snap_exact_line_box(content, pitch)
+            }
             (Some(pitch), true) => wm::snap_line_box(content, pitch),
             _ => content,
         }
@@ -1008,6 +1012,9 @@ impl Filler<'_> {
     /// put; the caller grows only the box.
     fn snap_line_height(&self, height: f32) -> f32 {
         match (self.p.snap_pitch_px, self.line_may_snap()) {
+            (Some(pitch), true) if exact_metrics(&self.compat) => {
+                wm::snap_exact_line_height(height, pitch)
+            }
             (Some(pitch), true) => wm::snap_line_height(height, pitch),
             _ => height,
         }
@@ -1663,6 +1670,12 @@ fn max_fitting(chars: &[CharAdv], letter_spacing: f32, max_width: f32) -> usize 
         }
     }
     best
+}
+
+/// Whether line boxes come from exact metrics, which the line-metric
+/// experiments do not read.
+fn exact_metrics(compat: &wm::CompatFlags) -> bool {
+    !compat.gdi_line_metrics && !compat.typo_line_spacing
 }
 
 fn to_flags(compat: &CompatIn) -> wm::CompatFlags {
