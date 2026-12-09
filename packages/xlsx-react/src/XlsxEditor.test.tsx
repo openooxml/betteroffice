@@ -5167,7 +5167,77 @@ async function layoutTestWorkbook(): Promise<Uint8Array> {
   return zip.generateAsync({ type: 'uint8array' });
 }
 
+async function mediaTestWorkbook() {
+  const zip = await JSZip.loadAsync(await hostProposalWorkbook([{ name: 'Pictures' }]));
+  const pictures = [
+    { extension: 'png', mime: 'image/png', bytes: Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) },
+    { extension: 'jpg', mime: 'image/jpeg', bytes: Uint8Array.of(0xff, 0xd8, 0xff, 0xd9) },
+    { extension: 'wmf', mime: 'image/x-wmf', bytes: Uint8Array.of(0xd7, 0xcd, 0xc6, 0x9a) },
+  ];
+  const officeRels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const relationships = (links: string) =>
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${links}</Relationships>`;
+  const drawingPath = 'xl/drawings/drawing1.xml';
+  const sheetPath = 'xl/worksheets/sheet1.xml';
+  const types = await zip.file('[Content_Types].xml')!.async('string');
+  zip.file('[Content_Types].xml', types.replace('</Types>', pictures.map(({ extension, mime }) =>
+    `<Default Extension="${extension}" ContentType="${mime}"/>`).join('') +
+    `<Override PartName="/${drawingPath}" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>`));
+  const sheet = await zip.file(sheetPath)!.async('string');
+  zip.file(sheetPath, sheet.replace('</worksheet>', `<drawing xmlns:r="${officeRels}" r:id="rIdDrawing"/></worksheet>`));
+  zip.file('xl/worksheets/_rels/sheet1.xml.rels', relationships(
+    `<Relationship Id="rIdDrawing" Type="${officeRels}/drawing" Target="../drawings/drawing1.xml"/>`));
+  const media = pictures.map(({ extension, bytes }, index) => {
+    const name = `image${index + 1}.${extension}`;
+    const path = `xl/media/${name}`;
+    zip.file(path, bytes);
+    return { name, path, bytes, id: index + 1 };
+  });
+  zip.file('xl/drawings/_rels/drawing1.xml.rels', relationships(media.map(({ name, id }) =>
+    `<Relationship Id="rId${id}" Type="${officeRels}/image" Target="../media/${name}"/>`).join('')));
+  const anchors = media.map(({ name, id }) => `<xdr:oneCellAnchor>
+    <xdr:from><xdr:col>${id}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    <xdr:ext cx="95250" cy="95250"/>
+    <xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${id}" name="${name}"/><xdr:cNvPicPr/></xdr:nvPicPr>
+      <xdr:blipFill><a:blip r:embed="rId${id}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr/>
+    </xdr:pic><xdr:clientData/>
+  </xdr:oneCellAnchor>`).join('');
+  zip.file(drawingPath, `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+    xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${officeRels}">${anchors}</xdr:wsDr>`);
+  return { file: await zip.generateAsync({ type: 'uint8array' }), media };
+}
+
 describe('async editor host props', () => {
+  it('reads the original PNG, JPEG and WMF bytes through both async routes', async () => {
+    const { file, media } = await mediaTestWorkbook();
+    const legacy = openWorkbook(file);
+    try {
+      for (const worker of [false, true]) {
+        const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+          createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+        let api!: XlsxAsyncEditorApi;
+        const props = { file: file.slice(), showToolbar: false, defaultFonts: false,
+          onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+        const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+          : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+        try {
+          await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+          for (const { path, bytes } of media) {
+            const expected = legacy.mediaBytes(path);
+            expect(expected).toEqual(bytes);
+            expect(await api.mediaBytes(path)).toEqual(expected);
+          }
+          expect(await api.mediaBytes('xl/media/missing.png')).toBeUndefined();
+        } finally {
+          view.unmount();
+          open?.mockRestore();
+        }
+      }
+    } finally {
+      legacy.dispose();
+    }
+  }, 30_000);
+
   for (const worker of [false, true]) {
     const route = worker ? 'worker' : 'in-thread';
 

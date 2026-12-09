@@ -36,6 +36,13 @@ export function createInThreadAsyncEditorApi(
       const captured = structuredClone(request);
       return host(() => api.findText(captured));
     },
+    mediaBytes: (path) => host(() => read(() => {
+      try { return handle.mediaBytes(path); }
+      catch (error) {
+        if (error instanceof Error && error.message === `no picture draws ${path}`) return undefined;
+        throw error;
+      }
+    })),
     validateEdits(request) {
       const captured = structuredClone(request);
       return host(() => api.validateEdits(captured));
