@@ -81,6 +81,43 @@ location. `@betteroffice/pptx-native` installs the npm packs and reads each face
 the substitution table to bundled faces and the generic family only, so their layout is
 deterministic and works without network access.
 
+## Editor font options
+
+The editor reads these props when it opens the document. Changes take effect the next time the
+document opens. In development, the editor warns once if these props change while the document is
+open. Use `configureFonts` from `@betteroffice/fonts` to set page-wide defaults. Explicit props
+take precedence.
+
+| Prop | Default | Behavior |
+| --- | --- | --- |
+| `fontSource` | `'bundled'` | Use bundled faces, or pass `{ bundled: { packs, baseUrl } }` to choose from `'latin'`, `'intl'` and `'cjk'` and set an asset root. Use `'google'` for Google Fonts, `'backstop'` to disable the editor's font downloads, or pass a `FontProvider` that runs on the host. |
+| `fontLoading` | `'on-demand'` | Load bundled faces as the editor needs them. Use `'preload'` to warm the cache for the selected packs before the editor is ready. |
+| `fonts` | `[]` | Register app faces before the first paint. Each entry supplies a `family` and either a `src` URL or `data` bytes. Use `weight` and `style` to target the bold or italic face. App faces take precedence for the matching family and style and are also used for PNG export. |
+
+Support for `fontSource="google"`:
+
+| Editor | On screen | PNG export |
+| --- | --- | --- |
+| Spreadsheet | Yes | Draws the bundled faces |
+
+`'backstop'` accepts only app faces supplied as `data` and stops the editor's own font downloads.
+The page's own `@font-face` rules can still download fonts. Bundled sources use the `'full'` profile.
+
+Available on the spreadsheet editor's worker route; the in-thread route keeps its existing props.
+
+Without a bundler, `@betteroffice/xlsx-react` needs one more line in the page's import map, pointing at
+your copy of the fonts package:
+
+```json
+"@betteroffice/fonts/options": "/node_modules/@betteroffice/fonts/dist/options.js"
+```
+
+The spreadsheet editor's worker route aliases `defaultFonts`, `remoteFonts` and `loadFontFace` are
+deprecated for removal in 0.7.0. Use `fontSource="backstop"` in place of `defaultFonts={false}` and
+use `fonts` to provide faces that were loaded through `loadFontFace`.
+Bundled sources still honor `remoteFonts` as a remote supplement.
+Combined with the new font props or with configureFonts, the deprecated font props are also read when a document opens.
+
 ## Fonts you don't bundle on the web
 
 In the browser, a family with no bundled face can be fetched from a font service that speaks the
@@ -127,11 +164,10 @@ menu lists.
 Call `configureFontCdn({ baseUrl: false, remote: 'off' })` from `@betteroffice/fonts` before the
 first editor mounts or any font preparation starts. This turns off the jsDelivr pack fallback and the
 remote open-font source, so with installed packs and same-origin `fonts[].src` no font request leaves
-the page's own origin. Packs loaded through `@betteroffice/fonts/cdn` (see the table) and an explicit
-spreadsheet `remoteFonts` prop are not covered. To also
-stop automatic font requests in the spreadsheet and presentation editors, set `defaultFonts={false}`.
-Omit app-supplied font URLs to avoid those requests too. An explicit spreadsheet `remoteFonts` prop
-takes precedence over the page setting.
+the page's own origin. Packs loaded through `@betteroffice/fonts/cdn` and an explicit
+`remoteFonts` prop can override those defaults. Set `fontSource="backstop"` to stop font downloads
+on supported editor routes. Routes using the deprecated API accept `defaultFonts={false}` to
+disable automatic font requests.
 
 The DOCX `setRemoteFontProvider` sets the same page value, and the deprecated `setGoogleFontsEnabled(false)`
 maps to `'off'`: either call now also stops spreadsheet editors and viewers on the same page that use

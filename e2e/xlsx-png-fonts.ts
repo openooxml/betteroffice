@@ -72,8 +72,9 @@ export function pngFontOutcomeFailures(results: Record<string, PngFontResult>): 
   return failures;
 }
 
-/** One sheet: A1 holds Latin text and A2 CJK and Devanagari text, all in Calibri. */
-export async function pngFontsWorkbook(): Promise<Uint8Array> {
+export async function pngFontsWorkbook(
+  { family = 'Calibri', latinOnly = false }: { family?: string; latinOnly?: boolean } = {},
+): Promise<Uint8Array> {
   const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const rels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const zip = new JSZip();
@@ -81,7 +82,8 @@ export async function pngFontsWorkbook(): Promise<Uint8Array> {
   zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rels}/officeDocument" Target="xl/workbook.xml"/></Relationships>`);
   zip.file('xl/workbook.xml', `<workbook xmlns="${main}" xmlns:r="${rels}"><sheets><sheet name="Fonts" sheetId="1" r:id="rId1"/></sheets></workbook>`);
   zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rels}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${rels}/styles" Target="styles.xml"/></Relationships>`);
-  zip.file('xl/styles.xml', `<styleSheet xmlns="${main}"><fonts count="1"><font><sz val="24"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>`);
-  zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${main}"><cols><col min="1" max="1" width="40" customWidth="1"/></cols><sheetData><row r="1" ht="40" customHeight="1"><c r="A1" t="inlineStr"><is><t>ABCABC</t></is></c></row><row r="2" ht="40" customHeight="1"><c r="A2" t="inlineStr"><is><t>日本語 नमस्ते</t></is></c></row></sheetData></worksheet>`);
+  zip.file('xl/styles.xml', `<styleSheet xmlns="${main}"><fonts count="1"><font><sz val="24"/><name val="${family}"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>`);
+  const otherScripts = latinOnly ? '' : '<row r="2" ht="40" customHeight="1"><c r="A2" t="inlineStr"><is><t>日本語 नमस्ते</t></is></c></row>';
+  zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${main}"><cols><col min="1" max="1" width="40" customWidth="1"/></cols><sheetData><row r="1" ht="40" customHeight="1"><c r="A1" t="inlineStr"><is><t>ABCABC</t></is></c></row>${otherScripts}</sheetData></worksheet>`);
   return zip.generateAsync({ type: 'uint8array' });
 }
