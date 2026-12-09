@@ -79,9 +79,9 @@ test('a drag across the headers selects the run and keeps the keyboard', async (
   await expect(grid(page)).toBeFocused({ timeout: 3_000 });
 });
 
-for (const { name, locate, axis } of [
-  { name: 'column', locate: (page: Page) => column(page, 0), axis: 'width' as const },
-  { name: 'row', locate: (page: Page) => row(page, 1), axis: 'height' as const },
+for (const { name, locate, axis, choice } of [
+  { name: 'column', locate: (page: Page) => column(page, 0), axis: 'width' as const, choice: 'Insert columns left' },
+  { name: 'row', locate: (page: Page) => row(page, 1), axis: 'height' as const, choice: 'Insert rows above' },
 ]) {
   test(`a ${name} resize drag resizes, opens no editor and keeps the keyboard`, async ({ page }) => {
     await grid(page).focus();
@@ -103,6 +103,14 @@ for (const { name, locate, axis } of [
     const menu = page.getByTestId(`xlsx-${name}-header-menu`);
     await expect(menu).toBeVisible();
     await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await expect(grid(page)).toBeFocused({ timeout: 3_000 });
+  });
+
+  test(`a ${name} header menu choice returns to the grid`, async ({ page }) => {
+    await locate(page).click({ button: 'right' });
+    const menu = page.getByTestId(`xlsx-${name}-header-menu`);
+    await menu.getByRole('menuitem', { name: choice }).click();
     await expect(menu).toHaveCount(0);
     await expect(grid(page)).toBeFocused({ timeout: 3_000 });
   });
