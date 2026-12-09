@@ -6,7 +6,7 @@ import { setFontCdnConfiguration } from '../../../../shared/office-session/fontC
 import { deferReply, isHostMessage, transferable } from '../../../../shared/office-session/protocol';
 import { canvasUnavailable } from '../render/png';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
-import { SessionFailure, type MethodHandlers, type MethodPolicy } from '../../../../shared/office-session/types';
+import { SessionFailure, type MethodHandlers, type MethodPolicies, type MethodPolicy } from '../../../../shared/office-session/types';
 import type { XlsxEditRefusal } from '../edits';
 import type { XlsxExportOptions, XlsxExportResult, XlsxStructuredContent } from '../exports';
 import { wasmAssetUrl } from '../wasm/asset';
@@ -45,7 +45,7 @@ import {
 import { WorkbookPeerHydrationError } from './peerHydrationError';
 import { decodeWorkbookRecovery, isCollaborativeWorkbookRecovery, restoreWorkbookCommandState, type WorkbookRecovery } from './recovery';
 import { isEngineTrap, nativeBudgetFailure } from '../../../../shared/office-session/trap';
-import { WorkbookSessionPainter, type WorkbookSessionPaintMethods } from './workerPaint';
+import type { WorkbookSessionPainter, WorkbookSessionPaintMethods } from './workerPaint';
 
 type Events = { [K in keyof WorkbookSessionEvents]: WorkbookSessionEvents[K] } & {
   peerOpened: { version: string; initialCalculation?: WorkbookCalculationContext | null };
@@ -171,10 +171,8 @@ export function createWorkbookSessionHost(
   function frame(viewport: Viewport, sheet: number) {
     const opened = workbook();
     checkSheet(opened, sheet);
-    const json = workbookDisplayListJson(opened, viewport, sheet);
-    const buffer = encoder.encode(json).buffer;
+    const buffer = encoder.encode(workbookDisplayListJson(opened, viewport, sheet)).buffer;
     epoch += 1;
-    painter?.remember(epoch, json);
     return { displayList: buffer, version: opened.version(), epoch,
       sequence: commands?.throughSeq || sequence, sheet, viewport,
       mergedRanges: opened.visibleMergedRanges(sheet, viewport) };
@@ -443,6 +441,8 @@ export function createWorkbookSessionHost(
       if (disposed) throw new Error('Workbook session is disposed');
       const collaboration = input.collaborative && !retainPeerHydration
         ? await workbookCollaborationHostLoader.load() : undefined;
+      const paintFonts = 'sessionPaint' in input && input.sessionPaint === true ? options.paintFonts : undefined;
+      const paintModule = paintFonts ? await import('./workerPaint') : undefined;
       if (disposed) throw new Error('Workbook session is disposed');
       const calculation = input.calculation ?? (retainPeerHydration && !input.collaborative ? {
         nowSerial: localNowSerial(Date.now()),
@@ -503,8 +503,12 @@ export function createWorkbookSessionHost(
           sheets: summaries, activeSheet: info.activeSheet, pngExport: isPngExportAvailable(),
           commandContext: { ...commandIdentity, basis: { epoch: commands.epoch, version: opened.version() } },
           ...(!retainPeerHydration && projection.editState ? { editState: projection.editState, selection: commands.selection } : {}) };
-        if ('sessionPaint' in input && input.sessionPaint === true && options.paintFonts) {
-          painter = new WorkbookSessionPainter(options.paintFonts, (id) => workbook().mediaBytes(id), commandIdentity.session);
+        if (paintFonts && paintModule) {
+          const workerPainter = painter = new paintModule.WorkbookSessionPainter(paintFonts,
+            (id) => workbook().mediaBytes(id), commandIdentity.session);
+          sessionHandlers.paintSessionFrame = (_, frame, request) => deferReply(workerPainter.paint(frame, request)
+            .then((pixels) => transferable(pixels, [pixels.data.buffer])));
+          policies.paintSessionFrame = { lane: 'interactive', reorderable: true };
         }
         if (!initial) return state;
         const view = sheetView(info.activeSheet);
@@ -518,8 +522,12 @@ export function createWorkbookSessionHost(
           sheetView: view, frame: paint, editState: projection.editState!,
         } }, [paint.displayList]);
       } catch (error) {
-        painter?.dispose();
-        painter = undefined;
+        if (painter) {
+          painter.dispose();
+          painter = undefined;
+          delete sessionHandlers.paintSessionFrame;
+          delete policies.paintSessionFrame;
+        }
         handle = undefined;
         commands = undefined;
         commandHost = undefined;
@@ -720,24 +728,17 @@ export function createWorkbookSessionHost(
     transport.post(collaboration ? { ...(message as object), ...collaboration } : message,
       output ? [...(transfer ?? []), ...output.transfer] : transfer);
   } };
+  const sessionHandlers: Omit<MethodHandlers<Methods, null>, 'paintSessionFrame'> &
+    Partial<MethodHandlers<WorkbookSessionPaintMethods, null>> = { ...handlers, ...internalHandlers };
+  const policies: Omit<MethodPolicies<Methods>, 'paintSessionFrame'> &
+    Partial<MethodPolicies<WorkbookSessionPaintMethods>> = {
+    ...WORKBOOK_SESSION_POLICIES, ...WORKBOOK_INTERNAL_SESSION_POLICIES,
+    edit: (command) => commandHost?.policy(command) ?? { lane: 'input', reorderable: false },
+    checkpoint: () => commandHost?.checkpointPolicy() ?? { lane: 'input', reorderable: false },
+  };
   const host = createSessionHost<Methods, Events, null>(replyTransport, {
-    handlers: { ...handlers, ...internalHandlers,
-      paintSessionFrame(_, epoch, request) {
-        if (!painter) throw new Error('XLSX session painting is disabled');
-        return painter.paint(epoch, request);
-      },
-      sessionFramePixels(_, id) {
-        if (!painter) throw new Error('XLSX session painting is disabled');
-        const pixels = painter.pixels(id);
-        return transferable(pixels, [pixels.data.buffer]);
-      },
-    },
-    policies: { ...WORKBOOK_SESSION_POLICIES, ...WORKBOOK_INTERNAL_SESSION_POLICIES,
-      edit: (command) => commandHost?.policy(command) ?? { lane: 'input', reorderable: false },
-      checkpoint: () => commandHost?.checkpointPolicy() ?? { lane: 'input', reorderable: false },
-      paintSessionFrame: { lane: 'interactive', reorderable: false },
-      sessionFramePixels: { lane: 'interactive', reorderable: false },
-    },
+    handlers: sessionHandlers as MethodHandlers<Methods, null>,
+    policies: policies as MethodPolicies<Methods>,
     context: null, onDispose: dispose, trapFailure: engineOutOfMemory,
   });
   return host;

@@ -58,7 +58,7 @@ function scriptFontsFor(list: ScriptFontDisplayList): XlsxFrameReplay['scriptFon
   return [...entries];
 }
 
-export function installXlsxFrameCapture() {
+export function installXlsxFrameCapture(cssFonts: FontRegistration[] = []) {
   const registrations = new WeakMap<FontFace, FontRegistration>();
   const fontEntries = () => [...(document.fonts as unknown as Iterable<FontFace>)];
   const NativeFontFace = window.FontFace;
@@ -94,7 +94,8 @@ export function installXlsxFrameCapture() {
       if (image instanceof ImageBitmap) images.set(command.assetId, image);
       else picturesReady = false;
     }
-    const faces = fontEntries().map((face) => ({ face, status: face.status, registration: registrations.get(face) }));
+    const faces = fontEntries().map((face) => ({ face, status: face.status, registration: registrations.get(face)
+      ?? cssFonts.find(([family]) => face.family.replace(/^(['"])(.*)\1$/, '$2') === family) }));
     paints.set(canvas, { frame, list, context, images, picturesReady, faces, scriptFonts: scriptFontsFor(list),
       fontsLoaded: document.fonts.status === 'loaded' });
   };

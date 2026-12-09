@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import { docxFontsPlugin } from '../../../scripts/office-quality/renderer.mjs';
+import { xlsx } from '../../../scripts/compare/sheets/gen.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
 const fromReact = createRequire(resolve(root, 'packages/docx-react/package.json'));
@@ -36,6 +37,13 @@ export default defineConfig({
     {
       name: 'main-document-load-probe',
       enforce: 'pre',
+      configureServer(server) {
+        let wmedia: ReturnType<typeof xlsx> | undefined;
+        server.middlewares.use('/xlsx-worker-paint-wmedia.xlsx', (_, response) => {
+          response.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+          response.end(wmedia ??= xlsx('wmedia'));
+        });
+      },
       resolveId(source, importer) {
         if (importer && paintCaptureImports.get(basename(importer)) === source) {
           return `${resolve(dirname(importer), `${source}.tsx`)}${paintCapture}`;

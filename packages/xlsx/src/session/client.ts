@@ -53,7 +53,7 @@ import { localNowSerial } from './calculationClock';
 import { createWorkbookSessionRecovery, workbookSessionRecovery } from './clientRecovery';
 import { workbookCollaborationClientLoader } from './collaborationLoader';
 import type { FontDecoder } from '../../../../shared/office-session/fontDecoder';
-import { xlsxSessionPaint, type XlsxSessionPaint } from '../../../../shared/office-session/xlsxSessionPaint';
+import { recordXlsxPaintFont, xlsxSessionPaint, type XlsxSessionPaint } from '../../../../shared/office-session/xlsxSessionPaint';
 import type { WorkbookSessionPaintMethods } from './workerPaint';
 
 type Events = { [K in keyof WorkbookSessionEvents]: WorkbookSessionEvents[K] } & {
@@ -136,6 +136,13 @@ function copyBytes(bytes: Uint8Array | ArrayBuffer): Uint8Array<ArrayBuffer> {
   return ArrayBuffer.isView(bytes)
     ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).slice()
     : new Uint8Array(bytes).slice();
+}
+
+function decodeWorkbookFrame(frame: WorkbookWireFrame): WorkbookFrame {
+  return {
+    ...frame,
+    displayList: JSON.parse(new TextDecoder().decode(frame.displayList)) as WorkbookFrame['displayList'],
+  };
 }
 
 async function pngBytes(render: Promise<ArrayBuffer>): Promise<Uint8Array> {
@@ -309,16 +316,16 @@ export async function createWorkbookSession(
   let rejectHydration: ((error: WorkbookPeerHydrationError) => void) | undefined;
   let hydrationFailure: Promise<never> | undefined;
   let recoverySource: Uint8Array | undefined;
-  const paintEpochs = (options as Record<symbol, unknown>)[xlsxSessionPaint] === true
-    ? new WeakMap<WorkbookFrame['displayList'], number>() : undefined;
-  function decodeFrame(frame: WorkbookWireFrame): WorkbookFrame {
-    const displayList = JSON.parse(new TextDecoder().decode(frame.displayList)) as WorkbookFrame['displayList'];
-    if (frame.epoch > 0) paintEpochs?.set(displayList, frame.epoch);
-    return { ...frame, displayList };
-  }
+  const paintFrames = (options as Record<symbol, unknown>)[xlsxSessionPaint] === true
+    ? new WeakMap<WorkbookFrame['displayList'], ArrayBuffer>() : undefined;
+  const decodeFrame = paintFrames ? (wire: WorkbookWireFrame) => {
+    const frame = decodeWorkbookFrame(wire);
+    paintFrames.set(frame.displayList, wire.displayList);
+    return frame;
+  } : decodeWorkbookFrame;
   try {
     ({ document, input, transfer } = prepareOpen(bytes, options));
-    if (paintEpochs) input.sessionPaint = true;
+    if (paintFrames) input.sessionPaint = true;
     if (options.includeEditState && !options.retainPeerHydration && !input.collaborative) {
       recoverySource = new Uint8Array(document).slice();
     }
@@ -334,9 +341,10 @@ export async function createWorkbookSession(
         disposed: false,
       };
     }
+    const methods = { ...WORKBOOK_SESSION_METHODS, ...WORKBOOK_INTERNAL_SESSION_METHODS };
+    if (paintFrames) Object.assign(methods, { paintSessionFrame: true });
     client = createSessionClient<Methods, Events>(pipeTransport, {
-      methods: { ...WORKBOOK_SESSION_METHODS, ...WORKBOOK_INTERNAL_SESSION_METHODS,
-        paintSessionFrame: true, sessionFramePixels: true },
+      methods: methods as { readonly [K in keyof Methods]: true },
       onWasmModuleMessage: ({ url, module, hydration, version, sequence }) => {
         if (url !== wasmAssetUrl(options.png !== false).href) return;
         if (peerSource) {
@@ -626,15 +634,19 @@ export async function createWorkbookSession(
       return edits.dispose();
     },
   };
-  if (paintEpochs) {
+  if (paintFrames) {
+    const fonts = recordXlsxPaintFont.retain();
     const paint: XlsxSessionPaint = {
+      fonts,
       paint(list, request, transfer) {
-        const epoch = paintEpochs.get(list);
-        if (epoch === undefined) throw new Error('The XLSX session did not build this frame');
-        return client.callWithTransfer('paintSessionFrame', [epoch, request], transfer);
+        const frame = paintFrames.get(list);
+        if (!frame) throw new Error('The XLSX session did not build this frame');
+        return client.callWithTransfer('paintSessionFrame', [frame, request], transfer);
       },
-      pixels: (id) => client.call.sessionFramePixels(id),
     };
+    const dispose = session.dispose;
+    session.dispose = () => { fonts.dispose(); return dispose(); };
+    session.onFailure(() => fonts.dispose());
     Object.defineProperty(session, xlsxSessionPaint, { value: paint });
   }
   if (clientId !== undefined && !peerSource) {

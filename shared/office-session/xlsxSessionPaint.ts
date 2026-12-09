@@ -5,28 +5,58 @@ export const xlsxSessionPaint = Symbol.for('betteroffice.xlsx.sessionPaint');
 export const xlsxPaintScriptFamilies = Symbol.for('betteroffice.xlsx.paintScriptFamilies');
 const xlsxPaintFont = Symbol.for('betteroffice.xlsx.paintFont');
 
-export interface XlsxPaintFont {
+export type XlsxPaintFont = {
   family: string;
   descriptors: FontFaceDescriptors;
-  bytes: ArrayBuffer;
-}
+} & ({ bytes: ArrayBuffer } | { source: string });
 
-type RegisteredPaintFace = XlsxPaintFont & { owner?: XlsxSessionPaint };
+type RegisteredPaintFace = Extract<XlsxPaintFont, { bytes: ArrayBuffer }> & { transfer?: true };
+type SharedPaintFonts = { users: number; faces: WeakMap<FontFace, RegisteredPaintFace> };
+const paintGlobals = globalThis as Record<symbol, SharedPaintFonts | undefined>;
 
 export function xlsxSessionPaintEnabled(): boolean {
   return (globalThis as Record<symbol, unknown>)[xlsxSessionPaint] === true;
 }
 
-export function recordXlsxPaintFont(face: FontFace, registration: RegisteredPaintFace): void {
-  Object.defineProperty(face, xlsxPaintFont, { value: registration });
+function retainXlsxPaintFonts() {
+  const shared = paintGlobals[xlsxPaintFont] ??= { users: 0, faces: new WeakMap() };
+  shared.users++;
+  let scoped = new WeakMap<FontFace, RegisteredPaintFace>();
+  let disposed = false;
+  return {
+    get: (face: FontFace) => disposed ? undefined : scoped.get(face) ?? shared.faces.get(face),
+    set(face: FontFace, registration: RegisteredPaintFace) {
+      if (!disposed) scoped.set(face, registration);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      scoped = new WeakMap();
+      if (--shared.users === 0) {
+        shared.faces = new WeakMap();
+        delete paintGlobals[xlsxPaintFont];
+      }
+    },
+  };
 }
 
-export function xlsxPaintFontOf(face: FontFace): RegisteredPaintFace | undefined {
-  return (face as unknown as Record<symbol, RegisteredPaintFace>)[xlsxPaintFont];
+function registerPaintFont(
+  face: FontFace, registration: RegisteredPaintFace, owner?: XlsxSessionPaint,
+): void {
+  if (owner) owner.fonts.set(face, registration);
+  else paintGlobals[xlsxPaintFont]?.faces.set(face, registration);
+}
+
+export const recordXlsxPaintFont = Object.assign(registerPaintFont, {
+  retain: retainXlsxPaintFonts,
+  active: () => paintGlobals[xlsxPaintFont] !== undefined,
+});
+
+export function xlsxPaintFontOf(face: FontFace, owner?: XlsxSessionPaint): RegisteredPaintFace | undefined {
+  return owner ? owner.fonts.get(face) : paintGlobals[xlsxPaintFont]?.faces.get(face);
 }
 
 export interface XlsxSessionPaintRequest {
-  id: number;
   width: number;
   height: number;
   scale: number;
@@ -43,11 +73,12 @@ export interface XlsxSessionPaintPixels {
   height: number;
   data: Uint8ClampedArray<ArrayBuffer>;
   fontBytes: number;
+  loadedFamilies: string[];
 }
 
 export interface XlsxSessionPaint {
-  paint(list: DisplayList, request: XlsxSessionPaintRequest, transfer: ArrayBuffer[]): Promise<void>;
-  pixels(id: number): Promise<XlsxSessionPaintPixels>;
+  fonts: ReturnType<typeof retainXlsxPaintFonts>;
+  paint(list: DisplayList, request: XlsxSessionPaintRequest, transfer: ArrayBuffer[]): Promise<XlsxSessionPaintPixels>;
 }
 
 export function xlsxSessionPaintOf(session: object): XlsxSessionPaint | undefined {

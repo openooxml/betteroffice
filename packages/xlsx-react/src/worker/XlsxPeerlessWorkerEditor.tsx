@@ -85,7 +85,7 @@ import {
 } from './PeerlessWorkerSurface';
 import { PeerlessWorkerAnnouncer } from './PeerlessWorkerAnnouncer';
 import { sheetPictures } from './sheetPictures';
-import { mirrorSessionPaint } from './sessionPaint';
+import { mirrorSessionPaint, xlsxSessionPaintPixels } from './sessionPaint';
 import { xlsxSessionPaintOf } from '../../../../shared/office-session/xlsxSessionPaint';
 import { WorkbookFailure } from '../components/WorkbookFailure';
 import { LoadingLayer } from '../components/LoadingLayer';
@@ -306,10 +306,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   });
   const ownerRef = useRef(run);
   ownerRef.current = run;
+  const workerPaint = run && xlsxSessionPaintOf(run.session);
   const paintWithDefaultFonts = useDefaultFonts(run, run?.session.call.decodeFontFace, fonts ? undefined : props.defaultFonts,
     () => { if (run?.current && !run.failure) sourceRef.current?.schedule(); },
     () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; },
-    fonts ? undefined : props.remoteFonts, fonts ? undefined : props.loadFontFace, fonts);
+    fonts ? undefined : props.remoteFonts, fonts ? undefined : props.loadFontFace, fonts, workerPaint || undefined);
   const sheetSelections = useMemo(() => new Map<string, Selection>(), [run]);
   const sheetScrolls = useMemo(() => new Map<string, { x: number; y: number }>(), [run]);
   const neighborFrames = useMemo(() => new Map<number, NeighborFrame>(), [run]);
@@ -1266,8 +1267,12 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (!run) return;
     const resolveImage = sheetPictures((assetId) => run.session.call.mediaBytes(assetId),
       () => { if (run.current && !run.failure) sourceRef.current?.schedule(); });
-    const workerPaint = xlsxSessionPaintOf(run.session);
     const mirror = workerPaint && mirrorSessionPaint(workerPaint);
+    let mirroredCanvas: HTMLCanvasElement | undefined;
+    const clearMirror = mirror && (() => {
+      if (mirroredCanvas) xlsxSessionPaintPixels.delete(mirroredCanvas);
+      mirroredCanvas = undefined;
+    });
     picturesRef.current = resolveImage;
     const source = new PeerlessWorkerPaintSource({
       generation: run.generation, commandIdentity: run.session.commandIdentity,
@@ -1290,7 +1295,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         canvas.style.width = `${request.width}px`; canvas.style.height = `${request.height}px`;
         canvas.dataset.defaultFonts = paintWithDefaultFonts(frame.displayList, (list) => {
           paintDisplayList(context, list, request.dpr * request.zoom, undefined, { resolveImage });
-          mirror?.(canvas, context, frame.displayList, list, request.dpr * request.zoom, resolveImage);
+          if (mirror) {
+            if (mirroredCanvas !== canvas) clearMirror?.();
+            mirroredCanvas = canvas;
+            mirror(canvas, context, frame.displayList, list, request.dpr * request.zoom, resolveImage);
+          }
         }) ? 'settled' : 'pending';
         canvas.dataset.workerSequence = String(frame.sequence);
         canvas.dataset.commandCoverage = String(frame.coversThroughSeq ?? 0);
@@ -1338,15 +1347,16 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     else void run.session.call.sheetView(sheet).then((next) => {
       openView(next); source.schedule();
     }).catch((error) => run.fail(error));
-    run.beforeRetire = () => { pluginHost.beginLoad(); cancelGestures(); presentation.cancel(); coordinator.retire(); draftController.dispose(); source.dispose(); resolveImage.dispose(); };
+    run.beforeRetire = () => { clearMirror?.(); pluginHost.beginLoad(); cancelGestures(); presentation.cancel(); coordinator.retire(); draftController.dispose(); source.dispose(); resolveImage.dispose(); };
     return () => {
+      clearMirror?.();
       cancelGestures(); presentation.cancel();
       echo.dispose(); source.dispose(); resolveImage.dispose(); coordinator.retire(); draftController.dispose();
       if (sourceRef.current === source) sourceRef.current = null;
       if (echoRef.current === echo) echoRef.current = null;
       if (picturesRef.current === resolveImage) picturesRef.current = null;
     };
-  }, [run, coordinator, draftController, capture, cancelChartResize]);
+  }, [run, coordinator, draftController, capture, cancelChartResize, workerPaint]);
   useEffect(() => {
     neighborFrames.clear();
     neighborRevision.current += 1;

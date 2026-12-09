@@ -297,7 +297,7 @@ function paintText(ctx: CanvasRenderingContext2D, cmd: TextCmd, bounds: Rect, ce
   }
   ctx.fillStyle = cmd.color;
   const pieces = cmd.runs?.length ? runPieces(cmd) : undefined;
-  const font = fontString(cmd, cellScriptFamilies, pieces === undefined);
+  const font = fontString(cmd, pieces ? undefined : cellScriptFamilies);
   ctx.font = font;
   (ctx as CanvasRenderingContext2D & { textRendering?: string }).textRendering = 'geometricPrecision';
   ctx.textBaseline = 'alphabetic';

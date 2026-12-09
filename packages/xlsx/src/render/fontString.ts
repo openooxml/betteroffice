@@ -7,12 +7,11 @@ const quoteFamily = (family: string) => `"${family.replace(/"/g, '\\"')}"`;
 // css font shorthand: `[italic] [bold] <size>px <family>`. Workbook fonts are
 // often not installed on the host (Calibri on macOS); without a fallback the
 // browser's unknown-family default is serif.
-export function fontString(cmd: TextCmd & { cssFontFamily?: string }, scriptFamilies?: CellScriptFamilies, includeScripts = true): string {
+export function fontString(cmd: TextCmd & { cssFontFamily?: string }, scriptFamilies?: CellScriptFamilies): string {
   const style = cmd.italic ? 'italic ' : '';
   const weight = cmd.bold ? 'bold ' : '';
-  const family = cmd.chart ? cmd.cssFontFamily ?? (cmd.fontFamily || 'sans-serif')
-    : cellFontFamily(cmd, includeScripts ? scriptFamilies?.(cmd) : undefined);
-  return `${style}${weight}${fontSizePx(cmd)}px ${scriptFamilies?.resolveFamilies?.(family) ?? family}`;
+  const family = cmd.chart ? cmd.cssFontFamily ?? (cmd.fontFamily || 'sans-serif') : cellFontFamily(cmd, scriptFamilies?.(cmd));
+  return `${style}${weight}${fontSizePx(cmd)}px ${family}`;
 }
 
 function cellFontFamily(cmd: TextCmd & { cssFontFamily?: string }, scriptFamilies: string[] | undefined): string {

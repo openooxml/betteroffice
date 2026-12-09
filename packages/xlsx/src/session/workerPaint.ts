@@ -5,15 +5,13 @@ import { paintDisplayList } from '../render/canvas2d';
 import { createSheetPictures } from '../render/pictures';
 
 export type WorkbookSessionPaintMethods = {
-  paintSessionFrame(epoch: number, request: XlsxSessionPaintRequest): void;
-  sessionFramePixels(id: number): XlsxSessionPaintPixels;
+  paintSessionFrame(frame: ArrayBuffer, request: XlsxSessionPaintRequest): XlsxSessionPaintPixels;
 };
 
 type FontSet = Pick<FontFaceSet, 'add' | 'delete'>;
 type FontGroup = { ids: number[]; alias: string; faces: FontFace[] };
-const familyKey = (name: string) => name.trim().replace(/^(['"])(.*)\1$/, '$2').toLowerCase();
+const familyKey = (name: string) => name.trim().replace(/^(['"])(.*)\1$/s, '$2').trim().replace(/\s+/g, ' ').toLowerCase();
 const genericFamily = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-(serif|sans-serif|monospace|rounded)|emoji|math|fangsong)$/i;
-const MAX_FRAMES = 12;
 
 class WorkerFonts {
   private readonly inputs = new Map<number, XlsxPaintFont>();
@@ -41,10 +39,13 @@ class WorkerFonts {
       const current = this.groups.get(key);
       if (current && current.ids.length === ids.length && current.ids.every((id, i) => id === ids[i])) return;
       const alias = `bo-xlsx-worker-font-${this.session}-v${++this.revision}`;
-      const faces = await Promise.all(ids.map((id) => {
-        const { bytes, descriptors } = this.inputs.get(id)!;
-        return new FontFace(alias, bytes, descriptors).load();
+      const loaded = await Promise.all(ids.map(async (id) => {
+        const input = this.inputs.get(id)!;
+        if ('bytes' in input) return new FontFace(alias, input.bytes, input.descriptors).load();
+        try { return await new FontFace(alias, input.source, input.descriptors).load(); }
+        catch { return undefined; }
       }));
+      const faces = loaded.filter((face) => face !== undefined);
       next.set(key, { ids, alias, faces });
     }));
     if (this.disposed) throw new Error('XLSX worker font session is disposed');
@@ -61,18 +62,27 @@ class WorkerFonts {
     }
   }
 
-  resolveFamilies = (families: string): string => families.replace(/(?:[^,"']+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')+/g,
-    (family) => {
-      if (genericFamily.test(family.trim())) return family;
-      const key = familyKey(family).replace(/\\(["'\\])/g, '$1');
-      const alias = this.groups.get(key)?.alias;
-      return alias ? `"${alias}"` : family;
-    });
+  resolveFont(value: string): string {
+    const split = value.indexOf('px ');
+    if (split < 0) return value;
+    const at = split + 3;
+    return value.slice(0, at) + value.slice(at).replace(/(?:[^,"']+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')+/g,
+      (family) => {
+        if (genericFamily.test(family.trim())) return family;
+        const key = familyKey(family).replace(/\\(["'\\])/g, '$1');
+        const group = this.groups.get(key);
+        return group?.faces.length ? `"${group.alias}"` : family;
+      });
+  }
 
   get byteLength(): number {
     let bytes = 0;
-    for (const input of this.inputs.values()) bytes += input.bytes.byteLength;
+    for (const input of this.inputs.values()) if ('bytes' in input) bytes += input.bytes.byteLength;
     return bytes;
+  }
+
+  get loadedFamilies(): string[] {
+    return [...this.groups].filter(([, group]) => group.faces.length).map(([key]) => key);
   }
 
   dispose(): void {
@@ -84,29 +94,30 @@ class WorkerFonts {
 }
 
 export class WorkbookSessionPainter {
-  private readonly frames = new Map<number, string>();
+  private readonly decoder = new TextDecoder();
   private readonly fonts: WorkerFonts;
   private readonly pictures: ReturnType<typeof createSheetPictures>;
   private disposed = false;
-  private latest?: { id: number; context: OffscreenCanvasRenderingContext2D; fontBytes: number };
+  private pending: Promise<unknown> = Promise.resolve();
 
   constructor(fontSet: FontSet, mediaBytes: (id: string) => Uint8Array, session: string) {
     this.fonts = new WorkerFonts(fontSet, session);
     this.pictures = createSheetPictures(mediaBytes);
   }
 
-  remember(epoch: number, json: string): void {
-    this.frames.set(epoch, json);
-    if (this.frames.size > MAX_FRAMES) this.frames.delete(this.frames.keys().next().value!);
+  paint(frame: ArrayBuffer, request: XlsxSessionPaintRequest): Promise<XlsxSessionPaintPixels> {
+    const result = this.pending.then(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      return this.paintFrame(frame, request);
+    });
+    this.pending = result.then(() => {}, () => {});
+    return result;
   }
 
-  async paint(epoch: number, request: XlsxSessionPaintRequest): Promise<void> {
+  private async paintFrame(frame: ArrayBuffer, request: XlsxSessionPaintRequest): Promise<XlsxSessionPaintPixels> {
+    if (this.disposed) throw new Error('XLSX worker paint session is disposed');
     await this.fonts.setEnvironment(request.faces, request.addedFaces);
-    const json = this.frames.get(epoch);
-    if (json === undefined) throw new Error(`XLSX worker frame ${epoch} expired`);
-    this.frames.delete(epoch);
-    this.frames.set(epoch, json);
-    const list = JSON.parse(json) as DisplayList;
+    const list = JSON.parse(this.decoder.decode(frame)) as DisplayList;
     for (const [index, cssFontFamily, runs] of request.textStyles) {
       const command = list.commands[index];
       if (command?.op === 'text') Object.assign(command, { cssFontFamily, runs });
@@ -115,31 +126,30 @@ export class WorkbookSessionPainter {
     const canvas = new OffscreenCanvas(request.width, request.height);
     const context = canvas.getContext('2d', request.attributes);
     if (!context) throw new Error('XLSX worker OffscreenCanvas 2D context is unavailable');
+    const font = Object.getOwnPropertyDescriptor(context, 'font') ??
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(context), 'font');
+    const setFont = font?.set;
+    if (!setFont) throw new Error('XLSX worker canvas font setter is unavailable');
+    Object.defineProperty(context, 'font', {
+      get: font?.get,
+      set: (value: string) => setFont.call(context, this.fonts.resolveFont(value)),
+    });
     const requestedImages = new Set(request.images);
     const images = await this.pictures.loadAll(requestedImages);
     if (this.disposed) throw new Error('XLSX worker paint session is disposed');
     const paint: ScriptFontDisplayList = { ...list,
-      cellScriptFamilies: Object.assign((command: TextCmd) => cellScriptFamilies(command, scriptMap),
-        { resolveFamilies: this.fonts.resolveFamilies }),
+      cellScriptFamilies: (command: TextCmd) => cellScriptFamilies(command, scriptMap, undefined, true),
     };
     paintDisplayList(context as unknown as CanvasRenderingContext2D, paint, request.scale, undefined,
       { resolveImage: (id) => requestedImages.has(id) ? images(id) : null });
-    this.latest = { id: request.id, context, fontBytes: this.fonts.byteLength };
-  }
-
-  pixels(id: number): XlsxSessionPaintPixels {
-    const paint = this.latest;
-    if (!paint || paint.id !== id) throw new Error(`No pixels for XLSX worker paint ${id}`);
-    const { width, height } = paint.context.canvas;
-    const { data } = paint.context.getImageData(0, 0, width, height);
-    return { width, height, data, fontBytes: paint.fontBytes };
+    const { width, height } = canvas;
+    const { data } = context.getImageData(0, 0, width, height);
+    return { width, height, data, fontBytes: this.fonts.byteLength, loadedFamilies: this.fonts.loadedFamilies };
   }
 
   dispose(): void {
     this.disposed = true;
     this.fonts.dispose();
     this.pictures.dispose();
-    this.frames.clear();
-    this.latest = undefined;
   }
 }

@@ -344,7 +344,7 @@ async function prepareWorkerFonts(
   const { createDefaultFontPainter, xlsxDefaultFontManager } = await defaultFontPainterModule.load();
   signal.throwIfAborted();
   const prepared = options.faces.length || (options.loading === 'preload' && source.kind === 'bundled' && source.packs.length)
-    ? await xlsxDefaultFontManager.prepare(options, decoder, signal) : undefined;
+    ? await xlsxDefaultFontManager.prepare(options, decoder, signal, sessionPaint) : undefined;
   signal.throwIfAborted();
   const worker: WorkerFonts = { source, prepared, painter: createDefaultFontPainter(decoder, () => worker.repaint?.(), {
     ...props, source, prepared, onSettled: () => worker.settled?.(), ...(sessionPaint ? { sessionPaint } : {}),
