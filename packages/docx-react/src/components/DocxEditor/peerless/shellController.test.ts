@@ -520,10 +520,10 @@ test('readRevisions flushes worker input and groups the worker revision sites', 
     { revisionId: '123:4', kind: 'deletion', author: 'Ann', date: '2026-09-29T12:00:00Z', story: 'body', preview: 'beta', range },
     { revisionId: '123:4', kind: 'insertion', author: 'Ann', date: '2026-09-29T12:00:00Z', story: 'body', preview: 'BETA', range },
   ];
-  read.mockImplementation((async (request: { kind: string }) => ({ status: 'ok', version: '0',
+  read.mockImplementation((async (request: { kind: string }) => ({ status: 'ok', version: 'read-version',
     value: request.kind === 'readRevisions' ? sites : { version: '0', paragraphs: [] } })) as never);
   controller.attach(binding);
-  expect(await controller.ref.readRevisions()).toEqual({ revisions: [{ id: '123:4', kind: 'deletion', author: 'Ann',
+  expect(await controller.ref.readRevisions()).toEqual({ version: 'read-version', revisions: [{ id: '123:4', kind: 'deletion', author: 'Ann',
     date: '2026-09-29T12:00:00Z', preview: 'beta BETA',
     sites: [{ kind: 'deletion', range, preview: 'beta' }, { kind: 'insertion', range, preview: 'BETA' }] }] });
   expect(flush).toHaveBeenCalledTimes(1);

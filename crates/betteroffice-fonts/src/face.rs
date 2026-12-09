@@ -51,7 +51,11 @@ pub fn decode_font_face(
     let codec = codec
         .parse::<Codec>()
         .map_err(|_| FaceError::UnsupportedCodec(String::from(codec)))?;
-    if !is_zstd(bytes) {
+    #[cfg(not(feature = "woff2"))]
+    if codec == Codec::Woff2 {
+        return Err(FaceError::UnsupportedCodec(String::from(codec.as_str())));
+    }
+    if codec != Codec::Woff2 && !is_zstd(bytes) {
         return Ok(Decoded {
             font: bytes.to_vec(),
             payload: None,
@@ -59,13 +63,16 @@ pub fn decode_font_face(
     }
     let max_output = max_output.unwrap_or(DEFAULT_MAX_OUTPUT);
     if max_output > MAX_OUTPUT_LIMIT {
-        return Err(FaceError::InvalidMaxOutput);
+        return Err(if codec == Codec::Woff2 {
+            FaceError::Decode(DecodeError::Woff2Reconstruction)
+        } else {
+            FaceError::InvalidMaxOutput
+        });
     }
     decode_face(bytes, dict, codec, max_output).map_err(FaceError::Decode)
 }
 
-/// [`decode_font_face`] with the output limit as a JavaScript number, validated only
-/// when a supported codec meets a zstd frame, as the standalone decoder does.
+/// [`decode_font_face`] with the output limit as a JavaScript number.
 #[inline(never)]
 pub fn decode_font_face_js(
     bytes: &[u8],
@@ -73,8 +80,13 @@ pub fn decode_font_face_js(
     dict: Option<&[u8]>,
     max_output: Option<f64>,
 ) -> Result<Decoded, FaceError> {
-    let max_output = match max_output {
-        Some(value) if codec.parse::<Codec>().is_ok() && is_zstd(bytes) => {
+    let max_output = match (max_output, codec.parse::<Codec>()) {
+        #[cfg(feature = "woff2")]
+        (Some(value), Ok(Codec::Woff2)) => Some(
+            max_output_from_f64(value)
+                .map_err(|_| FaceError::Decode(DecodeError::Woff2Reconstruction))?,
+        ),
+        (Some(value), Ok(Codec::Zstd | Codec::Woff2tZstd)) if is_zstd(bytes) => {
             Some(max_output_from_f64(value)?)
         }
         _ => None,
@@ -103,6 +115,22 @@ mod tests {
     const BOLD_FRAME: &[u8] = include_bytes!("../tests/fixtures/Synthetic-Bold.sfnt.zst");
     const REGULAR_PAYLOAD: &[u8] = include_bytes!("../tests/fixtures/Synthetic-Regular.uw2");
     const BOLD_PAYLOAD: &[u8] = include_bytes!("../tests/fixtures/Synthetic-Bold.uw2");
+
+    #[cfg(not(feature = "woff2"))]
+    #[test]
+    fn woff2_parses_but_requires_the_feature() {
+        assert_eq!("woff2".parse::<Codec>(), Ok(Codec::Woff2));
+        assert_eq!(Codec::Woff2.as_str(), "woff2");
+        let bytes = include_bytes!("../tests/fixtures/Synthetic-Regular.woff2");
+        assert_eq!(
+            decode_face(bytes, None, Codec::Woff2, DEFAULT_MAX_OUTPUT),
+            Err(DecodeError::Woff2Reconstruction)
+        );
+        assert_eq!(
+            decode_font_face_js(bytes, "woff2", None, None),
+            Err(FaceError::UnsupportedCodec(String::from("woff2")))
+        );
+    }
 
     #[test]
     fn codec_validation_precedes_passthrough_and_limits() {

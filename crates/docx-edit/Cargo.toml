@@ -34,7 +34,7 @@ tiff = ["docx-parse/tiff"]
 metafile = ["docx-parse/metafile"]
 
 [dependencies]
-betteroffice-fonts = { workspace = true, optional = true }
+betteroffice-fonts = { workspace = true, optional = true, features = ["woff2"] }
 # 0.27.3 is the newest crates.io release. The repository's minimumReleaseAge is a Bun/npm
 # policy; there is no Cargo deny/release-age policy, and the existing lockfile already pins it.
 docx-layout.workspace = true

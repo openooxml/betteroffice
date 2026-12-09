@@ -2,30 +2,33 @@ use crate::DecodeError;
 
 type Result<T> = core::result::Result<T, DecodeError>;
 
-struct Reader<'a>(&'a [u8]);
+pub(super) struct Reader<'a>(pub(super) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Result<&'a [u8]> {
-        let bytes = self.0.get(..len).ok_or(DecodeError::Woff2Reconstruction)?;
-        self.0 = &self.0[len..];
+    pub(super) fn take(&mut self, len: usize) -> Result<&'a [u8]> {
+        let (bytes, remainder) = self
+            .0
+            .split_at_checked(len)
+            .ok_or(DecodeError::Woff2Reconstruction)?;
+        self.0 = remainder;
         Ok(bytes)
     }
 
-    fn u8(&mut self) -> Result<u8> {
+    pub(super) fn u8(&mut self) -> Result<u8> {
         Ok(self.take(1)?[0])
     }
 
-    fn u16(&mut self) -> Result<usize> {
+    pub(super) fn u16(&mut self) -> Result<usize> {
         let bytes = self.take(2)?;
         Ok(u16::from_be_bytes([bytes[0], bytes[1]]) as usize)
     }
 
-    fn u32(&mut self) -> Result<usize> {
+    pub(super) fn u32(&mut self) -> Result<usize> {
         let bytes = self.take(4)?;
         Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
     }
 
-    fn base128(&mut self) -> Result<usize> {
+    pub(super) fn base128(&mut self) -> Result<usize> {
         let mut value = 0u32;
         for index in 0..5 {
             let byte = self.u8()?;
@@ -50,7 +53,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn add(total: &mut usize, size: usize, limit: usize) -> Result<()> {
+pub(super) fn add(total: &mut usize, size: usize, limit: usize) -> Result<()> {
     *total = total
         .checked_add(size)
         .filter(|&value| value <= limit)
@@ -58,7 +61,7 @@ fn add(total: &mut usize, size: usize, limit: usize) -> Result<()> {
     Ok(())
 }
 
-fn padded(size: usize) -> Result<usize> {
+pub(super) fn padded(size: usize) -> Result<usize> {
     size.checked_add(3)
         .map(|value| value & !3)
         .ok_or(DecodeError::Woff2Reconstruction)
@@ -150,7 +153,11 @@ pub(super) fn validate(payload: &[u8], max_output: usize) -> Result<()> {
     add(&mut other_size, padded(loca_size)?, max_output)
 }
 
-fn scan_glyphs(data: &[u8], original: usize, max_output: usize) -> Result<(usize, usize)> {
+pub(super) fn scan_glyphs(
+    data: &[u8],
+    original: usize,
+    max_output: usize,
+) -> Result<(usize, usize)> {
     let mut input = Reader(data);
     let version = input.u16()?;
     let options = input.u16()?;

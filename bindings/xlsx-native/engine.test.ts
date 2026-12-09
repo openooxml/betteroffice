@@ -280,6 +280,13 @@ describe('xlsx native engine parity', () => {
     }
   });
 
+  test('native and wasm name WOFF2 as an unsupported codec', () => {
+    const bytes = new Uint8Array(readFileSync(new URL('../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2', import.meta.url)));
+    for (const decode of [wasmDecodeFontFace, native.decodeFontFace]) {
+      expect(() => decode(bytes, 'woff2')).toThrow(new Error('unsupported font face codec: woff2'));
+    }
+  });
+
   test('native byte results are plain Uint8Arrays and drained slices are independent', () => {
     const doc = native.XlsxDocument.openWithCalculationJson(new Uint8Array(fixture), context) as EngineDocument;
     try {

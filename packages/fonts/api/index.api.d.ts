@@ -175,6 +175,13 @@ export declare function normalizeFontOptions(input: {
     browser?: boolean;
 }): FontEnvironment;
 /**
+ * Returns whether the configured font defaults differ from the runtime defaults.
+ * It reflects {@link configureFonts} only, regardless of an editor's props.
+ *
+ * @internal
+ */
+export declare function hasConfiguredFontDefaults(): boolean;
+/**
  * Editors read font props at the start of each document open. A change during or after an open
  * triggers one development warning and applies at the next open without automatically reopening the document.
  * Pass a stable custom provider, which is keyed by reference identity.
