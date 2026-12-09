@@ -1,9 +1,9 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, mock, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { busyReleaseRuns, canaryDecision, canarySet, checkAgentPins, checkNativeContext, checkNativePins, checkNativeUpload, checkNativeVersion, checkPublish, checkPublishable, commitBlocker, githubApi, keepDependencyRanges, nativePublishOrder, pinToCanaries, publishCanaries, publishTarballs, snapshotCanarySet } from './canary-release.mjs';
 import { tarballFolders } from './check-packed-license.mjs';
@@ -581,9 +581,12 @@ describe('native canary workflow', () => {
   const stableOnly = "inputs.canary_version == '' && ";
   const canaryOnly = "inputs.canary_version != ''";
 
+  test('pins the native checkout to the requested SHA as before', () => {
+    expect(steps[0].with.ref).toBe('${{ inputs.sha }}');
+  });
+
   test('preserves the stable steps, commands and effective conditions with an empty version', () => {
     expect(nativePublisher.on.workflow_dispatch.inputs.canary_version).toMatchObject({ type: 'string', default: '' });
-    expect(steps[0].with.ref).toBe('${{ inputs.sha }}');
     expect(nativePublisher['run-name']).toBe(
       "${{ inputs.canary_version != '' && format('Publish native canary @betteroffice/{0}-native @ {1} (release {2}, {3})', inputs.binding, inputs.sha, inputs.canary_parent, inputs.canary_version) || format('Publish native package @betteroffice/{0}-native @ {1}', inputs.binding, inputs.sha) }}"
     );
@@ -659,6 +662,8 @@ describe('canary GitHub API', () => {
   });
 });
 
+const recentReleaseRunsPath = /^actions\/workflows\/release\.yml\/runs\?(?:event=(\w+)&)?per_page=100$/;
+
 describe('canary release gates', () => {
   const sha = 'a'.repeat(40);
   const moved = 'b'.repeat(40);
@@ -679,7 +684,7 @@ describe('canary release gates', () => {
   const docx = { name: '@betteroffice/docx', version };
   const fonts = { name: '@betteroffice/fonts', version };
   const planned = [docx, fonts];
-  const beforeNative = { nativesPublished: false, view: () => undefined, sleep: () => {} };
+  const beforeNative = { nativesPublished: false, view: () => ({}), sleep: () => {} };
 
   function github({ head = sha, compare = { status: 'identical' }, ci = 'success', parentRun = parent, releaseRuns = [parent], nativeRuns = [ownRun], jobs = [dispatchJob], recentRuns = [] }: {
     head?: string;
@@ -691,7 +696,7 @@ describe('canary release gates', () => {
     jobs?: typeof dispatchJob[];
     recentRuns?: { id: number; event: string }[];
   } = {}) {
-    return (path: string, paginated = false, options?: { jq?: string }) => {
+    return mock((path: string, paginated = false, options?: { jq?: string }) => {
       if (path === 'git/ref/heads/main') return { object: { sha: head } };
       if (path === comparePath) return compare;
       if (path === `actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=1`) {
@@ -699,16 +704,20 @@ describe('canary release gates', () => {
       }
       if (path === parentPath) return parentRun;
       if (path === `${parentPath}/jobs?per_page=100`) return { jobs };
-      if (path === 'actions/workflows/release.yml/runs?per_page=100') {
-        expect(options?.jq).toBe('.workflow_runs | map({id, event})');
-        return recentRuns;
+      const recent = recentReleaseRunsPath.exec(path);
+      if (recent) {
+        const event = recent[1];
+        const runs = recentRuns.filter((run) => !event || run.event === event).sort((a, b) => b.id - a.id).slice(0, 100);
+        expect(paginated).toBe(false);
+        expect(options?.jq).toBe(event ? '.workflow_runs | map(.id)' : '.workflow_runs | map({id, event})');
+        return event ? runs.map(({ id }) => id) : runs;
       }
       expect(paginated).toBe(true);
       if (path === 'actions/workflows/release.yml/runs?status=in_progress&per_page=100') return [{ workflow_runs: releaseRuns }];
       if (path === 'actions/workflows/publish-native.yml/runs?status=queued&per_page=100') return [{ workflow_runs: nativeRuns }];
       expect(path).toMatch(/^actions\/workflows\/(release|publish-native)\.yml\/runs\?status=(queued|in_progress|waiting|pending|requested)&per_page=100$/);
       return [{ workflow_runs: [] }];
-    };
+    });
   }
 
   const runGit = (args: string[]) => {
@@ -723,7 +732,7 @@ describe('canary release gates', () => {
     expect(commitBlocker(sha, github())).toBeUndefined();
   });
 
-  test('keeps the default commit gate pinned to main’s head', () => {
+  test('keeps the pre-build commit gate pinned to main’s head', () => {
     const api = github({ head: moved, compare: { status: 'behind', behind_by: 2 } });
     expect(commitBlocker(sha, (path) => {
       expect(path).toBe('git/ref/heads/main');
@@ -734,6 +743,7 @@ describe('canary release gates', () => {
   test('allows publishing when main is two commits ahead', () => {
     const api = github({ head: moved, compare: { status: 'behind', behind_by: 2 }, nativeRuns: [] });
     expect(checkPublish(sha, '98', planned, api, beforeNative)).toBeUndefined();
+    expect(api.mock.calls.map(([path]) => path)).toContain(comparePath);
   });
 
   test('allows publishing when the SHA is identical to main', () => {
@@ -743,12 +753,14 @@ describe('canary release gates', () => {
   test.each(['diverged', 'ahead'])('refuses a %s SHA that is not on main', (status) => {
     const api = github({ compare: { status }, nativeRuns: [] });
     expect(checkPublish(sha, '98', planned, api, beforeNative)).toContain('not on main');
+    expect(api.mock.calls.map(([path]) => path)).toContain(comparePath);
   });
 
   test('refuses missing or unexpected compare statuses', () => {
     for (const compare of [{}, { status: 'unknown' }]) {
       const api = github({ compare, nativeRuns: [] });
       expect(checkPublish(sha, '98', planned, api, beforeNative)).toContain('compare');
+      expect(api.mock.calls.map(([path]) => path)).toContain(comparePath);
     }
   });
 
@@ -777,7 +789,7 @@ describe('canary release gates', () => {
     const view = (name: string, field: string) => {
       expect(field).toBe('dist-tags');
       reads.push(name);
-      return name === docx.name ? { canary: newer } : undefined;
+      return name === docx.name ? { canary: newer } : {};
     };
     const api = github({ nativeRuns: [] });
     const reason = checkPublish(sha, '98', planned, api, { ...beforeNative, view });
@@ -791,45 +803,97 @@ describe('canary release gates', () => {
     const root = { name: '@betteroffice/docx-native', version };
     const name = `${root.name}-linux-x64-gnu`;
     const newer = '0.7.0-canary.20261205031701';
-    const view = (pkg: string) => pkg === name ? { canary: newer } : undefined;
+    const view = mock((pkg: string) => pkg === name ? { canary: newer } : {});
     const reason = checkPublish(sha, '98', [root], github({ nativeRuns: [] }), { ...beforeNative, view });
     expect(reason).toContain(`${name}@${newer}`);
+    expect(view.mock.calls.map(([pkg]) => pkg)).toContain(name);
   });
 
-  test.each(['20261205031700', '20261205031659'])('allows an equal or older canary stamp %s despite a higher base version', (stamp) => {
-    const root = { name: '@betteroffice/docx-native', version };
-    const view = () => ({ canary: `9.0.0-canary.${stamp}` });
-    expect(checkPublish(sha, '98', [...planned, root], github({ nativeRuns: [] }), { view })).toBeUndefined();
+  test('refuses a higher canary base even when its stamp is older', () => {
+    const canary = '0.10.0-canary.20261205031659';
+    const view = mock((_name: string) => ({ canary }));
+    const reason = checkPublish(sha, '98', planned, github({ nativeRuns: [] }), { ...beforeNative, view });
+    expect(reason).toContain(`downgrade the canary tag for ${docx.name}`);
+    expect(view.mock.calls.map(([name]) => name)).toEqual([docx.name]);
   });
 
-  test('allows packages without a canary tag or absent from the registry (E404)', () => {
-    const view = (name: string) => name === docx.name ? { latest: '0.7.0' } : undefined;
-    expect(checkPublish(sha, '98', planned, github({ nativeRuns: [] }), {
+  test('refuses a different canary version with the same stamp', () => {
+    const canary = '0.6.0-canary.20261205031700';
+    const view = mock((_name: string) => ({ canary }));
+    const reason = checkPublish(sha, '98', planned, github({ nativeRuns: [] }), { ...beforeNative, view });
+    expect(reason).toContain(`already refers to ${docx.name}@${canary}`);
+    expect(view.mock.calls.map(([name]) => name)).toEqual([docx.name]);
+  });
+
+  test.each([version, '0.6.0-canary.20261205031659'])('allows the canary tag at %s', (canary) => {
+    const view = mock((_name: string) => ({ canary }));
+    expect(checkPublish(sha, '98', planned, github({ nativeRuns: [] }), { ...beforeNative, view })).toBeUndefined();
+    expect(view.mock.calls.map(([name]) => name)).toEqual([docx.name, fonts.name]);
+  });
+
+  test('retries an npm E404 and refuses a newer canary on the next read', () => {
+    const canary = '0.7.0-canary.20261205031701';
+    let reads = 0;
+    const view = (name: string, _field: string, _timeout?: number, allowMissing = true) => {
+      if (name !== docx.name) return {};
+      if (++reads > 1) return { canary };
+      if (!allowMissing) throw Object.assign(new Error('not found'), { stderr: 'npm error code E404' });
+    };
+    expect(checkPublish(sha, '98', planned, github({ nativeRuns: [] }), { ...beforeNative, view }))
+      .toContain(`a newer canary is already published: ${docx.name}@${canary}`);
+    expect(reads).toBe(2);
+  });
+
+  test.each([true, false])('allows registry absence only after three E404s (all E404: %s)', (allMissing) => {
+    let reads = 0;
+    const view = (name: string) => {
+      if (name === docx.name) return { latest: '0.7.0' };
+      if (++reads === 2 && !allMissing) throw new Error('npm unavailable');
+      throw Object.assign(new Error('not found'), { code: 'E404' });
+    };
+    const reason = checkPublish(sha, '98', planned, github({ nativeRuns: [] }), {
       ...beforeNative, view, builtVersion: () => '0.7.0'
-    })).toBeUndefined();
+    });
+    if (allMissing) expect(reason).toBeUndefined();
+    else expect(reason).toContain(`Could not read the registry for ${fonts.name}`);
+    expect(reads).toBe(3);
+  });
+
+  test.each(['', undefined])('refuses after three empty npm dist-tags reads (%s)', (empty) => {
+    const view = mock((_name: string, _field: string) => empty);
+    const sleep = mock((_ms: number) => {});
+    expect(checkPublish(sha, '98', planned, github({ nativeRuns: [] }), { ...beforeNative, view, sleep }))
+      .toContain(`Could not read the registry for ${docx.name}`);
+    expect(view.mock.calls.map(([name, field]) => [name, field]))
+      .toEqual(Array.from({ length: 3 }, () => [docx.name, 'dist-tags']));
+    expect(sleep.mock.calls).toEqual([[2000], [2000]]);
   });
 
   test('compares latest versions numerically and refuses a malformed latest tag', () => {
     const api = github({ nativeRuns: [] });
+    const view = mock((_name: string, latest: string) => ({ latest }));
     const reason = (latest: string) => checkPublish(sha, '98', planned, api, {
-      ...beforeNative, view: () => ({ latest }), builtVersion: () => '1.2.9'
+      ...beforeNative, view: (name) => view(name, latest), builtVersion: () => '1.2.9'
     });
     expect(reason('1.2.10')).toContain(`${docx.name} latest 1.2.10 > 1.2.9 at ${sha}`);
     expect(reason('1.2.9-rc.1')).toBeUndefined();
     expect(reason('1.2.10.0')).toContain(`Could not compare ${docx.name} latest 1.2.10.0 to 1.2.9 at ${sha}`);
+    expect(view.mock.calls).toEqual([[docx.name, '1.2.10'], [docx.name, '1.2.9-rc.1'], [fonts.name, '1.2.9-rc.1'], [docx.name, '1.2.10.0']]);
   });
 
   test.each([['invalid', '0.7.0'], ['0.7.0', 'invalid']])('refuses unparseable versions when latest is %s and the built version is %s', (latest, built) => {
     const api = github({ nativeRuns: [] });
-    const view = () => ({ latest });
+    const view = mock((_name: string) => ({ latest }));
     expect(checkPublish(sha, '98', planned, api, { ...beforeNative, view, builtVersion: () => built }))
       .toContain(`Could not compare ${docx.name} latest ${latest} to ${built} at ${sha}`);
+    expect(view.mock.calls.map(([name]) => name)).toEqual([docx.name]);
   });
 
   test('refuses an unparseable published canary stamp', () => {
-    const view = () => ({ canary: '0.7.0-canary.123' });
+    const view = mock((_name: string) => ({ canary: '0.7.0-canary.123' }));
     const reason = checkPublish(sha, '98', planned, github({ nativeRuns: [] }), { ...beforeNative, view });
     expect(reason).toContain(`${docx.name}@0.7.0-canary.123`);
+    expect(view.mock.calls.map(([name]) => name)).toEqual([docx.name]);
   });
 
   test('refuses after three failed registry reads for a package', () => {
@@ -911,6 +975,7 @@ describe('canary release gates', () => {
   test('refuses a native canary whose SHA is not on main', () => {
     const api = github({ compare: { status: 'diverged' } });
     expect(() => checkNativeContext(sha, canaryEnv, runGit, api)).toThrow('not on main');
+    expect(api.mock.calls.map(([path]) => path)).toContain(comparePath);
   });
 
   test('refuses a native canary after three failed compare reads', () => {
@@ -939,7 +1004,7 @@ describe('canary release gates', () => {
   });
 
   test('a native canary with a different title commit blocks this canary', () => {
-    const other = { ...sibling, head_sha: moved, display_title: sibling.display_title.replace(sha, moved) };
+    const other = { ...sibling, display_title: sibling.display_title.replace(sha, moved) };
     expect(() => checkNativeContext(sha, canaryEnv, runGit, github({ nativeRuns: [ownRun, other] }))).toThrow('native publish');
   });
 
@@ -982,14 +1047,16 @@ describe('canary release gates', () => {
     expect(() => checkNativeUpload(sha, parent.id, waiting)).not.toThrow();
   });
 
-  const root = { name: '@betteroffice/docx-native', version };
+  const root = { name: '@betteroffice/docx-native', version, directory: fileURLToPath(new URL('../bindings/docx-native', import.meta.url)) };
   const platformName = `${root.name}-linux-x64-gnu`;
+  const readNativeVersion = () => '{"version":"0.7.0"}';
 
   test.each([root.name, platformName])('refuses native uploads when %s has a newer canary stamp', (name) => {
     const newer = '0.1.0-canary.20261205031701';
-    const view = (pkg: string) => pkg === name ? { canary: newer } : undefined;
+    const view = mock((pkg: string) => pkg === name ? { canary: newer } : {});
     expect(() => checkNativeUpload(sha, parent.id, () => parent.id, { root, view }))
       .toThrow(`a newer canary is already published: ${name}@${newer}`);
+    expect(view.mock.calls.map(([pkg]) => pkg)).toContain(name);
   });
 
   test('allows native uploads with equal or absent canary stamps', () => {
@@ -998,8 +1065,9 @@ describe('canary release gates', () => {
       reads.push(name);
       if (name === root.name) return { canary: version };
       if (name === platformName) return { latest: '0.7.0' };
+      return {};
     };
-    expect(() => checkNativeUpload(sha, parent.id, () => parent.id, { root, view })).not.toThrow();
+    expect(() => checkNativeUpload(sha, parent.id, () => parent.id, { root, view, runGit: readNativeVersion })).not.toThrow();
     expect(reads).toHaveLength(9);
     expect(reads).toContain(root.name);
     expect(reads).toContain(platformName);
@@ -1008,7 +1076,7 @@ describe('canary release gates', () => {
   test('refuses native uploads after three failed registry reads', () => {
     let attempts = 0;
     const view = (name: string) => {
-      if (name !== platformName) return;
+      if (name !== platformName) return {};
       attempts++;
       throw new Error('npm unavailable');
     };
@@ -1029,15 +1097,42 @@ describe('canary release gates', () => {
     expect(checkPublish(sha, '98', nativePlan, github({ nativeRuns: [] }), { view: beforeNative.view })).toBeUndefined();
   });
 
-  test.each(['schedule', 'workflow_dispatch'])('refuses a later %s release run', (event) => {
-    const api = github({ nativeRuns: [], recentRuns: [{ id: 100, event: 'push' }, { id: 99, event }] });
-    expect(checkPublish(sha, '98', planned, api, beforeNative)).toBe('A later release run exists');
+  const laterPushRuns = Array.from({ length: 100 }, (_, index) => ({ id: index + 100, event: 'push', status: 'completed' }));
+
+  test.each(['schedule', 'workflow_dispatch'])('allows later pushes and refuses a later %s release run', (event) => {
+    const pushes = github({ nativeRuns: [], recentRuns: laterPushRuns });
+    const withCanary = github({ nativeRuns: [], recentRuns: [...laterPushRuns.slice(0, 1), { id: 99, event }] });
+    expect(checkPublish(sha, '98', planned, pushes, beforeNative)).toBeUndefined();
+    expect(checkPublish(sha, '98', planned, withCanary, beforeNative)).toBe('A later release run exists');
+    expect(pushes.mock.calls.map(([path]) => path).filter((path) => recentReleaseRunsPath.test(path))).toEqual([
+      'actions/workflows/release.yml/runs?event=schedule&per_page=100',
+      'actions/workflows/release.yml/runs?event=workflow_dispatch&per_page=100'
+    ]);
+    expect(withCanary.mock.calls.map(([path]) => path)).toContain(`actions/workflows/release.yml/runs?event=${event}&per_page=100`);
   });
 
-  test('passes the publish gate with more than 1 MiB of release run IDs and events', () => {
+  test('refuses a later schedule run behind 100 later completed push runs', () => {
+    const api = github({ nativeRuns: [], recentRuns: [...laterPushRuns, { id: 99, event: 'schedule' }] });
+    expect(checkPublish(sha, '98', planned, api, beforeNative)).toBe('A later release run exists');
+    expect(api.mock.calls.map(([path]) => path)).toContain('actions/workflows/release.yml/runs?event=schedule&per_page=100');
+  });
+
+  test.each(['schedule', 'workflow_dispatch'])('throws on the first failed later %s read', (event) => {
+    const fallback = github({ nativeRuns: [] });
+    const error = new Error('GitHub unavailable');
+    let reads = 0;
+    expect(() => checkPublish(sha, '98', planned, (path, paginated, options) => {
+      if (path !== `actions/workflows/release.yml/runs?event=${event}&per_page=100`) return fallback(path, paginated, options);
+      reads++;
+      throw error;
+    }, beforeNative)).toThrow(error);
+    expect(reads).toBe(1);
+  });
+
+  test('passes the publish gate with more than 1 MiB of release run IDs', () => {
     const repo = 'owner/repo';
-    const runsPath = 'actions/workflows/release.yml/runs?per_page=100';
-    const runs = Array.from({ length: 100_000 }, (_, index) => ({ id: 10_000_000_000 + index, event: 'schedule' }));
+    const runsPath = 'actions/workflows/release.yml/runs?event=schedule&per_page=100';
+    const runs = Array.from({ length: 100_000 }, (_, index) => 10_000_000_000 + index);
     const stdout = JSON.stringify(runs);
     const bytes = Buffer.byteLength(stdout);
     expect(bytes).toBeGreaterThan(1024 * 1024);
@@ -1051,14 +1146,67 @@ describe('canary release gates', () => {
         if (path !== runsPath) return JSON.stringify(responses(path, paginated, options));
         runsQueries++;
         expect(command).toBe('gh');
-        expect(args).toEqual(['api', '--jq', '.workflow_runs | map({id, event})', `repos/${repo}/${runsPath}`]);
+        expect(args).toEqual(['api', '--jq', '.workflow_runs | map(.id)', `repos/${repo}/${runsPath}`]);
         expect(execOptions.maxBuffer ?? 1024 * 1024).toBeGreaterThanOrEqual(bytes);
         return stdout;
       }
     });
 
-    expect(checkPublish(sha, String(runs[runs.length - 1]!.id), undefined, api)).toBeUndefined();
+    expect(checkPublish(sha, String(runs.at(-1)), undefined, api)).toBeUndefined();
     expect(runsQueries).toBe(1);
+  });
+
+  test.each(['JS', 'native'])('checks the %s registry once before uploading the set', (kind) => {
+    const native = kind === 'native';
+    const set = native ? nativePublishOrder(root, [{ name: platformName, version }]) : planned;
+    const pkg = native ? root.name : docx.name;
+    const api = github({ nativeRuns: [] });
+    const checkContext = () => parent.id;
+
+    for (const failAt of [1, 2]) {
+      const uploads: string[] = [];
+      const registryReads: number[] = [];
+      const contextChecks: number[] = [];
+      let time = 0;
+      const view = (name: string, field: string, timeout?: number) => {
+        if (field !== 'dist-tags') return;
+        if (name === pkg && timeout === 10_000) {
+          registryReads.push(uploads.length);
+          if (registryReads.length >= failAt) throw new Error('npm unavailable');
+        }
+        return { latest: '0.6.1', canary: uploads.length ? version : undefined };
+      };
+      const options = {
+        view, sleep: (ms: number) => { time += ms; }, now: () => time,
+        upload: (args: string[]) => uploads.push(args[1]),
+        readManifest: (path: string) => ({
+          ...planned.find(({ name }) => path.endsWith(`${name.slice(1).replace('/', '-')}-${version}.tgz`)), gitHead: sha
+        }),
+        beforeSetUpload: () => native
+          ? checkNativeUpload(sha, parent.id, checkContext, { root, view, sleep: beforeNative.sleep, runGit: readNativeVersion })
+          : checkPublish(sha, '98', planned, api, { view, sleep: beforeNative.sleep, builtVersion: () => '0.6.1' }),
+        beforeUpload: () => {
+          contextChecks.push(uploads.length);
+          if (native) checkNativeUpload(sha, parent.id, checkContext);
+          else checkPublish(sha, '98', planned, api, { skipRegistry: true });
+        }
+      };
+      const publish = () => native
+        ? publishTarballs('/artifact', set, options, true)
+        : publishCanaries('/artifact', set, sha, options);
+
+      if (failAt === 1) {
+        expect(publish).toThrow(`Could not read the registry for ${pkg}`);
+        expect(registryReads).toEqual([0, 0, 0]);
+        expect(contextChecks).toEqual([]);
+        expect(uploads).toEqual([]);
+      } else {
+        expect(publish).not.toThrow();
+        expect(registryReads).toEqual([0]);
+        expect(contextChecks).toEqual([0, 1]);
+        expect(uploads).toHaveLength(2);
+      }
+    }
   });
 
   const uploadBlockers: [string, NonNullable<Parameters<typeof github>[0]>, string][] = [
@@ -1122,10 +1270,14 @@ describe('canary path with main moving', () => {
       join(destination, 'tarballs', `${pkg.name.slice(1).replace('/', '-')}-${pkg.version}.tgz`), pkg
     ] as const));
     const xlsxPlatforms = natives.find(({ binding }) => binding === 'xlsx')!.platforms;
+    const repo = fileURLToPath(new URL('..', import.meta.url));
+    const nativeManifestVersions = new Map(natives.flatMap(({ packages }) => packages.map(({ directory, name }) => [
+      `${sha}:${relative(repo, join(directory, 'package.json'))}`, builtVersions.get(name)
+    ] as const)));
 
-    function createWalk({ diverged = false, stable = false, laterRelease = false, newerJs, newerNative, stablePublished = false, failXlsxUpload = false }: {
-      diverged?: boolean; stable?: boolean; laterRelease?: boolean; newerJs?: string; newerNative?: string;
-      stablePublished?: boolean; failXlsxUpload?: boolean;
+    function createWalk({ diverged = false, laterRelease = false, newerJs, newerNative, newerNativeLatest, stablePublished = false, failXlsxUpload = false }: {
+      diverged?: boolean; laterRelease?: boolean; newerJs?: string; newerNative?: string;
+      newerNativeLatest?: { name: string; version: string }; stablePublished?: boolean; failXlsxUpload?: boolean;
     } = {}) {
       const parent = {
         id: 98, run_attempt: 0, head_sha: sha, head_branch: 'main', event: 'schedule', path: '.github/workflows/release.yml'
@@ -1165,10 +1317,11 @@ describe('canary path with main moving', () => {
           name: 'Publish the canary', status: 'in_progress',
           steps: [{ name: 'Dispatch native canaries', status: dispatchStatus, conclusion: dispatchConclusion }]
         }] };
-        if (path === 'actions/workflows/release.yml/runs?per_page=100') {
+        const recent = recentReleaseRunsPath.exec(path);
+        if (recent) {
           const runs = [parent, ...pushRuns];
           if (laterRelease) runs.push({ ...parent, id: nextRunId });
-          return runs.map(({ id, event }) => ({ id, event }));
+          return runs.filter(({ event }) => event === recent[1]).map(({ id }) => id);
         }
         expect(paginated).toBe(true);
         expect(path).toMatch(/^actions\/workflows\/(release|publish-native)\.yml\/runs\?status=(queued|in_progress|waiting|pending|requested)&per_page=100$/);
@@ -1178,12 +1331,20 @@ describe('canary path with main moving', () => {
         }
         return [{ workflow_runs: [] }];
       };
+      const readNativeManifest = mock((args: string[]) => {
+        const [command, manifest = ''] = args;
+        expect(command).toBe('show');
+        expect(nativeManifestVersions.has(manifest)).toBe(true);
+        return JSON.stringify({ version: nativeManifestVersions.get(manifest) });
+      });
       const runGit = (args: string[]) => {
         expect(args).toEqual(['rev-parse', 'HEAD']);
         return `${sha}\n`;
       };
       const tags = new Map<string, string>();
+      const latestTags = new Map(builtVersions);
       if (newerJs) tags.set(newerJs, newer);
+      if (stablePublished) latestTags.set(docx, newerLatest);
       const uploads: string[] = [];
       const uploadAttempts: string[] = [];
       const digestReads: string[] = [];
@@ -1192,9 +1353,9 @@ describe('canary path with main moving', () => {
       const packedBytes = (path: string) => Buffer.from(path);
       let time = 0;
       const options = {
-        view: (spec: string, field: string) => {
+        view: mock((spec: string, field: string, _timeout?: number) => {
           if (field === 'dist-tags') return {
-            latest: stablePublished && spec === docx ? newerLatest : builtVersions.get(spec), canary: tags.get(spec)
+            latest: latestTags.get(spec), canary: tags.get(spec)
           };
           if (field === 'dist') {
             digestReads.push(spec);
@@ -1202,7 +1363,7 @@ describe('canary path with main moving', () => {
           }
           expect(field).toBe('version');
           return published.get(spec)?.version;
-        },
+        }),
         upload: (args: string[]) => {
           expect(args[0]).toBe('publish');
           expect(args.slice(2)).toEqual(['--tag', 'canary', '--access', 'public', '--provenance']);
@@ -1230,7 +1391,8 @@ describe('canary path with main moving', () => {
         now: () => time
       };
       const runId = String(parent.id);
-      const gate = (nativesPublished: boolean) => checkPublish(sha, runId, plan, api, { ...options, nativesPublished });
+      const gate = (nativesPublished: boolean, skipRegistry = false) =>
+        checkPublish(sha, runId, plan, api, { ...options, nativesPublished, skipRegistry });
       const finishDispatch = (failedRun?: number) => {
         dispatchStatus = 'completed';
         dispatchConclusion = failedRun === undefined ? 'success' : 'failure';
@@ -1244,14 +1406,15 @@ describe('canary path with main moving', () => {
         const parentRef = `${runId}/${++parent.run_attempt}`;
         dispatchStatus = 'queued';
         dispatchConclusion = undefined;
-        let stage = stable ? 'main-head gate' : 'first gate';
+        let stage = 'first gate';
         const result = (reason?: string) => ({
           stage, reason, dispatchConclusion, dispatched: dispatched.map((run) => ({ ...run })), tags: new Map(tags),
-          uploads: [...uploads], uploadAttempts: [...uploadAttempts], digestReads: [...digestReads], tarballReads: [...tarballReads]
+          uploads: [...uploads], uploadAttempts: [...uploadAttempts], digestReads: [...digestReads], tarballReads: [...tarballReads],
+          registryReads: [...options.view.mock.calls], nativeManifestReads: [...readNativeManifest.mock.calls]
         });
         advanceMain();
-        const firstBlocker = stable ? commitBlocker(sha, api) : gate(false);
-        if (firstBlocker || stable) return result(firstBlocker);
+        const firstBlocker = gate(false);
+        if (firstBlocker) return result(firstBlocker);
 
         dispatchStatus = 'in_progress';
         const runs = natives.map((native) => {
@@ -1279,10 +1442,15 @@ describe('canary path with main moving', () => {
           stage = `publish ${binding}`;
           advanceMain();
           if (newerNative === root.name) tags.set(root.name, newer);
-          const beforeUpload = () => checkNativeUpload(sha, packedParent, checkContext, { ...options, root });
+          if (newerNativeLatest && packages.some(({ name }) => name === newerNativeLatest.name)) {
+            latestTags.set(newerNativeLatest.name, newerNativeLatest.version);
+          }
           try {
-            beforeUpload();
-            publishTarballs(destination, packages, { ...options, beforeUpload: () => { advanceMain(); beforeUpload(); } }, true);
+            publishTarballs(destination, packages, {
+              ...options,
+              beforeSetUpload: () => checkNativeUpload(sha, packedParent, checkContext, { ...options, root, runGit: readNativeManifest }),
+              beforeUpload: () => { advanceMain(); checkNativeUpload(sha, packedParent, checkContext); }
+            }, true);
           } catch (error) {
             finishDispatch(run.id);
             return result((error as Error).message);
@@ -1293,7 +1461,9 @@ describe('canary path with main moving', () => {
         advanceMain();
         expect(gate(true)).toBeUndefined();
         advanceMain();
-        publishCanaries(destination, plan, sha, { ...options, beforeUpload: () => { advanceMain(); gate(true); } });
+        publishCanaries(destination, plan, sha, {
+          ...options, beforeSetUpload: () => gate(true), beforeUpload: () => { advanceMain(); gate(true, true); }
+        });
         stage = 'complete';
         return result();
       };
@@ -1316,7 +1486,6 @@ describe('canary path with main moving', () => {
     for (const [settings, reason, stage] of [
       [{ diverged: true }, 'not on main', 'first gate'],
       [{ newerJs: docx }, `a newer canary is already published: ${docx}@${newer}`, 'first gate'],
-      [{ stable: true }, 'main has moved on', 'main-head gate'],
       [{ stablePublished: true }, `a stable release was published after this canary was built: ${docx} latest ${newerLatest} > ${docxAtBuild} at ${sha}`, 'first gate'],
       [{ laterRelease: true }, 'A later release run exists', 'first gate']
     ] as const) {
@@ -1332,6 +1501,23 @@ describe('canary path with main moving', () => {
     expect(native.dispatched).toHaveLength(3);
     expect(native.reason).toContain(`a newer canary is already published: ${names[0]}@${newer}`);
     expect(native.uploads).toEqual([]);
+  });
+
+  test.each([
+    ['@betteroffice/docx-native', 'bindings/docx-native/package.json'],
+    ['@betteroffice/docx-native-linux-x64-gnu', 'bindings/docx-native/npm/linux-x64-gnu/package.json']
+  ])('uploads nothing when a stable release for %s lands during the native build', (name, manifest) => {
+    const { builtVersions, createWalk, sha } = canaryFixture();
+    const built = builtVersions.get(name)!;
+    const latest = `${Number(built.split('.')[0]) + 1}.0.0`;
+    const refusal = createWalk({ newerNativeLatest: { name, version: latest } })();
+    expect(refusal.stage).toBe('publish docx');
+    expect(refusal.reason).toContain(`${name} latest ${latest} > ${built} at ${sha}`);
+    expect(refusal.registryReads.filter(([pkg, field, timeout]) => pkg === name && field === 'dist-tags' && timeout === 10_000))
+      .toHaveLength(2);
+    expect(refusal.nativeManifestReads).toContainEqual([['show', `${sha}:${manifest}`]]);
+    expect(refusal.uploadAttempts).toEqual([]);
+    expect(refusal.uploads).toEqual([]);
   });
 
   test('retries the same canary plan after ENEEDAUTH on the fourth xlsx platform', () => {

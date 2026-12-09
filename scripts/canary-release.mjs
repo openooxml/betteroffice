@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tarballFolders } from './check-packed-license.mjs';
 import { NATIVE_FORMATS, NATIVE_PACKAGES } from './native-bindings.mjs';
@@ -19,7 +19,7 @@ const NATIVE_ROOTS = new Map(NATIVE_FORMATS.map((binding, index) => [
   binding, { name: `@betteroffice/${binding}-native`, directory: NATIVE_PACKAGES[index] }
 ]));
 const NATIVE_NAMES = new Set([...NATIVE_ROOTS.values()].map(({ name }) => name));
-const SNAPSHOT_VERSION = /^\d+\.\d+\.\d+(-canary\.(\d{14}))$/;
+const SNAPSHOT_VERSION = /^(?<base>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?<suffix>-canary\.(?<stamp>\d{14}))$/;
 const GATE_READ_TIMEOUT = 10_000;
 const NATIVE_CANARY_TITLE = /^Publish native canary @betteroffice\/(\w+)-native @ ([0-9a-f]{40}) \(release (\d+\/\d+), (\S+)\)$/;
 const NATIVE_PARENT_GONE = 'The canary release that requested these tarballs is no longer waiting for them';
@@ -72,7 +72,7 @@ export function canarySet(workspaces, nativeNames) {
 
 export function snapshotCanarySet(workspaces, nativeNames) {
   const eligible = eligibleWorkspaces(workspaces, nativeNames);
-  const suffix = eligible.map(({ manifest }) => SNAPSHOT_VERSION.exec(manifest.version)?.[1]).find(Boolean);
+  const suffix = eligible.map(({ manifest }) => SNAPSHOT_VERSION.exec(manifest.version)?.groups.suffix).find(Boolean);
   if (!suffix) return [];
   return canarySet(eligible.map(({ directory, manifest }) => ({
     directory,
@@ -148,13 +148,17 @@ function npm(args, options = {}) {
   return execFileSync('npm', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...options });
 }
 
-function npmView(spec, fields, timeout = 60_000) {
+function npmNotFound(error) {
+  return error?.code === 'E404' || /\bE404\b/.test(`${error?.stdout ?? ''}\n${error?.stderr ?? ''}`);
+}
+
+function npmView(spec, fields, timeout = 60_000, allowMissing = true) {
   try {
     const args = ['view', spec].concat(fields, '--json', '--prefer-online');
     const out = npm(args, { stdio: ['ignore', 'pipe', 'pipe'], timeout }).trim();
     return out ? JSON.parse(out) : undefined;
   } catch (error) {
-    if (/\bE404\b/.test(`${error.stdout ?? ''}${error.stderr ?? ''}`)) return undefined;
+    if (allowMissing && npmNotFound(error)) return undefined;
     throw error;
   }
 }
@@ -354,30 +358,47 @@ function registryBlocker(set, view, sleep, checkLatest) {
     if (entry) packages.push(...nativeEntries(binding, entry.version).platforms);
   }
   const newer = [];
-  for (const { name, version } of packages) {
-    const planned = SNAPSHOT_VERSION.exec(version)?.[2];
+  for (const { name, version, directory } of packages) {
+    const planned = SNAPSHOT_VERSION.exec(version)?.groups;
     if (!planned) return `Cannot parse planned canary stamp for ${name}@${version}`;
     let tags;
+    let notFound = 0;
     try {
       tags = retryGateRead(() => {
-        const tags = view(name, 'dist-tags', GATE_READ_TIMEOUT);
-        if (tags !== undefined && (!tags || typeof tags !== 'object' || Array.isArray(tags))) {
+        let tags;
+        try {
+          tags = view(name, 'dist-tags', GATE_READ_TIMEOUT, false);
+        } catch (error) {
+          if (npmNotFound(error)) notFound++;
+          throw error;
+        }
+        if (!tags || typeof tags !== 'object' || Array.isArray(tags)) {
           throw new Error('invalid dist-tags response');
         }
         return tags;
       }, sleep);
     } catch (error) {
+      if (notFound === 3) continue;
       return `Could not read the registry for ${name}: ${error?.message ?? error}`;
     }
-    if (tags?.latest !== undefined) {
-      const blocker = checkLatest?.(name, tags.latest);
+    if (tags.latest !== undefined) {
+      const blocker = checkLatest(name, tags.latest, directory);
       if (blocker) return blocker;
     }
-    const published = tags?.[CANARY_TAG];
+    const published = tags[CANARY_TAG];
     if (published === undefined) continue;
-    const stamp = typeof published === 'string' && SNAPSHOT_VERSION.exec(published)?.[2];
-    if (!stamp) return `Cannot parse published canary stamp for ${name}@${published}`;
-    if (stamp > planned) newer.push(`${name}@${published} (planned ${name}@${version})`);
+    const current = typeof published === 'string' && SNAPSHOT_VERSION.exec(published)?.groups;
+    if (!current) return `Cannot parse published canary stamp for ${name}@${published}`;
+    if (current.stamp > planned.stamp) {
+      newer.push(`${name}@${published} (planned ${name}@${version})`);
+      continue;
+    }
+    if (current.stamp === planned.stamp && published !== version) {
+      return `Canary stamp ${current.stamp} already refers to ${name}@${published} (planned ${name}@${version})`;
+    }
+    if (compareReleaseVersions(current.base, planned.base) > 0) {
+      return `Refusing to downgrade the canary tag for ${name}: ${published} > ${version}`;
+    }
   }
   if (newer.length) return `a newer canary is already published: ${newer.join(', ')}`;
 }
@@ -385,18 +406,18 @@ function registryBlocker(set, view, sleep, checkLatest) {
 function publishBlocker(sha, runId, api, sleep) {
   const blocker = commitBlocker(sha, api, () => mainAncestryBlocker(sha, api, sleep));
   if (blocker) return blocker;
-  const runs = api('actions/workflows/release.yml/runs?per_page=100', false, { jq: '.workflow_runs | map({id, event})' });
-  if (runs.some(({ id, event }) => id > Number(runId) && (event === 'schedule' || event === 'workflow_dispatch'))) {
-    return 'A later release run exists';
+  for (const event of ['schedule', 'workflow_dispatch']) {
+    const ids = api(`actions/workflows/release.yml/runs?event=${event}&per_page=100`, false, { jq: '.workflow_runs | map(.id)' });
+    if (ids.some((id) => id > Number(runId))) return 'A later release run exists';
   }
   if (busyReleaseRuns(api).some(({ id }) => String(id) !== runId)) return 'A release run is in progress';
 }
 
 export function checkPublish(sha, runId, set, api = githubApi, {
-  view = npmView, sleep = pause, nativesPublished = true, builtVersion = checkoutVersionReader()
+  view = npmView, sleep = pause, nativesPublished = true, builtVersion = checkoutVersionReader(), skipRegistry = false
 } = {}) {
   const reason = publishBlocker(sha, runId, api, sleep) ??
-    (set && registryBlocker(set, view, sleep, (name, latest) => stableReleaseBlocker(sha, name, latest, builtVersion)));
+    (set && !skipRegistry ? registryBlocker(set, view, sleep, (name, latest) => stableReleaseBlocker(sha, name, latest, builtVersion)) : undefined);
   if (reason && set && nativesPublished) {
     const natives = set.filter(isNative).map(({ name, version }) => `${name}@${version}`);
     throw new Error(`${reason}. Native canaries already published: ${natives.join(', ')} and their platform packages.`);
@@ -455,10 +476,10 @@ export function checkNativeContext(sha, env = process.env, runGit = git, api = g
 }
 
 export function checkNativeVersion(root, version, parent, set = []) {
-  const match = SNAPSHOT_VERSION.exec(version);
+  const match = SNAPSHOT_VERSION.exec(version)?.groups;
   if (!match) throw new Error(`${root.name}: invalid native canary version ${version}`);
   if (!parent) {
-    if (version.slice(0, -match[1].length) !== root.version) {
+    if (match.base !== root.version) {
       throw new Error(`${root.name}: ${version} must use the checked-out base version ${root.version}`);
     }
     return;
@@ -617,7 +638,7 @@ function pause(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-export function publishTarballs(destination, set, { view, upload, sleep, now, beforeUpload, readTarball = readFileSync }, strictLatest = false) {
+export function publishTarballs(destination, set, { view, upload, sleep, now, beforeSetUpload, beforeUpload, readTarball = readFileSync }, strictLatest = false) {
   const latest = new Map();
   for (const { name } of set) {
     const version = view(name, 'dist-tags')?.latest;
@@ -636,6 +657,7 @@ export function publishTarballs(destination, set, { view, upload, sleep, now, be
     if (!matches) throw new Error(`${spec} does not match the local tarball (npm dist integrity or shasum)`);
     present.add(entry);
   }
+  if (set.length) beforeSetUpload?.();
   let uploadProblem;
   for (const entry of set) {
     if (present.has(entry)) {
@@ -718,9 +740,11 @@ const registry = {
 
 function publish(destination, sha) {
   const set = plan(destination);
+  const runId = process.env.GITHUB_RUN_ID;
   publishCanaries(destination, set, sha, {
     ...registry,
-    beforeUpload: () => checkPublish(sha, process.env.GITHUB_RUN_ID, set)
+    beforeSetUpload: () => checkPublish(sha, runId, set),
+    beforeUpload: () => checkPublish(sha, runId, set, githubApi, { skipRegistry: true })
   });
 }
 
@@ -786,12 +810,16 @@ function packNative(destination, sha, binding, version) {
   writeJson(join(destination, PLAN), { parent });
 }
 
-export function checkNativeUpload(sha, parent, checkContext = checkNativeContext, { root, view = npmView, sleep = pause } = {}) {
+export function checkNativeUpload(sha, parent, checkContext = checkNativeContext, { root, view = npmView, sleep = pause, runGit = git } = {}) {
   const liveParent = checkContext(sha);
   if (liveParent == null || liveParent !== parent) {
     throw new Error(NATIVE_PARENT_GONE);
   }
-  const blocker = root && registryBlocker([root], view, sleep);
+  const blocker = root && registryBlocker([root], view, sleep, (name, latest, directory) =>
+    stableReleaseBlocker(sha, name, latest, () => {
+      const path = relative(ROOT, join(directory, 'package.json'));
+      return JSON.parse(runGit(['show', `${sha}:${path}`])).version;
+    }));
   if (blocker) throw new Error(blocker);
 }
 
@@ -799,11 +827,10 @@ function publishNative(destination, sha, binding, version) {
   const { root, platforms } = nativeEntries(binding, version);
   checkPackedNative(destination, root, platforms, sha);
   const { parent } = plan(destination);
-  const beforeUpload = () => checkNativeUpload(sha, parent, checkNativeContext, { root });
-  beforeUpload();
   publishTarballs(destination, nativePublishOrder(root, platforms), {
     ...registry,
-    beforeUpload
+    beforeSetUpload: () => checkNativeUpload(sha, parent, checkNativeContext, { root }),
+    beforeUpload: () => checkNativeUpload(sha, parent)
   }, true);
 }
 
