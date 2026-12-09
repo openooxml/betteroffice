@@ -351,11 +351,8 @@ mod tests {
 
     #[test]
     fn hg_pop_measures_with_words_yu_gothic_stand_in() {
-        for family in [
-            "HG創英角ﾎﾟｯﾌﾟ体",
-            "HGP創英角ﾎﾟｯﾌﾟ体",
-            "HGS創英角ﾎﾟｯﾌﾟ体",
-        ] {
+        for family in ["HG創英角ﾎﾟｯﾌﾟ体", "HGP創英角ﾎﾟｯﾌﾟ体", "HGS創英角ﾎﾟｯﾌﾟ体"]
+        {
             assert_eq!(requested_line_metrics(family), Some(YU_2048), "{family}");
         }
         assert_eq!(requested_line_metrics("HGPｺﾞｼｯｸM"), Some(JIS_256));
