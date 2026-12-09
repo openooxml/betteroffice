@@ -9,7 +9,8 @@ PIXELS_PER_POINT = 150 / 72
 MAX_HEIGHT = int(40 * PIXELS_PER_POINT)
 BINS = 96
 MIN_SIMILARITY = 0.84
-NEXT_BODY_BANDS = 5
+MAX_OFFSET = 150 * PIXELS_PER_POINT
+START_BANDS = 3
 ROW_FIELDS = ('status', 'page', 'side', 'category', 'script', 'offset_bucket',
               'step_category', 'step_bucket')
 NON_BODY = (9, 10)
@@ -83,16 +84,18 @@ def align(reference, ours):
         return []
     similarity = np.stack([band.descriptor for band in reference]) @ np.stack(
         [band.descriptor for band in ours]).T
+    distance = np.abs(np.subtract.outer([band.top for band in reference], [band.top for band in ours]))
+    weights = np.where((similarity >= MIN_SIMILARITY) & (distance <= MAX_OFFSET),
+                       similarity - 0.2 * distance / MAX_OFFSET, 0)
     scores = np.zeros((len(reference) + 1, len(ours) + 1))
     for i in range(len(reference) - 1, -1, -1):
-        matches = np.where(similarity[i] >= MIN_SIMILARITY,
-                           scores[i + 1, 1:] + similarity[i], 0)
+        matches = np.where(weights[i] > 0, scores[i + 1, 1:] + weights[i], 0)
         scores[i, :-1] = np.maximum.accumulate(np.maximum(scores[i + 1, :-1], matches)[::-1])[::-1]
     pairs = []
     i = j = 0
     while i < len(reference) and j < len(ours):
-        score = similarity[i, j]
-        if score >= MIN_SIMILARITY and scores[i, j] == scores[i + 1, j + 1] + score:
+        score = weights[i, j]
+        if score > 0 and scores[i, j] == scores[i + 1, j + 1] + score:
             pairs.append((i, j))
             i, j = i + 1, j + 1
         elif scores[i, j] == scores[i, j + 1]:
@@ -112,29 +115,41 @@ def read_pair(reference_pages, our_pages, layout, page):
     return (reference, ours,
             [i for i in range(len(reference)) if i not in reference_non_body],
             [j for j, band in enumerate(ours) if band.category not in NON_BODY],
-            [(i, j) for i, j in matches if i not in reference_non_body])
+            [(i, j) for i, j in matches if i not in reference_non_body],
+            bool(ours) and header_moved(reference, ours, matches, next(
+                (j for j, band in enumerate(ours) if band.category not in NON_BODY), len(ours))))
 
 
-def first_match(band, candidates):
-    return next((other for other in candidates[:NEXT_BODY_BANDS]
-                 if band.descriptor @ other.descriptor >= MIN_SIMILARITY), None)
+def start_similarity(reference, ours):
+    pairs = list(zip(reference[:START_BANDS], ours[:START_BANDS]))
+    return float(np.mean([a.descriptor @ b.descriptor for a, b in pairs])) if pairs else 0.0
 
 
-def same_start(reference, ours):
-    pairs = list(zip(reference[:3], ours[:3]))
-    return bool(pairs) and all(a.descriptor @ b.descriptor >= MIN_SIMILARITY for a, b in pairs)
+def continuation(tail, following, other):
+    """The best fit of the tail, then its next page, at the start of the other side's next page."""
+    return max(((start_similarity(tail[k:] + following, other[m:]), -k, -m)
+                for k in range(len(tail)) for m in range(min(START_BANDS, len(other)))),
+               default=(0.0, 0, 0))
 
 
-def measure_offsets(reference, ours, matches):
-    previous = 0
+def header_moved(reference, ours, matches, first):
+    partners = {j: i for i, j in matches}
+    header = [j for j in range(first) if ours[j].category == 10]
+    return any(j not in partners or
+               abs(ours[j].top - reference[partners[j]].top) >= PIXELS_PER_POINT for j in header)
+
+
+def measure_offsets(reference, ours, matches, moved_header):
+    previous, last = 0, -1
     step = step_category = None
     for index, (i, j) in enumerate(matches):
         offset = (ours[j].top - reference[i].top) / PIXELS_PER_POINT
         jump = offset - previous
         if step is None or abs(jump) > abs(step):
             step = jump
-            step_category = 10 if index == 0 else ours[j].category
-        previous = offset
+            between = next((k for k in range(last + 1, j) if ours[k].category not in NON_BODY), j)
+            step_category = 10 if index == 0 and moved_header else ours[between].category
+        previous, last = offset, j
     return (previous if matches else None), step_category, step
 
 
@@ -152,7 +167,7 @@ def _first_divergence(reference_pages, our_pages, lines):
     reference_ink = our_ink = False
     result = dict(status=0)
     for page in range(max(len(reference_pages), len(our_pages))):
-        reference, ours, word_body, our_body, matches = read_pair(reference_pages, our_pages, layout, page)
+        reference, ours, word_body, our_body, matches, moved_header = read_pair(reference_pages, our_pages, layout, page)
         reference_ink |= bool(reference)
         our_ink |= bool(ours)
         matched += len(matches)
@@ -161,31 +176,39 @@ def _first_divergence(reference_pages, our_pages, lines):
         word_tail = [reference[i] for i in word_body if i > last_word]
         our_tail = [ours[j] for j in our_body if j > last_ours]
         exhausted = page >= min(len(reference_pages), len(our_pages))
-        if not (word_tail or our_tail or exhausted):
+        last_page = page + 1 == len(reference_pages) == len(our_pages)
+        if last_page or not (word_tail or our_tail or exhausted):
             continue
         if not exhausted and (not possible or not comparable(matched, possible)):
             if word_tail and our_tail:
                 continue
             result = dict(status=4)
             break
-        next_reference, next_ours, next_word_body, next_our_body, _ = read_pair(
+        next_reference, next_ours, next_word_body, next_our_body, *_ = read_pair(
             reference_pages, our_pages, layout, page + 1)
         reference_ink |= bool(next_reference)
         our_ink |= bool(next_ours)
-        to_ours = first_match(word_tail[0], [next_ours[j] for j in next_our_body]) if word_tail else None
-        to_word = first_match(our_tail[0], [next_reference[i] for i in next_word_body]) if our_tail else None
-        if not (exhausted or to_ours or to_word) and same_start(
-                [next_reference[i] for i in next_word_body], [next_ours[j] for j in next_our_body]):
+        next_word = [next_reference[i] for i in next_word_body]
+        next_own = [next_ours[j] for j in next_our_body]
+        same = start_similarity(next_word, next_own)
+        to_ours, to_word = continuation(word_tail, next_word, next_own), continuation(our_tail, next_own, next_word)
+        best = max(to_ours, to_word)
+        if not exhausted and same >= MIN_SIMILARITY and same >= best[0] - 0.03:
             continue
+        confirmed = best[0] >= MIN_SIMILARITY
         if exhausted:
             side = 1 if page >= len(our_pages) else 2
-        elif bool(to_ours) != bool(to_word):
-            side = 1 if to_ours else 2
+        elif confirmed:
+            side = 1 if to_ours > to_word else 2
         else:
             side = 1 if len(word_tail) >= len(our_tail) else 2
-        moved = to_ours if side == 1 else (our_tail[0] if our_tail else None)
-        offset, step_category, step = measure_offsets(reference, ours, matches)
-        result = dict(status=1 if (to_ours if side == 1 else to_word) else 2, page=page, side=side,
+        _, k, m = best
+        if side == 1:
+            moved = next_own[-m] if confirmed else None
+        else:
+            moved = our_tail[-k if confirmed else 0] if our_tail else None
+        offset, step_category, step = measure_offsets(reference, ours, matches, moved_header)
+        result = dict(status=1 if confirmed else 2, page=page, side=side,
                       category=moved.category if moved else 0, script=moved.script if moved else 0,
                       offset=offset, step_category=step_category, step=step)
         break
@@ -248,7 +271,7 @@ def _self_test():
         raise AssertionError('Identical pages')
     for side, (ref, ours) in enumerate(((left, right), (right, left)), 1):
         expected = dict(status=1, page=1, side=side, category=1, script=1,
-                        offset_bucket=0, step_category=10, step_bucket=0)
+                        offset_bucket=0, step_category=1, step_bucket=0)
         if compare(ref, ours) != expected:
             raise AssertionError('Moved band')
     if compare([_synthetic_page([3, 2, 1, 0])], [common]) != status_row(4):

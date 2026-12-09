@@ -113,7 +113,7 @@ def fixture_pairs():
 
     changed = base.copy()
     changed[8] = paragraph(8, props='<w:pageBreakBefore/>')
-    yield 'page break', document(base), document(changed), 1, 10, 0, 3
+    yield 'page break', document(base), document(changed), 1, 1, 0, 3
 
     with_list = base.copy()
     with_list[8] = paragraph(8, props=num_pr(1))
@@ -125,11 +125,11 @@ def fixture_pairs():
     kept[9] = paragraph(9, props='<w:keepNext/>')
     changed = kept.copy()
     changed[8] = paragraph(8, props='<w:keepLines/><w:keepNext/>')
-    yield 'keepNext chain', document(kept), document(changed), 8, 10, 0, None
+    yield 'keepNext chain', document(kept), document(changed), 8, 1, 0, None
 
     changed = base.copy()
     changed[3] = paragraph(3, suffix='<w:r><w:footnoteReference w:id="1"/></w:r>')
-    yield 'footnote', document(base, footnotes=True), document(changed, footnotes=True), 1, 10, 0, None
+    yield 'footnote', document(base, footnotes=True), document(changed, footnotes=True), 1, 1, 0, None
 
     changed = base.copy()
     changed[4] = paragraph(4, prefix=FLOAT)
@@ -141,7 +141,7 @@ def fixture_pairs():
 
     changed = base.copy()
     changed[7] = paragraph(7, props=f'<w:sectPr><w:type w:val="nextPage"/>{SECT}</w:sectPr>')
-    yield 'section break', document(base), document(changed), 1, 10, 0, 4
+    yield 'section break', document(base), document(changed), 1, 1, 0, 4
 
 
 @unittest.skipUnless(BINARY and FONTS, 'Set DOCX_NATIVE_LINES and DOCX_NATIVE_FONTS')

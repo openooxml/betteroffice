@@ -46,7 +46,7 @@ class FirstDivergenceTest(unittest.TestCase):
         self.assertEqual(compare([long, after_long], [long, after_long]), status_row(0))
         self.assertEqual(compare([long, after_long], [short, after_short]), dict(
             status=1, page=0, side=1, category=8, script=1, offset_bucket=0,
-            step_category=10, step_bucket=0))
+            step_category=1, step_bucket=0))
         self.assertEqual(compare([short, after_short], [long, after_long])['side'], 2)
 
     def test_step_bucket_records_largest_jump_and_current_line(self):
@@ -76,10 +76,23 @@ class FirstDivergenceTest(unittest.TestCase):
 
     def test_page_count_override_retains_details(self):
         long, short = _synthetic_page([0, 1, 2, 3]), _synthetic_page([0, 1, 2])
-        result = compare([short], [long])
-        self.assertEqual(result['status'], 2)
-        self.assertEqual(compare([short], [long], scored_pages=2), result | {'status': 3})
+        self.assertEqual(compare([short], [long]), status_row(0))
+        moved = _synthetic_page([3, 4, 5])
+        result = compare([short, moved], [long])
+        self.assertEqual((result['status'], result['page'], result['side']), (1, 0, 2))
+        self.assertEqual(compare([short, moved], [long], scored_pages=2), result | {'status': 3})
         self.assertEqual(compare([long], [long], scored_pages=2), status_row(3))
+
+    def test_different_last_lines_are_no_break_when_the_next_pages_start_alike(self):
+        follow = _synthetic_page([2, 4, 6])
+        self.assertEqual(compare([_synthetic_page([0, 1, 2, 3, 5]), follow],
+                                 [_synthetic_page([0, 1, 2, 3, 7]), follow]), status_row(0))
+        self.assertEqual(compare([_synthetic_page([0, 1, 3, 2]), follow],
+                                 [_synthetic_page([0, 1, 3]), follow]), status_row(0))
+
+    def test_lines_far_apart_do_not_match(self):
+        near, far = _synthetic_page([0]), _synthetic_page([0], shift=330)
+        self.assertEqual(align(ink_bands(near[0]), ink_bands(far[0])), [])
 
     def test_stops_loading_after_confirmation(self):
         long, short = _synthetic_page([0, 1, 2, 3]), _synthetic_page([0, 1, 2])
