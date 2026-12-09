@@ -92,8 +92,7 @@ export async function editorExportFaces(
 ): Promise<XlsxFontFace[] | undefined> {
   const source = worker?.source;
   const backstop = source?.kind === 'backstop';
-  const customRoot = source?.kind === 'bundled' && source.baseUrl !== undefined;
-  if ((!worker && defaultFonts === false) || fonts.length === 0) return backstop || customRoot ? [] : undefined;
+  if ((!worker && defaultFonts === false) || fonts.length === 0) return backstop ? [] : undefined;
   const appFaces: XlsxFontFace[] = [];
   const prepared = worker?.prepared;
   const requests = prepared ? fonts.filter((font) => {
@@ -103,13 +102,14 @@ export async function editorExportFaces(
     return false;
   }) : fonts;
   if (backstop) return appFaces;
+  if (source?.kind === 'google' && !appFaces.length) return undefined;
   const { exportFaces } = await defaultFontPainterModule.load();
   const reported = new Set<Error>();
-  const faces = await exportFaces(requests, decoder, reported, source?.kind === 'google' && appFaces.length ? undefined : source);
+  const faces = await exportFaces(requests, decoder, reported, source);
   faces.push(...appFaces);
   if (faces.length) return faces;
   if (target && reported.size) {
     Object.defineProperty(target, Symbol.for('@betteroffice/xlsx/reportedFontCdnErrors'), { value: reported });
   }
-  return customRoot ? [] : undefined;
+  return undefined;
 }
