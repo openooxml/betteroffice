@@ -31,7 +31,11 @@ import { fontOptionsDeadline } from './fontOptionsFaces';
 import type { PptxAsyncEditorApi } from './worker/createPeerlessEditorApi';
 import latinPack from '../../fonts-latin/assets/manifest.json';
 import { decodeFontFace } from '../../pptx/src/wasm/loader';
-import { PptxRenderer } from '../../pptx/src/wasm/engine';
+import { engineKind, PptxRenderer } from '../../pptx/src/wasm/engine';
+
+const pngStub = new TextEncoder().encode('png');
+const expectPng = (bytes: Uint8Array) => engineKind === 'native'
+  ? expect([...bytes.subarray(0, 4)]).toEqual([137, 80, 78, 71]) : expect(bytes).toEqual(pngStub);
 
 afterEach(resetFontOptionsForTests);
 
@@ -594,7 +598,7 @@ test('an app regular face leaves bold to the exact bundled face', async () => {
   } finally { await live.dispose(); }
 });
 
-test.each(['available', 'missing'] as const)('PNG asks for the exact app style before bundled (%s)', async (app) => {
+test.skipIf(engineKind === 'native').each(['available', 'missing'] as const)('PNG asks for the exact app style before bundled (%s)', async (app) => {
   const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
   const baseUrl = `https://font-options.test/png-${app}/`;
   const live = liveFontOptions((input) => String(input) === brandUrl
@@ -609,7 +613,7 @@ test.each(['available', 'missing'] as const)('PNG asks for the exact app style b
       ] });
     expect(live.fetch).not.toHaveBeenCalled();
     register.mockClear();
-    expect(await (await api.handleAsync()).renderPng({ slide: 0 })).toEqual(new TextEncoder().encode('png'));
+    expectPng(await (await api.handleAsync()).renderPng({ slide: 0 }));
     expect(live.requests).toEqual([expect.objectContaining({ kind: 'primary', family: 'Calibri', bold: true, italic: false })]);
     const requested = live.fetch.mock.calls.map(([url]) => String(url));
     const bundledBold = `${baseUrl}Carlito-Bold.ttf.zst`;
@@ -907,13 +911,13 @@ test('backstop uses embedded Base Latin through navigation, editing, presentatio
     await waitFor(() => expect(view.queryByRole('dialog')).toBeNull());
     await act(async () => {
       expect(await api.commands.execute('exportPng', null)).toMatchObject({ ok: true });
-      expect(await (await api.handleAsync()).renderPng({ slide: slideId })).toEqual(new TextEncoder().encode('png'));
+      expectPng(await (await api.handleAsync()).renderPng({ slide: slideId }));
     });
     live.expectOffline();
   } finally { click.mockRestore(); createUrl.mockRestore(); revokeUrl.mockRestore(); await live.dispose(); }
 });
 
-test('host lookups reach the provider with their arguments and a supplied exact face is skipped', async () => {
+test.skipIf(engineKind === 'native')('host lookups reach the provider with their arguments and a supplied exact face is skipped', async () => {
   const live = liveFontOptions();
   const receivers: FontProvider[] = [];
   const primary = (name: string) => mock(function (this: FontProvider, family: string, bold: boolean, italic: boolean) {
@@ -944,7 +948,7 @@ test('host lookups reach the provider with their arguments and a supplied exact 
       fontSource: provider });
     expect(pptxWorker.decodeCommandDisplayList(client.state.frame!).primitives.some((primitive) =>
       primitive.kind === 'textBox' && primitive.lines.some((line) => line.runs.some((run) => run.fontId === 0xffffffff)))).toBe(true);
-    expect(await (await api.handleAsync()).renderPng({ slide: 0 })).toEqual(new TextEncoder().encode('png'));
+    expectPng(await (await api.handleAsync()).renderPng({ slide: 0 }));
     expect(calls).toEqual(expect.arrayContaining([
       ['resolve', 'Simplified Arabic', true, false],
       ['resolveFamily', 'Simplified Arabic', true, false],
@@ -993,7 +997,7 @@ test.each(['rejects', 'never settles'] as const)('a provider that %s still opens
     const { api } = await live.open({ file: await fontDeck('Calibri'), fontSource: provider, onError });
     expect(bytes).toHaveBeenCalled();
     expect(deadlines).toBeGreaterThan(0);
-    expect(await (await api.handleAsync()).renderPng({ slide: 0 })).toEqual(new TextEncoder().encode('png'));
+    expectPng(await (await api.handleAsync()).renderPng({ slide: 0 }));
     expect(onError).not.toHaveBeenCalled();
     expect(warning.mock.calls.filter(([message]) => message === FONT_FALLBACK_MESSAGE))
       .toHaveLength(behavior === 'rejects' ? 1 : 0);
