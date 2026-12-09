@@ -232,6 +232,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const [commands] = useState(createXlsxCommandController);
   const [active, setActive, activeRef] = useSyncedState(0);
   const activeSheetId = useRef<string | undefined>(undefined);
+  const viewSheetId = useRef<string | undefined>(undefined);
   const [presentation] = useState(() => new WorkerPresentationStore());
   const { setSelection, selectionRef, setView, viewRef, setPainted } = presentation;
   const [catalog, setCatalog, catalogRef] = useSyncedState<WorkbookSheetSummary[]>([]);
@@ -310,6 +311,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     fonts ? undefined : props.remoteFonts, fonts ? undefined : props.loadFontFace, fonts);
   const sheetSelections = useMemo(() => new Map<string, Selection>(), [run]);
   const sheetScrolls = useMemo(() => new Map<string, { x: number; y: number }>(), [run]);
+  const pendingSheetReveal = useRef<{ navigation: number; x: number; y: number } | null>(null);
+  const revealedExtent = useRef<{ sheet: number; contentWidth: number; contentHeight: number } | null>(null);
   const neighborFrames = useMemo(() => new Map<number, NeighborFrame>(), [run]);
   const neighborTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const neighborRevision = useRef(0);
@@ -326,17 +329,31 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       (target && target.sheetId === id ? commandSelection(target) : null) ?? selectionAt({ row: 0, col: 0 });
   };
   const restoreSheetScroll = (view: WorkbookSheetView) => {
-    const scroll = scrollRef.current;
-    if (!scroll) return;
-    const content = scroll.firstElementChild as HTMLElement | null;
-    if (content) {
-      content.style.width = `${view.contentWidth * zoomRef.current}px`;
-      content.style.height = `${view.contentHeight * zoomRef.current}px`;
-    }
     const id = sheetId(view.sheet);
-    const position = id ? sheetScrolls.get(id) : undefined;
-    scroll.scrollLeft = (position?.x ?? view.initialScrollX) * zoomRef.current;
-    scroll.scrollTop = (position?.y ?? view.initialScrollY) * zoomRef.current;
+    viewSheetId.current = id;
+    const scroll = scrollRef.current;
+    if (!scroll) { setView(view); return; }
+    const pending = pendingSheetReveal.current;
+    const position = pending?.navigation === navigation.current ? pending : id ? sheetScrolls.get(id) : undefined;
+    pendingSheetReveal.current = null;
+    const x = position?.x ?? view.initialScrollX;
+    const y = position?.y ?? view.initialScrollY;
+    const paneFree = view.frozenCols === 0 && view.frozenRows === 0;
+    const savedX = paneFree ? view.initialScrollX : 0;
+    const savedY = paneFree ? view.initialScrollY : 0;
+    const scale = zoomRef.current;
+    const extended = extendScrollExtent(scroll, view, {
+      x: savedX ? Math.max(savedX, x) : 0,
+      y: savedY ? Math.max(savedY, y) : 0,
+      w: savedX ? Math.max(scroll.clientWidth, scroll.offsetWidth) / scale : 0,
+      h: savedY ? Math.max(scroll.clientHeight, scroll.offsetHeight) / scale : 0,
+    }, scale);
+    if (extended.contentWidth !== view.contentWidth || extended.contentHeight !== view.contentHeight) {
+      revealedExtent.current = { sheet: view.sheet, contentWidth: extended.contentWidth, contentHeight: extended.contentHeight };
+    }
+    setView(extended);
+    scroll.scrollLeft = x * scale;
+    scroll.scrollTop = y * scale;
   };
   const editable = () => Boolean(ownerRef.current?.ready && !ownerRef.current.retiring &&
     !ownerRef.current.failure && !ownerRef.current.readOnly && !propsRef.current.readOnly && !coordinatorRef.current?.readOnly);
@@ -463,11 +480,14 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     (scrollRef.current?.clientHeight ?? 0) / zoomRef.current);
   const placeSelection = (sheet: number, next: Selection) => {
     const nextId = sheetId(sheet);
-    if (sheet === activeRef.current && nextId === activeSheetId.current && sameSelection(selectionRef.current, next)) return;
+    const previousSheet = activeRef.current;
     const previousId = activeSheetId.current;
+    if (sheet === previousSheet && nextId === previousId && sameSelection(selectionRef.current, next)) return;
     const scroll = scrollRef.current;
-    if ((nextId !== previousId || sheet !== activeRef.current) && scroll) {
-      if (previousId) sheetScrolls.set(previousId, { x: scroll.scrollLeft / zoomRef.current, y: scroll.scrollTop / zoomRef.current });
+    if ((nextId !== previousId || sheet !== previousSheet) && scroll) {
+      if (previousId && viewSheetId.current === previousId && viewRef.current?.sheet === previousSheet) {
+        sheetScrolls.set(previousId, { x: scroll.scrollLeft / zoomRef.current, y: scroll.scrollTop / zoomRef.current });
+      }
       const position = nextId ? sheetScrolls.get(nextId) : undefined;
       scroll.scrollLeft = (position?.x ?? 0) * zoomRef.current;
       scroll.scrollTop = (position?.y ?? 0) * zoomRef.current;
@@ -483,6 +503,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     setSelectedChart(null);
     draftController.selectionChanged();
     commands.refresh();
+    if (nextId !== previousId && sheet === previousSheet) refreshSheetGeometry(true);
   };
   const geometryKnown = (context: NavigationContext, cell: CellAddr, stable = false) => {
     const painted = sourceRef.current?.painted;
@@ -536,8 +557,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (previousZoom !== undefined && !cellInViewport(scroll, geometry.rect, previousZoom)) return;
       const view = viewRef.current;
       const id = sheetId(sheet);
-      if (!view || view.sheet !== sheet) {
-        if (id) sheetScrolls.set(id, geometry.scrollPosition);
+      if (!view || view.sheet !== sheet || viewSheetId.current !== id) {
+        pendingSheetReveal.current = { navigation: at, ...geometry.scrollPosition };
         scroll.scrollLeft = geometry.scrollPosition.x * zoomRef.current;
         scroll.scrollTop = geometry.scrollPosition.y * zoomRef.current;
         sourceRef.current?.schedule();
@@ -898,25 +919,25 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     });
   };
   const geometryRevision = useRef(0);
-  const revealedExtent = useRef<{ sheet: number; contentWidth: number; contentHeight: number } | null>(null);
   const refreshSheetGeometry = useCallback((paint = false) => {
     const owner = ownerRef.current;
     if (!owner?.ready || owner.failure) return;
     const sheet = activeRef.current;
+    const id = activeSheetId.current;
     const revision = ++geometryRevision.current;
     void owner.session.call.sheetView(sheet).then((next) => {
       if (ownerRef.current !== owner || !owner.current || owner.failure ||
-        revision !== geometryRevision.current || activeRef.current !== next.sheet) return;
-      const changedSheet = viewRef.current?.sheet !== next.sheet;
-      const revealed = revealedExtent.current;
+        revision !== geometryRevision.current || activeRef.current !== next.sheet || activeSheetId.current !== id) return;
+      const changedSheet = viewRef.current?.sheet !== next.sheet || viewSheetId.current !== id;
+      const revealed = changedSheet ? null : revealedExtent.current;
       if (revealed?.sheet !== next.sheet) revealedExtent.current = null;
       const view = revealed?.sheet === next.sheet ? {
         ...next,
         contentWidth: Math.max(next.contentWidth, revealed.contentWidth),
         contentHeight: Math.max(next.contentHeight, revealed.contentHeight),
       } : next;
-      setView(view);
       if (changedSheet) restoreSheetScroll(view);
+      else setView(view);
       if (paint || changedSheet) sourceRef.current?.schedule();
     }).catch((error) => {
       if (ownerRef.current === owner && owner.current && !owner.failure && revision === geometryRevision.current) owner.fail(error);
@@ -1040,8 +1061,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (kept && kept.index !== activeRef.current) {
         const previous = activeRef.current;
         geometryRevision.current += 1;
-        if (viewRef.current?.sheet === previous) setView({ ...viewRef.current, sheet: kept.index });
-        if (revealedExtent.current?.sheet === previous) revealedExtent.current = { ...revealedExtent.current, sheet: kept.index };
+        if (viewSheetId.current === kept.id && viewRef.current?.sheet === previous) {
+          setView({ ...viewRef.current, sheet: kept.index });
+          if (revealedExtent.current?.sheet === previous) revealedExtent.current = { ...revealedExtent.current, sheet: kept.index };
+        }
         setActive(kept.index);
         sourceRef.current?.schedule();
       } else if (!kept && sheets.length > 0) {
@@ -1097,7 +1120,9 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     align: XlsxRevealAlignment, live: () => boolean, version: string): Promise<XlsxPluginNavigationFailureCode | null> => {
     const revision = navigation.current;
     const painted = sourceRef.current?.painted;
-    const cachedView = viewRef.current?.sheet === sheet && viewRef.current.version === version ? viewRef.current : null;
+    const id = sheetId(sheet);
+    const cachedView = viewRef.current?.sheet === sheet && viewRef.current.version === version && viewSheetId.current === id
+      ? viewRef.current : null;
     const rect = painted?.version === version && painted.request.sheet === sheet && painted.geometry
       ? cellRect(painted.geometry, cell.row, cell.col) : null;
     const [geometry, view] = await Promise.all([
@@ -1112,7 +1137,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     }
     const scroll = scrollRef.current;
     if (!scroll) return 'layout-unavailable';
-    if (viewRef.current !== view) { geometryRevision.current += 1; setView(view); }
+    if (viewRef.current !== view) {
+      geometryRevision.current += 1;
+      viewSheetId.current = id;
+      setView(view);
+    }
     const scale = zoomRef.current;
     const left = scroll.scrollLeft / scale;
     const top = scroll.scrollTop / scale;
@@ -1228,7 +1257,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (pluginNavigation.current === pendingNavigation) {
         pluginNavigation.current = null;
         if (ownerRef.current === owner && owner.current && !owner.failure &&
-          activeRef.current !== viewRef.current?.sheet) refreshSheetGeometry(true);
+          (activeRef.current !== viewRef.current?.sheet || viewSheetId.current !== activeSheetId.current)) refreshSheetGeometry(true);
       }
     }
   };
@@ -1251,6 +1280,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     cancelGestures();
     setRefusal(null); presentation.reset();
     activeSheetId.current = undefined;
+    viewSheetId.current = undefined;
+    pendingSheetReveal.current = null;
     setSelectedChart(null); setChartPreview(null); setFormatToken(null); setProposals([]); setStaleFor({});
     setProposalsPanelOpen(false); formatSource.current = null;
     setCatalog(run?.session.editState.sheets ?? run?.session.state.sheets ?? []);
@@ -1316,17 +1347,17 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       withScriptFonts: paintWithDefaultFonts.withScriptFonts, resolveImage });
     echoRef.current = echo;
     const sheet = run.session.editState.activeSheet ?? run.session.state.activeSheet;
-    activeSheetId.current = sheetId(sheet);
+    const id = sheetId(sheet);
+    activeSheetId.current = id;
     setActive(sheet);
     const openView = (next: WorkbookSheetView) => {
-      if (!run.current || run.failure || sourceRef.current !== source) return;
-      setView(next);
-      activeSheetId.current = sheetId(sheet);
+      if (!run.current || run.failure || sourceRef.current !== source ||
+        activeRef.current !== next.sheet || activeSheetId.current !== id) return;
+      restoreSheetScroll(next);
       const selected = sheetSelection(sheet);
       setSelection(selectionAt({ row: 0, col: 0 }));
       if (!sameSelection(selectionRef.current, selected)) void selectionNavigation.select(selected,
         { ...navigationOptions(), apply: (resolved) => { placeSelection(sheet, resolved); return true; } }, sheet);
-      restoreSheetScroll(next);
     };
     const initial = run.session.initialPaint;
     if (initial) { openView(initial.sheetView); if (!source.installInitial(initial.frame)) source.schedule(); }
@@ -1396,7 +1427,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     return () => media?.removeEventListener('change', changed);
   }, []);
   useEffect(() => {
-    if (!run?.ready || active === viewRef.current?.sheet) return;
+    if (!run?.ready || active === viewRef.current?.sheet && viewSheetId.current === activeSheetId.current) return;
     if (pluginNavigation.current?.owner === run && pluginNavigation.current.sheetId ===
       run.session.editState.sheets?.find((sheet) => sheet.index === active)?.id) return;
     refreshSheetGeometry(true);

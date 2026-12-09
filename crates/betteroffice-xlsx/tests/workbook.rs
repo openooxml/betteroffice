@@ -2725,6 +2725,36 @@ fn frozen_panes_survive_the_facade_and_drive_the_initial_view() {
 }
 
 #[test]
+fn saved_sheet_view_drives_the_initial_scroll_without_panes() {
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Data"));
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    let frozen = r#"<pane xSplit="1" ySplit="1" topLeftCell="D5" state="frozen"/>"#;
+    let split = r#"<pane xSplit="1000" ySplit="1000" topLeftCell="D5" state="split"/>"#;
+    for (attribute, pane, address, origin) in [
+        (r#" topLeftCell="C40""#, "", "C40", "A1"),
+        (r#" topLeftCell="C40""#, frozen, "D5", "B2"),
+        (r#" topLeftCell="C40""#, split, "A1", "A1"),
+        (r#" topLeftCell="A1""#, "", "A1", "A1"),
+        (r#" topLeftCell="C0""#, "", "A1", "A1"),
+        ("", "", "A1", "A1"),
+    ] {
+        set_test_part(&mut parts, "xl/worksheets/sheet1.xml", format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"{attribute}>{pane}</sheetView><sheetView workbookViewId="1" topLeftCell="E50"/></sheetViews><cols><col min="1" max="1" width="19" customWidth="1"/><col min="2" max="2" width="9" hidden="1"/></cols><sheetData><row r="1" ht="27" customHeight="1"><c r="A1"><v>1</v></c></row><row r="2" hidden="1"/></sheetData></worksheet>"#
+        ).into_bytes());
+        let workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+        let info = workbook.sheet_info().unwrap();
+        let top_left = workbook.cell_rect(SheetId(0), cell(address)).unwrap();
+        let origin = workbook.cell_rect(SheetId(0), cell(origin)).unwrap();
+        assert_eq!(
+            (info.initial_scroll_x, info.initial_scroll_y),
+            (top_left.x - origin.x, top_left.y - origin.y),
+            "{attribute} {pane}"
+        );
+    }
+}
+
+#[test]
 fn sheet_view_reads_reuse_geometry_without_changing_the_workbook() {
     let mut frozen = Sheet::new("Frozen");
     frozen.freeze_pane = Some(FreezePane::new(2, 1, cell("D5")));

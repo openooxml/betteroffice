@@ -789,6 +789,7 @@ impl SourceCellFacts {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WorksheetCellFacts {
     pub(crate) source: SourceCellFacts,
+    pub(crate) saved_scroll_cell: Option<CellRef>,
     pub(crate) alternate_cells: BTreeSet<(u32, u32)>,
     // The XML and model disagree about whether these cells hold a cache.
     cache_presence_overrides: BTreeSet<(u32, u32)>,
@@ -845,6 +846,7 @@ fn parse_worksheet(
     let mut shared_formulas = SharedFormulas::default();
     let mut alternate_depth: usize = 0;
     let mut seen_view = false;
+    let mut has_pane = false;
 
     loop {
         match next_event(&mut reader, &mut buf, &mut depth)? {
@@ -959,6 +961,7 @@ fn parse_worksheet(
                     }
                 }
                 b"pane" => {
+                    has_pane = true;
                     if sheet.freeze_pane.is_none() {
                         sheet.freeze_pane = parse_freeze_pane(&e)?;
                     }
@@ -995,6 +998,12 @@ fn parse_worksheet(
                     seen_view = true;
                     sheet.format.hide_gridlines = attr(&e, b"showGridLines")?
                         .is_some_and(|value| matches!(value.as_str(), "0" | "false"));
+                    facts.saved_scroll_cell = attr(&e, b"topLeftCell")
+                        .ok()
+                        .flatten()
+                        .and_then(|value| CellRef::parse_a1(&value).ok())
+                        .filter(|cell| cell.row != 0 || cell.col != 0)
+                        .map(|cell| CellRef::new(cell.row, cell.col));
                 }
                 _ => {}
             },
@@ -1025,6 +1034,9 @@ fn parse_worksheet(
             Event::Eof => break,
             _ => {}
         }
+    }
+    if has_pane {
+        facts.saved_scroll_cell = None;
     }
     shared_formulas.resolve(&mut sheet)?;
     normalize_merges(&mut sheet.merges);

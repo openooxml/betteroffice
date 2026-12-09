@@ -4338,6 +4338,41 @@ describe('peerless workbook worker editor', () => {
     });
   }
 
+  it('opens a sparse sheet at its saved scroll position with room for the viewport', async () => {
+    const host = peerlessHarness();
+    const initial = await host.sheetView(0);
+    const saved = { ...initial, contentWidth: 96, contentHeight: 24, initialScrollX: 192, initialScrollY: 999 * 24 };
+    host.sheetView.mockResolvedValueOnce(saved);
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    const extent = scroll.firstElementChild as HTMLElement;
+    expect(parseFloat(extent.style.width)).toBeGreaterThanOrEqual(saved.initialScrollX + scroll.clientWidth);
+    expect(parseFloat(extent.style.height)).toBeGreaterThanOrEqual(saved.initialScrollY + scroll.clientHeight);
+    expect(scroll.scrollLeft).toBe(saved.initialScrollX);
+    expect(scroll.scrollTop).toBe(saved.initialScrollY);
+  });
+
+  it('keeps the saved scroll when an earlier visit ends before the sheet view arrives', async () => {
+    const host = peerlessHarness();
+    const initial = await host.sheetView(0);
+    const saved = { ...initial, sheet: 1, initialScrollX: 192, initialScrollY: 936 };
+    const pending = deferred<xlsx.WorkbookSheetView>();
+    host.sheetView.mockImplementation(async (sheet) => sheet === 0 ? initial : pending.promise);
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    const tab = async (name: string) => {
+      await act(async () => fireEvent.click(view.getByRole('tab', { name })));
+    };
+    await tab('Second');
+    expect(host.sheetView).toHaveBeenLastCalledWith(1);
+    await tab('First');
+    expect(view.getByRole('tab', { name: 'First' }).getAttribute('aria-selected')).toBe('true');
+    await act(async () => pending.resolve(saved));
+    await tab('Second');
+    expect(scroll.scrollLeft).toBe(saved.initialScrollX);
+    expect(scroll.scrollTop).toBe(saved.initialScrollY);
+  });
+
   const neighborPrefetched = async (neighborDelay = 0) => {
     const host = peerlessHarness();
     const sample = await host.frame({ x: 0, y: 0, width: 800, height: 600 });
