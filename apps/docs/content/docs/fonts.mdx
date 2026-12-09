@@ -86,7 +86,7 @@ deterministic and works without network access.
 ## Editor font options
 
 The editor reads these props when it opens the document. Changes take effect the next time the
-document opens. In development, the editor warns once if these props change while the document is
+document opens, except for the document editor's `fonts` used on its own (see below). In development, the editor warns once if these props change while the document is
 open. Use `configureFonts` from `@betteroffice/fonts` to set page-wide defaults. Explicit props
 take precedence.
 
