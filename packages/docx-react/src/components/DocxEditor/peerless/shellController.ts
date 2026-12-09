@@ -1283,7 +1283,7 @@ export function createPeerlessShellController(initial: Options) {
         for (const comment of [view.editState?.comment, view.editState?.commentChange]) {
           if (!comment || comment === snapshot.view?.editState?.comment || comment === snapshot.view?.editState?.commentChange) continue;
           rememberComments(next, view, comment.comments);
-          if (!options.hostComments && 'id' in comment) hadLiveAnchor.add(comment.id);
+          if (!options.hostComments && 'id' in comment && typeof comment.id === 'number') hadLiveAnchor.add(comment.id);
           commentResults.set(comment.seq, comment);
           if (commentResults.size > 256) commentResults.delete(commentResults.keys().next().value!);
         }

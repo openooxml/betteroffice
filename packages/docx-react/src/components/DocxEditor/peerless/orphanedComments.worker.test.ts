@@ -74,7 +74,7 @@ async function open(controlled = false, collaboration = false) {
       read: async request => {
         const reply = await client.documentRead(request);
         if (request.kind === 'commentLiveness') {
-          reads.push(request.includeComments === true);
+          reads.push('includeComments' in request && request.includeComments === true);
           if (intercept.liveness) reply.version = await intercept.liveness(reply.version);
         }
         return reply;
