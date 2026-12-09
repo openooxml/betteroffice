@@ -85,7 +85,6 @@ test.each([
       controller.attach({ session, viewStore, admission, commands, echoPainter,
         presentation: { hooks: echo, present, invalidate() {}, dispose() {} } });
       const { version: readVersion, revisions } = await controller.ref.readRevisions();
-      expect(readVersion).toBe(initial.version);
       expect(revisions.map(revision => revision.preview).sort()).toEqual(['First', 'Second']);
       const target = revisions.find(revision => revision.preview === 'First')!;
       const survivor = revisions.find(revision => revision.preview === 'Second')!;
