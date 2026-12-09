@@ -268,19 +268,11 @@ pub struct PathStroke {
 pub struct GridMeta {
     pub start_row: u32,
     pub start_col: u32,
-    /// where the frozen pane's band ends: the tracks before it are pinned, and
-    /// those before `frozen_row_start`/`frozen_col_start` are out of view.
-    /// absent when nothing is frozen.
+    /// Leading tracks pinned by the frozen pane; absent when nothing is frozen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen_rows: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen_cols: Option<u32>,
-    /// first row and column of a frozen band that a saved view starts past A1;
-    /// the tracks before it are out of view. absent when the band starts at A1.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frozen_row_start: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frozen_col_start: Option<u32>,
     /// Viewport-pixel position of the freeze line on each axis; absent when the
     /// frozen extent does not split the viewport (or nothing is frozen).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -291,8 +283,6 @@ pub struct GridMeta {
     pub row_indices: Option<Vec<u32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub col_indices: Option<Vec<u32>>,
-    /// hidden tracks as inclusive spans; on screen also the tracks out of view
-    /// before a frozen band.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_row_spans: Vec<(u32, u32)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -545,8 +535,6 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
             start_col: dl.grid.start_col,
             frozen_rows: dl.grid.frozen_rows,
             frozen_cols: dl.grid.frozen_cols,
-            frozen_row_start: dl.grid.frozen_row_start,
-            frozen_col_start: dl.grid.frozen_col_start,
             divider_x: dl.grid.divider_x.map(|x| x * factor),
             divider_y: dl.grid.divider_y.map(|y| y * factor),
             hidden_row_spans: dl.grid.hidden_row_spans,
@@ -753,8 +741,6 @@ mod tests {
                 start_col: 2,
                 frozen_rows: Some(1),
                 frozen_cols: Some(2),
-                frozen_row_start: None,
-                frozen_col_start: None,
                 divider_x: Some(8.0),
                 divider_y: Some(4.0),
                 hidden_row_spans: vec![(10, 20)],

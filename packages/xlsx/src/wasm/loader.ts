@@ -100,16 +100,10 @@ export interface SheetInfo {
   activeSheet: number;
   contentWidth: number;
   contentHeight: number;
-  /**
-   * Where the frozen band ends on screen, counted from A1: past the pane's own
-   * count when a saved view starts the band past A1.
-   */
   frozenRows: number;
   frozenCols: number;
   initialScrollX: number;
   initialScrollY: number;
-  /** The sheet's saved zoom in percent (`sheetView@zoomScale`), when it has one. */
-  zoomScale?: number;
 }
 
 export interface CellPosition {

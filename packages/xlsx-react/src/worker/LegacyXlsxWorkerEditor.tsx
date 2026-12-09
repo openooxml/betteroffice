@@ -2118,14 +2118,12 @@ export function LegacyXlsxWorkerEditor(props: EditableSessionWorkbookProps) {
         const freeze: XlsxContextFreezeTarget = {
           rows: view.frozenRows ?? 0,
           cols: view.frozenCols ?? 0,
-          rowStart: view.frozenRowStart,
-          colStart: view.frozenColStart,
           index,
-          apply: (rows, cols, topLeft) => {
+          apply: (rows: number, cols: number) => {
             // the menu can outlive a navigation; only the painted sheet is safe.
             if (sourceRef.current?.painted?.request.sheet !== activeRef.current) return;
             applyStructuralOp({ type: 'setFreezePane', sheet: activeRef.current,
-              pane: rows === 0 && cols === 0 ? null : { rows, cols, top_left: topLeft } });
+              pane: rows === 0 && cols === 0 ? null : { rows, cols, top_left: { row: rows, col: cols } } });
           },
         };
         // menus.ts owns the view section: freezing to the pressed header and

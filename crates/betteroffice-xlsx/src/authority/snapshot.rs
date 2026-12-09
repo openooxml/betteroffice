@@ -1084,7 +1084,7 @@ struct_codec!(SheetFormat {
     zero_height,
     default_col_width,
     base_col_width
-}; hide_gridlines = false; window = Default::default());
+}; hide_gridlines = false);
 
 /// `SheetFormat` as laid out before column defaults, which it reads as absent.
 pub(super) struct LegacyFormat {

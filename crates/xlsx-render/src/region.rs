@@ -62,12 +62,13 @@ pub fn viewport_for_used_range_with_geometry(
 ) -> Viewport {
     let range = sheet.used_range().unwrap_or_else(empty_sheet_range);
     let mut viewport = Some(viewport_for_range_with_geometry(geometry, range));
-    let (frozen_rows, frozen_cols) = geometry.frozen_bands(sheet);
     grow_to_drawings(
         &mut viewport,
         geometry,
         sheet.charts.iter().map(|chart| chart.anchor),
-        (frozen_rows.end, frozen_cols.end),
+        sheet
+            .freeze_pane
+            .map_or((0, 0), |pane| (pane.rows, pane.cols)),
         fits,
     );
     viewport.expect("used range initializes the viewport")

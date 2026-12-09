@@ -9,7 +9,7 @@ use xlsx_model::workbook::ColumnRuns;
 use xlsx_model::{
     Cell, CellRange, CellRef, CellValue, ColStyle, ConditionalFormatRule, ConditionalFormatting,
     DateSystem, DefinedName, DifferentialFormat, ErrorValue, FreezePane, Hyperlink, Sheet,
-    SheetFormat, SheetId, SheetWindow, Stylesheet, Table, Workbook,
+    SheetFormat, SheetId, Stylesheet, Table, Workbook,
 };
 
 use crate::formula::SharedFormulas;
@@ -995,14 +995,6 @@ fn parse_worksheet(
                     seen_view = true;
                     sheet.format.hide_gridlines = attr(&e, b"showGridLines")?
                         .is_some_and(|value| matches!(value.as_str(), "0" | "false"));
-                    sheet.format.window = SheetWindow {
-                        top_left: attr(&e, b"topLeftCell")?
-                            .and_then(|value| CellRef::parse_a1(&value).ok())
-                            .filter(|cell| cell.row < MAX_ROWS && cell.col < MAX_COLS),
-                        zoom_scale: attr(&e, b"zoomScale")?
-                            .and_then(|value| value.parse::<u16>().ok())
-                            .filter(|zoom| (10..=400).contains(zoom)),
-                    };
                 }
                 _ => {}
             },

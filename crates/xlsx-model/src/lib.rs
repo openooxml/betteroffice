@@ -48,6 +48,6 @@ pub use styles::{
 pub use value::{CellValue, ErrorValue};
 pub use workbook::{
     AutoFilter, Cell, CellProvider, ColStyle, ConditionalFormatRule, ConditionalFormatting,
-    DefinedName, FreezePane, Hyperlink, MAX_SPILL_CELLS, Sheet, SheetFormat, SheetWindow,
-    SparseCells, Table, TableStyleElement, TableStyleElementType, Workbook,
+    DefinedName, FreezePane, Hyperlink, MAX_SPILL_CELLS, Sheet, SheetFormat, SparseCells, Table,
+    TableStyleElement, TableStyleElementType, Workbook,
 };

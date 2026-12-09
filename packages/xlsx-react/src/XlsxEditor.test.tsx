@@ -819,45 +819,6 @@ describe('XlsxEditor grid pointer handling', () => {
     ]);
   });
 
-  // the saved view starts at A6 with one frozen row and the body from A7: Excel freezes row 6.
-  const savedAtRowSix = async () => {
-    const zip = await JSZip.loadAsync(plain.bytes);
-    const sheet = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
-    zip.file('xl/worksheets/sheet1.xml', sheet.replace('<dimension ref="A1:D62"/>', '<dimension ref="A1:D62"/>'
-      + '<sheetViews><sheetView topLeftCell="A6" workbookViewId="0"><pane ySplit="1" topLeftCell="A7" '
-      + 'activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'));
-    return fixtureFrom(await zip.generateAsync({ type: 'uint8array' }));
-  };
-
-  it('keeps clicks and arrow keys in the frozen row band of a saved view', async () => {
-    const view = await mountEditor(await savedAtRowSix());
-    // the grid's top row is row 6; rows 1 to 5 are out of view.
-    const top = { clientX: 32, clientY: 10 };
-    fireEvent.mouseDown(view.surface, top);
-    fireEvent.mouseUp(view.surface, top);
-    fireEvent.click(view.surface, top);
-    expect(view.nameBox().value).toBe('A6');
-    fireEvent.keyDown(view.surface, { key: 'ArrowUp' });
-    expect(view.nameBox().value).toBe('A6');
-    fireEvent.keyDown(view.surface, { key: 'ArrowDown' });
-    expect(view.nameBox().value).toBe('A7');
-    fireEvent.keyDown(view.surface, { key: 'Home', ctrlKey: true });
-    expect(view.nameBox().value).toBe('A6');
-  });
-
-  it('keeps the frozen row band of a saved view when the header menu freezes columns', async () => {
-    const view = await mountWithHeaders(await savedAtRowSix());
-    const band = view.surface.closest('[data-testid="xlsx-grid"]')!
-      .querySelector('[data-testid="xlsx-column-headers"]')!;
-    const applyOps = spyOn(view.workbook(), 'applyOps');
-    fireEvent.contextMenu(band.querySelector('[data-col="2"]')!, { button: 2, clientX: 220, clientY: 5 });
-    const menu = await waitFor(() => view.view.getByTestId('xlsx-column-header-menu'));
-    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Freeze columns A–B' }));
-    expect(applyOps.mock.calls[0]![0]).toEqual([
-      { type: 'setFreezePane', sheet: 0, pane: { rows: 1, cols: 2, top_left: { row: 6, col: 2 } } },
-    ]);
-  });
-
   it('commits the open editor and moves the selection when another cell is clicked', async () => {
     const view = await mountEditor();
 

@@ -9357,87 +9357,6 @@ it('peerless host props set initial zoom and root style and notify versions', as
   expect(changes).toEqual([host.session.confirmedBasis.version]);
 });
 
-for (const [initialZoom, opened] of [[undefined, 0.7], [2, 2]] as const) {
-  it(`peerless opens a sheet saved at 70% at zoom ${opened} when the host sets ${initialZoom}`, async () => {
-    const host = peerlessHarness();
-    host.sheetView.mockImplementation(async (sheet: number) => ({
-      sheet, version: 'v1', contentWidth: 4000, contentHeight: 6000, frozenRows: 0, frozenCols: 0,
-      frozenWidth: 0, frozenHeight: 0, initialScrollX: 0, initialScrollY: 0, zoomScale: 70,
-    }));
-    await host.mount(undefined, false, initialZoom === undefined ? {} : { initialZoom });
-    await waitFor(() => expect(host.commands().getState('zoom').value).toBe(opened));
-  });
-}
-
-it('peerless opens each sheet at its own saved zoom the first time it is shown', async () => {
-  const host = peerlessHarness();
-  host.sheetView.mockImplementation(async (sheet: number) => ({
-    sheet, version: 'v1', contentWidth: 4000, contentHeight: 6000, frozenRows: 0, frozenCols: 0,
-    frozenWidth: 0, frozenHeight: 0, initialScrollX: 0, initialScrollY: 0, zoomScale: sheet === 0 ? 70 : 150,
-  }));
-  const view = await host.mount();
-  await waitFor(() => expect(host.commands().getState('zoom').value).toBe(0.7));
-  await act(async () => { fireEvent.click(view.getByRole('tab', { name: 'Second' })); });
-  const switched = host.sent[host.sent.length - 1]!;
-  if (switched.kind !== 'setActiveSheet') throw new Error('Expected a sheet tab command');
-  await act(async () => host.ack(switched, { selection: switched.payload.selection, paint: true }));
-  await waitFor(() => expect(host.commands().getState('zoom').value).toBe(1.5));
-});
-
-it('peerless shows a sheet without a saved zoom at 100% once another sheet showed its own', async () => {
-  const host = peerlessHarness();
-  host.sheetView.mockImplementation(async (sheet: number) => ({
-    sheet, version: 'v1', contentWidth: 4000, contentHeight: 6000, frozenRows: 0, frozenCols: 0,
-    frozenWidth: 0, frozenHeight: 0, initialScrollX: 0, initialScrollY: 0, ...(sheet === 0 ? { zoomScale: 70 } : {}),
-  }));
-  const view = await host.mount();
-  await waitFor(() => expect(host.commands().getState('zoom').value).toBe(0.7));
-  await act(async () => { fireEvent.click(view.getByRole('tab', { name: 'Second' })); });
-  const switched = host.sent[host.sent.length - 1]!;
-  if (switched.kind !== 'setActiveSheet') throw new Error('Expected a sheet tab command');
-  await act(async () => host.ack(switched, { selection: switched.payload.selection, paint: true }));
-  await waitFor(() => expect(host.commands().getState('zoom').value).toBe(1));
-});
-
-it('peerless keys a saved zoom to the sheet, not its place, when the sheets are reordered', async () => {
-  const host = peerlessHarness();
-  const zoomAt = [70, 150];
-  host.sheetView.mockImplementation(async (sheet: number) => ({
-    sheet, version: 'v1', contentWidth: 4000, contentHeight: 6000, frozenRows: 0, frozenCols: 0,
-    frozenWidth: 0, frozenHeight: 0, initialScrollX: 0, initialScrollY: 0, zoomScale: zoomAt[sheet],
-  }));
-  const view = await host.mount();
-  await waitFor(() => expect(host.commands().getState('zoom').value).toBe(0.7));
-  // First moves after Second: Second now sits where First opened.
-  zoomAt.reverse();
-  await act(async () => host.push({ throughSeq: 0, version: 'v1', statuses: [], editState: { activeSheet: 1, sheets: [
-    { id: 'sheet:1', index: 0, name: 'Second' }, { id: 'sheet:0', index: 1, name: 'First' }] } }));
-  await act(async () => { fireEvent.click(view.getByRole('tab', { name: 'Second' })); });
-  const switched = host.sent[host.sent.length - 1]!;
-  if (switched.kind !== 'setActiveSheet') throw new Error('Expected a sheet tab command');
-  await act(async () => host.ack(switched, { selection: switched.payload.selection, paint: true }));
-  await waitFor(() => expect(host.commands().getState('zoom').value).toBe(1.5));
-});
-
-for (const [initialZoom, expected] of [[undefined, 1], [2, 2]] as const) {
-  it(`peerless opens a replacement file without a saved zoom at ${expected} after one saved at 70% when the host sets ${initialZoom}`, async () => {
-    const host = peerlessHarness();
-    let zoomScale: number | undefined = 70;
-    host.sheetView.mockImplementation(async (sheet: number) => ({
-      sheet, version: 'v1', contentWidth: 4000, contentHeight: 6000, frozenRows: 0, frozenCols: 0,
-      frozenWidth: 0, frozenHeight: 0, initialScrollX: 0, initialScrollY: 0, ...(zoomScale ? { zoomScale } : {}),
-    }));
-    const hostProps = initialZoom === undefined ? {} : { initialZoom };
-    const view = await host.mount(undefined, false, hostProps);
-    await waitFor(() => expect(host.commands().getState('zoom').value).toBe(initialZoom ?? 0.7));
-    zoomScale = undefined;
-    await act(async () => host.replace(view, new Uint8Array([4]), hostProps));
-    await opened();
-    await waitFor(() => expect(host.ready).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(host.commands().getState('zoom').value).toBe(expected));
-  });
-}
-
 function peerlessPictureHarness() {
   const host = peerlessHarness();
   const assetId = 'xl/media/image1.png';
@@ -10345,27 +10264,6 @@ describe('workbook worker editor header interactions', () => {
       pane: { rows: 0, cols: 1, top_left: { row: 0, col: 1 } } }]);
   });
 
-  it('keeps the frozen row band a saved view starts past row 1 when the legacy header menu freezes columns', async () => {
-    const host = harness();
-    const applyOps = mock((_ops: unknown[]): EditResult => ({ applied: true, sheetInfo: host.peerMethods.sheetInfo() }));
-    Object.assign(host.editMethods, { applyOps });
-    // a sheet saved with its view at A6 and one frozen row: the frame pins row 6 and puts rows 1 to 5 out of view.
-    const base = host.sessionMethods.frame.getMockImplementation()!;
-    host.sessionMethods.frame.mockImplementation(async (...args) => {
-      const painted = await base(...args);
-      return { ...painted, displayList: { ...painted.displayList,
-        grid: { ...painted.displayList.grid!, frozenRows: 6, frozenRowStart: 5 } } };
-    });
-    const view = await mountLegacy();
-    fireEvent.contextMenu(view.getByTestId('xlsx-column-headers').querySelector('[data-col="2"]')!,
-      { button: 2, clientX: 220, clientY: 8 });
-    const menu = await waitFor(() => view.getByTestId('xlsx-column-header-menu'));
-    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Freeze columns A–B' }));
-    expect(applyOps).toHaveBeenCalledTimes(1);
-    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setFreezePane', sheet: 0,
-      pane: { rows: 1, cols: 2, top_left: { row: 6, col: 2 } } }]);
-  });
-
   it('freezes from the header menu through the peerless applyOps command', async () => {
     const host = peerlessHarness();
     const view = await host.mount(undefined, false, { showSheetHeaders: true });
@@ -10377,27 +10275,6 @@ describe('workbook worker editor header interactions', () => {
     expect(host.sent.filter((command) => command.kind === 'applyOps')).toEqual([
       expect.objectContaining({ payload: { args: [[{ type: 'setFreezePane', sheet: 0,
         pane: { rows: 0, cols: 1, top_left: { row: 0, col: 1 } } }]] } }),
-    ]);
-  });
-
-  it('keeps the frozen row band a saved view starts past row 1 when the header menu freezes columns', async () => {
-    const host = peerlessHarness();
-    // a sheet saved with its view at A6 and one frozen row: the frame pins row 6 and puts rows 1 to 5 out of view.
-    const base = host.frame.getMockImplementation()!;
-    host.frame.mockImplementation(async (viewport, options) => {
-      const painted = await base(viewport, options);
-      return { ...painted, displayList: { ...painted.displayList,
-        grid: { ...painted.displayList.grid!, frozenRows: 6, frozenRowStart: 5 } } };
-    });
-    const view = await host.mount(undefined, false, { showSheetHeaders: true });
-    fireEvent.contextMenu(view.getByTestId('xlsx-column-headers').querySelector('[data-col="2"]')!,
-      { button: 2, clientX: 220, clientY: 8 });
-    const menu = await waitFor(() => view.getByTestId('xlsx-column-header-menu'));
-    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Freeze columns A–B' }));
-    await waitFor(() => expect(host.sent.some((command) => command.kind === 'applyOps')).toBe(true));
-    expect(host.sent.filter((command) => command.kind === 'applyOps')).toEqual([
-      expect.objectContaining({ payload: { args: [[{ type: 'setFreezePane', sheet: 0,
-        pane: { rows: 1, cols: 2, top_left: { row: 6, col: 2 } } }]] } }),
     ]);
   });
 

@@ -91,20 +91,8 @@ impl Workbook {
                 Op::RestoreColStyles { .. }
                 | Op::RestoreArrayFormula { .. }
                 | Op::ClipArrayFormula { .. } => {}
-                // a pane decides which tracks lie before its frozen band, so a pane
-                // change rebuilds the geometry of a sheet whose view starts past A1.
-                Op::SetFreezePane { sheet, .. } => {
-                    if self.model.sheet(*sheet).is_some_and(|sheet| {
-                        sheet
-                            .format
-                            .window
-                            .top_left
-                            .is_some_and(|at| at.row > 0 || at.col > 0)
-                    }) {
-                        delta.sheets.entry(*sheet).or_default().full = true;
-                    }
-                }
-                Op::SetHyperlinks { .. }
+                Op::SetFreezePane { .. }
+                | Op::SetHyperlinks { .. }
                 | Op::SetHyperlink { .. }
                 | Op::RemoveHyperlink { .. }
                 | Op::AddConditionalFormat { .. }
@@ -248,20 +236,6 @@ impl Workbook {
     pub(super) fn sheet_geometry(&self, sheet: SheetId) -> Result<Arc<GridGeometry>> {
         self.sheet_geometry_with_generation(sheet)
             .map(|(geometry, _)| geometry)
-    }
-
-    /// The screen grid shown from A1, every track at its size, and the cell its
-    /// frozen band starts at: the cached grid and A1 unless a saved view puts
-    /// tracks before the band.
-    pub(super) fn whole_grid(&self, sheet: SheetId) -> Result<(Arc<GridGeometry>, CellRef)> {
-        let geometry = self.sheet_geometry(sheet)?;
-        let sheet_ref = self.sheet(sheet)?;
-        let (rows, cols) = geometry.frozen_bands(sheet_ref);
-        if rows.start > 0 || cols.start > 0 {
-            let whole = GridGeometry::from_first_cell(sheet_ref, &self.model.styles);
-            return Ok((Arc::new(whole), CellRef::new(rows.start, cols.start)));
-        }
-        Ok((geometry, CellRef::new(0, 0)))
     }
 
     pub(super) fn sheet_geometry_with_generation(

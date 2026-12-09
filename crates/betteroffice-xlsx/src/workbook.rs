@@ -52,12 +52,10 @@ use xlsx_calc::{
     RecalcResult, rebuild_and_recalc_all_after, rebuild_and_recalc_all_with_seed,
     recalc_after_with_recomputed, recalc_after_with_seed,
 };
-#[cfg(test)]
-use xlsx_model::FreezePane;
 use xlsx_model::{
     Border, BorderEdge, BorderStyle, CellFormat, CellRange, CellRef, CellValue, ChartAnchor,
-    DefinedName, Fill, HAlign, Hyperlink, MAX_COLS, MAX_ROWS, NumberFormat, Sheet, SheetChart,
-    SheetId, SheetPicture, Stylesheet, VAlign, Workbook as WorkbookModel,
+    DefinedName, Fill, FreezePane, HAlign, Hyperlink, MAX_COLS, MAX_ROWS, NumberFormat, Sheet,
+    SheetChart, SheetId, SheetPicture, Stylesheet, VAlign, Workbook as WorkbookModel,
 };
 #[cfg(test)]
 use xlsx_ops::cell_state_for_input_no_eval;
@@ -378,8 +376,8 @@ impl SheetInfoCache {
         self.geometry_generation = None;
     }
 
-    fn refresh_content(&mut self, sheet: &Sheet, geometry: &GridGeometry) {
-        let content = sheet_content(self.bounds, sheet, geometry);
+    fn refresh_content(&mut self, freeze_pane: Option<FreezePane>, geometry: &GridGeometry) {
+        let content = sheet_content(self.bounds, freeze_pane, geometry);
         self.info.content_width = content.width;
         self.info.content_height = content.height;
         self.info.frozen_rows = content.frozen_rows;
@@ -403,7 +401,7 @@ struct SheetContent {
 
 fn sheet_content(
     bounds: Option<CellRange>,
-    sheet: &Sheet,
+    freeze_pane: Option<FreezePane>,
     geometry: &GridGeometry,
 ) -> SheetContent {
     let mut content_col = bounds
@@ -412,24 +410,25 @@ fn sheet_content(
     let mut content_row = bounds
         .map_or(50, |range| range.end.row.saturating_add(2))
         .min(MAX_ROWS);
-    let (bands, top_left) = match sheet.freeze_pane {
-        Some(pane) => (geometry.frozen_bands(sheet), pane.top_left),
-        None => (
-            (0..0, 0..0),
-            sheet.format.window.top_left.unwrap_or(CellRef::new(0, 0)),
-        ),
+    let (frozen_rows, frozen_cols, initial_scroll_x, initial_scroll_y) = match freeze_pane {
+        Some(pane) => {
+            content_col = content_col
+                .max(pane.cols.saturating_add(1))
+                .max(pane.top_left.col.saturating_add(2))
+                .min(MAX_COLS);
+            content_row = content_row
+                .max(pane.rows.saturating_add(1))
+                .max(pane.top_left.row.saturating_add(2))
+                .min(MAX_ROWS);
+            (
+                pane.rows,
+                pane.cols,
+                (geometry.col_x(pane.top_left.col) - geometry.col_x(pane.cols)).max(0.0),
+                (geometry.row_y(pane.top_left.row) - geometry.row_y(pane.rows)).max(0.0),
+            )
+        }
+        None => (0, 0, 0.0, 0.0),
     };
-    let (frozen_rows, frozen_cols) = (bands.0.end, bands.1.end);
-    content_col = content_col
-        .max(frozen_cols.saturating_add(1))
-        .max(top_left.col.saturating_add(2))
-        .min(MAX_COLS);
-    content_row = content_row
-        .max(frozen_rows.saturating_add(1))
-        .max(top_left.row.saturating_add(2))
-        .min(MAX_ROWS);
-    let initial_scroll_x = (geometry.col_x(top_left.col) - geometry.col_x(frozen_cols)).max(0.0);
-    let initial_scroll_y = (geometry.row_y(top_left.row) - geometry.row_y(frozen_rows)).max(0.0);
     SheetContent {
         width: geometry.col_x(content_col),
         height: geometry.row_y(content_row),
@@ -2042,14 +2041,14 @@ impl Workbook {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(cached) = &mut *slot {
                 if cached.geometry_generation != Some(generation) {
-                    cached.refresh_content(sheet, &geometry);
+                    cached.refresh_content(sheet.freeze_pane, &geometry);
                     cached.geometry_generation = Some(generation);
                 }
                 return Ok(cached.info.clone());
             }
         }
         let bounds = sheet.used_range();
-        let content = sheet_content(bounds, sheet, &geometry);
+        let content = sheet_content(bounds, sheet.freeze_pane, &geometry);
         let info = SheetInfo {
             sheet_ids: self.sheet_keys(),
             sheet_names: self
@@ -2081,8 +2080,9 @@ impl Workbook {
         validate_cell_ref(cell)?;
         let geometry = self.sheet_geometry(sheet)?;
         let sheet = self.sheet(sheet)?;
-        let (frozen_rows, frozen_cols) = geometry.frozen_bands(sheet);
-        let (frozen_rows, frozen_cols) = (frozen_rows.end, frozen_cols.end);
+        let (frozen_rows, frozen_cols) = sheet
+            .freeze_pane
+            .map_or((0, 0), |pane| (pane.rows, pane.cols));
         Ok((
             (geometry.col_x(cell.col) - geometry.col_x(frozen_cols)).max(0.0),
             (geometry.row_y(cell.row) - geometry.row_y(frozen_rows)).max(0.0),
@@ -2095,7 +2095,7 @@ impl Workbook {
         }
         let sheet_ref = self.sheet(sheet)?;
         let geometry = self.sheet_geometry(sheet)?;
-        let content = sheet_content(sheet_ref.used_range(), sheet_ref, &geometry);
+        let content = sheet_content(sheet_ref.used_range(), sheet_ref.freeze_pane, &geometry);
         Ok(SheetInfo {
             sheet_ids: self.sheet_keys(),
             sheet_names: self
@@ -4065,35 +4065,13 @@ impl Workbook {
             .iter()
             .find(|chart| chart.frame_id() == frame)
             .ok_or_else(|| chart_frame_not_found(frame))?;
-        let (geometry, band) = self.whole_grid(sheet)?;
-        // a chart at or past the screen's frozen band stops at its start, and one
-        // across it, pinned there on screen, does not move up: the screen shows
-        // nothing before the band.
-        let held = |near: f64, far: f64, start: f32, delta: f32| {
-            let (start, delta) = (f64::from(start), f64::from(delta));
-            if near >= start {
-                delta.max(start - near)
-            } else if far > start {
-                delta.max(0.0)
-            } else {
-                delta
-            }
-        };
-        let (dx, dy) = match resolve_chart_anchor(chart.anchor, &geometry, 0, 0) {
-            Ok(resolved) => {
-                let rect = resolved.rect;
-                (
-                    held(rect.x, rect.x + rect.w, geometry.col_x(band.col), dx),
-                    held(rect.y, rect.y + rect.h, geometry.row_y(band.row), dy),
-                )
-            }
-            Err(_) => (f64::from(dx), f64::from(dy)),
-        };
-        let to = moved_chart_anchor(chart.anchor, &geometry, dx, dy).ok_or_else(|| {
-            Error::InvalidOperation(format!(
-                "chart {frame} is pinned to the sheet and cannot be moved"
-            ))
-        })?;
+        let geometry = self.sheet_geometry(sheet)?;
+        let to = moved_chart_anchor(chart.anchor, &geometry, f64::from(dx), f64::from(dy))
+            .ok_or_else(|| {
+                Error::InvalidOperation(format!(
+                    "chart {frame} is pinned to the sheet and cannot be moved"
+                ))
+            })?;
         let ops = self.repinned_frame_ops(frame, to, protection)?;
         self.apply_carried_ops(ops, options)
     }
@@ -4174,7 +4152,7 @@ impl Workbook {
             .iter()
             .find(|chart| chart.frame_id() == frame)
             .ok_or_else(|| chart_frame_not_found(frame))?;
-        let (geometry, band) = self.whole_grid(sheet)?;
+        let geometry = self.sheet_geometry(sheet)?;
         let to = resized_chart_anchor(chart.anchor, &geometry, edges).ok_or_else(|| {
             let message = match chart.anchor {
                 ChartAnchor::Absolute { .. } => {
@@ -4189,7 +4167,6 @@ impl Workbook {
             };
             Error::InvalidOperation(message)
         })?;
-        let to = held_at_band(chart.anchor, to, band);
         let ops = self.repinned_frame_ops(frame, to, protection)?;
         self.apply_carried_ops(ops, options)
     }
@@ -4372,7 +4349,7 @@ impl Workbook {
         if let Some(range) = options.range {
             validate_range(range)?;
         }
-        let (geometry, _) = self.whole_grid(sheet)?;
+        let geometry = self.sheet_geometry(sheet)?;
         let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options)?;
         let owner = sheet_ref.name.clone();
         let display_list = build_display_list_with_geometry_and_formats(
@@ -6930,9 +6907,7 @@ fn validate_op(model: &WorkbookModel, op: &Op) -> Result<()> {
             // to as well: anything it accepts that they refuse would be
             // published and dropped, taking the rest of the session with it.
             validate_intrinsic_anchor(*to)?;
-            // a saved view hides no rows from an anchor.
-            let grid = GridGeometry::from_first_cell(sheet_ref, &model.styles);
-            resolve_chart_anchor(*to, &grid, 0, 0)
+            resolve_chart_anchor(*to, &GridGeometry::new(sheet_ref, &model.styles), 0, 0)
                 .map_err(|error| Error::InvalidOperation(error.to_string()))?;
         }
         Op::MergeCells { sheet, range } | Op::UnmergeCells { sheet, range } => {
@@ -7218,33 +7193,6 @@ fn validate_anchor_change(authored: ChartAnchor, moved: ChartAnchor, frame: &str
             "chart {frame} cannot change its anchor kind"
         ))),
     }
-}
-
-/// `resized`, the anchor a resize gives `authored`, with its top and left markers
-/// held at `band`, the screen's frozen band start, when `authored` starts at or
-/// past it: the screen shows nothing before the band.
-fn held_at_band(authored: ChartAnchor, resized: ChartAnchor, band: CellRef) -> ChartAnchor {
-    let ChartAnchor::TwoCell { from: start, .. } = authored else {
-        return resized;
-    };
-    let ChartAnchor::TwoCell {
-        mut from,
-        to,
-        edit_as,
-    } = resized
-    else {
-        return resized;
-    };
-    let hold = |was: u32, (at, offset): (u32, i64), band: u32| {
-        if was >= band && at < band {
-            (band, 0)
-        } else {
-            (at, offset)
-        }
-    };
-    (from.row, from.row_off) = hold(start.row, (from.row, from.row_off), band.row);
-    (from.col, from.col_off) = hold(start.col, (from.col, from.col_off), band.col);
-    ChartAnchor::TwoCell { from, to, edit_as }
 }
 
 /// Both corners of an anchor must land on the grid; an off-grid one would be
@@ -8206,14 +8154,16 @@ fn validate_display_region(
 ) -> Result<()> {
     validate_viewport(viewport)?;
     let (rows, columns) = geometry.viewport_range(viewport);
-    let (frozen_rows, frozen_cols) = geometry.frozen_bands(sheet);
+    let (frozen_rows, frozen_cols) = sheet
+        .freeze_pane
+        .map_or((0, 0), |pane| (pane.rows, pane.cols));
     let row_count =
         visible_count(rows, |rows| sheet.hidden_row_spans(rows))
-            .saturating_add(visible_count(frozen_rows, |rows| {
+            .saturating_add(visible_count(0..frozen_rows, |rows| {
                 sheet.hidden_row_spans(rows)
             }));
     let column_count = visible_count(columns, |columns| sheet.hidden_col_spans(columns))
-        .saturating_add(visible_count(frozen_cols, |columns| {
+        .saturating_add(visible_count(0..frozen_cols, |columns| {
             sheet.hidden_col_spans(columns)
         }));
     validate_display_cells(row_count, column_count)

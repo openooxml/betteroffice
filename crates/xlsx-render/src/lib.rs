@@ -531,28 +531,24 @@ fn viewport_axes(
     geometry: &GridGeometry,
     print: bool,
     max_cells: Option<u64>,
-) -> (AxisLayout, AxisLayout, Range<u32>, Range<u32>) {
+) -> (AxisLayout, AxisLayout, u32, u32) {
     let (frozen_rows, frozen_cols) = if print {
-        (0..0, 0..0)
+        (0, 0)
     } else {
-        geometry.frozen_bands(sheet)
+        sheet
+            .freeze_pane
+            .map_or((0, 0), |pane| (pane.rows, pane.cols))
     };
     let cols_axis = |extent: f32| {
         AxisLayout::new(
             MAX_COLS,
             geometry.last_col_with_width(),
-            frozen_cols.end,
+            frozen_cols,
             viewport.x,
             extent,
             |col| geometry.col_x(col),
             |x| geometry.col_at_x(x),
-            |cols| {
-                out_of_view(
-                    frozen_cols.start,
-                    cols.clone(),
-                    sheet.hidden_col_spans(cols),
-                )
-            },
+            |cols| sheet.hidden_col_spans(cols),
             usize::MAX,
         )
     };
@@ -562,18 +558,12 @@ fn viewport_axes(
     let mut rows = AxisLayout::new(
         MAX_ROWS,
         geometry.last_row_with_height(),
-        frozen_rows.end,
+        frozen_rows,
         viewport.y,
         if cols_off_grid { 0.0 } else { viewport.height },
         |row| geometry.row_y(row),
         |y| geometry.row_at_y(y),
-        |rows| {
-            out_of_view(
-                frozen_rows.start,
-                rows.clone(),
-                sheet.hidden_row_spans(rows),
-            )
-        },
+        |rows| sheet.hidden_row_spans(rows),
         max_cells.map_or(usize::MAX, |limit| {
             (limit / cols.tracks.len().max(1) as u64) as usize
         }),
@@ -588,22 +578,6 @@ fn viewport_axes(
         cols.print_extent = Some(viewport.width);
     }
     (rows, cols, frozen_rows, frozen_cols)
-}
-
-/// `hidden` and, as one more span within `range`, the tracks before a frozen
-/// band, which are out of view.
-fn out_of_view(
-    band_start: u32,
-    range: RangeInclusive<u32>,
-    hidden: impl Iterator<Item = (u32, u32)>,
-) -> impl Iterator<Item = (u32, u32)> {
-    let before =
-        (*range.start() < band_start).then(|| (*range.start(), (band_start - 1).min(*range.end())));
-    before
-        .into_iter()
-        .chain(hidden.filter_map(move |(first, last)| {
-            (last >= band_start).then_some((first.max(band_start), last))
-        }))
 }
 
 pub fn visible_merged_ranges_with_geometry(
@@ -1037,20 +1011,8 @@ where
         frozen_cols: (cols.frozen > 0).then_some(cols.frozen),
         divider_x: cols.divider,
         divider_y: rows.divider,
-        frozen_row_start: (frozen_rows.start > 0).then_some(frozen_rows.start),
-        frozen_col_start: (frozen_cols.start > 0).then_some(frozen_cols.start),
-        hidden_row_spans: out_of_view(
-            frozen_rows.start,
-            0..=MAX_ROWS - 1,
-            sheet_ref.hidden_row_spans(0..=MAX_ROWS - 1),
-        )
-        .collect(),
-        hidden_col_spans: out_of_view(
-            frozen_cols.start,
-            0..=MAX_COLS - 1,
-            sheet_ref.hidden_col_spans(0..=MAX_COLS - 1),
-        )
-        .collect(),
+        hidden_row_spans: sheet_ref.hidden_row_spans(0..=MAX_ROWS - 1).collect(),
+        hidden_col_spans: sheet_ref.hidden_col_spans(0..=MAX_COLS - 1).collect(),
         row_indices: rows.indices(),
         col_indices: cols.indices(),
         row_offsets: rows.offsets(),
@@ -1589,19 +1551,14 @@ where
     }
 
     let mut charts = Vec::new();
-    let mut pictures = picture::PictureLayer::new(
-        pictures,
-        geom,
-        &paint_viewport,
-        frozen_rows.end,
-        frozen_cols.end,
-    );
+    let mut pictures =
+        picture::PictureLayer::new(pictures, geom, &paint_viewport, frozen_rows, frozen_cols);
     chart::render_charts(
         sheet_ref,
         geom,
         &paint_viewport,
-        frozen_rows.end,
-        frozen_cols.end,
+        frozen_rows,
+        frozen_cols,
         &mut commands,
         &mut charts,
         &mut resolver,
