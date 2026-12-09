@@ -6894,6 +6894,9 @@ fn build_display_list_selected(
                             h: Some(px(tf.height.max(0.0))),
                         };
                         for primitive in &mut prims[stamp_from..] {
+                            if is_change_bar(primitive, ctx.change_bar_x) {
+                                continue;
+                            }
                             let attrs = match primitive {
                                 Primitive::Line(line) => Some(&mut line.attrs),
                                 other => doc_attrs_mut(other),

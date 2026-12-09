@@ -4515,6 +4515,53 @@ fn word_change_bars_stay_in_the_page_margin_for_vertical_cells() {
 }
 
 #[test]
+fn word_change_bars_escape_unequal_column_table_clipping() {
+    let input = serde_json::json!({
+        "measured": [{
+            "block": { "kind": "table", "id": 2, "rows": [{ "cells": [{
+                "blocks": [{ "kind": "paragraph", "id": 3, "pmStart": 1, "pmEnd": 2,
+                    "runs": [{ "kind": "text", "text": "A", "pmStart": 1, "pmEnd": 2,
+                        "isInsertion": true, "revisionPaint": { "insertionColor": "#D13438" } }]
+                }]
+            }] }] },
+            "measure": { "kind": "table", "columnWidths": [100.0], "totalHeight": 24.0,
+                "rows": [{ "height": 24.0, "cells": [{ "blocks": [{
+                    "kind": "paragraph", "totalHeight": 24.0, "lines": [{
+                        "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                        "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0
+                    }]
+                }] }] }]
+            }
+        }],
+        "options": { "trackedChangeAppearance": "word" },
+        "layout": { "pages": [{
+            "size": { "w": 400.0, "h": 300.0 }, "margins": { "left": 96.0 },
+            "columns": { "count": 2, "equalWidth": false, "columns": [
+                { "width": 80.0 }, { "width": 120.0 }
+            ] },
+            "fragments": [{ "kind": "table", "blockId": 2, "x": 96.0, "y": 90.0,
+                "width": 80.0, "height": 24.0, "rowStart": 0, "rowEnd": 1 }]
+        }] }
+    });
+    let dl = build_dl(&input.to_string());
+    let primitives = &dl.pages[0].primitives;
+    let bar = primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Primitive::Rect(bar) if bar.x.as_f64() == Some(48.0) && bar.fill == "#000000" => {
+                Some(bar)
+            }
+            _ => None,
+        })
+        .expect("margin change bar");
+    assert!(bar.attrs.clip_group.is_none());
+    assert!(primitives.iter().any(|primitive| {
+        matches!(primitive, Primitive::Text(text)
+            if text.attrs.clip_group.as_ref().and_then(|group| group.id.as_deref()) == Some("clip-2-column"))
+    }));
+}
+
+#[test]
 fn word_structural_revisions_emit_pinned_margin_bars() {
     let para = serde_json::json!({
         "block": { "kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": 2,

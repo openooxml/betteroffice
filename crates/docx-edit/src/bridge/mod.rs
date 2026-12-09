@@ -5936,11 +5936,13 @@ fn lower_paragraph_attrs(
         for revision in result.p_pr_ins.iter_mut().chain(result.p_pr_del.iter_mut()) {
             revision["changeBarOnly"] = Value::Bool(true);
         }
-        result.p_pr_change = matches!(
-            values.get("pPrChange"),
-            Some(Any::Array(changes)) if !changes.is_empty()
-        )
-        .then_some(true);
+        if let Some(Any::Array(changes)) = values.get("pPrChange") {
+            let mut pending = false;
+            for change in changes.iter() {
+                pending |= env.revision_decision(change).is_none();
+            }
+            result.p_pr_change = pending.then_some(true);
+        }
     }
 
     result
