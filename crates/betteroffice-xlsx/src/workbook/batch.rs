@@ -3447,9 +3447,11 @@ mod tests {
         model.sheets.push(Sheet::new("Data"));
         let workbook = Workbook::from_model(model).unwrap();
         let target = |a1: &str| json!({"sheetId": "sheet:0", "range": {"kind": "a1", "a1": a1}});
-        let paint = |destination: &str, source: &str| json!({
-            "op": "applyFormat", "target": target(destination), "source": target(source),
-        });
+        let paint = |destination: &str, source: &str| {
+            json!({
+                "op": "applyFormat", "target": target(destination), "source": target(source),
+            })
+        };
         let request = |steps: Vec<Value>| -> EditRequest {
             serde_json::from_value(json!({"expectVersion": workbook.version(), "steps": steps}))
                 .unwrap()
