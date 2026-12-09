@@ -94,7 +94,7 @@ take precedence.
 | --- | --- | --- |
 | `fontSource` | `'bundled'` | Use bundled faces, or pass `{ bundled: { packs, baseUrl } }` to choose from `'latin'`, `'intl'` and `'cjk'` and set an asset root. Use `'google'` for Google Fonts, `'backstop'` to disable the editor's font downloads, or pass a `FontProvider` that runs on the host. |
 | `fontLoading` | `'on-demand'` | Load bundled faces as the editor needs them. Use `'preload'` to warm the cache for the selected packs before the editor is ready. |
-| `fonts` | `[]` | Register app faces before the first paint. Each entry supplies a `family` and either a `src` URL or `data` bytes. Use `weight` and `style` to target the bold or italic face. App faces take precedence for the matching family and style and are also used for PNG export. |
+| `fonts` | `[]` | Register app faces before the first paint (the presentation editor fetches `src` faces when text first needs them). Each entry supplies a `family` and either a `src` URL or `data` bytes. Use `weight` and `style` to target the bold or italic face. App faces take precedence for the matching family and style and are also used for PNG export. |
 
 Support for `fontSource="google"`:
 
