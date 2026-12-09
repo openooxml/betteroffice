@@ -540,7 +540,7 @@ export interface DisplayList {
  */
 import type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess } from '../../../shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
-import type { NumberFormatMutation, RangeStylePatch } from './wasm/loader';
+import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 export type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess, } from '../../../shared/host-contracts/edits';
 /** Provenance only: it neither grants permission nor selects history. */
 export type XlsxEditSource = 'host' | 'agent';
@@ -610,6 +610,8 @@ export type XlsxEditOperation = {
     op: 'setCellInputs';
     target: XlsxRangeTarget;
     inputs: string[][];
+    /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+    copyFrom?: XlsxCellAddress;
 } | {
     op: 'setCellValues';
     target: XlsxRangeTarget;
@@ -619,6 +621,8 @@ export type XlsxEditOperation = {
     op: 'setFormulas';
     target: XlsxRangeTarget;
     formulas: string[][];
+    /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+    copyFrom?: XlsxCellAddress;
 } | {
     /** Relative mutations resolve against each cell's current format. */
     op: 'setNumberFormat';
@@ -661,6 +665,26 @@ export type XlsxEditOperation = {
     op: 'setAutoFilter';
     target: XlsxRangeTarget;
     enabled: boolean;
+} | {
+    op: 'addConditionalFormat';
+    target: XlsxRangeTarget;
+    rule: ConditionalFormatRuleInput & {
+        format: DifferentialFormatInput;
+    };
+} | {
+    op: 'removeConditionalFormat';
+    sheetId: string;
+    ruleId: string;
+} | {
+    op: 'setDefinedName';
+    name: string;
+    refersTo: string;
+    scope?: string | null;
+    hidden?: boolean;
+} | {
+    op: 'deleteDefinedName';
+    name: string;
+    scope?: string | null;
 } | {
     /**
      * Literal replacement in each cell's entered text inside `target`, case-insensitive
@@ -771,6 +795,8 @@ export interface XlsxEditReceipt {
     changedCells: XlsxCellAddress[];
     replace?: XlsxReplaceStats;
     sheetId?: string;
+    /** The committed rule ID from `addConditionalFormat`. */
+    ruleId?: string;
 }
 /** What one step would do; it cannot be committed later. */
 export interface XlsxEditPreview {
@@ -1129,6 +1155,15 @@ export type XlsxExportResult<T> = {
     content: T;
 } | OperationRefusal<XlsxExportFailure>;
 export type { XlsxHeaderFooterText, XlsxHeaderFooterPair, XlsxSheetHeaderFooter } from './edits';
+
+// ---- render/pictures.d.ts ----
+type PictureBytes = ArrayBuffer | Uint8Array;
+type PictureResolver = (assetId: string) => ImageBitmap | null;
+export declare function createSheetPictures(read: (assetId: string) => PictureBytes | Promise<PictureBytes>, repaint?: () => void): PictureResolver & {
+    loadAll(assetIds: Iterable<string>): Promise<PictureResolver>;
+    dispose(): void;
+};
+export {};
 
 // ---- saveWarnings.d.ts ----
 export type { SaveResult, SaveWarning, SaveWarningCode } from '../../../shared/office-session/saveWarnings';
@@ -1524,6 +1559,8 @@ export type WorkbookCommandTicket = Omit<CommandTicket, 'ack'> & {
 };
 export type WorkbookSubmitOptions<X = unknown> = SubmitOptions<X>;
 export type WorkbookEchoHooks<X = unknown> = EchoHooks<X, WorkbookCommandFrame>;
+export declare function isConditionalFormatOrNameEdit(step: unknown): boolean;
+export declare function hasConditionalFormatOrNameEdit(steps: unknown): boolean;
 export declare function isWorkbookCommandFrameRequest(value: unknown): value is WorkbookCommandFrameRequest;
 export declare function validateWorkbookCommandEnvelope(value: unknown): asserts value is WorkbookCommand;
 export declare function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFrameBytes?: ReadonlyMap<number, number>): void;
@@ -4377,6 +4414,8 @@ export interface XlsxPngOptions {
 
 // ---- worker.d.ts ----
 export * from './workerSession';
+/** @internal */
+export { createSheetPictures } from './render/pictures';
 /** @internal */
 export type { CommandBasis, CommandIdentity, CommandStatus, WorkbookAck, WorkbookCommand, WorkbookCommandContext, WorkbookCommandFrame, WorkbookCommandFrameRequest, WorkbookCommandKind, WorkbookCommandPayload, WorkbookCommandSelection, WorkbookEditState, WorkbookEditPayload, WorkbookEditConnection, WorkbookEditFrame, WorkbookSharedCommand, WorkbookSharedAck, WorkbookSharedWireAck, WorkbookSharedOutcome, WorkbookCommandTicket, WorkbookEchoHooks, WorkbookSubmitOptions, WorkbookTicketOutcome, } from './session/commandProtocol';
 /** @internal */

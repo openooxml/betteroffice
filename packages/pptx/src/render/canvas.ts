@@ -16,6 +16,7 @@ import type {
   TextBoxPrimitive,
 } from '../types';
 import type { ProposalShapeChange, ProposalTextChange } from '../proposals';
+import { rasterSurfaceSize } from '../../../../shared/office-session/render/pptxSlideRaster';
 import { imageDecodeScale, setImageDecodeScale } from './browserImage';
 
 type TextChunks = typeof import('./textChunks');
@@ -277,10 +278,13 @@ function paintShadowLayer(
     * Math.max(Math.abs(shadowScaleX), Math.abs(shadowScaleY)) * 2;
   const dx = (shadow.dx ?? 0) * deviceScale;
   const dy = (shadow.dy ?? 0) * deviceScale;
+  const { width, height } = rasterSurfaceSize in ctx
+    ? (ctx as CanvasRenderingContext2D & { [rasterSurfaceSize]: { width: number; height: number } })[rasterSurfaceSize]
+    : ctx.canvas;
   const left = Math.floor(Math.max(minX - outline, -spread - dx));
   const top = Math.floor(Math.max(minY - outline, -spread - dy));
-  const right = Math.ceil(Math.min(maxX + outline, ctx.canvas.width + spread - dx));
-  const bottom = Math.ceil(Math.min(maxY + outline, ctx.canvas.height + spread - dy));
+  const right = Math.ceil(Math.min(maxX + outline, width + spread - dx));
+  const bottom = Math.ceil(Math.min(maxY + outline, height + spread - dy));
   if (right <= left || bottom <= top) return;
   const pixels = (right - left) * (bottom - top);
   if (!Number.isSafeInteger(pixels) || pixels > shadowBudget.remaining) return;
@@ -304,7 +308,7 @@ function paintShadowLayer(
       ctx.filter = `blur(${sigma}px)`;
       ctx.drawImage(layer, left + dx, top + dy);
     } else {
-      const sourceXOutsideCanvas = ctx.canvas.width + 1;
+      const sourceXOutsideCanvas = width + 1;
       ctx.shadowColor = shadow.color;
       ctx.shadowBlur = sigma * 2;
       ctx.shadowOffsetX = left + dx - sourceXOutsideCanvas;

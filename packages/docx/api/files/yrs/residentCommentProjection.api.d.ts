@@ -12,6 +12,7 @@ export interface ResidentCommentProjection {
     comments: Comment[];
     ids: Record<string, number>;
     sessionIds: Map<number, string>;
+    bodyOf(id: number): unknown;
 }
 /**
  * The IDs a save gives the session's comments, in synced comment order: a source comment keeps its

@@ -42,6 +42,10 @@ called. The member still exists, so `typeof ref.getDocument === "function"` does
 not detect it. The error has `code: "sync-api-unavailable"`, the same code as
 `XlsxAsyncApiSyncAccessError`, and `member` names the member called.
 
+The ref uses a `Proxy` to keep these members callable. The table gives API
+entry points for migrating each call. See the [worker migration table](#migrating-off-legacysyncapi)
+for the limits of each replacement.
+
 | Throws | Use instead |
 | --- | --- |
 | `getDocument` | `readParagraphs` or `exportStructuredWithPages` |
@@ -49,9 +53,9 @@ not detect it. The error has `code: "sync-api-unavailable"`, the same code as
 | `findInDocument` | `findParagraphs` |
 | `getSelectionInfo` | `readSelectionInfo` |
 | `getPositionAtPoint` | `readPositionAtPoint` |
-| `highlightRange` | `readPositionAtPoint` |
+| `highlightRange` | No equivalent for display-position ranges. Use `scrollToParagraph` with `highlight` to flash a paragraph. |
 | `scrollToParaId` | `scrollToParagraph` |
-| `scrollToPosition` | `scrollToParagraph` |
+| `scrollToPosition` | `scrollToParagraph` when you have a paragraph ID |
 | `scrollToCommentId` | `scrollToComment` |
 | `scrollToChangeId` | `scrollToChange` |
 | `addComment` | `insertComment` |
@@ -60,7 +64,7 @@ not detect it. The error has `code: "sync-api-unavailable"`, the same code as
 | `setParagraphStyle` | `applyEdits` |
 | `onContentChange` | `onDocumentChange` |
 | `applyFormatting` | `commands` |
-| `insertBreak` | `commands` |
+| `insertBreak` | `applyEdits` with `insertPageBreakAfter` for page breaks at a paragraph or `insertSectionBreakAfter` for section breaks. |
 | `getEditorRef` | `getParagraphIdentities`, `resolveParagraphAnchors`, `readParagraphs`, `readSelectionInfo`, `findParagraphs`, `exportStructuredWithPages` or `proposeChanges` |
 
 Read-only and viewing sessions differ for some members: for example,
@@ -81,6 +85,218 @@ async function selectedText(editor: DocxEditorRef) {
   }
 }
 ```
+
+### Migrating off `legacySyncApi`
+
+`legacySyncApi` gives `DocxEditor` hosts access to synchronous document reads,
+edits, and change callbacks. The prop is deprecated and goes away in 0.7.0.
+
+To reach the default worker editor, remove both opt-outs, `legacySyncApi` and
+`experimentalWorkerOpen={false}`.
+Replace synchronous calls with the worker APIs below, including calls made
+through `getEditorRef()`.
+Await calls that return promises. Replace the `onChange` prop with
+`onDocumentChange` and read the data your app needs.
+
+`same` means the replacement covers the same task, even when the call or
+result changes. `partial` means the worker API covers part of the task or has
+a behavior change to account for. `none` means the worker has no equivalent.
+
+| Ref | Member | Use on the worker | State |
+| --- | --- | --- | --- |
+| `DocxEditorRef` | `commands` | `commands.execute` and `commands.getState`. `open` returns `opened` for the file picker. `save` returns `requested` when `onSaveRequest` returns or resolves to anything other than `true`, and `executed` when the editor saves. `find` and `replace` return `opened` and prefill the search field with selected plain text. A selection containing an inline object such as an image, field, or line break clears the field. With a collapsed selection, the dialog reuses the last selection-based query in the current document, if any. | partial |
+| `DocxEditorRef` | `getDocument` | See [Read document content](#read-document-content) for async reads and parsing a DOCX snapshot. | none |
+| `DocxEditorRef` | `getEditorRef` | See [Tasks done through `getEditorRef()`](#tasks-done-through-geteditorref) and [Read document content](#read-document-content). To locate paragraphs, use `getParagraphIdentities` and `resolveParagraphAnchors`. | none |
+| `DocxEditorRef` | `readRevisions` | `readRevisions()` has the same signature and returns the same `{ version, revisions }` result on both routes. | same |
+| `DocxEditorRef` | `validateEdits` | `validateEdits` can echo `expectVersion` in a mode refusal. See [Retry an edit batch](#retry-an-edit-batch). | partial |
+| `DocxEditorRef` | `applyEdits` | `applyEdits` can echo `expectVersion` in a mode refusal. See [Retry an edit batch](#retry-an-edit-batch). | partial |
+| `DocxEditorRef` | `exportStructuredWithPages` | `exportStructuredWithPages` waits for the worker's layout and can return a refusal if it is unavailable. | partial |
+| `DocxEditorRef` | `getPositionAtPoint` | `readPositionAtPoint` | same |
+| `DocxEditorRef` | `getCurrentPage` | `getCurrentPage` uses the scroll container's vertical midpoint to determine the current page. | partial |
+| `DocxEditorRef` | `getTotalPages` | `getTotalPages` can report a provisional count. Await `whenLayoutComplete` for the final count. | partial |
+| `DocxEditorRef` | `getMemoryStats` | `getMemoryStats` returns an empty `main` array. | partial |
+| `DocxEditorRef` | `whenLayoutComplete` | `whenLayoutComplete` rejects after 30 seconds by default. Pass `timeoutMs` to set the wait. | partial |
+| `DocxEditorRef` | `scrollToPage` | `scrollToPage` only scrolls to a page that has been laid out. To reach a later page, await `whenLayoutComplete` first. | partial |
+| `DocxEditorRef` | `scrollToParaId` | Await `scrollToParagraph` for top-level body paragraphs, passing the same `highlight` options to flash the paragraph. Paragraphs inside tables or block content controls are unsupported. In read-only or viewing mode, `scrollToParaId` also forwards the options and returns `true` immediately while navigation runs asynchronously. | partial |
+| `DocxEditorRef` | `scrollToPosition` | no equivalent yet | none |
+| `DocxEditorRef` | `scrollToCommentId` | `scrollToComment` | same |
+| `DocxEditorRef` | `scrollToChangeId` | `scrollToChange` accepts the revision ID returned by `readRevisions`. | same |
+| `DocxEditorRef` | `highlightRange` | No equivalent for selecting and highlighting an arbitrary display-position range. Use `scrollToParagraph` with `highlight` for a temporary paragraph flash. | none |
+| `DocxEditorRef` | `openPrintPreview` | `openPrintPreview` opens a window with a Print button. The browser must allow the popup. | partial |
+| `DocxEditorRef` | `print` | `print` needs the browser to allow the popup. | partial |
+| `DocxEditorRef` | `addComment` | `insertComment` adds the comment without opening the comments sidebar. | partial |
+| `DocxEditorRef` | `replyToComment` | `insertCommentReply` can return `null` when the parent has no anchor. | partial |
+| `DocxEditorRef` | `resolveComment` | `resolveComment` queues the change and returns immediately. The next `getComments` call may still show the old status. | partial |
+| `DocxEditorRef` | `proposeChange` | For a tracked change, use `applyEdits` with `suggest` on a single-line `insertText` or `replaceText` step. `proposeChanges` creates managed proposals that `readRevisions` omits. With either call, open the comments sidebar separately. In read-only or viewing mode with `allowHostProposals`, use `proposeChanges` because `applyEdits` refuses with `read-only`. | partial |
+| `DocxEditorRef` | `findInDocument` | `findParagraphs` | same |
+| `DocxEditorRef` | `applyFormatting` | `applyEdits` with a `formatText` step. `fontFamily` takes one font name for both character sets. | partial |
+| `DocxEditorRef` | `setParagraphStyle` | `applyEdits` with a `setParagraphStyle` step. The batch can refuse some styles or paragraphs. | partial |
+| `DocxEditorRef` | `insertBreak` | `applyEdits` with `insertPageBreakAfter` for page breaks at a paragraph or `insertSectionBreakAfter` for section breaks. The native Rust package refuses `insertPageBreakAfter` because it cannot save an inserted page break. In editing mode, `commands.execute("insertPageBreak", null)` inserts a page break at the selection in a top-level body paragraph and replaces any selected text. | partial |
+| `DocxEditorRef` | `getPageContent` | Use `exportStructuredWithPages`. The fragments are page-local, so reconstruct a paragraph split across pages from its fragments. `getPageContent` uses 1-based page numbers. Subtract 1 to get the corresponding export `pageIndex`. | partial |
+| `DocxEditorRef` | `getSelectionInfo` | `readSelectionInfo` | same |
+| `DocxEditorRef` | `getComments` | `getComments` returns a cached list without live anchor ranges or a document version. | partial |
+| `DocxEditorRef` | `onContentChange` | `onDocumentChange` sends a change notification without the parsed document. | partial |
+| `DocxEditorRef` | `onSelectionChange` | `onSelectionChange` reports `-1` for the paragraph indices. Read the paragraph ID with `readSelectionInfo`. | partial |
+| `DocxEditorRef` | `scrollToParagraph` | `scrollToParagraph` works for top-level body paragraphs. Pass `{ highlight: { color, durationMs } }` for a temporary flash with a custom CSS color and duration in milliseconds. Use `{ highlight: {} }` for the default yellow flash lasting 1,200 ms. Paragraphs inside tables or block content controls are unsupported. | partial |
+| `DocxEditorRef` | `insertComment` | `insertComment` adds the comment without opening the comments sidebar. | partial |
+| `DocxEditorRef` | `insertCommentReply` | `insertCommentReply` can return `null` when the parent has no anchor. | partial |
+| `DocxEditorRef` | `onDocumentChange` | `onDocumentChange` sends a change marker. For `applyEdits` or `validateEdits`, get `expectVersion` from an async read such as `readParagraphs`. | partial |
+
+### Tasks done through `getEditorRef()`
+
+| Task | Use on the worker | State |
+| --- | --- | --- |
+| Read the parsed document synchronously | See [Read document content](#read-document-content) for async reads and parsing a DOCX snapshot. | none |
+| Focus the editor | `focus` on `DocxEditorRef` | same |
+| Blur the editor | no equivalent yet | none |
+| Check whether the editor is focused | In a plugin, read `snapshot.inputFocused`. | same |
+| Undo the last edit | `commands.execute("undo", null)` | same |
+| Redo the last undone edit | `commands.execute("redo", null)` | same |
+| Check whether undo is available | `commands.getState("undo").enabled` reports whether the command is currently available. | partial |
+| Check whether redo is available | `commands.getState("redo").enabled` reports whether the command is currently available. | partial |
+| Set the selection by display position | no equivalent yet | none |
+| Insert text or replace selected text | Use `applyEdits` with an `insertText` or `replaceText` step for single-line text and an explicit target. Use `insertParagraphs` to insert several paragraphs. | partial |
+| Delete the selected text | `applyEdits` with a `deleteText` step and an explicit text range. | partial |
+| Select all text in the active story | `commands.execute("selectAll", null)` | same |
+| Paste content | `commands.execute("paste", null)` reads the browser clipboard. For text your app already has, use `applyEdits` with `insertText` or `replaceText` for a single line, or `insertParagraphs` to insert several paragraphs. | partial |
+| Copy or cut the selection | Use `commands.execute("copy", null)` or `commands.execute("cut", null)`. A command can report `executed` with no selection or after a failed clipboard write. Clipboard errors go to `onError`. | partial |
+| Read the selected text | Read `selectedText` from `readSelectionInfo`. | same |
+| Read the selection's display positions | In a plugin, use `snapshot.selection.displayRange` for positions in the rendered layout. | partial |
+| Find the text position at client coordinates | `readPositionAtPoint` on `DocxEditorRef` | same |
+| Read selection details in viewing mode | `readSelectionInfo` | same |
+| Find text in viewing mode | `search` to highlight matches in the editor, or `findText` for exact text matches in one scope. | partial |
+| Navigate to a paragraph, comment, or revision in viewing mode | Use `scrollToParagraph` for top-level body paragraphs, with `highlight` to flash the paragraph. Use `scrollToComment` for comments or `scrollToChange` for revisions. `scrollToParagraph` cannot reach paragraphs inside tables or block content controls. | partial |
+| Flush pending input | `flushPendingInput` on `DocxEditorRef` | same |
+| Read formatting at the caret | `commands.getState` for the state of individual formatting commands. | partial |
+| Apply formatting | `commands.execute` for supported formatting commands. | partial |
+| Run an editor command | `commands.execute` for supported editor commands. | partial |
+| Read page layout | `exportStructuredWithPages` for page sizes, or `geometry.getPageRect` in a plugin for the rendered page bounds. | partial |
+| Scroll to or reveal a display position | no equivalent yet | none |
+| Scroll to a paragraph by ID | `scrollToParagraph` works for top-level body paragraphs and accepts `highlight` to flash the paragraph. Paragraphs inside tables or block content controls are unsupported. | partial |
+| Scroll to a page | `scrollToPage` only scrolls to a page that has been laid out. To reach a later page, await `whenLayoutComplete` first. | partial |
+| Scroll to a comment | `scrollToComment` | same |
+| Scroll to a revision | `scrollToChange` | same |
+| Highlight a range | No equivalent for a display-position range. Use `scrollToParagraph` with `highlight` to flash a paragraph. | none |
+
+### Read document content
+
+After `onReady`, use `readParagraphs` for text or `exportStructuredWithPages`
+for structured content with page locations. Use `onDocumentChange` to decide
+when to refresh those reads. To locate paragraphs by identity, use
+`getParagraphIdentities` for the current document and `resolveParagraphAnchors`
+for existing anchors. When you need the full parsed document, call `save()`
+directly to produce a DOCX snapshot and parse it on demand. This bypasses
+`onSaveRequest` and calls `onSave` if you supplied it.
+
+```ts
+import { parseDocx } from "@betteroffice/docx";
+import type { DocxEditorRef } from "@betteroffice/docx-react";
+
+async function readBodyParagraphs(editor: DocxEditorRef) {
+  const result = await editor.readParagraphs({ story: "body", view: "accepted" });
+  return result.ok ? result.paragraphs : null;
+}
+
+async function parseCurrentSnapshot(editor: DocxEditorRef) {
+  const bytes = await editor.save();
+  return bytes ? await parseDocx(bytes) : null;
+}
+```
+
+### Retry an edit batch
+
+`insertText` and `replaceText` steps take single-line text. A newline is refused,
+including when you use these steps for text your app would otherwise paste.
+Use `insertParagraphs` to insert several paragraphs.
+
+Handle mode refusals from `validateEdits` or `applyEdits` before retrying. In
+viewing mode or a read-only editor, wait until editing is allowed. In suggesting
+mode, include `suggest` on every `insertText`, `replaceText`, `deleteText` and
+`formatText` step; other steps (such as `insertParagraphs`, `setParagraphStyle`,
+`insertSectionBreakAfter` and `setContentControlText`) cannot be recorded as
+tracked changes and need editing mode. Once the mode allows the batch, take
+`expectVersion` from a successful read such as `readParagraphs` and rebuild the
+targets from that read before retrying. A mode refusal can echo the original
+`expectVersion`.
+
+### Identify the selected paragraph
+
+The worker sets `startParagraphIndex` and `endParagraphIndex` to `-1`.
+Subscribe with the ref from `onReady`, then call `readSelectionInfo` for the
+initial selection. Read again when the selection changes and use its `paraId`
+when available. Call the cleanup function when the host stops watching the
+document.
+
+```ts
+import type { DocxEditorRef } from "@betteroffice/docx-react";
+
+function watchSelectedParagraph(editor: DocxEditorRef, show: (id: string | null) => void) {
+  let latest = 0;
+  const refresh = () => {
+    const request = ++latest;
+    void editor.readSelectionInfo().then((info) => {
+      if (request === latest) show(info?.paraId ?? null);
+    }).catch(console.error);
+  };
+  const unsubscribe = editor.onSelectionChange((state) => {
+    if (state) {
+      refresh();
+    } else {
+      ++latest;
+      show(null);
+    }
+  });
+  refresh();
+  return () => {
+    ++latest;
+    unsubscribe();
+  };
+}
+```
+
+### Read a page's size
+
+Use `exportStructuredWithPages` for page sizes. The `width` and `height` in
+`size` are in unzoomed CSS pixels. Page index `0` is the first physical page.
+For bounds of a rendered page, use `getPageBounds` on the context passed to
+`onRenderedDomContextReady`.
+
+```ts
+import type { DocxEditorRef } from "@betteroffice/docx-react";
+
+async function firstPageSize(editor: DocxEditorRef) {
+  const result = await editor.exportStructuredWithPages({
+    revisionView: "markup",
+    stories: ["body"],
+  });
+  return result.ok ? result.content.layout.pages[0]?.size ?? null : null;
+}
+```
+
+### Read a collaboration replica
+
+In `collaboration.onReplica`, use the `async` property for replica reads.
+Await `encodeStateVector` or `encodeStateAsUpdate`. For chunked updates, await
+`encodeStateAsUpdateChunks` when available. `onReplica` can also receive `null`
+when the replica closes. Keep the callback stable across renders so the editor
+doesn't call it again with `null` and then with the replica after each render.
+
+```tsx
+import { DocxEditor } from "@betteroffice/docx-react";
+import type { AsyncReplicaAdapter, CollaborationReplica } from "@betteroffice/docx/collaboration";
+
+function onReplica(replica: CollaborationReplica | null) {
+  if (!replica || !("async" in replica)) return;
+  const workerReplica = replica as AsyncReplicaAdapter;
+  void workerReplica.async.encodeStateVector().then(console.log, console.error);
+}
+
+function ReplicaEditor({ file }: { file: File }) {
+  return <DocxEditor file={file} collaboration={{ onReplica }} />;
+}
+```
+
+### Wait for the worker editor
 
 The default editor loads as a separate chunk. Until it loads, `DocxEditor`
 shows `loadingIndicator` and the forwarded ref is `null`, so do not read the ref
@@ -117,6 +333,10 @@ replacement, so destructuring (`const { saveAsync } = api`) throws too.
 | `handle` | `commands` |
 | `cell`, `cellAsync`, `rangeCells`, `rangeCellsAsync`, `readCellsSync` | `readCells(request)` |
 | `editCell`, `editCellAsync` | `applyEdits(request)` |
+| `handle.applyOps` with `addConditionalFormat` | Use an `addConditionalFormat` step in `applyEdits` and read `ruleId` from its receipt. |
+| `handle.applyOps` with `removeConditionalFormat` | Use a `removeConditionalFormat` step with `sheetId` and `ruleId`. |
+| `handle.applyOps` with `setDefinedName` | Use `setDefinedName` as the sole step. Pass a catalog sheet ID for a sheet scope. |
+| `handle.applyOps` with `deleteDefinedName` | Use `deleteDefinedName` as the sole step. Pass a catalog sheet ID for a sheet scope. |
 | `selectCells`, `selectCellsAsync`, `clearSelection` | plugin `navigation.selectCells` |
 | `getPositionAtPoint` | plugin `geometry.getPositionAtPoint` |
 

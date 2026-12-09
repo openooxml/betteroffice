@@ -381,6 +381,7 @@ function renderPeerlessEditor(bytes: Uint8Array, index: number) {
         </div>
       ) : undefined}
       style={gridRoot ? { position: 'static', display: 'grid', gap: 8 } : staticRoot ? { position: 'static' } : undefined}
+      showSheetHeaders={parameters.has('headers')}
       plugins={[slotPlugin]}
       pluginGrants={{ routes: { document: 'write', editBatches: true } }}
       collaboration={

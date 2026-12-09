@@ -21,9 +21,9 @@ import type { XlsxPngTarget } from '../wasm/pngTarget';
 import { workbookPngFonts } from '../wasm/pngDisplayList';
 import { localNowSerial } from './calculationClock';
 import { settledDisplayListJson } from './settledFrame';
-import { createWorkbookCommandState, projectEditState, translateStructureEditResult, translateWorkbookSheetIds, withStructureEditTargets, type WorkbookCommandState } from './commandHandlers';
+import { createWorkbookCommandState, hasCopyFromEdit, projectEditState, translateStructureEditResult, translateWorkbookSheetIds, withStructureEditTargets, type WorkbookCommandState } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
-import { isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
+import { hasConditionalFormatOrNameEdit, isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './commandProtocol';
 import {
   WORKBOOK_SESSION_POLICIES,
   type WorkbookPngOptions,
@@ -539,7 +539,8 @@ export function createWorkbookSessionHost(
         return withStructureEditTargets(request, commands.sheetIds, opened.sheetInfo().sheetIds,
           (resolved) => opened.validateEdits(resolved));
       }
-      if (commands && (commands.throughSeq || commands.sheetRevision) && hasLayoutEdit(request)) {
+      if (commands && ((commands.throughSeq || commands.sheetRevision) && hasLayoutEdit(request) ||
+        hasConditionalFormatOrNameEdit(request.steps) || hasCopyFromEdit(request.steps))) {
         return translateWorkbookSheetIds(request, commands.sheetIds, opened.sheetInfo().sheetIds,
           (resolved) => opened.validateEdits(resolved));
       }
@@ -552,11 +553,13 @@ export function createWorkbookSessionHost(
       const step = findStructureEdit(request);
       const structure = step && commands ? { step, beforeSheetIds: [...commands.sheetIds],
         beforeEngineIds: opened.sheetInfo().sheetIds } : undefined;
-      const currentCatalog = (structure || commands?.sheetRevision) && request.expectVersion === opened.version();
+      const engineBatch = commands && (hasConditionalFormatOrNameEdit(request.steps) || hasCopyFromEdit(request.steps));
+      const currentCatalog = (structure || commands?.sheetRevision || engineBatch) &&
+        request.expectVersion === opened.version();
       const result = !currentCatalog ? opened.applyEdits(request)
         : structure ? withStructureEditTargets(request, structure.beforeSheetIds, structure.beforeEngineIds,
           (resolved) => opened.applyEdits(resolved))
-        : commands && hasLayoutEdit(request)
+        : commands && (engineBatch || hasLayoutEdit(request))
           ? translateWorkbookSheetIds(request, commands.sheetIds, opened.sheetInfo().sheetIds,
             (resolved) => opened.applyEdits(resolved))
           : orderedRequest(request, (resolved) => opened.applyEdits(resolved));
