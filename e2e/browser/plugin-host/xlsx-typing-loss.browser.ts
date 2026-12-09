@@ -18,6 +18,9 @@ declare global {
     __xlsxTypingLoss: {
       selectionSeq: number;
       format: CommandStatus | null;
+      holdSelection?: boolean;
+      releaseSelection?: () => void;
+      onRefresh?: (status: CommandStatus) => void;
       hostCommand?: Promise<{ ok: boolean }>;
       busyBatch?: ReturnType<WorkerEditorApiProbe['applyEdits']>;
     };
@@ -47,8 +50,9 @@ async function open(page: Page) {
         const command = message.args[0] as WorkbookCommand;
         const toolbar = command.kind === 'applyOps' ? command.payload.toolbar?.id : undefined;
         const format = toolbar === 'bold' || toolbar === 'merge';
+        const refresh = toolbar === 'refreshProposals';
         const select = command.kind === 'select';
-        if (format || select) {
+        if (format || refresh || select) {
           const onReply = (event: MessageEvent<HostMessage>) => {
             const reply = event.data;
             if (reply?.protocol !== 1 || reply.kind !== 'reply' || reply.id !== message.id) return;
@@ -56,8 +60,21 @@ async function open(page: Page) {
             if (!reply.ok) return;
             const status = (reply.value as WorkbookWireAck).statuses.find(({ seq }) => seq === command.seq);
             if (!status) return;
-            if (select && (status.status === 'applied' || status.status === 'noop')) probe.selectionSeq = status.seq;
+            if (select && (status.status === 'applied' || status.status === 'noop')) {
+              if (probe.holdSelection) {
+                event.stopImmediatePropagation();
+                probe.holdSelection = false;
+                probe.releaseSelection = () => {
+                  probe.releaseSelection = undefined;
+                  probe.selectionSeq = status.seq;
+                  worker.dispatchEvent(new MessageEvent('message', { data: reply }));
+                };
+                return;
+              }
+              probe.selectionSeq = status.seq;
+            }
             if (format) probe.format = status;
+            if (refresh) probe.onRefresh?.(status);
           };
           worker.addEventListener('message', onReply, true);
         }
@@ -216,4 +233,40 @@ test('xlsx typing stays in B1 when a host merge of columns A and B is refused', 
   await expectFormat(page, false);
   expect(await pinnedEvaluate(page, () => window.__xlsxTypingLoss.hostCommand!)).toMatchObject({ ok: false });
   await expect.poll(() => readCells(page, 'A1:B1')).toEqual([[originalA1, 'be']]);
+});
+
+test('xlsx typing survives 260 proposal refreshes after a held selection reply', async ({ page }) => {
+  test.setTimeout(60_000);
+  await open(page);
+  await page.evaluate(() => { window.__xlsxTypingLoss.holdSelection = true; });
+  await columnA(page).click();
+  await page.waitForFunction(() => Boolean(window.__xlsxTypingLoss.releaseSelection));
+  await expect(grid(page)).toBeFocused();
+  await page.keyboard.type('b');
+  const input = page.getByTestId('xlsx-cell-editor');
+  await expect(input).toHaveValue('b');
+  await page.evaluate(() => window.__xlsxTypingLoss.releaseSelection!());
+
+  const refreshed = await pinnedEvaluate(page, async () => {
+    const probe = window.__xlsxTypingLoss;
+    const { commands } = window.__xlsxWorkerEditor.peerless!.editor;
+    const statuses: CommandStatus[] = [];
+    try {
+      for (let i = 0; i < 260; i++) {
+        const refresh = new Promise<CommandStatus>((resolve) => { probe.onRefresh = resolve; });
+        if (!(await commands.execute('proposalsPanel', { open: true })).ok) throw new Error('Could not open proposals');
+        statuses.push(await refresh);
+        if (!(await commands.execute('proposalsPanel', { open: false })).ok) throw new Error('Could not close proposals');
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    } finally { probe.onRefresh = undefined; }
+    return { selectionSeq: probe.selectionSeq, statuses };
+  });
+  expect(refreshed.statuses.map(({ seq, status }) => ({ seq, status }))).toEqual(
+    Array.from({ length: 260 }, (_, index) => ({ seq: refreshed.selectionSeq + index + 1, status: 'applied' })));
+  await expect(input).toHaveValue('b');
+  await expect(input).toBeFocused();
+  await page.keyboard.type('e');
+  await page.keyboard.press('Enter');
+  await expectInput(page, 'be');
 });

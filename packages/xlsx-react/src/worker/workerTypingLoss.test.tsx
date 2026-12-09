@@ -52,8 +52,7 @@ beforeEach(() => {
     save() {}, restore() {}, setTransform() {}, beginPath() {}, rect() {}, clip() {},
   } as unknown as CanvasRenderingContext2D);
   const paint = spyOn(xlsx, 'paintDisplayList').mockImplementation(() => {});
-  const proposals = spyOn(xlsx, 'isProposalsAvailable').mockReturnValue(false);
-  restore.push(() => context.mockRestore(), () => paint.mockRestore(), () => proposals.mockRestore());
+  restore.push(() => context.mockRestore(), () => paint.mockRestore());
 });
 
 afterEach(async () => {
@@ -95,7 +94,8 @@ function selectColumn(view: ReturnType<typeof render>, col: number, shiftKey = f
   fireEvent.mouseDown(header, { button: 0, shiftKey });
 }
 
-async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Array, options?: OpenWorkbookSessionOptions) {
+async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Array,
+  options?: OpenWorkbookSessionOptions, proposalsAvailable = false) {
   bytes ??= await numbersWorkbook(1);
   const calls = new Map<number, WorkbookCommand>();
   const statuses = new Map<number, CommandStatus>();
@@ -120,7 +120,8 @@ async function mount(selection: 'columnA' | 'A1' | 'B1' | 'B2', bytes?: Uint8Arr
     for (const status of ack.statuses) statuses.set(status.seq, status);
   }));
   const open = spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
-  restore.push(() => open.mockRestore());
+  const proposals = spyOn(xlsx, 'isProposalsAvailable').mockReturnValue(proposalsAvailable);
+  restore.push(() => open.mockRestore(), () => proposals.mockRestore());
   let api: XlsxAsyncEditorApi | undefined;
   const view = render(<XlsxWorkerEditor backend="peerless" file={bytes} showSheetHeaders
     onReady={(ready) => { api = ready; }} />);
@@ -468,6 +469,98 @@ test('typing cancellation is unchanged after a refused row insert', async () => 
   expect(await run.status(insertRows)).toMatchObject({ status: 'refused', reason: 'unsupported' });
   expect(await run.status(edit('be'))).toMatchObject({ status: 'cancelled', reason: 'dependency-refused' });
   expect(await cellInput(run.session)).toBe('0');
+}, 20_000);
+
+const select: CommandMatch = (command) => command.kind === 'select';
+const refreshProposals = toolbar('refreshProposals');
+
+async function draftWhileSelecting(run: MountedEditor) {
+  const before = run.session.throughSeq;
+  return run.withHeldReplies(async (reply) => {
+    selectColumn(run.view, 0);
+    const dependency = await reply((command) => select(command) && command.seq > before);
+    return { dependency, input: await openDraft(run) };
+  });
+}
+
+async function refreshWhileTyping(run: MountedEditor, after: number, count: number) {
+  for (let seq = after + 1; seq <= after + count; seq++) {
+    await act(async () => {
+      expect(await run.api.commands.execute('proposalsPanel', { open: true })).toMatchObject({ ok: true });
+      expect(await run.status((command) => refreshProposals(command) && command.seq === seq))
+        .toMatchObject({ status: 'applied' });
+      expect(await run.api.commands.execute('proposalsPanel', { open: false })).toMatchObject({ ok: true });
+    });
+  }
+  expect(run.view.getByTestId('xlsx-cell-editor')).toHaveProperty('value', 'b');
+  expect(await cellInput(run.session)).toBe('0');
+}
+
+test('a draft survives 260 commands after its selection is applied', async () => {
+  const run = await mount('A1', undefined, undefined, true);
+  const { dependency, input } = await draftWhileSelecting(run);
+  expect(await run.status((command) => command === dependency)).toMatchObject({ status: 'applied' });
+  await refreshWhileTyping(run, dependency.seq, 260);
+  commitDraft(input);
+  await expectKept(run);
+}, 45_000);
+
+test('a draft survives 192 acknowledged commands with 64 more in flight', async () => {
+  const run = await mount('A1', undefined, { collaborative: true, clientId: 701 }, true);
+  const replica = run.api.collaboration!;
+  const update = await replica.encodeStateAsUpdate(await replica.encodeStateVector());
+  const { dependency, input } = await draftWhileSelecting(run);
+  expect(await run.status((command) => command === dependency)).toMatchObject({ status: 'applied' });
+  await refreshWhileTyping(run, dependency.seq, 192);
+
+  const first = dependency.seq + 193;
+  const { updates } = await run.withHeldReplies(async (reply) => {
+    const updates = Promise.all(Array.from({ length: 64 }, () => replica.applyUpdate(update)));
+    void updates.catch(() => {});
+    await reply((command) => command.kind === 'applyUpdate' && command.seq === first + 63);
+    expect(run.session.throughSeq).toBe(first - 1);
+    commitDraft(input);
+    return { updates };
+  });
+  await updates;
+  await expectKept(run);
+}, 45_000);
+
+test('a draft still depends on a refused command after 260 more commands', async () => {
+  const run = await mount('A1', await workbookWithInvalidFormula(), undefined, true);
+  const { dependency, input } = await run.withHeldReplies(async (reply) => {
+    void run.api.commands.execute('insertRows', { position: 'above' });
+    const dependency = await reply(insertRows);
+    return { dependency, input: await openDraft(run) };
+  });
+  expect(await run.status(insertRows)).toMatchObject({ status: 'refused', reason: 'unsupported' });
+  await refreshWhileTyping(run, dependency.seq, 260);
+  await run.withHeldReplies(async (reply) => {
+    commitDraft(input);
+    expect((await reply(edit('be'))).afterSeq).toBe(dependency.seq);
+  });
+  expect(await run.status(edit('be'))).toMatchObject({ status: 'cancelled', reason: 'dependency-refused' });
+  expect(await cellInput(run.session)).toBe('0');
+}, 45_000);
+
+test('Enter sends afterSeq while the selection reply is still held', async () => {
+  const run = await mount('A1');
+  const before = run.session.throughSeq;
+  await run.withHeldReplies(async (reply) => {
+    selectColumn(run.view, 0);
+    const dependency = await reply((command) => select(command) && command.seq > before);
+    commitDraft(await openDraft(run));
+    expect((await reply(edit('be'))).afterSeq).toBe(dependency.seq);
+  });
+  await expectKept(run);
+}, 20_000);
+
+test('Enter stores the draft immediately after the selection reply', async () => {
+  const run = await mount('A1');
+  const { dependency, input } = await draftWhileSelecting(run);
+  expect(await run.status((command) => command === dependency)).toMatchObject({ status: 'applied' });
+  commitDraft(input);
+  await expectKept(run);
 }, 20_000);
 
 async function expectTypingAfterRefusedDependency(
