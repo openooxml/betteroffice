@@ -42,7 +42,7 @@ function aliasSource(provider: NonNullable<MeasurementProvider>): FontProvider {
     resolveLastResort: (...args) => resolveLastResort?.(...args)!,
     resolveBaseLatin: provider.resolveBaseLatin?.bind(provider),
     resolveGlyphFallback: provider.resolveGlyphFallback?.bind(provider),
-  };
+  } as FontProvider;
 }
 
 function prepareForOpen(
