@@ -1903,6 +1903,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     dropChart();
     selectHeader(axis, index, event.shiftKey);
     focus();
+    // the labels are not focusable: the press's default action would blur the grid again.
+    event.preventDefault();
   };
   const onHeaderResize = (axis: 'col' | 'row', index: number, size: number,
     run?: { at: number; count: number }) => {
@@ -1972,6 +1974,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       };
       return { label: t(axis === 'columnHeader' ? 'editor.columnHeaderMenuLabel' : 'editor.rowHeaderMenuLabel'),
         testId: axis === 'columnHeader' ? 'xlsx-column-header-menu' : 'xlsx-row-header-menu',
+        returnFocus: focus,
         entries: () => guardEntries(xlsxContextMenuEntries(axis, commands.store, t, freezeTarget()),
           () => !run?.failure && editable()) };
     },
