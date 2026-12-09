@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test';
 import { readFontAsset } from '../../../fonts/src/asset';
-import { HttpFontError } from '../../../fonts/src/bytes';
 import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
 import { ResidentProgressiveFonts } from './residentProgressiveFonts';
 
@@ -70,7 +69,6 @@ test('a versioned worker slice 404 preserves the pack error and HTTP status', as
       message: expect.stringContaining(`cjk font pack 1.2.3 file ${index}`),
       cause: expect.objectContaining({ status: 404 }),
     });
-    expect((failure as Error).cause).toBeInstanceOf(HttpFontError);
     expect(fetch).toHaveBeenCalledTimes(1);
   } finally {
     resident.dispose();

@@ -189,7 +189,7 @@ export function createFontRuntime(lookup: FontPackLookup, {
       ? packAssetUrl(face, file, root) : new URL(file, root);
     const sliceBase = (root: URL) => assets?.versioned ? `${root.href}#redirect-error` : root.href;
     const decoderUrl = (url: URL | undefined) => url && new URL('decoder/fontpack.wasm', url);
-    const location = {
+    const location: SliceLocation = {
       ref,
       base: baseUrl ? sliceBase(baseUrl) : '',
       url: async (file: string) => {
