@@ -758,7 +758,11 @@ impl SourceIndex {
             .unwrap_or(false)
     }
 
-    fn with_source_paragraph<T>(&self, key: &str, read: impl FnOnce(&XmlElement) -> T) -> Option<T> {
+    fn with_source_paragraph<T>(
+        &self,
+        key: &str,
+        read: impl FnOnce(&XmlElement) -> T,
+    ) -> Option<T> {
         use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
 
         fn paragraphs(node: &XmlElement, output: &mut BTreeMap<u32, XmlElement>) {
