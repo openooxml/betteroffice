@@ -34,7 +34,7 @@ function openNode(options: OpenDiagramOptions = {}) {
 }
 
 function formula(snapshot: DiagramSnapshot): string | undefined {
-  return snapshot.pages[0].shapes[0].cells.find(({ name }) => name === cell.cellName)?.formula;
+  return snapshot.pages[0].shapes[0].cells.find(({ name }) => name === cell.cellName)?.formula ?? undefined;
 }
 
 test('opens the same snapshot in the worker as in the sync handle', async () => {
