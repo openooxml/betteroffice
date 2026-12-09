@@ -99,6 +99,22 @@ test('an export omits Verdana when bold italic has no exact last resort face', a
   }
 });
 
+test('an export omits Oswald Black when italic and upright substitutes are inexact', async () => {
+  const { added, load, restore } = lastResortPainter();
+  const oswald = [true, false].map((italic) => ({ family: 'Oswald Black', bold: false, italic }));
+  const calibri = { family: 'Calibri', bold: false, italic: false };
+  try {
+    await load([oswald[0]!]);
+    await load([oswald[1]!]);
+    expect(added.map(({ weight, style }) => [weight, style])).toEqual([['400', 'normal'], ['700', 'normal']]);
+    expect(await exportFaces([calibri, ...oswald], null)).toEqual([{ ...calibri, bytes: new Uint8Array(3) }]);
+    expect(await exportFaces([calibri, oswald[0]!, { ...oswald[1]!, bold: true }], null))
+      .toEqual([{ ...calibri, bytes: new Uint8Array(3) }]);
+  } finally {
+    restore();
+  }
+});
+
 test('an all-bundled export keeps the bundled faces and their flags', async () => {
   const { load, restore } = lastResortPainter();
   const requests = ['Calibri', 'Cambria'].map((family) => ({ family, bold: false, italic: false }));
@@ -116,27 +132,19 @@ test('an all-bundled export keeps the bundled faces and their flags', async () =
 test('an export with a bundled face also gets the last resort faces an editor with remote fonts off paints with', async () => {
   const { added, lastResort, load, restore } = lastResortPainter();
   try {
-    await load(['Verdana', 'Arial Black'].map((family) => ({ family, bold: false, italic: false })));
-    const exported = await exportFaces(['Calibri', 'Verdana', 'Arial Black', 'Tahoma'].map((family) => ({ family, bold: false, italic: false })), null);
+    const verdana = [false, true].map((bold) => ({ family: 'Verdana', bold, italic: false }));
+    const calibri = { family: 'Calibri', bold: false, italic: false };
+    await load(verdana);
+    const exported = await exportFaces([calibri, ...verdana, { ...calibri, family: 'Tahoma' }], null);
     expect(exported.map(({ bytes, ...face }) => ({ ...face, byteLength: bytes.byteLength }))).toEqual([
-      { family: 'Calibri', bold: false, italic: false, byteLength: 3 },
-      { family: 'Verdana', bold: false, italic: false, byteLength: lastResort('Verdana', false, false).byteLength },
-      // Arial Black's last resort face is bold; the export still draws its regular cells with it.
-      { family: 'Arial Black', bold: false, italic: false, byteLength: lastResort('Arial Black', false, false).byteLength },
+      { ...calibri, byteLength: 3 },
+      ...verdana.map((font) => ({ ...font, byteLength: lastResort(font.family, font.bold, font.italic).byteLength })),
     ]);
     // with no bundled face, the engine's own faces and their script and glyph fallbacks draw the sheet.
-    expect(await editorExportFaces(['Verdana', 'Arial Black'].map((family) => ({ family, bold: false, italic: false })), null, undefined))
-      .toBeUndefined();
+    expect(await editorExportFaces(verdana, null, undefined)).toBeUndefined();
     // a Verdana face the host registered since draws Verdana in place of the last resort face, so the export leaves it out.
     added.push({ family: 'Verdana', weight: '400', style: 'normal' });
-    const calibri = { family: 'Calibri', bold: false, italic: false };
-    expect((await exportFaces([calibri, { ...calibri, family: 'Verdana' }], null)).map(({ family }) => family)).toEqual(['Calibri']);
-    // regular Arial Black draws in a regular host face, or in a bold one added after its bold last resort face.
-    for (const weight of ['400', '700']) {
-      added.push({ family: 'Arial Black', weight, style: 'normal' });
-      expect((await exportFaces([calibri, { ...calibri, family: 'Arial Black' }], null)).map(({ family }) => family)).toEqual(['Calibri']);
-      added.pop();
-    }
+    expect((await exportFaces([calibri, ...verdana], null)).map(({ family }) => family)).toEqual(['Calibri']);
   } finally {
     restore();
   }
