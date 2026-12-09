@@ -521,7 +521,7 @@ for (const route of ['worker', 'in-thread'] as const) {
     const slide = await zip.file(path)!.async('string');
     zip.file(path, slide.replace('<a:bodyPr/>', '<a:bodyPr wrap="none"><a:normAutofit/></a:bodyPr>')
       .replace('cx="6000000" cy="2400000"', 'cx="2476500" cy="952500"')
-      .replaceAll('Liberation Sans', family));
+      .replace(/Liberation Sans/g, family));
     const file = await zip.generateAsync({ type: 'uint8array' });
     const direct = openPresentation(file, { fonts: [{ family: 'Liberation Sans', bytes: new Uint8Array(await readFile(fontPath)) }] });
     const onSave = mock((_bytes: Uint8Array) => {});
