@@ -284,9 +284,8 @@ describe('native package release wiring', () => {
           '  "api repos/"*/actions/runs/*|"run watch "*)',
           '    if [ "$1" = api ]; then id=${2##*/}; else id=$3; fi',
           '    if [ "$1" = api ] && [ "$4" = "[.status, .conclusion] | @tsv" ]; then',
-          '      conclusion=success',
-          `      if [ -f "${directory}/watch-failed-$id" ]; then conclusion=failure; fi`,
-          '      printf "completed\\t%s\\n" "$conclusion"; exit 0',
+          `      if [ -f "${directory}/watch-failed-$id" ]; then printf "completed\\tfailure\\n"; exit 0; fi`,
+          '      echo "gh: Not Found (HTTP 404)" >&2; exit 1',
           '    fi',
           `    if [ "$id" = ${runIds[0]} ] && [ "$(grep -Ec "^(api repos/.*/actions/runs/$id |run watch $id )" "${log}")" -le ${visibilityDelay} ]; then`,
           `      echo "${visibilityError}" >&2; exit 1`,
@@ -312,7 +311,20 @@ describe('native package release wiring', () => {
         ].join('\n'),
         { mode: 0o755 }
       );
-      writeFileSync(join(directory, 'timeout'), '#!/bin/sh\n[ "$1:$2" = -k:5s ] || exit 2\nshift 2\ncase "$1:$3" in 125m:run|*s:run|*s:api) ;; *) exit 2 ;; esac\nshift\nexec "$@"\n', { mode: 0o755 });
+      writeFileSync(join(directory, 'timeout'), [
+        '#!/bin/sh',
+        '[ "$1:$2" = -k:5s ] || exit 2',
+        'shift 2',
+        'case "$1:$3:$4" in',
+        '  125m:run:watch|*s:api:*) ;;',
+        '  *s:run:watch)',
+        '    case "${1%s}" in ""|*[!0-9]*) exit 2 ;; esac',
+        `    grep -q "^run watch $5 " "${log}" || exit 2 ;;`,
+        '  *) exit 2 ;;',
+        'esac',
+        'shift',
+        'exec "$@"'
+      ].join('\n'), { mode: 0o755 });
       const check = join(directory, 'check-publisher-files.sh');
       writeFileSync(check, [
         `echo check-publisher-files >> "${log}"`,
