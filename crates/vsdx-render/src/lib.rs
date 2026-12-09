@@ -35,7 +35,6 @@ struct LayoutCache {
 #[derive(Clone, Copy)]
 struct LayoutFace {
     id: ooxml_text::FontId,
-    exact_family: bool,
     synthetic_bold: bool,
     synthetic_italic: bool,
 }
@@ -1422,7 +1421,6 @@ impl Renderer {
                 ) {
                     return Some(LayoutFace {
                         id: font,
-                        exact_family: family == candidate_family,
                         synthetic_bold: bold && !candidate_bold,
                         synthetic_italic: italic && !candidate_italic,
                     });

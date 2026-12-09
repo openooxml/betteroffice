@@ -111,7 +111,7 @@ impl Renderer {
     ) {
         let face = self
             .cached_font_for(run, cache)
-            .filter(|face| face.exact_family && run.size_in.is_finite() && run.size_in > 0.0);
+            .filter(|_| run.size_in.is_finite() && run.size_in > 0.0);
         let mut chars = run.text.char_indices().peekable();
         while let Some((from, ch)) = chars.next() {
             let small = run.small_caps && ch.is_lowercase();

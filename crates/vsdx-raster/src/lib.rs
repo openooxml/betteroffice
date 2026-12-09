@@ -1132,6 +1132,57 @@ mod tests {
     }
 
     #[test]
+    fn substituted_faces_paint_the_same_positioned_outlines_and_styles() {
+        let bytes = include_bytes!("../tests/fixtures/parity/parity-text.vsdx");
+        let package = vsdx_parse::parse_vsdx(bytes).unwrap();
+        let renderer_with_face = |family: &str| {
+            let mut renderer = Renderer::default();
+            let font = renderer
+                .register_font(
+                    family,
+                    false,
+                    false,
+                    include_bytes!("../../../packages/fonts/assets/LiberationSans-Regular.ttf")
+                        .to_vec(),
+                )
+                .unwrap();
+            (renderer, font)
+        };
+        let (exact_renderer, _) = renderer_with_face("Arial");
+        let (substituted_renderer, font) = renderer_with_face("sans-serif");
+        let list = substituted_renderer
+            .layout_page(&package, &package.page_part_paths[0])
+            .unwrap();
+        let (paragraphs, lines) = list
+            .primitives
+            .iter()
+            .find_map(|primitive| match primitive {
+                Primitive::TextBox {
+                    paragraphs, lines, ..
+                } => Some((paragraphs, lines)),
+                _ => None,
+            })
+            .unwrap();
+        let glyph_runs = || lines.iter().flat_map(|line| &line.glyph_runs);
+        assert!(glyph_runs().any(|run| run.synthetic_bold));
+        assert!(glyph_runs().any(|run| run.synthetic_italic));
+        assert!(glyph_runs().all(|run| run.font_id == font.to_u32()));
+        let mut diagnostics = paragraphs
+            .iter()
+            .flat_map(|paragraph| &paragraph.runs)
+            .flat_map(|run| &run.diagnostics);
+        assert!(diagnostics.any(|diagnostic| {
+            diagnostic.code == "font-substituted"
+                && diagnostic.detail == "font substituted for 'Arial'"
+        }));
+
+        let exact = render_page(&exact_renderer, &package, 0, 1.0).unwrap();
+        let substituted = render_page(&substituted_renderer, &package, 0, 1.0).unwrap();
+        ink_bounds(&substituted);
+        assert!(substituted.bytes == exact.bytes, "substitution changed the PNG");
+    }
+
+    #[test]
     fn positioned_outlines_and_string_fallback_agree_for_plain_text() {
         let package = vsdx_parse::parse_vsdx(include_bytes!(
             "../../vsdx-parse/tests/fixtures/export-mixed-pages.vsdx"
