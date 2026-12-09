@@ -28,7 +28,8 @@ use xlsx_render::{display_text, format_code_for_cell};
 
 use super::staging::CommitHistory;
 use super::target::{
-    CellTarget, FindRequest, RangeAddress, RangeTarget, ReadRequest, Resolved, cell_target, parse_cell,
+    CellTarget, FindRequest, RangeAddress, RangeTarget, ReadRequest, Resolved, cell_target,
+    parse_cell,
 };
 use super::{
     ActiveSheetHistory, FILTER_DATABASE_NAME, FormulaEntry, HiddenSizes, PreparedOps, StagedApply,
@@ -669,8 +670,7 @@ impl<'de> Deserialize<'de> for EditStep {
             && matches!(
                 object.get("op").and_then(Value::as_str),
                 Some("setCellInputs" | "setFormulas")
-            )
-        {
+            ) {
             match serde_json::from_value(value).map_err(D::Error::custom)? {
                 CopiedEdit::SetCellInputs {
                     target,
@@ -1935,12 +1935,14 @@ impl Workbook {
                     let current = current_cell_state(&self.model, resolved.sheet, cell);
                     let source = if let Some(origin) = copy_origin {
                         let source = shift(source, origin, cell)?;
-                        validate_formula(&source, &self.model, resolved.sheet).map_err(|problem| {
-                            at(
-                                EditFailureCode::InvalidStep,
-                                format!("the formula for {} {problem}", cell.to_a1()),
-                            )
-                        })?;
+                        validate_formula(&source, &self.model, resolved.sheet).map_err(
+                            |problem| {
+                                at(
+                                    EditFailureCode::InvalidStep,
+                                    format!("the formula for {} {problem}", cell.to_a1()),
+                                )
+                            },
+                        )?;
                         source
                     } else {
                         source.clone()
@@ -3343,7 +3345,9 @@ mod tests {
     #[test]
     fn copied_steps_shift_by_one_offset_and_keep_carried_formula_text() {
         let mut model = xlsx_model::Workbook::default();
-        model.sheets.extend([Sheet::new("Data"), Sheet::new("Other")]);
+        model
+            .sheets
+            .extend([Sheet::new("Data"), Sheet::new("Other")]);
         let mut workbook = Workbook::from_model(model).unwrap();
         let request: EditRequest = serde_json::from_value(json!({
             "expectVersion": workbook.version(),

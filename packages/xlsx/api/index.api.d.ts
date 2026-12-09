@@ -738,6 +738,8 @@ export type XlsxEditOperation = {
     op: 'setCellInputs';
     target: XlsxRangeTarget;
     inputs: string[][];
+    /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+    copyFrom?: XlsxCellAddress;
 } | {
     op: 'setCellValues';
     target: XlsxRangeTarget;
@@ -747,6 +749,8 @@ export type XlsxEditOperation = {
     op: 'setFormulas';
     target: XlsxRangeTarget;
     formulas: string[][];
+    /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+    copyFrom?: XlsxCellAddress;
 } | {
     /** Relative mutations resolve against each cell's current format. */
     op: 'setNumberFormat';
@@ -1859,6 +1863,7 @@ export type WorkbookSubmitOptions<X = unknown> = SubmitOptions<X>;
 export type WorkbookEchoHooks<X = unknown> = EchoHooks<X, WorkbookCommandFrame>;
 export declare function isConditionalFormatOrNameEdit(step: unknown): boolean;
 export declare function hasConditionalFormatOrNameEdit(steps: unknown): boolean;
+export declare function hasCopyFromEdit(steps: unknown): boolean;
 export declare function isWorkbookCommandFrameRequest(value: unknown): value is WorkbookCommandFrameRequest;
 export declare function validateWorkbookCommandEnvelope(value: unknown): asserts value is WorkbookCommand;
 export declare function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFrameBytes?: ReadonlyMap<number, number>): void;
