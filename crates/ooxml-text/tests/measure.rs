@@ -4880,3 +4880,50 @@ fn leading_default_tab_uses_document_interval_only_with_authoritative_shaping() 
         );
     }
 }
+
+#[test]
+fn substitute_units_do_not_round_the_requested_line_box() {
+    let mut store = FontStore::new();
+    let bases = [
+        include_bytes!("fonts/LiberationSans-Regular.ttf").to_vec(),
+        include_bytes!("fonts/NotoSansKR-Subset.otf").to_vec(),
+    ]
+    .map(|bytes| store.register(bytes).unwrap());
+    assert_eq!(store.metrics(bases[1]).unwrap().units_per_em, 1000);
+    // (family, size in pt, hhea ascent, hhea descent, units per em, East Asian pitch)
+    for (family, size_pt, ascent, descent, upem, pitch) in [
+        ("Arial Black", 64.0, 2254.0, 634.0, 2048.0, 1.0),
+        ("Cambria", 11.0, 1946.0, 455.0, 2048.0, 1.0),
+        ("MS Mincho", 10.5, 220.0, 36.0, 256.0, 1.3),
+    ] {
+        let requested = ooxml_text::word_fonts::requested_line_metrics(family).unwrap();
+        let height = (ascent + descent) / upem * pitch * size_pt * 96.0 / 72.0;
+        for base in bases {
+            let view = store.register_substitute(base, requested).unwrap();
+            for (runs, grid, expected) in [
+                (json!([{"kind": "text", "text": "A"}]), Value::Null, height),
+                (json!([]), Value::Null, height),
+                // a pitch of exactly one line box keeps one row
+                (json!([{"kind": "text", "text": "A"}]), json!(height), height),
+                (json!([]), json!(height), height),
+            ] {
+                let input = json!({
+                    "block": {"kind": "paragraph", "runs": runs, "attrs": {
+                        "defaultFontFamily": family, "defaultFontSize": size_pt,
+                        "docGridPitchPx": grid
+                    }},
+                    "maxWidth": 1000.0,
+                    "fontChains": {format!("{}|0|0", family.to_lowercase()): [view.to_u32()]},
+                    "defaults": {"fontSize": size_pt, "fontFamily": family}
+                });
+                let input = serde_json::from_value(input).unwrap();
+                let line = &measure_paragraph(&store, &input).unwrap().lines[0];
+                assert!(
+                    (f64::from(line.line_height) - expected).abs() < 1e-3,
+                    "{family} on {base:?}: expected {expected}, got {}",
+                    line.line_height
+                );
+            }
+        }
+    }
+}

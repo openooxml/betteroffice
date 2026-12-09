@@ -319,6 +319,9 @@ struct FontEntry {
     face: Option<Box<rustybuzz::Face<'static>>>,
     data: FontBytes,
     metrics: FontMetrics,
+    /// What Word line boxes are measured from: `metrics`, except that a view made
+    /// for a requested face keeps that face's own em and unrounded `hhea` values.
+    line_metrics: FontMetrics,
     /// Horizontal multiplier for fallback advances, offsets and outlines.
     advance_scale: f32,
     widths: Option<&'static FamilyMetrics>,
@@ -537,6 +540,7 @@ impl FontStore {
 
     fn register_alias(&mut self, owner: FontId) -> FontId {
         let metrics = self.fonts[owner.0 as usize].metrics;
+        let line_metrics = self.fonts[owner.0 as usize].line_metrics;
         let declared_bold = self.fonts[owner.0 as usize].declared_bold;
         let id = FontId(self.fonts.len() as u32);
         self.fonts.push(
@@ -547,6 +551,7 @@ impl FontStore {
                 face: None,
                 data: FontBytes::Static(&[]),
                 metrics,
+                line_metrics,
                 advance_scale: 1.0,
                 widths: None,
             }
@@ -610,6 +615,7 @@ impl FontStore {
             face,
             data,
             metrics,
+            line_metrics: metrics,
             advance_scale: 1.0,
             widths: None,
         })
@@ -669,6 +675,7 @@ impl FontStore {
         let owner = entry.bytes_of.unwrap_or(base.0 as usize);
         let declared_bold = entry.declared_bold;
         let mut metrics = entry.metrics;
+        let mut line_metrics = entry.line_metrics;
         if metrics.units_per_em == 0 || requested.is_some_and(|metrics| metrics.units_per_em == 0) {
             return Ok(base);
         }
@@ -699,6 +706,13 @@ impl FontStore {
                 metrics.os2_win_ascent = metrics.hhea_ascender.max(0) as u16;
                 metrics.os2_win_descent = metrics.hhea_descender.saturating_neg().max(0) as u16;
             }
+            line_metrics = FontMetrics {
+                units_per_em: requested.units_per_em,
+                hhea_ascender: requested.hhea_ascender,
+                hhea_descender: requested.hhea_descender,
+                hhea_line_gap: requested.hhea_line_gap,
+                ..metrics
+            };
         }
 
         let id = FontId(self.fonts.len() as u32);
@@ -710,6 +724,7 @@ impl FontStore {
                 face: None,
                 data: FontBytes::Static(&[]),
                 metrics,
+                line_metrics,
                 advance_scale,
                 widths,
             }
@@ -724,12 +739,13 @@ impl FontStore {
         self.entry(id).map(|entry| entry.advance_scale)
     }
 
-    /// The bytes, metrics and fallback advance scale of `id`.
+    /// The bytes, line metrics and fallback advance scale of `id`. A substitute
+    /// view reports the requested face's own em and `hhea` values here.
     pub fn measured_face(&self, id: FontId) -> Result<(&[u8], &FontMetrics, f32), FontError> {
         let entry = self.entry(id)?;
         Ok((
             &self.byte_entry(id)?.data,
-            &entry.metrics,
+            &entry.line_metrics,
             entry.advance_scale,
         ))
     }
@@ -768,6 +784,11 @@ impl FontStore {
         self.entry(id).map(|e| &e.metrics)
     }
 
+    /// Metrics for a Word line box: `hhea` values in the em they are given in.
+    pub(crate) fn line_metrics(&self, id: FontId) -> Result<&FontMetrics, FontError> {
+        self.entry(id).map(|e| &e.line_metrics)
+    }
+
     #[cfg(test)]
     pub(crate) fn replace_metrics_for_test(
         &mut self,
@@ -779,6 +800,7 @@ impl FontStore {
             .get_mut(id.0 as usize)
             .ok_or(FontError::UnknownFont)?;
         entry.entry.metrics = metrics;
+        entry.entry.line_metrics = metrics;
         Ok(())
     }
 
@@ -871,6 +893,7 @@ impl FontStore {
         let first = fonts.find(|(index, entry)| {
             entry.bytes_of.unwrap_or(*index) == owner
                 && entry.metrics == target.metrics
+                && entry.line_metrics == target.line_metrics
                 && entry.advance_scale == target.advance_scale
                 && widths(entry) == widths(target)
         });

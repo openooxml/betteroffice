@@ -1327,6 +1327,7 @@ mod tests {
     // metric-compatible Arial stand-in) to exercise the outline wasm surface.
     const LIBERATION_SANS: &[u8] =
         include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+    const NOTO_KR_1000: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/NotoSansKR-Subset.otf");
 
     #[test]
     #[cfg(feature = "base-latin")]
@@ -1423,6 +1424,36 @@ mod tests {
         let base_width = width(base);
         assert!((measured - f64::from(expected)).abs() < 1e-3);
         assert!((measured / base_width - 0.82).abs() < 0.01);
+        clear_measure_fonts();
+    }
+
+    #[test]
+    fn measurement_face_descriptors_distinguish_metrics_that_round_alike() {
+        clear_measure_fonts();
+        let base = register_measure_font_bytes(NOTO_KR_1000).unwrap();
+        let (views, same) = with_measure_fonts(|store| {
+            let mut store = store.borrow_mut();
+            let mut requested = ooxml_text::word_fonts::requested_line_metrics("Cambria").unwrap();
+            requested.units_per_em = 4096;
+            let mut view = |ascender| {
+                requested.hhea_ascender = ascender;
+                store
+                    .register_substitute(ooxml_text::FontId::from_u32(base), requested)
+                    .unwrap()
+            };
+            let views = [view(4096), view(4097), view(4096)];
+            assert_eq!(
+                store.metrics(views[0]).unwrap(),
+                store.metrics(views[1]).unwrap()
+            );
+            let same = views.map(|id| store.canonical_face(id) == views[0]);
+            (views.map(|id| id.to_u32()), same)
+        });
+        assert_eq!(same, [true, false, true]);
+        let [a, b, c] =
+            views.map(|id| with_measure_face(id, |_, descriptor| descriptor.to_owned()).unwrap());
+        assert_ne!(a, b);
+        assert_eq!(a, c);
         clear_measure_fonts();
     }
 

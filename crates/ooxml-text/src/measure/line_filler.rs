@@ -380,7 +380,7 @@ pub(super) fn empty_paragraph_extent(
     marker_ascent: Option<f32>,
 ) -> Result<ParagraphExtentOut, MeasureError> {
     let metrics = store
-        .metrics(font)
+        .line_metrics(font)
         .map_err(|e| MeasureError::Invalid(e.to_string()))?;
     let size_px = pt_to_px(size_pt);
     let content = wm::single_line_box(metrics, size_px, &to_flags(compat));
@@ -793,7 +793,7 @@ impl Filler<'_> {
     }
 
     fn font_box(&self, size_pt: f32, font: FontId) -> Option<wm::LineBox> {
-        let metrics = self.p.store.metrics(font).ok()?;
+        let metrics = self.p.store.line_metrics(font).ok()?;
         Some(wm::single_line_box(
             metrics,
             pt_to_px(size_pt),
@@ -1015,7 +1015,7 @@ impl Filler<'_> {
     /// Word sizes a line with no font-bearing run from the paragraph mark.
     fn markless_box(&self, size_px: f32) -> wm::LineBox {
         if let Some((font, size_pt)) = self.p.mark_font
-            && let Ok(metrics) = self.p.store.metrics(font)
+            && let Ok(metrics) = self.p.store.line_metrics(font)
         {
             return wm::single_line_box(metrics, pt_to_px(size_pt), &self.compat);
         }
