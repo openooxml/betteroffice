@@ -723,7 +723,8 @@ impl FontStore {
             };
             if !requested.east_asian {
                 line_metrics.os2_win_ascent = requested.hhea_ascender.max(0) as u16;
-                line_metrics.os2_win_descent = requested.hhea_descender.saturating_neg().max(0) as u16;
+                line_metrics.os2_win_descent =
+                    requested.hhea_descender.saturating_neg().max(0) as u16;
             }
         }
 

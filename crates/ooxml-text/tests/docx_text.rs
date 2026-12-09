@@ -1519,19 +1519,27 @@ fn substitute_line_metrics_keep_one_em_for_every_line_rule() {
         .register(include_bytes!("fonts/NotoSansKR-Subset.otf").to_vec())
         .expect("fixture font registers");
     let requested = ooxml_text::word_fonts::requested_line_metrics("Cambria").unwrap();
-    let boxes = |compat: &CompatFlags| {
-        [sans_2048, noto_1000].map(|base| {
-            let view = store.register_substitute(base, requested).unwrap();
-            single_line_box(store.measured_face(view).unwrap().1, 11.0 * 96.0 / 72.0, compat)
-        })
-    };
     let gdi = CompatFlags {
         gdi_line_metrics: true,
         ..CompatFlags::default()
     };
-    let [wide, narrow] = boxes(&gdi);
-    assert!((wide.ascent - narrow.ascent).abs() <= 1.0, "{wide:?} {narrow:?}");
-    assert!((wide.height() - narrow.height()).abs() <= 1.0, "{wide:?} {narrow:?}");
+    let views =
+        [sans_2048, noto_1000].map(|base| store.register_substitute(base, requested).unwrap());
+    let [wide, narrow] = views.map(|view| {
+        single_line_box(
+            store.measured_face(view).unwrap().1,
+            11.0 * 96.0 / 72.0,
+            &gdi,
+        )
+    });
+    assert!(
+        (wide.ascent - narrow.ascent).abs() <= 1.0,
+        "{wide:?} {narrow:?}"
+    );
+    assert!(
+        (wide.height() - narrow.height()).abs() <= 1.0,
+        "{wide:?} {narrow:?}"
+    );
 }
 
 #[test]
