@@ -593,10 +593,10 @@ export interface DocxEditorRef {
    */
   readParagraphs: (request: DocxReadParagraphsRequest) => Promise<DocxReadParagraphsResult>;
   /**
-   * Flushes pending input, then reads the pending tracked changes, one entry per revision id.
-   * Revisions owned by host proposals are left out.
+   * Flushes pending input, then reads the pending tracked changes, one entry per revision id, with the
+   * version they were read at. Revisions owned by host proposals are left out.
    */
-  readRevisions: () => Promise<{ revisions: DocxRevision[] }>;
+  readRevisions: () => Promise<{ version: string; revisions: DocxRevision[] }>;
   /** Reads paragraph identities from the current document. */
   getParagraphIdentities: () => Promise<DocxParagraphIdentitySnapshot>;
   /** Resolves paragraph anchors in input order at the current version. */
