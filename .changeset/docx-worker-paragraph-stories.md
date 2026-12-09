@@ -2,4 +2,4 @@
 "@betteroffice/docx-react": patch
 ---
 
-Worker route: `scrollToParagraph` also finds paragraphs in table cells, block content controls, headers, footers, footnotes and endnotes.
+On the worker route, `scrollToParagraph` also finds paragraphs in table cells, block content controls, and headers and footers that appear on a page.
