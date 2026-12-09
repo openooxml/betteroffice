@@ -150,7 +150,7 @@ const EAST_ASIAN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
         &["ud デジタル 教科書体 np-b", "ud digi kyokasho np-b"],
         ea(2048, 1802, -567),
     ),
-    // The HG family shares the 256-unit design of MS Gothic/Mincho.
+    // The other HG faces share the 256-unit design of MS Gothic/Mincho.
     (
         &[
             "hg丸ｺﾞｼｯｸm-pro",
