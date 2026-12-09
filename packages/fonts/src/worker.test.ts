@@ -154,6 +154,28 @@ test('a relative font root without a page URL rejects even with a worker script 
   }
 });
 
+test('a versioned worker root is pinned to the page and reports a missing page as invalid options', async () => {
+  const { FontOptionsError } = await import('./fontOptions');
+  const page = Promise.withResolvers<string | undefined>();
+  const source = mock<WorkerFontPackSource>(async () => ({ pageUrl: await page.promise }));
+  setWorkerFontAssets(source);
+  const options = { fontSource: { bundled: { baseUrl: './packs' } } };
+  const provider = worker.createFontProvider(options, { decoder });
+  const slices = provider.resolveScriptFallback('cjk-jp', false, false)!.slices!;
+  page.resolve('https://page.example/editor/document');
+  const expected = `https://page.example/editor/packs/cjk/${cjk.version}/${slices.ref.index}`;
+  expect((await slices.url(slices.ref.index)).href).toBe(expected);
+  const prepared = await slices.prepareUrls!();
+  expect((await prepared.url(slices.ref.index)).href).toBe(expected);
+  expect(source.mock.calls).toEqual([['base', { fresh: true }]]);
+
+  setWorkerFontAssets(async () => undefined);
+  const invalid = worker.createFontProvider(options, { decoder });
+  const error = await invalid.resolve('Calibri', false, false)!().catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(FontOptionsError);
+  expect(error).toMatchObject({ code: 'InvalidFontOptions' });
+});
+
 test('the decoder URL comes from its own request and retries misses', async () => {
   const href = 'https://page.example/assets/published-decoder.wasm';
   const source = mock<WorkerFontPackSource>(async () => ({ urls: { 'fontpack.wasm': href } })).mockResolvedValueOnce({});
@@ -199,6 +221,9 @@ test('the published main entry shares font options and leaves all five slice man
   const options = await readFile(new URL('../dist/options.js', import.meta.url), 'utf8');
   expect(options).toContain('function normalizeFontOptions');
   const main: typeof fonts = await import(new URL('../dist/index.js', import.meta.url).href);
+  const publishedOptions: typeof import('./fontOptions') = await import(new URL('../dist/options.js', import.meta.url).href);
+  expect(main.configureFonts).toBe(publishedOptions.configureFonts);
+  expect(() => main.createFontProvider({ fontSource: 'google' })).toThrow(publishedOptions.FontOptionsError);
   expect(await main.fontAssetUrls('decoder')).toEqual({ 'fontpack.wasm': new URL('../dist/decoder/fontpack.wasm', import.meta.url).href });
   const urls = await main.fontAssetUrls('cjk');
   const manifests = cjk.faces.flatMap(({ slices }) => slices ? [slices.index] : []);
