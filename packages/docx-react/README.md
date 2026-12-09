@@ -78,7 +78,7 @@ Queued work that cannot run is refused with the exported `DocxCommandAdmissionEr
 
 Use `readPositionAtPoint(clientX, clientY)` for a versioned text target at viewport coordinates.
 Use `scrollToParagraph(paraId)` for async paragraph navigation. Both support the default worker
-runtime.
+runtime. There, a paragraph inside a footnote or endnote returns `false`.
 
 `getPositionAtPoint` and `scrollToParaId` throw `DocxSyncApiError` on the default editor; use
 `readPositionAtPoint` and `scrollToParagraph`.

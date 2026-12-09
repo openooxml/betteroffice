@@ -117,7 +117,7 @@ a behavior change to account for. `none` means the worker has no equivalent.
 | `DocxEditorRef` | `getMemoryStats` | `getMemoryStats` returns an empty `main` array. | partial |
 | `DocxEditorRef` | `whenLayoutComplete` | `whenLayoutComplete` rejects after 30 seconds by default. Pass `timeoutMs` to set the wait. | partial |
 | `DocxEditorRef` | `scrollToPage` | `scrollToPage` only scrolls to a page that has been laid out. To reach a later page, await `whenLayoutComplete` first. | partial |
-| `DocxEditorRef` | `scrollToParaId` | Await `scrollToParagraph` for top-level body paragraphs, passing the same `highlight` options to flash the paragraph. Paragraphs inside tables or block content controls are unsupported. In read-only or viewing mode, `scrollToParaId` also forwards the options and returns `true` immediately while navigation runs asynchronously. | partial |
+| `DocxEditorRef` | `scrollToParaId` | Await `scrollToParagraph` for paragraphs in the body, tables, block content controls, and headers and footers that appear on a page, passing the same `highlight` options to flash the paragraph. On the worker route, a paragraph inside a footnote or endnote returns `false`. In read-only or viewing mode, `scrollToParaId` also forwards the options and returns `true` immediately while navigation runs asynchronously. | partial |
 | `DocxEditorRef` | `scrollToPosition` | no equivalent yet | none |
 | `DocxEditorRef` | `scrollToCommentId` | `scrollToComment` | same |
 | `DocxEditorRef` | `scrollToChangeId` | `scrollToChange` accepts the revision ID returned by `readRevisions`. | same |
@@ -137,7 +137,7 @@ a behavior change to account for. `none` means the worker has no equivalent.
 | `DocxEditorRef` | `getComments` | `getComments` returns a cached list without live anchor ranges or a document version. | partial |
 | `DocxEditorRef` | `onContentChange` | `onDocumentChange` sends a change notification without the parsed document. | partial |
 | `DocxEditorRef` | `onSelectionChange` | `onSelectionChange` reports `-1` for the paragraph indices. Read the paragraph ID with `readSelectionInfo`. | partial |
-| `DocxEditorRef` | `scrollToParagraph` | `scrollToParagraph` works for top-level body paragraphs. Pass `{ highlight: { color, durationMs } }` for a temporary flash with a custom CSS color and duration in milliseconds. Use `{ highlight: {} }` for the default yellow flash lasting 1,200 ms. Paragraphs inside tables or block content controls are unsupported. | partial |
+| `DocxEditorRef` | `scrollToParagraph` | `scrollToParagraph` works for paragraphs in the body, tables, block content controls, and headers and footers that appear on a page. Pass `{ highlight: { color, durationMs } }` for a temporary flash with a custom CSS color and duration in milliseconds. Use `{ highlight: {} }` for the default yellow flash lasting 1,200 ms. On the worker route, a paragraph inside a footnote or endnote returns `false`. | partial |
 | `DocxEditorRef` | `insertComment` | `insertComment` adds the comment without opening the comments sidebar. | partial |
 | `DocxEditorRef` | `insertCommentReply` | `insertCommentReply` can return `null` when the parent has no anchor. | partial |
 | `DocxEditorRef` | `onDocumentChange` | `onDocumentChange` sends a change marker. For `applyEdits` or `validateEdits`, get `expectVersion` from an async read such as `readParagraphs`. | partial |
@@ -165,14 +165,14 @@ a behavior change to account for. `none` means the worker has no equivalent.
 | Find the text position at client coordinates | `readPositionAtPoint` on `DocxEditorRef` | same |
 | Read selection details in viewing mode | `readSelectionInfo` | same |
 | Find text in viewing mode | `search` to highlight matches in the editor, or `findText` for exact text matches in one scope. | partial |
-| Navigate to a paragraph, comment, or revision in viewing mode | Use `scrollToParagraph` for top-level body paragraphs, with `highlight` to flash the paragraph. Use `scrollToComment` for comments or `scrollToChange` for revisions. `scrollToParagraph` cannot reach paragraphs inside tables or block content controls. | partial |
+| Navigate to a paragraph, comment, or revision in viewing mode | Use `scrollToParagraph` for paragraphs in the body, tables, block content controls, and headers and footers that appear on a page, with `highlight` to flash the paragraph. Use `scrollToComment` for comments or `scrollToChange` for revisions. On the worker route, a paragraph inside a footnote or endnote returns `false`. | partial |
 | Flush pending input | `flushPendingInput` on `DocxEditorRef` | same |
 | Read formatting at the caret | `commands.getState` for the state of individual formatting commands. | partial |
 | Apply formatting | `commands.execute` for supported formatting commands. | partial |
 | Run an editor command | `commands.execute` for supported editor commands. | partial |
 | Read page layout | `exportStructuredWithPages` for page sizes, or `geometry.getPageRect` in a plugin for the rendered page bounds. | partial |
 | Scroll to or reveal a display position | no equivalent yet | none |
-| Scroll to a paragraph by ID | `scrollToParagraph` works for top-level body paragraphs and accepts `highlight` to flash the paragraph. Paragraphs inside tables or block content controls are unsupported. | partial |
+| Scroll to a paragraph by ID | `scrollToParagraph` works for paragraphs in the body, tables, block content controls, and headers and footers that appear on a page, and accepts `highlight` to flash the paragraph. On the worker route, a paragraph inside a footnote or endnote returns `false`. | partial |
 | Scroll to a page | `scrollToPage` only scrolls to a page that has been laid out. To reach a later page, await `whenLayoutComplete` first. | partial |
 | Scroll to a comment | `scrollToComment` | same |
 | Scroll to a revision | `scrollToChange` | same |
