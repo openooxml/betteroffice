@@ -1027,7 +1027,7 @@ for (const [route, typingPending] of [['worker', false], ['in-thread', false], [
   }, 30_000);
 }
 
-test('worker handleAsync discards text typed while a refused addTextBox is in flight', async () => {
+test('worker handleAsync keeps text typed while a refused addTextBox is in flight', async () => {
   const factory = spyOn(peerlessViewStoreFactory, 'create');
   const { worker: { api, bytes, commands, view }, store } = await open().then((worker) => ({
     worker,
@@ -1050,8 +1050,9 @@ test('worker handleAsync discards text typed while a refused addTextBox is in fl
       await expectDirectError(refusal, expected);
     });
     expect(store.getSnapshot().waitingInputCount).toBe(0);
-    expect(commands.slice(start).filter((command) => command.kind === 'insertText')).toHaveLength(0);
-    expect(await story(api)).toMatchObject({ storyId, text });
+    await act(async () => { await api.flushPendingInput(); });
+    expect(commands.slice(start).filter((command) => command.kind === 'insertText')).toMatchObject([{ payload: { text: 'x' } }]);
+    expect(await story(api)).toMatchObject({ storyId, text: `x${text}` });
   } finally { direct.dispose(); replyControl.release(); view.unmount(); }
 }, 30_000);
 
