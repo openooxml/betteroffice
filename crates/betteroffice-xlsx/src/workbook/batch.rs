@@ -33,12 +33,12 @@ use super::target::{
     cell_target, parse_cell,
 };
 use super::{
-    ActiveSheetHistory, CalculationInputs, CalculationScope, FILTER_DATABASE_NAME, FormulaEntry,
-    HiddenSizes, PreparedOps, StagedApply, Workbook, authority_error, calculation_result,
-    cell_states_semantically_equal, cell_write_is_unchanged, cells_in, committed_formula,
-    current_cell_state, edit_cell_state, entered_formula, entered_text, refuse_collaborative_structure,
-    refuse_rule_growth, typed_formula_fails, validate_cell_input_state, validate_model_sheets,
-    validate_op, validate_sheet_name, written_cell_style,
+    ActiveSheetHistory, FILTER_DATABASE_NAME, FormulaEntry, HiddenSizes, PreparedOps, StagedApply,
+    Workbook, authority_error, calculation_result, cell_states_semantically_equal,
+    cell_write_is_unchanged, cells_in, committed_formula, current_cell_state, edit_cell_state,
+    entered_formula, entered_text, refuse_collaborative_structure, refuse_rule_growth,
+    typed_formula_fails, validate_cell_input_state, validate_model_sheets, validate_op,
+    validate_sheet_name, written_cell_style,
 };
 use crate::authority::{SyncOrigin, cell_format_fits};
 use crate::fill::{FillError, validate_fill_geometry};
@@ -1059,16 +1059,8 @@ struct Plan {
     keys: Vec<String>,
     steps: Vec<Planned>,
     changed: Vec<StepChanges>,
-    recalculation: EditRecalculation,
     /// `None` when no step changes anything.
     staged: Option<super::staging::PreparedCommit>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EditRecalculation {
-    Kept,
-    Seeded,
-    Full,
 }
 
 struct StructurePlan {
@@ -2810,7 +2802,6 @@ impl Workbook {
                 base_version: version.clone(),
                 source: request.source,
                 changed: vec![StepChanges::default(); steps.len()],
-                recalculation: EditRecalculation::Kept,
                 keys: keys.clone(),
                 steps,
                 staged: None,
@@ -2942,42 +2933,16 @@ impl Workbook {
         if !changed.iter().any(StepChanges::any) {
             return unchanged(steps);
         }
-        let mut fill_scope = CalculationScope::Kept;
-        let mut fill_sheets = BTreeSet::new();
         let mut per_op = Vec::with_capacity(staged.len());
         let mut staged_ops = Vec::with_capacity(staged.len());
         for (step, op, inverse) in staged {
             let planned = &steps[step as usize];
-            if matches!(planned.effect, Effect::FillRange(_)) {
-                if !changed[step as usize].any() {
-                    continue;
-                }
-                fill_sheets.insert(planned.resolved.sheet);
-                fill_scope = fill_scope.max(CalculationScope::of_op(&self.model, &op));
+            if matches!(planned.effect, Effect::FillRange(_)) && !changed[step as usize].any() {
+                continue;
             }
             per_op.push(inverse);
             staged_ops.push(op);
         }
-        let other_changes = steps.iter().zip(&changed).any(|(planned, change)| {
-            change.any() && !matches!(planned.effect, Effect::FillRange(_))
-        });
-        let recalculation = if steps.iter().zip(&changed).any(|(planned, change)| {
-            !change.cells.is_empty() && matches!(planned.effect, Effect::ApplyFormat(_))
-        }) || !fill_sheets.is_empty()
-            && (self.is_collaborative()
-                || fill_scope == CalculationScope::Full
-                || !other_changes
-                    && fill_scope.confirmed(
-                        &CalculationInputs::of(&self.model, &fill_sheets),
-                        &preview,
-                    ) == CalculationScope::Full)
-        {
-            EditRecalculation::Full
-        } else if other_changes {
-            EditRecalculation::Seeded
-        } else {
-            EditRecalculation::Kept
-        };
         let has_layout = changed.iter().any(|change| change.layout);
         if let Err(error) = validate_model_sheets(&preview) {
             if has_layout && let Some(code) = layout_failure(&error) {
@@ -3087,7 +3052,6 @@ impl Workbook {
             keys,
             changed,
             steps,
-            recalculation,
             staged: Some(prepared),
         }))
     }
@@ -3132,15 +3096,13 @@ impl Workbook {
         if self.needs_alternate_preview()
             && let Some(prepared) = &mut plan.staged
         {
-            if plan.recalculation != EditRecalculation::Kept {
-                let seeds = edit_seeds(&plan.steps, &plan.changed, &self.model, &prepared.model);
-                self.recalculate_edit_preview(
-                    prepared,
-                    &seeds,
-                    request.calculation.now_serial,
-                    plan.recalculation == EditRecalculation::Full,
-                );
-            }
+            let seeds = edit_seeds(&plan.steps, &plan.changed);
+            self.recalculate_edit_preview(
+                prepared,
+                &seeds,
+                request.calculation.now_serial,
+                needs_full_edit_recalculation(&plan.steps, &plan.changed),
+            );
             match self.validate_alternate_preview(&prepared.model, &self.preserved) {
                 Ok(()) => {}
                 Err(error @ Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) => {
@@ -3204,7 +3166,6 @@ impl Workbook {
             keys,
             steps,
             changed,
-            recalculation,
             staged,
         } = plan;
         let receipts = steps
@@ -3235,15 +3196,13 @@ impl Workbook {
                 calculation: EditCalculation::default(),
             }));
         };
-        let seeds = edit_seeds(&steps, &changed, &self.model, &prepared.model);
-        let calculated = (recalculation != EditRecalculation::Kept).then(|| {
-            self.recalculate_edit_preview(
-                &mut prepared,
-                &seeds,
-                request.calculation.now_serial,
-                recalculation == EditRecalculation::Full,
-            )
-        });
+        let seeds = edit_seeds(&steps, &changed);
+        let (graph, recalculated) = self.recalculate_edit_preview(
+            &mut prepared,
+            &seeds,
+            request.calculation.now_serial,
+            needs_full_edit_recalculation(&steps, &changed),
+        );
         let changed_sheets = steps
             .iter()
             .zip(&changed)
@@ -3256,11 +3215,7 @@ impl Workbook {
                     != super::stored_formula(&prepared.model, sheet, at))
                 .then_some(sheet)
             }))
-            .chain(
-                calculated
-                    .iter()
-                    .flat_map(|(_, recalc)| recalc.changed.iter().map(|(sheet, _)| *sheet)),
-            )
+            .chain(recalculated.changed.iter().map(|(sheet, _)| *sheet))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .filter_map(|sheet| keys.get(sheet.0 as usize).cloned())
@@ -3272,11 +3227,7 @@ impl Workbook {
             source,
             receipts,
             changed_sheets,
-            calculation: calculated
-                .as_ref()
-                .map_or_else(EditCalculation::default, |(_, recalc)| {
-                    edit_calculation(&keys, recalc, &seeds)
-                }),
+            calculation: edit_calculation(&keys, &recalculated, &seeds),
         };
         let bytes = serde_json::to_vec(&application)
             .map_err(|error| Error::InvalidOperation(error.to_string()))?
@@ -3311,21 +3262,11 @@ impl Workbook {
             }
             Err(error) => return Err(error),
         };
-        if let Some((graph, recalculated)) = calculated {
-            self.dirty_geometry_cells(&recalculated.changed);
-            self.graph = Some(graph);
-            self.mark_graph_current();
-            self.last_calculation = calculation_result(&recalculated);
-            self.calculated_now = request.calculation.now_serial;
-        } else {
-            self.recalculate_scope(
-                CalculationScope::Kept,
-                &[],
-                CalculationOptions {
-                    now_serial: request.calculation.now_serial,
-                },
-            );
-        }
+        self.dirty_geometry_cells(&recalculated.changed);
+        self.graph = Some(graph);
+        self.mark_graph_current();
+        self.last_calculation = calculation_result(&recalculated);
+        self.calculated_now = request.calculation.now_serial;
         self.publish(update);
         Ok(Ok(application))
     }
@@ -3489,25 +3430,23 @@ fn encode<T: Serialize>(outcome: &std::result::Result<T, EditRefusal>) -> Result
     outcome_json(outcome).map_err(|error| Error::InvalidOperation(error.to_string()))
 }
 
-fn edit_seeds(
-    steps: &[Planned],
-    changed: &[StepChanges],
-    before: &xlsx_model::Workbook,
-    after: &xlsx_model::Workbook,
-) -> Vec<(SheetId, CellRef)> {
+fn needs_full_edit_recalculation(steps: &[Planned], changed: &[StepChanges]) -> bool {
+    steps.iter().zip(changed).any(|(planned, change)| {
+        !change.cells.is_empty()
+            && matches!(planned.effect, Effect::ApplyFormat(_) | Effect::FillRange(_))
+    })
+}
+
+fn edit_seeds(steps: &[Planned], changed: &[StepChanges]) -> Vec<(SheetId, CellRef)> {
     steps
         .iter()
         .zip(changed)
         .filter(|(planned, _)| planned.claims.content)
         .flat_map(|(planned, change)| {
-            let sheet = planned.resolved.sheet;
-            change.cells.iter().filter_map(move |&(row, col)| {
-                let at = CellRef::new(row, col);
-                (!matches!(planned.effect, Effect::FillRange(_))
-                    || super::cell_content(before, sheet, at)
-                        != super::cell_content(after, sheet, at))
-                .then_some((sheet, at))
-            })
+            change
+                .cells
+                .iter()
+                .map(|&(row, col)| (planned.resolved.sheet, CellRef::new(row, col)))
         })
         .collect()
 }
@@ -3687,7 +3626,7 @@ mod tests {
     }
 
     #[test]
-    fn fill_range_that_only_changes_styles_keeps_formula_caches() {
+    fn fill_range_that_only_changes_styles_recalculates_formula_caches() {
         let mut model = xlsx_model::Workbook::default();
         let mut sheet = Sheet::new("Data");
         let mut format = xlsx_model::CellFormat::default();
@@ -3718,7 +3657,6 @@ mod tests {
         model.sheets.push(sheet);
         let bytes = ooxml_opc::rezip_parts(&xlsx_parse::serialize_workbook(&model).unwrap()).unwrap();
         let mut workbook = Workbook::open(&bytes).unwrap();
-        let mut legacy = Workbook::open(&bytes).unwrap();
         let request = serde_json::from_value(json!({
             "expectVersion": workbook.version(),
             "steps": [{
@@ -3730,24 +3668,14 @@ mod tests {
         .unwrap();
         let preview = workbook.validate_edits(&request).unwrap().unwrap();
         assert_eq!(preview.previews[0].changed_cell_count, 1);
-        assert_eq!(workbook.model.value(SheetId(0), h1), cached);
         let sheet = SheetId(0);
-        assert!(
-            legacy
-                .fill_range(
-                    sheet,
-                    CellRange::new(source, source),
-                    CellRange::new(source, target),
-                    CalculationOptions::default(),
-                )
-                .unwrap()
-                .applied
-        );
+        assert_eq!(workbook.model.value(sheet, h1), cached);
         let result = workbook.apply_edits(&request).unwrap().unwrap();
         assert!(result.applied);
-        assert_eq!(result.calculation, EditCalculation::default());
-        assert_eq!(workbook.model.value(sheet, h1), cached);
-        assert_eq!(workbook.model, legacy.model);
+        assert_eq!(
+            workbook.model.value(sheet, h1),
+            CellValue::Number { value: 5.0 }
+        );
     }
 
     #[test]
@@ -3783,7 +3711,7 @@ mod tests {
         .unwrap();
         {
             let plan = workbook.plan(&request, false).unwrap().unwrap();
-            assert!(plan.recalculation == EditRecalculation::Full);
+            assert!(needs_full_edit_recalculation(&plan.steps, &plan.changed));
             assert_eq!(
                 plan.changed[1].cells,
                 BTreeSet::from([(1, 0), (1, 1), (2, 0), (2, 1)]),
