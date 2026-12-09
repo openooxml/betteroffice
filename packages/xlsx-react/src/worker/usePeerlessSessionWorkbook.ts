@@ -4,7 +4,7 @@ import {
   fontOptionsKey, fontPropsKey, normalizeFontOptions, toFontWorkerOptions,
   type FontEnvironment, type FontOptions, type FontWorkerOptions,
 } from '@betteroffice/fonts/options';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { XlsxEditorCollaborationOptions } from '../XlsxEditor';
 import type { XlsxAsyncEditorProps } from '../XlsxEditor.types';
 import { defaultFontPainterModule, editorExportFaces } from '../useDefaultFonts';
@@ -357,10 +357,10 @@ export function usePeerlessSessionWorkbook(
   const collaborationKey = collaboration !== undefined;
   const collaborationClientId = collaboration?.clientId;
   const collaborationInitialUpdate = collaboration?.initialUpdate;
-  const documentKey = useMemo(() => ({}), [props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate, commands]);
+  const openInputs = [props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate, commands];
   const { onError, onReady, fontSource, fontLoading, fonts } = props;
-  const latest = useRef({ onError, onReady, bridge, options, documentKey });
-  latest.current = { onError, onReady, bridge, options, documentKey };
+  const latest = useRef({ onError, onReady, bridge, options, openInputs });
+  latest.current = { onError, onReady, bridge, options, openInputs };
   const generation = useRef(0);
   const warnedFontProps = useRef(false);
   const [openedRun, setRun] = useState<{
@@ -392,7 +392,7 @@ export function usePeerlessSessionWorkbook(
     let disposed = false;
     let published = false;
     let opened: PeerlessWorkbookSession | undefined;
-    const current = () => !disposed && latest.current.documentKey === documentKey;
+    const current = () => !disposed && latest.current.openInputs.every((value, index) => Object.is(value, openInputs[index]));
     const changed = () => { if (current()) setRevision((revision) => revision + 1); };
     setRun(null);
     setError(null);
@@ -459,7 +459,7 @@ export function usePeerlessSessionWorkbook(
       controller.abort();
       void opened?.dispose();
     };
-  }, [documentKey, commands, reportError]);
+  }, [props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate, commands, reportError]);
 
   useLayoutEffect(() => () => { run?.dispose(); }, [run, props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate]);
 
