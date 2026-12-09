@@ -4475,6 +4475,41 @@ describe('peerless workbook worker editor', () => {
     expect(scroll.scrollTop).toBe(48);
   });
 
+  it('restores a hyperlink reveal after leaving before the destination sheet view arrives', async () => {
+    const host = peerlessHarness();
+    const initial = await host.sheetView(0);
+    const frame = await host.frame({ x: 0, y: 0, width: 800, height: 600 }, { sheet: 0 });
+    host.frame.mockResolvedValueOnce({ ...frame, displayList: { ...frame.displayList,
+      hyperlinks: [{ top: 0, bottom: 0, left: 0, right: 0, location: 'Second!B30' }],
+    } });
+    const nextView = deferred<xlsx.WorkbookSheetView>();
+    host.sheetView.mockImplementation(async (sheet) => sheet === 0 ? initial : nextView.promise);
+    const view = await host.mount();
+    await advance();
+    const scroll = view.getByTestId('xlsx-scroll');
+    const tab = async (name: string) => {
+      await act(async () => fireEvent.click(view.getByRole('tab', { name })));
+    };
+    await act(async () => {
+      fireEvent.mouseDown(scroll, { clientX: 12, clientY: 12, button: 0 });
+      fireEvent.mouseUp(window, { clientX: 12, clientY: 12, button: 0 });
+      fireEvent.click(scroll, { clientX: 12, clientY: 12 });
+    });
+    expect(host.cellGeometry).toHaveBeenLastCalledWith(1, 29, 1);
+    expect(host.sheetView).toHaveBeenLastCalledWith(1);
+    expect(scroll.scrollLeft).toBe(96);
+    expect(scroll.scrollTop).toBe(696);
+    await tab('First');
+    expect(view.getByRole('tab', { name: 'First' }).getAttribute('aria-selected')).toBe('true');
+    await act(async () => nextView.resolve({ ...initial, sheet: 1, contentWidth: 96, contentHeight: 24 }));
+    await tab('Second');
+    expect(scroll.scrollLeft).toBe(96);
+    expect(scroll.scrollTop).toBe(696);
+    const extent = scroll.firstElementChild as HTMLElement;
+    expect(parseFloat(extent.style.width)).toBeGreaterThanOrEqual(96 + scroll.clientWidth);
+    expect(parseFloat(extent.style.height)).toBeGreaterThanOrEqual(696 + scroll.clientHeight);
+  });
+
   for (const withSelection of [false, true]) {
     it(`sheet tabs keep selections by id after a reorder acknowledgement ${withSelection ? 'with' : 'without'} a selection`, async () => {
       const host = peerlessHarness();

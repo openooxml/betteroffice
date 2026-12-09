@@ -3,8 +3,8 @@ use std::mem::size_of;
 use xlsx_model::{CellRef, MAX_COLS, MAX_ROWS};
 
 use crate::package_facts::{
-    PackageFacts, ReferenceAreaFacts, ReferenceFacts, SheetFacts, any_uncached_formula,
-    chart_part_indices, sheet_facts,
+    PackageFacts, PackageFactsView, ReferenceAreaFacts, ReferenceFacts, SheetFacts,
+    any_uncached_formula, chart_part_indices, sheet_facts,
 };
 use crate::{ParseError, PreservedPackage, SheetVisibility, SourceSheetKind};
 
@@ -20,7 +20,7 @@ pub struct PackageFactsEncoder {
     record_index: usize,
     pending: Vec<u8>,
     offset: usize,
-    preflight_done: bool,
+    version: Option<u64>,
 }
 
 impl PackageFactsEncoder {
@@ -39,11 +39,18 @@ impl PackageFactsEncoder {
         let charts = self
             .chart_parts
             .get_or_insert_with(|| chart_part_indices(package));
-        if !self.preflight_done {
+        let version = if let Some(version) = self.version {
+            version
+        } else {
+            let view = PackageFactsView::from_package(package);
+            let version = facts_version(
+                (0..package.source_sheet_count())
+                    .any(|index| view.source_sheet_saved_scroll_cell(index).is_some()),
+            );
             for index in 0..package.source_sheet_count() {
                 let mut writer = Writer::default();
                 writer.uint(1);
-                encode_sheet(&mut writer, &sheet_facts(package, index));
+                encode_sheet(&mut writer, &sheet_facts(package, index), version);
                 check_record_length(writer.0.len())?;
             }
             for reference in package.unpatchable_references() {
@@ -56,8 +63,9 @@ impl PackageFactsEncoder {
                 let (path, bytes) = &package.parts[index];
                 check_record_length(chart_record_length(path.len(), bytes.len()))?;
             }
-            self.preflight_done = true;
-        }
+            self.version = Some(version);
+            version
+        };
         if self.offset == self.pending.len() {
             let sheets = package.source_sheet_count();
             let references = package.unpatchable_references();
@@ -65,7 +73,7 @@ impl PackageFactsEncoder {
             match self.record_index {
                 0 => {
                     writer.uint(0);
-                    writer.uint(FACTS_VERSION);
+                    writer.uint(version);
                     writer.bool(any_uncached_formula(package));
                     writer.usize(sheets);
                     writer.usize(references.len());
@@ -73,7 +81,7 @@ impl PackageFactsEncoder {
                 }
                 index if index <= sheets => {
                     writer.uint(1);
-                    encode_sheet(&mut writer, &sheet_facts(package, index - 1));
+                    encode_sheet(&mut writer, &sheet_facts(package, index - 1), version);
                 }
                 index if index <= sheets + references.len() => {
                     writer.uint(2);
@@ -102,11 +110,19 @@ impl PackageFactsEncoder {
         if max_bytes == 0 {
             return Err(malformed("facts byte budget must be positive"));
         }
-        if !self.preflight_done {
+        let version = if let Some(version) = self.version {
+            version
+        } else {
+            let version = facts_version(
+                facts
+                    .sheets
+                    .iter()
+                    .any(|sheet| sheet.saved_scroll_cell.is_some()),
+            );
             for sheet in &facts.sheets {
                 let mut writer = Writer::default();
                 writer.uint(1);
-                encode_sheet(&mut writer, sheet);
+                encode_sheet(&mut writer, sheet, version);
                 check_record_length(writer.0.len())?;
             }
             for reference in &facts.references {
@@ -118,8 +134,9 @@ impl PackageFactsEncoder {
             for (path, bytes) in &facts.charts {
                 check_record_length(chart_record_length(path.len(), bytes.len()))?;
             }
-            self.preflight_done = true;
-        }
+            self.version = Some(version);
+            version
+        };
         if self.offset == self.pending.len() {
             let sheets = facts.sheets.len();
             let references = facts.references.len();
@@ -127,7 +144,7 @@ impl PackageFactsEncoder {
             match self.record_index {
                 0 => {
                     writer.uint(0);
-                    writer.uint(FACTS_VERSION);
+                    writer.uint(version);
                     writer.bool(facts.any_uncached_formula);
                     writer.usize(sheets);
                     writer.usize(references);
@@ -135,7 +152,7 @@ impl PackageFactsEncoder {
                 }
                 index if index <= sheets => {
                     writer.uint(1);
-                    encode_sheet(&mut writer, &facts.sheets[index - 1]);
+                    encode_sheet(&mut writer, &facts.sheets[index - 1], version);
                 }
                 index if index <= sheets + references => {
                     writer.uint(2);
@@ -425,7 +442,15 @@ impl PackageFactsBuilder {
     }
 }
 
-fn encode_sheet(writer: &mut Writer, sheet: &SheetFacts) {
+fn facts_version(has_saved_scroll_cell: bool) -> u64 {
+    if has_saved_scroll_cell {
+        FACTS_VERSION
+    } else {
+        2
+    }
+}
+
+fn encode_sheet(writer: &mut Writer, sheet: &SheetFacts, version: u64) {
     let SheetFacts {
         path,
         kind,
@@ -464,10 +489,12 @@ fn encode_sheet(writer: &mut Writer, sheet: &SheetFacts) {
             writer.bytes(bytes);
         }
     }
-    writer.bool(saved_scroll_cell.is_some());
-    if let Some(cell) = saved_scroll_cell {
-        writer.uint(u64::from(cell.row));
-        writer.uint(u64::from(cell.col));
+    if version >= 3 {
+        writer.bool(saved_scroll_cell.is_some());
+        if let Some(cell) = saved_scroll_cell {
+            writer.uint(u64::from(cell.row));
+            writer.uint(u64::from(cell.col));
+        }
     }
 }
 
@@ -679,10 +706,11 @@ mod tests {
             charts,
             any_uncached_formula,
         } = facts;
+        let version = facts_version(sheets.iter().any(|sheet| sheet.saved_scroll_cell.is_some()));
         let mut framed = Writer::default();
         let mut header = Writer::default();
         header.uint(0);
-        header.uint(FACTS_VERSION);
+        header.uint(version);
         header.bool(*any_uncached_formula);
         header.usize(sheets.len());
         header.usize(references.len());
@@ -691,7 +719,7 @@ mod tests {
         for sheet in sheets {
             let mut record = Writer::default();
             record.uint(1);
-            encode_sheet(&mut record, sheet);
+            encode_sheet(&mut record, sheet, version);
             framed.bytes(&record.0);
         }
         for reference in references {
@@ -817,6 +845,30 @@ mod tests {
                     encoded.extend(chunk);
                 }
                 assert_eq!(encoded, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn both_encoders_use_v3_only_when_a_sheet_has_a_saved_scroll_cell() {
+        let mut package = header_footer_facts_fixture();
+        for (saved, version) in [(None, 2), (Some(CellRef::new(39, 2)), 3)] {
+            package.sheets[1].cell_facts.saved_scroll_cell = saved;
+            let facts = PackageFacts::from_package(&package);
+            for from_facts in [false, true] {
+                let mut encoder = PackageFactsEncoder::new();
+                let mut builder = PackageFactsBuilder::new();
+                while let Some(record) = if from_facts {
+                    encoder.next_from_facts(&facts, usize::MAX)
+                } else {
+                    encoder.next(&package, usize::MAX)
+                }
+                .unwrap()
+                {
+                    builder.push(&record).unwrap();
+                }
+                assert_eq!(builder.version, version);
+                assert_eq!(builder.finish().unwrap(), facts);
             }
         }
     }

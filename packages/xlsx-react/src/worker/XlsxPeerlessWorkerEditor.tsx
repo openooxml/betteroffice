@@ -339,14 +339,14 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const x = position?.x ?? view.initialScrollX;
     const y = position?.y ?? view.initialScrollY;
     const paneFree = view.frozenCols === 0 && view.frozenRows === 0;
-    const savedX = paneFree ? view.initialScrollX : 0;
-    const savedY = paneFree ? view.initialScrollY : 0;
+    const extentX = Math.max(paneFree ? view.initialScrollX : 0, position?.x ?? 0);
+    const extentY = Math.max(paneFree ? view.initialScrollY : 0, position?.y ?? 0);
     const scale = zoomRef.current;
     const extended = extendScrollExtent(scroll, view, {
-      x: savedX ? Math.max(savedX, x) : 0,
-      y: savedY ? Math.max(savedY, y) : 0,
-      w: savedX ? Math.max(scroll.clientWidth, scroll.offsetWidth) / scale : 0,
-      h: savedY ? Math.max(scroll.clientHeight, scroll.offsetHeight) / scale : 0,
+      x: extentX,
+      y: extentY,
+      w: extentX ? Math.max(scroll.clientWidth, scroll.offsetWidth) / scale : 0,
+      h: extentY ? Math.max(scroll.clientHeight, scroll.offsetHeight) / scale : 0,
     }, scale);
     if (extended.contentWidth !== view.contentWidth || extended.contentHeight !== view.contentHeight) {
       revealedExtent.current = { sheet: view.sheet, contentWidth: extended.contentWidth, contentHeight: extended.contentHeight };
@@ -558,9 +558,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const view = viewRef.current;
       const id = sheetId(sheet);
       if (!view || view.sheet !== sheet || viewSheetId.current !== id) {
-        pendingSheetReveal.current = { navigation: at, ...geometry.scrollPosition };
-        scroll.scrollLeft = geometry.scrollPosition.x * zoomRef.current;
-        scroll.scrollTop = geometry.scrollPosition.y * zoomRef.current;
+        const target = geometry.scrollPosition;
+        if (id) sheetScrolls.set(id, target);
+        pendingSheetReveal.current = { navigation: at, ...target };
+        scroll.scrollLeft = target.x * zoomRef.current;
+        scroll.scrollTop = target.y * zoomRef.current;
         sourceRef.current?.schedule();
         return;
       }

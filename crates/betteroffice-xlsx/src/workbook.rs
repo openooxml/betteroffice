@@ -438,9 +438,27 @@ fn sheet_content(
                 (geometry.row_y(pane.top_left.row) - geometry.row_y(pane.rows)).max(0.0),
             )
         }
-        None => saved_scroll_cell.map_or((0, 0, 0.0, 0.0), |cell| {
-            (0, 0, geometry.col_x(cell.col), geometry.row_y(cell.row))
-        }),
+        None => {
+            let mut x = 0.0;
+            let mut y = 0.0;
+            if let Some(cell) = saved_scroll_cell {
+                if let Some(last) = geometry
+                    .last_col_with_width()
+                    .filter(|&last| cell.col <= last)
+                {
+                    x = geometry.col_x(cell.col);
+                    content_col = content_col.max(geometry.col_at_x(x).min(last) + 1);
+                }
+                if let Some(last) = geometry
+                    .last_row_with_height()
+                    .filter(|&last| cell.row <= last)
+                {
+                    y = geometry.row_y(cell.row);
+                    content_row = content_row.max(geometry.row_at_y(y).min(last) + 1);
+                }
+            }
+            (0, 0, x, y)
+        }
     };
     SheetContent {
         width: geometry.col_x(content_col),

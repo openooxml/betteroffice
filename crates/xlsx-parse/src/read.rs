@@ -846,6 +846,8 @@ fn parse_worksheet(
     let mut shared_formulas = SharedFormulas::default();
     let mut alternate_depth: usize = 0;
     let mut seen_view = false;
+    let mut in_sheet_views = false;
+    let mut seen_scroll_view = false;
     let mut has_pane = false;
 
     loop {
@@ -994,16 +996,22 @@ fn parse_worksheet(
                         ..sheet.format
                     };
                 }
-                b"sheetView" if !seen_view => {
-                    seen_view = true;
-                    sheet.format.hide_gridlines = attr(&e, b"showGridLines")?
-                        .is_some_and(|value| matches!(value.as_str(), "0" | "false"));
-                    facts.saved_scroll_cell = attr(&e, b"topLeftCell")
-                        .ok()
-                        .flatten()
-                        .and_then(|value| CellRef::parse_a1(&value).ok())
-                        .filter(|cell| cell.row != 0 || cell.col != 0)
-                        .map(|cell| CellRef::new(cell.row, cell.col));
+                b"sheetViews" if depth == 2 => in_sheet_views = true,
+                b"sheetView" => {
+                    if !seen_view {
+                        seen_view = true;
+                        sheet.format.hide_gridlines = attr(&e, b"showGridLines")?
+                            .is_some_and(|value| matches!(value.as_str(), "0" | "false"));
+                    }
+                    if in_sheet_views && depth == 3 && !seen_scroll_view {
+                        seen_scroll_view = true;
+                        facts.saved_scroll_cell = attr(&e, b"topLeftCell")
+                            .ok()
+                            .flatten()
+                            .and_then(|value| CellRef::parse_a1(&value).ok())
+                            .filter(|cell| cell.row != 0 || cell.col != 0)
+                            .map(|cell| CellRef::new(cell.row, cell.col));
+                    }
                 }
                 _ => {}
             },
@@ -1025,6 +1033,7 @@ fn parse_worksheet(
                         col_cursor += 1;
                     }
                     b"row" => cur_row = None,
+                    b"sheetViews" if depth == 1 => in_sheet_views = false,
                     b"AlternateContent" => {
                         alternate_depth = alternate_depth.saturating_sub(1);
                     }
