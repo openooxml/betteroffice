@@ -94,6 +94,12 @@ take precedence.
 | `fontLoading` | `'on-demand'` | Load bundled faces as the editor needs them. Use `'preload'` to warm the cache for the selected packs before the editor is ready. |
 | `fonts` | `[]` | Register app faces before the first paint. Each entry supplies a `family` and either a `src` URL or `data` bytes. Use `weight` and `style` to target the bold or italic face. App faces take precedence for the matching family and style and are also used for PNG export. |
 
+Support for `fontSource="google"`:
+
+| Editor | On screen | PNG export |
+| --- | --- | --- |
+| Spreadsheet | Yes | Draws the bundled faces |
+
 `'backstop'` accepts only app faces supplied as `data` and stops the editor's own font downloads.
 The page's own `@font-face` rules can still download fonts. Bundled sources use the `'full'` profile.
 
