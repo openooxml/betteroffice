@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { FontOptionsError, fontPropsKey, normalizeFontOptions, toFontWorkerOptions } from '@betteroffice/fonts/options';
-import type { FontDefinition, FontEnvironment, FontProvider, FontWorkerOptions } from '@betteroffice/fonts/options';
+import { FontOptionsError, fontPropsKey, hasConfiguredFontDefaults, normalizeFontOptions, toFontWorkerOptions } from '@betteroffice/fonts/options';
+import type { FontDefinition, FontProvider, FontWorkerOptions } from '@betteroffice/fonts/options';
 import type { EmbeddedFontFace } from '@betteroffice/docx/utils';
 import type { DocxEditorProps, DocxEditorRef } from '../../DocxEditor';
 import { hostedFontKey, hostedFontProvider } from '../../../hooks/hostedFonts';
@@ -19,11 +19,6 @@ function withoutStringWeight(font: NonNullable<DocxEditorProps['fonts']>[number]
   const { weight } = font;
   if (typeof weight !== 'string' || weight === 'normal' || weight === 'bold') return font as FontDefinition;
   return { ...font, weight: weight === 'bolder' || Number(weight) >= 600 ? 'bold' : 'normal' } as FontDefinition;
-}
-
-function isRuntimeDefault({ source, loading, faces }: FontEnvironment): boolean {
-  return source.kind === 'bundled' && source.profile === 'full' && source.baseUrl === undefined &&
-    source.packs.length === 3 && loading === 'on-demand' && faces.length === 0;
 }
 
 function aliasSource(provider: NonNullable<MeasurementProvider>): FontProvider {
@@ -79,7 +74,7 @@ function prepareForOpen(
 function snapshotFonts(props: DocxEditorProps, reportError: (error: Error) => void) {
   const options = rawFontProps(props);
   const { fontSource, fontLoading } = options;
-  if (fontSource === undefined && fontLoading === undefined && isRuntimeDefault(normalizeFontOptions({}))) return null;
+  if (fontSource === undefined && fontLoading === undefined && !hasConfiguredFontDefaults()) return null;
 
   const { measurementFontProvider, preloadFontScripts } = props;
   const alias = hostedFontKey(measurementFontProvider) ? undefined : measurementFontProvider;
