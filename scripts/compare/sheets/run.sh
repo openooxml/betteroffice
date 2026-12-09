@@ -41,6 +41,11 @@ for arm in "${arms[@]}"; do
   fi
 done
 
+if [[ ,${CMP_WBS-w100k}, == *,wmedia,* && ,$CMP_ARMS, == *,univer-sheets,* ]]; then
+  echo 'wmedia is XLSX-only and requires CMP_ARMS without univer-sheets' >&2
+  exit 1
+fi
+
 ( cd "$HERE" && bun -e '
   const { CMP_INJECT_MS, CMP_INJECT_ARMS, CMP_ARMS } = process.env;
   const ms = Number(CMP_INJECT_MS ?? 0);

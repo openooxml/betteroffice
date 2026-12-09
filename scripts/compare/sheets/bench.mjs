@@ -21,6 +21,10 @@ const edits = Number(env.CMP_EDITS ?? 10);
 const generated = (env.CMP_WBS ?? 'w100k').split(',').filter(Boolean);
 const boRefs = env.CMP_BO_REFS ? env.CMP_BO_REFS.split(',').map((entry) => entry.split('=')[0]) : null;
 const arms = (env.CMP_ARMS ?? boRefs?.join(',') ?? 'bo-xlsx,univer-sheets').split(',');
+if (generated.includes('wmedia') && arms.includes('univer-sheets')) {
+  console.error('wmedia is XLSX-only and requires CMP_ARMS without univer-sheets');
+  process.exit(1);
+}
 const trace = env.CMP_TRACE === '1';
 const injectMs = Number(env.CMP_INJECT_MS ?? 0);
 const injectArms = (env.CMP_INJECT_ARMS ?? '').split(',').filter(Boolean);
@@ -551,6 +555,10 @@ async function measureSession(browser, arm, wb, rep, measured) {
   if (rep === 1 || smoke) await page.screenshot({ path: resolve(output, 'shots', `${arm}-${id}-scrolled.png`) }).catch(() => {});
 
   // Edits: click a mid-sheet cell, 5 digits at 100 ms, Enter.
+  if (wb === 'wmedia') {
+    await evaluate(page, (r) => window.cmp.scrollToRow(r), Math.floor(rows / 2) + 2, 30_000);
+    await sleep(1000);
+  }
   const editLog = [];
   const typingWindow = await startWindow(browser, page, arm);
   for (let k = 0; k < edits; k++) {
@@ -742,9 +750,10 @@ for (const wb of wbs) {
     const order = rep % 2 !== 0 ? workbookArms : [...workbookArms].reverse();
     for (const arm of order) {
       const measured = rep >= 1;
-      if (Date.now() - wbStart > budgetMs) { sessions.push({ arm, wb, rep, measured, skipped: 'budget' }); continue; }
+      const partial = { arm, wb, rep, measured, ...(wb === 'wmedia' && { chainCheck: false }) };
+      if (Date.now() - wbStart > budgetMs) { sessions.push({ ...partial, skipped: 'budget' }); continue; }
       let s;
-      try { s = await runSession(arm, wb, rep, measured); } catch (error) { s = { arm, wb, rep, measured, crashed: String(error).slice(0, 300) }; }
+      try { s = await runSession(arm, wb, rep, measured); } catch (error) { s = { ...partial, crashed: String(error).slice(0, 300) }; }
       sessions.push(s);
       console.log(`${wb} rep${rep} ${arm}: fp=${s.firstPaint?.ms ?? 'TO'} acc=${s.acceptsInput?.ms ?? 'TO'} fps=${s.scroll?.fps ?? '-'} blank=${s.scroll?.blankFrames ?? '-'} `
         + `k2p=${pct((s.edits ?? []).flatMap((e) => e.keys.map((k) => k.ms ?? Infinity)), 50)} commit=${pct((s.edits ?? []).map((e) => e.commit.ms ?? Infinity), 50)} `
