@@ -264,7 +264,7 @@ export function createWorkbookSessionRecovery(
   return {
     recovery,
     stampCalculationClear,
-    normalizePayload: (payload: WorkbookCommand['payload']) => stampPayload(payload, liveCalculation),
+    normalizePayload: (payload: WorkbookCommand['payload']): WorkbookCommand['payload'] => stampPayload(payload, liveCalculation),
     admit(input: WorkbookSharedCommand) {
       active();
       if (input.seq <= highSeq) return;
