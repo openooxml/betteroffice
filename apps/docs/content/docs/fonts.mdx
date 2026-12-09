@@ -110,6 +110,7 @@ The spreadsheet editor's worker route aliases `defaultFonts`, `remoteFonts` and 
 deprecated for removal in 0.7.0. Use `fontSource="backstop"` in place of `defaultFonts={false}` and
 use `fonts` to provide faces that were loaded through `loadFontFace`.
 Bundled sources still honor `remoteFonts` as a remote supplement.
+Combined with the new font props or with configureFonts, the deprecated font props are also read when a document opens.
 
 ## Fonts you don't bundle on the web
 
