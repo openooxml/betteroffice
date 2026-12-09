@@ -39,13 +39,23 @@ export function startSessionWorker(scope: SessionScope): void {
     method,
     (_context: undefined, ...args: unknown[]) => {
       const current = requireDiagram();
+      let result: unknown;
       try {
-        const result = Reflect.apply(current[method], current, args);
+        result = Reflect.apply(current[method], current, args);
         if (diagramOperations[method] === 'change') host.emit('changed', mirror(current));
-        return transferBytes(result);
-      } finally {
-        for (const emit of events.splice(0)) emit();
+      } catch (error) {
+        const queued = events.splice(0);
+        if (queued.length) {
+          queueMicrotask(() => {
+            for (const emit of queued) {
+              try { emit(); } catch {}
+            }
+          });
+        }
+        throw error;
       }
+      for (const emit of events.splice(0)) emit();
+      return transferBytes(result);
     },
   ])) as Pick<MethodHandlers<DiagramWorkerMethods, undefined>, keyof typeof diagramOperations>;
   const operations = ['open', 'renderPng', 'subscribe', 'unsubscribe', ...diagramOperationNames];

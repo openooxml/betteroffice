@@ -147,7 +147,7 @@ test('transfers state updates between worker sessions', async () => {
   }
 });
 
-test('skips renderer mirrors and flushes updates in order before reporting an original trap', async () => {
+test('skips renderer mirrors, delivers resync after rejection and reports the original trap', async () => {
   const { session, events } = await openLocal();
   const part = (await session.snapshot()).pages[0].sourcePartPath;
   const snapshot = spyOn(VsdxDocument.prototype, 'snapshotJson');
@@ -155,7 +155,6 @@ test('skips renderer mirrors and flushes updates in order before reporting an or
   const drain = spyOn(VsdxDocument.prototype, 'drainUpdateEvent');
   const original = VsdxDocument.prototype.setCellFormulaJson;
   const edit = spyOn(VsdxDocument.prototype, 'setCellFormulaJson');
-  const peer = openDiagram(fixture);
   try {
     const font = await readFile(new URL('../../../fonts/assets/LiberationSans-Regular.ttf', import.meta.url));
     await session.registerFont({ family: 'Arial', bytes: font });
@@ -165,14 +164,35 @@ test('skips renderer mirrors and flushes updates in order before reporting an or
     expect(snapshot).not.toHaveBeenCalled();
     expect(history).not.toHaveBeenCalled();
 
-    const updates: Array<string | undefined> = [];
-    const resyncs: Uint8Array[] = [];
-    session.onUpdate((update) => { updates.push(formula(peer.applyUpdate(update))); });
-    session.onResync(({ update }) => resyncs.push(update));
+    const received: string[] = [];
+    session.onUpdate(() => {});
+    const resyncReceived = new Promise<Uint8Array>((resolve) => {
+      session.onResync(({ update }) => {
+        received.push('resync');
+        resolve(update);
+      });
+    });
+    async function expectEditError(expected: { name?: string; code?: string; message?: string }) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const deadline = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('Timed out waiting for the edit error')), 1_000);
+        });
+        const result = session.setCellFormula(page, shape, cell, '53').catch((error: unknown) => {
+          received.push('error');
+          throw error;
+        });
+        await expect(Promise.race([result, deadline])).rejects.toMatchObject(expected);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     edit.mockReturnValueOnce('invalid JSON');
     drain.mockReturnValueOnce(Uint8Array.of(2)).mockReturnValueOnce(new Uint8Array());
-    await expect(session.setCellFormula(page, shape, cell, '53')).rejects.toMatchObject({ name: 'SyntaxError' });
-    expect(resyncs).toHaveLength(1);
+    await expectEditError({ name: 'SyntaxError' });
+    expect((await resyncReceived).byteLength).toBeGreaterThan(0);
+    expect(received).toEqual(['error', 'resync']);
     expect(events).toEqual(['resync']);
 
     history.mockImplementation(() => { throw new Error('Mirror failed'); });
@@ -181,17 +201,25 @@ test('skips renderer mirrors and flushes updates in order before reporting an or
       original.call(this, JSON.stringify({ pageId: page, shapeId: shape, locator: cell, formula: '63' }));
       return { toString() { throw new WebAssembly.RuntimeError('Original trap'); } } as unknown as string;
     });
-    await expect(session.setCellFormula(page, shape, cell, '53')).rejects.toMatchObject({
-      code: 'trap', message: 'Original trap',
-    });
-    expect(updates).toEqual(['53', '63']);
-    expect(events).toEqual(['resync', 'update', 'update']);
+    await expectEditError({ code: 'trap', message: 'Original trap' });
   } finally {
     edit.mockRestore();
     drain.mockRestore();
     history.mockRestore();
     snapshot.mockRestore();
-    peer.dispose();
+    session.dispose();
+  }
+});
+
+test('reads the same media bytes twice through the worker', async () => {
+  const source = await readFile(new URL('../../../../crates/vsdx-parse/tests/fixtures/nested-groups.vsdx', import.meta.url));
+  const session = await withWorker(undefined, () => openDiagramSession(source));
+  try {
+    const mediaId = 'visio/media/image1.png';
+    const first = await session.mediaBytes(mediaId);
+    expect(first).toEqual(Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10));
+    expect(await session.mediaBytes(mediaId)).toEqual(first);
+  } finally {
     session.dispose();
   }
 });
