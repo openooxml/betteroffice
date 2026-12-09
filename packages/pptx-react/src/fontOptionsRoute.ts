@@ -1,6 +1,6 @@
 import { hasConfiguredFontDefaults, normalizeFontOptions, type FontEnvironment } from '@betteroffice/fonts/options';
 import type { PptxFontFace } from '@betteroffice/pptx';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PptxAsyncCollaborationOptions, PptxAsyncEditorProps } from './PptxEditor';
 import type { PptxBundledFont } from './bundledFonts';
 
@@ -24,8 +24,10 @@ function legacyFonts(fonts: FontRouteProps['fonts']): readonly LegacyFont[] | un
   } catch {}
 }
 
+const useCommitEffect = typeof document === 'undefined' ? useEffect : useLayoutEffect;
+
 export function useFontRoute(props: FontRouteProps, worker: boolean, load: () => Promise<typeof import('./FontOptionsHost')>) {
-  const { file, clientId, collaboration, defaultFonts, loadFontFace, experimentalSlicedFonts } = props;
+  const { file, clientId, collaboration } = props;
   const identity = [file, worker, clientId, Boolean(collaboration), collaboration?.roomId, collaboration?.clientId];
   const update = collaboration?.initialUpdate;
   const fonts = legacyFonts(props.fonts);
@@ -49,10 +51,11 @@ export function useFontRoute(props: FontRouteProps, worker: boolean, load: () =>
   }
   const held = open.available && !open.host && usesOptions;
   const previous = held && lastOpen.current === open.identity ? lastProps.current : undefined;
-  if (!held) {
+  useCommitEffect(() => {
+    if (held) return;
     lastProps.current = props;
     lastOpen.current = open.identity;
-  }
+  }, [held, open.identity, props.fonts, props.defaultFonts, props.loadFontFace, props.experimentalSlicedFonts]);
   const legacy = previous ? { fonts: legacyFonts(previous.fonts) ?? empty, defaultFonts: previous.defaultFonts,
     loadFontFace: previous.loadFontFace, experimentalSlicedFonts: previous.experimentalSlicedFonts }
     : !fonts || held ? { fonts: empty } : fonts === props.fonts ? undefined : { fonts };
