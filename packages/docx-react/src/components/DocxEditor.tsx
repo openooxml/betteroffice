@@ -701,6 +701,8 @@ export interface DocxEditorRef {
   getZoom: () => number;
   /** Focus the editor */
   focus: () => void;
+  /** Removes keyboard focus when the editor is focused, committing any text being composed on the default worker route. */
+  blur(): void;
   /** Get current page number */
   getCurrentPage: () => number;
   /**
