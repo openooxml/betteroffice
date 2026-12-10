@@ -460,14 +460,17 @@ fn insert_pdf_picture(
     cap: u64,
     key: String,
     bytes: Vec<u8>,
-) -> std::result::Result<(), ()> {
-    let total = collected.checked_add(bytes.len() as u64).ok_or(())?;
-    if total > cap {
-        return Err(());
+) -> bool {
+    let size = bytes.len() as u64;
+    if size > docx_layout::pdf::MAX_IMAGE_BYTES {
+        return false;
     }
+    let Some(total) = collected.checked_add(size).filter(|total| *total <= cap) else {
+        return false;
+    };
     *collected = total;
     images.insert(key, bytes);
-    Ok(())
+    true
 }
 
 fn collect_pdf_images(
@@ -477,20 +480,19 @@ fn collect_pdf_images(
     images: &mut docx_raster::ImageMap,
     collected: &mut u64,
     cap: u64,
-) -> std::result::Result<(), ()> {
-    let mut collect = |reference: &str| -> std::result::Result<(), ()> {
+) {
+    let mut collect = |reference: &str| {
         let key = docx_raster::scoped_image_key(scope, reference);
         if images.contains_key(&key) {
-            return Ok(());
+            return;
         }
-        let Some(bytes) = document.media_raster_bytes(reference) else {
-            return Ok(());
-        };
-        insert_pdf_picture(images, collected, cap, key, bytes)
+        if let Some(bytes) = document.media_raster_bytes(reference) {
+            insert_pdf_picture(images, collected, cap, key, bytes);
+        }
     };
     for primitive in primitives {
         match primitive {
-            docx_layout::display_list::Primitive::Image(image) => collect(&image.rel_id)?,
+            docx_layout::display_list::Primitive::Image(image) => collect(&image.rel_id),
             docx_layout::display_list::Primitive::Shape(shape) => {
                 if let Some(reference) = shape
                     .attrs
@@ -503,37 +505,32 @@ fn collect_pdf_images(
                     })
                     .and_then(serde_json::Value::as_str)
                 {
-                    collect(reference)?;
+                    collect(reference);
                 }
             }
             _ => {}
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod pdf_picture_tests {
     use super::*;
 
+    fn header_key(part: &str) -> String {
+        docx_raster::scoped_image_key(docx_raster::ImageScope::HeaderFooter(part), "media:0")
+    }
+
     #[test]
-    fn collected_picture_copies_count_against_the_cap() {
+    fn collected_picture_copies_past_the_cap_are_skipped() {
         let mut images = docx_raster::ImageMap::new();
         let mut collected = 0u64;
         for index in 0..4 {
-            let part = format!("r{index}");
-            let key = docx_raster::scoped_image_key(
-                docx_raster::ImageScope::HeaderFooter(&part),
-                "media:0",
-            );
-            insert_pdf_picture(&mut images, &mut collected, 64, key, vec![7u8; 16]).unwrap();
+            let key = header_key(&format!("r{index}"));
+            assert!(insert_pdf_picture(&mut images, &mut collected, 64, key, vec![7u8; 16]));
         }
-        assert_eq!(collected, 64);
-        let key = docx_raster::scoped_image_key(
-            docx_raster::ImageScope::HeaderFooter("r4"),
-            "media:0",
-        );
-        assert!(insert_pdf_picture(&mut images, &mut collected, 64, key, vec![7u8; 16]).is_err());
+        let key = header_key("r4");
+        assert!(!insert_pdf_picture(&mut images, &mut collected, 64, key, vec![7u8; 16]));
         assert_eq!(collected, 64);
         assert_eq!(images.len(), 4);
     }
@@ -1052,62 +1049,53 @@ impl EditSession {
         let mut images = docx_raster::ImageMap::new();
         let mut collected = 0u64;
         let cap = docx_layout::pdf::MAX_IMAGE_CACHE_BYTES;
-        let collect_result = (|| -> std::result::Result<(), ()> {
-            for &index in &selected {
-                let display_page = &list.pages[index as usize];
+        for &index in &selected {
+            let display_page = &list.pages[index as usize];
+            collect_pdf_images(
+                &document,
+                &display_page.primitives,
+                docx_raster::ImageScope::Body,
+                &mut images,
+                &mut collected,
+                cap,
+            );
+            for region in [&display_page.header, &display_page.footer]
+                .into_iter()
+                .flatten()
+            {
                 collect_pdf_images(
                     &document,
-                    &display_page.primitives,
-                    docx_raster::ImageScope::Body,
+                    &region.primitives,
+                    docx_raster::ImageScope::HeaderFooter(&region.r_id),
                     &mut images,
                     &mut collected,
                     cap,
-                )?;
-                for region in [&display_page.header, &display_page.footer]
-                    .into_iter()
-                    .flatten()
-                {
-                    collect_pdf_images(
-                        &document,
-                        &region.primitives,
-                        docx_raster::ImageScope::HeaderFooter(&region.r_id),
-                        &mut images,
-                        &mut collected,
-                        cap,
-                    )?;
-                }
-                for area in &display_page.note_areas {
-                    let kind = if area.kind.as_deref() == Some("endnote") {
-                        docx_raster::NoteKind::Endnote
-                    } else {
-                        docx_raster::NoteKind::Footnote
-                    };
-                    let scope = docx_raster::ImageScope::Notes(kind);
-                    collect_pdf_images(
-                        &document,
-                        &area.separator_primitives,
-                        scope,
-                        &mut images,
-                        &mut collected,
-                        cap,
-                    )?;
-                    collect_pdf_images(
-                        &document,
-                        &area.primitives,
-                        scope,
-                        &mut images,
-                        &mut collected,
-                        cap,
-                    )?;
-                }
+                );
             }
-            Ok(())
-        })();
-        if collect_result.is_err() {
-            return Err(throw_error(
-                &env,
-                &format!("pdf-resource-limit: collected pictures exceed {cap} bytes"),
-            ));
+            for area in &display_page.note_areas {
+                let kind = if area.kind.as_deref() == Some("endnote") {
+                    docx_raster::NoteKind::Endnote
+                } else {
+                    docx_raster::NoteKind::Footnote
+                };
+                let scope = docx_raster::ImageScope::Notes(kind);
+                collect_pdf_images(
+                    &document,
+                    &area.separator_primitives,
+                    scope,
+                    &mut images,
+                    &mut collected,
+                    cap,
+                );
+                collect_pdf_images(
+                    &document,
+                    &area.primitives,
+                    scope,
+                    &mut images,
+                    &mut collected,
+                    cap,
+                );
+            }
         }
         let mut raster = docx_raster::PdfPictureRaster::new();
         let raster_ref: &mut dyn docx_layout::pdf::PictureRaster = &mut raster;
