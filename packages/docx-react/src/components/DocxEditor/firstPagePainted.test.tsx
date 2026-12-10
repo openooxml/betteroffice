@@ -194,6 +194,49 @@ test('an in-thread preview paints first and onReady exposes the committed full d
   });
 }, 40_000);
 
+test('readDocument matches legacy getDocument after the same edits on both routes', async () => {
+  const { workers } = await installPeerlessWorker();
+  const buffer = await pagedDocx(1, 2);
+  const inThreadRef = createRef<Editor>();
+  const workerRef = createRef<Editor>();
+  const inThreadReady = mock(() => {});
+  const workerReady = mock(() => {});
+  render(<DocxEditor ref={inThreadRef} documentBuffer={buffer.slice(0)} experimentalWorkerOpen={false}
+    showToolbar={false} onReady={inThreadReady} />);
+  render(<DocxEditor ref={workerRef} documentBuffer={buffer.slice(0)} showToolbar={false} onReady={workerReady} />);
+  await waitFor(() => {
+    expect(inThreadReady).toHaveBeenCalledTimes(1);
+    expect(workerReady).toHaveBeenCalledTimes(1);
+  }, { timeout: 20_000 });
+  expect(workers.some(worker => worker.requests.includes('commandInit'))).toBe(true);
+
+  const inThread = inThreadRef.current!;
+  const worker = workerRef.current!;
+  const routes = await Promise.all([inThread, worker].map(async (api) => {
+    const read = await api.readParagraphs({ view: 'accepted' });
+    if (!read.ok) throw new Error(read.failure.message);
+    return { api, version: read.version, paraId: read.paragraphs[0]!.paraId };
+  }));
+  for (const text of [' First edit.', ' Second edit.']) {
+    await act(async () => {
+      for (const route of routes) {
+        const result = await route.api.applyEdits({
+          expectVersion: route.version,
+          steps: [{ op: 'insertText', target: { kind: 'paragraph', story: 'body', paraId: route.paraId }, at: 'end', text }],
+        });
+        expect(result).toMatchObject({ ok: true, applied: true });
+        expect(result.version).not.toBe(route.version);
+        route.version = result.version;
+      }
+    });
+    const [inThreadRead, workerRead] = await Promise.all([inThread.readDocument(), worker.readDocument()]);
+    const legacy = inThread.getDocument();
+    if (!legacy) throw new Error('Legacy getDocument did not return a model');
+    expect(inThreadRead).toEqual({ version: routes[0]!.version, document: legacy });
+    expect(workerRead).toEqual({ version: routes[1]!.version, document: legacy });
+  }
+}, 40_000);
+
 for (const route of ['worker', 'in-thread', 'capability fallback'] as const) {
   test(`${route} calls onReady once per source after paint with a readable ref`, async () => {
     const workers = route === 'worker' ? (await installPeerlessWorker()).workers : [];

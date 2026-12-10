@@ -137,6 +137,7 @@ export type DocxDocumentRead =
   | { kind: 'toolbarMetadata' }
   | { kind: 'paragraphIdentities' }
   | { kind: 'resolveParagraphAnchors'; anchors: DocxParagraphAnchor[] }
+  | { kind: 'document' }
   | { kind: 'readParagraphs'; request: DocxReadParagraphsRequest }
   | { kind: 'readRevisions' }
   | { kind: 'readReview' }
@@ -201,6 +202,7 @@ export interface DocxDocumentReadValues {
   toolbarMetadata: DocxToolbarMetadata;
   paragraphIdentities: DocxParagraphIdentitySnapshot;
   resolveParagraphAnchors: { results: DocxParagraphAnchorResult[] };
+  document: Document;
   readParagraphs: DocxReadParagraphsResult;
   readRevisions: YrsRevisionInfo[];
   readReview: {

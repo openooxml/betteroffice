@@ -2514,6 +2514,11 @@ async function handle(request: ScheduledRequest): Promise<void> {
           results: request.read.anchors.map((anchor) => engine.resolveParagraphAnchor(anchor)),
         };
         break;
+      case 'document':
+        if (previewing || (!openedSource && !openedParsed)) throw new Error('The document worker holds no full document');
+        await preloadSaveWasm();
+        value = await session.readDocument(editorSaves, openedSource);
+        break;
       case 'readParagraphs':
         value = engine.readParagraphs(request.read.request);
         break;

@@ -16,6 +16,7 @@ import type {
   DocxParagraphIdentitySnapshot,
   DocxProposalRequest,
   DocxDocumentRead,
+  DocxDocumentReadValues,
   ResidentEngineWorkerClient,
   ResidentProposalReply,
   YrsSession,
@@ -920,8 +921,31 @@ test('editor findText still flushes and reads the main session', async () => {
   expect(host.events).toEqual(['flush']);
 });
 
+test('readDocument flushes a held viewer and reads the worker without requesting a replica', async () => {
+  const document: Document = { package: { document: { content: [] } } };
+  const values: Partial<DocxDocumentReadValues> = { document };
+  const reads: DocxDocumentRead[] = [];
+  const readWorkerDocument: ResidentEngineWorkerClient['documentRead'] = async <K extends DocxDocumentRead['kind']>(
+    request: DocxDocumentRead & { kind: K },
+  ) => {
+    expect(host.events).toEqual(['flush']);
+    reads.push(request);
+    const kind: K = request.kind;
+    const value = values[kind];
+    if (value === undefined) throw new Error(`Unexpected read: ${request.kind}`);
+    return { version: 'worker-v', value };
+  };
+  const host = apiFor(true, true, undefined, false, true, readWorkerDocument);
+  const project = spyOn(host.editor, 'getDocument');
+  expect(await host.api.readDocument()).toEqual({ version: 'worker-v', document });
+  expect(reads).toEqual([{ kind: 'document' }]);
+  expect(project).not.toHaveBeenCalled();
+  expect(host.request).not.toHaveBeenCalled();
+  expect(host.replica?.started).toBe(false);
+});
+
 for (const [member, args, use] of [
-  ['getDocument', [], 'readParagraphs or exportStructuredWithPages'],
+  ['getDocument', [], 'readDocument'],
   ['getPageContent', [1], 'exportStructuredWithPages'],
   ['findInDocument', ['hello'], 'findParagraphs'],
 ] as const) {

@@ -5,6 +5,7 @@ import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { applyFrameDeltaOwned, decodeFrameDelta, type RetainedFrame } from '../layout/render/frameDelta';
 import { displayPrimitiveRect } from '../layout/render/displayListGeometry';
 import { loadRustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
+import { getCommentText } from '../utils/comments';
 import { preloadEditWasm } from './wasm/index';
 import { EditSession as EngineEditSession } from '../wasm/engineEdit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
@@ -1280,6 +1281,28 @@ test('replace_matches_and_range_highlights_share_native_version_and_layout_ident
     expect(await client.documentReadAt({ kind: 'rangeHighlights', ranges: [range], expectVersion: version }, version)).toEqual({ status: 'superseded' });
     const current = engine.proposalEngine.version();
     expect((await client.documentReadAt({ kind: 'rangeHighlights', ranges: [], expectVersion: current, expectFrameEpoch: initial.frame.revision }, current))).toMatchObject({ status: 'ok', value: null });
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('the document read returns the live model and edit version before saving', async () => {
+  const { client, initial, point, worker } = await openWorker({ headersFooters: true });
+  try {
+    const before = await client.documentRead({ kind: 'document' });
+    const applied = await client.edit(intent(1, initial.version, 'applyEdits', { request: {
+      expectVersion: before.version,
+      steps: [{ op: 'insertText', target: { kind: 'paragraph', story: 'body', paraId: point.paraId }, at: 'end', text: ' edited' }],
+    } }));
+    const edit = applied.editState?.batch?.result;
+    if (!edit?.ok || !edit.applied) throw new Error('The worker did not apply the edit');
+
+    const after = await client.documentRead({ kind: 'document' });
+    expect(after.version).toBe(edit.version);
+    expect(after.version).not.toBe(before.version);
+    expect(getCommentText(before.value.package.document.content)).toBe('Seed');
+    expect(getCommentText(after.value.package.document.content)).toBe('Seed edited');
+    expect(getCommentText(after.value.package.headers?.get('rIdHeader')?.content)).toBe('H');
+    expect(after.value.originalBuffer).toEqual(before.value.originalBuffer);
+    expect(worker.requests).not.toContain('save');
   } finally { client.destroy(); }
 }, TIMEOUT);
 

@@ -68,7 +68,7 @@ class ProposalAdmissionRefusal extends Error {
 }
 
 export const DOCX_REF_ASYNC_TWINS = {
-  getDocument: ['readParagraphs', 'exportStructuredWithPages'],
+  getDocument: ['readDocument'],
   getPageContent: 'exportStructuredWithPages',
   getPositionAtPoint: 'readPositionAtPoint',
   highlightRange: 'readPositionAtPoint',
@@ -92,6 +92,7 @@ export const DOCX_REF_ASYNC_TWIN_EXEMPTIONS: ReadonlySet<string> = new Set([
 export const DOCX_REF_REPLICA_ACCESS = {
   commands: 'commands',
   getDocument: 'sync',
+  readDocument: 'await',
   getEditorRef: 'sync',
   flushPendingInput: 'await',
   save: 'independent',
@@ -815,10 +816,24 @@ export function useDocxEditorRefApi({
       }
       return owned;
     };
+    const getDocument = () =>
+      opening() ? null : (pagedEditorRef.current?.getDocument() ?? documentFromYrs() ?? document);
     const direct: DocxEditorRef = {
       commands,
-      getDocument: () =>
-        opening() ? null : (pagedEditorRef.current?.getDocument() ?? documentFromYrs() ?? document),
+      getDocument,
+      readDocument: async () => {
+        if (held() && readWorkerDocument) {
+          const { session } = await flushedSession(pagedEditorRef, experimentalWorkerOpen);
+          const { version, value } = await readWorkerDocument({ kind: 'document' });
+          if (pagedEditorRef.current?.getYrsSession() !== session) throw new Error('The document changed while reading it');
+          return { version, document: value };
+        }
+        const { session } = await mainSession();
+        if (pagedEditorRef.current?.getYrsSession() !== session) throw new Error('The document changed while reading it');
+        const projected = getDocument();
+        if (!projected) throw new Error('The document is unavailable');
+        return { version: session.version(), document: projected };
+      },
       getEditorRef: () => pagedEditorRef.current,
       flushPendingInput: async () => {
         await flushedSession(pagedEditorRef, experimentalWorkerOpen);
@@ -1283,6 +1298,7 @@ export function useDocxEditorRefApi({
       listContentControls: direct.listContentControls,
       findContentControls: direct.findContentControls,
       exportStructuredWithPages: direct.exportStructuredWithPages,
+      readDocument: direct.readDocument,
       readReview: direct.readReview,
       proposeChange: (options) => {
         if (!hostProposalsAllowed()) return false;
