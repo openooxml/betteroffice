@@ -5,6 +5,7 @@ import { PARAGRAPH_PATCH_WRITER_VERSION, paragraphPatchWriterVersionWire } from 
 import { normalizeSeedError } from './documentToYrs';
 import { readRetainedLayoutMeta } from './layoutMeta';
 import type {
+  DocxPdfResult,
   YrsChangeTarget,
   YrsCommentInfo,
   YrsCommentReceipt,
@@ -1824,6 +1825,9 @@ export function wrapSession(
         )
       ) as YrsSelectionText,
 
+    exportPdf: async (displayListJson, optionsJson) =>
+      (session as unknown as { exportPdf(list: string, options: string): DocxPdfResult })
+        .exportPdf(displayListJson, optionsJson),
     renderPngTarget: (displayListJson, targetJson, optionsJson) =>
       (session as unknown as { renderPngTarget(list: string, target: string, options: string): Uint8Array })
         .renderPngTarget(displayListJson, targetJson, optionsJson),

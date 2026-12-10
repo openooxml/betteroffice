@@ -36,12 +36,31 @@ export interface PptxNativeExtras {
   };
 }
 
+export interface DocxPdfWarning {
+  page: number | null;
+  kind: string;
+  name: string | null;
+}
+
+export interface DocxPdfResult {
+  bytes: Buffer;
+  warnings: DocxPdfWarning[];
+}
+
+export interface DocxPdfOptions {
+  pages?: readonly number[];
+  title?: string;
+  author?: string;
+  maxBytes?: number;
+}
+
 export interface DocxNativeExtras {
   functions: {};
   members: {
     EditSession: {
       renderPngTarget(displayListJson: string, targetJson: string, optionsJson: string): Uint8Array;
       renderPngTargetReport(displayListJson: string, targetJson: string, optionsJson: string): { png: Uint8Array; pictures: PngUnavailablePicture[]; skippedEffects: string[] };
+      exportPdf(displayListJson: string, optionsJson: string): DocxPdfResult;
     };
   };
 }

@@ -1104,6 +1104,24 @@ export interface YrsTableInheritance {
   }>>;
 }
 
+export interface DocxPdfOptions {
+  pages?: readonly number[];
+  title?: string;
+  author?: string;
+  maxBytes?: number;
+}
+
+export interface DocxPdfWarning {
+  page: number | null;
+  kind: string;
+  name: string | null;
+}
+
+export interface DocxPdfResult {
+  bytes: Buffer;
+  warnings: DocxPdfWarning[];
+}
+
 export interface YrsSession extends CollaborationReplica {
   /** The yrs client id this replica writes with. */
   readonly clientId: number;
@@ -1820,6 +1838,8 @@ export interface YrsSession extends CollaborationReplica {
    * A picture it cannot draw paints a placeholder, reported to `onDiagnostic`.
    */
   renderPng(target: DocxPngTarget, options?: DocxPngOptions): Promise<Uint8Array>;
+  /** @internal */
+  exportPdf?(displayListJson: string, optionsJson: string): Promise<DocxPdfResult>;
   /** The native engine's rasterizer; the wasm engine has none. @internal */
   renderPngTarget?(displayListJson: string, targetJson: string, optionsJson: string): Uint8Array;
   /** {@link renderPngTarget}, with the pictures it drew as placeholders and the kinds of effect it skipped. @internal */
