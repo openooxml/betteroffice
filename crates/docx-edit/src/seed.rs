@@ -9002,8 +9002,7 @@ pub fn seed_docx_preview(
         return Ok(false);
     };
     docx_parse::nesting::with_nesting_stack(depth, || {
-        seed_preview_envelope(document, envelope, media, &parts, connectors, depth)
-            .map(|_| true)
+        seed_preview_envelope(document, envelope, media, &parts, connectors, depth).map(|_| true)
     })
 }
 
@@ -9051,7 +9050,14 @@ pub(crate) fn parse_docx_preview(
         scanned_depth: Some(depth),
     };
     parts.retain_row_margin_exception_parts();
-    Ok(Some((envelope, media, budget_stopped, parts, connectors, depth)))
+    Ok(Some((
+        envelope,
+        media,
+        budget_stopped,
+        parts,
+        connectors,
+        depth,
+    )))
 }
 
 /// Seeds a preview parse and keeps the media its images name; returns the

@@ -372,7 +372,12 @@ fn table_property_margin_exceptions_keep_per_cell_padding() {
         &format!("<w:tr><w:tblPrEx>{exception_top}</w:tblPrEx>"),
         1,
     );
-    let (output, _) = row_layout(&table_xml(COLUMN, 2, &table_top, &format!("{exception}{row}")));
+    let (output, _) = row_layout(&table_xml(
+        COLUMN,
+        2,
+        &table_top,
+        &format!("{exception}{row}"),
+    ));
     let table = &output["measured"][0];
     for (index, (top, height)) in [(0.0, 27.6), (15.0, 42.6)].into_iter().enumerate() {
         let cell = &table["block"]["rows"][index]["cells"][0];
