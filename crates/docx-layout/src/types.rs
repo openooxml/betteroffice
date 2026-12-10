@@ -266,6 +266,9 @@ pub struct RunFormatting {
     pub change_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change_revision_id: Option<f64>,
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_paint: Option<Box<RevisionPaint>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_change: Option<crate::display_list::Revision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,6 +430,9 @@ pub struct ImageRun {
     pub change_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change_revision_id: Option<f64>,
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_paint: Option<Box<RevisionPaint>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_start: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -736,6 +742,32 @@ pub struct ParagraphAttrs {
     pub p_pr_ins: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub p_pr_del: Option<Value>,
+    #[doc(hidden)]
+    #[serde(
+        default,
+        rename = "wordParagraphChangeBar",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub p_pr_change: Option<bool>,
+}
+
+pub(crate) use revision_paint::RevisionPaint;
+
+mod revision_paint {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+    #[serde(rename_all = "camelCase")]
+    pub struct RevisionPaint {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub insertion_color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub deletion_color: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub insertion_move: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub deletion_move: bool,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1552,6 +1584,7 @@ impl PartialEq for ImageRun {
             change_author: _,
             change_date: _,
             change_revision_id: _,
+            revision_paint: _,
             pm_start: _,
             pm_end: _,
         } = other;
@@ -1599,6 +1632,7 @@ impl PartialEq for ImageRun {
             && self.change_author == other.change_author
             && self.change_date == other.change_date
             && self.change_revision_id == other.change_revision_id
+            && self.revision_paint == other.revision_paint
     }
 }
 
@@ -2175,12 +2209,44 @@ pub struct MeasuredBlock {
 // layout options
 // ---------------------------------------------------------------------------
 
+pub(super) fn word_appearance<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok((value.as_str() == Some("word")).then(|| "word".to_owned()))
+}
+
+pub(super) fn mirror_margins<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Bool(value) => Some(value),
+        serde_json::Value::String(value) => Some(matches!(value.as_str(), "1" | "true")),
+        _ => None,
+    })
+}
+
 /// Document-level pagination inputs. `footnote_reserved_heights` is keyed by
 /// decimal page number, and the paginator subtracts each entry from that page's
 /// content limit before body flow sees it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LayoutOptions {
+    #[doc(hidden)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "word_appearance"
+    )]
+    pub tracked_change_appearance: Option<String>,
+    #[doc(hidden)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "mirror_margins"
+    )]
+    pub mirror_margins: Option<bool>,
     #[serde(default)]
     pub contract_version: Option<u32>,
     pub page_size: Option<Size>,

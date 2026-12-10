@@ -2,6 +2,7 @@ import type { BundledFontFace } from '@betteroffice/fonts';
 import type { PptxFontFace } from '@betteroffice/pptx';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFontWarning } from './fontFaces';
+import type { FontPolicyOption } from '../../../shared/pptxDefaultFonts';
 
 /**
  * A bundled face decoded before opening the presentation. It serves the font it substitutes
@@ -41,7 +42,7 @@ export interface BundledFontsResolverProps {
   file: Uint8Array | undefined;
   fonts: readonly Font[];
   fallback: ReactNode;
-  session: { defaultFonts?: boolean; initialSlide?: number; experimentalSlicedFonts?: boolean };
+  session: FontPolicyOption & { defaultFonts?: boolean; initialSlide?: number; experimentalSlicedFonts?: boolean };
   onReady?: (api: never) => unknown;
   onError?: (error: Error) => void;
   children: (fonts: readonly PptxFontFace[], onReady: (api: never) => unknown, onError: (error: Error) => void) => ReactNode;
@@ -51,7 +52,8 @@ export interface BundledFontsResolverProps {
 export function BundledFontsResolver({ file, fonts, fallback, session, onReady, onError, children }: BundledFontsResolverProps) {
   const stable = useStableDescriptors(fonts);
   const { defaultFonts, experimentalSlicedFonts } = session;
-  const identity = useMemo(() => ({}), [file, stable, defaultFonts, experimentalSlicedFonts]);
+  const prefetchDefaults = session.fontPolicy ? false : defaultFonts;
+  const identity = useMemo(() => ({}), [file, stable, defaultFonts, experimentalSlicedFonts, session.fontPolicy]);
   const bytes = useMemo(() => stable.filter((font): font is PptxFontFace => !('face' in font)), [stable]);
   const pending = !!file && bytes.length !== stable.length;
   const warnFonts = useFontWarning(identity);
@@ -75,7 +77,7 @@ export function BundledFontsResolver({ file, fonts, fallback, session, onReady, 
         const { loadBundledFonts } = await import('./bundledFontsLoad');
         if (!current()) return;
         const { initialSlide } = options.current;
-        const loading = loadBundledFonts(file, stable, () => { if (current()) warnFonts(); }, { defaultFonts,
+        const loading = loadBundledFonts(file, stable, () => { if (current()) warnFonts(); }, { defaultFonts: prefetchDefaults,
           slicedFonts: experimentalSlicedFonts,
           activeSlideIndex: Number.isInteger(initialSlide) ? Math.max(0, initialSlide! - 1) : 0 });
         prepared = loading;
@@ -87,7 +89,7 @@ export function BundledFontsResolver({ file, fonts, fallback, session, onReady, 
       }
     })();
     return () => { active = false; releasePrepared(); };
-  }, [file, pending, stable, identity, bytes, warnFonts, defaultFonts, experimentalSlicedFonts]);
+  }, [file, pending, stable, identity, bytes, warnFonts, prefetchDefaults, experimentalSlicedFonts]);
 
   const ready = useCallback((api: never) => { release(); return onReady?.(api); }, [onReady, release]);
   const failed = useCallback((error: Error) => { release(); onError?.(error); }, [onError, release]);

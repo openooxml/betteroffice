@@ -542,7 +542,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const pageIndexes = useRef(new Map<string, number>());
   const prepared = useRef(new WeakMap<DocxCommandFrame, PreparedFrameGeometry>());
   const geometrySources = useRef(new WeakMap<PeerlessFrameGeometry, PreparedFrameGeometry>());
-  const renderEnvironment = useRef({ theme: null as DocxEditorProps['theme'], requested: '' });
+  const renderEnvironment = useRef({ theme: null as DocxEditorProps['theme'], requested: '', sentWordAppearance: false });
   const fontSource = useRef<{ document: Document; layoutInput: string; families: string[]; initial: DocxFontEnvironment;
     requirements: ResidentFontRequirement[]; signature: string | null; provider: DocxEditorProps['measurementFontProvider'];
     covers?: (requirements: ResidentFontRequirement[]) => boolean;
@@ -555,14 +555,15 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const fontRefresh = useRef<{ timer?: ReturnType<typeof setTimeout>; pending: boolean; pick: AbortSignal | null; read: number }>(
     { pending: false, pick: null, read: -Infinity });
   const refreshFonts = useRef(() => {});
+  const revisionAppearance = props.trackedChanges?.appearance ?? 'default';
   const settings = useRef({ readOnly: effectiveReadOnly, workerLimitBytes: memoryBudget?.workerLimitBytes, measurementFontProvider,
-    theme: props.theme, showHiddenText: props.showHiddenText ?? false, showTableGridlines: tableGridlines, previewFirstPage: props.previewFirstPage, mediaTokens: props.mediaTokens, fonts: props.fonts, reportFonts: !!props.onFontsLoaded,
+    theme: props.theme, showHiddenText: props.showHiddenText ?? false, revisionAppearance, showTableGridlines: tableGridlines, previewFirstPage: props.previewFirstPage, mediaTokens: props.mediaTokens, fonts: props.fonts, reportFonts: !!props.onFontsLoaded,
     preloadFontScripts: props.preloadFontScripts });
   useLayoutEffect(() => {
     settings.current = { readOnly: effectiveReadOnly, workerLimitBytes: memoryBudget?.workerLimitBytes, measurementFontProvider,
-      theme: props.theme, showHiddenText: props.showHiddenText ?? false, showTableGridlines: tableGridlines, previewFirstPage: props.previewFirstPage, mediaTokens: props.mediaTokens, fonts: props.fonts, reportFonts: !!props.onFontsLoaded,
+      theme: props.theme, showHiddenText: props.showHiddenText ?? false, revisionAppearance, showTableGridlines: tableGridlines, previewFirstPage: props.previewFirstPage, mediaTokens: props.mediaTokens, fonts: props.fonts, reportFonts: !!props.onFontsLoaded,
       preloadFontScripts: props.preloadFontScripts };
-  }, [effectiveReadOnly, memoryBudget?.workerLimitBytes, measurementFontProvider, props.theme, props.showHiddenText, tableGridlines, props.previewFirstPage, props.mediaTokens, props.fonts, props.onFontsLoaded, props.preloadFontScripts]);
+  }, [effectiveReadOnly, memoryBudget?.workerLimitBytes, measurementFontProvider, props.theme, props.showHiddenText, revisionAppearance, tableGridlines, props.previewFirstPage, props.mediaTokens, props.fonts, props.onFontsLoaded, props.preloadFontScripts]);
   type Ticket = ReturnType<PeerlessEditSessionBinding['session']['submit']>;
   const active = useRef<{
     binding: PeerlessEditSessionBinding;
@@ -618,6 +619,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const openResident = useCallback(async (input: PeerlessDocumentSource, signal: AbortSignal, getRasterScale?: () => number,
     resume?: ResidentResume): Promise<DocxCommandConnection> => {
     signal.throwIfAborted();
+    let sentWordAppearance = resume !== undefined && renderEnvironment.current.sentWordAppearance;
     const checkpoint = resume?.checkpoint as DocxCommandCheckpoint | undefined;
     if (checkpoint && !checkpoint.recoveryState) {
       throw new SessionFailure('message', 'Cannot restore DOCX checkpoint command-local state and proposals');
@@ -682,7 +684,11 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       const measure = async (metadata: Document, cut: boolean) => {
         const theme = settings.current.theme ?? metadata.package.theme;
         const themeColors = Object.fromEntries(Object.entries(theme?.colorScheme ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
-        const environment = { themeColors, showHiddenText: settings.current.showHiddenText, showTableGridlines: settings.current.showTableGridlines };
+        const appearance: 'word' | 'default' | undefined = settings.current.revisionAppearance === 'word' ? 'word' :
+          (sentWordAppearance ? 'default' : undefined);
+        sentWordAppearance ||= appearance === 'word';
+        const environment = { themeColors, showHiddenText: settings.current.showHiddenText, showTableGridlines: settings.current.showTableGridlines,
+          ...(appearance ? { trackedChangeAppearance: appearance } : {}) };
         const layout = buildResidentRegionLayoutRequest(metadata, 24, { ...environment,
           defaultTabStopTwips: metadata.package.settings?.defaultTabStop ?? null, mediaTokens: settings.current.mediaTokens === true });
         const requirements = JSON.parse(await client.fontRequirements(JSON.stringify(layout))) as ResidentFontRequirement[];
@@ -804,7 +810,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       sourceComments.current = metadata.package.document.comments ?? [];
       const opening = await measured(metadata);
       const { environment, layout, requirements, config, progressive } = opening;
-      renderEnvironment.current = { theme: metadata.package.theme, requested: JSON.stringify(environment) };
+      renderEnvironment.current = {
+        theme: metadata.package.theme, requested: JSON.stringify(environment), sentWordAppearance,
+      };
       if (!resume && settings.current.previewFirstPage === true && !previewed) {
         try { await withinPreviewBudget((live) => showPreview(opening, live)); } catch (error) { previewFailed(error); }
       }
@@ -908,8 +916,12 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     const themeColors = Object.fromEntries(Object.entries(theme?.colorScheme ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
     const reserved = reservationsRef.current;
     const reservations = sentReservations();
+    const appearance = settings.current.revisionAppearance === 'word' ? 'word' :
+      (renderEnvironment.current.sentWordAppearance ? 'default' : undefined);
     const payload = {
-      themeColors, showHiddenText: settings.current.showHiddenText, showTableGridlines: settings.current.showTableGridlines, ...(reservations ? { reservations } : {}),
+      themeColors, showHiddenText: settings.current.showHiddenText, showTableGridlines: settings.current.showTableGridlines,
+      ...(appearance ? { trackedChangeAppearance: appearance } : {}),
+      ...(reservations ? { reservations } : {}),
     };
     const requested = JSON.stringify(payload);
     if (current.requestedRenderEnvironment === requested) return;
@@ -927,6 +939,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       });
     } });
     if (result.status !== 'ignored') {
+      if (appearance === 'word') renderEnvironment.current.sentWordAppearance = true;
       current.requestedRenderEnvironment = requested;
       reserved.sent = reserved.payload !== null;
     }
@@ -1088,7 +1101,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     if (!dragging) active.current?.clipboard?.resume();
   }, []);
   useLayoutEffect(updateReadOnly, [effectiveReadOnly, updateReadOnly]);
-  useLayoutEffect(updateRenderEnvironment, [props.theme, props.showHiddenText, tableGridlines, reservations, updateRenderEnvironment]);
+  useLayoutEffect(updateRenderEnvironment, [props.theme, props.showHiddenText, revisionAppearance, tableGridlines, reservations, updateRenderEnvironment]);
   useLayoutEffect(updateFontEnvironment, [props.fonts, measurementFontProvider, props.onFontsLoaded, props.preloadFontScripts, updateFontEnvironment]);
   useLayoutEffect(() => () => {
     active.current?.clipboard?.dispose(); active.current = null; fontAbort.current?.abort(); fontJob.current = null; fontSource.current = null;

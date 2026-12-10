@@ -25,6 +25,7 @@ interface ViewerSidebarsProbe {
   sessions: unknown[];
   errors: string[];
   sidebarOpen: boolean;
+  setAppearance(appearance: 'default' | 'word'): void;
   replica(): { started: boolean; loaded: boolean };
   mainDocumentLoads(): { sessionsCaptured: number; total: number; sessions: Record<string, number>[] };
   sessionReads(): Record<string, number>;
@@ -122,6 +123,31 @@ test('viewer comment and tracked-change cards are placed without a document repl
   const tops = [await renderedBox(comment), await renderedBox(tracked)];
   expect(tops[0]!.y).not.toBe(tops[1]!.y);
   await expectUnchanged(page, before);
+});
+
+test('switching tracked-change appearance adds and removes the left-margin change bar', async ({ page }) => {
+  await page.goto('/docx-viewer-sidebars.html?worker=1');
+  const editor = page.locator('[data-docx-worker-editor]');
+  await expect(editor.locator('canvas[data-page-index="0"]')).toBeVisible({ timeout: 120_000 });
+  const mountedEditor = await editor.elementHandle();
+  if (!mountedEditor) throw new Error('the worker editor is not mounted');
+  const paragraph = editor.locator('.canvas-page-mirror .layout-paragraph').filter({ hasText: 'Inserted text on page one.' });
+  const insertion = paragraph.locator('.docx-insertion').first();
+  const changeBar = paragraph.locator('.layout-mirror-rect[style*="left: 48px;"]');
+  const setAppearance = (appearance: 'default' | 'word') => page.evaluate((value) => {
+    (window as unknown as ViewerWindow).__viewerSidebarsProbe.setAppearance(value);
+  }, appearance);
+
+  await expect(insertion).toHaveAttribute('data-change-author', 'Document writer');
+  await expect(changeBar).toHaveCount(0);
+
+  await setAppearance('word');
+  await expect(changeBar).toHaveCount(1);
+
+  await setAppearance('default');
+  await expect(insertion).toHaveAttribute('data-change-author', 'Document writer');
+  await expect(changeBar).toHaveCount(0);
+  expect(await mountedEditor.evaluate((element) => element.isConnected)).toBe(true);
 });
 
 test('viewer outline headings navigate to page three through the worker', async ({ page }) => {

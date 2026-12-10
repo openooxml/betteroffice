@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import JSZip from 'jszip';
-import { DocxEditor, defineDocxPlugin, type DocxEditorRef } from '@betteroffice/docx-react';
+import { DocxEditor, defineDocxPlugin, type DocxEditorRef, type TrackedChangesOptions } from '@betteroffice/docx-react';
 import { parseDocx, repackDocx } from '@betteroffice/docx/docx';
 import type { Document } from '@betteroffice/docx/types/document';
 import { ResidentEngineWorkerClient, type YrsSession } from '@betteroffice/docx/yrs';
@@ -78,8 +78,10 @@ ResidentEngineWorkerClient.prototype.documentRead = function (this: ResidentEngi
   documentWorker = this;
   return documentRead.apply(this, args);
 } as typeof documentRead;
+type RevisionAppearance = NonNullable<TrackedChangesOptions['appearance']>;
 const probe = {
   editor: null as DocxEditorRef | null,
+  setAppearance(_appearance: RevisionAppearance) {},
   sessions: [] as YrsSession[],
   errors: [] as string[],
   reportedErrors: [] as Error[],
@@ -196,6 +198,7 @@ const faces = [{ family: 'Liberation Sans', src: fontUrl }];
 
 function Harness() {
   const [source, setSource] = useState<{ buffer?: ArrayBuffer; document?: Document } | null>(null);
+  const [appearance, setAppearance] = useState<RevisionAppearance>('default');
   const pendingDocument = useRef<Document | null>(null);
   const editor = useRef<DocxEditorRef>(null);
   const attachEditor = useCallback((value: DocxEditorRef | null) => {
@@ -223,6 +226,9 @@ function Harness() {
     });
   }, []);
   useEffect(() => {
+    probe.setAppearance = setAppearance;
+  }, [setAppearance]);
+  useEffect(() => {
     if (editor.current && pendingDocument.current) {
       const document = pendingDocument.current;
       pendingDocument.current = null;
@@ -240,6 +246,7 @@ function Harness() {
         experimentalWorkerOpen
         readOnly={!viewing}
         mode={viewing ? 'viewing' : undefined}
+        trackedChanges={{ appearance }}
         plugins={noCopy && !publicFixture ? viewerPlugins : undefined}
         allowHostProposals
         onFirstPagePainted={() => {
