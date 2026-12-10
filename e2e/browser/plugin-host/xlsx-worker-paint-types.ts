@@ -1,6 +1,6 @@
 import type { compareXlsxPixels } from './xlsx-frame-capture';
 
-export type XlsxPaintFixture = 'charts' | 'sample' | 'showcase' | 'picture' | 'rtl';
+export type XlsxPaintFixture = 'charts' | 'sample' | 'showcase' | 'picture' | 'rtl' | 'mixed' | 'missing' | 'wmedia';
 
 declare global {
   interface Window {
@@ -12,13 +12,22 @@ declare global {
         frozenChart: boolean;
         merges: number;
         hasText: boolean;
+        fixtureText: boolean;
+        fontBytes: number;
+        transferredBytes: number;
+        copiedBytes: number;
+        pageFamilies: string[];
+        workerFamilies: string[];
+        scriptFaces: { script: string; page: string | null; worker: string | null }[];
+        hasPicture: boolean;
         fontFamily: string | null;
         glyphDiff: number;
         pictureRgba: number[];
         page: ReturnType<typeof compareXlsxPixels>;
         worker: ReturnType<typeof compareXlsxPixels>;
       }>;
-      close(): void;
+      pngEqual(): Promise<boolean>;
+      close(): boolean;
     }>;
   }
 }
