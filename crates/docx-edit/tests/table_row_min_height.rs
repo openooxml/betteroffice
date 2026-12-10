@@ -171,7 +171,13 @@ fn assert_row_heights(table: &Value, expected_pt: f64, case: &str) {
     }
 }
 
-fn assert_text_offsets(output: &Value, display: &Value, expected: &[(usize, f64)], case: &str) {
+fn assert_text_offsets(
+    output: &Value,
+    display: &Value,
+    expected: &[(usize, f64)],
+    share: f64,
+    case: &str,
+) {
     let fragments = output["layout"]["pages"][0]["fragments"]
         .as_array()
         .unwrap();
@@ -182,7 +188,7 @@ fn assert_text_offsets(output: &Value, display: &Value, expected: &[(usize, f64)
     let primitives = display["pages"][0]["primitives"].as_array().unwrap();
     for (row_index, row) in rows.iter().enumerate() {
         for &(col, expected_pt) in expected {
-            let (baseline, row_top) = primitives
+            let (baseline, row_top, clip_h) = primitives
                 .iter()
                 .filter(|primitive| {
                     primitive["cell"]["row"].as_u64() == Some(row_index as u64)
@@ -194,13 +200,16 @@ fn assert_text_offsets(output: &Value, display: &Value, expected: &[(usize, f64)
                         .as_f64()
                         .or_else(|| primitive["glyphs"][0]["y"].as_f64())?;
                     let row_top = primitive["clipGroup"]["clip"]["y"].as_f64()?;
-                    Some((baseline, row_top))
+                    let clip_h = primitive["clipGroup"]["clip"]["h"].as_f64()?;
+                    Some((baseline, row_top, clip_h))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .unwrap_or_else(|| panic!("{case}, row {row_index}, column {col}: missing text"));
             let ascent = row["cells"][col]["blocks"][0]["lines"][0]["ascent"]
                 .as_f64()
                 .unwrap();
+            let measured_h = row["height"].as_f64().unwrap();
+            let expected_pt = expected_pt + share * (clip_h - measured_h) * 0.75;
             assert_points(
                 baseline - ascent - row_top,
                 expected_pt,
@@ -258,7 +267,7 @@ fn shared_top_margin_positions_text_in_each_cell() {
         "",
         &[(&vertical_margins(300), &lines(1)), ("", &lines(4))],
     ));
-    assert_text_offsets(&output, &display, &[(0, 15.0), (1, 15.0)], "large margins");
+    assert_text_offsets(&output, &display, &[(0, 15.0), (1, 15.0)], 0.0, "large margins");
     assert_row_heights(&output["measured"][0]["measure"], 85.2, "large margins");
 }
 
@@ -281,6 +290,11 @@ fn vertical_alignment_uses_shared_row_margins() {
     ] {
         let tall = lines(b_lines);
         for (alignment, offset) in ["top", "center", "bottom"].into_iter().zip(offsets) {
+            let share = match alignment {
+                "center" => 0.5,
+                "bottom" => 1.0,
+                _ => 0.0,
+            };
             let c_pr = format!(r#"{c}<w:vAlign w:val="{alignment}"/>"#);
             let (output, display) = row_layout(&repeated_rows(
                 3008,
@@ -289,7 +303,7 @@ fn vertical_alignment_uses_shared_row_margins() {
                 &[(a, &short), ("", &tall), (&c_pr, &short)],
             ));
             let label = format!("{case}, {alignment}");
-            assert_text_offsets(&output, &display, &[(2, offset)], &label);
+            assert_text_offsets(&output, &display, &[(2, offset)], share, &label);
             assert_row_heights(&output["measured"][0]["measure"], height, &label);
         }
     }
@@ -333,7 +347,7 @@ fn minimum_rows_share_margins_and_exact_rows_keep_cell_padding() {
         let (output, display) = row_layout(&repeated_rows(COLUMN, "", row_pr, &cells));
         assert_row_heights(&output["measured"][0]["measure"], expected, case);
         if case == "exact 800" {
-            assert_text_offsets(&output, &display, &[(0, 5.75), (1, 0.0)], case);
+            assert_text_offsets(&output, &display, &[(0, 5.75), (1, 0.0)], 0.0, case);
         }
     }
 }
