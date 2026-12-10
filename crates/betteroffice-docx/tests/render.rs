@@ -904,11 +904,10 @@ fn dark(pixel: &[u8; 4]) -> bool {
 }
 
 #[test]
-fn an_inserted_run_renders_in_the_revision_color_over_one_solid_rule() {
+fn an_inserted_run_renders_in_its_own_color_over_one_dashed_revision_rule() {
     use std::collections::BTreeSet;
 
     let (width, pixels) = rendered_page(&inserted_docx("", "<w:t>HEH</w:t>"));
-    assert!(!pixels.iter().any(dark), "an inserted word drew dark ink");
 
     let green: Vec<(u32, u32)> = (0_u32..)
         .zip(&pixels)
@@ -935,33 +934,41 @@ fn an_inserted_run_renders_in_the_revision_color_over_one_solid_rule() {
         .max()
         .unwrap_or(0);
     assert!(
-        widest_gap < 3,
-        "the rule from x {first} to {last} has a {widest_gap} px gap"
+        widest_gap >= 3,
+        "the rule from x {first} to {last} is not dashed: widest gap is {widest_gap} px"
+    );
+    assert!(
+        !green.iter().any(|&(_, y)| y < rule_top),
+        "the inserted words drew in the revision color"
     );
 
-    let words: Vec<u32> = green
-        .iter()
-        .filter(|&&(_, y)| y < rule_top)
-        .map(|&(x, _)| x)
+    let words: Vec<u32> = (0_u32..)
+        .zip(&pixels)
+        .filter(|(_, pixel)| dark(pixel))
+        .map(|(index, _)| (index % width, index / width))
+        .filter(|&(_, y)| y < rule_top)
+        .map(|(x, _)| x)
         .collect();
     assert!(
         !words.is_empty(),
-        "the inserted words drew nothing in the revision color"
+        "the inserted words drew nothing in their own color"
     );
     assert!(
-        words.iter().all(|x| (first..=last).contains(x)),
+        words
+            .iter()
+            .all(|x| (first..=last + widest_gap).contains(x)),
         "the rule from x {first} to {last} does not span the words"
     );
 }
 
 #[test]
-fn an_inserted_tabs_dot_leader_renders_in_the_revision_color() {
+fn an_inserted_tabs_dot_leader_renders_in_the_runs_own_color() {
     let tabs =
         r#"<w:pPr><w:tabs><w:tab w:val="left" w:leader="dot" w:pos="2880"/></w:tabs></w:pPr>"#;
     let (_, pixels) = rendered_page(&inserted_docx(tabs, "<w:tab/>"));
-    assert!(!pixels.iter().any(dark), "the leader drew dark dots");
+    assert!(pixels.iter().any(dark), "the leader drew no dark dots");
     assert!(
-        pixels.iter().any(in_revision_green),
-        "the leader drew no dot in the revision color"
+        !pixels.iter().any(in_revision_green),
+        "the leader drew a dot in the revision color"
     );
 }
