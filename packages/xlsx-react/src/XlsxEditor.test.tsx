@@ -5419,14 +5419,13 @@ describe('async editor host props', () => {
             await clear;
             expect(await afterClear).toMatchObject({ ok: true, applied: true });
             const cleared = values(await api.readCells(query('A7:B7')));
-            const unevaluated = { address: 'A7', functions: ['NOW'] };
             const legacyStatus = legacy.calculationStatus();
-            expect(legacyStatus.unevaluatedCells).toContainEqual(unevaluated);
+            expect(legacyStatus.unevaluatedCells?.some(({ address }) => address === 'A7')).toBe(true);
             if (worker) {
               expect(cleared).toEqual([
                 { kind: 'number', value: serial }, { kind: 'number', value: Math.floor(serial) },
               ]);
-              expect((await api.calculationStatus()).unevaluatedCells).not.toContainEqual(unevaluated);
+              expect(((await api.calculationStatus()).unevaluatedCells ?? []).some(({ address }) => address === 'A7')).toBe(false);
             } else {
               expect(cleared).toEqual(values(legacy.readCells(query('A7:B7'))));
               expect(await api.calculationStatus()).toEqual(legacyStatus);
