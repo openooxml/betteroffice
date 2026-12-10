@@ -61,7 +61,7 @@ import {
   type XlsxInThreadEditorProps,
 } from './XlsxEditor';
 import { editableWorkbookSessionBackend } from './worker/useEditableSessionWorkbook';
-import { createTestWorkbookSession } from '../../xlsx/src/session/testHelpers';
+import { capturedWorkbookCommand, createTestWorkbookSession } from '../../xlsx/src/session/testHelpers';
 import * as workbookLoader from '../../xlsx/src/wasm/loader';
 import { XlsxWorkerEditor } from './worker/XlsxWorkerEditor';
 import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
@@ -5746,6 +5746,45 @@ describe('async editor host props', () => {
       } finally {
         view.unmount();
         open?.mockRestore();
+      }
+    }, 20_000);
+
+    if (worker) it('refuses recalculate and applyEdits before the worker acknowledges writable mode', async () => {
+      const file = await hostProposalWorkbook([{ name: 'Data' }]);
+      let session!: xlsx.WorkbookSession;
+      let releaseWritable: (() => void) | undefined;
+      const open = spyOn(editableWorkbookSessionBackend, 'open').mockImplementation(async (source, options) => {
+        session = await createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), (transport) => ({
+          ...transport,
+          listen: (listener) => transport.listen((message) => {
+            const command = capturedWorkbookCommand(message);
+            if (command?.kind === 'setReadOnly' && !command.payload.readOnly) {
+              releaseWritable = () => listener(message);
+            } else listener(message);
+          }),
+        }), options);
+        return session;
+      });
+      let api!: XlsxAsyncEditorApi;
+      const props = { file, showToolbar: false, defaultFonts: false,
+        onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+      const view = render(<XlsxWorkerEditor {...props} backend="peerless" readOnly />);
+      try {
+        await waitFor(() => {
+          expect(api).toBeDefined();
+          expect(session.editState.readOnly).toBe(true);
+        }, MOUNTED);
+        const request: XlsxEditRequest = { expectVersion: await api.version(), steps: [{ op: 'setCellInputs',
+          target: { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } }, inputs: [['1']] }] };
+        view.rerender(<XlsxWorkerEditor {...props} backend="peerless" readOnly={false} />);
+        await waitFor(() => expect(releaseWritable).toBeDefined(), MOUNTED);
+        await expect(api.recalculate()).rejects.toMatchObject({ code: 'read-only', failure: { code: 'read-only' } });
+        await expect(api.applyEdits(request)).resolves.toMatchObject({ ok: false, failure: { code: 'read-only' } });
+        await act(async () => releaseWritable!());
+        await waitFor(() => expect(session.editState.readOnly).toBe(false), MOUNTED);
+      } finally {
+        view.unmount();
+        open.mockRestore();
       }
     }, 20_000);
 
