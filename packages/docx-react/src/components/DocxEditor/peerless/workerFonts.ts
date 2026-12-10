@@ -1,11 +1,24 @@
 import { createRustMeasureSource, fontRequirementCharacters, type ResidentFontRequirement } from '@betteroffice/docx/layout';
 import type { EmbeddedFontFace, FontDefinition as LegacyFontDefinition } from '@betteroffice/docx/utils';
-import type { FontDefinition } from '@betteroffice/fonts/options';
+import { decodeFontFace } from '@betteroffice/docx';
+import { FontOptionsError, type FontDefinition } from '@betteroffice/fonts/options';
 import type { DocxFontEnvironment, YrsResidentFontRegistration } from '@betteroffice/docx/yrs';
 import type { DocxEditorProps } from '../../DocxEditor';
 import { hostedFontProvider } from '../../../hooks/hostedFonts';
 
 export const preloadedAppFontFaces = new WeakMap<NonNullable<DocxEditorProps['fonts']>, () => Promise<EmbeddedFontFace[]>>();
+
+const WOFF2_SIGNATURE = [0x77, 0x4f, 0x46, 0x32];
+
+export async function sfntAppFace(family: string, data: ArrayBuffer): Promise<ArrayBuffer> {
+  const bytes = new Uint8Array(data);
+  if (!WOFF2_SIGNATURE.every((byte, index) => bytes[index] === byte)) return data;
+  try {
+    return (await decodeFontFace(bytes, { codec: 'woff2', maxOutput: 64 * 1024 * 1024 })).font;
+  } catch {
+    throw new FontOptionsError('InvalidFontOptions', `fonts: "${family}" is not a decodable WOFF2 face`);
+  }
+}
 
 export async function customWorkerFontFaces(fonts: ReadonlyArray<FontDefinition | LegacyFontDefinition> | undefined, signal: AbortSignal): Promise<EmbeddedFontFace[]> {
   return Promise.all((fonts ?? []).map(async font => {
@@ -18,6 +31,8 @@ export async function customWorkerFontFaces(fonts: ReadonlyArray<FontDefinition 
       if (!response.ok) throw new Error(`DOCX font ${font.family} failed to load: ${response.status}`);
       data = await response.arrayBuffer();
     }
+    signal.throwIfAborted();
+    data = await sfntAppFace(font.family, data);
     signal.throwIfAborted();
     const weight = font.weight === 'normal' ? 400 :
       font.weight === 'bold' || font.weight === 'bolder' ? 700 : Number(font.weight);

@@ -2,6 +2,7 @@ import type { EmbeddedFontFace } from '@betteroffice/docx/utils';
 import type { FontLoading, FontPack, FontProvider, FontEnvironment, FontWorkerOptions } from '@betteroffice/fonts/options';
 import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../../../../shared/fontCdnDiagnostics';
 import { baseLatinLoader } from './baseLatinProvider';
+import { sfntAppFace } from './workerFonts';
 
 export type PreparedSource = Extract<FontEnvironment['source'], { kind: 'bundled' | 'provider' }>;
 
@@ -46,7 +47,7 @@ async function preloadAppFaces(faces: AppFaces): Promise<EmbeddedFontFace[]> {
         }
       }
     }
-    loaded.push({ family, weight: bold ? 'bold' : 'normal', style, data: bytes!, subsetted: false });
+    loaded.push({ family, weight: bold ? 'bold' : 'normal', style, data: await sfntAppFace(family, bytes!), subsetted: false });
   }
   return loaded;
 }
