@@ -11,7 +11,7 @@ import type { CommandTicket } from '../../../../shared/office-session/commands/t
 import type { PptxFontFace } from '../types';
 import {
   HOST_FONT_MAX_BYTES, type DefaultFontFace, type DefaultFontInstallation, type DefaultFontInstallRequest,
-  type DefaultFontPayload, type FontFaceLoading, type FontFaceLoadRequest, type FontPolicyOption,
+  type DefaultFontPayload, type FontFaceLoading, type FontFaceLoadRequest, type FontPolicyOption, type MissingFontPackReporting,
 } from '../../../../shared/pptxDefaultFonts';
 import { createPresentationSharedAdapter,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
@@ -68,8 +68,10 @@ async function createCommandClient(
   transport: SessionTransport,
   shared: boolean
 ): Promise<PresentationCommandClient> {
-  const { pptxDefaultFontInstaller: installDefaultFonts, pptxFontFaceLoader: loadFontFace, fontPolicy, ...wireOptions } =
-    options as CommandOpenInput & DefaultFontInstallation & FontFaceLoading & FontPolicyOption;
+  const {
+    pptxDefaultFontInstaller: installDefaultFonts, pptxFontFaceLoader: loadFontFace, pptxMissingFontPack: reportMissingFontPack,
+    fontPolicy, ...wireOptions
+  } = options as CommandOpenInput & DefaultFontInstallation & FontFaceLoading & MissingFontPackReporting & FontPolicyOption;
   const pipe = createPresentationCollaborationPipe();
   type PendingPipeOutput = { batches: PipeOutputBatch<PptxPresencePeer>[]; ready: boolean };
   const pendingPipeOutputs: PendingPipeOutput[] = [];
@@ -185,8 +187,14 @@ async function createCommandClient(
   };
   const rpc = createSessionClient<PresentationCommandMethods & PresentationSharedMethods, PresentationCommandEvents & {
     defaultFonts: PresentationCommandAck & DefaultFontPayload;
+    missingFontPack: { message: string };
   }>(guarded, {
     methods: { ...PRESENTATION_COMMAND_METHODS, edit: true, checkpoint: true },
+  });
+  const unmissing = rpc.on('missingFontPack', ({ message }) => {
+    try {
+      reportMissingFontPack?.(Object.assign(new Error(message), { name: 'MissingFontPack', code: 'MissingFontPack' }));
+    } catch {}
   });
   let state: PresentationCommandOpenResult;
   let recoveryUpdate: ArrayBuffer | undefined;
@@ -582,6 +590,7 @@ async function createCommandClient(
       unpipe();
       unack();
       unfonts();
+      unmissing();
       unfailure();
       listeners.clear();
       frameListeners.clear();

@@ -11,7 +11,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { pptxWorkerRenderClients } from '../../../../shared/office-session/render/pptxWorkerRender';
-import type { FontFaceLoading } from '../../../../shared/pptxDefaultFonts';
+import { missingFontPackReporter, type FontFaceLoading } from '../../../../shared/pptxDefaultFonts';
 import { createWorkerFramePainter, peerlessPrerenders } from './workerFramePainter';
 import { useFontWarning } from '../fontFaces';
 import type { PptxAsyncEditorInternalProps } from '../PptxEditor';
@@ -465,6 +465,9 @@ export function usePeerlessPresentation(
             (allowed?.(family) ?? true)),
       ...fontFaceLoading,
       ...(fontPolicy ? { fontPolicy } : {}),
+      ...(fontPolicy?.kind === 'bundled' && fontPolicy.baseUrl !== undefined ? {
+        [missingFontPackReporter]: (error: Error) => { if (current()) callbacks.current.reportMissingFontPack?.(error); },
+      } : {}),
       ...(appFontFaces ? { appFontFaces } : {}) }));
       disposers.push(session.subscribeFailure(report));
       const owner = session;

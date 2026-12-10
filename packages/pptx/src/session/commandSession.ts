@@ -14,7 +14,9 @@ import type { OpenPresentationSessionOptions } from './client';
 import { createSharedPresentationCommandClient } from './commandClient';
 import { presentationSharedInputs } from './commandSharedInput';
 import { CommandOutcomeUnknown, PptxResourceLimitError } from './commandProtocol';
-import type { DefaultFontInstallation, FontFaceLoading, FontPolicyOption } from '../../../../shared/pptxDefaultFonts';
+import type {
+  DefaultFontInstallation, FontFaceLoading, FontPolicyOption, MissingFontPackReporting,
+} from '../../../../shared/pptxDefaultFonts';
 import type {
   PresentationCommandClient, PresentationCommandFailure, PresentationCommandOpenResult,
 } from './commandProtocol';
@@ -173,8 +175,10 @@ export function createPptxWorkerSession(
       transport.close();
     },
   };
-  const { pptxDefaultFontInstaller, pptxFontFaceLoader } = options as PptxWorkerSessionOptions & DefaultFontInstallation & FontFaceLoading;
-  Object.assign(input, { pptxDefaultFontInstaller, ...(pptxFontFaceLoader ? { pptxFontFaceLoader } : {}) });
+  const { pptxDefaultFontInstaller, pptxFontFaceLoader, pptxMissingFontPack } =
+    options as PptxWorkerSessionOptions & DefaultFontInstallation & FontFaceLoading & MissingFontPackReporting;
+  Object.assign(input, { pptxDefaultFontInstaller, ...(pptxFontFaceLoader ? { pptxFontFaceLoader } : {}),
+    ...(pptxMissingFontPack ? { pptxMissingFontPack } : {}) });
   const render = options.worker ? undefined : attachPptxWorkerRender(monitored);
   const opening = createSharedPresentationCommandClient(bytes, input, monitored).then((opened) => {
     client = opened;
