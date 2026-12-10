@@ -195,7 +195,10 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const blur = useCallback(() => {
     const input = documentInput.current;
     const scrollContainer = scroller.current;
-    const focused = (element: HTMLElement | null) => !!element && (element.getRootNode() as DocumentOrShadowRoot).activeElement === element;
+    const focused = (element: HTMLElement | null) => {
+      const root = element?.getRootNode();
+      return !!root && 'activeElement' in root && root.activeElement === element;
+    };
     if (focused(input)) input!.blur();
     else if (focused(scrollContainer)) scrollContainer!.blur();
   }, []);
