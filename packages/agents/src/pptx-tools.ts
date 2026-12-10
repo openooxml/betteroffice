@@ -8,7 +8,7 @@ import { readLimit } from './tool-input';
 import type { FileWorkspace } from './workspace';
 
 export type PptxToolRegistrar = <S extends z.ZodRawShape>(name: string, description: string, shape: S, readOnly: boolean, run: (args: z.infer<z.ZodObject<S>>) => Promise<CallToolResult> | CallToolResult) => void;
-const document = z.string().min(1).max(128).describe('Document ID from office_open or office_create.');
+const document = z.string().min(1).max(128).describe('Document ID from office_open.');
 const id = z.string().min(1).max(1024);
 const offset = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional();
 const limit = readLimit(100);
