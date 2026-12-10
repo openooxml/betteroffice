@@ -27,7 +27,7 @@ const workerEditor = mock((props: MarkerProps) => {
   const [backend] = useState(() => props.backend ?? 'legacy');
   useEffect(() => {
     mounts();
-    const cleanup = props.onReady?.({} as Parameters<NonNullable<MarkerProps['onReady']>>[0]);
+    const cleanup = props.onReady?.({ mediaBytes: async () => undefined } as unknown as Parameters<NonNullable<MarkerProps['onReady']>>[0]);
     return () => {
       unmounts();
       if (typeof cleanup === 'function') cleanup();
