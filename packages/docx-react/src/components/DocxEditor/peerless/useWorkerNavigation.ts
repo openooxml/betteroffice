@@ -244,7 +244,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     return revealSelection(current, { anchor: { story: range.story, ...range.start }, focus: { story: range.story, ...range.end } });
   }), [binding, controller, navigate, revealSelection]);
   const scrollToRange = useCallback((range: DocxTextRange) => navigate(async (current, _check, overtaken) => {
-    const target = await controller.read({ kind: 'textRangeTarget', range });
+    const target = await controller.read({ kind: 'textRangeTarget', range }).catch(() => null);
     if (!target || current !== binding() || overtaken()) return false;
     const check = () => {
       if (overtaken()) throw new WorkerReadSupersededError('Navigation was superseded');

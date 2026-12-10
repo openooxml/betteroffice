@@ -529,6 +529,15 @@ test('worker range navigation leaves the selection and scroll position unchanged
   } finally { dispose(); }
 });
 
+test('a worker range navigation resolves false when the target read fails', async () => {
+  const { controller, read, submit, dispose } = reviewNavigation({}, undefined, mappedTextRange);
+  read.mockImplementationOnce(async () => { throw new Error('engine failure'); });
+  try {
+    expect(await controller.ref.scrollToRange(textRange)).toBe(false);
+    expect(submit).not.toHaveBeenCalled();
+  } finally { dispose(); }
+});
+
 test('a newer worker range navigation overtakes an outstanding target read', async () => {
   const { controller, read, submit, dispose } = reviewNavigation({}, undefined, mappedTextRange);
   let reading!: () => void;
