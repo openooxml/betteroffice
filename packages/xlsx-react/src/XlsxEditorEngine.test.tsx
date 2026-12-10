@@ -27,7 +27,7 @@ const workerEditor = mock((props: MarkerProps) => {
   const [backend] = useState(() => props.backend ?? 'legacy');
   useEffect(() => {
     mounts();
-    const cleanup = props.onReady?.({} as Parameters<NonNullable<MarkerProps['onReady']>>[0]);
+    const cleanup = props.onReady?.({ mediaBytes: async () => undefined } as unknown as Parameters<NonNullable<MarkerProps['onReady']>>[0]);
     return () => {
       unmounts();
       if (typeof cleanup === 'function') cleanup();
@@ -329,12 +329,18 @@ describe('XlsxEditor engine dispatch', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  for (const reason of ['Worker', 'OffscreenCanvas', 'experimentalWorkerOpen'] as const) {
-    it(`falls back to the in-thread async API for ${reason} and warns once`, async () => {
-      if (reason !== 'experimentalWorkerOpen') Reflect.deleteProperty(globalThis, reason);
+  const missingWorkerWarning = '[XlsxEditor] `Worker` is not available in this environment; using the deprecated in-thread engine.';
+  for (const [missing, warning] of [
+    [['Worker'], missingWorkerWarning],
+    [['OffscreenCanvas'], '[XlsxEditor] `OffscreenCanvas` is not available in this environment; using the deprecated in-thread engine.'],
+    [['Worker', 'OffscreenCanvas'], missingWorkerWarning],
+    [[], '[XlsxEditor] `experimentalWorkerOpen={false}` selects the deprecated in-thread engine. Omit it and `legacySyncApi` to use the worker-owned async editor.'],
+  ] as const) {
+    it(`falls back to the in-thread async API for ${missing.join(' and ') || 'experimentalWorkerOpen={false}'} and warns once`, async () => {
+      for (const capability of missing) Reflect.deleteProperty(globalThis, capability);
       const host = inThreadWorkbook();
       const ready = mock((_api: XlsxAsyncEditorApi) => {});
-      const props = { file, onReady: ready, experimentalWorkerOpen: reason === 'experimentalWorkerOpen' ? false : undefined };
+      const props = { file, onReady: ready, experimentalWorkerOpen: missing.length === 0 ? false : undefined };
       const view = render(<XlsxEditor {...props} />);
       await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), MOUNTED);
       expectInThread(view);
@@ -350,8 +356,7 @@ describe('XlsxEditor engine dispatch', () => {
       view.unmount();
       render(<XlsxEditor {...props} />);
       await waitFor(() => expect(ready).toHaveBeenCalledTimes(2), MOUNTED);
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0]?.[0]).toContain('deprecated in-thread engine');
+      expect(warn.mock.calls).toEqual([[warning]]);
     });
   }
 
