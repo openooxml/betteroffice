@@ -74,6 +74,7 @@ workbook, and its command store is shared with the toolbar and host controls.
 | `failure` | Current engine failure, or `null`. |
 | `commands` | Inspect command availability and execute actions asynchronously. |
 | `version()`, `readCells`, `findText` | Read after pending input commits. |
+| `mediaBytes(path)` | Read the original bytes of a picture part after pending input commits; `undefined` when no picture draws that path. |
 | `validateEdits`, `applyEdits` | Validate or apply version-checked batches; refuse while read-only. |
 | `save()` | Commit input, return bytes and call `onSave` without downloading or consulting `onSaveRequest`. |
 | `focus()` | Focus the editor. |
