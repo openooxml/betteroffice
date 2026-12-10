@@ -56,5 +56,11 @@ try {
     try {
       logTestStart(actScopeLog(), require.cache, writeStderr);
     } catch {}
+    try {
+      const testingLibrary = require.cache[require.resolve('@testing-library/dom')]?.exports as
+        | typeof import('@testing-library/dom')
+        | undefined;
+      testingLibrary?.configure({ asyncUtilTimeout: 2500 });
+    } catch {}
   });
 } catch {}
