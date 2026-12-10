@@ -1553,7 +1553,7 @@ async function drawImagePrimitive(
   }
   drawImageBorder(ctx, image, frame);
   const revision = image.revision;
-  const revisionColor = revision && 'revisionColor' in revision ? revision.revisionColor : undefined;
+  const revisionColor = revision?.revisionColor;
   if (revision && typeof revisionColor === 'string' && revisionColor && revision.kind !== 'format') {
     const inserted = revision.kind === 'ins';
     const y = inserted ? frame.y + frame.h + IMAGE_REVISION_UNDERLINE_GAP : frame.y + frame.h / 2;

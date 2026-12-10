@@ -15,6 +15,8 @@ const LIBERATION: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/Liberatio
 const INSERTED: &str = "June";
 const DELETED: &str = "May";
 const ADA: &str = "#123456";
+const HASH_INS: &str = "#0078D4";
+const HASH_DEL: &str = "#5C2E91";
 
 /// One line of `runs`, numbered from position 1, with these comment authors; in a registered
 /// face, so its words are shaped glyph runs, when `shaped`.
@@ -46,6 +48,67 @@ fn line(mut runs: Value, authors: Value, shaped: bool) -> DisplayList {
             ] }
         }],
         "options": {},
+        "commentAuthors": authors,
+        "layout": { "pages": [
+            { "size": { "w": 400.0, "h": 200.0 }, "margins": {}, "fragments": [
+                { "kind": "paragraph", "blockId": 1, "x": 50.0, "y": 50.0, "width": 300.0,
+                  "height": 24.0, "fromLine": 0, "toLine": 1, "pmStart": 1, "pmEnd": at + 1 }
+            ] }
+        ] }
+    });
+    let json = if shaped {
+        let mut fonts = FontStore::new();
+        let font = fonts
+            .register(LIBERATION.to_vec())
+            .expect("fixture registers");
+        input["fontChains"] = json!({ "liberation sans|0|0": [font.to_u32()] });
+        build_display_list_json_with_fonts(&input.to_string(), &fonts)
+    } else {
+        build_display_list_json(&input.to_string())
+    };
+    serde_json::from_str(&json.expect("builds")).expect("valid display list")
+}
+
+fn line_word(mut runs: Value, authors: Value, shaped: bool) -> DisplayList {
+    for run in runs.as_array_mut().unwrap() {
+        let mut paint = json!({});
+        if run["isInsertion"] == json!(true) {
+            paint["insertionColor"] = json!(HASH_INS);
+        }
+        if run["isDeletion"] == json!(true) {
+            paint["deletionColor"] = json!(HASH_DEL);
+        }
+        if paint.as_object().is_some_and(|object| !object.is_empty()) {
+            run["revisionPaint"] = paint;
+        }
+    }
+    let mut at = 1;
+    for run in runs.as_array_mut().unwrap() {
+        let len = run["text"]
+            .as_str()
+            .map_or(1, |text| text.chars().count() as i64);
+        run["pmStart"] = json!(at);
+        run["pmEnd"] = json!(at + len);
+        at += len;
+        if shaped {
+            run["fontFamily"] = json!("Liberation Sans");
+            run["fontSize"] = json!(12.0);
+        }
+    }
+    let tail = runs.as_array().unwrap().len() - 1;
+    let tail_char = runs[tail]["text"]
+        .as_str()
+        .map_or(1, |text| text.chars().count());
+    let mut input = json!({
+        "measured": [{
+            "block": { "kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": at + 1, "runs": runs,
+                "attrs": { "tabs": [{ "val": "left", "pos": 3000, "leader": "dot" }] } },
+            "measure": { "kind": "paragraph", "totalHeight": 24.0, "lines": [
+                { "headRun": 0, "headChar": 0, "tailRun": tail, "tailChar": tail_char,
+                  "width": 160.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }
+            ] }
+        }],
+        "options": { "trackedChangeAppearance": "word" },
         "commentAuthors": authors,
         "layout": { "pages": [
             { "size": { "w": 400.0, "h": 200.0 }, "margins": {}, "fragments": [
@@ -144,38 +207,63 @@ fn underlines_at(dl: &DisplayList, at: i64) -> Vec<(String, Option<DisplayBorder
 #[test]
 fn an_insertion_is_marked_as_strongly_as_a_deletion() {
     let dl = line(deleted_then_inserted(), json!([]), false);
-    let inserted = words_color(&dl, INSERTED);
+    assert_eq!(words_color(&dl, INSERTED), "#000000");
     let (underline, broken) = rule(&dl, DecoKind::Underline, RevisionKind::Ins);
-    assert_ne!(
-        inserted, "#000000",
-        "an insertion's words are in the revision color, not black"
-    );
-    assert_eq!(
-        underline, inserted,
-        "an insertion's rule is in its words' color"
-    );
-    assert!(!broken, "an insertion is underlined with one solid rule");
+    assert_eq!(underline, "#2e7d32");
+    assert!(broken, "the default insertion underline is dashed");
 
     let deleted = words_color(&dl, DELETED);
     let (strike, broken) = rule(&dl, DecoKind::Strike, RevisionKind::Del);
-    assert_ne!(
-        deleted, "#000000",
-        "a deletion's words are in the revision color"
-    );
-    assert_eq!(
-        strike, deleted,
-        "a deletion's strike is in its words' color"
-    );
+    assert_eq!(deleted, "#c62828");
+    assert_eq!(strike, deleted);
     assert!(!broken, "a deletion is struck with one solid rule");
 }
 
 #[test]
 fn a_known_author_colors_each_change_words_rule_and_strike() {
-    let dl = line(deleted_then_inserted(), ada_is_known(), false);
+    let dl = line_word(deleted_then_inserted(), ada_is_known(), false);
     assert_eq!(words_color(&dl, INSERTED), ADA);
     assert_eq!(rule(&dl, DecoKind::Underline, RevisionKind::Ins).0, ADA);
     assert_eq!(words_color(&dl, DELETED), ADA);
     assert_eq!(rule(&dl, DecoKind::Strike, RevisionKind::Del).0, ADA);
+}
+
+#[test]
+fn word_keeps_the_hash_colour_for_an_unlisted_or_colourless_author() {
+    for authors in [json!([]), json!([{ "id": "reviewer-1", "name": "Ada" }])] {
+        let dl = line_word(deleted_then_inserted(), authors, false);
+        assert_eq!(words_color(&dl, INSERTED), HASH_INS);
+        assert_eq!(rule(&dl, DecoKind::Underline, RevisionKind::Ins).0, HASH_INS);
+        assert_eq!(words_color(&dl, DELETED), HASH_DEL);
+        assert_eq!(rule(&dl, DecoKind::Strike, RevisionKind::Del).0, HASH_DEL);
+    }
+}
+
+#[test]
+fn the_default_look_recolors_only_rules_for_a_listed_author() {
+    let dl = line(deleted_then_inserted(), ada_is_known(), false);
+    assert_eq!(words_color(&dl, INSERTED), "#000000");
+    assert_eq!(rule(&dl, DecoKind::Underline, RevisionKind::Ins).0, ADA);
+    assert_eq!(words_color(&dl, DELETED), "#c62828");
+    assert_eq!(rule(&dl, DecoKind::Strike, RevisionKind::Del).0, ADA);
+}
+
+#[test]
+fn an_insertion_inside_a_deletion_keeps_the_deletion_colour() {
+    let mut nested = changed("text", "Nested", "isInsertion", json!({}));
+    nested["isDeletion"] = json!(true);
+    nested["changeAuthor"] = json!("Bea");
+    let runs = json!([nested]);
+
+    let default = line(runs.clone(), ada_is_known(), false);
+    assert_eq!(words_color(&default, "Nested"), "#c62828");
+
+    let bea = json!([{ "id": "reviewer-2", "name": "Bea", "color": "#654321" }]);
+    let word = line_word(runs.clone(), bea, false);
+    assert_eq!(words_color(&word, "Nested"), "#654321");
+
+    let unlisted = line_word(runs, json!([]), false);
+    assert_eq!(words_color(&unlisted, "Nested"), HASH_DEL);
 }
 
 #[test]
@@ -199,7 +287,7 @@ fn an_inserted_runs_own_underline_keeps_its_style_and_named_color() {
 
 #[test]
 fn a_known_author_colors_shaped_words_too() {
-    let dl = line(deleted_then_inserted(), ada_is_known(), true);
+    let dl = line_word(deleted_then_inserted(), ada_is_known(), true);
     let shaped: Vec<(String, String)> = dl.pages[0]
         .primitives
         .iter()
@@ -233,7 +321,7 @@ fn a_known_author_colors_a_changed_tab_leader_and_underline_as_its_words() {
                 tab,
                 changed("text", "July", change, json!({}))
             ]);
-            let dl = line(runs, ada_is_known(), false);
+            let dl = line_word(runs, ada_is_known(), false);
             assert_eq!(words_color(&dl, "June"), ADA, "{change}");
             let leader: Vec<(String, Option<String>)> = dl.pages[0]
                 .primitives
@@ -270,6 +358,51 @@ fn a_known_author_colors_a_changed_tab_leader_and_underline_as_its_words() {
 }
 
 #[test]
+fn a_tab_leader_in_an_insertion_keeps_its_own_colour_by_default() {
+    for glyphs in [
+        json!({ "color": "#445566" }),
+        json!({ "leaderGlyphs": { "glyph": ".", "count": 3, "advance": 5.0, "color": "#445566" } }),
+    ] {
+        let tab = changed("tab", "", "isInsertion", glyphs.clone());
+        let runs = json!([changed("text", "June", "isInsertion", json!({})), tab]);
+        let dl = line(runs, ada_is_known(), false);
+        assert_eq!(words_color(&dl, "June"), "#000000", "{glyphs}");
+        let leader: Vec<String> = dl.pages[0]
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::Decoration(d) if d.dotted => Some(d.color.clone()),
+                Primitive::Text(t) if t.attrs.leader_glyphs.is_some() => {
+                    t.attrs.leader_glyphs.as_ref().unwrap().color.clone()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(leader, ["#445566".to_owned()], "{glyphs}");
+    }
+}
+
+#[test]
+fn a_word_tab_leader_follows_its_words_without_a_listed_colour() {
+    let glyphs = json!({ "leaderGlyphs": { "glyph": ".", "count": 3, "advance": 5.0 } });
+    let tab = changed("tab", "", "isInsertion", glyphs);
+    let runs = json!([changed("text", "June", "isInsertion", json!({})), tab]);
+    let dl = line_word(runs, json!([]), false);
+    let leader = dl.pages[0]
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            Primitive::Text(t) if t.attrs.leader_glyphs.is_some() => Some((
+                t.color.clone(),
+                t.attrs.leader_glyphs.as_ref().unwrap().color.clone(),
+            )),
+            _ => None,
+        })
+        .expect("leader text");
+    assert_eq!(leader, (HASH_INS.to_owned(), Some(HASH_INS.to_owned())));
+}
+
+#[test]
 fn a_format_change_keeps_its_words_own_color() {
     let format = json!({ "author": "Ada", "date": "2026", "revisionId": "3", "kind": "format" });
     let runs = json!([{ "kind": "text", "text": "Bold", "color": "#445566",
@@ -289,8 +422,7 @@ fn an_insertion_colors_words_that_have_their_own_color_or_a_link() {
         changed("text", "Link", "isInsertion", link)
     ]);
     let dl = line(runs, json!([]), false);
-    let inserted = words_color(&dl, "Plain");
-    assert_ne!(inserted, "#000000");
-    assert_eq!(words_color(&dl, "Own"), inserted);
-    assert_eq!(words_color(&dl, "Link"), inserted);
+    assert_eq!(words_color(&dl, "Plain"), "#000000");
+    assert_eq!(words_color(&dl, "Own"), "#445566");
+    assert_eq!(words_color(&dl, "Link"), "#0563c1");
 }
