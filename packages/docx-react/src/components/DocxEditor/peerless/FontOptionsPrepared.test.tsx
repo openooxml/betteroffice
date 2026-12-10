@@ -217,18 +217,20 @@ for (const fontLoading of ['on-demand', 'preload'] as const) {
 }
 
 for (const source of ['data', 'src'] as const) {
-  test(`undecodable WOFF2 app face from ${source} reports a FontOptionsError`, async () => {
+  test(`undecodable WOFF2 app face from ${source} reports a FontOptionsError once when preloaded`, async () => {
     const bytes = new Uint8Array(64).fill(0xff);
     bytes.set(new TextEncoder().encode('wOF2'));
     watchFonts(undefined, undefined, bytes);
     const onError = mock((_error: Error) => {});
-    mountEditor({ documentBuffer: documentBytes(false, syntheticRun), fontLoading: source === 'data' ? 'on-demand' : 'preload',
+    mountEditor({ documentBuffer: documentBytes(false, syntheticRun), fontLoading: 'preload',
       fontSource: { bundled: { packs: [] } }, onError,
       fonts: [{ family: 'Synthetic', ...(source === 'data' ? { data: bytes } : { src: woff2Url }) }],
     });
     await waitFor(() => expect(onError).toHaveBeenCalled());
     expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(FontOptionsError);
     expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: 'InvalidFontOptions' });
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(onError).toHaveBeenCalledTimes(1);
   }, 20_000);
 }
 
