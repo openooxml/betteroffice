@@ -76,6 +76,8 @@ COPY --from=build --chown=root:root /app/shared/collaboration-pipe ./shared/coll
 COPY --from=build --chown=root:root /app/shared/fontCdnDiagnostics.ts ./shared/fontCdnDiagnostics.ts
 COPY --from=build --chown=root:root /app/shared/glyphCache.ts ./shared/glyphCache.ts
 COPY --from=build --chown=root:root /app/shared/media.ts ./shared/media.ts
+COPY --from=build --chown=root:root /app/shared/pptxBundledFontPolicy.ts ./shared/pptxBundledFontPolicy.ts
+COPY --from=build --chown=root:root /app/shared/pptxDefaultFonts.ts ./shared/pptxDefaultFonts.ts
 COPY --from=build --chown=root:root /app/shared/office-session ./shared/office-session
 COPY --from=build --chown=root:root /app/shared/safeHref.ts ./shared/safeHref.ts
 

@@ -10,16 +10,19 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyInt, PyString};
-use python_common::map_io_error;
+use python_common::{host_font, map_io_error};
 
 use betteroffice_docx::{
     BlockContent, ContentControlQuery, ContentControlsOptions, DisplayList,
     Document as CoreDocument, DocxStructuredContent, DroppedParagraph, DroppedStructure, EditCtx,
     EditOrigin, Error as CoreError, ExportOptions, HeaderFooter, ImageScope, InlineNode,
     KeptParagraph, KeptUnchanged, LayoutInput, MarkdownOptions, NoteKind, Paragraph,
-    ParagraphContent, ParseLimits, Receipt, RevisionView, Run, RunContent, SaveOptions, SaveReport,
-    Section, StorySelection, Table, get_paragraph_text,
+    ParagraphContent, ParseLimits, PdfOptions, PdfWarning as CorePdfWarning, PdfWarningKind,
+    Receipt, RevisionView, Run, RunContent, SaveOptions, SaveReport, Section, StorySelection,
+    Table, get_paragraph_text,
 };
+
+const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
 
 /// The engine builds and discards an editing document per call, so one client
 /// ID serves every edit this binding makes.
@@ -68,6 +71,13 @@ create_exception!(
     "The engine refused a structured export's or a content-control listing's options."
 );
 
+fn page_index(index: &Bound<'_, PyAny>, invalid: impl Fn() -> PyErr) -> PyResult<usize> {
+    if index.is_instance_of::<PyBool>() {
+        return Err(invalid());
+    }
+    index.extract::<usize>().map_err(|_| invalid())
+}
+
 fn png_target_index(target: &Bound<'_, PyAny>) -> PyResult<usize> {
     let invalid =
         || PyValueError::new_err("target must be a dict containing only a nonnegative page index");
@@ -76,10 +86,7 @@ fn png_target_index(target: &Bound<'_, PyAny>) -> PyResult<usize> {
         return Err(invalid());
     }
     let index = target.get_item("page")?.ok_or_else(invalid)?;
-    if index.is_instance_of::<PyBool>() {
-        return Err(invalid());
-    }
-    index.extract::<usize>().map_err(|_| invalid())
+    page_index(&index, invalid)
 }
 
 fn map_error(error: CoreError) -> PyErr {
@@ -975,6 +982,100 @@ impl PyPng {
     }
 }
 
+#[pyclass(
+    module = "betteroffice_docx",
+    name = "PdfWarning",
+    frozen,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub struct PyPdfWarning {
+    #[pyo3(get)]
+    page: Option<u32>,
+    #[pyo3(get)]
+    kind: String,
+    #[pyo3(get)]
+    name: Option<String>,
+}
+
+impl PyPdfWarning {
+    fn from_core(warning: CorePdfWarning) -> Self {
+        let name = match &warning.kind {
+            PdfWarningKind::DestinationMissing { name } => Some(name.clone()),
+            _ => None,
+        };
+        Self {
+            page: warning.page,
+            kind: pdf_warning_kind(&warning.kind).to_owned(),
+            name,
+        }
+    }
+}
+
+fn pdf_warning_kind(kind: &PdfWarningKind) -> &'static str {
+    match kind {
+        PdfWarningKind::TextShadowDropped => "text_shadow_dropped",
+        PdfWarningKind::EffectDropped => "effect_dropped",
+        PdfWarningKind::PictureRasterized => "picture_rasterized",
+        PdfWarningKind::ImageUndecodable => "image_undecodable",
+        PdfWarningKind::FontSubstituted => "font_substituted",
+        PdfWarningKind::FontCollectionIndexIgnored => "font_collection_index_ignored",
+        PdfWarningKind::FontVariationIgnored => "font_variation_ignored",
+        PdfWarningKind::FontEmbeddedWhole => "font_embedded_whole",
+        PdfWarningKind::LinkSchemeRejected => "link_scheme_rejected",
+        PdfWarningKind::DestinationMissing { .. } => "destination_missing",
+        PdfWarningKind::VerticalTextUnsupported => "vertical_text_unsupported",
+        PdfWarningKind::OpUnsupported => "op_unsupported",
+        PdfWarningKind::TextUnmapped => "text_unmapped",
+        PdfWarningKind::Other => "other",
+        _ => "other",
+    }
+}
+
+#[pymethods]
+impl PyPdfWarning {
+    fn __repr__(&self) -> String {
+        format!(
+            "PdfWarning(page={}, kind={:?}, name={})",
+            offset_repr(self.page),
+            self.kind,
+            optional_repr(&self.name)
+        )
+    }
+}
+
+#[pyclass(module = "betteroffice_docx", name = "PdfExport", frozen)]
+pub struct PyPdfExport {
+    data: Vec<u8>,
+    #[pyo3(get)]
+    warnings: Vec<PyPdfWarning>,
+}
+
+#[pymethods]
+impl PyPdfExport {
+    #[getter]
+    fn bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.data)
+    }
+
+    fn write(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+        py.detach(|| fs::write(&path, &self.data))
+            .map_err(|error| map_io_error(&error, &path))
+    }
+
+    fn __len__(&self) -> usize {
+        self.data.len()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "PdfExport(bytes={}, warnings={})",
+            self.data.len(),
+            self.warnings.len()
+        )
+    }
+}
+
 /// The bytes a save writes and the structure it kept or dropped.
 #[pyclass(module = "betteroffice_docx", name = "SaveReport", frozen)]
 pub struct PySaveReport {
@@ -1616,8 +1717,9 @@ impl PyDocument {
         bold: bool,
         italic: bool,
     ) -> PyResult<u32> {
+        let data = host_font::decode(data, MAX_FONT_BYTES);
         self.inner
-            .register_font(family, bold, italic, data)
+            .register_font(family, bold, italic, &data)
             .map_err(map_error)
     }
 
@@ -1653,6 +1755,56 @@ impl PyDocument {
             data: rendered.bytes,
             skipped_images: rendered.skipped_images,
             skipped_effects: rendered.skipped_effects,
+        })
+    }
+
+    #[pyo3(signature = (*, pages = None, title = None, author = None, max_bytes = None))]
+    fn export_pdf(
+        &self,
+        py: Python<'_>,
+        pages: Option<Vec<Bound<'_, PyAny>>>,
+        title: Option<String>,
+        author: Option<String>,
+        max_bytes: Option<u64>,
+    ) -> PyResult<PyPdfExport> {
+        let mut options = PdfOptions::default();
+        if let Some(pages) = pages {
+            let invalid =
+                || PyValueError::new_err("pages must contain only nonnegative page indexes");
+            let pages = pages
+                .iter()
+                .map(|page| {
+                    page_index(page, invalid)
+                        .and_then(|index| u32::try_from(index).map_err(|_| invalid()))
+                })
+                .collect::<PyResult<Vec<u32>>>()?;
+            options = options.pages(pages);
+        }
+        if let Some(title) = title {
+            options = options.title(title);
+        }
+        if let Some(author) = author {
+            options = options.author(author);
+        }
+        if let Some(max_bytes) = max_bytes {
+            options = options.max_bytes(max_bytes);
+        }
+        let exported = py
+            .detach(|| self.inner.export_pdf(&options))
+            .map_err(|error| {
+                if matches!(error, CoreError::Export(_)) {
+                    map_export_error(py, error)
+                } else {
+                    map_error(error)
+                }
+            })?;
+        Ok(PyPdfExport {
+            data: exported.bytes,
+            warnings: exported
+                .warnings
+                .into_iter()
+                .map(PyPdfWarning::from_core)
+                .collect(),
         })
     }
 
@@ -1777,6 +1929,8 @@ fn _betteroffice_docx(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyLayout>()?;
     module.add_class::<PyDisplayList>()?;
     module.add_class::<PyPng>()?;
+    module.add_class::<PyPdfExport>()?;
+    module.add_class::<PyPdfWarning>()?;
     module.add_class::<PySaveReport>()?;
     module.add_class::<PyKeptUnchanged>()?;
     module.add_class::<PyKeptParagraph>()?;
@@ -1796,4 +1950,70 @@ fn _betteroffice_docx(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_PIXMAP_DIM", betteroffice_docx::MAX_PIXMAP_DIM)?;
     module.add("MAX_PIXMAP_PIXELS", betteroffice_docx::MAX_PIXMAP_PIXELS)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::PdfWarningKind;
+    use super::pdf_warning_kind;
+
+    #[test]
+    fn pdf_warning_kind_names_match_stub() {
+        let cases = [
+            (PdfWarningKind::TextShadowDropped, "text_shadow_dropped"),
+            (PdfWarningKind::EffectDropped, "effect_dropped"),
+            (PdfWarningKind::PictureRasterized, "picture_rasterized"),
+            (PdfWarningKind::ImageUndecodable, "image_undecodable"),
+            (PdfWarningKind::FontSubstituted, "font_substituted"),
+            (
+                PdfWarningKind::FontCollectionIndexIgnored,
+                "font_collection_index_ignored",
+            ),
+            (
+                PdfWarningKind::FontVariationIgnored,
+                "font_variation_ignored",
+            ),
+            (PdfWarningKind::FontEmbeddedWhole, "font_embedded_whole"),
+            (PdfWarningKind::LinkSchemeRejected, "link_scheme_rejected"),
+            (
+                PdfWarningKind::DestinationMissing {
+                    name: String::new(),
+                },
+                "destination_missing",
+            ),
+            (
+                PdfWarningKind::VerticalTextUnsupported,
+                "vertical_text_unsupported",
+            ),
+            (PdfWarningKind::OpUnsupported, "op_unsupported"),
+            (PdfWarningKind::TextUnmapped, "text_unmapped"),
+            (PdfWarningKind::Other, "other"),
+        ];
+        for (kind, expected) in &cases {
+            assert_eq!(pdf_warning_kind(kind), *expected);
+        }
+        let stub = include_str!("../python/betteroffice_docx/_betteroffice_docx.pyi");
+        let warning = stub
+            .split("class PdfWarning:")
+            .nth(1)
+            .expect("PdfWarning stub");
+        let after_kind = warning.split("kind").nth(1).expect("PdfWarning kind");
+        let literal = after_kind
+            .split("Literal[")
+            .nth(1)
+            .expect("PdfWarning kind Literal")
+            .split(']')
+            .next()
+            .expect("PdfWarning kind Literal end");
+        let stub_names: BTreeSet<&str> = literal
+            .split('"')
+            .enumerate()
+            .filter_map(|(index, part)| (index % 2 == 1).then_some(part))
+            .collect();
+        let mut mapped: BTreeSet<&str> = cases.iter().map(|(_, name)| *name).collect();
+        mapped.insert("other");
+        assert_eq!(mapped, stub_names);
+    }
 }
