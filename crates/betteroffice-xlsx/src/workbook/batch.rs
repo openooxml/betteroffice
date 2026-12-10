@@ -3956,6 +3956,100 @@ mod tests {
         assert_eq!(workbook.version(), version);
     }
 
+    fn overlapping_move_model() -> xlsx_model::Workbook {
+        let mut model = xlsx_model::Workbook::default();
+        let mut data = Sheet::new("Data");
+        for (row, value) in [(0, 1.0), (1, 2.0)] {
+            data.set_cell(
+                CellRef::new(row, 0),
+                xlsx_model::Cell {
+                    value: CellValue::Number { value },
+                    ..Default::default()
+                },
+            );
+        }
+        for (at, formula) in [
+            (CellRef::new(2, 0), "A1+A2"),
+            (CellRef::new(0, 1), "A3"),
+            (CellRef::new(4, 1), "SUM(A1:A3)"),
+        ] {
+            data.set_cell(
+                at,
+                xlsx_model::Cell {
+                    formula: Some(formula.to_owned()),
+                    ..Default::default()
+                },
+            );
+        }
+        model.sheets.push(data);
+        model
+    }
+
+    fn assert_overlapping_move(model: &xlsx_model::Workbook) {
+        let sheet = SheetId(0);
+        let value = |row| model.sheet(sheet).unwrap().cell(CellRef::new(row, 0));
+        assert!(value(0).is_none_or(|cell| cell.value == CellValue::Empty));
+        assert_eq!(value(1).unwrap().value, CellValue::Number { value: 1.0 });
+        assert_eq!(value(2).unwrap().value, CellValue::Number { value: 2.0 });
+        assert_eq!(
+            super::super::stored_formula(model, sheet, CellRef::new(3, 0)),
+            Some("A2+A3")
+        );
+        assert_eq!(
+            super::super::stored_formula(model, sheet, CellRef::new(0, 1)),
+            Some("A4")
+        );
+        assert_eq!(
+            super::super::stored_formula(model, sheet, CellRef::new(4, 1)),
+            Some("SUM(A2:A4)")
+        );
+    }
+
+    #[test]
+    fn move_range_records_each_cell_once_when_source_and_target_overlap() {
+        let model = overlapping_move_model();
+        let source = CellRange::new(CellRef::new(0, 0), CellRef::new(2, 0));
+        let target = CellRange::new(CellRef::new(1, 0), CellRef::new(3, 0));
+        let ops = crate::move_range::move_range_ops(&model, SheetId(0), source, target, None)
+            .unwrap_or_else(|_| panic!("the move plans"));
+        let mut cells = ops
+            .iter()
+            .map(|op| match op {
+                Op::SetCell { sheet, at, .. } => (sheet.0, at.row, at.col),
+                _ => panic!("a move writes cells only"),
+            })
+            .collect::<Vec<_>>();
+        let planned = cells.len();
+        cells.dedup();
+        assert_eq!(cells.len(), planned);
+        assert_eq!(planned, 6);
+
+        let mut workbook = Workbook::from_model(model.clone()).unwrap();
+        workbook
+            .move_range(
+                SheetId(0),
+                source,
+                CellRef::new(1, 0),
+                crate::CalculationOptions::default(),
+            )
+            .unwrap();
+        assert_overlapping_move(&workbook.model);
+
+        let workbook = Workbook::from_model(model).unwrap();
+        let request = serde_json::from_value(json!({
+            "expectVersion": workbook.version(),
+            "steps": [{
+                "op": "moveRange",
+                "source": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "A1:A3"}},
+                "target": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "A2"}},
+            }],
+        }))
+        .unwrap();
+        let plan = workbook.plan(&request, false).unwrap().unwrap();
+        assert_eq!(plan.changed[0].cells.len(), planned);
+        assert_overlapping_move(&plan.staged.unwrap().model);
+    }
+
     #[test]
     fn move_range_budgets_source_text_before_preservation_checks() {
         let mut model = xlsx_model::Workbook::default();

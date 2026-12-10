@@ -169,6 +169,10 @@ pub(crate) fn move_range_ops(
         });
         Ok::<(), MoveError>(())
     };
+    // Each cell is recorded at most once, so comparing it to the model at once is final:
+    // the clears cover source cells outside the target, the moves cover the target (the
+    // source's size, one source cell per target cell), and the dependent pass skips every
+    // source and target cell of the moved sheet.
     for row in source.start.row..=source.end.row {
         for col in source.start.col..=source.end.col {
             let at = CellRef::new(row, col);
@@ -224,10 +228,15 @@ pub(crate) fn move_range_ops(
         }
     }
 
-    ops.sort_by_key(|op| match op {
+    let key = |op: &Op| match op {
         Op::SetCell { sheet, at, .. } => (sheet.0, at.row, at.col),
         _ => (0, 0, 0),
-    });
+    };
+    ops.sort_by_key(key);
+    debug_assert!(
+        ops.windows(2).all(|pair| key(&pair[0]) != key(&pair[1])),
+        "a range move records each cell at most once"
+    );
     Ok(ops)
 }
 
