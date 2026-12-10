@@ -467,7 +467,18 @@ export function registerPresentationCommandHandlers(
   }
 
   function cacheStories(content: Extract<PresentationCommandReadResult, { ok: true }>): void {
-    for (const slide of content.slides) notes.set(slide.id, slide.notes ?? '');
+    let slides: NonNullable<typeof metadata>['slides'] | undefined;
+    for (const slide of content.slides) {
+      notes.set(slide.id, slide.notes ?? '');
+      const index = slideIndices.get(slide.id);
+      if (!metadata || index === undefined) continue;
+      const row = (slides ?? metadata.slides)[index];
+      if (row && row.layoutPartPath !== slide.layoutPartPath) {
+        slides ??= metadata.slides.slice();
+        slides[index] = { ...row, layoutPartPath: slide.layoutPartPath };
+      }
+    }
+    if (metadata && slides) metadata = { ...metadata, slides };
     const tables = new Map<string, NonNullable<PresentationCommandEditState['toolbar']['table']>>();
     const resize = new Map<string, boolean>();
     const visit = (shapes: readonly ShapeSnapshot[], topLevel: boolean) => {
@@ -1637,10 +1648,15 @@ export function registerPresentationCommandHandlers(
           ...('cause' in error && typeof error.cause === 'string' ? { cause: error.cause } : {}) };
       }
       opened.addUndoBoundary();
-      if (admitted.error || before === opened.version()) return false;
-      admitted.receipt = { applied: true, changedSlideIds: [...revisions.keys()], deckSizeChanged: false,
+      if (admitted.error) return false;
+      const after = opened.version();
+      if (before === after) return false;
+      const layoutSlideId = command.kind === 'invoke' && command.payload.method === 'setSlideLayout'
+        ? command.payload.args[0] : undefined;
+      admitted.receipt = { applied: true, changedSlideIds: layoutSlideId === undefined ? [...revisions.keys()] : [layoutSlideId], deckSizeChanged: false,
         slideOrderChanged: ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'acceptProposal'].includes(admitted.method) };
       refreshHistory(command.seq, admitted.receipt);
+      if (layoutSlideId !== undefined) metadataVersion = after;
       if (admitted.method === 'insertSlide' || admitted.method === 'duplicateSlide') activeSlideId = (admitted.result as { slideId: string }).slideId;
       selection = selected ? resolve(selected) : null;
       if (selection && (!target(selection) || selection.slideId !== activeSlideId)) selection = null;
@@ -1887,7 +1903,8 @@ export function registerPresentationCommandHandlers(
         const revision = revisions.get(slideId);
         if (revision !== undefined) revisions.set(slideId, revision + 1);
       }
-      if (committed && requestedFonts) loadDefaultFonts(admitted.kind === 'remote' || admitted.kind === 'history' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide'
+      if (committed && requestedFonts) loadDefaultFonts(admitted.kind === 'remote' || admitted.kind === 'history' || admitted.kind === 'insertSlide' ||
+        admitted.kind === 'invoke' && admitted.method !== 'setSlideLayout'
         ? undefined : dirtySlideIds);
       const publish = () => {
         gatingFonts = false;
