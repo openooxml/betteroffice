@@ -9,6 +9,8 @@ import {
 } from '../../../../shared/pptxDefaultFonts';
 import type { FontFaceRequest } from '../../../../shared/fontFaceRequest';
 import * as progressive from '@betteroffice/fonts/progressive';
+import type { PptxFontFace } from '../types';
+import { upgradeExportFaces } from '../wasm/exportFaces';
 import * as wasm from '../wasm/loader';
 import * as requests from '../wasm/fontRequests';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
@@ -44,16 +46,18 @@ function connection(initial = ['active', 'target']) {
   let version = 0;
   let next = ['target'];
   const registered: string[] = [];
-  const faces: { bytes: Uint8Array | ArrayBuffer }[] = [];
+  const faces: (PptxFontFace & { id: number })[] = [];
   const replaced: string[] = [];
-  const pngFonts: string[] = [];
+  const pngFonts: PptxFontFace[] = [];
   const changed = deferred<void>();
   const receipt = () => {
     ids = [...next]; version++; changed.resolve();
     return { applied: true, changedSlideIds: ids, deckSizeChanged: false, slideOrderChanged: true };
   };
-  const registerFont = (face: { family: string; bytes: Uint8Array | ArrayBuffer }) => {
-    registered.push(face.family); faces.push(face); return registered.length;
+  const registerFont = (face: PptxFontFace) => {
+    const id = registered.push(face.family);
+    faces.push({ ...face, id });
+    return id;
   };
   const handle = {
     version: () => `v${version}`, onUpdate: () => () => {}, setUndoCaptureMode() {},
@@ -63,9 +67,12 @@ function connection(initial = ['active', 'target']) {
     historyStep: receipt, applyUpdate: receipt, deleteSlide: receipt,
     snapshot: () => ({ slides: ids.map((id) => ({ id, shapes: [] })) }),
     registerFont, registerFallbackFont: registerFont,
-    replaceExportFace: (family: string) => { replaced.push(family); },
-    renderPng: async (_: unknown, options: { fonts?: { family: string }[] }) => {
-      pngFonts.push(...(options.fonts ?? []).map((face) => face.family));
+    replaceExportFace: (...args: Parameters<wasm.PresentationHandle['replaceExportFace']>) => {
+      replaced.push(args[0]);
+      upgradeExportFaces(faces, ...args);
+    },
+    renderPng: async (_: unknown, options: wasm.PptxPngOptions) => {
+      pngFonts.push(...(options.fonts ?? []));
       return Uint8Array.of(7);
     },
     dispose() {},
@@ -420,7 +427,7 @@ test('a font face loader serves missing faces before bundled ones, per face of s
   expect(requested.find((face) => face.family === 'Calibri')).toEqual({ ...regular, bold: true });
   expect(resolved).toEqual(['Times New Roman']);
   expect(installed.sort()).toEqual(['Brand Sans', 'Calibri Bold', 'Times New Roman']);
-  const faces = wire.faces as unknown as { family: string; bold?: boolean; bytes: Uint8Array }[];
+  const { faces } = wire;
   const brand = faces.find((face) => face.family === 'Brand Sans');
   const bold = faces.find((face) => face.family === 'Calibri' && face.bold);
   expect([...brand!.bytes]).toEqual([9, 9]);
@@ -651,7 +658,20 @@ test('PNG export of a sliced family carries the whole face by id and by family, 
   const { client } = await openWith(wire, { slicedFonts: true });
   await client.renderPng!({ slide: 0 });
   expect(wire.replaced).toEqual(['Cambria']);
-  expect(wire.pngFonts).toEqual(['Cambria']);
+  expect(wire.pngFonts.map((face) => face.family)).toEqual(['Cambria']);
+});
+
+test('PNG export keeps an explicit replacement when a sliced family loads whole', async () => {
+  const wire = connection(['target']);
+  const family = 'Cambria';
+  const sliced = Uint8Array.of(4).buffer;
+  const replacement = Uint8Array.of(5);
+  slicedCapableBrowser().mockResolvedValue({ revision: 1, bytes: () => sliced, ensureText: async () => 1, prefetch() {} } as never);
+  const { client } = await openWith(wire, { slicedFonts: true });
+  await client.access!('replaceExportFace', family, replacement);
+  await client.renderPng!({ slide: 0 });
+  expect(wire.pngFonts.find((face) => face.family === family)?.bytes).toEqual(new Uint8Array(bytes));
+  expect(wire.faces.find((face) => face.family === family)?.bytes).toEqual(replacement);
 });
 
 test('a sliced face opened on a later slide is upgraded for PNG export', async () => {

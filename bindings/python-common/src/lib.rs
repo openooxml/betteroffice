@@ -14,6 +14,8 @@ use pyo3::exceptions::{
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
+pub mod host_font;
+
 const FONT_PACK_MODULE: &str = "betteroffice_fonts_packs";
 const FONT_PACKS: [FontPack; 3] = [FontPack::Latin, FontPack::Intl, FontPack::Cjk];
 

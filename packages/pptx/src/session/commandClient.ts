@@ -461,13 +461,14 @@ async function createCommandClient(
       const position = fence(seq);
       return rpc.call.flushCommandEditor(position).then(install, (error: unknown) => reject(error, position.seq));
     },
-    async save() {
+    async save(options) {
       const error = unavailable();
       if (error) throw error;
+      const snapshot = options ? structuredClone(options) : undefined;
       if (editSession) await editSession.flush();
       const position = fence();
       try {
-        const result = await rpc.call.saveCommandEditor(position);
+        const result = await rpc.call.saveCommandEditor(position, snapshot);
         return new Uint8Array(result.bytes);
       } catch (error) { return reject(error, position.seq); }
     },

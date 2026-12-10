@@ -1100,27 +1100,32 @@ if (!result.ok) console.warn(result.failure.code);
 ```
 
 Cell steps are `setCellInputs`, `setCellValues`, `setFormulas`, `setNumberFormat`,
-`patchStyle` and `replaceText`. Inputs are parsed against each cell's current
-number format, and formulas are stored as formulas regardless of format.
+`patchStyle`, `applyFormat` and `replaceText`. Inputs are parsed against each
+cell's current number format, and formulas are stored as formulas regardless of format.
 `setCellInputs` and `setFormulas` accept an optional `copyFrom` cell address
 (`sheetId`, `row`, `col` and `a1`) for the matrix's top-left entry.
 The source sheet must exist. Every formula shifts by the same source-to-target offset.
 A paste whose cells come from different sources takes one step per source block;
 the synchronous `editCells` could name a source for each cell in one call.
+`applyFormat` copies cell formatting from a `source` range in the expected
+version. The source pattern repeats from the target's top-left and clips at
+its edges. A one-cell target takes the source's top-left format.
 Range targets name a sheet id from the current catalog and an
 A1 range or zero-based corners; value matrices and guards match the target
 exactly. Guards compare a cell's value, formula or display text before the
 batch, and steps may combine content with formatting on the same cells but not
 write one property twice. `findText` searches display text, ignoring case unless `matchCase` is set,
 and skips hidden sheets when neither `sheetIds` nor `range` is given. Volatile functions see only `calculation.nowSerial`. Versions
-and sheet ids belong to one session. Cell writes refuse merged-cell
-followers, array-formula cells and locked cells of protected sheets. Cell formats on
-a protected sheet need its protection to allow formatting cells. The React editor's
-`onReady` API exposes the same operations, plus `save()`, which returns the bytes
-and calls `onSave` without downloading. `save({ warnings: true })` returns
-`{ bytes, warnings }` and calls `onSave` with the bytes. These operations commit
-pending drafts, nudges and pastes first, and reject with `XlsxCommandAdmissionError`
-when that input cannot be written or the workbook is replaced meanwhile.
+and sheet ids belong to one session. Content writes, `patchStyle` and
+`setNumberFormat` still refuse merged-cell followers and array-formula cells.
+Only `applyFormat` paints those cells. Content writes refuse locked cells of
+protected sheets. Cell formats on a protected sheet need its protection to allow
+formatting cells. The React editor's `onReady` API exposes the same operations,
+plus `save()`, which returns the bytes and calls `onSave` without downloading.
+`save({ warnings: true })` returns `{ bytes, warnings }` and calls `onSave` with
+the bytes. They commit pending drafts, nudges and
+pastes first, and reject with `XlsxCommandAdmissionError` when that input
+cannot be written or the workbook is replaced meanwhile.
 
 `WorkbookHandle.isProposalStale(id)` checks a pending proposal with the engine's
 acceptance guards, including cell styles and dependent previews. It leaves the
