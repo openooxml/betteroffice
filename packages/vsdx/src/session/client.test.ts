@@ -182,7 +182,8 @@ test('skips renderer mirrors, delivers resync after rejection and reports the or
           received.push('error');
           throw error;
         });
-        await expect(Promise.race([result, deadline])).rejects.toMatchObject(expected);
+        const settled = await Promise.race([result, deadline]).then(() => undefined, (error: unknown) => error);
+        expect(settled).toMatchObject(expected);
       } finally {
         clearTimeout(timer);
       }
