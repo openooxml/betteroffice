@@ -47,7 +47,7 @@ test('text painted with a registered face advances as far as the layout says', a
       }
     };
     type LinePaint = { primitive: PagePrimitive; label: string; width: number; size: number };
-    const splitLines = (items: PagePrimitive[]): LinePaint[] => items.flatMap((item) => {
+    const splitLines = (items: PagePrimitive[]): LinePaint[] => items.flatMap((item): LinePaint[] => {
       if (item.kind === 'group') return splitLines(item.primitives).map((line) => ({
         ...line, primitive: { ...item, primitives: [line.primitive] },
       }));
