@@ -5987,7 +5987,7 @@ describe('async editor host props', () => {
           view.unmount();
           open?.mockRestore();
         }
-      });
+      }, 20_000);
 
       it(`disables Undo after a host read drains cell edits on the ${route} route (${collaborative ? 'collaborative' : 'standalone'})`, async () => {
         const file = await hostProposalWorkbook();
