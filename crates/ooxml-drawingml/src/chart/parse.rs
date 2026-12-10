@@ -405,7 +405,9 @@ fn parse_string_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> V
     };
     // A multi-level cache keeps its points in `c:lvl`, innermost level first.
     let points = if cache.local_name() == "multiLvlStrCache" {
-        child(cache, "lvl").unwrap_or(cache)
+        child(cache, "lvl")
+            .filter(|level| child(*level, "pt").is_some())
+            .unwrap_or(cache)
     } else {
         cache
     };
@@ -2697,6 +2699,87 @@ mod tests {
             space.plot_groups[0].series[0].categories,
             ["Jan", "Feb", "Mar"]
         );
+    }
+
+    #[test]
+    fn a_multi_level_cache_keeps_gaps_in_its_innermost_level() {
+        let cache = Node::el(
+            "c:multiLvlStrCache",
+            vec![
+                Node::val("c:ptCount", "4"),
+                Node::el(
+                    "c:lvl",
+                    vec![
+                        Node::el("c:pt", vec![Node::text("c:v", "A")]).attr("idx", "0"),
+                        Node::el("c:pt", vec![Node::text("c:v", "C")]).attr("idx", "2"),
+                        Node::el("c:pt", vec![Node::text("c:v", "D")]).attr("idx", "3"),
+                    ],
+                ),
+                Node::el(
+                    "c:lvl",
+                    vec![Node::el("c:pt", vec![Node::text("c:v", "Q1")])],
+                ),
+            ],
+        );
+        assert_eq!(
+            parse_string_cache(Some(&cache), &mut Budget::new()),
+            ["A", "", "C", "D"]
+        );
+    }
+
+    #[test]
+    fn a_three_level_cache_uses_the_first_levels_labels() {
+        let cache = Node::el(
+            "c:multiLvlStrCache",
+            vec![
+                Node::val("c:ptCount", "2"),
+                Node::el(
+                    "c:lvl",
+                    vec![
+                        Node::el("c:pt", vec![Node::text("c:v", "Jan")]),
+                        Node::el("c:pt", vec![Node::text("c:v", "Feb")]),
+                    ],
+                ),
+                Node::el(
+                    "c:lvl",
+                    vec![Node::el("c:pt", vec![Node::text("c:v", "Q1")])],
+                ),
+                Node::el(
+                    "c:lvl",
+                    vec![Node::el("c:pt", vec![Node::text("c:v", "2026")])],
+                ),
+            ],
+        );
+        assert_eq!(
+            parse_string_cache(Some(&cache), &mut Budget::new()),
+            ["Jan", "Feb"]
+        );
+    }
+
+    #[test]
+    fn a_multi_level_cache_reads_direct_points_when_the_first_level_is_empty() {
+        let cache = Node::el(
+            "c:multiLvlStrCache",
+            vec![
+                Node::val("c:ptCount", "1"),
+                Node::el("c:lvl", Vec::new()),
+                Node::el(
+                    "c:lvl",
+                    vec![Node::el("c:pt", vec![Node::text("c:v", "Q1")])],
+                ),
+                Node::el("c:pt", vec![Node::text("c:v", "Jan")]).attr("idx", "0"),
+            ],
+        );
+        assert_eq!(
+            parse_string_cache(Some(&cache), &mut Budget::new()),
+            ["Jan"]
+        );
+    }
+
+    #[test]
+    fn a_multi_level_cache_without_levels_or_points_has_no_categories() {
+        let cache = Node::el("c:multiLvlStrCache", vec![Node::val("c:ptCount", "2")]);
+        assert!(parse_string_cache(Some(&cache), &mut Budget::new()).is_empty());
     }
 
     #[test]
