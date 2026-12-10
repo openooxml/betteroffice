@@ -476,6 +476,37 @@ fn link_whitespace_is_trimmed_and_internal_destinations_are_deferred() {
 }
 
 #[test]
+fn word_deleted_picture_paints_an_author_colored_horizontal_strike() {
+    let mut picture = image(&inline_picture("image/png", &png_pixel()), 20.0, 10.0);
+    picture["revision"] = json!({
+        "author": "Ann", "date": "", "revisionId": "1", "kind": "del",
+        "revisionColor": "#0078D4",
+    });
+    let mut resources = Resources::new(None, None, None);
+    let output = paint_display(&display_page(vec![picture]), &mut resources).unwrap();
+    let strokes: Vec<_> = output
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::StrokePath {
+                path,
+                stroke,
+                paint,
+            } => Some((path, stroke.width, paint)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        strokes,
+        [(
+            &super::geometry::line((10.0, 15.0), (30.0, 15.0)),
+            2.0 * PT,
+            &super::geometry::paint("#0078D4", 1.0).unwrap(),
+        )]
+    );
+}
+
+#[test]
 fn ellipse_placeholder_stroke_is_inset_and_clipped() {
     let mut oval = image("missing", 10.0, 10.0);
     oval["shapeType"] = json!("ellipse");

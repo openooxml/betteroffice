@@ -239,6 +239,19 @@ impl Painter<'_, '_> {
             }
         }
         if let Some(revision) = &image.attrs.revision {
+            if let Some(color) = revision.revision_color.as_deref() {
+                let (y, width) = match revision.kind {
+                    RevisionKind::Ins => (frame.y + frame.h + 3.0, 1.0),
+                    RevisionKind::Del => (frame.y + frame.h / 2.0, 2.0),
+                    RevisionKind::Format => return Ok(()),
+                };
+                self.ops.push(Op::StrokePath {
+                    path: line((frame.x, y), (frame.x + frame.w, y)),
+                    stroke: stroke(width, None)?,
+                    paint: paint(color, opacity)?,
+                });
+                return Ok(());
+            }
             let color = match revision.kind {
                 RevisionKind::Ins => "#2e7d32",
                 RevisionKind::Del => "#c62828",

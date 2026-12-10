@@ -4,7 +4,7 @@ import type { PictureDraft } from '../packages/pptx/src/types';
 const MAX_PICTURE_BYTES = 8 * 1024 * 1024;
 const directArgCounts = {
   setStoryParagraphs: 2, insertParagraphBreak: 2, addTextBox: 2,
-  addShape: 2, addLine: 2, addPicture: 2, insertText: 4,
+  addShape: 2, addLine: 2, addPicture: 2, insertText: 4, setSlideLayout: 3,
 };
 
 export type DirectMutationMethod = keyof typeof directArgCounts;
