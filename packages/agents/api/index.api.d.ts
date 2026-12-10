@@ -1,5 +1,10 @@
 // @betteroffice/agents "." public API surface
 // Regenerate: bun scripts/api-surface.ts --write agents
+// ---- blank.d.ts ----
+import type { OfficeFormat } from './tool-filter';
+/** Blank DOCX, XLSX or PPTX package with built-in styles, a sheet, or title and content layouts. */
+export declare function blankDocument(format: OfficeFormat): Promise<Uint8Array>;
+
 // ---- document.d.ts ----
 import type { DocxDroppedStructure, DocxExportOptions, DocxKeptParagraph, YrsSession } from '@betteroffice/docx/yrs';
 import { type DocxAgentBatchInput } from './docx-schema';
@@ -1565,6 +1570,7 @@ export declare function compareDocxStructure(source: Uint8Array, saved: Uint8Arr
 export { DocxAgentDocument, openDocx, attachDocx, type DocxOutlinePage } from './document';
 export { detectFormat, engineInfo, openDocument, type OfficeDocument } from './open-document';
 export * from './types';
+export { blankDocument } from './blank';
 export { XlsxAgentWorkbook, openXlsx, attachXlsx, type CellEdit, type CellChange, type CellsPage, type XlsxOptions, type XlsxOutline } from './xlsx';
 export { PptxAgentPresentation, openPptx, attachPptx, type PptxOutline, type SlideTextChange } from './pptx';
 export type { DocxExportOptions } from '@betteroffice/docx/yrs';
@@ -25843,6 +25849,10 @@ export type XlsxEditOperation = {
     source: XlsxRangeTarget;
     target: XlsxRangeTarget;
 } | {
+    op: 'moveRange';
+    source: XlsxRangeTarget;
+    target: XlsxRangeTarget;
+} | {
     op: 'setColumnWidth';
     target: XlsxRangeTarget;
     width: number | null;
@@ -31695,6 +31705,22 @@ export declare class SessionFailure extends Error {
     readonly diagnostics?: string | undefined;
     constructor(code: SessionFailureCode, message: string, diagnostics?: string | undefined);
 }
+
+// ---- tool-filter.d.ts ----
+import type { OfficeFormat } from './types';
+export type { OfficeFormat } from './types';
+export declare const OFFICE_FORMATS: readonly OfficeFormat[];
+export declare const TOOL_FORMATS: Readonly<Record<string, readonly OfficeFormat[]>>;
+export declare const ALL_TOOL_NAMES: readonly string[];
+export declare function normalizeFormats(formats: readonly string[] | undefined): OfficeFormat[] | undefined;
+export declare function normalizeTools(tools: readonly string[] | undefined): string[] | undefined;
+export declare function parseFormats(raw: string | undefined): OfficeFormat[] | undefined;
+export declare function parseTools(raw: string | undefined): string[] | undefined;
+export declare function resolveFormats(flag: string | undefined, env: string | undefined): OfficeFormat[] | undefined;
+export declare function resolveTools(flag: string | undefined, env: string | undefined): string[] | undefined;
+export declare function isToolEnabled(name: string, formats?: readonly OfficeFormat[], tools?: readonly string[]): boolean;
+export declare function filterToolNames(names: readonly string[], formats?: readonly OfficeFormat[], tools?: readonly string[]): string[];
+export declare function buildInstructions(formats?: readonly OfficeFormat[]): string;
 
 // ---- types.d.ts ----
 import type { DocxProposalRecord, DocxProposalRequest, DocxProposalResult, DocxProposalStateRequest, DocxProposalWithdrawRequest, YrsRevisionInfo, YrsSession } from '@betteroffice/docx/yrs';
