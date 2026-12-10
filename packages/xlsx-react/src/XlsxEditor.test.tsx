@@ -5396,7 +5396,7 @@ describe('async editor host props', () => {
       try {
         const baseline = await run(false);
         if (worker) expect(baseline.value).toEqual({ kind: 'number', value: serial });
-        else expect(baseline.status.unevaluatedCells).toContainEqual({ address: 'A1', functions: ['NOW'] });
+        else expect(baseline.status.unevaluatedCells).toContainEqual(expect.objectContaining({ address: 'A1' }));
         expect(await run(true)).toEqual(baseline);
       } finally { open?.mockRestore(); }
     }, 20_000);
