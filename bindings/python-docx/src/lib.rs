@@ -10,7 +10,7 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyInt, PyString};
-use python_common::map_io_error;
+use python_common::{host_font, map_io_error};
 
 use betteroffice_docx::{
     BlockContent, ContentControlQuery, ContentControlsOptions, DisplayList,
@@ -20,6 +20,8 @@ use betteroffice_docx::{
     ParagraphContent, ParseLimits, Receipt, RevisionView, Run, RunContent, SaveOptions, SaveReport,
     Section, StorySelection, Table, get_paragraph_text,
 };
+
+const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
 
 /// The engine builds and discards an editing document per call, so one client
 /// ID serves every edit this binding makes.
@@ -1616,8 +1618,9 @@ impl PyDocument {
         bold: bool,
         italic: bool,
     ) -> PyResult<u32> {
+        let data = host_font::decode(data, MAX_FONT_BYTES);
         self.inner
-            .register_font(family, bold, italic, data)
+            .register_font(family, bold, italic, &data)
             .map_err(map_error)
     }
 
