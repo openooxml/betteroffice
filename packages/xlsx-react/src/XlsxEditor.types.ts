@@ -11,6 +11,7 @@ import type { XlsxShortcuts } from './commands/shortcuts';
 import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
 import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 import type { XlsxEditorPluginProps } from './plugins/types';
+import type { AutosaveProps } from '../../../shared/autosave/useAutosave';
 import { LEGACY_SYNC_API } from './runtimeOptions';
 import type { XlsxProposalRequest, XlsxProposalResult, XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import type { XlsxWorkerEditorApi } from './worker/createWorkerEditorApi';
@@ -225,7 +226,23 @@ type XlsxFontProps = {
   fonts?: readonly FontDefinition[];
 };
 
-export type XlsxAsyncEditorProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'experimentalWorkerOpen'> & XlsxFontProps & {
+/** Autosave on the async editor: the library's timer, the host's policy and lock. */
+export interface XlsxAutosaveProps {
+  /**
+   * Saves the workbook after the host's quiet period, through the async
+   * editor's own `save()`: `onSave` still receives the bytes and nothing is
+   * downloaded. Off unless set, so an editor without it behaves as before;
+   * `true` takes the defaults and an object chooses them. The library stores no
+   * preference and renders no chrome: host chrome reads `onSaveState`.
+   */
+  autosave?: AutosaveProps['autosave'];
+  /** The host's autosave lock: while true, changes only mark the workbook dirty. */
+  autosavePaused?: AutosaveProps['autosavePaused'];
+  /** Receives every autosave transition, for host chrome such as a status chip. */
+  onSaveState?: AutosaveProps['onSaveState'];
+}
+
+export type XlsxAsyncEditorProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'experimentalWorkerOpen'> & XlsxFontProps & XlsxAutosaveProps & {
   /** @deprecated Removed in 0.7.0. Omit for the async editor. */
   [LEGACY_SYNC_API]?: false;
   /** @deprecated False selects the in-thread engine. */

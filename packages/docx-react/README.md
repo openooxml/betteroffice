@@ -42,6 +42,9 @@ All props below are optional. Omit the document source to show the placeholder.
 | `onSaveRequest` | `() => boolean \| void \| Promise<boolean \| void>` | Own the UI save workflow before serialization. |
 | `downloadOnSave` | `boolean` | Also download UI saves; defaults to `true`. |
 | `onDocumentChange` | `(change: DocxDocumentChange) => void` | Receive the document version after a committed change. |
+| `autosave` | `boolean \| AutosavePolicy` | Save after a quiet period; off unless set. Never downloads and stores no preference. |
+| `autosavePaused` | `boolean` | The host's autosave lock: changes only mark the document dirty. |
+| `onSaveState` | `(state: AutosaveState, info: AutosaveInfo) => void` | Receive `idle`, `dirty`, `saving`, `saved` and `error` for host chrome. |
 | `onError` | `(error: Error, info?: DocxErrorInfo) => void` | Receive errors; recoverable reports include `recoverable: true`. |
 | `collaboration` | `DocxEditorCollaborationOptions` | Configure the shared replica. |
 | `showToolbar` | `boolean` | Show built-in or supplied chrome; defaults to `true`. |
@@ -92,6 +95,16 @@ UI requests share one workflow, and errors reach `onError`.
 
 Calling `save()` inside that callback exports directly without invoking `onSaveRequest` again.
 `onSave` receives the exported buffer; `downloadOnSave={false}` disables the additional UI download.
+
+## Autosave
+
+`autosave` runs the same export after the host's quiet period: `idleMs` after the last change and at
+the latest `maxMs` after the first unsaved one (`autosave={true}` takes 2000 and 60000). It calls the
+ref's `save()`, so `onSave` receives the bytes and nothing downloads, and it does not run
+`onSaveRequest`; `autosavePaused` is the host's lock instead. `onSaveState` reports `idle`, `dirty`,
+`saving`, `saved` and `error`, with `{ at, bytes?, version?, error?, failures? }`; render the chip
+yourself, keep the preference yourself. One save runs at a time, a failure retries with backoff up to
+`maxRetries`, and unmounting stops the timer without saving.
 
 ## Loading and accessibility
 

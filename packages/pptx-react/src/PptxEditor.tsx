@@ -4,8 +4,9 @@ import type {
 } from '@betteroffice/pptx';
 import type { FontDefinition, FontLoading, FontSource } from '@betteroffice/fonts/options';
 import type { Translations } from '@betteroffice/pptx-i18n';
-import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type JSX, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type JSX, type ReactNode } from 'react';
 import { LocaleProvider, useTranslation } from './i18n';
+import { useAutosave, type AutosaveProps } from '../../../shared/autosave/useAutosave';
 import type { PptxCommandId, PptxCommandStore } from './commands/types';
 import type { PptxShortcuts } from './commands/shortcuts';
 import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
@@ -254,6 +255,19 @@ export interface PptxAsyncPresentationProps {
   fontLoading?: FontLoading;
   /** Receives the version after a committed edit changes the presentation. */
   onDocumentChange?: (change: PptxDocumentChange) => void;
+  /**
+   * Saves the deck after the host's quiet period, through the editor's own
+   * `save()`: `onSave` receives the bytes and nothing downloads. This is not a
+   * user-initiated save, so `onSaveRequest` does not run; hold saves back with
+   * `autosavePaused` instead. Off unless set, so an editor without it behaves as
+   * before; `true` enables the defaults and an object chooses them. The library
+   * stores no preference and renders no chrome: listen to `onSaveState` for those.
+   */
+  autosave?: AutosaveProps['autosave'];
+  /** The host's autosave lock: while true, changes only mark the deck dirty. */
+  autosavePaused?: AutosaveProps['autosavePaused'];
+  /** Receives every autosave transition, for host chrome such as a status chip. */
+  onSaveState?: AutosaveProps['onSaveState'];
   /** Whether Save also downloads a copy. Defaults to true without onSave, false with it. */
   downloadOnSave?: boolean;
   /** Initial zoom scale, clamped to 0.1 to 5; omit to fit the slide. */
@@ -330,6 +344,28 @@ type PptxEditorRuntimeProps =
   PptxAsyncEditorProps | WorkerEditorSessionProps | PptxWorkerViewerProps | WorkerSessionProps |
   CollaborationSessionProps | PptxLegacyEditorProps | GeneralEditorSessionProps;
 
+/**
+ * The save the autosave timer runs: the deck's own save, which hands its bytes
+ * to `onSave` and never downloads. `saveAsync` comes first because a viewer
+ * route's `save()` only exists to answer `null`.
+ */
+type PptxAutosaveApi = {
+  save?: () => Uint8Array | null | Promise<Uint8Array | null>;
+  saveAsync?: () => Promise<Uint8Array | null>;
+};
+
+async function savedBytesOf(api: PptxAutosaveApi | null): Promise<number | null> {
+  if (!api) return null;
+  const bytes = api.saveAsync ? await api.saveAsync() : api.save ? await api.save() : null;
+  return bytes ? bytes.byteLength : null;
+}
+
+/** The autosave props, on top of whichever engine route the host chose. */
+type PptxAutosaveEditorProps = Partial<AutosaveProps> & {
+  onDocumentChange?: (change: PptxDocumentChange) => void;
+  onReady?: (api: unknown) => void | (() => void);
+};
+
 export function PptxEditor(props: PptxAsyncEditorProps): JSX.Element;
 export function PptxEditor(props: PptxLegacyEditorProps): JSX.Element;
 export function PptxEditor(props: CollaborationSessionProps): JSX.Element;
@@ -340,9 +376,36 @@ export function PptxEditor(props: PptxWorkerViewerProps): JSX.Element;
 export function PptxEditor(props: WorkerSessionProps): JSX.Element;
 export function PptxEditor(props: PptxEditorProps): JSX.Element;
 export function PptxEditor(props: PptxEditorRuntimeProps): JSX.Element {
+  const host = props as PptxEditorRuntimeProps & PptxAutosaveEditorProps;
+  const api = useRef<PptxAutosaveApi | null>(null);
+  const autosave = useAutosave({
+    autosave: host.autosave,
+    autosavePaused: host.autosavePaused,
+    onSaveState: host.onSaveState,
+    save: () => savedBytesOf(api.current),
+  });
+  const onChangeRef = useRef(host.onDocumentChange);
+  onChangeRef.current = host.onDocumentChange;
+  const onReadyRef = useRef(host.onReady);
+  onReadyRef.current = host.onReady;
+  const changed = useCallback((change: PptxDocumentChange) => {
+    autosave.changed(change.version);
+    onChangeRef.current?.(change);
+  }, [autosave]);
+  const ready = useCallback((value: unknown) => {
+    api.current = value as PptxAutosaveApi;
+    const cleanup = onReadyRef.current?.(value);
+    return () => {
+      if (api.current === (value as unknown as PptxAutosaveApi)) api.current = null;
+      if (typeof cleanup === 'function') cleanup();
+    };
+  }, []);
+  // With autosave off the host's own callbacks pass through untouched; the
+  // wrappers fit every route's callback shape and each still receives its own API.
+  const autosaveHandlers = Boolean(host.autosave) ? { onDocumentChange: changed, onReady: ready } : {};
   return (
     <LocaleProvider i18n={props.i18n}>
-      <PptxEditorInner editorProps={props} />
+      <PptxEditorInner editorProps={{ ...props, ...autosaveHandlers } as unknown as PptxEditorRuntimeProps} />
     </LocaleProvider>
   );
 }

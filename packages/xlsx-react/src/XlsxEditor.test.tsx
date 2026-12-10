@@ -6484,6 +6484,33 @@ describe('async editor host props', () => {
     view.unmount();
   });
 
+  it('autosaves a committed edit through the async save, once, and reports every state', async () => {
+    let api!: import('./worker/createAsyncEditorApi').XlsxAsyncEditorApi;
+    const saved = mock((_bytes: Uint8Array) => {});
+    const states: import('../../../shared/autosave/autosave').AutosaveState[] = [];
+    const sizes: number[] = [];
+    const view = render(<XlsxEditor experimentalWorkerOpen={false} file={plain.bytes}
+      autosave={{ idleMs: 20, maxMs: 5_000 }} onSave={saved}
+      onReady={(value) => { api = value; }}
+      onSaveState={(state, info) => { states.push(state); if (state === 'saved') sizes.push(info.bytes ?? 0); }} />);
+    await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+    expect(saved).not.toHaveBeenCalled();
+    await act(async () => {
+      await api.applyEdits({ expectVersion: await api.version(), steps: [{ op: 'setCellInputs',
+        target: { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'B3' } }, inputs: [['autosaved']] }] });
+    });
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+    const bytes = saved.mock.calls[0]![0];
+    expect(bytes.byteLength).toBeGreaterThan(0);
+    expect(sizes).toEqual([bytes.byteLength]);
+    // One quiet moment, one write.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(saved).toHaveBeenCalledTimes(1);
+    expect(states.filter((state, index) => state !== states[index - 1]))
+      .toEqual(['idle', 'dirty', 'saving', 'saved']);
+    view.unmount();
+  }, 40_000);
+
   for (const [initialZoom, scale] of [[2, 2], [0, 0.1], [99, 5], [NaN, 1]] as const) {
     it(`uses initial zoom ${initialZoom} and merges root style`, async () => {
       let api!: import('./worker/createAsyncEditorApi').XlsxAsyncEditorApi;
