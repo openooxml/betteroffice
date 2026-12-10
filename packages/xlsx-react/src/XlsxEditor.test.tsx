@@ -5356,6 +5356,51 @@ describe('async editor host props', () => {
   for (const worker of [false, true]) {
     const route = worker ? 'worker' : 'in-thread';
 
+    it(`matches a clockless batch after clearing the context to one with no context ever set on the ${route} editor`, async () => {
+      const file = await hostProposalWorkbook([{ name: 'Data' }]);
+      const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+        createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+      const serial = 47_000.25;
+      const run = async (clear: boolean) => {
+        let api!: XlsxAsyncEditorApi;
+        const props = { file: file.slice(), defaultFonts: false, onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+        const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+          : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+        const target = { sheetId: 'sheet:0', range: { kind: 'a1' as const, a1: 'A1' } };
+        try {
+          await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+          const now = spyOn(Date, 'now').mockReturnValue((47_000 - 25_569) * 86_400_000);
+          const timezone = spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(0);
+          try {
+            await act(async () => {
+              if (clear) {
+                await api.setCalculationContext({ nowSerial: 45_000.75, randSeed: 42 });
+                await api.setCalculationContext(null);
+              }
+              now.mockReturnValue((serial - 25_569) * 86_400_000);
+              expect(await api.applyEdits({ expectVersion: await api.version(),
+                steps: [{ op: 'setCellInputs', target, inputs: [['=NOW()']] }],
+              })).toMatchObject({ ok: true, applied: true });
+            });
+            const result = await api.readCells({ ranges: [target] });
+            if (!result.ok) throw new Error(result.failure.message);
+            return { value: result.ranges[0].cells[0][0].value, status: await api.calculationStatus() };
+          } finally {
+            timezone.mockRestore();
+            now.mockRestore();
+          }
+        } finally {
+          view.unmount();
+        }
+      };
+      try {
+        const baseline = await run(false);
+        if (worker) expect(baseline.value).toEqual({ kind: 'number', value: serial });
+        else expect(baseline.status.unevaluatedCells).toContainEqual({ address: 'A1', functions: ['NOW'] });
+        expect(await run(true)).toEqual(baseline);
+      } finally { open?.mockRestore(); }
+    }, 20_000);
+
     it(`orders the first pin and clear before immediate typing on the ${route} editor`, async () => {
       const file = await hostProposalWorkbook([{ name: 'Data' }]);
       const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
