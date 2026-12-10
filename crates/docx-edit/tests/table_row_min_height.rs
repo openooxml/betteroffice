@@ -267,7 +267,13 @@ fn shared_top_margin_positions_text_in_each_cell() {
         "",
         &[(&vertical_margins(300), &lines(1)), ("", &lines(4))],
     ));
-    assert_text_offsets(&output, &display, &[(0, 15.0), (1, 15.0)], 0.0, "large margins");
+    assert_text_offsets(
+        &output,
+        &display,
+        &[(0, 15.0), (1, 15.0)],
+        0.0,
+        "large margins",
+    );
     assert_row_heights(&output["measured"][0]["measure"], 85.2, "large margins");
 }
 
