@@ -1,6 +1,7 @@
 import { beforeAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { decodeFrameDelta } from '../layout/render/frameDelta';
 import { preloadEditWasm } from './wasm/index';
 import { preloadOpcWasm } from '../wasm/opc';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
@@ -13,11 +14,11 @@ import { engineKind, wasm_heap_counted, wasm_live_bytes } from '../wasm/engineEd
 
 const TIMEOUT = 20_000;
 let startWorker: Awaited<ReturnType<typeof residentWorkerFactory>>;
-const font = (extension: string) => new Uint8Array(readFileSync(resolve(process.cwd(), `crates/docx-edit/tests/fonts/LiberationSans-Regular.${extension}`)));
+const font = (extension: string) => new Uint8Array(readFileSync(new URL(`../../../../crates/docx-edit/tests/fonts/LiberationSans-Regular.${extension}`, import.meta.url)));
 
 beforeAll(async () => {
-  await preloadEditWasm(new Uint8Array(readFileSync(resolve(process.cwd(), 'packages/docx/src/wasm/generated/edit/docx_edit_bg.wasm'))));
-  await preloadOpcWasm(new Uint8Array(readFileSync(resolve(process.cwd(), 'packages/docx/src/wasm/generated/opc/ooxml_opc_bg.wasm'))));
+  await preloadEditWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm'))));
+  await preloadOpcWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/opc/ooxml_opc_bg.wasm'))));
   startWorker = await residentWorkerFactory();
 }, 30_000);
 
@@ -109,6 +110,52 @@ for (const extension of ['woff', 'woff2']) {
     }
   }, TIMEOUT);
 }
+
+test('setFontEnvironment shapes and outlines the requested family with the synthetic WOFF2 face', async () => {
+  const fixture = (extension: string) => new Uint8Array(readFileSync(new URL(
+    `../../../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.${extension}`, import.meta.url,
+  )));
+  const reference = await createResidentEngineSession();
+  const worker = startWorker();
+  const client = new ResidentEngineWorkerClient(worker);
+  const family = 'Synthetic';
+  const chains = { 'synthetic|0|0': [0] };
+  try {
+    const fontId = reference.registerFont(fixture('ttf'));
+    await client.openSource({ document: { package: { document: { content: [{ type: 'paragraph', content: [{
+      type: 'run', formatting: { fontFamily: { ascii: family, hAnsi: family } }, content: [{ type: 'text', text: 'AB' }],
+    }] }] } } } });
+    const initial = await client.commandInit({
+      session: 'synthetic-font-worker', incarnation: 1, epoch: 1, readOnly: true,
+      fonts: [font('ttf')], fontRegistrationSlots: true, layoutWithRegions: true, layoutRevision: 1, displayWindow: [0, 1],
+      layoutInput: JSON.stringify({ bodyStory: 'body', regions: { sections: [{ properties: {} }] }, renderEnv: {},
+        measurement: { defaults: { fontSize: 11, fontFamily: family }, fontChains: chains, authoritativeShaping: true } }),
+      extras: JSON.stringify({ fontChains: chains }),
+    });
+    const ack = await client.edit({
+      session: initial.session, incarnation: initial.incarnation, seq: 1, basis: { epoch: initial.epoch, version: initial.version },
+      kind: 'setFontEnvironment', payload: { faces: [{ family, data: fixture('woff2') }], chains, families: [family] },
+    });
+    expect(ack.outcomes[0]?.status).toBe('noop');
+    const frame = (await client.requestFullFrame()).frame!;
+    const runs = [...(frame.payload.pageFrames ?? []), frame.payload.frame]
+      .filter(bytes => bytes.byteLength > 0)
+      .flatMap(bytes => decodeFrameDelta(bytes).operations)
+      .flatMap(operation => operation.kind === 'upsert' ? operation.page.primitives : [])
+      .filter(primitive => primitive.kind === 'glyphRun' && primitive.text === 'AB');
+    expect(runs.length).toBeGreaterThan(0);
+    for (const run of runs) {
+      expect(run.glyphs.map(glyph => glyph.id)).toEqual([2, 3]);
+      for (const glyph of run.glyphs) {
+        expect(glyph.advance).toBeCloseTo(run.size * 0.6, 1);
+        expect(worker.sessions[0]!.outlineGlyphJson(run.fontId, glyph.id)).toEqual(reference.outlineGlyphJson(fontId, glyph.id));
+      }
+    }
+  } finally {
+    client.destroy();
+    reference.destroy();
+  }
+}, TIMEOUT);
 
 test('decoded worker fonts stay in their owning measurement session', async () => {
   const { createResidentEngineSession } = await import('./residentEngineSession');
