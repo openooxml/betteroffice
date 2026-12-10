@@ -39,6 +39,10 @@ For the bundled source, `packs`, `profile`, and `baseUrl` are optional. `packs` 
 the `FontPack` values `'latin'`, `'intl'`, and `'cjk'`. The default profile is `'full'`.
 `configureFonts` rejects `'lean'` because that profile is not yet supported.
 
+On the document editor's worker route, `fontSource.bundled.baseUrl` loads pack files from
+`<root>/<pack>/<exact-version>/<file>`. A missing face file under that root is reported once per
+open through `onError`.
+
 `'backstop'` provides no external faces. In the document editor, backstop makes no request to any font,
 stylesheet or decoder URL; its faces ship inside the editor's own code. Use `data` for app-supplied faces
 with `'backstop'`. The document and presentation editors do not load Google faces yet and report `UnsupportedSource`.
