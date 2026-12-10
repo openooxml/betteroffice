@@ -28,6 +28,9 @@ async function observeSlide(page: Page) {
     const prerenders = new WeakMap<ImageBitmap, Frame>();
     const canvases = new WeakMap<HTMLCanvasElement, Frame>();
     const applied = new WeakSet<Frame>();
+    const appliedKeys = new Set<string>();
+    const log: string[] = [];
+    const note = (entry: string) => { log.push(entry); if (log.length > 60) log.shift(); };
     const latest = new Map<string, Frame>();
     let lastReply = 0;
     let lastFontActivity = 0;
@@ -42,6 +45,8 @@ async function observeSlide(page: Page) {
       if (!reply || typeof reply.kind !== 'string') return;
       const now = performance.now();
       lastReply = now;
+      const described = reply as RasterReply;
+      note(`reply:${fromRenderPort ? 'port' : 'worker'}:${reply.kind}:${described.slideId ?? ''}:content=${described.content ?? ''}:epoch=${described.frameEpoch ?? ''}`);
       if (reply.kind === 'font-generation') {
         if (fromRenderPort && fontRequests > 0) fontRequests--;
         lastFontActivity = now;
@@ -70,6 +75,7 @@ async function observeSlide(page: Page) {
       constructor() {
         super();
         ports.set(this.port2, this.port1);
+        this.port1.addEventListener('message', (event: MessageEvent<RenderReply>) => receive(event.data, true), true);
       }
     };
     const NativeWorker = window.Worker;
@@ -84,7 +90,6 @@ async function observeSlide(page: Page) {
             const request = args[0] as RenderRequest | null;
             const port = request?.kind === 'pptx-render-environment' && request.port && ports.get(request.port);
             if (port) {
-              port.addEventListener('message', (event: MessageEvent<RenderReply>) => receive(event.data, true), true);
               port.postMessage = new Proxy(port.postMessage, {
                 apply(post, target, messages) {
                   const render = messages[0] as RenderRequest;
@@ -139,6 +144,7 @@ async function observeSlide(page: Page) {
         if (isSlide(canvas)) lastSlidePaint = performance.now();
         if (source instanceof ImageBitmap) {
           const frame = bitmaps.get(source);
+          if (!frame) note(`draw:unknown-bitmap:${isSlide(canvas) ? 'slide' : 'backing'}`);
           if (frame) {
             const atRect = coords.length === 2 && coords[0] === frame.rect.x && coords[1] === frame.rect.y;
             if (target.globalCompositeOperation !== 'copy' || !atRect) return;
@@ -150,6 +156,8 @@ async function observeSlide(page: Page) {
             } else {
               canvases.set(canvas, frame);
               applied.add(frame);
+              appliedKeys.add(`${frame.slideId}:${frame.content}`);
+              note(`draw:applied:${frame.slideId}:content=${frame.content}`);
             }
             return;
           }
@@ -209,6 +217,29 @@ async function observeSlide(page: Page) {
         cssWidth: Number.parseFloat(canvas.style.width), cssHeight: Number.parseFloat(canvas.style.height),
         png: canvas.toDataURL() };
     });
+    Reflect.set(window, '__pptxNativePixelCaptureState', (slideId: string) => {
+      const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="pptx-slide-canvas"]');
+      const editor = canvas?.closest('[data-testid="pptx-worker-editor"]');
+      const backed = canvas ? canvases.get(canvas) : undefined;
+      const now = performance.now();
+      return {
+        wantedSlideId: slideId,
+        currentSlideId: editor?.querySelector<HTMLElement>(`${buttons}[aria-current="page"]`)?.dataset.slideId ?? null,
+        inputReady: canvas?.dataset.pptxInputReady ?? null,
+        hasNotes: !!editor?.querySelector('[data-testid="pptx-notes-textarea"]'),
+        canvasSize: canvas ? [canvas.width, canvas.height] : null,
+        latest: [...latest.entries()].map(([id, frame]) => ({ id, content: frame.content, frameEpoch: frame.frameEpoch,
+          factor: frame.factor, baseEpoch: frame.baseEpoch, width: frame.width, height: frame.height,
+          receivedAgoMs: Math.round(now - frame.received) })),
+        applied: [...appliedKeys],
+        slideBackedBy: backed ? { slideId: backed.slideId, content: backed.content } : null,
+        fontRequests, fontsStatus: document.fonts.status,
+        lastReplyAgoMs: lastReply ? Math.round(now - lastReply) : null,
+        lastFontActivityAgoMs: lastFontActivity ? Math.round(now - lastFontActivity) : null,
+        lastSlidePaintAgoMs: lastSlidePaint ? Math.round(now - lastSlidePaint) : null,
+        log: [...log],
+      };
+    });
   }, slideButtons);
 }
 
@@ -231,9 +262,17 @@ async function displayedSlide(page: Page, name: string, buffer: Buffer) {
   const firstId = (await first.getAttribute('data-slide-id'))!;
   const secondId = (await second.getAttribute('data-slide-id'))!;
   async function waitForPaint(slideId: string, mode: 'warm' | 'worker' | 'capture') {
-    return test.step(`${name} slide ${slideId} ${mode === 'warm' ? 'worker backing' : 'visible worker paint'}`, () =>
-      page.waitForFunction(({ slideId, mode }) => Reflect.get(window, '__pptxNativePixelCapture')(slideId, mode) as true | Capture | undefined,
-        { slideId, mode }, { timeout: 60_000 }));
+    return test.step(`${name} slide ${slideId} ${mode === 'warm' ? 'worker backing' : 'visible worker paint'}`, async () => {
+      try {
+        return await page.waitForFunction(({ slideId, mode }) => Reflect.get(window, '__pptxNativePixelCapture')(slideId, mode) as true | Capture | undefined,
+          { slideId, mode }, { timeout: 60_000 });
+      } catch (error) {
+        const state = await page.evaluate((id) => Reflect.get(window, '__pptxNativePixelCaptureState')?.(id), slideId)
+          .catch(() => undefined);
+        console.log(`[pptx-native-pixels] ${name} slide ${slideId} mode=${mode} timed out; probe state: ${JSON.stringify(state)}`);
+        throw error;
+      }
+    });
   }
   await (await waitForPaint(firstId, 'warm')).dispose();
   await second.click();
