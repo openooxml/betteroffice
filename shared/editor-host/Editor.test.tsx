@@ -75,6 +75,7 @@ mock.module("@betteroffice/xlsx-react", () => ({
           focus() {},
           whenHydrated: () => hydrateWorkbook(),
           version: flushWorkbookInput,
+          mediaBytes: async () => undefined,
           readProposals: async () => ({ ok: true, version: await flushWorkbookInput(), proposals: [] }),
           collaboration: { encodeStateVector: async () => Uint8Array.of(8) },
           commands: { execute: () => workbookSave(workbookProps) },

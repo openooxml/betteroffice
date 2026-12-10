@@ -74,6 +74,7 @@ workbook, and its command store is shared with the toolbar and host controls.
 | `failure` | Current engine failure, or `null`. |
 | `commands` | Inspect command availability and execute actions asynchronously. |
 | `version()`, `readCells`, `findText` | Read after pending input commits. |
+| `mediaBytes(path)` | Read the original bytes of a picture part after pending input commits; `undefined` when no picture draws that path. |
 | `calculationStatus()`, `setCalculationContext(ctx)` | Read live status or pin the clock and random seed for later edits after pending input commits. Pass `null` to return to the automatic clock and seed. |
 | `readProposals()` | Read pending proposals in the order they were made, after pending input commits, each marked `stale` when it no longer applies cleanly to the current workbook. |
 | `validateEdits`, `applyEdits` | Validate or apply version-checked batches; refuse while read-only. |

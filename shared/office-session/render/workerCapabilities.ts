@@ -1,16 +1,24 @@
-export type WorkerRenderCapability =
-  | 'Worker'
-  | 'OffscreenCanvas'
-  | 'HTMLCanvasElement.prototype.transferControlToOffscreen'
-  | 'createImageBitmap';
+const capabilityChecks = {
+  Worker: () => typeof Worker === 'function',
+  OffscreenCanvas: () => typeof OffscreenCanvas === 'function',
+  'HTMLCanvasElement.prototype.transferControlToOffscreen': () =>
+    typeof HTMLCanvasElement === 'function' && typeof HTMLCanvasElement.prototype.transferControlToOffscreen === 'function',
+  createImageBitmap: () => typeof createImageBitmap === 'function',
+};
 
-export function missingWorkerRenderCapabilities(): readonly WorkerRenderCapability[] {
+export type WorkerRenderCapability = keyof typeof capabilityChecks;
+
+const defaultCapabilities = Object.keys(capabilityChecks) as WorkerRenderCapability[];
+
+export function missingWorkerRenderCapabilities(
+  capabilities: readonly WorkerRenderCapability[] = defaultCapabilities,
+  { firstOnly = false }: { firstOnly?: boolean } = {},
+): readonly WorkerRenderCapability[] {
   const missing: WorkerRenderCapability[] = [];
-  if (typeof Worker !== 'function') missing.push('Worker');
-  if (typeof OffscreenCanvas !== 'function') missing.push('OffscreenCanvas');
-  if (typeof HTMLCanvasElement !== 'function' || typeof HTMLCanvasElement.prototype.transferControlToOffscreen !== 'function') {
-    missing.push('HTMLCanvasElement.prototype.transferControlToOffscreen');
+  for (const capability of capabilities) {
+    if (capabilityChecks[capability]()) continue;
+    missing.push(capability);
+    if (firstOnly) break;
   }
-  if (typeof createImageBitmap !== 'function') missing.push('createImageBitmap');
   return missing;
 }
