@@ -384,6 +384,18 @@ impl Workbook {
         keys: &[String],
         target: &RangeTarget,
     ) -> std::result::Result<Resolved, EditFailure> {
+        let sheet = self.resolve_target_sheet(keys, target)?;
+        let range = parse_range(&target.range).map_err(|message| {
+            failure(EditFailureCode::InvalidStep, message, Some(target.clone()))
+        })?;
+        Ok(Resolved { sheet, range })
+    }
+
+    pub(super) fn resolve_target_sheet(
+        &self,
+        keys: &[String],
+        target: &RangeTarget,
+    ) -> std::result::Result<SheetId, EditFailure> {
         let refused = |code, message: String| failure(code, message, Some(target.clone()));
         let Some(index) = keys.iter().position(|key| *key == target.sheet_id) else {
             return Err(refused(
@@ -397,12 +409,7 @@ impl Workbook {
                 format!("no sheet has the id {:?}", target.sheet_id),
             ));
         }
-        let range = parse_range(&target.range)
-            .map_err(|message| refused(EditFailureCode::InvalidStep, message))?;
-        Ok(Resolved {
-            sheet: SheetId(index as u32),
-            range,
-        })
+        Ok(SheetId(index as u32))
     }
 
     fn sheet_lock(&self, sheet: SheetId) -> Option<SheetLock> {

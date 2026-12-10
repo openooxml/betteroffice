@@ -149,6 +149,12 @@ Preloading waits at most 30 seconds. A failure or timeout is reported once throu
 presentation then opens with fonts loaded on demand. Serve the files with caching allowed: the editor
 reads preloaded pack files from the browser cache. App faces must be TrueType or OpenType for now.
 
+With `fontSource.bundled.baseUrl`, passed as a prop or through `configureFonts`, the presentation editor
+reads pack files in the [versioned layout](https://github.com/openooxml/betteroffice/blob/main/packages/fonts/README.md#api)
+on screen, when preloading and in PNG export, and so does a `face` descriptor without its own `baseUrl`.
+A file missing under that root is reported once per open through `onError` with the code `MissingFontPack`, and text
+keeps its fallback face; PNG export rejects instead.
+
 With `'backstop'` the editor makes no request to any font, stylesheet or decoder URL, PNG export
 included; its faces ship inside the editor's own code.
 

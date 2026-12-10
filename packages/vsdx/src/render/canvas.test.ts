@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
+import { GlyphCache } from '../../../../shared/glyphCache';
 import { MAX_CANVAS_AREA, MAX_CANVAS_DIMENSION, canvasPointToModel, effectiveDprForSurface, modelPointToCanvas, paintPage, sizeCanvasForPage } from './canvas';
+import { glyphSources, textFallbacks } from './text';
 import type { PageDisplayList, ShapePrimitive } from '../types';
 
 function context(log: string[]): CanvasRenderingContext2D {
@@ -34,6 +36,7 @@ test('replays primitives in z order and paints placeholders', async () => {
   expect(log).toContain(`font=${(10 / 72) * 96}px sans-serif`);
   expect(log).toContain(`scale:${1 / 96},${-1 / 96}`);
   expect(log).toContain(`fillText:missing image,0,${(10 / 72) * 0.8 * 96}`);
+  expect(textFallbacks.get(list)).toBe(1);
 });
 
 test('rejects display-list versions other than v7', async () => {
@@ -65,7 +68,100 @@ test('replays positioned text runs at their line caret positions', async () => {
   expect(log).toContain('font=bold 1152px Arial');
   expect(log).toContain('textRendering=geometricPrecision');
   expect(log.filter(entry => entry.startsWith('fillText:'))).toEqual([`fillText:left,${30 * 96},${20 * 96}`, `fillText:right,${60 * 96},${45 * 96}`]);
+  expect(textFallbacks.get(list)).toBe(2);
   expect(log.some(entry => entry.startsWith('clip'))).toBe(false);
+});
+
+function outlinedPage() {
+  const list: PageDisplayList = {
+    contractVersion: 7, width: 100, height: 100, printWidth: 100, printHeight: 100, paintTransform: transform,
+    primitives: [{
+      kind: 'textBox', id: 'text', zOrder: 1, x: 0, y: 0, width: 1, height: 1,
+      paragraphs: [{ runs: [{ text: 'éX', family: 'Arial', sizeIn: 0.25, bold: true, italic: true, underline: false, smallCaps: false, superscript: false, subscript: false, letterSpacing: 0, color: '#123456' }] }],
+      lines: [{
+        x: 0, y: 0, width: 0.5, height: 0.3, start: 0, end: 3,
+        caretStops: [{ position: 0, x: 0, y: 0 }, { position: 2, x: 0.25, y: 0 }, { position: 3, x: 0.5, y: 0 }],
+        glyphRuns: [{
+          fontId: 7, start: 0, end: 2, sizeIn: 0.25, color: '#123456', syntheticBold: true, syntheticItalic: true,
+          glyphs: [{ id: 8, x: 0, y: 0.25, cluster: 0, advance: 0.25 }],
+          underline: { x: 0, y: 0.26, width: 0.25, height: 0.02 },
+        }, {
+          fontId: 7, start: 2, end: 3, sizeIn: 0.25, color: '#123456', syntheticBold: true, syntheticItalic: false,
+          glyphs: [{ id: 9, x: 0.25, y: 0.25, cluster: 2, advance: 0.25 }],
+        }],
+      }],
+    }],
+  };
+  return list;
+}
+
+function installOutlines(list: PageDisplayList, failOn?: number) {
+  const requests: unknown[][] = [];
+  const box = list.primitives[0];
+  if (box.kind !== 'textBox') throw new Error('expected a text box');
+  const source = { cache: new GlyphCache({
+    provider(font, glyph, bold) {
+      requests.push([font, glyph, bold]);
+      if (glyph === failOn) throw new Error('missing outline');
+      return '{"upem":4,"cmds":[{"t":"M","x":0,"y":0}]}';
+    },
+    createPath: () => ({ moveTo() {} }) as unknown as Path2D,
+  }) };
+  for (const line of box.lines) glyphSources.lines.set(line, source);
+  return requests;
+}
+
+test('keeps outlines in shallow display-list, group and text-box copies', async () => {
+  const list = outlinedPage();
+  const requests = installOutlines(list);
+  const group = { kind: 'group' as const, id: 'group', zOrder: 1, primitives: list.primitives };
+  const original = { ...list, primitives: [group] };
+  const copy = { ...original, primitives: [{ ...group, primitives: group.primitives.map(primitive => ({ ...primitive })) }] };
+  const log: string[] = [];
+  await paintPage(context(log), copy);
+  expect(requests).toEqual([[7, 8, true], [7, 9, true]]);
+  expect(log.filter(entry => entry.startsWith('fill:'))).toHaveLength(2);
+  expect(textFallbacks.get(copy) ?? 0).toBe(0);
+});
+
+test('a tab between glyph runs is neither painted with fillText nor counted', async () => {
+  const list = outlinedPage();
+  const box = list.primitives[0];
+  if (box.kind !== 'textBox') throw new Error('expected a text box');
+  const [line] = box.lines;
+  box.paragraphs[0].runs[0].text = 'é\tX';
+  box.lines = [{ ...line, end: 4, glyphRuns: [line.glyphRuns![0], { ...line.glyphRuns![1], start: 3, end: 4 }] }];
+  installOutlines(list);
+  const log: string[] = [];
+  await paintPage(context(log), list);
+  expect(log.filter(entry => entry.startsWith('fillText'))).toEqual([]);
+  expect(log.filter(entry => entry.startsWith('fill:'))).toHaveLength(2);
+  expect(textFallbacks.get(list) ?? 0).toBe(0);
+});
+
+test('paints engine paths with synthetic style and underline, reusing cached outlines', async () => {
+  const list = outlinedPage();
+  const requests = installOutlines(list);
+  const log: string[] = [];
+  const ctx = context(log);
+  await paintPage(ctx, list, 96);
+  await paintPage(ctx, list, 96);
+  expect(requests).toEqual([[7, 8, true], [7, 9, true]]);
+  expect(log.filter(entry => entry.startsWith('fill:'))).toHaveLength(4);
+  expect(log).toContain(`transform:0.0625,0,${0.21 / 16},-0.0625,0,0.25`);
+  expect(log).toContain('fillRect:0,0.26,0.25,0.02');
+  expect(log.some(entry => entry.startsWith('fillText:'))).toBe(false);
+  expect(textFallbacks.get(list) ?? 0).toBe(0);
+});
+
+test('counts and paints only the UTF-8 slice whose outline lookup failed', async () => {
+  const list = outlinedPage();
+  installOutlines(list, 9);
+  const log: string[] = [];
+  await paintPage(context(log), list);
+  expect(log.filter(entry => entry.startsWith('fill:'))).toHaveLength(1);
+  expect(log.filter(entry => entry.startsWith('fillText:'))).toEqual(['fillText:X,24,0']);
+  expect(textFallbacks.get(list)).toBe(1);
 });
 
 test('a Letter page at zoom 4 clamps its backing store instead of its CSS size', () => {

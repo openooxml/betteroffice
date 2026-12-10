@@ -34,7 +34,7 @@ interface Raster {
 }
 
 type Counts = { failedTiles: number; over32: number };
-type Format = 'docx' | 'pptx' | 'xlsx';
+type Format = 'docx' | 'pptx' | 'xlsx' | 'vsdx';
 type Baseline = Record<Format, Record<string, Counts>>;
 
 async function decodePng(page: Page, png: string | Uint8Array): Promise<Raster> {

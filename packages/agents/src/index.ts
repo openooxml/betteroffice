@@ -1,6 +1,7 @@
 export { DocxAgentDocument, openDocx, attachDocx, type DocxOutlinePage } from './document';
 export { detectFormat, engineInfo, openDocument, type OfficeDocument } from './open-document';
 export * from './types';
+export { blankDocument } from './blank';
 export { XlsxAgentWorkbook, openXlsx, attachXlsx, type CellEdit, type CellChange, type CellsPage, type XlsxOptions, type XlsxOutline } from './xlsx';
 export { PptxAgentPresentation, openPptx, attachPptx, type PptxOutline, type SlideTextChange } from './pptx';
 export type { DocxExportOptions } from '@betteroffice/docx/yrs';
