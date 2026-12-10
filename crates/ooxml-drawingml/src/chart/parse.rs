@@ -159,7 +159,7 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         })
         .collect::<Vec<_>>();
     let axes = parse_axes(plot_area, series.first());
-    let title = first_deep(chart_space, "title", 0);
+    let title = child(chart_space, "chart").and_then(|chart| child(chart, "title"));
     Some(ChartSpace {
         chart_type,
         title: text_from_rich_text(title),
@@ -2608,6 +2608,46 @@ mod tests {
         assert_eq!(text.spacing_pt, Some(6.0));
         assert_eq!(text.italic, Some(true));
         assert_eq!(text.font.as_deref(), Some("+mj-lt"));
+    }
+
+    #[test]
+    fn an_axis_title_is_not_taken_for_a_missing_chart_title() {
+        let axis_title = Node::el(
+            "c:title",
+            vec![Node::el(
+                "c:tx",
+                vec![Node::el(
+                    "c:rich",
+                    vec![Node::el(
+                        "a:p",
+                        vec![Node::el("a:r", vec![Node::text("a:t", "Revenue ($M)")])],
+                    )],
+                )],
+            )],
+        );
+        let space = Node::el(
+            "c:chartSpace",
+            vec![Node::el(
+                "c:chart",
+                vec![
+                    Node::val("c:autoTitleDeleted", "1"),
+                    Node::el(
+                        "c:plotArea",
+                        vec![
+                            Node::el("c:barChart", vec![Node::val("c:barDir", "col")]),
+                            Node::el("c:valAx", vec![Node::val("c:axId", "2"), axis_title]),
+                        ],
+                    ),
+                ],
+            )],
+        );
+        let parsed = parse_chart_space(&space).expect("chart space parses");
+        assert_eq!(parsed.title, None);
+        assert!(parsed.title_text.is_none());
+        assert_eq!(
+            parsed.axis_list.unwrap()[0].title.as_deref(),
+            Some("Revenue ($M)")
+        );
     }
 
     #[test]
