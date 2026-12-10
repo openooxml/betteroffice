@@ -1,7 +1,5 @@
 export { DocxAgentDocument, openDocx, attachDocx } from './document';
 export * from './types';
-export { blankDocument } from './blank';
-export type { OfficeFormat } from './tool-filter';
 export { XlsxAgentWorkbook, openXlsx, attachXlsx, type CellEdit, type CellChange, type XlsxOptions } from './xlsx';
 export { PptxAgentPresentation, openPptx, attachPptx, type SlideTextChange } from './pptx';
 export type { AgentProposal, PrototypeOptions } from './prototype';
