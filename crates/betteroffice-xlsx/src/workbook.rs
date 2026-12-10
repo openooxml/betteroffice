@@ -89,7 +89,9 @@ use crate::authority::{
     validate_hyperlink_edit_baseline,
 };
 use crate::conditional::Budget;
-use crate::move_range::{move_range_ops, preserved_move_unsupported_part};
+use crate::move_range::{
+    MoveBudget, MoveError, MovedAnswer, move_range_ops, preserved_move_unsupported_part,
+};
 use crate::sheet_json::{
     MAX_CHART_ANCHORS_PER_DRAWING, MAX_CHART_FIELD_BYTES, MAX_CHART_REFS_PER_CHART,
     MAX_CHARTS_PER_SHEET, MAX_HYPERLINK_FIELD_BYTES, MAX_HYPERLINKS_PER_SHEET,
@@ -2857,6 +2859,34 @@ impl Workbook {
         destination: CellRef,
         options: CalculationOptions,
     ) -> Result<MutationResult> {
+        let target = self.move_range_target(sheet, source, destination)?;
+        let ops = self
+            .plan_move_range(sheet, source, target, ProtectedSheets::Refuse, None)
+            .map_err(|error| match error {
+                MoveError::Unsupported(error) | MoveError::Workbook(error) => error,
+                MoveError::TextLimit | MoveError::CellLimit => {
+                    Error::InvalidOperation("range move exceeds the edit budget".to_owned())
+                }
+            })?;
+        if ops.is_empty() {
+            return Ok(MutationResult::default());
+        }
+        let moved_answers = self.moved_answers(sheet, source, target, &ops);
+        self.apply_ops_marked(
+            ops,
+            options,
+            FormulaEntry::Carried,
+            &moved_answers,
+            &mut |_| {},
+        )
+    }
+
+    fn move_range_target(
+        &self,
+        sheet: SheetId,
+        source: CellRange,
+        destination: CellRef,
+    ) -> Result<CellRange> {
         let (rows, cols) = self.validate_bounded_range(sheet, source)?;
         self.validate_target(sheet, destination)?;
         let end_row = destination
@@ -2869,15 +2899,33 @@ impl Workbook {
             .ok_or(Error::CellOutOfRange(destination))?;
         let target = CellRange::new(destination, CellRef::new(end_row, end_col));
         self.validate_bounded_range(sheet, target)?;
+        Ok(target)
+    }
+
+    fn plan_move_range(
+        &self,
+        sheet: SheetId,
+        source: CellRange,
+        target: CellRange,
+        protection: ProtectedSheets,
+        budget: Option<MoveBudget>,
+    ) -> std::result::Result<Vec<Op>, MoveError> {
         self.ensure_cells_writable(
             sheet,
             cells_in(source).chain(cells_in(target)),
-            ProtectedSheets::Refuse,
+            protection,
         )?;
-        if source.start.row == destination.row && source.start.col == destination.col {
-            return Ok(MutationResult::default());
+        if source.start.row == target.start.row && source.start.col == target.start.col {
+            return Ok(Vec::new());
         }
-        xlsx_ops::ensure_conditional_formats_allow_move(&self.model, sheet, source, target)?;
+        xlsx_ops::ensure_conditional_formats_allow_move(&self.model, sheet, source, target)
+            .map_err(|error| {
+                if matches!(error, OpError::InvalidConditionalFormat(_)) {
+                    MoveError::Unsupported(error.into())
+                } else {
+                    MoveError::Workbook(error.into())
+                }
+            })?;
         if let Some(package) = self.source_package.as_ref() {
             let package = package.materialize()?;
             if let Some(part) = preserved_move_unsupported_part(
@@ -2888,29 +2936,21 @@ impl Workbook {
                 source,
                 target,
             ) {
-                return Err(Error::InvalidOperation(format!(
+                return Err(MoveError::Unsupported(Error::InvalidOperation(format!(
                     "{part} contains worksheet features a cell move cannot safely preserve"
-                )));
+                ))));
             }
             let name = &self.sheet(sheet)?.name;
             let stranded = package
                 .reference_moved_by_rows(name, source.start.row)
                 .or_else(|| package.reference_moved_by_cols(name, source.start.col));
             if let Some(part) = stranded {
-                return Err(Error::InvalidOperation(format!(
+                return Err(MoveError::Unsupported(Error::InvalidOperation(format!(
                     "{part} references cells this move would relocate, and it cannot be rewritten"
-                )));
+                ))));
             }
         }
-        let ops = move_range_ops(&self.model, sheet, source, target)?;
-        let moved_answers = self.moved_answers(sheet, source, target, &ops);
-        self.apply_ops_marked(
-            ops,
-            options,
-            FormulaEntry::Carried,
-            &moved_answers,
-            &mut |_| {},
-        )
+        move_range_ops(&self.model, sheet, source, target, budget)
     }
 
     /// a move writes the cells it changes as plain values and formulas, and
@@ -2922,7 +2962,7 @@ impl Workbook {
         source: CellRange,
         target: CellRange,
         ops: &[Op],
-    ) -> Vec<(SheetId, CellRef, CellRef, String)> {
+    ) -> Vec<MovedAnswer> {
         if self.graph.is_none() {
             return Vec::new();
         }
@@ -2953,6 +2993,15 @@ impl Workbook {
                 }),
         );
         moves
+    }
+
+    fn graph_with_moved_answers(&self, moved_answers: &[MovedAnswer]) -> Option<DepGraph> {
+        self.graph.as_ref().map(|previous| {
+            let graph = DepGraph::build(&self.model);
+            graph.adopt_unevaluated(previous);
+            graph.carry_answers(moved_answers);
+            graph
+        })
     }
 
     /// Applies `ops` as one undoable edit. A `SetCell` whose formula text is
@@ -2995,7 +3044,7 @@ impl Workbook {
         mut ops: Vec<Op>,
         options: CalculationOptions,
         entry: FormulaEntry,
-        moved_answers: &[(SheetId, CellRef, CellRef, String)],
+        moved_answers: &[MovedAnswer],
         mark: &mut dyn FnMut(EditStage),
     ) -> Result<MutationResult> {
         if ops.is_empty() {
@@ -3211,7 +3260,7 @@ impl Workbook {
         ops: Vec<Op>,
         staged: StagedApply,
         options: CalculationOptions,
-        moved_answers: &[(SheetId, CellRef, CellRef, String)],
+        moved_answers: &[MovedAnswer],
     ) -> Result<PreparedOps> {
         // replicas holding stale results converge only through the full
         // recalculation every one of them runs on each exchange
@@ -3229,13 +3278,10 @@ impl Workbook {
         let scope = scope.confirmed(&inputs, &prepared.model);
         let staged_calculation =
             if scope != CalculationScope::Kept && self.needs_alternate_preview() {
-                let previous = self.graph.as_ref().map(|previous| {
-                    let graph = DepGraph::build(&self.model);
-                    graph.adopt_unevaluated(previous);
-                    graph.carry_answers(moved_answers);
-                    Self::rebase_graph_answers(&graph, &self.sheet_names(), &prepared.ops);
-                    graph
-                });
+                let previous = self.graph_with_moved_answers(moved_answers);
+                if let Some(graph) = &previous {
+                    Self::rebase_graph_answers(graph, &self.sheet_names(), &prepared.ops);
+                }
                 match (scope, previous) {
                     (CalculationScope::Renamed, Some(mut graph)) => {
                         let seeds = graph.rename_sheets(&prepared.model, &rewritten);
@@ -3276,7 +3322,7 @@ impl Workbook {
         &mut self,
         prepared: PreparedOps,
         options: CalculationOptions,
-        moved_answers: &[(SheetId, CellRef, CellRef, String)],
+        moved_answers: &[MovedAnswer],
         mark: &mut dyn FnMut(EditStage),
     ) -> Result<MutationResult> {
         let PreparedOps {
