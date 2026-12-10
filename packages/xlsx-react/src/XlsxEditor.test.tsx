@@ -6727,12 +6727,17 @@ describe('async editor host props', () => {
         await expect(api.readConditionalFormats(request)).rejects.toMatchObject({ code: 'document-replaced' });
         await expect(api.readDefinedNames()).rejects.toMatchObject({ code: 'document-replaced' });
 
+        let refusedFormats!: Promise<unknown>;
+        let refusedNames!: Promise<unknown>;
         await act(async () => {
           fireEvent.change(view.getByTestId('xlsx-formula-input'), { target: { value: 'x'.repeat(32_768) } });
           const current = opened[1];
-          const reads = [current.readConditionalFormats({ sheetId: 'sheet:0' }), current.readDefinedNames()];
-          await Promise.all(reads.map((read) => expect(read).rejects.toMatchObject({ code: 'input-failed' })));
+          refusedFormats = current.readConditionalFormats({ sheetId: 'sheet:0' });
+          refusedNames = current.readDefinedNames();
+          await Promise.allSettled([refusedFormats, refusedNames]);
         });
+        await expect(refusedFormats).rejects.toMatchObject({ code: 'input-failed' });
+        await expect(refusedNames).rejects.toMatchObject({ code: 'input-failed' });
       } finally {
         view.unmount();
         open?.mockRestore();
