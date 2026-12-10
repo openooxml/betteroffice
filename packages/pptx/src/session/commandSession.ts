@@ -182,7 +182,7 @@ export function createPptxWorkerSession(
       dispatch: (intent, basis) => perform(() => opened.dispatch(intent, basis)),
       flush: (seq) => perform(() => opened.flush(seq)),
       read: (request) => perform(() => opened.read(request)),
-      save: () => perform(() => opened.save()),
+      save: (options) => perform(() => opened.save(options)),
       renderPng: (target, options) => perform(() => opened.renderPng!(target, options)),
       access: (method, ...args) => perform(() => opened.access!(method, ...args)),
       takeRecoveryUpdate: () => opened.takeRecoveryUpdate?.(),

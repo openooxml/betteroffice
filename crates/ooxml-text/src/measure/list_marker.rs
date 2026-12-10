@@ -195,7 +195,9 @@ pub(super) fn marker_ascent(store: &FontStore, input: &MeasureRequest<'_>) -> Op
     let chain = input
         .chain_for(family, attrs.list_marker_bold, attrs.list_marker_italic)
         .ok()?;
-    let metrics = store.metrics(chain[0]).ok()?;
+    let metrics = store
+        .line_metrics(chain[0], &crate::word_metrics::CompatFlags::default())
+        .ok()?;
     let units_per_em = f32::from(metrics.units_per_em);
     (units_per_em > 0.0)
         .then(|| f32::from(metrics.hhea_ascender) * (pt_to_px(size_pt) / units_per_em))

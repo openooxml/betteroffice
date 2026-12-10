@@ -12,6 +12,7 @@ import type {
   ProposalDiffSlide, SlideDisplayList, StorySnapshot, TextBoxPrimitive, TextStylePatch,
 } from '@betteroffice/pptx';
 import { presentationMetadata, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
+import { guardedSaves } from './guardedSaves';
 import { useTranslation } from './i18n';
 import { defaultInsertLayoutPath, isEmptyEditablePlaceholder } from './slideLayouts';
 import { PlaceholderGuides } from './components/PlaceholderGuides';
@@ -1111,6 +1112,14 @@ export function PptxEditorContent({
           if (!worker) setCollaborationReplica(handle);
           if (worker) setOpenedHandle(handle);
           const opened = handle;
+          const save: PresentationHandle['save'] = (options) => {
+            if (handleRef.current !== opened) throw new Error('Presentation is no longer open');
+            if (coordinator.busy() || pointerGestureRef.current || resizeRef.current) {
+              throw new Error('Await flushPendingInput before saving pending input');
+            }
+            return opened.save(options);
+          };
+          guardedSaves.set(opened, save);
           const api: PptxEditorApi = {
             clearSelection,
             commands: commandStore,
@@ -1120,13 +1129,7 @@ export function PptxEditorContent({
             refreshProposals,
             flushPendingInput: () => flushPendingInput(opened),
             getPositionAtPoint: (x, y) => handleRef.current === opened ? hostPointRef.current(x, y) : null,
-            save: () => {
-              if (handleRef.current !== opened) throw new Error('Presentation is no longer open');
-              if (coordinator.busy() || pointerGestureRef.current || resizeRef.current) {
-                throw new Error('Await flushPendingInput before saving pending input');
-              }
-              return opened.save();
-            },
+            save: () => save(),
             selectText,
             focus: () => stageRef.current?.focus(),
             version: () => afterInput(opened, () => opened.version()),

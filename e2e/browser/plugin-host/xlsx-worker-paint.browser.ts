@@ -4,7 +4,7 @@ import { pinnedEvaluate } from '../pinned-evaluate';
 import { compareXlsxPixels } from './xlsx-frame-capture';
 import type { XlsxPaintFixture } from './xlsx-worker-paint-types';
 
-const fixtures: XlsxPaintFixture[] = ['charts', 'sample', 'showcase', 'picture', 'rtl'];
+const fixtures: XlsxPaintFixture[] = ['charts', 'sample', 'showcase', 'picture', 'rtl', 'mixed', 'missing', 'wmedia'];
 const fractionalZoom = 1.25;
 
 function checkComparisons() {
@@ -54,7 +54,7 @@ function checkComparisons() {
   });
 }
 
-test('xlsx worker editor frames match OffscreenCanvas on the page and in a dedicated worker', async ({ browser, baseURL }) => {
+test('xlsx session worker pixels match the page OffscreenCanvas replay byte for byte', async ({ browser, baseURL }) => {
   test.setTimeout(600_000);
   await test.step('Known RGBA comparisons', checkComparisons);
   const failures: string[] = [];
@@ -84,7 +84,7 @@ test('xlsx worker editor frames match OffscreenCanvas on the page and in a dedic
             const { differingPixels, maxChannelDelta, unexpectedPixels, firstUnexpected } = result.page;
             console.log(`${label} pixels differing=${differingPixels} max delta=${maxChannelDelta} clip-edge-only ${unexpectedPixels === 0 ? 'yes' : 'no'}` +
               ` unexpected=${unexpectedPixels}`);
-            if (fixture !== 'charts' && firstUnexpected) {
+            if (fixture !== 'charts' && fixture !== 'wmedia' && firstUnexpected) {
               failures.push(`${label} page vs main has ${unexpectedPixels} unexpected pixels, first at (${firstUnexpected.x}, ${firstUnexpected.y})`);
             }
             const worker = result.worker;
@@ -95,11 +95,32 @@ test('xlsx worker editor frames match OffscreenCanvas on the page and in a dedic
             expect(result.viewport.y).toBe(view.scrolled ? 17 / view.zoom : 0);
             if (view.scrolled) expect(Number.isInteger(result.viewport.y)).toBe(false);
             expect(result.hasText).toBe(true);
+            if (fixture === 'mixed') {
+              expect(result.fixtureText).toBe(true);
+              expect(result.fontBytes).toBeGreaterThan(0);
+              expect(result.transferredBytes).toBeGreaterThan(0);
+              expect(result.copiedBytes).toBeGreaterThan(0);
+              expect(result.scriptFaces.map(({ script }) => script)).toEqual(['hebrew', 'arabic', 'devanagari']);
+              for (const { script, page, worker: family } of result.scriptFaces) {
+                expect(page, `${script} loaded on the page`).toBeTruthy();
+                expect(family, `${script} loaded in the session worker`).toEqual(page);
+              }
+              expect(new Set(result.scriptFaces.map(({ page }) => page)).size).toBe(3);
+              expect(worker.differingPixels).toBe(0);
+            }
+            if (fixture === 'missing') {
+              expect(result.fixtureText).toBe(true);
+              expect(result.pageFamilies).toEqual([]);
+              expect(result.workerFamilies).toEqual([]);
+              expect(result.fontBytes).toBe(0);
+            }
+            if (fixture === 'wmedia') expect(result.hasPicture).toBe(true);
             if (fixture === 'charts') expect(result.frozenChart).toBe(true);
             if (fixture === 'sample') expect(result.merges).toBeGreaterThan(0);
             if (fixture === 'picture') {
               expect(result.pictureRgba).toEqual([35, 141, 97, 255]);
               expect(result.fontFamily).toBe('BetterOffice Paint Synthetic');
+              expect(result.workerFamilies).toContain('betteroffice paint synthetic');
               expect(result.glyphDiff, 'removing the synthetic face changes the worker glyphs').toBeGreaterThan(0);
             }
             if (fixture === 'rtl') {
@@ -108,7 +129,8 @@ test('xlsx worker editor frames match OffscreenCanvas on the page and in a dedic
             }
           });
         }
-        await pinnedEvaluate(page, async () => (await window.__xlsxWorkerPaint).close());
+        if (fixture === 'picture') expect(await pinnedEvaluate(page, async () => (await window.__xlsxWorkerPaint).pngEqual())).toBe(true);
+        expect(await pinnedEvaluate(page, async () => (await window.__xlsxWorkerPaint).close())).toBe(true);
       }
     } finally {
       await context.close();
