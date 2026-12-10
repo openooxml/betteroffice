@@ -1287,7 +1287,7 @@ for (const cleared of [false, true]) {
   });
 }
 
-const TARGETS: ViewerNavigationTarget[] = [
+const TARGETS: Exclude<ViewerNavigationTarget, { kind: 'range' }>[] = [
   { kind: 'paragraphTarget', paraId: 'p' }, { kind: 'commentTarget', commentId: '1' }, { kind: 'revisionTarget', revisionId: '2' },
 ];
 for (const target of TARGETS) {
