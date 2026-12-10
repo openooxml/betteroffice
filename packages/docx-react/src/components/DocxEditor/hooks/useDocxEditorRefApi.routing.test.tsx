@@ -947,8 +947,8 @@ test('readDocument flushes a held viewer and uses its save projection without re
   registerWorkerOpenSave(host.session, { available: () => true, save: async () => new ArrayBuffer(0), documentProjection });
   const project = spyOn(host.editor, 'getDocument');
   expect(await host.api.readDocument()).toEqual({ version: 'worker-v', document });
-  expect(documentProjection).toHaveBeenCalledWith([]);
-  expect(reads).toEqual([{ kind: 'document', host: document, comments: [] }]);
+  expect(documentProjection).toHaveBeenCalledWith([{ id: 1 } as never]);
+  expect(reads).toEqual([{ kind: 'document', host: document, comments: [{ id: 1 } as never] }]);
   expect(project).not.toHaveBeenCalled();
   expect(host.request).not.toHaveBeenCalled();
   expect(host.replica?.started).toBe(false);
