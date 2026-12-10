@@ -76,6 +76,7 @@ import {
   computeAnchorTargetGeometry,
   computeProposalGeometryMirror,
   hiddenRanges,
+  resolveAnchorTarget,
   resolveNavigationTarget,
 } from './proposalGeometry';
 import { findBodyMatches } from './findMatches';
@@ -2555,6 +2556,13 @@ async function handle(request: ScheduledRequest): Promise<void> {
       case 'reviewTarget':
         value = readReviewTarget(session, request.read.target);
         break;
+      case 'textRangeTarget': {
+        const reader = session.geometryReader;
+        const version = reader.version();
+        const resolved = resolveAnchorTarget(reader, { kind: 'range', version, range: request.read.range }, version);
+        value = resolved.ok ? { start: resolved.ranges[0]!.start, end: resolved.ranges.at(-1)!.end } : null;
+        break;
+      }
       case 'anchorTargets': {
         const reader = session.geometryReader;
         value = computeAnchorTargetGeometry(reader, request.read.targets, () =>
