@@ -2902,9 +2902,6 @@ mod tests {
                     .filter(|(_, ch)| ch.general_category_group() != GeneralCategoryGroup::Mark)
                     .map(|(byte, _)| line.start + byte as u32)
                     .collect::<BTreeSet<_>>();
-                if characters.len() == source.chars().count() {
-                    assert!(run.glyphs.windows(2).all(|pair| pair[0].x <= pair[1].x));
-                }
                 let shaped = ooxml_text::shape_with_direction(
                     &renderer.fonts,
                     font,
@@ -2924,6 +2921,30 @@ mod tests {
                     .map(|glyph| (glyph.id, glyph.cluster))
                     .collect::<Vec<_>>();
                 assert_eq!(glyphs, expected, "{source}");
+                assert_eq!(run.glyphs.len(), shaped.len(), "{source}");
+                let baseline = line.y + size * 0.8;
+                let mut pen = 0.0;
+                for (placed, glyph) in run.glyphs.iter().zip(&shaped) {
+                    assert_eq!(
+                        (placed.x, placed.y),
+                        (origin + (pen + glyph.x_offset), baseline - glyph.y_offset),
+                        "{source}: glyph {} x_offset {} y_offset {}",
+                        glyph.glyph_id,
+                        glyph.x_offset,
+                        glyph.y_offset
+                    );
+                    pen += glyph.x_advance;
+                }
+                assert!(
+                    run.glyphs
+                        .iter()
+                        .zip(&shaped)
+                        .map(|(placed, glyph)| placed.x - glyph.x_offset)
+                        .collect::<Vec<_>>()
+                        .windows(2)
+                        .all(|pair| pair[0] <= pair[1]),
+                    "{source}"
+                );
                 let clusters = glyphs
                     .into_iter()
                     .map(|(_, cluster)| cluster)
