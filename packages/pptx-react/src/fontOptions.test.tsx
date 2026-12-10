@@ -631,6 +631,31 @@ test('a face descriptor reads the fontSource root versioned and its own root fla
   } finally { warn.mockRestore(); await live.dispose(); }
 });
 
+test.each(['inherited first', 'own first'] as const)(
+  'a mounted editor reopened with the same face and URL reads the layout of the new owner (%s)', async (order) => {
+    const live = liveFontOptions();
+    live.decoder.mockReturnValue({ decoder: decodeFontFace, release() {}, take: () => ({} as Worker) });
+    const face = bundledFonts.resolveMetricCompatFace('Calibri', true, false)!;
+    const root = `https://font-options.test/descriptor-flip-${order === 'inherited first' ? 'inherited' : 'own'}/`;
+    const inherited: Partial<PptxAsyncEditorProps> = { fonts: [{ face }], fontSource: { bundled: { packs: ['latin'], baseUrl: root } } };
+    const own: Partial<PptxAsyncEditorProps> = { fonts: [{ face, baseUrl: root }], fontSource: { bundled: { packs: ['latin'] } } };
+    const [first, second] = order === 'inherited first' ? [inherited, own] : [own, inherited];
+    const versioned = `${versionedRoot(root)}${face.file}`;
+    const flat = `${root}${face.file}`;
+    const requested = () => live.fetch.mock.calls.map(([url]) => String(url));
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const file = await fontDeck('Arial');
+      const { view, onReady } = live.mount({ file, ...first });
+      await waitFor(() => expect(requested()).toContain(first === inherited ? versioned : flat), MOUNTED);
+      live.fetch.mockClear();
+      view.rerender(<PptxEditor file={file.slice()} onReady={onReady} {...second} />);
+      const [wanted, stale] = second === inherited ? [versioned, flat] : [flat, versioned];
+      await waitFor(() => expect(requested()).toContain(wanted), MOUNTED);
+      expect(requested()).not.toContain(stale);
+    } finally { warn.mockRestore(); await live.dispose(); }
+  });
+
 test.each(['on-demand', 'preload'] as const)('a missing pack under the fontSource root reports onError once per open (%s)', async (fontLoading) => {
   const baseUrl = `https://font-options.test/missing-${fontLoading}/`;
   const held: Array<() => void> = [];

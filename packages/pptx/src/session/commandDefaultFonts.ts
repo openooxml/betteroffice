@@ -95,6 +95,7 @@ function httpStatus(error: unknown): number | undefined {
 }
 
 async function settledFontMiss(error: unknown): Promise<boolean> {
+  if (isMissingFontPack(error)) return true;
   const status = httpStatus(error);
   if (status === 403 || status === 404 || status === 410) return true;
   return !isImplicitFontCdnError(error) && await importFonts().then(
