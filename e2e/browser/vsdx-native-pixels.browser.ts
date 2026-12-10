@@ -10,9 +10,9 @@ const nativeDir = resolve(root, process.env.BETTEROFFICE_VSDX_NATIVE_PNG_DIR ?? 
 const fonts = readFileSync(resolve(fixtureDir, 'fonts.txt'), 'utf8')
   .split(/\r?\n/)
   .filter((line) => line.trim())
-  .map((line) => {
+  .flatMap((line) => {
     const [family, file] = line.split('\t').map((field) => field.trim());
-    return { family, file };
+    return file === undefined ? [] : [{ family, file }];
   });
 const contentTypes: Record<string, string> = { '.js': 'text/javascript', '.wasm': 'application/wasm' };
 const fixtures = ['parity-shapes', 'parity-connectors', 'parity-picture', 'parity-text'];
@@ -78,6 +78,11 @@ async function paint(page: Page, name: string) {
 test.use({ deviceScaleFactor: 1 });
 
 test('VSDX page painter pixels stay within native raster baselines', async ({ page }) => {
+  expect(fonts).toEqual([
+    { family: 'Arial', file: 'ComicRelief-Regular.ttf' },
+    { family: 'Noto Sans Hebrew', file: 'NotoSansHebrew-Regular.ttf' },
+    { family: 'Noto Sans Arabic', file: 'NotoSansArabic-Regular.ttf' },
+  ]);
   const parity = await pixels.parity('vsdx');
   for (const name of fixtures) await test.step(name, async () => {
     const native = await readFile(resolve(nativeDir, `${name}.png`));

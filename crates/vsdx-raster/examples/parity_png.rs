@@ -8,6 +8,16 @@ use vsdx_parse::parse_vsdx;
 use vsdx_raster::render_page;
 use vsdx_render::Renderer;
 
+fn parse_font_manifest(manifest: &str) -> impl Iterator<Item = (&str, &str)> {
+    manifest.lines().filter_map(|line| {
+        if line.trim().is_empty() {
+            return None;
+        }
+        let mut fields = line.split('\t').map(str::trim);
+        Some((fields.next()?, fields.next()?))
+    })
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [fixtures, out, scale, fonts @ ..] = args.as_slice() else {
@@ -22,9 +32,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut renderer = Renderer::default();
     for path in fonts {
         let name = Path::new(path).file_name().and_then(|name| name.to_str());
-        let family = families
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
+        let family = parse_font_manifest(&families)
             .find_map(|(family, file)| (Some(file) == name).then_some(family))
             .ok_or_else(|| format!("{path:?}: not listed in fonts.txt"))?;
         let bytes = fs::read(path)?;
@@ -58,4 +66,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err(format!("no .vsdx fixtures in {fixtures:?}").into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_font_manifest;
+
+    #[test]
+    fn font_manifest_accepts_crlf_padding_and_blank_lines() {
+        let sample = concat!(
+            "\r\n Arial \t ComicRelief-Regular.ttf \r\n",
+            " \t \r\n Noto Sans Hebrew \t NotoSansHebrew-Regular.ttf \r\n",
+        );
+        assert_eq!(
+            parse_font_manifest(sample).collect::<Vec<_>>(),
+            [
+                ("Arial", "ComicRelief-Regular.ttf"),
+                ("Noto Sans Hebrew", "NotoSansHebrew-Regular.ttf"),
+            ]
+        );
+    }
 }
