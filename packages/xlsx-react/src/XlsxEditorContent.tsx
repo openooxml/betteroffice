@@ -439,6 +439,11 @@ function useSyncedState<T>(initial: T) {
   return [value, set, ref] as const;
 }
 
+export interface XlsxInThreadHostFunctions {
+  afterInput<T>(operation: () => T): Promise<T>;
+  saveWithWarnings(): SaveResult;
+}
+
 export function XlsxEditorContent({
   file,
   fileName,
@@ -453,7 +458,7 @@ export function XlsxEditorContent({
   onError,
   collaboration,
   onReady,
-  saveWithWarningsRef,
+  asyncHostRef,
   className,
   readOnly = false,
   showSheetHeaders = false,
@@ -473,7 +478,7 @@ export function XlsxEditorContent({
   onShortcutIssue,
 }: Omit<XlsxInThreadEditorProps, 'file'> & {
   file?: Uint8Array;
-  saveWithWarningsRef?: RefObject<(() => SaveResult) | undefined>;
+  asyncHostRef?: RefObject<XlsxInThreadHostFunctions | undefined>;
 }) {
   const { t, lang } = useTranslation();
   const collaborationEnabled = collaboration !== undefined;
@@ -1148,7 +1153,10 @@ export function XlsxEditorContent({
             fire: () => {
               if (disposed || handleRef.current !== opened) return;
               try {
-                if (saveWithWarningsRef) saveWithWarningsRef.current = () => save(() => opened.saveWithWarnings());
+                if (asyncHostRef) asyncHostRef.current = {
+                  afterInput: (operation) => afterInput(opened, operation),
+                  saveWithWarnings: () => save(() => opened.saveWithWarnings()),
+                };
                 const cleanup = onReadyRef.current?.(api);
                 if (typeof cleanup === 'function') cleanupReady = cleanup;
               } catch (e) {

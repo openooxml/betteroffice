@@ -113,14 +113,16 @@ function pptx(): Record<string, string> {
   const parts: Record<string, string> = {
     '[Content_Types].xml': contentTypes([
       ['ppt/presentation.xml', 'presentationml.presentation.main+xml'],
+      ['ppt/presProps.xml', 'presentationml.presProps+xml'],
       ['ppt/slideMasters/slideMaster1.xml', 'presentationml.slideMaster+xml'],
       ...LAYOUTS.map((_, index): [string, string] => [`ppt/slideLayouts/slideLayout${index + 1}.xml`, 'presentationml.slideLayout+xml']),
       ['ppt/slides/slide1.xml', 'presentationml.slide+xml'],
       ['ppt/theme/theme1.xml', 'theme+xml'],
     ]),
     '_rels/.rels': rels([['officeDocument', 'ppt/presentation.xml']]),
-    'ppt/_rels/presentation.xml.rels': rels([['slideMaster', 'slideMasters/slideMaster1.xml'], ['slide', 'slides/slide1.xml'], ['theme', 'theme/theme1.xml']]),
+    'ppt/_rels/presentation.xml.rels': rels([['slideMaster', 'slideMasters/slideMaster1.xml'], ['slide', 'slides/slide1.xml'], ['theme', 'theme/theme1.xml'], ['presProps', 'presProps.xml']]),
     'ppt/presentation.xml': `${XML}<p:presentation ${pml} saveSubsetFonts="1"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/><p:defaultTextStyle>${textLevels([1800], false)}</p:defaultTextStyle></p:presentation>`,
+    'ppt/presProps.xml': `${XML}<p:presentationPr ${pml}/>`,
     'ppt/slideMasters/slideMaster1.xml': `${XML}<p:sldMaster ${pml}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree>${GROUP}`
       + placeholder(2, 'Title Placeholder 1', 'type="title"', TITLE_FRAME, '<a:bodyPr vert="horz" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0" anchor="ctr"><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>Click to edit Master title style</a:t></a:r></a:p>')
       + placeholder(3, 'Text Placeholder 2', 'type="body" idx="1"', BODY_FRAME, '<a:bodyPr vert="horz" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0"><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr lvl="0"/><a:r><a:rPr lang="en-US"/><a:t>Click to edit Master text styles</a:t></a:r></a:p>')
@@ -143,6 +145,7 @@ export async function blankDocument(format: OfficeFormat): Promise<Uint8Array> {
   if (!Object.hasOwn(builders, format)) throw new DocumentToolError('UNSUPPORTED_FORMAT', 'Format must be docx, xlsx, or pptx.');
   const zip = new JSZip();
   const parts = builders[format]();
-  for (const [name, xml] of Object.entries(parts)) zip.file(name, xml);
-  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  const date = new Date(Date.UTC(1980, 0, 1));
+  for (const [name, xml] of Object.entries(parts)) zip.file(name, xml, { date, createFolders: false });
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 6 } });
 }
