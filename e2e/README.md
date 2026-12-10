@@ -36,6 +36,19 @@ them with the variable set each time:
 `DOCX_PEERLESS_HARNESS=1 bunx playwright test --config e2e/browser/playwright.config.ts --grep @harness`.
 CI runs them in the third browser shard.
 
+### Network profile
+
+`e2e/browser/network-cache.browser.ts` records the resource profile of one DOCX open
+and attaches it to the report as `network-profile.json`: request count, wire bytes by
+category, URLs fetched twice, a shared runtime reached through two different URLs, and
+large text assets that crossed the wire uncompressed. Set `BETTEROFFICE_PERF_CONTRACT=1`
+to fail the run when one of those appears instead of only recording it — the demo app is
+served by `vite preview`, so by default the profile is a measurement, not a claim about a
+deployment.
+
+The reduction lives in `e2e/network-profile.ts` and is unit-tested without a browser:
+`bun test e2e/network-profile.test.ts`. It answers the "cache reuse" item in #2967.
+
 CI splits both browser configs into shards by measured time per file
 (`e2e/browser/shard-weights.json`), set with `BETTEROFFICE_BROWSER_SHARD=1/3`.
 After the suite changes a lot, refresh the weights from a CI run's
