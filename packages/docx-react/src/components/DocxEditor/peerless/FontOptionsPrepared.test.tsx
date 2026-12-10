@@ -229,6 +229,18 @@ for (const source of ['data', 'src'] as const) {
   }, 20_000);
 }
 
+test('a preloaded WOFF2 face over the worker input limit is left to the worker as on-demand faces are', async () => {
+  const bytes = new Uint8Array(64 * 1024 * 1024 + 16);
+  bytes.set(new TextEncoder().encode('wOF2'));
+  watchFonts();
+  const onError = mock((_error: Error) => {});
+  mountEditor({ documentBuffer: documentBytes(false, syntheticRun), fontLoading: 'preload',
+    fontSource: { bundled: { packs: [] } }, onError, fonts: [{ family: 'Synthetic', data: bytes }],
+  });
+  await waitFor(() => expect(onError).toHaveBeenCalled());
+  expect(onError.mock.calls[0]?.[0]).not.toBeInstanceOf(FontOptionsError);
+}, 20_000);
+
 test('a configured pack subset loads only selected faces and uses Base Latin for excluded families', async () => {
   const baseUrl = 'https://subset.example/fonts/';
   const urls = watchFonts(baseUrl);

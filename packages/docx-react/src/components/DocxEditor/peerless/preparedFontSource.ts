@@ -29,10 +29,11 @@ function loadError(label: string, error: unknown): Error {
 }
 
 const WOFF2_SIGNATURE = [0x77, 0x4f, 0x46, 0x32];
+const MAX_FACE_BYTES = 64 * 1024 * 1024;
 
 async function sfntAppFace(family: string, data: ArrayBuffer): Promise<ArrayBuffer> {
   const bytes = new Uint8Array(data);
-  if (!WOFF2_SIGNATURE.every((byte, index) => bytes[index] === byte)) return data;
+  if (bytes.byteLength > MAX_FACE_BYTES || !WOFF2_SIGNATURE.every((byte, index) => bytes[index] === byte)) return data;
   try {
     return (await decodeFontFace(bytes, { codec: 'woff2' })).font;
   } catch (error) {
