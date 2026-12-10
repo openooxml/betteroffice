@@ -1253,7 +1253,8 @@ mod tests {
                 "Arial",
                 false,
                 false,
-                include_bytes!("../../../packages/fonts/assets/Heebo-Regular.ttf").to_vec(),
+                include_bytes!("../../../packages/fonts/assets/NotoSansHebrew-Regular.ttf")
+                    .to_vec(),
             )
             .unwrap();
         let outlines = render_page(&renderer, &package, 0, 1.0).unwrap();

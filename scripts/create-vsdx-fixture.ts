@@ -103,7 +103,7 @@ async function writeParityFixtures(): Promise<void> {
     `<Shape ID='${id}' Type='Shape'>${xform(1.8, 0.6, x, 0.55, 0.9, 0.3, 0, 0, 0)}<Cell N='LinePattern' V='0'/><Cell N='FillPattern' V='0'/>${rect}<Section N='Character'><Row IX='0'><Cell N='Font' V='${font}'/><Cell N='Size' V='0.24'/><Cell N='Color' V='RGB(23,32,51)'/><Cell N='Style' V='4'/></Row></Section><Text><cp IX='0'/>${value}</Text></Shape>`;
   await writeZip(path.join(directory, 'parity-text.vsdx'), {
     ...base,
-    'visio/document.xml': base['visio/document.xml'].replace('</FaceNames>', "<FaceName ID='1' Name='Heebo'/><FaceName ID='2' Name='Noto Sans Arabic'/></FaceNames>"),
+    'visio/document.xml': base['visio/document.xml'].replace('</FaceNames>', "<FaceName ID='1' Name='Noto Sans Hebrew'/><FaceName ID='2' Name='Noto Sans Arabic'/></FaceNames>"),
     'visio/pages/page1.xml': page(text + rtlText(2, 1.35, 1, 'שלום עולם') + rtlText(3, 3.65, 2, 'سلام عليكم')),
   });
 }

@@ -2640,6 +2640,16 @@ mod tests {
                 include_bytes!("../../../packages/fonts/assets/Heebo-Regular.ttf").as_slice(),
             ),
             (
+                "Liberation Sans",
+                include_bytes!("../../../packages/fonts/assets/LiberationSans-Regular.ttf")
+                    .as_slice(),
+            ),
+            (
+                "Noto Sans Hebrew",
+                include_bytes!("../../../packages/fonts/assets/NotoSansHebrew-Regular.ttf")
+                    .as_slice(),
+            ),
+            (
                 "Noto Sans Arabic",
                 include_bytes!("../../../packages/fonts/assets/NotoSansArabic-Regular.ttf")
                     .as_slice(),
@@ -2657,9 +2667,9 @@ mod tests {
         let renderer = rtl_renderer();
         let mut cache = LayoutCache::default();
         for (text, family) in [
-            ("שלום עולם\r\nאבג דהו", "Heebo"),
+            ("שלום עולם\r\nאבג דהו", "Noto Sans Hebrew"),
             ("سلام عليكم\nمرحبا", "Noto Sans Arabic"),
-            ("ABC אבג DEF דהו", "Heebo"),
+            ("ABC אבג DEF דהו", "Liberation Sans"),
             ("AV fi ffi AV", "Calibri"),
         ] {
             for align in 0..=2 {
@@ -2710,7 +2720,7 @@ mod tests {
     fn hebrew_and_arabic_outlines_start_at_the_unshaped_caret() {
         let renderer = rtl_renderer();
         let mut cache = LayoutCache::default();
-        for (text, family) in [("שלום", "Heebo"), ("سلام", "Noto Sans Arabic")] {
+        for (text, family) in [("שלום", "Noto Sans Hebrew"), ("سلام", "Noto Sans Arabic")] {
             for align in 0..=2 {
                 let mut run = styled_run(text, family, true, true);
                 run.underline = true;
@@ -2736,6 +2746,7 @@ mod tests {
                     ooxml_text::ShapeDirection::Rtl,
                 )
                 .unwrap();
+                assert!(shaped.iter().all(|glyph| glyph.glyph_id != 0), "{family}");
                 let gaps = shaped
                     .windows(2)
                     .filter(|pair| pair[0].cluster != pair[1].cluster)
@@ -2904,11 +2915,12 @@ mod tests {
         let renderer = rtl_renderer();
         let mut cache = LayoutCache::default();
         for (text, family) in [
-            ("ABC אבג", "Heebo"),
-            ("abc אבג", "Heebo"),
-            ("ABC\u{200f}", "Heebo"),
-            ("אבג\tדהו", "Heebo"),
-            ("אבג\u{10900}", "Heebo"),
+            ("ABC אבג", "Liberation Sans"),
+            ("abc אבג", "Liberation Sans"),
+            ("ABC\u{200f}", "Liberation Sans"),
+            ("אבג\tדהו", "Noto Sans Hebrew"),
+            ("אבג\u{10900}", "Noto Sans Hebrew"),
+            ("שלום", "Heebo"),
             ("שלום", "Missing"),
         ] {
             let mut run = styled_run(text, family, false, false);
@@ -2932,7 +2944,7 @@ mod tests {
             assert!(lines[0].glyph_runs.is_empty(), "{text}");
             assert_eq!(lines[0].width, expected);
         }
-        let mut tab_stop = styled_run("אבג", "Heebo", false, false);
+        let mut tab_stop = styled_run("אבג", "Noto Sans Hebrew", false, false);
         tab_stop.tab = Some(TabStop {
             position: 0.75,
             alignment: 0,
@@ -2941,8 +2953,8 @@ mod tests {
         for runs in [
             vec![tab_stop],
             vec![
-                styled_run("אבג", "Heebo", false, false),
-                styled_run("דהו", "Heebo", true, false),
+                styled_run("אבג", "Noto Sans Hebrew", false, false),
+                styled_run("דהו", "Noto Sans Hebrew", true, false),
             ],
         ] {
             let paragraph = shaped_paragraph(runs, 0);
@@ -2999,7 +3011,7 @@ mod tests {
             &["אבג", " ABC", "\tده", "וז"],
         ];
         for runs in texts {
-            for family in ["Calibri", "Heebo", "Noto Sans Arabic", "Missing"] {
+            for family in ["Calibri", "Noto Sans Hebrew", "Noto Sans Arabic", "Missing"] {
                 for (small_caps, spacing, raised) in
                     [(false, 0.0, false), (true, 0.02, false), (true, -0.5, true)]
                 {
