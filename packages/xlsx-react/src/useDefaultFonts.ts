@@ -90,7 +90,8 @@ export async function editorExportFaces(
   fonts: readonly XlsxPngFont[], decoder: WorkbookSession['call']['decodeFontFace'] | null | undefined, defaultFonts: boolean | undefined,
   target?: XlsxPngTarget, worker?: WorkerFonts,
 ): Promise<XlsxFontFace[] | undefined> {
-  const backstop = worker?.source.kind === 'backstop';
+  const source = worker?.source;
+  const backstop = source?.kind === 'backstop';
   if ((!worker && defaultFonts === false) || fonts.length === 0) return backstop ? [] : undefined;
   const appFaces: XlsxFontFace[] = [];
   const prepared = worker?.prepared;
@@ -103,7 +104,7 @@ export async function editorExportFaces(
   if (backstop) return appFaces;
   const { exportFaces } = await defaultFontPainterModule.load();
   const reported = new Set<Error>();
-  const faces = await exportFaces(requests, decoder, reported, worker?.source);
+  const faces = await exportFaces(requests, decoder, reported, source);
   faces.push(...appFaces);
   if (faces.length) return faces;
   if (target && reported.size) {
