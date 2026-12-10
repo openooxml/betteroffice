@@ -94,7 +94,7 @@ take precedence.
 | --- | --- | --- |
 | `fontSource` | `'bundled'` | Use bundled faces, or pass `{ bundled: { packs, baseUrl } }` to choose from `'latin'`, `'intl'` and `'cjk'` and set an asset root. Use `'google'` for Google Fonts, `'backstop'` to disable the editor's font downloads, or pass a `FontProvider` that runs on the host. |
 | `fontLoading` | `'on-demand'` | Load bundled faces as the editor needs them. Use `'preload'` to warm the cache for the selected packs before the editor is ready. |
-| `fonts` | `[]` | Register app faces before the first paint. Each entry supplies a `family` and either a `src` URL or `data` bytes. Use `weight` and `style` to target the bold or italic face. App faces take precedence for the matching family and style and are also used for PNG export. |
+| `fonts` | `[]` | Register app faces before the first paint (the presentation editor fetches `src` faces when text first needs them). Each entry supplies a `family` and either a `src` URL or `data` bytes. Use `weight` and `style` to target the bold or italic face. App faces take precedence for the matching family and style and are also used for PNG export. |
 
 Support for `fontSource="google"`:
 
@@ -102,15 +102,17 @@ Support for `fontSource="google"`:
 | --- | --- | --- |
 | Spreadsheet | Yes | Draws the bundled faces |
 | Document | Not yet: reports `UnsupportedSource` and uses the built-in faces | Same as on screen |
+| Presentation | Not yet: reports `UnsupportedSource` and uses the backstop | Same as on screen |
 
 `'backstop'` accepts only app faces supplied as `data` and stops the editor's own font downloads.
 The page's own `@font-face` rules can still download fonts. Bundled sources use the `'full'` profile.
 
 Available on the spreadsheet editor's worker route; the in-thread route keeps its existing props.
 Available on the document editor's worker route; its in-thread route keeps its existing props.
+The same holds for the presentation editor.
 
-Without a bundler, `@betteroffice/xlsx-react` and `@betteroffice/docx-react` need one more line in the page's import map, pointing at
-your copy of the fonts package:
+Without a bundler, `@betteroffice/xlsx-react`, `@betteroffice/docx-react` and `@betteroffice/pptx-react` need one
+more line in the page's import map, pointing at your copy of the fonts package:
 
 ```json
 "@betteroffice/fonts/options": "/node_modules/@betteroffice/fonts/dist/options.js"
@@ -126,6 +128,29 @@ applies to the open document. `fontLoading="preload"` loads app faces and every 
 selected packs before the first frame.
 Combined with the new font props or with configureFonts, the deprecated font props are also read when a document opens.
 With `fontSource`, `fontLoading` or a `configureFonts` default in play, a document loaded through the ref keeps the font props of the last prop-driven open. The same applies to a file opened from the editor itself.
+
+### Presentation editor
+
+`data` faces are registered before the first paint; `src` faces are fetched when text first needs them.
+An app face serves its own style (regular, bold from weight 600, italic, or bold italic); other styles
+of that family come from the font source. `fontLoading="preload"` loads every app face and every face of the selected packs before the
+presentation opens: with the default source that is all three packs, about 33 MB. Select fewer packs to
+load less:
+
+```tsx
+<PptxEditor file={file} fontSource={{ bundled: { packs: ['latin'] } }} fontLoading="preload" />
+```
+
+Preloading waits at most 30 seconds. A failure or timeout is reported once through `onError`, and the
+presentation then opens with fonts loaded on demand. Serve the files with caching allowed: the editor
+reads preloaded pack files from the browser cache. App faces must be TrueType or OpenType for now.
+
+With `'backstop'` the editor makes no request to any font, stylesheet or decoder URL, PNG export
+included; its faces ship inside the editor's own code.
+
+`loadFontFace`, `defaultFonts`, and `fonts` entries with `bytes` or `face` are deprecated and keep
+working on their own as before. Without `fontSource`, `defaultFonts={false}` combined with another new
+prop or with `configureFonts` means `'backstop'`.
 
 ## Fonts you don't bundle on the web
 
@@ -157,7 +182,8 @@ fetched.
 A fetched face is used for both measuring and painting, so layout always matches what is drawn.
 The spreadsheet editor measures and paints text in the browser with fetched faces. The document
 and presentation editors don't fetch remote faces: families without a bundled face lay out and
-paint with the generic family.
+paint with the generic family, unless the host supplies one: an app face in `fonts`, a custom
+`fontSource` provider, or, in the presentation editor, the deprecated `loadFontFace` below.
 `setGoogleFontsEnabled` in `@betteroffice/docx` is deprecated; `true` selects `'google'` and
 `false` selects `'off'`.
 
@@ -190,7 +216,7 @@ in workers and exports. A call that omits `remote` keeps the page's current remo
 | --- | --- |
 | Document | Use same-origin URLs for `fonts[].src` and any `baseUrl` passed to `configureDefaultFonts`. |
 | Spreadsheet | Set `remote: 'off'` with `configureFontCdn` to cover every editor and viewer on the page. A `remoteFonts` prop on an individual editor or viewer overrides the page setting. |
-| Presentation | Use same-origin URLs for any `baseUrl` in `fonts` descriptors, or pass font bytes. |
+| Presentation | Use same-origin URLs for `fonts[].src`, `fontSource.bundled.baseUrl` and any `baseUrl` in `fonts` descriptors, or pass font bytes. |
 
 Serve installed font assets and any fonts your app loads from your origin, and avoid
 `@betteroffice/fonts/cdn`, which ignores this setting and uses its own CDN URLs by default.

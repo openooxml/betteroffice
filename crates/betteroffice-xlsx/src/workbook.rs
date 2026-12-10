@@ -2860,12 +2860,23 @@ impl Workbook {
         destination: CellRange,
         options: CalculationOptions,
     ) -> Result<MutationResult> {
+        let ops = self.plan_fill_range(sheet, source, destination, ProtectedSheets::Refuse)?;
+        self.apply_carried_ops(ops, options)
+    }
+
+    fn plan_fill_range(
+        &self,
+        sheet: SheetId,
+        source: CellRange,
+        destination: CellRange,
+        protection: ProtectedSheets,
+    ) -> std::result::Result<Vec<Op>, crate::fill::FillError> {
         self.validate_bounded_range(sheet, source)?;
         self.validate_bounded_range(sheet, destination)?;
         self.ensure_cells_writable(
             sheet,
             cells_in(destination).filter(|at| !source.contains(*at)),
-            ProtectedSheets::Refuse,
+            protection,
         )?;
         let ops = crate::fill::fill_range_ops(&self.model, sheet, source, destination)?;
         if let Some(package) = self.source_package.as_ref()
@@ -2882,9 +2893,9 @@ impl Workbook {
             _ => true,
         });
         if restyled {
-            self.ensure_cells_formattable(sheet, ProtectedSheets::Refuse)?;
+            self.ensure_cells_formattable(sheet, protection)?;
         }
-        self.apply_carried_ops(ops, options)
+        Ok(ops)
     }
 
     /// Moves a bounded range within one worksheet in one undoable transaction.

@@ -40,8 +40,8 @@ import { PptxEditor } from "@betteroffice/pptx-react";
 <PptxEditor file={bytes} fonts={[{ family: "Inter", bytes: fontBytes }]} />;
 ```
 
-`fonts` is required and may be an empty array: by default `PptxEditor` loads bundled faces for
-the document families that `fonts` does not supply (`defaultFonts`, on unless you pass `false`).
+`fonts` is optional: by default `PptxEditor` loads bundled faces for the document families that
+`fonts` does not supply. See [Fonts](/docs/fonts) for `fontSource` and `fontLoading`.
 `onDocumentChange({ version })` fires
 alongside `onChange` after a committed edit; `downloadOnSave` (default: true
 only without `onSave`), `initialZoom`, `loadingIndicator` and `style` match
@@ -1100,7 +1100,7 @@ if (!result.ok) console.warn(result.failure.code);
 ```
 
 Cell steps are `setCellInputs`, `setCellValues`, `setFormulas`, `setNumberFormat`,
-`patchStyle`, `applyFormat` and `replaceText`. Inputs are parsed against each
+`patchStyle`, `applyFormat`, `fillRange` and `replaceText`. Inputs are parsed against each
 cell's current number format, and formulas are stored as formulas regardless of format.
 `setCellInputs` and `setFormulas` accept an optional `copyFrom` cell address
 (`sheetId`, `row`, `col` and `a1`) for the matrix's top-left entry.
@@ -1110,14 +1110,21 @@ the synchronous `editCells` could name a source for each cell in one call.
 `applyFormat` copies cell formatting from a `source` range in the expected
 version. The source pattern repeats from the target's top-left and clips at
 its edges. A one-cell target takes the source's top-left format.
+`fillRange` copies values, formulas and styles by repeating a `source` range
+into `target` on the same sheet. The target starts at the source's top-left
+cell and contains it. Copies shift relative formula references and leave the
+source cells untouched. A fill reads its source as it existed before any step in
+the request. Like the synchronous `fillRange`,
+the edit step refuses fills that intersect merged cells, tables or array formulas
+with `unsupported`.
 Range targets name a sheet id from the current catalog and an
 A1 range or zero-based corners; value matrices and guards match the target
 exactly. Guards compare a cell's value, formula or display text before the
 batch, and steps may combine content with formatting on the same cells but not
 write one property twice. `findText` searches display text, ignoring case unless `matchCase` is set,
 and skips hidden sheets when neither `sheetIds` nor `range` is given. Volatile functions see only `calculation.nowSerial`. Versions
-and sheet ids belong to one session. Content writes, `patchStyle` and
-`setNumberFormat` still refuse merged-cell followers and array-formula cells.
+and sheet ids belong to one session. Content writes, `patchStyle`
+and `setNumberFormat` refuse merged-cell followers and array-formula cells.
 Only `applyFormat` paints those cells. Content writes refuse locked cells of
 protected sheets. Cell formats on a protected sheet need its protection to allow
 formatting cells. The React editor's `onReady` API exposes the same operations,

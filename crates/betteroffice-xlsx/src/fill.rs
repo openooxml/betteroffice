@@ -14,11 +14,60 @@ use xlsx_model::workbook::ColumnDefaults;
 use xlsx_model::{CellFormat, CellRange, CellRef, SheetId, Workbook as WorkbookModel};
 use xlsx_ops::{CellState, Op};
 
+use crate::Error;
 use crate::workbook::PreservedSheetState;
-use crate::{Error, Result};
 
-fn refuses(feature: &str) -> Error {
-    Error::InvalidOperation(format!("fill cannot safely preserve {feature}"))
+pub(crate) enum FillError {
+    Workbook(Error),
+    LockedTarget(String),
+    Geometry,
+    FormulaLimit,
+    Array,
+    Merge,
+    Preserve(&'static str),
+}
+
+impl From<Error> for FillError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::LockedTarget(message) => Self::LockedTarget(message),
+            error => Self::Workbook(error),
+        }
+    }
+}
+
+impl From<FillError> for Error {
+    fn from(error: FillError) -> Self {
+        let feature = match error {
+            FillError::Workbook(error) => return error,
+            FillError::LockedTarget(message) => return Self::LockedTarget(message),
+            FillError::Geometry => {
+                return Self::InvalidOperation(
+                    "fill destination must start at the source's top-left cell and contain it"
+                        .to_owned(),
+                );
+            }
+            FillError::FormulaLimit => {
+                return Self::InvalidOperation(
+                    "fill cannot copy a formula above the length limit".to_owned(),
+                );
+            }
+            FillError::Array => "array formulas",
+            FillError::Merge => "merged cells",
+            FillError::Preserve(feature) => feature,
+        };
+        Self::InvalidOperation(format!("fill cannot safely preserve {feature}"))
+    }
+}
+
+pub(crate) fn validate_fill_geometry(
+    source: CellRange,
+    destination: CellRange,
+) -> Result<(), FillError> {
+    if source.start != destination.start || !destination.contains(source.end) {
+        return Err(FillError::Geometry);
+    }
+    Ok(())
 }
 
 fn covers_partially(ranges: &[CellRange], area: CellRange) -> bool {
@@ -66,14 +115,16 @@ pub(crate) fn preserved_fill_refusal(
     package: &xlsx_parse::PreservedPackage,
     preserved: &PreservedSheetState,
     sheet: SheetId,
-) -> Option<Error> {
+) -> Option<FillError> {
     let origin = preserved.origins.get(sheet.0 as usize).copied().flatten()?;
     let exact = preserved
         .axes
         .get(sheet.0 as usize)
         .and_then(Option::as_ref)
         .is_some_and(xlsx_parse::SheetAxes::is_identity);
-    package.fill_unsupported_feature(origin, exact).map(refuses)
+    package
+        .fill_unsupported_feature(origin, exact)
+        .map(FillError::Preserve)
 }
 
 /// Builds the `SetCell` ops that tile `source` over `destination`.
@@ -86,34 +137,27 @@ pub(crate) fn fill_range_ops(
     sheet: SheetId,
     source: CellRange,
     destination: CellRange,
-) -> Result<Vec<Op>> {
-    if source.start != destination.start
-        || destination.end.row < source.end.row
-        || destination.end.col < source.end.col
-    {
-        return Err(Error::InvalidOperation(
-            "fill destination must start at the source's top-left cell and contain it".to_string(),
-        ));
-    }
+) -> Result<Vec<Op>, FillError> {
+    validate_fill_geometry(source, destination)?;
     let target = model.sheet(sheet).ok_or(Error::SheetOutOfRange(sheet))?;
     if target
         .array_formulas()
         .any(|(_, spill)| spill.overlaps(&source) || spill.overlaps(&destination))
     {
-        return Err(refuses("array formulas"));
+        return Err(FillError::Array);
     }
     if target
         .merges
         .iter()
         .any(|merged| merged.overlaps(&source) || merged.overlaps(&destination))
     {
-        return Err(refuses("merged cells"));
+        return Err(FillError::Merge);
     }
     if model.tables.iter().any(|table| {
         table.sheet == sheet
             && (table.range.overlaps(&source) || table.range.overlaps(&destination))
     }) {
-        return Err(refuses("Excel tables"));
+        return Err(FillError::Preserve("Excel tables"));
     }
     if target.charts.iter().any(|chart| {
         chart.anchor.from_cell().is_some_and(|anchor| {
@@ -121,47 +165,28 @@ pub(crate) fn fill_range_ops(
             source.contains(at) || destination.contains(at)
         })
     }) {
-        return Err(refuses("charts anchored in the filled range"));
+        return Err(FillError::Preserve("charts anchored in the filled range"));
     }
     if target
         .hyperlinks
         .iter()
         .any(|link| link.range.overlaps(&source) || link.range.overlaps(&destination))
     {
-        return Err(refuses("hyperlinks"));
+        return Err(FillError::Preserve("hyperlinks"));
     }
     for group in &target.conditional_formats {
         match rule_ranges(&group.sqref) {
             Some(ranges) if covers_partially(&ranges, destination) => {
-                return Err(refuses("conditional formats"));
+                return Err(FillError::Preserve("conditional formats"));
             }
             None if !group.sqref.trim().is_empty() => {
-                return Err(refuses("conditional formats"));
+                return Err(FillError::Preserve("conditional formats"));
             }
             _ => {}
         }
     }
 
-    let rows = (source.end.row - source.start.row + 1) as usize;
-    let cols = (source.end.col - source.start.col + 1) as usize;
     let mut defaults = ColumnDefaults::new(target);
-    let mut tile = Vec::with_capacity(rows * cols);
-    for row in source.start.row..=source.end.row {
-        for col in source.start.col..=source.end.col {
-            let at = CellRef::new(row, col);
-            let state = match target.cell(at) {
-                Some(cell) => CellState::from(cell),
-                None => CellState {
-                    // an absent source cell displays its row/column default,
-                    // which the fill carries to the cells it writes.
-                    style: defaults.effective_style(at),
-                    ..CellState::default()
-                },
-            };
-            tile.push(state);
-        }
-    }
-
     let mut ops = Vec::new();
     for row in destination.start.row..=destination.end.row {
         for col in destination.start.col..=destination.end.col {
@@ -170,16 +195,16 @@ pub(crate) fn fill_range_ops(
                 continue;
             }
             let origin = tiled_source(source, row, col);
-            let index = (origin.row - source.start.row) as usize * cols
-                + (origin.col - source.start.col) as usize;
-            let mut state = tile[index].clone();
+            let mut state = match target.cell(origin) {
+                Some(cell) => CellState::from(cell),
+                None => CellState {
+                    style: defaults.effective_style(origin),
+                    ..CellState::default()
+                },
+            };
             if let Some(formula) = state.formula.take() {
-                let translated =
-                    xlsx_parse::translate_formula(&formula, origin, at).map_err(|_| {
-                        Error::InvalidOperation(
-                            "fill cannot copy a formula above the length limit".to_string(),
-                        )
-                    })?;
+                let translated = xlsx_parse::translate_formula(&formula, origin, at)
+                    .map_err(|_| FillError::FormulaLimit)?;
                 state.formula = Some(translated);
             }
             let current = target.cell(at).map(CellState::from).unwrap_or_default();

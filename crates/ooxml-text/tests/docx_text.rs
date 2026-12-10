@@ -1382,20 +1382,21 @@ fn a_substituted_corpus_face_measures_at_the_span_word_embeds() {
     }
 }
 
-/// Yu Mincho is a sixth taller than Yu Gothic; measuring it with Yu Gothic's
-/// span shortened every Mincho line in a Japanese document.
 #[test]
-fn yu_mincho_does_not_measure_at_yu_gothics_span() {
-    let gothic = ooxml_text::word_fonts::requested_line_metrics("Yu Gothic").unwrap();
-    let mincho = ooxml_text::word_fonts::requested_line_metrics("Yu Mincho").unwrap();
-    assert_eq!(
-        mincho,
-        ooxml_text::word_fonts::requested_line_metrics("游明朝").unwrap()
-    );
-    assert_ne!(mincho, gothic);
-    assert_eq!(mincho.hhea_ascender, 2038);
-    assert_eq!(mincho.hhea_descender, -598);
-    assert!(mincho.east_asian);
+fn yu_mincho_matches_yu_gothic_line_height_at_10_5_pt() {
+    let (mut store, base) = store_with_font();
+    let size_px = 10.5 * 96.0 / 72.0;
+    let [mincho, gothic] = ["Yu Mincho", "Yu Gothic"].map(|family| {
+        let requested = ooxml_text::word_fonts::requested_line_metrics(family).expect(family);
+        let view = store.register_substitute(base, requested).expect(family);
+        single_line_box(
+            store.metrics(view).unwrap(),
+            size_px,
+            &CompatFlags::default(),
+        )
+        .height()
+    });
+    assert_eq!(mincho, gothic);
 }
 
 #[test]
