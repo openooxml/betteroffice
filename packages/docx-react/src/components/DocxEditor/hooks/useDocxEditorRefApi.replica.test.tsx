@@ -358,7 +358,7 @@ test('readDocument projects pending in-thread input at its committed version', a
   const result = await api.readDocument();
   expect(flush).toHaveBeenCalledTimes(1);
   expect(result.version).not.toBe(initialVersion);
-  expect(result).toEqual({ version: session.version(), document: api.getDocument() });
+  expect(result).toEqual({ version: session.version(), document: api.getDocument()! });
 });
 
 test('readReview uses the in-thread save comments and resolves ranges after flushing', async () => {
@@ -538,7 +538,7 @@ test('async reads, exports and write refusals wait for the main replica while sa
   expect(new TextDecoder().decode(values[10]!)).toBe('');
   expect(values[12]).toMatchObject({ ok: false, version: session.version(), failure: { code: 'layout-unavailable' } });
   expect(values[13]).toBe(0);
-  expect(values[14]).toEqual({ version: session.version(), document: api.getDocument() });
+  expect(values[14]).toEqual({ version: session.version(), document: api.getDocument()! });
 });
 
 test.each(['viewing', 'editing'] as const)('ref save in %s mode leaves the held viewer document or deferred editor replica unloaded', async (mode) => {

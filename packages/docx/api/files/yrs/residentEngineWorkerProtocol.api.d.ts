@@ -154,6 +154,8 @@ export type DocxDocumentRead = {
     kind: 'resolveParagraphAnchors';
     anchors: DocxParagraphAnchor[];
 } | {
+    kind: 'document';
+} | {
     kind: 'readParagraphs';
     request: DocxReadParagraphsRequest;
 } | {
@@ -304,6 +306,7 @@ export interface DocxDocumentReadValues {
     resolveParagraphAnchors: {
         results: DocxParagraphAnchorResult[];
     };
+    document: Document;
     readParagraphs: DocxReadParagraphsResult;
     readRevisions: YrsRevisionInfo[];
     readReview: {
