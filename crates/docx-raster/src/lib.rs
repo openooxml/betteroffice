@@ -77,7 +77,8 @@ const MASK_BYTES_PER_PIXEL: u64 = 1;
 const CLIP_BYTES_PER_PIXEL: u64 = 5;
 // Keeps the affordable wave step count under f32 stagnation: raising the scratch
 // budget per pixel or lowering this turns `paint_wave`'s loop into a hang.
-const PATH_SEGMENT_BYTES: u64 = 40;
+#[doc(hidden)]
+pub const PATH_SEGMENT_BYTES: u64 = 40;
 const MAX_CACHED_CROP_MASKS: usize = 16;
 const MAX_CACHED_CROP_MASK_BYTES_PER_PIXEL: u64 = 8;
 const CLIP_SURFACE_SLACK: u64 = 4;
@@ -3042,6 +3043,30 @@ fn paint_image_revision(
     let Some(revision) = &image.attrs.revision else {
         return Ok(());
     };
+    if let Some(color) = revision.revision_color.as_deref() {
+        let (y, width) = match revision.kind {
+            RevisionKind::Ins => (frame.y + frame.h + 3.0, 1.0),
+            RevisionKind::Del => (frame.y + frame.h / 2.0, 2.0),
+            RevisionKind::Format => return Ok(()),
+        };
+        return stroke_segment(
+            pixmap,
+            Segment {
+                x1: frame.x,
+                y1: y,
+                x2: frame.x + frame.w,
+                y2: y,
+            },
+            width,
+            color,
+            None,
+            transform,
+            mask,
+            opacity,
+            StrokeStyle::default(),
+            budget,
+        );
+    }
     let color = match revision.kind {
         RevisionKind::Ins => "rgb(46, 125, 50)",
         RevisionKind::Del => "rgb(198, 40, 40)",

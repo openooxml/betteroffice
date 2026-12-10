@@ -4,12 +4,13 @@ use std::ops::Range;
 
 use crate::font::FontSet;
 use crate::page::{
-    Cluster, Color, FillRule, GlyphRun, GradientStop, LineCap, LineJoin, Op, Page, Paint, Path,
-    PathSeg, Stroke, TextMode,
+    Artifact, ArtifactKind, Cluster, Color, FillRule, GlyphRun, GradientStop, LineCap, LineJoin,
+    Op, Page, Paint, Path, PathSeg, Stroke, TextMode,
 };
 
 use super::document::ResourceWriter;
 use super::gradient::{self, Geometry, GradientRef, Pattern};
+use super::validate::ordered_artifacts;
 use super::{MemoryBudget, PdfError, canonical_number};
 
 const TJ_ADJUSTMENT_SCALE: f64 = 100.0;
@@ -232,7 +233,7 @@ impl RunText<'_> {
 
 /// Encodes one page in model coordinates and collects its resources.
 pub(super) fn render<'doc>(
-    page: &Page,
+    page: &'doc Page,
     fonts: &mut FontSet<'doc>,
     budget: &MemoryBudget,
     writer: &mut ResourceWriter<'_, 'doc>,
@@ -258,8 +259,16 @@ pub(super) fn render<'doc>(
     let space = DrawSpace {
         page_to_local: Some(PageToLocal::IDENTITY),
         pattern_matrix: [1.0, 0.0, 0.0, -1.0, 0.0, f64::from(page.height)],
+        page_matrix: [1.0, 0.0, 0.0, -1.0, 0.0, f64::from(page.height)],
     };
-    renderer.ops(&page.ops, &mut stream, budget, space)?;
+    let artifact_count = page
+        .artifacts
+        .iter()
+        .filter(|artifact| !artifact.ops.is_empty())
+        .count();
+    let _artifact_refs = budget.reserve((artifact_count * size_of::<&Artifact>()) as u64)?;
+    let artifacts = ordered_artifacts(page);
+    renderer.ops(&page.ops, &mut stream, budget, space, &artifacts)?;
     Ok(PageContent {
         stream,
         resources: renderer.resources,
@@ -325,24 +334,17 @@ impl PageToLocal {
 struct DrawSpace {
     page_to_local: Option<PageToLocal>,
     pattern_matrix: [f64; 6],
+    page_matrix: [f64; 6],
 }
 
 impl DrawSpace {
     fn transformed(self, transform: [f32; 6]) -> Self {
-        let [a, b, c, d, e, f] = self.pattern_matrix;
-        let [g, h, i, j, k, l] = transform.map(f64::from);
         Self {
             page_to_local: self
                 .page_to_local
                 .and_then(|local| local.after_transform(transform)),
-            pattern_matrix: [
-                a * g + c * h,
-                b * g + d * h,
-                a * i + c * j,
-                b * i + d * j,
-                a * k + c * l + e,
-                b * k + d * l + f,
-            ],
+            pattern_matrix: concatenate(self.pattern_matrix, transform),
+            page_matrix: concatenate(self.page_matrix, transform),
         }
     }
 
@@ -352,6 +354,18 @@ impl DrawSpace {
             ..self
         }
     }
+}
+
+fn concatenate([a, b, c, d, e, f]: [f64; 6], transform: [f32; 6]) -> [f64; 6] {
+    let [g, h, i, j, k, l] = transform.map(f64::from);
+    [
+        a * g + c * h,
+        b * g + d * h,
+        a * i + c * j,
+        b * i + d * j,
+        a * k + c * l + e,
+        b * k + d * l + f,
+    ]
 }
 
 enum PaintRef {
@@ -384,20 +398,42 @@ fn invalid_group_bounds() -> PdfError {
     PdfError::InvalidDocument("group bounds exceed the representable range".into())
 }
 
-impl Renderer<'_, '_, '_> {
+impl<'doc> Renderer<'_, '_, 'doc> {
     fn ops(
         &mut self,
-        ops: &[Op],
+        ops: &'doc [Op],
         stream: &mut Stream,
         budget: &MemoryBudget,
         mut space: DrawSpace,
+        artifacts: &[&Artifact],
     ) -> Result<(), PdfError> {
         let mut saved = Vec::new();
-        for op in ops {
+        let mut artifacts = artifacts.iter().peekable();
+        let mut artifact_end = None;
+        let mut link_end = 0;
+        for (index, op) in ops.iter().map(Some).chain([None]).enumerate() {
             let mut out = Operators {
                 text: &mut stream.text,
                 budget,
             };
+            if artifact_end == Some(index) {
+                out.emit(format_args!("EMC\n"))?;
+                artifact_end = None;
+            }
+            if let Some(artifact) = artifacts.next_if(|artifact| artifact.ops.start == index) {
+                let begin = match artifact.kind {
+                    ArtifactKind::Header => {
+                        "/Artifact << /Type /Pagination /Subtype /Header >> BDC"
+                    }
+                    ArtifactKind::Footer => {
+                        "/Artifact << /Type /Pagination /Subtype /Footer >> BDC"
+                    }
+                    ArtifactKind::PageNumber | ArtifactKind::Other => "/Artifact BMC",
+                };
+                out.emit(format_args!("{begin}\n"))?;
+                artifact_end = Some(artifact.ops.end);
+            }
+            let Some(op) = op else { break };
             match op {
                 Op::PushState => {
                     saved.push(space);
@@ -459,6 +495,7 @@ impl Renderer<'_, '_, '_> {
                 }
                 Op::Group { opacity, ops } => {
                     let Some(local) = space.page_to_local else {
+                        self.singular_destinations(ops, space.page_matrix)?;
                         continue;
                     };
                     let bbox = local.bounds(self.page_size)?;
@@ -481,7 +518,7 @@ impl Renderer<'_, '_, '_> {
                         budget,
                     }
                     .emit(format_args!("/{reset_name} gs\n"))?;
-                    self.ops(ops, &mut child, budget, space.in_form())?;
+                    self.ops(ops, &mut child, budget, space.in_form(), &[])?;
                     self.resources[form] = Resource::Form {
                         stream: child,
                         bbox,
@@ -530,8 +567,24 @@ impl Renderer<'_, '_, '_> {
                     }
                     out.emit(format_args!("Q\n"))?;
                 }
-                Op::Link { .. } | Op::Dest { .. } => {
-                    self.unsupported = true;
+                Op::Link { target, .. } => {
+                    if index >= link_end && space.page_to_local.is_some() {
+                        link_end = index;
+                        let rects = ops[index..].iter().map_while(|op| match op {
+                            Op::Link {
+                                rects,
+                                target: next,
+                            } if next == target => {
+                                link_end += 1;
+                                Some(rects.as_slice())
+                            }
+                            _ => None,
+                        });
+                        self.writer.links(rects, target, space.page_matrix)?;
+                    }
+                }
+                Op::Dest { name, point } => {
+                    self.writer.destination(name, *point, space.page_matrix)?;
                 }
             }
         }
@@ -541,6 +594,29 @@ impl Renderer<'_, '_, '_> {
         };
         for _ in saved {
             out.emit(format_args!("Q\n"))?;
+        }
+        Ok(())
+    }
+
+    fn singular_destinations(
+        &mut self,
+        ops: &'doc [Op],
+        mut matrix: [f64; 6],
+    ) -> Result<(), PdfError> {
+        let mut saved = Vec::new();
+        for op in ops {
+            match op {
+                Op::PushState => saved.push(matrix),
+                Op::PopState => {
+                    matrix = saved.pop().ok_or_else(|| {
+                        PdfError::InvalidDocument("PopState has no matching PushState".into())
+                    })?;
+                }
+                Op::Transform(affine) => matrix = concatenate(matrix, affine.0),
+                Op::Group { ops, .. } => self.singular_destinations(ops, matrix)?,
+                Op::Dest { name, point } => self.writer.destination(name, *point, matrix)?,
+                _ => {}
+            }
         }
         Ok(())
     }

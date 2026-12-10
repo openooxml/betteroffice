@@ -14,6 +14,8 @@ use pyo3::exceptions::{
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
+pub mod host_font;
+
 const FONT_PACK_MODULE: &str = "betteroffice_fonts_packs";
 const FONT_PACKS: [FontPack; 3] = [FontPack::Latin, FontPack::Intl, FontPack::Cjk];
 
@@ -134,8 +136,11 @@ pub fn decode_font_face<'py>(
 ) -> PyResult<(Bound<'py, PyBytes>, Option<Bound<'py, PyBytes>>)> {
     let max_output = match max_output {
         Some(value)
-            if codec.parse::<betteroffice_fonts::Codec>().is_ok()
-                && betteroffice_fonts::is_zstd(data) =>
+            if codec
+                .parse::<betteroffice_fonts::Codec>()
+                .is_ok_and(|codec| {
+                    codec == betteroffice_fonts::Codec::Woff2 || betteroffice_fonts::is_zstd(data)
+                }) =>
         {
             Some(
                 value

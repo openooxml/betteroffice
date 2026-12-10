@@ -668,7 +668,7 @@ export interface DisplayList {
  */
 import type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess } from '../../../shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
-import type { NumberFormatMutation, RangeStylePatch } from './wasm/loader';
+import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 export type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess, } from '../../../shared/host-contracts/edits';
 /** Provenance only: it neither grants permission nor selects history. */
 export type XlsxEditSource = 'host' | 'agent';
@@ -738,6 +738,8 @@ export type XlsxEditOperation = {
     op: 'setCellInputs';
     target: XlsxRangeTarget;
     inputs: string[][];
+    /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+    copyFrom?: XlsxCellAddress;
 } | {
     op: 'setCellValues';
     target: XlsxRangeTarget;
@@ -747,6 +749,8 @@ export type XlsxEditOperation = {
     op: 'setFormulas';
     target: XlsxRangeTarget;
     formulas: string[][];
+    /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+    copyFrom?: XlsxCellAddress;
 } | {
     /** Relative mutations resolve against each cell's current format. */
     op: 'setNumberFormat';
@@ -756,6 +760,14 @@ export type XlsxEditOperation = {
     op: 'patchStyle';
     target: XlsxRangeTarget;
     patch: RangeStylePatch;
+} | {
+    op: 'applyFormat';
+    target: XlsxRangeTarget;
+    source: XlsxRangeTarget;
+} | {
+    op: 'fillRange';
+    source: XlsxRangeTarget;
+    target: XlsxRangeTarget;
 } | {
     op: 'setColumnWidth';
     target: XlsxRangeTarget;
@@ -789,6 +801,26 @@ export type XlsxEditOperation = {
     op: 'setAutoFilter';
     target: XlsxRangeTarget;
     enabled: boolean;
+} | {
+    op: 'addConditionalFormat';
+    target: XlsxRangeTarget;
+    rule: ConditionalFormatRuleInput & {
+        format: DifferentialFormatInput;
+    };
+} | {
+    op: 'removeConditionalFormat';
+    sheetId: string;
+    ruleId: string;
+} | {
+    op: 'setDefinedName';
+    name: string;
+    refersTo: string;
+    scope?: string | null;
+    hidden?: boolean;
+} | {
+    op: 'deleteDefinedName';
+    name: string;
+    scope?: string | null;
 } | {
     /**
      * Literal replacement in each cell's entered text inside `target`, case-insensitive
@@ -899,6 +931,8 @@ export interface XlsxEditReceipt {
     changedCells: XlsxCellAddress[];
     replace?: XlsxReplaceStats;
     sheetId?: string;
+    /** The committed rule ID from `addConditionalFormat`. */
+    ruleId?: string;
 }
 /** What one step would do; it cannot be committed later. */
 export interface XlsxEditPreview {
@@ -1346,6 +1380,7 @@ export type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess
 export type { ExportCompletion, ExportDiagnostic, ExportSeverity, MarkdownAnchor, XlsxAnchor, XlsxExportCell, XlsxExportDefinedName, XlsxExportDiagnostic, XlsxExportDiagnosticCode, XlsxExportFailure, XlsxExportFailureCode, XlsxExportHyperlink, XlsxExportMerge, XlsxExportObject, XlsxExportOptions, XlsxExportResult, XlsxExportScope, XlsxExportSheet, XlsxExportTable, XlsxExportValue, XlsxFormulaResult, XlsxMarkdownContent, XlsxMarkdownOptions, XlsxObjectKind, XlsxSheetIdentity, XlsxSheetVisibility, XlsxSourcePart, XlsxStructuredContent, } from './exports';
 export type { XlsxDefinedNameOp, XlsxDefinedName, XlsxDefinedNamesRequest, XlsxDefinedNamesResult } from './definedNames';
 export type { ChartInfo, ChartSeriesInfo, ChartEdit, ChartMutation, ChartSeriesName, ChartResizeEdges } from './charts';
+export type { FontSource, FontLoading, FontDefinition, FontProvider, FontOptions, FontPack } from '@betteroffice/fonts/options';
 export { fontPackDiagnostics } from './fontPackDiagnostics';
 export type { FontPackDiagnostic } from './fontPackDiagnostics';
 export { fontPreflight, preloadPreflightWasm } from './wasm/preflight';
@@ -1835,6 +1870,8 @@ export type WorkbookCommandTicket = Omit<CommandTicket, 'ack'> & {
 };
 export type WorkbookSubmitOptions<X = unknown> = SubmitOptions<X>;
 export type WorkbookEchoHooks<X = unknown> = EchoHooks<X, WorkbookCommandFrame>;
+export declare function isConditionalFormatOrNameEdit(step: unknown): boolean;
+export declare function hasConditionalFormatOrNameEdit(steps: unknown): boolean;
 export declare function isWorkbookCommandFrameRequest(value: unknown): value is WorkbookCommandFrameRequest;
 export declare function validateWorkbookCommandEnvelope(value: unknown): asserts value is WorkbookCommand;
 export declare function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFrameBytes?: ReadonlyMap<number, number>): void;

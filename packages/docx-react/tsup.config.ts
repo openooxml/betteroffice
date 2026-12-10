@@ -18,7 +18,7 @@ export const library: Options = {
   define: {
     'globalThis.__DOCX_PEERLESS_HARNESS__': JSON.stringify(process.env.DOCX_PEERLESS_HARNESS === '1'),
   },
-  external: ['react', 'react-dom'],
+  external: ['react', 'react-dom', '@betteroffice/fonts'],
   esbuildPlugins: [packageBoundary(fileURLToPath(new URL('.', import.meta.url)))],
   injectStyle: false,
   esbuildOptions(options) {

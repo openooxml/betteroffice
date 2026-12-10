@@ -3,7 +3,11 @@ import { afterAll, afterEach, beforeAll, expect, mock, spyOn, test } from 'bun:t
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { useRef, type ReactNode } from 'react';
+import { rezipPartsToArrayBuffer, toBytes } from '@betteroffice/docx/docx/rezip/parts';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
+import { preloadOpcWasm } from '@betteroffice/docx/wasm/opc';
+import { DocxSourceWorkerClient } from '@betteroffice/docx/worker';
+import { residentWorkerFactory } from '@betteroffice/docx/yrs/__fixtures__/residentWorker';
 import {
   createYrsSession,
   createYrsInputPositionMap,
@@ -25,6 +29,9 @@ import * as workerOpenReplica from '../internals/workerOpenReplica';
 import { deferWorkerOpenReplica, holdWorkerOpenDocument, type WorkerOpenFallbackReason } from '../internals/workerOpenReplica';
 import { beginWorkerProposalHandover, registerWorkerProposalAuthority } from '../internals/workerProposalAuthority';
 import type { EditorMode } from '../internals/editing-modes';
+import type { PeerlessEditSessionBinding } from './usePeerlessEditSession';
+import { createPeerlessShellController } from '../peerless/shellController';
+import { createPeerlessViewStore } from '../peerless/viewStore';
 import { DOCX_REF_ASYNC_TWINS, DOCX_REF_REPLICA_ACCESS, DOCX_REF_REPLICA_LOADING_MUTATIONS, DocxAsyncOnlyError, DocxReplicaNotReadyError, useDocxEditorRefApi } from './useDocxEditorRefApi';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -34,9 +41,11 @@ const ROOT = resolve(import.meta.dir, '../../../../../..');
 const bytes = new Uint8Array(readFileSync(resolve(ROOT, 'crates/docx-edit/tests/fixtures/page-fragments/pages.docx')));
 const sessions: YrsSession[] = [];
 
-beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(resolve(
-  ROOT, 'packages/docx/src/wasm/generated/edit/docx_edit_bg.wasm'
-)))), 30_000);
+beforeAll(async () => {
+  const generated = resolve(ROOT, 'packages/docx/src/wasm/generated');
+  await preloadEditWasm(new Uint8Array(readFileSync(resolve(generated, 'edit/docx_edit_bg.wasm'))));
+  await preloadOpcWasm(new Uint8Array(readFileSync(resolve(generated, 'opc/ooxml_opc_bg.wasm'))));
+}, 30_000);
 afterEach(() => {
   cleanup();
   mock.restore();
@@ -102,7 +111,7 @@ function apiFor(
       scrollPageInfo: { currentPage: 1, totalPages: 1, visible: true },
       loadParsedDocument: () => {},
       loadBuffer: async () => {},
-      comments: [],
+      comments: document.package.document.comments ?? [],
       setComments: () => {},
       setShowCommentsSidebar: () => {},
       contentChangeSubscribersRef: { current: new Set() },
@@ -295,13 +304,13 @@ test('every public ref API is classified for replica access', async () => {
   const { api } = await pendingReplica();
   expect(Object.keys(api).sort()).toEqual(Object.keys(DOCX_REF_REPLICA_ACCESS).sort());
   expect(Object.keys(DOCX_REF_REPLICA_ACCESS).sort()).toEqual([
-    'addComment', 'applyEdits', 'applyFormatting', 'clearSearch', 'commands', 'exportStructuredWithPages',
+    'addComment', 'applyEdits', 'applyFormatting', 'blur', 'clearSearch', 'commands', 'exportStructuredWithPages',
     'findContentControls', 'findInDocument', 'findText', 'flushPendingInput', 'focus',
     'getComments', 'getCurrentPage', 'getDocument', 'getEditorRef', 'getMemoryStats', 'getPageContent', 'getParagraphIdentities',
     'getPositionAtPoint', 'getProposals', 'getSearchState', 'getSelectionInfo', 'getTotalPages', 'getZoom',
     'highlightRange', 'insertBreak', 'listContentControls', 'loadDocument', 'loadDocumentBuffer',
     'onContentChange', 'onSearchChange', 'onSelectionChange', 'openPrintPreview', 'print', 'proposeChange',
-    'proposeChanges', 'readParagraphs', 'readPositionAtPoint', 'readRevisions', 'replyToComment', 'resolveComment', 'resolveParagraphAnchors', 'save',
+    'proposeChanges', 'readParagraphs', 'readPositionAtPoint', 'readReview', 'readRevisions', 'replyToComment', 'resolveComment', 'resolveParagraphAnchors', 'save',
     'search', 'searchGoTo', 'searchNext', 'searchPrevious',
     'scrollToChangeId', 'scrollToCommentId', 'scrollToPage', 'scrollToParaId', 'scrollToPosition',
     'setParagraphStyle', 'setProposalStates', 'setZoom', 'validateEdits', 'whenLayoutComplete',
@@ -309,6 +318,85 @@ test('every public ref API is classified for replica access', async () => {
     'scrollToChange', 'insertComment', 'insertCommentReply', 'onDocumentChange',
   ].sort());
 });
+
+function reviewDocumentBytes() {
+  const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const relationships = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const wrapRelationships = (children: string) =>
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${children}</Relationships>`;
+  return new Uint8Array(rezipPartsToArrayBuffer(new Map([
+    ['[Content_Types].xml', toBytes('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+      '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>')],
+    ['_rels/.rels', toBytes(wrapRelationships(`<Relationship Id="main" Type="${relationships}/officeDocument" Target="word/document.xml"/>`))],
+    ['word/_rels/document.xml.rels', toBytes(wrapRelationships(`<Relationship Id="notes" Type="${relationships}/comments" Target="comments.xml"/>`))],
+    ['word/document.xml', toBytes(`<w:document xmlns:w="${word}"><w:body><w:p><w:r><w:t xml:space="preserve">Hi </w:t></w:r>` +
+      '<w:commentRangeStart w:id="0"/><w:r><w:t>there</w:t></w:r><w:commentRangeEnd w:id="0"/>' +
+      '<w:r><w:commentReference w:id="0"/></w:r><w:ins w:id="7" w:author="Ann"><w:r><w:t>!</w:t></w:r></w:ins></w:p>' +
+      '<w:sectPr/></w:body></w:document>')],
+    ['word/comments.xml', toBytes(`<w:comments xmlns:w="${word}"><w:comment w:id="0" w:author="Ann" w:done="1">` +
+      '<w:p><w:r><w:t>First</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p></w:comment>' +
+      '<w:comment w:id="1" w:parentId="0" w:author="Bea"><w:p><w:r><w:t>Reply</w:t></w:r></w:p></w:comment>' +
+      '<w:comment w:id="2" w:author="Cal"><w:p><w:r><w:t>Loose</w:t></w:r></w:p></w:comment></w:comments>')],
+  ])));
+}
+
+async function openReviewEditor(source: Uint8Array) {
+  const session = await createYrsSession();
+  sessions.push(session);
+  const { document } = session.openDocx(source, true);
+  return { session, ...apiFor(session, document, 'editing') };
+}
+
+test('readReview uses the in-thread save comments and resolves ranges after flushing', async () => {
+  const { session, api, pagedEditorRef } = await openReviewEditor(reviewDocumentBytes());
+  const paraId = session.paragraphs('body')[0]!.paraId;
+  const flush = mock(async () => { session.insertText({ story: 'body', paraId, offset: 0 }, '?'); });
+  pagedEditorRef.current!.flushPendingInput = flush;
+  const { version, revisions, comments } = await api.readReview();
+  expect(flush).toHaveBeenCalledTimes(1);
+  expect(version).toBe(session.version());
+  expect(revisions).toMatchObject([{ preview: '!', kind: 'insertion' }]);
+  const anchors = [{ story: 'body', start: { paraId, offset: 4 }, end: { paraId, offset: 9 } }];
+  expect(comments).toEqual([
+    { id: 0, parentId: null, author: 'Ann', date: null, text: 'First\nSecond', done: true, anchors },
+    { id: 1, parentId: 0, author: 'Bea', date: null, text: 'Reply', done: false, anchors },
+    { id: 2, parentId: null, author: 'Cal', date: null, text: 'Loose', done: false, anchors: [] },
+  ]);
+  expect(comments.map(comment => comment.id)).toEqual(api.getComments().map(comment => comment.id));
+  const trap = new WebAssembly.RuntimeError('unreachable');
+  spyOn(session, 'resolveComment').mockImplementationOnce(() => { throw trap; });
+  await expect(api.readReview()).rejects.toBe(trap);
+});
+
+test('worker and in-thread readReview agree on the same document without layout', async () => {
+  const startWorker = await residentWorkerFactory();
+  const source = reviewDocumentBytes();
+  const { api } = await openReviewEditor(source);
+  const worker = startWorker(8301);
+  const client = new DocxSourceWorkerClient(worker);
+  const controller = createPeerlessShellController({ read: client.documentRead.bind(client), focus() {}, zoom: 1 });
+  const viewStore = createPeerlessViewStore({
+    identity: { session: 'review-parity', incarnation: 1, epoch: 1 }, version: 0,
+    throughSeq: 0, presentedThroughSeq: 0, workerSelection: null, anchors: null, editState: undefined, geometry: null,
+  });
+  try {
+    await client.openSource({ bytes: source });
+    controller.attach({ viewStore, admission: {}, session: { flush: async () => {} } } as unknown as PeerlessEditSessionBinding);
+    const workerRead = await controller.ref.readReview();
+    const inThreadRead = await api.readReview();
+    expect(workerRead.version).toBe(worker.sessions[0]!.proposalEngine.version());
+    expect(workerRead.revisions).toEqual(inThreadRead.revisions);
+    expect(workerRead.comments).toEqual(inThreadRead.comments);
+    expect(workerRead.revisions).toHaveLength(1);
+    expect(workerRead.comments).toHaveLength(3);
+  } finally {
+    controller.dispose();
+    viewStore.dispose();
+    client.destroy();
+  }
+}, 20_000);
 
 test('readRevisions groups tracked changes by revision id and keeps ids across untracked edits', async () => {
   const { api, session, replica, release, pagedEditorRef } = await pendingReplica('editing');
@@ -383,6 +471,10 @@ test('readRevisions groups tracked changes by revision id and keeps ids across u
   });
   const second = await api.readRevisions();
   expect(second.revisions.map(({ id }) => id)).toEqual(first.revisions.map(({ id }) => id));
+  const steps = [{ op: 'insertText' as const, target: search('gamma'), at: 'end' as const, text: '?' }];
+  expect(await api.applyEdits({ expectVersion: first.version, steps }))
+    .toMatchObject({ ok: false, failure: { code: 'stale-version' } });
+  expect(await api.applyEdits({ expectVersion: second.version, steps })).toMatchObject({ ok: true, applied: true });
 });
 
 test('async reads, exports and write refusals wait for the main replica while save stays independent', async () => {

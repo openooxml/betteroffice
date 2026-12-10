@@ -488,6 +488,57 @@ fn serialized_without(list: &crate::DisplayList, skipped: &[usize]) -> Vec<u8> {
 }
 
 #[test]
+fn snapshot_restores_saved_sheet_scroll_without_loading_the_worksheet() {
+    let frozen = r#"<pane ySplit="1" topLeftCell="D5" state="frozen"/>"#;
+    let split = r#"<pane ySplit="1000" topLeftCell="D5" state="split"/>"#;
+    for (top_left, pane, address, origin) in [
+        ("C40", "", "C40", "A1"),
+        ("C40", frozen, "D5", "A2"),
+        ("C40", split, "A1", "A1"),
+        ("C0", "", "A1", "A1"),
+    ] {
+        let mut parts = ooxml_opc::unzip_parts(&source(false, false)).unwrap();
+        let (_, bytes) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/worksheets/sheet1.xml")
+            .unwrap();
+        let xml = String::from_utf8(std::mem::take(bytes)).unwrap();
+        *bytes = xml
+            .replace(
+                concat!(
+                    "<sheetView workbookViewId=\"0\"><pane ySplit=\"1\"\n",
+                    "        topLeftCell=\"A2\" state=\"frozen\"/></sheetView>",
+                ),
+                &format!(
+                    r#"<sheetView workbookViewId="0" topLeftCell="{top_left}">{pane}</sheetView>"#
+                ),
+            )
+            .into_bytes();
+        let workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+        let sheet = SheetId(0);
+        let target = workbook
+            .cell_rect(sheet, CellRef::parse_a1(address).unwrap())
+            .unwrap();
+        let origin = workbook
+            .cell_rect(sheet, CellRef::parse_a1(origin).unwrap())
+            .unwrap();
+        let mut peer = hydrate(&workbook, budgets()[0]);
+        assert!(peer.source_package_is_unmaterialized_for_test());
+        let rebuilds = crate::snapshot::package::rebuild_count();
+        let info = peer.sheet_info_for(sheet).unwrap();
+        assert_eq!(
+            (info.initial_scroll_x, info.initial_scroll_y),
+            (target.x - origin.x, target.y - origin.y),
+            "{top_left} {pane}"
+        );
+        peer.set_active_sheet(sheet).unwrap();
+        assert_eq!(peer.sheet_info().unwrap(), info);
+        assert!(peer.source_package_is_unmaterialized_for_test());
+        assert_eq!(crate::snapshot::package::rebuild_count(), rebuilds);
+    }
+}
+
+#[test]
 fn snapshot_rich_text_paints_plain_until_the_package_is_parsed_then_with_its_runs() {
     let workbook = Workbook::open(&rich_text_source()).unwrap();
     let viewport = rich_text_viewport();

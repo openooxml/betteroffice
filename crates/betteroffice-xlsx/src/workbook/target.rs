@@ -288,7 +288,7 @@ fn capped_cell_targets(keys: &[String], cells: &[CellAddress]) -> (Vec<CellTarge
     (targets, cells.len() > MAX_DIAGNOSTIC_CELLS)
 }
 
-fn parse_cell(text: &str) -> Option<CellRef> {
+pub(super) fn parse_cell(text: &str) -> Option<CellRef> {
     CellRef::parse_a1(&text.to_ascii_uppercase())
         .ok()
         .map(|cell| CellRef::new(cell.row, cell.col))
@@ -495,6 +495,7 @@ impl Workbook {
         operation: &EditOperation,
         target: Resolved,
         allow_protected: bool,
+        fill_source: Option<CellRange>,
     ) -> Option<(EditFailureCode, String)> {
         let workbook_wide = matches!(
             operation,
@@ -510,12 +511,24 @@ impl Workbook {
         };
         match operation {
             EditOperation::ReplaceText { .. } => None,
+            EditOperation::FillRange { .. } => self
+                .locked_cell(
+                    target.sheet,
+                    target
+                        .iter()
+                        .filter(|at| fill_source.is_none_or(|source| !source.contains(*at))),
+                )
+                .map(|message| (EditFailureCode::LockedTarget, message)),
             EditOperation::SetCellInputs { .. }
+            | EditOperation::SetCopiedCellInputs { .. }
             | EditOperation::SetCellValues { .. }
-            | EditOperation::SetFormulas { .. } => self
+            | EditOperation::SetFormulas { .. }
+            | EditOperation::SetCopiedFormulas { .. } => self
                 .locked_cell(target.sheet, target.iter())
                 .map(|message| (EditFailureCode::LockedTarget, message)),
-            EditOperation::SetNumberFormat { .. } | EditOperation::PatchStyle { .. } => {
+            EditOperation::SetNumberFormat { .. }
+            | EditOperation::PatchStyle { .. }
+            | EditOperation::ApplyFormat { .. } => {
                 if format_cells {
                     None
                 } else {
@@ -534,7 +547,13 @@ impl Workbook {
             EditOperation::SetAutoFilter { .. } => {
                 self.layout_protection_refusal(target.sheet, "autoFilter")
             }
-            EditOperation::SetFreezePanes { .. } => None,
+            EditOperation::SetFreezePanes { .. }
+            | EditOperation::SetDefinedName { .. }
+            | EditOperation::DeleteDefinedName { .. } => None,
+            EditOperation::AddConditionalFormat { .. }
+            | EditOperation::RemoveConditionalFormat { .. } => {
+                self.sheet_write_refusal(target.sheet)
+            }
             _ => unreachable!("structure steps use their own planner"),
         }
     }

@@ -1,5 +1,28 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { type ActScopeLog, logTestStart, openSummaryLine } from './react-act-scope';
+import { formatDomNode } from './test-dom-format';
+
+const inspectCustom = Symbol.for('nodejs.util.inspect.custom');
+const installDomFormatter = () => {
+  const prototype = globalThis.Node?.prototype;
+  if (!prototype) return;
+  try {
+    Object.defineProperty(prototype, inspectCustom, {
+      value(this: Node) { return formatDomNode(this); },
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  } catch {}
+};
+
+const register = GlobalRegistrator.register.bind(GlobalRegistrator);
+GlobalRegistrator.register = (...args: Parameters<typeof register>) => {
+  const result = register(...args);
+  installDomFormatter();
+  return result;
+};
+installDomFormatter();
 
 // React flushes passive effects, unmount cleanups included, in scheduler macrotasks; they need the DOM globals to run.
 const unregister = GlobalRegistrator.unregister.bind(GlobalRegistrator);
@@ -32,6 +55,12 @@ try {
   beforeEach(() => {
     try {
       logTestStart(actScopeLog(), require.cache, writeStderr);
+    } catch {}
+    try {
+      const testingLibrary = require.cache[require.resolve('@testing-library/dom')]?.exports as
+        | typeof import('@testing-library/dom')
+        | undefined;
+      testingLibrary?.configure({ asyncUtilTimeout: 2500 });
     } catch {}
   });
 } catch {}

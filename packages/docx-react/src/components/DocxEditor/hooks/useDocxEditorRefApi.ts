@@ -18,7 +18,8 @@ import type {
   WasmModuleMemory,
 } from '@betteroffice/docx/yrs';
 import { createStyleResolver } from '@betteroffice/docx/styles';
-import { groupRevisions } from '../revisionGroups';
+import { groupReview, groupRevisions } from '../revisionGroups';
+import { readReviewComments } from '../../../../../../shared/office-session/docxReview';
 import type { DocxInput, ScrollToParaIdOptions } from '@betteroffice/docx/utils';
 import type { DisplayList } from '@betteroffice/docx/layout/render';
 import type { DocxDocumentChange, DocxEditorRef } from '../../DocxEditor';
@@ -97,6 +98,7 @@ export const DOCX_REF_REPLICA_ACCESS = {
   setZoom: 'independent',
   getZoom: 'independent',
   focus: 'sync',
+  blur: 'independent',
   getCurrentPage: 'independent',
   getTotalPages: 'independent',
   getMemoryStats: 'independent',
@@ -109,6 +111,7 @@ export const DOCX_REF_REPLICA_ACCESS = {
   loadDocumentBuffer: 'independent',
   readParagraphs: 'await',
   readRevisions: 'await',
+  readReview: 'await',
   getParagraphIdentities: 'await',
   resolveParagraphAnchors: 'await',
   listContentControls: 'await',
@@ -623,6 +626,7 @@ export function useDocxEditorRefApi({
   loadParsedDocument,
   loadBuffer,
   comments,
+  commentsRef,
   setComments,
   setShowCommentsSidebar,
   contentChangeSubscribersRef,
@@ -657,6 +661,7 @@ export function useDocxEditorRefApi({
   loadParsedDocument: (doc: Document) => void;
   loadBuffer: (buffer: DocxInput) => Promise<void>;
   comments: Comment[];
+  commentsRef?: React.RefObject<Comment[]>;
   setComments: React.Dispatch<React.SetStateAction<Comment[]>>;
   setShowCommentsSidebar: React.Dispatch<React.SetStateAction<boolean>>;
   contentChangeSubscribersRef: React.RefObject<Set<(doc: Document) => void>>;
@@ -801,6 +806,15 @@ export function useDocxEditorRefApi({
       const result = await flushEditorInput(pagedEditorRef, experimentalWorkerOpen);
       if (!result.ok && result.code !== 'editor-unavailable') throw result.error;
     };
+    const ownedRevisions = (session: YrsSession) => {
+      const owned = new Set(session.getProposals().proposals.flatMap((proposal) => proposal.revisionIds));
+      if (hasEditorWorkerProposalRounds(session)) {
+        for (const proposal of registeredWorkerProposalAuthority(session)?.snapshot()?.proposals ?? []) {
+          for (const id of proposal.revisionIds) owned.add(id);
+        }
+      }
+      return owned;
+    };
     const direct: DocxEditorRef = {
       commands,
       getDocument: () =>
@@ -813,6 +827,7 @@ export function useDocxEditorRefApi({
       setZoom,
       getZoom: () => zoom,
       focus: () => pagedEditorRef.current?.focus(),
+      blur: () => pagedEditorRef.current?.blur(),
       getCurrentPage: () => readCurrentPage?.() ?? scrollPageInfo.currentPage,
       // A preview's layouts are partial, so the count is the full document's even
       // before its pages replace the preview's, as `whenLayoutComplete` reports it.
@@ -842,18 +857,24 @@ export function useDocxEditorRefApi({
       readRevisions: async () => {
         if (held() && readWorkerDocument) {
           await flush();
-          return { revisions: groupRevisions((await readWorkerDocument({ kind: 'readRevisions' })).value) };
+          const { version, value } = await readWorkerDocument({ kind: 'readRevisions' });
+          return { version, revisions: groupRevisions(value) };
         }
         const { session } = await mainSession();
-        const owned = new Set(
-          session.getProposals().proposals.flatMap((proposal) => proposal.revisionIds)
-        );
-        if (hasEditorWorkerProposalRounds(session)) {
-          for (const proposal of registeredWorkerProposalAuthority(session)?.snapshot()?.proposals ?? []) {
-            for (const revisionId of proposal.revisionIds) owned.add(revisionId);
-          }
+        return { version: session.version(), revisions: groupRevisions(session.listRevisions(), ownedRevisions(session)) };
+      },
+      readReview: async () => {
+        if (held() && readWorkerDocument) {
+          const { session } = await flushedSession(pagedEditorRef, experimentalWorkerOpen);
+          const { version, value } = await readWorkerDocument({ kind: 'readReview' });
+          if (pagedEditorRef.current?.getYrsSession() !== session) throw new Error('The document changed while reading review');
+          return groupReview(version, value);
         }
-        return { revisions: groupRevisions(session.listRevisions(), owned) };
+        const { session } = await mainSession();
+        if (pagedEditorRef.current?.getYrsSession() !== session) throw new Error('The document changed while reading review');
+        return groupReview(session.version(), {
+          revisions: session.listRevisions(), comments: readReviewComments(session, opening() ? [] : commentsRef?.current ?? comments),
+        }, ownedRevisions(session));
       },
       getParagraphIdentities: () => {
         const main = async () =>
@@ -1262,6 +1283,7 @@ export function useDocxEditorRefApi({
       listContentControls: direct.listContentControls,
       findContentControls: direct.findContentControls,
       exportStructuredWithPages: direct.exportStructuredWithPages,
+      readReview: direct.readReview,
       proposeChange: (options) => {
         if (!hostProposalsAllowed()) return false;
         if (!options.search && !options.replaceWith) return false;
@@ -1310,6 +1332,7 @@ export function useDocxEditorRefApi({
       loadParsedDocument,
       loadBuffer,
       comments,
+      commentsRef,
       commands,
       workerMemory,
       settledDisplayList,

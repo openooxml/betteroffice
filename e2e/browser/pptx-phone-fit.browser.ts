@@ -9,6 +9,7 @@ const a = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 const r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const slides = [1, 2, 3];
 const titleOffsetX = 914400;
+const TOUCH_GESTURE_SETTLE_MS = 350;
 const relationships = (items: string) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items}</Relationships>`;
 const override = (part: string, type: string) => `<Override PartName="/${part}" ContentType="application/vnd.openxmlformats-officedocument.presentationml.${type}+xml"/>`;
 
@@ -99,6 +100,7 @@ test.describe('pptx editor on a phone', () => {
 
     const x = box.x + box.width * 0.35;
     const cdp = await page.context().newCDPSession(page);
+    let dragTouchEndedAt: number;
     try {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
       for (let step = 1; step <= 8; step++) {
@@ -108,6 +110,7 @@ test.describe('pptx editor on a phone', () => {
         });
       }
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      dragTouchEndedAt = performance.now();
     } finally {
       await cdp.detach();
     }
@@ -117,6 +120,8 @@ test.describe('pptx editor on a phone', () => {
 
     const saveButton = page.getByRole('button', { name: 'Save', exact: true }).first();
     await expect(saveButton).toBeEnabled();
+    const remainingSettleMs = TOUCH_GESTURE_SETTLE_MS - (performance.now() - dragTouchEndedAt);
+    if (remainingSettleMs > 0) await page.waitForTimeout(Math.ceil(remainingSettleMs));
     const downloading = page.waitForEvent('download');
     await saveButton.tap();
     const download = await downloading;

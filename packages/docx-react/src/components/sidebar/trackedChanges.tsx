@@ -39,6 +39,11 @@ export interface TrackedChangeCardRenderProps extends SidebarItemRenderProps {
 /** Review display and author customization. */
 export interface TrackedChangesOptions {
   display?: 'cards' | 'dots';
+  /**
+   * `'word'` paints tracked changes as Word's All Markup view with author colours,
+   * underlined insertions, struck deletions, and change bars. Defaults to `'default'` to keep the current look.
+   */
+  appearance?: 'default' | 'word';
   getAuthorAppearance?: (author: { name: string; kind: TrackedChangeAuthorKind }) => TrackedChangeAuthorAppearance | undefined;
   renderCard?: (props: TrackedChangeCardRenderProps) => ReactNode;
 }

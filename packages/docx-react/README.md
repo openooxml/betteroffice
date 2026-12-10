@@ -49,6 +49,7 @@ All props below are optional. Omit the document source to show the placeholder.
 | `showRuler` | `boolean` | Show the ruler; defaults to `false`. |
 | `showZoomControl` | `boolean` | Show zoom controls; defaults to `true`. |
 | `showHiddenText` | `boolean` | Include hidden text in layout; defaults to `false`. |
+| `trackedChanges.appearance` | `'default' \| 'word'` | Set to `'word'` for Word’s All Markup view with author colors, underlined insertions, struck deletions, and margin change bars. Defaults to `'default'`. |
 | `previewFirstPage` | `boolean` | Paint a display-only first page while the document opens; off by default and ignored with collaboration. |
 | `onFirstPagePainted` | `() => void` | Called once per document when its first pages paint. |
 | `onReady` | `(api: DocxEditorRef) => void` | Worker editor: called once per document after its first page has painted, on a later turn, with the api the ref exposes, and never after the editor has unmounted or the file has changed. |
@@ -78,7 +79,7 @@ Queued work that cannot run is refused with the exported `DocxCommandAdmissionEr
 
 Use `readPositionAtPoint(clientX, clientY)` for a versioned text target at viewport coordinates.
 Use `scrollToParagraph(paraId)` for async paragraph navigation. Both support the default worker
-runtime.
+runtime. There, a paragraph inside a header, footer, footnote or endnote returns `false`.
 
 `getPositionAtPoint` and `scrollToParaId` throw `DocxSyncApiError` on the default editor; use
 `readPositionAtPoint` and `scrollToParagraph`.

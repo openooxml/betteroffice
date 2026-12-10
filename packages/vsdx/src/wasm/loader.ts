@@ -1,6 +1,7 @@
 import initWasmModule, { VsdxDocument, VsdxRenderer, rendererVersion, decodeFontFace as decodePackedFontFace } from './generated/vsdx_wasm.js';
 import { copyDecodedFace, fontBytes, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
 import { renderPng as renderEnginePng } from './enginePng';
+import { wasmAssetUrl } from './asset';
 
 export const decodeFontFace: FontDecoder = async (bytes, { codec, dict, maxOutput }) => {
   await initWasm();
@@ -70,7 +71,7 @@ const MAX_QUEUED_UPDATE_BYTES = 8 * 1024 * 1024;
 
 let initialized = false;
 let initialization: Promise<void> | undefined;
-export function initWasm(input: WasmInitInput = new URL('./generated/vsdx_wasm_bg.wasm', import.meta.url)): Promise<void> {
+export function initWasm(input: WasmInitInput = wasmAssetUrl()): Promise<void> {
   if (initialized) return Promise.resolve();
   if (initialization) return initialization;
   initialization = initWasmModule({ module_or_path: input }).then(() => { initialized = true; }, error => { initialization = undefined; throw toError(error); });

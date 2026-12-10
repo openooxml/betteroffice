@@ -152,6 +152,7 @@ beforeEach(() => {
   globalThis.ResizeObserver = class {
     constructor(callback: ResizeObserverCallback) { resized = callback; }
     observe() {}
+    unobserve() {}
     disconnect() {}
   } as unknown as typeof ResizeObserver;
   restorers.push(() => {

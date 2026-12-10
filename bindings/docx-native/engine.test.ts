@@ -811,6 +811,38 @@ describe('docx native engine parity', () => {
     }
   });
 
+  test.each(['session', 'module'])('%s measure-font registration accepts WOFF2', (scope) => {
+    const face = (suffix: 'ttf' | 'woff2') => new Uint8Array(readFileSync(new URL(
+      `../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.${suffix}`, import.meta.url,
+    )));
+    const woff2 = face('woff2');
+    const session = scope === 'session' ? new native.EditSession(82) : undefined;
+    const engine = session ?? native;
+    const measure = (bytes: Uint8Array) => {
+      const font = engine.register_measure_font(bytes);
+      return JSON.parse(engine.measure_paragraph_json(JSON.stringify({
+        block: { kind: 'paragraph', id: 1, runs: [{ kind: 'text', text: 'ABC CBA' }] },
+        maxWidth: 160,
+        fontChains: { 'synthetic host|0|0': [font] },
+        defaults: { fontSize: 12, fontFamily: 'Synthetic Host' },
+        authoritativeShaping: true,
+      }))) as { lines: { width: number; glyphRuns?: string }[] };
+    };
+
+    try {
+      engine.clear_measure_fonts();
+      expect(caughtValue(() => engine.register_measure_font(woff2.subarray(0, 64))))
+        .toBe('font parse error: Invalid sfnt version 0x774F4632');
+      const reference = measure(face('ttf'));
+      expect(reference.lines.some((line) => line.width > 0 && line.glyphRuns)).toBe(true);
+      engine.clear_measure_fonts();
+      expect(measure(woff2)).toEqual(reference);
+    } finally {
+      if (session) session.free();
+      else native.clear_measure_fonts();
+    }
+  });
+
   test('region layouts, retained metadata, frames and resident input match', () => {
     const expected = new wasm.EditSession(91);
     const actual = new native.EditSession(91);
@@ -2713,4 +2745,13 @@ describe('docx native panic hook', () => {
     const report = lines.findIndex((line, index) => index > prefixed[0]! && /^thread .* panicked at /.test(line));
     expect(report, child.stderr).toBeGreaterThan(prefixed[0]!);
   });
+});
+
+test('native and wasm decode standard WOFF2 to the reference font', () => {
+  const bytes = new Uint8Array(readFileSync(new URL('../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2', import.meta.url)));
+  for (const engine of [wasm, native]) {
+    const { font, payload } = engine.decodeFontFace(bytes, 'woff2');
+    expect(new Bun.CryptoHasher('sha256').update(font).digest('hex')).toBe('82f68c00d05d85acb6393df3a6ced1b89cd44bb879b505b69eff507236209cd0');
+    expect(payload).toBeUndefined();
+  }
 });

@@ -85,6 +85,8 @@ import {
 } from './PeerlessWorkerSurface';
 import { PeerlessWorkerAnnouncer } from './PeerlessWorkerAnnouncer';
 import { sheetPictures } from './sheetPictures';
+import { mirrorSessionPaint, xlsxSessionPaintPixels } from './sessionPaint';
+import { xlsxSessionPaintOf } from '../../../../shared/office-session/xlsxSessionPaint';
 import { WorkbookFailure } from '../components/WorkbookFailure';
 import { LoadingLayer } from '../components/LoadingLayer';
 
@@ -232,6 +234,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const [commands] = useState(createXlsxCommandController);
   const [active, setActive, activeRef] = useSyncedState(0);
   const activeSheetId = useRef<string | undefined>(undefined);
+  const viewSheetId = useRef<string | undefined>(undefined);
   const [presentation] = useState(() => new WorkerPresentationStore());
   const { setSelection, selectionRef, setView, viewRef, setPainted } = presentation;
   const [catalog, setCatalog, catalogRef] = useSyncedState<WorkbookSheetSummary[]>([]);
@@ -294,7 +297,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     clearSelection: () => {}, refreshProposals: () => {}, recoverInput: async () => {},
     selectCells: () => false, selectCellsAsync: async () => false, apply: () => {},
   }));
-  const { run, error, loading } = usePeerlessSessionWorkbook(props, commands.store, bridge, {
+  const { run, error, loading, fonts } = usePeerlessSessionWorkbook(props, commands.store, bridge, {
     backend: 'peerless', initialViewport: () => {
       const scroll = scrollRef.current;
       if (!scroll?.clientWidth || !scroll.clientHeight) return undefined;
@@ -304,11 +307,15 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   });
   const ownerRef = useRef(run);
   ownerRef.current = run;
-  const paintWithDefaultFonts = useDefaultFonts(run, run?.session.call.decodeFontFace, props.defaultFonts,
+  const workerPaint = run && xlsxSessionPaintOf(run.session);
+  const paintWithDefaultFonts = useDefaultFonts(run, run?.session.call.decodeFontFace, fonts ? undefined : props.defaultFonts,
     () => { if (run?.current && !run.failure) sourceRef.current?.schedule(); },
-    () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; }, props.remoteFonts, props.loadFontFace);
+    () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; },
+    fonts ? undefined : props.remoteFonts, fonts ? undefined : props.loadFontFace, fonts, workerPaint || undefined);
   const sheetSelections = useMemo(() => new Map<string, Selection>(), [run]);
   const sheetScrolls = useMemo(() => new Map<string, { x: number; y: number }>(), [run]);
+  const pendingSheetReveal = useRef<{ navigation: number; x: number; y: number } | null>(null);
+  const revealedExtent = useRef<{ sheet: number; contentWidth: number; contentHeight: number } | null>(null);
   const neighborFrames = useMemo(() => new Map<number, NeighborFrame>(), [run]);
   const neighborTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const neighborRevision = useRef(0);
@@ -325,17 +332,31 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       (target && target.sheetId === id ? commandSelection(target) : null) ?? selectionAt({ row: 0, col: 0 });
   };
   const restoreSheetScroll = (view: WorkbookSheetView) => {
-    const scroll = scrollRef.current;
-    if (!scroll) return;
-    const content = scroll.firstElementChild as HTMLElement | null;
-    if (content) {
-      content.style.width = `${view.contentWidth * zoomRef.current}px`;
-      content.style.height = `${view.contentHeight * zoomRef.current}px`;
-    }
     const id = sheetId(view.sheet);
-    const position = id ? sheetScrolls.get(id) : undefined;
-    scroll.scrollLeft = (position?.x ?? view.initialScrollX) * zoomRef.current;
-    scroll.scrollTop = (position?.y ?? view.initialScrollY) * zoomRef.current;
+    viewSheetId.current = id;
+    const scroll = scrollRef.current;
+    if (!scroll) { setView(view); return; }
+    const pending = pendingSheetReveal.current;
+    const position = pending?.navigation === navigation.current ? pending : id ? sheetScrolls.get(id) : undefined;
+    pendingSheetReveal.current = null;
+    const x = position?.x ?? view.initialScrollX;
+    const y = position?.y ?? view.initialScrollY;
+    const paneFree = view.frozenCols === 0 && view.frozenRows === 0;
+    const extentX = paneFree ? view.initialScrollX : 0;
+    const extentY = paneFree ? view.initialScrollY : 0;
+    const scale = zoomRef.current;
+    const extended = extendScrollExtent(scroll, view, {
+      x: extentX,
+      y: extentY,
+      w: extentX ? scroll.clientWidth / scale : 0,
+      h: extentY ? scroll.clientHeight / scale : 0,
+    }, scale);
+    if (extended.contentWidth !== view.contentWidth || extended.contentHeight !== view.contentHeight) {
+      revealedExtent.current = { sheet: view.sheet, contentWidth: extended.contentWidth, contentHeight: extended.contentHeight };
+    }
+    setView(extended);
+    scroll.scrollLeft = x * scale;
+    scroll.scrollTop = y * scale;
   };
   const editable = () => Boolean(ownerRef.current?.ready && !ownerRef.current.retiring &&
     !ownerRef.current.failure && !ownerRef.current.readOnly && !propsRef.current.readOnly && !coordinatorRef.current?.readOnly);
@@ -462,11 +483,14 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     (scrollRef.current?.clientHeight ?? 0) / zoomRef.current);
   const placeSelection = (sheet: number, next: Selection) => {
     const nextId = sheetId(sheet);
-    if (sheet === activeRef.current && nextId === activeSheetId.current && sameSelection(selectionRef.current, next)) return;
+    const previousSheet = activeRef.current;
     const previousId = activeSheetId.current;
+    if (sheet === previousSheet && nextId === previousId && sameSelection(selectionRef.current, next)) return;
     const scroll = scrollRef.current;
-    if ((nextId !== previousId || sheet !== activeRef.current) && scroll) {
-      if (previousId) sheetScrolls.set(previousId, { x: scroll.scrollLeft / zoomRef.current, y: scroll.scrollTop / zoomRef.current });
+    if ((nextId !== previousId || sheet !== previousSheet) && scroll) {
+      if (previousId && viewSheetId.current === previousId && viewRef.current?.sheet === previousSheet) {
+        sheetScrolls.set(previousId, { x: scroll.scrollLeft / zoomRef.current, y: scroll.scrollTop / zoomRef.current });
+      }
       const position = nextId ? sheetScrolls.get(nextId) : undefined;
       scroll.scrollLeft = (position?.x ?? 0) * zoomRef.current;
       scroll.scrollTop = (position?.y ?? 0) * zoomRef.current;
@@ -482,6 +506,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     setSelectedChart(null);
     draftController.selectionChanged();
     commands.refresh();
+    if (nextId !== previousId && sheet === previousSheet) refreshSheetGeometry(true);
   };
   const geometryKnown = (context: NavigationContext, cell: CellAddr, stable = false) => {
     const painted = sourceRef.current?.painted;
@@ -535,10 +560,12 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (previousZoom !== undefined && !cellInViewport(scroll, geometry.rect, previousZoom)) return;
       const view = viewRef.current;
       const id = sheetId(sheet);
-      if (!view || view.sheet !== sheet) {
-        if (id) sheetScrolls.set(id, geometry.scrollPosition);
-        scroll.scrollLeft = geometry.scrollPosition.x * zoomRef.current;
-        scroll.scrollTop = geometry.scrollPosition.y * zoomRef.current;
+      if (!view || view.sheet !== sheet || viewSheetId.current !== id) {
+        const target = geometry.scrollPosition;
+        if (id) sheetScrolls.set(id, target);
+        pendingSheetReveal.current = { navigation: at, ...target };
+        scroll.scrollLeft = target.x * zoomRef.current;
+        scroll.scrollTop = target.y * zoomRef.current;
         sourceRef.current?.schedule();
         return;
       }
@@ -897,25 +924,25 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     });
   };
   const geometryRevision = useRef(0);
-  const revealedExtent = useRef<{ sheet: number; contentWidth: number; contentHeight: number } | null>(null);
   const refreshSheetGeometry = useCallback((paint = false) => {
     const owner = ownerRef.current;
     if (!owner?.ready || owner.failure) return;
     const sheet = activeRef.current;
+    const id = activeSheetId.current;
     const revision = ++geometryRevision.current;
     void owner.session.call.sheetView(sheet).then((next) => {
       if (ownerRef.current !== owner || !owner.current || owner.failure ||
-        revision !== geometryRevision.current || activeRef.current !== next.sheet) return;
-      const changedSheet = viewRef.current?.sheet !== next.sheet;
-      const revealed = revealedExtent.current;
+        revision !== geometryRevision.current || activeRef.current !== next.sheet || activeSheetId.current !== id) return;
+      const changedSheet = viewRef.current?.sheet !== next.sheet || viewSheetId.current !== id;
+      const revealed = changedSheet ? null : revealedExtent.current;
       if (revealed?.sheet !== next.sheet) revealedExtent.current = null;
       const view = revealed?.sheet === next.sheet ? {
         ...next,
         contentWidth: Math.max(next.contentWidth, revealed.contentWidth),
         contentHeight: Math.max(next.contentHeight, revealed.contentHeight),
       } : next;
-      setView(view);
       if (changedSheet) restoreSheetScroll(view);
+      else setView(view);
       if (paint || changedSheet) sourceRef.current?.schedule();
     }).catch((error) => {
       if (ownerRef.current === owner && owner.current && !owner.failure && revision === geometryRevision.current) owner.fail(error);
@@ -946,7 +973,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       while (requests.size > 256) requests.delete(requests.keys().next().value!);
       if (command.kind === 'select' || command.kind === 'setActiveSheet' || command.kind === 'undo' || command.kind === 'redo' ||
         'selection' in command.payload) {
-        selectionCommands.add(event.seq); causalSelection.current = event.seq;
+        selectionCommands.add(event.seq);
+        // Refused, these change nothing, so a draft depends only on what they depended on.
+        const keepsActiveCell = command.kind === 'patchRangeStyle' || command.kind === 'setNumberFormat' ||
+          command.kind === 'applyFormat' || command.kind === 'applyOps' && 'toolbar' in command.payload;
+        causalSelection.current = keepsActiveCell ? command.afterSeq ?? null : event.seq;
       }
       if (command.kind === 'applyOps' && 'toolbar' in command.payload && command.payload.toolbar.id === 'paintFormat') {
         const target = command.payload.toolbar.target;
@@ -1039,8 +1070,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (kept && kept.index !== activeRef.current) {
         const previous = activeRef.current;
         geometryRevision.current += 1;
-        if (viewRef.current?.sheet === previous) setView({ ...viewRef.current, sheet: kept.index });
-        if (revealedExtent.current?.sheet === previous) revealedExtent.current = { ...revealedExtent.current, sheet: kept.index };
+        if (viewSheetId.current === kept.id && viewRef.current?.sheet === previous) {
+          setView({ ...viewRef.current, sheet: kept.index });
+          if (revealedExtent.current?.sheet === previous) revealedExtent.current = { ...revealedExtent.current, sheet: kept.index };
+        }
         setActive(kept.index);
         sourceRef.current?.schedule();
       } else if (!kept && sheets.length > 0) {
@@ -1096,7 +1129,9 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     align: XlsxRevealAlignment, live: () => boolean, version: string): Promise<XlsxPluginNavigationFailureCode | null> => {
     const revision = navigation.current;
     const painted = sourceRef.current?.painted;
-    const cachedView = viewRef.current?.sheet === sheet && viewRef.current.version === version ? viewRef.current : null;
+    const id = sheetId(sheet);
+    const cachedView = viewRef.current?.sheet === sheet && viewRef.current.version === version && viewSheetId.current === id
+      ? viewRef.current : null;
     const rect = painted?.version === version && painted.request.sheet === sheet && painted.geometry
       ? cellRect(painted.geometry, cell.row, cell.col) : null;
     const [geometry, view] = await Promise.all([
@@ -1111,7 +1146,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     }
     const scroll = scrollRef.current;
     if (!scroll) return 'layout-unavailable';
-    if (viewRef.current !== view) { geometryRevision.current += 1; setView(view); }
+    if (viewRef.current !== view) {
+      geometryRevision.current += 1;
+      viewSheetId.current = id;
+      setView(view);
+    }
     const scale = zoomRef.current;
     const left = scroll.scrollLeft / scale;
     const top = scroll.scrollTop / scale;
@@ -1227,7 +1266,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (pluginNavigation.current === pendingNavigation) {
         pluginNavigation.current = null;
         if (ownerRef.current === owner && owner.current && !owner.failure &&
-          activeRef.current !== viewRef.current?.sheet) refreshSheetGeometry(true);
+          (activeRef.current !== viewRef.current?.sheet || viewSheetId.current !== activeSheetId.current)) refreshSheetGeometry(true);
       }
     }
   };
@@ -1250,6 +1289,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     cancelGestures();
     setRefusal(null); presentation.reset();
     activeSheetId.current = undefined;
+    viewSheetId.current = undefined;
+    pendingSheetReveal.current = null;
     setSelectedChart(null); setChartPreview(null); setFormatToken(null); setProposals([]); setStaleFor({});
     setProposalsPanelOpen(false); formatSource.current = null;
     setCatalog(run?.session.editState.sheets ?? run?.session.state.sheets ?? []);
@@ -1263,6 +1304,12 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (!run) return;
     const resolveImage = sheetPictures((assetId) => run.session.call.mediaBytes(assetId),
       () => { if (run.current && !run.failure) sourceRef.current?.schedule(); });
+    const mirror = workerPaint && mirrorSessionPaint(workerPaint);
+    let mirroredCanvas: HTMLCanvasElement | undefined;
+    const clearMirror = mirror && (() => {
+      if (mirroredCanvas) xlsxSessionPaintPixels.delete(mirroredCanvas);
+      mirroredCanvas = undefined;
+    });
     picturesRef.current = resolveImage;
     const source = new PeerlessWorkerPaintSource({
       generation: run.generation, commandIdentity: run.session.commandIdentity,
@@ -1283,9 +1330,14 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         canvas.width = Math.round(request.width * request.dpr);
         canvas.height = Math.round(request.height * request.dpr);
         canvas.style.width = `${request.width}px`; canvas.style.height = `${request.height}px`;
-        canvas.dataset.defaultFonts = paintWithDefaultFonts(frame.displayList,
-          (list) => paintDisplayList(context, list, request.dpr * request.zoom, undefined, { resolveImage }))
-          ? 'settled' : 'pending';
+        canvas.dataset.defaultFonts = paintWithDefaultFonts(frame.displayList, (list) => {
+          paintDisplayList(context, list, request.dpr * request.zoom, undefined, { resolveImage });
+          if (mirror) {
+            if (mirroredCanvas !== canvas) clearMirror?.();
+            mirroredCanvas = canvas;
+            mirror(canvas, context, frame.displayList, list, request.dpr * request.zoom, resolveImage);
+          }
+        }) ? 'settled' : 'pending';
         canvas.dataset.workerSequence = String(frame.sequence);
         canvas.dataset.commandCoverage = String(frame.coversThroughSeq ?? 0);
         canvas.dataset.paintSource = frame.source; canvas.dataset.workerZoom = String(request.zoom);
@@ -1315,32 +1367,33 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       withScriptFonts: paintWithDefaultFonts.withScriptFonts, resolveImage });
     echoRef.current = echo;
     const sheet = run.session.editState.activeSheet ?? run.session.state.activeSheet;
-    activeSheetId.current = sheetId(sheet);
+    const id = sheetId(sheet);
+    activeSheetId.current = id;
     setActive(sheet);
     const openView = (next: WorkbookSheetView) => {
-      if (!run.current || run.failure || sourceRef.current !== source) return;
-      setView(next);
-      activeSheetId.current = sheetId(sheet);
+      if (!run.current || run.failure || sourceRef.current !== source ||
+        activeRef.current !== next.sheet || activeSheetId.current !== id) return;
+      restoreSheetScroll(next);
       const selected = sheetSelection(sheet);
       setSelection(selectionAt({ row: 0, col: 0 }));
       if (!sameSelection(selectionRef.current, selected)) void selectionNavigation.select(selected,
         { ...navigationOptions(), apply: (resolved) => { placeSelection(sheet, resolved); return true; } }, sheet);
-      restoreSheetScroll(next);
     };
     const initial = run.session.initialPaint;
     if (initial) { openView(initial.sheetView); if (!source.installInitial(initial.frame)) source.schedule(); }
     else void run.session.call.sheetView(sheet).then((next) => {
       openView(next); source.schedule();
     }).catch((error) => run.fail(error));
-    run.beforeRetire = () => { pluginHost.beginLoad(); cancelGestures(); presentation.cancel(); coordinator.retire(); draftController.dispose(); source.dispose(); resolveImage.dispose(); };
+    run.beforeRetire = () => { clearMirror?.(); pluginHost.beginLoad(); cancelGestures(); presentation.cancel(); coordinator.retire(); draftController.dispose(); source.dispose(); resolveImage.dispose(); };
     return () => {
+      clearMirror?.();
       cancelGestures(); presentation.cancel();
       echo.dispose(); source.dispose(); resolveImage.dispose(); coordinator.retire(); draftController.dispose();
       if (sourceRef.current === source) sourceRef.current = null;
       if (echoRef.current === echo) echoRef.current = null;
       if (picturesRef.current === resolveImage) picturesRef.current = null;
     };
-  }, [run, coordinator, draftController, capture, cancelChartResize]);
+  }, [run, coordinator, draftController, capture, cancelChartResize, workerPaint]);
   useEffect(() => {
     neighborFrames.clear();
     neighborRevision.current += 1;
@@ -1395,7 +1448,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     return () => media?.removeEventListener('change', changed);
   }, []);
   useEffect(() => {
-    if (!run?.ready || active === viewRef.current?.sheet) return;
+    if (!run?.ready || active === viewRef.current?.sheet && viewSheetId.current === activeSheetId.current) return;
     if (pluginNavigation.current?.owner === run && pluginNavigation.current.sheetId ===
       run.session.editState.sheets?.find((sheet) => sheet.index === active)?.id) return;
     refreshSheetGeometry(true);
@@ -1761,7 +1814,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);
       }
     },
-    exportFonts: (fonts) => editorExportFaces(fonts, run?.session.call.decodeFontFace, propsRef.current.defaultFonts),
+    exportFonts: (requests) => editorExportFaces(requests, run?.session.call.decodeFontFace, propsRef.current.defaultFonts, undefined, fonts),
     deliverPng(bytes) {
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
       const anchor = document.createElement('a');
@@ -1903,6 +1956,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     dropChart();
     selectHeader(axis, index, event.shiftKey);
     focus();
+    // the labels are not focusable: the press's default action would blur the grid again.
+    event.preventDefault();
   };
   const onHeaderResize = (axis: 'col' | 'row', index: number, size: number,
     run?: { at: number; count: number }) => {
@@ -1972,6 +2027,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       };
       return { label: t(axis === 'columnHeader' ? 'editor.columnHeaderMenuLabel' : 'editor.rowHeaderMenuLabel'),
         testId: axis === 'columnHeader' ? 'xlsx-column-header-menu' : 'xlsx-row-header-menu',
+        returnFocus: focus,
         entries: () => guardEntries(xlsxContextMenuEntries(axis, commands.store, t, freezeTarget()),
           () => !run?.failure && editable()) };
     },

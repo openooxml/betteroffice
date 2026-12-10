@@ -1,3 +1,5 @@
+import { largeSetRecalcTiming } from '../scripts/office-quality/recalc-timing.mjs';
+
 const FORMATS = ['docx', 'pptx', 'xlsx'] as const;
 type Format = (typeof FORMATS)[number];
 type Engine = 'commit' | 'libreoffice';
@@ -98,7 +100,7 @@ function timingEngine(value: unknown) {
   const side = record(value);
   if (side.successful !== undefined) count(side.successful);
   timingStats(side);
-  return mean(side.mean_ms);
+  mean(side.mean_ms);
 }
 
 function timingRatio(ratio: Record<string, unknown>) {
@@ -138,8 +140,8 @@ function timingChannels(value: unknown) {
     }
   }
   const channels = record(timing.channels);
-  timingEngine(channels.published);
-  return readSides(channels, timingEngine, false);
+  for (const engine of ['published', 'commit', 'libreoffice']) timingEngine(channels[engine]);
+  return channels;
 }
 
 function formatSummary(format: Format, value: unknown) {
@@ -153,11 +155,9 @@ function formatSummary(format: Format, value: unknown) {
   if (calculations?.published !== undefined) recalcEngine(calculations.published);
   if (calculations?.time !== undefined) recalcTime(calculations.time);
   const recalc = calculations ? readSides(calculations, recalcEngine, false) : undefined;
-  let meanMs = entry.timing === undefined ? undefined : timingChannels(entry.timing);
-  if (entry.timing === undefined && format === 'xlsx' && calculations) {
-    const means = readSides(calculations, (side) => mean(record(side).mean_ms ?? null), false);
-    if (means.commit !== null || means.libreoffice !== null) meanMs = means;
-  }
+  const timing = entry.timing === undefined ? undefined : timingChannels(entry.timing);
+  const channels = format === 'xlsx' ? largeSetRecalcTiming(entry.timing, calculations).channels : timing;
+  const meanMs = channels === undefined ? undefined : readSides(channels, (side) => mean(record(side).mean_ms ?? null), false);
   const visible = <T>(metrics: { commit: T; libreoffice: T | null }) => ({
     commit: metrics.commit, libreoffice: libreoffice === null ? null : metrics.libreoffice,
   });

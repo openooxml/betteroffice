@@ -19,6 +19,7 @@ from betteroffice_docx import (
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 LAYOUT_TESTS = Path(__file__).resolve().parents[3] / "crates" / "docx-layout" / "tests"
+FONT_FIXTURES = Path(__file__).resolve().parents[3] / "crates/betteroffice-fonts/tests/fixtures"
 
 
 def _page(width: int, height: int) -> DisplayList:
@@ -276,6 +277,32 @@ def test_registering_a_font_validates_its_bytes(minimal_bytes: bytes) -> None:
         document.register_font("   ", b"")
     with pytest.raises(ValueError):
         document.register_font("Calibri", b"not a font")
+
+
+@pytest.mark.without_font_packs
+def test_registering_woff2_renders_like_the_ttf(minimal_bytes: bytes) -> None:
+    display_list = DisplayList.from_json(json.dumps({
+        "pages": [{"pageIndex": 0, "width": 160, "height": 60, "primitives": [{
+            "kind": "text", "text": "ABC CBA", "x": 5, "baselineY": 30, "width": 100,
+            "font": "24px Calibri", "color": "#000000",
+        }]}],
+    }))
+
+    def render(suffix: str) -> bytes:
+        document = Document.open(minimal_bytes)
+        document.register_font("Calibri", (FONT_FIXTURES / f"Synthetic-Regular.{suffix}").read_bytes())
+        return document.render_display_list_png(display_list).bytes
+
+    reference = render("ttf")
+    assert any(min(pixel) < 200 for pixel in _png_rgb_pixels(reference))
+    assert render("woff2") == reference
+
+
+def test_registering_truncated_woff2_raises_the_sfnt_error(minimal_bytes: bytes) -> None:
+    document = Document.open(minimal_bytes)
+    corrupt = (FONT_FIXTURES / "Synthetic-Regular.woff2").read_bytes()[:64]
+    with pytest.raises(ValueError, match="^font parse error: Invalid sfnt version 0x774F4632$"):
+        document.register_font("Calibri", corrupt)
 
 
 def _solid_png() -> bytes:

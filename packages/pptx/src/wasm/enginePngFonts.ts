@@ -4,7 +4,11 @@ import { pngFontCdnCacheKey } from '../../../../shared/office-session/fontCdnRun
 import { importFonts } from '../../../../shared/office-session/fontModules';
 import { PngExportError } from '../../../../shared/office-session/pngExportError';
 import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
-import type { RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
+import {
+  hostFallbackFamily, type BundledFontPolicy, type FontPolicy, type HostFontFaceLoader, type HostFontLookup,
+  type RequestedFontFace,
+} from '../../../../shared/pptxDefaultFonts';
+import { fontPolicyAllowsFace } from '../../../../shared/pptxBundledFontPolicy';
 import type { PptxFontFace, SlideDisplayList } from '../types';
 import type { PptxDocument } from './generated/pptx_wasm.js';
 import { PptxRenderer } from './engine';
@@ -83,7 +87,9 @@ function create(measured: ExportFace[], added: ReadonlyArray<PptxFontFace>, font
  * The installed bundled faces one request resolves to, in the order the native font manager gives them; like it,
  * faces of packages that are not installed are left out before the primary and the last resort are chosen.
  */
-async function resolve(fonts: Fonts, installedFace: InstalledFace, request: RequestedFontFace, supplied: boolean): Promise<BundledFontFace[]> {
+async function resolve(
+  fonts: Fonts, installedFace: InstalledFace, request: RequestedFontFace, supplied: boolean, fontPolicy?: BundledFontPolicy,
+): Promise<BundledFontFace[]> {
   const faces: BundledFontFace[] = [];
   const push = (face: BundledFontFace | undefined) => {
     if (face && !faces.some((known) => known.family === face.family && isBold(known) === isBold(face) && isItalic(known) === isItalic(face))) {
@@ -99,7 +105,9 @@ async function resolve(fonts: Fonts, installedFace: InstalledFace, request: Requ
   if (!supplied) {
     const last = fonts.resolveLastResortChoice(request.family, request.bold, request.italic, 'powerpoint');
     if (!last.onlyIfPrimaryFails || !primary) push(await installedFace(last.face));
-    if (!faces.length) push(fonts.BASE_LATIN_FONTS.find((face) => isBold(face) === request.bold && isItalic(face) === request.italic));
+    if (!faces.length && !fontPolicy) {
+      push(fonts.BASE_LATIN_FONTS.find((face) => isBold(face) === request.bold && isItalic(face) === request.italic));
+    }
   }
   return faces;
 }
@@ -119,14 +127,18 @@ function missingRequests(exporter: Exporter, document: PptxDocument, slideId: st
 }
 
 async function loadDefaults(
-  exporter: Exporter, wanted: RequestedFontFace[], supplied: ReadonlySet<string>, unavailable: Set<string>, reported: Set<Error>, signal?: AbortSignal,
+  exporter: Exporter, wanted: RequestedFontFace[], supplied: ReadonlySet<string>, unavailable: Set<string>,
+  reported: Set<Error>, signal?: AbortSignal, fontPolicy?: BundledFontPolicy, exactFaces?: boolean,
 ) {
   const fonts = await loadFonts();
+  const baseUrl = fontPolicy?.baseUrl;
   const installedFace: InstalledFace = async (face) =>
-    face && !unavailable.has(face.file) && await fonts.bundledFaceInstalled(face).catch(() => true) ? face : undefined;
+    face && !unavailable.has(face.file) && (!fontPolicy || fontPolicyAllowsFace(fontPolicy, face)) &&
+      (baseUrl !== undefined || await fonts.bundledFaceInstalled(face).catch(() => true)) ? face : undefined;
   const load = async (face: BundledFontFace, family: string): Promise<Uint8Array | undefined> => {
     try {
-      return new Uint8Array(await fonts.loadBundledFontBytes(face, undefined, { decoder: decodeFontFace, strict: true }));
+      return new Uint8Array(await fonts.loadBundledFontBytes(face, baseUrl === undefined ? undefined : { baseUrl },
+        { decoder: decodeFontFace, strict: true }));
     } catch (error) {
       if (isImplicitFontCdnError(error) && (error.diagnostic.pack === 'cjk' || error.diagnostic.pack === 'intl')) {
         unavailable.add(face.file);
@@ -151,7 +163,9 @@ async function loadDefaults(
   };
   for (;;) {
     const plans = await Promise.all(wanted.map(async (request) => ({
-      request, faces: await resolve(fonts, installedFace, request, supplied.has(faceKey(request.family, request.bold, request.italic))),
+      request, faces: await resolve(fonts, installedFace, request,
+        supplied.has(faceKey(request.family, request.bold, request.italic)) ||
+        (exactFaces === true && hasPrimary(exporter, request)), fontPolicy),
     })));
     const excluded = unavailable.size;
     const loaded = await Promise.all(plans.map(async ({ request, faces }) => {
@@ -179,6 +193,46 @@ function registerDefaults(exporter: Exporter, plans: Awaited<ReturnType<typeof l
       }
     }
     exporter.requested.add(requestKey(request));
+  }
+}
+
+async function loadHostFaces(
+  exporter: Exporter, wanted: RequestedFontFace[], load?: HostFontFaceLoader, signal?: AbortSignal, primaryOnly = false,
+): Promise<void> {
+  if (!load) return;
+  const pending = new Map<string, ReturnType<HostFontFaceLoader>>();
+  const request = (lookup: HostFontLookup) => {
+    const key = JSON.stringify(lookup);
+    let task = pending.get(key);
+    if (!task) {
+      task = Promise.resolve().then(() => load(lookup)).catch(() => null);
+      pending.set(key, task);
+    }
+    return task;
+  };
+  const plans = await Promise.all(wanted.map(async (face) => {
+    const { family, bold, italic } = face;
+    const exact = faceKey(family, bold, italic);
+    const primary = exporter.primary.has(exact) ? undefined : request({ kind: 'primary', family, bold, italic });
+    if (primaryOnly) return [await primary];
+    const coverage = face.scripts?.map((script) => {
+      const lookup = { kind: 'coverage' as const, script, family: script === 'arabic' ? family : '', bold, italic };
+      return exporter.fallback.has(faceKey(hostFallbackFamily(lookup), bold, italic)) ? undefined : request(lookup);
+    }) ?? [];
+    const lookup = { kind: 'glyph' as const, family, bold, italic, office: 'powerpoint' as const };
+    const glyph = exporter.fallback.has(faceKey(hostFallbackFamily(lookup), bold, italic)) ? undefined : request(lookup);
+    return Promise.all([primary, ...coverage, glyph]);
+  }));
+  signal?.throwIfAborted();
+  for (const [index, faces] of plans.entries()) {
+    for (const font of faces) {
+      if (!font) continue;
+      const fallback = font.kind === 'coverage';
+      const registered = fallback ? exporter.fallback : exporter.primary;
+      if (registered.has(faceKey(font.family, font.bold, font.italic))) continue;
+      try { register(exporter, { ...font, bytes: new Uint8Array(font.bytes) }, fallback); } catch {}
+    }
+    if (!primaryOnly) exporter.requested.add(requestKey(wanted[index]!));
   }
 }
 
@@ -214,13 +268,16 @@ function exportFontCdnKey(signal?: AbortSignal): Promise<string> {
  * for new faces past that reject with `font-unavailable`, so the caller can export again.
  */
 export async function defaultFontLayout(
-  document: PptxDocument, slideId: string, measured: ExportFace[], added: ReadonlyArray<PptxFontFace> | undefined, signal?: AbortSignal,
+  document: PptxDocument, slideId: string, measured: ExportFace[], added: ReadonlyArray<PptxFontFace> | undefined,
+  signal?: AbortSignal, fontPolicy?: FontPolicy, loadHostFontFace?: HostFontFaceLoader, appFontFaces?: boolean,
 ): Promise<{ list: SlideDisplayList; fonts: ExportFace[] }> {
   slideIndex(document, slideId);
   const known = new Set(measured.map((face) => faceKey(face.family, face.bold, face.italic)));
   const supplied = added?.filter((face) => !known.has(faceKey(face.family, face.bold, face.italic))) ?? [];
   const suppliedFaces = new Set(supplied.map((face) => faceKey(face.family, face.bold, face.italic)));
-  const fontCdn = await exportFontCdnKey(signal);
+  const host = fontPolicy?.kind === 'host';
+  const bundledPolicy = fontPolicy?.kind === 'bundled' ? fontPolicy : undefined;
+  const fontCdn = host ? 'host' : bundledPolicy?.baseUrl ?? await exportFontCdnKey(signal);
   signal?.throwIfAborted();
   let exporter = supplied.length ? undefined : exporters.get(document);
   if (exporter && (exporter.fontCdn !== fontCdn || !current(exporter, measured))) {
@@ -229,6 +286,8 @@ export async function defaultFontLayout(
   }
   if (!exporter) {
     exporter = create(measured, supplied, fontCdn);
+    if (appFontFaces) exporter.owned.clear();
+    if (host) exporter.renderer.setBrowserCoverageFallback(true);
     if (supplied.length) exporter.released = true;
     else exporters.set(document, exporter);
   }
@@ -247,13 +306,18 @@ export async function defaultFontLayout(
         if (round === MAX_FONT_ROUNDS) {
           throw new PngExportError('font-unavailable', 'the faces this slide needs kept changing while they loaded; export again');
         }
-        const plans = await loadDefaults(layout, wanted, suppliedFaces, unavailable, reported, signal);
-        if (unavailable.size && !supplied.length && layout === held) {
-          layout = create([], held.faces, fontCdn);
-          layout.owned = new Set(held.owned);
-          layout.requested = new Set(held.requested);
+        if (host) {
+          await loadHostFaces(layout, wanted, loadHostFontFace, signal);
+        } else {
+          if (appFontFaces) await loadHostFaces(layout, wanted, loadHostFontFace, signal, true);
+          const plans = await loadDefaults(layout, wanted, suppliedFaces, unavailable, reported, signal, bundledPolicy, appFontFaces);
+          if (unavailable.size && !supplied.length && layout === held) {
+            layout = create([], held.faces, fontCdn);
+            layout.owned = new Set(held.owned);
+            layout.requested = new Set(held.requested);
+          }
+          registerDefaults(layout, plans);
         }
-        registerDefaults(layout, plans);
         if (document.documentVersion() === version) break;
       }
       signal?.throwIfAborted();

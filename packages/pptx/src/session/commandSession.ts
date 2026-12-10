@@ -14,7 +14,7 @@ import type { OpenPresentationSessionOptions } from './client';
 import { createSharedPresentationCommandClient } from './commandClient';
 import { presentationSharedInputs } from './commandSharedInput';
 import { CommandOutcomeUnknown, PptxResourceLimitError } from './commandProtocol';
-import type { DefaultFontInstallation, FontFaceLoading } from '../../../../shared/pptxDefaultFonts';
+import type { DefaultFontInstallation, FontFaceLoading, FontPolicyOption } from '../../../../shared/pptxDefaultFonts';
 import type {
   PresentationCommandClient, PresentationCommandFailure, PresentationCommandOpenResult,
 } from './commandProtocol';
@@ -66,18 +66,22 @@ export function createPptxWorkerSession(
   bytes: Uint8Array | ArrayBuffer, options: PptxWorkerSessionOptions = {},
 ): PptxWorkerSession {
   if (options.signal?.aborted) throw new PptxWorkerEditorDisposedError();
-  const slicedFonts = shouldSlicePresentationFonts(options.slicedFonts);
+  const { fontPolicy, appFontFaces } = options as PptxWorkerSessionOptions & FontPolicyOption;
+  const slicedFonts = !fontPolicy && shouldSlicePresentationFonts(options.slicedFonts);
   const cacheUrl = shipsWasmAsset && !options.worker && options.wasm === undefined ? sessionWasmAssetUrl().href : undefined;
   const wasm = options.wasm ?? (cacheUrl ? wasmModules.get(cacheUrl) : undefined);
-  const preparedWorker = options.worker ? undefined : takePreparedPresentationFontWorker(bytes, fontMode(options.defaultFonts, slicedFonts));
+  const preparedWorker = options.worker ? undefined
+    : takePreparedPresentationFontWorker(bytes, fontMode(fontPolicy ? false : options.defaultFonts, slicedFonts));
   const transport = createWorkerTransport(options.worker ? options.worker() :
     preparedWorker ?? createSessionWorker());
   let stopEngineFetch = () => {};
   if (cacheUrl && !wasm && preparedWorker) requestWasmCompile(transport);
   else if (cacheUrl && !wasm) stopEngineFetch = supplyWasmFetch(transport, engineFetchUrl(cacheUrl));
-  const fontCdn = getFontCdnConfiguration();
+  const fontCdn = fontPolicy?.kind === 'host' ? undefined : getFontCdnConfiguration();
   const input = {
     ...(fontCdn ? { fontCdn } : {}),
+    ...(fontPolicy ? { fontPolicy } : {}),
+    ...(appFontFaces ? { appFontFaces } : {}),
     session: crypto.randomUUID(), incarnation: crypto.randomUUID(),
     clientId: options.collaboration?.clientId ?? options.clientId, collaboration: options.collaboration != null,
     fonts: options.fonts, fallbackFonts: options.fallbackFonts,
@@ -182,7 +186,7 @@ export function createPptxWorkerSession(
       dispatch: (intent, basis) => perform(() => opened.dispatch(intent, basis)),
       flush: (seq) => perform(() => opened.flush(seq)),
       read: (request) => perform(() => opened.read(request)),
-      save: () => perform(() => opened.save()),
+      save: (options) => perform(() => opened.save(options)),
       renderPng: (target, options) => perform(() => opened.renderPng!(target, options)),
       access: (method, ...args) => perform(() => opened.access!(method, ...args)),
       takeRecoveryUpdate: () => opened.takeRecoveryUpdate?.(),

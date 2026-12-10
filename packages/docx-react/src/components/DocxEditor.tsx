@@ -40,6 +40,7 @@ import type {
   YrsStoryRange,
 } from '@betteroffice/docx/yrs';
 import type { BundledFontProvider, FontScript } from '@betteroffice/docx/layout';
+import type { FontDefinition, FontLoading, FontSource } from '@betteroffice/fonts/options';
 import {
   createYrsSidebarProjection,
   extractTrackedChangesFromYrs,
@@ -176,8 +177,8 @@ import { useHyperlinkDialog } from './dialogs/HyperlinkDialog';
 import { DefaultLoadingIndicator, DefaultPlaceholder, ParseError } from './DocxEditorHelpers';
 import { clampZoom } from '../commands/evaluate';
 import { type DocxInput } from '@betteroffice/docx/utils';
-import type { FontDefinition, ScrollToParaIdOptions } from '@betteroffice/docx/utils';
-import { useFontLifecycle, useFontLoadScope } from '../hooks/useFontLifecycle';
+import type { FontDefinition as LegacyFontDefinition, ScrollToParaIdOptions } from '@betteroffice/docx/utils';
+import { stringSourceFonts, useFontLifecycle, useFontLoadScope } from '../hooks/useFontLifecycle';
 import { hostedFontProvider } from '../hooks/hostedFonts';
 import { useTableSelection } from '../hooks/useTableSelection';
 import { useDocumentHistory } from '../hooks/useHistory';
@@ -429,14 +430,16 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    */
   fontFamilies?: ReadonlyArray<string | FontOption>;
   /**
-   * Custom font faces to register with the browser before the editor measures
-   * text. Each entry injects an `@font-face` rule. Pass a URL (woff2/woff/
-   * ttf/otf), an ArrayBuffer, or omit `src` to load by name from Google Fonts.
-   * Multiple entries can share `family` to register different weights/styles.
+   * Application font faces. Each entry gives a `family`, an optional `weight` and `style`, and exactly
+   * one of `src` (a URL) or `data` (the font bytes). An application face replaces the source's face for
+   * the same family and style; document-embedded faces still win.
    *
-   * Pass a stable reference — inline arrays re-register faces on each render
-   * (the loader dedupes by `family|weight|style`, so it's harmless but wastes
-   * work).
+   * With `fontSource`, `fontLoading` or a `configureFonts` default, the faces are read when a document
+   * opens and a later change applies at the next open through props. With `fonts` alone, a change
+   * applies to the open document as before.
+   *
+   * Entries in the earlier `{ family, src, weight }` form with a string `weight` are deprecated and keep
+   * working until 0.7.0.
    *
    * @example
    * fonts={[
@@ -444,7 +447,7 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    *   { family: 'Custom Sans', src: '/fonts/CustomSans-Bold.woff2', weight: 700 },
    * ]}
    */
-  fonts?: ReadonlyArray<FontDefinition>;
+  fonts?: readonly (FontDefinition | LegacyFontDefinition)[];
   /**
    * Text-watermark presets shown in the watermark dialog's preset dropdown.
    * Omit to use the built-in MS Word phrases (`DEFAULT_WATERMARK_PRESETS`:
@@ -551,6 +554,16 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    * editor or tenant.
    */
   measurementFontProvider?: BundledFontProvider;
+  /**
+   * Where the editor loads font faces from. Read when a document opens. A later change applies at the next open through props.
+   * @defaultValue 'bundled'
+   */
+  fontSource?: FontSource;
+  /**
+   * When the editor loads font faces. Read when a document opens. A later change applies at the next open through props.
+   * @defaultValue 'on-demand'
+   */
+  fontLoading?: FontLoading;
 }
 
 export interface DocxAsyncEditorProps extends Omit<DocxEditorBaseProps, 'onChange'> {
@@ -571,6 +584,17 @@ export interface DocxInThreadEditorProps extends Omit<DocxEditorBaseProps, 'expe
 }
 
 export type DocxEditorProps = DocxAsyncEditorProps | DocxLegacyEditorProps | DocxInThreadEditorProps;
+
+/** A comment and its live document ranges. */
+export interface DocxReviewComment {
+  id: number;
+  parentId: number | null;
+  author: string;
+  date: string | null;
+  text: string;
+  done: boolean;
+  anchors: DocxRevision['sites'][number]['range'][];
+}
 
 /**
  * DocxEditor ref interface
@@ -593,10 +617,16 @@ export interface DocxEditorRef {
    */
   readParagraphs: (request: DocxReadParagraphsRequest) => Promise<DocxReadParagraphsResult>;
   /**
-   * Flushes pending input, then reads the pending tracked changes, one entry per revision id.
-   * Revisions owned by host proposals are left out.
+   * Flushes pending input, then reads the pending tracked changes, one entry per revision id, with the
+   * version they were read at. Revisions owned by host proposals are left out.
    */
-  readRevisions: () => Promise<{ revisions: DocxRevision[] }>;
+  readRevisions: () => Promise<{ version: string; revisions: DocxRevision[] }>;
+  /**
+   * Flushes pending input and reads tracked changes and all comments at one document version. With a
+   * controlled `comments` list, the comments are the host's, with the document's ranges.
+   * Revisions owned by host proposals are left out. Replies without anchors inherit their thread's ranges.
+   */
+  readReview(): Promise<{ version: string; revisions: DocxRevision[]; comments: DocxReviewComment[] }>;
   /** Reads paragraph identities from the current document. */
   getParagraphIdentities: () => Promise<DocxParagraphIdentitySnapshot>;
   /** Resolves paragraph anchors in input order at the current version. */
@@ -671,6 +701,8 @@ export interface DocxEditorRef {
   getZoom: () => number;
   /** Focus the editor */
   focus: () => void;
+  /** Removes keyboard focus when the editor is focused, committing any text being composed on the default worker route. */
+  blur(): void;
   /** Get current page number */
   getCurrentPage: () => number;
   /**
@@ -1046,6 +1078,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   },
   ref
 ) {
+  const legacyFonts = useMemo(() => stringSourceFonts(fonts), [fonts]);
   const workerOpen = useEditorEngineChoice({
     experimentalWorkerOpen,
     mediaTokens,
@@ -1097,10 +1130,11 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   // Yrs session before the tracked-changes effect drives `setComments`.
   const pagedEditorRef = useRef<PagedEditorRef>(null);
   const mirrorLinkRoute = useMirrorLinkRoute();
-  const fontScope = useFontLoadScope(fonts);
+  const fontScope = useFontLoadScope(legacyFonts);
 
   const {
     comments,
+    commentsRef,
     setComments,
     isAddingComment,
     setIsAddingComment,
@@ -1676,7 +1710,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     trackedChangesLoadedRef,
   });
 
-  useFontLifecycle(fonts, onFontsLoadedCallback, onError, fontScope);
+  useFontLifecycle(legacyFonts, onFontsLoadedCallback, onError, fontScope);
 
   const pushDocument = useCallback(
     (document: Document) => {
@@ -2226,6 +2260,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     loadParsedDocument,
     loadBuffer,
     comments,
+    commentsRef,
     setComments,
     setShowCommentsSidebar,
     contentChangeSubscribersRef,
@@ -2890,6 +2925,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
               inputQueries={viewerSession ? undefined : canvasRenderer.inputQueries}
               viewerDocumentRead={viewerSession ? canvasRenderer.readWorkerDocument : undefined}
               showHiddenText={showHiddenText}
+              revisionAppearance={trackedChangesOptions?.appearance ?? 'default'}
               isSuggesting={editingMode === 'suggesting'}
               author={author}
               measurementFontProvider={measurementFontProvider}

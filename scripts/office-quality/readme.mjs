@@ -2,12 +2,13 @@ import { lstat, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { largeSetRecalcTiming } from './recalc-timing.mjs';
 import { validateComparison } from './results.mjs';
 import { timingSummary } from './docx-benchmark.mjs';
 import { roundtripSummary } from './roundtrip.mjs';
 import { calculationSummary } from './xlsx-benchmark.mjs';
 import { failureCounts } from './failures.mjs';
-import { assertNumberedMatchesAggregate, FORMATS, parseCompactNumbered } from './numbered-data.mjs';
+import { assertNumberedMatchesAggregate, FORMATS, NUMBERED_COLUMNS, parseCompactNumbered } from './numbered-data.mjs';
 
 export const BEGIN = '<!-- BEGIN GENERATED VISUAL FIDELITY -->';
 export const END = '<!-- END GENERATED VISUAL FIDELITY -->';
@@ -773,7 +774,7 @@ export function largeSetTables(aggregate, {
       ['Scored/total', ...sides.map((side) => (side ? `${side.scored}/${side.total}` : '—'))],
     );
     if (format === 'xlsx') {
-      const timing = entry.timing?.channels ?? (engines.some((engine) => recalc?.[engine].mean_ms != null) ? recalc : undefined);
+      const { channels: timing } = largeSetRecalcTiming(entry.timing, recalc);
       rows.push(...(recalc ? recalcRows(engines, recalc, timing, recalcQualifier) : carried.rows));
     } else {
       const renderMs = (engine) => entry.timing ? entry.timing.channels[engine].mean_ms : entry.render_ms?.[engine] ?? null;
@@ -946,7 +947,8 @@ export function workflowRun(environment) {
   return { runUrl: `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`, runAttempt: GITHUB_RUN_ATTEMPT };
 }
 
-const USAGE = 'usage: readme.mjs --as large aggregate.json [--timing-sample-size N] [--missing-reference N] [--run-attempt N] [--date YYYY-MM-DD] [--run-url https://github.com/<owner>/<repository>/actions/runs/<run id>] [README.md]';
+const USAGE = 'usage: readme.mjs --as large aggregate.json [--timing-sample-size N] [--missing-reference N] [--run-attempt N] [--date YYYY-MM-DD] [--run-url https://github.com/<owner>/<repository>/actions/runs/<run id>] [README.md]\n' +
+  '       readme.mjs --as numbered large-set.json large-set-numbered.json';
 
 async function readText(path) {
   if (!(await lstat(path)).isFile()) throw new Error(`${path} must be a regular file`);
@@ -954,6 +956,21 @@ async function readText(path) {
   const text = bytes.toString('utf8');
   if (!Buffer.from(text, 'utf8').equals(bytes)) throw new Error(`${path} is not valid UTF-8`);
   return text;
+}
+
+/** @param {ReturnType<typeof parseCompactNumbered>} numbered */
+async function assertNumberingPreserved(numbered) {
+  if (numbered.schema !== 2) return;
+  const stored = parseCompactNumbered(await readText(new URL('./large-set-numbered.json', import.meta.url)));
+  if (numbered.commit !== stored.commit || numbered.run_url !== stored.run_url) return;
+  for (const format of FORMATS) {
+    for (const column of NUMBERED_COLUMNS) {
+      const previous = stored.formats[format][column];
+      const next = numbered.formats[format][column];
+      if (previous.length !== next.length || previous.some((value, index) => value !== next[index]))
+        throw new Error(`large-set-numbered.json would change ${format}.${column} for the same run`);
+    }
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -966,7 +983,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     },
   });
   if (values.as === undefined) throw new Error('the positional command requires --as large');
-  if (values.as !== 'large' || !positionals.length || positionals.length > 2) throw new Error(USAGE);
+  if (values.as === 'numbered' && positionals.length === 2 && Object.keys(values).length === 1) {
+    const [aggregate, numbered] = await Promise.all(positionals.map(readText));
+    const compact = parseCompactNumbered(numbered);
+    assertNumberedMatchesAggregate(compact, JSON.parse(aggregate));
+    await assertNumberingPreserved(compact);
+  } else {
+    if (values.as !== 'large' || !positionals.length || positionals.length > 2) throw new Error(USAGE);
+    await writeLargeReadme(values, positionals);
+  }
+}
+
+async function writeLargeReadme(values, positionals) {
   const counts = ['timing-sample-size', 'missing-reference'].filter((name) => values[name] !== undefined);
   const { QUALITY_LARGE_SET_SUMMARY, QUALITY_LARGE_SET_NUMBERED } = process.env;
   if (Boolean(QUALITY_LARGE_SET_SUMMARY) !== Boolean(QUALITY_LARGE_SET_NUMBERED))

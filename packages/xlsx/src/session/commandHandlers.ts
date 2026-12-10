@@ -5,7 +5,7 @@ import { SessionFailure } from '../../../../shared/office-session/types';
 import type { XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget, XlsxValidationResult } from '../edits';
 import { StaleProposalError, type CapturedFormat, type CellPoint, type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import {
-  validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
+  isConditionalFormatOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
   type CommandBasis, type CommandIdentity, type CommandStatus, type WorkbookCommand,
   type WorkbookCommandSelection, type WorkbookEditState, type WorkbookFormatTokenResult, type WorkbookWireAck,
 } from './commandProtocol';
@@ -20,6 +20,31 @@ export const workbookAdmissionBudget = { cells: 100_000 };
 const MAX_VALIDATION_TEXT = 1_048_576;
 const MAX_VALIDATION_BYTES = 16 * 1024 * 1024;
 
+function editSheetId(step: XlsxEditStep | undefined): string | undefined {
+  if (!step || typeof step !== 'object') return undefined;
+  if (step.op === 'setDefinedName' || step.op === 'deleteDefinedName') return step.scope ?? undefined;
+  if (step.op === 'removeConditionalFormat') return step.sheetId;
+  return 'target' in step ? step.target?.sheetId : undefined;
+}
+
+function hasRangeSource(step: XlsxEditStep | undefined): step is Extract<XlsxEditStep, { source: XlsxRangeTarget }> {
+  return step?.op === 'applyFormat' || step?.op === 'fillRange';
+}
+
+function editSource(step: XlsxEditStep | undefined) {
+  if (hasRangeSource(step)) return step.source;
+  return step?.op === 'setCellInputs' || step?.op === 'setFormulas' ? step.copyFrom : undefined;
+}
+
+export function hasEngineBatchEdit(steps: unknown): boolean {
+  return Array.isArray(steps) && Array.prototype.some.call(steps, (step) => {
+    if (!step || typeof step !== 'object') return false;
+    const prototype = Object.getPrototypeOf(step);
+    return (prototype === null || prototype === Object.prototype) &&
+      (hasRangeSource(step) || step.copyFrom !== undefined || isConditionalFormatOrNameEdit(step));
+  });
+}
+
 export function translateWorkbookSheetIds<T>(value: T, from: string[], to: string[], strict?: boolean): T;
 export function translateWorkbookSheetIds<T extends XlsxEditResult | XlsxValidationResult>(
   value: XlsxEditRequest, from: string[], to: string[], read: (request: XlsxEditRequest) => T,
@@ -30,27 +55,43 @@ export function translateWorkbookSheetIds(
 ): unknown {
   if (typeof strict === 'function') {
     const request = value as XlsxEditRequest;
-    const targetOf = (step: XlsxEditStep | undefined) =>
-      step && typeof step === 'object' && 'target' in step ? step.target : undefined;
+    const translateId = (id: string, reserved?: string) => {
+      const engineId = to[from.indexOf(id)];
+      if (engineId !== undefined) return engineId;
+      let escaped = id;
+      while (to.includes(escaped) || escaped === reserved) escaped += '#';
+      return escaped;
+    };
     const steps = request.steps.map((step) => {
-      const target = targetOf(step);
-      if (typeof target?.sheetId !== 'string') return step;
-      const { sheetId } = target;
-      let translated = to[from.indexOf(sheetId)];
-      if (translated === undefined) {
-        translated = sheetId;
-        while (to.includes(translated)) translated += '#';
+      const sheetId = editSheetId(step);
+      const translated = typeof sheetId === 'string' ? translateId(sheetId) : undefined;
+      const source = editSource(step);
+      if (source && typeof source.sheetId === 'string') {
+        const reserved = sheetId !== source.sheetId ? translated : undefined;
+        const sourceId = translateId(source.sheetId, reserved);
+        if (hasRangeSource(step)) step = { ...step, source: { ...step.source, sheetId: sourceId } };
+        if ((step.op === 'setCellInputs' || step.op === 'setFormulas') && step.copyFrom) {
+          step = { ...step, copyFrom: { ...step.copyFrom, sheetId: sourceId } };
+        }
       }
-      return { ...step, target: { ...target, sheetId: translated } };
+      if (translated === undefined) return step;
+      if (step.op === 'setDefinedName' || step.op === 'deleteDefinedName') return { ...step, scope: translated };
+      if (step.op === 'removeConditionalFormat') return { ...step, sheetId: translated };
+      return 'target' in step ? { ...step, target: { ...step.target, sheetId: translated } } : step;
     });
     const result = strict({ ...request, steps });
     if (!result.ok && result.failure.code === 'missing-target' && result.failure.stepIndex !== undefined) {
       const { stepIndex, target } = result.failure;
-      const original = targetOf(request.steps[stepIndex])?.sheetId;
-      const translated = targetOf(steps[stepIndex])?.sheetId;
-      if (target && original !== undefined && translated !== undefined && !from.includes(original)) {
-        const message = translated === original ? result.failure.message : `no sheet has the id ${JSON.stringify(original)}`;
-        return { ...result, failure: { ...result.failure, message, target: { ...target, sheetId: original } } };
+      const originalStep = request.steps[stepIndex];
+      const translatedStep = steps[stepIndex];
+      const original = ([
+        [editSheetId(originalStep), editSheetId(translatedStep)],
+        [editSource(originalStep)?.sheetId, editSource(translatedStep)?.sheetId],
+      ] as const).find(([id, translated]) => id !== undefined && !from.includes(id) && target?.sheetId === translated);
+      if (target && original?.[0] !== undefined) {
+        const sheetId = original[0];
+        const message = original[1] === sheetId ? result.failure.message : `no sheet has the id ${JSON.stringify(sheetId)}`;
+        return { ...result, failure: { ...result.failure, message, target: { ...target, sheetId } } };
       }
     }
     return translateWorkbookSheetIds(result, to, from);
@@ -844,7 +885,9 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
   const op = resolveReplayOp(handle, state, command);
   const structure = op.method === 'applyEdits' ? findStructureEdit(op.args[0]) : undefined;
   const layoutBatch = !structure && op.method === 'applyEdits' && hasLayoutEdit(op.args[0]);
-  preflight(handle, state, op, !!structure || layoutBatch);
+  const engineBatch = !!structure || layoutBatch ||
+    op.method === 'applyEdits' && hasEngineBatchEdit(op.args[0].steps);
+  preflight(handle, state, op, engineBatch);
   if (op.method === 'setActiveSheet' && command.payload.selection &&
     state.sheetIds[op.args[0]] !== command.payload.selection.sheetId) throw new WorkbookCommandRefusal('invalid-command');
   const before = handle.version();
@@ -861,7 +904,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
     if (op.method === 'applyEdits' && structureEngineIds) {
       result = withStructureEditTargets(op.args[0], beforeSheetIds, structureEngineIds,
         (request) => handle.applyEdits(request));
-    } else if (op.method === 'applyEdits' && layoutBatch) {
+    } else if (op.method === 'applyEdits' && engineBatch) {
       result = translateWorkbookSheetIds(op.args[0], beforeSheetIds, handle.sheetInfo().sheetIds,
         (request) => handle.applyEdits(request));
     } else {
@@ -883,7 +926,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
     }
     const refused = result as Extract<ReturnType<WorkbookHandle['applyEdits']>, { ok: false }>;
     if (op.calculation) handle.setCalculationContext(state.calculation);
-    if (structure || layoutBatch) return { seq: command.seq, status: 'refused', reason: refused.failure.code,
+    if (engineBatch) return { seq: command.seq, status: 'refused', reason: refused.failure.code,
       committed: false, affectedSeqs: [command.seq], result: refused };
     throw new WorkbookCommandRefusal(refused.failure.code, refused);
   }
@@ -921,12 +964,14 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
       state.catalogDirty = types.some((type) => ['addSheet', 'removeSheet', 'moveSheet', 'renameSheet'].includes(type));
     } else if (op.method === 'applyEdits') {
       const batch = result as ReturnType<WorkbookHandle['applyEdits']>;
+      const { steps } = op.args[0];
       if (layoutBatch && batch.ok) {
-        const layoutChanged = batch.receipts.some((receipt) => receipt.changed && receipt.changedCells.length === 0);
+        const layoutChanged = batch.receipts.some((receipt) => receipt.changed && receipt.changedCells.length === 0 &&
+          !isConditionalFormatOrNameEdit(steps[receipt.stepIndex]));
         if (layoutChanged) state.mergesDirty = state.catalogDirty = true;
       }
-      if (Array.prototype.some.call(op.args[0].steps, (step: XlsxEditStep) =>
-        step.op === 'patchStyle' || step.op === 'setNumberFormat')) {
+      if (Array.prototype.some.call(steps, (step: XlsxEditStep) =>
+        step.op === 'patchStyle' || step.op === 'setNumberFormat' || hasRangeSource(step))) {
         state.formattingDirty = true;
       }
     } else if (op.method === 'patchRangeStyle' || op.method === 'setNumberFormat' ||
@@ -964,7 +1009,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
     op.method === 'propose' || op.method === 'acceptProposal' || op.method === 'rejectProposal' && result === true;
   const translated = structureEngineIds
     ? translateStructureEditResult(result as XlsxEditResult, beforeSheetIds, structureEngineIds, state.sheetIds, info.sheetIds)
-    : layoutBatch || result === undefined ? result : translateWorkbookSheetIds(result, info.sheetIds, state.sheetIds);
+    : engineBatch || result === undefined ? result : translateWorkbookSheetIds(result, info.sheetIds, state.sheetIds);
   return { seq: command.seq, status: committed || stateChanged ? 'applied' : 'noop', committed,
     ...(result === undefined ? {} : { result: translated }) };
 }

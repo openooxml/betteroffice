@@ -1,11 +1,19 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import type { AwarenessPeer, CollaborationAwareness, CollaborationReplica } from '@betteroffice/xlsx/collaboration';
 import { createAsyncCollaborationReplica } from '@betteroffice/xlsx/collaboration';
-import { Profiler, StrictMode } from 'react';
+import { Profiler, startTransition, StrictMode, Suspense } from 'react';
 import { flushSync } from 'react-dom';
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import * as xlsx from '@betteroffice/xlsx';
 import * as xlsxWorker from '@betteroffice/xlsx/worker';
+import * as fontCore from '@betteroffice/fonts';
+import { configureFonts, FontOptionsError, type FontProvider } from '@betteroffice/fonts/options';
+import { version as intlPackVersion } from '../../../fonts-intl/assets/manifest.json';
+import { version as latinPackVersion } from '../../../fonts-latin/assets/manifest.json';
+import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
+import { createFontRuntime } from '../../../fonts/src/fontRuntime';
+import * as fontAssets from '../../../fonts/src/index';
+import { fontAssetResponse } from '../../../fonts/src/test-assets';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '@betteroffice/xlsx/collaboration';
 import type { DisplayList, EditResult, Selection, WorkbookHandle, WorkbookSession, XlsxEditRequest } from '@betteroffice/xlsx';
 import type { RenderResult } from '@testing-library/react';
@@ -30,6 +38,10 @@ import { defineXlsxPlugin } from '../plugins/defineXlsxPlugin';
 import type { XlsxAnchorGeometryResult, XlsxPluginEvent, XlsxPluginContext, XlsxPluginGeometry, XlsxPluginSelection } from '../plugins/types';
 import { workbookSessionOpener } from '../viewer/useSessionWorkbook';
 import { defaultFontPainterModule } from '../useDefaultFonts';
+import { xlsxDefaultFontManager } from '../defaultFonts';
+import { engineKind, renderPng as engineRenderPng } from '../../../xlsx/src/wasm/enginePng';
+import { resolvePngTarget } from '../../../xlsx/src/wasm/pngResolve';
+import { paintDisplayList as canvasPaint } from '../../../xlsx/src/render/canvas2d';
 import { XlsxWorkerEditorCollaborationError, type XlsxWorkerEditorApi } from './createWorkerEditorApi';
 import { XlsxWorkerEditor, xlsxPeerlessEditorLoader } from './XlsxWorkerEditor';
 import { editableWorkbookSessionBackend } from './useEditableSessionWorkbook';
@@ -42,6 +54,7 @@ const { act, cleanup, fireEvent, getConfig, render, waitFor, within } = await im
 const paintDisplayList = xlsx.paintDisplayList;
 const restorers: (() => void)[] = [];
 const file = new Uint8Array([1, 2, 3]);
+const paintWorkbookCanvas = canvasPaint;
 let animationFrames: Map<number, FrameRequestCallback>;
 let frameRequests: (() => void)[];
 let nextAnimation = 0;
@@ -408,6 +421,7 @@ beforeEach(() => {
     disconnect = mock(() => {});
     constructor() { observers.push(this); }
     observe() {}
+    unobserve() {}
   } as unknown as typeof ResizeObserver;
   restorers.push(() => {
     globalThis.requestAnimationFrame = originalRaf; globalThis.cancelAnimationFrame = originalCancel;
@@ -632,6 +646,1190 @@ function peerlessHarness(toolbarCommands = false, workerCommands = false, defaul
   return { mount, replace, asyncEditor, setReadOnly, fail, ready, open, sent, commandAt, ack, push, session, frame, sheetView, cellInputs, cellGeometry, selectionData, hydrate, attach, cells, charts, hidden,
     renderCount, commands: () => commands };
 }
+
+describe('worker editor font props', () => {
+  const regular = { family: 'Calibri', bold: false, italic: false };
+  const bold = { ...regular, bold: true };
+  const cjk = { family: 'MS Gothic', bold: false, italic: false };
+  const bytes = Uint8Array.of(9, 8, 7);
+  const png = new TextEncoder().encode('png');
+  const pngTarget = { sheet: 0, range: 'A1' } as const;
+  const lastPaint = () => painted[painted.length - 1]!;
+
+  function fakeFontBrowser(load: (face: { bytes: ArrayBuffer }) => Promise<void> = async () => {}) {
+    class Face {
+      constructor(readonly family: string, readonly bytes: ArrayBuffer, readonly descriptors: FontFaceDescriptors) {}
+      get weight() { return this.descriptors.weight; }
+      get style() { return this.descriptors.style; }
+      async load() { await load(this); return this; }
+    }
+    const installed = new Set<Face>();
+    const fontSet = Object.assign(installed, {
+      load: async (font: string) => [...installed].filter(({ family }) => font.includes(`"${family}"`)),
+    });
+    const textPaints: { text: string; font: string }[] = [];
+    const context = new Proxy({ font: '' }, {
+      get: (target, key) => key === 'measureText' ? (value: string) => ({ width: value.length })
+        : key === 'fillText' ? (text: string) => textPaints.push({ text, font: target.font })
+          : Reflect.get(target, key) ?? (() => {}),
+    });
+    const canvasContext = spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as CanvasRenderingContext2D);
+    restorers.push(() => canvasContext.mockRestore());
+    class Canvas {
+      getContext() { return context; }
+      async convertToBlob() { return new Blob(['png'], { type: 'image/png' }); }
+    }
+    for (const [target, key, value] of [
+      [document, 'fonts', fontSet], [globalThis, 'FontFace', Face], [globalThis, 'OffscreenCanvas', Canvas],
+    ] as const) {
+      const property = Object.getOwnPropertyDescriptor(target, key);
+      Object.defineProperty(target, key, { configurable: true, value });
+      restorers.push(() => {
+        if (property) Object.defineProperty(target, key, property);
+        else Reflect.deleteProperty(target, key);
+      });
+    }
+    const fetch = spyOnFontFetch(async (url) => {
+      throw new Error(`Unexpected font fetch: ${String(url)}`);
+    });
+    restorers.push(() => fetch.mockRestore());
+    return { fetch, installed, textPaints };
+  }
+
+  function workbookFonts(host: ReturnType<typeof peerlessHarness>, requests = [regular]) {
+    const list: DisplayList = { width: 120, height: 48, commands: requests.map((font, index) => ({
+      op: 'text' as const, text: 'Example', x: 8, y: 12 + index * 12, fontSize: 11, color: '#000000',
+      fontFamily: font.family, bold: font.bold, italic: font.italic,
+    })) };
+    const frame = host.frame.getMockImplementation()!;
+    host.frame.mockImplementation(async (...args) => ({ ...await frame(...args), displayList: list }));
+    const renderPng = mock<WorkbookSession['call']['renderPng']>(async () => png);
+    const renderPngFonts = mock<WorkbookSession['call']['renderPngFonts']>(async () => requests);
+    Object.assign(host.session.call, {
+      decodeFontFace: mock(async () => { throw new Error('Unexpected font pack decode'); }),
+      renderPngFonts, renderPng,
+    });
+    return { list, renderPng, renderPngFonts };
+  }
+
+  function bundledFonts(cjkAlias?: string) {
+    const normal = { family: 'Carlito', weight: 400, style: 'normal', file: 'Carlito-Regular.ttf.zst', byteLength: 3 } as const;
+    const heavy = { ...normal, weight: 700, file: 'Carlito-Bold.ttf.zst' } as const;
+    const japanese = { ...normal, family: 'Noto Sans JP', file: 'NotoSansJP-Regular.otf.zst', script: 'cjk-jp' } as const;
+    const load = mock(async () => bytes.slice().buffer);
+    const resolve = mock((family: string, _bold?: boolean, _italic?: boolean) =>
+      family === 'Calibri' || family === 'MS Gothic' || family === cjkAlias ? load : undefined);
+    const create = mock((_options?: unknown): FontProvider => ({
+      resolve, resolveFamily: () => undefined, resolveScriptFallback: () => undefined, resolveLastResort: () => load,
+    }));
+    const preload = mock<typeof fontCore.loadBundledFontBytes>(async () => load());
+    const module = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue({
+      ...fontCore, BUNDLED_FONTS: [normal, heavy, japanese],
+      createFontProvider: create, loadBundledFontBytes: preload,
+      resolveMetricCompatFace: (family, isBold) => family === 'Calibri' ? isBold ? heavy : normal
+        : family === 'MS Gothic' || family === cjkAlias ? japanese : undefined,
+      resolveBundledFamilyFace: () => undefined,
+      resolveScriptFallbackFace: () => undefined,
+    });
+    restorers.push(() => module.mockRestore());
+    return { create, resolve, preload };
+  }
+
+  function realCanvas() {
+    const painter = spyOn(xlsx, 'paintDisplayList').mockImplementation((...args) => {
+      painted.push(args[1]);
+      paintWorkbookCanvas(...args);
+    });
+    restorers.push(() => painter.mockRestore());
+  }
+
+  function renderWithEngine(list: DisplayList, renderPng: ReturnType<typeof workbookFonts>['renderPng']) {
+    const doc = { pngDisplayListJson: () => JSON.stringify(list), rangePngDisplayListJson: () => JSON.stringify(list) };
+    renderPng.mockImplementation((target, options = {}) =>
+      engineRenderPng({ doc, onSheet: (_, read) => read() }, resolvePngTarget(target, options, ['First']), options));
+  }
+
+  function providerFor(resolve: FontProvider['resolve'],
+    resolveScriptFallback: FontProvider['resolveScriptFallback'] = () => undefined): FontProvider {
+    return { resolve, resolveScriptFallback, resolveFamily: () => undefined,
+      resolveLastResort: () => async () => { throw new Error('No last-resort face in fixture'); } };
+  }
+
+  async function readyEditor(host: ReturnType<typeof peerlessHarness>, props: Partial<XlsxAsyncEditorProps>) {
+    const ready = mock((_api: XlsxAsyncEditorApi) => {});
+    render(host.asyncEditor({ ...props, onReady: ready }));
+    await opened();
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    return ready.mock.calls[0]![0];
+  }
+
+  it('lets explicit bundled aliases beat configured defaults and yields to fontSource with one warning', async () => {
+    const host = peerlessHarness();
+    fakeFontBrowser();
+    const source = bundledFonts();
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    configureFonts({ fontSource: 'backstop' });
+    restorers.push(() => warn.mockRestore(), () => configureFonts({ fontSource: 'bundled' }));
+    const { renderPng } = workbookFonts(host);
+    const api = await readyEditor(host, { defaultFonts: true, fontSource: 'backstop' });
+    await api.renderPng(pngTarget);
+    expect(renderPng.mock.calls[0]?.[1]?.fonts).toEqual([]);
+    cleanup();
+    const bundledApi = await readyEditor(host, { defaultFonts: true });
+    await bundledApi.renderPng(pngTarget);
+    expect(renderPng.mock.calls[1]?.[1]?.fonts).toEqual([{ ...regular, bytes }]);
+    expect(source.resolve).toHaveBeenCalledWith(regular.family, false, false);
+    expect(warn.mock.calls.filter(([message]) => String(message).includes('defaultFonts'))).toEqual([
+      [expect.stringContaining('fontSource wins')],
+    ]);
+  });
+
+  for (const implicit of [false, true]) {
+    it.skipIf(engineKind === 'native')(`paints and exports without a font request after selecting backstop (${implicit ? 'alias with font options' : 'explicit'})`, async () => {
+      const host = peerlessHarness();
+      const browser = fakeFontBrowser();
+      realCanvas();
+      const { list, renderPng, renderPngFonts } = workbookFonts(host);
+      renderPngFonts.mockResolvedValue(implicit ? [regular] : []);
+      const defaultLoad = spyOn(fontCore, 'loadBundledFontBytes').mockImplementation(async () => {
+        await fetch('https://fonts.example/bundled.ttf');
+        return bytes.slice().buffer;
+      });
+      const installed = spyOn(fontCore, 'bundledFaceInstalled').mockResolvedValue(true);
+      restorers.push(() => defaultLoad.mockRestore(), () => installed.mockRestore());
+      renderWithEngine(list, renderPng);
+      const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+      render(host.asyncEditor(implicit ? { defaultFonts: false, fonts: [], onReady } : { fontSource: 'backstop', onReady }));
+      await opened();
+      await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+      expect(host.open).toHaveBeenCalledTimes(1);
+      expect(lastPaint().commands).toEqual(list.commands);
+      expect(browser.textPaints.map(({ text }) => text)).toContain('Example');
+      const before = browser.textPaints.length;
+      await expect(onReady.mock.calls[0]![0].renderPng(pngTarget)).resolves.toEqual(png);
+      expect(browser.textPaints.slice(before).map(({ text }) => text)).toContain('Example');
+      expect(renderPng.mock.calls[0]?.[1]?.fonts).toEqual([]);
+      expect(browser.fetch).not.toHaveBeenCalled();
+      expect(browser.installed.size).toBe(0);
+    });
+  }
+
+  for (const props of [
+    { fontSource: 'bundled' },
+    { defaultFonts: true },
+    { fontSource: { bundled: { packs: ['latin'], baseUrl: 'https://fonts.example/packs/' } } },
+  ] satisfies Partial<XlsxAsyncEditorProps>[]) {
+    it(`selects the bundled faces for ${JSON.stringify(props)}`, async () => {
+      fakeFontBrowser();
+      const source = bundledFonts();
+      const host = peerlessHarness();
+      const { renderPng } = workbookFonts(host, [regular, cjk]);
+      const api = await readyEditor(host, props);
+      await expect(api.renderPng({ sheet: 0, range: 'A1' })).resolves.toEqual(png);
+      const limited = typeof props.fontSource === 'object';
+      expect(renderPng.mock.calls[0]?.[1]?.fonts).toEqual(
+        (limited ? [regular] : [regular, cjk]).map((font) => ({ ...font, bytes })),
+      );
+      expect(source.create).toHaveBeenCalled();
+      if (limited) expect(source.create.mock.calls[0]?.[0]).toEqual({
+        fontSource: { bundled: { baseUrl: 'https://fonts.example/packs/' } },
+      });
+      expect(source.preload).not.toHaveBeenCalled();
+    });
+  }
+
+  it('uses Google for canvas and leaves PNG faces to the worker', async () => {
+    const host = peerlessHarness();
+    const browser = fakeFontBrowser();
+    const source = bundledFonts();
+    const { list, renderPng, renderPngFonts } = workbookFonts(host);
+    (list.commands[0] as xlsx.TextCmd).text = 'Example ภาษาไทย';
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    const remoteFontSlices = mock<typeof import('@betteroffice/fonts/remote')['remoteFontSlices']>(async () => [{
+      family: 'Google fixture', weight: '400', style: 'normal', unicodeRange: 'U+0-7F', sources: [],
+    }]);
+    const fetchRemoteFontSlices = mock(async () => [bytes.slice().buffer]);
+    const remote = spyOn(xlsxDefaultFontManager, 'loadRemote').mockResolvedValue({
+      ...await import('@betteroffice/fonts/remote'), remoteFontSlices, fetchRemoteFontSlices,
+    });
+    restorers.push(() => warn.mockRestore(), () => remote.mockRestore());
+    const api = await readyEditor(host, { fontSource: 'google', remoteFonts: 'off' });
+    await waitFor(() => expect(remoteFontSlices.mock.calls[0]?.[2]).toMatchObject({ provider: 'google' }));
+    await waitFor(() => expect(browser.installed.size).toBe(1));
+    await advance();
+    expect(lastPaint().commands[0]).toMatchObject({ cssFontFamily: expect.stringContaining([...browser.installed][0]!.family) });
+    await api.renderPng(pngTarget);
+    expect(renderPng.mock.calls[0]?.[1]?.fonts).toBeUndefined();
+    renderPngFonts.mockResolvedValue([]);
+    await api.renderPng(pngTarget);
+    expect(renderPng.mock.calls[1]?.[1]?.fonts).toBeUndefined();
+    expect(fetchRemoteFontSlices).toHaveBeenCalledTimes(1);
+    expect(source.create).not.toHaveBeenCalled();
+    expect(warn.mock.calls.filter(([message]) => String(message).includes('remoteFonts'))).toHaveLength(1);
+  });
+
+  it('exports only the requested app face with the Google source, as before', async () => {
+    const host = peerlessHarness();
+    fakeFontBrowser();
+    const source = bundledFonts('fangsong');
+    const arial = { ...regular, family: 'Arial' };
+    const appBytes = Uint8Array.of(1, 2, 3);
+    const { renderPng, renderPngFonts } = workbookFonts(host, [arial, regular, { ...regular, family: 'fangsong' }]);
+    const remote = spyOn(xlsxDefaultFontManager, 'loadRemote').mockResolvedValue({
+      ...await import('@betteroffice/fonts/remote'), remoteFontSlices: async () => [],
+    });
+    restorers.push(() => remote.mockRestore());
+    const api = await readyEditor(host, { fontSource: 'google', fonts: [{ family: arial.family, data: appBytes }] });
+
+    await expect(api.renderPng(pngTarget)).resolves.toEqual(png);
+    expect(renderPng.mock.lastCall?.[1]?.fonts).toEqual([{ ...arial, bytes: appBytes }]);
+    expect(source.resolve).not.toHaveBeenCalled();
+
+    renderPngFonts.mockResolvedValue([regular]);
+    await expect(api.renderPng(pngTarget)).resolves.toEqual(png);
+    expect(renderPng.mock.lastCall?.[1]?.fonts).toBeUndefined();
+  });
+
+  it('resolves a custom provider on the host for both canvas and PNG', async () => {
+    const browser = fakeFontBrowser();
+    const host = peerlessHarness();
+    const { renderPng } = workbookFonts(host);
+    const load = mock(async () => bytes.slice().buffer);
+    const provider: FontProvider = {
+      resolve: mock(() => load), resolveFamily: () => undefined, resolveScriptFallback: () => undefined,
+      resolveLastResort: () => load,
+    };
+    const api = await readyEditor(host, { fontSource: provider });
+    await waitFor(() => expect(browser.installed.size).toBe(1));
+    await expect(api.renderPng({ sheet: 0, range: 'A1' })).resolves.toEqual(png);
+    expect(renderPng.mock.calls[0]?.[1]?.fonts).toEqual([{ ...regular, bytes }]);
+    expect(provider.resolve).toHaveBeenCalledWith('Calibri', false, false);
+    const { signal: _signal, ...openOptions } = host.open.mock.calls[0]?.[1] ?? {};
+    expect(() => structuredClone(openOptions)).not.toThrow();
+    expect(() => structuredClone(renderPng.mock.calls[0]?.[1])).not.toThrow();
+    expect(browser.fetch).not.toHaveBeenCalled();
+  });
+
+  it('awaits both app registrations before painting and supplies their bytes alongside the source Bold in PNG', async () => {
+    const gate = deferred<void>();
+    const loading = mock(async ({ bytes: contents }: { bytes: ArrayBuffer }) => {
+      if (new Uint8Array(contents)[0] === 2) await gate.promise;
+    });
+    const browser = fakeFontBrowser(loading);
+    browser.fetch.mockResolvedValue(new Response(Uint8Array.of(2)));
+    const source = bundledFonts();
+    const host = peerlessHarness();
+    const italic = { family: 'Brand Serif', bold: false, italic: true };
+    const { renderPng } = workbookFonts(host, [regular, bold, italic]);
+    const ready = mock((_api: XlsxAsyncEditorApi) => {});
+    const data = Uint8Array.of(0, 1, 0).subarray(1, 2);
+    render(host.asyncEditor({ onReady: ready, fonts: [
+      { family: ' calibri ', data },
+      { family: italic.family, style: 'italic', src: new URL('https://fonts.example/brand.ttf') },
+    ] }));
+    try {
+      await waitFor(() => expect(loading).toHaveBeenCalledTimes(2));
+      expect(painted).toHaveLength(0);
+      expect(ready).not.toHaveBeenCalled();
+      data[0] = 4;
+      await act(async () => gate.resolve());
+      await opened();
+      await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+      const [paintedRegular, paintedBold, paintedItalic] = painted[0]!.commands as (xlsx.TextCmd & { cssFontFamily?: string })[];
+      expect(paintedRegular.cssFontFamily).toContain([...browser.installed].find((face) => new Uint8Array(face.bytes)[0] === 1)!.family);
+      expect(paintedBold.cssFontFamily).toBeUndefined();
+      expect(paintedItalic.cssFontFamily).toContain([...browser.installed].find((face) => new Uint8Array(face.bytes)[0] === 2)!.family);
+      const api = ready.mock.calls[0]![0];
+      await expect(api.renderPng({ sheet: 0, range: 'A1' })).resolves.toEqual(png);
+      const fonts = renderPng.mock.calls[0]?.[1]?.fonts;
+      expect(fonts).toHaveLength(3);
+      expect(fonts).toEqual(expect.arrayContaining([
+        { ...regular, bytes: Uint8Array.of(1) }, { ...italic, bytes: Uint8Array.of(2) }, { ...bold, bytes },
+      ]));
+      expect(source.resolve).toHaveBeenCalledWith('Calibri', true, false);
+      expect(source.resolve).not.toHaveBeenCalledWith('Calibri', false, false);
+      expect(browser.fetch).toHaveBeenCalledTimes(1);
+    } finally { gate.resolve(); }
+  });
+
+  for (const fontLoading of ['on-demand', 'preload'] as const) {
+    it(`uses ${fontLoading} for the selected packs and waits for app faces`, async () => {
+      const browser = fakeFontBrowser();
+      const source = bundledFonts();
+      const host = peerlessHarness();
+      workbookFonts(host, [regular]);
+      const gate = deferred<void>();
+      const ready = mock((_api: XlsxAsyncEditorApi) => {});
+      source.preload.mockImplementation(async () => { await gate.promise; return bytes.slice().buffer; });
+      render(host.asyncEditor({
+        fontSource: { bundled: { packs: ['latin'] } }, fontLoading, onReady: ready,
+        fonts: [{ family: 'Calibri', data: Uint8Array.of(1) }],
+      }));
+      try {
+        if (fontLoading === 'preload') {
+          await waitFor(() => expect(source.preload).toHaveBeenCalledTimes(1));
+          expect(ready).not.toHaveBeenCalled();
+          expect(painted).toHaveLength(0);
+        }
+        await act(async () => gate.resolve());
+        await opened();
+        await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+        expect(source.preload.mock.calls.map(([face]) => face.file)).toEqual(fontLoading === 'preload'
+          ? ['Carlito-Regular.ttf.zst', 'Carlito-Bold.ttf.zst'] : []);
+        expect([...browser.installed].some((face) => new Uint8Array(face.bytes)[0] === 1)).toBe(true);
+      } finally { gate.resolve(); }
+    });
+  }
+
+  it('uses explicit fonts for conflicts and warns once for the legacy hook', async () => {
+    fakeFontBrowser();
+    const source = bundledFonts();
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    restorers.push(() => warn.mockRestore());
+    const loadFontFace = mock(async () => bytes.slice().buffer);
+    for (let index = 0; index < 2; index++) {
+      const host = peerlessHarness();
+      const { renderPng } = workbookFonts(host);
+      const api = await readyEditor(host, {
+        fontSource: 'bundled', defaultFonts: false, fonts: [{ family: 'Different Family', data: bytes }], loadFontFace,
+      });
+      await api.renderPng({ sheet: 0, range: 'A1' });
+      expect(renderPng.mock.calls[0]?.[1]?.fonts).toContainEqual({ ...regular, bytes });
+      cleanup();
+    }
+    expect(loadFontFace).not.toHaveBeenCalled();
+    expect(source.resolve).toHaveBeenCalledWith('Calibri', false, false);
+    expect(warn.mock.calls.filter(([message]) => String(message).includes('loadFontFace'))).toHaveLength(1);
+  });
+
+  it('uses configured defaults with an explicit prop override', async () => {
+    fakeFontBrowser();
+    configureFonts({ fontSource: 'backstop', fonts: [{ family: 'Calibri', data: bytes }] });
+    restorers.push(() => configureFonts({ fontSource: 'bundled', fontLoading: 'on-demand', fonts: [] }));
+    const host = peerlessHarness();
+    const { renderPng } = workbookFonts(host);
+    const api = await readyEditor(host, { fonts: [] });
+    await api.renderPng({ sheet: 0, range: 'A1' });
+    expect(renderPng.mock.calls[0]?.[1]?.fonts).toEqual([]);
+  });
+
+  it('opens once across 50 parent rerenders with an inline font loader and configured defaults', async () => {
+    configureFonts({ fontSource: 'backstop' });
+    restorers.push(() => configureFonts({ fontSource: 'bundled' }));
+    const host = peerlessHarness();
+    fakeFontBrowser();
+    workbookFonts(host);
+    const backend = deferred<WorkbookSession>();
+    host.open.mockReturnValue(backend.promise);
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    function Parent() {
+      return host.asyncEditor({ loadFontFace: async () => null, onReady });
+    }
+    const view = render(<Parent />);
+    await waitFor(() => expect(host.open).toHaveBeenCalledTimes(1));
+    for (let index = 0; index < 50; index++) view.rerender(<Parent />);
+    expect(host.open).toHaveBeenCalledTimes(1);
+    await act(async () => backend.resolve(host.session));
+    await opened();
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+    expect(host.open).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the opening font props after ready and warns once without refetching', async () => {
+    const host = peerlessHarness();
+    const browser = fakeFontBrowser();
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    restorers.push(() => warn.mockRestore());
+    browser.fetch.mockResolvedValueOnce(new Response(bytes));
+    const { renderPng } = workbookFonts(host);
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    const source = providerFor(() => undefined);
+    const view = render(host.asyncEditor({ fontSource: source, fonts: [{ family: regular.family, src: './first.ttf' }], onReady }));
+    await opened();
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+    const installed = [...browser.installed];
+    view.rerender(host.asyncEditor({ fontSource: source, fonts: [{ family: regular.family, src: './second.ttf' }], onReady }));
+    expect(warn).toHaveBeenCalledTimes(1);
+    for (let index = 0; index < 4; index++) {
+      view.rerender(host.asyncEditor({ fontSource: source, fonts: [{ family: regular.family, src: `./changed-${index}.ttf` }], onReady }));
+      expect(warn).toHaveBeenCalledTimes(1);
+    }
+    await advance();
+    await onReady.mock.calls[0]![0].renderPng(pngTarget);
+    expect(renderPng.mock.calls[0]?.[1]?.fonts).toEqual([{ ...regular, bytes }]);
+    expect(browser.fetch.mock.calls.map(([url]) => url)).toEqual(['./first.ttf']);
+    expect([...browser.installed]).toEqual(installed);
+    expect(warn.mock.calls).toEqual([['font props are read when the workbook opens; reopen to change them']]);
+    expect(host.open).toHaveBeenCalledTimes(1);
+    expect(onReady).toHaveBeenCalledTimes(1);
+  });
+
+  it('updates legacy defaultFonts, remoteFonts and an inline loadFontFace after open without warning', async () => {
+    const host = peerlessHarness();
+    fakeFontBrowser();
+    bundledFonts();
+    workbookFonts(host);
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    const module = await import('../defaultFonts');
+    const createDefaultFontPainter = mock(module.createDefaultFontPainter);
+    const load = spyOn(defaultFontPainterModule, 'load').mockResolvedValue({ ...module, createDefaultFontPainter });
+    restorers.push(() => warn.mockRestore(), () => load.mockRestore());
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    const view = render(host.asyncEditor({ defaultFonts: false, remoteFonts: 'off', onReady }));
+    await opened();
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+
+    view.rerender(host.asyncEditor({ defaultFonts: true, remoteFonts: 'off', onReady }));
+    await waitFor(() => expect(createDefaultFontPainter.mock.lastCall?.[2]?.remoteFonts).toBe('off'));
+    view.rerender(host.asyncEditor({ defaultFonts: false, remoteFonts: 'off', onReady }));
+    expect(warn).not.toHaveBeenCalled();
+
+    const loadFontFace = mock(async (_request: { family: string }) => bytes.slice().buffer);
+    view.rerender(host.asyncEditor({ defaultFonts: true, remoteFonts: 'google', loadFontFace: (request) => loadFontFace(request), onReady }));
+    await waitFor(() => expect(createDefaultFontPainter.mock.lastCall?.[2]?.remoteFonts).toBe('google'));
+    await createDefaultFontPainter.mock.lastCall?.[2]?.loadFontFace?.(regular);
+    expect(loadFontFace).toHaveBeenCalledWith(regular);
+    expect(warn).not.toHaveBeenCalled();
+    expect(host.open).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the deprecated font props at open when combined with the new font props or configureFonts', async () => {
+    const host = peerlessHarness();
+    fakeFontBrowser();
+    bundledFonts();
+    workbookFonts(host);
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    const module = await import('../defaultFonts');
+    const createDefaultFontPainter = mock(module.createDefaultFontPainter);
+    const load = spyOn(defaultFontPainterModule, 'load').mockResolvedValue({ ...module, createDefaultFontPainter });
+    restorers.push(() => warn.mockRestore(), () => load.mockRestore());
+
+    for (const fontLoading of ['on-demand', undefined] as const) {
+      if (fontLoading === undefined) {
+        configureFonts({ fontSource: 'backstop' });
+        restorers.push(() => configureFonts({ fontSource: 'bundled', fontLoading: 'on-demand', fonts: [] }));
+      }
+      host.open.mockClear();
+      createDefaultFontPainter.mockClear();
+      const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+      const props: Pick<XlsxAsyncEditorProps, 'fontLoading' | 'onReady'> =
+        fontLoading === undefined ? { onReady } : { fontLoading, onReady };
+      const view = render(host.asyncEditor({ ...props, remoteFonts: 'google' }));
+      await opened();
+      await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+      expect(createDefaultFontPainter).toHaveBeenCalledTimes(1);
+      expect(createDefaultFontPainter.mock.lastCall?.[2]?.remoteFonts).toBe('google');
+
+      view.rerender(host.asyncEditor({ ...props, remoteFonts: 'off' }));
+      await advance();
+      expect(host.open).toHaveBeenCalledTimes(1);
+      expect(createDefaultFontPainter).toHaveBeenCalledTimes(1);
+      expect(createDefaultFontPainter.mock.lastCall?.[2]?.remoteFonts).toBe('google');
+      expect(warn).not.toHaveBeenCalled();
+
+      const secondFile = new Uint8Array([4]);
+      view.rerender(host.asyncEditor({ ...props, file: secondFile, remoteFonts: 'off' }));
+      await waitFor(async () => { await tick(); expect(onReady).toHaveBeenCalledTimes(2); });
+      expect(host.open).toHaveBeenCalledTimes(2);
+      expect(host.open.mock.calls[1]?.[0]).toBe(secondFile);
+      expect(createDefaultFontPainter).toHaveBeenCalledTimes(2);
+      expect(createDefaultFontPainter.mock.lastCall?.[2]?.remoteFonts).toBe('off');
+      expect(warn).not.toHaveBeenCalled();
+      view.unmount();
+    }
+  });
+
+  it('does not warn when configured defaults change after open', async () => {
+    const host = peerlessHarness();
+    fakeFontBrowser();
+    bundledFonts();
+    workbookFonts(host);
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    restorers.push(() => warn.mockRestore());
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    const view = render(host.asyncEditor({ onReady, fonts: [] }));
+    await opened();
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+
+    configureFonts({ fontSource: 'backstop' });
+    restorers.push(() => configureFonts({ fontSource: 'bundled', fontLoading: 'on-demand', fonts: [] }));
+    for (const readOnly of [true, false, true]) view.rerender(host.asyncEditor({ onReady, fonts: [], readOnly }));
+    await advance();
+    expect(warn).not.toHaveBeenCalled();
+    expect(host.open).toHaveBeenCalledTimes(1);
+  });
+
+  for (const production of [false, true]) {
+    it(production ? 'does not warn about changed font props in production'
+      : 'warns once per mounted editor when font props change without requesting more fonts', async () => {
+      const host = peerlessHarness();
+      const browser = fakeFontBrowser();
+      const source = bundledFonts();
+      workbookFonts(host);
+      const decodeFontFace = spyOn(host.session.call, 'decodeFontFace').mockResolvedValue({
+        font: bytes.slice().buffer, payload: bytes.slice().buffer,
+      });
+      browser.fetch.mockImplementation((async () => new Response(bytes)) as unknown as typeof fetch);
+      source.resolve.mockReturnValue(mock(async () => {
+        const response = await fetch('./Carlito-Regular.ttf.zst');
+        const { font } = await host.session.call.decodeFontFace(await response.arrayBuffer(), { codec: 'zstd' });
+        return font;
+      }));
+      const warn = spyOn(console, 'warn').mockImplementation(() => {});
+      restorers.push(() => warn.mockRestore(), () => decodeFontFace.mockRestore());
+      const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+      const props = { fontSource: 'bundled', onReady } as const;
+      const view = render(host.asyncEditor({ ...props, fontLoading: 'on-demand' }));
+      await opened();
+      await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(browser.installed.size).toBe(1));
+      const fontRequests = () => ({
+        fetches: browser.fetch.mock.calls.length,
+        decodes: decodeFontFace.mock.calls.length,
+        preloads: source.preload.mock.calls.length,
+      });
+      const openingFontRequests = fontRequests();
+      expect(openingFontRequests).toEqual({ fetches: 1, decodes: 1, preloads: 0 });
+      expect(warn).not.toHaveBeenCalled();
+
+      if (production) {
+        const previous = process.env.NODE_ENV;
+        process.env.NODE_ENV = 'production';
+        restorers.push(() => {
+          if (previous === undefined) delete process.env.NODE_ENV;
+          else process.env.NODE_ENV = previous;
+        });
+      }
+      view.rerender(host.asyncEditor({ ...props, fontLoading: 'preload' }));
+      await advance();
+      expect(warn).toHaveBeenCalledTimes(production ? 0 : 1);
+      expect(fontRequests()).toEqual(openingFontRequests);
+      expect(host.open).toHaveBeenCalledTimes(1);
+
+      const secondFile = new Uint8Array([4]);
+      view.rerender(host.asyncEditor({ ...props, file: secondFile, fontLoading: 'preload' }));
+      await waitFor(async () => { await tick(); expect(onReady).toHaveBeenCalledTimes(2); });
+      expect(host.open.mock.calls[1]?.[0]).toBe(secondFile);
+      expect(source.preload).toHaveBeenCalledTimes(3);
+      view.rerender(host.asyncEditor({ ...props, file: secondFile, fontLoading: 'preload', fonts: [{ family: regular.family, data: bytes }] }));
+      await advance();
+      expect(warn.mock.calls).toEqual(production ? [] : [['font props are read when the workbook opens; reopen to change them']]);
+      expect(host.open).toHaveBeenCalledTimes(2);
+    });
+  }
+
+  it('keeps main’s first paint, font requests and PNG faces without font options', async () => {
+    const host = peerlessHarness();
+    const browser = fakeFontBrowser();
+    const source = bundledFonts();
+    const { list, renderPng, renderPngFonts } = workbookFonts(host);
+    const command = list.commands[0] as xlsx.TextCmd;
+    command.runs = [{ start: 0, end: 3, fontFamily: cjk.family }];
+    const module = await import('../defaultFonts');
+    const gate = deferred<typeof module>();
+    const load = spyOn(defaultFontPainterModule, 'load').mockReturnValue(gate.promise);
+    restorers.push(() => load.mockRestore());
+    try {
+      const api = await readyEditor(host, {});
+      expect(painted).toHaveLength(1);
+      expect(lastPaint().commands).toEqual(list.commands);
+      expect(source.create).not.toHaveBeenCalled();
+      await act(async () => gate.resolve(module));
+      await waitFor(() => expect(source.resolve).toHaveBeenCalledTimes(1));
+      await advance();
+      expect(source.resolve.mock.calls).toEqual([[regular.family, false, false]]);
+      await api.renderPng(pngTarget);
+      expect(renderPngFonts).toHaveBeenCalledTimes(1);
+      expect(renderPng.mock.calls[0]?.[1]?.fonts).toEqual([{ ...regular, bytes }]);
+      renderPngFonts.mockResolvedValue([]);
+      await api.renderPng(pngTarget);
+      expect(renderPng.mock.calls[1]?.[1]?.fonts).toBeUndefined();
+      expect(source.resolve.mock.calls).toEqual([[regular.family, false, false], [regular.family, false, false]]);
+      expect(browser.fetch).not.toHaveBeenCalled();
+    } finally { gate.resolve(module); }
+  });
+
+  it('requests rich runs only through the host hook on the legacy route and through an explicit source', async () => {
+    for (const explicit of [false, true]) {
+      const host = peerlessHarness();
+      fakeFontBrowser();
+      const { list } = workbookFonts(host);
+      (list.commands[0] as xlsx.TextCmd).runs = [{ start: 0, end: 3, fontFamily: cjk.family }];
+      const loadFontFace = mock(async (_request: { family: string }) => bytes.slice().buffer);
+      const resolve = mock(() => async () => bytes.slice().buffer);
+      await readyEditor(host, explicit ? { fontSource: providerFor(resolve) } : { loadFontFace });
+      if (explicit) await waitFor(() => expect(resolve).toHaveBeenCalledWith(cjk.family, false, false));
+      else await waitFor(() => expect(loadFontFace).toHaveBeenCalledWith(cjk));
+      cleanup();
+    }
+  });
+
+  it('keeps main’s PNG handoff for a host using only defaultFonts={false}', async () => {
+    const host = peerlessHarness();
+    fakeFontBrowser();
+    const source = bundledFonts();
+    const { renderPng } = workbookFonts(host);
+    const api = await readyEditor(host, { defaultFonts: false });
+    await api.renderPng(pngTarget);
+    expect(renderPng.mock.calls[0]?.[1]?.fonts).toBeUndefined();
+    expect(source.create).not.toHaveBeenCalled();
+  });
+
+  it('opens with legacy remoteFonts that serialize through toJSON', async () => {
+    const host = peerlessHarness();
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    const onError = mock((_error: Error) => {});
+    const cssUrl = 'https://fonts.example.test/x.css';
+    const remoteFonts = {
+      cssUrl,
+      toJSON() { return { cssUrl }; },
+      get unexpected() { throw new Error('Unexpected remoteFonts getter'); },
+    } as unknown as XlsxAsyncEditorProps['remoteFonts'];
+    const view = render(host.asyncEditor({ remoteFonts, onReady, onError }));
+    await opened();
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
+    expect(onError).not.toHaveBeenCalled();
+    expect(view.queryByTestId('xlsx-error')).toBeNull();
+  });
+
+  it('finishes the first open with its original fonts when a transition suspends', async () => {
+    const host = peerlessHarness();
+    fakeFontBrowser();
+    const source = bundledFonts();
+    workbookFonts(host);
+    const backend = deferred<WorkbookSession>();
+    host.open.mockReturnValue(backend.promise);
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    const suspension = deferred<void>();
+    const rendered = mock((_loading: 'on-demand' | 'preload') => {});
+    const suspended = mock(() => {});
+    function Loading({ fontLoading }: { fontLoading: 'on-demand' | 'preload' }) {
+      rendered(fontLoading);
+      return <span>{fontLoading}</span>;
+    }
+    function Suspend(): never {
+      suspended();
+      throw suspension.promise;
+    }
+    const editor = (fontLoading: 'on-demand' | 'preload', suspend = false) => (
+      <Suspense fallback={<span>Suspended editor</span>}>
+        {host.asyncEditor({ fontLoading, onReady, loadingIndicator: <Loading fontLoading={fontLoading} /> })}
+        {suspend && <Suspend />}
+      </Suspense>
+    );
+    const view = render(editor('on-demand'));
+    await waitFor(() => expect(host.open).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      startTransition(() => { view.rerender(editor('preload', true)); });
+    });
+    expect(rendered).toHaveBeenCalledWith('preload');
+    expect(suspended).toHaveBeenCalled();
+    expect(view.queryByText('preload')).toBeNull();
+    expect(onReady).not.toHaveBeenCalled();
+    await act(async () => backend.resolve(host.session));
+    await opened();
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
+    expect(view.queryByText('Suspended editor')).toBeNull();
+    expect(host.open).toHaveBeenCalledTimes(1);
+    expect(host.session.markPresented).toHaveBeenCalled();
+    expect(source.preload).not.toHaveBeenCalled();
+  });
+
+  it('applies legacy defaultFonts, remoteFonts and loadFontFace changes without reopening', async () => {
+    const host = peerlessHarness();
+    fakeFontBrowser();
+    const source = bundledFonts();
+    const { renderPng } = workbookFonts(host);
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    restorers.push(() => warn.mockRestore());
+    const loadFontFace = mock(async (_request: { family: string }) => bytes.slice().buffer);
+    const replacement = mock(async (_request: { family: string }) => null);
+    const module = await import('../defaultFonts');
+    const createDefaultFontPainter = mock(module.createDefaultFontPainter);
+    const load = spyOn(defaultFontPainterModule, 'load').mockResolvedValue({ ...module, createDefaultFontPainter });
+    restorers.push(() => load.mockRestore());
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    const view = render(host.asyncEditor({ defaultFonts: false, onReady }));
+    await opened();
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+    const api = onReady.mock.calls[0]![0];
+    await api.renderPng(pngTarget);
+    expect(renderPng.mock.calls[0]?.[1]?.fonts).toBeUndefined();
+    view.rerender(host.asyncEditor({ defaultFonts: true, remoteFonts: 'off', loadFontFace, onReady }));
+    await api.renderPng(pngTarget);
+    expect(renderPng.mock.calls[1]?.[1]?.fonts).toEqual([{ ...regular, bytes }]);
+    const scroll = view.getByTestId('xlsx-scroll');
+    scroll.scrollTop = 24;
+    fireEvent.scroll(scroll);
+    await waitFor(async () => { await tick(); expect(loadFontFace).toHaveBeenCalledWith(regular); });
+    expect(createDefaultFontPainter.mock.lastCall?.[2]?.remoteFonts).toBe('off');
+    view.rerender(host.asyncEditor({ defaultFonts: true, remoteFonts: 'google', loadFontFace: replacement, onReady }));
+    await waitFor(() => expect(createDefaultFontPainter.mock.lastCall?.[2]?.remoteFonts).toBe('google'));
+    await createDefaultFontPainter.mock.lastCall?.[2]?.loadFontFace?.(regular);
+    expect(replacement).toHaveBeenCalledWith(regular);
+    view.rerender(host.asyncEditor({ defaultFonts: false, onReady }));
+    await api.renderPng(pngTarget);
+    expect(renderPng.mock.calls[2]?.[1]?.fonts).toBeUndefined();
+    expect(source.resolve).toHaveBeenCalledTimes(1);
+    expect(host.open).toHaveBeenCalledTimes(1);
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps main’s font lookup and worker handoff before rejecting an already-aborted PNG', async () => {
+    const host = peerlessHarness();
+    fakeFontBrowser();
+    bundledFonts();
+    const { renderPngFonts, renderPng } = workbookFonts(host);
+    renderPng.mockImplementation(async (_, options) => { options?.signal?.throwIfAborted(); return png; });
+    const api = await readyEditor(host, {});
+    const controller = new AbortController();
+    controller.abort();
+    await expect(api.renderPng(pngTarget, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(renderPngFonts).toHaveBeenCalledTimes(1);
+    expect(renderPng.mock.calls[0]?.[1]).toEqual({ signal: controller.signal, fonts: [{ ...regular, bytes }] });
+  });
+
+  it('keeps opening for structurally equal inline packs, URL strings and face data', async () => {
+    const host = peerlessHarness();
+    const browser = fakeFontBrowser();
+    const backend = deferred<WorkbookSession>();
+    host.open.mockReturnValue(backend.promise);
+    browser.fetch.mockResolvedValueOnce(new Response(Uint8Array.of(1)));
+    workbookFonts(host);
+    const url = 'https://fonts.example/fonts/';
+    const data = Uint8Array.of(5, 6);
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    const props = (asUrl: boolean): Partial<XlsxAsyncEditorProps> => ({
+      onReady,
+      fontSource: { bundled: { packs: ['latin'], baseUrl: asUrl ? new URL(url) : url } },
+      fonts: [
+        { family: regular.family, src: asUrl ? new URL('regular.ttf', url) : url + 'regular.ttf' },
+        { family: 'Unused', data },
+      ],
+    });
+    const view = render(host.asyncEditor(props(true)));
+    await waitFor(() => expect(host.open).toHaveBeenCalledTimes(1));
+    view.rerender(host.asyncEditor(props(false)));
+    await act(async () => backend.resolve(host.session));
+    await opened();
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+    expect(browser.fetch).toHaveBeenCalledTimes(1);
+    expect(host.open).toHaveBeenCalledTimes(1);
+  });
+
+  it('finishes a pending face request after font props change during open', async () => {
+    const host = peerlessHarness();
+    const browser = fakeFontBrowser();
+    workbookFonts(host);
+    const response = deferred<Response>();
+    browser.fetch.mockReturnValue(response.promise);
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    const view = render(host.asyncEditor({ fontSource: 'bundled', onReady, fonts: [{ family: regular.family, src: './slow.ttf' }] }));
+    try {
+      await waitFor(() => expect(browser.fetch).toHaveBeenCalledTimes(1));
+      const signal = browser.fetch.mock.calls[0]?.[1]?.signal;
+      expect(painted).toHaveLength(0);
+      view.rerender(host.asyncEditor({ fontSource: 'backstop', onReady }));
+      expect(signal?.aborted).toBe(false);
+      expect(onReady).not.toHaveBeenCalled();
+      await act(async () => response.resolve(new Response(bytes)));
+      await waitFor(async () => { await tick(); expect(onReady).toHaveBeenCalledTimes(1); });
+      expect(browser.fetch.mock.calls.map(([url]) => url)).toEqual(['./slow.ttf']);
+      expect(browser.installed.size).toBe(1);
+      expect(host.open).toHaveBeenCalledTimes(1);
+    } finally { response.resolve(new Response(bytes)); }
+  });
+
+  it('reports a worker failure while font preparation is still pending', async () => {
+    const host = peerlessHarness();
+    const browser = fakeFontBrowser();
+    const response = deferred<Response>();
+    browser.fetch.mockReturnValue(response.promise);
+    workbookFonts(host);
+    const onError = mock((_error: Error) => {});
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    render(host.asyncEditor({ onError, onReady, fonts: [{ family: regular.family, src: './slow.ttf' }] }));
+    try {
+      await waitFor(() => expect(browser.fetch).toHaveBeenCalledTimes(1));
+      await act(async () => host.fail(new SessionFailure('crash', 'Worker stopped during font preparation')));
+      expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: 'worker-session-failed' });
+      expect(browser.fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+      expect(onReady).not.toHaveBeenCalled();
+      expect(painted).toHaveLength(0);
+    } finally { response.resolve(new Response(bytes)); }
+  });
+
+  for (const failure of ['validation', 'fetch'] as const) {
+    it(`uses corrected font props on the next open after a ${failure} failure`, async () => {
+      const host = peerlessHarness();
+      const browser = fakeFontBrowser();
+      const onError = mock((_error: Error) => {});
+      const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+      workbookFonts(host);
+      const props = failure === 'validation'
+        ? { fontSource: 'backstop', fonts: [{ family: regular.family, src: './invalid.ttf' }] } as const
+        : { fonts: [{ family: regular.family, src: './offline.ttf' }] };
+      const view = render(host.asyncEditor({ ...props, onError, onReady }));
+      await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+      expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(FontOptionsError);
+      expect(painted).toHaveLength(0);
+      view.rerender(host.asyncEditor({ fontSource: 'backstop', onError, onReady }));
+      await advance();
+      expect(onReady).not.toHaveBeenCalled();
+      expect(host.open).toHaveBeenCalledTimes(failure === 'fetch' ? 1 : 0);
+      view.rerender(host.asyncEditor({ file: new Uint8Array([4]), fontSource: 'backstop', onError, onReady }));
+      await waitFor(async () => { await tick(); expect(onReady).toHaveBeenCalledTimes(1); });
+      expect(host.open).toHaveBeenCalledTimes(failure === 'fetch' ? 2 : 1);
+      expect(browser.fetch).toHaveBeenCalledTimes(failure === 'fetch' ? 1 : 0);
+      expect(view.queryByTestId('xlsx-error')).toBeNull();
+    });
+  }
+
+  it('uses the 599 and 600 app faces only for requested styles and preserves both family spellings', async () => {
+    const host = peerlessHarness();
+    const browser = fakeFontBrowser();
+    const family = 'Café';
+    const decomposed = family.normalize('NFD');
+    const requests = [{ ...regular, family }, { ...regular, family: decomposed }, { ...bold, family }];
+    const { renderPng } = workbookFonts(host, [...requests, { ...regular, family, italic: true }]);
+    const normal = Uint8Array.of(1);
+    const heavy = Uint8Array.of(2);
+    const api = await readyEditor(host, { fontSource: 'backstop', fonts: [
+      { family, weight: 599, data: normal }, { family, weight: 600, data: heavy },
+      { family: 'Unused', data: Uint8Array.of(3) },
+    ] });
+    const [regularAlias, boldAlias] = [...browser.installed].map((face) => face.family);
+    expect(painted[0]?.commands).toEqual(expect.arrayContaining([
+      expect.objectContaining({ fontFamily: family, bold: false, cssFontFamily: expect.stringContaining(regularAlias!) }),
+      expect.objectContaining({ fontFamily: decomposed, bold: false, cssFontFamily: expect.stringContaining(regularAlias!) }),
+      expect.objectContaining({ fontFamily: family, bold: true, cssFontFamily: expect.stringContaining(boldAlias!) }),
+    ]));
+    expect(painted[0]?.commands[3]).not.toHaveProperty('cssFontFamily');
+    await api.renderPng(pngTarget);
+    expect(renderPng.mock.calls[0]?.[1]?.fonts).toEqual(requests.map((font) => ({ ...font, bytes: font.bold ? heavy : normal })));
+  });
+
+  for (const customRoot of [false, true]) {
+    it(`loads painted and PNG-only fonts from the ${customRoot ? 'versioned root' : 'installed asset URLs'}`, async () => {
+      const host = peerlessHarness();
+      const browser = fakeFontBrowser();
+      const roboto = { ...regular, family: 'Roboto' };
+      const { renderPng, renderPngFonts } = workbookFonts(host);
+      renderPngFonts.mockResolvedValue([regular, roboto]);
+      host.session.call.decodeFontFace = mock<WorkbookSession['call']['decodeFontFace']>(fontCore.decodeFontFaceOutsideEngine);
+      const baseUrl = 'https://on-demand-xlsx.example/packs/';
+      const installed = 'https://installed-xlsx.example/assets/';
+      const files = ['Carlito-Regular.ttf.zst', 'Roboto-Regular.ttf.zst'];
+      const runtime = createFontRuntime(async (pack) => ({
+        cdn: { baseUrl: 'https://fallback-xlsx.example/', timeoutMs: 30_000 },
+        urls: pack === 'latin' ? Object.fromEntries(files.map((file) => [file, () => new URL(file, installed)])) : undefined,
+      }));
+      const module = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue({ ...fontAssets, ...runtime });
+      restorers.push(() => module.mockRestore());
+      browser.fetch.mockImplementation(Object.assign(
+        (url: RequestInfo | URL) => fontAssetResponse(url), { preconnect: fetch.preconnect },
+      ));
+      const urls = files.map((file) => customRoot ? `${baseUrl}latin/${latinPackVersion}/${file}` : installed + file);
+      const requests = () => browser.fetch.mock.calls.map(([url]) => String(url));
+      const api = await readyEditor(host, { fontSource: customRoot ? { bundled: { packs: ['latin'], baseUrl } } : 'bundled' });
+      await waitFor(() => expect(browser.installed.size).toBe(1));
+      expect(requests()).toEqual([urls[0]]);
+
+      await expect(api.renderPng(pngTarget)).resolves.toEqual(png);
+      expect(renderPng.mock.lastCall?.[1]?.fonts?.map(({ bytes: data, ...font }) => ({ ...font, byteLength: data.byteLength })))
+        .toEqual([
+          { ...regular, byteLength: fontAssets.resolveMetricCompatFace(regular.family, false, false)!.byteLength },
+          { ...roboto, byteLength: fontAssets.resolveBundledFamilyFace(roboto.family, false, false)!.byteLength },
+        ]);
+      expect(requests()).toEqual([urls[0], ...urls]);
+
+      if (customRoot) {
+        for (const unmatched of [[], [cjk, { ...regular, family: 'Unbundled Face' }]]) {
+          renderPngFonts.mockResolvedValue(unmatched);
+          await expect(api.renderPng(pngTarget)).resolves.toEqual(png);
+          expect(renderPng.mock.lastCall?.[1]?.fonts).toBeUndefined();
+        }
+        expect(requests()).toEqual([urls[0], ...urls]);
+      }
+    });
+  }
+
+  it('preloads intl and metric-compatible Selawik faces from the versioned root', async () => {
+    const host = peerlessHarness();
+    const browser = fakeFontBrowser();
+    const { list } = workbookFonts(host, [{ ...regular, family: 'sans-serif' }]);
+    const selawik = fontAssets.resolveMetricCompatFace('Segoe UI', false, false)!;
+    const thai = fontAssets.resolveBundledFamilyFace('Noto Sans Thai', false, false)!;
+    const baseUrl = 'https://preloaded-xlsx.example/';
+    const urls = [`${baseUrl}latin/${latinPackVersion}/${selawik.file}`, `${baseUrl}intl/${intlPackVersion}/${thai.file}`];
+    const gate = deferred<void>();
+    const decodeFontFace = mock<WorkbookSession['call']['decodeFontFace']>(async (encoded, options) => {
+      await gate.promise;
+      return fontCore.decodeFontFaceOutsideEngine(encoded, options);
+    });
+    host.session.call.decodeFontFace = decodeFontFace;
+    browser.fetch.mockImplementation(Object.assign(
+      (url: RequestInfo | URL) => fontAssetResponse(url), { preconnect: fetch.preconnect },
+    ));
+    const module = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue({ ...fontAssets, BUNDLED_FONTS: [selawik, thai] });
+    restorers.push(() => module.mockRestore());
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    try {
+      render(host.asyncEditor({ fontLoading: 'preload', fontSource: { bundled: { packs: ['latin', 'intl'], baseUrl } }, onReady }));
+      await waitFor(() => expect(decodeFontFace).toHaveBeenCalledTimes(1));
+      expect(browser.fetch.mock.calls.map(([input]) => String(input))).toEqual(urls.slice(0, 1));
+      expect(onReady).not.toHaveBeenCalled();
+      expect(painted).toHaveLength(0);
+      expect(browser.installed.size).toBe(0);
+      await act(async () => gate.resolve());
+      await opened();
+      await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+      expect(painted[0]?.commands).toEqual(list.commands);
+      expect(browser.fetch.mock.calls.map(([input]) => String(input))).toEqual(urls);
+    } finally { gate.resolve(); }
+  });
+
+  it('reports a missing versioned font pack through onError and does not finish opening', async () => {
+    const host = peerlessHarness();
+    const browser = fakeFontBrowser();
+    workbookFonts(host);
+    const face = fontAssets.resolveMetricCompatFace(regular.family, false, false)!;
+    const baseUrl = 'https://missing-xlsx.example/packs/';
+    const module = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue({ ...fontAssets, BUNDLED_FONTS: [face] });
+    restorers.push(() => module.mockRestore());
+    browser.fetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    const onError = mock((_error: Error) => {});
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    render(host.asyncEditor({ fontLoading: 'preload', fontSource: { bundled: { packs: ['latin'], baseUrl } }, onError, onReady }));
+
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(onError.mock.lastCall?.[0]).toMatchObject({ code: 'MissingFontPack', cause: expect.objectContaining({ status: 404 }) });
+    expect(fontAssets.isMissingFontAddon(onError.mock.lastCall?.[0])).toBe(false);
+    expect(browser.fetch.mock.calls.map(([url]) => String(url))).toEqual([`${baseUrl}latin/${latinPackVersion}/${face.file}`]);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(painted).toHaveLength(0);
+  });
+
+  for (const mode of ['prop', 'configured', 'installed', 'server error'] as const) {
+    it(`keeps painting after two on-demand face failures using ${mode} and reports missing packs only for an explicit root`, async () => {
+      const host = peerlessHarness();
+      const browser = fakeFontBrowser();
+      realCanvas();
+      const { list } = workbookFonts(host, [regular, { ...regular, family: 'Roboto' }]);
+      (list.commands[0] as xlsx.TextCmd).text = 'First cell';
+      (list.commands[1] as xlsx.TextCmd).text = 'Second cell';
+      const baseUrl = 'https://missing-on-demand-xlsx.example/packs/';
+      const installed = 'https://missing-on-demand-xlsx.example/assets/';
+      const files = ['Carlito-Regular.ttf.zst', 'Roboto-Regular.ttf.zst'];
+      const runtime = createFontRuntime(async (pack) => ({
+        urls: pack === 'latin' ? Object.fromEntries(files.map((file) => [file, () => new URL(file, installed)])) : undefined,
+      }));
+      const module = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue({ ...fontAssets, ...runtime });
+      restorers.push(() => module.mockRestore());
+      const status = mode === 'server error' ? 500 : 404;
+      browser.fetch.mockImplementation(Object.assign(async () => new Response(null, { status }), { preconnect: fetch.preconnect }));
+      const onError = mock((_error: Error) => {});
+      const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+      const bundled = { bundled: { baseUrl } };
+      if (mode === 'configured') {
+        configureFonts({ fontSource: bundled });
+        restorers.push(() => configureFonts({ fontSource: 'bundled' }));
+      }
+      const fontSource = mode === 'configured' ? undefined : mode === 'installed' ? 'bundled' as const : bundled;
+      const props = { fontSource, onError, onReady };
+      const view = render(host.asyncEditor(props));
+      const urls = files.map((file) => mode === 'installed' ? installed + file : `${baseUrl}latin/${latinPackVersion}/${file}`);
+      const reportsMissing = mode === 'prop' || mode === 'configured';
+      const checkOpen = async (count: number) => {
+        await waitFor(async () => {
+          await tick();
+          expect(onReady).toHaveBeenCalledTimes(count);
+          expect(new Set(browser.fetch.mock.calls.map(([url]) => String(url)))).toEqual(new Set(urls));
+        });
+        await advance();
+        expect(onError).toHaveBeenCalledTimes(reportsMissing ? count : 0);
+        if (reportsMissing) expect(onError.mock.lastCall?.[0]).toMatchObject({
+          code: 'MissingFontPack', cause: expect.objectContaining({ status: 404 }),
+        });
+        expect(browser.textPaints.map(({ text }) => text)).toEqual(expect.arrayContaining(['First cell', 'Second cell']));
+        expect(view.queryByTestId('xlsx-error')).toBeNull();
+      };
+
+      await checkOpen(1);
+      if (reportsMissing) {
+        browser.fetch.mockClear();
+        browser.textPaints.length = 0;
+        view.rerender(host.asyncEditor({ ...props, file: new Uint8Array([4]) }));
+        await checkOpen(2);
+      }
+    });
+  }
+
+  it('reports a shared on-demand missing pack to each live editor', async () => {
+    const host = peerlessHarness();
+    const browser = fakeFontBrowser();
+    workbookFonts(host);
+    const response = deferred<Response>();
+    browser.fetch.mockReturnValue(response.promise);
+    const module = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue(fontAssets);
+    restorers.push(() => module.mockRestore());
+    const props = {
+      fontSource: { bundled: { baseUrl: 'https://shared-missing-xlsx.example/packs/' } },
+      onReady: mock((_api: XlsxAsyncEditorApi) => {}),
+    };
+    const stale = mock((_error: Error) => {});
+    const first = mock((_error: Error) => {});
+    const second = mock((_error: Error) => {});
+    const removed = render(host.asyncEditor({ ...props, onError: stale }));
+    render(host.asyncEditor({ ...props, onError: first }));
+    render(host.asyncEditor({ ...props, onError: second }));
+    try {
+      await waitFor(async () => {
+        await tick();
+        expect(props.onReady).toHaveBeenCalledTimes(3);
+        expect(browser.fetch).toHaveBeenCalledTimes(1);
+      });
+      removed.unmount();
+      await act(async () => response.resolve(new Response(null, { status: 404 })));
+      await waitFor(() => {
+        expect(first).toHaveBeenCalledTimes(1);
+        expect(second).toHaveBeenCalledTimes(1);
+      });
+      expect(stale).not.toHaveBeenCalled();
+      expect(first.mock.lastCall?.[0]).toMatchObject({ code: 'MissingFontPack' });
+      expect(second.mock.lastCall?.[0]).toBe(first.mock.lastCall?.[0]);
+    } finally { response.resolve(new Response(null, { status: 404 })); }
+  });
+
+  it('rejects on-demand PNG export when a face is missing under the versioned root', async () => {
+    const host = peerlessHarness();
+    const browser = fakeFontBrowser();
+    const { renderPng, renderPngFonts } = workbookFonts(host, [{ ...regular, family: 'sans-serif' }]);
+    renderPngFonts.mockResolvedValue([regular]);
+    const face = fontAssets.resolveMetricCompatFace(regular.family, false, false)!;
+    const baseUrl = 'https://export-missing-xlsx.example/packs/';
+    const module = spyOn(xlsxDefaultFontManager, 'load').mockResolvedValue(fontAssets);
+    restorers.push(() => module.mockRestore());
+    browser.fetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    const onError = mock((_error: Error) => {});
+    const api = await readyEditor(host, { fontSource: { bundled: { baseUrl } }, onError });
+
+    await expect(api.renderPng(pngTarget)).rejects.toMatchObject({ name: 'PngExportError', code: 'font-unavailable' });
+    expect(renderPng).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(browser.fetch.mock.calls.map(([url]) => String(url))).toEqual([`${baseUrl}latin/${latinPackVersion}/${face.file}`]);
+  });
+
+  it('leaves script PNG targets to the worker without using the painted inventory', async () => {
+    const host = peerlessHarness();
+    const browser = fakeFontBrowser();
+    const { list, renderPng, renderPngFonts } = workbookFonts(host);
+    (list.commands[0] as xlsx.TextCmd).text = 'Example ภาษาไทย';
+    renderPngFonts.mockResolvedValue([]);
+    const source = providerFor(() => async () => bytes.slice().buffer, () => async () => bytes.slice().buffer);
+    const api = await readyEditor(host, { fontSource: source, fonts: [{ family: 'Unused', data: bytes }] });
+    await waitFor(() => expect(browser.installed.size).toBe(3));
+    await api.renderPng(pngTarget);
+    expect(renderPng.mock.calls[0]?.[1]?.fonts).toBeUndefined();
+  });
+
+  it('does not request generic CSS families from the selected source for canvas or PNG', async () => {
+    const host = peerlessHarness();
+    fakeFontBrowser();
+    const generic = ['Serif', 'sans-serif', 'monospace', 'system-ui', 'ui-rounded', 'emoji'];
+    const { list, renderPng } = workbookFonts(host, generic.map((family) => ({ ...regular, family })));
+    (list.commands[0] as xlsx.TextCmd).text = 'Example ภาษาไทย';
+    (list.commands[1] as xlsx.TextCmd).runs = [{ start: 0, end: 3, fontFamily: 'fantasy' }];
+    const resolve = mock(() => async () => bytes.slice().buffer);
+    const script = mock(() => async () => bytes.slice().buffer);
+    const api = await readyEditor(host, { fontSource: providerFor(resolve, script) });
+    await advance();
+    await api.renderPng(pngTarget);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(script).not.toHaveBeenCalled();
+    expect(renderPng.mock.calls[0]?.[1]?.fonts).toBeUndefined();
+  });
+
+  it('remembers a deprecated loadFontFace decode miss with an explicit source', async () => {
+    const host = peerlessHarness();
+    fakeFontBrowser(async () => { throw new Error('Bad host face'); });
+    workbookFonts(host);
+    const loadFontFace = mock(async () => bytes.slice().buffer);
+    const resolve = mock(() => undefined);
+    const onReady = mock((_api: XlsxAsyncEditorApi) => {});
+    const view = render(host.asyncEditor({ fontSource: providerFor(resolve), loadFontFace, onReady }));
+    await opened();
+    await waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+    const scroll = view.getByTestId('xlsx-scroll');
+    scroll.scrollTop = 24;
+    fireEvent.scroll(scroll);
+    await waitFor(async () => { await tick(); expect(resolve).toHaveBeenCalledTimes(2); });
+    expect(loadFontFace).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not request PNG fonts when the signal is already aborted', async () => {
+    const host = peerlessHarness();
+    fakeFontBrowser();
+    const { renderPngFonts, renderPng } = workbookFonts(host, []);
+    renderPngFonts.mockResolvedValue([regular]);
+    const resolve = mock(() => async () => bytes.slice().buffer);
+    const api = await readyEditor(host, { fontSource: providerFor(resolve) });
+    const controller = new AbortController();
+    controller.abort();
+    await expect(api.renderPng(pngTarget, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(renderPngFonts).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(renderPng).not.toHaveBeenCalled();
+  });
+
+  it('applies app faces to rich runs when a text command has no family', async () => {
+    const host = peerlessHarness();
+    const browser = fakeFontBrowser();
+    const { list } = workbookFonts(host);
+    const command = list.commands[0] as xlsx.TextCmd;
+    delete command.fontFamily;
+    command.runs = [{ start: 0, end: 3, fontFamily: regular.family }];
+    await readyEditor(host, { fontSource: 'backstop', fonts: [{ family: regular.family, data: bytes }] });
+    expect(lastPaint().commands[0]).toMatchObject({
+      runs: [{ fontFamily: regular.family, cssFontFamily: expect.stringContaining([...browser.installed][0]!.family) }],
+    });
+  });
+
+  for (const [props, code] of [
+    [{ fonts: [{ family: 'Calibri' }] }, 'InvalidFontOptions'],
+    [{ fonts: [{ family: 'Calibri', src: './face.ttf', data: bytes }] }, 'InvalidFontOptions'],
+    [{ fonts: [{ family: 'Calibri', data: bytes }, { family: 'calibri', data: bytes }] }, 'InvalidFontOptions'],
+    [{ fontSource: 'backstop', fonts: [{ family: 'Calibri', src: './face.ttf' }] }, 'InvalidFontOptions'],
+    [{ fontSource: { bundled: { profile: 'lean' } } }, 'UnsupportedProfile'],
+  ] as const) {
+    it(`reports ${code} before opening or fetching for ${JSON.stringify(props)}`, async () => {
+      const browser = fakeFontBrowser();
+      const host = peerlessHarness();
+      const onError = mock((_error: Error) => {});
+      render(host.asyncEditor({ ...props as Partial<XlsxAsyncEditorProps>, onError }));
+      await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+      expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(FontOptionsError);
+      expect(onError.mock.calls[0]?.[0]).toMatchObject({ code });
+      expect(host.open).not.toHaveBeenCalled();
+      expect(browser.fetch).not.toHaveBeenCalled();
+    });
+  }
+
+  for (const failure of ['fetch', 'decode'] as const) {
+    it(`reports an app face ${failure} failure through onError`, async () => {
+      const browser = fakeFontBrowser(async () => { throw new Error('bad font'); });
+      if (failure === 'decode') browser.fetch.mockResolvedValue(new Response(bytes));
+      const host = peerlessHarness();
+      const onError = mock((_error: Error) => {});
+      render(host.asyncEditor({ onError, fonts: [{ family: 'Calibri', src: './face.ttf' }] }));
+      await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+      expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(FontOptionsError);
+      expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: 'InvalidFontOptions' });
+      expect(painted).toHaveLength(0);
+    });
+  }
+});
 
 for (const [key, reverse, address] of [
   ['ArrowRight', { key: 'ArrowLeft' }, 'C1'],
@@ -3334,6 +4532,69 @@ describe('peerless workbook worker editor', () => {
     });
   }
 
+  it('keeps the content width when revisiting a frozen sheet scrolled to its right edge', async () => {
+    const host = peerlessHarness();
+    const initial = await host.sheetView(0);
+    const frozen = { ...initial, frozenCols: 1, frozenWidth: 96 };
+    host.sheetView.mockImplementation(async (sheet) => sheet === 0 ? frozen : { ...initial, sheet });
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    Object.defineProperty(scroll, 'offsetWidth', { value: scroll.clientWidth + 16 });
+    const extent = scroll.firstElementChild as HTMLElement;
+    const tab = async (label: string) => {
+      await act(async () => fireEvent.click(view.getByRole('tab', { name: label })));
+      const command = host.sent[host.sent.length - 1];
+      if (command.kind !== 'setActiveSheet') throw new Error('Expected a sheet tab command');
+      await act(async () => host.ack(command, { selection: command.payload.selection }));
+    };
+    const width = parseFloat(extent.style.width);
+    expect(width).toBe(frozen.contentWidth);
+    const rightEdge = width - scroll.clientWidth;
+    scroll.scrollLeft = rightEdge;
+    for (let visit = 0; visit < 3; visit++) {
+      await tab('Second');
+      expect(scroll.scrollLeft).toBe(0);
+      await tab('First');
+      expect(scroll.scrollLeft).toBe(rightEdge);
+      expect(parseFloat(extent.style.width)).toBe(width);
+    }
+  });
+
+  it('opens a sparse sheet at its saved scroll position with room for the viewport', async () => {
+    const host = peerlessHarness();
+    const initial = await host.sheetView(0);
+    const saved = { ...initial, contentWidth: 96, contentHeight: 24, initialScrollX: 192, initialScrollY: 999 * 24 };
+    host.sheetView.mockResolvedValueOnce(saved);
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    const extent = scroll.firstElementChild as HTMLElement;
+    expect(parseFloat(extent.style.width)).toBeGreaterThanOrEqual(saved.initialScrollX + scroll.clientWidth);
+    expect(parseFloat(extent.style.height)).toBeGreaterThanOrEqual(saved.initialScrollY + scroll.clientHeight);
+    expect(scroll.scrollLeft).toBe(saved.initialScrollX);
+    expect(scroll.scrollTop).toBe(saved.initialScrollY);
+  });
+
+  it('keeps the saved scroll when an earlier visit ends before the sheet view arrives', async () => {
+    const host = peerlessHarness();
+    const initial = await host.sheetView(0);
+    const saved = { ...initial, sheet: 1, initialScrollX: 192, initialScrollY: 936 };
+    const pending = deferred<xlsx.WorkbookSheetView>();
+    host.sheetView.mockImplementation(async (sheet) => sheet === 0 ? initial : pending.promise);
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    const tab = async (name: string) => {
+      await act(async () => fireEvent.click(view.getByRole('tab', { name })));
+    };
+    await tab('Second');
+    expect(host.sheetView).toHaveBeenLastCalledWith(1);
+    await tab('First');
+    expect(view.getByRole('tab', { name: 'First' }).getAttribute('aria-selected')).toBe('true');
+    await act(async () => pending.resolve(saved));
+    await tab('Second');
+    expect(scroll.scrollLeft).toBe(saved.initialScrollX);
+    expect(scroll.scrollTop).toBe(saved.initialScrollY);
+  });
+
   const neighborPrefetched = async (neighborDelay = 0) => {
     const host = peerlessHarness();
     const sample = await host.frame({ x: 0, y: 0, width: 800, height: 600 });
@@ -3434,6 +4695,38 @@ describe('peerless workbook worker editor', () => {
     }));
     expect(scroll.scrollLeft).toBe(192);
     expect(scroll.scrollTop).toBe(48);
+  });
+
+  it('restores a hyperlink reveal after leaving before the destination sheet view arrives', async () => {
+    const host = peerlessHarness();
+    const initial = await host.sheetView(0);
+    const frame = await host.frame({ x: 0, y: 0, width: 800, height: 600 }, { sheet: 0 });
+    host.frame.mockResolvedValueOnce({ ...frame, displayList: { ...frame.displayList,
+      hyperlinks: [{ top: 0, bottom: 0, left: 0, right: 0, location: 'Second!B30' }],
+    } });
+    const nextView = deferred<xlsx.WorkbookSheetView>();
+    host.sheetView.mockImplementation(async (sheet) => sheet === 0 ? initial : nextView.promise);
+    const view = await host.mount();
+    await advance();
+    const scroll = view.getByTestId('xlsx-scroll');
+    const tab = async (name: string) => {
+      await act(async () => fireEvent.click(view.getByRole('tab', { name })));
+    };
+    await act(async () => {
+      fireEvent.mouseDown(scroll, { clientX: 12, clientY: 12, button: 0 });
+      fireEvent.mouseUp(window, { clientX: 12, clientY: 12, button: 0 });
+      fireEvent.click(scroll, { clientX: 12, clientY: 12 });
+    });
+    expect(host.cellGeometry).toHaveBeenLastCalledWith(1, 29, 1);
+    expect(host.sheetView).toHaveBeenLastCalledWith(1);
+    expect(scroll.scrollLeft).toBe(96);
+    expect(scroll.scrollTop).toBe(696);
+    await tab('First');
+    expect(view.getByRole('tab', { name: 'First' }).getAttribute('aria-selected')).toBe('true');
+    await act(async () => nextView.resolve({ ...initial, sheet: 1, contentWidth: 96, contentHeight: 24 }));
+    await tab('Second');
+    expect(scroll.scrollLeft).toBe(96);
+    expect(scroll.scrollTop).toBe(696);
   });
 
   for (const withSelection of [false, true]) {

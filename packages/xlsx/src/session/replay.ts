@@ -104,6 +104,11 @@ function point(value: unknown): boolean {
   return record(value) && integer(value.row) && integer(value.col);
 }
 
+function copySource(value: unknown): boolean {
+  return record(value) && typeof value.sheetId === 'string' && typeof value.a1 === 'string' &&
+    Number.isInteger(value.row) && Number.isInteger(value.col);
+}
+
 function target(value: unknown): boolean {
   if (!record(value) || typeof value.sheetId !== 'string' || !record(value.range)) return false;
   return value.range.kind === 'a1' ? typeof value.range.a1 === 'string' :
@@ -233,16 +238,27 @@ function editRequest(value: unknown): boolean {
       case 'removeSheet': return typeof step.sheetId === 'string';
       case 'moveSheet': return typeof step.sheetId === 'string' && integer(step.index);
       case 'renameSheet': return typeof step.sheetId === 'string' && typeof step.name === 'string';
+      case 'removeConditionalFormat':
+        return typeof step.sheetId === 'string' && typeof step.ruleId === 'string' &&
+          optionalFields(step, { expect: editGuard });
+      case 'setDefinedName':
+      case 'deleteDefinedName':
+        return typeof step.name === 'string' && optionalFields(step, { expect: editGuard }) &&
+          (step.scope === undefined || step.scope === null || typeof step.scope === 'string') &&
+          (step.op === 'deleteDefinedName' || typeof step.refersTo === 'string' &&
+            (step.hidden === undefined || step.hidden === null || typeof step.hidden === 'boolean'));
     }
     if (!target(step.target) || !optionalFields(step, { expect: editGuard })) return false;
     switch (step.op) {
-      case 'setCellInputs': return matrix(step.inputs);
+      case 'setCellInputs': return matrix(step.inputs) && optionalFields(step, { copyFrom: copySource });
       case 'setCellValues': return Array.isArray(step.values) && Array.from(step.values).every(
         row => Array.isArray(row) && Array.from(row).every(cell => record(cell) && guard({ value: cell }))
       );
-      case 'setFormulas': return matrix(step.formulas);
+      case 'setFormulas': return matrix(step.formulas) && optionalFields(step, { copyFrom: copySource });
       case 'setNumberFormat': return numberFormat(step.format);
       case 'patchStyle': return style(step.patch);
+      case 'applyFormat':
+      case 'fillRange': return target(step.source);
       case 'setColumnWidth': return step.width === null || typeof step.width === 'number';
       case 'setRowHeight': return step.height === null || typeof step.height === 'number';
       case 'setColumnsHidden':
@@ -251,6 +267,17 @@ function editRequest(value: unknown): boolean {
       case 'mergeCells': return step.across === undefined || typeof step.across === 'boolean';
       case 'unmergeCells': return true;
       case 'setAutoFilter': return typeof step.enabled === 'boolean';
+      case 'addConditionalFormat': {
+        const { rule } = step;
+        return record(rule) && typeof rule.type === 'string' && strings(rule.formulas) &&
+          optionalFields(rule, { operator: (field) => field === null || typeof field === 'string' }) &&
+          record(rule.format) && optionalFields(rule.format, {
+            fontColor: (field) => field === null || typeof field === 'string',
+            fill: (field) => field === null || typeof field === 'string',
+            bold: (field) => field === null || typeof field === 'boolean',
+            italic: (field) => field === null || typeof field === 'boolean',
+          });
+      }
       case 'replaceText': return typeof step.query === 'string' && step.query.length > 0 &&
         typeof step.replacement === 'string' &&
         optionalFields(step, {

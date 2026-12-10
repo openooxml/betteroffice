@@ -43,6 +43,36 @@ export interface DocxReviewSnapshot {
     revisionGeometry: Record<string, DisplayListRect[]>;
     proposalHighlights: Record<string, DisplayListRect[]>;
 }
+export declare function readResidentReviewComments(engine: ResidentEngineSession): {
+    id: number;
+    parentId: number | null;
+    author: string;
+    date: string | null;
+    text: string;
+    done: boolean;
+    anchors: {
+        story: string;
+        start: {
+            paraId: string;
+            offset: number;
+        };
+        end: {
+            paraId: string;
+            offset: number;
+        };
+    }[];
+}[];
+export declare function readResidentCommentLiveness(engine: ResidentEngineSession, includeComments?: boolean): {
+    comments?: Comment[] | {
+        id: number;
+        parentId: number | undefined;
+        author: string;
+        date: string;
+        done: boolean;
+        content: unknown;
+    }[] | undefined;
+    live: number[];
+};
 export declare function readReviewTarget(engine: ResidentEngineSession, target: DocxReviewTarget): DocxReviewTargetRanges | null;
 export declare function readResidentReviewSnapshot(engine: ResidentEngineSession, registry: DocxProposalRegistry, frame: RetainedFrame, layoutRevision: number, reads?: {
     queries?: (frame: RetainedFrame, version: string) => DisplayListQueries | undefined;

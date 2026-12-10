@@ -108,6 +108,9 @@ export type PeerlessWorkerInputEvent = {
   throughSeq: number;
   coversThroughSeq?: number;
   ack: WorkbookAck;
+} | {
+  type: 'drained';
+  seq: null;
 };
 
 export interface PeerlessWorkerInputSeal extends InputSeal {
@@ -194,6 +197,7 @@ interface PeerlessEntry {
   draft: InputDraft | null;
   target: XlsxRangeTarget | null;
   after?: PeerlessWorkerCommandTicket | number;
+  draftDependency?: PeerlessTicket;
   ticket: PeerlessTicket;
   result: ReturnType<typeof deferred<CommandStatus>>;
   frame?: WorkbookCommandFrameRequest;
@@ -206,6 +210,7 @@ interface PeerlessEntry {
 
 interface PeerlessGate {
   preservesMerges?: boolean;
+  settled: Promise<unknown>;
   run(): void | Promise<void>;
   reject(error: unknown): void;
   recoveryInput?(): PeerlessWorkerCommandInput | null;
@@ -248,6 +253,7 @@ export function createPeerlessWorkerInputCoordinator(
   let outstanding = new Map<number, PeerlessEntry>();
   const acknowledgements = new Map<number, PeerlessTicket>();
   let draft: InputDraft | null = null;
+  const draftDependencies = new WeakMap<XlsxRangeTarget, PeerlessTicket | null>();
   let rejected: readonly InputDraft[] = [];
   const refusals = new WeakMap<InputDraft, XlsxCommandAdmissionError>();
   let failure: { error: unknown } | null = null;
@@ -268,16 +274,45 @@ export function createPeerlessWorkerInputCoordinator(
   let offFailure = () => {};
   let pumping = false;
   let blocked: PeerlessEntry | PeerlessGate | null = null;
+  let wasPending = false;
+  let pendingDrain: object | undefined;
   let insertion: number | null = null;
   let admittedReadOnly: boolean | null = null;
   let admittedAfter: { last: PeerlessWorkerCommandTicket | null;
     boundary: PeerlessWorkerCommandTicket | null } | undefined;
 
+  const hasPending = () => queue.length > 0 || outstanding.size > 0 || blocked !== null;
+  const sessionKey = (value: PeerlessWorkerCommandSession | null) => value
+    ? `${value.commandIdentity.session}:${value.commandIdentity.incarnation}:${value.confirmedBasis.epoch}` : '';
+  const finish = (settled?: Promise<unknown>) => {
+    if (!wasPending || hasPending() || failure || retired || suspended) return;
+    wasPending = false;
+    const drain = pendingDrain = {};
+    const lease = cycle;
+    const owner = session;
+    const key = identity;
+    const documentGeneration = generation;
+    const schedule = () => queueMicrotask(() => {
+      const event: PeerlessWorkerInputEvent = { type: 'drained', seq: null };
+      for (const listener of listeners) {
+        if (pendingDrain !== drain || lease !== cycle || failure || retired || suspended || !owner || owner.failure ||
+          hooks.session() !== owner || sessionKey(owner) !== key || hooks.generation() !== documentGeneration) break;
+        try { listener(event); } catch {}
+      }
+      if (pendingDrain === drain) pendingDrain = undefined;
+    });
+    if (settled) void settled.then(schedule, schedule);
+    else schedule();
+  };
   const emit = (event: PeerlessWorkerInputEvent) => {
     let published = false;
     const publish = () => {
       if (published) return;
       published = true;
+      if (!hasPending()) {
+        wasPending = false;
+        pendingDrain = undefined;
+      }
       for (const listener of listeners) { try { listener(event); } catch {} }
     };
     try { hooks.onEvent?.(event, publish); } catch {}
@@ -315,6 +350,8 @@ export function createPeerlessWorkerInputCoordinator(
     }
     queue = [];
     outstanding = new Map();
+    wasPending = false;
+    pendingDrain = undefined;
     acknowledgements.clear();
     recoveryCommands = [];
     blocked = null;
@@ -332,7 +369,7 @@ export function createPeerlessWorkerInputCoordinator(
   const current = () => {
     if (retired) return;
     const next = hooks.session();
-    const key = next ? `${next.commandIdentity.session}:${next.commandIdentity.incarnation}:${next.confirmedBasis.epoch}` : '';
+    const key = sessionKey(next);
     if (next === session && key === identity && generation === hooks.generation()) return;
     invalidate(new XlsxCommandAdmissionError('document-replaced'));
     session = next;
@@ -433,10 +470,13 @@ export function createPeerlessWorkerInputCoordinator(
     if (queue.length >= maxQueued) throw new WorkerInputRefusal('Worker input queue is full');
     if (insertion === null) queue.push(entry);
     else queue.splice(insertion++, 0, entry);
+    wasPending = true;
+    pendingDrain = undefined;
   };
-  const pump = () => {
+  const pump = (settled?: Promise<unknown>) => {
     current();
     if (pumping || blocked || failure || retired || suspended) return;
+    if (!queue.length) { finish(settled); return; }
     pumping = true;
     try {
       while (queue.length && !failure && !retired) {
@@ -483,12 +523,13 @@ export function createPeerlessWorkerInputCoordinator(
           if (dependency?.lease && dependency.lease !== cycle) {
             queue.shift(); cancel(entry, new XlsxCommandAdmissionError('document-replaced')); continue;
           }
-          const afterSeq = dependency?.outcome ? undefined :
+          const draftOutcome = entry.draftDependency?.outcome?.status;
+          const afterSeq = dependency?.outcome || draftOutcome === 'applied' || draftOutcome === 'noop' ? undefined :
             typeof entry.after === 'number' ? entry.after : entry.after?.seq ?? undefined;
           if (typeof entry.after === 'number' && (!Number.isSafeInteger(entry.after) || entry.after <= 0 || entry.after >= nextSeq)) {
             queue.shift(); cancel(entry, new WorkerInputRefusal('Invalid command dependency')); continue;
           }
-          if (entry.after && !dependency?.outcome && afterSeq === undefined) break;
+          if (dependency && !dependency.outcome && afterSeq === undefined) break;
           queue.shift();
           const dispatch = () => {
             const seq = nextSeq++;
@@ -521,6 +562,7 @@ export function createPeerlessWorkerInputCoordinator(
           if (failure || retired) break;
         } else {
           queue.shift();
+          settled = entry.settled;
           insertion = 0;
           try {
             const result = entry.run();
@@ -529,11 +571,11 @@ export function createPeerlessWorkerInputCoordinator(
               const lease = cycle;
               void lease.wait(result).then(() => {
                 if (lease !== cycle || blocked !== entry) return;
-                blocked = null; pump();
+                blocked = null; pump(entry.settled);
               }, (error) => {
                 entry.reject(error);
                 if (lease !== cycle || blocked !== entry) return;
-                blocked = null; pump();
+                blocked = null; pump(entry.settled);
               });
               break;
             }
@@ -541,7 +583,10 @@ export function createPeerlessWorkerInputCoordinator(
           finally { insertion = null; }
         }
       }
-    } finally { pumping = false; }
+    } finally {
+      pumping = false;
+      finish(settled);
+    }
   };
   const accept = (
     input: PeerlessWorkerCommandInput | null, value: InputDraft | null,
@@ -561,12 +606,15 @@ export function createPeerlessWorkerInputCoordinator(
         !(input.kind === 'applyOps' && 'toolbar' in input.payload && input.payload.toolbar.id === 'refreshProposals'))) {
         throw new XlsxCommandAdmissionError('input-failed');
       }
+      const after = options.after === null ? undefined : options.after ??
+        (admittedAfter !== undefined ? (fence ? admittedAfter.last : admittedAfter.boundary) ?? undefined : fence ? last : boundary);
+      const draftTarget = value && typeof after === 'number' ? hooks.draftTarget?.(value) : undefined;
+      const draftDependency = draftTarget && draftDependencies.get(draftTarget);
       const entry: PeerlessEntry = {
         input: input ? structuredClone(commandSelection(input, options.selection)) : null,
         draft: value ? Object.freeze({ ...value }) : null,
         target,
-        after: options.after === null ? undefined : options.after ??
-          (admittedAfter !== undefined ? (fence ? admittedAfter.last : admittedAfter.boundary) ?? undefined : fence ? last : boundary),
+        after, draftDependency: draftDependency?.lease === cycle && draftDependency.seq === after ? draftDependency : undefined,
         ticket, result, fence, prepare, gate, dispatch: options.dispatch,
         frame: structuredClone('frame' in options ? options.frame : hooks.frame?.()),
         selection: structuredClone(options.selection),
@@ -579,6 +627,7 @@ export function createPeerlessWorkerInputCoordinator(
         JSON.stringify(previous.target) === JSON.stringify(entry.target)) {
         previous.input = entry.input;
         previous.draft = entry.draft;
+        previous.draftDependency = entry.draftDependency;
         previous.frame = entry.frame;
         previous.selectionRevision = entry.selectionRevision;
         submitted.set(value, previous.ticket);
@@ -741,7 +790,7 @@ export function createPeerlessWorkerInputCoordinator(
         finally { insertion = previousInsertion; pumping = previousPumping; }
         await completion;
       };
-      enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput), reject: result.reject, recoveryInput: () => {
+      enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput), settled: result.promise, reject: result.reject, recoveryInput: () => {
         if (!composition || compositionSubmitted || readOnly ||
           (input.ticket as PeerlessTicket | undefined)?.failure ||
           (previousInput?.ticket as PeerlessTicket | undefined)?.failure) return null;
@@ -778,13 +827,14 @@ export function createPeerlessWorkerInputCoordinator(
               sealed ??= previousInput?.ticket;
               reserved!.resolve(sealed?.result ?? { seq: 0, status: 'noop', committed: false });
               input.composition = undefined;
-              if (fence) enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput), run: fencedInvoke, reject: result.reject });
+              if (fence) enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput),
+                settled: result.promise, run: fencedInvoke, reject: result.reject });
               else invoke();
             } finally {
               insertion = null;
               pumping = false;
               blocked = null;
-              pump();
+              pump(result.promise);
             }
             return;
           }
@@ -805,7 +855,7 @@ export function createPeerlessWorkerInputCoordinator(
         .flatMap((entry) => entry.draft && !entry.ticket.failure ? [entry.draft] : []);
     },
     get rejected() { current(); return rejected; },
-    get pending() { current(); return queue.length > 0 || outstanding.size > 0 || blocked !== null; },
+    get pending() { current(); return hasPending(); },
     get pendingSelectionGeometryStable() {
       current();
       return [...queue, ...outstanding.values(), ...(blocked ? [blocked] : [])].every((entry) =>
@@ -821,6 +871,15 @@ export function createPeerlessWorkerInputCoordinator(
     setDraft(value) {
       current();
       if (!inputBarrier?.pendingTarget && (!value || (!draft && !inputBarrier?.composition))) inputBarrier = undefined;
+      if (value) {
+        const after = hooks.dependency?.(value);
+        if (typeof after === 'number') {
+          const target = hooks.draftTarget?.(value);
+          if (target && !draftDependencies.has(target)) {
+            draftDependencies.set(target, outstanding.get(after)?.ticket ?? null);
+          }
+        }
+      }
       draft = value ? Object.freeze({ ...value }) : null;
     },
     discardRejected(value) {

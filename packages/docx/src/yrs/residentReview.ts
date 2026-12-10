@@ -1,6 +1,8 @@
+import { commentRanges, commentThreadRanges, readReviewComments } from '../../../../shared/office-session/docxReview';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
-import type { YrsCommentInfo, YrsLoc, YrsRevisionInfo, YrsStoryRange } from './index';
+import type { YrsCommentInfo, YrsRevisionInfo, YrsStoryRange } from './index';
 import type { ResidentEngineSession } from './residentEngineSession';
+import { savedCommentIds } from './residentCommentProjection';
 import type { DocxProposalRegistry, DocxProposalSnapshot } from './proposals';
 import { computeProposalGeometryMirror, type ProposalGeometryMirror } from './proposalGeometry';
 import { DisplayPositionIndex } from './displayPositionIndex';
@@ -65,12 +67,39 @@ function rangeHighlightGeometry(
   });
 }
 
-function locationAt(engine: ResidentEngineSession, story: string, offset: number): YrsLoc | null {
-  for (const paragraph of engine.geometryReader.paragraphSpans(story)) {
-    const span = engine.geometryReader.locateParagraph(story, paragraph.paraId);
-    if (offset >= span.start && offset <= span.end) return { story, paraId: paragraph.paraId, offset: offset - span.start };
+function commentReader(engine: ResidentEngineSession) {
+  return { paragraphSpans: engine.geometryReader.paragraphSpans, resolveComment: engine.resolveComment };
+}
+
+function reviewComments(engine: ResidentEngineSession) {
+  const projection = engine.commentProjection();
+  if (projection) return projection;
+  const native = engine.listComments();
+  const ids = savedCommentIds([], native);
+  const parentOf = (id: string | null) => id === null ? undefined
+    : ids.get(id) ?? (/^\d+$/u.test(id) ? Number(id) : undefined);
+  return {
+    sessionIds: new Map(native.map(comment => [ids.get(comment.id)!, comment.id])),
+    bodyOf: undefined,
+    comments: native.map(({ id, parentId, author, date, done, body }) => ({
+      id: ids.get(id)!, parentId: parentOf(parentId), author, date, done, content: body,
+    })),
+  };
+}
+
+export function readResidentReviewComments(engine: ResidentEngineSession) {
+  const { comments, sessionIds, bodyOf } = reviewComments(engine);
+  return readReviewComments(commentReader(engine), comments, sessionIds, bodyOf);
+}
+
+export function readResidentCommentLiveness(engine: ResidentEngineSession, includeComments?: boolean) {
+  const { comments, sessionIds } = reviewComments(engine);
+  const live: number[] = [];
+  for (const [id, nativeId] of sessionIds) {
+    try { if (engine.resolveComment(nativeId).length) live.push(id); }
+    catch (error) { if (isEngineTrap(error)) throw error; }
   }
-  return null;
+  return { live, ...(includeComments ? { comments } : {}) };
 }
 
 export function readReviewTarget(engine: ResidentEngineSession, target: DocxReviewTarget): DocxReviewTargetRanges | null {
@@ -79,24 +108,10 @@ export function readReviewTarget(engine: ResidentEngineSession, target: DocxRevi
       .map(({ story, range }) => ({ story, start: range.start, end: range.end }));
     return ranges.length ? { id: target.revisionId, ranges } : null;
   }
-  const projection = engine.commentProjection();
-  const id = projection?.sessionIds.get(target.id) ?? String(target.id);
+  const { comments, sessionIds } = reviewComments(engine);
+  const id = sessionIds.get(target.id) ?? String(target.id);
   if (!engine.listComments().some(comment => comment.id === id)) return null;
-  let anchors: ReturnType<ResidentEngineSession['resolveComment']> = [];
-  const visited = new Set<number>();
-  let publicId: number | undefined = target.id;
-  while (publicId !== undefined && !visited.has(publicId)) {
-    visited.add(publicId);
-    try { anchors = engine.resolveComment(projection?.sessionIds.get(publicId) ?? String(publicId)); }
-    catch (error) { if (isEngineTrap(error)) throw error; anchors = []; }
-    if (anchors.length) break;
-    publicId = projection?.comments.find(comment => comment.id === publicId)?.parentId;
-  }
-  return { id, ranges: anchors.flatMap(anchor => {
-    const start = locationAt(engine, anchor.story, anchor.start);
-    const end = locationAt(engine, anchor.story, anchor.end);
-    return start && end ? [{ story: anchor.story, start: { paraId: start.paraId, offset: start.offset }, end: { paraId: end.paraId, offset: end.offset } }] : [];
-  }) };
+  return { id, ranges: commentThreadRanges(commentReader(engine), comments, sessionIds)(target.id) };
 }
 
 const reviewSnapshots = new WeakMap<RetainedFrame, { engine: ResidentEngineSession; key: string; snapshot: DocxReviewSnapshot }>();
@@ -119,17 +134,10 @@ export async function readResidentReviewSnapshot(
     const comments = engine.listComments();
     const projection = engine.commentProjection();
     const revisions = engine.geometryReader.listRevisions();
-    const commentGeometry = Object.fromEntries(comments.map(({ id }) => {
-      let anchors: ReturnType<ResidentEngineSession['resolveComment']>;
-      try { anchors = engine.resolveComment(id); }
-      catch (error) { if (isEngineTrap(error)) throw error; anchors = []; }
-      const ranges = anchors.flatMap(anchor => {
-        const start = locationAt(engine, anchor.story, anchor.start);
-        const end = locationAt(engine, anchor.story, anchor.end);
-        return start && end ? [{ story: anchor.story, start, end }] : [];
-      });
-      return [id, rangeHighlightGeometry(index, queries, ranges).flat()];
-    }));
+    const resolveRanges = commentRanges(commentReader(engine));
+    const commentGeometry = Object.fromEntries(comments.map(({ id }) =>
+      [id, rangeHighlightGeometry(index, queries, resolveRanges(id)).flat()]
+    ));
     const revisionGeometry: Record<string, DisplayListRect[]> = {};
     for (const revision of revisions) {
       (revisionGeometry[revision.revisionId] ??= []).push(...rangeHighlightGeometry(index, queries, [revision.range], true).flat());

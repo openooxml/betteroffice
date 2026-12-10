@@ -15,7 +15,7 @@ import type {
   ValidationSuccess,
 } from '../../../shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
-import type { NumberFormatMutation, RangeStylePatch } from './wasm/loader';
+import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 
 export type {
   EditSuccess,
@@ -97,6 +97,8 @@ export type XlsxEditOperation =
       op: 'setCellInputs';
       target: XlsxRangeTarget;
       inputs: string[][];
+      /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+      copyFrom?: XlsxCellAddress;
     }
   | {
       op: 'setCellValues';
@@ -108,6 +110,8 @@ export type XlsxEditOperation =
       op: 'setFormulas';
       target: XlsxRangeTarget;
       formulas: string[][];
+      /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+      copyFrom?: XlsxCellAddress;
     }
   | {
       /** Relative mutations resolve against each cell's current format. */
@@ -116,6 +120,8 @@ export type XlsxEditOperation =
       format: NumberFormatMutation;
     }
   | { op: 'patchStyle'; target: XlsxRangeTarget; patch: RangeStylePatch }
+  | { op: 'applyFormat'; target: XlsxRangeTarget; source: XlsxRangeTarget }
+  | { op: 'fillRange'; source: XlsxRangeTarget; target: XlsxRangeTarget }
   | { op: 'setColumnWidth'; target: XlsxRangeTarget; width: number | null }
   | { op: 'setRowHeight'; target: XlsxRangeTarget; height: number | null }
   | { op: 'setColumnsHidden'; target: XlsxRangeTarget; hidden: boolean }
@@ -130,6 +136,14 @@ export type XlsxEditOperation =
   | { op: 'mergeCells'; target: XlsxRangeTarget; across?: boolean }
   | { op: 'unmergeCells'; target: XlsxRangeTarget }
   | { op: 'setAutoFilter'; target: XlsxRangeTarget; enabled: boolean }
+  | {
+      op: 'addConditionalFormat';
+      target: XlsxRangeTarget;
+      rule: ConditionalFormatRuleInput & { format: DifferentialFormatInput };
+    }
+  | { op: 'removeConditionalFormat'; sheetId: string; ruleId: string }
+  | { op: 'setDefinedName'; name: string; refersTo: string; scope?: string | null; hidden?: boolean }
+  | { op: 'deleteDefinedName'; name: string; scope?: string | null }
   | {
       /**
        * Literal replacement in each cell's entered text inside `target`, case-insensitive
@@ -228,6 +242,8 @@ export interface XlsxEditReceipt {
   changedCells: XlsxCellAddress[];
   replace?: XlsxReplaceStats;
   sheetId?: string;
+  /** The committed rule ID from `addConditionalFormat`. */
+  ruleId?: string;
 }
 
 /** What one step would do; it cannot be committed later. */
