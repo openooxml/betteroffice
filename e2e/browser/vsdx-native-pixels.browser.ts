@@ -7,10 +7,13 @@ import pixels from './native-pixels';
 const root = resolve(import.meta.dirname, '../..');
 const fixtureDir = resolve(root, 'crates/vsdx-raster/tests/fixtures/parity');
 const nativeDir = resolve(root, process.env.BETTEROFFICE_VSDX_NATIVE_PNG_DIR ?? 'target/vsdx-parity-png');
-const fonts = readFileSync(resolve(fixtureDir, 'fonts.txt'), 'utf8').trim().split('\n').map((line) => {
-  const [family, file] = line.split('\t');
-  return { family, file };
-});
+const fonts = readFileSync(resolve(fixtureDir, 'fonts.txt'), 'utf8')
+  .split(/\r?\n/)
+  .filter((line) => line.trim())
+  .map((line) => {
+    const [family, file] = line.split('\t').map((field) => field.trim());
+    return { family, file };
+  });
 const contentTypes: Record<string, string> = { '.js': 'text/javascript', '.wasm': 'application/wasm' };
 const fixtures = ['parity-shapes', 'parity-connectors', 'parity-picture', 'parity-text'];
 const scale = 2;

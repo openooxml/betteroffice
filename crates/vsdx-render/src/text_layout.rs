@@ -3,9 +3,9 @@ use std::ops::Range;
 use ooxml_text::{
     BaseDirection, ShapeDirection, ShapedGlyph, bidi_paragraphs, shape_with_direction,
 };
-use rustybuzz::ttf_parser;
+use rustybuzz::{UnicodeBuffer, script, ttf_parser};
 use unicode_bidi::{BidiClass, bidi_class};
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use super::{
     CaretStop, LayoutCache, LayoutFace, PositionedGlyph, PositionedGlyphRun, PositionedLine,
@@ -122,6 +122,10 @@ impl Renderer {
         offset: u32,
         cache: &mut LayoutCache,
     ) {
+        #[cfg(test)]
+        if self.disable_rtl_glyphs {
+            return;
+        }
         if let [run] = paragraph.runs.as_slice()
             && run.tab.is_none()
             && run.size_in.is_finite()
@@ -156,7 +160,11 @@ impl Renderer {
         let [bidi] = paragraph.runs.as_slice() else {
             return None;
         };
-        if !bidi.is_rtl() || bidi.start != 0 || bidi.end != source.len() {
+        if !bidi.is_rtl()
+            || bidi.start != 0
+            || bidi.end != source.len()
+            || !has_single_script(source)
+        {
             return None;
         }
         let small = run.small_caps && source.starts_with(char::is_lowercase);
@@ -389,6 +397,32 @@ fn is_text_control(ch: char) -> bool {
 
 fn is_combining_mark(ch: char) -> bool {
     ch.general_category_group() == GeneralCategoryGroup::Mark
+}
+
+fn has_single_script(text: &str) -> bool {
+    let mut buffer = UnicodeBuffer::new();
+    let mut resolved = None;
+    for ch in text.chars() {
+        buffer.clear();
+        buffer.add(ch, 0);
+        buffer.guess_segment_properties();
+        let current = buffer.script();
+        if current == script::UNKNOWN
+            && matches!(
+                ch.general_category(),
+                GeneralCategory::PrivateUse | GeneralCategory::Unassigned
+            )
+        {
+            return false;
+        }
+        if matches!(current, script::COMMON | script::INHERITED | script::UNKNOWN) {
+            continue;
+        }
+        if resolved.replace(current).is_some_and(|script| script != current) {
+            return false;
+        }
+    }
+    resolved.is_some()
 }
 
 fn is_right_to_left(ch: char) -> bool {
