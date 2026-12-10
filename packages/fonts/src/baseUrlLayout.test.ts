@@ -19,7 +19,7 @@ import {
   isMissingFontAddon, loadBundledFontBytes, resolveBundledFamilyFace, resolveMetricCompatFace, resolveScriptFallbackFace,
   type BundledFontFace, type BundledFontSource, type FontSource,
 } from './index';
-import { openSlicedFace } from './progressive-entry';
+import { openSlicedFace, sliceSourceOf } from './progressive-entry';
 
 const origin = 'https://font-layout.example';
 const originalFetch = globalThis.fetch;
@@ -51,7 +51,7 @@ async function loadFaces(load: (face: BundledFontFace) => Promise<ArrayBuffer>) 
 }
 
 async function openJapanese(provider: BundledFontSource) {
-  await openSlicedFace(provider.resolveScriptFallback('cjk-jp', false, false)!.slices!);
+  return openSlicedFace(provider.resolveScriptFallback('cjk-jp', false, false)!.slices!);
 }
 
 function versioned(root: string, { pack, version }: { pack: string; version: string }, file: string) {
@@ -130,7 +130,7 @@ describe('flat table', () => {
     const baseUrl = `${origin}/flat/${entry}/`;
     const provider = entry === 'cdn' ? createCdnProvider({ baseUrl }) : createFontProvider({ baseUrl });
     await loadFaces((face) => entry === 'bytes' ? loadBundledFontBytes(face, { baseUrl }) : loadFrom(provider, face));
-    if (entry !== 'bytes') await openJapanese(provider);
+    if (entry !== 'bytes') expect((await sliceSourceOf(await openJapanese(provider)))?.rejectRedirects).toBeUndefined();
     const files = faceCases.flatMap(({ files }) => files);
     if (entry !== 'bytes') files.push(...sliceFiles);
     expect(requests.sort()).toEqual([...files, 'decoder/fontpack.wasm'].map((file) => baseUrl + file).sort());
@@ -185,7 +185,8 @@ describe('fontSource.bundled.baseUrl', () => {
     const baseUrl = `${origin}/versioned/slices`;
     const decode = mock(decoder);
     configureFontCdn({ baseUrl, timeoutMs: 1 });
-    await openJapanese(createFontProvider(bundled(baseUrl), { ...runtime, decoder: decode }));
+    const face = await openJapanese(createFontProvider(bundled(baseUrl), { ...runtime, decoder: decode }));
+    expect((await sliceSourceOf(face))?.rejectRedirects).toBe(true);
     expect(decode).toHaveBeenCalledTimes(2);
     expect(requests.sort()).toEqual(sliceFiles.map((file) => versioned(baseUrl, cjk, file)).sort());
     expect(requestOptions).toEqual(sliceFiles.map(() => ({ redirect: 'error' })));
@@ -260,6 +261,20 @@ describe('fontSource.bundled.baseUrl', () => {
     });
     expect(isMissingFontAddon(error)).toBe(false);
     expect(requests).toEqual([missing.href]);
+  });
+
+  test('public runtime and slice properties cannot register a missing-pack callback', async () => {
+    const root = `${origin}/versioned/ignored-callback`;
+    missing = { href: versioned(root, intl, thai.file), status: 404 };
+    const onMissingFontPack = mock(() => {});
+    const runtimeWithCallback = { ...runtime, onMissingFontPack };
+    const provider = createFontProvider(bundled(root), runtimeWithCallback);
+    await expect(loadFrom(provider, thai)).rejects.toMatchObject({ code: 'MissingFontPack' });
+    const slices = provider.resolveScriptFallback('cjk-jp', false, false)!.slices!;
+    missing = { href: versioned(root, cjk, slices.ref.index), status: 404 };
+    const locationWithCallback = { ...slices, onMissingFontPack };
+    await expect(openSlicedFace(locationWithCallback)).rejects.toMatchObject({ code: 'MissingFontPack' });
+    expect(onMissingFontPack).not.toHaveBeenCalled();
   });
 
   test('a 410 names the missing dictionary file', async () => {
