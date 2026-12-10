@@ -6,7 +6,7 @@ import { isWorkbookCalculationContextCommand } from '../../../../shared/office-s
 import type { XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget, XlsxValidationResult } from '../edits';
 import { StaleProposalError, type CapturedFormat, type CellPoint, type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import {
-  hasConditionalFormatOrNameEdit, isConditionalFormatOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
+  isConditionalFormatOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
   type CommandBasis, type CommandIdentity, type CommandStatus, type WorkbookCommand,
   type WorkbookCommandSelection, type WorkbookEditState, type WorkbookFormatTokenResult, type WorkbookWireAck,
 } from './commandProtocol';
@@ -28,15 +28,17 @@ function editSheetId(step: XlsxEditStep | undefined): string | undefined {
   return 'target' in step ? step.target?.sheetId : undefined;
 }
 
-function copySource(step: XlsxEditStep | undefined) {
+function editSource(step: XlsxEditStep | undefined) {
+  if (step?.op === 'applyFormat') return step.source;
   return step?.op === 'setCellInputs' || step?.op === 'setFormulas' ? step.copyFrom : undefined;
 }
 
-export function hasCopyFromEdit(steps: unknown): boolean {
+export function hasEngineBatchEdit(steps: unknown): boolean {
   return Array.isArray(steps) && Array.prototype.some.call(steps, (step) => {
     if (!step || typeof step !== 'object') return false;
     const prototype = Object.getPrototypeOf(step);
-    return (prototype === null || prototype === Object.prototype) && step.copyFrom !== undefined;
+    return (prototype === null || prototype === Object.prototype) &&
+      (step.op === 'applyFormat' || step.copyFrom !== undefined || isConditionalFormatOrNameEdit(step));
   });
 }
 
@@ -60,11 +62,14 @@ export function translateWorkbookSheetIds(
     const steps = request.steps.map((step) => {
       const sheetId = editSheetId(step);
       const translated = typeof sheetId === 'string' ? translateId(sheetId) : undefined;
-      const source = copySource(step);
+      const source = editSource(step);
       if (source && typeof source.sheetId === 'string') {
         const reserved = sheetId !== source.sheetId ? translated : undefined;
-        const copyFrom = { ...source, sheetId: translateId(source.sheetId, reserved) };
-        if (step.op === 'setCellInputs' || step.op === 'setFormulas') step = { ...step, copyFrom };
+        const sourceId = translateId(source.sheetId, reserved);
+        if (step.op === 'applyFormat') step = { ...step, source: { ...step.source, sheetId: sourceId } };
+        if ((step.op === 'setCellInputs' || step.op === 'setFormulas') && step.copyFrom) {
+          step = { ...step, copyFrom: { ...step.copyFrom, sheetId: sourceId } };
+        }
       }
       if (translated === undefined) return step;
       if (step.op === 'setDefinedName' || step.op === 'deleteDefinedName') return { ...step, scope: translated };
@@ -78,7 +83,7 @@ export function translateWorkbookSheetIds(
       const translatedStep = steps[stepIndex];
       const original = ([
         [editSheetId(originalStep), editSheetId(translatedStep)],
-        [copySource(originalStep)?.sheetId, copySource(translatedStep)?.sheetId],
+        [editSource(originalStep)?.sheetId, editSource(translatedStep)?.sheetId],
       ] as const).find(([id, translated]) => id !== undefined && !from.includes(id) && target?.sheetId === translated);
       if (target && original?.[0] !== undefined) {
         const sheetId = original[0];
@@ -900,7 +905,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
   const structure = op.method === 'applyEdits' ? findStructureEdit(op.args[0]) : undefined;
   const layoutBatch = !structure && op.method === 'applyEdits' && hasLayoutEdit(op.args[0]);
   const engineBatch = !!structure || layoutBatch ||
-    op.method === 'applyEdits' && (hasConditionalFormatOrNameEdit(op.args[0].steps) || hasCopyFromEdit(op.args[0].steps));
+    op.method === 'applyEdits' && hasEngineBatchEdit(op.args[0].steps);
   preflight(handle, state, op, engineBatch);
   if (op.method === 'setActiveSheet' && command.payload.selection &&
     state.sheetIds[op.args[0]] !== command.payload.selection.sheetId) throw new WorkbookCommandRefusal('invalid-command');
@@ -985,7 +990,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
         if (layoutChanged) state.mergesDirty = state.catalogDirty = true;
       }
       if (Array.prototype.some.call(steps, (step: XlsxEditStep) =>
-        step.op === 'patchStyle' || step.op === 'setNumberFormat')) {
+        step.op === 'patchStyle' || step.op === 'setNumberFormat' || step.op === 'applyFormat')) {
         state.formattingDirty = true;
       }
     } else if (op.method === 'patchRangeStyle' || op.method === 'setNumberFormat' ||

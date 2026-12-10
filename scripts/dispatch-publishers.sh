@@ -13,6 +13,8 @@ shift 3
 
 visible_seconds=${DISPATCH_VISIBLE_SECONDS:-120}
 visible_interval=${DISPATCH_VISIBLE_INTERVAL_SECONDS:-3}
+watch_retry_seconds=${DISPATCH_WATCH_RETRY_SECONDS:-180}
+watch_interval=${DISPATCH_WATCH_INTERVAL_SECONDS:-10}
 http_not_found='^gh: .* \(HTTP 404\)$'
 http_server_error='^gh: .* \(HTTP 5[0-9][0-9]\)$'
 
@@ -49,6 +51,71 @@ wait_for_run() {
   done
   echo "::error::$label (run $run) did not become visible within $visible_seconds seconds."
   return 1
+}
+
+watch_run() {
+  local run=$1 label=$2 duration="${minutes}m" watch_fd=1 failure_message='did not publish'
+  local deadline=$((SECONDS + minutes * 60)) retry_deadline=0 rewatch=0
+  local url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$run" output="$watch_dir/state-$run"
+  local state_pattern=$'^([a-z_]+)\t([a-z_]*)$' state conclusion now remaining next_deadline
+  if [ -n "${CANARY_VERSIONS:-}" ]; then
+    watch_fd=2
+    failure_message='watch failed'
+  fi
+
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    if (( retry_deadline == 0 || (rewatch && SECONDS < retry_deadline) )); then
+      timeout -k 5s "${duration:-${remaining}s}" gh run watch "$run" --exit-status >&"$watch_fd" &
+      if wait "$!"; then return 0; elif [ "$?" -eq 124 ]; then return 124; fi
+      duration=
+      if (( retry_deadline == 0 )); then
+        retry_deadline=$((SECONDS + watch_retry_seconds))
+      fi
+    fi
+
+    now=$SECONDS
+    if (( now >= deadline )); then return 124; fi
+    if (( now >= retry_deadline )); then
+      echo "::error::$label (run $run) could not be read for $watch_retry_seconds seconds; its outcome is unknown: $url"
+      return 2
+    fi
+    next_deadline=$((deadline < retry_deadline ? deadline : retry_deadline))
+    state=
+    if (( !rewatch )); then
+      remaining=$((next_deadline - now))
+      timeout -k 5s "$((remaining < 10 ? remaining : 10))s" gh api "repos/$GH_REPO/actions/runs/$run" \
+        --jq '[.status, .conclusion] | @tsv' > "$output" 2>/dev/null &
+      if wait "$!"; then
+        if (( SECONDS >= deadline )); then return 124; fi
+        state=$(<"$output")
+      fi
+    fi
+    rewatch=0
+    if [[ "$state" =~ $state_pattern ]]; then
+      case "${BASH_REMATCH[1]}" in
+        completed)
+          conclusion=${BASH_REMATCH[2]:-null}
+          if [ "$conclusion" != success ]; then
+            echo "::error::$label $failure_message ($conclusion, run $run): $url"
+            return 1
+          fi
+          rewatch=1
+          continue
+          ;;
+        queued|in_progress|waiting|requested|pending)
+          retry_deadline=0
+          next_deadline=$deadline
+          ;;
+      esac
+    fi
+
+    remaining=$((next_deadline - SECONDS))
+    if (( remaining > 0 )); then
+      sleep "$((remaining < watch_interval ? remaining : watch_interval))" &
+      wait "$!" || true
+    fi
+  done
+  return 124
 }
 
 status=0
@@ -204,9 +271,8 @@ if [ -n "${CANARY_VERSIONS:-}" ]; then
       previous_pid=${!:-}
       trap 'if [ "${!:-}" != "$previous_pid" ]; then kill "$!" 2>/dev/null || true; fi; exit 0' TERM
       if wait_for_run "$run" "$label" 3>&- 4>&-; then
-        timeout -k 5s "${minutes}m" gh run watch "$run" --exit-status >&2 3>&- 4>&- &
         result=0
-        wait "$!" || result=$?
+        watch_run "$run" "$label" 3>&- 4>&- || result=$?
       else
         result=unavailable
       fi
@@ -222,8 +288,6 @@ if [ -n "${CANARY_VERSIONS:-}" ]; then
     case "$result" in
       0) echo "$label succeeded: $url" ;;
       124) echo "::error::$label timed out after $minutes minutes: $url" ;;
-      unavailable) ;;
-      *) echo "::error::$label watch failed (exit $result): $url" ;;
     esac
     if [ "$result" != 0 ]; then
       stop_canary_watches
@@ -248,13 +312,13 @@ for entry in "${runs[@]}"; do
   label=${entry#*:}
   (
     wait_for_run "$run" "$label" || exit 1
-    timeout -k 5s "${minutes}m" gh run watch "$run" --exit-status || {
-      if [ "$?" -eq 124 ]; then
-        gh run cancel "$run" || true
-      fi
+    if watch_run "$run" "$label"; then
+      exit 0
+    elif [ "$?" -eq 124 ]; then
+      gh run cancel "$run" || true
       echo "::error::$label did not publish: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$run"
-      exit 1
-    }
+    fi
+    exit 1
   ) &
   watchers+=("$!")
 done

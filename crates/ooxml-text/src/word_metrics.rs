@@ -280,6 +280,11 @@ const MAX_SIZE_PX: f32 = 2184.0;
 /// 0.06% over one row.
 const GRID_ROW_SLACK: f32 = 5e-4;
 
+/// Slack for a line box built from a face's exact metrics: Word adds a row
+/// for a box as little as 0.002% over. It grows with the row count to cover
+/// f32 error on tall lines, up to [`GRID_ROW_SLACK`].
+const EXACT_GRID_ROW_SLACK: f32 = 1e-5;
+
 /// Rule 1a: the East Asian line box, or `None` for a face Word measures the
 /// Latin way. The extra 0.3 em-span is half-leading, so the baseline sits
 /// where Word puts it rather than at the top of the box.
@@ -410,15 +415,25 @@ pub fn apply_spacing_rule(content: LineBox, rule: &LineSpacingRule) -> LineBox {
 /// heights that no longer carry a spacing rule, such as an image-dictated
 /// box.
 pub fn snap_line_height(line_height_px: f32, grid_pitch_px: f32) -> f32 {
+    snap_rows(line_height_px, grid_pitch_px, |_| GRID_ROW_SLACK)
+}
+
+/// [`snap_line_height`] for a height measured from exact metrics.
+pub(crate) fn snap_exact_line_height(line_height_px: f32, grid_pitch_px: f32) -> f32 {
+    snap_rows(line_height_px, grid_pitch_px, |rows| {
+        (rows * 4.0 * f32::EPSILON).clamp(EXACT_GRID_ROW_SLACK, GRID_ROW_SLACK)
+    })
+}
+
+fn snap_rows(line_height_px: f32, grid_pitch_px: f32, slack: impl Fn(f32) -> f32) -> f32 {
     if !line_height_px.is_finite() || line_height_px <= 0.0 {
         return line_height_px;
     }
     if !grid_pitch_px.is_finite() || grid_pitch_px <= 0.0 {
         return line_height_px;
     }
-    let rows = (line_height_px / grid_pitch_px - GRID_ROW_SLACK)
-        .ceil()
-        .max(1.0);
+    let rows = line_height_px / grid_pitch_px;
+    let rows = (rows - slack(rows)).ceil().max(1.0);
     (rows * grid_pitch_px).max(line_height_px)
 }
 
@@ -430,8 +445,19 @@ pub fn snap_line_height(line_height_px: f32, grid_pitch_px: f32) -> f32 {
 /// `auto` multiple scales the filled grid pitch — Word renders a 1.5-spaced
 /// line on a one-row grid at 1.5 rows, not two.
 pub fn snap_line_box(content: LineBox, grid_pitch_px: f32) -> LineBox {
+    fill_line_box(content, snap_line_height(content.height(), grid_pitch_px))
+}
+
+/// [`snap_line_box`] for a box measured from exact metrics.
+pub(crate) fn snap_exact_line_box(content: LineBox, grid_pitch_px: f32) -> LineBox {
+    fill_line_box(
+        content,
+        snap_exact_line_height(content.height(), grid_pitch_px),
+    )
+}
+
+fn fill_line_box(content: LineBox, snapped: f32) -> LineBox {
     let height = content.height();
-    let snapped = snap_line_height(height, grid_pitch_px);
     if snapped <= height {
         return content;
     }
@@ -572,7 +598,10 @@ pub fn word_typography_mask(text: &str) -> Vec<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LineBox, LineSpacingRule, apply_spacing_rule, snap_line_box, snap_line_height};
+    use super::{
+        LineBox, LineSpacingRule, apply_spacing_rule, snap_exact_line_box, snap_exact_line_height,
+        snap_line_box, snap_line_height,
+    };
 
     #[test]
     fn word_optional_feature_table() {
@@ -714,5 +743,26 @@ mod tests {
         assert_eq!(snap_line_height(18.5, -24.0), 18.5);
         assert_eq!(snap_line_height(18.5, f32::NAN), 18.5);
         assert_eq!(snap_line_height(0.0, 24.0), 0.0);
+    }
+
+    #[test]
+    fn only_exact_metrics_snap_with_the_tight_slack() {
+        let row = 24.0;
+        let over = row * (1.0 + 2e-4);
+        assert_eq!(snap_line_height(over, row), over);
+        assert_eq!(snap_exact_line_height(over, row), 2.0 * row);
+        let content = LineBox {
+            ascent: over * 0.8,
+            descent: over * 0.2,
+            leading: 0.0,
+        };
+        assert_eq!(snap_line_box(content, row).height(), over);
+        assert!((snap_exact_line_box(content, row).height() - 2.0 * row).abs() < 1e-4);
+        assert_eq!(snap_exact_line_height(row, row), row);
+        // one ulp over 343 rows: float error a fixed 1e-5 slack would round up
+        let pitch: f32 = 35.0 / 15.0;
+        let tall = (343.0 * pitch).next_up();
+        assert!(tall / pitch - 343.0 > 1e-5);
+        assert!((snap_exact_line_height(tall, pitch) / pitch - 343.0).abs() < 1e-3);
     }
 }

@@ -10,6 +10,8 @@ import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../shared/office-session/fontCdn';
 import { getPageRemoteFontProvider, setPageRemoteFontProvider } from '../../../shared/office-session/fontCdnRuntime';
 import { withinTestBudget } from '../../../shared/office-session/testing/loadBudget';
+import { recordXlsxPaintFont, xlsxPaintFontOf,
+  type XlsxSessionPaint } from '../../../shared/office-session/xlsxSessionPaint';
 import * as scripts from '../../../shared/office-session/textScripts';
 import { configureFontCdn as configureTestFontCdn } from '../../fonts/src/fontCdn';
 import { createSessionHost } from '../../../shared/office-session/host';
@@ -23,6 +25,7 @@ import { engineKind, renderPng } from '../../xlsx/src/wasm/enginePng';
 import { createXlsxCommandController } from './commands/createXlsxCommandStore';
 import { createInThreadAsyncEditorApi } from './createInThreadAsyncEditorApi';
 import type { XlsxEditorApi } from './XlsxEditor.types';
+import { mirrorSessionPaint, xlsxSessionPaintPixels } from './worker/sessionPaint';
 
 type BundledFontFace = (typeof fonts.BUNDLED_FONTS)[number];
 
@@ -126,6 +129,82 @@ function provider(bytes: (face: BundledFontFace) => Promise<ArrayBuffer | null> 
 }
 
 function decoder() { return mock<FontDecoder>(async () => ({ font: new Uint8Array([0, 1, 0, 0]).buffer })); }
+
+test('session mirrors isolate scoped app and host faces and can transfer a bundled face again', async () => {
+  const { added } = browser();
+  provider();
+  const requests: Parameters<XlsxSessionPaint['paint']>[1][] = [];
+  const owner = (): XlsxSessionPaint => ({
+    fonts: recordXlsxPaintFont.retain(),
+    async paint(_, request, transfer) {
+      requests.push(structuredClone(request, { transfer }));
+      return { width: 1, height: 1, data: new Uint8ClampedArray(4), fontBytes: 0, loadedFamilies: [] };
+    },
+  });
+  const first = owner();
+  const second = owner();
+  const controller = new AbortController();
+  const decode = decoder();
+  const source = { kind: 'bundled', packs: ['latin'], profile: 'full' } satisfies
+    Parameters<typeof xlsxDefaultFontManager.prepare>[0]['source'];
+  const appBytes = new ArrayBuffer(2);
+  const hostBytes = new ArrayBuffer(3);
+  let painter: ReturnType<typeof createDefaultFontPainter> | undefined;
+  try {
+    const prepared = await xlsxDefaultFontManager.prepare({ source, loading: 'on-demand', faces: [
+      { family: 'App Probe', key: 'app probe|false|false', bold: false, italic: false, weight: 400, style: 'normal', data: appBytes },
+    ] }, decode, controller.signal, first);
+    painter = createDefaultFontPainter(decode, () => {}, {
+      source, prepared, sessionPaint: first, remoteFonts: 'off',
+      loadFontFace: async ({ family }) => family === 'Host Probe' ? hostBytes : null,
+    });
+    await painter.load(display({ family: 'Host Probe' }, { family: 'Calibri' }));
+    const fontSet = document.fonts;
+    const scoped = [...added] as unknown as FontFace[];
+    expect(scoped.map((face) => xlsxPaintFontOf(face, first)?.bytes.byteLength).sort()).toEqual([2, 3, 4]);
+    for (const face of scoped) expect(xlsxPaintFontOf(face, second)).toBeUndefined();
+    const bundled = scoped.find((face) => xlsxPaintFontOf(face, first)?.transfer)!;
+    expect(bundled).toBeDefined();
+    const shared = new FontFace('Shared', new ArrayBuffer(1));
+    fontSet.add(shared);
+    recordXlsxPaintFont(shared, { family: 'Shared', bytes: new ArrayBuffer(1), descriptors: {} });
+
+    const canvas = { width: 1, height: 1 } as HTMLCanvasElement;
+    const context = { getContextAttributes: () => ({}) } as CanvasRenderingContext2D;
+    const frame = display();
+    const publish = (mirror: ReturnType<typeof mirrorSessionPaint>) => {
+      mirror(canvas, context, frame, frame, 1, () => null);
+      return xlsxSessionPaintPixels.get(canvas)!;
+    };
+    const mirror = mirrorSessionPaint(first);
+    const original = publish(mirror);
+    expect(await original()).toMatchObject({ transferredBytes: 4, copiedBytes: 6 });
+    const other = publish(mirrorSessionPaint(second));
+    expect(await other()).toMatchObject({ transferredBytes: 0, copiedBytes: 1 });
+    expect(requests[1]!.addedFaces.map(([, font]) => font.family)).toEqual(['Shared']);
+    fontSet.delete(bundled);
+    await publish(mirror)();
+    fontSet.add(bundled);
+    expect(await publish(mirror)()).toMatchObject({ transferredBytes: 8, copiedBytes: 6 });
+    expect(await original()).toMatchObject({ transferredBytes: 4, copiedBytes: 6 });
+    const readded = requests[3]!.addedFaces[0]?.[1];
+    expect(readded && 'bytes' in readded ? readded.bytes.byteLength : 0).toBe(4);
+    expect(appBytes.byteLength).toBe(2);
+    expect(hostBytes.byteLength).toBe(3);
+    first.fonts.dispose();
+    expect(xlsxPaintFontOf(bundled, first)).toBeUndefined();
+    expect(xlsxPaintFontOf(shared, first)).toBeUndefined();
+    expect(xlsxPaintFontOf(shared, second)?.bytes.byteLength).toBe(1);
+    second.fonts.dispose();
+    expect(xlsxPaintFontOf(shared)).toBeUndefined();
+    expect(added).toContain(shared as unknown as typeof added[number]);
+  } finally {
+    painter?.dispose();
+    controller.abort();
+    first.fonts.dispose();
+    second.fonts.dispose();
+  }
+});
 
 /** `family` measures as installed on this machine; the document keeps its font set. */
 function installLocally(family: string, covers: (text: string) => boolean = () => true) {

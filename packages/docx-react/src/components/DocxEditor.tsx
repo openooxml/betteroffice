@@ -40,6 +40,7 @@ import type {
   YrsStoryRange,
 } from '@betteroffice/docx/yrs';
 import type { BundledFontProvider, FontScript } from '@betteroffice/docx/layout';
+import type { FontDefinition, FontLoading, FontSource } from '@betteroffice/fonts/options';
 import {
   createYrsSidebarProjection,
   extractTrackedChangesFromYrs,
@@ -176,8 +177,8 @@ import { useHyperlinkDialog } from './dialogs/HyperlinkDialog';
 import { DefaultLoadingIndicator, DefaultPlaceholder, ParseError } from './DocxEditorHelpers';
 import { clampZoom } from '../commands/evaluate';
 import { type DocxInput } from '@betteroffice/docx/utils';
-import type { FontDefinition, ScrollToParaIdOptions } from '@betteroffice/docx/utils';
-import { useFontLifecycle, useFontLoadScope } from '../hooks/useFontLifecycle';
+import type { FontDefinition as LegacyFontDefinition, ScrollToParaIdOptions } from '@betteroffice/docx/utils';
+import { stringSourceFonts, useFontLifecycle, useFontLoadScope } from '../hooks/useFontLifecycle';
 import { hostedFontProvider } from '../hooks/hostedFonts';
 import { useTableSelection } from '../hooks/useTableSelection';
 import { useDocumentHistory } from '../hooks/useHistory';
@@ -429,14 +430,16 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    */
   fontFamilies?: ReadonlyArray<string | FontOption>;
   /**
-   * Custom font faces to register with the browser before the editor measures
-   * text. Each entry injects an `@font-face` rule. Pass a URL (woff2/woff/
-   * ttf/otf), an ArrayBuffer, or omit `src` to load by name from Google Fonts.
-   * Multiple entries can share `family` to register different weights/styles.
+   * Application font faces. Each entry gives a `family`, an optional `weight` and `style`, and exactly
+   * one of `src` (a URL) or `data` (the font bytes). An application face replaces the source's face for
+   * the same family and style; document-embedded faces still win.
    *
-   * Pass a stable reference — inline arrays re-register faces on each render
-   * (the loader dedupes by `family|weight|style`, so it's harmless but wastes
-   * work).
+   * With `fontSource`, `fontLoading` or a `configureFonts` default, the faces are read when a document
+   * opens and a later change applies at the next open through props. With `fonts` alone, a change
+   * applies to the open document as before.
+   *
+   * Entries in the earlier `{ family, src, weight }` form with a string `weight` are deprecated and keep
+   * working until 0.7.0.
    *
    * @example
    * fonts={[
@@ -444,7 +447,7 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    *   { family: 'Custom Sans', src: '/fonts/CustomSans-Bold.woff2', weight: 700 },
    * ]}
    */
-  fonts?: ReadonlyArray<FontDefinition>;
+  fonts?: readonly (FontDefinition | LegacyFontDefinition)[];
   /**
    * Text-watermark presets shown in the watermark dialog's preset dropdown.
    * Omit to use the built-in MS Word phrases (`DEFAULT_WATERMARK_PRESETS`:
@@ -551,6 +554,16 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    * editor or tenant.
    */
   measurementFontProvider?: BundledFontProvider;
+  /**
+   * Where the editor loads font faces from. Read when a document opens. A later change applies at the next open through props.
+   * @defaultValue 'bundled'
+   */
+  fontSource?: FontSource;
+  /**
+   * When the editor loads font faces. Read when a document opens. A later change applies at the next open through props.
+   * @defaultValue 'on-demand'
+   */
+  fontLoading?: FontLoading;
 }
 
 export interface DocxAsyncEditorProps extends Omit<DocxEditorBaseProps, 'onChange'> {
@@ -1063,6 +1076,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   },
   ref
 ) {
+  const legacyFonts = useMemo(() => stringSourceFonts(fonts), [fonts]);
   const workerOpen = useEditorEngineChoice({
     experimentalWorkerOpen,
     mediaTokens,
@@ -1114,7 +1128,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   // Yrs session before the tracked-changes effect drives `setComments`.
   const pagedEditorRef = useRef<PagedEditorRef>(null);
   const mirrorLinkRoute = useMirrorLinkRoute();
-  const fontScope = useFontLoadScope(fonts);
+  const fontScope = useFontLoadScope(legacyFonts);
 
   const {
     comments,
@@ -1694,7 +1708,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     trackedChangesLoadedRef,
   });
 
-  useFontLifecycle(fonts, onFontsLoadedCallback, onError, fontScope);
+  useFontLifecycle(legacyFonts, onFontsLoadedCallback, onError, fontScope);
 
   const pushDocument = useCallback(
     (document: Document) => {
