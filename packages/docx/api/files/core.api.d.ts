@@ -45,3 +45,4 @@ export type { CellCoordinates, TableSelectionSnapshot, ErrorSeverity, ErrorNotif
 export type { LayoutBlock, Layout, BlockExtent, Page, FootnoteContent, } from './layout/pagination/types';
 export type { ResolvedLine, ResolvedSegment } from './layout/pagination/types';
 export type { DocxParagraphText, DocxParagraphList } from './yrs/edits';
+export type { FontDefinition, FontLoading, FontOptions, FontPack, FontProvider, FontSource } from '@betteroffice/fonts/options';

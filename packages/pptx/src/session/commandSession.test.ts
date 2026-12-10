@@ -734,6 +734,23 @@ test('s1_empty_open_read_save_without_frame', async () => {
   } finally { try { await client?.dispose(); } finally { host.dispose(); } }
 });
 
+test('client save options apply only to that save', async () => {
+  const host = await engineHost();
+  let client: PresentationCommandClient | undefined;
+  try {
+    client = await createPresentationCommandClient(await deck(), host.options, host.transport);
+    const plain = host.handle().save();
+    const save = spyOn(host.handle(), 'save');
+    try {
+      const options = { fonts: host.options.fonts.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })) };
+      await client.save(options);
+      expect(save).toHaveBeenCalledWith(options);
+      expect(await client.save()).toEqual(plain);
+      expect(save).toHaveBeenNthCalledWith(2, undefined);
+    } finally { save.mockRestore(); }
+  } finally { try { await client?.dispose(); } finally { host.dispose(); } }
+});
+
 test('p1_open_returns_first_frame_without_peer', async () => {
   const host = await engineHost();
   const replay = spyOn(host.Document, 'openReplayBaseline');

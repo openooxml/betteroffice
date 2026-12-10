@@ -1,4 +1,5 @@
 import { parseRemoteFontCssUrl } from '../../../shared/office-session/remoteFontUrl';
+import { recordXlsxPaintFont, xlsxPaintFontOf } from '../../../shared/office-session/xlsxSessionPaint';
 import { resolveWordFamilySubstitute } from './substitutes';
 
 export {
@@ -270,9 +271,11 @@ export function isRemoteFontFace(face: FontFace): boolean {
 }
 
 async function remoteFace(alias: string, rule: RemoteFontFaceRule, bytes: ArrayBuffer): Promise<FontFace> {
-  const face = await new FontFace(alias, bytes, {
+  const descriptors = {
     weight: rule.weight, style: rule.style, ...(rule.unicodeRange ? { unicodeRange: rule.unicodeRange } : {}),
-  }).load();
+  };
+  const face = await new FontFace(alias, bytes, descriptors).load();
+  if (recordXlsxPaintFont.active()) recordXlsxPaintFont(face, { family: alias, bytes, descriptors });
   remoteFontFaces.add(face);
   return face;
 }
@@ -365,5 +368,22 @@ async function loadCoveringSlices(
     }
     return results.map((result) => (result as PromiseFulfilledResult<FontFace>).value);
   });
-  return options.signal ? within(fonts, options.signal) : fonts;
+  const ready = recordXlsxPaintFont.active() ? fonts.then(async (faces) => {
+    const missing = slices.filter((rule) => {
+      const loaded = registered.get(keyOf(rule))?.loaded;
+      return loaded && !xlsxPaintFontOf(loaded);
+    });
+    if (missing.length) {
+      try {
+        const buffers = await fetchRemoteFontSlices(missing, options);
+        for (const [index, rule] of missing.entries()) {
+          const loaded = registered.get(keyOf(rule))?.loaded;
+          if (loaded) recordXlsxPaintFont(loaded, { family: alias, bytes: buffers[index]!,
+            descriptors: { weight: rule.weight, style: rule.style, unicodeRange: rule.unicodeRange ?? undefined } });
+        }
+      } catch {}
+    }
+    return faces;
+  }) : fonts;
+  return options.signal ? within(ready, options.signal) : ready;
 }

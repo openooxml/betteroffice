@@ -8,6 +8,7 @@ import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../sh
 import { paintSlide } from '../render/canvas';
 import { prepareTextFamilies } from '../render/textFamilies';
 import type { SlideDisplayList } from '../types';
+import { upgradeExportFaces } from '../wasm/exportFaces';
 import { createSlicedFontFaces, slicedFacesSupported, type SlicedFontFace } from './commandSlicedFonts';
 
 let added: string[];
@@ -484,6 +485,39 @@ test('a face registering after its whole bytes loaded can be upgraded on the spo
   sliced.forget('Noto Sans KR', 9);
   expect(sliced.loadedWhole('Noto Sans KR')).toBe(whole);
   expect(sliced.loadedWhole('Arial')).toBeUndefined();
+});
+
+test('explicit export face replacements survive whole face upgrades by id', async () => {
+  const sliced = createSlicedFontFaces();
+  const family = 'Noto Sans KR';
+  const otherFamily = 'Noto Sans JP';
+  const whole = Uint8Array.of(1);
+  const otherWhole = Uint8Array.of(2);
+  const firstReplacement = Uint8Array.of(3);
+  const secondReplacement = Uint8Array.of(4);
+  const first = { id: 1, family, bytes: Uint8Array.of(0) };
+  const other = { id: 2, family: otherFamily, bytes: Uint8Array.of(0) };
+  const faces = [first, other];
+  const handle = { replaceExportFace: upgradeExportFaces.bind(null, faces) };
+  sliced.add(family, fakeFace(), async () => whole.buffer);
+  sliced.add(otherFamily, fakeFace(), async () => otherWhole.buffer);
+  try {
+    sliced.replaceExportFace(handle, family, firstReplacement);
+    await sliced.completeExport(handle);
+    expect(first.bytes).toEqual(firstReplacement);
+    expect(other.bytes).toEqual(otherWhole);
+    sliced.replaceExportFace(handle, family, secondReplacement);
+    const later = { id: 3, family, bytes: Uint8Array.of(0) };
+    faces.push(later);
+    await sliced.completeExport(handle);
+    expect(first.bytes).toEqual(secondReplacement);
+    expect(later.bytes).toEqual(whole);
+    later.bytes = Uint8Array.of(0);
+    sliced.upgradeRegistered(handle, family);
+    expect(first.bytes).toEqual(secondReplacement);
+    expect(later.bytes).toEqual(whole);
+    expect(other.bytes).toEqual(otherWhole);
+  } finally { sliced.dispose(); }
 });
 
 test('a paint never waits for a background revision to finish parsing, and that revision then gives way', async () => {
