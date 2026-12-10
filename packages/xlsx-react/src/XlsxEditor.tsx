@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { missingWorkerRenderCapabilities } from '../../../shared/office-session/render/workerCapabilities';
 import type {
   WorkerSessionProps, XlsxAsyncEditorProps, XlsxEditorProps, XlsxLegacyEditorProps,
   XlsxWorkerEditorProps, XlsxWorkerViewerProps,
@@ -19,9 +20,12 @@ export type {
 function XlsxAsyncEditorSession(props: Omit<XlsxAsyncEditorProps, 'file'> & { file?: Uint8Array }) {
   const inThread = props.experimentalWorkerOpen === false;
   const identity = useMemo(() => ({}), [props.file, props.collaboration, inThread]);
-  const start = () => ({ identity, reason: inThread ? 'deprecated' as const
-    : typeof Worker !== 'function' ? 'no-worker' as const
-    : typeof OffscreenCanvas !== 'function' ? 'no-offscreen-canvas' as const : undefined });
+  const start = () => {
+    if (inThread) return { identity, reason: 'deprecated' as const };
+    const [missing] = missingWorkerRenderCapabilities(['Worker', 'OffscreenCanvas'], { firstOnly: true });
+    return { identity, reason: missing === 'Worker' ? 'no-worker' as const
+      : missing === 'OffscreenCanvas' ? 'no-offscreen-canvas' as const : undefined };
+  };
   const [choice, setChoice] = useState(start);
   const engine = choice.identity === identity ? choice : start();
   if (choice !== engine) setChoice(engine);
