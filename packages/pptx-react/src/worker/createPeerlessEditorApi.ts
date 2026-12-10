@@ -1,11 +1,11 @@
 import { PRESENTATION_COMMAND_MUTATIONS, hitGeometry, indexGeometry, PptxWorkerUnsupportedError } from '@betteroffice/pptx/worker';
 import { prepareDirectMutation } from '../../../../shared/pptxCommandArguments';
-import { StaleProposalError, type PptxEditRefusal, type PptxFontFace, type PresentationHandle } from '@betteroffice/pptx';
+import { StaleProposalError, type PptxEditRefusal, type PptxFontFace, type PresentationHandle, type SavePresentationOptions } from '@betteroffice/pptx';
 import type {
   PresentationCommandAccessMethods, PresentationCommandMutationMethods, PresentationCommandMutation,
   PresentationCommandAccessMethod,
 } from '@betteroffice/pptx/worker';
-import { invokePeerless } from './peerlessObjectCommands';
+import { copyExportFaceBytes, invokePeerless } from './peerlessObjectCommands';
 import { peerlessGestureActive } from './peerlessViewStore';
 import { PptxCommandAdmissionError } from '../commands/createPptxCommandStore';
 import type { PptxCommandStore } from '../commands/types';
@@ -32,7 +32,7 @@ export type PptxAsyncEditorApi = Omit<PptxWorkerEditorApi,
 } & Pick<PptxAsyncEditorAccess, 'exportStructured' | 'exportMarkdown'> & {
   handleAsync(): Promise<PptxAsyncEditorAccess>;
   /** Flushes pending input, serializes the presentation to .pptx bytes and hands them to onSave. Does not download. */
-  save(): Promise<Uint8Array>;
+  save(options?: SavePresentationOptions): Promise<Uint8Array>;
   /** @deprecated Use {@link save}, which is async on the default editor. */
   saveAsync(): Promise<Uint8Array>;
   /** `unrecoveredIntents` lists edits made just before the failure that recovery left out because their outcome is unknown. */
@@ -61,12 +61,12 @@ export function peerlessPositionAtPoint(run: PeerlessPresentation, canvas: HTMLC
 }
 
 export function notifyingSaveApi(api: PptxAsyncEditorApi, saved: (bytes: Uint8Array) => void): PptxAsyncEditorApi {
-  const save = async () => { const bytes = await api.save(); saved(bytes); return bytes; };
+  const save = async (options?: SavePresentationOptions) => { const bytes = await api.save(options); saved(bytes); return bytes; };
   const descriptors = Object.getOwnPropertyDescriptors(api);
   return Object.defineProperties({}, {
     ...descriptors,
     save: { ...descriptors.save, value: save },
-    saveAsync: { ...descriptors.saveAsync, value: save },
+    saveAsync: { ...descriptors.saveAsync, value: () => save() },
   }) as PptxAsyncEditorApi;
 }
 
@@ -122,7 +122,10 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     get commands() { run.require(); return commands ?? unsupported('commands'); },
     get hydrated() { run.require(); return run.hydrated; },
     get failure() { return run.failure; },
-    save: () => fenced(() => run.client.save()),
+    save: async (options) => {
+      const snapshot = options ? structuredClone(options) : undefined;
+      return fenced(() => run.client.save(snapshot));
+    },
     saveAsync: () => api.save(),
     recoverySave: () => run.recover(),
     whenHydrated: installed,
@@ -220,6 +223,7 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     readCommandContent: (request) => read('readCommandContent', request),
     layouts: () => read('layouts'),
     metafileSvg: (path) => read('metafileSvg', path),
+    replaceExportFace: async (family, bytes) => read('replaceExportFace', family, copyExportFaceBytes(bytes)),
     renderPng: (target, options) => fenced(() => run.client.renderPng?.(target, options) ??
       Promise.reject(new PptxWorkerUnsupportedError('renderPng'))),
     ...mutations,
