@@ -6,7 +6,7 @@ import { rezipPartsToArrayBuffer, toBytes } from '@betteroffice/docx/docx/rezip/
 import { residentWorkerFactory, type InProcessResidentWorker } from '@betteroffice/docx/yrs/__fixtures__/residentWorker';
 import { preloadEditWasm } from '@betteroffice/docx/yrs/wasm/index';
 import { preloadOpcWasm } from '@betteroffice/docx/wasm/opc';
-import type { DocxCommandFrame, DocxEngineWorkerRequest, DocxFontEnvironment } from '@betteroffice/docx/yrs';
+import type { DocxEngineWorkerRequest, DocxFontEnvironment } from '@betteroffice/docx/yrs';
 import { configureFonts, FontOptionsError, resetFontOptionsForTests } from '@betteroffice/fonts/options';
 import { spyOnFontFetch } from '../../../../../fonts/src/fontFetch.test-support';
 import { fontAssetResponse } from '../../../../../fonts/src/test-assets';
@@ -117,7 +117,7 @@ function watchFonts(baseUrl?: string, fail?: string, woff2 = syntheticWoff2) {
 
 type EditorOptions = Pick<DocxEditorProps, 'documentBuffer' | 'fontSource' | 'fontLoading' | 'fonts' | 'onError' | 'measurementFontProvider'>;
 
-function mountEditor(props: EditorOptions, onPaint = () => {}, onFrame?: (frame: DocxCommandFrame) => void) {
+function mountEditor(props: EditorOptions, onPaint = () => {}) {
   let binding: PeerlessEditSessionBinding | undefined;
   const canvas = document.createElement('canvas');
   const canvasForPage = () => canvas;
@@ -126,12 +126,7 @@ function mountEditor(props: EditorOptions, onPaint = () => {}, onFrame?: (frame:
     drawImage, save() {}, restore() {}, setTransform() {}, clearRect() {},
   } as unknown as CanvasRenderingContext2D);
   const surface = spyOn(paged, 'PeerlessPagedEditor').mockImplementation(function Surface({ sessionOptions, onReady }) {
-    const session = usePeerlessEditSession({ ...sessionOptions, canvasForPage, ...(onFrame && {
-      prepareGeometry(frame: DocxCommandFrame, scale?: number) {
-        onFrame(frame);
-        return sessionOptions.prepareGeometry(frame, scale);
-      },
-    }) });
+    const session = usePeerlessEditSession({ ...sessionOptions, canvasForPage });
     useLayoutEffect(() => {
       if (session.status === 'ready') { binding = session.binding; onReady?.(session.binding); }
     }, [session, onReady]);
