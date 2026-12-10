@@ -6481,7 +6481,76 @@ describe('async editor host props', () => {
   }, 45_000);
 
   for (const worker of [false, true]) {
-    it(`applies format and name batches through the ${worker ? 'worker' : 'in-thread'} host`, async () => {
+    const route = worker ? 'worker' : 'in-thread';
+    it(`reads imported conditional format kinds and paged defined names through the ${route} host`, async () => {
+      const zip = await JSZip.loadAsync(await hostProposalWorkbook());
+      const rules = [
+        ['cellIs', ' operator="greaterThan"', '<formula>1</formula>'],
+        ['expression', '', '<formula>A1&gt;1</formula>'],
+        ['colorScale', '', '<colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FFFF0000"/><color rgb="FF00FF00"/></colorScale>'],
+        ['dataBar', '', '<dataBar><cfvo type="formula" val="A1"/><cfvo type="max"/><color rgb="FF0000FF"/></dataBar>'],
+        ['iconSet', '', '<iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet>'],
+        ['top10', ' rank="10"', ''],
+        ['uniqueValues', '', ''], ['duplicateValues', '', ''],
+        ['containsText', ' operator="containsText" text="a"', '<formula>ISNUMBER(SEARCH("a",A1))</formula>'],
+        ['notContainsText', ' operator="notContains" text="a"', '<formula>ISERROR(SEARCH("a",A1))</formula>'],
+        ['beginsWith', ' operator="beginsWith" text="a"', '<formula>LEFT(A1,1)="a"</formula>'],
+        ['endsWith', ' operator="endsWith" text="a"', '<formula>RIGHT(A1,1)="a"</formula>'],
+        ['containsBlanks', '', '<formula>LEN(TRIM(A1))=0</formula>'],
+        ['notContainsBlanks', '', '<formula>LEN(TRIM(A1))&gt;0</formula>'],
+        ['containsErrors', '', '<formula>ISERROR(A1)</formula>'],
+        ['notContainsErrors', '', '<formula>NOT(ISERROR(A1))</formula>'],
+        ['timePeriod', ' timePeriod="today"', '<formula>A1=TODAY()</formula>'],
+        ['aboveAverage', ' aboveAverage="1"', ''],
+      ] as const;
+      const sheetPath = 'xl/worksheets/sheet1.xml';
+      const sheetXml = await zip.file(sheetPath)!.async('string');
+      const ruleXml = rules.map(([type, attributes, body], index) =>
+        `<cfRule type="${type}" priority="${index + 1}"${attributes}>${body}</cfRule>`).join('');
+      zip.file(sheetPath, sheetXml.replace('</worksheet>',
+        `<conditionalFormatting sqref="A1:A3 C1:C3">${ruleXml}</conditionalFormatting></worksheet>`));
+      const workbookPath = 'xl/workbook.xml';
+      const workbookXml = await zip.file(workbookPath)!.async('string');
+      zip.file(workbookPath, workbookXml.replace('</workbook>', `<definedNames>
+        <definedName name="Rate">1</definedName>
+        <definedName name="Rate" localSheetId="0" hidden="1">2</definedName>
+        <definedName name="Rate" localSheetId="1">3</definedName>
+      </definedNames></workbook>`));
+      const file = await zip.generateAsync({ type: 'uint8array' });
+      const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+        createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+      const legacy = openWorkbook(file);
+      let api!: XlsxAsyncEditorApi;
+      const props = { file, showToolbar: false, defaultFonts: false, onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+      const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+        : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+      try {
+        await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+        const catalog = await api.readCells({ ranges: [] });
+        if (!catalog.ok) throw new Error(catalog.failure.message);
+        const [first, second] = catalog.sheets;
+        const version = await api.version();
+        const listed = await api.readConditionalFormats({ sheetId: first.sheetId });
+        expect(listed).toEqual({ ok: true, version, rules: legacy.conditionalFormats(0) });
+        expect(listed.rules.map(({ type }) => type)).toEqual(rules.map(([type]) => type));
+        expect(await api.readConditionalFormats({ sheetId: second.sheetId })).toEqual({ ok: true, version, rules: [] });
+        expect(await api.readConditionalFormats({ sheetId: 'missing' })).toEqual({ ok: false, version, rules: [] });
+
+        for (const request of [{ scope: 0 }, { scope: 1 }, { scope: null }, { limit: 1 }, { offset: 1, limit: 1 }, { offset: 3 }]) {
+          expect(await api.readDefinedNames(request)).toEqual({ ...legacy.listDefinedNames(request), version });
+        }
+        expect(await api.readDefinedNames()).toEqual({ ...legacy.listDefinedNames(), version });
+        expect(await api.readDefinedNames()).toMatchObject({ total: 3, items: [{ scope: null }, { scope: 0 }, { scope: 1 }] });
+        expect(() => legacy.listDefinedNames({ limit: 101 })).toThrow('limit must be between 1 and 100');
+        await expect(api.readDefinedNames({ limit: 101 })).rejects.toThrow('limit must be between 1 and 100');
+      } finally {
+        view.unmount();
+        legacy.dispose();
+        open?.mockRestore();
+      }
+    }, 20_000);
+
+    it(`applies format and name batches through the ${route} host`, async () => {
       const bytes = await layoutTestWorkbook();
       const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
         createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
@@ -6550,24 +6619,35 @@ describe('async editor host props', () => {
         };
         const rules = () => savedCount('xl/worksheets/sheet1.xml', 'cfRule');
         const names = () => savedCount('xl/workbook.xml', 'definedName[name="BatchRate"][localSheetId="1"][hidden="1"]');
+        const readRules = () => api.readConditionalFormats({ sheetId });
+        const readNames = () => api.readDefinedNames({ scope: 1 });
 
+        expect(await readRules()).toEqual({ ok: true, version: await api.version(), rules: [] });
+        expect(await readNames()).toEqual({ version: await api.version(), items: [], total: 0, nextOffset: null });
         await refuse([{ ...add, rule: { ...add.rule, formulas: [] } }], 'invalid-step');
         await refuse([{ ...add, target: { ...target, sheetId: protectedId } }], 'locked-target');
         expect(await refuse([add, add], 'overlapping-steps', 1)).toMatchObject({ failure: { conflictingStepIndex: 0 } });
         const first = await apply(add);
         expect(await rules()).toBe(1);
+        expect(await readRules()).toMatchObject({ ok: true, version: await api.version(), rules: [
+          { id: first.ruleId, range: 'B3', type: 'cellIs', operator: 'greaterThan', formulas: ['4'], format: { bold: true } },
+        ] });
         await undo();
         expect(await rules()).toBe(0);
+        expect(await readRules()).toEqual({ ok: true, version: await api.version(), rules: [] });
         const added = await apply(add);
         const ruleId = added.ruleId;
         if (!ruleId || !first.ruleId) throw new Error('Expected committed conditional format ids');
+        const addedRules = (await readRules()).rules;
         const remove = { op: 'removeConditionalFormat', sheetId, ruleId } satisfies XlsxEditStep;
         await refuse([{ ...remove, ruleId: '' }], 'invalid-step');
         await refuse([{ ...remove, ruleId: 'missing' }], 'missing-target');
         await apply(remove);
         expect(await rules()).toBe(0);
+        expect(await readRules()).toEqual({ ok: true, version: await api.version(), rules: [] });
         await undo();
         expect(await rules()).toBe(1);
+        expect(await readRules()).toEqual({ ok: true, version: await api.version(), rules: addedRules });
 
         await refuse([{ ...set, name: 'A1' }], 'invalid-step');
         await refuse([{ ...del, scope: 'missing' }], 'missing-target');
@@ -6579,13 +6659,18 @@ describe('async editor host props', () => {
         }
         expect((await apply(set)).target.sheetId).toBe(protectedId);
         expect(await names()).toBe(1);
+        const batchRate = { name: set.name, refersTo: set.refersTo, scope: 1, hidden: true };
+        expect(await readNames()).toEqual({ version: await api.version(), items: [batchRate], total: 1, nextOffset: null });
         await undo();
         expect(await names()).toBe(0);
+        expect((await readNames()).items).toEqual([]);
         await apply(set);
         expect((await apply(del)).target.sheetId).toBe(protectedId);
         expect(await names()).toBe(0);
+        expect((await readNames()).items).toEqual([]);
         await undo();
         expect(await names()).toBe(1);
+        expect((await readNames()).items).toEqual([batchRate]);
         await apply(del);
         await apply(del, false);
         const blocked = { expectVersion: 'stale', history: 'none', steps: [add, set] } satisfies XlsxEditRequest;
@@ -6593,11 +6678,66 @@ describe('async editor host props', () => {
         const validation = await api.validateEdits(blocked);
         expect(validation).toMatchObject({ ok: false, failure: { code: 'read-only' } });
         expect(await api.applyEdits(blocked) as unknown).toEqual(validation);
+        expect(await readRules()).toEqual({ ok: true, version: await api.version(), rules: addedRules });
+        expect(await api.readConditionalFormats({ sheetId: 'missing' })).toEqual({ ok: false, version: await api.version(), rules: [] });
+        expect(await readNames()).toEqual({ version: await api.version(), items: [], total: 0, nextOffset: null });
       } finally {
         view.unmount();
         open?.mockRestore();
       }
     }, 30_000);
+
+    it(`admits format and name reads after pending input and rejects stale ${route} reads`, async () => {
+      const file = await hostProposalWorkbook();
+      const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+        createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+      const opened: XlsxAsyncEditorApi[] = [];
+      const onReady = (api: XlsxAsyncEditorApi) => { opened.push(api); };
+      const editor = (bytes: Uint8Array) => {
+        const props = { file: bytes, defaultFonts: false, onReady };
+        return worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+          : <XlsxEditor {...props} experimentalWorkerOpen={false} />;
+      };
+      const view = render(editor(file));
+      try {
+        await waitFor(() => expect(opened).toHaveLength(1), MOUNTED);
+        const [api] = opened;
+        const request = { sheetId: 'sheet:0' };
+        const bounds = { scope: null, limit: 1 };
+        const input = view.getByTestId('xlsx-formula-input');
+        const before = await api.version();
+        await act(async () => {
+          fireEvent.change(input, { target: { value: 'Committed first' } });
+          const formats = api.readConditionalFormats(request);
+          const names = api.readDefinedNames(bounds);
+          request.sheetId = 'missing';
+          bounds.limit = 101;
+          const [formatResult, nameResult] = await Promise.all([formats, names]);
+          expect(formatResult).toEqual({ ok: true, version: await api.version(), rules: [] });
+          expect(nameResult.version).toBe(formatResult.version);
+          expect(formatResult.version).not.toBe(before);
+        });
+        fireEvent.compositionStart(input);
+        const pending = Promise.allSettled([api.readConditionalFormats(request), api.readDefinedNames()]);
+        view.rerender(editor(file.slice()));
+        await waitFor(() => expect(opened).toHaveLength(2), MOUNTED);
+        for (const result of await pending) {
+          expect(result).toMatchObject({ status: 'rejected', reason: { code: 'document-replaced' } });
+        }
+        await expect(api.readConditionalFormats(request)).rejects.toMatchObject({ code: 'document-replaced' });
+        await expect(api.readDefinedNames()).rejects.toMatchObject({ code: 'document-replaced' });
+
+        await act(async () => {
+          fireEvent.change(view.getByTestId('xlsx-formula-input'), { target: { value: 'x'.repeat(32_768) } });
+          const current = opened[1];
+          const reads = [current.readConditionalFormats({ sheetId: 'sheet:0' }), current.readDefinedNames()];
+          await Promise.all(reads.map((read) => expect(read).rejects.toMatchObject({ code: 'input-failed' })));
+        });
+      } finally {
+        view.unmount();
+        open?.mockRestore();
+      }
+    }, 20_000);
   }
 
   for (const worker of [false, true]) {
@@ -6661,11 +6801,14 @@ describe('async editor host props', () => {
           const [firstRules, secondRules] = rules();
           expect(firstRules.find(({ range }) => range === 'A1:A5')?.id).toBe(firstRuleId);
           expect(secondRules.find(({ range }) => range === 'C1:C5')?.id).toBe(secondRuleId);
+          expect(await api.readConditionalFormats({ sheetId: first.sheetId })).toEqual({ ok: true, version: workbook.version(), rules: firstRules });
+          expect(await api.readConditionalFormats({ sheetId: second.sheetId })).toEqual({ ok: true, version: workbook.version(), rules: secondRules });
 
           expect(await apply({ expectVersion: await api.version(), steps: [
             { op: 'removeConditionalFormat', sheetId: first.sheetId, ruleId: firstRuleId },
           ] })).toMatchObject({ ok: true, applied: true });
           expect(rules()).toEqual([before[0], secondRules]);
+          expect(await api.readConditionalFormats({ sheetId: first.sheetId })).toEqual({ ok: true, version: workbook.version(), rules: before[0] });
         } finally {
           view.unmount();
           opening.mockRestore();
