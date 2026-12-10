@@ -818,7 +818,7 @@ import type { FontCdnConfiguration } from '../../../../shared/office-session/fon
 import type { PipeCommandPayload, PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
 import type { PptxPresenceCursor, PptxPresencePeer } from '../collaboration/types';
 import type { SessionFailure } from '../../../../shared/office-session/types';
-import type { PresentationHandle } from '../wasm/loader';
+import type { PresentationHandle, SavePresentationOptions } from '../wasm/loader';
 import type { PptxPngOptions, PptxPngTarget } from '../wasm/pngOptions';
 import type { PptxEditRequest, PptxEditResult, PptxReadRequest, PptxReadResult, PptxStoryTarget } from '../edits';
 import type { DeckSnapshot, ParagraphAlignment, ShapeRect, ShapeDraft, PresetShapeDraft, ShapeReceipt, SlideDisplayList, TextStyle, TextStyleSnapshot } from '../types';
@@ -826,8 +826,11 @@ import type { PresentationSessionOpenOptions, PresentationSlideLayoutSummary, Pr
 import type { SlicedFontRead } from './commandSlicedFonts';
 import type { DefaultFontFace } from '../../../../shared/pptxDefaultFonts';
 /** @internal */
-export declare const PRESENTATION_COMMAND_ACCESS_METHODS: readonly ["snapshot", "story", "findText", "validateEdits", "exportStructured", "exportMarkdown", "searchText", "listProposals", "comments", "previewProposal", "layoutProposalSlide", "layoutProposalDiffSlide", "layoutProposalDiffSlideById", "proposalSlideStrip", "layoutSlide", "encodeStateVector", "encodeStateAsUpdate", "isProposalsAvailable", "anchorCaret", "resolveCaretAnchor", "mediaBytes", "readCommandContent", "layouts", "metafileSvg"];
-export type PresentationCommandAccessMethods = Pick<PresentationHandle, (typeof PRESENTATION_COMMAND_ACCESS_METHODS)[number]>;
+export declare const PRESENTATION_COMMAND_ACCESS_METHODS: readonly ["snapshot", "story", "findText", "validateEdits", "exportStructured", "exportMarkdown", "searchText", "listProposals", "comments", "previewProposal", "layoutProposalSlide", "layoutProposalDiffSlide", "layoutProposalDiffSlideById", "proposalSlideStrip", "layoutSlide", "encodeStateVector", "encodeStateAsUpdate", "isProposalsAvailable", "anchorCaret", "resolveCaretAnchor", "mediaBytes", "readCommandContent", "layouts", "metafileSvg", "replaceExportFace"];
+export type PresentationCommandAccessMethods = Pick<PresentationHandle, Exclude<(typeof PRESENTATION_COMMAND_ACCESS_METHODS)[number], 'replaceExportFace'>> & {
+    /** Replaces the PNG export bytes of the family's currently registered faces. */
+    replaceExportFace(family: string, bytes: Uint8Array): void;
+};
 export type PresentationCommandAccessMethod = keyof PresentationCommandAccessMethods;
 export type PresentationCommandAccessResult = ReturnType<PresentationCommandAccessMethods[PresentationCommandAccessMethod]>;
 export declare const PRESENTATION_COMMAND_MUTATIONS: readonly ["insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "setShapeFill", "setShapeStroke", "setShapeAdjust", "removeShape", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "insertSlide", "deleteSlide", "moveSlide", "duplicateSlide", "setSlideNotes", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "setStoryParagraphs", "insertParagraphBreak", "addTextBox", "addShape", "addLine", "addPicture", "insertText"];
@@ -1254,7 +1257,7 @@ export type PresentationCommandMethods = FontDecoderMethods & {
     previewShapeRect(request: PresentationShapeRectPreviewRequest): ArrayBuffer;
     thumbnailFrame(request: PresentationCommandThumbnailRequest): PresentationCommandThumbnailResult;
     flushCommandEditor(fence: PresentationCommandFence): PresentationCommandAck;
-    saveCommandEditor(fence: PresentationCommandFence): PresentationCommandSaveResult;
+    saveCommandEditor(fence: PresentationCommandFence, options?: SavePresentationOptions): PresentationCommandSaveResult;
     /** Draws a slide as PNG bytes in the worker, after the fenced commands. */
     renderCommandPng(fence: PresentationCommandFence, target: PptxPngTarget, options: Omit<PptxPngOptions, 'signal'>): ArrayBuffer;
     accessCommandEditor(fence: PresentationCommandFence, method: PresentationCommandAccessMethod, args: unknown[]): PresentationCommandAccessResult;
@@ -1280,7 +1283,7 @@ export interface PresentationCommandClient {
     wholeCoverageFonts?(have: string[]): Promise<DefaultFontFace[]>;
     dispatch(intent: PresentationCommandIntent, basis?: PresentationCommandBasis): Promise<PresentationCommandAck>;
     flush(seq?: number): Promise<PresentationCommandAck>;
-    save(): Promise<Uint8Array>;
+    save(options?: SavePresentationOptions): Promise<Uint8Array>;
     /** Draws a slide as PNG bytes in the worker, after the commands sent so far. */
     renderPng?(target: PptxPngTarget, options?: PptxPngOptions): Promise<Uint8Array>;
     access?<K extends PresentationCommandAccessMethod>(method: K, ...args: Parameters<PresentationCommandAccessMethods[K]>): Promise<ReturnType<PresentationCommandAccessMethods[K]>>;
@@ -1432,6 +1435,7 @@ export declare function createSlicedFontFaces(quietMs?: number): {
     };
     /** Fills from `read` a moment after fonts land, once for any number of calls. */
     scheduleFill(read: () => string | undefined): void;
+    replaceExportFace(handle: ExportFaceHandle, family: string, bytes: Uint8Array): void;
     /** Upgrades a face that registered after its family's whole bytes loaded, whatever the ordering. */
     upgradeRegistered(handle: ExportFaceHandle, family: string): void;
     /** Gives export whole faces by font id, and by family for text measured with browser fonts. Rejects if one cannot load. */
