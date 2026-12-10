@@ -108,7 +108,7 @@ export type WorkbookCommandPayload<K extends WorkbookCommandKind> = K extends Wo
   (K extends 'applyFormat' ? WorkbookIntent & { target: XlsxRangeTarget; formatToken: string } | WorkbookIntent & {
     target: XlsxRangeTarget; capturedFrom: XlsxRangeTarget;
   } : never)
-  : K extends 'recalculate' ? WorkbookIntent & { args: []; calculation?: WorkbookCalculationContext }
+  : K extends 'recalculate' ? WorkbookIntent & { args: []; calculation?: WorkbookCalculationContext; target?: never }
   : K extends 'collabPipe' ? PipeCommandPayload<AwarenessCursor>
   : K extends 'select' ? { selection: WorkbookCommandSelection }
   : K extends 'applyUpdate' ? { update: Uint8Array; updates?: Uint8Array[] }
