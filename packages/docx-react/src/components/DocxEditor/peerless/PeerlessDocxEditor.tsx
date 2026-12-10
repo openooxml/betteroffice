@@ -373,7 +373,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     return fileIO.perform(id);
   }, readPositionAtPoint: async (x, y) => { await pluginGeometry.update(); return pluginGeometry.geometry()?.readPositionAtPoint(x, y) ?? null; },
     currentPage: navigation.readCurrentPage, scrollToPage: navigation.scrollToPage, scrollToParagraph: navigation.scrollToParagraph,
-    scrollToReviewTarget: navigation.scrollToReviewTarget }));
+    scrollToReviewTarget: navigation.scrollToReviewTarget, scrollToRange: navigation.scrollToRange }));
   const pluginFrames = !!(props.plugins?.length || props.pluginSidebarItems?.length || props.onRenderedDomContextReady || props.showHostProposalsInSidebar);
   const getShellState = pluginFrames ? controller.getSnapshot : controller.getShellSnapshot;
   const shellState = useSyncExternalStore(pluginFrames ? controller.subscribe : controller.subscribeShell, getShellState, getShellState);

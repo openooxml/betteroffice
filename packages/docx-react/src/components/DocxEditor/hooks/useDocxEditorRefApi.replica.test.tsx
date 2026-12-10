@@ -315,7 +315,7 @@ test('every public ref API is classified for replica access', async () => {
     'scrollToChangeId', 'scrollToCommentId', 'scrollToPage', 'scrollToParaId', 'scrollToPosition',
     'setParagraphStyle', 'setProposalStates', 'setZoom', 'validateEdits', 'whenLayoutComplete',
     'withdrawProposals', 'readSelectionInfo', 'findParagraphs', 'scrollToParagraph', 'scrollToComment',
-    'scrollToChange', 'insertComment', 'insertCommentReply', 'onDocumentChange',
+    'scrollToChange', 'scrollToRange', 'insertComment', 'insertCommentReply', 'onDocumentChange',
   ].sort());
 });
 
