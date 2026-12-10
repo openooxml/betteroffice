@@ -76,7 +76,7 @@ import { resetEngineChoiceForTests, setMissingWorkerCapabilitiesForTests } from 
 const heavy = { timeout: 9_000 };
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
-const { act, cleanup, fireEvent, render, renderHook, waitFor } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, getConfig, render, renderHook, waitFor } = await import('@testing-library/react');
 const { DocxEditor } = await import('../../DocxEditor');
 const originalWorker = globalThis.Worker;
 const originalCreateYrsSession = yrsFacade.createYrsSession;
@@ -2674,7 +2674,8 @@ function holdReplicaTimers() {
   let nextId = 0;
   globalThis.setTimeout = ((...input: Parameters<typeof setTimeout>) => {
     const [callback, delay, ...args] = input;
-    if ((delay === 1000 || delay === 5000 || delay === 10_000) && typeof callback === 'function') {
+    const held = delay === 1000 || delay === 5000 || delay === 10_000 || delay === getConfig().asyncUtilTimeout;
+    if (held && typeof callback === 'function') {
       const id = --nextId as unknown as ReturnType<typeof setTimeout>;
       pending.set(id, { at: now + delay, run: () => callback(...args) });
       return id;

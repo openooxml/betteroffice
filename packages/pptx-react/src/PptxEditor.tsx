@@ -9,6 +9,7 @@ import type { PptxCommandId, PptxCommandStore } from './commands/types';
 import type { PptxShortcuts } from './commands/shortcuts';
 import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
 import { shouldSlicePresentationFonts } from '../../../shared/office-session/render/pptxSlicedFonts';
+import { missingWorkerRenderCapabilities } from '../../../shared/office-session/render/workerCapabilities';
 import type { PptxEditorPluginProps, PptxPlugin } from './plugins/types';
 import type { PptxWorkerEditorProps } from './worker/PptxWorkerEditor';
 import type { PptxWorkerEditorApi } from './worker/createWorkerEditorApi';
@@ -391,9 +392,12 @@ function PptxInThreadSessionLoader({ fallback, editorProps }: { fallback: ReactN
 function PptxAsyncEditorSession(props: PptxAsyncEditorInternalProps) {
   const inThread = props.experimentalWorkerOpen === false;
   const identity = useMemo(() => ({}), [props.file, inThread]);
-  const start = () => ({ identity, reason: inThread ? 'deprecated' as const
-    : typeof Worker !== 'function' ? 'no-worker' as const
-    : typeof OffscreenCanvas !== 'function' ? 'no-offscreen-canvas' as const : undefined });
+  const start = () => {
+    if (inThread) return { identity, reason: 'deprecated' as const };
+    const [missing] = missingWorkerRenderCapabilities(['Worker', 'OffscreenCanvas'], { firstOnly: true });
+    return { identity, reason: missing === 'Worker' ? 'no-worker' as const
+      : missing === 'OffscreenCanvas' ? 'no-offscreen-canvas' as const : undefined };
+  };
   const [choice, setChoice] = useState(start);
   const engine = choice.identity === identity ? choice : start();
   if (choice !== engine) setChoice(engine);
