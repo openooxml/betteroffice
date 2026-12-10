@@ -59,16 +59,6 @@ export type FontFaceLoading = {
   [fontFaceLoader]?: (request: FontFaceLookup, retry?: () => void) => Promise<ArrayBuffer | DefaultFontFace | null>;
 };
 
-export const missingFontPackReporter = 'pptxMissingFontPack';
-export type MissingFontPackReporting = { [missingFontPackReporter]?: (error: Error) => void };
-
-/** Marks a bundled face descriptor whose `baseUrl` is the font source's root, read in the versioned pack layout. */
-export const versionedBundledRoot = Symbol.for('betteroffice.pptx.versionedBundledRoot');
-
-export function isMissingFontPack(error: unknown): error is Error {
-  return error instanceof Error && 'code' in error && error.code === 'MissingFontPack';
-}
-
 export function hostFallbackFamily(request: Exclude<HostFontLookup, { kind: 'primary' }>): string {
   const kind = request.kind === 'coverage' ? `coverage-${request.script}` : request.kind;
   const family = request.family.trim().toLowerCase();

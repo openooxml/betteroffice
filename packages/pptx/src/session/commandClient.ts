@@ -11,8 +11,9 @@ import type { CommandTicket } from '../../../../shared/office-session/commands/t
 import type { PptxFontFace } from '../types';
 import {
   HOST_FONT_MAX_BYTES, type DefaultFontFace, type DefaultFontInstallation, type DefaultFontInstallRequest,
-  type DefaultFontPayload, type FontFaceLoading, type FontFaceLoadRequest, type FontPolicyOption, type MissingFontPackReporting,
+  type DefaultFontPayload, type FontFaceLoading, type FontFaceLoadRequest, type FontPolicyOption,
 } from '../../../../shared/pptxDefaultFonts';
+import type { MissingFontPackReporting } from '../../../../shared/pptxMissingFontPack';
 import { createPresentationSharedAdapter,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
 import { presentationSharedInputs, type PresentationSharedInput } from './commandSharedInput';

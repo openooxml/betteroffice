@@ -14,9 +14,8 @@ import type { OpenPresentationSessionOptions } from './client';
 import { createSharedPresentationCommandClient } from './commandClient';
 import { presentationSharedInputs } from './commandSharedInput';
 import { CommandOutcomeUnknown, PptxResourceLimitError } from './commandProtocol';
-import type {
-  DefaultFontInstallation, FontFaceLoading, FontPolicyOption, MissingFontPackReporting,
-} from '../../../../shared/pptxDefaultFonts';
+import type { DefaultFontInstallation, FontFaceLoading, FontPolicyOption } from '../../../../shared/pptxDefaultFonts';
+import type { MissingFontPackReporting } from '../../../../shared/pptxMissingFontPack';
 import type {
   PresentationCommandClient, PresentationCommandFailure, PresentationCommandOpenResult,
 } from './commandProtocol';

@@ -6,10 +6,8 @@ import { setFontCdnConfiguration, type FontCdnConfiguration } from '../../../../
 import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
 import { isImplicitFontCdnError, reportImplicitCdnFailure, type FontCdnDiagnostic, type FontCdnReporter } from '../../../../shared/fontCdnDiagnostics';
 import { scriptFontFace } from './commandScriptFonts';
-import {
-  isMissingFontPack,
-  type BundledFontPolicy, type DefaultFontFace, type DefaultFontLanding, type HostFontFaceLoader, type RequestedFontFace,
-} from '../../../../shared/pptxDefaultFonts';
+import type { BundledFontPolicy, DefaultFontFace, DefaultFontLanding, HostFontFaceLoader, RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
+import { isMissingFontPack } from '../../../../shared/pptxMissingFontPack';
 import type { FontDecoder } from '../../../../shared/office-session/fontDecoder';
 import type { FontFaceLoader } from '../../../../shared/fontFaceRequest';
 import { decodeFontFace } from '../wasm/loader';
