@@ -4238,8 +4238,7 @@ mod tests {
                 assert_eq!((ltr.start, ltr.end), (0, 2));
                 assert!(!remaining.is_empty());
                 assert_eq!(remaining.len() > 1, width == "0.6", "{text}");
-                let shift =
-                    (*height - ltr.height - 0.3 * remaining.len() as f32) * vertical_factor;
+                let shift = (*height - ltr.height - 0.3 * remaining.len() as f32) * vertical_factor;
                 for (index, line) in remaining.iter_mut().enumerate() {
                     let indent = if index == 0 { 0.125 } else { 0.0 };
                     assert_point_close(
