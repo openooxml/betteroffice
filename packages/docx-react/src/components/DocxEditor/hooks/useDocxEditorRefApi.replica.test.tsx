@@ -304,7 +304,7 @@ test('every public ref API is classified for replica access', async () => {
   const { api } = await pendingReplica();
   expect(Object.keys(api).sort()).toEqual(Object.keys(DOCX_REF_REPLICA_ACCESS).sort());
   expect(Object.keys(DOCX_REF_REPLICA_ACCESS).sort()).toEqual([
-    'addComment', 'applyEdits', 'applyFormatting', 'clearSearch', 'commands', 'exportStructuredWithPages',
+    'addComment', 'applyEdits', 'applyFormatting', 'blur', 'clearSearch', 'commands', 'exportStructuredWithPages',
     'findContentControls', 'findInDocument', 'findText', 'flushPendingInput', 'focus',
     'getComments', 'getCurrentPage', 'getDocument', 'getEditorRef', 'getMemoryStats', 'getPageContent', 'getParagraphIdentities',
     'getPositionAtPoint', 'getProposals', 'getSearchState', 'getSelectionInfo', 'getTotalPages', 'getZoom',

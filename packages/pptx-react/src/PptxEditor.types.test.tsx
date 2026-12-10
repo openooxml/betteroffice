@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { createElement, memo } from 'react';
 import type { ComponentProps } from 'react';
+import type { FontDefinition } from '@betteroffice/fonts/options';
 import type { AsyncCollaborationReplica, CollaborationReplica, PptxFontFace, PresentationHandle } from '@betteroffice/pptx';
 import type { PresentationCommandEvents, PresentationSessionEvents } from '@betteroffice/pptx/worker';
 import { PptxEditor } from './PptxEditor';
@@ -146,9 +147,10 @@ test('async editor parity types', () => {
 
 test('public editor prop types accept byte faces and bundled descriptors', () => {
   type Fonts = ReadonlyArray<PptxFontFace | PptxBundledFont>;
-  assertType<Equal<PptxAsyncEditorProps['fonts'], Fonts>>();
-  assertType<Equal<PptxInThreadEditorProps['fonts'], Fonts>>();
-  assertType<Equal<import('./worker/PptxWorkerEditor').PptxWorkerEditorProps['fonts'], Fonts>>();
+  type FontOptions = readonly (FontDefinition | PptxFontFace | PptxBundledFont)[] | undefined;
+  assertType<Equal<PptxAsyncEditorProps['fonts'], FontOptions>>();
+  assertType<Equal<PptxInThreadEditorProps['fonts'], FontOptions>>();
+  assertType<Equal<import('./worker/PptxWorkerEditor').PptxWorkerEditorProps['fonts'], FontOptions>>();
   assertType<Equal<PptxBundledFont['face'], BundledFontFace>>();
   const face: BundledFontFace = { family: 'Noto Sans JP', file: 'NotoSansJP-Regular.ttf.zst',
     weight: 400, style: 'normal', byteLength: 1 };

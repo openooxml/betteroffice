@@ -1792,3 +1792,64 @@ fn suggested_hyperlink_applies_document_style_and_rejects_cleanly() {
         }
     }
 }
+
+#[test]
+fn formatted_change_has_a_change_bar_and_decisions_remove_it() {
+    use crate::bridge::{RenderEnv, RevisionPreview};
+    use docx_layout::display_list::{Primitive, RevisionKind};
+    let font = docx_layout::register_measure_font(include_bytes!(
+        "../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"
+    ))
+    .unwrap();
+    let engine = engine();
+    let receipt = engine
+        .doc()
+        .toggle_format(
+            &suggesting(),
+            StoryRange::new("body", 0, 6),
+            SimpleFormat::Bold,
+        )
+        .unwrap();
+    for decision in [
+        None,
+        Some(RevisionPreview::Accepted),
+        Some(RevisionPreview::Rejected),
+        None,
+    ] {
+        let mut env = decision.map_or_else(RenderEnv::default, |decision| {
+            RenderEnv::default().with_revision_preview(&receipt.revision_ids[0], decision)
+        });
+        env.tracked_change_appearance = serde_json::from_value(json!("word")).unwrap();
+
+        engine.layout_document_with_regions_json(&json!({
+            "bodyStory":"body", "renderEnv":env, "options":{},
+            "measurement":{"fontChains":{"calibri|0|0":[font]},"defaults":{"fontFamily":"Calibri","fontSize":12}}
+        }).to_string()).unwrap();
+        engine
+            .build_display_list_frame("{}", engine.stats().frame_epoch)
+            .unwrap();
+        let (bars, formatted) = engine
+            .with_display_list(|list| {
+                let primitives: Vec<&Primitive> =
+                    list.pages.iter().flat_map(|page| &page.primitives).collect();
+                let bars = primitives
+                    .iter()
+                    .filter(|primitive| matches!(primitive, Primitive::Rect(bar) if bar.fill == "#000000"))
+                    .count();
+                let formatted = primitives.iter().any(|primitive| {
+                    let attrs = match primitive {
+                        Primitive::Text(text) => &text.attrs,
+                        Primitive::GlyphRun(run) => &run.attrs,
+                        _ => return false,
+                    };
+                    attrs.revision.as_ref().is_some_and(|revision| {
+                        revision.kind == RevisionKind::Format && revision.author == "Ada"
+                    })
+                });
+                (bars, formatted)
+            })
+            .unwrap();
+        assert_eq!(bars > 0, decision.is_none());
+        assert_eq!(formatted, decision.is_none());
+    }
+}

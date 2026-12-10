@@ -4,15 +4,17 @@ import { useMemo, useRef } from 'react';
 
 export const FONT_FALLBACK_MESSAGE = 'Font faces failed to load; text uses fallback fonts.';
 
-function warnFontFallback(): void { console.warn(FONT_FALLBACK_MESSAGE); }
+function warnFontFallback(error?: Error): void {
+  console.warn(error ? `${FONT_FALLBACK_MESSAGE} ${error.message}` : FONT_FALLBACK_MESSAGE);
+}
 
-export function useFontWarning(session: unknown): () => void {
+export function useFontWarning(session: unknown): (error?: Error) => void {
   return useMemo(() => {
     let warned = false;
-    return () => {
+    return (error?: Error) => {
       if (warned) return;
       warned = true;
-      warnFontFallback();
+      warnFontFallback(error);
     };
   }, [session]);
 }

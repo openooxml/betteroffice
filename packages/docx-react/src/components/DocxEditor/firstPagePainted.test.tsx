@@ -23,6 +23,7 @@ import { pagedDocx } from './__fixtures__/pagedDocx';
 import { resetEngineChoiceForTests, setMissingWorkerCapabilitiesForTests } from './internals/engineChoice';
 import { setupWorkerEngine } from './__fixtures__/workerEngine';
 import { onPresented, presentedWorkerFrame } from './internals/layoutProvenance';
+import { installCompositionEventPolyfill } from './peerless/compositionEventPolyfill.testing';
 import type { DocxCommandResult } from '../../commands/types';
 
 const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
@@ -265,6 +266,33 @@ for (const route of ['worker', 'in-thread', 'capability fallback'] as const) {
   }, 90_000);
 }
 
+test('worker ref blur removes focus from the document input inside a shadow root', async () => {
+  const { workers } = await installPeerlessWorker();
+  const documentBuffer = await pagedDocx(1);
+  const ref = createRef<Editor>();
+  const ready = mock(() => {});
+  const host = document.createElement('div');
+  const shadow = host.attachShadow({ mode: 'open' });
+  const container = document.createElement('div');
+  shadow.append(container);
+  document.body.append(host);
+  try {
+    const view = render(<DocxEditor ref={ref} documentBuffer={documentBuffer} showToolbar={false} onReady={ready} />,
+      { container });
+    try {
+      await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+      expect(workers.some(worker => worker.requests.includes('commandInit'))).toBe(true);
+      const input = view.getByRole('textbox', { name: 'Document input' });
+      await act(async () => { input.focus(); });
+      expect(shadow.activeElement).toBe(input);
+      expect(document.activeElement).toBe(host);
+
+      await act(async () => { ref.current!.blur(); });
+      expect(shadow.activeElement).toBeNull();
+    } finally { view.unmount(); }
+  } finally { host.remove(); }
+}, 30_000);
+
 const findQuery = (view: ReturnType<typeof render>) =>
   view.getByRole('textbox', { name: 'Find text' }) as HTMLInputElement;
 
@@ -401,6 +429,41 @@ for (const route of ['worker', 'in-thread'] as const) {
   }, 30_000);
 
   if (route === 'worker') {
+    test('worker ref blur commits the active composition exactly once', async () => {
+      const { api, view, worker } = await mountCommands();
+      const input = view.getByRole('textbox', { name: 'Document input' });
+      const text = '日本語';
+      await selectAll(api);
+      await act(async () => { api.focus(); });
+      expect(document.activeElement).toBe(input);
+
+      const post = spyOn(worker!, 'postMessage');
+      const compositionEdits = () => post.mock.calls.filter(([request]) =>
+        request.type === 'edit' && request.command.kind === 'replaceSelection');
+      const restoreCompositionEvent = installCompositionEventPolyfill();
+      try {
+        fireEvent.compositionStart(input);
+        fireEvent.input(input, { inputType: 'insertCompositionText', isComposing: true, target: { value: text } });
+        expect(compositionEdits()).toHaveLength(0);
+
+        await act(async () => {
+          api.blur();
+          expect(document.activeElement).not.toBe(input);
+          await api.flushPendingInput();
+        });
+        expect(compositionEdits()).toHaveLength(1);
+        expect(await api.readParagraphs({ view: 'accepted' })).toMatchObject({ ok: true, paragraphs: [{ text }] });
+
+        fireEvent.compositionEnd(input, { data: text });
+        await act(async () => { api.blur(); await api.flushPendingInput(); });
+        expect(compositionEdits()).toHaveLength(1);
+        expect(await api.readParagraphs({ view: 'accepted' })).toMatchObject({ ok: true, paragraphs: [{ text }] });
+      } finally {
+        restoreCompositionEvent();
+        post.mockRestore();
+      }
+    }, 30_000);
+
     const openFind = (api: Editor) => act(async () => {
       expect(await api.commands.execute('find', null)).toEqual({ ok: true, status: 'opened' });
     });
