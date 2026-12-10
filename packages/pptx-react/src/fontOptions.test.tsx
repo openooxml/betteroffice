@@ -756,6 +756,46 @@ test('preload fetches every selected Latin face and the unused app face before o
   } finally { await live.dispose(); }
 }, 15_000);
 
+test('preload fetches each family dictionary once when faces load one at a time', async () => {
+  const baseUrl = 'https://font-options.test/preload-dictionary/';
+  const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+  const brandResponse = responseControl();
+  const held: Array<() => void> = [];
+  const live = liveFontOptions((input) => {
+    const url = String(input);
+    if (url === brandUrl) return brandResponse.pending;
+    if (url.includes('/Selawik-') || url.endsWith('-Regular.ttf.zst')) return fontAssetResponse(input);
+    return new Promise<Response>((resolve) => { held.push(() => { void fontAssetResponse(input).then(resolve); }); });
+  });
+  const release = mock(() => {});
+  live.decoder.mockReturnValue({ decoder: (bytes, options) => decodeFontFace(bytes, options), release, take: () => ({} as Worker) });
+  const requested = () => live.fetch.mock.calls.map(([url]) => String(url));
+  const regular = `${baseUrl}Selawik-Regular.ttf.zst`;
+  const expected = [brandUrl, ...latinPack.faces.map(({ file }) => `${baseUrl}${file}`)].sort();
+  const onError = mock((_error: Error) => {});
+  try {
+    const { onReady } = live.mount({ file: await fontDeck('Calibri'), fonts: [brand], fontLoading: 'preload', onError,
+      fontSource: { bundled: { packs: ['latin'], baseUrl } } });
+    await waitFor(() => expect(held).toHaveLength(6), { timeout: 8_000 });
+    while (!requested().includes(regular)) {
+      await act(async () => { held.shift()?.(); });
+      await waitFor(() => expect(held.length === 6 || requested().includes(regular)).toBe(true), { timeout: 8_000 });
+    }
+    while (held.length > 0 || requested().length < expected.length) {
+      const before = requested().length;
+      await act(async () => { for (const releaseHeld of held.splice(0)) releaseHeld(); });
+      if (requested().length < expected.length) {
+        await waitFor(() => expect(held.length > 0 || requested().length > before).toBe(true), { timeout: 8_000 });
+      }
+    }
+    expect(requested().sort()).toEqual(expected);
+    expect(live.opener).not.toHaveBeenCalled();
+    await act(async () => { brandResponse.release(new Response(baseLatinFaces.Regular.slice())); });
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), MOUNTED);
+    expect(onError).not.toHaveBeenCalled();
+  } finally { await live.dispose(); }
+}, 30_000);
+
 test('provider preload warms the app bytes before any session lookup', async () => {
   const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
   const response = responseControl();

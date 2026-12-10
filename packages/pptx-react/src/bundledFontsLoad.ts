@@ -1,4 +1,4 @@
-import { BUNDLED_FONTS, loadBundledFontBytes } from '@betteroffice/fonts';
+import { BUNDLED_FONTS, loadBundledFontBytes, type FontDecoder } from '@betteroffice/fonts';
 import type { PptxFontFace } from '@betteroffice/pptx';
 import { preparePresentationFontDecoder } from '@betteroffice/pptx/worker';
 import type { BundledFontPolicy } from '../../../shared/pptxDefaultFonts';
@@ -35,10 +35,21 @@ export async function warmBundledFonts(file: Uint8Array | ArrayBuffer, policy: B
   if (!faces.length) return;
   signal.throwIfAborted();
   const prepared = preparePresentationFontDecoder(file, { defaultFonts: false });
+  const families = new Map<string, { decoder: FontDecoder; left: number }>();
+  for (const { family } of faces) {
+    const group = families.get(family);
+    if (group) group.left += 1;
+    else families.set(family, { decoder: (bytes, options) => prepared.decoder(bytes, options), left: 1 });
+  }
   try {
     const load = async () => {
       for (let face = faces.pop(); face && !signal.aborted; face = faces.pop()) {
-        await loadBundledFontBytes(face, { baseUrl: policy.baseUrl }, { decoder: prepared.decoder, retain: false, strict: true });
+        const group = families.get(face.family)!;
+        try {
+          await loadBundledFontBytes(face, { baseUrl: policy.baseUrl }, { decoder: group.decoder, strict: true });
+        } finally {
+          if (--group.left === 0) families.delete(face.family);
+        }
       }
     };
     await untilAborted(Promise.all(Array.from({ length: PRELOAD_CONCURRENCY }, load)), signal);
