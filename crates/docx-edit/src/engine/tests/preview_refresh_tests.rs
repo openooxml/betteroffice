@@ -1,5 +1,34 @@
 use super::*;
 
+#[test]
+fn paragraph_property_change_bar_follows_revision_preview() {
+    let bytes = preview_fixture::document(&preview_fixture::paragraph(
+        1,
+        &format!(
+            r#"<w:pPr><w:jc w:val="center"/><w:pPrChange w:id="41" w:author="Ann"><w:pPr><w:jc w:val="left"/></w:pPr></w:pPrChange></w:pPr>{}"#,
+            preview_fixture::run("Text")
+        ),
+    ));
+    let engine = EngineSession::new(75274);
+    crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+    let word: RenderEnv =
+        serde_json::from_value(json!({ "trackedChangeAppearance": "word" })).unwrap();
+    let change_bar = |env: &RenderEnv| {
+        engine.set_relayout_trigger(RelayoutTrigger::Preview);
+        let lowered: serde_json::Value =
+            serde_json::from_str(&engine.lower_story_json("body", env).unwrap()).unwrap();
+        lowered[0]["attrs"]["wordParagraphChangeBar"].as_bool()
+    };
+    assert_eq!(change_bar(&word), Some(true));
+    for decision in [RevisionPreview::Accepted, RevisionPreview::Rejected] {
+        assert_eq!(
+            change_bar(&word.clone().with_revision_preview("41", decision)),
+            None
+        );
+        assert_eq!(change_bar(&word), Some(true));
+    }
+}
+
 fn assert_preview_refresh_record(
     session: &EngineSession,
     doc: &crate::EditingDoc,

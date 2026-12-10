@@ -6,7 +6,7 @@ import { XlsxAgentWorkbook } from './xlsx';
 
 type Register = <S extends z.ZodRawShape>(name: string, description: string, shape: S, readOnly: boolean, run: (args: z.infer<z.ZodObject<S>>) => CallToolResult | Promise<CallToolResult>) => void;
 
-const document = z.string().min(1).max(128).describe('Document ID from office_open.');
+const document = z.string().min(1).max(128).describe('Document ID from office_open or office_create.');
 const sheet = z.string().min(1).max(128).describe('Stable sheetId or exact sheet name from xlsx_outline.');
 const range = z.string().min(1).max(40).describe('One A1 cell or rectangle, such as A1:C10, without a sheet prefix.');
 const version = z.string().min(1).max(128).describe('Version from the latest outline/read. Refresh after each write.');

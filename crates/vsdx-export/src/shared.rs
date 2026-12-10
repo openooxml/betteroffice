@@ -165,6 +165,20 @@ fn scale_primitives(primitives: &mut [Primitive], scale: f64) {
                         stop.x *= scale as f32;
                         stop.y *= scale as f32;
                     }
+                    for run in &mut line.glyph_runs {
+                        run.size_in *= scale as f32;
+                        for glyph in &mut run.glyphs {
+                            glyph.x *= scale as f32;
+                            glyph.y *= scale as f32;
+                            glyph.advance *= scale as f32;
+                        }
+                        if let Some(rect) = &mut run.underline {
+                            rect.x *= scale as f32;
+                            rect.y *= scale as f32;
+                            rect.width *= scale as f32;
+                            rect.height *= scale as f32;
+                        }
+                    }
                 }
                 scale_affine(transform, scale);
             }

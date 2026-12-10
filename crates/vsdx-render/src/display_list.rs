@@ -377,6 +377,70 @@ pub struct PositionedLine {
     pub start: u32,
     pub end: u32,
     pub caret_stops: Vec<CaretStop>,
+    /// Internal to the diagram raster crate, not a stable interface.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub glyph_runs: Vec<PositionedGlyphRun>,
+}
+
+impl PositionedLine {
+    pub(crate) fn translate(&mut self, dx: f32, dy: f32) {
+        self.x += dx;
+        self.y += dy;
+        for stop in &mut self.caret_stops {
+            stop.x += dx;
+            stop.y += dy;
+        }
+        for run in &mut self.glyph_runs {
+            for glyph in &mut run.glyphs {
+                glyph.x += dx;
+                glyph.y += dy;
+            }
+            if let Some(rect) = &mut run.underline {
+                rect.x += dx;
+                rect.y += dy;
+            }
+        }
+    }
+}
+
+/// Internal to the diagram raster crate, not a stable interface.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionedGlyphRun {
+    pub font_id: u32,
+    pub start: u32,
+    pub end: u32,
+    pub size_in: f32,
+    pub color: String,
+    pub glyphs: Vec<PositionedGlyph>,
+    pub synthetic_bold: bool,
+    pub synthetic_italic: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline: Option<UnderlineRect>,
+}
+
+/// Internal to the diagram raster crate, not a stable interface.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionedGlyph {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub cluster: u32,
+    pub advance: f32,
+}
+
+/// Internal to the diagram raster crate, not a stable interface.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UnderlineRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

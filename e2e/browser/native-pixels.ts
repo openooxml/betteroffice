@@ -34,7 +34,7 @@ interface Raster {
 }
 
 type Counts = { failedTiles: number; over32: number };
-type Format = 'docx' | 'xlsx';
+type Format = 'docx' | 'pptx' | 'xlsx' | 'vsdx';
 type Baseline = Record<Format, Record<string, Counts>>;
 
 async function decodePng(page: Page, png: string | Uint8Array): Promise<Raster> {
@@ -208,7 +208,7 @@ async function parity(format: Format) {
       expect(nativeInk, `${name} native ink`).toBeGreaterThanOrEqual(500);
 
       const counts = { failedTiles, over32 };
-      const base = update ? counts : baseline[name];
+      const base = update ? counts : baseline?.[name];
       if (!base) throw new Error(`${name}: no baseline: run with BETTEROFFICE_RENDER_PARITY_UPDATE=1`);
       check(label, counts, base);
       expect(() => check(label, compare(displayed, shifted(native)), base), `${name} one-pixel shift control`)
