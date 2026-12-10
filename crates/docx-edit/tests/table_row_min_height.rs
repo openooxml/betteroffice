@@ -178,12 +178,11 @@ fn assert_text_offsets(output: &Value, display: &Value, expected: &[(usize, f64)
     let fragment = fragments.iter().find(|f| f["kind"] == "table").unwrap();
     assert_eq!(fragment["rowStart"].as_u64(), Some(0), "{case}");
     assert_eq!(fragment["rowEnd"].as_u64(), Some(6), "{case}");
-    let mut row_top = fragment["y"].as_f64().unwrap();
     let rows = output["measured"][0]["measure"]["rows"].as_array().unwrap();
     let primitives = display["pages"][0]["primitives"].as_array().unwrap();
     for (row_index, row) in rows.iter().enumerate() {
         for &(col, expected_pt) in expected {
-            let baseline = primitives
+            let (baseline, row_top) = primitives
                 .iter()
                 .filter(|primitive| {
                     primitive["cell"]["row"].as_u64() == Some(row_index as u64)
@@ -191,11 +190,13 @@ fn assert_text_offsets(output: &Value, display: &Value, expected: &[(usize, f64)
                         && primitive["text"] == "I"
                 })
                 .filter_map(|primitive| {
-                    primitive["baselineY"]
+                    let baseline = primitive["baselineY"]
                         .as_f64()
-                        .or_else(|| primitive["glyphs"][0]["y"].as_f64())
+                        .or_else(|| primitive["glyphs"][0]["y"].as_f64())?;
+                    let row_top = primitive["clipGroup"]["clip"]["y"].as_f64()?;
+                    Some((baseline, row_top))
                 })
-                .reduce(f64::min)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
                 .unwrap_or_else(|| panic!("{case}, row {row_index}, column {col}: missing text"));
             let ascent = row["cells"][col]["blocks"][0]["lines"][0]["ascent"]
                 .as_f64()
@@ -206,7 +207,6 @@ fn assert_text_offsets(output: &Value, display: &Value, expected: &[(usize, f64)
                 &format!("{case}, row {row_index}, column {col} text inset"),
             );
         }
-        row_top += row["height"].as_f64().unwrap();
     }
 }
 
@@ -382,7 +382,11 @@ fn table_property_margin_exceptions_known_gap() {
     let table = &output["measured"][0];
     for index in 0..2 {
         let cell = &table["block"]["rows"][index]["cells"][0];
-        assert_points(cell["padding"]["top"].as_f64().unwrap(), 15.0, "top padding");
+        assert_points(
+            cell["padding"]["top"].as_f64().unwrap(),
+            15.0,
+            "top padding",
+        );
         let cell = &table["measure"]["rows"][index]["cells"][0];
         assert_points(cell["height"].as_f64().unwrap(), 42.6, "cell height");
     }
