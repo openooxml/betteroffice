@@ -296,7 +296,7 @@ mod tests {
     use vsdx_parse::{CellLocator, CellRow, CellSheet};
     use yrs::{Any, Array, ArrayPrelim, Map, MapPrelim, Transact};
 
-    fn session() -> DiagramSession {
+    pub(super) fn session() -> DiagramSession {
         let doc = doc_with_client_id(7);
         let mut txn = doc.transact_mut_with(HYDRATE_ORIGIN);
         let meta = txn.get_or_insert_map(META);
@@ -348,7 +348,12 @@ mod tests {
         }
     }
 
-    fn add_cell(session: &DiagramSession, name: &str, formula: Option<&str>, value: Option<&str>) {
+    pub(super) fn add_cell(
+        session: &DiagramSession,
+        name: &str,
+        formula: Option<&str>,
+        value: Option<&str>,
+    ) {
         add_cell_to(session, "page:1:shape:1", name, formula, value);
     }
 
@@ -463,7 +468,7 @@ mod tests {
         }
     }
 
-    fn peer_doc(session: &DiagramSession, client_id: u64) -> Doc {
+    pub(super) fn peer_doc(session: &DiagramSession, client_id: u64) -> Doc {
         let doc = doc_with_client_id(client_id);
         hydrate_doc(&doc, &session.encode_state_as_update_v1()).unwrap();
         doc
@@ -3303,37 +3308,69 @@ mod tests {
     fn assert_peer_formula_removal_is_refused(
         session: &DiagramSession,
         tamper: impl FnOnce(&Doc, &str, &str),
-    ) {
+    ) -> EditError {
         let before = session.snapshot().unwrap();
         let peer = peer_doc(session, 9);
         let (shape, cell) = ("page:1:shape:1", "Width");
         remove_peer_cell_field(&peer, shape, cell, "formula");
         tamper(&peer, shape, cell);
-        assert!(
-            session
-                .apply_update_v1(&peer_update(session, &peer))
-                .is_err()
-        );
+        let error = session
+            .apply_update_v1(&peer_update(session, &peer))
+            .unwrap_err();
         assert_eq!(session.snapshot().unwrap(), before);
+        error
     }
 
     #[test]
     fn remote_removal_of_formula_with_package_baseline_is_refused() {
-        let source = undo_redo_fixture(true);
+        let source = undo_redo_fixture(Some("GUARD(3)"));
         let session = DiagramSession::open(&source, 7).unwrap();
-        assert_peer_formula_removal_is_refused(&session, |_, _, _| {});
+        let error = assert_peer_formula_removal_is_refused(&session, |_, _, _| {});
+        assert!(matches!(error, EditError::InvalidState(reason)
+            if reason == "remote update removes formula from page:1/page:1:shape:1/Width"));
     }
 
     #[test]
-    fn remote_update_removing_protected_formula_is_refused() {
-        let guarded = session();
-        add_cell(&guarded, "Width", Some("GUARD(1)"), Some("1"));
-        assert_peer_formula_removal_is_refused(&guarded, |_, _, _| {});
+    fn remote_undo_of_session_guard_on_locked_cell_is_refused() {
+        let a = session();
+        add_cell(&a, "Width", None, Some("1"));
+        add_cell(&a, "LockWidth", None, Some("0"));
+        let b = DiagramSession::open_from_update(&a.encode_state_as_update_v1(), 9).unwrap();
+        a.set_cell_formula(
+            &EditCtx::local("a"),
+            "page:1",
+            "page:1:shape:1",
+            "Width",
+            "GUARD(1)",
+        )
+        .unwrap();
+        assert_eq!(sync_peer(&a, &b).unwrap(), a.snapshot().unwrap());
 
-        let locked = session();
-        add_cell(&locked, "Width", Some("1"), Some("1"));
-        add_cell(&locked, "LockWidth", None, Some("1"));
-        assert_peer_formula_removal_is_refused(&locked, |_, _, _| {});
+        b.set_cell_formula(
+            &EditCtx::local("b"),
+            "page:1",
+            "page:1:shape:1",
+            "LockWidth",
+            "1",
+        )
+        .unwrap();
+        let before = b.snapshot().unwrap();
+        assert!(a.undo());
+        let error = sync_peer(&a, &b).unwrap_err();
+        assert!(matches!(error, EditError::InvalidState(reason)
+            if reason == "remote update removes formula from page:1/page:1:shape:1/Width"));
+        assert_eq!(b.snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn remote_replacement_of_session_guard_is_refused() {
+        let session = session();
+        add_cell(&session, "Width", Some("GUARD(1)"), Some("1"));
+        let error = assert_peer_formula_removal_is_refused(&session, |peer, shape, cell| {
+            write_peer_cell_field(peer, shape, cell, "formula", "2");
+        });
+        assert!(matches!(error, EditError::InvalidState(reason)
+            if reason == "GUARD protects the requested cell"));
     }
 
     #[test]
@@ -3884,6 +3921,51 @@ mod tests {
         b.apply_update_v1(&peer_update(b, a.yrs_doc()))
     }
 
+    fn assert_session_formula_undo_redo_reaches_peer(formula: &str) {
+        let source = undo_redo_fixture(None);
+        let a = DiagramSession::open(&source, 21).unwrap();
+        let b = DiagramSession::open_from_update(&a.encode_state_as_update_v1(), 22).unwrap();
+        let before = a.snapshot().unwrap();
+        a.set_cell_formula(
+            &EditCtx::local("a"),
+            "page:1",
+            "page:1:shape:1",
+            "Width",
+            formula,
+        )
+        .unwrap();
+        let edited = a.snapshot().unwrap();
+        assert_ne!(edited, before);
+        assert_eq!(
+            sync_peer(&a, &b).expect("peer accepts formula write"),
+            edited
+        );
+
+        assert!(a.undo());
+        assert_eq!(a.snapshot().unwrap(), before);
+        assert_eq!(
+            sync_peer(&a, &b).expect("peer accepts formula undo"),
+            before
+        );
+
+        assert!(a.redo());
+        assert_eq!(a.snapshot().unwrap(), edited);
+        assert_eq!(
+            sync_peer(&a, &b).expect("peer accepts formula redo"),
+            edited
+        );
+    }
+
+    #[test]
+    fn session_guard_undo_redo_reaches_peer() {
+        assert_session_formula_undo_redo_reaches_peer("GUARD(5)");
+    }
+
+    #[test]
+    fn session_unparseable_formula_undo_redo_reaches_peer() {
+        assert_session_formula_undo_redo_reaches_peer("(");
+    }
+
     #[test]
     fn resize_undo_reaches_peer() {
         let source = include_bytes!("../../../apps/demo/public/betteroffice-demo.vsdx");
@@ -3913,14 +3995,15 @@ mod tests {
         );
     }
 
-    fn undo_redo_fixture(with_baseline: bool) -> Vec<u8> {
+    fn undo_redo_fixture(baseline_width: Option<&str>) -> Vec<u8> {
         let mut package = vsdx_parse::parse_vsdx(include_bytes!(
             "../../vsdx-parse/tests/fixtures/foundation.vsdx"
         ))
         .unwrap();
         let cell = |name, value| {
-            let formula = if with_baseline {
-                format!(" F='{value}'")
+            let formula = if let Some(width) = baseline_width {
+                let baseline = if name == "Width" { width } else { value };
+                format!(" F='{baseline}'")
             } else {
                 String::new()
             };
@@ -3976,8 +4059,8 @@ mod tests {
         let ctx = EditCtx::local("a");
         let draft = stencil_instance_draft(None);
         let mut failures = Vec::new();
-        for (baseline, with_baseline) in [("value-only", false), ("baseline formula", true)] {
-            let source = undo_redo_fixture(with_baseline);
+        for (baseline, baseline_width) in [("value-only", None), ("baseline formula", Some("3"))] {
+            let source = undo_redo_fixture(baseline_width);
             for kind in kinds {
                 let setup = || -> EditResult<_> {
                     let a = DiagramSession::open(&source, 21)?;
