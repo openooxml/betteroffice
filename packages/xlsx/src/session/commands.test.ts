@@ -1756,6 +1756,9 @@ describe('workbook commands', () => {
       { fixture: bytes, steps: [move()], code: 'unsupported' },
       { fixture: indirectBytes, steps: [move()], code: 'unsupported', message: 'range move cannot safely preserve dynamic formula references' },
       { fixture: protectedBytes, steps: [move('B1', 'A1')], code: 'locked-target', message: 'A1 is locked on protected sheet "Protected"' },
+      { fixture: protectedBytes, steps: [move('A1:A60000', 'B1')], code: 'locked-target', message: 'A1 is locked on protected sheet "Protected"' },
+      { fixture: featureBytes, steps: [{ ...move('J2:K2', 'A6'), expect: { cells: [[{ displayText: 'wrong' }]] } }],
+        code: 'content-mismatch', message: 'the display text of A6 does not match its guard' },
     ];
     for (const { fixture, steps, history, code, message } of cases) {
       const local = wasm.openWorkbook(fixture);

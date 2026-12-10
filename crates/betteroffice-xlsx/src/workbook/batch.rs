@@ -1718,6 +1718,18 @@ impl Workbook {
             }
             Err(error) => return Err(error),
         };
+        if let Err(error) = self.ensure_cells_writable(
+            sheet,
+            cells_in(source.range).chain(cells_in(destination)),
+            protection,
+        ) {
+            match error {
+                Error::LockedTarget(_) => {
+                    return refuse(EditFailureCode::LockedTarget, error.to_string());
+                }
+                error => return Err(error),
+            }
+        }
         let shared = overlap(source.range, destination)
             .map_or(0, |range| Resolved { sheet, range }.cells());
         let visits = source.cells() * 2 - shared
@@ -1749,6 +1761,28 @@ impl Workbook {
             );
             if source_text.is_none() {
                 return refuse(EditFailureCode::LimitExceeded, text_limit());
+            }
+        }
+        let defined = DefinedFunctionNames::new(&self.model.defined_names);
+        if let Some(guard) = &step.expect {
+            if !matrix_fits(&guard.cells, requested) {
+                return refuse(
+                    EditFailureCode::InvalidStep,
+                    format!(
+                        "the guard must be {} rows of {} cells, one per target cell",
+                        requested.rows(),
+                        requested.cols()
+                    ),
+                );
+            }
+            let names = defined.visible_from(Some(sheet));
+            for (cell, guard) in requested.iter().zip(guard.cells.iter().flatten()) {
+                if let Some(field) = self.guard_mismatch(sheet, cell, guard, names) {
+                    return refuse(
+                        EditFailureCode::ContentMismatch,
+                        format!("the {field} of {} does not match its guard", cell.to_a1()),
+                    );
+                }
             }
         }
         let budget = MoveBudget {
@@ -1786,28 +1820,6 @@ impl Workbook {
                 EditFailureCode::Unsupported,
                 format!("sheet {} is not an editable worksheet", owner.0),
             );
-        }
-        let defined = DefinedFunctionNames::new(&self.model.defined_names);
-        if let Some(guard) = &step.expect {
-            if !matrix_fits(&guard.cells, requested) {
-                return refuse(
-                    EditFailureCode::InvalidStep,
-                    format!(
-                        "the guard must be {} rows of {} cells, one per target cell",
-                        requested.rows(),
-                        requested.cols()
-                    ),
-                );
-            }
-            let names = defined.visible_from(Some(sheet));
-            for (cell, guard) in requested.iter().zip(guard.cells.iter().flatten()) {
-                if let Some(field) = self.guard_mismatch(sheet, cell, guard, names) {
-                    return refuse(
-                        EditFailureCode::ContentMismatch,
-                        format!("the {field} of {} does not match its guard", cell.to_a1()),
-                    );
-                }
-            }
         }
         let answers = if ops.is_empty() {
             Vec::new()
@@ -3969,6 +3981,60 @@ mod tests {
         .unwrap();
         let refusal = workbook.validate_edits(&request).unwrap().unwrap_err();
         assert_eq!(refusal.failure.code, EditFailureCode::LimitExceeded);
+        assert_eq!(
+            workbook.apply_edits(&request).unwrap().unwrap_err(),
+            refusal
+        );
+    }
+
+    #[test]
+    fn move_range_refuses_locked_target_before_cell_budget() {
+        let mut parts = ooxml_opc::unzip_parts(&super::super::edit_tests::workbook_bytes()).unwrap();
+        let (_, xml) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/worksheets/sheet1.xml")
+            .unwrap();
+        *xml = std::str::from_utf8(xml)
+            .unwrap()
+            .replace("</worksheet>", "<sheetProtection sheet=\"1\"/></worksheet>")
+            .into_bytes();
+        let mut workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+        let request = serde_json::from_value(json!({
+            "expectVersion": workbook.version(),
+            "steps": [{
+                "op": "moveRange",
+                "source": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "A1:A60000"}},
+                "target": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "B1"}},
+            }],
+        }))
+        .unwrap();
+        let refusal = workbook.validate_edits(&request).unwrap().unwrap_err();
+        assert_eq!(refusal.failure.code, EditFailureCode::LockedTarget);
+        assert_eq!(
+            workbook.apply_edits(&request).unwrap().unwrap_err(),
+            refusal
+        );
+    }
+
+    #[test]
+    fn move_range_checks_destination_guard_before_merged_range() {
+        let mut model = xlsx_model::Workbook::default();
+        let mut sheet = Sheet::new("Data");
+        sheet.merges.push(CellRange::parse_a1("A1:B1").unwrap());
+        model.sheets.push(sheet);
+        let mut workbook = Workbook::from_model(model).unwrap();
+        let request = serde_json::from_value(json!({
+            "expectVersion": workbook.version(),
+            "steps": [{
+                "op": "moveRange",
+                "source": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "A1:B1"}},
+                "target": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "C1"}},
+                "expect": {"cells": [[{"displayText": "wrong"}]]},
+            }],
+        }))
+        .unwrap();
+        let refusal = workbook.validate_edits(&request).unwrap().unwrap_err();
+        assert_eq!(refusal.failure.code, EditFailureCode::ContentMismatch);
         assert_eq!(
             workbook.apply_edits(&request).unwrap().unwrap_err(),
             refusal
