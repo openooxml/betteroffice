@@ -66,13 +66,13 @@ impl Document {
                     .filter(|&index| options.selects(index))
                     .collect();
                 for warning in output.warnings {
-                    let warning = PdfWarning {
-                        page: warning
+                    let warning = docx_layout::pdf::warning(
+                        warning
                             .page
                             .and_then(|index| pages.get(index as usize))
                             .map(|&index| index as u32),
-                        kind: PdfWarningKind::from_writer(warning.kind),
-                    };
+                        PdfWarningKind::from_writer(warning.kind),
+                    );
                     if !warnings.contains(&warning) {
                         warnings.push(warning);
                     }
@@ -133,10 +133,7 @@ impl Document {
             painter.collect_agreement();
         }
         if !report.is_empty() {
-            painter.add_warning(PdfWarning {
-                page: None,
-                kind: PdfWarningKind::FontSubstituted,
-            });
+            painter.add_warning(docx_layout::pdf::warning(None, PdfWarningKind::FontSubstituted));
         }
         let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
         for (index, page) in list
@@ -160,10 +157,7 @@ impl Document {
                         && page.used == layout.used
                 })
             }) {
-                painter.add_warning(PdfWarning {
-                    page: Some(index as u32),
-                    kind: PdfWarningKind::FontSubstituted,
-                });
+                painter.add_warning(docx_layout::pdf::warning(Some(index as u32), PdfWarningKind::FontSubstituted));
             }
             let chains = display_font_chains(&fonts.chains, aliases);
             painter

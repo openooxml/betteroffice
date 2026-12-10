@@ -524,10 +524,10 @@ fn display_only_font_substitutions_match_the_raster_report() {
             false,
         )
         .unwrap();
-    assert!(warnings.contains(&super::PdfWarning {
-        page: Some(0),
-        kind: super::PdfWarningKind::FontSubstituted,
-    }));
+    assert!(warnings.contains(&docx_layout::pdf::warning(
+        Some(0),
+        super::PdfWarningKind::FontSubstituted,
+    )));
 }
 
 #[cfg(feature = "raster")]

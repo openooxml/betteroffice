@@ -57,6 +57,11 @@ pub struct PdfWarning {
     pub kind: PdfWarningKind,
 }
 
+#[doc(hidden)]
+pub fn warning(page: Option<u32>, kind: PdfWarningKind) -> PdfWarning {
+    PdfWarning { page, kind }
+}
+
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum PdfWarningKind {
