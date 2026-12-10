@@ -157,7 +157,7 @@ impl RowFit {
 
     fn stored(self, height: f64, scale: Option<f64>) -> f64 {
         match self {
-            Self::Screen => scale.map_or(height, |scale| floor_pt(height * scale)),
+            Self::Screen => height,
             Self::Print { dpi } => {
                 (height * scale.unwrap_or(1.0) * dpi / 72.0 + 1e-9).floor() * 72.0 / dpi
             }
@@ -219,15 +219,23 @@ pub(crate) fn line_pitch_pt(size_pt: f64, print_dpi: Option<f64>) -> f64 {
         .natural(size_pt)
 }
 
-/// floors to whole points, absorbing the float error a ratio leaves just under
-/// an exact integer (90.0 x 14/15 evaluates to 62.999...).
-fn floor_pt(pt: f64) -> f64 {
-    (pt + 1e-9).floor()
-}
-
 /// the font `cellXfs[0]` resolves to: what a cell inheriting the normal style renders in.
 pub(crate) fn normal_font(styles: &Stylesheet) -> Option<&Font> {
     styles.font_for(0).or_else(|| styles.fonts.first())
+}
+
+pub(crate) fn normal_font_family(styles: &Stylesheet) -> &str {
+    normal_font(styles)
+        .and_then(|font| font.name.as_deref())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("Calibri")
+}
+
+fn declared_row_height(sheet: &Sheet) -> f64 {
+    sheet
+        .format
+        .default_row_height_pt
+        .unwrap_or(DEFAULT_ROW_HEIGHT_PT)
 }
 
 /// the normal font the row grid measures with; on the print path it is the
@@ -328,10 +336,11 @@ fn digit_advance_em(family: Option<&str>) -> f64 {
 const CALIBRI_DIGIT_EM: f64 = 1038.0 / 2048.0;
 
 /// scale factor `fitted / declared` for stored `ht` when `defaultRowHeight`
-/// (`declared`) is unpinned (`!customHeight`) and the normal font is calibri
-/// or unspecified (`fitted = fit.natural(normal.size_pt)`). screen returns
-/// `Some` when `fitted != declared`, print only when `fitted < declared`;
-/// `None` skips rescaling (print still floors to the device grid).
+/// (`declared`) is unpinned (`!customHeight`), the normal font is calibri or
+/// unspecified (`fitted = fit.natural(normal.size_pt)`) and `fitted < declared`;
+/// `None` skips rescaling (print still floors to the device grid). only print
+/// applies it: `RowFit::stored` keeps stored heights on screen, as the screen
+/// keeps the declared default for rows without one.
 fn stored_height_scale(sheet: &Sheet, normal: NormalFace<'_>, fit: RowFit) -> Option<f64> {
     if sheet.format.custom_height {
         return None;
@@ -347,11 +356,7 @@ fn stored_height_scale(sheet: &Sheet, normal: NormalFace<'_>, fit: RowFit) -> Op
         return None;
     }
     let fitted = fit.natural(normal.size_pt);
-    let scales = match fit {
-        RowFit::Screen => fitted != declared,
-        RowFit::Print { .. } => fitted < declared,
-    };
-    (fitted.is_finite() && fitted > 0.0 && scales).then_some(fitted / declared)
+    (fitted.is_finite() && fitted > 0.0 && fitted < declared).then_some(fitted / declared)
 }
 
 fn autofit_font_size(styles: &Stylesheet, style: Option<u32>, normal: NormalFace<'_>) -> f64 {
@@ -362,20 +367,27 @@ fn autofit_font_size(styles: &Stylesheet, style: Option<u32>, normal: NormalFace
         .unwrap_or(normal.size_pt)
 }
 
-/// the height a cell's font contributes to row autofit, if any: a declared
-/// `defaultRowHeight` makes every styled cell count on screen, otherwise only
-/// fonts taller than the sheet default grow a row; in print only a font larger
-/// than the normal one does.
-fn autofit_height(
-    size: f64,
-    default_pt: f64,
-    cached_default: bool,
-    normal: NormalFace<'_>,
-    fit: RowFit,
-) -> Option<f64> {
+fn autofit_floor(sheet: &Sheet, default_pt: f64, fit: RowFit) -> f64 {
+    if fit == RowFit::Screen
+        && sheet
+            .format
+            .default_row_height_pt
+            .is_some_and(|pt| !(pt > 0.0 && pt <= MAX_ROW_HEIGHT_PT))
+    {
+        f64::NEG_INFINITY
+    } else {
+        default_pt
+    }
+}
+
+/// the height a cell's font contributes to row autofit, if any: on screen only
+/// a font taller than the sheet default grows a row, as excel keeps a declared
+/// `defaultRowHeight` under smaller text; in print only a font larger than the
+/// normal one does.
+fn autofit_height(size: f64, default_pt: f64, normal: NormalFace<'_>, fit: RowFit) -> Option<f64> {
     let height = fit.natural(size);
     let grows = match fit {
-        RowFit::Screen => cached_default || height > default_pt,
+        RowFit::Screen => height > default_pt,
         RowFit::Print { .. } => size > normal.size_pt && height > default_pt,
     };
     grows.then_some(height)
@@ -405,8 +417,7 @@ pub fn autofit_relevant(
     let normal = NormalFace::from_styles(styles);
     autofit_height(
         autofit_font_size(styles, style, normal),
-        default_pt,
-        sheet.format.default_row_height_pt.is_some(),
+        autofit_floor(sheet, default_pt, RowFit::Screen),
         normal,
         RowFit::Screen,
     )
@@ -502,10 +513,8 @@ fn taller(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 }
 
 /// rows excel auto-fits, with the height each takes: every row that carries no
-/// `ht` and is not pinned by `sheetFormatPr/@customHeight`. a declared
-/// `defaultRowHeight` is a cached hint excel recomputes, so a row with content
-/// takes its fitted height outright; without one the sheet default is already
-/// the normal font's fitted height and only taller content grows a row.
+/// `ht` and is not pinned by `sheetFormatPr/@customHeight`. only content taller
+/// than the sheet default grows a row.
 fn autofit_rows(
     sheet: &Sheet,
     styles: &Stylesheet,
@@ -523,7 +532,7 @@ fn autofit_rows(
         return (default_pt, fitted);
     }
     let provisional_pt = arial_default_pt.unwrap_or(default_pt);
-    let cached_default = fit == RowFit::Screen && sheet.format.default_row_height_pt.is_some();
+    let floor = autofit_floor(sheet, provisional_pt, fit);
     let mut has_taller_font = false;
     let mut font_height = |row, style| {
         let size = autofit_font_size(styles, style, normal);
@@ -534,7 +543,7 @@ fn autofit_rows(
         {
             has_taller_font = true;
         }
-        autofit_height(size, provisional_pt, cached_default, normal, fit)
+        autofit_height(size, floor, normal, fit)
     };
     for &row in sheet.row_styles.keys() {
         xlsx_model::open_timing! {
@@ -568,7 +577,7 @@ fn autofit_rows(
             continue;
         }
         let wrapped = wrapped_height(styles, style, cell, column_px(at.col), inset, normal, fit)
-            .filter(|height| cached_default || *height > provisional_pt)
+            .filter(|height| *height > floor)
             .filter(|_| !anchors.contains(&(at.row, at.col)));
         if let Some(height) = taller(height, wrapped) {
             let entry = fitted.entry(at.row).or_insert(height);
@@ -630,6 +639,33 @@ pub struct PrintMetrics {
     pub font_family: String,
     pub font_ascent: f32,
     pub font_descent: f32,
+}
+
+pub fn print_metrics_for_sheet<E>(
+    sheet: &Sheet,
+    styles: &Stylesheet,
+    dpi: f32,
+    measure: impl FnOnce(&str, f32, bool, bool) -> Result<(f32, f32, f32), E>,
+) -> Result<PrintMetrics, E> {
+    let family = normal_font_family(styles);
+    let size = NormalFace::from_styles(styles).size_pt.clamp(1.0, 409.0) as f32;
+    let font = normal_font(styles);
+    let (digit_width, ascent, descent) = measure(
+        family,
+        size * dpi / 72.0,
+        font.is_some_and(|font| font.bold),
+        font.is_some_and(|font| font.italic),
+    )?;
+    Ok(PrintMetrics {
+        dpi,
+        max_digit_width: digit_width.round().clamp(1.0, 256.0),
+        default_row_height_pt: declared_row_height(sheet).clamp(0.0, 409.0) as f32,
+        default_column_width: sheet.format.default_col_width,
+        font_size_pt: size,
+        font_family: family.into(),
+        font_ascent: ascent,
+        font_descent: descent,
+    })
 }
 
 impl PrintMetrics {
@@ -999,10 +1035,7 @@ impl GridGeometry {
             sheet,
             styles,
             scale.default_pixels(&sheet.format),
-            sheet
-                .format
-                .default_row_height_pt
-                .unwrap_or(DEFAULT_ROW_HEIGHT_PT),
+            declared_row_height(sheet),
             normal,
             scale,
             RowFit::Screen,
@@ -1165,15 +1198,14 @@ impl GridGeometry {
             .format
             .default_row_height_pt
             .unwrap_or(DEFAULT_ROW_HEIGHT_PT);
-        let scale = stored_height_scale(sheet, normal, RowFit::Screen);
+        let floor = autofit_floor(sheet, default_pt, RowFit::Screen);
         for row in rows {
             let mut fitted: Option<f64> = None;
             if !sheet.format.custom_height && !sheet.row_heights.contains_key(&row) {
                 fitted = missing_row_style(sheet, row).and_then(|style| {
                     autofit_height(
                         autofit_font_size(styles, Some(style), normal),
-                        default_pt,
-                        sheet.format.default_row_height_pt.is_some(),
+                        floor,
                         normal,
                         RowFit::Screen,
                     )
@@ -1185,7 +1217,6 @@ impl GridGeometry {
                         continue;
                     }
                     let style = sheet.effective_style(at);
-                    let cached_default = sheet.format.default_row_height_pt.is_some();
                     let wrapped = wrapped_height(
                         styles,
                         style,
@@ -1195,13 +1226,12 @@ impl GridGeometry {
                         normal,
                         RowFit::Screen,
                     )
-                    .filter(|height| cached_default || *height > default_pt)
+                    .filter(|height| *height > floor)
                     .filter(|_| !self.anchors.contains(&(at.row, at.col)));
                     if let Some(height) = taller(
                         autofit_height(
                             autofit_font_size(styles, style, normal),
-                            default_pt,
-                            cached_default,
+                            floor,
                             normal,
                             RowFit::Screen,
                         ),
@@ -1211,7 +1241,7 @@ impl GridGeometry {
                     }
                 }
             }
-            let size = row_size(sheet, row, fitted, scale, default_pt, RowFit::Screen);
+            let size = row_size(sheet, row, fitted, None, default_pt, RowFit::Screen);
             if self.rows.value(row) != size {
                 self.rows.set(row, size);
             }
@@ -1545,13 +1575,13 @@ mod tests {
         assert_eq!(pinned.row_y(2), default_px * 2.0);
 
         sheet.format.default_row_height_pt = Some(DEFAULT_ROW_HEIGHT_PT);
-        let cached = GridGeometry::new(&sheet, &styles);
-        assert_eq!(cached.row_y(2), default_px * 2.0);
+        let pinned_declared = GridGeometry::new(&sheet, &styles);
+        assert_eq!(pinned_declared.row_y(2), default_px * 2.0);
 
         sheet.format.custom_height = false;
-        let recomputed = GridGeometry::new(&sheet, &styles);
+        let declared = GridGeometry::new(&sheet, &styles);
         assert!(
-            (recomputed.row_y(2) - recomputed.row_y(1) - row_pt_to_px(autofit_row_height_pt(30.0)))
+            (declared.row_y(2) - declared.row_y(1) - row_pt_to_px(autofit_row_height_pt(30.0)))
                 .abs()
                 < 0.001
         );
@@ -1563,30 +1593,144 @@ mod tests {
     }
 
     #[test]
-    fn stored_heights_rescale_with_a_recomputed_cached_default() {
-        let mut styles = Stylesheet::default();
+    fn stored_heights_keep_their_values_under_a_declared_default_on_screen() {
+        let styles = normal_styles("Calibri", 11.0);
+        let mut sheet = sheet_with(&[], &[(0, 15.0), (1, 24.0), (2, 37.5)]);
+        // calibri 11 fits 14 pt, over 12.75 and under 15; 410 is above excel's 409.5 pt maximum.
+        for declared in [12.75, 15.0, 410.0] {
+            sheet.format.default_row_height_pt = Some(declared);
+            let grid = GridGeometry::new(&sheet, &styles);
+            for (row, pt) in [(0, 15.0), (1, 24.0), (2, 37.5)] {
+                assert!((grid.row_y(row + 1) - grid.row_y(row) - row_pt_to_px(pt)).abs() < 0.001);
+            }
+        }
+    }
+
+    /// `text` in column A of `row`, in cell style `style`.
+    fn put_text(sheet: &mut Sheet, row: RowId, text: &str, style: Option<u32>) {
+        sheet.set_cell(
+            CellRef::new(row, 0),
+            xlsx_model::workbook::Cell {
+                value: CellValue::Text { value: text.into() },
+                style,
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    fn a_stored_row_and_an_unsized_row_at_the_declared_default_match_on_screen() {
+        let styles = normal_styles("Calibri", 11.0);
+        let mut sheet = sheet_with(&[], &[(0, 15.0)]);
+        sheet.format.default_row_height_pt = Some(15.0);
+        put_text(&mut sheet, 0, "stored", None);
+        put_text(&mut sheet, 1, "unsized", None);
+        let mut grid = GridGeometry::new(&sheet, &styles);
+        let rows =
+            |grid: &GridGeometry| (grid.row_y(1) - grid.row_y(0), grid.row_y(2) - grid.row_y(1));
+        assert_eq!(rows(&grid), (row_pt_to_px(15.0), row_pt_to_px(15.0)));
+        grid.update_rows(&sheet, &styles, [0, 1]);
+        assert_eq!(rows(&grid), (row_pt_to_px(15.0), row_pt_to_px(15.0)));
+    }
+
+    #[test]
+    fn wrapped_text_under_a_declared_default_keeps_the_default() {
+        // two wrapped lines of calibri 11 need 28 pt, under the declared 30.
+        let mut styles = normal_styles("Calibri", 11.0);
+        styles.cell_xfs = vec![Xf {
+            alignment: Some(xlsx_model::styles::Alignment {
+                wrap_text: true,
+                ..Default::default()
+            }),
+            ..Xf::default()
+        }];
+        let mut sheet = Sheet::new("S");
+        sheet.format.default_row_height_pt = Some(30.0);
+        put_text(&mut sheet, 0, "a\nb", Some(0));
+        let mut grid = GridGeometry::new(&sheet, &styles);
+        assert_eq!(grid.row_y(1), row_pt_to_px(30.0));
+        put_text(&mut sheet, 1, "a\nb", Some(0));
+        grid.update_rows(&sheet, &styles, [1]);
+        assert_eq!(grid.row_y(2) - grid.row_y(1), row_pt_to_px(30.0));
+    }
+
+    #[test]
+    fn smaller_text_keeps_the_declared_default_row_height() {
+        // excel draws a row of verdana 9 text at the sheet's declared 15pt.
+        let mut styles = normal_styles("Calibri", 11.0);
         styles.fonts.push(Font {
-            name: Some("Calibri".into()),
-            size_pt: Some(11.0),
+            name: Some("Verdana".into()),
+            size_pt: Some(9.0),
             ..Font::default()
         });
-        let mut sheet = sheet_with(&[], &[(0, 15.0), (1, 24.0), (2, 37.5)]);
+        styles.cell_xfs = vec![
+            Xf::default(),
+            Xf {
+                font: Some(1),
+                ..Xf::default()
+            },
+        ];
+        let mut sheet = Sheet::new("S");
         sheet.format.default_row_height_pt = Some(15.0);
-        let rescaled = GridGeometry::new(&sheet, &styles);
-        for (row, pt) in [(0, 14.0), (1, 22.0), (2, 35.0)] {
-            assert!(
-                (rescaled.row_y(row + 1) - rescaled.row_y(row) - row_pt_to_px(pt)).abs() < 0.001
-            );
+        sheet.set_cell(
+            CellRef::new(0, 0),
+            xlsx_model::workbook::Cell {
+                value: CellValue::Text {
+                    value: "Instruction".into(),
+                },
+                style: Some(1),
+                ..Default::default()
+            },
+        );
+        let grid = GridGeometry::new(&sheet, &styles);
+        assert!((grid.row_y(1) - row_pt_to_px(15.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_row_style_with_a_smaller_font_keeps_the_declared_default() {
+        let mut styles = normal_styles("Calibri", 11.0);
+        styles.fonts.push(Font {
+            size_pt: Some(8.0),
+            ..Font::default()
+        });
+        styles.cell_xfs = vec![
+            Xf::default(),
+            Xf {
+                font: Some(1),
+                ..Xf::default()
+            },
+        ];
+        let mut sheet = Sheet::new("S");
+        sheet.format.default_row_height_pt = Some(15.0);
+        sheet.row_styles.insert(2, 1);
+        let mut grid = GridGeometry::new(&sheet, &styles);
+        assert_eq!(grid.row_y(3) - grid.row_y(2), row_pt_to_px(15.0));
+        sheet.row_styles.insert(3, 1);
+        grid.update_rows(&sheet, &styles, [3]);
+        assert_eq!(grid.row_y(4) - grid.row_y(3), row_pt_to_px(15.0));
+    }
+
+    #[test]
+    fn unusable_declared_default_row_heights_allow_autofit() {
+        let styles = normal_styles("Calibri", 11.0);
+        let mut sheet = Sheet::new("S");
+        sheet.set_cell(
+            CellRef::new(0, 0),
+            xlsx_model::workbook::Cell {
+                value: CellValue::Text {
+                    value: "Instruction".into(),
+                },
+                ..Default::default()
+            },
+        );
+        let expected = row_pt_to_px(autofit_row_height_pt(11.0));
+        for default_pt in [f64::NAN, f64::INFINITY, 1e39, 410.0] {
+            sheet.format.default_row_height_pt = Some(default_pt);
+            let grid = GridGeometry::new(&sheet, &styles);
+            let height = grid.row_y(1) - grid.row_y(0);
+            assert!(height.is_finite(), "default row height {default_pt}");
+            assert_eq!(height, expected, "default row height {default_pt}");
         }
-
-        sheet.format.custom_height = true;
-        let pinned = GridGeometry::new(&sheet, &styles);
-        assert!((pinned.row_y(1) - row_pt_to_px(15.0)).abs() < 0.001);
-
-        sheet.format.custom_height = false;
-        styles.fonts[0].name = Some("Arial".into());
-        let unmeasured = GridGeometry::new(&sheet, &styles);
-        assert!((unmeasured.row_y(1) - row_pt_to_px(15.0)).abs() < 0.001);
     }
 
     #[test]
@@ -1602,7 +1746,7 @@ mod tests {
             ..Xf::default()
         });
         let mut sheet = Sheet::new("S");
-        sheet.format.default_row_height_pt = Some(12.75);
+        sheet.format.default_row_height_pt = Some(12.0);
         sheet.set_cell(
             CellRef::new(0, 0),
             xlsx_model::workbook::Cell {
@@ -1839,6 +1983,17 @@ mod tests {
     }
 
     #[test]
+    fn a_non_finite_normal_font_size_fits_rows_at_the_default_size() {
+        // an infinite normal size falls back to 11 pt, which fits 14 pt over the declared 12.75.
+        let styles = normal_styles("Calibri", f64::INFINITY);
+        let mut sheet = Sheet::new("S");
+        sheet.format.default_row_height_pt = Some(12.75);
+        put_text(&mut sheet, 0, "unstyled", None);
+        let grid = GridGeometry::new(&sheet, &styles);
+        assert_eq!(grid.row_y(1), row_pt_to_px(14.0));
+    }
+
+    #[test]
     fn the_normal_face_comes_from_the_first_cell_format_not_the_font_table() {
         let mut styles = Stylesheet::default();
         styles.fonts.push(Font {
@@ -1855,41 +2010,10 @@ mod tests {
             font: Some(1),
             ..Xf::default()
         });
-        let mut sheet = sheet_with(&[], &[(0, 15.0)]);
-        sheet.format.default_row_height_pt = Some(15.0);
+        let mut sheet = Sheet::new("S");
+        put_text(&mut sheet, 0, "unstyled", None);
         let grid = GridGeometry::new(&sheet, &styles);
-        assert!((grid.row_y(1) - row_pt_to_px(15.0)).abs() < 0.001);
-    }
-
-    #[test]
-    fn a_non_finite_measurement_leaves_stored_heights_alone() {
-        let mut styles = Stylesheet::default();
-        styles.fonts.push(Font {
-            name: Some("Calibri".into()),
-            size_pt: Some(f64::INFINITY),
-            ..Font::default()
-        });
-        let mut sheet = sheet_with(&[], &[(0, 15.0)]);
-        sheet.format.default_row_height_pt = Some(15.0);
-        assert!((GridGeometry::new(&sheet, &styles).row_y(1) - row_pt_to_px(14.0)).abs() < 0.001);
-
-        sheet.format.default_row_height_pt = Some(f64::INFINITY);
-        styles.fonts[0].size_pt = Some(11.0);
-        assert!((GridGeometry::new(&sheet, &styles).row_y(1) - row_pt_to_px(15.0)).abs() < 0.001);
-    }
-
-    #[test]
-    fn a_rescaled_height_landing_on_an_integer_keeps_it() {
-        let mut styles = Stylesheet::default();
-        styles.fonts.push(Font {
-            name: Some("Calibri".into()),
-            size_pt: Some(11.0),
-            ..Font::default()
-        });
-        let mut sheet = sheet_with(&[], &[(0, 90.0)]);
-        sheet.format.default_row_height_pt = Some(20.0);
-        let grid = GridGeometry::new(&sheet, &styles);
-        assert!((grid.row_y(1) - row_pt_to_px(63.0)).abs() < 0.001);
+        assert!((grid.row_y(1) - row_pt_to_px(autofit_row_height_pt(30.0))).abs() < 0.001);
     }
 
     #[test]

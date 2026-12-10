@@ -195,6 +195,65 @@ afterEach(() => {
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
 describe('peerless worker XLSX commands', () => {
+  const sheets: NonNullable<WorkbookEditState['sheets']> = [
+    { index: 0, id: 'hidden:0', name: 'Hidden start', hidden: true },
+    { index: 1, id: 'sheet:1', name: 'First' },
+    { index: 2, id: 'hidden:2', name: 'Hidden middle', hidden: true },
+    { index: 3, id: 'hidden:3', name: 'Very hidden middle', hidden: true },
+    { index: 4, id: 'sheet:4', name: 'Last' },
+    { index: 5, id: 'hidden:5', name: 'Hidden end', hidden: true },
+  ];
+
+  test('moves to the next visible sheet and disables moves past visible edges', async () => {
+    for (const [from, to, direction, edge] of [[1, 4, 'right', 'left'], [4, 1, 'left', 'right']] as const) {
+      const { store, bridge, view, sent, push, ack } = peerlessCommands();
+      const activate = mock((_name: string) => {});
+      bridge.menu = { activate, beginRename() {}, clipboard: async () => {}, clear: async () => {} };
+      view.sheet = from;
+      push({ throughSeq: 0, version: 'v0', statuses: [], editState: { sheets } });
+      const moving = store.execute('moveSheet', { direction });
+      expect(sent[0]).toMatchObject({ kind: 'applyOps', payload: {
+        args: [[{ type: 'moveSheet', from, to, target: { sheetId: sheets[from].id } }]],
+      } });
+      ack(1);
+      expect(await moving).toMatchObject({ ok: true });
+      expect(activate).toHaveBeenCalledWith(sheets[from].name);
+      expect(store.getState('moveSheet', { direction: edge })).toMatchObject({
+        enabled: false, disabledReason: { code: 'sheet-at-edge' },
+      });
+    }
+  });
+
+  test('delete settles on the next visible sheet or falls back to the previous one', async () => {
+    for (const [active, next] of [[1, 'Last'], [4, 'First']] as const) {
+      const { store, bridge, view, sent, push, ack } = peerlessCommands();
+      const activate = mock((_name: string) => {});
+      bridge.menu = { activate, beginRename() {}, clipboard: async () => {}, clear: async () => {} };
+      view.sheet = active;
+      push({ throughSeq: 0, version: 'v0', statuses: [], editState: { sheets } });
+      const deleting = store.execute('deleteSheet', null);
+      expect(sent[0]).toMatchObject({ kind: 'applyOps', payload: {
+        args: [[{ type: 'removeSheet', index: active, target: { sheetId: sheets[active].id } }]],
+      } });
+      ack(1);
+      expect(await deleting).toMatchObject({ ok: true });
+      expect(activate).toHaveBeenCalledWith(next);
+    }
+  });
+
+  test('disables deleting the only visible sheet', async () => {
+    const { store, controller, bridge, view, sent, push } = peerlessCommands();
+    bridge.menu = { activate() {}, beginRename() {}, clipboard: async () => {}, clear: async () => {} };
+    view.sheet = 1;
+    push({ throughSeq: 0, version: 'v0', statuses: [], editState: { sheets: sheets.slice(0, 3) } });
+    expect(store.getState('deleteSheet')).toMatchObject({ enabled: false, disabledReason: { code: 'last-sheet' } });
+    expect(await store.execute('deleteSheet', null)).toMatchObject({ ok: false, failure: { code: 'last-sheet' } });
+    expect(sent).toHaveLength(0);
+    view.sheet = 0;
+    controller.refresh();
+    expect(store.getState('deleteSheet').enabled).toBe(true);
+  });
+
   test('save consults the host request and honors its veto', async () => {
     const { store, bridge, session } = peerlessCommands();
     const save = spyOn(session, 'save');
@@ -493,6 +552,26 @@ describe('peerless worker XLSX commands', () => {
 });
 
 describe('worker XLSX commands', () => {
+  test('keeps workbook commands unsupported in the legacy worker binding', async () => {
+    const { store, peer, edits, rawMutation } = harness();
+    const sheets = ['First', 'Second'].map((name) => ({ name, visibility: 'visible', editable: true }));
+    peer.readCells.mockReturnValue({ ok: true, sheets });
+    for (const [id, args] of [
+      ['insertRows', { position: 'above' }], ['deleteRows', null],
+      ['insertColumns', { position: 'left' }], ['deleteColumns', null],
+      ['insertSheet', null], ['deleteSheet', null],
+      ['renameSheet', { name: 'Renamed' }], ['moveSheet', { direction: 'right' }],
+      ['cut', null], ['copy', null], ['paste', null], ['pastePlainText', null], ['clearContents', null],
+    ] as const) {
+      const state = store.getState(id, args);
+      expect(state).toMatchObject({ enabled: false, disabledReason: { code: 'unsupported-command' } });
+      expect(await store.execute(id, args)).toEqual({ ok: false, failure: expect.objectContaining({ code: 'unsupported-command' }) });
+    }
+    expect(peer.readCells).not.toHaveBeenCalled();
+    expect(edits.applyOps).not.toHaveBeenCalled();
+    expect(rawMutation).not.toHaveBeenCalled();
+  });
+
   test('reads formatting, merged ranges and history from the peer and writes styles through the facade', async () => {
     const { store, peer, edits, rawMutation } = harness();
     expect(store.getState('bold').active).toBe(false);

@@ -119,6 +119,7 @@ struct RecoveryPreservedHistory {
     after: RecoveryPreserved,
     proposals_before: Option<Vec<Proposal>>,
     proposals_after: Option<Vec<Proposal>>,
+    active_sheet: Option<ActiveSheetHistory>,
 }
 
 struct RecoveryPreserved {
@@ -177,6 +178,7 @@ impl RecoveryPreservedHistory {
             after: RecoveryPreserved::capture(&history.after, states)?,
             proposals_before: history.proposals_before.clone(),
             proposals_after: history.proposals_after.clone(),
+            active_sheet: history.active_sheet,
         };
         pulse();
         Ok(history)
@@ -188,6 +190,7 @@ impl RecoveryPreservedHistory {
             after: self.after.restore(states)?,
             proposals_before: self.proposals_before,
             proposals_after: self.proposals_after,
+            active_sheet: self.active_sheet,
         };
         pulse();
         Ok(history)

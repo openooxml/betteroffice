@@ -20,6 +20,7 @@ const publishWorkflow = fileURLToPath(
   new URL('../.github/workflows/publish-native.yml', import.meta.url)
 );
 const distWorkflow = fileURLToPath(new URL('../.github/workflows/native-dist.yml', import.meta.url));
+const isolateObjectsCache = "${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}";
 
 describe('native package registry', () => {
   const roots = NATIVE_PACKAGES.map((path) =>
@@ -253,10 +254,23 @@ describe('native package release wiring', () => {
   const post = (name: string) =>
     `api --method POST -H X-GitHub-Api-Version: 2026-03-10 repos/openooxml/betteroffice/actions/workflows/publish-native.yml/dispatches -f ref=main -f inputs[binding]=${name} -f inputs[sha]=${sha} -F inputs[dry_run]=false --jq .workflow_run_id`;
   const watchRun = (id: number) => `run watch ${id} --exit-status`;
+  const watchFinished = 'watch finished';
+  const visibility = (id: number) => `api repos/openooxml/betteroffice/actions/runs/${id} --jq .id // empty`;
+  const runCalls = (ids: number[]) => ids.flatMap((id) => [visibility(id), watchRun(id)]).sort();
 
   function dispatch({
-    publish = JSON.stringify(NATIVE_FORMATS), pending = publish, pendingStatus = 0, failCheckAt = 0, dispatchStatus
-  }: { publish?: string; pending?: string; pendingStatus?: number; failCheckAt?: number; dispatchStatus?: number } = {}) {
+    publish = JSON.stringify(NATIVE_FORMATS), pending = publish, pendingStatus = 0, failCheckAt = 0,
+    dispatchStatus, visibilityDelay = 0, visibilityError = 'gh: Not Found (HTTP 404)', watchCountBeforeCompletion = 0
+  }: {
+    publish?: string;
+    pending?: string;
+    pendingStatus?: number;
+    failCheckAt?: number;
+    dispatchStatus?: number;
+    visibilityDelay?: number;
+    visibilityError?: string;
+    watchCountBeforeCompletion?: number;
+  } = {}) {
     const directory = mkdtempSync(join(tmpdir(), 'native-dispatch-'));
     try {
       const log = join(directory, 'gh.log');
@@ -267,6 +281,28 @@ describe('native package release wiring', () => {
           '#!/bin/sh',
           `echo "$@" >> "${log}"`,
           'case "$*" in',
+          '  "api repos/"*/actions/runs/*|"run watch "*)',
+          '    if [ "$1" = api ]; then id=${2##*/}; else id=$3; fi',
+          '    if [ "$1" = api ] && [ "$4" = "[.status, .conclusion] | @tsv" ]; then',
+          `      if [ -f "${directory}/watch-failed-$id" ]; then printf "completed\\tfailure\\n"; exit 0; fi`,
+          '      echo "gh: Not Found (HTTP 404)" >&2; exit 1',
+          '    fi',
+          `    if [ "$id" = ${runIds[0]} ] && [ "$(grep -Ec "^(api repos/.*/actions/runs/$id |run watch $id )" "${log}")" -le ${visibilityDelay} ]; then`,
+          `      echo "${visibilityError}" >&2; exit 1`,
+          '    fi',
+          '    if [ "$1" = api ]; then echo "$id"; fi',
+          ...(watchCountBeforeCompletion ? [
+            '    if [ "$1" = run ]; then',
+            '      attempts=0',
+            `      until [ "$(grep -c '^run watch ' "${log}")" -eq ${watchCountBeforeCompletion} ]; do`,
+            '        attempts=$((attempts + 1))',
+            `        [ "$attempts" -le 40 ] || { : > "${directory}/watch-failed-$id"; exit 1; }`,
+            '        sleep 0.05',
+            '      done',
+            `      echo "${watchFinished} $id" >> "${log}"`,
+            '    fi'
+          ] : []),
+          '    ;;',
           ...NATIVE_FORMATS.map((name, index) => {
             const response = index === 1 && dispatchStatus !== undefined ? `exit ${dispatchStatus}` : `echo ${runIds[index]}`;
             return `  *"inputs[binding]=${name}"*) ${response} ;;`;
@@ -275,7 +311,20 @@ describe('native package release wiring', () => {
         ].join('\n'),
         { mode: 0o755 }
       );
-      writeFileSync(join(directory, 'timeout'), '#!/bin/sh\n[ "$1" = 125m ] || exit 2\nshift\nexec "$@"\n', { mode: 0o755 });
+      writeFileSync(join(directory, 'timeout'), [
+        '#!/bin/sh',
+        '[ "$1:$2" = -k:5s ] || exit 2',
+        'shift 2',
+        'case "$1:$3:$4" in',
+        '  125m:run:watch|*s:api:*) ;;',
+        '  *s:run:watch)',
+        '    case "${1%s}" in ""|*[!0-9]*) exit 2 ;; esac',
+        `    grep -q "^run watch $5 " "${log}" || exit 2 ;;`,
+        '  *) exit 2 ;;',
+        'esac',
+        'shift',
+        'exec "$@"'
+      ].join('\n'), { mode: 0o755 });
       const check = join(directory, 'check-publisher-files.sh');
       writeFileSync(check, [
         `echo check-publisher-files >> "${log}"`,
@@ -299,7 +348,12 @@ describe('native package release wiring', () => {
           SHA: sha,
           GITHUB_SERVER_URL: 'https://github.com',
           CHECK_PUBLISHER_FILES: check,
-          NATIVE_BINDINGS: bindings
+          NATIVE_BINDINGS: bindings,
+          CANARY_VERSIONS: '',
+          DISPATCH_VISIBLE_SECONDS: '4',
+          DISPATCH_VISIBLE_INTERVAL_SECONDS: '0',
+          DISPATCH_WATCH_RETRY_SECONDS: '2',
+          DISPATCH_WATCH_INTERVAL_SECONDS: '0'
         }
       });
       return { ...result, log: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) };
@@ -396,7 +450,41 @@ describe('native package release wiring', () => {
     expect(result.status, result.stderr).toBe(0);
     const calls = [pendingCall, ...NATIVE_FORMATS.flatMap((name) => ['check-publisher-files', post(name)])];
     expect(result.log.slice(0, calls.length)).toEqual(calls);
-    expect(result.log.slice(calls.length).sort()).toEqual(runIds.map(watchRun));
+    expect(result.log.slice(calls.length).sort()).toEqual(runCalls(runIds));
+  });
+
+  test('waits for the stable native run to appear before watching it', () => {
+    const result = dispatch({ pending: JSON.stringify(NATIVE_FORMATS.slice(0, 1)), visibilityDelay: 2 });
+    const id = runIds[0]!;
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.log.slice(3)).toEqual([visibility(id), visibility(id), visibility(id), watchRun(id)]);
+  });
+
+  test('dispatches every stable native binding in order before watching any run', () => {
+    const result = dispatch({ watchCountBeforeCompletion: runIds.length });
+    expect(result.status, result.stderr).toBe(0);
+    const dispatchCalls = [
+      pendingCall,
+      ...NATIVE_FORMATS.flatMap((name) => ['check-publisher-files', post(name)])
+    ];
+    expect(result.log.slice(0, dispatchCalls.length)).toEqual(dispatchCalls);
+    expect(result.log.slice(dispatchCalls.length).sort()).toEqual(
+      [...runCalls(runIds), ...runIds.map((id) => `${watchFinished} ${id}`)].sort()
+    );
+  });
+
+  test('fails a stable native run on its first non-404 read and lets sibling watches finish', () => {
+    const error = 'gh: Forbidden (HTTP 403)';
+    const result = dispatch({ visibilityDelay: 1, visibilityError: error, watchCountBeforeCompletion: runIds.length - 1 });
+    const binding = NATIVE_FORMATS[0]!;
+    const [id, ...siblings] = runIds;
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain(`::error::Could not read @betteroffice/${binding}-native (run ${id}): ${error}`);
+    const dispatchCalls = [pendingCall, ...NATIVE_FORMATS.flatMap((name) => ['check-publisher-files', post(name)])];
+    expect(result.log.slice(0, dispatchCalls.length)).toEqual(dispatchCalls);
+    expect(result.log.slice(dispatchCalls.length).sort()).toEqual(
+      [visibility(id!), ...runCalls(siblings), ...siblings.map((run) => `${watchFinished} ${run}`)].sort()
+    );
   });
 
   test('a native version published since the plan is not dispatched again', () => {
@@ -443,7 +531,8 @@ describe('native package release wiring', () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toContain(`::error::Dispatching the publish of @betteroffice/${NATIVE_FORMATS[1]}-native failed.`);
     expect(result.log).toEqual([
-      pendingCall, 'check-publisher-files', post(NATIVE_FORMATS[0]!), 'check-publisher-files', watchRun(runIds[0]!)
+      pendingCall, 'check-publisher-files', post(NATIVE_FORMATS[0]!), 'check-publisher-files',
+      visibility(runIds[0]!), watchRun(runIds[0]!)
     ]);
   });
 
@@ -454,7 +543,7 @@ describe('native package release wiring', () => {
       expect(result.stdout).toContain(`::error::Dispatching the publish of @betteroffice/${NATIVE_FORMATS[1]}-native failed.`);
       const calls = [pendingCall, ...NATIVE_FORMATS.flatMap((name) => ['check-publisher-files', post(name)])];
       expect(result.log.slice(0, calls.length)).toEqual(calls);
-      expect(result.log.slice(calls.length).sort()).toEqual(runIds.filter((_, index) => index !== 1).map(watchRun));
+      expect(result.log.slice(calls.length).sort()).toEqual(runCalls(runIds.filter((_, index) => index !== 1)));
     }
   );
 
@@ -480,9 +569,9 @@ describe('native package release wiring', () => {
     expect(refusal.run).toContain('exit 1');
     const validate = job.steps.find((step: any) => step.name === 'Validate packages');
     const upload = job.steps.find((step: any) => step.name === 'Publish packages');
-    expect(validate.if).toBe('inputs.dry_run');
+    expect(validate.if).toBe("inputs.canary_version == '' && inputs.dry_run");
     expect(validate.run).toContain('--dry-run --no-gh-release');
-    expect(upload.if).toBe('${{ !inputs.dry_run }}');
+    expect(upload.if).toBe("${{ inputs.canary_version == '' && !inputs.dry_run }}");
     expect(upload.run).toBe('npm publish --access public');
   });
 
@@ -832,14 +921,16 @@ describe('native package release wiring', () => {
     expect(buildJob.steps.some((step: any) => step.uses === './.github/actions/rust-toolchain')).toBe(true);
     const toolchain = parityJob.steps.find((step: any) => step.uses === './.github/actions/rust-toolchain');
     expect(toolchain.with.targets).toBe('wasm32-unknown-unknown');
-    const cache = buildJob.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2');
-    expect(cache.with).toEqual({
-      workspaces: 'bindings',
-      key: 'native',
-      'save-if': "${{ github.ref == 'refs/heads/main' }}"
-    });
-    const parityCache = parityJob.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2');
-    expect(parityCache.with).toEqual({ key: 'native-parity', 'save-if': "${{ github.ref == 'refs/heads/main' }}" });
+    for (const [job, generation] of [[buildJob, 'native-build-v1'], [parityJob, 'native-parity-v1']]) {
+      const cache = job.steps.find((step: any) => step.uses === 'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd');
+      expect(cache.with).toEqual({
+        version: '1.31.0',
+        'github-cache-mode': 'objects',
+        'cache-links': false,
+        'isolate-objects-cache': isolateObjectsCache,
+        'cache-generation': generation
+      });
+    }
     expect(parityJob.steps.some((step: any) => step.uses === './.github/actions/wasm-toolchain')).toBe(true);
     expect(parityJob.steps.some((step: any) => step.with?.tool === 'wasm-pack@0.15.0')).toBe(true);
     const wasmCache = parityJob.steps.find((step: any) => step.with?.path === 'target/wasm-pack');
@@ -1235,12 +1326,15 @@ describe('native package public names', () => {
     const hooks = ci.jobs['native-hooks'];
     expect(hooks.name).toBe('Native panic hooks');
     expect(hooks['timeout-minutes']).toBe(30);
-    expect(hooks.needs).toBeUndefined();
-    expect(hooks.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2').with)
+    expect(hooks.needs).toBe('route');
+    expect(hooks.if).toBe('${{ !cancelled() }}');
+    expect(hooks.steps.find((step: any) => step.uses === 'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd').with)
       .toEqual({
-        workspaces: 'bindings',
-        key: 'native-hooks',
-        'save-if': "${{ github.ref == 'refs/heads/main' }}"
+        version: '1.31.0',
+        'github-cache-mode': 'objects',
+        'cache-links': false,
+        'isolate-objects-cache': isolateObjectsCache,
+        'cache-generation': 'native-hooks-v1'
       });
     const panics = hooks.steps.find((step: any) => step.name === 'Test panics through the test hooks');
     expect(panics.env.BETTEROFFICE_NATIVE_TEST_HOOKS).toBe('1');

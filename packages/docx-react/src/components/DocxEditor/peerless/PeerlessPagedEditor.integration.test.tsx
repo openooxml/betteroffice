@@ -22,6 +22,13 @@ if (ownsDom) GlobalRegistrator.register();
 const restoreCompositionEvent = installCompositionEventPolyfill();
 const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
 const restorers: (() => void)[] = [];
+
+function fireTimedPointer(target: Element, type: 'pointerdown' | 'pointerup', point: PointerEventInit, timeStamp: number) {
+  const event = new PointerEvent(type, { ...point, bubbles: true, cancelable: true, composed: true });
+  Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+  fireEvent(target, event);
+}
+
 const caretAt = (target: HTMLElement | CSSStyleDeclaration | null | undefined) => {
   const style = target && 'style' in target ? target.style : target;
   const match = /^translate\((-?[\d.]+)px, (-?[\d.]+)px\)$/.exec(style?.transform ?? '');
@@ -1530,10 +1537,11 @@ test('a touch swipe cancels long press and keeps native scrolling', async () => 
 test('touch taps seven pixels apart select a word then a paragraph', async () => {
   const editor = await mount();
   const { host } = pointerHost(editor.container);
-  for (const clientX of [50, 57, 64]) {
+  for (const [index, clientX] of [50, 57, 64].entries()) {
     const point = { pointerId: 1, pointerType: 'touch', isPrimary: true, button: 0, clientX, clientY: 10 };
-    fireEvent.pointerDown(host, { ...point, buttons: 1 });
-    fireEvent.pointerUp(host, point);
+    const timeStamp = (index + 1) * 100;
+    fireTimedPointer(host, 'pointerdown', { ...point, buttons: 1 }, timeStamp);
+    fireTimedPointer(host, 'pointerup', point, timeStamp);
   }
   await waitFor(() => expect(editor.commands).toHaveLength(3));
   expect(editor.commands).toMatchObject([
@@ -1607,9 +1615,12 @@ for (const pointerType of ['mouse', 'touch']) {
       pageOverlays: <button type="button">Close header editing</button>,
     });
     const { host } = pointerHost(editor.container);
+    let timeStamp = 100;
     const press = (target: Element) => {
-      fireEvent.pointerDown(target, { pointerId: 1, pointerType, isPrimary: true, button: 0, clientX: 50, clientY: 10 });
-      fireEvent.pointerUp(target, { pointerId: 1, pointerType, isPrimary: true, button: 0, clientX: 50, clientY: 10 });
+      const point = { pointerId: 1, pointerType, isPrimary: true, button: 0, clientX: 50, clientY: 10 };
+      fireTimedPointer(target, 'pointerdown', point, timeStamp);
+      fireTimedPointer(target, 'pointerup', point, timeStamp);
+      timeStamp += 100;
     };
     press(host);
     press(host);
@@ -1750,7 +1761,7 @@ for (const clicks of [2, 3]) {
   test(`a drag after a ${clicks === 2 ? 'double' : 'triple'} click extends the snapped selection instead of selecting again`, async () => {
     const editor = await dragEditor();
     for (let press = 0; press < clicks; press += 1) {
-      fireEvent.pointerDown(editor.host, editor.point);
+      fireTimedPointer(editor.host, 'pointerdown', editor.point, (press + 1) * 100);
       if (press < clicks - 1) fireEvent.pointerUp(editor.host, { ...editor.point, buttons: 0 });
       await editor.acknowledge(press, 'noop');
     }

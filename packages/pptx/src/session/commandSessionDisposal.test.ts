@@ -78,7 +78,7 @@ test('a host-supplied worker factory receives one reply per font pack request', 
   } finally { await session.dispose(); }
 });
 
-for (const method of ['edit', 'readEditor', 'thumbnailFrame'] as const) {
+for (const method of ['edit', 'readEditor', 'thumbnailFrame', 'renderCommandPng'] as const) {
   test(`disposing with a pending ${method} call does not leak a rejection`, async () => {
     const endpoint = heldWorker();
     const onError = mock(() => {});
@@ -92,10 +92,12 @@ for (const method of ['edit', 'readEditor', 'thumbnailFrame'] as const) {
       session.subscribeFailure(failure);
       pending = method === 'edit'
         ? client.dispatch({ kind: 'setSelection', payload: { selection: null, inputTime: 1, undoGroup: 'selection' } })
-        : method === 'readEditor' ? client.read() : client.thumbnail('slide');
+        : method === 'readEditor' ? client.read() : method === 'thumbnailFrame' ? client.thumbnail('slide')
+          : client.renderPng!({ slide: 0 });
       await endpoint.waitFor(method);
       const disposal = session.dispose();
       expect(session.dispose()).toBe(disposal);
+      expect(endpoint.terminate).toHaveBeenCalled();
       await disposal;
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       expect(unhandled).not.toHaveBeenCalled();

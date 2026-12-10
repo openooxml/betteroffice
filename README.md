@@ -13,7 +13,7 @@
   <a href="./LICENSE"><img src="https://betteroffice.dev/api/badge?label=license&amp;message=Apache-2.0&amp;color=4ade80" alt="license"></a>
   <a href="https://www.npmjs.com/org/betteroffice"><img src="https://betteroffice.dev/api/npm-downloads-badge" alt="npm downloads: 4,440,154/month (snapshot 2026-11-25)"></a>
   <a href="https://crates.io/search?q=betteroffice"><img src="https://betteroffice.dev/api/crates-downloads-badge" alt="crates.io downloads: 77,018/month (snapshot 2026-11-25)"></a>
-  <a href="https://pypi.org/project/betteroffice-xlsx/"><img src="https://betteroffice.dev/api/pypi-downloads-badge" alt="PyPI downloads: 70,844/month (snapshot 2026-11-25)"></a>
+  <a href="https://docs.betteroffice.dev/docs/python"><img src="https://betteroffice.dev/api/pypi-downloads-badge" alt="PyPI downloads: 70,844/month (snapshot 2026-11-25)"></a>
   <a href="https://betteroffice.dev"><img src="https://betteroffice.dev/api/badge?label=&amp;message=betteroffice.dev&amp;color=0a0a0a" alt="betteroffice.dev"></a>
   <a href="https://betteroffice.dev/blog"><img src="https://betteroffice.dev/api/badge?label=&amp;message=blog&amp;color=0a0a0a" alt="BetterOffice blog"></a>
 </p>
@@ -26,7 +26,7 @@
 
 - **Agent editing with human review.** Review attributed agent edits through
   tracked changes, inline diffs, and before-and-after previews. Accept or
-  reject DOCX proposals in the optional proposal sidebar.
+  reject agent proposals in the optional review panel.
 
 - **Real-time collaboration.** People and agents edit the same file together,
   with live cursors and selections. Concurrent changes merge automatically,
@@ -58,7 +58,7 @@
 More packages:
 
 - **Agent tools:** [`@betteroffice/agents`](https://www.npmjs.com/package/@betteroffice/agents), the TypeScript SDK and `betteroffice-mcp` server.
-- **WOPI app (alpha):** a self-hosted container that serves the BetterOffice editors to a WOPI host (your file platform), so it can open DOCX, XLSX and PPTX files in them and save them back. See [WOPI app](https://docs.betteroffice.dev/docs/wopi) for running it and for setup notes for OpenCloud, Nextcloud and Seafile.
+- **WOPI app (alpha):** use BetterOffice in Nextcloud, OpenCloud and Seafile ([setup](https://docs.betteroffice.dev/docs/wopi)).
 - **Fonts:** [`@betteroffice/fonts`](https://www.npmjs.com/package/@betteroffice/fonts), [`@betteroffice/fonts-cjk`](https://www.npmjs.com/package/@betteroffice/fonts-cjk), [`@betteroffice/fonts-intl`](https://www.npmjs.com/package/@betteroffice/fonts-intl), [`@betteroffice/fonts-latin`](https://www.npmjs.com/package/@betteroffice/fonts-latin).
 - **i18n:** [`@betteroffice/docx-i18n`](https://www.npmjs.com/package/@betteroffice/docx-i18n), [`@betteroffice/xlsx-i18n`](https://www.npmjs.com/package/@betteroffice/xlsx-i18n), [`@betteroffice/pptx-i18n`](https://www.npmjs.com/package/@betteroffice/pptx-i18n).
 
@@ -67,39 +67,27 @@ What to install for which language, with a first example each:
 [crates.io](https://docs.betteroffice.dev/docs/rust),
 [PyPI](https://docs.betteroffice.dev/docs/python).
 
-Upgrading from 0.4? See [Migrating to 0.5](https://docs.betteroffice.dev/docs/migrating-to-0-5).
+**Canary builds** of every npm package are published daily from main: `npm i @betteroffice/docx@canary`.
 
 ## Fonts
 
-BetterOffice ships open fonts with the same advance widths as the Microsoft core fonts, so
-pagination and line breaks match Office. Packs are compressed with zstd, each bold or italic against
-its family's Regular; Latin faces also use a WOFF2-style glyph transform.
+BetterOffice ships open fonts with the same advance widths as the Microsoft core fonts, so line breaks and pagination match Office.
 
-**Browser editors.** While the main engine initializes, a small preflight WebAssembly module scans
-the document in parallel and starts loading only the fonts it needs from jsDelivr, with CJK fonts
-arriving in slices. Open fonts that aren't in BetterOffice's packs come from Bunny Fonts, a
-GDPR-compliant Google Fonts alternative; switch to Google Fonts or your own URL, or turn remote
-fonts off. The spreadsheet editor paints with those fetched faces today; the document and
-presentation editors use a generic fallback for them until they measure with the fetched faces.
-You can also bundle the font packs yourself.
-Browser pages load uninstalled packs from jsDelivr unless you call `configureFontCdn({ baseUrl: false })`;
-with it off, nothing is fetched and fonts from uninstalled packs fall back, exports included.
+- **Loads only what a document needs.** Browser editors fetch fonts as a document needs them. A small preflight WebAssembly module (`fontPreflight`) estimates which fonts a document opens with while the main engine is still initializing, so they can start loading early.
+- **Small packs.** Compressed with zstd, each bold or italic stored against its family's Regular; the Latin pack adds a WOFF2-style glyph transform.
+- **Yours to control.** Browser editors load packs from jsDelivr by default, outside open fonts from Bunny Fonts. Call `configureFontCdn({ baseUrl: false, remote: 'off' })` from `@betteroffice/fonts` before the first editor mounts to turn off both, so fonts come only from installed packs and the fonts you supply. `remote` also takes `'google'` or `{ cssUrl }`.
+- **Headless (`-native`, Python, Rust).** All fonts are included by default, nothing is fetched.
 
-**Headless engines (`-native`, Python, Rust).** All fonts are included by default, so nothing is
-fetched.
-
-**Resolution order.** Fonts embedded in the document, fonts supplied by your app, BetterOffice's
-font packs, then a last-resort fallback face. See [Fonts](https://docs.betteroffice.dev/docs/fonts)
-for runtimes and remote font settings.
+**Resolution order:** fonts embedded in the document, fonts supplied by your app, BetterOffice's packs, then a fallback face. More in [Fonts](https://docs.betteroffice.dev/docs/fonts).
 
 <!-- BEGIN GENERATED VISUAL FIDELITY -->
 ## Benchmarks
 
-*Generated by the [Benchmarks action](.github/workflows/visual-fidelity.yml); per-document results are on the [benchmarks site](https://benchmarks.betteroffice.dev).*
+*Generated by the [Benchmarks action](.github/workflows/visual-fidelity.yml), run [47606319637](https://github.com/openooxml/betteroffice/actions/runs/47606319637), on a corpus of 1776 DOCX, 3297 XLSX and 656 PPTX files. Better visualizations and per-document results are on the [benchmarks site](https://benchmarks.betteroffice.dev).*
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="https://betteroffice.dev/api/charts/benchmarks.svg?theme=dark">
-<img src="https://betteroffice.dev/api/charts/benchmarks.svg" alt="Scored against Microsoft Office, BetterOffice vs LibreOffice: DOCX SSIM 0.8519 vs 0.7694, DOCX Exact page counts 63/63 vs 44/63, PPTX SSIM 0.9170 vs 0.9030, XLSX SSIM 0.7661 vs 0.6892, XLSX Recalc accuracy 99.60% vs 85.87%; average time per file, lower is better: DOCX Render time (avg) 430 ms vs 773 ms, PPTX Render time (avg) 159 ms vs 1351 ms, XLSX Recalc time (avg) 64 ms vs 405 ms." width="100%">
+<img src="https://betteroffice.dev/api/charts/benchmarks.svg" alt="Scored against Microsoft Office, BetterOffice vs LibreOffice: DOCX SSIM 0.8239 vs 0.7762, DOCX Exact page counts 1537/1776 vs 1353/1776, PPTX SSIM 0.9202 vs 0.8958, XLSX SSIM 0.8023 vs 0.6926, XLSX Recalc accuracy 99.96% vs 96.71%; average time per file, lower is better: DOCX Render time (avg) 248 ms vs 575 ms, PPTX Render time (avg) 233 ms vs 1701 ms, XLSX Recalc time (avg) 274 ms vs 1103 ms." width="100%">
 </picture>
 
 <details>
@@ -110,12 +98,12 @@ for runtimes and remote font settings.
 Page agreement is reported separately from SSIM.
 
 <table>
-<tr><th width="180"></th><th width="230" align="right">BetterOffice (<a href="https://github.com/openooxml/betteroffice/commit/3a49caad7db3114258669913e6eda9a066c50dd8">3a49caad</a>)</th><th width="230" align="right">LibreOffice (26.2.3.2)</th></tr>
-<tr><td>Exact page counts</td><td align="right">63/63</td><td align="right">44/63</td></tr>
-<tr><td>Absolute page error</td><td align="right">0</td><td align="right">57</td></tr>
-<tr><td>SSIM</td><td align="right">0.8519</td><td align="right">0.7694</td></tr>
-<tr><td>Scored/total</td><td align="right">63/63</td><td align="right">63/63</td></tr>
-<tr><td>Render time (avg)</td><td align="right">430 ms</td><td align="right">773 ms</td></tr>
+<tr><th width="180"></th><th width="230" align="right">BetterOffice (<a href="https://github.com/openooxml/betteroffice/commit/bc445066e8d9830b12de73360ba2fe737c1bbe0a">bc445066</a>)</th><th width="230" align="right">LibreOffice (26.2.3.2)</th></tr>
+<tr><td>Exact page counts</td><td align="right">1537/1776</td><td align="right">1353/1776</td></tr>
+<tr><td>Absolute page error</td><td align="right">457</td><td align="right">1030</td></tr>
+<tr><td>SSIM</td><td align="right">0.8239</td><td align="right">0.7762</td></tr>
+<tr><td>Scored/total</td><td align="right">1776/1776</td><td align="right">1776/1776</td></tr>
+<tr><td>Render time (avg)</td><td align="right">248 ms</td><td align="right">575 ms</td></tr>
 <tr><td>Parse success</td><td align="right">100.00%</td><td align="right">100.00%</td></tr>
 </table>
 
@@ -123,22 +111,22 @@ Page agreement is reported separately from SSIM.
 ### PPTX
 
 <table>
-<tr><th width="180"></th><th width="230" align="right">BetterOffice (<a href="https://github.com/openooxml/betteroffice/commit/3a49caad7db3114258669913e6eda9a066c50dd8">3a49caad</a>)</th><th width="230" align="right">LibreOffice (26.2.3.2)</th></tr>
-<tr><td>SSIM</td><td align="right">0.9170</td><td align="right">0.9030</td></tr>
-<tr><td>Scored/total</td><td align="right">103/103</td><td align="right">103/103</td></tr>
-<tr><td>Render time (avg)</td><td align="right">159 ms</td><td align="right">1351 ms</td></tr>
+<tr><th width="180"></th><th width="230" align="right">BetterOffice (<a href="https://github.com/openooxml/betteroffice/commit/bc445066e8d9830b12de73360ba2fe737c1bbe0a">bc445066</a>)</th><th width="230" align="right">LibreOffice (26.2.3.2)</th></tr>
+<tr><td>SSIM</td><td align="right">0.9202</td><td align="right">0.8958</td></tr>
+<tr><td>Scored/total</td><td align="right">656/656</td><td align="right">656/656</td></tr>
+<tr><td>Render time (avg)</td><td align="right">233 ms</td><td align="right">1701 ms</td></tr>
 <tr><td>Parse success</td><td align="right">100.00%</td><td align="right">100.00%</td></tr>
 </table>
 
 ### XLSX
 
 <table>
-<tr><th width="180"></th><th width="230" align="right">BetterOffice (<a href="https://github.com/openooxml/betteroffice/commit/3a49caad7db3114258669913e6eda9a066c50dd8">3a49caad</a>)</th><th width="230" align="right">LibreOffice (26.2.3.2)</th></tr>
-<tr><td>SSIM</td><td align="right">0.7661</td><td align="right">0.6892</td></tr>
-<tr><td>Scored/total</td><td align="right">207/208</td><td align="right">195/208</td></tr>
-<tr><td>Recalc accuracy</td><td align="right">99.60%</td><td align="right">85.87%</td></tr>
-<tr><td>Recalc time (avg)</td><td align="right">64 ms</td><td align="right">405 ms</td></tr>
-<tr><td>Parse success</td><td align="right">100.00%</td><td align="right">100.00%</td></tr>
+<tr><th width="180"></th><th width="230" align="right">BetterOffice (<a href="https://github.com/openooxml/betteroffice/commit/bc445066e8d9830b12de73360ba2fe737c1bbe0a">bc445066</a>)</th><th width="230" align="right">LibreOffice (26.2.3.2)</th></tr>
+<tr><td>SSIM</td><td align="right">0.8023</td><td align="right">0.6926</td></tr>
+<tr><td>Scored/total</td><td align="right">3266/3297</td><td align="right">3020/3297</td></tr>
+<tr><td>Recalc accuracy</td><td align="right">99.96%</td><td align="right">96.71%</td></tr>
+<tr><td>Recalc time (avg)</td><td align="right">274 ms</td><td align="right">1103 ms</td></tr>
+<tr><td>Parse success</td><td align="right">100.00%</td><td align="right">99.97%</td></tr>
 </table>
 
 </details>

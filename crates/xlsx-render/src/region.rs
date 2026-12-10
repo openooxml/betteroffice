@@ -4,7 +4,7 @@
 use ooxml_drawingml::chart::PlotRect;
 use xlsx_model::styles::Stylesheet;
 use xlsx_model::workbook::Sheet;
-use xlsx_model::{CellRange, CellRef};
+use xlsx_model::{CellRange, CellRef, ChartAnchor};
 
 use crate::Viewport;
 use crate::chart::resolve_chart_anchor;
@@ -58,26 +58,50 @@ pub fn viewport_for_used_range_within(
 pub fn viewport_for_used_range_with_geometry(
     sheet: &Sheet,
     geometry: &GridGeometry,
-    mut fits: impl FnMut(&Viewport) -> bool,
+    fits: impl FnMut(&Viewport) -> bool,
 ) -> Viewport {
-    let range = sheet
-        .used_range()
-        .unwrap_or_else(|| CellRange::new(CellRef::new(0, 0), CellRef::new(49, 25)));
-    let mut viewport = viewport_for_range_with_geometry(geometry, range);
-    let (frozen_rows, frozen_cols) = sheet
-        .freeze_pane
-        .map_or((0, 0), |pane| (pane.rows, pane.cols));
-    for chart in &sheet.charts {
-        let Ok(anchor) = resolve_chart_anchor(chart.anchor, geometry, frozen_rows, frozen_cols)
-        else {
+    let range = sheet.used_range().unwrap_or_else(empty_sheet_range);
+    let mut viewport = Some(viewport_for_range_with_geometry(geometry, range));
+    grow_to_drawings(
+        &mut viewport,
+        geometry,
+        sheet.charts.iter().map(|chart| chart.anchor),
+        sheet
+            .freeze_pane
+            .map_or((0, 0), |pane| (pane.rows, pane.cols)),
+        fits,
+    );
+    viewport.expect("used range initializes the viewport")
+}
+
+pub(crate) fn empty_sheet_range() -> CellRange {
+    CellRange::new(CellRef::new(0, 0), CellRef::new(49, 25))
+}
+
+pub(crate) fn grow_to_drawings(
+    viewport: &mut Option<Viewport>,
+    geometry: &GridGeometry,
+    anchors: impl IntoIterator<Item = ChartAnchor>,
+    (frozen_rows, frozen_cols): (u32, u32),
+    mut fits: impl FnMut(&Viewport) -> bool,
+) {
+    for anchor in anchors {
+        let Ok(anchor) = resolve_chart_anchor(anchor, geometry, frozen_rows, frozen_cols) else {
             continue;
         };
-        let grown = grown_to(viewport, anchor.rect);
+        let grown = viewport.map_or_else(
+            || Viewport {
+                x: anchor.rect.x as f32,
+                y: anchor.rect.y as f32,
+                width: anchor.rect.w as f32,
+                height: anchor.rect.h as f32,
+            },
+            |viewport| grown_to(viewport, anchor.rect),
+        );
         if fits(&grown) {
-            viewport = grown;
+            *viewport = Some(grown);
         }
     }
-    viewport
 }
 
 /// `viewport` widened to take in a chart's content-pixel rectangle.

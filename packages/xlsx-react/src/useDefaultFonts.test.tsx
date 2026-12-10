@@ -1,7 +1,12 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, expect, mock, spyOn, test } from 'bun:test';
+import { configureFontCdn } from '@betteroffice/fonts';
+import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
 import type { DisplayList, TextCmd } from '@betteroffice/xlsx';
 import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
+import {
+  getFontCdnConfiguration, getPageRemoteFontProvider, setFontCdnConfiguration, setPageRemoteFontProvider,
+} from '../../../shared/office-session/fontCdnRuntime';
 import type { createDefaultFontPainter } from './defaultFonts';
 import { defaultFontPainterModule, useDefaultFonts } from './useDefaultFonts';
 
@@ -78,6 +83,30 @@ function ownerHook(initial: unknown) {
 
 const settleModule = (module: ReturnType<typeof painterModule>) =>
   act(async () => { module.release(); await Promise.resolve(); await Promise.resolve(); });
+
+test('page provider changes preserve the painter and its opening frame across rerenders', async () => {
+  const cdn = getFontCdnConfiguration();
+  const previous = getPageRemoteFontProvider();
+  restorers.push(() => setFontCdnConfiguration(cdn), () => setPageRemoteFontProvider(previous));
+  configureFontCdn({ baseUrl: false, remote: 'google' });
+  const module = painterModule();
+  const { result, rerender } = renderHook(({ remote }: { remote?: RemoteFontProvider }) =>
+    useDefaultFonts('owner', decoder, undefined, () => {}, undefined, remote), { initialProps: {} });
+  const text = frame('Tahoma');
+  expect(result.current(text, () => {})).toBe(false);
+  await settleModule(module);
+  expect(module.painter.adopt).toHaveBeenCalledWith(text);
+
+  configureFontCdn({ baseUrl: false, remote: 'off' });
+  await act(async () => { rerender({}); });
+  expect(module.create).toHaveBeenCalledTimes(1);
+  expect(module.painter.dispose).not.toHaveBeenCalled();
+  expect(module.create.mock.calls[0]?.[2]?.remoteFonts).toBeUndefined();
+  expect(result.current(text, () => {})).toBe(true);
+
+  await act(async () => { rerender({ remote: 'bunny' }); });
+  expect(module.create.mock.calls.map(([, , options]) => options?.remoteFonts)).toEqual([undefined, 'bunny']);
+});
 
 test('a frame painted before the workbook owner commits passes to the owner\'s painter', async () => {
   const module = painterModule();

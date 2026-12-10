@@ -8,8 +8,12 @@ edition = "2024"
 [package.metadata]
 cargo-fuzz = true
 
+[features]
+woff2 = ["betteroffice-fonts/woff2"]
+
 [dependencies]
 libfuzzer-sys = "0.4"
+betteroffice-fonts = { path = "../crates/betteroffice-fonts", default-features = false, optional = true }
 betteroffice-xlsx = { path = "../crates/betteroffice-xlsx", default-features = false, features = ["fuzzing"] }
 ooxml-metafile = { package = "betteroffice-metafile", path = "../crates/ooxml-metafile", features = ["svg"] }
 ooxml-opc = { package = "betteroffice-opc", path = "../crates/ooxml-opc" }
@@ -44,6 +48,14 @@ bench = false
 [[bin]]
 name = "svg-decode"
 path = "fuzz_targets/svg-decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "woff2-decode"
+path = "fuzz_targets/woff2-decode.rs"
+required-features = ["woff2"]
 test = false
 doc = false
 bench = false

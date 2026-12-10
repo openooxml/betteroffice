@@ -65,6 +65,7 @@ mod hidden_rows_tests;
 pub(crate) mod local;
 pub(crate) mod preview;
 pub mod reservations;
+mod revision_paint;
 pub use group_pictures::GroupPictureSources;
 pub(crate) mod run_size_provenance;
 mod shapes;
@@ -72,6 +73,7 @@ pub use shapes::ShapeStyles;
 pub(crate) use shapes::inline_wrap;
 
 pub use reservations::{Reservation, ReservationKind, ReservationSide, Reservations};
+use revision_paint::TrackedChangeAppearance;
 
 /// Document-level values lowering cannot read off a story. Every field
 /// defaults, so an empty env lowers a story with built-in fallbacks.
@@ -158,6 +160,9 @@ pub struct RenderEnv {
     /// View-only layout space and hidden ranges, by host key. Never saved.
     #[serde(skip_serializing_if = "Reservations::is_empty")]
     pub reservations: Reservations,
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "TrackedChangeAppearance::is_default")]
+    pub tracked_change_appearance: TrackedChangeAppearance,
     #[serde(skip)]
     pub group_pictures: GroupPictureSources,
     /// Package style context for display-only shape text.
@@ -1761,6 +1766,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         change_author: formatting.change_author.clone(),
                         change_date: formatting.change_date.clone(),
                         change_revision_id: formatting.change_revision_id,
+                        revision_paint: formatting.revision_paint.clone(),
                         pm_start: None,
                         pm_end: None,
                     };
@@ -3019,6 +3025,7 @@ fn lower_image_values(
         change_author: formatting.change_author.clone(),
         change_date: formatting.change_date.clone(),
         change_revision_id: formatting.change_revision_id,
+        revision_paint: formatting.revision_paint.clone(),
         pm_start: None,
         pm_end: None,
     }
@@ -3582,9 +3589,11 @@ fn inherit_inline_revision(runs: &mut [RawRun], attrs: Option<&Attrs>, env: &Ren
             run.formatting.change_revision_id = inherited.change_revision_id;
             run.formatting.change_author = inherited.change_author.clone();
             run.formatting.change_date = inherited.change_date.clone();
+            run.formatting.revision_paint = inherited.revision_paint.clone();
             if let RawRunKind::Image(image) = &mut run.kind {
                 image.is_insertion = inherited.is_insertion;
                 image.is_deletion = inherited.is_deletion;
+                image.revision_paint = inherited.revision_paint.clone();
                 image.change_revision_id = inherited.change_revision_id;
                 image.change_author = inherited.change_author.clone();
                 image.change_date = inherited.change_date.clone();
@@ -3823,6 +3832,7 @@ fn lower_inline_sdt_values(
                         is_insertion: formatting.is_insertion,
                         is_deletion: formatting.is_deletion,
                         change_revision_id: formatting.change_revision_id,
+                        revision_paint: formatting.revision_paint.clone(),
                         change_author: formatting.change_author,
                         change_date: formatting.change_date,
                         ..RunFormatting::default()
@@ -4547,6 +4557,7 @@ fn inline_drawing_run(drawing: DrawingMarker, show_hidden_text: bool) -> RawRun 
         change_author: formatting.change_author.clone(),
         change_date: formatting.change_date.clone(),
         change_revision_id: formatting.change_revision_id,
+        revision_paint: formatting.revision_paint.clone(),
         pm_start: None,
         pm_end: None,
     };
@@ -5424,6 +5435,7 @@ fn lower_run_formatting(attributes: Option<&Attrs>, env: &RenderEnv) -> RunForma
                             author,
                             date,
                             kind: docx_layout::display_list::RevisionKind::Format,
+                            revision_color: None,
                         });
                     }
                 }
@@ -5695,6 +5707,7 @@ struct RevisionMeta {
     id: f64,
     author: Option<String>,
     date: Option<String>,
+    is_move: bool,
 }
 
 fn revision_meta(value: &Any, env: &RenderEnv) -> Option<RevisionMeta> {
@@ -5710,7 +5723,17 @@ fn revision_meta(value: &Any, env: &RenderEnv) -> Option<RevisionMeta> {
         id,
         author: map_string(map, "author"),
         date: map_string(map, "date"),
+        is_move: env.tracked_change_appearance.is_word()
+            && matches!(map.get("isMovePair"), Some(Any::Bool(true))),
     })
+}
+
+fn revision_color(revision: &RevisionMeta) -> String {
+    if revision.is_move {
+        revision_paint::MOVE_COLOR.to_owned()
+    } else {
+        revision_paint::author_color(revision.author.as_deref()).to_owned()
+    }
 }
 
 fn lower_revisions(attributes: Option<&Attrs>, env: &RenderEnv, result: &mut RunFormatting) {
@@ -5726,6 +5749,13 @@ fn lower_revisions(attributes: Option<&Attrs>, env: &RenderEnv, result: &mut Run
     }
     if deletion.is_some() {
         result.is_deletion = Some(true);
+    }
+    if env.tracked_change_appearance.is_word() && (insertion.is_some() || deletion.is_some()) {
+        let paint = result.revision_paint.get_or_insert_default();
+        paint.insertion_color = insertion.as_ref().map(revision_color);
+        paint.deletion_color = deletion.as_ref().map(revision_color);
+        paint.insertion_move = insertion.as_ref().is_some_and(|revision| revision.is_move);
+        paint.deletion_move = deletion.as_ref().is_some_and(|revision| revision.is_move);
     }
     // The layout contract has one metadata triple even when both flags are present. Preserve the
     // insertion triple in the nested ins+del case; use deletion metadata when it is the only site.
@@ -5900,6 +5930,19 @@ fn lower_paragraph_attrs(
         } else {
             None
         };
+    }
+
+    if env.tracked_change_appearance.is_word() {
+        for revision in result.p_pr_ins.iter_mut().chain(result.p_pr_del.iter_mut()) {
+            revision["changeBarOnly"] = Value::Bool(true);
+        }
+        if let Some(Any::Array(changes)) = values.get("pPrChange") {
+            let mut pending = false;
+            for change in changes.iter() {
+                pending |= env.revision_decision(change).is_none();
+            }
+            result.p_pr_change = pending.then_some(true);
+        }
     }
 
     result

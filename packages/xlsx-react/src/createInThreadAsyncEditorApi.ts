@@ -5,10 +5,12 @@ import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { guardAsyncEditorApi } from './worker/guardAsyncEditorApi';
 import { XlsxCommandAdmissionError, xlsxCommandController } from './commands/createXlsxCommandStore';
 import { commandReason } from './commands/evaluate';
+import { hasLoneSurrogate } from './mediaPath';
 
 export function createInThreadAsyncEditorApi(
   api: XlsxEditorApi, collaborative: boolean, assertCurrent: () => void,
-  onSave: () => ((bytes: Uint8Array) => void) | undefined = () => undefined
+  onSave: () => ((bytes: Uint8Array) => void) | undefined = () => undefined,
+  defaultFonts: () => boolean | undefined = () => undefined,
 ): XlsxAsyncEditorApi {
   async function read<T>(operation: () => T): Promise<T> {
     await api.flushPendingInput();
@@ -35,6 +37,14 @@ export function createInThreadAsyncEditorApi(
       const captured = structuredClone(request);
       return host(() => api.findText(captured));
     },
+    mediaBytes: (path) => host(() => read(() => {
+      if (hasLoneSurrogate(path)) return undefined;
+      try { return handle.mediaBytes(path); }
+      catch (error) {
+        if (error instanceof Error && error.message === `no picture draws ${path}`) return undefined;
+        throw error;
+      }
+    })),
     validateEdits(request) {
       const captured = structuredClone(request);
       return host(() => api.validateEdits(captured));
@@ -90,8 +100,9 @@ export function createInThreadAsyncEditorApi(
       const { signal, ...rest } = options;
       const captured = structuredClone(target);
       const wire = structuredClone(rest);
+      const defaults = defaultFonts();
       return await read(async () => {
-        const fonts = wire.fonts ?? await editorExportFaces(handle.renderPngFonts(captured, wire), null, undefined, captured);
+        const fonts = wire.fonts ?? await editorExportFaces(handle.renderPngFonts(captured, wire), null, defaults, captured);
         return handle.renderPng(captured, { ...wire, fonts, signal });
       });
     },

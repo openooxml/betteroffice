@@ -18,7 +18,7 @@ import { wasmAssetUrl } from './asset';
 import { packagedWasmError, packagedWasmInput } from '../../../../shared/office-session/readWasmAsset';
 import { copyDecodedFace, fontBytes, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
 import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
-import { metafileImageBytes } from '../render/browserImage';
+import { isVectorMetafile, metafileImageBytes } from '../render/browserImage';
 import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
 import { releasePng, renderPng as renderEnginePng } from './enginePng';
 import { exportPictureBytes } from '../render/png';
@@ -577,6 +577,24 @@ export function inspectPresentation(
     : parsePptxJson(bytes));
 }
 
+/** @internal */
+export function inspectPresentationLayouts(bytes: Uint8Array): ReturnType<PresentationHandle['layouts']> {
+  type LayoutShape = { id: number; name: string; placeholder?: { placeholderType: string | null; index: number | null } | null; children?: LayoutShape[] };
+  const placeholders = (shapes: LayoutShape[]): ReturnType<PresentationHandle['layouts']>[number]['placeholders'] => shapes.flatMap(shape => [
+    ...(shape.placeholder ? [{ id: String(shape.id), name: shape.name, type: shape.placeholder.placeholderType, idx: shape.placeholder.index }] : []),
+    ...placeholders(shape.children ?? []),
+  ]);
+  const parsed = inspectPresentation(bytes, { includeMedia: false }) as {
+    layouts: Array<{ partPath: string; name: string | null; layoutType: string | null; masterPartPath: string | null; shapes: LayoutShape[] }>;
+    masters: Array<{ partPath: string; layoutPartPaths: string[] }>;
+  };
+  return parsed.layouts.map(layout => ({
+    id: layout.partPath, name: layout.name, type: layout.layoutType,
+    masterId: layout.masterPartPath ?? parsed.masters.find(master => master.layoutPartPaths.includes(layout.partPath))?.partPath ?? null,
+    placeholders: placeholders(layout.shapes),
+  }));
+}
+
 type ExportOutcome<T> = { ok: true; content: T } | { ok: false; failure: PptxExportFailure };
 
 function exported<T>(operation: () => string): T {
@@ -829,16 +847,7 @@ function openPresentationInternal(
     layouts() {
       assertAlive();
       if (!sourceBytes) throw new Error('Presentation source is unavailable for layouts');
-      type LayoutShape = { id: number; name: string; placeholder?: { placeholderType: string | null; index: number | null } | null; children?: LayoutShape[] };
-      const placeholders = (shapes: LayoutShape[]): ReturnType<PresentationHandle['layouts']>[number]['placeholders'] => shapes.flatMap(shape => [
-        ...(shape.placeholder ? [{ id: String(shape.id), name: shape.name, type: shape.placeholder.placeholderType, idx: shape.placeholder.index }] : []),
-        ...placeholders(shape.children ?? []),
-      ]);
-      const parsed = inspectPresentation(sourceBytes, { includeMedia: false }) as {
-        layouts: Array<{ partPath: string; name: string | null; layoutType: string | null; masterPartPath: string | null; shapes: LayoutShape[] }>;
-        masters: Array<{ partPath: string; layoutPartPaths: string[] }>;
-      };
-      return parsed.layouts.map(layout => ({ id: layout.partPath, name: layout.name, type: layout.layoutType, masterId: layout.masterPartPath ?? parsed.masters.find(master => master.layoutPartPaths.includes(layout.partPath))?.partPath ?? null, placeholders: placeholders(layout.shapes) }));
+      return inspectPresentationLayouts(sourceBytes);
     },
     isProposalsAvailable,
     propose(agentId, note, edits) {
@@ -970,22 +979,32 @@ function openPresentationInternal(
       } catch (error) {
         return Promise.reject(error);
       }
+      const context = presentationContexts.get(handle);
+      const pictures = context?.pngPictures;
       return renderEnginePng({
         doc, renderer,
+        ...(context?.fontPolicy ? { fontPolicy: context.fontPolicy } : {}),
+        ...(context?.appFontFaces ? { appFontFaces: true } : {}),
+        ...(context?.loadHostFontFace ? { loadHostFontFace: context.loadHostFontFace } : {}),
         displayList: (index) => jsonWasmCall<SlideDisplayList>(() => renderer.exportSlideJson(doc, index)),
-        media: (assetId) => {
+        media: (assetId, deadline) => {
           assertAlive();
           let source: Uint8Array;
           try {
             source = wasmCall(() => doc.mediaBytes(assetId));
             if (isTiff(source) && source.byteLength <= MAX_TIFF_BYTES) source = decodeTiffImage(source);
           } catch { return undefined; }
+          if (pictures) return isVectorMetafile(source)
+            ? pictures.convertMetafile(assetId, source, deadline).catch(() => undefined) : source;
           return exportPictureBytes(source, () => {
             try { return wasmCall(() => doc.metafileSvg(assetId)); } catch { return undefined; }
           });
         },
+        decodeSvg: pictures?.decodeSvg,
+        pictureProgress: pictures?.progress,
         fonts: () => [...exportFaces.values()],
-      }, { slide, id: slideId }, options).then((bytes) => { assertAlive(); return bytes; }, (error) => { assertAlive(); throw error; });
+      }, { slide, id: slideId }, pictures?.signal ? { ...options, signal: pictures.signal } : options)
+        .then((bytes) => { assertAlive(); return bytes; }, (error) => { assertAlive(); throw error; });
     },
     layoutSlide(slideIndex: number): SlideDisplayList {
       return jsonWasmCall(() => renderer.layoutSlideJson(doc, slideIndex));

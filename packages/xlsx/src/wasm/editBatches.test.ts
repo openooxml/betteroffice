@@ -33,6 +33,119 @@ function cellValue(handle: WorkbookHandle, a1: string): unknown {
 describe('xlsx edit batches', () => {
   beforeAll(() => initWasm(new Uint8Array(readFileSync(WASM))));
 
+  it('uses the post-edit sheet id for an indexed addition', () => {
+    const handle = openWorkbook(sampleBytes());
+    try {
+      const request = batch(handle, [{ op: 'addSheet', name: 'New', index: 0 }]);
+      expect(handle.validateEdits(request)).toMatchObject({ ok: true, wouldApply: true });
+      const added = handle.applyEdits(request);
+      if (!added.ok) throw new Error(added.failure.message);
+      const sheetId = added.receipts[0].sheetId;
+      expect(sheetId).toBe('sheet:0');
+      if (!sheetId) throw new Error('Expected an added sheet ID');
+      expect(handle.applyEdits(batch(handle, [{
+        op: 'setCellInputs', target: target('A1', sheetId), inputs: [['new sheet']],
+      }]))).toMatchObject({ ok: true, applied: true });
+      expect(handle.cell(0, 0, 0).input).toBe('new sheet');
+      expect(handle.cell(1, 0, 0).input).toBe('Quarterly Budget Report');
+    } finally { handle.dispose(); }
+  });
+
+  it('refuses conditional formats on disjoint ranges of the same sheet', () => {
+    const handle = openWorkbook(sampleBytes());
+    try {
+      const request = batch(handle, ['A1:A5', 'C1:C5'].map((a1): XlsxEditStep => ({
+        op: 'addConditionalFormat', target: target(a1),
+        rule: { type: 'expression', formulas: ['1'], format: { bold: true } },
+      })));
+      const before = handle.conditionalFormats(0);
+      const validation = handle.validateEdits(request);
+      expect(validation).toMatchObject({
+        ok: false, failure: { code: 'overlapping-steps', stepIndex: 1, conflictingStepIndex: 0 },
+      });
+      if (validation.ok) throw new Error('Expected an overlapping-steps refusal');
+      expect(handle.conditionalFormats(0)).toEqual(before);
+      expect(handle.applyEdits(request)).toEqual(validation);
+      expect(handle.conditionalFormats(0)).toEqual(before);
+    } finally { handle.dispose(); }
+  });
+
+  it('receipts identify committed conditional formats and name edits reach a peer', () => {
+    const bytes = sampleBytes();
+    const local = openWorkbook(bytes, { collaborative: true, clientId: 7111 });
+    const peer = openWorkbook(bytes, { collaborative: true, clientId: 7112 });
+    try {
+      local.onUpdate((update) => peer.applyUpdate(update));
+      const sheetId = local.sheetInfo().sheetIds[0]!;
+      const add: XlsxEditStep = {
+        op: 'addConditionalFormat', target: target('A20', sheetId),
+        rule: { type: 'expression', formulas: ['A20>0'], format: { fill: '#ff0011' } },
+      };
+      const before = local.conditionalFormats(0).map(({ id }) => id);
+      const adding = batch(local, [add]);
+      const preview = local.validateEdits(adding);
+      if (!preview.ok) throw new Error(preview.failure.message);
+      expect(preview.previews[0]).not.toHaveProperty('ruleId');
+      expect(local.conditionalFormats(0).map(({ id }) => id)).toEqual(before);
+      const added = local.applyEdits(adding);
+      if (!added.ok) throw new Error(added.failure.message);
+      const ruleId = added.receipts[0]?.ruleId;
+      if (!ruleId) throw new Error('Expected the committed conditional format id');
+      expect(before).not.toContain(ruleId);
+      expect(peer.conditionalFormats(0).map(({ id }) => id)).toContain(ruleId);
+
+      const remove: XlsxEditStep = { op: 'removeConditionalFormat', sheetId, ruleId };
+      const deleting = batch(local, [remove]);
+      expect(local.validateEdits(deleting)).toMatchObject({ ok: true, wouldApply: true });
+      expect(local.applyEdits(deleting)).toMatchObject({ ok: true, applied: true });
+      expect(peer.conditionalFormats(0).map(({ id }) => id)).toEqual(before);
+      const refusal = local.applyEdits(batch(local, [remove]));
+      expect(refusal).toMatchObject({ ok: false, failure: { code: 'missing-target', stepIndex: 0 } });
+      expect(refusal).not.toHaveProperty('receipts');
+
+      const set: XlsxEditStep = { op: 'setDefinedName', name: 'BatchRate', refersTo: '7', scope: sheetId };
+      const del: XlsxEditStep = { op: 'deleteDefinedName', name: 'BatchRate', scope: sheetId };
+      expect(local.applyEdits(batch(local, [set]))).toMatchObject({ ok: true, applied: true });
+      expect(peer.listDefinedNames().items.map(({ name }) => name)).toContain('BatchRate');
+      expect(local.applyEdits(batch(local, [del]))).toMatchObject({ ok: true, applied: true });
+      expect(peer.listDefinedNames().items.map(({ name }) => name)).not.toContain('BatchRate');
+      local.undo();
+      expect(peer.listDefinedNames().items.map(({ name }) => name)).toContain('BatchRate');
+    } finally {
+      local.dispose();
+      peer.dispose();
+    }
+  });
+
+  it('accepts a dimension reset and leaves layout receipts free of cell addresses', () => {
+    const handle = openWorkbook(sampleBytes());
+    try {
+      const area = target('B1:C2');
+      const sizing = [{ op: 'setColumnWidth', target: area, width: 23 }] satisfies XlsxEditStep[];
+      const resizing = batch(handle, sizing);
+      expect(handle.applyEdits(resizing)).toMatchObject({
+        ok: true, receipts: [{ stepIndex: 0, target: area, changed: true, changedCells: [] }],
+      });
+      const reset = [{ op: 'setColumnWidth', target: area, width: null }] satisfies XlsxEditStep[];
+      const resetting = batch(handle, reset);
+      expect(handle.validateEdits(resetting)).toMatchObject({
+        ok: true, previews: [{ stepIndex: 0, target: area, wouldChange: true, changedCellCount: 0 }],
+      });
+      expect(handle.applyEdits(resetting)).toMatchObject({ ok: true, applied: true });
+    } finally { handle.dispose(); }
+  });
+
+  it('serializes legacy edit steps without iterating the array', () => {
+    const handle = openWorkbook(sampleBytes());
+    try {
+      const steps = [inputs('B3', [['123']])];
+      Object.defineProperty(steps, Symbol.iterator, { value: () => { throw new Error('unexpected iteration'); } });
+      const request = batch(handle, steps);
+      expect(handle.validateEdits(request)).toMatchObject({ ok: true });
+      expect(handle.applyEdits(request)).toMatchObject({ ok: true, applied: true });
+    } finally { handle.dispose(); }
+  });
+
   it('reads and finds with the version they were read at', () => {
     const handle = openWorkbook(sampleBytes());
     try {

@@ -62,17 +62,14 @@ export declare function loadFonts(families: string[], options?: {
  */
 export declare function isFontLoaded(fontFamily: string): boolean;
 /**
- * Choose where the editor fetches document fonts it does not bundle (families
- * with no bundled metric-compatible face): `'bunny'` (fonts.bunny.net, the
- * default), `'google'`, `{ cssUrl }` for your own Google-compatible endpoint,
- * or `'off'` for no remote font requests at all. Page-global, like the rest of
- * this module; call it before loading documents.
+ * Sets the page-wide remote font provider used by spreadsheet editors on the same page.
+ * DOCX fetches no remote open fonts. Call before the first editor mounts.
  *
  * @public
  */
 export declare function setRemoteFontProvider(provider: RemoteFontProvider): void;
 /**
- * The provider set with {@link setRemoteFontProvider}.
+ * Returns the page-wide remote font provider for spreadsheet editors, defaulting to `'bunny'`.
  *
  * @public
  */

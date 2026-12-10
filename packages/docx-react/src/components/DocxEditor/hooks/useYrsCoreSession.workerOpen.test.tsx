@@ -71,9 +71,12 @@ import * as pluginHosts from '../../../plugins/useDocxPluginHost';
 import * as pluginHostFactories from '../../../plugins/createDocxPluginHost';
 import { resetEngineChoiceForTests, setMissingWorkerCapabilitiesForTests } from '../internals/engineChoice';
 
+// A wait for a document to open, which can take over a second on a loaded runner.
+// Kept off 10 s: holdPeerFallback holds every timer of exactly that delay.
+const heavy = { timeout: 9_000 };
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
-const { act, cleanup, fireEvent, render, renderHook, waitFor } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, getConfig, render, renderHook, waitFor } = await import('@testing-library/react');
 const { DocxEditor } = await import('../../DocxEditor');
 const originalWorker = globalThis.Worker;
 const originalCreateYrsSession = yrsFacade.createYrsSession;
@@ -682,7 +685,7 @@ async function peerHydrationHarness(metadata: boolean, sourceOverride?: Uint8Arr
     },
   };
   const view = renderHook(useHarness, { initialProps: props });
-  await waitFor(() => expect(view.result.current.host).not.toBeNull());
+  await waitFor(() => expect(view.result.current.host).not.toBeNull(), heavy);
   const session = view.result.current.core.session!;
   const bootstrap = spyOn(session, 'bootstrapPeer');
   const load = spyOn(session, 'loadState');
@@ -958,7 +961,7 @@ test.each([1, 2])('synchronous ensure finishes the worker peer at hydration yiel
       ...initialProps,
       collaboration: { onReplica: (session) => replicas.push(session as YrsSession | null) },
     } });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const metadata = observeMetadataBootstrap(session);
     const load = spyOn(session, 'loadState');
@@ -1016,7 +1019,7 @@ test.each([false, true])('metadata bootstrap bypasses a loadState error after yi
       ...initialProps,
       collaboration: { onReplica: (session) => replicas.push(session as YrsSession | null) },
     } });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const metadata = observeMetadataBootstrap(session);
     const loadError = new Error('State load failed');
@@ -1077,7 +1080,7 @@ test.each(['replace', 'unmount'] as const)('a document %s between hydration task
       collaboration: { onReplica: (session: unknown) => replicas.push(session as YrsSession | null) },
     };
     const { result, rerender, unmount } = renderHook(useHarness, { initialProps: props });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const metadata = observeMetadataBootstrap(session);
     const errors = result.current.errors;
@@ -1129,8 +1132,6 @@ test('the editor state prefetch waits for a sliced background page-build reply w
       request.type === 'buildPages' || request.type === 'encodeState',
   };
   const { posted, workers, received, reply, replies } = installWorker(options);
-  // Each wait covers in-thread work on the 1200-paragraph fixture, over a second on a loaded runner.
-  const heavy = { timeout: 10_000 };
   const frames = holdFrames(true);
   const fallback = holdPeerFallback();
   const visibility = stubDocumentVisibility('visible');
@@ -1217,7 +1218,7 @@ test('the editor peer waits for window layout to settle and then starts on idle 
   try {
     const props = { ...initialProps, source: await longFixture(1200) };
     const { result, unmount } = renderHook(useHarness, { initialProps: props });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const full = result.current.core.session!;
     const metadata = observeMetadataBootstrap(full);
     const load = spyOn(full, 'loadState');
@@ -1287,7 +1288,7 @@ test.each(['resolved', 'in flight'] as const)(
       initialProps: { ...initialProps, source: await longFixture(1), openInWorker },
     });
     try {
-      await waitFor(() => expect(result.current.host).not.toBeNull());
+      await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
       const session = result.current.core.session!;
       const metadata = observeMetadataBootstrap(session);
       const load = spyOn(session, 'loadState');
@@ -1362,7 +1363,7 @@ test('an already settled editor window prefetches state when its peer begins wai
     initialProps: { ...initialProps, source: await longFixture(1), onLayoutWait },
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const metadata = observeMetadataBootstrap(session);
     const load = spyOn(session, 'loadState');
@@ -1406,7 +1407,7 @@ test('a failed state prefetch takes the encode-failure fallback without encoding
     initialProps: { ...initialProps, source: await longFixture(1) },
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const metadata = observeMetadataBootstrap(session);
     const load = spyOn(session, 'loadState');
@@ -1439,7 +1440,7 @@ test('a failed state prefetch takes the encode-failure fallback without encoding
     holdStateReply = false;
     act(() => rerender({ ...initialProps, source: longBytes.slice(), generation: 2 }));
     await waitFor(() => expect(result.current.core.sessionGeneration).toBe(2));
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const replacement = result.current.core.session!;
     const replacementMetadata = observeMetadataBootstrap(replacement);
     const pending = requestWorkerOpenReplica(replacement)!;
@@ -1472,7 +1473,7 @@ test.each([
       initialProps: { ...initialProps, source: await longFixture(1) },
     });
     try {
-      await waitFor(() => expect(result.current.host).not.toBeNull());
+      await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
       const previous = result.current.core.session!;
       const previousMetadata = observeMetadataBootstrap(previous);
       const loadPrevious = spyOn(previous, 'loadState');
@@ -1538,7 +1539,7 @@ test('worker proposals reach the registry before hydration and survive hand-over
     initialProps: workerProposalProps,
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const metadata = observeMetadataBootstrap(session);
     const api = () => result.current.ref.current!;
@@ -1898,7 +1899,7 @@ for (const entry of ['prop', 'loadDocument'] as const) {
     });
     try {
       if (entry === 'loadDocument') act(() => result.current.ref.current!.loadDocument(parsed));
-      await waitFor(() => expect(result.current.host).not.toBeNull());
+      await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
       await waitFor(() => expect(result.current.renderer.status).toBe('ready'));
       act(() => rerender({ document: entry === 'prop' ? parsed : null }));
       const opens = posted.filter((request) => request.type === 'open');
@@ -1941,7 +1942,7 @@ for (const entry of ['prop', 'loadDocument'] as const) {
     });
     try {
       if (entry === 'loadDocument') act(() => result.current.ref.current!.loadDocument(first));
-      await waitFor(() => expect(result.current.host).not.toBeNull());
+      await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
       const session = result.current.core.session;
       const generation = result.current.loader.yrsSeedGeneration;
       act(() => {
@@ -2044,7 +2045,7 @@ test.each(['success', 'failure'] as const)('a replaced parsed viewer serializati
   try {
     expect(writer).toHaveBeenCalledTimes(1);
     act(() => rerender({ document: second }));
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session;
     await act(async () => {
       if (outcome === 'success') resolve(bytes.slice().buffer as ArrayBuffer);
@@ -2067,7 +2068,7 @@ test.each(['success', 'failure'] as const)('a replaced parsed viewer serializati
 test('a hydrated editor exports ordinary and pinned pages through the real layout request path', async () => {
   const { posted } = installWorker();
   const { result } = renderHook(useHarness, { initialProps: { ...initialProps } });
-  await waitFor(() => expect(result.current.host).not.toBeNull());
+  await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
   act(() => result.current.pipeline.runLayoutPipeline());
   await waitFor(() => expect(result.current.renderer.status).toBe('ready'));
   act(() => result.current.presentFrame());
@@ -2108,7 +2109,7 @@ test('main-thread takeover retires worker exports while an in-flight export stil
   const errorLog = spyOn(console, 'error').mockImplementation(() => {});
   let peerExport: ReturnType<typeof spyOn<YrsSession, 'exportStructuredWithPagesFor'>> | undefined;
   try {
-    await frames.waitFor(() => expect(result.current.host).not.toBeNull());
+    await frames.waitFor(() => expect(result.current.host).not.toBeNull(), heavy.timeout);
     act(() => result.current.pipeline.runLayoutPipeline());
     await frames.waitFor(() => expect(result.current.renderer.status).toBe('ready'));
     act(() => result.current.presentFrame());
@@ -2163,7 +2164,7 @@ test('registered editor export reconciles worker repairs without echoing updates
   let applyLocal: ReturnType<typeof spyOn<YrsSession, 'applyLocalUpdate'>> | undefined;
   let peerExport: ReturnType<typeof spyOn<YrsSession, 'exportStructuredWithPagesFor'>> | undefined;
   try {
-    await frames.waitFor(() => expect(result.current.host).not.toBeNull());
+    await frames.waitFor(() => expect(result.current.host).not.toBeNull(), heavy.timeout);
     act(() => result.current.pipeline.runLayoutPipeline());
     await frames.waitFor(() => expect(result.current.renderer.status).toBe('ready'));
     act(() => result.current.presentFrame());
@@ -2219,7 +2220,7 @@ test('eager worker open preserves input and command order after first paint unti
     </>;
   }
   const view = render(<Editable />);
-  await waitFor(() => expect(harness.host).not.toBeNull());
+  await waitFor(() => expect(harness.host).not.toBeNull(), heavy);
   act(() => harness.pipeline.runLayoutPipeline());
   await waitFor(() => expect(harness.renderer.status).toBe('ready'));
   act(() => harness.presentFrame());
@@ -2673,7 +2674,8 @@ function holdReplicaTimers() {
   let nextId = 0;
   globalThis.setTimeout = ((...input: Parameters<typeof setTimeout>) => {
     const [callback, delay, ...args] = input;
-    if ((delay === 1000 || delay === 5000 || delay === 10_000) && typeof callback === 'function') {
+    const held = delay === 1000 || delay === 5000 || delay === 10_000 || delay === getConfig().asyncUtilTimeout;
+    if (held && typeof callback === 'function') {
       const id = --nextId as unknown as ReturnType<typeof setTimeout>;
       pending.set(id, { at: now + delay, run: () => callback(...args) });
       return id;
@@ -2795,7 +2797,7 @@ test('textarea focus leaves an eager editor replica waiting for its frame', asyn
   const frames = holdFrames();
   const { result, unmount } = renderHook(useHarness, { initialProps });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const core = result.current.core;
     const view = render(
       <YrsInput
@@ -2838,7 +2840,7 @@ test.each([true, false])('worker hydration retains comment authors and dates wit
     initialProps: { ...initialProps, source, readOnly },
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     await act(async () => { await requestWorkerOpenReplica(session); });
     await waitFor(() => expect(result.current.core.replicaReady).toBe(true));
@@ -2873,7 +2875,7 @@ test('a viewer holds its document without a deferred replica through revisions, 
     initialProps: { ...initialProps, viewer: true, readOnly: true, onWorkerRevisions: revisions },
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     expect(workerOpenDocumentHeld(session)).toBe(true);
     expect(replicaHelpers.workerOpenReplicaPending(session)).toBe(true);
@@ -2922,7 +2924,7 @@ test.each([false, true])('viewer revision discovery never loads a replica with f
     initialProps: { ...initialProps, viewer: true, readOnly: true },
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     await waitFor(() => expect(posted.some((request) => request.type === 'revisionCount')).toBe(true));
     if (failed) {
       await waitFor(() => expect(result.current.errors).toHaveLength(1));
@@ -2946,7 +2948,7 @@ test.each([false, true])('leaving viewer kind loads the editor replica once with
   const props = { ...initialProps, viewer: true };
   const { result, rerender, unmount } = renderHook(useHarness, { initialProps: props });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     if (painted) {
       act(() => result.current.pipeline.runLayoutPipeline());
@@ -3002,7 +3004,7 @@ test.each(['refused', 'unavailable', 'failed'] as const)('a %s viewer preview sk
     },
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     expect(result.current.core.previewing).toBe(false);
     expect(workerOpenDocumentHeld(result.current.core.session!)).toBe(true);
     expect(result.current.mainOpens).toEqual([]);
@@ -3696,7 +3698,7 @@ test('the replica waits while the shown engine is still to ask the worker for th
   try {
     const props = { ...initialProps, source: longBytes, holdReplica: true };
     const { result, rerender, unmount } = renderHook(useHarness, { initialProps: props });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const full = result.current.core.session!;
     act(() => result.current.pipeline.runLayoutPipeline());
     await waitFor(() => expect(result.current.renderer.presentedEngine).toBe(full));
@@ -3725,7 +3727,7 @@ test('the default open calls no worker open, font preflight or state handoff', a
   const { result } = renderHook(useHarness, {
     initialProps: { ...initialProps, experimentalWorkerOpen: false },
   });
-  await waitFor(() => expect(result.current.host).not.toBeNull());
+  await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
   expect(result.current.core.session?.hasStory('body')).toBe(true);
   expect(result.current.core.replicaReady).toBe(true);
   expect(workers).toHaveLength(0);
@@ -3744,7 +3746,7 @@ test.each([false, true])(
         collaboration: { clientId: 9401, onReplica: (replica) => replicas.push(replica as YrsSession | null) },
       },
     });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     expect(session.clientId).toBe(9401);
     expect(session.storyIds()).toEqual([]);
@@ -3809,7 +3811,7 @@ test('a comment visibility change during the worker open keeps the opening worke
   await act(async () => {
     workers[0].release();
   });
-  await waitFor(() => expect(result.current.host).not.toBeNull());
+  await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
   expect(workers).toHaveLength(1);
   expect(result.current.mainOpens).toEqual([]);
   expect(result.current.errors).toEqual([]);
@@ -3818,7 +3820,7 @@ test('a comment visibility change during the worker open keeps the opening worke
 test('an unavailable worker falls back before publishing host metadata', async () => {
   globalThis.Worker = undefined as unknown as typeof Worker;
   const { result } = renderHook(useHarness, { initialProps });
-  await waitFor(() => expect(result.current.host).not.toBeNull());
+  await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
   expect(result.current.mainOpens).toEqual([true]);
   expect(result.current.core.replicaReady).toBe(true);
   expect(result.current.errors).toEqual([]);
@@ -3847,7 +3849,7 @@ test.each(['capability', 'null'] as const)('a viewer with an unavailable worker 
 test('a worker lost during the handoff opens a full main replica', async () => {
   const { workers, posted } = installWorker({ failState: true });
   const { result } = renderHook(useHarness, { initialProps });
-  await waitFor(() => expect(result.current.host).not.toBeNull());
+  await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
   act(() => result.current.pipeline.runLayoutPipeline());
   await waitFor(() => expect(result.current.mainOpens).toEqual([true]));
   await waitFor(() => expect(result.current.core.replicaReady).toBe(true));
@@ -3882,7 +3884,7 @@ test('eager hydration keeps worker rendering and proposal updates', async () => 
     },
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const openingApi = result.current.ref.current!;
     const request = spyOn(replicaHelpers, 'requestWorkerOpenReplica');
     expect(openingApi.getEditorRef()).toBeNull();
@@ -3975,7 +3977,7 @@ test('a failed worker-recovery main open keeps rendering pinned to the main engi
   });
   let open: ReturnType<typeof spyOn<YrsSession, 'openDocx'>> | undefined;
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const api = result.current.ref.current!;
     const request = spyOn(replicaHelpers, 'requestWorkerOpenReplica');
@@ -4009,7 +4011,7 @@ test('a successful worker-recovery main open permits pending reads, navigation a
     initialProps: { ...initialProps, source },
   });
   try {
-    await frames.waitFor(() => expect(result.current.host).not.toBeNull());
+    await frames.waitFor(() => expect(result.current.host).not.toBeNull(), heavy.timeout);
     const session = result.current.core.session!;
     const api = result.current.ref.current!;
     const editor = result.current.pagedEditorRef.current!;
@@ -4068,7 +4070,7 @@ test('opening the comments sidebar keeps a viewer document held in the worker', 
 test('a first-layout font setup failure starts the replica for pending reads and commands', async () => {
   const { workers, posted } = installWorker({ holdState: true });
   const { result } = renderHook(useHarness, { initialProps });
-  await waitFor(() => expect(result.current.host).not.toBeNull());
+  await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
   const session = result.current.core.session!;
   const failure = new Error('font setup failed');
   const registerFont = spyOn(session, 'registerFont').mockImplementation(() => { throw failure; });
@@ -4107,7 +4109,7 @@ test('a worker open without a frame or error starts the replica after the bounde
   const peerFallback = holdPeerFallback();
   const layoutFallback = holdLayoutFallback();
   const { result } = renderHook(useHarness, { initialProps });
-  await waitFor(() => expect(result.current.host).not.toBeNull());
+  await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
   expect(await result.current.ref.current!.save()).toEqual(new ArrayBuffer(0));
   expect(posted.some((request) => request.type === 'encodeState')).toBe(false);
   expect(result.current.mainOpens).toEqual([]);
@@ -4159,7 +4161,7 @@ test('a shared collaboration update keeps the existing join path', async () => {
   const { result } = renderHook(useHarness, {
     initialProps: { ...initialProps, experimentalWorkerOpen: false, collaboration: { initialUpdate: shared.encodeState() } },
   });
-  await waitFor(() => expect(result.current.host).not.toBeNull());
+  await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
   expect(workers).toHaveLength(0);
   expect(result.current.core.replicaReady).toBe(true);
   expect(texts(result.current.core.session!)).toEqual(texts(shared));
@@ -4251,7 +4253,7 @@ for (const stage of ['fontRequirements', 'bootstrap'] as const) {
   test(`terminal OOM during ${stage} rejects pending reads and commands`, async () => {
     const { workers, posted } = installWorker({ oomStage: stage });
     const { result } = renderHook(useHarness, { initialProps });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const calls = Promise.allSettled([
       result.current.ref.current!.readParagraphs({ view: 'accepted' }),
@@ -4280,7 +4282,7 @@ for (const stage of ['fontRequirements', 'bootstrap'] as const) {
     test(`${action} during ${stage} OOM retry rejects pending replica calls`, async () => {
       const { workers, posted } = installWorker({ oomStage: stage, holdRetryOpen: true });
       const { result, rerender, unmount } = renderHook(useHarness, { initialProps });
-      await waitFor(() => expect(result.current.host).not.toBeNull());
+      await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
       const session = result.current.core.session!;
       const pending = Promise.allSettled([
         result.current.ref.current!.readParagraphs({ view: 'accepted' }),
@@ -4358,7 +4360,7 @@ test('disabled worker open preserves main-thread open, projection and flush with
       collaboration: { onReplica: (session) => replicas.push(session as YrsSession | null) },
     };
     const { result, rerender, unmount } = renderHook(useHarness, { initialProps: props });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     expect(result.current.mainOpens).toEqual([true]);
     expect(replicas).toEqual([session]);
@@ -5195,7 +5197,7 @@ test('a worker that fails while a layout request waits keeps the request path ro
   const errorLog = spyOn(console, 'error').mockImplementation(() => {});
   const { result, unmount } = renderHook(useHarness, { initialProps });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     act(() => result.current.pipeline.runLayoutPipeline());
     await act(async () => { await received('bootstrap'); });
     await failIdleWorker(workers[0], 'worker lost mid-load');
@@ -5562,7 +5564,7 @@ test('worker proposals reach the registry before hydration and survive hand-over
     initialProps: workerProposalProps,
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const api = () => result.current.ref.current!;
     const identities = await api().getParagraphIdentities();
@@ -5617,7 +5619,7 @@ test.each([false, true])('a sync ref call during the first in-flight proposal ke
     initialProps: { ...workerProposalProps, viewer, styleResolver: !viewer },
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const api = () => result.current.ref.current!;
     const identities = await api().getParagraphIdentities();
@@ -5710,7 +5712,7 @@ test('a failed first proposal leaves the replica fallback available', async () =
     initialProps: { ...workerProposalProps, viewer: false, styleResolver: true },
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const api = () => result.current.ref.current!;
     const identities = await api().getParagraphIdentities();
@@ -6052,7 +6054,7 @@ test('without worker proposals the first editor round waits for hydration and th
   const { result } = renderHook(useHarness, {
     initialProps: { ...initialProps, workerProposals: false, allowHostProposals: true },
   });
-  await waitFor(() => expect(result.current.host).not.toBeNull());
+  await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
   const session = result.current.core.session!;
   expect(registeredWorkerProposalAuthority(session)).toBeNull();
   const peerPropose = spyOn(session, 'proposeChanges');
@@ -6080,7 +6082,7 @@ test('a first editor round uses the base peer call when pending hydration falls 
     initialProps: { ...initialProps, workerProposals: false, allowHostProposals: true },
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const peerPropose = spyOn(session, 'proposeChanges');
     const round = result.current.ref.current!.proposeChanges({ expectVersion: session.version(), proposals: [] });
@@ -6114,7 +6116,7 @@ test('a font preflight OOM after a proposal mirrors retires without failing peer
   let unmountPreflight: (() => void) | undefined;
   let unmountIO: (() => void) | undefined;
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     act(() => result.current.pipeline.runLayoutPipeline());
     await waitFor(() => expect(result.current.renderer.status).toBe('ready'));
@@ -6232,7 +6234,7 @@ test('the host proposal gate refuses before initializing the worker authority', 
   const { result } = renderHook(useHarness, {
     initialProps: { ...initialProps, workerProposals: true },
   });
-  await waitFor(() => expect(result.current.host).not.toBeNull());
+  await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
   const session = result.current.core.session!;
   expect(await result.current.ref.current!.proposeChanges({ expectVersion: session.version(), proposals: [] })).toEqual({
     ok: false, version: session.version(),
@@ -6248,7 +6250,7 @@ test('a failed hand-over refuses to reseed worker proposals', async () => {
   const { result, rerender } = renderHook(useHarness, {
     initialProps: workerProposalProps,
   });
-  await waitFor(() => expect(result.current.host).not.toBeNull());
+  await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
   const session = result.current.core.session!;
   const api = () => result.current.ref.current!;
   const initial = await api().getProposals();
@@ -6279,7 +6281,7 @@ test('a failed empty hand-over releases the mirror before using the main replica
   const { result, rerender } = renderHook(useHarness, {
     initialProps: workerProposalProps,
   });
-  await waitFor(() => expect(result.current.host).not.toBeNull());
+  await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
   await act(async () => { await received('bootstrap'); });
   const session = result.current.core.session!;
   await act(async () => { await result.current.ref.current!.getProposals(); });
@@ -7015,7 +7017,7 @@ async function openingViewer() {
     }
   };
   try {
-    await waitFor(() => expect(harness.host).not.toBeNull());
+    await waitFor(() => expect(harness.host).not.toBeNull(), heavy);
     const session = harness.core.session!;
     act(() => harness.pipeline.runLayoutPipeline());
     const bootstrap = await worker.received('bootstrap');
@@ -8517,7 +8519,7 @@ test('worker hydration opens and loads in separate tasks before publishing readi
       ...initialProps,
       collaboration: { onReplica: (session) => replicas.push(session as YrsSession | null) },
     } });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const load = spyOn(session, 'loadState');
     restoreLoad = registerRestore(() => load.mockRestore());
@@ -8574,7 +8576,7 @@ test.each(['replace', 'unmount'] as const)('a document %s between hydration task
       collaboration: { onReplica: (session: unknown) => replicas.push(session as YrsSession | null) },
     };
     const { result, rerender, unmount } = renderHook(useHarness, { initialProps: props });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const errors = result.current.errors;
     const load = spyOn(session, 'loadState');
@@ -8630,7 +8632,7 @@ test('overlay projection builds in a task after replica readiness', async () => 
       value: { addEventListener: () => {}, removeEventListener: () => {} }, configurable: true,
     });
     const { result } = renderHook(useHarness, { initialProps });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     act(() => result.current.pipeline.runLayoutPipeline());
     await waitFor(() => expect(result.current.renderer.queries?.isReady()).toBe(true));
@@ -8690,7 +8692,7 @@ test.each([1, 2])('synchronous ensure finishes the worker peer at hydration yiel
       ...initialProps,
       collaboration: { onReplica: (session) => replicas.push(session as YrsSession | null) },
     } });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const load = spyOn(session, 'loadState');
     restoreLoad = registerRestore(() => load.mockRestore());
@@ -8741,7 +8743,7 @@ test.each([1, 2])('inactive editors keep base synchronous hydration and no propo
       ...initialProps,
       collaboration: { onReplica: (session) => replicas.push(session as YrsSession | null) },
     } });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     expect(registeredWorkerProposalAuthority(session)).toBeNull();
     const load = spyOn(session, 'loadState');
@@ -8813,7 +8815,7 @@ test.each([false, true])('a loadState error after yielding preserves replica fal
       ...initialProps,
       collaboration: { onReplica: (session) => replicas.push(session as YrsSession | null) },
     } });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const loadError = new Error('State load failed');
     const fallbackError = new Error('Replica fallback failed');
@@ -8865,7 +8867,7 @@ test('a hidden document starts the editor peer immediately without layout or idl
   const visibility = stubDocumentVisibility('hidden');
   const { result, unmount } = renderHook(useHarness, { initialProps });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     expect(result.current.renderer.frame).toBeNull();
     await waitFor(() => expect(posted.filter((request) => request.type === 'encodeState')).toHaveLength(1));
@@ -8902,7 +8904,7 @@ test.each([false, true])('hiding a tab starts the editor peer immediately with s
     initialProps: { ...initialProps, layoutReady },
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const load = spyOn(session, 'loadState');
     registerRestore(() => load.mockRestore());
@@ -9012,7 +9014,7 @@ test('the editor state prefetch waits for a sliced background page-build reply',
   try {
     const props = { ...initialProps, source: await longFixture(1200) };
     const { result, unmount } = renderHook(useHarness, { initialProps: props });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const load = spyOn(session, 'loadState');
     registerRestore(() => load.mockRestore());
@@ -9089,7 +9091,7 @@ test('the editor peer waits for window layout to settle and then starts on idle'
   try {
     const props = { ...initialProps, source: await longFixture(1200) };
     const { result, unmount } = renderHook(useHarness, { initialProps: props });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const full = result.current.core.session!;
     const load = spyOn(full, 'loadState');
     registerRestore(() => load.mockRestore());
@@ -9157,7 +9159,7 @@ test.each(['resolved', 'in flight'] as const)(
       initialProps: { ...initialProps, source: await longFixture(1), openInWorker },
     });
     try {
-      await waitFor(() => expect(result.current.host).not.toBeNull());
+      await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
       const session = result.current.core.session!;
       const load = spyOn(session, 'loadState');
       registerRestore(() => load.mockRestore());
@@ -9227,7 +9229,7 @@ test('an already settled editor window prefetches state when its peer begins wai
     initialProps: { ...initialProps, source: await longFixture(1), onLayoutWait },
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const load = spyOn(session, 'loadState');
     registerRestore(() => load.mockRestore());
@@ -9268,7 +9270,7 @@ test('a failed state prefetch takes the encode-failure fallback without encoding
     initialProps: { ...initialProps, source: await longFixture(1) },
   });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const load = spyOn(session, 'loadState');
     registerRestore(() => load.mockRestore());
@@ -9319,7 +9321,7 @@ test.each([
       initialProps: { ...initialProps, source: await longFixture(1) },
     });
     try {
-      await waitFor(() => expect(result.current.host).not.toBeNull());
+      await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
       const previous = result.current.core.session!;
       const loadPrevious = spyOn(previous, 'loadState');
       registerRestore(() => loadPrevious.mockRestore());
@@ -9732,7 +9734,7 @@ test.each([false, true])('the ten-second fallback starts the editor peer when la
     const { result } = renderHook(useHarness, {
       initialProps: { ...initialProps, layoutReady },
     });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     const load = spyOn(session, 'loadState');
     registerRestore(() => load.mockRestore());
@@ -9783,7 +9785,7 @@ test.each(['layout', 'idle'] as const)('replacing a document cancels the pending
     const { result, rerender } = renderHook(useHarness, {
       initialProps: { ...initialProps, layoutReady: stage === 'layout' ? layoutReady : undefined },
     });
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const previous = result.current.core.session!;
     const load = spyOn(previous, 'loadState');
     registerRestore(() => load.mockRestore());
@@ -9834,7 +9836,7 @@ test('completion slices do not register an editor waiter or prefetch before the 
   };
   const { result, rerender, unmount } = renderHook(useHarness, { initialProps: props });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const session = result.current.core.session!;
     act(() => result.current.pipeline.runLayoutPipeline());
     await waitFor(() => expect(result.current.renderer.presentedEngine).toBe(session));
@@ -10009,7 +10011,7 @@ async function editorWithoutLayoutCompleteSignal(holdInput = false, resolveDispl
     frames.restore();
   };
   try {
-    await waitFor(() => expect(harness.host).not.toBeNull());
+    await waitFor(() => expect(harness.host).not.toBeNull(), heavy);
     const session = harness.core.session!;
     act(() => harness.pipeline.runLayoutPipeline());
     await waitFor(() => expect(harness.renderer.presentedEngine).toBe(session));
@@ -10593,7 +10595,7 @@ test('a stale layout-complete signal cannot start the replacement session peer',
   const props: HarnessProps = { ...initialProps, source: await longFixture(1), layoutCompleteSession: null, onLayoutWait };
   const { result, rerender, unmount } = renderHook(useHarness, { initialProps: props });
   try {
-    await waitFor(() => expect(result.current.host).not.toBeNull());
+    await waitFor(() => expect(result.current.host).not.toBeNull(), heavy);
     const previous = result.current.core.session!;
     act(() => result.current.pipeline.runLayoutPipeline());
     await waitFor(() => expect(result.current.renderer.layoutCompleteSession).toBe(previous));

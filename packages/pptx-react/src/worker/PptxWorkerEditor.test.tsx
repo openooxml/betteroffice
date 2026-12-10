@@ -130,7 +130,7 @@ beforeEach(() => {
     painted.push(frame);
   });
   const observer = globalThis.ResizeObserver;
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   restorers.push(() => Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', context),
     () => paint.mockRestore(), () => { globalThis.ResizeObserver = observer; });
 });

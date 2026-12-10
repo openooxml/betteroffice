@@ -4,7 +4,8 @@ import JSZip from 'jszip';
 import { SessionFailure } from '../../../../shared/office-session';
 import { isTransferResult } from '../../../../shared/office-session/protocol';
 import * as wasm from '../wasm/loader';
-import type { XlsxEditResult, XlsxRangeTarget } from '../edits';
+import type { XlsxEditRefusal, XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeTarget } from '../edits';
+import { XlsxDocument } from '../wasm/engine';
 import type {
   WorkbookAck, WorkbookCommand, WorkbookCommandPayload, WorkbookFormatTokenResult, WorkbookToolbarPayload,
 } from './commandProtocol';
@@ -12,7 +13,7 @@ import type { WorkbookSession } from './client';
 import { classifyRefusal, createWorkbookCommandState, structuralRefusalCause, workbookAdmissionBudget } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
 import * as toolbarCommands from './commandToolbar';
-import { WORKBOOK_REPLAY_MUTATORS, type WorkbookReplayMethod } from './replay';
+import { workbookSessionInternals, WORKBOOK_REPLAY_MUTATORS, type WorkbookReplayMethod } from './replay';
 import { batchRequests, capturedWorkbookCommand, createTestWorkbookSession } from './testHelpers';
 
 let bytes: Uint8Array;
@@ -59,7 +60,75 @@ function command<K extends WorkbookCommand['kind']>(
 
 const selected = { sheetId: 'sheet:0', range: { kind: 'a1' as const, a1: 'A1' } };
 
-async function trackedSession(calculation?: wasm.WorkbookCalculationContext) {
+const a1Target = (sheetId: string, a1: string): XlsxRangeTarget => ({ sheetId, range: { kind: 'a1', a1 } });
+
+async function formatPaintBytes(fullPrecision = true, formatProtectedCells = false) {
+  const zip = await JSZip.loadAsync(plainBytes);
+  const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const rels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const types = await zip.file('[Content_Types].xml')!.async('string');
+  zip.file('[Content_Types].xml', types.replace('</Types>',
+    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+    '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>'));
+  const relationships = await zip.file('xl/_rels/workbook.xml.rels')!.async('string');
+  zip.file('xl/_rels/workbook.xml.rels', relationships.replace('</Relationships>',
+    `<Relationship Id="rId3" Type="${rels}/styles" Target="styles.xml"/></Relationships>`));
+  if (!fullPrecision) {
+    const workbook = await zip.file('xl/workbook.xml')!.async('string');
+    zip.file('xl/workbook.xml', workbook.replace('</workbook>', '<calcPr fullPrecision="0"/></workbook>'));
+  }
+  zip.file('xl/styles.xml', `<styleSheet xmlns="${main}">
+    <numFmts count="1"><numFmt numFmtId="164" formatCode="0.00"/></numFmts>
+    <fonts count="3"><font/><font><b/><color rgb="FF123456"/></font><font><i/></font></fonts>
+    <fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
+      <fill><patternFill patternType="solid"><fgColor rgb="FFABCDE0"/></patternFill></fill></fills>
+    <borders count="2"><border/><border><bottom style="thin"><color rgb="FF654321"/></bottom></border></borders>
+    <cellStyleXfs count="2"><xf/><xf fontId="1"/></cellStyleXfs>
+    <cellXfs count="5"><xf xfId="0"/>
+      <xf xfId="1" fontId="1" fillId="2" borderId="1" numFmtId="164" quotePrefix="1" applyFont="1" applyFill="1"
+        applyBorder="1" applyNumberFormat="1" applyAlignment="1" applyProtection="1">
+        <alignment horizontal="center" wrapText="1"/><protection locked="0" hidden="1"/>
+      </xf>
+      <xf xfId="0" fontId="2" applyFont="1"/><xf xfId="0" fillId="2" applyFill="1"/>
+      <xf xfId="0" borderId="1" applyBorder="1"/>
+    </cellXfs></styleSheet>`);
+  zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${main}" xmlns:r="${rels}">
+    <cols><col min="12" max="12" style="3" width="17" customWidth="1"/></cols>
+    <sheetData>
+      <row r="1"><c r="A1" s="1"><v>9</v></c><c r="B1" s="2"><v>7</v></c>
+        <c r="O1" t="inlineStr"><is><t>Region</t></is></c></row>
+      <row r="2"><c r="A2" s="3"/><c r="B2" s="4"/><c r="J2"><v>2</v></c></row>
+      <row r="4"><c r="D4"><v>1.2345</v></c><c r="E4"><f>D4*2</f><v>2.469</v></c><c r="F4" s="1"/>
+        <c r="J4"><f t="array" ref="J4:K4">{1,2.12345}</f><v>1</v></c><c r="K4"><v>2.12345</v></c>
+        <c r="M4"><f>K4*2</f><v>4.2469</v></c></row>
+      <row r="8" s="2" customFormat="1"/>
+    </sheetData>
+    <mergeCells count="1"><mergeCell ref="J2:K2"/></mergeCells>
+    <tableParts count="1"><tablePart r:id="rIdTable"/></tableParts></worksheet>`);
+  zip.file('xl/worksheets/sheet2.xml', `<worksheet xmlns="${main}"><sheetData>
+    <row r="1"><c r="A1" s="3"/><c r="B1"><v>2</v></c></row></sheetData>
+    <sheetProtection sheet="1" formatCells="${formatProtectedCells ? '0' : '1'}"/></worksheet>`);
+  zip.file('xl/worksheets/_rels/sheet1.xml.rels',
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdTable" Type="${rels}/table" Target="../tables/table1.xml"/></Relationships>`);
+  zip.file('xl/tables/table1.xml',
+    `<table xmlns="${main}" id="1" displayName="Sales" ref="O1:O2"><tableColumns count="1"><tableColumn id="1" name="Region"/></tableColumns></table>`);
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+async function fillEditBytes(includeLongFormula = false) {
+  const zip = await JSZip.loadAsync(await formatPaintBytes());
+  const path = 'xl/worksheets/sheet1.xml';
+  let sheet = (await zip.file(path)!.async('string')).replace('<c r="B1" s="2"><v>7</v></c>',
+    '<c r="B1" s="2"><f>A1+A$1+$A1+$A$1</f><v>36</v></c><c r="C1"><v>5</v></c>');
+  if (includeLongFormula) {
+    sheet = sheet.replace('</sheetData>',
+      `<row r="9"><c r="B9"><f>A9+N("${'x'.repeat(32_760)}")</f><v>0</v></c></row></sheetData>`);
+  }
+  zip.file(path, sheet);
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+async function trackedSession(calculation?: wasm.WorkbookCalculationContext, workbookBytes = bytes) {
   const original = wasm.openWorkbook;
   let handle: wasm.WorkbookHandle | undefined;
   const opening = spyOn(wasm, 'openWorkbook').mockImplementation((...args) => {
@@ -67,7 +136,7 @@ async function trackedSession(calculation?: wasm.WorkbookCalculationContext) {
     return handle;
   });
   try {
-    const session = await createTestWorkbookSession(bytes, undefined, { calculation });
+    const session = await createTestWorkbookSession(workbookBytes, undefined, { calculation });
     if (!handle) throw new Error('Missing worker handle');
     return { session, handle };
   } finally { opening.mockRestore(); }
@@ -1029,6 +1098,959 @@ describe('workbook commands', () => {
     } finally { await session.dispose(); }
   });
 
+  for (const direct of [true, false]) test(`an indexed ${direct ? 'direct' : 'command'} applyEdits addition updates the catalog for the next command`, async () => {
+    const session = await createTestWorkbookSession(bytes);
+    try {
+      const request = { expectVersion: session.confirmedBasis.version,
+        steps: [{ op: 'addSheet' as const, name: 'Front', index: 0 }] };
+      const addition = direct ? await session.call.applyEdits(request)
+        : (await session.submit(command(session, 1, 'applyEdits', { args: [request] }))).result;
+      expect(session.state.sheets[0]).toMatchObject({ id: 'command-sheet:2', name: 'Front' });
+      expect(session.state.sheets[session.state.activeSheet].id).toBe(selected.sheetId);
+      const catalog = await session.call.readCells({ ranges: [] });
+      if (!catalog.ok) throw new Error(catalog.failure.message);
+      const [front, original] = catalog.sheets;
+      expect(front.name).toBe('Front');
+      expect(front.sheetId).not.toBe(selected.sheetId);
+      expect(original.sheetId).toBe(selected.sheetId);
+      expect(addition).toMatchObject({ ok: true, applied: true, receipts: [{ sheetId: front.sheetId }] });
+      expect(await session.submit(command(session, direct ? 1 : 2, 'applyOps', { args: [[{
+        type: 'renameSheet', sheet: 0, name: 'Renamed', target: { ...selected, sheetId: original.sheetId },
+      }]] }))).toMatchObject({ status: 'applied', committed: true });
+      expect((await session.call.sheets()).slice(0, 2).map(({ name }) => name)).toEqual(['Front', 'Renamed']);
+      expect(session.state.sheets.map(({ id }) => id)).toEqual(catalog.sheets.map(({ sheetId }) => sheetId));
+    } finally { await session.dispose(); }
+  });
+
+  test('mixed structure batches respect request size and worker admission', async () => {
+    const session = await createTestWorkbookSession(bytes);
+    const handle = wasm.openWorkbook(bytes);
+    try {
+      const request = { expectVersion: session.confirmedBasis.version,
+        steps: [{ op: 'addSheet' as const, name: 'x'.repeat(17 * 1024 * 1024) }, { op: 'addSheet' as const }] };
+      for (const route of [handle, session.call]) {
+        const preview = await route.validateEdits(request);
+        expect(preview).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
+        expect(await route.applyEdits(request)).toEqual(preview as XlsxEditRefusal);
+      }
+      expect(await session.submit(command(session, 1, 'applyEdits', { args: [request] })))
+        .toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
+      expect(session.confirmedBasis.version).toBe(request.expectVersion);
+    } finally { handle.dispose(); await session.dispose(); }
+  });
+
+  test('oversized structure and name batches report the first sole-step violation', async () => {
+    const { handle, session } = await trackedSession();
+    const cell = { op: 'setCellInputs', target: selected, inputs: [['edited']] } satisfies XlsxEditStep;
+    const add = { op: 'addSheet' } satisfies XlsxEditStep;
+    const name = { op: 'deleteDefinedName', name: 'BatchRate' } satisfies XlsxEditStep;
+    try {
+      for (const [seq, steps, stepIndex, kind] of [
+        [1, Array<XlsxEditStep>(129).fill(add), 0, 'structure'],
+        [2, [...Array<XlsxEditStep>(128).fill(cell), add], 128, 'structure'],
+        [3, [...Array<XlsxEditStep>(128).fill(cell), name], 128, 'defined-name'],
+      ] as const) {
+        const request = { expectVersion: handle.version(), steps };
+        const preview = handle.validateEdits(request);
+        expect(preview).toMatchObject({ ok: false, failure: { code: 'invalid-step', stepIndex,
+          message: `a ${kind} edit must be the only step in its request` } });
+        expect(handle.applyEdits(request)).toEqual(preview as XlsxEditRefusal);
+        expect(await session.call.validateEdits(request)).toEqual(preview);
+        expect(await session.submit(command(session, seq, 'applyEdits', { args: [request] })))
+          .toMatchObject({ status: 'refused', reason: 'invalid-step', committed: false, result: preview });
+      }
+    } finally { await session.dispose(); }
+  });
+
+  test('oversized defined-name batches retain command admission refusal', async () => {
+    const { handle, session } = await trackedSession();
+    try {
+      const request: XlsxEditRequest = { expectVersion: handle.version(), steps: [
+        { op: 'deleteDefinedName', name: 'x'.repeat(17 * 1024 * 1024) },
+      ] };
+      const preview = handle.validateEdits(request);
+      expect(preview).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
+      expect(handle.applyEdits(request)).toEqual(preview as XlsxEditRefusal);
+      expect(await session.call.validateEdits(request)).toEqual(preview);
+      expect(await session.submit(command(session, 1, 'applyEdits', { args: [request] })))
+        .toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
+      await session.submit(command(session, 2, 'setReadOnly', { readOnly: true }));
+      const readOnly = await session.submit(command(session, 3, 'applyEdits', { args: [{ ...request, steps: [
+        { op: 'deleteDefinedName', name: 'BatchRate' },
+      ] }] }));
+      expect(readOnly).toMatchObject({ status: 'refused', reason: 'read-only', committed: false });
+      expect(readOnly.result).toBeUndefined();
+    } finally { await session.dispose(); }
+  });
+
+  test('copied edit steps match legacy formula paste, changed cells, and undo', async () => {
+    const zip = await JSZip.loadAsync(plainBytes);
+    const part = 'xl/worksheets/sheet1.xml';
+    const xml = await zip.file(part)!.async('string');
+    zip.file(part, xml.replace('</row>', '<c r="D1" t="str"><f>"a&#1;b"&amp;A1</f><v>x</v></c></row>' +
+      '<row r="2"><c r="B2"><v>7</v></c></row>'));
+    const source = await zip.generateAsync({ type: 'uint8array' });
+    const handle = wasm.openWorkbook(source);
+    const legacy = wasm.openWorkbook(source);
+    const session = await createTestWorkbookSession(source);
+    const read = async (route: Pick<wasm.WorkbookHandle, 'readCells'> | Pick<WorkbookSession['call'], 'readCells'>,
+      target: XlsxRangeTarget) => {
+      const read = await route.readCells({ ranges: [target] });
+      if (!read.ok) throw new Error(read.failure.message);
+      return read.ranges[0].cells.map((row) => row.map(({ a1, formula, value }) => ({ a1, formula, value })));
+    };
+    try {
+      const add = { type: 'addSheet', index: 0, name: 'Front' } as const;
+      const textFormat = { type: 'custom', pattern: '@' } as const;
+      for (const route of [handle, legacy]) {
+        route.applyOps([add]);
+        route.setNumberFormat(1, 'F2', textFormat);
+      }
+      let seq = 0;
+      expect(await session.submit(command(session, ++seq, 'applyOps', { args: [[add]] })))
+        .toMatchObject({ status: 'applied', committed: true });
+      const [front, data] = session.state.sheets;
+      expect(front.id).toBe('command-sheet:2');
+      expect(data.id).toBe('sheet:0');
+      const textTarget = { ...selected, range: { kind: 'a1' as const, a1: 'F2' } };
+      expect(await session.submit(command(session, ++seq, 'setNumberFormat', {
+        args: [1, 'F2', textFormat], target: textTarget,
+      }))).toMatchObject({ status: 'applied', committed: true });
+
+      const opened = legacy.cell(1, 0, 3).input;
+      expect(opened).toBe('="a\u0001b"&A1');
+      const cases: {
+        inputs: string[][];
+        expected: (string | null)[][];
+        from?: { a1: string; row: number; col: number };
+        targetA1?: string;
+        targetRow?: number;
+        targetCol?: number;
+        inputOnly?: boolean;
+        crossSheet?: boolean;
+      }[] = [
+        { inputs: [['=A1']], expected: [['B2']] },
+        { inputs: [['=$A$1']], expected: [['$A$1']] },
+        { inputs: [['=A$1+$A1']], expected: [['B$1+$A2']] },
+        { inputs: [['=SUM(A:A,1:1)']], expected: [['SUM(B:B,2:2)']] },
+        { inputs: [['=Other!A1']], expected: [['Other!B2']] },
+        { inputs: [['=A1']], expected: [['#REF!']], from: { a1: 'G4', row: 3, col: 6 } },
+        { inputs: [['=C3', '=$A$1'], ['=C$3+$C3', '=A1'], ['=Other!C3', '=D4']],
+          expected: [['B2', '$A$1'], ['B$3+$C2', '#REF!'], ['Other!B2', 'C3']],
+          from: { a1: 'G4', row: 3, col: 6 }, targetA1: 'F3:G5' },
+        { inputs: [['=A1', 'plain A1'], ["'=A1", '=A2']], expected: [['B2', null], [null, 'B3']],
+          targetA1: 'F3:G4', inputOnly: true },
+        { inputs: [['=A1'], ['plain']], expected: [['#REF!'], [null]],
+          from: { a1: 'A1048576', row: 1_048_575, col: 0 },
+          targetA1: 'B1:B2', targetRow: 0, targetCol: 1, inputOnly: true },
+        { inputs: [[opened]], expected: [['"a\u0001b"&C3']], from: { a1: 'D1', row: 0, col: 3 } },
+        { inputs: [['=A1+1']], expected: [['B2+1']], crossSheet: true },
+        { inputs: [['=A1']], expected: [[null]], from: { a1: 'E1', row: 0, col: 4 },
+          targetA1: 'F2', targetRow: 1, inputOnly: true },
+      ];
+      for (const item of cases) {
+        const from = item.from ?? { a1: 'E2', row: 1, col: 4 };
+        const row = item.targetRow ?? 2;
+        const col = item.targetCol ?? 5;
+        const workerTarget = { sheetId: data.id, range: { kind: 'a1' as const, a1: item.targetA1 ?? 'F3' } };
+        const localTarget = { ...workerTarget, sheetId: 'sheet:1' };
+        const before = await read(legacy, localTarget);
+        for (const op of item.inputOnly ? ['setCellInputs'] : ['setCellInputs', 'setFormulas']) {
+          expect(legacy.editCells(1, item.inputs.flatMap((inputs, r) => inputs.map((input, c) => ({
+            row: row + r, col: col + c, input, copyFrom: { row: from.row + r, col: from.col + c },
+          })))).applied).toBe(true);
+          const pasted = await read(legacy, localTarget);
+          expect(pasted.map((cells) => cells.map(({ formula }) => formula))).toEqual(item.expected);
+          if (item.targetA1 === 'F2') expect(pasted[0][0].value).toEqual({ kind: 'text', value: '=B2' });
+          const changed = pasted.flatMap((cells, r) => cells.flatMap((cell, c) =>
+            JSON.stringify(cell) === JSON.stringify(before[r][c]) ? [] : [{ a1: cell.a1, row: row + r, col: col + c }]));
+          const operation = op === 'setCellInputs' ? { op, inputs: item.inputs } as const
+            : { op: 'setFormulas', formulas: item.inputs.map((cells) => cells.map((input) => input.slice(1))) } as const;
+          const local = { expectVersion: handle.version(), steps: [{
+            ...operation, target: localTarget, copyFrom: { ...from, sheetId: item.crossSheet ? 'sheet:0' : 'sheet:1' },
+          }] };
+          const worker = { expectVersion: await session.call.version(), steps: [{
+            ...operation, target: workerTarget, copyFrom: { ...from, sheetId: item.crossSheet ? front.id : data.id },
+          }] };
+          expect(handle.validateEdits(local)).toMatchObject({ ok: true, wouldApply: true });
+          expect(await session.call.validateEdits(worker)).toMatchObject({ ok: true, wouldApply: true });
+          expect(handle.applyEdits(local)).toMatchObject({ ok: true, applied: true, receipts: [{
+            target: localTarget, changedCells: changed.map((cell) => ({ ...cell, sheetId: localTarget.sheetId })),
+          }] });
+          expect(await session.submit(command(session, ++seq, 'applyEdits', { args: [worker] })))
+            .toMatchObject({ status: 'applied', result: { ok: true, applied: true, receipts: [{
+              target: workerTarget, changedCells: changed.map((cell) => ({ ...cell, sheetId: workerTarget.sheetId })),
+            }] } });
+          expect(await read(handle, localTarget)).toEqual(pasted);
+          expect(await read(session.call, workerTarget)).toEqual(pasted);
+
+          expect(legacy.undo().applied).toBe(true);
+          expect(handle.undo().applied).toBe(true);
+          expect(await session.submit(command(session, ++seq, 'undo', { args: [] })))
+            .toMatchObject({ status: 'applied', committed: true });
+          expect(await read(legacy, localTarget)).toEqual(before);
+          expect(await read(handle, localTarget)).toEqual(before);
+          expect(await read(session.call, workerTarget)).toEqual(before);
+        }
+      }
+      const copyFrom = { sheetId: 'sheet:2', a1: 'A1', row: 0, col: 0 };
+      const missing = { expectVersion: await session.call.version(), steps: [
+        { op: 'setFormulas', target: textTarget, formulas: [['A1']], copyFrom },
+      ] } satisfies XlsxEditRequest;
+      const preview = await session.call.validateEdits(missing);
+      expect(preview).toMatchObject({ ok: false, failure: { code: 'missing-target', stepIndex: 0,
+        message: 'no sheet has the id "sheet:2"', target: { sheetId: copyFrom.sheetId } } });
+      expect(await session.submit(command(session, ++seq, 'applyEdits', { args: [missing] })))
+        .toMatchObject({ status: 'refused', result: preview });
+    } finally { handle.dispose(); legacy.dispose(); await session.dispose(); }
+  });
+
+  test('copied edit steps share per-step refusals between validation and apply', async () => {
+    const handle = wasm.openWorkbook(protectedBytes);
+    const session = await createTestWorkbookSession(protectedBytes);
+    try {
+      const target = { ...selected, range: { kind: 'a1' as const, a1: 'B1' } };
+      const copyFrom = { sheetId: 'sheet:0', a1: 'A1', row: 0, col: 0 };
+      const step = { op: 'setCellInputs', target, inputs: [['=A1']], copyFrom } satisfies XlsxEditStep;
+      const requests: { step: XlsxEditStep; code: string; message?: string }[] = [
+        { step: { ...step, copyFrom: { ...copyFrom, sheetId: 'missing-sheet' } }, code: 'missing-target' },
+        { step: { ...step, copyFrom: { ...copyFrom, row: -1 } }, code: 'invalid-step' },
+        { step: { ...step, copyFrom: { ...copyFrom, a1: 'B1' } }, code: 'invalid-step' },
+        { step: { ...step, target: { ...target, range: { kind: 'a1', a1: 'B1:B2' } }, inputs: [['plain'], ['=A1']],
+          copyFrom: { ...copyFrom, a1: 'A1048576', row: 1_048_575 } }, code: 'invalid-step' },
+        { step: { op: 'setFormulas', target, formulas: [['ZZ99999+'.repeat(4095) + '1']], copyFrom },
+          code: 'invalid-step', message: 'exceeds the formula length limit' },
+        { step: { ...step, target: selected }, code: 'locked-target' },
+      ];
+      const localVersion = handle.version();
+      const workerVersion = await session.call.version();
+      for (const { step, code, message } of requests) {
+        const local = { expectVersion: localVersion, steps: [step] };
+        const worker = { ...local, expectVersion: workerVersion };
+        const failure = {
+          code, stepIndex: 0, ...(message === undefined ? {} : { message: expect.stringContaining(message) }),
+        };
+        const preview = handle.validateEdits(local);
+        expect(preview).toMatchObject({ ok: false, failure });
+        expect(handle.applyEdits(local)).toEqual(preview as XlsxEditRefusal);
+        const workerPreview = await session.call.validateEdits(worker);
+        expect(workerPreview).toMatchObject({ ok: false, failure });
+        expect(await session.call.applyEdits(worker)).toEqual(workerPreview as XlsxEditRefusal);
+      }
+      const extra = { op: 'setCellValues' as const, target, values: [[{ kind: 'empty' as const }]], copyFrom };
+      const malformed = (expectVersion: string): XlsxEditRequest => ({
+        expectVersion, steps: [extra],
+      });
+      const unknown = /unknown field `copyFrom`/;
+      expect(() => handle.validateEdits(malformed(localVersion))).toThrow(unknown);
+      expect(() => handle.applyEdits(malformed(localVersion))).toThrow(unknown);
+      await expect(session.call.validateEdits(malformed(workerVersion))).rejects.toThrow(unknown);
+      await expect(session.call.applyEdits(malformed(workerVersion))).rejects.toThrow(unknown);
+      let seq = 0;
+      for (const { step, code } of requests) {
+        const request = { expectVersion: workerVersion, steps: [step] };
+        const preview = await session.call.validateEdits(request);
+        expect(await session.submit(command(session, ++seq, 'applyEdits', { args: [request] })))
+          .toMatchObject({ status: 'refused', reason: code, result: preview });
+      }
+      expect(await session.submit(command(session, ++seq, 'applyEdits', { args: [malformed('stale')] })))
+        .toMatchObject({ status: 'refused', reason: 'invalid-command' });
+      const stale = { expectVersion: 'stale', steps: [requests[0].step] };
+      const mixed = { ...stale, steps: [...stale.steps, { op: 'addSheet' as const }] };
+      for (const [request, failure] of [
+        [stale, { code: 'stale-version' }], [mixed, { code: 'invalid-step', stepIndex: 1 }],
+      ] as const) {
+        const local = handle.validateEdits(request);
+        expect(local).toMatchObject({ ok: false, failure });
+        expect(handle.applyEdits(request)).toEqual(local as XlsxEditRefusal);
+        const preview = await session.call.validateEdits(request);
+        expect(preview).toMatchObject({ ok: false, failure });
+        expect(await session.submit(command(session, ++seq, 'applyEdits', { args: [request] })))
+          .toMatchObject({ status: 'refused', result: preview });
+      }
+    } finally { handle.dispose(); await session.dispose(); }
+  });
+
+  test('direct worker copied edits use the catalog returned by direct structure edits', async () => {
+    const session = await createTestWorkbookSession(plainBytes);
+    try {
+      const added = await session.call.applyEdits({
+        expectVersion: await session.call.version(), steps: [{ op: 'addSheet', index: 0, name: 'Front' }],
+      });
+      if (!added.ok) throw new Error(added.failure.message);
+      const sheetId = added.receipts[0].sheetId;
+      if (!sheetId) throw new Error('Expected the added sheet ID');
+      const target = { ...selected, range: { kind: 'a1' as const, a1: 'B2' } };
+      const request = { expectVersion: added.version, steps: [
+        { op: 'setCellInputs', target, inputs: [['=A2+$A$1']], copyFrom: { sheetId, row: 0, col: 0, a1: 'A1' } },
+      ] } satisfies XlsxEditRequest;
+      expect(await session.call.validateEdits(request)).toMatchObject({ ok: true, wouldApply: true });
+      expect(await session.call.applyEdits(request)).toMatchObject({ ok: true, applied: true, receipts: [{
+        target, changedCells: [{ sheetId: target.sheetId, row: 1, col: 1, a1: 'B2' }],
+      }] });
+      expect((await session.call.cellInputs(1, 'B2')).cells[0][0].input).toBe('=B3+$A$1');
+    } finally { await session.dispose(); }
+  });
+
+  const paintCases = [
+    { name: 'one cell over a range', source: 'A1', target: 'D4:F4' },
+    { name: 'two by two clipped to three by five', source: 'A1:B2', target: 'D4:H6' },
+    { name: 'larger source', source: 'A1:B2', target: 'D4' },
+    { name: 'overlapping ranges', source: 'A1:B2', target: 'B1:C2' },
+    { name: 'merged followers', source: 'A1', target: 'J2:K2' },
+    { name: 'array fill cells', source: 'A1', target: 'J4:K4' },
+    { name: 'protected source across an inserted sheet', source: 'A1', target: 'D4', crossSheet: true },
+    { name: 'empty cells with row and column styles', source: 'L8:M9', target: 'D10:E11', inherited: true },
+    { name: 'custom number format and protection flags', source: 'A1', target: 'D4:E4', fullStyle: true },
+    { name: 'table header', source: 'A1', target: 'O1' },
+    { name: 'locked cell with formatting permission', source: 'A1', target: 'B1', protectedTarget: true },
+    { name: 'precision as displayed', source: 'A1', target: 'D4:E4', rounded: true },
+    { name: 'precision as displayed on an array follower', source: 'A1', target: 'K4', roundedFollower: true },
+    { name: 'no-op', source: 'A1', target: 'A1', noop: true },
+  ];
+  for (const item of paintCases) {
+    test(`applyFormat matches legacy paint for ${item.name}`, async () => {
+      const fixture = await formatPaintBytes(!(item.rounded || item.roundedFollower), item.protectedTarget);
+      const legacy = wasm.openWorkbook(fixture);
+      const local = wasm.openWorkbook(fixture);
+      const { session, handle: worker } = await trackedSession(undefined, fixture);
+      let seq = 0;
+      try {
+        if (item.crossSheet) {
+          const add = { type: 'addSheet', index: 0, name: 'Front' } as const;
+          legacy.applyOps([add]);
+          local.applyOps([add]);
+          expect(await session.submit(command(session, ++seq, 'applyOps', { args: [[add]] })))
+            .toMatchObject({ status: 'applied', committed: true });
+        }
+        const sheet = item.crossSheet || item.protectedTarget ? 1 : 0;
+        const sourceSheet = item.crossSheet ? 2 : 0;
+        const target = a1Target(`sheet:${sheet}`, item.target);
+        const source = a1Target(`sheet:${sourceSheet}`, item.source);
+        const workerTarget = a1Target(session.state.sheets[sheet].id, item.target);
+        const workerSource = a1Target(session.state.sheets[sourceSheet].id, item.source);
+        const snapshot = async (route: Pick<wasm.WorkbookHandle, 'captureFormat' | 'readCells'> | WorkbookSession['call'],
+          range: XlsxRangeTarget) => {
+          const ranges = item.roundedFollower ? [range, a1Target(range.sheetId, 'M4')] : [range];
+          const read = await route.readCells({ ranges });
+          if (!read.ok) throw new Error(read.failure.message);
+          return {
+            style: await route.captureFormat(sheet, item.target), cells: read.ranges[0].cells,
+            dependent: read.ranges[1]?.cells[0][0],
+          };
+        };
+        const request = (expectVersion: string, destination: XlsxRangeTarget, origin: XlsxRangeTarget): XlsxEditRequest =>
+          ({ expectVersion, steps: [{ op: 'applyFormat', target: destination, source: origin }] });
+        const before = await snapshot(legacy, target);
+        expect(await snapshot(local, target)).toEqual(before);
+        expect(await snapshot(session.call, workerTarget)).toEqual(before);
+        const histories = [legacy, local, worker].map((route) => route.historyState());
+        const applied = !item.noop;
+        const format = legacy.captureFormat(sourceSheet, item.source);
+        if (item.inherited) expect(format.sourceStyles).toEqual([2, 2, 3, null]);
+        if (item.fullStyle) expect(format.formats).toMatchObject([{
+          font: { bold: true }, border: { bottom: { style: 'Thin' } }, alignment: { h: 'Center' },
+          numberFormat: { kind: 'custom', pattern: '0.00' }, protection: { locked: false, hidden: true },
+          xfId: 1, quotePrefix: true,
+        }]);
+        expect(legacy.applyFormat(sheet, item.target, format).applied).toBe(applied);
+        const painted = await snapshot(legacy, target);
+        const changedCells = painted.cells.flat().flatMap(({ a1 }, index) =>
+          before.style.sourceStyles?.[index] === painted.style.sourceStyles?.[index] ? [] : [a1]);
+        expect(changedCells.length > 0).toBe(applied);
+        const values = (cells: typeof painted.cells) => cells.flat().map(({ value, formula }) => ({ value, formula }));
+        if (item.rounded) {
+          expect(painted.cells[0][1]).toMatchObject({ formula: 'D4*2', value: { kind: 'number', value: 2.47 } });
+        } else if (item.roundedFollower) {
+          expect(painted.cells[0][0].value).toEqual({ kind: 'number', value: 2.12 });
+          expect(painted.dependent).toMatchObject({ formula: 'K4*2', value: { kind: 'number', value: 4.24 } });
+        } else expect(values(painted.cells)).toEqual(values(before.cells));
+
+        const localRequest = request(local.version(), target, source);
+        const workerRequest = request(await session.call.version(), workerTarget, workerSource);
+        const preview = { ok: true, wouldApply: applied, previews: [{ changedCellCount: changedCells.length }] };
+        expect(local.validateEdits(localRequest)).toMatchObject(preview);
+        expect(await session.call.validateEdits(workerRequest)).toMatchObject(preview);
+        const checkReceipt = (result: XlsxEditResult, destination: XlsxRangeTarget) => {
+          if (!result.ok) throw new Error(result.failure.message);
+          expect(result.applied).toBe(applied);
+          expect(result.receipts).toHaveLength(1);
+          expect(result.receipts[0]).toMatchObject({ target: destination, changed: applied });
+          expect(result.receipts[0].changedCells.map(({ a1, sheetId }) => ({ a1, sheetId })))
+            .toEqual(changedCells.map((a1) => ({ a1, sheetId: destination.sheetId })));
+        };
+        checkReceipt(local.applyEdits(localRequest), target);
+        const ack = await session.submit(command(session, ++seq, 'applyEdits', { args: [workerRequest] }));
+        expect(ack).toMatchObject({ status: applied ? 'applied' : 'noop', committed: applied });
+        checkReceipt(ack.result as XlsxEditResult, workerTarget);
+        expect(await snapshot(local, target)).toEqual(painted);
+        expect(await snapshot(session.call, workerTarget)).toEqual(painted);
+        for (const [index, route] of [legacy, local, worker].entries()) {
+          expect(route.historyState().undoDepth).toBe(histories[index].undoDepth + Number(applied));
+        }
+
+        if (applied) {
+          for (const action of ['undo', 'redo'] as const) {
+            expect(legacy[action]().applied).toBe(true);
+            expect(local[action]().applied).toBe(true);
+            expect(await session.submit(command(session, ++seq, action, { args: [] })))
+              .toMatchObject({ status: 'applied', committed: true });
+            const expected = action === 'undo' ? before : painted;
+            expect(await snapshot(legacy, target)).toEqual(expected);
+            expect(await snapshot(local, target)).toEqual(expected);
+            expect(await snapshot(session.call, workerTarget)).toEqual(expected);
+          }
+        }
+      } finally { legacy.dispose(); local.dispose(); await session.dispose(); }
+    });
+  }
+
+  const fillCases = [
+    { name: 'down', from: 'A1:B1', to: 'A1:B3', changed: ['A2', 'B2', 'A3', 'B3'] },
+    { name: 'right', from: 'A1:B1', to: 'A1:E1', changed: ['C1', 'D1', 'E1'] },
+    { name: 'both directions', from: 'A1:B2', to: 'A1:D4',
+      changed: ['C1', 'D1', 'C2', 'D2', 'A3', 'B3', 'C3', 'D3', 'A4', 'B4', 'C4', 'D4'] },
+    { name: 'one row over a larger block after inserting a sheet', from: 'A1:C1', to: 'A1:E3',
+      changed: ['D1', 'E1', 'A2', 'B2', 'C2', 'D2', 'E2', 'A3', 'B3', 'C3', 'D3', 'E3'], insertSheet: true },
+    { name: 'row and column styles on blanks', from: 'L8:M9', to: 'L8:M11', changed: ['L10', 'M10', 'L11'] },
+    { name: 'a plain blank over a column style', from: 'K8:K9', to: 'K8:L9', changed: ['L8', 'L9'] },
+    { name: 'an already pinned plain blank', from: 'K9', to: 'K9:L9', changed: [], pinPlain: true },
+    { name: 'an unchanged extension', from: 'P6', to: 'P6:Q7', changed: [] },
+    { name: 'identical ranges', from: 'A1:B1', to: 'A1:B1', changed: [] },
+  ];
+  for (const { name, from, to, changed, insertSheet, pinPlain } of fillCases) {
+    test(`fillRange edit matches legacy fill ${name}`, async () => {
+      const fixture = await fillEditBytes();
+      const legacy = wasm.openWorkbook(fixture);
+      const local = wasm.openWorkbook(fixture);
+      const { session, handle: worker } = await trackedSession(undefined, fixture);
+      let seq = 0;
+      try {
+        if (insertSheet) {
+          const add = { type: 'addSheet', index: 0, name: 'Front' } as const;
+          legacy.applyOps([add]);
+          local.applyOps([add]);
+          expect(await session.submit(command(session, ++seq, 'applyOps', { args: [[add]] })))
+            .toMatchObject({ status: 'applied', committed: true });
+        }
+        const sheet = Number(!!insertSheet);
+        if (pinPlain) {
+          expect(legacy.fillRange(sheet, from, to).applied).toBe(true);
+          expect(local.fillRange(sheet, from, to).applied).toBe(true);
+          expect(await session.submit(command(session, ++seq, 'fillRange', { args: [sheet, from, to] })))
+            .toMatchObject({ status: 'applied', committed: true });
+        }
+        const sheetId = `sheet:${sheet}`;
+        const workerSheetId = session.state.sheets[sheet].id;
+        const request = (expectVersion: string, id: string): XlsxEditRequest => ({
+          expectVersion, steps: [{ op: 'fillRange', source: a1Target(id, from), target: a1Target(id, to) }],
+        });
+        const snapshot = async (route: Pick<wasm.WorkbookHandle, 'captureFormat' | 'readCells'> | WorkbookSession['call'],
+          id: string) => {
+          const read = await route.readCells({ ranges: [a1Target(id, to)] });
+          if (!read.ok) throw new Error(read.failure.message);
+          return { cells: read.ranges[0].cells, style: await route.captureFormat(sheet, to) };
+        };
+        const before = await snapshot(legacy, sheetId);
+        const depths = [legacy, local, worker].map((route) => route.historyState().undoDepth);
+        const applied = changed.length > 0;
+        expect(legacy.fillRange(sheet, from, to).applied).toBe(applied);
+        const filled = await snapshot(legacy, sheetId);
+        if (name === 'both directions') {
+          expect(filled.cells[2][3]).toMatchObject({
+            formula: 'C3+C$1+$A3+$A$1', value: { kind: 'number', value: 36 },
+          });
+        }
+
+        const localRequest = request(local.version(), sheetId);
+        const workerRequest = request(await session.call.version(), workerSheetId);
+        const preview = { ok: true, wouldApply: applied, previews: [{ changedCellCount: changed.length }] };
+        expect(local.validateEdits(localRequest)).toMatchObject(preview);
+        expect(await session.call.validateEdits(workerRequest)).toMatchObject(preview);
+        const checkReceipt = (result: XlsxEditResult, id: string) => {
+          if (!result.ok) throw new Error(result.failure.message);
+          expect(result.applied).toBe(applied);
+          expect(result.receipts).toHaveLength(1);
+          expect(result.receipts[0]).toMatchObject({ changed: applied, target: a1Target(id, to) });
+          expect(result.receipts[0].changedCells.map(({ a1, sheetId }) => ({ a1, sheetId })))
+            .toEqual(changed.map((a1) => ({ a1, sheetId: id })));
+        };
+        checkReceipt(local.applyEdits(localRequest), sheetId);
+        const ack = await session.submit(command(session, ++seq, 'applyEdits', { args: [workerRequest] }));
+        expect(ack).toMatchObject({ status: applied ? 'applied' : 'noop', committed: applied });
+        checkReceipt(ack.result as XlsxEditResult, workerSheetId);
+        if (!applied) {
+          expect(local.version()).toBe(localRequest.expectVersion);
+          expect(await session.call.version()).toBe(workerRequest.expectVersion);
+        }
+        expect(await snapshot(local, sheetId)).toEqual(filled);
+        expect(await snapshot(session.call, workerSheetId)).toEqual(filled);
+        expect([legacy, local, worker].map((route) => route.historyState().undoDepth))
+          .toEqual(depths.map((depth) => depth + Number(applied)));
+
+        if (applied) {
+          for (const action of ['undo', 'redo'] as const) {
+            expect(legacy[action]().applied).toBe(true);
+            expect(local[action]().applied).toBe(true);
+            expect(await session.submit(command(session, ++seq, action, { args: [] })))
+              .toMatchObject({ status: 'applied', committed: true });
+            const expected = action === 'undo' ? before : filled;
+            expect(await snapshot(legacy, sheetId)).toEqual(expected);
+            expect(await snapshot(local, sheetId)).toEqual(expected);
+            expect(await snapshot(session.call, workerSheetId)).toEqual(expected);
+          }
+        }
+      } finally { legacy.dispose(); local.dispose(); await session.dispose(); }
+    });
+  }
+
+  test('fillRange edit validation and application agree on refusals', async () => {
+    const fill = (from: string, to: string, sourceId = 'sheet:0', targetId = 'sheet:0') =>
+      ({ op: 'fillRange', source: a1Target(sourceId, from), target: a1Target(targetId, to) }) as const;
+    const cases: { steps: XlsxEditStep[]; code: string; message?: string }[] = [
+      { steps: [fill('B2', 'B1:B2')], code: 'invalid-step' },
+      { steps: [fill('B2', 'A2:B2')], code: 'invalid-step' },
+      { steps: [fill('B2', 'B3:B4')], code: 'invalid-step' },
+      { steps: [fill('A1', 'A1:A2', 'sheet:1')], code: 'invalid-step' },
+      { steps: [fill('A1', 'A1:A2', 'missing')], code: 'missing-target' },
+      { steps: [fill('A1', 'A1:A2', 'sheet:0', 'missing')], code: 'missing-target' },
+      { steps: [fill('XFE1', 'A1:A2')], code: 'invalid-step' },
+      { steps: [fill('A1', 'A1:A1048577')], code: 'invalid-step' },
+      { steps: [fill('J2', 'J2:K2')], code: 'unsupported', message: 'fill cannot safely preserve merged cells' },
+      { steps: [fill('J2', 'J2:J3')], code: 'unsupported', message: 'fill cannot safely preserve merged cells' },
+      { steps: [fill('J2:K2', 'J2:K3')], code: 'unsupported', message: 'fill cannot safely preserve merged cells' },
+      { steps: [fill('J4', 'J4:K4')], code: 'unsupported', message: 'fill cannot safely preserve array formulas' },
+      { steps: [fill('J4:K4', 'J4:K5')], code: 'unsupported', message: 'fill cannot safely preserve array formulas' },
+      { steps: [fill('N1', 'N1:O1')], code: 'unsupported', message: 'fill cannot safely preserve Excel tables' },
+      { steps: [fill('A1', 'A1:A100001')], code: 'limit-exceeded' },
+      { steps: [fill('A1:A100001', 'A1:B100001')], code: 'limit-exceeded' },
+      { steps: [fill('B9', 'B9:B10')], code: 'invalid-step', message: 'fill cannot copy a formula above the length limit' },
+      { steps: [fill('A1', 'A1:B2'), fill('B1', 'B1:B3')], code: 'overlapping-steps' },
+      { steps: [fill('A1', 'A1:B2'), { op: 'patchStyle', target: a1Target('sheet:0', 'B1'), patch: { bold: true } }],
+        code: 'overlapping-steps' },
+      { steps: [{ op: 'setNumberFormat', target: a1Target('sheet:0', 'B1'), format: 'percent' }, fill('A1', 'A1:B2')],
+        code: 'overlapping-steps' },
+    ];
+    const protectedCases: typeof cases = [
+      { steps: [{ ...fill('B1', 'B1:C1'), expect: { cells: [[{}, { displayText: 'wrong' }]] } }],
+        code: 'locked-target', message: 'C1 is locked on protected sheet "Protected"' },
+      { steps: [fill('A1', 'A1:B1')], code: 'locked-target', message: 'sheet "Protected" is protected' },
+    ];
+    for (const { fixture, refusals } of [
+      { fixture: await fillEditBytes(true), refusals: cases }, { fixture: protectedBytes, refusals: protectedCases },
+    ]) {
+      const local = wasm.openWorkbook(fixture);
+      const session = await createTestWorkbookSession(fixture);
+      try {
+        const workerVersion = await session.call.version();
+        for (const { steps, code, message } of refusals) {
+          const localRequest = { expectVersion: local.version(), steps };
+          const workerRequest = { expectVersion: workerVersion, steps };
+          const refusal = { ok: false, failure: { code, ...(message === undefined ? {} : { message }) } };
+          const preview = local.validateEdits(localRequest);
+          const workerPreview = await session.call.validateEdits(workerRequest);
+          expect(preview).toMatchObject(refusal);
+          expect(workerPreview).toMatchObject(refusal);
+          expect(local.applyEdits(localRequest)).toEqual(preview as XlsxEditRefusal);
+          expect(await session.call.applyEdits(workerRequest)).toEqual(workerPreview as XlsxEditRefusal);
+        }
+        for (const [index, { steps, code }] of refusals.entries()) {
+          const request = { expectVersion: workerVersion, steps };
+          const result = await session.call.validateEdits(request);
+          expect(await session.submit(command(session, index + 1, 'applyEdits', { args: [request] })))
+            .toMatchObject({ status: 'refused', reason: code, committed: false, result });
+        }
+        expect(await session.call.version()).toBe(workerVersion);
+      } finally { local.dispose(); await session.dispose(); }
+    }
+  });
+
+  test('direct worker fillRange translates both sheet ids after inserting a sheet', async () => {
+    const session = await createTestWorkbookSession(plainBytes);
+    try {
+      const added = await session.call.applyEdits({
+        expectVersion: await session.call.version(), steps: [{ op: 'addSheet', index: 0, name: 'Front' }],
+      });
+      if (!added.ok) throw new Error(added.failure.message);
+      const source = a1Target('sheet:0', 'A1');
+      const target = a1Target('sheet:0', 'A1:A2');
+      const request = (origin: XlsxRangeTarget): XlsxEditRequest => ({
+        expectVersion: added.version, steps: [{ op: 'fillRange', source: origin, target }],
+      });
+      const missing = request({ ...source, sheetId: 'sheet:2' });
+      const preview = await session.call.validateEdits(missing);
+      expect(preview).toMatchObject({ ok: false, failure: { code: 'missing-target', target: { sheetId: 'sheet:2' } } });
+      expect(await session.call.applyEdits(missing)).toEqual(preview as XlsxEditRefusal);
+      expect(await session.call.validateEdits(request(source))).toMatchObject({ ok: true, wouldApply: true });
+      expect(await session.call.applyEdits(request(source))).toMatchObject({ ok: true, applied: true, receipts: [{
+        target, changedCells: [{ sheetId: 'sheet:0', row: 1, col: 0, a1: 'A2' }],
+      }] });
+      expect((await session.call.cellInputs(1, 'A2')).cells[0][0].input).toBe('1');
+    } finally { await session.dispose(); }
+  });
+
+  test('applyFormat shares range, protection, budget and overlap refusals across edit routes', async () => {
+    const target = a1Target('sheet:0', 'D4');
+    const source = a1Target('sheet:0', 'A1');
+    const paint = { op: 'applyFormat', target, source } as const;
+    const cases: { steps: XlsxEditStep[]; code: string }[] = [
+      { steps: [{ ...paint, target: { ...target, sheetId: 'missing' } }], code: 'missing-target' },
+      { steps: [{ ...paint, source: { ...source, sheetId: 'missing' } }], code: 'missing-target' },
+      { steps: [{ ...paint, target: a1Target('sheet:0', 'A0') }], code: 'invalid-step' },
+      { steps: [{ ...paint, source: a1Target('sheet:0', 'A:A') }], code: 'invalid-step' },
+      { steps: [{ ...paint, source: a1Target('sheet:0', 'XFE1') }], code: 'invalid-step' },
+      { steps: [{ ...paint, target: a1Target('sheet:0', 'A1:A100001') }], code: 'limit-exceeded' },
+      { steps: [{ ...paint, source: a1Target('sheet:0', 'A1:A100001') }], code: 'limit-exceeded' },
+      { steps: [paint, { op: 'patchStyle', target, patch: { clear: ['bold'] } }], code: 'overlapping-steps' },
+      { steps: [{ op: 'setNumberFormat', target, format: 'percent' }, paint], code: 'overlapping-steps' },
+    ];
+    for (const { fixture, refusals } of [
+      { fixture: await formatPaintBytes(), refusals: cases },
+      { fixture: protectedBytes, refusals: [{ steps: [{ ...paint, target: a1Target('sheet:0', 'B1') }], code: 'locked-target' }] },
+    ]) {
+      const local = wasm.openWorkbook(fixture);
+      const session = await createTestWorkbookSession(fixture);
+      const workerVersion = await session.call.version();
+      try {
+        for (const { steps, code } of refusals) {
+          const localRequest = { expectVersion: local.version(), steps };
+          const workerRequest = { expectVersion: workerVersion, steps };
+          const preview = local.validateEdits(localRequest);
+          const workerPreview = await session.call.validateEdits(workerRequest);
+          expect(preview).toMatchObject({ ok: false, failure: { code } });
+          expect(workerPreview).toMatchObject({ ok: false, failure: { code } });
+          expect(local.applyEdits(localRequest)).toEqual(preview as XlsxEditRefusal);
+          expect(await session.call.applyEdits(workerRequest)).toEqual(workerPreview as XlsxEditRefusal);
+        }
+        let seq = 0;
+        for (const { steps, code } of refusals) {
+          const request = { expectVersion: workerVersion, steps };
+          const result = await session.call.validateEdits(request);
+          expect(await session.submit(command(session, ++seq, 'applyEdits', { args: [request] })))
+            .toMatchObject({ status: 'refused', reason: code, result });
+        }
+      } finally { local.dispose(); await session.dispose(); }
+    }
+  });
+
+  test('direct worker applyFormat uses both pre-edit sheet ids without aliasing missing sources', async () => {
+    const session = await createTestWorkbookSession(await formatPaintBytes());
+    try {
+      const added = await session.call.applyEdits({
+        expectVersion: await session.call.version(), steps: [{ op: 'addSheet', index: 0, name: 'Front' }],
+      });
+      if (!added.ok) throw new Error(added.failure.message);
+      const target = a1Target('sheet:0', 'D4');
+      const source = a1Target('sheet:1', 'A1');
+      const missing = { expectVersion: added.version, steps: [
+        { op: 'applyFormat', target, source: { ...source, sheetId: 'sheet:2' } },
+      ] } satisfies XlsxEditRequest;
+      const preview = await session.call.validateEdits(missing);
+      expect(preview).toMatchObject({ ok: false, failure: { code: 'missing-target', stepIndex: 0,
+        message: 'no sheet has the id "sheet:2"', target: { sheetId: 'sheet:2' } } });
+      expect(await session.call.applyEdits(missing)).toEqual(preview as XlsxEditRefusal);
+      const request = { expectVersion: added.version, steps: [{ op: 'applyFormat', target, source }] } satisfies XlsxEditRequest;
+      expect(await session.call.validateEdits(request)).toMatchObject({ ok: true, wouldApply: true });
+      const format = await session.call.captureFormat(2, 'A1');
+      expect(await session.call.applyEdits(request)).toMatchObject({ ok: true, applied: true, receipts: [{
+        target, changedCells: [{ sheetId: target.sheetId, row: 3, col: 3, a1: 'D4' }],
+      }] });
+      expect(await session.call.captureFormat(1, 'D4')).toEqual(format);
+      const commandRequest = { ...missing, expectVersion: await session.call.version() };
+      const refusal = await session.call.validateEdits(commandRequest);
+      expect(await session.submit(command(session, 1, 'applyEdits', { args: [commandRequest] })))
+        .toMatchObject({ status: 'refused', reason: 'missing-target', result: refusal });
+    } finally { await session.dispose(); }
+  });
+
+  test('applyFormat reads the original source and wins over the number format inferred by input', async () => {
+    const fixture = await formatPaintBytes();
+    const local = wasm.openWorkbook(fixture);
+    const { session, handle: worker } = await trackedSession(undefined, fixture);
+    try {
+      const target = a1Target('sheet:0', 'D4');
+      const source = a1Target('sheet:0', 'A1');
+      expect(await session.submit(command(session, 1, 'select', { selection: target })))
+        .toMatchObject({ status: 'applied' });
+      const format = local.captureFormat(0, 'A1');
+      const steps: XlsxEditStep[] = [
+        { op: 'patchStyle', target: source, patch: { bold: false } },
+        { op: 'applyFormat', target, source },
+        { op: 'setCellInputs', target, inputs: [['25%']] },
+      ];
+      const depth = local.historyState().undoDepth;
+      const workerDepth = worker.historyState().undoDepth;
+      expect(local.applyEdits({ expectVersion: local.version(), steps })).toMatchObject({ ok: true, applied: true });
+      expect(await session.submit(command(session, 2, 'applyEdits', { args: [{
+        expectVersion: await session.call.version(), steps,
+      }] }))).toMatchObject({ status: 'applied', committed: true, result: { ok: true, receipts: [
+        { changed: true }, { changed: true }, { changed: true },
+      ] } });
+      expect(local.captureFormat(0, 'D4')).toEqual(format);
+      expect(await session.call.captureFormat(0, 'D4')).toEqual(format);
+      expect(await session.call.readCells({ ranges: [target] })).toMatchObject({ ok: true, ranges: [{
+        cells: [[{ value: { kind: 'number', value: 0.25 }, displayText: '0.25' }]],
+      }] });
+      expect(session.editState.formatting?.bold).toBe(true);
+      expect(local.historyState().undoDepth).toBe(depth + 1);
+      expect(worker.historyState().undoDepth).toBe(workerDepth + 1);
+    } finally { local.dispose(); await session.dispose(); }
+  });
+
+  for (const collaborative of [false, true]) {
+    test(`noncanonical conditional formulas ${collaborative ? 'are refused in collaborative' : 'commit in standalone'} workbooks`, async () => {
+      const session = await createTestWorkbookSession(plainBytes, undefined, collaborative ? { collaborative, clientId: 9303 } : {});
+      const handle = wasm.openWorkbook(plainBytes, collaborative ? { collaborative, clientId: 9304 } : {});
+      const step: XlsxEditStep = { op: 'addConditionalFormat', target: selected,
+        rule: { type: 'expression', formulas: [' =1'], format: {} } };
+      try {
+        const local = { expectVersion: handle.version(), steps: [step] };
+        const worker = { ...local, expectVersion: await session.call.version() };
+        const preview = handle.validateEdits(local);
+        const workerPreview = await session.call.validateEdits(worker);
+        if (collaborative) {
+          const refusal = { ok: false, failure: { code: 'invalid-step', stepIndex: 0 } };
+          expect(preview).toMatchObject(refusal);
+          expect(handle.applyEdits(local)).toEqual(preview as XlsxEditRefusal);
+          expect(workerPreview).toMatchObject(refusal);
+          expect(await session.submit(command(session, 1, 'applyEdits', { args: [worker] })))
+            .toMatchObject({ status: 'refused', reason: 'invalid-step', result: workerPreview });
+        } else {
+          expect(preview).toMatchObject({ ok: true, wouldApply: true });
+          expect(handle.applyEdits(local)).toMatchObject({ ok: true, applied: true });
+          expect(handle.conditionalFormats(0)).toMatchObject([{ formulas: ['1'] }]);
+          expect(workerPreview).toMatchObject({ ok: true, wouldApply: true });
+          expect(await session.submit(command(session, 1, 'applyEdits', { args: [worker] })))
+            .toMatchObject({ status: 'applied', result: { ok: true, applied: true } });
+        }
+      } finally { handle.dispose(); await session.dispose(); }
+    });
+  }
+
+  test('conditional format receipts read rules only after a committed addition', async () => {
+    const { handle, session } = await trackedSession();
+    const reads = spyOn(XlsxDocument.prototype, 'conditionalFormatsJson');
+    const add: XlsxEditStep = { op: 'addConditionalFormat', target: selected,
+      rule: { type: 'expression', formulas: ['1'], format: {} } };
+    try {
+      const oversized = { expectVersion: handle.version(), steps: Array<XlsxEditStep>(129).fill(add) };
+      expect(handle.validateEdits(oversized)).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
+      expect(handle.applyEdits(oversized)).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
+      expect(await session.call.validateEdits(oversized)).toMatchObject({ ok: false, failure: { code: 'limit-exceeded' } });
+      expect(await session.submit(command(session, 1, 'applyEdits', { args: [oversized] })))
+        .toMatchObject({ status: 'refused', reason: 'limit-exceeded' });
+      expect(reads).not.toHaveBeenCalled();
+
+      const request = { expectVersion: handle.version(), steps: [add] };
+      expect(await session.call.validateEdits(request)).toMatchObject({ ok: true, wouldApply: true });
+      expect(reads).not.toHaveBeenCalled();
+      const committed = await session.submit(command(session, 2, 'applyEdits', { args: [request] }));
+      expect(committed).toMatchObject({ status: 'applied', result: { receipts: [{ ruleId: expect.any(String) }] } });
+      expect(reads.mock.calls).toEqual([[0]]);
+    } finally { reads.mockRestore(); await session.dispose(); }
+  });
+
+  for (const worker of [false, true]) {
+    test(`ignores unknown differential format fields through the ${worker ? 'worker' : 'in-thread'} route`, async () => {
+      const tracked = worker ? await trackedSession() : undefined;
+      const handle = tracked?.handle ?? wasm.openWorkbook(plainBytes);
+      const session = tracked?.session;
+      const known = { bold: true, fill: '#112233' };
+      const format = { ...known, unknown: true };
+      const request: XlsxEditRequest = { expectVersion: handle.version(), steps: [{
+        op: 'addConditionalFormat', target: selected,
+        rule: { type: 'expression', formulas: ['1'], format },
+      }] };
+      const applied = { ok: true, applied: true, receipts: [{ ruleId: expect.any(String) }] };
+      try {
+        if (session) {
+          expect(await session.call.validateEdits(request)).toMatchObject({ ok: true, wouldApply: true });
+          expect(await session.call.applyEdits(request)).toMatchObject(applied);
+          const currentRequest = { ...request, expectVersion: handle.version() };
+          expect(await session.submit(command(session, 1, 'applyEdits', { args: [currentRequest] })))
+            .toMatchObject({ status: 'applied', result: applied });
+          const replay = await workbookSessionInternals.get(session)!.replay({
+            sequence: 1, calculation: { nowSerial: 0, randSeed: 0 },
+            op: { method: 'applyEdits', args: [{ ...request, expectVersion: handle.version() }] },
+          });
+          expect(replay).toMatchObject({ sequence: 1, result: applied });
+        } else {
+          expect(handle.validateEdits(request)).toMatchObject({ ok: true, wouldApply: true });
+          expect(handle.applyEdits(request)).toMatchObject(applied);
+        }
+        expect(handle.conditionalFormats(0).map((rule) => rule.format)).toEqual(session ? [known, known, known] : [known]);
+      } finally {
+        if (session) await session.dispose();
+        else handle.dispose();
+      }
+    });
+  }
+
+  test('refuses deletion of an empty legacy defined name in a collaborative workbook', async () => {
+    const zip = await JSZip.loadAsync(plainBytes);
+    const path = 'xl/workbook.xml';
+    const xml = await zip.file(path)!.async('string');
+    zip.file(path, xml.replace('</workbook>', '<definedNames><definedName name="">7</definedName></definedNames></workbook>'));
+    const source = await zip.generateAsync({ type: 'uint8array' });
+    const session = await createTestWorkbookSession(source, undefined, { collaborative: true, clientId: 9305 });
+    const handle = wasm.openWorkbook(source, { collaborative: true, clientId: 9306 });
+    try {
+      const steps: XlsxEditStep[] = [{ op: 'deleteDefinedName', name: '' }];
+      const local = { expectVersion: handle.version(), steps };
+      const worker = { expectVersion: await session.call.version(), steps };
+      const names = { items: [{ name: '' }] };
+      expect(handle.listDefinedNames()).toMatchObject(names);
+      expect(await session.call.listDefinedNames({})).toMatchObject(names);
+      const refusal = { ok: false, failure: { code: 'invalid-step', stepIndex: 0 } };
+      const preview = handle.validateEdits(local);
+      expect(preview).toMatchObject(refusal);
+      expect(handle.applyEdits(local)).toEqual(preview as XlsxEditRefusal);
+      const workerPreview = await session.call.validateEdits(worker);
+      expect(workerPreview).toMatchObject(refusal);
+      expect(await session.call.applyEdits(worker)).toEqual(workerPreview as XlsxEditRefusal);
+      expect(await session.submit(command(session, 1, 'applyEdits', { args: [worker] })))
+        .toMatchObject({ status: 'refused', reason: 'invalid-step', result: workerPreview });
+    } finally { handle.dispose(); await session.dispose(); }
+  });
+
+  test('legacy defined names can be kept or deleted through either edit route', async () => {
+    const zip = await JSZip.loadAsync(plainBytes);
+    const path = 'xl/workbook.xml';
+    const xml = await zip.file(path)!.async('string');
+    zip.file(path, xml.replace('</workbook>', '<definedNames><definedName name="A1">7</definedName></definedNames></workbook>'));
+    const source = await zip.generateAsync({ type: 'uint8array' });
+    const handle = wasm.openWorkbook(source);
+    const session = await createTestWorkbookSession(source);
+    try {
+      const cases: [XlsxEditStep, boolean][] = [
+        [{ op: 'setDefinedName', name: 'A1', refersTo: '7' }, false],
+        [{ op: 'deleteDefinedName', name: 'A1' }, true],
+        [{ op: 'deleteDefinedName', name: 'A1' }, false],
+        [{ op: 'deleteDefinedName', name: '_xlnm.Print_Area' }, false],
+      ];
+      for (const [index, [step, changed]] of cases.entries()) {
+        const request = { expectVersion: handle.version(), steps: [step] };
+        const worker = { ...request, expectVersion: await session.call.version() };
+        const preview = { ok: true, wouldApply: changed, previews: [{ wouldChange: changed }] };
+        const result = { ok: true, applied: changed, receipts: [{ changed }] };
+        expect(handle.validateEdits(request)).toMatchObject(preview);
+        expect(handle.applyEdits(request)).toMatchObject(result);
+        expect(await session.call.validateEdits(worker)).toMatchObject(preview);
+        expect(await session.submit(command(session, index + 1, 'applyEdits', { args: [worker] })))
+          .toMatchObject({ status: changed ? 'applied' : 'noop', result });
+      }
+    } finally { handle.dispose(); await session.dispose(); }
+  });
+
+  test('mixed structure batches respect worker calculation validation and read-only state', async () => {
+    const { handle, session } = await trackedSession({ nowSerial: 0, randSeed: 0 });
+    try {
+      const request = { expectVersion: session.confirmedBasis.version,
+        steps: [{ op: 'addSheet' as const }, { op: 'addSheet' as const }] };
+      const malformed = { ...request, calculation: { nowSerial: NaN } };
+      expect(() => handle.validateEdits(malformed)).toThrow(TypeError);
+      expect(() => handle.applyEdits(malformed)).toThrow(TypeError);
+      expect(await session.submit(command(session, 1, 'applyEdits', { args: [malformed] })))
+        .toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
+      expect(await session.submit(command(session, 2, 'applyEdits', { args: [
+        { ...request, steps: [{ op: 'addSheet', index: -1 }, request.steps[1]] },
+      ] }))).toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
+      await session.submit(command(session, 3, 'setReadOnly', { readOnly: true }));
+      expect(await session.submit(command(session, 4, 'applyEdits', { args: [request] })))
+        .toMatchObject({ status: 'refused', reason: 'read-only', committed: false });
+    } finally { await session.dispose(); }
+  });
+
+  test('worker command admission refuses protection overrides for all steps', async () => {
+    const session = await createTestWorkbookSession(protectedBytes);
+    try {
+      const cell = { op: 'setCellInputs', target: selected, inputs: [['edited']] };
+      const structure = { op: 'renameSheet', sheetId: selected.sheetId, name: 'New' };
+      for (const [index, steps] of [[cell], [structure], [cell, structure]].entries()) {
+        const request = { expectVersion: session.confirmedBasis.version, source: 'agent', protectedSheets: 'allow', steps };
+        expect(await session.submit(command(session, index + 1, 'applyEdits', { args: [request] })))
+          .toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
+      }
+    } finally { await session.dispose(); }
+  });
+
+  for (const direct of [true, false]) test(`${direct ? 'direct' : 'command'} worker reuses added sheet ids across edit batches`, async () => {
+    const session = await createTestWorkbookSession(bytes);
+    try {
+      const apply = async (seq: number, steps: Parameters<wasm.WorkbookHandle['applyEdits']>[0]['steps']) => {
+        const request = { expectVersion: await session.call.version(), steps };
+        return direct ? session.call.applyEdits(request)
+          : (await session.submit(command(session, seq, 'applyEdits', { args: [request] }))).result;
+      };
+      const added = await apply(1, [{ op: 'addSheet', index: 0, name: 'Front' }]) as XlsxEditResult;
+      if (!added.ok) throw new Error(added.failure.message);
+      const { sheetId } = added.receipts[0];
+      expect(sheetId).toBe('command-sheet:2');
+      if (!sheetId) throw new Error('Expected an added sheet ID');
+      const target = { sheetId, range: { kind: 'a1' as const, a1: 'A1:XFD1048576' } };
+      expect(await apply(2, [{ op: 'moveSheet', sheetId, index: 0 }]))
+        .toMatchObject({ ok: true, applied: false, receipts: [{ target, changed: false }] });
+      expect(await apply(3, [{ op: 'renameSheet', sheetId, name: 'Front' }]))
+        .toMatchObject({ ok: true, applied: false, receipts: [{ target, changed: false }] });
+      const anchor = { sheetId, range: { kind: 'a1' as const, a1: 'A1' } };
+      const format = await apply(4, [{ op: 'addConditionalFormat', target: anchor,
+        rule: { type: 'expression', formulas: ['1'], format: { bold: true } } }]) as XlsxEditResult;
+      if (!format.ok) throw new Error(format.failure.message);
+      expect(format.receipts[0].target).toEqual(anchor);
+      const { ruleId } = format.receipts[0];
+      if (!ruleId) throw new Error('Expected a committed rule ID');
+      expect(await apply(5, [{ op: 'removeConditionalFormat', sheetId, ruleId }]))
+        .toMatchObject({ ok: true, applied: true, receipts: [{ target: anchor }] });
+      expect(await apply(6, [{ op: 'setDefinedName', name: 'BatchRate', refersTo: '7', scope: sheetId }]))
+        .toMatchObject({ ok: true, applied: true, receipts: [{ target: anchor }] });
+      expect((await session.call.listDefinedNames({ scope: 0 })).items.map(({ name }) => name)).toContain('BatchRate');
+    } finally { await session.dispose(); }
+  });
+
+  test('direct worker and in-thread agent edits honor the protection override for structure steps', async () => {
+    const handle = wasm.openWorkbook(protectedBytes);
+    const session = await createTestWorkbookSession(protectedBytes);
+    try {
+      for (const route of [session.call, handle]) {
+        const request = { expectVersion: await route.version(), source: 'agent' as const,
+          steps: [{ op: 'insertRows' as const, target: selected, position: 'above' as const }] };
+        expect(await route.validateEdits(request)).toMatchObject({ ok: false, failure: { code: 'locked-target' } });
+        const allowed = { ...request, protectedSheets: 'allow' };
+        expect(await route.validateEdits(allowed)).toMatchObject({ ok: true, wouldApply: true });
+        expect(await route.applyEdits(allowed)).toMatchObject({ ok: true, applied: true });
+      }
+    } finally {
+      handle.dispose();
+      await session.dispose();
+    }
+  });
+
+  test('direct worker and in-thread agent edits honor the protection override for conditional formats', async () => {
+    const handle = wasm.openWorkbook(protectedBytes);
+    const session = await createTestWorkbookSession(protectedBytes);
+    try {
+      for (const route of [session.call, handle]) {
+        const request = (step: XlsxEditStep, expectVersion: string): XlsxEditRequest => ({
+          expectVersion, source: 'agent', steps: [step],
+        });
+        const add = request({ op: 'addConditionalFormat', target: selected,
+          rule: { type: 'expression', formulas: ['1'], format: {} } }, await route.version());
+        expect(await route.validateEdits(add)).toMatchObject({ ok: false, failure: { code: 'locked-target' } });
+        const allowed = { ...add, protectedSheets: 'allow' };
+        expect(await route.validateEdits(allowed)).toMatchObject({ ok: true, wouldApply: true });
+        const added = await route.applyEdits(allowed);
+        const ruleId = added.ok ? added.receipts[0].ruleId : undefined;
+        if (!ruleId) throw new Error('Expected a committed rule ID');
+
+        const remove = request({ op: 'removeConditionalFormat', sheetId: selected.sheetId, ruleId }, await route.version());
+        expect(await route.validateEdits(remove)).toMatchObject({ ok: false, failure: { code: 'locked-target' } });
+        const allowedRemoval = { ...remove, protectedSheets: 'allow' };
+        expect(await route.validateEdits(allowedRemoval)).toMatchObject({ ok: true, wouldApply: true });
+        expect(await route.applyEdits(allowedRemoval)).toMatchObject({ ok: true, applied: true });
+      }
+    } finally { handle.dispose(); await session.dispose(); }
+  });
+
   test('ordered catalogs reads and batches use acknowledged sheet ids', async () => {
     const session = await createTestWorkbookSession(bytes);
     try {
@@ -1121,7 +2143,9 @@ describe('workbook commands', () => {
         '/worksheet" Target="worksheets/sheet2.xml', `/${kind}" Target="${kind}s/sheet2.xml`
       ));
       zip.file(`xl/${kind}s/sheet2.xml`, `<${kind} xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`);
-      const session = await createTestWorkbookSession(await zip.generateAsync({ type: 'uint8array' }));
+      const fixture = await zip.generateAsync({ type: 'uint8array' });
+      const session = await createTestWorkbookSession(fixture);
+      const local = wasm.openWorkbook(fixture);
       try {
         expect(await session.submit(command(session, 1, 'setActiveSheet', { args: [1] })))
           .toMatchObject({ status: 'applied', committed: false });
@@ -1137,9 +2161,21 @@ describe('workbook commands', () => {
         expect(await session.save()).toEqual(saved);
         expect(session.confirmedBasis.version).toBe(version);
         await session.submit(command(session, 4, 'setActiveSheet', { args: [0] }));
+        const nonWorksheet = a1Target('sheet:1', 'A1');
+        for (const [index, [target, source]] of [[selected, nonWorksheet], [nonWorksheet, selected]].entries()) {
+          const steps = [{ op: 'applyFormat' as const, target, source }];
+          const localRequest = { expectVersion: local.version(), steps };
+          const workerRequest = { expectVersion: version, steps };
+          const preview = local.validateEdits(localRequest);
+          const workerPreview = await session.call.validateEdits(workerRequest);
+          expect(preview).toMatchObject({ ok: false, failure: { code: 'unsupported', target: nonWorksheet } });
+          expect(local.applyEdits(localRequest)).toEqual(preview as XlsxEditRefusal);
+          expect(await session.submit(command(session, 5 + index, 'applyEdits', { args: [workerRequest] })))
+            .toMatchObject({ status: 'refused', reason: 'unsupported', result: workerPreview });
+        }
         expect(session.editState).toMatchObject({ selectionEditable: true, formattingAvailable: true });
         expect(session.failure).toBeUndefined();
-      } finally { await session.dispose(); }
+      } finally { local.dispose(); await session.dispose(); }
     });
   }
 
@@ -1308,7 +2344,7 @@ describe('workbook commands', () => {
           let cells = 0;
           for (const step of request.steps) {
             expect(step).toMatchObject({ op: 'patchStyle', patch: {} });
-            if (step.target.range.kind !== 'rowCol') throw new Error('Expected rectangle');
+            if (step.op !== 'patchStyle' || step.target.range.kind !== 'rowCol') throw new Error('Expected rectangle');
             const { start, end } = step.target.range;
             cells += (end.row - start.row + 1) * (end.col - start.col + 1);
           }
@@ -1341,7 +2377,7 @@ describe('workbook commands', () => {
         .toMatchObject({ status: 'applied', committed: true });
       const [request] = validating.mock.calls[0]!;
       const step = request.steps[0]!;
-      if (step.target.range.kind !== 'rowCol') throw new Error('Expected rectangle');
+      if (step.op !== 'patchStyle' || step.target.range.kind !== 'rowCol') throw new Error('Expected rectangle');
       const { start } = step.target.range;
       const rectangle = (rows: number) => ({ ...request, expectVersion: handle.version(), steps: [{ ...step,
         target: { ...step.target, range: { kind: 'rowCol' as const, start, end: { row: start.row + rows - 1, col: start.col + 4 } } } }] });

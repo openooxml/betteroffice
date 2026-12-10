@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { createRef } from 'react';
 import JSZip from 'jszip';
 import type { DisplayList } from '@betteroffice/docx/layout/render';
+import { DEFAULT_PARAGRAPH_FLASH_COLOR, DEFAULT_PARAGRAPH_FLASH_DURATION_MS } from '@betteroffice/docx/utils';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -22,8 +23,9 @@ import { pagedDocx } from './__fixtures__/pagedDocx';
 import { resetEngineChoiceForTests, setMissingWorkerCapabilitiesForTests } from './internals/engineChoice';
 import { setupWorkerEngine } from './__fixtures__/workerEngine';
 import { onPresented, presentedWorkerFrame } from './internals/layoutProvenance';
+import type { DocxCommandResult } from '../../commands/types';
 
-const { act, cleanup, render, waitFor } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
 
 // With a preview, a load's second session is its full one.
 const real = await import('@betteroffice/docx/yrs');
@@ -33,9 +35,14 @@ let holdFullOpen: Promise<void> | null = null;
 mock.module('@betteroffice/docx/yrs', () => ({
   ...real,
   createYrsSession: async (options: Parameters<typeof createYrsSession>[0]) => {
-    created += 1;
-    if (created === 2 && holdFullOpen) await holdFullOpen;
-    return createYrsSession(options);
+    const sessionNumber = ++created;
+    if (sessionNumber === 2 && holdFullOpen) await holdFullOpen;
+    const session = await createYrsSession(options);
+    if (sessionNumber === 1 && holdFullOpen) {
+      const openPreview = session.openDocxPreview;
+      session.openDocxPreview = (bytes, _blocks, budget) => openPreview(bytes, 1, budget);
+    }
+    return session;
   },
 }));
 const canvasReplay = await import('./canvasReplay');
@@ -60,11 +67,13 @@ const fixture = (path: string) => {
 const quiet = { error: console.error, warn: console.warn };
 const originalWorker = globalThis.Worker;
 let compileModule: ReturnType<typeof spyOn<typeof wasm, 'editWasmModule'>> | null = null;
+let canvasContext: ReturnType<typeof spyOn<HTMLCanvasElement, 'getContext'>> | null = null;
 
 async function installWorker() {
   const startWorker = await residentWorkerFactory();
   const workers: InProcessResidentWorker[] = [];
-  compileModule = spyOn(wasm, 'editWasmModule').mockResolvedValue(new WebAssembly.Module(
+  compileModule = spyOn(wasm, 'editWasmModule');
+  compileModule.mockResolvedValue(new WebAssembly.Module(
     new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
   ));
   setMissingWorkerCapabilitiesForTests([]);
@@ -76,6 +85,14 @@ async function installWorker() {
     }
   } as unknown as typeof Worker;
   return { workers };
+}
+
+async function installPeerlessWorker() {
+  canvasContext = spyOn(HTMLCanvasElement.prototype, 'getContext');
+  canvasContext.mockReturnValue({
+    save() {}, restore() {}, setTransform() {}, clearRect() {}, drawImage() {},
+  } as unknown as CanvasRenderingContext2D);
+  return installWorker();
 }
 
 beforeAll(async () => {
@@ -97,16 +114,21 @@ beforeEach(() => {
   globalThis.Worker = undefined as unknown as typeof Worker;
 });
 afterEach(async () => {
-  cleanup();
-  takePreloadedResidentEngineWorker()?.destroy();
-  await act(async () => {});
-  compileModule?.mockRestore();
-  compileModule = null;
-  resetEngineChoiceForTests();
-  globalThis.Worker = originalWorker;
-  created = 0;
-  holdFullOpen = null;
-  holdReplays = null;
+  try {
+    cleanup();
+    takePreloadedResidentEngineWorker()?.destroy();
+    await act(async () => {});
+  } finally {
+    compileModule?.mockRestore();
+    compileModule = null;
+    canvasContext?.mockRestore();
+    canvasContext = null;
+    resetEngineChoiceForTests();
+    globalThis.Worker = originalWorker;
+    created = 0;
+    holdFullOpen = null;
+    holdReplays = null;
+  }
 });
 afterAll(async () => {
   await new Promise((done) => setTimeout(done, 100));
@@ -116,32 +138,610 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-test('a preview reports its first page painted before the full document opens', async () => {
+test('an in-thread preview paints first and onReady exposes the committed full document', async () => {
   let releaseFullOpen = () => {};
   holdFullOpen = new Promise((done) => (releaseFullOpen = done));
   const ref = createRef<Editor>();
   let painted = 0;
-  render(
+  const readNow = (api: Editor) => ({
+    document: api.getDocument(),
+    paragraphs: api.readParagraphs({ view: 'accepted' }).then((result) => result, (error: unknown) => error),
+  });
+  const ready = mock(readNow);
+  const view = render(
     <DocxEditor
       ref={ref}
       previewFirstPage
       experimentalWorkerOpen={false}
-      documentBuffer={fixture('page-fragments/pages.docx')}
+      documentBuffer={await pagedDocx(2)}
       onFirstPagePainted={() => (painted += 1)}
+      onReady={ready}
     />
   );
   await waitFor(() => expect(created).toBe(2), { timeout: 20_000 });
   expect(painted).toBe(1);
+  expect(ready).not.toHaveBeenCalled();
 
-  await act(async () => releaseFullOpen());
-  await waitFor(() => expect(ref.current!.getDocument()).not.toBeNull(), {
-    timeout: 20_000,
+  let releaseReplays = () => {};
+  holdReplays = new Promise((done) => (releaseReplays = done));
+  let resolvePresented = () => {};
+  const presented = new Promise<void>((done) => (resolvePresented = done));
+  const offPresented = onPresented((list) => {
+    if ((list as DisplayList).pages.length === 2) resolvePresented();
   });
-  await act(async () => {
-    await new Promise((done) => setTimeout(done, 200));
-  });
+  try {
+    await act(async () => releaseFullOpen());
+    await waitFor(() => expect(view.container.querySelector('.canvas-page[data-page-index="1"]')).not.toBeNull(), {
+      timeout: 20_000,
+    });
+    expect(ref.current!.getDocument()).toBeNull();
+    await act(async () => {
+      releaseReplays();
+      await presented;
+      await new Promise<void>((done) => setTimeout(done, 0));
+    });
+  } finally {
+    offPresented();
+    releaseReplays();
+  }
   expect(painted).toBe(1);
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+  const result = ready.mock.results[0]!.value as ReturnType<typeof readNow>;
+  expect(result.document).not.toBeNull();
+  expect(await result.paragraphs).toMatchObject({
+    ok: true, paragraphs: [{ text: 'Page 1' }, { text: 'Page 2' }],
+  });
 }, 40_000);
+
+for (const route of ['worker', 'in-thread', 'capability fallback'] as const) {
+  test(`${route} calls onReady once per source after paint with a readable ref`, async () => {
+    const workers = route === 'worker' ? (await installPeerlessWorker()).workers : [];
+    if (route === 'capability fallback') setMissingWorkerCapabilitiesForTests(['Worker']);
+    const ref = createRef<Editor>();
+    const order: string[] = [];
+    const exposedRefs: boolean[] = [];
+    const reads: ReturnType<Editor['readParagraphs']>[] = [];
+    const ready = mock((api: Editor) => {
+      order.push('ready');
+      exposedRefs.push(api === ref.current);
+      reads.push(api.readParagraphs({ view: 'accepted' }));
+    });
+    const editor = (buffer: ArrayBuffer) => <DocxEditor ref={ref} documentBuffer={buffer}
+      experimentalWorkerOpen={route === 'in-thread' ? false : undefined} showToolbar={false}
+      onFirstPagePainted={() => order.push('painted')} onReady={ready} />;
+    const view = render(editor(await pagedDocx(1)));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+    expect(exposedRefs).toEqual([true]);
+    expect(order).toEqual(['painted', 'ready']);
+    expect(await reads[0]).toMatchObject({ ok: true, paragraphs: [{ text: 'Page 1' }] });
+    expect(workers.some((worker) => worker.requests.includes('commandInit'))).toBe(route === 'worker');
+
+    await act(async () => ref.current!.setZoom(1.5));
+    await ref.current!.whenLayoutComplete({ timeoutMs: 20_000 });
+    view.rerender(editor(await pagedDocx(2)));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(2), { timeout: 20_000 });
+    expect(exposedRefs).toEqual([true, true]);
+    expect(order).toEqual(['painted', 'ready', 'painted', 'ready']);
+    expect(await reads[1]).toMatchObject({ ok: true, paragraphs: [{ text: 'Page 1' }, { text: 'Page 2' }] });
+  }, 60_000);
+
+  test(`${route} toggles rendered table gridlines through the command and prop`, async () => {
+    if (route === 'worker') await installPeerlessWorker();
+    if (route === 'capability fallback') setMissingWorkerCapabilitiesForTests(['Worker']);
+    const zip = await JSZip.loadAsync(await pagedDocx(route === 'worker' ? 2 : 1));
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const borders = ['top', 'left', 'bottom', 'right'].map((side) => `<w:${side} w:val="nil"/>`).join('');
+    zip.file('word/document.xml', xml.replace('</w:body>',
+      `<w:tbl><w:tblPr><w:tblW w:w="2000" w:type="dxa"/><w:tblBorders>${borders}</w:tblBorders></w:tblPr>` +
+      '<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>' +
+      '<w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/></w:body>'));
+    const buffer = await zip.generateAsync({ type: 'arraybuffer' });
+    const ref = createRef<Editor>();
+    const editor = (showTableGridlines: boolean) => <DocxEditor ref={ref} documentBuffer={buffer}
+      experimentalWorkerOpen={route === 'in-thread' ? false : undefined} showToolbar={false} readOnly
+      showTableGridlines={showTableGridlines} />;
+    const view = render(editor(true));
+    const gridlines = () => view.container.querySelector('[data-table-gridlines] line');
+    const state = () => ref.current?.commands.getState('tableGridlines');
+    await waitFor(() => expect(state()?.enabled).toBe(true), { timeout: 20_000 });
+    expect(state()?.active).toBe(true);
+    await waitFor(() => expect(gridlines()).not.toBeNull(), { timeout: 20_000 });
+    if (route === 'worker') expect(gridlines()?.closest('[data-page-index]')?.getAttribute('data-page-index')).toBe('1');
+
+    await act(async () => {
+      expect(await ref.current!.commands.execute('tableGridlines', null)).toMatchObject({ ok: true, status: 'executed' });
+    });
+    expect(state()?.active).toBe(false);
+    await waitFor(() => expect(gridlines()).toBeNull(), { timeout: 20_000 });
+
+    await act(async () => {
+      expect(await ref.current!.commands.execute('tableGridlines', null)).toMatchObject({ ok: true, status: 'executed' });
+    });
+    expect(state()?.active).toBe(true);
+    await waitFor(() => expect(gridlines()).not.toBeNull(), { timeout: 20_000 });
+    view.rerender(editor(false));
+    await waitFor(() => expect(state()?.active).toBe(false));
+    await waitFor(() => expect(gridlines()).toBeNull(), { timeout: 20_000 });
+  }, 90_000);
+}
+
+const findQuery = (view: ReturnType<typeof render>) =>
+  view.getByRole('textbox', { name: 'Find text' }) as HTMLInputElement;
+
+const selectAll = (api: Editor) => act(async () => {
+  expect(await api.commands.execute('selectAll', null)).toEqual({ ok: true, status: 'executed' });
+  await api.flushPendingInput();
+});
+
+function holdSelectionRead(worker: InProcessResidentWorker) {
+  let markRead!: () => void;
+  let sendRead: (() => void) | undefined;
+  const started = new Promise<void>(resolve => { markRead = resolve; });
+  const send = worker.postMessage.bind(worker);
+  const post = spyOn(worker, 'postMessage').mockImplementation((request, transfer) => {
+    if (!sendRead && request.type === 'documentRead' && request.read.kind === 'rawSelectionInfo') {
+      sendRead = () => send(request, transfer);
+      markRead();
+    } else send(request, transfer);
+  });
+  return { started, release() { post.mockRestore(); sendRead?.(); sendRead = undefined; } };
+}
+
+async function findSelectionDocx() {
+  const zip = await JSZip.loadAsync(await pagedDocx(1, 1, { pageTotal: true }));
+  const name = 'word/document.xml';
+  const xml = await zip.file(name)!.async('string');
+  const picture = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+    '<wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name="Pixel"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="pixel.png"/><pic:cNvPicPr/></pic:nvPicPr>' +
+    '<pic:blipFill><a:blip r:embed="picture"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9525" cy="9525"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+  zip.file(name, xml.replace('</w:p>', '<w:r><w:br/></w:r>' + picture +
+    '<w:del w:id="1" w:author="Reviewer" w:date="2026-09-30T00:00:00Z"><w:r><w:delText xml:space="preserve"> deleted</w:delText></w:r></w:del>' +
+    '<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>'));
+  zip.file('word/_rels/document.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="picture" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pixel.png"/></Relationships>');
+  const contentTypes = await zip.file('[Content_Types].xml')!.async('string');
+  zip.file('[Content_Types].xml', contentTypes.replace('</Types>', '<Default Extension="png" ContentType="image/png"/></Types>'));
+  zip.file('word/media/pixel.png', 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', { base64: true });
+  return zip.generateAsync({ type: 'arraybuffer' });
+}
+
+async function navigationDocx() {
+  const zip = await JSZip.loadAsync(await pagedDocx(3, 2, { headerFooter: true }));
+  const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const w14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
+  const r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const run = (text: string) => `<w:r><w:rPr><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/></w:rPr><w:t>${text}</w:t></w:r>`;
+  const paragraph = (id: string, text: string) => `<w:p w14:paraId="${id}">${run(text)}</w:p>`;
+  const cell = (id: string, text: string) => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${paragraph(id, text)}</w:tc>`;
+  const table = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>' +
+    cell('7F000003', 'Table cell') + cell('00000001', 'Duplicate table ID') + '</w:tr></w:tbl>';
+  const control = `<w:sdt><w:sdtPr><w:id w:val="42"/></w:sdtPr><w:sdtContent>${paragraph('7F000004', 'Block control')}</w:sdtContent></w:sdt>`;
+  const textBox = '<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" id="box" style="width:100pt;height:40pt">' +
+    `<v:textbox><w:txbxContent>${paragraph('7F000007', 'Text box interior')}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`;
+  const documentPart = 'word/document.xml';
+  const xml = await zip.file(documentPart)!.async('string');
+  zip.file(documentPart, xml
+    .replace(/(<w:p w14:paraId="00000003">.*?)(<w:r>.*?<\/w:r>)(<\/w:p>)/,
+      '$1<w:commentRangeStart w:id="1"/>$2<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>' +
+      `<w:r><w:footnoteReference w:id="1"/></w:r>${textBox}$3`)
+    .replace(/(<w:p w14:paraId="00000004">.*?<\/w:p>)/, `$1${table}`)
+    .replace('<w:sectPr>', `${control}<w:sectPr>`)
+    .replace('</w:sectPr>', '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>'));
+  zip.file('word/footnotes.xml', `<w:footnotes xmlns:w="${w}" xmlns:w14="${w14}">` +
+    `<w:footnote w:id="1"><w:p w14:paraId="7F000005"><w:r><w:footnoteRef/></w:r>${run('Page two note')}</w:p></w:footnote></w:footnotes>`);
+  zip.file('word/comments.xml', `<w:comments xmlns:w="${w}" xmlns:w14="${w14}">` +
+    `<w:comment w:id="1" w:author="Reviewer">${paragraph('7F000006', 'Comment body')}</w:comment></w:comments>`);
+  const contentTypes = await zip.file('[Content_Types].xml')!.async('string');
+  const relations = 'word/_rels/document.xml.rels';
+  const relationships = await zip.file(relations)!.async('string');
+  const parts = ['footnotes', 'comments'];
+  zip.file('[Content_Types].xml', contentTypes.replace('</Types>', parts.map(part =>
+    `<Override PartName="/word/${part}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${part}+xml"/>`
+  ).join('') + '</Types>'));
+  zip.file(relations, relationships.replace('</Relationships>', parts.map(part =>
+    `<Relationship Id="rId-${part}" Type="${r}/${part}" Target="${part}.xml"/>`
+  ).join('') + '</Relationships>'));
+  zip.forEach((_, entry) => { entry.date = new Date('2026-09-30T00:00:00Z'); });
+  return zip.generateAsync({ type: 'arraybuffer' });
+}
+
+for (const route of ['worker', 'in-thread'] as const) {
+  const mountCommands = async (onSaveRequest?: () => boolean, buffer?: ArrayBuffer) => {
+    const workers = route === 'worker' ? (await installPeerlessWorker()).workers : [];
+    const ref = createRef<Editor>();
+    const ready = mock(() => {});
+    const editor = (input: ArrayBuffer) => <DocxEditor ref={ref} documentBuffer={input}
+      experimentalWorkerOpen={route === 'in-thread' ? false : undefined} showToolbar={false}
+      onReady={ready} onSaveRequest={onSaveRequest} downloadOnSave={false} />;
+    const view = render(editor(buffer ?? await pagedDocx(1)));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+    const worker = workers.find((worker) => worker.requests.includes('commandInit'));
+    expect(!!worker).toBe(route === 'worker');
+    return { api: ref.current!, view, worker, editor, ready };
+  };
+
+  test(`${route} save reports requested when the host suppresses saving`, async () => {
+    const onSaveRequest = mock(() => false);
+    const { api } = await mountCommands(onSaveRequest);
+    await act(async () => {
+      expect(await api.commands.execute('save', null)).toEqual({ ok: true, status: 'requested' });
+    });
+    expect(onSaveRequest).toHaveBeenCalledTimes(1);
+  }, 30_000);
+
+  test(`${route} open reports opened`, async () => {
+    const { api } = await mountCommands();
+    await act(async () => {
+      expect(await api.commands.execute('open', null)).toEqual({ ok: true, status: 'opened' });
+    });
+  }, 30_000);
+
+  for (const command of ['find', 'replace'] as const) {
+    test(`${route} ${command} seeds the query only when text is selected`, async () => {
+      const { api, view } = await mountCommands();
+      const open = () => act(async () => {
+        expect(await api.commands.execute(command, null)).toEqual({ ok: true, status: 'opened' });
+      });
+      await open();
+      expect(findQuery(view).value).toBe('');
+      fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+
+      await selectAll(api);
+      await open();
+      expect(findQuery(view).value).toBe('Page 1');
+    }, 30_000);
+  }
+
+  test(`${route} find pre-fill with an inline atom in the selection`, async () => {
+    const { api, view } = await mountCommands(undefined, await findSelectionDocx());
+    await selectAll(api);
+    await act(async () => {
+      expect(await api.commands.execute('find', null)).toEqual({ ok: true, status: 'opened' });
+    });
+    expect(findQuery(view).value).toBe(route === 'worker' ? '' : 'Page 1 deleted tail');
+  }, 30_000);
+
+  if (route === 'worker') {
+    const openFind = (api: Editor) => act(async () => {
+      expect(await api.commands.execute('find', null)).toEqual({ ok: true, status: 'opened' });
+    });
+
+    const collapseSelection = (api: Editor, view: ReturnType<typeof render>) => act(async () => {
+      const input = view.getByRole('textbox', { name: 'Document input' });
+      fireEvent.keyDown(input, { key: 'ArrowLeft', code: 'ArrowLeft' });
+      fireEvent.keyUp(input, { key: 'ArrowLeft', code: 'ArrowLeft' });
+      await api.flushPendingInput();
+      expect(await api.readSelectionInfo()).toMatchObject({ selectedText: '' });
+    });
+
+    test('worker find reads the non-collapsed selection once and only on command', async () => {
+      const { api, view, worker } = await mountCommands();
+      const post = spyOn(worker!, 'postMessage');
+      const reads = () => post.mock.calls.filter(([request]) => request.type === 'documentRead' && request.read.kind === 'rawSelectionInfo');
+      try {
+        await act(async () => {
+          expect(await api.commands.execute('find', null)).toEqual({ ok: true, status: 'opened' });
+        });
+        expect(reads()).toHaveLength(0);
+        fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+
+        await selectAll(api);
+        expect(reads()).toHaveLength(0);
+        await act(async () => {
+          expect(await api.commands.execute('find', null)).toEqual({ ok: true, status: 'opened' });
+        });
+        expect(reads()).toHaveLength(1);
+        expect(findQuery(view).value).toBe('Page 1');
+      } finally { post.mockRestore(); }
+    }, 30_000);
+
+    test('worker replace awaits its own selection read before opening', async () => {
+      const { api, view, worker } = await mountCommands();
+      await selectAll(api);
+      const read = holdSelectionRead(worker!);
+      try {
+        let command!: Promise<DocxCommandResult>;
+        await act(async () => {
+          command = api.commands.execute('replace', null);
+          expect(await Promise.race([read.started.then(() => 'reading'), command.then(() => 'opened')])).toBe('reading');
+        });
+        expect(view.queryByRole('textbox', { name: 'Find text' })).toBeNull();
+        await act(async () => {
+          read.release();
+          expect(await command).toEqual({ ok: true, status: 'opened' });
+        });
+        expect(findQuery(view).value).toBe('Page 1');
+      } finally { read.release(); }
+    }, 30_000);
+
+    test('worker find ignores a selection read that resolves after a later replace', async () => {
+      const { api, view, worker } = await mountCommands();
+      await selectAll(api);
+      const read = holdSelectionRead(worker!);
+      try {
+        let command!: Promise<DocxCommandResult>;
+        await act(async () => {
+          command = api.commands.execute('find', null);
+          expect(await Promise.race([read.started.then(() => 'reading'), command.then(() => 'opened')])).toBe('reading');
+        });
+        expect(view.queryByRole('textbox', { name: 'Find text' })).toBeNull();
+
+        await collapseSelection(api, view);
+        await act(async () => {
+          expect(await api.commands.execute('replace', null)).toEqual({ ok: true, status: 'opened' });
+        });
+        expect(view.queryByRole('textbox', { name: 'Replace text' })).not.toBeNull();
+        expect(findQuery(view).value).toBe('');
+
+        await act(async () => {
+          read.release();
+          expect(await command).toEqual({ ok: true, status: 'opened' });
+        });
+        expect(view.queryByRole('textbox', { name: 'Replace text' })).not.toBeNull();
+        expect(findQuery(view).value).toBe('');
+      } finally { read.release(); }
+    }, 30_000);
+
+    test('worker find ignores a selection read that resolves after the dialog is closed', async () => {
+      const { api, view, worker } = await mountCommands();
+      await openFind(api);
+      await selectAll(api);
+      const read = holdSelectionRead(worker!);
+      try {
+        let command!: Promise<DocxCommandResult>;
+        await act(async () => {
+          command = api.commands.execute('find', null);
+          expect(await Promise.race([read.started.then(() => 'reading'), command.then(() => 'opened')])).toBe('reading');
+        });
+        fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+        expect(view.queryByRole('textbox', { name: 'Find text' })).toBeNull();
+
+        await act(async () => {
+          read.release();
+          expect(await command).toEqual({ ok: true, status: 'opened' });
+        });
+        expect(view.queryByRole('textbox', { name: 'Find text' })).toBeNull();
+      } finally { read.release(); }
+    }, 30_000);
+
+    test('worker find does not open on a replacement document after its selection read', async () => {
+      const { api, view, worker, editor, ready } = await mountCommands();
+      const replacement = await pagedDocx(2);
+      await selectAll(api);
+      const read = holdSelectionRead(worker!);
+      try {
+        let command!: Promise<DocxCommandResult>;
+        await act(async () => {
+          command = api.commands.execute('find', null);
+          expect(await Promise.race([read.started.then(() => 'reading'), command.then(() => 'opened')])).toBe('reading');
+        });
+        view.rerender(editor(replacement));
+        await act(async () => {
+          read.release();
+          expect(await command).toEqual({ ok: true, status: 'opened' });
+        });
+        await waitFor(() => expect(ready).toHaveBeenCalledTimes(2), { timeout: 20_000 });
+        expect(view.queryByRole('textbox', { name: 'Find text' })).toBeNull();
+      } finally { read.release(); }
+    }, 30_000);
+
+    test('worker find keeps the last selection query when reopened with a collapsed caret', async () => {
+      const { api, view } = await mountCommands();
+      await selectAll(api);
+      await openFind(api);
+      expect(findQuery(view).value).toBe('Page 1');
+      fireEvent.change(findQuery(view), { target: { value: 'Typed query' } });
+      expect(findQuery(view).value).toBe('Typed query');
+      fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+
+      await collapseSelection(api, view);
+      await openFind(api);
+      expect(findQuery(view).value).toBe('Page 1');
+    }, 30_000);
+
+    test('worker find forgets the last query on a new document', async () => {
+      const { api, view, editor, ready } = await mountCommands();
+      const replacement = await pagedDocx(2);
+      await selectAll(api);
+      await openFind(api);
+      expect(findQuery(view).value).toBe('Page 1');
+      fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+
+      view.rerender(editor(replacement));
+      await waitFor(() => expect(ready).toHaveBeenCalledTimes(2), { timeout: 20_000 });
+      expect(await api.readSelectionInfo()).toMatchObject({ selectedText: '' });
+      await openFind(api);
+      expect(findQuery(view).value).toBe('');
+    }, 30_000);
+  }
+
+  const mountNavigationStories = async () => {
+    const mounted = await mountCommands(undefined, await navigationDocx());
+    expect(await mounted.api.whenLayoutComplete({ timeoutMs: 20_000 })).toBe(3);
+    const scroller = mounted.view.container.querySelector<HTMLElement>('.docx-editor__scroll-container')!;
+    Object.defineProperties(scroller, {
+      clientHeight: { value: 200 },
+      scrollTo: { value: ({ top }: ScrollToOptions) => { if (top !== undefined) scroller.scrollTop = Math.max(0, top); } },
+    });
+    const bounds = spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === scroller) return new DOMRect(0, 0, 900, 200);
+      const page = this.closest<HTMLElement>('.canvas-page');
+      if (page) {
+        const height = Number.parseFloat(page.style.height) || 1056;
+        const top = page.style.top ? Number.parseFloat(page.style.top) : 24 + Number(page.dataset.pageIndex) * (height + 16);
+        return new DOMRect(0, top - scroller.scrollTop, Number.parseFloat(page.style.width) || 816, height);
+      }
+      return new DOMRect(0, -scroller.scrollTop, 900, 3300);
+    });
+    return { ...mounted, scroller, restoreBounds: () => bounds.mockRestore() };
+  };
+
+  for (const [label, paraId, page, paragraphText] of [
+    ['table cell', '7F000003', 2, 'Table cell'],
+    ['block content control', '7F000004', 3, 'Block control'],
+    ['body paragraph retaining its ID after import deduplication', '00000001', 1, 'Page 1 paragraph 1: Original text.'],
+  ] as const) {
+    test(`${route} paragraph navigation selects the start of the ${label}`, async () => {
+      const { api, scroller, restoreBounds } = await mountNavigationStories();
+      try {
+        scroller.scrollTop = page === 1 ? 1200 : 0;
+        await act(async () => { expect(await api.scrollToParagraph(paraId)).toBe(true); });
+        await waitFor(() => expect(api.getCurrentPage()).toBe(page));
+        expect(await api.readSelectionInfo()).toMatchObject({ paraId, paragraphText, before: '', selectedText: '' });
+      } finally { restoreBounds(); }
+    }, 60_000);
+  }
+
+  test(`${route} paragraph navigation ignores comment bodies, text box interiors and unknown IDs`, async () => {
+    const { api, scroller, restoreBounds } = await mountNavigationStories();
+    try {
+      const selection = await api.readSelectionInfo();
+      const scrollTop = scroller.scrollTop;
+      for (const paraId of ['7F000006', '7F000007', 'FFFFFFFF']) {
+        await act(async () => { expect(await api.scrollToParagraph(paraId)).toBe(false); });
+      }
+      expect(scroller.scrollTop).toBe(scrollTop);
+      expect(await api.readSelectionInfo()).toEqual(selection);
+    } finally { restoreBounds(); }
+  }, 60_000);
+
+  if (route === 'worker') {
+    test('worker paragraph navigation ignores headers, footers and footnotes without changing selection or scroll', async () => {
+      const { api, scroller, restoreBounds } = await mountNavigationStories();
+      try {
+        await act(async () => { expect(await api.scrollToParagraph('00000005')).toBe(true); });
+        const selection = await api.readSelectionInfo();
+        expect(selection).toMatchObject({ paraId: '00000005' });
+        scroller.scrollTop = 2300;
+        for (const paraId of ['7F000001', '7F000002', '7F000005']) {
+          await act(async () => { expect(await api.scrollToParagraph(paraId)).toBe(false); });
+          expect(scroller.scrollTop).toBe(2300);
+          expect(await api.readSelectionInfo()).toEqual(selection);
+        }
+      } finally { restoreBounds(); }
+    }, 60_000);
+
+    test('worker paragraph navigation finds a table cell after splitting a paragraph and saving', async () => {
+      const { api, view, restoreBounds } = await mountNavigationStories();
+      try {
+        const bodyParagraphs = async () => (await api.getParagraphIdentities()).paragraphs.filter(({ session }) => session?.story === 'body');
+        const count = (await bodyParagraphs()).length;
+        await act(async () => {
+          expect(await api.scrollToParagraph('00000002')).toBe(true);
+          const input = view.getByRole('textbox', { name: 'Document input' });
+          fireEvent.keyDown(input, { key: 'ArrowRight', code: 'ArrowRight' });
+          fireEvent.keyUp(input, { key: 'ArrowRight', code: 'ArrowRight' });
+          expect(await api.commands.execute('insertPageBreak', null)).toEqual({ ok: true, status: 'executed' });
+          expect(await api.save()).toBeInstanceOf(ArrayBuffer);
+          expect(await api.scrollToParagraph('7F000003')).toBe(true);
+        });
+        expect(await bodyParagraphs()).toHaveLength(count + 1);
+        expect(await api.readSelectionInfo()).toMatchObject({ paraId: '7F000003', paragraphText: 'Table cell', before: '' });
+      } finally { restoreBounds(); }
+    }, 60_000);
+
+    test('worker paragraph navigation flashes a visible table cell fragment', async () => {
+      const { api, view, scroller, restoreBounds } = await mountNavigationStories();
+      try {
+        await act(async () => {
+          expect(await api.scrollToParagraph('7F000003', { highlight: { color: 'red' } })).toBe(true);
+        });
+        const fragments = view.container.querySelectorAll<HTMLElement>('.docx-canvas-paragraph-flash');
+        const visible = Array.from(fragments).find(({ style }) => {
+          const top = Number.parseFloat(style.top) - scroller.scrollTop;
+          const height = Number.parseFloat(style.height);
+          return Number.parseFloat(style.width) > 0 && height > 0 && top < scroller.clientHeight && top + height > 0;
+        });
+        expect(visible?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe('red');
+      } finally { restoreBounds(); }
+    }, 60_000);
+  }
+
+  test(`${route} paragraph navigation flashes with the requested color and duration`, async () => {
+    if (route === 'worker') await installPeerlessWorker();
+    const ref = createRef<Editor>();
+    const ready = mock(() => {});
+    const changed = mock(() => {});
+    const editor = (buffer: ArrayBuffer) => <DocxEditor ref={ref} documentBuffer={buffer}
+      experimentalWorkerOpen={route === 'in-thread' ? false : undefined} showToolbar={false}
+      onReady={ready} onDocumentChange={changed} />;
+    const initial = await pagedDocx(1, 2);
+    const replacement = await pagedDocx(2, 2);
+    const view = render(editor(initial));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+    changed.mockClear();
+    expect(await ref.current!.readParagraphs({ view: 'accepted' })).toMatchObject({
+      ok: true, paragraphs: [{ paraId: '00000001' }, { paraId: '00000002' }],
+    });
+
+    const durationMs = 1_000;
+    const color = 'rgb(12, 34, 56)';
+    const overlays = () => view.container.querySelectorAll<HTMLElement>('[data-testid="canvas-paragraph-flash"]');
+    const fragment = () => overlays()[0]?.querySelector<HTMLElement>('.docx-canvas-paragraph-flash');
+    const scroll = (paraId: string, options?: Parameters<Editor['scrollToParagraph']>[1]) => act(async () => {
+      expect(await ref.current!.scrollToParagraph(paraId, options)).toBe(true);
+    });
+
+    await scroll('00000002');
+    expect(overlays()).toHaveLength(0);
+
+    await scroll('00000001', { highlight: { color, durationMs } });
+    expect(overlays()).toHaveLength(1);
+    expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe(color);
+    expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-duration')).toBe(`${durationMs}ms`);
+    expect(overlays()[0]!.style.pointerEvents).toBe('none');
+    await waitFor(() => expect(overlays()).toHaveLength(0), { timeout: 20_000 });
+
+    await scroll('00000002', { highlight: {} });
+    expect(overlays()).toHaveLength(1);
+    expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe(DEFAULT_PARAGRAPH_FLASH_COLOR);
+    expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-duration')).toBe(`${DEFAULT_PARAGRAPH_FLASH_DURATION_MS}ms`);
+    expect(changed).not.toHaveBeenCalled();
+    if (route === 'worker') {
+      await scroll('00000001', { highlight: { color } });
+      await scroll('00000002', { highlight: { color: 'red' } });
+      expect(overlays()).toHaveLength(1);
+      expect(fragment()?.style.getPropertyValue('--docx-paragraph-flash-color')).toBe('red');
+      expect(changed).not.toHaveBeenCalled();
+
+      view.rerender(editor(replacement));
+      expect(overlays()).toHaveLength(0);
+      await waitFor(() => expect(ready).toHaveBeenCalledTimes(2), { timeout: 20_000 });
+      changed.mockClear();
+      await scroll('00000002', { highlight: { color } });
+      expect(overlays()).toHaveLength(1);
+      view.unmount();
+      expect(overlays()).toHaveLength(0);
+      expect(changed).not.toHaveBeenCalled();
+    }
+  }, 60_000);
+}
+
+test('in-thread onReady skips sources replaced or unmounted at first paint', async () => {
+  const first = await pagedDocx(1);
+  const replacement = await pagedDocx(2);
+  const ref = createRef<Editor>();
+  const ready = mock((_api: Editor) => {});
+  let replaced = false;
+  const view = render(<DocxEditor ref={ref} experimentalWorkerOpen={false} documentBuffer={first}
+    onFirstPagePainted={() => {
+      if (replaced) return;
+      replaced = true;
+      void ref.current!.loadDocumentBuffer(replacement);
+    }} onReady={ready} />);
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+  expect(await ready.mock.calls[0]![0].readParagraphs({ view: 'accepted' })).toMatchObject({
+    ok: true, paragraphs: [{ text: 'Page 1' }, { text: 'Page 2' }],
+  });
+  view.unmount();
+
+  const skipped = mock((_api: Editor) => {});
+  let painted = false;
+  const closing = render(<DocxEditor experimentalWorkerOpen={false} documentBuffer={first}
+    onFirstPagePainted={() => { painted = true; closing.unmount(); }} onReady={skipped} />);
+  await waitFor(() => expect(painted).toBe(true), { timeout: 20_000 });
+  await act(async () => { await new Promise<void>((done) => setTimeout(done, 0)); });
+  expect(skipped).not.toHaveBeenCalled();
+}, 60_000);
 
 test('a document reports its first page painted once its canvas presents, not at layout', async () => {
   let releaseReplays = () => {};
@@ -339,6 +939,43 @@ describe('DocxEditor first page painted (worker engine)', () => {
       releaseAttach();
     }
   }, 40_000);
+
+  for (const timing of ['before', 'inside'] as const) {
+    test(`clearing documentBuffer ${timing} onFirstPagePainted preserves both callbacks`, async () => {
+      let releaseAttach = () => {};
+      attachGate = new Promise<void>((done) => (releaseAttach = done));
+      const buffer = await pagedDocx(1);
+      let clearBuffer = () => {};
+      const painted = mock(() => { if (timing === 'inside') clearBuffer(); });
+      const ready = mock((_api: Editor) => {});
+      const editor = (documentBuffer: ArrayBuffer | null) => (
+        <DocxEditor {...{ [LEGACY_SYNC_API_PROP]: true }}
+          experimentalWorkerOpen
+          documentBuffer={documentBuffer}
+          onFirstPagePainted={painted}
+          onReady={ready}
+        />
+      );
+      const view = render(editor(buffer));
+      clearBuffer = () => view.rerender(editor(null));
+      let resolvePresented = () => {};
+      const presented = new Promise<void>((done) => (resolvePresented = done));
+      const offPresented = onPresented((_list, options) => {
+        if (options?.worker) resolvePresented();
+      });
+      try {
+        releaseAttach();
+        await presented;
+        expect(painted).not.toHaveBeenCalled();
+        if (timing === 'before') clearBuffer();
+        await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+        expect(painted).toHaveBeenCalledTimes(1);
+      } finally {
+        offPresented();
+        releaseAttach();
+      }
+    }, 40_000);
+  }
 });
 
 describe('DocxEditor first page preview (worker engine)', () => {

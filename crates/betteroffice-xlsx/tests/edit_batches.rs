@@ -3,12 +3,12 @@ use std::sync::{Arc, Mutex};
 
 use betteroffice_xlsx::{
     CalculationOptions, Cell, CellRange, CellRef, CellTarget, CellValue, DocumentVersion,
-    EditApplication, EditFailureCode, EditOutcome, EditRefusal, EditRequest, Error, FindRequest,
-    MAX_REQUEST_BYTES, Op, ProposalEditInput, ProposalRequest, ReadRequest, Sheet, SheetId,
-    UpdateOrigin, UpdateSubscription, Workbook, WorkbookModel,
+    EditApplication, EditFailureCode, EditOperation, EditOutcome, EditRefusal, EditRequest, Error,
+    FindRequest, MAX_REQUEST_BYTES, Op, ProposalEditInput, ProposalRequest, ReadRequest, Sheet,
+    SheetId, UpdateOrigin, UpdateSubscription, Workbook, WorkbookModel,
 };
 use serde_json::{Value, json};
-use xlsx_model::{ColStyle, Protection, Xf};
+use xlsx_model::{AutoFilter, ColStyle, DefinedName, Protection, Table, Xf};
 
 fn cell(address: &str) -> CellRef {
     CellRef::parse_a1(address).unwrap()
@@ -178,6 +178,650 @@ fn recorded_updates(workbook: &Workbook) -> (Arc<Mutex<Vec<UpdateOrigin>>>, Upda
         .observe_update_v1(move |event| observed.lock().unwrap().push(event.origin))
         .unwrap();
     (events, subscription)
+}
+
+fn structure_refusal(
+    workbook: &mut Workbook,
+    request: &EditRequest,
+    code: EditFailureCode,
+) -> EditRefusal {
+    let version = workbook.version();
+    let history = workbook.history_state();
+    let preview = workbook.validate_edits(request).unwrap().unwrap_err();
+    assert_eq!(preview.failure.code, code);
+    assert_eq!(workbook.apply_edits(request).unwrap().unwrap_err(), preview);
+    assert_eq!(workbook.version(), version);
+    assert_eq!(workbook.history_state(), history);
+    preview
+}
+
+fn refuse_structure(workbook: &mut Workbook, step: Value, code: EditFailureCode) {
+    let request = steps(workbook, json!([step]));
+    structure_refusal(workbook, &request, code);
+}
+
+fn structure_step(step: Value, op: Op) {
+    let options = CalculationOptions::default();
+    let mut workbook = standalone();
+    let before = workbook.model().clone();
+    let before_saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+    let mut expected = standalone();
+    expected.apply_ops(vec![op], options).unwrap();
+    let expected_saved = Workbook::open(&expected.save().unwrap()).unwrap();
+
+    let mixed = steps(
+        &workbook,
+        json!([inputs("missing", "A1", json!([["x"]])), step]),
+    );
+    structure_refusal(&mut workbook, &mixed, EditFailureCode::InvalidStep);
+    let request = steps(&workbook, json!([step]));
+    let history = workbook.history_state();
+    let validation = workbook.validate_edits(&request).unwrap().unwrap();
+    assert!(validation.would_apply);
+    assert_eq!(workbook.version(), request.expect_version);
+    assert_eq!(workbook.history_state(), history);
+    assert_eq!(workbook.model(), &before);
+    let application = workbook.apply_edits(&request).unwrap().unwrap();
+    assert!(application.applied);
+    let preview = &validation.previews[0];
+    let receipt = &application.receipts[0];
+    assert_eq!(preview.step_index, receipt.step_index);
+    assert_eq!(preview.target, receipt.target);
+    assert_eq!(preview.would_change, receipt.changed);
+    assert_eq!(
+        preview.changed_cell_count as usize,
+        receipt.changed_cells.len()
+    );
+    assert_eq!(workbook.history_state().undo_depth, history.undo_depth + 1);
+    assert_eq!(workbook.model(), expected.model());
+    let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+    assert_eq!(reopened.model(), expected_saved.model());
+    structure_refusal(&mut workbook, &request, EditFailureCode::StaleVersion);
+    assert!(workbook.undo(options).unwrap().applied);
+    assert_eq!(workbook.model(), &before);
+    let undone = Workbook::open(&workbook.save().unwrap()).unwrap();
+    assert_eq!(undone.model(), before_saved.model());
+    assert_eq!(workbook.history_state().undo_depth, history.undo_depth);
+    assert!(workbook.redo(options).unwrap().applied);
+    assert_eq!(workbook.model(), expected.model());
+    let redone = Workbook::open(&workbook.save().unwrap()).unwrap();
+    assert_eq!(redone.model(), expected_saved.model());
+}
+
+fn grid_refusals(step: Value, edge: &str) {
+    let mut workbook = standalone();
+    for (sheet, address, code) in [
+        ("missing", "A1", EditFailureCode::MissingTarget),
+        ("sheet:2", "A1", EditFailureCode::LockedTarget),
+        ("sheet:0", edge, EditFailureCode::InvalidStep),
+    ] {
+        let mut step = step.clone();
+        step["target"] = target(sheet, address);
+        refuse_structure(&mut workbook, step, code);
+    }
+    refuse_structure(
+        &mut collaborative(91),
+        step.clone(),
+        EditFailureCode::Unsupported,
+    );
+    let mut step = step;
+    step["target"] = target("sheet:2", "A1");
+    refuse_structure(
+        &mut workbook_with_chartsheet(),
+        step,
+        EditFailureCode::Unsupported,
+    );
+}
+
+fn workbook_with_chartsheet() -> Workbook {
+    let mut parts = ooxml_opc::unzip_parts(&fixture()).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "xl/_rels/workbook.xml.rels" {
+            *bytes = String::from_utf8(bytes.clone())
+                .unwrap()
+                .replace(
+                    "relationships/worksheet\" Target=\"worksheets/sheet3.xml",
+                    "relationships/chartsheet\" Target=\"worksheets/sheet3.xml",
+                )
+                .into_bytes();
+        } else if name == "xl/worksheets/sheet3.xml" {
+            *bytes = br#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>"#.to_vec();
+        }
+    }
+    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+}
+
+#[test]
+fn insert_rows_as_a_structure_step() {
+    for (position, at) in [("above", 0), ("below", 2)] {
+        let step =
+            json!({"op":"insertRows", "target":target("sheet:0", "A1:B2"), "position":position});
+        structure_step(
+            step.clone(),
+            Op::InsertRows {
+                sheet: SheetId(0),
+                at,
+                count: 2,
+            },
+        );
+        grid_refusals(step.clone(), "A1048577");
+        let mut model = WorkbookModel::default();
+        let mut sheet = Sheet::new("Data");
+        put(&mut sheet, "A1048576", number(1.0), None, None);
+        model.sheets.push(sheet);
+        let mut workbook = Workbook::from_model(model).unwrap();
+        refuse_structure(&mut workbook, step, EditFailureCode::InvalidStep);
+    }
+}
+
+#[test]
+fn insert_columns_as_a_structure_step() {
+    for (position, at) in [("left", 0), ("right", 2)] {
+        let step =
+            json!({"op":"insertColumns", "target":target("sheet:0", "A1:B2"), "position":position});
+        structure_step(
+            step.clone(),
+            Op::InsertCols {
+                sheet: SheetId(0),
+                at,
+                count: 2,
+            },
+        );
+        grid_refusals(step.clone(), "XFE1");
+        let mut model = WorkbookModel::default();
+        let mut sheet = Sheet::new("Data");
+        put(&mut sheet, "XFD1", number(1.0), None, None);
+        model.sheets.push(sheet);
+        let mut workbook = Workbook::from_model(model).unwrap();
+        refuse_structure(&mut workbook, step, EditFailureCode::InvalidStep);
+    }
+}
+
+#[test]
+fn delete_rows_as_a_structure_step() {
+    let step = json!({"op":"deleteRows", "target":target("sheet:0", "A1:B2")});
+    structure_step(
+        step.clone(),
+        Op::DeleteRows {
+            sheet: SheetId(0),
+            at: 0,
+            count: 2,
+        },
+    );
+    grid_refusals(step, "A1048577");
+}
+
+#[test]
+fn delete_columns_as_a_structure_step() {
+    let step = json!({"op":"deleteColumns", "target":target("sheet:0", "A1:B2")});
+    structure_step(
+        step.clone(),
+        Op::DeleteCols {
+            sheet: SheetId(0),
+            at: 0,
+            count: 2,
+        },
+    );
+    grid_refusals(step, "XFE1");
+}
+
+#[test]
+fn edit_operation_targets_are_total_and_preserve_wire_shape() {
+    let workbook = standalone();
+    let cell_target = target("sheet:0", "A1");
+    let sheet_target = target("sheet:0", "A1:XFD1048576");
+    let cases = [
+        (inputs("sheet:0", "A1", json!([["x"]])), cell_target.clone()),
+        (
+            json!({"op":"setCellValues", "target":cell_target, "values":[[{"kind":"empty"}]]}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"setFormulas", "target":cell_target, "formulas":[["1"]]}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"setNumberFormat", "target":cell_target, "format":{"type":"percent"}}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"patchStyle", "target":cell_target, "patch":{}}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"replaceText", "target":cell_target, "query":"a", "replacement":"b"}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"setColumnWidth", "target":cell_target, "width":12}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"setRowHeight", "target":cell_target, "height":15}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"setColumnsHidden", "target":cell_target, "hidden":true}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"setRowsHidden", "target":cell_target, "hidden":true}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"setFreezePanes", "target":cell_target, "rows":1, "columns":1}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"mergeCells", "target":cell_target}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"unmergeCells", "target":cell_target}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"setAutoFilter", "target":cell_target, "enabled":true}),
+            cell_target.clone(),
+        ),
+        (conditional_format("sheet:0", "A1"), cell_target.clone()),
+        (
+            json!({"op":"removeConditionalFormat", "sheetId":"sheet:0", "ruleId":"rule"}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"setDefinedName", "name":"BatchRate", "refersTo":"7", "scope":"sheet:0"}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"deleteDefinedName", "name":"BatchRate"}),
+            target("", "A1"),
+        ),
+        (
+            json!({"op":"insertRows", "target":cell_target, "position":"above"}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"insertColumns", "target":cell_target, "position":"right"}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"deleteRows", "target":cell_target}),
+            cell_target.clone(),
+        ),
+        (
+            json!({"op":"deleteColumns", "target":cell_target}),
+            cell_target,
+        ),
+        (
+            json!({"op":"addSheet", "name":"New", "index":0}),
+            target("", ""),
+        ),
+        (
+            json!({"op":"removeSheet", "sheetId":"sheet:0"}),
+            sheet_target.clone(),
+        ),
+        (
+            json!({"op":"moveSheet", "sheetId":"sheet:0", "index":1}),
+            sheet_target.clone(),
+        ),
+        (
+            json!({"op":"renameSheet", "sheetId":"sheet:0", "name":"New"}),
+            sheet_target,
+        ),
+    ];
+    for (wire, expected_target) in cases {
+        let request = steps(&workbook, json!([wire]));
+        let operation = &request.steps[0].operation;
+        assert_eq!(
+            serde_json::to_value(operation.target()).unwrap(),
+            expected_target
+        );
+        let encoded = serde_json::to_value(operation).unwrap();
+        if wire.get("target").is_none() {
+            assert_eq!(encoded, wire);
+        }
+    }
+}
+
+#[test]
+fn malformed_structure_numbers_are_invalid_requests() {
+    let mut workbook = standalone();
+    for number in [Value::Null, json!("0"), json!(-1), json!(1.5)] {
+        for step in [
+            json!({"op":"addSheet", "index":number}),
+            json!({"op":"moveSheet", "sheetId":"sheet:0", "index":number}),
+            json!({"op":"deleteRows", "target":{"sheetId":"sheet:0", "range":{
+                "kind":"rowCol", "start":{"row":number, "col":0}, "end":{"row":1, "col":0}
+            }}}),
+            json!({"op":"deleteColumns", "target":{"sheetId":"sheet:0", "range":{
+                "kind":"rowCol", "start":{"row":0, "col":0}, "end":{"row":1, "col":number}
+            }}}),
+        ] {
+            let request = json!({"expectVersion":workbook.version(), "steps":[step]}).to_string();
+            assert!(matches!(
+                workbook.validate_edits_json(&request),
+                Err(Error::InvalidRequest(_))
+            ));
+            assert!(matches!(
+                workbook.apply_edits_json(&request),
+                Err(Error::InvalidRequest(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn mixed_structure_step_precedes_stale_version() {
+    let mut workbook = standalone();
+    let mut request = steps(
+        &workbook,
+        json!([
+            {"op":"replaceText", "target":target("sheet:0", "A1"), "query":"", "replacement":"x"},
+            {"op":"addSheet"}
+        ]),
+    );
+    applied(
+        &mut workbook,
+        json!([inputs("sheet:0", "D4", json!([["updated"]]))]),
+    );
+    let refused = workbook.validate_edits(&request).unwrap().unwrap_err();
+    assert_eq!(refused.failure.code, EditFailureCode::InvalidStep);
+    assert_eq!(refused.failure.step_index, Some(1));
+    assert_eq!(
+        refused.failure.message,
+        "a structure edit must be the only step in its request"
+    );
+    assert_eq!(
+        workbook.apply_edits(&request).unwrap().unwrap_err(),
+        refused
+    );
+    request.expect_version = workbook.version();
+    assert_eq!(
+        workbook.validate_edits(&request).unwrap().unwrap_err(),
+        refused
+    );
+}
+
+#[test]
+fn structure_history_refusal_preserves_undo_and_save() {
+    let mut workbook = standalone();
+    let original_version = workbook.version();
+    let before = Workbook::open(&workbook.save().unwrap()).unwrap();
+    applied(
+        &mut workbook,
+        json!([inputs("sheet:0", "C2", json!([["edited"]]))]),
+    );
+    for version in [workbook.version(), original_version] {
+        let request = request(
+            &version,
+            json!({"history":"none", "steps":[
+                {"op":"insertRows", "target":target("sheet:0", "A1"), "position":"above"}
+            ]}),
+        );
+        let refusal = structure_refusal(&mut workbook, &request, EditFailureCode::InvalidStep);
+        assert_eq!(refusal.failure.step_index, Some(0));
+        assert_eq!(
+            refusal.failure.message,
+            "structure edits must be recorded in history"
+        );
+    }
+    assert_eq!(input(&workbook, 0, "C2"), "edited");
+    assert!(
+        workbook
+            .undo(CalculationOptions::default())
+            .unwrap()
+            .applied
+    );
+    let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+    assert_eq!(saved.model(), before.model());
+}
+
+#[test]
+fn mixed_structure_requests_check_size_and_decode_first() {
+    let mut workbook = standalone();
+    let mixed = |step| {
+        json!({"expectVersion":"old", "steps":[
+            inputs("sheet:0", "A1", json!([["x"]])), step
+        ]})
+    };
+    let oversized =
+        mixed(json!({"op":"addSheet", "name":"x".repeat(MAX_REQUEST_BYTES)})).to_string();
+    let preview = workbook.validate_edits_json(&oversized).unwrap();
+    assert_eq!(workbook.apply_edits_json(&oversized).unwrap(), preview);
+    let refusal: Value = serde_json::from_str(&preview).unwrap();
+    assert_eq!(refusal["failure"]["code"], "limit-exceeded");
+
+    let malformed = mixed(json!({"op":"addSheet", "index":-1})).to_string();
+    assert!(matches!(
+        workbook.validate_edits_json(&malformed),
+        Err(Error::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        workbook.apply_edits_json(&malformed),
+        Err(Error::InvalidRequest(_))
+    ));
+}
+
+#[test]
+fn oversized_structure_indices_are_invalid_steps() {
+    let mut workbook = standalone();
+    for index in [5_000_000_000_u64, 9_007_199_254_740_991] {
+        for step in [
+            json!({"op":"addSheet", "index":index}),
+            json!({"op":"moveSheet", "sheetId":"sheet:0", "index":index}),
+        ] {
+            refuse_structure(&mut workbook, step, EditFailureCode::InvalidStep);
+        }
+    }
+}
+
+#[test]
+fn calculation_apply_refuses_protection_override_for_all_steps() {
+    let mut workbook = standalone();
+    for step in [
+        inputs("sheet:2", "A1", json!([["x"]])),
+        json!({"op":"renameSheet", "sheetId":"sheet:2", "name":"New"}),
+    ] {
+        let request = json!({"expectVersion":workbook.version(), "source":"agent",
+            "protectedSheets":"allow", "steps":[step]})
+        .to_string();
+        let error = workbook
+            .apply_edits_json_with_calculation(&request, CalculationOptions::default())
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::InvalidRequest(message) if message.contains("unknown field `protectedSheets`")
+        ));
+    }
+}
+
+#[test]
+fn active_sheet_removal_history_survives_recovery() {
+    let mut workbook = standalone();
+    workbook.set_active_sheet(SheetId(1)).unwrap();
+    applied(
+        &mut workbook,
+        json!([{"op":"removeSheet", "sheetId":"sheet:1"}]),
+    );
+    assert_eq!(
+        workbook.sheet(workbook.active_sheet()).unwrap().name,
+        "Locked"
+    );
+    let checkpoint = workbook
+        .recovery_checkpoint_with_history(1, None, true)
+        .unwrap();
+    let (mut restored, ..) = Workbook::restore_recovery_checkpoint(&checkpoint).unwrap();
+    assert!(
+        restored
+            .undo(CalculationOptions::default())
+            .unwrap()
+            .applied
+    );
+    assert_eq!(
+        restored.sheet(restored.active_sheet()).unwrap().name,
+        "Totals"
+    );
+    assert!(
+        restored
+            .redo(CalculationOptions::default())
+            .unwrap()
+            .applied
+    );
+    assert_eq!(
+        restored.sheet(restored.active_sheet()).unwrap().name,
+        "Locked"
+    );
+}
+
+#[test]
+fn agent_sheet_edits_honor_protection_override() {
+    for step in [
+        json!({"op":"insertRows", "target":target("sheet:2", "A1"), "position":"above"}),
+        json!({"op":"renameSheet", "sheetId":"sheet:2", "name":"Unlocked by agent"}),
+    ] {
+        let mut workbook = standalone();
+        refuse_structure(&mut workbook, step.clone(), EditFailureCode::LockedTarget);
+        let request = json!({"expectVersion":workbook.version(), "source":"agent",
+            "protectedSheets":"allow", "steps":[step]})
+        .to_string();
+        let validated: Value =
+            serde_json::from_str(&workbook.validate_edits_json(&request).unwrap()).unwrap();
+        assert_eq!(validated["wouldApply"], true, "{validated}");
+        let applied: Value =
+            serde_json::from_str(&workbook.apply_edits_json(&request).unwrap()).unwrap();
+        assert_eq!(applied["applied"], true, "{applied}");
+    }
+}
+
+#[test]
+fn add_sheet_as_a_structure_step() {
+    structure_step(
+        json!({"op":"addSheet"}),
+        Op::AddSheet {
+            index: 3,
+            name: "Sheet4".into(),
+        },
+    );
+    structure_step(
+        json!({"op":"addSheet", "name":"New", "index":1}),
+        Op::AddSheet {
+            index: 1,
+            name: "New".into(),
+        },
+    );
+    let mut workbook = standalone();
+    for step in [
+        json!({"op":"addSheet", "name":"data"}),
+        json!({"op":"addSheet", "name":"Bad/Name"}),
+        json!({"op":"addSheet", "index":4}),
+    ] {
+        refuse_structure(&mut workbook, step, EditFailureCode::InvalidStep);
+    }
+    let mut peer = collaborative(91);
+    refuse_structure(
+        &mut peer,
+        json!({"op":"addSheet", "index":1}),
+        EditFailureCode::Unsupported,
+    );
+    let edit = applied(&mut peer, json!([{"op":"addSheet"}]));
+    let receipt = serde_json::to_value(&edit.receipts[0]).unwrap();
+    assert!(receipt.get("sheetId").is_none());
+    let id = peer.sheet_ids()[3].clone();
+    assert!(applied(&mut peer, json!([inputs(&id, "A1", json!([["new"]]))])).applied);
+    assert_eq!(input(&peer, 3, "A1"), "new");
+}
+
+fn sheet_refusals(step: Value) {
+    let mut missing = step.clone();
+    missing["sheetId"] = json!("missing");
+    refuse_structure(&mut standalone(), missing, EditFailureCode::MissingTarget);
+    refuse_structure(
+        &mut collaborative(91),
+        step.clone(),
+        EditFailureCode::Unsupported,
+    );
+    let mut chartsheet = step;
+    chartsheet["sheetId"] = json!("sheet:2");
+    refuse_structure(
+        &mut workbook_with_chartsheet(),
+        chartsheet,
+        EditFailureCode::Unsupported,
+    );
+}
+
+#[test]
+fn remove_sheet_as_a_structure_step() {
+    let step = json!({"op":"removeSheet", "sheetId":"sheet:1"});
+    structure_step(step.clone(), Op::RemoveSheet { index: 1 });
+    sheet_refusals(step);
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Only"));
+    let mut workbook = Workbook::from_model(model).unwrap();
+    refuse_structure(
+        &mut workbook,
+        json!({"op":"removeSheet", "sheetId":"sheet:0"}),
+        EditFailureCode::InvalidStep,
+    );
+}
+
+#[test]
+fn move_sheet_as_a_structure_step() {
+    let step = json!({"op":"moveSheet", "sheetId":"sheet:1", "index":0});
+    structure_step(step.clone(), Op::MoveSheet { from: 1, to: 0 });
+    sheet_refusals(step);
+    refuse_structure(
+        &mut standalone(),
+        json!({"op":"moveSheet", "sheetId":"sheet:1", "index":3}),
+        EditFailureCode::InvalidStep,
+    );
+}
+
+#[test]
+fn rename_sheet_as_a_structure_step() {
+    let step = json!({"op":"renameSheet", "sheetId":"sheet:0", "name":"New"});
+    structure_step(
+        step.clone(),
+        Op::RenameSheet {
+            sheet: SheetId(0),
+            name: "New".into(),
+        },
+    );
+    sheet_refusals(step);
+    refuse_structure(
+        &mut standalone(),
+        json!({"op":"renameSheet", "sheetId":"sheet:0", "name":"Totals"}),
+        EditFailureCode::InvalidStep,
+    );
+}
+
+#[test]
+fn rename_receipt_includes_sheets_with_rewritten_conditional_formulas() {
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Data"));
+    let mut dashboard = Sheet::new("Dashboard");
+    dashboard
+        .conditional_formats
+        .push(xlsx_model::workbook::ConditionalFormatting {
+            sqref: "A1".into(),
+            rules: vec![xlsx_model::workbook::ConditionalFormatRule {
+                id: "rule1".into(),
+                rule_type: "expression".into(),
+                operator: None,
+                formulas: vec!["Data!A1>0".into()],
+                priority: 1,
+                dxf_id: None,
+                format: Default::default(),
+                raw_xml: None,
+            }],
+        });
+    model.sheets.push(dashboard);
+    let mut workbook = Workbook::from_model(model).unwrap();
+    let result = applied(
+        &mut workbook,
+        json!([{"op":"renameSheet", "sheetId":"sheet:0", "name":"New"}]),
+    );
+    assert_eq!(result.changed_sheets, ["sheet:0", "sheet:1"]);
 }
 
 #[test]
@@ -991,6 +1635,794 @@ fn protected_sheets_take_formats_only_when_they_allow_formatting_cells() {
         assert_eq!(refusal.failure.code, EditFailureCode::LockedTarget);
         assert_eq!(refusal.failure.message, r#"sheet "Rows" is protected"#);
     }
+}
+
+fn layout_steps(sheet: &str) -> Value {
+    json!([
+        { "op": "setColumnWidth", "target": target(sheet, "B2:C3"), "width": 21.5 },
+        { "op": "setRowHeight", "target": target(sheet, "A5:B6"), "height": 27.5 },
+        { "op": "setColumnsHidden", "target": target(sheet, "J2:K3"), "hidden": true },
+        { "op": "setRowsHidden", "target": target(sheet, "B8:C9"), "hidden": true },
+        { "op": "setFreezePanes", "target": target(sheet, "Q40"), "rows": 2, "columns": 3 },
+        { "op": "mergeCells", "target": target(sheet, "H1:I2"), "across": true },
+        { "op": "unmergeCells", "target": target(sheet, "F1:G2") },
+        { "op": "setAutoFilter", "target": target(sheet, "A1:B3"), "enabled": true },
+    ])
+}
+
+#[test]
+fn layout_steps_share_previews_receipts_undo_and_save() {
+    let bytes = fixture();
+    for mut workbook in [
+        Workbook::open(&bytes).unwrap(),
+        Workbook::open_collaborative(&bytes, 331).unwrap(),
+    ] {
+        let original = workbook.sheet(SheetId(0)).unwrap().clone();
+        let layout = layout_steps("sheet:0");
+        let batch = steps(&workbook, layout.clone());
+        let validated = workbook.validate_edits(&batch).unwrap().unwrap();
+        assert!(validated.would_apply);
+        assert_eq!(workbook.version(), batch.expect_version);
+        assert_eq!(workbook.history_state().undo_depth, 0);
+        let result = workbook.apply_edits(&batch).unwrap().unwrap();
+        assert!(result.applied);
+        assert_eq!(result.changed_sheets, ["sheet:0"]);
+        assert_eq!(result.receipts.len(), 8);
+        for (index, (preview, receipt)) in
+            validated.previews.iter().zip(&result.receipts).enumerate()
+        {
+            assert_eq!(preview.step_index, index as u32);
+            assert_eq!(receipt.step_index, preview.step_index);
+            assert_eq!(receipt.target, preview.target);
+            assert!(preview.would_change && receipt.changed);
+            assert_eq!(preview.changed_cell_count, 0);
+            assert!(receipt.changed_cells.is_empty());
+        }
+        assert_eq!(workbook.history_state().undo_depth, 1);
+        let no_op = steps(&workbook, layout.clone());
+        let validated = workbook.validate_edits(&no_op).unwrap().unwrap();
+        assert!(!validated.would_apply);
+        assert!(
+            validated
+                .previews
+                .iter()
+                .all(|preview| !preview.would_change)
+        );
+        let unchanged = workbook.apply_edits(&no_op).unwrap().unwrap();
+        assert!(!unchanged.applied);
+        assert!(unchanged.receipts.iter().all(|receipt| !receipt.changed));
+        assert_eq!(workbook.version(), result.version);
+
+        let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+        for copy in [&workbook, &reopened] {
+            let sheet = copy.sheet(SheetId(0)).unwrap();
+            for col in [1, 2] {
+                assert_eq!(sheet.col_widths.get(&col), Some(&21.5));
+            }
+            for row in [4, 5] {
+                assert_eq!(sheet.row_heights.get(&row), Some(&27.5));
+            }
+            for col in [9, 10] {
+                assert_eq!(sheet.col_widths.get(&col), Some(&0.0));
+            }
+            for row in [7, 8] {
+                assert_eq!(sheet.row_heights.get(&row), Some(&0.0));
+            }
+            let pane = sheet.freeze_pane.unwrap();
+            assert_eq!((pane.rows, pane.cols, pane.top_left), (2, 3, cell("D3")));
+            assert_eq!(sheet.merges.len(), 2);
+            assert!(
+                sheet
+                    .merges
+                    .contains(&CellRange::parse_a1("H1:I1").unwrap())
+            );
+            assert!(
+                sheet
+                    .merges
+                    .contains(&CellRange::parse_a1("H2:I2").unwrap())
+            );
+            assert_eq!(
+                sheet.auto_filter.as_ref().unwrap().range,
+                CellRange::parse_a1("A1:B3").unwrap()
+            );
+        }
+        workbook.undo(CalculationOptions::default()).unwrap();
+        assert_eq!(workbook.history_state().undo_depth, 0);
+        let restored = workbook.sheet(SheetId(0)).unwrap();
+        assert_eq!(restored.col_widths, original.col_widths);
+        assert_eq!(restored.row_heights, original.row_heights);
+        assert_eq!(restored.freeze_pane, original.freeze_pane);
+        assert_eq!(restored.merges, original.merges);
+        assert_eq!(restored.auto_filter, original.auto_filter);
+        let mut no_history = steps(&workbook, layout);
+        no_history.history = betteroffice_xlsx::EditHistory::None;
+        assert!(workbook.apply_edits(&no_history).unwrap().unwrap().applied);
+        assert_eq!(workbook.history_state().undo_depth, 0);
+    }
+}
+
+#[test]
+fn layout_steps_reset_dimensions_panes_and_filters_and_compose_with_cells() {
+    let mut workbook = standalone();
+    applied(
+        &mut workbook,
+        json!([
+            { "op": "setColumnWidth", "target": target("sheet:0", "A1:A1000000"), "width": 20 },
+            { "op": "setRowHeight", "target": target("sheet:0", "A1:XFD1"), "height": 25 },
+            { "op": "setFreezePanes", "target": target("sheet:0", "B2"), "rows": 1, "columns": 1 },
+            { "op": "setAutoFilter", "target": target("sheet:0", "A1:B3"), "enabled": true },
+            inputs("sheet:0", "A1", json!([["13"]])),
+        ]),
+    );
+    let batch = json!([
+        { "op": "setColumnWidth", "target": target("sheet:0", "A3"), "width": null },
+        { "op": "setRowHeight", "target": target("sheet:0", "C1"), "height": null },
+        { "op": "setFreezePanes", "target": target("sheet:0", "B2"), "rows": 0, "columns": 0 },
+        { "op": "setAutoFilter", "target": target("sheet:0", "Z90"), "enabled": false },
+    ]);
+    assert!(
+        applied(&mut workbook, batch)
+            .receipts
+            .iter()
+            .all(|receipt| receipt.changed)
+    );
+    let sheet = workbook.sheet(SheetId(0)).unwrap();
+    assert!(!sheet.col_widths.contains_key(&0));
+    assert!(!sheet.row_heights.contains_key(&0));
+    assert!(sheet.freeze_pane.is_none());
+    assert!(sheet.auto_filter.is_none());
+    assert_eq!(input(&workbook, 0, "A1"), "13");
+}
+
+fn assert_layout_refusal(workbook: &mut Workbook, batch: &EditRequest, code: EditFailureCode) {
+    let version = workbook.version();
+    let history = workbook.history_state();
+    let validation = workbook.validate_edits(batch).unwrap().unwrap_err();
+    assert_eq!(validation.failure.code, code);
+    assert_eq!(
+        workbook.apply_edits(batch).unwrap().unwrap_err(),
+        validation
+    );
+    assert_eq!(workbook.version(), version);
+    assert_eq!(workbook.history_state(), history);
+}
+
+#[test]
+fn protected_filter_requires_permission_but_freeze_panes_do_not() {
+    let mut workbook = standalone();
+    let mut filter = layout_steps("sheet:2")[7].clone();
+    let batch = steps(&workbook, json!([filter]));
+    assert_layout_refusal(&mut workbook, &batch, EditFailureCode::LockedTarget);
+    assert!(applied(&mut workbook, json!([layout_steps("sheet:2")[4]])).applied);
+
+    let bytes = protected_fixture(r#"sheet="1" autoFilter="0""#);
+    let mut workbook = Workbook::open(&bytes).unwrap();
+    filter["target"]["sheetId"] = json!("sheet:0");
+    assert!(applied(&mut workbook, json!([filter])).applied);
+}
+
+#[test]
+fn merge_steps_refuse_partial_merges_and_tables() {
+    let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
+    let mut model = WorkbookModel::default();
+    let mut sheet = Sheet::new("Data");
+    sheet.merges.push(range("F1:G1"));
+    model.sheets.push(sheet);
+    model.tables.push(Table {
+        name: "Inventory".to_owned(),
+        sheet: SheetId(0),
+        range: range("J1:K3"),
+        header_rows: 1,
+        totals_rows: 0,
+        columns: vec!["Item".to_owned(), "Count".to_owned()],
+        style: Vec::new(),
+    });
+    let mut workbook = Workbook::from_model(model).unwrap();
+    for (a1, across) in [("G1:H1", false), ("G1:H2", true), ("K2:L2", false)] {
+        let batch = steps(
+            &workbook,
+            json!([
+                { "op": "mergeCells", "target": target("sheet:0", a1), "across": across },
+            ]),
+        );
+        assert_layout_refusal(&mut workbook, &batch, EditFailureCode::InvalidStep);
+    }
+    assert!(
+        applied(
+            &mut workbook,
+            json!([
+                { "op": "mergeCells", "target": target("sheet:0", "F1:H1") },
+            ])
+        )
+        .applied
+    );
+}
+
+#[test]
+fn track_visibility_and_dimensions_claim_the_same_tracks() {
+    let mut workbook = standalone();
+    for (visibility, dimension) in [
+        (
+            json!({ "op": "setColumnsHidden", "target": target("sheet:0", "B2:C2"), "hidden": true }),
+            json!({ "op": "setColumnWidth", "target": target("sheet:0", "C4"), "width": 20 }),
+        ),
+        (
+            json!({ "op": "setRowsHidden", "target": target("sheet:0", "B2:B3"), "hidden": true }),
+            json!({ "op": "setRowHeight", "target": target("sheet:0", "E3"), "height": 20 }),
+        ),
+    ] {
+        let batch = steps(&workbook, json!([visibility, dimension]));
+        assert_layout_refusal(&mut workbook, &batch, EditFailureCode::OverlappingSteps);
+    }
+}
+
+#[test]
+fn content_writes_conflict_with_merge_and_unmerge_in_both_orders() {
+    let mut workbook = standalone();
+    for (op, range, cell) in [
+        ("mergeCells", "A1:B1", "B1"),
+        ("unmergeCells", "F1:G1", "F1"),
+    ] {
+        let layout = json!({ "op": op, "target": target("sheet:0", range) });
+        let content = inputs("sheet:0", cell, json!([["changed"]]));
+        for batch in [json!([content, layout]), json!([layout, content])] {
+            let batch = steps(&workbook, batch);
+            assert_layout_refusal(&mut workbook, &batch, EditFailureCode::OverlappingSteps);
+        }
+    }
+}
+
+#[test]
+fn filter_changes_recalculate_the_filter_database_name() {
+    let range = CellRange::parse_a1("A1:B3").unwrap();
+    let mut sheet = Sheet::new("Data");
+    sheet.auto_filter = Some(AutoFilter {
+        range,
+        raw_xml: None,
+        source_count: 1,
+        filter_columns: Vec::new(),
+        has_sort_state: false,
+    });
+    put(
+        &mut sheet,
+        "D1",
+        number(3.0),
+        Some("ROWS(_xlnm._FilterDatabase)"),
+        None,
+    );
+    let mut model = WorkbookModel::default();
+    model.sheets.push(sheet);
+    model.defined_names.push(DefinedName {
+        name: "_xlnm._FilterDatabase".to_owned(),
+        formula: "Data!$A$1:$B$3".to_owned(),
+        local_sheet: Some(SheetId(0)),
+        hidden: true,
+    });
+    let mut workbook = Workbook::from_model(model).unwrap();
+    workbook.recalculate_all(CalculationOptions::default());
+    assert_eq!(value(&workbook, 0, "D1"), number(3.0));
+    applied(
+        &mut workbook,
+        json!([
+            { "op": "setAutoFilter", "target": target("sheet:0", "A1:B7"), "enabled": true },
+        ]),
+    );
+    assert_eq!(value(&workbook, 0, "D1"), number(7.0));
+}
+
+#[test]
+fn layout_step_refusals_match_validation_and_leave_history_untouched() {
+    let mut workbook = standalone();
+    for mut step in layout_steps("sheet:0").as_array().unwrap().iter().cloned() {
+        let mut stale = steps(&workbook, json!([step]));
+        stale.expect_version = "stale".into();
+        assert_layout_refusal(&mut workbook, &stale, EditFailureCode::StaleVersion);
+        let overlap = steps(&workbook, json!([step, step]));
+        assert_layout_refusal(&mut workbook, &overlap, EditFailureCode::OverlappingSteps);
+        step["expect"] = json!({ "cells": [[{}]] });
+        let guarded = steps(&workbook, json!([step]));
+        assert_layout_refusal(&mut workbook, &guarded, EditFailureCode::InvalidStep);
+        step.as_object_mut().unwrap().remove("expect");
+        step["target"]["sheetId"] = json!("missing");
+        let missing = steps(&workbook, json!([step]));
+        assert_layout_refusal(&mut workbook, &missing, EditFailureCode::MissingTarget);
+    }
+
+    let area = target("sheet:0", "B2:C3");
+    for step in [
+        json!({ "op": "setColumnWidth", "target": area, "width": -1 }),
+        json!({ "op": "setColumnWidth", "target": area, "width": 256 }),
+        json!({ "op": "setRowHeight", "target": area, "height": -1 }),
+        json!({ "op": "setRowHeight", "target": area, "height": 410 }),
+        json!({ "op": "setFreezePanes", "target": area, "rows": 1048576, "columns": 0 }),
+        json!({ "op": "setFreezePanes", "target": area, "rows": 0, "columns": 0.5 }),
+        json!({ "op": "setFreezePanes", "target": area, "rows": 0, "columns": 16384 }),
+        json!({ "op": "mergeCells", "target": target("sheet:0", "D2") }),
+        json!({ "op": "unmergeCells", "target": target("sheet:0", "G1:H2") }),
+    ] {
+        let batch = steps(&workbook, json!([step]));
+        assert_layout_refusal(&mut workbook, &batch, EditFailureCode::InvalidStep);
+    }
+    let mut width = steps(
+        &workbook,
+        json!([
+            { "op": "setColumnWidth", "target": area, "width": null },
+        ]),
+    );
+    if let EditOperation::SetColumnWidth { width, .. } = &mut width.steps[0].operation {
+        *width = Some(f64::NAN);
+    }
+    assert_layout_refusal(&mut workbook, &width, EditFailureCode::InvalidStep);
+
+    for step in [
+        json!({ "op": "setRowsHidden", "target": target("sheet:0", "A1:A100001"), "hidden": true }),
+        json!({ "op": "mergeCells", "target": target("sheet:0", "A1:B4097"), "across": true }),
+    ] {
+        let batch = steps(&workbook, json!([step]));
+        assert_layout_refusal(&mut workbook, &batch, EditFailureCode::LimitExceeded);
+    }
+    let conflict = steps(
+        &workbook,
+        json!([
+            { "op": "setColumnWidth", "target": target("sheet:0", "B1:C1"), "width": 10 },
+            { "op": "setColumnWidth", "target": target("sheet:0", "C4"), "width": 30 },
+        ]),
+    );
+    assert_layout_refusal(&mut workbook, &conflict, EditFailureCode::OverlappingSteps);
+    let locked = layout_steps("sheet:2");
+    for &index in &[0, 1, 2, 3, 5, 6] {
+        let batch = steps(&workbook, json!([locked[index]]));
+        assert_layout_refusal(&mut workbook, &batch, EditFailureCode::LockedTarget);
+    }
+    let permitted = layout_steps("sheet:0");
+    for (attribute, allow) in [("formatColumns", [0, 2]), ("formatRows", [1, 3])] {
+        let mut protected =
+            Workbook::open(&protected_fixture(&format!(r#"sheet="1" {attribute}="0""#))).unwrap();
+        for index in 0..4 {
+            let batch = steps(&protected, json!([permitted[index]]));
+            if allow.contains(&index) {
+                assert!(protected.apply_edits(&batch).unwrap().unwrap().applied);
+            } else {
+                assert_layout_refusal(&mut protected, &batch, EditFailureCode::LockedTarget);
+            }
+        }
+    }
+}
+
+#[test]
+fn layout_steps_refuse_conflicting_source_filters() {
+    let mut parts = ooxml_opc::unzip_parts(&fixture()).unwrap();
+    let sheet = parts
+        .iter_mut()
+        .find(|(name, _)| name == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    sheet.1 = String::from_utf8(std::mem::take(&mut sheet.1))
+        .unwrap()
+        .replace(
+            "</worksheet>",
+            r#"<autoFilter ref="A1:B5"/><autoFilter ref="A1:C5"/></worksheet>"#,
+        )
+        .into_bytes();
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    let mut workbook = Workbook::open(&bytes).unwrap();
+    let filter = steps(
+        &workbook,
+        json!([
+            { "op": "setAutoFilter", "target": target("sheet:0", "A1"), "enabled": false },
+        ]),
+    );
+    assert_layout_refusal(&mut workbook, &filter, EditFailureCode::InvalidStep);
+}
+
+fn conditional_format(sheet: &str, a1: &str) -> Value {
+    json!({
+        "op": "addConditionalFormat",
+        "target": target(sheet, a1),
+        "rule": { "type": "cellIs", "operator": "greaterThan", "formulas": ["4"], "format": { "bold": true } },
+    })
+}
+
+fn preview_and_apply(workbook: &mut Workbook, step: Value, sheet_id: &str) -> EditApplication {
+    let batch = steps(workbook, json!([step]));
+    let encoded = serde_json::to_value(&batch).unwrap();
+    assert_eq!(
+        serde_json::from_value::<EditRequest>(encoded).unwrap(),
+        batch
+    );
+    let model = workbook.model().clone();
+    let validation = workbook.validate_edits(&batch).unwrap().unwrap();
+    assert_eq!(workbook.model(), &model);
+    assert_eq!(workbook.version(), batch.expect_version);
+    let preview = &validation.previews[0];
+    let operation = &batch.steps[0].operation;
+    assert_eq!(operation.target().sheet_id, sheet_id);
+    assert_eq!(&preview.target, operation.target());
+    let result = workbook.apply_edits(&batch).unwrap().unwrap();
+    let receipt = &result.receipts[0];
+    assert_eq!(result.applied, validation.would_apply);
+    assert_eq!(receipt.changed, preview.would_change);
+    assert_eq!(receipt.target, preview.target);
+    assert_eq!(receipt.step_index, preview.step_index);
+    assert_eq!(preview.changed_cell_count, 0);
+    assert!(receipt.changed_cells.is_empty());
+    result
+}
+
+#[test]
+fn conditional_format_steps_share_previews_receipts_undo_redo_and_save() {
+    for mut workbook in [standalone(), collaborative(332)] {
+        let catalog = workbook
+            .read_cells(&ReadRequest::default())
+            .unwrap()
+            .unwrap();
+        let key = &catalog.sheets[1].sheet_id;
+        let added = preview_and_apply(&mut workbook, conditional_format(key, "A1:B2"), key);
+        assert!(added.applied);
+        assert_eq!(added.changed_sheets, [key.as_str()]);
+        let rules = workbook.conditional_formats(SheetId(1)).unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].range, "A1:B2");
+        let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+        let saved = reopened.conditional_formats(SheetId(1)).unwrap();
+        assert_eq!(saved[0].range, rules[0].range);
+        assert_eq!(saved[0].format, rules[0].format);
+        workbook.undo(CalculationOptions::default()).unwrap();
+        assert!(workbook.conditional_formats(SheetId(1)).unwrap().is_empty());
+        workbook.redo(CalculationOptions::default()).unwrap();
+        assert_eq!(workbook.conditional_formats(SheetId(1)).unwrap(), rules);
+
+        let removed = preview_and_apply(
+            &mut workbook,
+            json!({ "op": "removeConditionalFormat", "sheetId": key, "ruleId": rules[0].id }),
+            key,
+        );
+        assert!(removed.applied);
+        assert_eq!(removed.changed_sheets, [key.as_str()]);
+        assert!(workbook.conditional_formats(SheetId(1)).unwrap().is_empty());
+        workbook.undo(CalculationOptions::default()).unwrap();
+        assert_eq!(workbook.conditional_formats(SheetId(1)).unwrap(), rules);
+        workbook.redo(CalculationOptions::default()).unwrap();
+        let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+        assert!(reopened.conditional_formats(SheetId(1)).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn defined_name_steps_share_previews_receipts_undo_redo_and_save() {
+    for mut workbook in [standalone(), collaborative(333)] {
+        let catalog = workbook
+            .read_cells(&ReadRequest::default())
+            .unwrap()
+            .unwrap()
+            .sheets;
+        let key = &catalog[1].sheet_id;
+        let locked = &catalog[2].sheet_id;
+        let set = |refers_to, scope| {
+            json!({
+                "op": "setDefinedName", "name": "BatchRate", "refersTo": refers_to,
+                "scope": scope, "hidden": true,
+            })
+        };
+        assert!(preview_and_apply(&mut workbook, set("7", None::<&str>), "").applied);
+        let formula = applied(
+            &mut workbook,
+            json!([
+                { "op": "setFormulas", "target": target(key, "B1"), "formulas": [["BatchRate*2"]] }
+            ]),
+        );
+        assert_eq!(formula.changed_sheets, [key.as_str()]);
+        let updated = preview_and_apply(&mut workbook, set("9", None::<&str>), "");
+        assert_eq!(updated.changed_sheets, [key.as_str()]);
+        assert_eq!(value(&workbook, 1, "B1"), number(18.0));
+        workbook.undo(CalculationOptions::default()).unwrap();
+        assert_eq!(value(&workbook, 1, "B1"), number(14.0));
+        workbook.redo(CalculationOptions::default()).unwrap();
+        assert_eq!(value(&workbook, 1, "B1"), number(18.0));
+
+        assert!(preview_and_apply(&mut workbook, set("20", Some(locked.as_str())), locked).applied);
+        let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+        assert_eq!(reopened.model().defined_names.len(), 2);
+        assert!(
+            reopened
+                .model()
+                .defined_names
+                .iter()
+                .all(|name| name.hidden)
+        );
+        let delete = json!({ "op": "deleteDefinedName", "name": "BatchRate", "scope": locked });
+        assert!(preview_and_apply(&mut workbook, delete.clone(), locked).applied);
+        workbook.undo(CalculationOptions::default()).unwrap();
+        assert_eq!(workbook.model().defined_names.len(), 2);
+        workbook.redo(CalculationOptions::default()).unwrap();
+        assert_eq!(workbook.model().defined_names.len(), 1);
+        let absent = preview_and_apply(&mut workbook, delete, locked);
+        assert!(!absent.applied);
+        assert!(absent.changed_sheets.is_empty());
+        let deleted = preview_and_apply(
+            &mut workbook,
+            json!({ "op": "deleteDefinedName", "name": "BatchRate" }),
+            "",
+        );
+        assert!(deleted.applied);
+        assert_eq!(deleted.changed_sheets, [key.as_str()]);
+        assert!(matches!(value(&workbook, 1, "B1"), CellValue::Error { .. }));
+        let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+        assert!(reopened.model().defined_names.is_empty());
+    }
+}
+
+#[test]
+fn defined_name_steps_leave_unchanged_legacy_names_valid_and_allow_deletion() {
+    let mut model = standalone().model().clone();
+    model.tables.push(Table {
+        name: "Inventory".to_owned(),
+        sheet: SheetId(0),
+        range: CellRange::parse_a1("J1:K3").unwrap(),
+        header_rows: 1,
+        totals_rows: 0,
+        columns: vec!["Item".to_owned(), "Count".to_owned()],
+        style: Vec::new(),
+    });
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    let (_, workbook_xml) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "xl/workbook.xml")
+        .unwrap();
+    *workbook_xml = String::from_utf8(std::mem::take(workbook_xml))
+        .unwrap()
+        .replace(
+            "</workbook>",
+            concat!(
+                "<definedNames>",
+                r#"<definedName name="A1">7</definedName>"#,
+                r#"<definedName name="Inventory">7</definedName>"#,
+                r#"<definedName name="_xlnm.Print_Area" localSheetId="0">Data!$A$1</definedName>"#,
+                "</definedNames></workbook>",
+            ),
+        )
+        .into_bytes();
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    for mut workbook in [
+        Workbook::open(&bytes).unwrap(),
+        Workbook::open_collaborative(&bytes, 334).unwrap(),
+    ] {
+        let sheet_id = workbook
+            .read_cells(&ReadRequest::default())
+            .unwrap()
+            .unwrap()
+            .sheets[0]
+            .sheet_id
+            .clone();
+        for name in ["A1", "Inventory"] {
+            let unchanged = preview_and_apply(
+                &mut workbook,
+                json!({ "op": "setDefinedName", "name": name, "refersTo": "7" }),
+                "",
+            );
+            assert!(!unchanged.applied);
+            assert!(!unchanged.receipts[0].changed);
+        }
+        for (name, scope, target) in [
+            ("A1", None, ""),
+            ("Inventory", None, ""),
+            (
+                "_xlnm.Print_Area",
+                Some(sheet_id.as_str()),
+                sheet_id.as_str(),
+            ),
+        ] {
+            let step = json!({ "op": "deleteDefinedName", "name": name, "scope": scope });
+            assert!(preview_and_apply(&mut workbook, step.clone(), target).applied);
+            let absent = preview_and_apply(&mut workbook, step, target);
+            assert!(!absent.applied);
+            assert!(!absent.receipts[0].changed);
+        }
+        let absent_builtin = preview_and_apply(
+            &mut workbook,
+            json!({ "op": "deleteDefinedName", "name": "_xlnm.Print_Area" }),
+            "",
+        );
+        assert!(!absent_builtin.receipts[0].changed);
+        assert!(workbook.model().defined_names.is_empty());
+    }
+}
+
+#[test]
+fn format_and_name_steps_refuse_consistently_in_batch_order() {
+    let mut workbook = standalone();
+    let add = conditional_format("sheet:0", "A1");
+    let remove =
+        json!({ "op": "removeConditionalFormat", "sheetId": "sheet:0", "ruleId": "unknown" });
+    let set = json!({ "op": "setDefinedName", "name": "BatchRate", "refersTo": "7" });
+    let delete = json!({ "op": "deleteDefinedName", "name": "BatchRate" });
+    for step in [&add, &remove, &set, &delete] {
+        let problem = request(
+            &"stale".into(),
+            json!({ "history": "none", "steps": [step] }),
+        );
+        assert_layout_refusal(&mut workbook, &problem, EditFailureCode::InvalidStep);
+        let failure = workbook
+            .validate_edits(&problem)
+            .unwrap()
+            .unwrap_err()
+            .failure;
+        assert_eq!(failure.step_index, Some(0));
+        assert!(failure.message.contains("history"));
+    }
+    for step in [&set, &delete] {
+        let problem = request(
+            &"stale".into(),
+            json!({ "history": "none", "steps": [add, step] }),
+        );
+        assert_layout_refusal(&mut workbook, &problem, EditFailureCode::InvalidStep);
+        let failure = workbook
+            .validate_edits(&problem)
+            .unwrap()
+            .unwrap_err()
+            .failure;
+        assert_eq!(failure.step_index, Some(1));
+        assert!(failure.message.contains("only step"));
+    }
+    let mut bad_rule = add.clone();
+    bad_rule["rule"]["formulas"] = json!([]);
+    let stale = request(&"stale".into(), json!({ "steps": [bad_rule] }));
+    assert_layout_refusal(&mut workbook, &stale, EditFailureCode::StaleVersion);
+    let oversized = request(
+        &"stale".into(),
+        json!({ "history": "none", "steps": vec![set.clone(); 129] }),
+    );
+    assert_layout_refusal(&mut workbook, &oversized, EditFailureCode::InvalidStep);
+    let failure = workbook
+        .validate_edits(&oversized)
+        .unwrap()
+        .unwrap_err()
+        .failure;
+    assert_eq!(failure.step_index, Some(0));
+    assert_eq!(
+        failure.message,
+        "a defined-name edit must be the only step in its request"
+    );
+    for (field, invalid) in [
+        ("type", json!("dataBar")),
+        ("operator", json!("missing")),
+        ("formulas", json!(["1\u{1}"])),
+        ("format", json!({ "fontColor": "red" })),
+    ] {
+        let mut step = add.clone();
+        step["rule"][field] = invalid;
+        let batch = steps(&workbook, json!([step]));
+        assert_layout_refusal(&mut workbook, &batch, EditFailureCode::InvalidStep);
+    }
+    for (step, code) in [
+        (bad_rule, EditFailureCode::InvalidStep),
+        (
+            conditional_format("sheet:0", "A0"),
+            EditFailureCode::InvalidStep,
+        ),
+        (
+            conditional_format("missing", "A1"),
+            EditFailureCode::MissingTarget,
+        ),
+        (
+            conditional_format("sheet:2", "A1"),
+            EditFailureCode::LockedTarget,
+        ),
+        (remove.clone(), EditFailureCode::MissingTarget),
+        (
+            json!({ "op": "removeConditionalFormat", "sheetId": "sheet:0", "ruleId": "" }),
+            EditFailureCode::InvalidStep,
+        ),
+        (
+            json!({ "op": "removeConditionalFormat", "sheetId": "sheet:2", "ruleId": "unknown" }),
+            EditFailureCode::LockedTarget,
+        ),
+        (
+            json!({ "op": "setDefinedName", "name": "A1", "refersTo": "7" }),
+            EditFailureCode::InvalidStep,
+        ),
+        (
+            json!({ "op": "setDefinedName", "name": "BatchRate", "refersTo": "1+" }),
+            EditFailureCode::InvalidStep,
+        ),
+        (
+            json!({ "op": "setDefinedName", "name": "_xlnm._FilterDatabase", "refersTo": "7", "scope": "sheet:0" }),
+            EditFailureCode::Unsupported,
+        ),
+        (
+            json!({ "op": "deleteDefinedName", "name": "_xlnm._FilterDatabase", "scope": "sheet:0" }),
+            EditFailureCode::Unsupported,
+        ),
+        (
+            json!({ "op": "deleteDefinedName", "name": "BatchRate", "scope": "missing" }),
+            EditFailureCode::MissingTarget,
+        ),
+    ] {
+        let batch = steps(&workbook, json!([step]));
+        assert_layout_refusal(&mut workbook, &batch, code);
+    }
+
+    let batch = steps(&workbook, json!([add, conditional_format("sheet:0", "C4")]));
+    assert_layout_refusal(&mut workbook, &batch, EditFailureCode::OverlappingSteps);
+    let failure = workbook
+        .validate_edits(&batch)
+        .unwrap()
+        .unwrap_err()
+        .failure;
+    assert_eq!(failure.step_index, Some(1));
+    assert_eq!(failure.conflicting_step_index, Some(0));
+    let result = applied(
+        &mut workbook,
+        json!([
+            add,
+            inputs("sheet:0", "A1", json!([["18"]])),
+            { "op": "setColumnWidth", "target": target("sheet:0", "A1"), "width": 21 },
+            conditional_format("sheet:1", "A1"),
+        ]),
+    );
+    assert_eq!(result.changed_sheets, ["sheet:0", "sheet:1"]);
+}
+
+#[test]
+fn format_and_name_steps_refuse_invalid_or_unpatchable_source_entries() {
+    let mut parts = ooxml_opc::unzip_parts(&fixture()).unwrap();
+    for (path, closing, fragment) in [
+        (
+            "xl/worksheets/sheet1.xml",
+            "</worksheet>",
+            r#"<conditionalFormatting sqref="B1"><cfRule type="dataBar" priority="4294967295"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FFFF0000"/></dataBar></cfRule></conditionalFormatting>"#,
+        ),
+        (
+            "xl/worksheets/sheet2.xml",
+            "</worksheet>",
+            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><mc:Choice Requires="x14"><conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>1</formula></cfRule></conditionalFormatting></mc:Choice><mc:Fallback/></mc:AlternateContent>"#,
+        ),
+        (
+            "xl/workbook.xml",
+            "</workbook>",
+            r#"<definedNames><definedName name="BatchRate">1</definedName><definedName name="BATCHRATE">2</definedName></definedNames>"#,
+        ),
+    ] {
+        let (_, bytes) = parts.iter_mut().find(|(part, _)| part == path).unwrap();
+        *bytes = String::from_utf8(std::mem::take(bytes))
+            .unwrap()
+            .replace(closing, &format!("{fragment}{closing}"))
+            .into_bytes();
+    }
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    let mut workbook = Workbook::open(&bytes).unwrap();
+    let non_editable = workbook.conditional_formats(SheetId(0)).unwrap()[0]
+        .id
+        .clone();
+    for (step, code) in [
+        (
+            conditional_format("sheet:0", "A1"),
+            EditFailureCode::InvalidStep,
+        ),
+        (
+            conditional_format("sheet:1", "A1"),
+            EditFailureCode::Unsupported,
+        ),
+        (
+            json!({ "op": "removeConditionalFormat", "sheetId": "sheet:0", "ruleId": non_editable }),
+            EditFailureCode::Unsupported,
+        ),
+        (
+            json!({ "op": "setDefinedName", "name": "BatchRate", "refersTo": "3" }),
+            EditFailureCode::InvalidStep,
+        ),
+        (
+            json!({ "op": "deleteDefinedName", "name": "BatchRate" }),
+            EditFailureCode::InvalidStep,
+        ),
+        (
+            json!({ "op": "setDefinedName", "name": "OtherRate", "refersTo": "3" }),
+            EditFailureCode::Unsupported,
+        ),
+    ] {
+        let batch = steps(&workbook, json!([step]));
+        assert_layout_refusal(&mut workbook, &batch, code);
+    }
+    assert_eq!(workbook.save().unwrap(), bytes);
 }
 
 #[test]

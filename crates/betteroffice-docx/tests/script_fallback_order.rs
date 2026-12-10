@@ -519,3 +519,43 @@ fn a_tracked_paragraph_mark_keeps_its_kind_once_its_page_is_rasterized() {
         assert_eq!(mark_kinds(&second), [expected], "{expected} again");
     }
 }
+
+#[test]
+fn a_tracked_paragraph_mark_leaves_inserted_east_asian_word_paint_alone() {
+    use docx_layout::display_list::DecoKind;
+
+    let package = common::sample_docx();
+    let lay_out = |marked| {
+        let mut input = serde_json::to_value(inserted_east_asian_input(marked)).unwrap();
+        input["options"]["trackedChangeAppearance"] = json!("word");
+        for run in input["measured"][0]["block"]["runs"]
+            .as_array_mut()
+            .unwrap()
+        {
+            run["revisionPaint"] = json!({ "insertionColor": "#D13438" });
+        }
+        if marked {
+            input["measured"][0]["block"]["attrs"]["pPrIns"]["changeBarOnly"] = json!(true);
+        }
+        Document::open(&package)
+            .unwrap()
+            .layout(serde_json::from_value(input).unwrap())
+            .unwrap()
+    };
+    fn text_and_rules(result: &LayoutResult) -> Vec<&Primitive> {
+        outside_the_mark(result)
+            .into_iter()
+            .filter(|primitive| {
+                !matches!(primitive, Primitive::Rect(bar) if bar.fill == "#000000"
+                    && bar.w.as_f64() == Some(0.96))
+            })
+            .collect()
+    }
+    let plain = lay_out(false);
+    let marked = lay_out(true);
+    assert!(text_and_rules(&plain).iter().any(|primitive| {
+        matches!(primitive, Primitive::Decoration(rule) if rule.deco == DecoKind::Underline
+            && rule.color == "#D13438" && !rule.dashed)
+    }));
+    assert_eq!(text_and_rules(&marked), text_and_rules(&plain));
+}
