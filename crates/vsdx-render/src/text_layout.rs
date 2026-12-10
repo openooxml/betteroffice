@@ -74,29 +74,33 @@ impl Renderer {
         };
         let mut index = 0;
         for group in clusters.chunk_by(|before, after| {
-            text[after.start..].starts_with(is_combining_mark)
-                && !text[before.start..before.end]
-                    .ends_with(|ch: char| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+            text.get(after.start..)
+                .is_some_and(|rest| rest.starts_with(is_combining_mark))
+                && !text.get(before.start..before.end).is_some_and(|previous| {
+                    previous
+                        .ends_with(|ch: char| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+                })
         }) {
-            let end = group.last().unwrap().end;
+            let Some(end) = group.last().map(|cluster| cluster.end) else {
+                continue;
+            };
             let end_index = index + group.len();
             let width = group.iter().map(|cluster| cluster.width).sum::<f32>();
             if mandatory {
-                emit(&clusters[start..index]);
+                emit(clusters.get(start..index).unwrap_or_default());
                 start = index;
                 cursor = 0.0;
                 last_break = None;
             }
             if index > start && available > 0.0 && cursor + width > available {
                 let (end, width) = last_break.take().unwrap_or((index, cursor));
-                emit(&clusters[start..end]);
+                emit(clusters.get(start..end).unwrap_or_default());
                 start = end;
                 cursor -= width;
             }
             cursor += width;
             mandatory = false;
-            while breaks.peek().is_some_and(|point| point.byte_index <= end) {
-                let point = breaks.next().unwrap();
+            while let Some(point) = breaks.next_if(|point| point.byte_index <= end) {
                 if point.byte_index == end {
                     mandatory = point.mandatory && end < text.len();
                     last_break = Some((end_index, cursor));
@@ -104,7 +108,7 @@ impl Renderer {
             }
             index = end_index;
         }
-        emit(&clusters[start..]);
+        emit(clusters.get(start..).unwrap_or_default());
         lines
     }
 
@@ -142,7 +146,7 @@ impl Renderer {
                 spans.push(span);
                 continue;
             }
-            for (relative, ch) in run.text[from..to].char_indices() {
+            for (relative, ch) in run.text.get(from..to).unwrap_or_default().char_indices() {
                 let index = from + relative;
                 let end = index + ch.len_utf8();
                 let tracking = if end < run.text.len() {
@@ -178,7 +182,7 @@ impl Renderer {
         span: usize,
         clusters: &mut Vec<Cluster>,
     ) -> Option<Span<'a>> {
-        let source = &run.text[range.clone()];
+        let source = run.text.get(range.clone())?;
         let mut size = run.size_in;
         let mut baseline = size * 0.8;
         if run.superscript || run.subscript {
@@ -203,25 +207,30 @@ impl Renderer {
         }
         if small {
             for glyph in &mut glyphs {
-                glyph.cluster = source_bytes[glyph.cluster as usize];
+                glyph.cluster = *source_bytes.get(glyph.cluster as usize)?;
             }
         }
         let mut end = source.len();
         let first = clusters.len();
         let mut at = glyphs.len();
         let groups = glyphs.chunk_by(|a, b| {
-            a.cluster == b.cluster || source[b.cluster as usize..].starts_with(is_combining_mark)
+            a.cluster == b.cluster
+                || source
+                    .get(b.cluster as usize..)
+                    .is_some_and(|rest| rest.starts_with(is_combining_mark))
         });
         for group in groups.rev() {
-            let first_glyph = at - group.len();
+            let first_glyph = at.saturating_sub(group.len());
             at = first_glyph;
-            let byte = group[0].cluster as usize;
+            let byte = group
+                .first()
+                .map_or(usize::MAX, |glyph| glyph.cluster as usize);
             let Some(cluster_text) = source.get(byte..end).filter(|text| !text.is_empty()) else {
                 clusters.truncate(first);
                 return None;
             };
             let count = cluster_text.chars().count();
-            let gaps = count - (range.start + end == run.text.len()) as usize;
+            let gaps = count.saturating_sub((range.start + end == run.text.len()) as usize);
             let tracking = gaps as f32 * run.letter_spacing;
             let width = group.iter().map(|glyph| glyph.x_advance).sum::<f32>() + tracking;
             clusters.push(Cluster {
@@ -238,7 +247,7 @@ impl Renderer {
             clusters.truncate(first);
             return None;
         }
-        clusters[first..].reverse();
+        clusters.get_mut(first..)?.reverse();
         let underline = run.underline.then(|| {
             let metrics = self
                 .fonts
@@ -291,7 +300,7 @@ fn resolve_tabs(text: &str, runs: &[TextRun], clusters: &mut [Cluster]) {
     let mut cursor = 0.0;
     for index in 0..clusters.len() {
         let start = clusters[index].start;
-        if text.as_bytes()[start] == b'\t'
+        if text.as_bytes().get(start) == Some(&b'\t')
             && let Some(tab) = runs.advance_to(start).and_then(|(run, _)| run.tab)
         {
             let position = tab.default_interval.map_or(tab.position, |interval| {
@@ -299,8 +308,8 @@ fn resolve_tabs(text: &str, runs: &[TextRun], clusters: &mut [Cluster]) {
             });
             let mut following = 0.0;
             if matches!(tab.alignment, 1..=3) {
-                for cluster in &clusters[index + 1..] {
-                    let source = &text[cluster.start..cluster.end];
+                for cluster in clusters.get(index + 1..).unwrap_or_default() {
+                    let source = text.get(cluster.start..cluster.end).unwrap_or_default();
                     if source == "\t" {
                         break;
                     }
@@ -347,7 +356,7 @@ fn line(
     for group in clusters.chunk_by(|a, b| a.span == b.span) {
         let left = x + advance;
         for cluster in group {
-            let source = &text[cluster.start..cluster.end];
+            let source = text.get(cluster.start..cluster.end).unwrap_or_default();
             let step = cluster.width / source.chars().count() as f32;
             for (index, (byte, _)) in source.char_indices().enumerate() {
                 caret_stops.push(CaretStop {
@@ -358,8 +367,12 @@ fn line(
             }
             advance += cluster.width;
         }
-        if let Some(index) = group[0].span {
-            glyph_runs.push(spans[index].position(group, left, y, offset));
+        let span = group
+            .first()
+            .and_then(|cluster| cluster.span)
+            .and_then(|index| spans.get(index));
+        if let Some(run) = span.and_then(|span| span.position(group, left, y, offset)) {
+            glyph_runs.push(run);
         }
     }
     if !clusters.is_empty() {
@@ -382,13 +395,21 @@ fn line(
 }
 
 impl Span<'_> {
-    fn position(&self, clusters: &[Cluster], x: f32, y: f32, offset: u32) -> PositionedGlyphRun {
+    fn position(
+        &self,
+        clusters: &[Cluster],
+        x: f32,
+        y: f32,
+        offset: u32,
+    ) -> Option<PositionedGlyphRun> {
+        let (first, last) = (clusters.first()?, clusters.last()?);
         let mut glyphs = Vec::new();
         let baseline = y + self.baseline;
         let mut pen = 0.0;
         for cluster in clusters {
             let mut inside = 0.0;
-            for (index, glyph) in self.glyphs[cluster.glyphs.clone()].iter().enumerate() {
+            let shaped = self.glyphs.get(cluster.glyphs.clone())?;
+            for (index, glyph) in shaped.iter().enumerate() {
                 let last = index + 1 == cluster.glyphs.len();
                 glyphs.push(PositionedGlyph {
                     id: glyph.glyph_id,
@@ -413,10 +434,10 @@ impl Span<'_> {
                     height,
                 }
             });
-        PositionedGlyphRun {
+        Some(PositionedGlyphRun {
             font_id: self.face.id.to_u32(),
-            start: offset + clusters[0].start as u32,
-            end: offset + clusters.last().unwrap().end as u32,
+            start: offset + first.start as u32,
+            end: offset + last.end as u32,
             size_in: self.size,
             color: super::vector::rgb(&self.run.color)
                 .map_or_else(|| "#000000".into(), |_| self.run.color.clone()),
@@ -424,6 +445,6 @@ impl Span<'_> {
             synthetic_bold: self.face.synthetic_bold,
             synthetic_italic: self.face.synthetic_italic,
             underline,
-        }
+        })
     }
 }

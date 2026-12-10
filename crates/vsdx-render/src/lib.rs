@@ -2817,6 +2817,82 @@ mod tests {
     }
 
     #[test]
+    fn hostile_text_lays_out_on_character_boundaries_without_panicking() {
+        let (renderer, _) = shaped_renderer();
+        let texts: [&[&str]; 9] = [
+            &[],
+            &[""],
+            &["", "A", ""],
+            &["fi fi ffi"],
+            &["\u{301}\u{302}\u{303}"],
+            &["a", "\u{301}", "\u{200D}\u{301}b"],
+            &["A\u{FFFD}B", "\u{FFFD}"],
+            &["ß\u{149}a\u{301}\u{1F600}e\u{301}"],
+            &["A\tB\r\n\n\u{2028}C\t", "\n"],
+        ];
+        for runs in texts {
+            for family in ["Calibri", "Missing"] {
+                for (small_caps, spacing, raised) in
+                    [(false, 0.0, false), (true, 0.02, false), (true, -0.5, true)]
+                {
+                    for available in [0.0, 0.01, 0.2, 3.0, f32::NAN] {
+                        let runs: Vec<_> = runs
+                            .iter()
+                            .map(|text| {
+                                let mut run = styled_run(text, family, false, false);
+                                run.small_caps = small_caps;
+                                run.letter_spacing = spacing;
+                                run.superscript = raised;
+                                run.underline = true;
+                                run
+                            })
+                            .collect();
+                        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+                        let paragraph = shaped_paragraph(runs, 2);
+                        let mut cache = LayoutCache::default();
+                        let lines =
+                            renderer.wrap_paragraph(&paragraph, available, 0.0, 0.0, 0, &mut cache);
+                        let label = format!("{text:?} {family} {small_caps} {available}");
+                        let boundary = |position: u32| text.is_char_boundary(position as usize);
+                        assert_eq!(lines.first().map(|line| line.start), Some(0), "{label}");
+                        assert_eq!(
+                            lines.last().map(|line| line.end as usize),
+                            Some(text.len()),
+                            "{label}"
+                        );
+                        for pair in lines.windows(2) {
+                            assert_eq!(pair[0].end, pair[1].start, "{label}");
+                        }
+                        for line in &lines {
+                            assert!(boundary(line.start) && boundary(line.end), "{label}");
+                            let span = &text[line.start as usize..line.end as usize];
+                            let stops: Vec<_> =
+                                line.caret_stops.iter().map(|stop| stop.position).collect();
+                            let every_character: Vec<_> = span
+                                .char_indices()
+                                .map(|(byte, _)| line.start + byte as u32)
+                                .chain((!span.is_empty()).then_some(line.end))
+                                .collect();
+                            assert_eq!(stops, every_character, "{label}");
+                            let mut painted = line.start;
+                            for run in &line.glyph_runs {
+                                assert!(boundary(run.start) && boundary(run.end), "{label}");
+                                assert!(painted <= run.start && run.end <= line.end, "{label}");
+                                painted = run.end;
+                                assert!(run.start < run.end && !run.glyphs.is_empty(), "{label}");
+                                for glyph in &run.glyphs {
+                                    assert!(boundary(glyph.cluster), "{label}");
+                                    assert!((run.start..run.end).contains(&glyph.cluster), "{label}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn missing_faces_and_missing_glyphs_keep_string_layout() {
         let (renderer, _) = shaped_renderer();
         let mut cache = LayoutCache::default();
