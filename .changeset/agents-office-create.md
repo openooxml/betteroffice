@@ -2,4 +2,4 @@
 '@betteroffice/agents': minor
 ---
 
-Adds the `office_create` MCP tool, which opens a new blank DOCX, XLSX or PPTX document for editing and exporting, and the SDK function `blankDocument(format)`. Hidden in `--read-only` mode.
+Adds the `office_create` MCP tool, enabled by default except in `--read-only` mode, to create blank DOCX, XLSX and PPTX documents. `office_files` now reports `path: null` for unsaved documents.

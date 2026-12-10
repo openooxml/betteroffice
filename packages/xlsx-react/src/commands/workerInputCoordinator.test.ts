@@ -829,6 +829,28 @@ describe('peerless input drain', () => {
 });
 
 describe('peerless worker input', () => {
+  test('recovers queued edits around a calculation context waiting behind a gate', async () => {
+    const { coordinator, draft, sent, failSession } = peerlessHarness();
+    const entered = deferred<void>();
+    const reading = coordinator.runAfterPendingInput(() => {
+      entered.resolve();
+      return new Promise<void>(() => {});
+    }, 'read');
+    await entered.promise;
+    const before = coordinator.submit(draft('before'));
+    const pin = coordinator.setCalculationContext({ nowSerial: 45_000, randSeed: 42 }, () => {});
+    const after = coordinator.submit(draft('after'));
+    expect(coordinator.pendingSelectionGeometryStable).toBe(true);
+    expect(sent).toEqual([]);
+
+    const failure = new SessionFailure('crash', 'Worker stopped');
+    failSession(failure);
+    const outcomes = await Promise.allSettled([reading, before.result, pin, after.result]);
+    for (const outcome of outcomes) expect(outcome).toEqual({ status: 'rejected', reason: failure });
+    expect(coordinator.recoveryCommands.map((command) => command.kind === 'editCell' ? command.payload.args : command.kind))
+      .toEqual([[0, 0, 0, 'before'], [0, 0, 0, 'after']]);
+  });
+
   test('refuses overlapping plugin edits behind invalid input and accepts a correction', async () => {
     const { coordinator, session, draft, sent, ack } = peerlessHarness();
     const owner = { current: true, retiring: false, ready: true, failure: null,

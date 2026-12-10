@@ -1,9 +1,5 @@
 use std::ops::Range;
 
-use docx_layout::display_list::{ClipRect, GlyphRunPrimitive, TextRunPrimitive};
-use docx_layout::text_placement::{
-    PlacementEvent, PlacementGlyph, PreparedGlyphRun, PreparedText, place_glyph_run, place_text,
-};
 use ooxml_pdf::{Affine, Cluster, Embedding, Font, Glyph, GlyphRun, LineJoin, Op, Paint, TextMode};
 use ooxml_text::FontId;
 use ooxml_text::embolden::EMBOLDEN_EM_PER_SIDE;
@@ -14,7 +10,11 @@ use super::geometry::{
     BoxPx, PT, clip, finite, number, optional, paint, point, rgba, stroke, transform,
     transformed_bounds, visual,
 };
-use crate::{Error, Result};
+use super::{PdfAdapterError as Error, Result};
+use crate::display_list::{ClipRect, GlyphRunPrimitive, TextRunPrimitive};
+use crate::text_placement::{
+    PlacementEvent, PlacementGlyph, PreparedGlyphRun, PreparedText, place_glyph_run, place_text,
+};
 
 struct Segment {
     font: FontId,

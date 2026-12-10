@@ -12,12 +12,12 @@ export class FileWorkspace {
   private readonly documents = new Map<string, { path?: string; document: DocxAgentDocument | XlsxAgentWorkbook | PptxAgentPresentation }>();
   private nextId = 1;
 
-  private constructor(readonly root: string, private readonly renderer?: DocumentRenderer, private readonly formats?: readonly OfficeFormat[], private readonly maxEdits?: number) {}
+  private constructor(readonly root: string, private readonly renderer?: DocumentRenderer, private readonly formats?: readonly OfficeFormat[], private readonly maxEdits?: number, private readonly createEnabled = false) {}
 
-  static async create(root: string, renderer?: DocumentRenderer, formats?: readonly OfficeFormat[], maxEdits?: number) {
+  static async create(root: string, renderer?: DocumentRenderer, formats?: readonly OfficeFormat[], maxEdits?: number, createEnabled = false) {
     const canonical = await realpath(root);
     if (!(await stat(canonical)).isDirectory()) throw new DocumentToolError('INVALID_ROOT', 'Workspace root must be a directory.');
-    return new FileWorkspace(canonical, renderer, formats, maxEdits);
+    return new FileWorkspace(canonical, renderer, formats, maxEdits, createEnabled);
   }
 
   async files(directory = '.', offset = 0) {
@@ -74,7 +74,9 @@ export class FileWorkspace {
 
   get(id: string) {
     const entry = this.documents.get(id);
-    if (!entry) throw new DocumentToolError('UNKNOWN_DOCUMENT', 'Use office_open or office_create first, or office_files to list open document IDs.', { document: id });
+    if (!entry) throw new DocumentToolError('UNKNOWN_DOCUMENT', this.createEnabled
+      ? 'Use office_open or office_create first, or office_files to list open document IDs.'
+      : 'Use office_open first, or office_files to list open document IDs.', { document: id });
     return entry.document;
   }
 

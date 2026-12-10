@@ -1,5 +1,5 @@
 import type { DisplayListQueries } from '@betteroffice/docx/layout/render';
-import type { DocxDisplayRange, DocxFindDisplayMatch, ResidentEngineWorkerClient } from '@betteroffice/docx/yrs';
+import type { DocxDisplayRange, DocxFindDisplayMatch, DocxTextRange, ResidentEngineWorkerClient } from '@betteroffice/docx/yrs';
 import type { FindOptions } from '@betteroffice/docx/utils/findReplace';
 import type { ScrollToParaIdOptions } from '@betteroffice/docx/utils';
 import type { DocxSelectionInfo } from '../../DocxEditor';
@@ -9,7 +9,8 @@ import { readAt } from './viewerReads';
 export type ViewerNavigationTarget =
   | { kind: 'paragraphTarget'; paraId: string }
   | { kind: 'commentTarget'; commentId: string }
-  | { kind: 'revisionTarget'; revisionId: string };
+  | { kind: 'revisionTarget'; revisionId: string }
+  | { kind: 'range'; range: DocxTextRange };
 
 export interface ViewerRefReadAccess {
   read: ResidentEngineWorkerClient['documentRead'];
@@ -67,7 +68,15 @@ export async function navigateViewer(
     const queries = access.queries();
     const expectVersion = frameVersion(access, queries);
     if (expectVersion === null) return false;
-    const outcome = await beforeDeadline(readAt(access.read, { ...target, story: access.story, expectVersion }), deadline);
+    const read = target.kind === 'range'
+      ? access.read<'anchorTargets'>({ kind: 'anchorTargets', targets: [{ ...target, version: expectVersion }] }).then(({ version, value }) => {
+          if (version !== expectVersion) return { status: 'superseded' } as const;
+          const geometry = value[0];
+          const range = geometry?.ok && (geometry.root ?? 'body') === access.story ? geometry.ranges[0] : null;
+          return { status: 'ok', version, value: range ? { anchor: range.from, head: range.to } : null } as const;
+        }, () => ({ status: 'superseded' } as const))
+      : readAt(access.read, { ...target, story: access.story, expectVersion });
+    const outcome = await beforeDeadline(read, deadline);
     if (!access.current() || !outcome) return false;
     if (outcome.status === 'ok' && frameVersion(access, access.queries()) === expectVersion) {
       if (!outcome.value) return false;

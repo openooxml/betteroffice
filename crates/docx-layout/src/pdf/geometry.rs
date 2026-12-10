@@ -3,7 +3,7 @@ use ooxml_pdf::{
 };
 use serde_json::{Number, Value};
 
-use crate::{Error, Result};
+use super::{PdfAdapterError as Error, Result};
 
 pub(super) const PT: f32 = 72.0 / 96.0;
 

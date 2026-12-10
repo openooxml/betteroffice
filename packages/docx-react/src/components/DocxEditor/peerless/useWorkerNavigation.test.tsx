@@ -5,7 +5,7 @@ import { createPeerlessShellController, WorkerReadSupersededError } from './shel
 import { createPeerlessViewStore, type PeerlessFrameGeometry, type PeerlessViewSnapshot } from './viewStore';
 import { useWorkerNavigation } from './useWorkerNavigation';
 import { createInputAdmission } from './inputAdmission';
-import { ResidentEngineWorkerClient } from '@betteroffice/docx/yrs';
+import { ResidentEngineWorkerClient, type DocxTextRange, type YrsLoc } from '@betteroffice/docx/yrs';
 import * as displayQueries from '@betteroffice/docx/layout/render';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 
@@ -469,13 +469,14 @@ for (const event of ['window resize', 'width change', 'height change', 'plain sc
 
 type Shown = { caret: { x: number; y: number; width: number; height: number } | null; selectionRects: { x: number; y: number; width: number; height: number }[] };
 
-function reviewNavigation(targets: Record<string, unknown>, shown: Shown = { caret: { x: 10, y: 400, width: 1, height: 12 }, selectionRects: [] }) {
+function reviewNavigation(targets: Record<string, unknown>, shown: Shown = { caret: { x: 10, y: 400, width: 1, height: 12 }, selectionRects: [] }, textRangeTarget: { start: YrsLoc; end: YrsLoc } | null = null) {
   const identity = { session: 'review', incarnation: 1, epoch: 1 };
   const viewStore = createPeerlessViewStore({ identity, version: 1, throughSeq: 0, presentedThroughSeq: 0,
     workerSelection: null, anchors: null, editState: undefined, geometry: { identity, frameEpoch: 1, layoutRevision: 1,
       coversThroughSeq: 0, ...shown, pages: [] } });
-  const read = mock(async (request: { kind: string; target?: { kind: string; id?: number; revisionId?: string } }) => ({ status: 'ok', version: 'native',
-    value: request.kind === 'reviewTarget' ? targets[JSON.stringify(request.target)] ?? null : null }));
+  const read = mock(async (request: { kind: string; target?: { kind: string; id?: number; revisionId?: string }; range?: DocxTextRange }) => ({ status: 'ok', version: 'native',
+    value: request.kind === 'reviewTarget' ? targets[JSON.stringify(request.target)] ?? null
+      : request.kind === 'textRangeTarget' ? textRangeTarget : null }));
   const submit = mock((_intent: unknown, _options?: unknown) => {
     const geometry = viewStore.getSnapshot().geometry!;
     if (!geometry.caret && geometry.selectionRects[0]) geometry.caret = geometry.selectionRects[0];
@@ -488,12 +489,75 @@ function reviewNavigation(targets: Record<string, unknown>, shown: Shown = { car
     const scroller = useRef<HTMLDivElement>(null);
     const host = useRef<HTMLDivElement>(null);
     const navigation = useWorkerNavigation(controller, () => binding, scroller, host, 2, {});
-    controller.update({ zoom: 2, focus() {}, read: read as never, readAt: read as never, scrollToReviewTarget: navigation.scrollToReviewTarget });
+    controller.update({ zoom: 2, focus() {}, read: read as never, readAt: read as never,
+      scrollToReviewTarget: navigation.scrollToReviewTarget, scrollToRange: navigation.scrollToRange });
     return <div ref={scroller} data-testid="scroll"><div ref={host} /></div>;
   }
   const view = render(<Harness />);
   return { controller, binding, viewStore, read, submit, scroller: view.getByTestId('scroll'), dispose() { controller.dispose(); viewStore.dispose(); } };
 }
+
+const textRange: DocxTextRange = {
+  story: 'body:t0:r0c0', start: { paraId: 'p', offset: 1 }, end: { paraId: 'p', offset: 2 }, view: 'original',
+};
+const mappedTextRange = {
+  start: { ...textRange.start, story: textRange.story, offset: 3 },
+  end: { ...textRange.end, story: textRange.story, offset: 4 },
+};
+
+test('worker range navigation selects the mapped endpoints and scrolls the start into view', async () => {
+  const { controller, read, submit, scroller, dispose } = reviewNavigation({}, undefined, mappedTextRange);
+  const { start, end } = mappedTextRange;
+  try {
+    expect(await controller.ref.scrollToRange(textRange)).toBe(true);
+    expect(read).toHaveBeenCalledWith({ kind: 'textRangeTarget', range: textRange });
+    expect(submit.mock.calls).toEqual([
+      [{ kind: 'select', payload: { selection: { anchor: start, focus: start } } }, { source: 'selection', fence: true }],
+      [{ kind: 'select', payload: { selection: { anchor: start, focus: end } } }, { source: 'selection', fence: true }],
+    ]);
+    expect(scroller.scrollTop).toBe(400 * 2 - 24);
+  } finally { dispose(); }
+});
+
+test('worker range navigation leaves the selection and scroll position unchanged for a missing range', async () => {
+  const { controller, read, submit, scroller, dispose } = reviewNavigation({});
+  try {
+    expect(await controller.ref.scrollToRange(textRange)).toBe(false);
+    expect(read).toHaveBeenCalledWith({ kind: 'textRangeTarget', range: textRange });
+    expect(submit).not.toHaveBeenCalled();
+    expect(scroller.scrollTop).toBe(0);
+  } finally { dispose(); }
+});
+
+test('a worker range navigation resolves false when the target read fails', async () => {
+  const { controller, read, submit, dispose } = reviewNavigation({}, undefined, mappedTextRange);
+  read.mockImplementationOnce(async () => { throw new Error('engine failure'); });
+  try {
+    expect(await controller.ref.scrollToRange(textRange)).toBe(false);
+    expect(submit).not.toHaveBeenCalled();
+  } finally { dispose(); }
+});
+
+test('a newer worker range navigation overtakes an outstanding target read', async () => {
+  const { controller, read, submit, dispose } = reviewNavigation({}, undefined, mappedTextRange);
+  let reading!: () => void;
+  const started = new Promise<void>((resolve) => { reading = resolve; });
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  read.mockImplementationOnce(async () => {
+    reading();
+    await pending;
+    return { status: 'ok', version: 'native', value: mappedTextRange };
+  });
+  try {
+    const first = controller.ref.scrollToRange(textRange);
+    expect(await Promise.race([started.then(() => 'reading'), first.then(() => 'finished')])).toBe('reading');
+    expect(await controller.ref.scrollToRange(textRange)).toBe(true);
+    release();
+    expect(await first).toBe(false);
+    expect(submit).toHaveBeenCalledTimes(2);
+  } finally { release(); dispose(); }
+});
 
 test('review navigation selects the first anchored range of a comment or revision and scrolls its caret into view', async () => {
   const range = { story: 'body', start: { paraId: 'p', offset: 3 }, end: { paraId: 'q', offset: 2 } };
