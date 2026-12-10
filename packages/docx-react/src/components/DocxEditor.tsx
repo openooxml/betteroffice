@@ -2923,6 +2923,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
               inputQueries={viewerSession ? undefined : canvasRenderer.inputQueries}
               viewerDocumentRead={viewerSession ? canvasRenderer.readWorkerDocument : undefined}
               showHiddenText={showHiddenText}
+              revisionAppearance={trackedChangesOptions?.appearance ?? 'default'}
               isSuggesting={editingMode === 'suggesting'}
               author={author}
               measurementFontProvider={measurementFontProvider}
