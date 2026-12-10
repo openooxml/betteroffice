@@ -98,15 +98,19 @@ version = "0.6.0"
 name = "betteroffice-docx"
 version = "0.6.0"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-docx-edit",
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
  "betteroffice-docx-raster",
+ "betteroffice-drawingml",
  "betteroffice-fonts",
  "betteroffice-metafile",
+ "betteroffice-ooxml-pdf",
  "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
+ "image",
  "serde_json",
  "sha2",
 ]
@@ -273,6 +277,15 @@ dependencies = [
  "betteroffice-ooxml-text",
  "miniz_oxide 0.9.1",
  "quick-xml",
+]
+
+[[package]]
+name = "betteroffice-ooxml-pdf"
+version = "0.6.0"
+dependencies = [
+ "flate2",
+ "image",
+ "pdf-writer",
 ]
 
 [[package]]
@@ -1512,6 +1525,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdf-writer"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5e456864a7a304047bff84977dc6fb162bd956475d40ba50b2dcecaada7f753"
+dependencies = [
+ "bitflags",
+ "itoa",
+ "memchr",
+ "ryu",
+]
+
+[[package]]
 name = "pico-args"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1775,6 +1800,12 @@ checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 dependencies = [
  "twox-hash",
 ]
+
+[[package]]
+name = "ryu"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "ryu-js"

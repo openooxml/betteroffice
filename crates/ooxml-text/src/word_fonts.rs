@@ -84,10 +84,8 @@ const JIS_256: RequestedLineMetrics = ea(256, 220, -36);
 const KOREAN_1024: RequestedLineMetrics = ea(1024, 879, -145);
 /// MingLiU and its variants — one em at 1024 units.
 const MINGLIU_1024: RequestedLineMetrics = ea(1024, 820, -204);
-/// Yu Gothic and Yu Gothic Medium/Light. Yu Mincho is a separate design.
+/// Word measures Yu Gothic and Yu Mincho with the same hhea pair across weights.
 const YU_2048: RequestedLineMetrics = ea(2048, 1802, -455);
-/// Yu Mincho — a sixth taller than Yu Gothic, not the same span.
-const YU_MINCHO_2048: RequestedLineMetrics = ea(2048, 2038, -598);
 /// Malgun Gothic.
 const MALGUN_2048: RequestedLineMetrics = ea(2048, 2229, -495);
 /// NanumGothic, the Office cloud font Word downloads for `나눔고딕`.
@@ -119,15 +117,20 @@ const EAST_ASIAN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
             "yu gothic light",
             "游ゴシック",
             "游ゴシック light",
+            "yu mincho",
+            "游明朝",
+            "yu mincho light",
+            "yu mincho demibold",
+            "游明朝 light",
+            "游明朝 demibold",
         ],
         YU_2048,
     ),
-    (&["yu mincho", "游明朝"], YU_MINCHO_2048),
     (
         &["yu gothic ui", "yu gothic ui semilight"],
         ea(2048, 2210, -514),
     ),
-    // BIZ UD and Ryumin: Office ships no Mac face, and Word lays every one of
+    // BIZ UD, Ryumin and HG Pop: Office ships no Mac face, and Word lays every one of
     // them out with Yu Gothic (measured off its own exports).
     (
         &[
@@ -140,6 +143,9 @@ const EAST_ASIAN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
             "biz udmincho medium",
             "biz udpmincho medium",
             "ryuminpr5-regular",
+            "hg創英角ﾎﾟｯﾌﾟ体",
+            "hgp創英角ﾎﾟｯﾌﾟ体",
+            "hgs創英角ﾎﾟｯﾌﾟ体",
         ],
         YU_2048,
     ),
@@ -147,7 +153,7 @@ const EAST_ASIAN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
         &["ud デジタル 教科書体 np-b", "ud digi kyokasho np-b"],
         ea(2048, 1802, -567),
     ),
-    // The HG family shares the 256-unit design of MS Gothic/Mincho.
+    // The other HG faces share the 256-unit design of MS Gothic/Mincho.
     (
         &[
             "hg丸ｺﾞｼｯｸm-pro",
@@ -156,9 +162,6 @@ const EAST_ASIAN_FACES: &[(&[&str], RequestedLineMetrics)] = &[
             "hgpgothicm",
             "hgp創英角ｺﾞｼｯｸub",
             "hgpsoeikakugothicub",
-            "hg創英角ﾎﾟｯﾌﾟ体",
-            "hgp創英角ﾎﾟｯﾌﾟ体",
-            "hgs創英角ﾎﾟｯﾌﾟ体",
         ],
         JIS_256,
     ),
@@ -349,6 +352,31 @@ mod tests {
         assert_eq!(requested_line_metrics("游ゴシック Light"), light);
     }
 
+    #[test]
+    fn hg_pop_measures_with_words_yu_gothic_stand_in() {
+        for family in ["HG創英角ﾎﾟｯﾌﾟ体", "HGP創英角ﾎﾟｯﾌﾟ体", "HGS創英角ﾎﾟｯﾌﾟ体"]
+        {
+            assert_eq!(requested_line_metrics(family), Some(YU_2048), "{family}");
+        }
+        assert_eq!(requested_line_metrics("HGPｺﾞｼｯｸM"), Some(JIS_256));
+    }
+
+    #[test]
+    fn yu_mincho_names_share_yu_gothic_line_metrics() {
+        let gothic = requested_line_metrics("Yu Gothic");
+        assert_eq!(gothic, Some(ea(2048, 1802, -455)));
+        for family in [
+            "Yu Mincho",
+            "游明朝",
+            "Yu Mincho Light",
+            "Yu Mincho Demibold",
+            "游明朝 Light",
+            "游明朝 Demibold",
+        ] {
+            assert_eq!(requested_line_metrics(family), gothic, "{family}");
+        }
+    }
+
     /// Every Word family `@betteroffice/fonts` substitutes a Noto CJK face for.
     /// A miss measures that family with Noto's 1.448 em span.
     #[test]
@@ -486,9 +514,7 @@ mod tests {
     }
 
     /// Spans read off the font programs Word embeds in its own exports of the
-    /// visual-fidelity corpus. Each of these families measured with the
-    /// last-resort face's 1.1499 em span before, which moved every line below
-    /// it; Yu Mincho measured with Yu Gothic's 1.102 em.
+    /// visual-fidelity corpus.
     #[test]
     fn covers_the_families_word_embeds_in_its_own_exports() {
         for (family, upem, ascender, descender, line_gap, east_asian) in [
@@ -505,8 +531,8 @@ mod tests {
             ("Calibri Light", 2048, 1536, -512, 452, false),
             ("Roboto", 2048, 1900, -500, 0, false),
             ("Wingdings 3", 2048, 1900, -432, 0, false),
-            ("Yu Mincho", 2048, 2038, -598, 0, true),
-            ("游明朝", 2048, 2038, -598, 0, true),
+            ("Yu Mincho", 2048, 1802, -455, 0, true),
+            ("游明朝", 2048, 1802, -455, 0, true),
             ("UD デジタル 教科書体 NP-B", 2048, 1802, -567, 0, true),
             ("HGPｺﾞｼｯｸM", 256, 220, -36, 0, true),
             ("HG丸ｺﾞｼｯｸM-PRO", 256, 220, -36, 0, true),
@@ -623,7 +649,7 @@ mod tests {
             ("MingLiU", 1.0),
             ("Batang", 1.0),
             ("Yu Gothic", 2257.0 / 2048.0),
-            ("Yu Mincho", 2636.0 / 2048.0),
+            ("Yu Mincho", 2257.0 / 2048.0),
             ("Meiryo", 1.5),
             ("Meiryo UI", 1.27),
             ("Malgun Gothic", 2724.0 / 2048.0),
