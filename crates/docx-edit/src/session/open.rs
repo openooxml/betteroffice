@@ -304,7 +304,7 @@ impl EditSessionCore {
                 "a preview opens only into an empty session",
             ));
         }
-        let Some((envelope, media, budget_stopped, document_path, connectors, depth)) =
+        let Some((envelope, media, budget_stopped, parts, connectors, depth)) =
             crate::seed::parse_docx_preview(bytes.into(), blocks, paragraph_budget)?
         else {
             return Ok(None);
@@ -318,7 +318,7 @@ impl EditSessionCore {
                 self.engine.doc(),
                 envelope,
                 media,
-                &document_path,
+                &parts,
                 connectors,
                 depth,
             )

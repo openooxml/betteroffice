@@ -251,6 +251,12 @@ pub(crate) struct Provenance {
     /// Source grids, keyed by table id (`{story}:t{index}`).
     #[serde(with = "crate::peer_bootstrap::sorted_map")]
     pub tables: HashMap<String, TableLayout>,
+    #[serde(
+        default,
+        skip_serializing_if = "HashSet::is_empty",
+        with = "crate::peer_bootstrap::sorted_set"
+    )]
+    pub(crate) row_margin_exception_cells: HashSet<String>,
     /// The break embeds seeding moved out of paragraphs.
     pub relocated: Vec<Relocated>,
     /// The revisions of moved content, whose stream stamps read as plain insertions and
@@ -420,6 +426,10 @@ impl SourceParts {
                 .max()
                 .unwrap_or(0)
         })
+    }
+
+    pub(crate) fn retain_row_margin_exception_parts(&mut self) {
+        self.parts.retain(|(_, bytes)| contains(bytes, b"tblPrEx"));
     }
 
     fn part(&self, path: &str) -> Option<&[u8]> {
@@ -1008,6 +1018,54 @@ fn parse_part(parts: &SourceParts, part: &str) -> Option<ParsedPart> {
 }
 
 impl ReadSource {
+    pub(crate) fn resolve_row_margin_exceptions(
+        &mut self,
+        parts: &SourceParts,
+        locators: &HashMap<String, Vec<Step>>,
+    ) {
+        let mut by_part: HashMap<_, Vec<_>> = parts
+            .parts
+            .iter()
+            .filter(|(_, bytes)| contains(bytes, b"tblPrEx"))
+            .map(|(path, _)| (path.to_ascii_lowercase(), Vec::new()))
+            .collect();
+        if by_part.is_empty() {
+            return;
+        }
+        for (story, steps) in locators {
+            let [row_steps @ .., Step::Cell(_)] = steps.as_slice() else {
+                continue;
+            };
+            let part = if story_root(story) == "body" {
+                Some(parts.document.clone())
+            } else {
+                self.story_part(story)
+            };
+            if let Some(part) = part
+                && let Some(cells) = by_part.get_mut(&part.to_ascii_lowercase())
+            {
+                cells.push((story, row_steps));
+            }
+        }
+        for (part, cells) in by_part.into_iter().filter(|(_, cells)| !cells.is_empty()) {
+            let Some(parsed) = parse_part(parts, &part) else {
+                continue;
+            };
+            let Some(root) = parsed.document.root() else {
+                continue;
+            };
+            let mut containers = Containers::default();
+            self.provenance
+                .row_margin_exception_cells
+                .extend(cells.into_iter().filter_map(|(story, steps)| {
+                    let (_, row) = walk(root, steps, &mut containers)?;
+                    row.children_named("w", "tblPrEx")
+                        .any(|exception| exception.child("w", "tblCellMar").is_some())
+                        .then(|| story.clone())
+                }));
+        }
+    }
+
     /// Resolves recorded source locations against the package: each raw block and comment body
     /// raw block to its element (kept only when it serializes to the recorded XML), each comment
     /// to its element, and the relationships of every part a story belongs to. Every control of

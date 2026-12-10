@@ -328,6 +328,61 @@ fn minimum_rows_share_margins_and_exact_rows_keep_cell_padding() {
 }
 
 #[test]
+fn explicit_auto_height_keeps_per_cell_padding() {
+    let short = lines(1);
+    let top = margin_xml("tcMar", &[("top", 200)]);
+    let bottom = margin_xml("tcMar", &[("bottom", 200)]);
+    let (output, _) = row_layout(&repeated_rows(
+        COLUMN,
+        "",
+        r#"<w:trHeight w:hRule="auto" w:val="1000"/>"#,
+        &[(&top, &short), (&bottom, &short)],
+    ));
+    let table = &output["measured"][0];
+    assert_row_heights(&table["measure"], 60.0, "explicit auto");
+    for (col, expected) in [[10.0, 0.0], [0.0, 10.0]].into_iter().enumerate() {
+        let padding = &table["block"]["rows"][0]["cells"][col]["padding"];
+        for (side, expected) in ["top", "bottom"].into_iter().zip(expected) {
+            assert_points(padding[side].as_f64().unwrap(), expected, side);
+        }
+        let cell = &table["measure"]["rows"][0]["cells"][col];
+        assert_points(cell["height"].as_f64().unwrap(), 23.8, "cell height");
+    }
+}
+
+#[test]
+fn table_property_margin_exceptions_keep_per_cell_padding() {
+    let table_top = margin_xml("tblCellMar", &[("top", 300)]);
+    let exception_top = margin_xml("tblCellMar", &[("top", 0)]);
+    let cell_top = margin_xml("tcMar", &[("top", 0)]);
+    let row = row_xml(COLUMN, "", &[(&cell_top, &lines(2)), ("", &lines(1))]);
+    let exception = row.replacen(
+        "<w:tr>",
+        &format!("<w:tr><w:tblPrEx>{exception_top}</w:tblPrEx>"),
+        1,
+    );
+    let (output, _) = row_layout(&table_xml(
+        COLUMN,
+        2,
+        &table_top,
+        &format!("{exception}{row}"),
+    ));
+    let table = &output["measured"][0];
+    for (index, (top, height)) in [(0.0, 27.6), (15.0, 42.6)].into_iter().enumerate() {
+        let cell = &table["block"]["rows"][index]["cells"][0];
+        assert_points(cell["padding"]["top"].as_f64().unwrap(), top, "top padding");
+        let cell = &table["measure"]["rows"][index]["cells"][0];
+        assert_points(cell["height"].as_f64().unwrap(), height, "cell height");
+    }
+    let cell = &table["block"]["rows"][0]["cells"][1];
+    assert_points(
+        cell["padding"]["top"].as_f64().unwrap(),
+        15.0,
+        "other cell top padding",
+    );
+}
+
+#[test]
 fn merged_nested_and_rotated_rows_keep_their_per_cell_margins() {
     let short = lines(1);
     let tall = lines(2);

@@ -590,13 +590,26 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
         None
     };
     let _reads = recording.as_ref().map(preview::UnitRecorder::read_guard);
+    let repeat_bases = || {
+        story_id
+            .rmatch_indices(":repeat:")
+            .map(|(end, _)| &story_id[..end])
+    };
     let inside_cell = std::iter::once(story_id)
         .chain(
             story_id
                 .rmatch_indices(":sdt")
                 .map(|(end, _)| &story_id[..end]),
         )
-        .any(|id| crate::structured::source::cell_table(id).is_some());
+        .chain(repeat_bases())
+        .any(|id| crate::structured::source::cell_table(id).is_some())
+        || (story_id.contains(":repeat:")
+            && (repeat_bases().any(|base| crate::story_text(&txn, base).is_none())
+                || crate::policy::Ownership::build(doc, &txn)
+                    .chain(story_id)
+                    .map_or(true, |owners| {
+                        owners.is_empty() || owners.iter().any(|owner| owner.cell)
+                    })));
     let (mut blocks, _) = lower_story_with_preview(
         &txn,
         story_id,
@@ -2437,12 +2450,16 @@ fn lower_table<T: ReadTxn>(
 
     let original = tbl_pr.get("_originalFormatting").and_then(any_map);
     let table_margins = tbl_pr.get("cellMargins").and_then(any_map);
-    let default_margins = style_cell_margins(tbl_pr, env, local.source.upgrade().as_deref());
+    let source = local.source.upgrade();
+    let default_margins = style_cell_margins(tbl_pr, env, source.as_deref());
+    let margin_exception_cells = source
+        .as_ref()
+        .map(|source| &source.read().provenance.row_margin_exception_cells);
     let grid_widths: Vec<Option<f64>> = grid.iter().map(any_number).collect();
     let total_grid_width: f64 = grid_widths.iter().flatten().sum();
     let mut column_row_ends = vec![0usize; grid_widths.len()];
     let mut rows = Vec::with_capacity(row_values.len());
-    let mut merged_rows = Vec::with_capacity(row_values.len());
+    let mut excluded_rows = Vec::with_capacity(row_values.len());
     let mut vertical_merge_end = 0;
     let mut row_pm_start = pm_start + 1;
 
@@ -2492,6 +2509,7 @@ fn lower_table<T: ReadTxn>(
 
         let mut cells = Vec::with_capacity(cell_values.len());
         let mut has_vertical_merge = row_index < vertical_merge_end;
+        let mut has_margin_exception = false;
         let mut cell_pm_start = row_pm_start + 1;
         let mut column = grid_before.unwrap_or(0) as usize;
         for (cell_index, cell_value) in cell_values.iter().enumerate() {
@@ -2516,6 +2534,8 @@ fn lower_table<T: ReadTxn>(
                     format!("row {row_index} cell {cell_index} is missing story"),
                 )
             })?;
+            has_margin_exception |=
+                margin_exception_cells.is_some_and(|stories| stories.contains(&cell_story));
             let cell_edges = CellEdges {
                 before: true,
                 after: true,
@@ -2650,7 +2670,7 @@ fn lower_table<T: ReadTxn>(
         }
 
         let row_node_size = cell_pm_start + 1 - row_pm_start;
-        merged_rows.push(has_vertical_merge);
+        excluded_rows.push(has_vertical_merge || has_margin_exception);
         rows.push(TableRow {
             id: BlockId::Str(format!("{table_id}:r{row_index}")),
             cells,
@@ -2753,8 +2773,9 @@ fn lower_table<T: ReadTxn>(
     if !inside_cell {
         for (index, row) in block.rows.iter_mut().enumerate() {
             let source_index = row.source_row.map_or(index, |source| source as usize);
-            if merged_rows.get(source_index).copied().unwrap_or(true)
+            if excluded_rows.get(source_index).copied().unwrap_or(true)
                 || !matches!(row.height_rule.as_deref(), None | Some("auto" | "atLeast"))
+                || (row.height_rule.as_deref() == Some("auto") && row.height.is_some())
                 || row.cells.iter().any(|cell| {
                     !matches!(cell.text_direction.as_deref(), None | Some("lr" | "lrTb"))
                 })
