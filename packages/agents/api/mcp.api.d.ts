@@ -19110,7 +19110,7 @@ import type { Document } from '../types/document';
 import type { EmbeddedFontFace } from '../utils/embeddedFonts';
 import type { DocxProposalRegistryState, DocxProposalRequest, DocxProposalResult, DocxProposalStateRequest, DocxProposalWithdrawRequest } from './proposals';
 import type { DocxParagraphAnchor, DocxParagraphAnchorResult, DocxParagraphIdentitySnapshot } from './paragraphIdentity';
-import type { DocxEditRequest, DocxValidationResult, DocxFindTextRequest, DocxFindTextResult, DocxReadParagraphsRequest, DocxReadParagraphsResult, DocxReadStoriesRequest, DocxReadStoriesResult } from './edits';
+import type { DocxEditRequest, DocxValidationResult, DocxFindTextRequest, DocxFindTextResult, DocxReadParagraphsRequest, DocxReadParagraphsResult, DocxReadStoriesRequest, DocxReadStoriesResult, DocxTextRange } from './edits';
 import type { DocxListStoriesResult } from './stories';
 import type { AnchorGeometryTarget, ProposalGeometryMirror, ProposalGeometryTarget, resolveNavigationTarget } from './proposalGeometry';
 import type { DocxPageExportOptions } from './pagedExport';
@@ -19288,6 +19288,9 @@ export type DocxDocumentRead = {
     kind: 'reviewTarget';
     target: DocxReviewTarget;
 } | {
+    kind: 'textRangeTarget';
+    range: DocxTextRange;
+} | {
     kind: 'pointPosition';
     hit: PointPosition;
     expectVersion: string;
@@ -19410,6 +19413,10 @@ export interface DocxDocumentReadValues {
     } | null;
     anchorTargets: ProposalGeometryTarget[];
     reviewTarget: DocxReviewTargetRanges | null;
+    textRangeTarget: {
+        start: YrsLoc;
+        end: YrsLoc;
+    } | null;
     searchText: ResidentSearchResult;
     findParagraphs: DocxParagraphMatch[];
     stickyAnchors: Array<YrsStickyPosition | null>;
@@ -26079,6 +26086,10 @@ export interface SelectionMerges {
 // ---- packages/xlsx/src/session/calculationClock.d.ts ----
 /** @internal */
 export declare function localNowSerial(ms: number): number;
+export declare function sampleCalculationContext(): {
+    nowSerial: number;
+    randSeed: number;
+};
 
 // ---- packages/xlsx/src/session/client.d.ts ----
 import type { XlsxPngOptions, XlsxPngTarget } from '../wasm/pngTarget';
@@ -26195,6 +26206,7 @@ export declare const workbookRecoveryBackend: {
 export declare function createWorkbookRecoverySession(bytes: Uint8Array, options: OpenWorkbookSessionOptions, transport: SessionTransport, checkpoint?: Checkpoint, version?: string): Promise<RecoverySession>;
 export declare function createWorkbookSessionRecovery(bytes: Uint8Array, options: OpenWorkbookSessionOptions, checkpoint: (allowed: () => boolean) => Promise<WorkbookCheckpoint | undefined>, epoch: number, liveCalculation?: boolean, version?: string, fail?: (error: unknown) => void): {
     recovery: WorkbookSessionRecovery;
+    stampCalculationClear: (payload: WorkbookCommand["payload"]) => WorkbookCommand["payload"];
     normalizePayload: (payload: WorkbookCommand["payload"]) => WorkbookCommand["payload"];
     admit(input: WorkbookSharedCommand): void;
     acknowledge(ack: WorkbookAck): void;
@@ -30992,7 +31004,7 @@ export declare function resolveFormats(flag: string | undefined, env: string | u
 export declare function resolveTools(flag: string | undefined, env: string | undefined): string[] | undefined;
 export declare function isToolEnabled(name: string, formats?: readonly OfficeFormat[], tools?: readonly string[]): boolean;
 export declare function filterToolNames(names: readonly string[], formats?: readonly OfficeFormat[], tools?: readonly string[]): string[];
-export declare function buildInstructions(formats?: readonly OfficeFormat[]): string;
+export declare function buildInstructions(formats?: readonly OfficeFormat[], createEnabled?: boolean): string;
 
 // ---- types.d.ts ----
 import type { DocxProposalRecord, DocxProposalRequest, DocxProposalResult, DocxProposalStateRequest, DocxProposalWithdrawRequest, YrsRevisionInfo, YrsSession } from '@betteroffice/docx/yrs';
