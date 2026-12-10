@@ -2697,7 +2697,10 @@ mod tests {
                             line.glyph_runs.clear();
                         }
                     }
-                    assert_eq!(actual, expected, "{text} at width {available}, align {align}");
+                    assert_eq!(
+                        actual, expected,
+                        "{text} at width {available}, align {align}"
+                    );
                 }
             }
         }
@@ -2758,9 +2761,11 @@ mod tests {
                 let last = run.glyphs.last().unwrap();
                 let last_offset = shaped.last().unwrap().x_offset;
                 assert!((last.x - last_offset + last.advance - origin - extent).abs() < 1e-6);
-                assert!(run.glyphs.windows(2).all(|pair| {
-                    pair[0].x <= pair[1].x && pair[0].cluster >= pair[1].cluster
-                }));
+                assert!(
+                    run.glyphs.windows(2).all(|pair| {
+                        pair[0].x <= pair[1].x && pair[0].cluster >= pair[1].cluster
+                    })
+                );
                 for (glyph, shaped) in run.glyphs.iter().zip(&shaped) {
                     assert_eq!(glyph.cluster, 8 + shaped.cluster);
                     assert_eq!(glyph.id, shaped.glyph_id);

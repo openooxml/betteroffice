@@ -1,6 +1,8 @@
 use std::ops::Range;
 
-use ooxml_text::{BaseDirection, ShapeDirection, ShapedGlyph, bidi_paragraphs, shape_with_direction};
+use ooxml_text::{
+    BaseDirection, ShapeDirection, ShapedGlyph, bidi_paragraphs, shape_with_direction,
+};
 use rustybuzz::ttf_parser;
 use unicode_bidi::{BidiClass, bidi_class};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
