@@ -179,10 +179,7 @@ export class ResidentProgressiveFonts {
           const suffix = new URL(file, 'https://font-slice.invalid/').pathname;
           const path = asset.pathname.slice(0, -suffix.length);
           const [, pack, version] = /\/(latin|intl|cjk)\/([^/]+)$/.exec(path) ?? [];
-          if (!asset.pathname.endsWith(suffix) || !pack || !version) {
-            throw new Error(`Invalid versioned font slice URL for ${file}`);
-          }
-          packRequests.set(asset, { pack, version });
+          if (asset.pathname.endsWith(suffix) && pack && version) packRequests.set(asset, { pack, version });
         }
         return asset;
       }, { implicitCdn: (file: string) => implicitCdnFiles.has(file) });
