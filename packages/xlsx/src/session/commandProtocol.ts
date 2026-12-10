@@ -297,7 +297,7 @@ export function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFra
         (!Object.prototype.hasOwnProperty.call(payload, 'calculation') ||
           payload.context === null && isValidWorkbookCalculationContext(payload.calculation));
     } else if (command.kind === 'recalculate') {
-      valid &&= Array.isArray(payload.args) && payload.args.length === 0 &&
+      valid &&= payload.target === undefined && Array.isArray(payload.args) && payload.args.length === 0 &&
         (payload.calculation === undefined || isValidWorkbookCalculationContext(payload.calculation));
     } else if (command.kind === 'select') valid &&= selection(payload.selection);
     else if (command.kind === 'collabPipe') {
