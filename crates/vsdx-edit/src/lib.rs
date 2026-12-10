@@ -3309,7 +3309,11 @@ mod tests {
         let (shape, cell) = ("page:1:shape:1", "Width");
         remove_peer_cell_field(&peer, shape, cell, "formula");
         tamper(&peer, shape, cell);
-        assert!(session.apply_update_v1(&peer_update(session, &peer)).is_err());
+        assert!(
+            session
+                .apply_update_v1(&peer_update(session, &peer))
+                .is_err()
+        );
         assert_eq!(session.snapshot().unwrap(), before);
     }
 
@@ -3903,7 +3907,10 @@ mod tests {
 
         assert!(a.redo());
         assert_eq!(a.snapshot().unwrap(), resized);
-        assert_eq!(sync_peer(&a, &b).expect("peer accepts resize redo"), resized);
+        assert_eq!(
+            sync_peer(&a, &b).expect("peer accepts resize redo"),
+            resized
+        );
     }
 
     fn undo_redo_fixture(with_baseline: bool) -> Vec<u8> {
@@ -3995,7 +4002,9 @@ mod tests {
                     match kind {
                         "move" => a.move_shape(&ctx, PAGE, &shape, "6", "7").map(drop),
                         "resize" => a.resize_shape(&ctx, PAGE, &shape, "4", "5").map(drop),
-                        "rotate" => a.set_cell_formula(&ctx, PAGE, &shape, "Angle", "1").map(drop),
+                        "rotate" => a
+                            .set_cell_formula(&ctx, PAGE, &shape, "Angle", "1")
+                            .map(drop),
                         "text edit" => a.set_shape_text(&ctx, PAGE, &shape, "Edited").map(drop),
                         "shape data" => {
                             let write = data_write(&CellRow::Name("Count".to_owned()), "2");
