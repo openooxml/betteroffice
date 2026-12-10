@@ -204,7 +204,9 @@ fn pdf_request(options_json: &str) -> std::result::Result<PdfRequest, String> {
         .keys()
         .all(|key| ["pages", "title", "author", "maxBytes"].contains(&key.as_str()))
     {
-        return Err(invalid("options may only hold pages, title, author and maxBytes"));
+        return Err(invalid(
+            "options may only hold pages, title, author and maxBytes",
+        ));
     }
     let pages = match object.get("pages") {
         None => None,
@@ -530,10 +532,22 @@ mod pdf_picture_tests {
         let mut collected = 0u64;
         for index in 0..4 {
             let key = header_key(&format!("r{index}"));
-            assert!(insert_pdf_picture(&mut images, &mut collected, 64, key, vec![7u8; 16]));
+            assert!(insert_pdf_picture(
+                &mut images,
+                &mut collected,
+                64,
+                key,
+                vec![7u8; 16]
+            ));
         }
         let key = header_key("r4");
-        assert!(!insert_pdf_picture(&mut images, &mut collected, 64, key, vec![7u8; 16]));
+        assert!(!insert_pdf_picture(
+            &mut images,
+            &mut collected,
+            64,
+            key,
+            vec![7u8; 16]
+        ));
         assert_eq!(collected, 64);
         assert_eq!(images.len(), 4);
     }
@@ -981,8 +995,7 @@ impl EditSession {
         options_json: String,
     ) -> Result<PdfExportReport> {
         let document = self.document(env)?;
-        let request =
-            pdf_request(&options_json).map_err(|message| throw_error(&env, &message))?;
+        let request = pdf_request(&options_json).map_err(|message| throw_error(&env, &message))?;
         let value: serde_json::Value = serde_json::from_str(&display_list_json)
             .map_err(|error| throw_error(&env, &format!("pdf-invalid: {error}")))?;
         let chains: std::collections::HashMap<String, Vec<u32>> = match value.get("fontChains") {
@@ -1023,9 +1036,7 @@ impl EditSession {
             if page.unbuilt {
                 return Err(throw_error(
                     &env,
-                    &format!(
-                        "pdf-invalid: page {index} is not laid out: page is unavailable"
-                    ),
+                    &format!("pdf-invalid: page {index} is not laid out: page is unavailable"),
                 ));
             }
             for (name, number) in [("width", &page.width), ("height", &page.height)] {
@@ -1115,8 +1126,7 @@ impl EditSession {
             }
             std::result::Result::Ok(painter.finish())
         });
-        let (mut pdf_document, warnings) =
-            painted.map_err(|error| throw_pdf_error(&env, error))?;
+        let (mut pdf_document, warnings) = painted.map_err(|error| throw_pdf_error(&env, error))?;
         if request.title.is_some() || request.author.is_some() {
             pdf_document.metadata = Some(ooxml_pdf::Metadata {
                 title: request.title.clone(),
@@ -1135,8 +1145,7 @@ impl EditSession {
         };
         let output = ooxml_pdf::write(&pdf_document, &write_options)
             .map_err(|error| throw_pdf_write_error(&env, error))?;
-        let mut reports: Vec<PdfWarningReport> =
-            warnings.iter().map(pdf_warning_report).collect();
+        let mut reports: Vec<PdfWarningReport> = warnings.iter().map(pdf_warning_report).collect();
         for warning in output.warnings {
             let (kind, name) =
                 pdf_warning_kind(&docx_layout::pdf::PdfWarningKind::from_writer(warning.kind));

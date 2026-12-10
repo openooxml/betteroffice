@@ -118,10 +118,18 @@ mod tests {
         let fonts = FontStore::default();
         let mut raster = PdfPictureRaster::default();
         raster.replay = ooxml_metafile::ReplayBudget { work: 0, pixels: 0 };
-        assert!(raster.prepare_raster_picture(emf, &fonts, 1_000_000, 1_000_000).is_none());
+        assert!(
+            raster
+                .prepare_raster_picture(emf, &fonts, 1_000_000, 1_000_000)
+                .is_none()
+        );
         assert!(raster.render_raster_picture().is_none());
         raster.begin_page();
-        assert!(raster.prepare_raster_picture(emf, &fonts, 1_000_000, 1_000_000).is_some());
+        assert!(
+            raster
+                .prepare_raster_picture(emf, &fonts, 1_000_000, 1_000_000)
+                .is_some()
+        );
         assert!(raster.render_raster_picture().is_some());
     }
 }

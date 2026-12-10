@@ -75,10 +75,7 @@ fn warning_kind_names_cover_every_variant_without_duplicates() {
         PdfWarningKind::TextUnmapped,
         PdfWarningKind::Other,
     ];
-    assert_eq!(
-        variants.len(),
-        super::PDF_WARNING_KIND_NAMES.len()
-    );
+    assert_eq!(variants.len(), super::PDF_WARNING_KIND_NAMES.len());
     for variant in &variants {
         assert!(super::PDF_WARNING_KIND_NAMES.contains(&super::pdf_warning_kind_name(variant)));
     }
