@@ -17,6 +17,7 @@ pub struct PackageFacts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SheetFacts {
     pub(crate) header_footer: Option<Option<Vec<u8>>>,
+    pub(crate) saved_scroll_cell: Option<CellRef>,
     pub(crate) path: String,
     pub(crate) kind: SourceSheetKind,
     pub(crate) visibility: SheetVisibility,
@@ -63,6 +64,7 @@ pub(crate) fn sheet_facts(package: &PreservedPackage, index: usize) -> SheetFact
         header_footer: package
             .source_sheet_header_footer(index)
             .map(|bytes| bytes.map(<[u8]>::to_vec)),
+        saved_scroll_cell: source_saved_scroll_cell(package, index),
         path: package
             .source_sheet_part(index)
             .unwrap_or_default()
@@ -77,6 +79,10 @@ pub(crate) fn sheet_facts(package: &PreservedPackage, index: usize) -> SheetFact
         protected: package.source_sheet_is_protected(index),
         format_cells: package.source_sheet_allows_format_cells(index),
     }
+}
+
+fn source_saved_scroll_cell(package: &PreservedPackage, index: usize) -> Option<CellRef> {
+    package.sheets.get(index)?.cell_facts.saved_scroll_cell
 }
 
 pub(crate) fn any_uncached_formula(package: &PreservedPackage) -> bool {
@@ -205,6 +211,14 @@ impl<'a> PackageFactsView<'a> {
                 .sheets
                 .get(index)
                 .and_then(|sheet| sheet.header_footer.as_ref().map(|bytes| bytes.as_deref())),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn source_sheet_saved_scroll_cell(&self, index: usize) -> Option<CellRef> {
+        match self.0 {
+            FactsSource::Package(package) => source_saved_scroll_cell(package, index),
+            FactsSource::Facts(facts) => facts.sheets.get(index)?.saved_scroll_cell,
         }
     }
 

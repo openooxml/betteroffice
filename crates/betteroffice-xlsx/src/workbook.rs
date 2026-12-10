@@ -383,8 +383,13 @@ impl SheetInfoCache {
         self.geometry_generation = None;
     }
 
-    fn refresh_content(&mut self, freeze_pane: Option<FreezePane>, geometry: &GridGeometry) {
-        let content = sheet_content(self.bounds, freeze_pane, geometry);
+    fn refresh_content(
+        &mut self,
+        freeze_pane: Option<FreezePane>,
+        saved_scroll_cell: Option<CellRef>,
+        geometry: &GridGeometry,
+    ) {
+        let content = sheet_content(self.bounds, freeze_pane, saved_scroll_cell, geometry);
         self.info.content_width = content.width;
         self.info.content_height = content.height;
         self.info.frozen_rows = content.frozen_rows;
@@ -394,9 +399,7 @@ impl SheetInfoCache {
     }
 }
 
-/// The fields `SheetInfo` derives from the used range, the freeze pane and the
-/// grid geometry — split out so the memoized copy can re-derive just these
-/// when a cell edit grows the bounds.
+/// Geometry-derived fields of `SheetInfo`, also refreshed when used bounds grow.
 struct SheetContent {
     width: f32,
     height: f32,
@@ -409,6 +412,7 @@ struct SheetContent {
 fn sheet_content(
     bounds: Option<CellRange>,
     freeze_pane: Option<FreezePane>,
+    saved_scroll_cell: Option<CellRef>,
     geometry: &GridGeometry,
 ) -> SheetContent {
     let mut content_col = bounds
@@ -434,7 +438,27 @@ fn sheet_content(
                 (geometry.row_y(pane.top_left.row) - geometry.row_y(pane.rows)).max(0.0),
             )
         }
-        None => (0, 0, 0.0, 0.0),
+        None => {
+            let mut x = 0.0;
+            let mut y = 0.0;
+            if let Some(cell) = saved_scroll_cell {
+                if let Some(last) = geometry
+                    .last_col_with_width()
+                    .filter(|&last| cell.col <= last)
+                {
+                    x = geometry.col_x(cell.col);
+                    content_col = content_col.max(geometry.col_at_x(x).min(last) + 1);
+                }
+                if let Some(last) = geometry
+                    .last_row_with_height()
+                    .filter(|&last| cell.row <= last)
+                {
+                    y = geometry.row_y(cell.row);
+                    content_row = content_row.max(geometry.row_at_y(y).min(last) + 1);
+                }
+            }
+            (0, 0, x, y)
+        }
     };
     SheetContent {
         width: geometry.col_x(content_col),
@@ -2048,14 +2072,23 @@ impl Workbook {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(cached) = &mut *slot {
                 if cached.geometry_generation != Some(generation) {
-                    cached.refresh_content(sheet.freeze_pane, &geometry);
+                    cached.refresh_content(
+                        sheet.freeze_pane,
+                        self.saved_scroll_cell(self.active_sheet),
+                        &geometry,
+                    );
                     cached.geometry_generation = Some(generation);
                 }
                 return Ok(cached.info.clone());
             }
         }
         let bounds = sheet.used_range();
-        let content = sheet_content(bounds, sheet.freeze_pane, &geometry);
+        let content = sheet_content(
+            bounds,
+            sheet.freeze_pane,
+            self.saved_scroll_cell(self.active_sheet),
+            &geometry,
+        );
         let info = SheetInfo {
             sheet_ids: self.sheet_keys(),
             sheet_names: self
@@ -2083,6 +2116,19 @@ impl Workbook {
         Ok(info)
     }
 
+    fn saved_scroll_cell(&self, sheet: SheetId) -> Option<CellRef> {
+        let origin = self
+            .preserved
+            .origins
+            .get(sheet.0 as usize)
+            .copied()
+            .flatten()?;
+        self.source_package
+            .as_ref()?
+            .facts()
+            .source_sheet_saved_scroll_cell(origin)
+    }
+
     pub fn cell_scroll_position(&self, sheet: SheetId, cell: CellRef) -> Result<(f32, f32)> {
         validate_cell_ref(cell)?;
         let geometry = self.sheet_geometry(sheet)?;
@@ -2102,7 +2148,12 @@ impl Workbook {
         }
         let sheet_ref = self.sheet(sheet)?;
         let geometry = self.sheet_geometry(sheet)?;
-        let content = sheet_content(sheet_ref.used_range(), sheet_ref.freeze_pane, &geometry);
+        let content = sheet_content(
+            sheet_ref.used_range(),
+            sheet_ref.freeze_pane,
+            self.saved_scroll_cell(sheet),
+            &geometry,
+        );
         Ok(SheetInfo {
             sheet_ids: self.sheet_keys(),
             sheet_names: self
