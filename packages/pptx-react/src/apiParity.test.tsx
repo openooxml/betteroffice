@@ -342,7 +342,7 @@ type SlideLayoutAccess = PptxAsyncEditorAccess & {
 const originalSlideLayout = 'ppt/slideLayouts/slideLayout1.xml';
 const targetSlideLayout = 'ppt/slideLayouts/slideLayout2.xml';
 
-async function slideLayoutDeck(): Promise<Uint8Array> {
+async function slideLayoutDeck(extraShapes = false): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(await deck());
   await addSourceLayouts(zip);
   const placeholder = '<p:ph type="title" idx="2"/>';
@@ -350,9 +350,14 @@ async function slideLayoutDeck(): Promise<Uint8Array> {
   const layout = await zip.file(originalSlideLayout)!.async('string');
   zip.file(originalSlideLayout, layout.replace('<p:spTree/>', `<p:spTree>${layoutShape}</p:spTree>`));
   const slidePath = 'ppt/slides/slide1.xml';
-  const slide = await zip.file(slidePath)!.async('string');
-  zip.file(slidePath, slide.replace('<p:cNvSpPr txBox="1"/><p:nvPr/>',
-    `<p:cNvSpPr txBox="1"/><p:nvPr>${placeholder}</p:nvPr>`));
+  let slide = (await zip.file(slidePath)!.async('string')).replace('<p:cNvSpPr txBox="1"/><p:nvPr/>',
+    `<p:cNvSpPr txBox="1"/><p:nvPr>${placeholder}</p:nvPr>`);
+  if (extraShapes) {
+    const body = '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Body"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="3"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>';
+    const plain = '<p:sp><p:nvSpPr><p:cNvPr id="4" name="Plain"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/></p:sp>';
+    slide = slide.replace('</p:spTree>', `${body}${plain}</p:spTree>`);
+  }
+  zip.file(slidePath, slide);
   return zip.generateAsync({ type: 'uint8array' });
 }
 
@@ -454,18 +459,21 @@ for (const route of ['worker', 'in-thread'] as const) {
   }
 
   test(`${route} handleAsync setSlideLayout rejects invalid targets without editing`, async () => {
-    const file = await slideLayoutDeck();
+    const file = await slideLayoutDeck(true);
     const { api, view } = await openAsyncEditor(route, false, file);
     const direct = openPresentation(file);
     try {
       const access = await api.handleAsync() as SlideLayoutAccess;
       const before = await access.snapshot();
       const slide = before.slides[0]!;
+      const [title, body, plain] = slide.shapes;
       const invalidCases: SetSlideLayoutArgs[] = [
         ['missing-slide', targetSlideLayout],
         [slide.id, 'ppt/slideLayouts/missing.xml'],
         [slide.id, targetSlideLayout, [['missing-shape', '8']]],
-        [slide.id, targetSlideLayout, [[slide.shapes[0]!.id, '99']]],
+        [slide.id, targetSlideLayout, [[title!.id, '99']]],
+        [slide.id, targetSlideLayout, [[title!.id, '8'], [body!.id, '8']]],
+        [slide.id, targetSlideLayout, [[plain!.id, '8']]],
       ];
       const version = await access.version();
       await act(async () => {
@@ -1108,42 +1116,48 @@ for (const route of ['worker', 'in-thread'] as const) {
   }, 30_000);
 }
 
-test('worker handleAsync setSlideLayout undoes and redoes the whole slide separately from typing', async () => {
-  const { api, client, view } = await open({ file: await slideLayoutDeck() });
-  try {
-    const access = await api.handleAsync() as SlideLayoutAccess;
-    const readSlide = async () => (await access.snapshot()).slides[0]!;
-    const original = await readSlide();
-    const { slideId, shapeId, storyId, text } = await selectStoryStart(api);
-    const cachedLayout = () => client.state.slides.find((slide) => slide.id === slideId)?.layoutPartPath;
-    expect(cachedLayout()).toBe(originalSlideLayout);
-    await act(async () => {
-      typeText(view.getByRole('textbox', { name: 'Slide text' }), 'a');
-      await api.flushPendingInput();
-    });
-    expect(await story(api)).toMatchObject({ storyId, text: `a${text}` });
-    const typed = await readSlide();
+for (const route of ['worker', 'in-thread'] as const) {
+  test(`${route} handleAsync setSlideLayout undoes and redoes the whole slide separately from typing`, async () => {
+    const opened = await openAsyncEditor(route, false, await slideLayoutDeck());
+    const { api, view } = opened;
+    try {
+      const access = await api.handleAsync() as SlideLayoutAccess;
+      const readSlide = async () => (await access.snapshot()).slides[0]!;
+      const original = await readSlide();
+      const { slideId, shapeId, storyId, text } = await selectStoryStart(api);
+      const expectCachedLayout = (layout: string) => {
+        if ('client' in opened) expect(opened.client.state.slides.find((slide) => slide.id === slideId)?.layoutPartPath).toBe(layout);
+      };
+      expectCachedLayout(originalSlideLayout);
+      await act(async () => {
+        if (route === 'worker') typeText(view.getByRole('textbox', { name: 'Slide text' }), 'a');
+        else fireEvent.keyDown(view.getByRole('application'), { key: 'a' });
+        await api.flushPendingInput();
+      });
+      expect(await story(api)).toMatchObject({ storyId, text: `a${text}` });
+      const typed = await readSlide();
 
-    await act(async () => { await access.setSlideLayout(slideId, targetSlideLayout, [[shapeId, '8']]); });
-    expect(cachedLayout()).toBe(targetSlideLayout);
-    const changed = await readSlide();
-    expect(changed.layoutPartPath).toBe(targetSlideLayout);
-    expect(changed.shapes[0]!.placeholder).toMatchObject({ index: 4 });
+      await act(async () => { await access.setSlideLayout(slideId, targetSlideLayout, [[shapeId, '8']]); });
+      expectCachedLayout(targetSlideLayout);
+      const changed = await readSlide();
+      expect(changed.layoutPartPath).toBe(targetSlideLayout);
+      expect(changed.shapes[0]!.placeholder).toMatchObject({ index: 4 });
 
-    const history = (direction: 'undo' | 'redo') => act(async () => {
-      expect(await api.commands.execute(direction, null)).toMatchObject({ ok: true });
-    });
-    await history('undo');
-    expect(cachedLayout()).toBe(originalSlideLayout);
-    expect(await readSlide()).toEqual(typed);
-    await history('redo');
-    expect(cachedLayout()).toBe(targetSlideLayout);
-    expect(await readSlide()).toEqual(changed);
-    await history('undo');
-    await history('undo');
-    expect(await readSlide()).toEqual(original);
-  } finally { view.unmount(); }
-}, 30_000);
+      const history = (direction: 'undo' | 'redo') => act(async () => {
+        expect(await api.commands.execute(direction, null)).toMatchObject({ ok: true });
+      });
+      await history('undo');
+      expectCachedLayout(originalSlideLayout);
+      expect(await readSlide()).toEqual(typed);
+      await history('redo');
+      expectCachedLayout(targetSlideLayout);
+      expect(await readSlide()).toEqual(changed);
+      await history('undo');
+      await history('undo');
+      expect(await readSlide()).toEqual(original);
+    } finally { view.unmount(); }
+  }, 30_000);
+}
 
 test('in-thread handleAsync preserves the typed proposal picture media limit', async () => {
   const { api, view } = await openAsyncEditor('in-thread');

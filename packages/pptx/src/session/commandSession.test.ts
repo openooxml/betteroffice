@@ -658,28 +658,72 @@ test('command frames reuse metadata until activation or topology changes', async
 });
 
 test('invoke setSlideLayout publishes slide metadata through undo and redo', async () => {
-  const zip = await JSZip.loadAsync(await deck());
+  const zip = await JSZip.loadAsync(await deck(['alpha', 'beta']));
   await addSourceLayouts(zip);
+  zip.file('ppt/slides/_rels/slide2.xml.rels', await zip.file('ppt/slides/_rels/slide1.xml.rels')!.async('string'));
   const host = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+  const metadata = spyOn(wasm, 'presentationMetadata');
   try {
     const { id: slideId, layoutPartPath: originalLayout } = host.state.slides[0]!;
+    const secondSlide = host.state.slides[1]!;
     const targetLayout = 'ppt/slideLayouts/slideLayout2.xml';
     expect(originalLayout).toBe('ppt/slideLayouts/slideLayout1.xml');
-    const mutation = { method: 'setSlideLayout', args: [slideId, targetLayout] } as unknown as PresentationCommandMutation;
-    const changed = await host.rpc.call.command(envelope(host.state, 1, { kind: 'invoke', payload: { ...input, ...mutation } }));
+    expect(secondSlide.layoutPartPath).toBe(originalLayout);
+    expect(host.state.activeSlideId).toBe(slideId);
+    const command = async (basis: PresentationCommandAck, seq: number, intent: PresentationCommandIntent) => {
+      const reply = await host.registration.handlers.command(null, envelope(basis, seq, intent));
+      if (!('value' in reply)) throw new Error('Expected a transferable command acknowledgement');
+      return reply.value;
+    };
+    const setLayout = (id: string): PresentationCommandIntent => ({
+      kind: 'invoke', payload: { ...input, method: 'setSlideLayout', args: [id, targetLayout] },
+    });
+    const changed = await command(host.state, 1, setLayout(slideId));
     expect(changed.outcomes).toEqual([{ seq: 1, status: 'applied', committed: true }]);
-    const layout = (ack: PresentationCommandAck) => ack.slides?.find((slide) => slide.id === slideId)?.layoutPartPath;
-    expect(layout(changed)).toBe(targetLayout);
+    const heldSlides = changed.slides!;
+    const heldRow = heldSlides[0]!;
+    expect(heldRow.layoutPartPath).toBe(targetLayout);
 
-    const metadata = spyOn(wasm, 'presentationMetadata');
+    const undone = await command(changed, 2, { kind: 'undo', payload: input });
+    expect(undone.slides?.[0]?.layoutPartPath).toBe(originalLayout);
+    expect(undone.slides).not.toBe(heldSlides);
+    expect(heldSlides[0]).toBe(heldRow);
+    expect(heldRow.layoutPartPath).toBe(targetLayout);
+    const redone = await command(undone, 3, { kind: 'redo', payload: input });
+    expect(redone.slides?.[0]?.layoutPartPath).toBe(targetLayout);
+
+    const changedSecond = await command(redone, 4, setLayout(secondSlide.id));
+    expect(changedSecond.outcomes).toEqual([{ seq: 4, status: 'applied', committed: true }]);
+    expect(changedSecond.activeSlideId).toBe(slideId);
+    expect(changedSecond.slides?.[1]).toMatchObject({ id: secondSlide.id, layoutPartPath: targetLayout });
+    expect(changedSecond.slides?.[0]).toBe(redone.slides?.[0]);
+    expect(metadata).not.toHaveBeenCalled();
+  } finally { metadata.mockRestore(); await host.dispose(); }
+});
+
+test('refused setSlideLayout and addTextBox have the same effect on typing undo', async () => {
+  const textAfterUndo = async (method: 'setSlideLayout' | 'addTextBox') => {
+    const host = await open(['alpha']);
     try {
-      const undone = await host.rpc.call.command(envelope(changed, 2, { kind: 'undo', payload: input }));
-      expect(layout(undone)).toBe(originalLayout);
-      const redone = await host.rpc.call.command(envelope(undone, 3, { kind: 'redo', payload: input }));
-      expect(layout(redone)).toBe(targetLayout);
-      expect(metadata).not.toHaveBeenCalled();
-    } finally { metadata.mockRestore(); }
-  } finally { await host.dispose(); }
+      const story = (await host.read()).stories[0]!;
+      const [, draft] = directMutationCases(story.slideId, story.storyId).addTextBox.valid;
+      const mutation: PresentationCommandMutation = method === 'setSlideLayout'
+        ? { method, args: [story.slideId, 'ppt/slideLayouts/missing.xml'] }
+        : { method, args: ['missing-slide', draft] };
+      const typedA = await host.rpc.call.command(envelope(host.state, 1, insert(selection(story), 'a')));
+      const refused = await host.rpc.call.command(envelope(typedA, 2, {
+        kind: 'invoke', payload: { ...input, ...mutation },
+      }));
+      expect(refused.outcomes).toEqual([{ seq: 2, status: 'refused', reason: 'invalid-payload', committed: false }]);
+      expect(refused.mutationResult).toMatchObject({ seq: 2, error: { message: expect.any(String) } });
+      const typedB = await host.rpc.call.command(envelope(refused, 3, insert(selection(story, 1), 'b')));
+      expect((await host.read(3)).stories[0]?.text).toBe(`ab${story.text}`);
+      const undone = await host.rpc.call.command(envelope(typedB, 4, { kind: 'undo', payload: input }));
+      expect(undone.outcomes).toEqual([{ seq: 4, status: 'applied', committed: true }]);
+      return (await host.read(4)).stories[0]!.text;
+    } finally { await host.dispose(); }
+  };
+  expect(await textAfterUndo('setSlideLayout')).toBe(await textAfterUndo('addTextBox'));
 });
 
 test('undoing plain typing does not read presentation metadata', async () => {

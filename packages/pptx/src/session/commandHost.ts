@@ -447,12 +447,18 @@ export function registerPresentationCommandHandlers(
   }
 
   function cacheStories(content: Extract<PresentationCommandReadResult, { ok: true }>): void {
+    let slides: NonNullable<typeof metadata>['slides'] | undefined;
     for (const slide of content.slides) {
       notes.set(slide.id, slide.notes ?? '');
       const index = slideIndices.get(slide.id);
-      const row = index === undefined ? undefined : metadata?.slides[index];
-      if (row && row.layoutPartPath !== slide.layoutPartPath) row.layoutPartPath = slide.layoutPartPath;
+      if (!metadata || index === undefined) continue;
+      const row = (slides ?? metadata.slides)[index];
+      if (row && row.layoutPartPath !== slide.layoutPartPath) {
+        slides ??= metadata.slides.slice();
+        slides[index] = { ...row, layoutPartPath: slide.layoutPartPath };
+      }
     }
+    if (metadata && slides) metadata = { ...metadata, slides };
     const tables = new Map<string, NonNullable<PresentationCommandEditState['toolbar']['table']>>();
     const resize = new Map<string, boolean>();
     const visit = (shapes: readonly ShapeSnapshot[], topLevel: boolean) => {
