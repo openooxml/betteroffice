@@ -221,7 +221,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   }, []);
   const save = useCallback(async (onSaveReport: (info: DocxEditorSaveInfo | undefined) => void) => {
     if (!worker.current) throw new Error('The document worker is not ready');
-    return (await worker.current.save({ ...documentProjection(), onSaveReport })).bytes;
+    const request = { ...documentProjection(), onSaveReport };
+    return (await worker.current.save(request)).bytes;
   }, [documentProjection]);
   const printCaptures = useRef(new Set<ReturnType<typeof createWorkerPrintCapture>>());
   const print = useCallback(async (preview = false) => {

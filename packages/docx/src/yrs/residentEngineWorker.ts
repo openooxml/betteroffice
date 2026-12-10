@@ -2193,7 +2193,8 @@ async function handle(request: ScheduledRequest): Promise<void> {
     const before = session.proposalEngine.version();
     try {
       await preloadSaveWasm();
-      const { comments, commentIds } = documentComments(session, request.comments, request.commentsSource);
+      const { comments: projected, commentIds } = documentComments(session, request.comments, request.commentsSource);
+      const comments = projected ?? request.comments;
       editorSaves.commentIds = commentIds;
       const saved = openedParsed ? await session.saveDocument(request.host, comments, editorSaves) : await session.save(
         new Uint8Array(openedSource!.bytes),

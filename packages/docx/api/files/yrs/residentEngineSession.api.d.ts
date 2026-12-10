@@ -183,7 +183,11 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     readDocument(record: ResidentSaveRecord, source: {
         bytes: ArrayBuffer;
         hostJson: string;
-    } | null): Promise<Document>;
+    } | null, projection: {
+        host?: Document;
+        comments?: Comment[];
+        commentIds?: ReadonlyMap<number, string>;
+    }): Promise<Document>;
     saveDocument(host: Document | undefined, comments: Comment[], record: ResidentSaveRecord): Promise<ArrayBuffer>;
     /** Caches save seed states while unchanged, within a paragraph and inflated package budget. */
     primeSaveSeedStates(maxParagraphs: number, maxInflatedBytes: number): boolean;
