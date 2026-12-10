@@ -760,6 +760,7 @@ jobs:
           MATURIN_PEP517_ARGS: --profile gate
         run: |
           python -m pip install --upgrade pip pytest
+          python -m pip install --require-hashes -r scripts/office-quality/requirements-pdfium.txt
           python -I scripts/python_font_packs.py --out "$RUNNER_TEMP/font-packs"
           python -m pip install "$RUNNER_TEMP"/font-packs/*.whl
           for binding in $(node scripts/python-bindings.mjs --paths); do
@@ -767,6 +768,8 @@ jobs:
           done
 
       - name: Test
+        env:
+          BETTEROFFICE_REQUIRE_PDFIUM: "1"
         run: |
           for binding in $(node scripts/python-bindings.mjs --paths); do
             (cd "$binding" && pytest -q)
@@ -775,6 +778,7 @@ jobs:
       - name: Test DOCX at depth 128 in Python
         env:
           BETTEROFFICE_DOCX_TEST_NESTING_DEPTH: "128"
+          BETTEROFFICE_REQUIRE_PDFIUM: "1"
         run: |
           python -m pip install --find-links "$RUNNER_TEMP/font-packs" -e bindings/python-docx
           pytest -q bindings/python-docx/tests/test_deep_nesting.py
