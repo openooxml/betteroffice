@@ -1,0 +1,3 @@
+Arial	ComicRelief-Regular.ttf
+Heebo	Heebo-Regular.ttf
+Noto Sans Arabic	NotoSansArabic-Regular.ttf

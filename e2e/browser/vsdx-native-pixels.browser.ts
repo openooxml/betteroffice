@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import { expect, test, type Page } from 'playwright/test';
 import pixels from './native-pixels';
@@ -6,26 +7,42 @@ import pixels from './native-pixels';
 const root = resolve(import.meta.dirname, '../..');
 const fixtureDir = resolve(root, 'crates/vsdx-raster/tests/fixtures/parity');
 const nativeDir = resolve(root, process.env.BETTEROFFICE_VSDX_NATIVE_PNG_DIR ?? 'target/vsdx-parity-png');
-const fontPath = resolve(root, 'packages/fonts/assets/ComicRelief-Regular.ttf');
+const fonts = readFileSync(resolve(fixtureDir, 'fonts.txt'), 'utf8').trim().split('\n').map((line) => {
+  const [family, file] = line.split('\t');
+  return { family, file };
+});
 const contentTypes: Record<string, string> = { '.js': 'text/javascript', '.wasm': 'application/wasm' };
 const fixtures = ['parity-shapes', 'parity-connectors', 'parity-picture', 'parity-text'];
 const scale = 2;
 
+type VsdxPngModule = {
+  initWasm(): Promise<void>;
+  openDiagram(bytes: Uint8Array, options: { clientId: number; fonts: { family: string; bytes: Uint8Array }[] }): {
+    renderPng(target: { page: number }, options: { scale: number }): Promise<Uint8Array>;
+    dispose(): void;
+  };
+};
+
 async function paint(page: Page, name: string) {
-  const [fixture, font] = await Promise.all([readFile(resolve(fixtureDir, `${name}.vsdx`)), readFile(fontPath)]);
+  const fixture = await readFile(resolve(fixtureDir, `${name}.vsdx`));
   await page.route('**/__vsdx/**', async (route) => {
     const path = new URL(route.request().url()).pathname.slice('/__vsdx/'.length);
     await route.fulfill({ body: await readFile(resolve(root, 'packages/vsdx/dist', path)), contentType: contentTypes[extname(path)] ?? 'application/octet-stream' });
   });
   await page.route('**/__fixture/parity.vsdx', route => route.fulfill({ body: fixture }));
-  await page.route('**/__fixture/parity.ttf', route => route.fulfill({ body: font }));
+  await Promise.all(fonts.map(({ file }) =>
+    page.route(`**/__fixture/${file}`, async route =>
+      route.fulfill({ body: await readFile(resolve(root, 'packages/fonts/assets', file)) }))));
   await page.goto('/');
   try {
-    return await page.evaluate(async (scale) => {
-      const vsdx = await import(`${location.origin}/__vsdx/index.js`) as typeof import('../../packages/vsdx/src/index');
+    return await page.evaluate(async ({ scale, fonts }) => {
+      const vsdx = await import(`${location.origin}/__vsdx/index.js`) as VsdxPngModule;
       await vsdx.initWasm();
       const bytes = new Uint8Array(await (await fetch('/__fixture/parity.vsdx')).arrayBuffer());
-      const font = new Uint8Array(await (await fetch('/__fixture/parity.ttf')).arrayBuffer());
+      const faces = await Promise.all(fonts.map(async ({ family, file }) => ({
+        family,
+        bytes: new Uint8Array(await (await fetch(`/__fixture/${file}`)).arrayBuffer()),
+      })));
       const fallbacks: string[] = [];
       const contexts = [OffscreenCanvasRenderingContext2D.prototype, CanvasRenderingContext2D.prototype];
       const originals = contexts.map(context => context.fillText);
@@ -35,7 +52,7 @@ async function paint(page: Page, name: string) {
           originals[index].call(this, text, ...rest);
         };
       }
-      const diagram = vsdx.openDiagram(bytes, { clientId: 1, fonts: [{ family: 'Arial', bytes: font }] });
+      const diagram = vsdx.openDiagram(bytes, { clientId: 1, fonts: faces });
       try {
         const png = await diagram.renderPng({ page: 0 }, { scale });
         const url = await new Promise<string>((resolve, reject) => {
@@ -49,7 +66,7 @@ async function paint(page: Page, name: string) {
         diagram.dispose();
         for (const [index, context] of contexts.entries()) context.fillText = originals[index];
       }
-    }, scale);
+    }, { scale, fonts });
   } finally {
     await page.unrouteAll({ behavior: 'wait' });
   }

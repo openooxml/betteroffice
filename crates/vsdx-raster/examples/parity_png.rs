@@ -18,12 +18,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let scale = scale.to_str().ok_or("invalid PNG scale")?.parse::<f32>()?;
     let out = Path::new(out);
+    let families = fs::read_to_string(Path::new(fixtures).join("fonts.txt"))?;
     let mut renderer = Renderer::default();
     for path in fonts {
+        let name = Path::new(path).file_name().and_then(|name| name.to_str());
+        let family = families
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find_map(|(family, file)| (Some(file) == name).then_some(family))
+            .ok_or_else(|| format!("{path:?}: not listed in fonts.txt"))?;
         let bytes = fs::read(path)?;
         let face = Face::parse(&bytes, 0).map_err(|error| format!("{path:?}: {error}"))?;
         let (bold, italic) = (face.is_bold(), face.is_italic());
-        renderer.register_font("Arial", bold, italic, bytes)?;
+        renderer.register_font(family, bold, italic, bytes)?;
     }
 
     fs::create_dir_all(out)?;

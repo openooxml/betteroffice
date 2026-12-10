@@ -1319,6 +1319,7 @@ impl Renderer {
         let y = bounds.y as f32 + top;
         let available_width = (block_width - left - right).max(0.0);
         let mut lines = Vec::new();
+        let mut paragraph_lines = Vec::new();
         let mut cursor_y = y;
         let mut offset = 0u32;
         for paragraph in &paragraphs {
@@ -1353,6 +1354,8 @@ impl Renderer {
                     line.height = line_height;
                 }
             }
+            let first_line = lines.len();
+            let paragraph_offset = offset;
             offset += paragraph
                 .runs
                 .iter()
@@ -1360,6 +1363,7 @@ impl Renderer {
                 .sum::<u32>();
             cursor_y += laid_out.iter().map(|line| line.height).sum::<f32>() + paragraph.after;
             lines.extend(laid_out);
+            paragraph_lines.push((paragraph, paragraph_offset, first_line..lines.len()));
         }
         if state
             .text_lines
@@ -1380,6 +1384,11 @@ impl Renderer {
         .max(0.0);
         for line in &mut lines {
             line.translate(0.0, dy);
+        }
+        for (paragraph, offset, range) in paragraph_lines {
+            if let Some(lines) = lines.get_mut(range) {
+                self.add_rtl_glyph_runs(paragraph, lines, offset, cache);
+            }
         }
         let z_order = state.next_z();
         state.primitives.push(Primitive::TextBox {
@@ -2027,19 +2036,7 @@ fn primitives_finite(primitives: &[Primitive]) -> bool {
                             .caret_stops
                             .iter()
                             .all(|stop| stop.x.is_finite() && stop.y.is_finite())
-                        && line.glyph_runs.iter().all(|run| {
-                            run.size_in.is_finite()
-                                && run.glyphs.iter().all(|glyph| {
-                                    [glyph.x, glyph.y, glyph.advance]
-                                        .into_iter()
-                                        .all(f32::is_finite)
-                                })
-                                && run.underline.is_none_or(|rect| {
-                                    [rect.x, rect.y, rect.width, rect.height]
-                                        .into_iter()
-                                        .all(f32::is_finite)
-                                })
-                        })
+                        && line.glyph_runs.iter().all(glyph_run_finite)
                 })
                 && paragraphs
                     .iter()
@@ -2067,6 +2064,19 @@ fn paint_finite(paint: &Option<Paint>) -> bool {
         }
         _ => true,
     }
+}
+fn glyph_run_finite(run: &PositionedGlyphRun) -> bool {
+    run.size_in.is_finite()
+        && run.glyphs.iter().all(|glyph| {
+            [glyph.x, glyph.y, glyph.advance]
+                .into_iter()
+                .all(f32::is_finite)
+        })
+        && run.underline.is_none_or(|rect| {
+            [rect.x, rect.y, rect.width, rect.height]
+                .into_iter()
+                .all(f32::is_finite)
+        })
 }
 fn command_finite(command: &ooxml_drawingml::GeometryPathCommand) -> bool {
     use ooxml_drawingml::GeometryPathCommand::*;
@@ -2622,6 +2632,150 @@ mod tests {
         run.glyphs.iter().map(|glyph| glyph.advance).sum()
     }
 
+    fn rtl_renderer() -> Renderer {
+        let (mut renderer, _) = shaped_renderer();
+        for (family, bytes) in [
+            (
+                "Heebo",
+                include_bytes!("../../../packages/fonts/assets/Heebo-Regular.ttf").as_slice(),
+            ),
+            (
+                "Noto Sans Arabic",
+                include_bytes!("../../../packages/fonts/assets/NotoSansArabic-Regular.ttf")
+                    .as_slice(),
+            ),
+        ] {
+            renderer
+                .register_font(family, false, false, bytes.to_vec())
+                .unwrap();
+        }
+        renderer
+    }
+
+    #[test]
+    fn rtl_glyph_runs_only_add_outlines_to_existing_layout() {
+        let renderer = rtl_renderer();
+        let mut cache = LayoutCache::default();
+        for (text, family) in [
+            ("שלום עולם\r\nאבג דהו", "Heebo"),
+            ("سلام عليكم\nمرحبا", "Noto Sans Arabic"),
+            ("ABC אבג DEF דהו", "Heebo"),
+            ("AV fi ffi AV", "Calibri"),
+        ] {
+            for align in 0..=2 {
+                for available in [0.12, 0.6, 3.0] {
+                    let mut run = styled_run(text, family, false, false);
+                    run.letter_spacing = 0.015;
+                    let paragraph = shaped_paragraph(vec![run], align);
+                    let expected =
+                        renderer.wrap_paragraph(&paragraph, available, 1.0, 2.0, 9, &mut cache);
+                    let mut actual = expected.clone();
+                    renderer.add_rtl_glyph_runs(&paragraph, &mut actual, 9, &mut cache);
+                    if available == 0.12 {
+                        assert!(actual.len() > 1, "{text}");
+                    }
+                    if text.starts_with(['ש', 'س']) {
+                        assert!(
+                            actual.iter().any(|line| !line.glyph_runs.is_empty()),
+                            "{text}"
+                        );
+                    }
+                    for (line, baseline) in actual.iter_mut().zip(&expected) {
+                        if baseline.glyph_runs.is_empty() {
+                            for run in &line.glyph_runs {
+                                let start = (line.start - 9) as usize;
+                                let end = (line.end - 9) as usize;
+                                let source = text
+                                    .get(start..end)
+                                    .map(|source| source.trim_end_matches(['\r', '\n']));
+                                assert_eq!(run.start, line.start);
+                                assert_eq!(
+                                    source.map(str::len),
+                                    Some((run.end - run.start) as usize)
+                                );
+                            }
+                            line.glyph_runs.clear();
+                        }
+                    }
+                    assert_eq!(actual, expected, "{text} at width {available}, align {align}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hebrew_and_arabic_outlines_start_at_the_unshaped_caret() {
+        let renderer = rtl_renderer();
+        let mut cache = LayoutCache::default();
+        for (text, family) in [("שלום", "Heebo"), ("سلام", "Noto Sans Arabic")] {
+            for align in 0..=2 {
+                let mut run = styled_run(text, family, true, true);
+                run.underline = true;
+                run.letter_spacing = 0.015;
+                let unshaped = text
+                    .char_indices()
+                    .map(|(index, ch)| {
+                        renderer.measure(&run, ch, &mut cache)
+                            + if index + ch.len_utf8() < text.len() {
+                                run.letter_spacing
+                            } else {
+                                0.0
+                            }
+                    })
+                    .sum::<f32>();
+                let font = renderer.font_id(family, true, true).unwrap();
+                let shaped = ooxml_text::shape_with_direction(
+                    &renderer.fonts,
+                    font,
+                    text,
+                    run.size_in,
+                    &[],
+                    ooxml_text::ShapeDirection::Rtl,
+                )
+                .unwrap();
+                let gaps = shaped
+                    .windows(2)
+                    .filter(|pair| pair[0].cluster != pair[1].cluster)
+                    .count();
+                let extent = shaped.iter().map(|glyph| glyph.x_advance).sum::<f32>()
+                    + gaps as f32 * run.letter_spacing;
+                let paragraph = shaped_paragraph(vec![run], align);
+                let mut lines = renderer.wrap_paragraph(&paragraph, 3.0, 1.0, 2.0, 8, &mut cache);
+                renderer.add_rtl_glyph_runs(&paragraph, &mut lines, 8, &mut cache);
+                let [line] = lines.as_slice() else {
+                    panic!("expected one line for {text}");
+                };
+                let [run] = line.glyph_runs.as_slice() else {
+                    panic!("expected one glyph run for {text}");
+                };
+                assert_eq!((run.start, run.end), (8, 8 + text.len() as u32));
+                assert_eq!(run.font_id, font.to_u32());
+                assert!(run.synthetic_bold && run.synthetic_italic);
+                let origin = vector::stop_x(line, line.start).unwrap();
+                assert_eq!(run.glyphs[0].x, origin);
+                assert_eq!(line.width, unshaped);
+                assert!((glyph_extent(run) - extent).abs() < 1e-6);
+                let last = run.glyphs.last().unwrap();
+                let last_offset = shaped.last().unwrap().x_offset;
+                assert!((last.x - last_offset + last.advance - origin - extent).abs() < 1e-6);
+                assert!(run.glyphs.windows(2).all(|pair| {
+                    pair[0].x <= pair[1].x && pair[0].cluster >= pair[1].cluster
+                }));
+                for (glyph, shaped) in run.glyphs.iter().zip(&shaped) {
+                    assert_eq!(glyph.cluster, 8 + shaped.cluster);
+                    assert_eq!(glyph.id, shaped.glyph_id);
+                }
+                assert_eq!(run.glyphs.len(), shaped.len());
+                let underline = run.underline.unwrap();
+                assert_eq!(underline.x, origin);
+                assert!((underline.width - extent).abs() < 1e-6);
+                if family == "Noto Sans Arabic" {
+                    assert!((extent - line.width).abs() > 1e-3);
+                }
+            }
+        }
+    }
+
     #[test]
     fn kerned_ligatures_share_advances_with_tracked_carets() {
         let (renderer, font) = shaped_renderer();
@@ -2742,29 +2896,15 @@ mod tests {
 
     #[test]
     fn right_to_left_runs_keep_string_layout() {
-        let mut renderer = Renderer::default();
-        for (family, bytes) in [
-            (
-                "Arial",
-                include_bytes!("../../../packages/fonts/assets/LiberationSans-Regular.ttf")
-                    .as_slice(),
-            ),
-            (
-                "Noto Sans Arabic",
-                include_bytes!("../../../packages/fonts/assets/NotoSansArabic-Regular.ttf")
-                    .as_slice(),
-            ),
-        ] {
-            renderer
-                .register_font(family, false, false, bytes.to_vec())
-                .unwrap();
-        }
+        let renderer = rtl_renderer();
         let mut cache = LayoutCache::default();
         for (text, family) in [
-            ("ABC אבג", "Arial"),
-            ("abc אבג", "Arial"),
-            ("ABC\u{200f}", "Arial"),
-            ("سلام", "Noto Sans Arabic"),
+            ("ABC אבג", "Heebo"),
+            ("abc אבג", "Heebo"),
+            ("ABC\u{200f}", "Heebo"),
+            ("אבג\tדהו", "Heebo"),
+            ("אבג\u{10900}", "Heebo"),
+            ("שלום", "Missing"),
         ] {
             let mut run = styled_run(text, family, false, false);
             run.small_caps = text.starts_with("abc");
@@ -2781,10 +2921,29 @@ mod tests {
                 })
                 .sum::<f32>();
             let paragraph = shaped_paragraph(vec![run], 0);
-            let lines = renderer.wrap_paragraph(&paragraph, 3.0, 0.0, 0.0, 0, &mut cache);
+            let mut lines = renderer.wrap_paragraph(&paragraph, 3.0, 0.0, 0.0, 0, &mut cache);
+            renderer.add_rtl_glyph_runs(&paragraph, &mut lines, 0, &mut cache);
             assert_eq!(lines.len(), 1);
             assert!(lines[0].glyph_runs.is_empty(), "{text}");
             assert_eq!(lines[0].width, expected);
+        }
+        let mut tab_stop = styled_run("אבג", "Heebo", false, false);
+        tab_stop.tab = Some(TabStop {
+            position: 0.75,
+            alignment: 0,
+            default_interval: None,
+        });
+        for runs in [
+            vec![tab_stop],
+            vec![
+                styled_run("אבג", "Heebo", false, false),
+                styled_run("דהו", "Heebo", true, false),
+            ],
+        ] {
+            let paragraph = shaped_paragraph(runs, 0);
+            let mut lines = renderer.wrap_paragraph(&paragraph, 3.0, 0.0, 0.0, 0, &mut cache);
+            renderer.add_rtl_glyph_runs(&paragraph, &mut lines, 0, &mut cache);
+            assert!(lines.iter().all(|line| line.glyph_runs.is_empty()));
         }
     }
 
@@ -2818,8 +2977,8 @@ mod tests {
 
     #[test]
     fn hostile_text_lays_out_on_character_boundaries_without_panicking() {
-        let (renderer, _) = shaped_renderer();
-        let texts: [&[&str]; 9] = [
+        let renderer = rtl_renderer();
+        let texts: [&[&str]; 13] = [
             &[],
             &[""],
             &["", "A", ""],
@@ -2829,9 +2988,13 @@ mod tests {
             &["A\u{FFFD}B", "\u{FFFD}"],
             &["ß\u{149}a\u{301}\u{1F600}e\u{301}"],
             &["A\tB\r\n\n\u{2028}C\t", "\n"],
+            &["שָׁלוֹם\r\nאבג\u{200f}\n\n"],
+            &["سَلَام\u{200D}\u{FFFD}"],
+            &["ABC אבג DEF\u{2067}דהו\u{2069}"],
+            &["אבג", " ABC", "\tده", "וז"],
         ];
         for runs in texts {
-            for family in ["Calibri", "Missing"] {
+            for family in ["Calibri", "Heebo", "Noto Sans Arabic", "Missing"] {
                 for (small_caps, spacing, raised) in
                     [(false, 0.0, false), (true, 0.02, false), (true, -0.5, true)]
                 {
@@ -2850,8 +3013,9 @@ mod tests {
                         let text: String = runs.iter().map(|run| run.text.as_str()).collect();
                         let paragraph = shaped_paragraph(runs, 2);
                         let mut cache = LayoutCache::default();
-                        let lines =
+                        let mut lines =
                             renderer.wrap_paragraph(&paragraph, available, 0.0, 0.0, 0, &mut cache);
+                        renderer.add_rtl_glyph_runs(&paragraph, &mut lines, 0, &mut cache);
                         let label = format!("{text:?} {family} {small_caps} {available}");
                         let boundary = |position: u32| text.is_char_boundary(position as usize);
                         assert_eq!(lines.first().map(|line| line.start), Some(0), "{label}");
