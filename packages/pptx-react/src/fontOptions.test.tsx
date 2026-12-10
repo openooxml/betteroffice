@@ -30,6 +30,8 @@ import { FONT_FALLBACK_MESSAGE } from './fontFaces';
 import { fontOptionsDeadline } from './fontOptionsFaces';
 import type { PptxAsyncEditorApi } from './worker/createPeerlessEditorApi';
 import latinPack from '../../fonts-latin/assets/manifest.json';
+import baseLatinManifest from '../../fonts/assets/base-latin.json';
+import { createFontRuntime } from '../../fonts/src/fontRuntime';
 import { decodeFontFace } from '../../pptx/src/wasm/loader';
 import { engineKind, PptxRenderer } from '../../pptx/src/wasm/engine';
 
@@ -51,6 +53,7 @@ test('the fonts page documents the presentation editor', async () => {
   expect(docs).toContain('with the default source that is all three packs, about 33 MB.');
   expect(docs).toContain("With `'backstop'` the editor makes no request to any font, stylesheet or decoder URL, PNG export\nincluded;");
   expect(docs).toContain('`data` faces are registered before the first paint; `src` faces are fetched when text first needs them.');
+  expect(docs).toContain('A file missing under that root is reported once per open through `onError` with the code `MissingFontPack`');
 });
 
 test('public font options have exact prop types', () => {
@@ -329,7 +332,7 @@ test('defaultFonts true selects bundled over a configured source', async () => {
   } finally { warn.mockRestore(); }
 });
 
-test('bundled descriptors inherit the source URL and retain a descriptor URL', async () => {
+test('bundled descriptors read the source root in the versioned layout and a descriptor URL flat', async () => {
   const face: bundledFonts.BundledFontFace = {
     family: 'Liberation Sans', file: 'LiberationSans-Regular.ttf.zst', weight: 400, style: 'normal', byteLength: 16,
   };
@@ -337,16 +340,23 @@ test('bundled descriptors inherit the source URL and retain a descriptor URL', a
     decoder: async () => ({ font: new ArrayBuffer(0) }), release() {}, take: () => ({} as Worker),
   });
   const load = spyOn(bundledFonts, 'loadBundledFontBytes').mockResolvedValue(new ArrayBuffer(16));
+  const resolveFamily = mock((_family: string, _bold: boolean, _italic: boolean) => async () => new ArrayBuffer(16));
+  const real = bundledFonts.createFontProvider();
+  const provider = spyOn(bundledFonts, 'createFontProvider').mockReturnValue({ ...real, resolveFamily });
   const baseUrl = 'https://fonts.example.test/source/';
   const descriptorUrl = 'https://fonts.example.test/descriptor/';
   try {
     const view = render(<PptxEditor file={await deck()} fonts={[{ face }, { face, baseUrl: descriptorUrl }]}
       fontSource={{ bundled: { packs: ['latin'], baseUrl } }} />);
-    await waitFor(() => expect(load).toHaveBeenCalledTimes(2), MOUNTED);
-    expect(load.mock.calls.map(([, options]) => options?.baseUrl)).toEqual([baseUrl, descriptorUrl]);
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(1), MOUNTED);
+    await waitFor(() => expect(resolveFamily).toHaveBeenCalledTimes(1), MOUNTED);
+    expect(provider.mock.calls.map(([options]) => options)).toEqual([{ fontSource: { bundled: { baseUrl } } }]);
+    expect(provider.mock.calls[0]![1]).toMatchObject({ strict: true });
+    expect(resolveFamily.mock.calls).toEqual([['Liberation Sans', false, false]]);
+    expect(load.mock.calls.map(([, options]) => options?.baseUrl)).toEqual([descriptorUrl]);
     expect(prepare.mock.calls[0]![1]?.defaultFonts).toBe(false);
     view.unmount();
-  } finally { load.mockRestore(); prepare.mockRestore(); }
+  } finally { provider.mockRestore(); load.mockRestore(); prepare.mockRestore(); }
 });
 
 test('changing only the bundled font policy prepares the descriptor worker again', async () => {
@@ -443,12 +453,12 @@ async function fontDeck(family: string | readonly [string, string], text = 'alph
   return zip.generateAsync({ type: 'uint8array' });
 }
 
-function liveFontOptions(requestFont: Parameters<typeof spyOnFontFetch>[0] = fontAssetResponse, editorDefaultFonts = true) {
+function liveFontOptions(requestFont: Parameters<typeof spyOnFontFetch>[0] = fontAssetResponse, editorDefaultFonts = true,
+  runtime = fontRuntimeWithoutPacks()) {
   const requests: FontFaceLoadRequest[] = [];
   const sessions: pptxWorker.PptxWorkerSession[] = [];
   const views: ReturnType<typeof render>[] = [];
   const fetch = spyOnFontFetch(requestFont);
-  const runtime = fontRuntimeWithoutPacks();
   const provider = spyOn(bundledFonts, 'createFontProvider').mockImplementation(runtime.createFontProvider);
   const bundled = spyOn(commandFontProvider, 'load');
   const load = spyOn(bundledFonts, 'loadBundledFontBytes').mockImplementation(runtime.loadBundledFontBytes);
@@ -543,6 +553,162 @@ function responseControl() {
 const brandUrl = 'https://font-options.test/brand.ttf';
 const brand = { family: 'Brand Sans', src: brandUrl };
 const emptyPacks: FontSource = { bundled: { packs: [] } };
+const versionedRoot = (baseUrl: string) => `${baseUrl}latin/${latinPack.version}/`;
+
+function installedLatinRuntime(installed: string) {
+  const base = new URL('../../fonts/assets/', import.meta.url);
+  return createFontRuntime(async (pack) => ({
+    cdn: { baseUrl: 'https://fallback-pptx.test/', timeoutMs: 30_000 },
+    urls: pack === 'latin' ? Object.fromEntries(latinPack.faces.map(({ file }) => [file, () => new URL(file, installed)]))
+      : pack === 'base' ? Object.fromEntries(baseLatinManifest.faces.map(({ file }) => [file, () => new URL(file, base)])) : undefined,
+  }));
+}
+
+test('the worker reads bundled faces only from the versioned root, and from installed packs without one', async () => {
+  const baseUrl = 'https://font-options.test/worker-root/';
+  const installed = 'https://installed-pptx.test/assets/';
+  const live = liveFontOptions(fontAssetResponse, true, installedLatinRuntime(installed));
+  try {
+    const file = await fontDeck('Calibri', 'alpha beta', 'mixed');
+    const cases: Array<[string, FontSource]> = [
+      [baseUrl, { bundled: { packs: ['latin'], baseUrl } }], [installed, { bundled: { packs: ['latin'] } }],
+    ];
+    for (const [prefix, fontSource] of cases) {
+      live.fetch.mockClear();
+      const { close } = await live.open({ file: file.slice(), fontSource });
+      const requested = () => live.fetch.mock.calls.map(([url]) => String(url));
+      const files = prefix === baseUrl ? versionedRoot(baseUrl) : installed;
+      await waitFor(() => expect(requested()).toEqual(
+        expect.arrayContaining([`${files}Carlito-Regular.ttf.zst`, `${files}Carlito-Bold.ttf.zst`])), MOUNTED);
+      expect(requested().filter((url) => !url.startsWith(prefix))).toEqual([]);
+      await close();
+    }
+  } finally { await live.dispose(); }
+});
+
+test.skipIf(engineKind === 'native').each(['available', 'missing'] as const)(
+  'PNG export reads bundled faces from the versioned root (%s)', async (pack) => {
+    const baseUrl = `https://font-options.test/png-root-${pack}/`;
+    const bold = `${versionedRoot(baseUrl)}Carlito-Bold.ttf.zst`;
+    const live = liveFontOptions((input) => pack === 'missing' && String(input) === bold
+      ? Promise.resolve(new Response(null, { status: 404 })) : fontAssetResponse(input), false);
+    const onError = mock((_error: Error) => {});
+    try {
+      const { api } = await live.open({ file: await fontDeck('Calibri', 'alpha beta', 'mixed'), onError,
+        fontSource: { bundled: { packs: ['latin'], baseUrl } } });
+      expect(live.fetch).not.toHaveBeenCalled();
+      const handle = await api.handleAsync();
+      if (pack === 'available') expectPng(await handle.renderPng({ slide: 0 }));
+      else await expect(handle.renderPng({ slide: 0 })).rejects.toMatchObject({ code: 'font-unavailable' });
+      const requested = live.fetch.mock.calls.map(([url]) => String(url));
+      expect(requested).toContain(bold);
+      if (pack === 'available') expect(requested).toContain(`${versionedRoot(baseUrl)}Carlito-Regular.ttf.zst`);
+      expect(requested.every((url) => url.startsWith(baseUrl))).toBe(true);
+      expect(onError).not.toHaveBeenCalled();
+    } finally { await live.dispose(); }
+  });
+
+test('a face descriptor reads the fontSource root versioned and its own root flat', async () => {
+  const live = liveFontOptions();
+  live.decoder.mockReturnValue({ decoder: decodeFontFace, release() {}, take: () => ({} as Worker) });
+  const face = bundledFonts.resolveMetricCompatFace('Calibri', true, false)!;
+  const sourceRoot = 'https://font-options.test/descriptor-source/';
+  const ownRoot = 'https://font-options.test/descriptor-own/';
+  const legacyRoot = 'https://font-options.test/descriptor-legacy/';
+  const requested = () => live.fetch.mock.calls.map(([url]) => String(url));
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const file = await fontDeck('Arial');
+    live.mount({ file, fonts: [{ face }], fontSource: { bundled: { packs: ['latin'], baseUrl: sourceRoot } } });
+    await waitFor(() => expect(requested()).toContain(`${versionedRoot(sourceRoot)}${face.file}`), MOUNTED);
+    expect(requested()).not.toContain(`${sourceRoot}${face.file}`);
+    live.mount({ file: file.slice(), fonts: [{ face, baseUrl: ownRoot }],
+      fontSource: { bundled: { packs: ['latin'], baseUrl: sourceRoot } } });
+    await waitFor(() => expect(requested()).toContain(`${ownRoot}${face.file}`), MOUNTED);
+    live.mount({ file: file.slice(), fonts: [{ face, baseUrl: legacyRoot }] });
+    await waitFor(() => expect(requested()).toContain(`${legacyRoot}${face.file}`), MOUNTED);
+    expect(requested().filter((url) => url.startsWith(`${ownRoot}latin/`) || url.startsWith(`${legacyRoot}latin/`))).toEqual([]);
+  } finally { warn.mockRestore(); await live.dispose(); }
+});
+
+test.each(['inherited first', 'own first'] as const)(
+  'a mounted editor reopened with the same face and URL reads the layout of the new owner (%s)', async (order) => {
+    const live = liveFontOptions();
+    live.decoder.mockReturnValue({ decoder: decodeFontFace, release() {}, take: () => ({} as Worker) });
+    const face = bundledFonts.resolveMetricCompatFace('Calibri', true, false)!;
+    const root = `https://font-options.test/descriptor-flip-${order === 'inherited first' ? 'inherited' : 'own'}/`;
+    const inherited: Partial<PptxAsyncEditorProps> = { fonts: [{ face }], fontSource: { bundled: { packs: ['latin'], baseUrl: root } } };
+    const own: Partial<PptxAsyncEditorProps> = { fonts: [{ face, baseUrl: root }], fontSource: { bundled: { packs: ['latin'] } } };
+    const [first, second] = order === 'inherited first' ? [inherited, own] : [own, inherited];
+    const versioned = `${versionedRoot(root)}${face.file}`;
+    const flat = `${root}${face.file}`;
+    const requested = () => live.fetch.mock.calls.map(([url]) => String(url));
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const file = await fontDeck('Arial');
+      const { view, onReady } = live.mount({ file, ...first });
+      await waitFor(() => expect(requested()).toContain(first === inherited ? versioned : flat), MOUNTED);
+      live.fetch.mockClear();
+      view.rerender(<PptxEditor file={file.slice()} onReady={onReady} {...second} />);
+      const [wanted, stale] = second === inherited ? [versioned, flat] : [flat, versioned];
+      await waitFor(() => expect(requested()).toContain(wanted), MOUNTED);
+      expect(requested()).not.toContain(stale);
+    } finally { warn.mockRestore(); await live.dispose(); }
+  });
+
+test.each(['on-demand', 'preload'] as const)('a missing pack under the fontSource root reports onError once per open (%s)', async (fontLoading) => {
+  const baseUrl = `https://font-options.test/missing-${fontLoading}/`;
+  const held: Array<() => void> = [];
+  let hold = false;
+  const live = liveFontOptions((input) => {
+    if (!String(input).startsWith(baseUrl)) return fontAssetResponse(input);
+    const missing = () => new Response(null, { status: 404 });
+    return hold ? new Promise<Response>((resolve) => { held.push(() => resolve(missing())); }) : Promise.resolve(missing());
+  });
+  live.decoder.mockReturnValue({ decoder: decodeFontFace, release() {}, take: () => ({} as Worker) });
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
+  const requested = () => live.fetch.mock.calls.map(([url]) => String(url));
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  try {
+    const file = await fontDeck('Calibri', 'alpha beta', 'mixed');
+    const onError = mock((_error: Error) => {});
+    const first = live.mount({ file, fontLoading, onError, fontSource: { bundled: { packs: ['latin'], baseUrl } } });
+    await waitFor(() => expect(first.onReady).toHaveBeenCalledTimes(1), MOUNTED);
+    await waitFor(() => expect(requested()).toEqual(expect.arrayContaining(
+      [`${versionedRoot(baseUrl)}Carlito-Regular.ttf.zst`, `${versionedRoot(baseUrl)}Carlito-Bold.ttf.zst`])), MOUNTED);
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1), MOUNTED);
+    await settle();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]![0]).toMatchObject({ code: 'MissingFontPack' });
+
+    first.view.rerender(<PptxEditor fonts={[]} file={file.slice()} fontLoading={fontLoading} onError={onError}
+      onReady={first.onReady} fontSource={{ bundled: { packs: ['latin'], baseUrl } }} />);
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(2), MOUNTED);
+    await settle();
+    expect(onError).toHaveBeenCalledTimes(2);
+    first.view.unmount();
+    await settle();
+    expect(onError).toHaveBeenCalledTimes(2);
+
+    hold = true;
+    const disposed = mock((_error: Error) => {});
+    const before = requested().length;
+    const unmounted = live.mount({ file: file.slice(), fontLoading, onError: disposed,
+      fontSource: { bundled: { packs: ['latin'], baseUrl } } });
+    await waitFor(() => expect(requested().length).toBeGreaterThan(before), MOUNTED);
+    unmounted.view.unmount();
+    await act(async () => { for (const release of held.splice(0)) release(); });
+    await settle();
+    expect(disposed).not.toHaveBeenCalled();
+    hold = false;
+
+    const unrooted = mock((_error: Error) => {});
+    const control = live.mount({ file: file.slice(), fontLoading, onError: unrooted, fontSource: { bundled: { packs: ['latin'] } } });
+    await waitFor(() => expect(control.onReady).toHaveBeenCalledTimes(1), MOUNTED);
+    await settle();
+    expect(unrooted.mock.calls.filter(([error]) => (error as { code?: string }).code === 'MissingFontPack')).toEqual([]);
+  } finally { warn.mockRestore(); await live.dispose(); }
+}, 30_000);
 
 test.each(['bundled', 'provider'] as const)('on-demand src is shared by exact %s requests and unused faces stay idle', async (kind) => {
   const response = responseControl();
@@ -594,7 +760,7 @@ test('an app regular face leaves bold to the exact bundled face', async () => {
     expect(regular?.fontId).toBeDefined();
     expect(bold?.fontId).not.toBe(0xffffffff);
     expect(bold?.fontId).not.toBe(regular?.fontId);
-    expect(live.fetch.mock.calls.map(([url]) => String(url))).toContain(`${baseUrl}Carlito-Bold.ttf.zst`);
+    expect(live.fetch.mock.calls.map(([url]) => String(url))).toContain(`${versionedRoot(baseUrl)}Carlito-Bold.ttf.zst`);
   } finally { await live.dispose(); }
 });
 
@@ -616,7 +782,7 @@ test.skipIf(engineKind === 'native').each(['available', 'missing'] as const)('PN
     expectPng(await (await api.handleAsync()).renderPng({ slide: 0 }));
     expect(live.requests).toEqual([expect.objectContaining({ kind: 'primary', family: 'Calibri', bold: true, italic: false })]);
     const requested = live.fetch.mock.calls.map(([url]) => String(url));
-    const bundledBold = `${baseUrl}Carlito-Bold.ttf.zst`;
+    const bundledBold = `${versionedRoot(baseUrl)}Carlito-Bold.ttf.zst`;
     expect(requested[0]).toBe(brandUrl);
     if (app === 'missing') expect(requested).toContain(bundledBold);
     else expect(requested).not.toContain(bundledBold);
@@ -684,7 +850,7 @@ test('invalid app bytes fall back to bundled and are fetched again on a later sl
     const { api, client } = await live.open({ file: await fontDeck('Calibri'),
       fontSource: { bundled: { packs: ['latin'], baseUrl } }, fonts: [{ ...brand, family: 'Calibri' }] });
     expect(appFetches()).toBe(1);
-    expect(live.fetch.mock.calls.map(([url]) => String(url))).toContain(`${baseUrl}Carlito-Regular.ttf.zst`);
+    expect(live.fetch.mock.calls.map(([url]) => String(url))).toContain(`${versionedRoot(baseUrl)}Carlito-Regular.ttf.zst`);
     valid = true;
     clock.mockReturnValue(now + 2_001);
     await act(async () => { expect(await api.goToSlide(2)).toBe(true); });
@@ -740,7 +906,7 @@ test('preload fetches every selected Latin face and the unused app face before o
   const onError = mock((_error: Error) => {});
   live.decoder.mockReturnValue({ decoder: decodeFontFace, release, take: () => ({} as Worker) });
   const requested = () => live.fetch.mock.calls.map(([url]) => String(url)).sort();
-  const expected = [brandUrl, ...latinPack.faces.map(({ file }) => `${baseUrl}${file}`)].sort();
+  const expected = [brandUrl, ...latinPack.faces.map(({ file }) => `${versionedRoot(baseUrl)}${file}`)].sort();
   try {
     const { onReady } = live.mount({ file: await fontDeck('Calibri'), fonts: [brand], fontLoading: 'preload', onError,
       fontSource: { bundled: { packs: ['latin'], baseUrl } } });
@@ -770,8 +936,8 @@ test('preload fetches each family dictionary once when faces load one at a time'
   const release = mock(() => {});
   live.decoder.mockReturnValue({ decoder: (bytes, options) => decodeFontFace(bytes, options), release, take: () => ({} as Worker) });
   const requested = () => live.fetch.mock.calls.map(([url]) => String(url));
-  const regular = `${baseUrl}Selawik-Regular.ttf.zst`;
-  const expected = [brandUrl, ...latinPack.faces.map(({ file }) => `${baseUrl}${file}`)].sort();
+  const regular = `${versionedRoot(baseUrl)}Selawik-Regular.ttf.zst`;
+  const expected = [brandUrl, ...latinPack.faces.map(({ file }) => `${versionedRoot(baseUrl)}${file}`)].sort();
   const onError = mock((_error: Error) => {});
   try {
     const { onReady } = live.mount({ file: await fontDeck('Calibri'), fonts: [brand], fontLoading: 'preload', onError,

@@ -76,6 +76,7 @@ import type {
   DocxReadParagraphsResult,
   DocxReadStoriesRequest,
   DocxReadStoriesResult,
+  DocxTextRange,
 } from './edits';
 import type { DocxListStoriesResult } from './stories';
 import type {
@@ -167,6 +168,7 @@ export type DocxDocumentRead =
   | { kind: 'bookmarkTarget'; story: string; name: string }
   | { kind: 'anchorTargets'; targets: Exclude<AnchorGeometryTarget, { kind: 'proposal' }>[] }
   | { kind: 'reviewTarget'; target: DocxReviewTarget }
+  | { kind: 'textRangeTarget'; range: DocxTextRange }
   | { kind: 'pointPosition'; hit: PointPosition; expectVersion: string; nativePoint?: DocxSelectionPointIntent }
   | {
       kind: 'selectionUnit';
@@ -235,6 +237,7 @@ export interface DocxDocumentReadValues {
   bookmarkTarget: { loc: YrsLoc; position: number } | null;
   anchorTargets: ProposalGeometryTarget[];
   reviewTarget: DocxReviewTargetRanges | null;
+  textRangeTarget: { start: YrsLoc; end: YrsLoc } | null;
   searchText: ResidentSearchResult;
   findParagraphs: DocxParagraphMatch[];
   stickyAnchors: Array<YrsStickyPosition | null>;
