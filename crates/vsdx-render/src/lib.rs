@@ -7,12 +7,14 @@ mod paint;
 mod pdf;
 mod shadow;
 mod svg;
+mod text_layout;
 mod vector;
 
 pub use display_list::*;
 pub use layout::{PIXELS_PER_INCH, final_paint_transform, to_canvas, to_canvas_length};
 pub use vector::{
-    LinearGradient, TextFragment, collect_ordered, linear_gradient, text_fragments, z_order,
+    LinearGradient, TextFragment, collect_ordered, linear_gradient, raster_text_fragments,
+    text_fragments, z_order,
 };
 
 use std::collections::{BTreeMap, HashMap};
@@ -26,8 +28,15 @@ const MAX_RECURSION_DEPTH: usize = 64;
 
 #[derive(Default)]
 struct LayoutCache {
-    fonts: HashMap<String, [Option<Option<ooxml_text::FontId>>; 4]>,
+    fonts: HashMap<String, [Option<Option<LayoutFace>>; 4]>,
     advances: HashMap<(Option<ooxml_text::FontId>, u32, char), f32>,
+}
+
+#[derive(Clone, Copy)]
+struct LayoutFace {
+    id: ooxml_text::FontId,
+    synthetic_bold: bool,
+    synthetic_italic: bool,
 }
 
 struct RichParagraph {
@@ -542,7 +551,7 @@ impl Renderer {
         bold: bool,
         italic: bool,
         bytes: Vec<u8>,
-    ) -> Result<(), RenderError> {
+    ) -> Result<ooxml_text::FontId, RenderError> {
         let key = (family.into(), bold, italic);
         if !self.registered_fonts.contains_key(&key)
             && self.registered_fonts.len() >= self.limits.max_fonts
@@ -562,12 +571,28 @@ impl Renderer {
             .map_err(|error| RenderError::Font(error.to_string()))?;
         self.font_bytes = font_bytes;
         self.registered_fonts.insert(key, id);
-        Ok(())
+        Ok(id)
     }
     /// The faces layout measured with, for backends that also paint glyphs.
     pub fn fonts(&self) -> &ooxml_text::FontStore {
         &self.fonts
     }
+
+    /// Internal to the diagram raster crate, not a stable interface.
+    #[doc(hidden)]
+    pub fn outline_glyph_json(
+        &self,
+        font_id: u32,
+        glyph_id: u16,
+        synthetic_bold: bool,
+    ) -> Result<String, ooxml_text::FontError> {
+        self.fonts.outline_glyph_json_with_weight(
+            ooxml_text::FontId::from_u32(font_id),
+            glyph_id,
+            synthetic_bold,
+        )
+    }
+
     /// The face layout measured `family` with, after style and generic fallback.
     pub fn font_id(&self, family: &str, bold: bool, italic: bool) -> Option<ooxml_text::FontId> {
         self.font_for(family, bold, italic)
@@ -1249,14 +1274,14 @@ impl Renderer {
                 append_diagnostic(run, "justify-fallback", "justify falls back to left");
             }
         }
-        let text = paragraphs
+        let paragraph_bytes = paragraphs
             .iter()
             .flat_map(|paragraph| paragraph.runs.iter())
-            .map(|run| run.text.as_str())
-            .collect::<String>();
+            .map(|run| run.text.len())
+            .sum::<usize>();
         let text_bytes = state
             .text_bytes
-            .checked_add(text.len())
+            .checked_add(paragraph_bytes)
             .ok_or(RenderError::Budget("text bytes"))?;
         if text_bytes > self.limits.max_text_bytes {
             return Err(RenderError::Budget("text bytes"));
@@ -1311,10 +1336,7 @@ impl Renderer {
                 cache,
             );
             if let Some(first) = laid_out.first_mut() {
-                first.x += paragraph.first;
-                for stop in &mut first.caret_stops {
-                    stop.x += paragraph.first;
-                }
+                first.translate(paragraph.first, 0.0);
             }
             if let Some(spacing) = paragraph.line_spacing {
                 let solid = laid_out.first().map_or(0.2, |line| line.height / 1.2);
@@ -1327,11 +1349,8 @@ impl Renderer {
                 };
                 for (index, line) in laid_out.iter_mut().enumerate() {
                     let y = cursor_y + index as f32 * line_height;
-                    line.y = y;
+                    line.translate(0.0, y - line.y);
                     line.height = line_height;
-                    for stop in &mut line.caret_stops {
-                        stop.y = y;
-                    }
                 }
             }
             offset += paragraph
@@ -1360,10 +1379,7 @@ impl Renderer {
         }
         .max(0.0);
         for line in &mut lines {
-            line.y += dy;
-            for stop in &mut line.caret_stops {
-                stop.y += dy;
-            }
+            line.translate(0.0, dy);
         }
         let z_order = state.next_z();
         state.primitives.push(Primitive::TextBox {
@@ -1384,200 +1400,12 @@ impl Renderer {
         });
         Ok(())
     }
-    fn wrap_paragraph(
-        &self,
-        paragraph: &RichParagraph,
-        available_width: f32,
-        x: f32,
-        y: f32,
-        offset: u32,
-        cache: &mut LayoutCache,
-    ) -> Vec<PositionedLine> {
-        let text = paragraph
-            .runs
-            .iter()
-            .map(|run| run.text.as_str())
-            .collect::<String>();
-        let breaks = ooxml_text::break_opportunities(&text);
-        let mut widths = Vec::new();
-        let mut height = 0.0f32;
-        let mut runs = RunCursor::new(&paragraph.runs);
-        for (index, ch) in text.char_indices() {
-            let (run, run_end) = runs
-                .advance_to(index)
-                .map_or((None, None), |(run, end)| (Some(run), Some(end)));
-            let (mut width, line_height) = run
-                .map(|run| {
-                    (
-                        self.measure(run, ch, cache)
-                            + if run_end > Some(index + ch.len_utf8()) {
-                                run.letter_spacing
-                            } else {
-                                0.0
-                            },
-                        run.size_in * 1.2,
-                    )
-                })
-                .unwrap_or((0.0, 0.2));
-            if ch == '\t'
-                && let Some(tab) = run.and_then(|run| run.tab)
-            {
-                let cursor = widths.iter().map(|(_, _, width)| *width).sum::<f32>();
-                let position = tab.default_interval.map_or(tab.position, |interval| {
-                    ((cursor / interval).floor() + 1.0) * interval
-                });
-                let following = text[index + ch.len_utf8()..]
-                    .split('\t')
-                    .next()
-                    .unwrap_or_default();
-                let following_width =
-                    self.measure_text(paragraph, index + ch.len_utf8(), following, cache);
-                let before_decimal = following
-                    .split_once('.')
-                    .map_or(following, |(before, _)| before);
-                let decimal_width =
-                    self.measure_text(paragraph, index + ch.len_utf8(), before_decimal, cache);
-                let aligned = match tab.alignment {
-                    1 => position - following_width * 0.5,
-                    2 => position - following_width,
-                    3 => position - decimal_width,
-                    _ => position,
-                };
-                width = (aligned - cursor).max(0.0);
-            }
-            widths.push((index, ch.len_utf8(), width));
-            height = height.max(line_height);
-        }
-        let height = height.max(0.2);
-        let mut result = Vec::new();
-        let mut start = 0usize;
-        let mut start_index = 0usize;
-        let mut cursor = 0.0;
-        let mut last_break = None;
-        let mut mandatory_break = None;
-        let mut break_index = 0usize;
-        for (width_index, (position, length, width)) in widths.iter().copied().enumerate() {
-            if mandatory_break == Some(position) {
-                result.push(self.line(
-                    &text,
-                    &widths[start_index..width_index],
-                    start,
-                    position,
-                    x,
-                    y + result.len() as f32 * height,
-                    height,
-                    offset,
-                    paragraph.align,
-                    available_width,
-                ));
-                start = position;
-                start_index = width_index;
-                cursor = 0.0;
-                last_break = None;
-                mandatory_break = None;
-            }
-            if position > start && cursor + width > available_width && available_width > 0.0 {
-                let (break_position, break_index) = last_break.unwrap_or((position, width_index));
-                let end = break_position.max(start + 1);
-                result.push(self.line(
-                    &text,
-                    &widths[start_index..break_index],
-                    start,
-                    end,
-                    x,
-                    y + result.len() as f32 * height,
-                    height,
-                    offset,
-                    paragraph.align,
-                    available_width,
-                ));
-                start = end;
-                cursor = widths[break_index..width_index]
-                    .iter()
-                    .map(|(_, _, w)| *w)
-                    .sum();
-                start_index = break_index;
-                last_break = None;
-            }
-            cursor += width;
-            let next = position + length;
-            while break_index < breaks.len() && breaks[break_index].byte_index < next {
-                break_index += 1;
-            }
-            if break_index < breaks.len() && breaks[break_index].byte_index == next {
-                let opportunity = &breaks[break_index];
-                if opportunity.mandatory && next < text.len() {
-                    mandatory_break = Some(next);
-                } else {
-                    last_break = Some((next, width_index + 1));
-                }
-            }
-        }
-        if start < text.len() || result.is_empty() {
-            result.push(self.line(
-                &text,
-                &widths[start_index..],
-                start,
-                text.len(),
-                x,
-                y + result.len() as f32 * height,
-                height,
-                offset,
-                paragraph.align,
-                available_width,
-            ));
-        }
-        result
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn line(
-        &self,
-        _text: &str,
-        widths: &[(usize, usize, f32)],
-        start: usize,
-        end: usize,
-        x: f32,
-        y: f32,
-        height: f32,
-        offset: u32,
-        align: i32,
-        available: f32,
-    ) -> PositionedLine {
-        let width = widths.iter().map(|(_, _, width)| *width).sum::<f32>();
-        let line_x = x + match align {
-            1 => (available - width) * 0.5,
-            2 => available - width,
-            _ => 0.0,
-        };
-        let mut advance = 0.0;
-        let mut stops = Vec::new();
-        for (position, length, char_width) in widths.iter().copied() {
-            stops.push(CaretStop {
-                position: offset + position as u32,
-                x: line_x + advance,
-                y,
-            });
-            advance += char_width;
-            if position + length == end {
-                stops.push(CaretStop {
-                    position: offset + end as u32,
-                    x: line_x + advance,
-                    y,
-                });
-            }
-        }
-        PositionedLine {
-            x: line_x,
-            y,
-            width,
-            height,
-            start: offset + start as u32,
-            end: offset + end as u32,
-            caret_stops: stops,
-        }
-    }
     /// Uses the effective face, then its style variants, then Arial and sans-serif.
     fn font_for(&self, family: &str, bold: bool, italic: bool) -> Option<ooxml_text::FontId> {
+        self.layout_face(family, bold, italic).map(|face| face.id)
+    }
+
+    fn layout_face(&self, family: &str, bold: bool, italic: bool) -> Option<LayoutFace> {
         for candidate_family in [family, "Arial", "sans-serif"] {
             for (candidate_bold, candidate_italic) in [
                 (bold, italic),
@@ -1593,34 +1421,34 @@ impl Renderer {
                             .then_some(*font)
                     },
                 ) {
-                    return Some(font);
+                    return Some(LayoutFace {
+                        id: font,
+                        synthetic_bold: bold && !candidate_bold,
+                        synthetic_italic: italic && !candidate_italic,
+                    });
                 }
             }
         }
         None
     }
-    fn cached_font_for(
-        &self,
-        run: &TextRun,
-        cache: &mut LayoutCache,
-    ) -> Option<ooxml_text::FontId> {
+    fn cached_font_for(&self, run: &TextRun, cache: &mut LayoutCache) -> Option<LayoutFace> {
         let style = (run.bold as usize) << 1 | run.italic as usize;
         if let Some(styles) = cache.fonts.get_mut(run.family.as_str()) {
             if let Some(font) = styles[style] {
                 return font;
             }
-            let font = self.font_for(&run.family, run.bold, run.italic);
+            let font = self.layout_face(&run.family, run.bold, run.italic);
             styles[style] = Some(font);
             return font;
         }
-        let font = self.font_for(&run.family, run.bold, run.italic);
+        let font = self.layout_face(&run.family, run.bold, run.italic);
         let mut styles = [None; 4];
         styles[style] = Some(font);
         cache.fonts.insert(run.family.clone(), styles);
         font
     }
     fn measure(&self, run: &TextRun, ch: char, cache: &mut LayoutCache) -> f32 {
-        let font = self.cached_font_for(run, cache);
+        let font = self.cached_font_for(run, cache).map(|face| face.id);
         let key = (font, run.size_in.to_bits(), ch);
         if let Some(width) = cache.advances.get(&key) {
             return *width;
@@ -1641,24 +1469,6 @@ impl Renderer {
             .unwrap_or(run.size_in * 0.5);
         cache.advances.insert(key, width);
         width
-    }
-    fn measure_text(
-        &self,
-        paragraph: &RichParagraph,
-        start: usize,
-        text: &str,
-        cache: &mut LayoutCache,
-    ) -> f32 {
-        let mut runs = RunCursor::new(&paragraph.runs);
-        text.char_indices()
-            .map(|(relative, ch)| {
-                let index = start + relative;
-                runs.advance_to(index).map_or(0.0, |(run, end)| {
-                    self.measure(run, ch, cache)
-                        + (end > index + ch.len_utf8()) as u8 as f32 * run.letter_spacing
-                })
-            })
-            .sum()
     }
     fn placeholder(
         &self,
@@ -2217,6 +2027,19 @@ fn primitives_finite(primitives: &[Primitive]) -> bool {
                             .caret_stops
                             .iter()
                             .all(|stop| stop.x.is_finite() && stop.y.is_finite())
+                        && line.glyph_runs.iter().all(|run| {
+                            run.size_in.is_finite()
+                                && run.glyphs.iter().all(|glyph| {
+                                    [glyph.x, glyph.y, glyph.advance]
+                                        .into_iter()
+                                        .all(f32::is_finite)
+                                })
+                                && run.underline.is_none_or(|rect| {
+                                    [rect.x, rect.y, rect.width, rect.height]
+                                        .into_iter()
+                                        .all(f32::is_finite)
+                                })
+                        })
                 })
                 && paragraphs
                     .iter()
@@ -2760,11 +2583,363 @@ mod tests {
         }
         for run in &runs {
             assert_eq!(
-                renderer.cached_font_for(run, &mut cache),
+                renderer
+                    .cached_font_for(run, &mut cache)
+                    .map(|face| face.id),
                 renderer.font_for(&run.family, run.bold, run.italic)
             );
         }
         assert_eq!(cache.advances.len(), runs.len());
+    }
+
+    fn shaped_renderer() -> (Renderer, ooxml_text::FontId) {
+        let mut renderer = Renderer::default();
+        let font = renderer
+            .register_font(
+                "Calibri",
+                false,
+                false,
+                include_bytes!("../../../packages/fonts/assets/Carlito-Regular.ttf").to_vec(),
+            )
+            .unwrap();
+        (renderer, font)
+    }
+
+    fn shaped_paragraph(runs: Vec<TextRun>, align: i32) -> RichParagraph {
+        RichParagraph {
+            runs,
+            align,
+            before: 0.0,
+            after: 0.0,
+            left: 0.0,
+            right: 0.0,
+            first: 0.0,
+            line_spacing: None,
+        }
+    }
+
+    fn glyph_extent(run: &PositionedGlyphRun) -> f32 {
+        run.glyphs.iter().map(|glyph| glyph.advance).sum()
+    }
+
+    #[test]
+    fn kerned_ligatures_share_advances_with_tracked_carets() {
+        let (renderer, font) = shaped_renderer();
+        let mut run = styled_run("AV fi", "Calibri", true, true);
+        run.letter_spacing = 0.015;
+        run.underline = true;
+        let size = run.size_in;
+        let shaped = ooxml_text::shape(&renderer.fonts, font, &run.text, size, &[]).unwrap();
+        let unkerned = ooxml_text::shape(
+            &renderer.fonts,
+            font,
+            "AV fi",
+            size,
+            &[ooxml_text::ShapeFeature {
+                tag: *b"kern",
+                value: 0,
+            }],
+        )
+        .unwrap();
+        let extent = shaped.iter().map(|glyph| glyph.x_advance).sum::<f32>();
+        assert!(extent < unkerned.iter().map(|glyph| glyph.x_advance).sum::<f32>());
+        let paragraph = shaped_paragraph(vec![run], 2);
+        let lines =
+            renderer.wrap_paragraph(&paragraph, 3.0, 1.0, 2.0, 8, &mut LayoutCache::default());
+        let line = &lines[0];
+        let glyphs = &line.glyph_runs[0];
+        assert_eq!(glyphs.font_id, font.to_u32());
+        assert_eq!((glyphs.start, glyphs.end), (8, 13));
+        assert_eq!(glyphs.glyphs.len(), shaped.len());
+        assert!(glyphs.glyphs.len() < 5);
+        assert!(glyphs.synthetic_bold && glyphs.synthetic_italic);
+        assert!((line.x + line.width - 4.0).abs() < 1e-6);
+        assert!((line.width - (extent + 0.06)).abs() < 1e-6);
+        assert!((glyph_extent(glyphs) - line.width).abs() < 1e-6);
+        assert!(
+            (line.caret_stops[5].x - line.caret_stops[0].x - glyph_extent(glyphs)).abs() < 1e-6
+        );
+        for (index, stop) in line.caret_stops.iter().enumerate() {
+            assert_eq!(stop.position, 8 + index as u32);
+        }
+        assert!(
+            line.caret_stops
+                .windows(2)
+                .all(|pair| pair[0].x < pair[1].x)
+        );
+        let rect = glyphs.underline.unwrap();
+        assert_eq!(rect.x, line.x);
+        assert!((rect.width - glyph_extent(glyphs)).abs() < 1e-6);
+        assert!(rect.y > glyphs.glyphs[0].y && rect.height > 0.0);
+    }
+
+    #[test]
+    fn wrapped_clusters_and_aligned_tabs_keep_their_source_positions() {
+        let (renderer, _) = shaped_renderer();
+        let mut tab = styled_run("\t", "Calibri", false, false);
+        tab.tab = Some(TabStop {
+            position: 0.75,
+            alignment: 2,
+            default_interval: None,
+        });
+        let paragraph = shaped_paragraph(
+            vec![
+                styled_run("AV", "Calibri", false, false),
+                tab,
+                styled_run("fi", "Calibri", false, false),
+            ],
+            0,
+        );
+        let mut cache = LayoutCache::default();
+        let lines = renderer.wrap_paragraph(&paragraph, 1.0, 0.0, 0.0, 0, &mut cache);
+        let line = &lines[0];
+        assert_eq!(line.glyph_runs.len(), 2);
+        assert_eq!(line.glyph_runs[1].start, 3);
+        assert!((line.width - 0.75).abs() < 1e-6);
+        assert!((line.caret_stops[3].x + glyph_extent(&line.glyph_runs[1]) - 0.75).abs() < 1e-6);
+        let paragraph = shaped_paragraph(vec![styled_run("fi fi", "Calibri", false, false)], 2);
+        let natural = renderer.wrap_paragraph(&paragraph, 1.0, 0.0, 0.0, 0, &mut cache);
+        let width = natural[0].caret_stops[3].x - natural[0].x + 0.001;
+        let lines = renderer.wrap_paragraph(&paragraph, width, 0.0, 0.0, 0, &mut cache);
+        assert_eq!(lines.len(), 2);
+        assert_eq!((lines[0].start, lines[0].end), (0, 3));
+        assert_eq!((lines[1].start, lines[1].end), (3, 5));
+        for line in lines {
+            assert_eq!(line.glyph_runs.len(), 1);
+            assert_eq!(line.glyph_runs[0].glyphs[0].cluster, line.start);
+            assert!((line.x + glyph_extent(&line.glyph_runs[0]) - width).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn small_caps_expansions_and_script_offsets_keep_source_clusters() {
+        let (renderer, _) = shaped_renderer();
+        let mut super_run = styled_run("Aß", "Calibri", false, false);
+        super_run.small_caps = true;
+        super_run.superscript = true;
+        let mut sub_run = styled_run("2", "Calibri", false, false);
+        sub_run.subscript = true;
+        let paragraph = shaped_paragraph(vec![super_run, sub_run], 0);
+        let lines =
+            renderer.wrap_paragraph(&paragraph, 1.0, 0.0, 0.0, 0, &mut LayoutCache::default());
+        let line = &lines[0];
+        let [upper, small, sub] = line.glyph_runs.as_slice() else {
+            panic!("expected three sizes")
+        };
+        assert!(small.size_in < upper.size_in && upper.size_in == sub.size_in);
+        assert!(sub.glyphs[0].y > upper.glyphs[0].y);
+        assert_eq!((small.start, small.end), (1, 3));
+        assert_eq!(small.glyphs.len(), 2);
+        assert!(small.glyphs.iter().all(|glyph| glyph.cluster == 1));
+        assert_eq!(
+            line.caret_stops
+                .iter()
+                .map(|stop| stop.position)
+                .collect::<Vec<_>>(),
+            [0, 1, 3, 4]
+        );
+    }
+
+    #[test]
+    fn right_to_left_runs_keep_string_layout() {
+        let mut renderer = Renderer::default();
+        for (family, bytes) in [
+            (
+                "Arial",
+                include_bytes!("../../../packages/fonts/assets/LiberationSans-Regular.ttf")
+                    .as_slice(),
+            ),
+            (
+                "Noto Sans Arabic",
+                include_bytes!("../../../packages/fonts/assets/NotoSansArabic-Regular.ttf")
+                    .as_slice(),
+            ),
+        ] {
+            renderer
+                .register_font(family, false, false, bytes.to_vec())
+                .unwrap();
+        }
+        let mut cache = LayoutCache::default();
+        for (text, family) in [
+            ("ABC אבג", "Arial"),
+            ("abc אבג", "Arial"),
+            ("ABC\u{200f}", "Arial"),
+            ("سلام", "Noto Sans Arabic"),
+        ] {
+            let mut run = styled_run(text, family, false, false);
+            run.small_caps = text.starts_with("abc");
+            run.letter_spacing = 0.015;
+            let expected = text
+                .char_indices()
+                .map(|(index, ch)| {
+                    renderer.measure(&run, ch, &mut cache)
+                        + if index + ch.len_utf8() < text.len() {
+                            run.letter_spacing
+                        } else {
+                            0.0
+                        }
+                })
+                .sum::<f32>();
+            let paragraph = shaped_paragraph(vec![run], 0);
+            let lines = renderer.wrap_paragraph(&paragraph, 3.0, 0.0, 0.0, 0, &mut cache);
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].glyph_runs.is_empty(), "{text}");
+            assert_eq!(lines[0].width, expected);
+        }
+    }
+
+    #[test]
+    fn combining_marks_stay_with_their_base_in_small_caps_and_wraps() {
+        let (renderer, _) = shaped_renderer();
+        let mut run = styled_run("a\u{301}B", "Calibri", false, false);
+        run.small_caps = true;
+        let paragraph = shaped_paragraph(vec![run], 0);
+        let mut cache = LayoutCache::default();
+        let lines = renderer.wrap_paragraph(&paragraph, 0.01, 0.0, 0.0, 0, &mut cache);
+        assert_eq!(lines.len(), 2);
+        let [small] = lines[0].glyph_runs.as_slice() else {
+            panic!("expected one small caps run")
+        };
+        assert_eq!((small.start, small.end), (0, 3));
+        assert!(small.glyphs.iter().all(|glyph| glyph.cluster == 0));
+        assert_eq!(lines[1].start, 3);
+
+        let paragraph = shaped_paragraph(
+            vec![
+                styled_run("a", "Missing", false, false),
+                styled_run("\u{301}B", "Missing", true, false),
+            ],
+            0,
+        );
+        let lines = renderer.wrap_paragraph(&paragraph, 0.01, 0.0, 0.0, 0, &mut cache);
+        assert_eq!(lines.len(), 2);
+        assert_eq!((lines[0].end, lines[1].start), (3, 3));
+    }
+
+    #[test]
+    fn hostile_text_lays_out_on_character_boundaries_without_panicking() {
+        let (renderer, _) = shaped_renderer();
+        let texts: [&[&str]; 9] = [
+            &[],
+            &[""],
+            &["", "A", ""],
+            &["fi fi ffi"],
+            &["\u{301}\u{302}\u{303}"],
+            &["a", "\u{301}", "\u{200D}\u{301}b"],
+            &["A\u{FFFD}B", "\u{FFFD}"],
+            &["ß\u{149}a\u{301}\u{1F600}e\u{301}"],
+            &["A\tB\r\n\n\u{2028}C\t", "\n"],
+        ];
+        for runs in texts {
+            for family in ["Calibri", "Missing"] {
+                for (small_caps, spacing, raised) in
+                    [(false, 0.0, false), (true, 0.02, false), (true, -0.5, true)]
+                {
+                    for available in [0.0, 0.01, 0.2, 3.0, f32::NAN] {
+                        let runs: Vec<_> = runs
+                            .iter()
+                            .map(|text| {
+                                let mut run = styled_run(text, family, false, false);
+                                run.small_caps = small_caps;
+                                run.letter_spacing = spacing;
+                                run.superscript = raised;
+                                run.underline = true;
+                                run
+                            })
+                            .collect();
+                        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+                        let paragraph = shaped_paragraph(runs, 2);
+                        let mut cache = LayoutCache::default();
+                        let lines =
+                            renderer.wrap_paragraph(&paragraph, available, 0.0, 0.0, 0, &mut cache);
+                        let label = format!("{text:?} {family} {small_caps} {available}");
+                        let boundary = |position: u32| text.is_char_boundary(position as usize);
+                        assert_eq!(lines.first().map(|line| line.start), Some(0), "{label}");
+                        assert_eq!(
+                            lines.last().map(|line| line.end as usize),
+                            Some(text.len()),
+                            "{label}"
+                        );
+                        for pair in lines.windows(2) {
+                            assert_eq!(pair[0].end, pair[1].start, "{label}");
+                        }
+                        for line in &lines {
+                            assert!(boundary(line.start) && boundary(line.end), "{label}");
+                            let span = &text[line.start as usize..line.end as usize];
+                            let stops: Vec<_> =
+                                line.caret_stops.iter().map(|stop| stop.position).collect();
+                            let every_character: Vec<_> = span
+                                .char_indices()
+                                .map(|(byte, _)| line.start + byte as u32)
+                                .chain((!span.is_empty()).then_some(line.end))
+                                .collect();
+                            assert_eq!(stops, every_character, "{label}");
+                            let mut painted = line.start;
+                            for run in &line.glyph_runs {
+                                assert!(boundary(run.start) && boundary(run.end), "{label}");
+                                assert!(painted <= run.start && run.end <= line.end, "{label}");
+                                painted = run.end;
+                                assert!(run.start < run.end && !run.glyphs.is_empty(), "{label}");
+                                for glyph in &run.glyphs {
+                                    assert!(boundary(glyph.cluster), "{label}");
+                                    assert!(
+                                        (run.start..run.end).contains(&glyph.cluster),
+                                        "{label}"
+                                    );
+                                }
+                            }
+                            if family == "Calibri" && text == "fi fi ffi" {
+                                let shaped: u32 =
+                                    line.glyph_runs.iter().map(|run| run.end - run.start).sum();
+                                assert_eq!(shaped, line.end - line.start, "{label}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn missing_faces_and_missing_glyphs_keep_string_layout() {
+        let (renderer, _) = shaped_renderer();
+        let mut cache = LayoutCache::default();
+        let missing = styled_run("AV", "Missing", false, false);
+        let only_missing = shaped_paragraph(vec![missing.clone()], 0);
+        let lines = renderer.wrap_paragraph(&only_missing, 3.0, 0.0, 0.0, 0, &mut cache);
+        assert!(
+            serde_json::to_value(&lines[0])
+                .unwrap()
+                .get("glyphRuns")
+                .is_none()
+        );
+        let paragraph = shaped_paragraph(
+            vec![
+                missing,
+                styled_run("\u{10ffff}", "Calibri", false, false),
+                styled_run("AV", "Calibri", false, false),
+            ],
+            0,
+        );
+        let lines = renderer.wrap_paragraph(&paragraph, 3.0, 0.0, 0.0, 0, &mut cache);
+        let line = &lines[0];
+        assert_eq!(line.glyph_runs.len(), 1);
+        assert_eq!(line.glyph_runs[0].start, 6);
+        let missing = paragraph.runs[0].size_in;
+        assert!((line.caret_stops[2].x - missing).abs() < 1e-6);
+        let fragments = raster_text_fragments(
+            &[TextParagraph {
+                runs: paragraph.runs,
+            }],
+            &lines,
+        );
+        assert_eq!(
+            fragments
+                .iter()
+                .map(|(text, glyphs)| (text.text.as_str(), glyphs.is_some()))
+                .collect::<Vec<_>>(),
+            [("AV", false), ("\u{10ffff}", false), ("AV", true)]
+        );
     }
 
     fn package(shapes: Vec<Shape>) -> VsdxPackage {

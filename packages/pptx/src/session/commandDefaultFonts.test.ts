@@ -16,6 +16,7 @@ import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
 import { commandFontProvider, createCommandDefaultFonts, prefetchCoverageFaces, UNCOVERED_EDITOR_SCRIPTS } from './commandDefaultFonts';
 import { createSlicedFontFaces } from './commandSlicedFonts';
 import { decodeFontFace } from '../wasm/loader';
+import latinManifest from '../../../fonts-latin/assets/manifest.json';
 import { engineKind } from '../wasm/engine';
 
 const restorers: (() => void)[] = [];
@@ -203,7 +204,7 @@ test('a font face loader serves a face before bundled ones; null falls back to t
     undefined, undefined, undefined, undefined, loadFontFace);
   try {
     expect(await fonts.load()).toEqual([brand, regular]);
-    expect(loadFontFace.mock.calls).toEqual([[brand], [regular]]);
+    expect(loadFontFace.mock.calls.map(([request]) => request)).toEqual([brand, regular]);
     expect(source.resolve.mock.calls.map(([family]) => family)).toEqual(['Calibri']);
     expect(register.mock.calls.map(([face]) => [face.family, face.bold, face.bytes])).toEqual([
       ['Brand Sans', true, hosted], ['Calibri', false, bytes]]);
@@ -240,7 +241,7 @@ test('with a font face loader, a family supplied in Regular still asks it for ot
     undefined, undefined, undefined, undefined, loadFontFace);
   try {
     expect(await fonts.load()).toEqual([bold, italic]);
-    expect(loadFontFace.mock.calls).toEqual([[bold], [italic]]);
+    expect(loadFontFace.mock.calls.map(([request]) => request)).toEqual([bold, italic]);
     expect(source.resolve.mock.calls).toEqual([['Calibri', false, true]]);
     expect(register.mock.calls.map(([face]) => [face.family, face.bold, face.italic, face.bytes])).toEqual([
       ['Calibri', true, false, hosted], ['Calibri', false, true, bytes]]);
@@ -550,6 +551,36 @@ test.each([403, 404, 410])('an implicit HTTP %s miss settles the preferred Arabi
     fetch.mockRestore();
     warning.mockRestore();
     restore();
+    setFontCdnConfiguration(previous);
+  }
+});
+
+test('an HTTP 404 under a versioned bundled root settles like a flat miss and is reported once', async () => {
+  const previous = getFontCdnConfiguration();
+  const advance = retryClock();
+  const baseUrl = 'https://versioned-miss.example/fonts/';
+  const fetch = spyOnFontFetch(async () => new Response(null, { status: 404 }));
+  const create = spyOn(fonts, 'createFontProvider').mockImplementation(fontRuntimeWithoutPacks().createFontProvider);
+  const onMissing = mock((_error: Error) => {});
+  const manager = createCommandDefaultFonts([], () => [regular], () => {}, () => {}, undefined, undefined,
+    () => commandFontProvider.load(undefined, { kind: 'bundled', packs: ['latin'], baseUrl }, onMissing));
+  try {
+    expect(await manager.load()).toEqual([]);
+    expect(fetch.mock.calls.map(([url]) => String(url)))
+      .toContain(`${baseUrl}latin/${latinManifest.version}/Carlito-Regular.ttf.zst`);
+    const requests = fetch.mock.calls.length;
+    for (const delay of [2000, 8000, 60_000]) {
+      advance(delay);
+      expect(manager.hasPending()).toBe(false);
+      expect(await manager.load()).toEqual([]);
+    }
+    expect(fetch).toHaveBeenCalledTimes(requests);
+    expect(onMissing).toHaveBeenCalledTimes(1);
+    expect(onMissing.mock.calls[0]![0]).toMatchObject({ code: 'MissingFontPack' });
+  } finally {
+    manager.dispose();
+    create.mockRestore();
+    fetch.mockRestore();
     setFontCdnConfiguration(previous);
   }
 });

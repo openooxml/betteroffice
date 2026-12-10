@@ -29,7 +29,7 @@ function editSheetId(step: XlsxEditStep | undefined): string | undefined {
 }
 
 function hasRangeSource(step: XlsxEditStep | undefined): step is Extract<XlsxEditStep, { source: XlsxRangeTarget }> {
-  return step?.op === 'applyFormat' || step?.op === 'fillRange';
+  return step?.op === 'applyFormat' || step?.op === 'fillRange' || step?.op === 'moveRange';
 }
 
 function editSource(step: XlsxEditStep | undefined) {

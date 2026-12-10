@@ -261,7 +261,8 @@ function editRequest(value: unknown): boolean {
       case 'setNumberFormat': return numberFormat(step.format);
       case 'patchStyle': return style(step.patch);
       case 'applyFormat':
-      case 'fillRange': return target(step.source);
+      case 'fillRange':
+      case 'moveRange': return target(step.source);
       case 'setColumnWidth': return step.width === null || typeof step.width === 'number';
       case 'setRowHeight': return step.height === null || typeof step.height === 'number';
       case 'setColumnsHidden':

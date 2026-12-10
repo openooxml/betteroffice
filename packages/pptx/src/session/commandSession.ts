@@ -14,7 +14,8 @@ import type { OpenPresentationSessionOptions } from './client';
 import { createSharedPresentationCommandClient } from './commandClient';
 import { presentationSharedInputs } from './commandSharedInput';
 import { CommandOutcomeUnknown, PptxResourceLimitError } from './commandProtocol';
-import type { DefaultFontInstallation, FontFaceLoading } from '../../../../shared/pptxDefaultFonts';
+import type { DefaultFontInstallation, FontFaceLoading, FontPolicyOption } from '../../../../shared/pptxDefaultFonts';
+import type { MissingFontPackReporting } from '../../../../shared/pptxMissingFontPack';
 import type {
   PresentationCommandClient, PresentationCommandFailure, PresentationCommandOpenResult,
 } from './commandProtocol';
@@ -66,18 +67,22 @@ export function createPptxWorkerSession(
   bytes: Uint8Array | ArrayBuffer, options: PptxWorkerSessionOptions = {},
 ): PptxWorkerSession {
   if (options.signal?.aborted) throw new PptxWorkerEditorDisposedError();
-  const slicedFonts = shouldSlicePresentationFonts(options.slicedFonts);
+  const { fontPolicy, appFontFaces } = options as PptxWorkerSessionOptions & FontPolicyOption;
+  const slicedFonts = !fontPolicy && shouldSlicePresentationFonts(options.slicedFonts);
   const cacheUrl = shipsWasmAsset && !options.worker && options.wasm === undefined ? sessionWasmAssetUrl().href : undefined;
   const wasm = options.wasm ?? (cacheUrl ? wasmModules.get(cacheUrl) : undefined);
-  const preparedWorker = options.worker ? undefined : takePreparedPresentationFontWorker(bytes, fontMode(options.defaultFonts, slicedFonts));
+  const preparedWorker = options.worker ? undefined
+    : takePreparedPresentationFontWorker(bytes, fontMode(fontPolicy ? false : options.defaultFonts, slicedFonts));
   const transport = createWorkerTransport(options.worker ? options.worker() :
     preparedWorker ?? createSessionWorker());
   let stopEngineFetch = () => {};
   if (cacheUrl && !wasm && preparedWorker) requestWasmCompile(transport);
   else if (cacheUrl && !wasm) stopEngineFetch = supplyWasmFetch(transport, engineFetchUrl(cacheUrl));
-  const fontCdn = getFontCdnConfiguration();
+  const fontCdn = fontPolicy?.kind === 'host' ? undefined : getFontCdnConfiguration();
   const input = {
     ...(fontCdn ? { fontCdn } : {}),
+    ...(fontPolicy ? { fontPolicy } : {}),
+    ...(appFontFaces ? { appFontFaces } : {}),
     session: crypto.randomUUID(), incarnation: crypto.randomUUID(),
     clientId: options.collaboration?.clientId ?? options.clientId, collaboration: options.collaboration != null,
     fonts: options.fonts, fallbackFonts: options.fallbackFonts,
@@ -169,8 +174,10 @@ export function createPptxWorkerSession(
       transport.close();
     },
   };
-  const { pptxDefaultFontInstaller, pptxFontFaceLoader } = options as PptxWorkerSessionOptions & DefaultFontInstallation & FontFaceLoading;
-  Object.assign(input, { pptxDefaultFontInstaller, ...(pptxFontFaceLoader ? { pptxFontFaceLoader } : {}) });
+  const { pptxDefaultFontInstaller, pptxFontFaceLoader, pptxMissingFontPack } =
+    options as PptxWorkerSessionOptions & DefaultFontInstallation & FontFaceLoading & MissingFontPackReporting;
+  Object.assign(input, { pptxDefaultFontInstaller, ...(pptxFontFaceLoader ? { pptxFontFaceLoader } : {}),
+    ...(pptxMissingFontPack ? { pptxMissingFontPack } : {}) });
   const render = options.worker ? undefined : attachPptxWorkerRender(monitored);
   const opening = createSharedPresentationCommandClient(bytes, input, monitored).then((opened) => {
     client = opened;

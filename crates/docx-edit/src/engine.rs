@@ -8547,6 +8547,21 @@ impl EngineSession {
         })
     }
 
+    fn apply_tracked_change_options(
+        &self,
+        options: &mut docx_layout::types::LayoutOptions,
+        env: &RenderEnv,
+    ) {
+        let word = env.tracked_change_appearance.is_word();
+        options.tracked_change_appearance = word.then(|| "word".to_owned());
+        options.mirror_margins = (word
+            && self
+                .doc
+                .source_index()
+                .is_some_and(|source| source.mirror_margins()))
+        .then_some(true);
+    }
+
     /// Parses, paginates, and retains measured input and layout.
     pub fn layout_document_json(&self, input_json: &str) -> Result<String, String> {
         let _trigger_reset = RelayoutTriggerReset(self);
@@ -8583,6 +8598,7 @@ impl EngineSession {
                     .map_err(|error| format!("parse render environment: {error}"))?
             };
             let story = worker.body_story.as_deref().unwrap_or("body");
+            self.apply_tracked_change_options(&mut input.options, &env);
             let mut regions = request.regions;
             regions.normalize_authored();
             env.note_numbering =
@@ -9726,7 +9742,6 @@ impl EngineSession {
         if body_story.as_deref() == Some("body") {
             self.remove_inherited_first_ref_copies(&mut regions);
         }
-        let request_options = input.options.clone();
         let mut parsed_render_env = if render_env.is_null() {
             None
         } else {
@@ -9737,6 +9752,10 @@ impl EngineSession {
                     .map_err(|error| format!("parse render environment: {error}"))?
             })
         };
+        if let Some(env) = &parsed_render_env {
+            self.apply_tracked_change_options(&mut input.options, env);
+        }
+        let request_options = input.options.clone();
         let revision_preview_key = parsed_render_env
             .as_ref()
             .map_or(Ok(0), revision_preview_key)?;

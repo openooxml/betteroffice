@@ -569,6 +569,14 @@ describe.each(editorEngines)('DocxEditor plugins (%s engine)', (_engine, experim
       await act(async () => { panel.focus(); });
       await until(() => events.some((event) => event.type === 'focus-change' && !event.focused));
       expect(snapshots).toEqual([true, false]);
+
+      await act(async () => { ref.current!.focus(); });
+      expect(document.activeElement).toBe(input);
+      await until(() => snapshots.length === 3);
+      await act(async () => { ref.current!.blur(); });
+      expect(document.activeElement).not.toBe(input);
+      await until(() => snapshots.length === 4);
+      expect(snapshots).toEqual([true, false, true, false]);
     });
   }
 
@@ -3599,6 +3607,29 @@ test('a held press on an unlinked mirror image postpones the settle and settles 
 });
 
 for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${engine}`, () => {
+  test('ref blur preserves the selection and leaves outside focus alone', async () => {
+    const h = await matrixEditor(engine);
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    try {
+      const input = h.input();
+      await act(async () => { h.ref.current!.focus(); });
+      expect(document.activeElement).toBe(input);
+      await h.selection('body', h.first.paraId, 0, 3);
+      await h.selectionLayout();
+      const before = await h.ref.current!.readSelectionInfo();
+      expect(before).toMatchObject({ paraId: h.first.paraId, selectedText: h.first.text.slice(0, 3) });
+      expect(document.activeElement).toBe(input);
+      await act(async () => { h.ref.current!.blur(); });
+      expect(document.activeElement).not.toBe(input);
+      expect(await h.ref.current!.readSelectionInfo()).toEqual(before);
+      await act(async () => { outside.focus(); });
+      expect(document.activeElement).toBe(outside);
+      await act(async () => { h.ref.current!.blur(); });
+      expect(document.activeElement).toBe(outside);
+    } finally { outside.remove(); h.dispose(); }
+  }, 15_000);
+
   for (const [location, story, paraId] of [
     ['body', 'body', '00000001'],
     ['header', 'hf:rIdH1', '10000001'],
