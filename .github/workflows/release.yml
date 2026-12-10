@@ -762,7 +762,7 @@ jobs:
 
       # A retry of this job alone runs these checks again, and a run older than the
       # newest release run publishes nothing, so a retry never moves the tag back.
-      - name: Check that this commit is still main's head and no release is running
+      - name: Check that this commit is on main, no newer canary is published and no release is running
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}

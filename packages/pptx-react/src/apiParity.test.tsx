@@ -11,10 +11,12 @@ import { commandMetafileSvgModule, type MetafileSvgModule } from '../../pptx/src
 import { metafileWasmAssetUrl } from '../../pptx/src/wasm/asset';
 import { pngPicturesFixture } from '../../pptx/test/__fixtures__/pngPicturesFixture';
 import * as engine from '../../pptx/src/wasm/engine';
+import * as pngEngine from '../../pptx/src/wasm/enginePng';
+import * as exportFaces from '../../pptx/src/wasm/exportFaces';
 import { asyncReadsFixture, emfPart, pngPart, truncatedEmfPart, unrenderedEmfPart } from './__fixtures__/asyncReads';
 import { deck, open, replyControl, story, type as typeText } from './worker/peerlessTestHarness';
 import { peerlessSessionOpener, peerlessViewStoreFactory } from './worker/usePeerlessPresentation';
-import { PptxEditor } from './PptxEditor';
+import { PptxEditor, type PptxEditorApi } from './PptxEditor';
 import * as publicApi from './index';
 import type { PptxAsyncEditorAccess, PptxAsyncEditorApi } from './worker/createPeerlessEditorApi';
 import type { PptxPluginContext } from './plugins/types';
@@ -198,6 +200,7 @@ test('the root exports the command admission error and no unavailable error', ()
 });
 
 const fontPath = new URL('../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url);
+const monoFontPath = new URL('../../fonts/assets/LiberationMono-Regular.ttf', import.meta.url);
 
 function stubMetafileWasmLoad() {
   return spyOn(commandMetafileSvgModule, 'load').mockImplementation(async () => {
@@ -210,14 +213,15 @@ function stubMetafileWasmLoad() {
 
 type EditorRoute = 'worker' | 'in-thread';
 
-async function openAsyncEditor(route: EditorRoute, readOnly = false, file?: Uint8Array, initialUpdate?: Uint8Array, clientId?: number) {
+async function openAsyncEditor(route: EditorRoute, readOnly = false, file?: Uint8Array, initialUpdate?: Uint8Array, clientId?: number,
+  onSave?: (bytes: Uint8Array) => void) {
   const collaboration = initialUpdate && { clientId: 9121, initialUpdate };
-  if (route === 'worker') return open({ readOnly, ...(file && { file }), collaboration, clientId });
+  if (route === 'worker') return open({ readOnly, ...(file && { file }), collaboration, clientId, onSave });
   file ??= await deck();
   const font = await readFile(fontPath);
   let api: PptxAsyncEditorApi | undefined;
   const view = render(<PptxEditor file={file} fonts={[{ family: 'Liberation Sans', bytes: new Uint8Array(font) }]}
-    experimentalWorkerOpen={false} readOnly={readOnly} collaboration={collaboration} clientId={clientId}
+    experimentalWorkerOpen={false} readOnly={readOnly} collaboration={collaboration} clientId={clientId} onSave={onSave}
     onReady={(ready) => { api = ready; }} />);
   await waitFor(() => expect(api).toBeDefined(), { timeout: 15_000 });
   return { api: api!, view };
@@ -327,6 +331,19 @@ async function expectDirectError(operation: Promise<unknown>, expected: Error, m
 }
 
 const directMutationMembers = Object.keys(directMutationCases('', '')) as (keyof ReturnType<typeof directMutationCases>)[];
+
+test('legacy sync save ignores a click event', async () => {
+  const file = await deck();
+  const font = await readFile(fontPath);
+  let api: PptxEditorApi | undefined;
+  const view = render(<PptxEditor legacySyncApi experimentalWorkerOpen={false} file={file}
+    fonts={[{ family: 'Liberation Sans', bytes: new Uint8Array(font) }]} onReady={(ready) => { api = ready; }} />);
+  try {
+    await waitFor(() => expect(api).toBeDefined(), { timeout: 15_000 });
+    const plain = api!.save();
+    expect(Reflect.apply(api!.save, api, [new MouseEvent('click')])).toEqual(plain);
+  } finally { view.unmount(); }
+}, 30_000);
 
 for (const route of ['worker', 'in-thread'] as const) {
   for (const member of directMutationMembers) {
@@ -509,6 +526,99 @@ for (const route of ['worker', 'in-thread'] as const) {
       });
     } finally { view.unmount(); }
   }, 30_000);
+
+  test(`${route} save snapshots font options and matches the direct handle`, async () => {
+    const zip = await JSZip.loadAsync(await deck());
+    const path = 'ppt/slides/slide1.xml';
+    const family = 'Autofit Test Sans';
+    const slide = await zip.file(path)!.async('string');
+    zip.file(path, slide.replace('<a:bodyPr/>', '<a:bodyPr wrap="none"><a:normAutofit/></a:bodyPr>')
+      .replace('cx="6000000" cy="2400000"', 'cx="2476500" cy="952500"')
+      .replace(/Liberation Sans/g, family));
+    const file = await zip.generateAsync({ type: 'uint8array' });
+    const direct = openPresentation(file, { fonts: [{ family: 'Liberation Sans', bytes: new Uint8Array(await readFile(fontPath)) }] });
+    const onSave = mock((_bytes: Uint8Array) => {});
+    try {
+      const { api, view } = await openAsyncEditor(route, false, file, undefined, undefined, onSave);
+      try {
+        const { slideId, shapeId, storyId } = await story(api);
+        const steps = [{ op: 'insertText', at: 'end', text: 'i'.repeat(42),
+          target: { kind: 'range', slideId, shapeId, storyId, start: 5, end: 5 } }] as const;
+        expect(direct.applyEdits({ expectVersion: direct.version(), steps })).toMatchObject({ ok: true, applied: true });
+        await act(async () => {
+          expect(await api.applyEdits({ expectVersion: await api.version(), steps })).toMatchObject({ ok: true, applied: true });
+        });
+        const mono = await readFile(monoFontPath);
+        const font = new Uint8Array(mono);
+        const options = { fonts: [{ family, bytes: font }] };
+        const fitted = direct.save(options);
+        const plain = direct.save();
+        expect(fitted).not.toEqual(plain);
+        const save = api.save(options);
+        font.fill(0);
+        expect(await save).toEqual(fitted);
+        expect(font.byteLength).toBeGreaterThan(0);
+        expect(font[0]).toBe(0);
+        expect(onSave).toHaveBeenCalledTimes(1);
+        expect(onSave).toHaveBeenCalledWith(fitted);
+        expect(await api.save()).toEqual(plain);
+      } finally { view.unmount(); }
+    } finally { direct.dispose(); }
+  }, 30_000);
+
+  test(`${route} save rejects malformed and uncloneable options and can save again`, async () => {
+    const { api, view } = await openAsyncEditor(route);
+    try {
+      const plain = await api.save();
+      await expect(api.save({} as never)).rejects.toThrow();
+      await expect(api.save({ fonts: [], uncloneable: () => {} } as never)).rejects.toMatchObject({ name: 'DataCloneError' });
+      expect(await api.save()).toEqual(plain);
+      expect(await api.save(false as never)).toEqual(plain);
+      expect(await Reflect.apply(api.saveAsync, api, [{}])).toEqual(plain);
+    } finally { view.unmount(); }
+  }, 30_000);
+
+  for (const readOnly of [false, true]) {
+    test(`${route} replaceExportFace matches the direct handle with readOnly=${readOnly}`, async () => {
+      const file = await deck();
+      const family = 'Liberation Sans';
+      const initial = new Uint8Array(await readFile(fontPath));
+      const direct = openPresentation(file, { fonts: [{ family, bytes: initial }] });
+      const png = spyOn(pngEngine, 'renderPng').mockImplementation(async (source) =>
+        source.fonts().find((face) => face.family === family)!.bytes.slice());
+      const replace = spyOn(exportFaces, 'upgradeExportFaces');
+      try {
+        const { api, view } = await openAsyncEditor(route, readOnly, file);
+        try {
+          const access = await api.handleAsync();
+          const target = { slide: 0 };
+          const undo = api.commands.getState('undo');
+          expect(undo.enabled).toBe(false);
+          expect(await access.renderPng(target)).toEqual(initial);
+          const callerBytes = await readFile(monoFontPath);
+          const replacement = new Uint8Array(callerBytes);
+          direct.replaceExportFace(family, replacement);
+          const keep = mock(() => true);
+          const replacePending = Reflect.apply(access.replaceExportFace, access, [family, callerBytes, keep]);
+          callerBytes.fill(0);
+          await expect(replacePending).resolves.toBeUndefined();
+          expect(keep).not.toHaveBeenCalled();
+          const expected = await direct.renderPng(target);
+          expect(await access.renderPng(target)).toEqual(expected);
+          expect(expected).toEqual(replacement);
+          await expect(access.replaceExportFace('Missing Sans', initial)).resolves.toBeUndefined();
+          expect(await access.renderPng(target)).toEqual(expected);
+          await api.flushPendingInput();
+          expect(api.commands.getState('undo')).toEqual(undo);
+          expect(direct.canUndo()).toBe(false);
+          replace.mockClear();
+          const oversized = { byteLength: 64 * 1024 * 1024 + 1 } as Uint8Array;
+          await expectAdmissionError(access.replaceExportFace(family, oversized));
+          expect(replace).not.toHaveBeenCalled();
+        } finally { view.unmount(); }
+      } finally { replace.mockRestore(); png.mockRestore(); direct.dispose(); }
+    }, 30_000);
+  }
 
   for (const source of [new Uint8Array(), Uint8Array.of(0xff)]) {
     test(`${route} layouts reports an invalid source of ${source.length} bytes without closing an update-backed editor`, async () => {

@@ -46,6 +46,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
   const [pageInfo, setPageInfo] = useState({ currentPage: 1, totalPages: 0, visible: false, scrollLeft: 0 });
   const [paragraphFlash, setParagraphFlash] = useState<{ rects: DocxEchoRect[]; color: string; durationMs: number; nonce: number } | null>(null);
   const flashNonce = useRef(0);
+  const navigation = useRef(0);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useLayoutEffect(() => {
     const readyIdentity = () => {
@@ -126,6 +127,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     const page = controller.getSnapshot().view?.geometry?.pages.find(({ page }) => page.pageIndex + 1 === number);
     const element = scroller.current;
     if (!page || !element) return;
+    navigation.current++;
     element.scrollTop += (host.current?.getBoundingClientRect().top ?? 0) - element.getBoundingClientRect().top + page.bounds.y * latest.current.zoom;
   }, [controller, host, scroller]);
   const atVersion = useCallback((expectVersion?: string) => {
@@ -144,14 +146,15 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     check();
     return { current, check };
   }, [binding, controller]);
-  const navigate = useCallback(async (operation: (current: PeerlessEditSessionBinding, check: () => void) => Promise<boolean>, expectVersion?: string) => {
+  const navigate = useCallback(async (operation: (current: PeerlessEditSessionBinding, check: () => void, overtaken: () => boolean) => Promise<boolean>, expectVersion?: string) => {
     const { current, check } = atVersion(expectVersion);
     if (!current || controller.getSnapshot().status !== 'ready') return false;
+    const attempt = ++navigation.current;
     const identity = current.viewStore.getSnapshot().identity;
     const isCurrent = () => current === binding() && controller.getSnapshot().status === 'ready' &&
       identity.session === current.viewStore.getSnapshot().identity.session && identity.incarnation === current.viewStore.getSnapshot().identity.incarnation &&
       identity.epoch === current.viewStore.getSnapshot().identity.epoch;
-    try { const revealed = await operation(current, check); check(); return isCurrent() && revealed; }
+    try { const revealed = await operation(current, check, () => attempt !== navigation.current); check(); return isCurrent() && revealed; }
     catch (error) {
       if (expectVersion !== undefined) throw error;
       if (error instanceof WorkerReadSupersededError) return false;
@@ -195,26 +198,37 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     onReveal?.(first, shown);
     return true;
   }, [binding, host, scroller]);
-  const scrollToParagraph = useCallback((paraId: string, options?: ScrollToParaIdOptions, story = 'body', expectVersion?: string) => {
+  const scrollToParagraph = useCallback((paraId: string, options?: ScrollToParaIdOptions, requestedStory?: string, expectVersion?: string) => {
+    const story = requestedStory ?? 'body';
     const highlight = story === 'body' || story.startsWith('body:') ? options?.highlight : undefined;
     const nonce = highlight ? ++flashNonce.current : flashNonce.current;
-    return navigate(async (current, check) => {
+    return navigate(async (current, check, overtaken) => {
       const request = { kind: 'navigationTarget', story, paraId } as const;
-      const target = await (expectVersion === undefined ? controller.read(request) : controller.readAt(request, expectVersion));
+      let fallback = false;
+      let target = await (expectVersion === undefined ? controller.read(request) : controller.readAt(request, expectVersion));
       check();
+      if (target === 'missing-target' && requestedStory === undefined && expectVersion === undefined && current === binding() && !overtaken()) {
+        fallback = true;
+        const { paragraphs } = await controller.read({ kind: 'paragraphIdentities' });
+        const child = paragraphs.find(({ session }) => session?.paraId === paraId)?.session?.story;
+        if (!child?.startsWith('body:') || overtaken() || current !== binding()) return false;
+        target = await controller.read({ kind: 'navigationTarget', story: child, paraId });
+        if (overtaken()) return false;
+      }
       if (typeof target === 'string' || current !== binding()) return false;
+      const { loc, position } = target;
       const engine = highlight ? await loadRustDisplayListQueryEngine().catch(() => undefined) : undefined;
-      if (current !== binding()) return false;
+      if (current !== binding() || (fallback && overtaken())) return false;
       const flash = highlight && ((frame: PeerlessFrameGeometry, caret: DocxEchoRect) => {
         if (nonce !== flashNonce.current) return;
         const color = highlight.color?.trim() || DEFAULT_PARAGRAPH_FLASH_COLOR;
         const duration = highlight.durationMs;
         const durationMs = duration != null && Number.isFinite(duration) && duration >= 0 ? duration : DEFAULT_PARAGRAPH_FLASH_DURATION_MS;
         clearTimeout(flashTimer.current);
-        setParagraphFlash({ rects: paragraphFlashRects(frame, target.position, paraId, caret, engine), color, durationMs, nonce });
+        setParagraphFlash({ rects: paragraphFlashRects(frame, position, paraId, caret, engine), color, durationMs, nonce });
         flashTimer.current = setTimeout(() => { flashTimer.current = undefined; setParagraphFlash(null); }, durationMs);
       });
-      return revealSelection(current, { anchor: target.loc, focus: target.loc }, check, expectVersion === undefined, flash);
+      return revealSelection(current, { anchor: loc, focus: loc }, check, expectVersion === undefined, flash);
     }, expectVersion);
   }, [binding, controller, navigate, revealSelection]);
   const scrollToBookmark = useCallback((name: string, story = 'body') => navigate(async current => {
@@ -232,6 +246,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     if (focus) return scrollToParagraph(paraId, undefined, story, expectVersion);
     const { current, check: checkVersion } = atVersion(expectVersion);
     if (!current || !host.current || !scroller.current) return false;
+    navigation.current++;
     const request = { kind: 'navigationTarget', story, paraId } as const;
     const target = await (expectVersion === undefined ? controller.read(request) : controller.readAt(request, expectVersion));
     checkVersion();
