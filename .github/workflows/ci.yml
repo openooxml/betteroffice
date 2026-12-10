@@ -938,9 +938,16 @@ jobs:
           bun run --filter @betteroffice/xlsx build:wasm
           bun run --filter @betteroffice/pptx build:wasm
           bun run --filter @betteroffice/docx build:wasm
+          bun run --filter @betteroffice/vsdx build:wasm
 
       - name: Build the font packages and decoder
         run: bun run build:fonts
+
+      - name: Render the diagram parity fixtures natively
+        run: |
+          cargo run --locked -p betteroffice-vsdx-raster --example parity_png -- \
+            crates/vsdx-raster/tests/fixtures/parity target/vsdx-parity-png 2 \
+            packages/fonts/assets/ComicRelief-Regular.ttf
 
       - name: Check the crate save against the product save
         env:
@@ -976,9 +983,11 @@ jobs:
             packages/xlsx/src/wasm/generated
             packages/pptx/src/wasm/generated
             packages/docx/src/wasm/generated
+            packages/vsdx/src/wasm/generated
             packages/fonts/dist
             packages/fonts-*/dist
             packages/fonts/src/decoder/fontpack.wasm
+            target/vsdx-parity-png
           if-no-files-found: error
           retention-days: 1
 
@@ -1217,6 +1226,13 @@ jobs:
               missing=1
             fi
           done
+          for fixture in crates/vsdx-raster/tests/fixtures/parity/*.vsdx; do
+            png="target/vsdx-parity-png/$(basename "$fixture" .vsdx).png"
+            if [[ ! -s "$png" ]]; then
+              echo "::error::Missing $png from the WASM and font artifact."
+              missing=1
+            fi
+          done
           exit "$missing"
 
       - uses: oven-sh/setup-bun@v2
@@ -1242,6 +1258,7 @@ jobs:
             bun run --filter "@betteroffice/$format-react" build
           done
           bun run --filter @betteroffice/desktop build
+          (cd packages/vsdx && bunx tsup)
 
       - name: Resolve the Playwright version
         id: playwright

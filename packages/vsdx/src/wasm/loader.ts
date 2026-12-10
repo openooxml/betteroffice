@@ -1,5 +1,7 @@
 import initWasmModule, { VsdxDocument, VsdxRenderer, rendererVersion, decodeFontFace as decodePackedFontFace } from './generated/vsdx_wasm.js';
 import { copyDecodedFace, fontBytes, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
+import { GlyphCache } from '../../../../shared/glyphCache';
+import { glyphSources } from '../render/text';
 import { renderPng as renderEnginePng } from './enginePng';
 import { wasmAssetUrl } from './asset';
 
@@ -146,12 +148,26 @@ export function openDiagram(bytes: Uint8Array, options: OpenDiagramOptions = {})
   };
   const json = <T>(operation: () => string, drainUpdates = false): T => JSON.parse(wasm(operation, drainUpdates)) as T;
   const faces = new Map((options.fonts ?? []).map(face => [faceKey(face), ownFace(face)]));
+  const glyphSource: { cache?: GlyphCache } = {
+    cache: new GlyphCache({ provider: (font, glyph, bold) => renderer.outlineGlyphJson(font, glyph, bold) }),
+  };
+  const display = (list: PageDisplayList): PageDisplayList => {
+    if (list.contractVersion !== 7) throw new Error(`unsupported VSDX display-list contract version ${list.contractVersion}`);
+    const register = (primitives: PageDisplayList['primitives']) => {
+      for (const primitive of primitives) {
+        if (primitive.kind === 'textBox') for (const line of primitive.lines) glyphSources.lines.set(line, glyphSource);
+        if (primitive.kind === 'group') register(primitive.primitives);
+      }
+    };
+    register(list.primitives);
+    return list;
+  };
   return {
     clientId: doc.clientId, snapshot: () => json(() => doc.snapshotJson()),
     masters: () => {
       const masters = json<DocumentMaster[]>(() => renderer.masterPreviewsJson(doc));
       for (const master of masters) {
-        if (master.display && master.display.contractVersion !== 7) throw new Error(`unsupported VSDX display-list contract version ${master.display.contractVersion}`);
+        if (master.display) display(master.display);
       }
       return masters;
     },
@@ -168,8 +184,7 @@ export function openDiagram(bytes: Uint8Array, options: OpenDiagramOptions = {})
     clearLayerVisibility: () => wasm(() => renderer.clearLayerVisibility()),
     layoutPage: pageIndex => {
       hitIds.clear();
-      const list = json<PageDisplayList>(() => renderer.layoutPageJson(doc, pageIndex));
-      if (list.contractVersion !== 7) throw new Error(`unsupported VSDX display-list contract version ${list.contractVersion}`);
+      const list = display(json(() => renderer.layoutPageJson(doc, pageIndex)));
       const page = json<DiagramSnapshot>(() => doc.snapshotJson()).pages[pageIndex];
       const shapes = [...page.shapes];
       while (shapes.length) { const shape = shapes.pop()!; hitIds.set(`${page.sourcePartPath}:${shape.sourceId}`, shape.id); shapes.push(...shape.children); }
@@ -183,11 +198,7 @@ export function openDiagram(bytes: Uint8Array, options: OpenDiagramOptions = {})
       if (!Number.isFinite(scale) || scale <= 0) throw new Error('VSDX PNG scale must be a finite positive number');
       return renderEnginePng({
         renderer, doc, fonts: () => [...faces.values()],
-        displayList: (index) => {
-          const list = json<PageDisplayList>(() => renderer.pageDisplayListJson(doc, index));
-          if (list.contractVersion !== 7) throw new Error(`unsupported VSDX display-list contract version ${list.contractVersion}`);
-          return list;
-        },
+        displayList: index => display(json(() => renderer.pageDisplayListJson(doc, index))),
         media: assetId => wasm(() => doc.mediaBytes(assetId).slice()),
       }, { page }, { ...options, scale });
     },
@@ -225,7 +236,7 @@ export function openDiagram(bytes: Uint8Array, options: OpenDiagramOptions = {})
     encodeStateVector: () => wasm(() => doc.encodeStateVector().slice()), encodeStateAsUpdate: vector => wasm(() => (vector === undefined ? doc.encodeStateAsUpdate() : doc.encodeDiff(vector.slice())).slice()), encodeDiff: vector => wasm(() => doc.encodeDiff(vector.slice()).slice()), applyUpdate: update => json(() => doc.applyUpdateJson(update.slice()), true),
     onUpdate(listener) { assertAlive(); if (typeof listener !== 'function') throw new TypeError('update listener must be a function'); const id = nextListener++; listeners.set(id, listener); if (!observing) { wasm(() => doc.startUpdateObservation()); observing = true; } return () => { listeners.delete(id); if (!listeners.size && !resyncListeners.size && observing && !disposed) { clearQueued(); wasm(() => doc.clearUpdateObservation()); observing = false; } }; },
     onResync(listener) { assertAlive(); if (typeof listener !== 'function') throw new TypeError('resync listener must be a function'); const id = nextListener++; resyncListeners.set(id, listener); if (!observing) { wasm(() => doc.startUpdateObservation()); observing = true; } return () => { resyncListeners.delete(id); if (!listeners.size && !resyncListeners.size && observing && !disposed) { clearQueued(); wasm(() => doc.clearUpdateObservation()); observing = false; } }; },
-    dispose() { if (disposed) return; disposed = true; listeners.clear(); resyncListeners.clear(); clearQueued(); let error: unknown; if (observing) try { doc.clearUpdateObservation(); } catch (caught) { error = caught; } try { renderer.free(); } catch (caught) { error ??= caught; } try { doc.free(); } catch (caught) { error ??= caught; } if (error) throw toError(error); },
+    dispose() { if (disposed) return; disposed = true; glyphSource.cache = undefined; listeners.clear(); resyncListeners.clear(); clearQueued(); let error: unknown; if (observing) try { doc.clearUpdateObservation(); } catch (caught) { error = caught; } try { renderer.free(); } catch (caught) { error ??= caught; } try { doc.free(); } catch (caught) { error ??= caught; } if (error) throw toError(error); },
   };
 }
 function requireInitialized(): void { if (!initialized) throw new Error('vsdx wasm is not initialized; call initWasm() first'); }
