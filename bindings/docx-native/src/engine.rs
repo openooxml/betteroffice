@@ -478,16 +478,19 @@ fn collect_pdf_images(
     primitives: &[docx_layout::display_list::Primitive],
     scope: docx_raster::ImageScope<'_>,
     images: &mut docx_raster::ImageMap,
+    skipped: &mut std::collections::HashSet<String>,
     collected: &mut u64,
     cap: u64,
 ) {
     let mut collect = |reference: &str| {
         let key = docx_raster::scoped_image_key(scope, reference);
-        if images.contains_key(&key) {
+        if images.contains_key(&key) || skipped.contains(reference) {
             return;
         }
-        if let Some(bytes) = document.media_raster_bytes(reference) {
-            insert_pdf_picture(images, collected, cap, key, bytes);
+        if let Some(bytes) = document.media_raster_bytes(reference)
+            && !insert_pdf_picture(images, collected, cap, key, bytes)
+        {
+            skipped.insert(reference.to_owned());
         }
     };
     for primitive in primitives {
@@ -1047,6 +1050,7 @@ impl EditSession {
             })
             .collect();
         let mut images = docx_raster::ImageMap::new();
+        let mut skipped = std::collections::HashSet::new();
         let mut collected = 0u64;
         let cap = docx_layout::pdf::MAX_IMAGE_CACHE_BYTES;
         for &index in &selected {
@@ -1056,6 +1060,7 @@ impl EditSession {
                 &display_page.primitives,
                 docx_raster::ImageScope::Body,
                 &mut images,
+                &mut skipped,
                 &mut collected,
                 cap,
             );
@@ -1068,6 +1073,7 @@ impl EditSession {
                     &region.primitives,
                     docx_raster::ImageScope::HeaderFooter(&region.r_id),
                     &mut images,
+                    &mut skipped,
                     &mut collected,
                     cap,
                 );
@@ -1084,6 +1090,7 @@ impl EditSession {
                     &area.separator_primitives,
                     scope,
                     &mut images,
+                    &mut skipped,
                     &mut collected,
                     cap,
                 );
@@ -1092,6 +1099,7 @@ impl EditSession {
                     &area.primitives,
                     scope,
                     &mut images,
+                    &mut skipped,
                     &mut collected,
                     cap,
                 );
