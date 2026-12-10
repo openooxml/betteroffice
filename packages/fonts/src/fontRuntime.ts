@@ -23,6 +23,10 @@ export interface FontAssetOptions {
 }
 
 const MISSING_ADDON = Symbol.for('@betteroffice/fonts/missing-addon');
+const missingFontPackKey = Symbol.for('betteroffice.fonts.on-missing-pack');
+const missingFontPack = (globalThis as {
+  [missingFontPackKey]?: WeakMap<object, (error: Error) => void>;
+})[missingFontPackKey] ??= new WeakMap();
 
 /** @internal A face whose optional add-on package is not installed. */
 class MissingFontAddonError extends Error {
@@ -185,10 +189,10 @@ export function createFontRuntime(lookup: FontPackLookup, {
       ? packAssetUrl(face, file, root) : new URL(file, root);
     const sliceBase = (root: URL) => assets?.versioned ? `${root.href}#redirect-error` : root.href;
     const decoderUrl = (url: URL | undefined) => url && new URL('decoder/fontpack.wasm', url);
-    return {
+    const location: SliceLocation = {
       ref,
       base: baseUrl ? sliceBase(baseUrl) : '',
-      url: async (file) => {
+      url: async (file: string) => {
         const root = base instanceof Promise ? await base : base;
         if (root) return sliceUrl(file, root);
         return sliceAssetUrl(face, file, await lookup('cjk'), runtime);
@@ -219,6 +223,9 @@ export function createFontRuntime(lookup: FontPackLookup, {
       decoder: runtime?.decoder,
       retain: runtime?.retain,
     };
+    const report = runtime && missingFontPack.get(runtime);
+    if (report) missingFontPack.set(location, report);
+    return location;
   }
 
   /**
@@ -304,7 +311,12 @@ export function createFontRuntime(lookup: FontPackLookup, {
       if (implicitCdnFace) substitutedCdnFaces.delete(implicitCdnFace);
       return bytes;
     } catch (error) {
-      if (baseUrl !== undefined) throw error;
+      if (baseUrl !== undefined) {
+        if (runtime && error instanceof Error && 'code' in error && error.code === 'MissingFontPack') {
+          missingFontPack.get(runtime)?.(error);
+        }
+        throw error;
+      }
       if (isImplicitFontCdnError(error)) {
         const optional = error.diagnostic.pack !== 'latin';
         if (runtime?.strict && !(substituteOptionalCdnFailure && optional)) throw error;

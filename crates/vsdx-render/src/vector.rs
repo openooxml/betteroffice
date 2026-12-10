@@ -1,6 +1,8 @@
 use ooxml_drawingml::GeometryPathCommand;
 
-use crate::display_list::{Affine, Paint, PositionedLine, Primitive, TextParagraph};
+use crate::display_list::{
+    Affine, Paint, PositionedGlyphRun, PositionedLine, Primitive, TextParagraph, TextRun,
+};
 
 /// Compact float formatting shared by the vector exporters.
 pub(crate) fn num(value: f64) -> String {
@@ -244,9 +246,9 @@ pub fn collect_ordered<'b>(primitive: &'b Primitive, out: &mut Vec<(&'b Primitiv
 
 pub(crate) fn stop_x(line: &PositionedLine, position: u32) -> Option<f32> {
     line.caret_stops
-        .iter()
-        .find(|stop| stop.position == position)
-        .map(|stop| stop.x)
+        .binary_search_by_key(&position, |stop| stop.position)
+        .ok()
+        .map(|index| line.caret_stops[index].x)
 }
 
 /// One uniformly styled slice of a laid-out line.
@@ -282,7 +284,13 @@ pub struct TextFragment {
 pub fn text_fragments(paragraphs: &[TextParagraph], lines: &[PositionedLine]) -> Vec<TextFragment> {
     fragments(paragraphs, lines)
         .into_iter()
-        .map(|fragment| TextFragment {
+        .map(Into::into)
+        .collect()
+}
+
+impl From<Fragment> for TextFragment {
+    fn from(fragment: Fragment) -> Self {
+        Self {
             text: fragment.text,
             x: fragment.x,
             line_y: fragment.line_y,
@@ -293,14 +301,66 @@ pub fn text_fragments(paragraphs: &[TextParagraph], lines: &[PositionedLine]) ->
             underline: fragment.underline,
             letter_spacing: fragment.letter_spacing,
             color: fragment.color,
-        })
-        .collect()
+        }
+    }
 }
 
 /// Splits laid-out lines at run boundaries, dropping control characters.
 pub(crate) fn fragments(paragraphs: &[TextParagraph], lines: &[PositionedLine]) -> Vec<Fragment> {
+    let mut out = Vec::new();
+    visit_line_runs(paragraphs, lines, |line, run, start, end, run_start, _| {
+        out.extend(fragment(line, run, start, end, run_start));
+    });
+    out
+}
+
+/// Internal to the diagram raster crate, not a stable interface.
+#[doc(hidden)]
+pub fn raster_text_fragments<'a>(
+    paragraphs: &[TextParagraph],
+    lines: &'a [PositionedLine],
+) -> Vec<(TextFragment, Option<&'a PositionedGlyphRun>)> {
+    let mut out = Vec::new();
+    let mut glyph_index = 0;
+    visit_line_runs(
+        paragraphs,
+        lines,
+        |line, run, mut start, end, run_start, first| {
+            if first {
+                glyph_index = 0;
+            }
+            while let Some(glyphs) = line
+                .glyph_runs
+                .get(glyph_index)
+                .filter(|glyphs| glyphs.start < end)
+            {
+                glyph_index += 1;
+                if glyphs.start < start || glyphs.end > end || glyphs.end <= glyphs.start {
+                    continue;
+                }
+                if let Some(text) = fragment(line, run, start, glyphs.start, run_start) {
+                    out.push((text.into(), None));
+                }
+                if let Some(text) = fragment(line, run, glyphs.start, glyphs.end, run_start) {
+                    out.push((text.into(), Some(glyphs)));
+                }
+                start = glyphs.end;
+            }
+            if let Some(text) = fragment(line, run, start, end, run_start) {
+                out.push((text.into(), None));
+            }
+        },
+    );
+    out
+}
+
+fn visit_line_runs<'a>(
+    paragraphs: &[TextParagraph],
+    lines: &'a [PositionedLine],
+    mut visit: impl FnMut(&'a PositionedLine, &TextRun, u32, u32, u32, bool),
+) {
     let mut offset = 0u32;
-    let runs: Vec<(&crate::display_list::TextRun, u32, u32)> = paragraphs
+    let runs: Vec<_> = paragraphs
         .iter()
         .flat_map(|paragraph| paragraph.runs.iter())
         .map(|run| {
@@ -309,41 +369,55 @@ pub(crate) fn fragments(paragraphs: &[TextParagraph], lines: &[PositionedLine]) 
             (run, start, offset)
         })
         .collect();
-    let mut out = Vec::new();
+    let mut next = 0;
     for line in lines {
-        for (run, run_start, run_end) in &runs {
-            let start = (*run_start).max(line.start);
-            let end = (*run_end).min(line.end);
-            if start >= end {
-                continue;
+        while runs.get(next).is_some_and(|&(_, _, end)| end <= line.start) {
+            next += 1;
+        }
+        let mut first = true;
+        for &(run, run_start, run_end) in &runs[next..] {
+            if run_start >= line.end {
+                break;
             }
-            let fragment = &run.text[(start - run_start) as usize..(end - run_start) as usize];
-            let visible: String = fragment
-                .chars()
-                .filter(|ch| !matches!(ch, '\t' | '\n' | '\r'))
-                .collect();
-            if visible.is_empty() || !run.size_in.is_finite() || run.size_in <= 0.0 {
-                continue;
+            let start = run_start.max(line.start);
+            let end = run_end.min(line.end);
+            if start < end {
+                visit(line, run, start, end, run_start, first);
+                first = false;
             }
-            let class = FontClass::of(&run.family);
-            out.push(Fragment {
-                text: visible,
-                x: stop_x(line, start).unwrap_or(line.x),
-                line_y: line.y,
-                family: run.family.clone(),
-                generic: class.generic(),
-                size_in: run.size_in,
-                bold: run.bold,
-                italic: run.italic,
-                underline: run.underline,
-                letter_spacing: run.letter_spacing,
-                color: rgb(&run.color)
-                    .map(|_| run.color.clone())
-                    .unwrap_or_else(|| "#000000".into()),
-            });
         }
     }
-    out
+}
+
+fn fragment(
+    line: &PositionedLine,
+    run: &TextRun,
+    start: u32,
+    end: u32,
+    run_start: u32,
+) -> Option<Fragment> {
+    let text: String = run
+        .text
+        .get((start - run_start) as usize..(end - run_start) as usize)?
+        .chars()
+        .filter(|ch| !matches!(ch, '\t' | '\n' | '\r'))
+        .collect();
+    if text.is_empty() || !run.size_in.is_finite() || run.size_in <= 0.0 {
+        return None;
+    }
+    Some(Fragment {
+        text,
+        x: stop_x(line, start).unwrap_or(line.x),
+        line_y: line.y,
+        family: run.family.clone(),
+        generic: FontClass::of(&run.family).generic(),
+        size_in: run.size_in,
+        bold: run.bold,
+        italic: run.italic,
+        underline: run.underline,
+        letter_spacing: run.letter_spacing,
+        color: rgb(&run.color).map_or_else(|| "#000000".into(), |_| run.color.clone()),
+    })
 }
 
 /// Escapes text for SVG content and attribute values.

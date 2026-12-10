@@ -769,6 +769,10 @@ export type XlsxEditOperation = {
     source: XlsxRangeTarget;
     target: XlsxRangeTarget;
 } | {
+    op: 'moveRange';
+    source: XlsxRangeTarget;
+    target: XlsxRangeTarget;
+} | {
     op: 'setColumnWidth';
     target: XlsxRangeTarget;
     width: number | null;

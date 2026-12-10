@@ -4096,6 +4096,48 @@ test('a worker editor without plugins tracks no focus and commits nothing when i
   expect(track.mock.calls.some(([roots]) => roots().includes(input))).toBe(true);
 });
 
+test('worker initializes with Word tracked changes and resets the appearance in place', async () => {
+  const view = render(<DocxEditor {...peerlessProps} trackedChanges={{ appearance: 'word' }} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const opened = requests.find((request) => request.type === 'commandInit');
+  if (opened?.type !== 'commandInit') throw new Error('Worker did not initialize');
+  expect(JSON.parse(opened.request.layoutInput).renderEnv.trackedChangeAppearance).toBe('word');
+
+  view.rerender(<DocxEditor {...peerlessProps} />);
+  await waitFor(() => expect(requests.find((request) =>
+    request.type === 'edit' && request.command.kind === 'setRenderEnvironment'
+  )).toMatchObject({ command: { payload: { trackedChangeAppearance: 'default' } } }));
+  expect(requests.filter((request) => request.type === 'openSource')).toHaveLength(1);
+});
+
+test('worker keeps sending the default appearance after a refused reset from Word', async () => {
+  const onError = mock(() => {});
+  const view = render(<DocxEditor {...peerlessProps} onError={onError} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const opened = requests.find((request) => request.type === 'commandInit');
+  if (opened?.type !== 'commandInit') throw new Error('Worker did not initialize');
+  expect(JSON.parse(opened.request.layoutInput).renderEnv).not.toHaveProperty('trackedChangeAppearance');
+  const appearances = () => requests.flatMap(request => {
+    if (request.type !== 'edit' || request.command.kind !== 'setRenderEnvironment') return [];
+    const payload = request.command.payload as yrs.DocxCommandPayloads['setRenderEnvironment'] &
+      { trackedChangeAppearance?: 'word' | 'default' };
+    return [payload.trackedChangeAppearance];
+  });
+
+  view.rerender(<DocxEditor {...peerlessProps} showHiddenText onError={onError} />);
+  await waitFor(() => expect(appearances()).toEqual([undefined]));
+  view.rerender(<DocxEditor {...peerlessProps} showHiddenText trackedChanges={{ appearance: 'word' }} onError={onError} />);
+  await waitFor(() => expect(appearances()).toEqual([undefined, 'word']));
+  workers[0]!.refuseNextEdit = true;
+  view.rerender(<DocxEditor {...peerlessProps} showHiddenText onError={onError} />);
+  await waitFor(() => expect(onError).toHaveBeenCalledWith(
+    expect.objectContaining({ message: 'DOCX render environment was rejected: stale-version' }), { recoverable: true },
+  ));
+  expect(appearances()).toEqual([undefined, 'word', 'default']);
+  view.rerender(<DocxEditor {...peerlessProps} onError={onError} />);
+  await waitFor(() => expect(appearances()).toEqual([undefined, 'word', 'default', 'default']));
+});
+
 describe('FontOptionsPeerlessDocxEditor', () => {
   const changeWarning = 'DocxEditor font props changed after the document opened; the change applies at the next open through props.';
   const openCount = () => requests.filter(request => request.type === 'openSource').length;

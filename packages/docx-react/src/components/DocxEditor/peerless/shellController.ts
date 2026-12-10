@@ -66,6 +66,7 @@ export type WorkerCommentAction = { kind: 'add'; draft: WorkerCommentDraft; text
   { kind: 'resolve' | 'reopen' | 'delete'; id: number };
 
 interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'readOnly' | 'allowHostProposals' | 'onDocumentChange' | 'onSelectionChange' | 'onCommentsChange' | 'onCommentAdd' | 'onCommentResolve' | 'onCommentDelete' | 'onCommentReply' | 'onError' | 'onSave' | 'showFileOpen' | 'showHelpMenu' | 'author' | 'onModeChange' | 'fontFamilies' | 'onFontsLoaded' | 'onFirstPagePainted' | 'onReady' | 'onMemoryPressure' | 'memoryBudget'> {
+  measurementFontProvider?: DocxEditorProps['measurementFontProvider'];
   reviewTimeoutMs?: number;
   openTimeoutMs?: number;
   imagePropertiesAvailable?: boolean;
@@ -76,6 +77,7 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   tableGridlines?: boolean;
   isDark?: boolean;
   focus(): void;
+  blur?(): void;
   onZoom?(zoom: number): void;
   onTableGridlines?(visible: boolean): void;
   read: ResidentEngineWorkerClient['documentRead'];
@@ -89,6 +91,7 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   currentPage?(): number;
   scrollToPage?(number: number): void;
   scrollToParagraph?: DocxEditorRef['scrollToParagraph'];
+  scrollToRange?: DocxEditorRef['scrollToRange'];
   scrollToReviewTarget?(target: DocxReviewTarget): Promise<boolean>;
   comments?(): Comment[];
   hostComments?: Comment[];
@@ -105,8 +108,15 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
     apply: (props: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }) => Promise<DocxCommandResult>): void;
 }
 
+const resetMissingPackReportKey = Symbol.for('betteroffice.docx.reset-missing-pack-report');
+
 export function createPeerlessShellController(initial: Options) {
   let options = initial;
+  const resetMissingPackReport = () => {
+    const provider = options.measurementFontProvider as
+      (NonNullable<DocxEditorProps['measurementFontProvider']> & { [resetMissingPackReportKey]?: () => void }) | undefined;
+    try { provider?.[resetMissingPackReportKey]?.(); } catch {}
+  };
   let binding: PeerlessEditSessionBinding | null = null;
   let unsubscribe: (() => void) | undefined;
   let snapshot: { status: 'empty' | 'opening' | 'ready' | 'failed'; view: PeerlessViewSnapshot | null; error: Error | null; recoveryFailed?: boolean; mode: NonNullable<DocxEditorProps['mode']>; preview: ResidentEngineWorkerFrame | null; previewPainted: boolean; readyFor: PeerlessEditSessionBinding | null } =
@@ -1131,17 +1141,25 @@ export function createPeerlessShellController(initial: Options) {
       });
       return result ?? null;
     },
-    loadDocumentBuffer: (buffer) => options.loadBuffer?.(buffer) ?? Promise.reject(new Error('Worker loading is unavailable')),
-    loadDocument: (document) => { void options.loadDocument?.(document).catch(() => {}); },
+    loadDocumentBuffer: (buffer) => {
+      resetMissingPackReport();
+      return options.loadBuffer?.(buffer) ?? Promise.reject(new Error('Worker loading is unavailable'));
+    },
+    loadDocument: (document) => {
+      resetMissingPackReport();
+      void options.loadDocument?.(document).catch(() => {});
+    },
     print: () => { void options.print?.().catch(() => {}); },
     openPrintPreview: () => { void options.print?.(true).catch(() => {}); },
     getCurrentPage: () => options.currentPage?.() ?? 1,
     getTotalPages: () => snapshot.view?.geometry?.pages.length ?? 0,
     scrollToPage: (number) => options.scrollToPage?.(number),
     scrollToParagraph: (...args) => options.scrollToParagraph?.(...args) ?? Promise.resolve(false),
+    scrollToRange: (range) => options.scrollToRange?.(range) ?? Promise.resolve(false),
     scrollToComment: (commentId) => Number.isSafeInteger(commentId) ? revealReviewTarget({ kind: 'comment', id: commentId }) : Promise.resolve(false),
     scrollToChange: (revisionId) => revealReviewTarget({ kind: 'revision', revisionId: String(revisionId) }),
     focus: () => options.focus(),
+    blur: () => options.blur?.(),
     setZoom: (zoom) => { if (!Number.isFinite(zoom) || zoom <= 0) return;
       options = { ...options, zoom }; options.onZoom?.(zoom); publish(); },
     getZoom: () => options.zoom,

@@ -34,6 +34,7 @@ import type {
   DocxProposalWithdrawRequest,
   DocxReadParagraphsRequest,
   DocxReadParagraphsResult,
+  DocxTextRange,
   DocxValidationResult,
   YrsLoc,
   YrsSession,
@@ -701,6 +702,8 @@ export interface DocxEditorRef {
   getZoom: () => number;
   /** Focus the editor */
   focus: () => void;
+  /** Removes keyboard focus when the editor is focused, committing any text being composed on the default worker route. */
+  blur(): void;
   /** Get current page number */
   getCurrentPage: () => number;
   /**
@@ -735,6 +738,11 @@ export interface DocxEditorRef {
    * @deprecated Use {@link scrollToParagraph} with a paragraph ID.
    */
   scrollToPosition: (displayPosition: number) => void;
+  /**
+   * Selects the text range in its view and scrolls it into view.
+   * Resolves false if the range cannot resolve in the current document (missing paragraph or offset past the view's length) or the editor is gone.
+   */
+  scrollToRange(range: DocxTextRange): Promise<boolean>;
   /** @deprecated Use {@link scrollToComment}. Worker viewers start the async navigation and return true. */
   scrollToCommentId: (commentId: number) => boolean;
   /** @deprecated Use {@link scrollToChange}. Worker viewers start the async navigation and return true. */
@@ -2923,6 +2931,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
               inputQueries={viewerSession ? undefined : canvasRenderer.inputQueries}
               viewerDocumentRead={viewerSession ? canvasRenderer.readWorkerDocument : undefined}
               showHiddenText={showHiddenText}
+              revisionAppearance={trackedChangesOptions?.appearance ?? 'default'}
               isSuggesting={editingMode === 'suggesting'}
               author={author}
               measurementFontProvider={measurementFontProvider}

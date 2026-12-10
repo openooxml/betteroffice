@@ -4532,6 +4532,69 @@ describe('peerless workbook worker editor', () => {
     });
   }
 
+  it('keeps the content width when revisiting a frozen sheet scrolled to its right edge', async () => {
+    const host = peerlessHarness();
+    const initial = await host.sheetView(0);
+    const frozen = { ...initial, frozenCols: 1, frozenWidth: 96 };
+    host.sheetView.mockImplementation(async (sheet) => sheet === 0 ? frozen : { ...initial, sheet });
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    Object.defineProperty(scroll, 'offsetWidth', { value: scroll.clientWidth + 16 });
+    const extent = scroll.firstElementChild as HTMLElement;
+    const tab = async (label: string) => {
+      await act(async () => fireEvent.click(view.getByRole('tab', { name: label })));
+      const command = host.sent[host.sent.length - 1];
+      if (command.kind !== 'setActiveSheet') throw new Error('Expected a sheet tab command');
+      await act(async () => host.ack(command, { selection: command.payload.selection }));
+    };
+    const width = parseFloat(extent.style.width);
+    expect(width).toBe(frozen.contentWidth);
+    const rightEdge = width - scroll.clientWidth;
+    scroll.scrollLeft = rightEdge;
+    for (let visit = 0; visit < 3; visit++) {
+      await tab('Second');
+      expect(scroll.scrollLeft).toBe(0);
+      await tab('First');
+      expect(scroll.scrollLeft).toBe(rightEdge);
+      expect(parseFloat(extent.style.width)).toBe(width);
+    }
+  });
+
+  it('opens a sparse sheet at its saved scroll position with room for the viewport', async () => {
+    const host = peerlessHarness();
+    const initial = await host.sheetView(0);
+    const saved = { ...initial, contentWidth: 96, contentHeight: 24, initialScrollX: 192, initialScrollY: 999 * 24 };
+    host.sheetView.mockResolvedValueOnce(saved);
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    const extent = scroll.firstElementChild as HTMLElement;
+    expect(parseFloat(extent.style.width)).toBeGreaterThanOrEqual(saved.initialScrollX + scroll.clientWidth);
+    expect(parseFloat(extent.style.height)).toBeGreaterThanOrEqual(saved.initialScrollY + scroll.clientHeight);
+    expect(scroll.scrollLeft).toBe(saved.initialScrollX);
+    expect(scroll.scrollTop).toBe(saved.initialScrollY);
+  });
+
+  it('keeps the saved scroll when an earlier visit ends before the sheet view arrives', async () => {
+    const host = peerlessHarness();
+    const initial = await host.sheetView(0);
+    const saved = { ...initial, sheet: 1, initialScrollX: 192, initialScrollY: 936 };
+    const pending = deferred<xlsx.WorkbookSheetView>();
+    host.sheetView.mockImplementation(async (sheet) => sheet === 0 ? initial : pending.promise);
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    const tab = async (name: string) => {
+      await act(async () => fireEvent.click(view.getByRole('tab', { name })));
+    };
+    await tab('Second');
+    expect(host.sheetView).toHaveBeenLastCalledWith(1);
+    await tab('First');
+    expect(view.getByRole('tab', { name: 'First' }).getAttribute('aria-selected')).toBe('true');
+    await act(async () => pending.resolve(saved));
+    await tab('Second');
+    expect(scroll.scrollLeft).toBe(saved.initialScrollX);
+    expect(scroll.scrollTop).toBe(saved.initialScrollY);
+  });
+
   const neighborPrefetched = async (neighborDelay = 0) => {
     const host = peerlessHarness();
     const sample = await host.frame({ x: 0, y: 0, width: 800, height: 600 });
@@ -4632,6 +4695,38 @@ describe('peerless workbook worker editor', () => {
     }));
     expect(scroll.scrollLeft).toBe(192);
     expect(scroll.scrollTop).toBe(48);
+  });
+
+  it('restores a hyperlink reveal after leaving before the destination sheet view arrives', async () => {
+    const host = peerlessHarness();
+    const initial = await host.sheetView(0);
+    const frame = await host.frame({ x: 0, y: 0, width: 800, height: 600 }, { sheet: 0 });
+    host.frame.mockResolvedValueOnce({ ...frame, displayList: { ...frame.displayList,
+      hyperlinks: [{ top: 0, bottom: 0, left: 0, right: 0, location: 'Second!B30' }],
+    } });
+    const nextView = deferred<xlsx.WorkbookSheetView>();
+    host.sheetView.mockImplementation(async (sheet) => sheet === 0 ? initial : nextView.promise);
+    const view = await host.mount();
+    await advance();
+    const scroll = view.getByTestId('xlsx-scroll');
+    const tab = async (name: string) => {
+      await act(async () => fireEvent.click(view.getByRole('tab', { name })));
+    };
+    await act(async () => {
+      fireEvent.mouseDown(scroll, { clientX: 12, clientY: 12, button: 0 });
+      fireEvent.mouseUp(window, { clientX: 12, clientY: 12, button: 0 });
+      fireEvent.click(scroll, { clientX: 12, clientY: 12 });
+    });
+    expect(host.cellGeometry).toHaveBeenLastCalledWith(1, 29, 1);
+    expect(host.sheetView).toHaveBeenLastCalledWith(1);
+    expect(scroll.scrollLeft).toBe(96);
+    expect(scroll.scrollTop).toBe(696);
+    await tab('First');
+    expect(view.getByRole('tab', { name: 'First' }).getAttribute('aria-selected')).toBe('true');
+    await act(async () => nextView.resolve({ ...initial, sheet: 1, contentWidth: 96, contentHeight: 24 }));
+    await tab('Second');
+    expect(scroll.scrollLeft).toBe(96);
+    expect(scroll.scrollTop).toBe(696);
   });
 
   for (const withSelection of [false, true]) {

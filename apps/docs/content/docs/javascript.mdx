@@ -40,8 +40,8 @@ import { PptxEditor } from "@betteroffice/pptx-react";
 <PptxEditor file={bytes} fonts={[{ family: "Inter", bytes: fontBytes }]} />;
 ```
 
-`fonts` is required and may be an empty array: by default `PptxEditor` loads bundled faces for
-the document families that `fonts` does not supply (`defaultFonts`, on unless you pass `false`).
+`fonts` is optional: by default `PptxEditor` loads bundled faces for the document families that
+`fonts` does not supply. See [Fonts](/docs/fonts) for `fontSource` and `fontLoading`.
 `onDocumentChange({ version })` fires
 alongside `onChange` after a committed edit; `downloadOnSave` (default: true
 only without `onSave`), `initialZoom`, `loadingIndicator` and `style` match
@@ -1101,8 +1101,8 @@ if (!result.ok) console.warn(result.failure.code);
 ```
 
 Cell steps are `setCellInputs`, `setCellValues`, `setFormulas`, `setNumberFormat`,
-`patchStyle`, `applyFormat`, `fillRange` and `replaceText`. Inputs are parsed against each
-cell's current number format, and formulas are stored as formulas regardless of format.
+`patchStyle`, `applyFormat`, `fillRange`, `moveRange` and `replaceText`. Inputs are
+parsed against each cell's current number format, and formulas are stored as formulas regardless of format.
 `setCellInputs` and `setFormulas` accept an optional `copyFrom` cell address
 (`sheetId`, `row`, `col` and `a1`) for the matrix's top-left entry.
 The source sheet must exist. Every formula shifts by the same source-to-target offset.
@@ -1118,6 +1118,7 @@ source cells untouched. A fill reads its source as it existed before any step in
 the request. Like the synchronous `fillRange`,
 the edit step refuses fills that intersect merged cells, tables or array formulas
 with `unsupported`.
+`moveRange` must be the only step in its request and requires `history: "separate"` (the default).
 Range targets name a sheet id from the current catalog and an
 A1 range or zero-based corners; value matrices and guards match the target
 exactly. Guards compare a cell's value, formula or display text before the
