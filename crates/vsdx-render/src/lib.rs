@@ -2859,39 +2859,52 @@ mod tests {
 
     #[test]
     fn wrapped_rtl_outlines_keep_line_ranges_and_visual_cluster_order() {
+        use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
         let renderer = rtl_renderer();
         let mut cache = LayoutCache::default();
         let offset = 13;
-        for (word, family) in [("שלום", "Noto Sans Hebrew"), ("سسسس", "Noto Sans Arabic")] {
-            let text = format!("{word} {word} {word}");
+        for (words, family) in [
+            (["שָלום", "עולם", "ספרד"], "Noto Sans Hebrew"),
+            (["سمسم", "مرمر", "فلفل"], "Noto Sans Arabic"),
+        ] {
+            let text = words.join(" ");
             let run = styled_run(&text, family, false, false);
             let font = renderer.font_id(family, false, false).unwrap();
             let size = run.size_in;
-            let word_width = word
-                .chars()
-                .map(|ch| renderer.measure(&run, ch, &mut cache))
-                .sum::<f32>();
-            let width = word_width * 1.5 + renderer.measure(&run, ' ', &mut cache);
+            let word_width = words
+                .iter()
+                .map(|word| {
+                    word.chars()
+                        .map(|ch| renderer.measure(&run, ch, &mut cache))
+                        .sum::<f32>()
+                })
+                .fold(0.0, f32::max);
+            let width = word_width + renderer.measure(&run, ' ', &mut cache) + 1e-6;
             let paragraph = shaped_paragraph(vec![run], 2);
             let mut lines =
                 renderer.wrap_paragraph(&paragraph, width, 1.0, 2.0, offset, &mut cache);
             renderer.add_rtl_glyph_runs(&paragraph, &mut lines, offset, &mut cache);
-            assert_eq!(lines.len(), 3, "{text}");
-            for line in lines {
+            assert_eq!(lines.len(), words.len(), "{text}");
+            for (line, word) in lines.into_iter().zip(words) {
                 let [run] = line.glyph_runs.as_slice() else {
                     panic!("expected one glyph run for {text} at {}", line.start);
                 };
                 assert_eq!((run.start, run.end), (line.start, line.end));
                 let origin = vector::stop_x(&line, line.start).unwrap_or(line.x);
                 assert_eq!(run.glyphs.first().unwrap().x, origin);
-                assert!(run.glyphs.windows(2).all(|pair| pair[0].x <= pair[1].x));
                 let source = text
                     .get((line.start - offset) as usize..(line.end - offset) as usize)
                     .unwrap();
+                assert_eq!(source.trim_end_matches(' '), word);
                 let characters = source
                     .char_indices()
+                    .filter(|(_, ch)| ch.general_category_group() != GeneralCategoryGroup::Mark)
                     .map(|(byte, _)| line.start + byte as u32)
                     .collect::<BTreeSet<_>>();
+                if characters.len() == source.chars().count() {
+                    assert!(run.glyphs.windows(2).all(|pair| pair[0].x <= pair[1].x));
+                }
                 let shaped = ooxml_text::shape_with_direction(
                     &renderer.fonts,
                     font,
@@ -2903,15 +2916,23 @@ mod tests {
                 .unwrap();
                 let expected = shaped
                     .iter()
-                    .map(|glyph| line.start + glyph.cluster)
+                    .map(|glyph| (glyph.glyph_id, line.start + glyph.cluster))
                     .collect::<Vec<_>>();
-                let clusters = run
+                let glyphs = run
                     .glyphs
                     .iter()
-                    .map(|glyph| glyph.cluster)
+                    .map(|glyph| (glyph.id, glyph.cluster))
                     .collect::<Vec<_>>();
-                assert_eq!(clusters, expected, "{source}");
-                assert_eq!(clusters.into_iter().collect::<BTreeSet<_>>(), characters);
+                assert_eq!(glyphs, expected, "{source}");
+                let clusters = glyphs
+                    .into_iter()
+                    .map(|(_, cluster)| cluster)
+                    .collect::<BTreeSet<_>>();
+                assert!(characters.is_subset(&clusters), "{source}");
+                assert!(clusters.iter().all(|&cluster| {
+                    (line.start..line.end).contains(&cluster)
+                        && source.is_char_boundary((cluster - line.start) as usize)
+                }));
             }
         }
     }

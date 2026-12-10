@@ -7,16 +7,25 @@ import pixels from './native-pixels';
 const root = resolve(import.meta.dirname, '../..');
 const fixtureDir = resolve(root, 'crates/vsdx-raster/tests/fixtures/parity');
 const nativeDir = resolve(root, process.env.BETTEROFFICE_VSDX_NATIVE_PNG_DIR ?? 'target/vsdx-parity-png');
-const fonts = readFileSync(resolve(fixtureDir, 'fonts.txt'), 'utf8')
-  .split(/\r?\n/)
-  .filter((line) => line.trim())
-  .flatMap((line) => {
-    const [family, file] = line.split('\t').map((field) => field.trim());
-    return file === undefined ? [] : [{ family, file }];
-  });
+const fonts = parseFontManifest(readFileSync(resolve(fixtureDir, 'fonts.txt'), 'utf8'));
 const contentTypes: Record<string, string> = { '.js': 'text/javascript', '.wasm': 'application/wasm' };
 const fixtures = ['parity-shapes', 'parity-connectors', 'parity-picture', 'parity-text'];
 const scale = 2;
+
+function parseFontManifest(manifest: string) {
+  const padding = /^[\p{White_Space}\uFEFF]|[\p{White_Space}\uFEFF]$/u;
+  const families: { family: string; file: string }[] = [];
+  for (const [index, rawLine] of manifest.split('\n').entries()) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (line === '') continue;
+    const [family, file, extra] = line.split('\t');
+    if (!family || !file || extra !== undefined || padding.test(family) || padding.test(file)) {
+      throw new Error(`invalid fonts.txt line ${index + 1}: ${JSON.stringify(line)}`);
+    }
+    families.push({ family, file });
+  }
+  return families;
+}
 
 type VsdxPngModule = {
   initWasm(): Promise<void>;
@@ -76,6 +85,27 @@ async function paint(page: Page, name: string) {
 }
 
 test.use({ deviceScaleFactor: 1 });
+
+test('VSDX parity font manifest accepts CRLF and rejects malformed rows', () => {
+  const sample = 'Arial\tComicRelief-Regular.ttf\r\n'
+    + '\r\n'
+    + 'Noto Sans Hebrew\tNotoSansHebrew-Regular.ttf\r\n';
+  expect(parseFontManifest(sample)).toEqual([
+    { family: 'Arial', file: 'ComicRelief-Regular.ttf' },
+    { family: 'Noto Sans Hebrew', file: 'NotoSansHebrew-Regular.ttf' },
+  ]);
+  for (const line of [
+    '\uFEFFArial\tComicRelief-Regular.ttf\r\n',
+    'Arial\tComicRelief-Regular.ttf\textra\r\n',
+    'Arial\t ComicRelief-Regular.ttf\r\n',
+    'Arial\r\n',
+    'Arial\t\r\n',
+    ' \r\n',
+    'Arial\tComicRelief-Regular.ttf\r\r\n',
+  ]) {
+    expect(() => parseFontManifest(line)).toThrow('invalid fonts.txt line 1:');
+  }
+});
 
 test('VSDX page painter pixels stay within native raster baselines', async ({ page }) => {
   expect(fonts).toEqual([
