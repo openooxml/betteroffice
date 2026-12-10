@@ -24,6 +24,7 @@ import type {
 import type { GlyphRunPrimitive } from '../layout/render/displayList';
 import { indexEchoGlyphSet, placeEchoFaceGlyphs } from './residentEchoGlyphs';
 import type { DocxEngineWorkerResponse } from './residentEngineWorkerProtocol';
+import type { DocxTextRange } from './edits';
 import type { DocxReviewTarget } from './residentReview';
 import type { YrsContentControlValue } from './index';
 import type { SectionProperties } from '../types/document';
@@ -4912,6 +4913,29 @@ test('review target reads resolve a comment by its public id and a revision by i
       ranges: [{ story: revision.story, start: revision.range.start, end: revision.range.end }] });
     expect(await read({ kind: 'comment', id: publicId + 40 })).toBeNull();
     expect(await read({ kind: 'revision', revisionId: 'missing' })).toBeNull();
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('text range target reads map the requested view without layout', async () => {
+  const worker = startWorker(8301);
+  const client = new ResidentEngineWorkerClient(worker);
+  try {
+    await client.open(syntheticDocument(false, false, false, TRACKED_PARAGRAPH), { generation: 'text-range-read' });
+    const paraId = '00000003';
+    const range: DocxTextRange = {
+      story: 'body', start: { paraId, offset: 4 }, end: { paraId, offset: 7 }, view: 'accepted',
+    };
+    const read = (range: DocxTextRange) => client.documentRead({ kind: 'textRangeTarget', range });
+    expect(await read(range)).toEqual({
+      version: worker.sessions[0]!.proposalEngine.version(),
+      value: { start: { story: 'body', paraId, offset: 4 }, end: { story: 'body', paraId, offset: 7 } },
+    });
+    expect((await read({ ...range, view: 'original' })).value).toBeNull();
+    const at = { paraId, offset: 4 };
+    const end = { story: 'body', paraId, offset: 7 };
+    expect((await read({ ...range, start: at, end: at, view: 'original' })).value).toEqual({ start: end, end });
+    const missing = { paraId: '00000004', offset: 0 };
+    expect((await read({ ...range, start: missing, end: missing })).value).toBeNull();
   } finally { client.destroy(); }
 }, TIMEOUT);
 

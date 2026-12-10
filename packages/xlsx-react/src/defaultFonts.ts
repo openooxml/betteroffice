@@ -92,6 +92,8 @@ const editorFaces = new WeakSet<FontFace>();
 let remoteFontSet: FontFaceSet | undefined;
 /** Last resort faces the editor registered, with their registration key: never a host's or the machine's own font. */
 const substituteFaces = new WeakMap<FontFace, SubstituteFace>();
+/** Bundled faces the editor registered: a host's face has no manifest size to check. */
+const bundledFaces = new WeakSet<FontFace>();
 const substituteFamilies = new Set<string>();
 const localFontAvailability = new Map<string, boolean>();
 const LATIN_FONT_SAMPLE = 'mmmmmmmmmmwwwwwlliI0O&@';
@@ -137,15 +139,15 @@ function facesOf(fontSet: FontFaceSet, family: string): FontFace[] {
     : [];
 }
 
+function coversStyle(face: FontFace, weight: number, style: string): boolean {
+  if (face.style !== style) return false;
+  const [start, end = start] = String(face.weight).trim().split(/\s+/)
+    .map((value) => value === 'normal' ? 400 : value === 'bold' ? 700 : Number(value));
+  return weight >= Math.min(start, end) && weight <= Math.max(start, end);
+}
+
 function blocksSubstitute(faces: readonly FontFace[], weight: number, style: string): boolean {
-  return faces.some((face) => {
-    if (substituteFaces.has(face)) return false;
-    if (!loadedRemoteFaces.has(face)) return true;
-    if (face.style !== style) return false;
-    const [start, end = start] = String(face.weight).trim().split(/\s+/)
-      .map((value) => value === 'normal' ? 400 : value === 'bold' ? 700 : Number(value));
-    return weight >= Math.min(start, end) && weight <= Math.max(start, end);
-  });
+  return faces.some((face) => !substituteFaces.has(face) && (!loadedRemoteFaces.has(face) || coversStyle(face, weight, style)));
 }
 
 function providedElsewhere(fontSet: FontFaceSet, family: string, isRemote: (face: FontFace) => boolean): boolean {
@@ -324,7 +326,7 @@ function registerFace(
       if (substitute) {
         substituteFaces.set(loaded, substitute);
         substituteFamilies.add(family.trim().toLowerCase());
-      }
+      } else if (byteLength !== undefined) bundledFaces.add(loaded);
       return true;
     } catch (error) {
       if (isImplicitFontCdnError(error)) reportImplicitCdnFailure(error);
@@ -935,9 +937,23 @@ function providerLoader(provider: FontProvider, family: string, bold: boolean, i
     ?? provider.resolveLastResort(family, bold, italic, 'word');
 }
 
+type ExportSubstitute = { font: XlsxPngFont; last: BundledFontFace };
+
+function hasExportSubstitutes(registered: readonly FontFace[], styles: readonly ExportSubstitute[]): boolean {
+  return styles.every(({ font, last }) => {
+    const live = registered.some((face) => {
+      const substitute = substituteFaces.get(face);
+      return substitute?.weight === last.weight && substitute.style === last.style && !!substituteHolders.get(substitute.key)?.size;
+    });
+    return live && !registered.some((face) => !substituteFaces.has(face) && !bundledFaces.has(face) && (!loadedRemoteFaces.has(face)
+      || coversStyle(face, font.bold ? 700 : 400, last.style) || coversStyle(face, last.weight, last.style)));
+  });
+}
+
 /**
  * The faces the editor paints `fonts` with, for a PNG export to paint the same:
  * the bundled metric-compatible or same-family face, fetched as the editor fetches it.
+ * An in-thread export also gets a family's last resort faces when a live painter holds an exact substitute for every requested style.
  */
 export async function exportFaces(
   fonts: readonly XlsxPngFont[], decoder: WorkbookSession['call']['decodeFontFace'] | null | undefined,
@@ -950,12 +966,15 @@ export async function exportFaces(
   const source = bundled && (baseUrl === undefined
     ? bundled.createFontProvider(undefined, { ...(decoder ? { decoder, retain: false } : {}), strict: true })
     : versionedBundledProvider(bundled, baseUrl, decoder, false));
+  const inThread = decoder === null;
   const faces: XlsxFontFace[] = [];
+  const unbundled = new Set<XlsxPngFont>();
   for (const font of fonts) {
     const { family, bold, italic } = font;
     if (selected && genericFamily(family)) continue;
     const primary = bundled && bundledFace(bundled, packs, family, bold, italic);
     const face = primary?.face;
+    if (inThread && !selected && !face) unbundled.add(font);
     const load = selected?.kind === 'provider' ? providerLoader(selected.provider, family, bold, italic)
       : primary && source && ((!selected || primary.metric ? source.resolve(family, bold, italic) : undefined)
         ?? source.resolveFamily(family, bold, italic));
@@ -975,6 +994,40 @@ export async function exportFaces(
     }
     if (face && bytes.byteLength !== face.byteLength) continue;
     faces.push({ family, bold: face ? face.weight >= 600 : bold, italic: face ? face.style === 'italic' : italic, bytes: new Uint8Array(bytes) });
+  }
+  // supplied faces replace the engine's own, with their script and glyph fallbacks, for every family on the sheet.
+  if (unbundled.size === 0 || faces.length === 0 || !bundled || !source) return faces;
+  const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
+  if (!fontSet) return faces;
+  const familyKey = (family: string) => family.trim().toLowerCase();
+  const styleKey = ({ bold, italic }: XlsxFontFace | XlsxPngFont) => `${!!bold}/${!!italic}`;
+  const wanted = new Map<string, XlsxPngFont[]>();
+  for (const font of unbundled) wanted.set(familyKey(font.family), []);
+  for (const font of fonts) wanted.get(familyKey(font.family))?.push(font);
+  const candidates = await Promise.all([...wanted].map(async ([family, requests]) => {
+    const registered = facesOf(fontSet, family);
+    if (!registered.length) return;
+    const styles = requests.map((font) => ({ font, last: bundled.resolveLastResortFace(font.family, font.bold, font.italic, 'word') }));
+    if (styles.some(({ font, last }) => (last.weight >= 600) !== font.bold || last.style !== (font.italic ? 'italic' : 'normal'))
+      || !hasExportSubstitutes(registered, styles)) return;
+    const additions = new Map(styles.filter(({ font }) => unbundled.has(font)).map((style) => [styleKey(style.font), style]));
+    if (faces.some((face) => familyKey(face.family) === family && additions.has(styleKey(face)))) return;
+    const supplied = await Promise.all([...additions.values()].map(async ({ font, last }): Promise<XlsxFontFace | undefined> => {
+      try {
+        const bytes = await source.resolveLastResort(font.family, font.bold, font.italic, 'word')?.();
+        if (bytes?.byteLength !== last.byteLength) return undefined;
+        return { family: font.family, bold: font.bold, italic: font.italic, bytes: new Uint8Array(bytes) };
+      } catch { return undefined; }
+    }));
+    return { family, styles, supplied };
+  }));
+  const currentFontSet = typeof document !== 'undefined' ? document.fonts : undefined;
+  if (!currentFontSet) return faces;
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const { family, styles, supplied } = candidate;
+    if (supplied.every((face): face is XlsxFontFace => face !== undefined)
+      && hasExportSubstitutes(facesOf(currentFontSet, family), styles)) faces.push(...supplied);
   }
   return faces;
 }

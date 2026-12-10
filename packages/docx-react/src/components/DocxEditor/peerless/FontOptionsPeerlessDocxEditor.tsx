@@ -47,8 +47,11 @@ function prepareForOpen(
 ): NonNullable<MeasurementProvider> {
   let pending: Promise<NonNullable<MeasurementProvider>> | undefined;
   let appFaces: EmbeddedFontFace[] = [];
+  const reportMissingPack = (error: Error) => {
+    try { reportError(error); } catch {}
+  };
   const getProvider = () => pending ??= import('./preparedFontSource')
-    .then(({ prepareFontSource }) => prepareFontSource(source, loading, faces))
+    .then(({ prepareFontSource }) => prepareFontSource(source, loading, faces, reportMissingPack))
     .then(prepared => {
       appFaces = prepared.appFaces;
       return prepared.provider;
@@ -93,6 +96,7 @@ function snapshotFonts(props: DocxEditorProps, reportError: (error: Error) => vo
     ? prepareForOpen(preparedSource, workerOptions, fonts, reportError) : undefined;
   return {
     propsKey: fontPropsKey(options),
+    prepared,
     fonts,
     measurementFontProvider: prepared ?? (backstop ? backstopProvider : source.kind !== 'provider'
       ? hostedFontProvider(undefined, fonts) : fontSource === undefined && alias ? alias : source.provider),
@@ -120,13 +124,19 @@ function sameOpen(committed: OpenIdentity | undefined, current: OpenIdentity): b
   return committed !== undefined && committed.every((value, index) => Object.is(value, current[index]));
 }
 
-type OpenEntry = ReturnType<typeof readOpenFonts> & { identity: OpenIdentity };
+type OpenEntry = ReturnType<typeof readOpenFonts> & { identity: OpenIdentity; reportedMissingPack: boolean };
+const resetMissingPackReport = Symbol.for('betteroffice.docx.reset-missing-pack-report');
 
 function openFonts(
   props: DocxEditorProps, identity: OpenIdentity, onError: (entry: OpenEntry) => (error: Error) => void,
 ): OpenEntry {
-  const entry = { identity } as OpenEntry;
-  return Object.assign(entry, readOpenFonts(props, onError(entry)));
+  const entry = { identity, reportedMissingPack: false } as OpenEntry;
+  const result = Object.assign(entry, readOpenFonts(props, onError(entry)));
+  const provider = result.snapshot?.prepared;
+  if (provider) {
+    Object.defineProperty(provider, resetMissingPackReport, { value: () => { entry.reportedMissingPack = false; } });
+  }
+  return result;
 }
 
 const FontOptionsPeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function FontOptionsPeerlessDocxEditor(props, ref) {
@@ -144,7 +154,12 @@ const FontOptionsPeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>
     return () => { mounted.current = false; };
   }, []);
   const opened = sameOpen(committed.current?.identity, identity) ? committed.current! : openFonts(props, identity, entry => error => {
-    if (mounted.current && committed.current === entry) onErrorRef.current?.(error, { recoverable: true });
+    if (!mounted.current || committed.current !== entry) return;
+    if ('code' in error && error.code === 'MissingFontPack') {
+      if (entry.reportedMissingPack) return;
+      entry.reportedMissingPack = true;
+    }
+    onErrorRef.current?.(error, { recoverable: true });
   });
   const { snapshot, invalid } = opened;
   const liveFonts = snapshot || invalid ? undefined : props.fonts;
