@@ -209,6 +209,7 @@ describe('CI runner routing', () => {
       'ci.yml native-build': ['kyora-8x16'],
       'ci.yml native-packages': ['kyora-8x16'],
       'ci.yml native-parity': ['kyora-8x16'],
+      'ci.yml render-parity': ['kyora-8x16'],
       'ci.yml native': ['kyora-8x16'],
       'ci.yml audit': ['kyora-4x8'],
       'ci.yml native-hooks': ['kyora-8x16'],
@@ -303,7 +304,7 @@ describe('CI runner routing', () => {
       for (const step of job.steps) expect(step['continue-on-error'], `${name}: ${step.name ?? step.uses}`).toBe(true);
       const env = routingEnv(router);
       expect(env.ROUTE_GROUPS, name).toBe(file === 'ci.yml'
-        ? 'packages python native_viewer package_tests:2:self rust:2:self'
+        ? 'packages python native_viewer package_tests:2:self rust:2:self render_parity:self'
         : 'browser:4:self corpus:self');
       expect(env.BO_CI_SH_LIMIT, name).toBe('${{ vars.BO_CI_SH_LIMIT }}');
       expect(env.BO_CI_SH_STALL_S, name).toBe('${{ vars.BO_CI_SH_STALL_S }}');
@@ -330,12 +331,15 @@ describe('CI runner routing', () => {
     expect(consumers.map(({ name }) => name).sort()).toEqual([
       'ci.yml audit', 'ci.yml native-build', 'ci.yml native-hooks', 'ci.yml native-parity',
       'ci.yml native-viewer', 'ci.yml package-tests', 'ci.yml packages', 'ci.yml python',
-      'ci.yml rust', 'ci.yml rust-features',
+      'ci.yml render-parity', 'ci.yml rust', 'ci.yml rust-features',
       'e2e.yml browser', 'e2e.yml browser-build', 'e2e.yml corpus',
     ]);
     const emptyOutputs = Object.fromEntries(Object.keys(everyGroup).map((group) => [group, '']));
     for (const entry of consumers) {
-      expect(entry.job.if, entry.name).toBe('${{ !cancelled() }}');
+      const condition = entry.name === 'ci.yml render-parity'
+        ? "${{ !cancelled() && needs.native-build.result == 'success' && needs.native-parity.result == 'success' }}"
+        : '${{ !cancelled() }}';
+      expect(entry.job.if, entry.name).toBe(condition);
       const fallback = entry.runners['push to main'].unset;
       for (const [event, github] of Object.entries(EVENTS)) {
         for (const [variables, vars] of Object.entries(VARIABLES)) {
@@ -375,7 +379,7 @@ describe('CI runner routing', () => {
 
   test('Playwright installs browsers without system packages, which only a separate retried install-deps step adds', () => {
     const installers = jobs.filter(({ job }) => runSteps(job).some((run) => /\bplaywright install-deps\b/.test(run)));
-    expect(installers.map(({ name }) => name).sort()).toEqual(['e2e.yml browser', 'visual-fidelity.yml measure']);
+    expect(installers.map(({ name }) => name).sort()).toEqual(['ci.yml render-parity', 'e2e.yml browser', 'visual-fidelity.yml measure']);
     for (const { name, job } of jobs) {
       for (const run of runSteps(job)) {
         expect(run, name).not.toMatch(/--with-deps\b/);
