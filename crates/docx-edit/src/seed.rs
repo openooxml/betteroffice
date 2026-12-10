@@ -8246,7 +8246,6 @@ fn lower_docx_with(
     read.provenance = std::mem::take(&mut context.provenance);
     read.seeded_comments = seeded_comments(&context.plans);
     if let Some(parts) = parts {
-        read.resolve_row_margin_exceptions(parts, &context.locators);
         let comment_raw = comment_raw_sources(&context.styles, &read, depth);
         let represented = represented_controls(&context.plans, &read);
         read.resolve_sources(parts, comment_raw, &represented);
@@ -8996,13 +8995,14 @@ pub fn seed_docx_preview(
     bytes: &[u8],
     blocks: usize,
 ) -> Result<bool, String> {
-    let Some((envelope, media, _, parts, connectors, depth)) =
+    let Some((envelope, media, _, document_path, connectors, depth)) =
         parse_docx_preview(bytes.into(), blocks, None).map_err(|error| error.to_string())?
     else {
         return Ok(false);
     };
     docx_parse::nesting::with_nesting_stack(depth, || {
-        seed_preview_envelope(document, envelope, media, &parts, connectors, depth).map(|_| true)
+        seed_preview_envelope(document, envelope, media, &document_path, connectors, depth)
+            .map(|_| true)
     })
 }
 
@@ -9017,7 +9017,7 @@ pub(crate) fn parse_docx_preview(
         docx_parse::S9WireEnvelope,
         docx_parse::media::MediaTable,
         bool,
-        SourceParts,
+        String,
         docx_parse::s9::PreviewConnectorSources,
         usize,
     )>,
@@ -9044,17 +9044,11 @@ pub(crate) fn parse_docx_preview(
         &parts,
         &mut docx_parse::xml::ParseBudget::new(&limits),
     )?;
-    let mut parts = SourceParts {
-        document: document_path,
-        parts,
-        scanned_depth: Some(depth),
-    };
-    parts.retain_row_margin_exception_parts();
     Ok(Some((
         envelope,
         media,
         budget_stopped,
-        parts,
+        document_path,
         connectors,
         depth,
     )))
@@ -9067,19 +9061,16 @@ pub(crate) fn seed_preview_envelope(
     document: &EditingDoc,
     envelope: docx_parse::S9WireEnvelope,
     media: docx_parse::media::MediaTable,
-    parts: &SourceParts,
+    document_path: &str,
     connectors: docx_parse::s9::PreviewConnectorSources,
     depth: usize,
 ) -> Result<SeededFonts, String> {
     let mut lowered = lower_docx(envelope, None, depth)?;
-    lowered
-        .read
-        .resolve_row_margin_exceptions(parts, &lowered.context.locators);
     retain_referenced_body_stories(&mut lowered.context.plans);
     if !connectors.is_empty() {
         let roots = source_story_roots(
             std::mem::take(&mut lowered.roots),
-            &parts.document,
+            document_path,
             &lowered.relationships,
         );
         lowered.preview_shape_sources = Some(
