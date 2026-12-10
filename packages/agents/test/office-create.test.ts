@@ -221,6 +221,7 @@ test('startup instructions and document hints mention office_create only when en
         else {
           expect(instructions).toContain('Start with office_files, then office_open. ');
           expect(instructions).not.toContain('office_create');
+          expect(JSON.stringify((await client.listTools()).tools)).not.toContain('office_create');
         }
       } finally { await client.close(); }
     }
