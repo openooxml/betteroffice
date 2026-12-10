@@ -14484,6 +14484,15 @@ export type DocxEditOperation = ({
     story: string;
     firstParaId: string;
     lastParaId: string;
+}
+/**
+ * Inserts a page break after an empty body paragraph's leading blocks, or in a new paragraph
+ * when the target has inline content. The native Rust package refuses this step because it
+ * cannot save an inserted page break.
+ */
+ | {
+    op: 'insertPageBreakAfter';
+    target: DocxParagraphTarget;
 } | {
     op: 'insertSectionBreakAfter';
     target: DocxParagraphTarget;
@@ -14525,11 +14534,13 @@ export interface DocxFormatTextOperation {
     onUnsupported?: 'refuse' | 'skip';
 }
 export type DocxEditStep = (Exclude<DocxEditOperation, {
-    op: 'setContentControlText';
+    op: 'insertPageBreakAfter' | 'setContentControlText';
 }> & {
     expect?: DocxEditGuard;
     suggest?: DocxEditSuggestion;
-}) | DocxSetContentControlTextStep;
+}) | Extract<DocxEditOperation, {
+    op: 'insertPageBreakAfter';
+}> | DocxSetContentControlTextStep;
 export interface DocxEditRequest {
     /** The version the targets were read at; a changed document refuses with `stale-version`. */
     expectVersion: string;
@@ -18333,6 +18344,7 @@ export interface ResidentCommentProjection {
     comments: Comment[];
     ids: Record<string, number>;
     sessionIds: Map<number, string>;
+    bodyOf(id: number): unknown;
 }
 /**
  * The IDs a save gives the session's comments, in synced comment order: a source comment keeps its
@@ -19175,6 +19187,11 @@ export type DocxDocumentRead = {
 } | {
     kind: 'readRevisions';
 } | {
+    kind: 'readReview';
+} | {
+    kind: 'commentLiveness';
+    includeComments?: boolean;
+} | {
     kind: 'rawSelectionInfo';
     selection: DocxCommandSelection;
 } | {
@@ -19317,6 +19334,22 @@ export interface DocxDocumentReadValues {
     };
     readParagraphs: DocxReadParagraphsResult;
     readRevisions: YrsRevisionInfo[];
+    readReview: {
+        revisions: YrsRevisionInfo[];
+        comments: {
+            id: number;
+            parentId: number | null;
+            author: string;
+            date: string | null;
+            text: string;
+            done: boolean;
+            anchors: YrsStoryRange[];
+        }[];
+    };
+    commentLiveness: {
+        live: number[];
+        comments?: Comment[];
+    };
     rawSelectionInfo: YrsSelectionText;
     clipboardSlice: DocxClipboardSlice;
     listStories: DocxListStoriesResult;
@@ -20174,6 +20207,36 @@ export interface DocxReviewSnapshot {
     revisionGeometry: Record<string, DisplayListRect[]>;
     proposalHighlights: Record<string, DisplayListRect[]>;
 }
+export declare function readResidentReviewComments(engine: ResidentEngineSession): {
+    id: number;
+    parentId: number | null;
+    author: string;
+    date: string | null;
+    text: string;
+    done: boolean;
+    anchors: {
+        story: string;
+        start: {
+            paraId: string;
+            offset: number;
+        };
+        end: {
+            paraId: string;
+            offset: number;
+        };
+    }[];
+}[];
+export declare function readResidentCommentLiveness(engine: ResidentEngineSession, includeComments?: boolean): {
+    comments?: Comment[] | {
+        id: number;
+        parentId: number | undefined;
+        author: string;
+        date: string;
+        done: boolean;
+        content: unknown;
+    }[] | undefined;
+    live: number[];
+};
 export declare function readReviewTarget(engine: ResidentEngineSession, target: DocxReviewTarget): DocxReviewTargetRanges | null;
 export declare function readResidentReviewSnapshot(engine: ResidentEngineSession, registry: DocxProposalRegistry, frame: RetainedFrame, layoutRevision: number, reads?: {
     queries?: (frame: RetainedFrame, version: string) => DisplayListQueries | undefined;
@@ -21805,6 +21868,7 @@ export type { FontPackDiagnostic };
 export declare function fontPackDiagnostics(): Promise<FontPackDiagnostic[]>;
 
 // ---- packages/pptx/src/index.d.ts ----
+export type { FontDefinition, FontLoading, FontOptions, FontPack, FontProvider, FontSource } from '@betteroffice/fonts/options';
 export { paintSlide, sizeCanvasForSlide } from './render/canvas';
 export { decodePresentationImage, needsElementDecode, presentationImageBlob } from './render/image';
 export type { PresentationImageDecodeOptions } from './render/image';
@@ -22034,6 +22098,12 @@ export declare class ProposalPictureMediaTooLargeError extends Error {
 }
 
 // ---- packages/pptx/src/render/browserImage.d.ts ----
+/** @internal */
+export declare const MAX_BITMAP_PIXELS = 33554432;
+/** @internal */
+export declare const MAX_SVG_BYTES = 4194304;
+/** @internal */
+export declare const MAX_IMAGE_DIMENSION = 4096;
 export interface PresentationImageDecodeOptions {
     maxDimension?: number;
 }
@@ -22047,14 +22117,24 @@ export declare function setImageDecodeScale(source: CanvasImageSource, scale: {
 }): void;
 export declare function browserPresentationImageBlob(bytes: Uint8Array): Blob;
 export declare function needsElementDecode(blob: Blob): boolean;
+/** @internal */
+export declare function isSvgImage(bytes: Uint8Array): boolean;
+/** @internal */
+export declare function decodeSvgImage(bytes: Uint8Array, signal: AbortSignal): Promise<HTMLImageElement>;
 export declare function decodeBrowserPresentationImage(bytes: Uint8Array, errorMessage: string, options?: PresentationImageDecodeOptions): Promise<CanvasImageSource>;
 export declare function decodeBrowserImageBlob(blob: Blob, errorMessage: string, options?: PresentationImageDecodeOptions): Promise<CanvasImageSource>;
+/** @internal */
+export declare function rasterizeImage(source: CanvasImageSource, width: number, height: number): OffscreenCanvas | HTMLCanvasElement | undefined;
+/** @internal */
+export declare function rasterizeAndCloseBitmap(bitmap: ImageBitmap): OffscreenCanvas | HTMLCanvasElement | undefined;
 /**
  * A metafile's display bytes: `resolve`'s replay of it, unless the browser
  * path already draws it (a plain bitmap wrapper). Other images are unchanged.
  * @internal
  */
 export declare function metafileImageBytes(bytes: Uint8Array, resolve?: () => Uint8Array | undefined): Uint8Array;
+/** @internal */
+export declare function isVectorMetafile(bytes: Uint8Array): boolean;
 
 // ---- packages/pptx/src/render/canvas.d.ts ----
 import type { ImageEffect, SlideDisplayList } from '../types';
@@ -22109,6 +22189,8 @@ export declare function slideBackingStore(list: Pick<SlideDisplayList, 'width' |
 };
 export declare function sizeCanvasForSlide(canvas: SlideCanvasLike, list: Pick<SlideDisplayList, 'width' | 'height'>, dpr: number, scale?: number): void;
 export declare function paintSlide(ctx: CanvasRenderingContext2D, list: SlideDisplayList, dpr?: number, scale?: number, options?: PaintSlideOptions): Promise<void>;
+/** @internal */
+export declare function clampCrop(value: number | undefined): number;
 /** `getImageData` hands back straight alpha, which is what these are defined on. */
 export declare function applyImageEffects(data: Uint8ClampedArray, effects: ImageEffect[]): void;
 
@@ -25020,7 +25102,7 @@ export interface DisplayList {
  */
 import type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess } from '../../../shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
-import type { NumberFormatMutation, RangeStylePatch } from './wasm/loader';
+import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 export type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess, } from '../../../shared/host-contracts/edits';
 /** Provenance only: it neither grants permission nor selects history. */
 export type XlsxEditSource = 'host' | 'agent';
@@ -25090,6 +25172,8 @@ export type XlsxEditOperation = {
     op: 'setCellInputs';
     target: XlsxRangeTarget;
     inputs: string[][];
+    /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+    copyFrom?: XlsxCellAddress;
 } | {
     op: 'setCellValues';
     target: XlsxRangeTarget;
@@ -25099,6 +25183,8 @@ export type XlsxEditOperation = {
     op: 'setFormulas';
     target: XlsxRangeTarget;
     formulas: string[][];
+    /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+    copyFrom?: XlsxCellAddress;
 } | {
     /** Relative mutations resolve against each cell's current format. */
     op: 'setNumberFormat';
@@ -25108,6 +25194,14 @@ export type XlsxEditOperation = {
     op: 'patchStyle';
     target: XlsxRangeTarget;
     patch: RangeStylePatch;
+} | {
+    op: 'applyFormat';
+    target: XlsxRangeTarget;
+    source: XlsxRangeTarget;
+} | {
+    op: 'fillRange';
+    source: XlsxRangeTarget;
+    target: XlsxRangeTarget;
 } | {
     op: 'setColumnWidth';
     target: XlsxRangeTarget;
@@ -25141,6 +25235,26 @@ export type XlsxEditOperation = {
     op: 'setAutoFilter';
     target: XlsxRangeTarget;
     enabled: boolean;
+} | {
+    op: 'addConditionalFormat';
+    target: XlsxRangeTarget;
+    rule: ConditionalFormatRuleInput & {
+        format: DifferentialFormatInput;
+    };
+} | {
+    op: 'removeConditionalFormat';
+    sheetId: string;
+    ruleId: string;
+} | {
+    op: 'setDefinedName';
+    name: string;
+    refersTo: string;
+    scope?: string | null;
+    hidden?: boolean;
+} | {
+    op: 'deleteDefinedName';
+    name: string;
+    scope?: string | null;
 } | {
     /**
      * Literal replacement in each cell's entered text inside `target`, case-insensitive
@@ -25251,6 +25365,8 @@ export interface XlsxEditReceipt {
     changedCells: XlsxCellAddress[];
     replace?: XlsxReplaceStats;
     sheetId?: string;
+    /** The committed rule ID from `addConditionalFormat`. */
+    ruleId?: string;
 }
 /** What one step would do; it cannot be committed later. */
 export interface XlsxEditPreview {
@@ -25698,6 +25814,7 @@ export type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess
 export type { ExportCompletion, ExportDiagnostic, ExportSeverity, MarkdownAnchor, XlsxAnchor, XlsxExportCell, XlsxExportDefinedName, XlsxExportDiagnostic, XlsxExportDiagnosticCode, XlsxExportFailure, XlsxExportFailureCode, XlsxExportHyperlink, XlsxExportMerge, XlsxExportObject, XlsxExportOptions, XlsxExportResult, XlsxExportScope, XlsxExportSheet, XlsxExportTable, XlsxExportValue, XlsxFormulaResult, XlsxMarkdownContent, XlsxMarkdownOptions, XlsxObjectKind, XlsxSheetIdentity, XlsxSheetVisibility, XlsxSourcePart, XlsxStructuredContent, } from './exports';
 export type { XlsxDefinedNameOp, XlsxDefinedName, XlsxDefinedNamesRequest, XlsxDefinedNamesResult } from './definedNames';
 export type { ChartInfo, ChartSeriesInfo, ChartEdit, ChartMutation, ChartSeriesName, ChartResizeEdges } from './charts';
+export type { FontSource, FontLoading, FontDefinition, FontProvider, FontOptions, FontPack } from '@betteroffice/fonts/options';
 export { fontPackDiagnostics } from './fontPackDiagnostics';
 export type { FontPackDiagnostic } from './fontPackDiagnostics';
 export { fontPreflight, preloadPreflightWasm } from './wasm/preflight';
@@ -25730,6 +25847,15 @@ export declare function paintDisplayList(ctx: CanvasRenderingContext2D, dl: Disp
     x: number;
     y: number;
 }, options?: PaintOptions): void;
+
+// ---- packages/xlsx/src/render/pictures.d.ts ----
+type PictureBytes = ArrayBuffer | Uint8Array;
+type PictureResolver = (assetId: string) => ImageBitmap | null;
+export declare function createSheetPictures(read: (assetId: string) => PictureBytes | Promise<PictureBytes>, repaint?: () => void): PictureResolver & {
+    loadAll(assetIds: Iterable<string>): Promise<PictureResolver>;
+    dispose(): void;
+};
+export {};
 
 // ---- packages/xlsx/src/saveWarnings.d.ts ----
 export type { SaveResult, SaveWarning, SaveWarningCode } from '../../../shared/office-session/saveWarnings';
@@ -26191,6 +26317,8 @@ export type WorkbookCommandTicket = Omit<CommandTicket, 'ack'> & {
 };
 export type WorkbookSubmitOptions<X = unknown> = SubmitOptions<X>;
 export type WorkbookEchoHooks<X = unknown> = EchoHooks<X, WorkbookCommandFrame>;
+export declare function isConditionalFormatOrNameEdit(step: unknown): boolean;
+export declare function hasConditionalFormatOrNameEdit(steps: unknown): boolean;
 export declare function isWorkbookCommandFrameRequest(value: unknown): value is WorkbookCommandFrameRequest;
 export declare function validateWorkbookCommandEnvelope(value: unknown): asserts value is WorkbookCommand;
 export declare function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFrameBytes?: ReadonlyMap<number, number>): void;
@@ -27860,6 +27988,8 @@ export declare function fontPreflight(bytes: Uint8Array): Promise<FontPreflight>
 
 // ---- packages/xlsx/src/worker.d.ts ----
 export * from './workerSession';
+/** @internal */
+export { createSheetPictures } from './render/pictures';
 /** @internal */
 export type { CommandBasis, CommandIdentity, CommandStatus, WorkbookAck, WorkbookCommand, WorkbookCommandContext, WorkbookCommandFrame, WorkbookCommandFrameRequest, WorkbookCommandKind, WorkbookCommandPayload, WorkbookCommandSelection, WorkbookEditState, WorkbookEditPayload, WorkbookEditConnection, WorkbookEditFrame, WorkbookSharedCommand, WorkbookSharedAck, WorkbookSharedWireAck, WorkbookSharedOutcome, WorkbookCommandTicket, WorkbookEchoHooks, WorkbookSubmitOptions, WorkbookTicketOutcome, } from './session/commandProtocol';
 /** @internal */

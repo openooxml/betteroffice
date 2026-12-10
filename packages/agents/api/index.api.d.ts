@@ -14500,6 +14500,15 @@ export type DocxEditOperation = ({
     story: string;
     firstParaId: string;
     lastParaId: string;
+}
+/**
+ * Inserts a page break after an empty body paragraph's leading blocks, or in a new paragraph
+ * when the target has inline content. The native Rust package refuses this step because it
+ * cannot save an inserted page break.
+ */
+ | {
+    op: 'insertPageBreakAfter';
+    target: DocxParagraphTarget;
 } | {
     op: 'insertSectionBreakAfter';
     target: DocxParagraphTarget;
@@ -14541,11 +14550,13 @@ export interface DocxFormatTextOperation {
     onUnsupported?: 'refuse' | 'skip';
 }
 export type DocxEditStep = (Exclude<DocxEditOperation, {
-    op: 'setContentControlText';
+    op: 'insertPageBreakAfter' | 'setContentControlText';
 }> & {
     expect?: DocxEditGuard;
     suggest?: DocxEditSuggestion;
-}) | DocxSetContentControlTextStep;
+}) | Extract<DocxEditOperation, {
+    op: 'insertPageBreakAfter';
+}> | DocxSetContentControlTextStep;
 export interface DocxEditRequest {
     /** The version the targets were read at; a changed document refuses with `stale-version`. */
     expectVersion: string;
@@ -18349,6 +18360,7 @@ export interface ResidentCommentProjection {
     comments: Comment[];
     ids: Record<string, number>;
     sessionIds: Map<number, string>;
+    bodyOf(id: number): unknown;
 }
 /**
  * The IDs a save gives the session's comments, in synced comment order: a source comment keeps its
@@ -19191,6 +19203,11 @@ export type DocxDocumentRead = {
 } | {
     kind: 'readRevisions';
 } | {
+    kind: 'readReview';
+} | {
+    kind: 'commentLiveness';
+    includeComments?: boolean;
+} | {
     kind: 'rawSelectionInfo';
     selection: DocxCommandSelection;
 } | {
@@ -19333,6 +19350,22 @@ export interface DocxDocumentReadValues {
     };
     readParagraphs: DocxReadParagraphsResult;
     readRevisions: YrsRevisionInfo[];
+    readReview: {
+        revisions: YrsRevisionInfo[];
+        comments: {
+            id: number;
+            parentId: number | null;
+            author: string;
+            date: string | null;
+            text: string;
+            done: boolean;
+            anchors: YrsStoryRange[];
+        }[];
+    };
+    commentLiveness: {
+        live: number[];
+        comments?: Comment[];
+    };
     rawSelectionInfo: YrsSelectionText;
     clipboardSlice: DocxClipboardSlice;
     listStories: DocxListStoriesResult;
@@ -20190,6 +20223,36 @@ export interface DocxReviewSnapshot {
     revisionGeometry: Record<string, DisplayListRect[]>;
     proposalHighlights: Record<string, DisplayListRect[]>;
 }
+export declare function readResidentReviewComments(engine: ResidentEngineSession): {
+    id: number;
+    parentId: number | null;
+    author: string;
+    date: string | null;
+    text: string;
+    done: boolean;
+    anchors: {
+        story: string;
+        start: {
+            paraId: string;
+            offset: number;
+        };
+        end: {
+            paraId: string;
+            offset: number;
+        };
+    }[];
+}[];
+export declare function readResidentCommentLiveness(engine: ResidentEngineSession, includeComments?: boolean): {
+    comments?: Comment[] | {
+        id: number;
+        parentId: number | undefined;
+        author: string;
+        date: string;
+        done: boolean;
+        content: unknown;
+    }[] | undefined;
+    live: number[];
+};
 export declare function readReviewTarget(engine: ResidentEngineSession, target: DocxReviewTarget): DocxReviewTargetRanges | null;
 export declare function readResidentReviewSnapshot(engine: ResidentEngineSession, registry: DocxProposalRegistry, frame: RetainedFrame, layoutRevision: number, reads?: {
     queries?: (frame: RetainedFrame, version: string) => DisplayListQueries | undefined;
@@ -21400,15 +21463,175 @@ export declare function configureFontCdn(options: FontCdnOptions): void;
 /** @internal */
 export declare function fontCdnConfiguration(): FontCdnConfiguration;
 
+// ---- packages/fonts/src/fontOptions.d.ts ----
+/**
+ * @packageDocumentation
+ * @internal
+ */
+import type { BundledFontSource } from './provider';
+export type FontPack = 'latin' | 'intl' | 'cjk';
+export type FontLoading = 'on-demand' | 'preload';
+export type FontSource = 'bundled' | {
+    bundled: {
+        packs?: FontPack[];
+        profile?: 'full' | 'lean';
+        baseUrl?: string | URL;
+    };
+} | 'google' | 'backstop' | FontProvider;
+export type FontDefinition = {
+    family: string;
+    weight?: number | 'normal' | 'bold';
+    style?: 'normal' | 'italic';
+} & ({
+    src: string | URL;
+} | {
+    data: ArrayBuffer | Uint8Array;
+});
+export type FontOptions = {
+    fontSource?: FontSource;
+    fontLoading?: FontLoading;
+    fonts?: FontDefinition[];
+};
+export type FontProvider = BundledFontSource;
+type AppFontFace = {
+    family: string;
+    key: string;
+    bold: boolean;
+    italic: boolean;
+    weight: number;
+    style: 'normal' | 'italic';
+    src?: string;
+    data?: ArrayBuffer | Uint8Array;
+};
+type BundledSource = {
+    kind: 'bundled';
+    packs: FontPack[];
+    profile: 'full';
+    baseUrl?: string;
+};
+type BuiltInSource = BundledSource | {
+    kind: 'google';
+} | {
+    kind: 'backstop';
+};
+/** @internal */
+export type FontEnvironment = {
+    source: BuiltInSource | {
+        kind: 'provider';
+        provider: FontProvider;
+    };
+    loading: FontLoading;
+    faces: AppFontFace[];
+};
+/** @internal */
+export type FontWorkerOptions = {
+    source: BuiltInSource | {
+        kind: 'provider';
+    };
+    loading: FontLoading;
+    faces: (Omit<AppFontFace, 'data'> & {
+        data?: ArrayBuffer;
+    })[];
+};
+/** @internal */
+export type FontOptionsErrorCode = 'InvalidFontOptions' | 'UnsupportedProfile' | 'UnsupportedSource';
+/**
+ * Reports `InvalidFontOptions` for invalid values or combinations, including `src` with `'backstop'`.
+ * `UnsupportedProfile` reports the bundled `'lean'` profile.
+ * `UnsupportedSource` reports `'google'` when `browser` is `false`.
+ *
+ * @internal
+ */
+export declare class FontOptionsError extends Error {
+    readonly code: FontOptionsErrorCode;
+    constructor(code: FontOptionsErrorCode, message: string);
+}
+/**
+ * Sets defaults for subsequent normalization. Omitted fields retain their current defaults.
+ * A supplied `fontSource` replaces the entire source.
+ *
+ * @throws An error for invalid or unsupported options. Match on the error's `code` property.
+ */
+export declare function configureFonts(options: FontOptions): void;
+/** @internal */
+export declare function resetFontOptionsForTests(): void;
+/**
+ * Resolves each field from explicit options, deprecated aliases, {@link configureFonts} defaults,
+ * then runtime defaults (`'bundled'`, `'on-demand'`, `[]`). `fontSource` is replaced as a whole.
+ * A weight of at least 600 selects the bold slot.
+ *
+ * The `'backstop'` source contributes no external faces. Every path using that environment, including
+ * measurement, painting, and PNG export, makes zero font, CSS, or decoder requests.
+ *
+ * @throws {@link FontOptionsError} for invalid or unsupported options.
+ * @internal
+ */
+export declare function normalizeFontOptions(input: {
+    options?: {
+        fontSource?: FontSource;
+        fontLoading?: FontLoading;
+        fonts?: readonly FontDefinition[];
+    };
+    aliases?: {
+        fontSource?: FontSource;
+        fontLoading?: FontLoading;
+        fonts?: readonly FontDefinition[];
+    };
+    aliasNames?: Partial<Record<keyof FontOptions, string>>;
+    browser?: boolean;
+}): FontEnvironment;
+/**
+ * Returns whether the configured font defaults differ from the runtime defaults.
+ * It reflects {@link configureFonts} only, regardless of an editor's props.
+ *
+ * @internal
+ */
+export declare function hasConfiguredFontDefaults(): boolean;
+/**
+ * Editors read font props at the start of each document open. A change during or after an open
+ * triggers one development warning and applies at the next open without automatically reopening the document.
+ * Pass a stable custom provider, which is keyed by reference identity.
+ *
+ * @internal
+ */
+export declare function fontOptionsKey(input: {
+    environment: FontEnvironment;
+    aliases?: Record<string, unknown>;
+}): string;
+/**
+ * Editors store this key of their three raw font props at open and warn once in development
+ * if a later render has a different key while a document is open.
+ * Deprecated aliases and {@link configureFonts} defaults are excluded.
+ *
+ * @internal
+ */
+export declare function fontPropsKey(props: {
+    fontSource?: FontSource;
+    fontLoading?: FontLoading;
+    fonts?: readonly FontDefinition[];
+}): string;
+/**
+ * Creates structured-cloneable options for a worker. The provider stays on the calling side,
+ * and its source is marked as `{ kind: 'provider' }` in the worker options.
+ *
+ * @internal
+ */
+export declare function toFontWorkerOptions({ source, loading, faces }: FontEnvironment): FontWorkerOptions;
+export {};
+
 // ---- packages/fonts/src/fontRuntime.d.ts ----
 import type { FontDecoder } from './decode';
 import { type BundledFontFace } from './manifest';
 import { type BundledFontSource } from './provider';
+import { type FontOptions } from './fontOptions';
 import type { FontPackDiagnostic } from '../../../shared/fontPackDiagnostics';
 import { type FontCdnConfiguration } from './fontCdn';
 import type { FontAssetKind } from '../../../shared/office-session/optionalFontPacks';
 export interface FontAssetOptions {
-    /** Relative asset roots resolve against the document. Server roots must be absolute. */
+    /**
+     * Relative roots resolve against the document. Server roots must be absolute.
+     * @deprecated For `createFontProvider`, use `fontSource.bundled.baseUrl` with the versioned pack layout.
+     */
     baseUrl?: string | URL;
 }
 export type FontAssetUrls = Record<string, () => URL>;
@@ -21439,7 +21662,7 @@ export declare function createFontRuntime(lookup: FontPackLookup, { inspectDisk,
         decoder?: FontDecoder; /** @internal Entries this call creates are dropped once settled; concurrent requests still share one decode. */
         retain?: boolean;
     }) => Promise<void>;
-    createFontProvider: (options?: FontAssetOptions, runtime?: FontLoadOptions) => RuntimeFontSource;
+    createFontProvider: (options?: FontAssetOptions | Pick<FontOptions, "fontSource">, runtime?: FontLoadOptions) => RuntimeFontSource;
     decodeFontFaceOutsideEngine: FontDecoder;
     checkFontPacks: () => Promise<FontPackDiagnostic[]>;
 };
@@ -21448,6 +21671,7 @@ export type { FontPackDiagnostic } from '../../../shared/fontPackDiagnostics';
 // ---- packages/fonts/src/index.d.ts ----
 import type { FontAssetKind } from '../../../shared/office-session/optionalFontPacks';
 export { configureFontCdn, fontCdnConfiguration, type FontCdnOptions, type FontCdnConfiguration } from './fontCdn';
+export { configureFonts, type FontPack, type FontLoading, type FontSource, type FontDefinition, type FontOptions, type FontProvider, } from './fontOptions';
 export * from './manifest';
 export type { FontDecoder } from './decode';
 export type { BundledFontLoader, BundledFontSource } from './provider';
@@ -21460,7 +21684,7 @@ export declare const bundledFaceInstalled: (face: import("./manifest").BundledFo
 }) => Promise<ArrayBuffer>, registerBundledFontFace: (face: import("./manifest").BundledFontFace, cssFamily?: string, options?: import("./fontRuntime").FontAssetOptions, runtime?: {
     decoder?: import("./decode").FontDecoder;
     retain?: boolean;
-}) => Promise<void>, createFontProvider: (options?: import("./fontRuntime").FontAssetOptions, runtime?: {
+}) => Promise<void>, createFontProvider: (options?: import("./fontRuntime").FontAssetOptions | Pick<import("./fontOptions").FontOptions, "fontSource">, runtime?: {
     decoder?: import("./decode").FontDecoder;
     retain?: boolean;
     strict?: boolean | "except-optional-cdn-failure";
@@ -21659,6 +21883,8 @@ export interface SliceSource {
     /** Absolute URL of the index, skeleton, core and every chunk by manifest path. */
     urls: Record<string, string>;
     implicitCdnFiles?: string[];
+    /** @internal Reject redirects when the worker refetches these files. */
+    rejectRedirects?: true;
     /** The fetch timeout of the realm that opened the face. */
     timeoutMs?: number;
 }
@@ -22282,6 +22508,7 @@ export type { FontPackDiagnostic };
 export declare function fontPackDiagnostics(): Promise<FontPackDiagnostic[]>;
 
 // ---- packages/pptx/src/index.d.ts ----
+export type { FontDefinition, FontLoading, FontOptions, FontPack, FontProvider, FontSource } from '@betteroffice/fonts/options';
 export { paintSlide, sizeCanvasForSlide } from './render/canvas';
 export { decodePresentationImage, needsElementDecode, presentationImageBlob } from './render/image';
 export type { PresentationImageDecodeOptions } from './render/image';
@@ -22511,6 +22738,12 @@ export declare class ProposalPictureMediaTooLargeError extends Error {
 }
 
 // ---- packages/pptx/src/render/browserImage.d.ts ----
+/** @internal */
+export declare const MAX_BITMAP_PIXELS = 33554432;
+/** @internal */
+export declare const MAX_SVG_BYTES = 4194304;
+/** @internal */
+export declare const MAX_IMAGE_DIMENSION = 4096;
 export interface PresentationImageDecodeOptions {
     maxDimension?: number;
 }
@@ -22524,14 +22757,24 @@ export declare function setImageDecodeScale(source: CanvasImageSource, scale: {
 }): void;
 export declare function browserPresentationImageBlob(bytes: Uint8Array): Blob;
 export declare function needsElementDecode(blob: Blob): boolean;
+/** @internal */
+export declare function isSvgImage(bytes: Uint8Array): boolean;
+/** @internal */
+export declare function decodeSvgImage(bytes: Uint8Array, signal: AbortSignal): Promise<HTMLImageElement>;
 export declare function decodeBrowserPresentationImage(bytes: Uint8Array, errorMessage: string, options?: PresentationImageDecodeOptions): Promise<CanvasImageSource>;
 export declare function decodeBrowserImageBlob(blob: Blob, errorMessage: string, options?: PresentationImageDecodeOptions): Promise<CanvasImageSource>;
+/** @internal */
+export declare function rasterizeImage(source: CanvasImageSource, width: number, height: number): OffscreenCanvas | HTMLCanvasElement | undefined;
+/** @internal */
+export declare function rasterizeAndCloseBitmap(bitmap: ImageBitmap): OffscreenCanvas | HTMLCanvasElement | undefined;
 /**
  * A metafile's display bytes: `resolve`'s replay of it, unless the browser
  * path already draws it (a plain bitmap wrapper). Other images are unchanged.
  * @internal
  */
 export declare function metafileImageBytes(bytes: Uint8Array, resolve?: () => Uint8Array | undefined): Uint8Array;
+/** @internal */
+export declare function isVectorMetafile(bytes: Uint8Array): boolean;
 
 // ---- packages/pptx/src/render/canvas.d.ts ----
 import type { ImageEffect, SlideDisplayList } from '../types';
@@ -22586,6 +22829,8 @@ export declare function slideBackingStore(list: Pick<SlideDisplayList, 'width' |
 };
 export declare function sizeCanvasForSlide(canvas: SlideCanvasLike, list: Pick<SlideDisplayList, 'width' | 'height'>, dpr: number, scale?: number): void;
 export declare function paintSlide(ctx: CanvasRenderingContext2D, list: SlideDisplayList, dpr?: number, scale?: number, options?: PaintSlideOptions): Promise<void>;
+/** @internal */
+export declare function clampCrop(value: number | undefined): number;
 /** `getImageData` hands back straight alpha, which is what these are defined on. */
 export declare function applyImageEffects(data: Uint8ClampedArray, effects: ImageEffect[]): void;
 
@@ -25497,7 +25742,7 @@ export interface DisplayList {
  */
 import type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess } from '../../../shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
-import type { NumberFormatMutation, RangeStylePatch } from './wasm/loader';
+import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 export type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess, } from '../../../shared/host-contracts/edits';
 /** Provenance only: it neither grants permission nor selects history. */
 export type XlsxEditSource = 'host' | 'agent';
@@ -25567,6 +25812,8 @@ export type XlsxEditOperation = {
     op: 'setCellInputs';
     target: XlsxRangeTarget;
     inputs: string[][];
+    /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+    copyFrom?: XlsxCellAddress;
 } | {
     op: 'setCellValues';
     target: XlsxRangeTarget;
@@ -25576,6 +25823,8 @@ export type XlsxEditOperation = {
     op: 'setFormulas';
     target: XlsxRangeTarget;
     formulas: string[][];
+    /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+    copyFrom?: XlsxCellAddress;
 } | {
     /** Relative mutations resolve against each cell's current format. */
     op: 'setNumberFormat';
@@ -25585,6 +25834,14 @@ export type XlsxEditOperation = {
     op: 'patchStyle';
     target: XlsxRangeTarget;
     patch: RangeStylePatch;
+} | {
+    op: 'applyFormat';
+    target: XlsxRangeTarget;
+    source: XlsxRangeTarget;
+} | {
+    op: 'fillRange';
+    source: XlsxRangeTarget;
+    target: XlsxRangeTarget;
 } | {
     op: 'setColumnWidth';
     target: XlsxRangeTarget;
@@ -25618,6 +25875,26 @@ export type XlsxEditOperation = {
     op: 'setAutoFilter';
     target: XlsxRangeTarget;
     enabled: boolean;
+} | {
+    op: 'addConditionalFormat';
+    target: XlsxRangeTarget;
+    rule: ConditionalFormatRuleInput & {
+        format: DifferentialFormatInput;
+    };
+} | {
+    op: 'removeConditionalFormat';
+    sheetId: string;
+    ruleId: string;
+} | {
+    op: 'setDefinedName';
+    name: string;
+    refersTo: string;
+    scope?: string | null;
+    hidden?: boolean;
+} | {
+    op: 'deleteDefinedName';
+    name: string;
+    scope?: string | null;
 } | {
     /**
      * Literal replacement in each cell's entered text inside `target`, case-insensitive
@@ -25728,6 +26005,8 @@ export interface XlsxEditReceipt {
     changedCells: XlsxCellAddress[];
     replace?: XlsxReplaceStats;
     sheetId?: string;
+    /** The committed rule ID from `addConditionalFormat`. */
+    ruleId?: string;
 }
 /** What one step would do; it cannot be committed later. */
 export interface XlsxEditPreview {
@@ -26175,6 +26454,7 @@ export type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess
 export type { ExportCompletion, ExportDiagnostic, ExportSeverity, MarkdownAnchor, XlsxAnchor, XlsxExportCell, XlsxExportDefinedName, XlsxExportDiagnostic, XlsxExportDiagnosticCode, XlsxExportFailure, XlsxExportFailureCode, XlsxExportHyperlink, XlsxExportMerge, XlsxExportObject, XlsxExportOptions, XlsxExportResult, XlsxExportScope, XlsxExportSheet, XlsxExportTable, XlsxExportValue, XlsxFormulaResult, XlsxMarkdownContent, XlsxMarkdownOptions, XlsxObjectKind, XlsxSheetIdentity, XlsxSheetVisibility, XlsxSourcePart, XlsxStructuredContent, } from './exports';
 export type { XlsxDefinedNameOp, XlsxDefinedName, XlsxDefinedNamesRequest, XlsxDefinedNamesResult } from './definedNames';
 export type { ChartInfo, ChartSeriesInfo, ChartEdit, ChartMutation, ChartSeriesName, ChartResizeEdges } from './charts';
+export type { FontSource, FontLoading, FontDefinition, FontProvider, FontOptions, FontPack } from '@betteroffice/fonts/options';
 export { fontPackDiagnostics } from './fontPackDiagnostics';
 export type { FontPackDiagnostic } from './fontPackDiagnostics';
 export { fontPreflight, preloadPreflightWasm } from './wasm/preflight';
@@ -26207,6 +26487,15 @@ export declare function paintDisplayList(ctx: CanvasRenderingContext2D, dl: Disp
     x: number;
     y: number;
 }, options?: PaintOptions): void;
+
+// ---- packages/xlsx/src/render/pictures.d.ts ----
+type PictureBytes = ArrayBuffer | Uint8Array;
+type PictureResolver = (assetId: string) => ImageBitmap | null;
+export declare function createSheetPictures(read: (assetId: string) => PictureBytes | Promise<PictureBytes>, repaint?: () => void): PictureResolver & {
+    loadAll(assetIds: Iterable<string>): Promise<PictureResolver>;
+    dispose(): void;
+};
+export {};
 
 // ---- packages/xlsx/src/saveWarnings.d.ts ----
 export type { SaveResult, SaveWarning, SaveWarningCode } from '../../../shared/office-session/saveWarnings';
@@ -26668,6 +26957,8 @@ export type WorkbookCommandTicket = Omit<CommandTicket, 'ack'> & {
 };
 export type WorkbookSubmitOptions<X = unknown> = SubmitOptions<X>;
 export type WorkbookEchoHooks<X = unknown> = EchoHooks<X, WorkbookCommandFrame>;
+export declare function isConditionalFormatOrNameEdit(step: unknown): boolean;
+export declare function hasConditionalFormatOrNameEdit(steps: unknown): boolean;
 export declare function isWorkbookCommandFrameRequest(value: unknown): value is WorkbookCommandFrameRequest;
 export declare function validateWorkbookCommandEnvelope(value: unknown): asserts value is WorkbookCommand;
 export declare function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFrameBytes?: ReadonlyMap<number, number>): void;
@@ -28337,6 +28628,8 @@ export declare function fontPreflight(bytes: Uint8Array): Promise<FontPreflight>
 
 // ---- packages/xlsx/src/worker.d.ts ----
 export * from './workerSession';
+/** @internal */
+export { createSheetPictures } from './render/pictures';
 /** @internal */
 export type { CommandBasis, CommandIdentity, CommandStatus, WorkbookAck, WorkbookCommand, WorkbookCommandContext, WorkbookCommandFrame, WorkbookCommandFrameRequest, WorkbookCommandKind, WorkbookCommandPayload, WorkbookCommandSelection, WorkbookEditState, WorkbookEditPayload, WorkbookEditConnection, WorkbookEditFrame, WorkbookSharedCommand, WorkbookSharedAck, WorkbookSharedWireAck, WorkbookSharedOutcome, WorkbookCommandTicket, WorkbookEchoHooks, WorkbookSubmitOptions, WorkbookTicketOutcome, } from './session/commandProtocol';
 /** @internal */
