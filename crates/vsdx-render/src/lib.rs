@@ -2882,7 +2882,10 @@ mod tests {
                                 assert!(run.start < run.end && !run.glyphs.is_empty(), "{label}");
                                 for glyph in &run.glyphs {
                                     assert!(boundary(glyph.cluster), "{label}");
-                                    assert!((run.start..run.end).contains(&glyph.cluster), "{label}");
+                                    assert!(
+                                        (run.start..run.end).contains(&glyph.cluster),
+                                        "{label}"
+                                    );
                                 }
                             }
                         }

@@ -77,8 +77,9 @@ impl Renderer {
             text.get(after.start..)
                 .is_some_and(|rest| rest.starts_with(is_combining_mark))
                 && !text.get(before.start..before.end).is_some_and(|previous| {
-                    previous
-                        .ends_with(|ch: char| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+                    previous.ends_with(|ch: char| {
+                        ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')
+                    })
                 })
         }) {
             let Some(end) = group.last().map(|cluster| cluster.end) else {
