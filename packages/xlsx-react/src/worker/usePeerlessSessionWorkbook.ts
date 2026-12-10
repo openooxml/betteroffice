@@ -1,7 +1,7 @@
 import { workbookSessionRecovery, WorkbookRecoveryReplayError } from '@betteroffice/xlsx';
 import type { OpenWorkbookSessionOptions, WorkbookSession } from '@betteroffice/xlsx';
 import {
-  fontOptionsKey, fontPropsKey, normalizeFontOptions, toFontWorkerOptions,
+  fontOptionsKey, fontPropsKey, hasConfiguredFontDefaults, normalizeFontOptions, toFontWorkerOptions,
   type FontEnvironment, type FontOptions, type FontWorkerOptions,
 } from '@betteroffice/fonts/options';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -318,9 +318,7 @@ function openFontEnvironment({ fontSource, fontLoading, fonts, defaultFonts, rem
   const browser = typeof document !== 'undefined';
   if (fontSource === undefined && fontLoading === undefined && fonts === undefined) {
     const environment = normalizeFontOptions({ browser: defaultFonts !== undefined || browser });
-    const { source } = environment;
-    const legacy = environment.loading === 'on-demand' && !environment.faces.length
-      && source.kind === 'bundled' && source.baseUrl === undefined && source.packs.length === 3;
+    const legacy = !hasConfiguredFontDefaults();
     if (legacy || defaultFonts === undefined) return { environment, aliases, legacy };
   }
   if (warnAliases) {
@@ -339,7 +337,8 @@ function openFontEnvironment({ fontSource, fontLoading, fonts, defaultFonts, rem
 
 async function prepareWorkerFonts(
   source: FontEnvironment['source'], options: FontWorkerOptions, props: Pick<FontProps, 'remoteFonts' | 'loadFontFace'>,
-  decoder: WorkbookSession['call']['decodeFontFace'], signal: AbortSignal, sessionPaint?: XlsxSessionPaint,
+  decoder: WorkbookSession['call']['decodeFontFace'], signal: AbortSignal, onMissing: (error: Error) => void,
+  sessionPaint?: XlsxSessionPaint,
 ): Promise<WorkerFonts> {
   const { createDefaultFontPainter, xlsxDefaultFontManager } = await defaultFontPainterModule.load();
   signal.throwIfAborted();
@@ -348,6 +347,7 @@ async function prepareWorkerFonts(
   signal.throwIfAborted();
   const worker: WorkerFonts = { source, prepared, painter: createDefaultFontPainter(decoder, () => worker.repaint?.(), {
     ...props, source, prepared, onSettled: () => worker.settled?.(), ...(sessionPaint ? { sessionPaint } : {}),
+    onMissing: options.loading === 'on-demand' ? onMissing : undefined,
   }) };
   signal.addEventListener('abort', () => worker.painter.dispose(), { once: true });
   return worker;
@@ -441,9 +441,15 @@ export function usePeerlessSessionWorkbook(
         });
         opened = peerless;
         if (!legacy && peerless.failure) { void opened.dispose(); return; }
+        let reportedMissingFontPack = false;
+        const onMissing = (error: Error) => {
+          if (reportedMissingFontPack || !peerless.current || peerless.retiring || controller.signal.aborted) return;
+          reportedMissingFontPack = true;
+          try { latest.current.onError?.(error); } catch {}
+        };
         const workerFonts = preparation
           ? await prepareWorkerFonts(environment.source, preparation.options, preparation.aliases,
-            session.call.decodeFontFace, controller.signal, xlsxSessionPaintOf(session))
+            session.call.decodeFontFace, controller.signal, onMissing, xlsxSessionPaintOf(session))
           : undefined;
         if (!current() || controller.signal.aborted) return;
         const api = createAsyncEditorApi(peerless, commands, () => latest.current.bridge, workerFonts &&
