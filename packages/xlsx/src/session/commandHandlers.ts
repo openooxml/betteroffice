@@ -28,8 +28,12 @@ function editSheetId(step: XlsxEditStep | undefined): string | undefined {
   return 'target' in step ? step.target?.sheetId : undefined;
 }
 
+function hasRangeSource(step: XlsxEditStep | undefined): step is Extract<XlsxEditStep, { source: XlsxRangeTarget }> {
+  return step?.op === 'applyFormat' || step?.op === 'fillRange';
+}
+
 function editSource(step: XlsxEditStep | undefined) {
-  if (step?.op === 'applyFormat') return step.source;
+  if (hasRangeSource(step)) return step.source;
   return step?.op === 'setCellInputs' || step?.op === 'setFormulas' ? step.copyFrom : undefined;
 }
 
@@ -38,7 +42,7 @@ export function hasEngineBatchEdit(steps: unknown): boolean {
     if (!step || typeof step !== 'object') return false;
     const prototype = Object.getPrototypeOf(step);
     return (prototype === null || prototype === Object.prototype) &&
-      (step.op === 'applyFormat' || step.copyFrom !== undefined || isConditionalFormatOrNameEdit(step));
+      (hasRangeSource(step) || step.copyFrom !== undefined || isConditionalFormatOrNameEdit(step));
   });
 }
 
@@ -66,7 +70,7 @@ export function translateWorkbookSheetIds(
       if (source && typeof source.sheetId === 'string') {
         const reserved = sheetId !== source.sheetId ? translated : undefined;
         const sourceId = translateId(source.sheetId, reserved);
-        if (step.op === 'applyFormat') step = { ...step, source: { ...step.source, sheetId: sourceId } };
+        if (hasRangeSource(step)) step = { ...step, source: { ...step.source, sheetId: sourceId } };
         if ((step.op === 'setCellInputs' || step.op === 'setFormulas') && step.copyFrom) {
           step = { ...step, copyFrom: { ...step.copyFrom, sheetId: sourceId } };
         }
@@ -990,7 +994,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
         if (layoutChanged) state.mergesDirty = state.catalogDirty = true;
       }
       if (Array.prototype.some.call(steps, (step: XlsxEditStep) =>
-        step.op === 'patchStyle' || step.op === 'setNumberFormat' || step.op === 'applyFormat')) {
+        step.op === 'patchStyle' || step.op === 'setNumberFormat' || hasRangeSource(step))) {
         state.formattingDirty = true;
       }
     } else if (op.method === 'patchRangeStyle' || op.method === 'setNumberFormat' ||

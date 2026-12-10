@@ -637,6 +637,10 @@ export type XlsxEditOperation = {
     target: XlsxRangeTarget;
     source: XlsxRangeTarget;
 } | {
+    op: 'fillRange';
+    source: XlsxRangeTarget;
+    target: XlsxRangeTarget;
+} | {
     op: 'setColumnWidth';
     target: XlsxRangeTarget;
     width: number | null;

@@ -199,6 +199,7 @@ interface PeerlessEntry {
   draft: InputDraft | null;
   target: XlsxRangeTarget | null;
   after?: PeerlessWorkerCommandTicket | number;
+  draftDependency?: PeerlessTicket;
   ticket: PeerlessTicket;
   result: ReturnType<typeof deferred<CommandStatus>>;
   frame?: WorkbookCommandFrameRequest;
@@ -254,6 +255,7 @@ export function createPeerlessWorkerInputCoordinator(
   let outstanding = new Map<number, PeerlessEntry>();
   const acknowledgements = new Map<number, PeerlessTicket>();
   let draft: InputDraft | null = null;
+  const draftDependencies = new WeakMap<XlsxRangeTarget, PeerlessTicket | null>();
   let rejected: readonly InputDraft[] = [];
   const refusals = new WeakMap<InputDraft, XlsxCommandAdmissionError>();
   let failure: { error: unknown } | null = null;
@@ -525,12 +527,13 @@ export function createPeerlessWorkerInputCoordinator(
           if (dependency?.lease && dependency.lease !== cycle) {
             queue.shift(); cancel(entry, new XlsxCommandAdmissionError('document-replaced')); continue;
           }
-          const afterSeq = dependency?.outcome ? undefined :
+          const draftOutcome = entry.draftDependency?.outcome?.status;
+          const afterSeq = dependency?.outcome || draftOutcome === 'applied' || draftOutcome === 'noop' ? undefined :
             typeof entry.after === 'number' ? entry.after : entry.after?.seq ?? undefined;
           if (typeof entry.after === 'number' && (!Number.isSafeInteger(entry.after) || entry.after <= 0 || entry.after >= nextSeq)) {
             queue.shift(); cancel(entry, new WorkerInputRefusal('Invalid command dependency')); continue;
           }
-          if (entry.after && !dependency?.outcome && afterSeq === undefined) break;
+          if (dependency && !dependency.outcome && afterSeq === undefined) break;
           queue.shift();
           const dispatch = () => {
             const seq = nextSeq++;
@@ -611,12 +614,15 @@ export function createPeerlessWorkerInputCoordinator(
         !(input.kind === 'applyOps' && 'toolbar' in input.payload && input.payload.toolbar.id === 'refreshProposals'))) {
         throw new XlsxCommandAdmissionError('input-failed');
       }
+      const after = options.after === null ? undefined : options.after ??
+        (admittedAfter !== undefined ? (fence ? admittedAfter.last : admittedAfter.boundary) ?? undefined : fence ? last : boundary);
+      const draftTarget = value && typeof after === 'number' ? hooks.draftTarget?.(value) : undefined;
+      const draftDependency = draftTarget && draftDependencies.get(draftTarget);
       const entry: PeerlessEntry = {
         input: input ? structuredClone(commandSelection(input, options.selection)) : null,
         draft: value ? Object.freeze({ ...value }) : null,
         target,
-        after: options.after === null ? undefined : options.after ??
-          (admittedAfter !== undefined ? (fence ? admittedAfter.last : admittedAfter.boundary) ?? undefined : fence ? last : boundary),
+        after, draftDependency: draftDependency?.lease === cycle && draftDependency.seq === after ? draftDependency : undefined,
         ticket, result, fence, prepare, gate, dispatch: options.dispatch,
         frame: structuredClone('frame' in options ? options.frame : hooks.frame?.()),
         selection: structuredClone(options.selection),
@@ -629,6 +635,7 @@ export function createPeerlessWorkerInputCoordinator(
         JSON.stringify(previous.target) === JSON.stringify(entry.target)) {
         previous.input = entry.input;
         previous.draft = entry.draft;
+        previous.draftDependency = entry.draftDependency;
         previous.frame = entry.frame;
         previous.selectionRevision = entry.selectionRevision;
         submitted.set(value, previous.ticket);
@@ -873,6 +880,15 @@ export function createPeerlessWorkerInputCoordinator(
     setDraft(value) {
       current();
       if (!inputBarrier?.pendingTarget && (!value || (!draft && !inputBarrier?.composition))) inputBarrier = undefined;
+      if (value) {
+        const after = hooks.dependency?.(value);
+        if (typeof after === 'number') {
+          const target = hooks.draftTarget?.(value);
+          if (target && !draftDependencies.has(target)) {
+            draftDependencies.set(target, outstanding.get(after)?.ticket ?? null);
+          }
+        }
+      }
       draft = value ? Object.freeze({ ...value }) : null;
     },
     discardRejected(value) {
