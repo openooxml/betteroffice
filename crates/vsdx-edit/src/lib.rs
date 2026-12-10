@@ -3300,6 +3300,54 @@ mod tests {
         cell.remove(&mut txn, field);
     }
 
+    fn assert_peer_formula_removal_is_refused(
+        session: &DiagramSession,
+        tamper: impl FnOnce(&Doc, &str, &str),
+    ) {
+        let before = session.snapshot().unwrap();
+        let peer = peer_doc(session, 9);
+        let (shape, cell) = ("page:1:shape:1", "Width");
+        remove_peer_cell_field(&peer, shape, cell, "formula");
+        tamper(&peer, shape, cell);
+        assert!(session.apply_update_v1(&peer_update(session, &peer)).is_err());
+        assert_eq!(session.snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn remote_removal_of_formula_with_package_baseline_is_refused() {
+        let source = undo_redo_fixture(true);
+        let session = DiagramSession::open(&source, 7).unwrap();
+        assert_peer_formula_removal_is_refused(&session, |_, _, _| {});
+    }
+
+    #[test]
+    fn remote_update_removing_protected_formula_is_refused() {
+        let guarded = session();
+        add_cell(&guarded, "Width", Some("GUARD(1)"), Some("1"));
+        assert_peer_formula_removal_is_refused(&guarded, |_, _, _| {});
+
+        let locked = session();
+        add_cell(&locked, "Width", Some("1"), Some("1"));
+        add_cell(&locked, "LockWidth", None, Some("1"));
+        assert_peer_formula_removal_is_refused(&locked, |_, _, _| {});
+    }
+
+    #[test]
+    fn remote_removal_of_formula_and_cell_map_is_refused() {
+        let session = session();
+        add_cell(&session, "Width", Some("2"), Some("1"));
+        assert_peer_formula_removal_is_refused(&session, remove_peer_cell);
+    }
+
+    #[test]
+    fn remote_removal_of_formula_with_cached_value_change_is_refused() {
+        let session = session();
+        add_cell(&session, "Width", Some("2"), Some("1"));
+        assert_peer_formula_removal_is_refused(&session, |peer, shape, cell| {
+            write_peer_cell_field(peer, shape, cell, "value", "3");
+        });
+    }
+
     fn delete_peer_shape(peer: &Doc, page_id: &str, shape_id: &str) {
         let mut txn = peer.transact_mut();
         let sheets = txn.get_map(SHEETS).unwrap();
@@ -3826,6 +3874,183 @@ mod tests {
             first.encode_state_as_update_v1(),
             second.encode_state_as_update_v1()
         );
+    }
+
+    fn sync_peer(a: &DiagramSession, b: &DiagramSession) -> EditResult<DiagramSnapshot> {
+        b.apply_update_v1(&peer_update(b, a.yrs_doc()))
+    }
+
+    #[test]
+    fn resize_undo_reaches_peer() {
+        let source = include_bytes!("../../../apps/demo/public/betteroffice-demo.vsdx");
+        let a = DiagramSession::open(source, 21).unwrap();
+        let b = DiagramSession::open_from_update(&a.encode_state_as_update_v1(), 22).unwrap();
+        let before = a.snapshot().unwrap();
+        a.set_shape_bounds(
+            &EditCtx::local("a"),
+            "page:1",
+            "page:1:shape:20",
+            ["2", "3", "4", "5"].map(str::to_owned),
+        )
+        .unwrap();
+        let resized = a.snapshot().unwrap();
+        assert_ne!(resized, before);
+        assert_eq!(sync_peer(&a, &b).expect("peer accepts resize"), resized);
+
+        assert!(a.undo());
+        assert_eq!(a.snapshot().unwrap(), before);
+        assert_eq!(sync_peer(&a, &b).expect("peer accepts resize undo"), before);
+
+        assert!(a.redo());
+        assert_eq!(a.snapshot().unwrap(), resized);
+        assert_eq!(sync_peer(&a, &b).expect("peer accepts resize redo"), resized);
+    }
+
+    fn undo_redo_fixture(with_baseline: bool) -> Vec<u8> {
+        let mut package = vsdx_parse::parse_vsdx(include_bytes!(
+            "../../vsdx-parse/tests/fixtures/foundation.vsdx"
+        ))
+        .unwrap();
+        let cell = |name, value| {
+            let formula = if with_baseline {
+                format!(" F='{value}'")
+            } else {
+                String::new()
+            };
+            format!("<Cell N='{name}' V='{value}'{formula}/>")
+        };
+        let bounds = format!(
+            "{}{}{}{}{}",
+            cell("PinX", "2.5"),
+            cell("PinY", "2"),
+            cell("Width", "3"),
+            cell("Height", "2"),
+            cell("Angle", "0"),
+        );
+        let page = format!(
+            "<PageContents xmlns='http://schemas.microsoft.com/office/visio/2012/main'><Shapes>
+               <Shape ID='1' Type='Shape'>{bounds}<Text>Original</Text>
+                 <Section N='Property'><Row N='Count'>{}<Cell N='Type' V='2'/></Row></Section>
+               </Shape>
+               <Shape ID='2' Type='Shape'>{bounds}
+                 <Cell N='OneD' V='1'/><Cell N='BeginX' V='1'/><Cell N='BeginY' V='1'/>
+                 <Cell N='EndX' V='4'/><Cell N='EndY' V='3'/>
+                 <Section N='Geometry'>
+                   <Row IX='0' T='MoveTo'>{}{}</Row><Row IX='1' T='LineTo'>{}{}</Row>
+                 </Section>
+               </Shape>
+             </Shapes></PageContents>",
+            cell("Value", "1"),
+            cell("X", "0"),
+            cell("Y", "0"),
+            cell("X", "2"),
+            cell("Y", "1"),
+        );
+        assert!(package.replace_part("visio/pages/page1.xml", page.into_bytes()));
+        vsdx_parse::write_vsdx(&package).unwrap()
+    }
+
+    #[test]
+    fn undo_redo_updates_reach_peer_for_each_edit_kind() {
+        const PAGE: &str = "page:1";
+        const ORIGINAL_SHAPE: &str = "page:1:shape:1";
+        let kinds = [
+            "move",
+            "resize",
+            "rotate",
+            "text edit",
+            "shape data",
+            "connector reroute",
+            "reorder",
+            "delete original shape",
+            "delete session-added shape",
+            "add shape",
+        ];
+        let ctx = EditCtx::local("a");
+        let draft = stencil_instance_draft(None);
+        let mut failures = Vec::new();
+        for (baseline, with_baseline) in [("value-only", false), ("baseline formula", true)] {
+            let source = undo_redo_fixture(with_baseline);
+            for kind in kinds {
+                let setup = || -> EditResult<_> {
+                    let a = DiagramSession::open(&source, 21)?;
+                    let shape = if kind == "delete session-added shape" {
+                        let added = a.add_shape(&ctx, PAGE, &draft)?;
+                        a.add_undo_barrier();
+                        added.shape_id
+                    } else {
+                        ORIGINAL_SHAPE.to_owned()
+                    };
+                    let b = DiagramSession::open_from_update(&a.encode_state_as_update_v1(), 22)?;
+                    Ok((a, b, shape))
+                };
+                let (a, b, shape) = match setup() {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        failures.push(format!("{kind} ({baseline}) setup: {error}"));
+                        continue;
+                    }
+                };
+                let edit = || -> EditResult<()> {
+                    match kind {
+                        "move" => a.move_shape(&ctx, PAGE, &shape, "6", "7").map(drop),
+                        "resize" => a.resize_shape(&ctx, PAGE, &shape, "4", "5").map(drop),
+                        "rotate" => a.set_cell_formula(&ctx, PAGE, &shape, "Angle", "1").map(drop),
+                        "text edit" => a.set_shape_text(&ctx, PAGE, &shape, "Edited").map(drop),
+                        "shape data" => {
+                            let write = data_write(&CellRow::Name("Count".to_owned()), "2");
+                            let receipts = a.set_shape_data(&ctx, PAGE, &shape, &[write])?;
+                            match receipts.into_iter().find_map(|receipt| receipt.refusal) {
+                                Some(reason) => Err(EditError::InvalidState(reason)),
+                                None => Ok(()),
+                            }
+                        }
+                        "connector reroute" => a
+                            .set_connector_route(
+                                &ctx,
+                                PAGE,
+                                "page:1:shape:2",
+                                &[(1.0, 1.0), (4.0, 3.0)],
+                            )
+                            .map(drop),
+                        "reorder" => a.reorder_shape(&ctx, PAGE, &shape, 1).map(drop),
+                        "delete original shape" | "delete session-added shape" => {
+                            a.delete_shape(&ctx, PAGE, &shape).map(drop)
+                        }
+                        "add shape" => a.add_shape(&ctx, PAGE, &draft).map(drop),
+                        _ => unreachable!(),
+                    }
+                };
+                let mut check_step = |step, local: EditResult<()>| {
+                    let result = local.and_then(|()| {
+                        if sync_peer(&a, &b)? != a.snapshot()? {
+                            return Err(EditError::InvalidState("snapshots differ".to_owned()));
+                        }
+                        if kind == "text edit" {
+                            let expected = if step == "undo" { "Original" } else { "Edited" };
+                            if a.shape_text(PAGE, &shape)? != expected
+                                || b.shape_text(PAGE, &shape)? != expected
+                            {
+                                return Err(EditError::InvalidState("unexpected text".to_owned()));
+                            }
+                        }
+                        Ok(())
+                    });
+                    if let Err(error) = result {
+                        failures.push(format!("{kind} ({baseline}) {step}: {error}"));
+                    }
+                };
+                let applied = |changed: bool| {
+                    changed.then_some(()).ok_or_else(|| {
+                        EditError::InvalidState("no history entry applied".to_owned())
+                    })
+                };
+                check_step("edit", edit());
+                check_step("undo", applied(a.undo()));
+                check_step("redo", applied(a.redo()));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]
