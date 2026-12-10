@@ -18,6 +18,13 @@ crate-type = ["cdylib", "rlib"]
 [features]
 base-latin = ["ooxml-text/base-latin"]
 font-registration = []
+pdf = [
+    "dep:base64",
+    "dep:image",
+    "dep:ooxml-pdf",
+    "dep:sha2",
+    "ooxml-drawingml/tiff",
+]
 test-support = []
 wasm-query = []
 
@@ -30,10 +37,14 @@ wasm-query = []
 wasm-opt = ['-O3']
 
 [dependencies]
+base64 = { version = "0.22", optional = true }
 foldhash = { version = "0.2", default-features = false }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"], optional = true }
 libm.workspace = true
 ooxml-drawingml = { workspace = true, features = ["chart"] }
+ooxml-pdf = { workspace = true, optional = true }
 ooxml-text.workspace = true
+sha2 = { version = "0.10", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 unicode-segmentation = "1.12"
@@ -48,3 +59,4 @@ betteroffice-fonts = { workspace = true, features = ["manager"] }
 # the glyph-run emission tests build an explicit FontStore (register the
 # Liberation fixture) and drive build_display_list_json_with_fonts directly
 ooxml-text.workspace = true
+png = "0.18"
