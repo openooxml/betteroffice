@@ -49,6 +49,7 @@ jobs:
       package_tests: ${{ steps.route.outputs.package_tests }}
       rust: ${{ steps.route.outputs.rust }}
       native_viewer: ${{ steps.route.outputs.native_viewer }}
+      render_parity: ${{ steps.route.outputs.render_parity }}
     steps:
       - uses: actions/checkout@v7.0.1
         continue-on-error: true
@@ -66,7 +67,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          ROUTE_GROUPS: packages python native_viewer package_tests:2:self rust:2:self
+          ROUTE_GROUPS: packages python native_viewer package_tests:2:self rust:2:self render_parity:self
           ROUTE_PEER_GROUPS: browser:4:self corpus:self
           BO_CI_GH_LIMIT: ${{ vars.BO_CI_GH_LIMIT }}
           BO_CI_GH_RESERVE: ${{ vars.BO_CI_GH_RESERVE }}
@@ -765,6 +766,7 @@ jobs:
           MATURIN_PEP517_ARGS: --profile gate
         run: |
           python -m pip install --upgrade pip pytest
+          python -m pip install --require-hashes -r scripts/office-quality/requirements-pdfium.txt
           python -I scripts/python_font_packs.py --out "$RUNNER_TEMP/font-packs"
           python -m pip install "$RUNNER_TEMP"/font-packs/*.whl
           for binding in $(node scripts/python-bindings.mjs --paths); do
@@ -772,6 +774,8 @@ jobs:
           done
 
       - name: Test
+        env:
+          BETTEROFFICE_REQUIRE_PDFIUM: "1"
         run: |
           for binding in $(node scripts/python-bindings.mjs --paths); do
             (cd "$binding" && pytest -q)
@@ -780,6 +784,7 @@ jobs:
       - name: Test DOCX at depth 128 in Python
         env:
           BETTEROFFICE_DOCX_TEST_NESTING_DEPTH: "128"
+          BETTEROFFICE_REQUIRE_PDFIUM: "1"
         run: |
           python -m pip install --find-links "$RUNNER_TEMP/font-packs" -e bindings/python-docx
           pytest -q bindings/python-docx/tests/test_deep_nesting.py
@@ -1159,6 +1164,125 @@ jobs:
           done
           cp scripts/native-bindings-smoke.mjs "$smoke_dir/smoke.mjs"
           deno run --no-config --node-modules-dir=manual --allow-read --allow-env --allow-ffi "$smoke_dir/smoke.mjs" "$PWD"
+
+  render-parity:
+    name: Render parity
+    needs: [route, native-build, native-parity]
+    if: ${{ !cancelled() && needs.native-build.result == 'success' && needs.native-parity.result == 'success' }}
+    runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.render_parity || 'kyora-8x16' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Download the native bindings
+        id: native
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.native-build.outputs.artifact-name != ''
+        continue-on-error: true
+        with:
+          name: ${{ needs.native-build.outputs.artifact-name }}
+          path: .
+
+      - name: Download the WASM and font outputs
+        id: wasm
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.native-parity.outputs.artifact-name != ''
+        continue-on-error: true
+        with:
+          name: ${{ needs.native-parity.outputs.artifact-name }}
+          path: .
+
+      - name: Verify the build artifacts
+        env:
+          NATIVE_DOWNLOAD: ${{ steps.native.outcome }}
+          WASM_DOWNLOAD: ${{ steps.wasm.outcome }}
+        run: |
+          verify() {
+            local artifact=$1 download=$2
+            if [[ "$download" != success || ! -s "$artifact.sha" ]]; then
+              echo "::error::$artifact artifact or commit file is missing. Rerun its build job."
+              exit 1
+            fi
+            if [[ "$(cat "$artifact.sha")" != "$GITHUB_SHA" ]]; then
+              echo "::error::$artifact artifact commit does not match $GITHUB_SHA."
+              exit 1
+            fi
+          }
+          verify native-bindings "$NATIVE_DOWNLOAD"
+          verify native-wasm "$WASM_DOWNLOAD"
+          missing=0
+          for format in xlsx pptx; do
+            directory="bindings/$format-native"
+            if [[ ! -s "$directory/index.js" ]]; then
+              echo "::error::Missing $directory/index.js from the native bindings artifact."
+              missing=1
+            fi
+            if ! compgen -G "$directory/betteroffice-$format-native.*.node" > /dev/null; then
+              echo "::error::Missing $directory/betteroffice-$format-native.*.node from the native bindings artifact."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the desktop app and its editor packages
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: |
+          (cd packages/docx && bunx tsup && bun scripts/copy-assets.ts)
+          (cd packages/xlsx && bunx tsup)
+          (cd packages/pptx && bunx tsup)
+          for format in docx xlsx pptx; do
+            bun run --filter "@betteroffice/$format-i18n" build
+            bun run --filter "@betteroffice/$format-react" build
+          done
+          bun run --filter @betteroffice/desktop build
+
+      - name: Resolve the Playwright version
+        id: playwright
+        run: |
+          version="$(bunx playwright --version | awk '{print $2}')"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Playwright browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install headless Chromium
+        run: bunx playwright install chromium
+
+      - name: Install the Chromium system packages
+        run: |
+          echo 'Acquire::Retries "1"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; DPkg::Lock::Timeout "60"; Acquire::AllowReleaseInfoChange::Label "true";' | sudo tee /etc/apt/apt.conf.d/80-ci-retries >/dev/null
+          for attempt in 1 2 3; do
+            if bunx playwright install-deps chromium; then exit 0; fi
+            echo "::warning::Chromium system packages failed to install (attempt $attempt of 3)"
+            if [ "$attempt" = 1 ]; then sleep 30; elif [ "$attempt" = 2 ]; then sleep 90; fi
+          done
+          echo "::group::Resolver diagnosis"
+          cat /etc/resolv.conf || true
+          resolvectl status 2>/dev/null | head -20 || true
+          getent hosts archive.ubuntu.com || echo "lookup failed"
+          echo "::endgroup::"
+          exit 1
+
+      - name: Run render parity in Chromium
+        env:
+          BETTEROFFICE_RENDER_PARITY: '1'
+        run: bunx playwright test --config e2e/browser/playwright.config.ts
 
   native:
     name: Native gate
