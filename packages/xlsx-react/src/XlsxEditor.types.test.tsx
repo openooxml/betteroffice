@@ -17,6 +17,7 @@ test('default and in-thread props preserve the async contextual API', () => {
       assertType<Equal<ReturnType<typeof api.exportStructured>, Promise<ReturnType<import('@betteroffice/xlsx').WorkbookHandle['exportStructured']>>>>();
       // @ts-expect-error
       api.handle;
+      assertType<Equal<Parameters<typeof api.save>, []>>();
       assertType<Equal<ReturnType<typeof api.save>, Promise<Uint8Array>>>();
     }} />,
     <XlsxEditor experimentalWorkerOpen={false} onReady={(api) => {
