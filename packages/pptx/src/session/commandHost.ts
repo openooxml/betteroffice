@@ -115,6 +115,8 @@ export interface PresentationCommandHostOptions {
   installDefaultFonts?(faces: readonly DefaultFontFace[]): Promise<readonly DefaultFontFace[]>;
   /** Asks the main thread for a face; used only when the session opened with `hostFontFaces`. */
   loadFontFace?(request: FontFaceLookup, retry?: () => void): Promise<DefaultFontFace | null>;
+  /** A face missing under an explicit bundled root; called at most once per session. */
+  onMissingFontPack?(error: Error): void;
   svgDecoder?: Pick<ReturnType<typeof createCommandSvgDecoder>, 'decodeCanvas' | 'signal'>;
   pictureProgress?(): void;
 }
@@ -203,10 +205,16 @@ export function registerPresentationCommandHandlers(
     fontCdn = configuration;
     setFontCdnConfiguration(configuration);
   }
+  let missingFontPackReported = false;
+  const reportMissingFontPack = (error: Error) => {
+    if (missingFontPackReported || disposed) return;
+    missingFontPackReported = true;
+    try { options.onMissingFontPack?.(error); } catch {}
+  };
   const sessionFontProvider = (fonts: FontModule) => () => {
     if (!fontProvider) {
       const loading = fontPolicy?.kind === 'bundled'
-        ? fonts.commandFontProvider.load(fontCdn, fontPolicy) : fonts.commandFontProvider.load(fontCdn);
+        ? fonts.commandFontProvider.load(fontCdn, fontPolicy, reportMissingFontPack) : fonts.commandFontProvider.load(fontCdn);
       fontProvider = loading;
       void loading.catch(() => { if (fontProvider === loading) fontProvider = undefined; });
     }
@@ -2022,6 +2030,7 @@ export function registerPresentationCommandHandlers(
       if (policy) {
         fontPolicy = structuredClone(policy);
         fontProvider = undefined;
+        missingFontPackReported = false;
       }
       if (fontPolicy?.kind !== 'host') useFontCdn(input.fontCdn);
       hostFontFaces = input.hostFontFaces === true;

@@ -298,6 +298,7 @@ export type PptxAsyncEditorProps = Omit<PptxInThreadEditorProps,
 type FontSessionOptions = FontPolicyOption & {
   loadHostFontFace?: FontOptionsFaceLoader;
   warnFontFaces?: (error?: Error) => void;
+  reportMissingFontPack?: (error: Error) => void;
 };
 export type PptxAsyncEditorInternalProps = ResolvedFontProps<Omit<PptxAsyncEditorProps, 'file'>> & FontSessionOptions & { file?: Uint8Array };
 
