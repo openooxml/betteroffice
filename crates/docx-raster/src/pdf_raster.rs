@@ -116,8 +116,10 @@ mod tests {
     fn begin_page_restores_an_exhausted_replay_budget() {
         let emf = include_bytes!("../../ooxml-metafile/tests/fixtures/shapes.emf");
         let fonts = FontStore::default();
-        let mut raster = PdfPictureRaster::default();
-        raster.replay = ooxml_metafile::ReplayBudget { work: 0, pixels: 0 };
+        let mut raster = PdfPictureRaster {
+            replay: ooxml_metafile::ReplayBudget { work: 0, pixels: 0 },
+            pending: None,
+        };
         assert!(
             raster
                 .prepare_raster_picture(emf, &fonts, 1_000_000, 1_000_000)
