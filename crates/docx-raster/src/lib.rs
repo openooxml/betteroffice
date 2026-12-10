@@ -10,6 +10,7 @@ mod shadow;
 
 pub use font::{GlyphCache, measure_text};
 #[cfg(feature = "pdf")]
+#[doc(hidden)]
 pub use pdf_raster::PdfPictureRaster;
 
 use std::collections::{BTreeMap, HashMap};

@@ -4,6 +4,7 @@ use docx_layout::pdf::PictureRaster;
 use ooxml_pdf::ImageSource;
 use ooxml_text::FontStore;
 
+#[doc(hidden)]
 pub struct PdfPictureRaster {
     replay: ooxml_metafile::ReplayBudget,
     pending: Option<ooxml_raster::svg::SvgImage>,
@@ -15,6 +16,12 @@ impl PdfPictureRaster {
             replay: ooxml_metafile::ReplayBudget::default(),
             pending: None,
         }
+    }
+}
+
+impl Default for PdfPictureRaster {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -98,5 +105,23 @@ impl PictureRaster for PdfPictureRaster {
             height: size.height(),
             pixels: pixels.into(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn begin_page_restores_an_exhausted_replay_budget() {
+        let emf = include_bytes!("../../ooxml-metafile/tests/fixtures/shapes.emf");
+        let fonts = FontStore::default();
+        let mut raster = PdfPictureRaster::default();
+        raster.replay = ooxml_metafile::ReplayBudget { work: 0, pixels: 0 };
+        assert!(raster.prepare_raster_picture(emf, &fonts, 1_000_000, 1_000_000).is_none());
+        assert!(raster.render_raster_picture().is_none());
+        raster.begin_page();
+        assert!(raster.prepare_raster_picture(emf, &fonts, 1_000_000, 1_000_000).is_some());
+        assert!(raster.render_raster_picture().is_some());
     }
 }

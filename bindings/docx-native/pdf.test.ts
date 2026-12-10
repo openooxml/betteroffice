@@ -164,6 +164,65 @@ test('native docx PDF embeds a synthetic PNG picture from the document', async (
   }
 });
 
+test('native docx PDF draws one picture referenced from many header regions', async () => {
+  const parts = raw.unzip_docx(onePage) as Record<string, Uint8Array>;
+  const blue = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==';
+  parts['word/media/image1.png'] = new Uint8Array(Buffer.from(blue, 'base64'));
+  parts['[Content_Types].xml'] = encoder.encode(new TextDecoder().decode(parts['[Content_Types].xml'])
+    .replace('</Types>', '<Default Extension="png" ContentType="image/png"/></Types>'));
+  const session = new raw.EditSession(506);
+  try {
+    session.set_media_tokens(true);
+    session.open_docx(raw.rezip_docx(parts), true);
+    const pages = Array.from({ length: 64 }, (_, index) => ({
+      pageIndex: index, width: 160, height: 60, primitives: [],
+      header: { rId: `header${index}`, kind: 'header', y: 0, height: 20, primitives: [{ kind: 'image', relId: 'media:0', x: 10, y: 10, w: 10, h: 10 }] },
+    }));
+    const exported = await exportPdf(session, JSON.stringify({ pages }));
+    expect(pageCount(exported.bytes)).toBe(64);
+    expect(exported.bytes.toString('latin1')).toContain('/Subtype /Image');
+    expect(exported.warnings.some((warning) => warning.kind === 'image_undecodable')).toBe(false);
+  } finally {
+    session.free();
+  }
+});
+
+test('native docx PDF refuses an unbuilt page as not laid out', async () => {
+  const session = new raw.EditSession(507);
+  try {
+    session.open_docx(onePage, true);
+    const list = JSON.stringify({ pages: [{ pageIndex: 0, width: 160, height: 60, unbuilt: true, primitives: [] }] });
+    const error = caughtValue(() => exportPdf(session, list));
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toStartWith('pdf-invalid:');
+    expect((error as Error).message).toContain('not laid out');
+    expect((error as Error).message).toContain('page is unavailable');
+    expect((error as Error).message).not.toContain('out of range');
+  } finally {
+    session.free();
+  }
+});
+
+test('native docx PDF refuses invalid page sizes as pdf-invalid', async () => {
+  const session = new raw.EditSession(508);
+  try {
+    session.open_docx(onePage, true);
+    for (const [width, height] of [[-160, 60], [0, 60], [160, 0], [160, -60]]) {
+      const list = JSON.stringify({ pages: [{ pageIndex: 0, width, height, primitives: [] }] });
+      const error = caughtValue(() => exportPdf(session, list));
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toStartWith('pdf-invalid:');
+      expect((error as Error).message).not.toStartWith('pdf-render:');
+    }
+    const infinite = '{"pages":[{"pageIndex":0,"width":1e999,"height":60,"primitives":[]}]}';
+    const error = caughtValue(() => exportPdf(session, infinite));
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toStartWith('pdf-invalid:');
+  } finally {
+    session.free();
+  }
+});
+
 test('native docx PDF reports a dropped picture with a known warning kind', async () => {
   const session = new raw.EditSession(504);
   try {

@@ -454,6 +454,91 @@ fn collect_png_images(
     }
 }
 
+fn insert_pdf_picture(
+    images: &mut docx_raster::ImageMap,
+    collected: &mut u64,
+    cap: u64,
+    key: String,
+    bytes: Vec<u8>,
+) -> std::result::Result<(), ()> {
+    let total = collected.checked_add(bytes.len() as u64).ok_or(())?;
+    if total > cap {
+        return Err(());
+    }
+    *collected = total;
+    images.insert(key, bytes);
+    Ok(())
+}
+
+fn collect_pdf_images(
+    document: &Document,
+    primitives: &[docx_layout::display_list::Primitive],
+    scope: docx_raster::ImageScope<'_>,
+    images: &mut docx_raster::ImageMap,
+    collected: &mut u64,
+    cap: u64,
+) -> std::result::Result<(), ()> {
+    let mut collect = |reference: &str| -> std::result::Result<(), ()> {
+        let key = docx_raster::scoped_image_key(scope, reference);
+        if images.contains_key(&key) {
+            return Ok(());
+        }
+        let Some(bytes) = document.media_raster_bytes(reference) else {
+            return Ok(());
+        };
+        insert_pdf_picture(images, collected, cap, key, bytes)
+    };
+    for primitive in primitives {
+        match primitive {
+            docx_layout::display_list::Primitive::Image(image) => collect(&image.rel_id)?,
+            docx_layout::display_list::Primitive::Shape(shape) => {
+                if let Some(reference) = shape
+                    .attrs
+                    .fill_paint
+                    .as_ref()
+                    .and_then(|paint| {
+                        paint
+                            .get("pictureSrc")
+                            .or_else(|| paint.get("pictureRelId"))
+                    })
+                    .and_then(serde_json::Value::as_str)
+                {
+                    collect(reference)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod pdf_picture_tests {
+    use super::*;
+
+    #[test]
+    fn collected_picture_copies_count_against_the_cap() {
+        let mut images = docx_raster::ImageMap::new();
+        let mut collected = 0u64;
+        for index in 0..4 {
+            let part = format!("r{index}");
+            let key = docx_raster::scoped_image_key(
+                docx_raster::ImageScope::HeaderFooter(&part),
+                "media:0",
+            );
+            insert_pdf_picture(&mut images, &mut collected, 64, key, vec![7u8; 16]).unwrap();
+        }
+        assert_eq!(collected, 64);
+        let key = docx_raster::scoped_image_key(
+            docx_raster::ImageScope::HeaderFooter("r4"),
+            "media:0",
+        );
+        assert!(insert_pdf_picture(&mut images, &mut collected, 64, key, vec![7u8; 16]).is_err());
+        assert_eq!(collected, 64);
+        assert_eq!(images.len(), 4);
+    }
+}
+
 fn optional_result<T>(value: Option<T>) -> Either<T, Undefined> {
     match value {
         Some(value) => Either::A(value),
@@ -926,20 +1011,34 @@ impl EditSession {
             }
         };
         for &index in &selected {
-            let page = list
-                .pages
-                .get(index as usize)
-                .filter(|page| !page.unbuilt)
-                .ok_or_else(|| {
-                    throw_error(
+            let Some(page) = list.pages.get(index as usize) else {
+                return Err(throw_error(
+                    &env,
+                    &format!(
+                        "pdf-invalid: page {index} is out of range for {} pages",
+                        list.pages.len()
+                    ),
+                ));
+            };
+            if page.unbuilt {
+                return Err(throw_error(
+                    &env,
+                    &format!(
+                        "pdf-invalid: page {index} is not laid out: page is unavailable"
+                    ),
+                ));
+            }
+            for (name, number) in [("width", &page.width), ("height", &page.height)] {
+                if !number
+                    .as_f64()
+                    .is_some_and(|value| value.is_finite() && value > 0.0)
+                {
+                    return Err(throw_error(
                         &env,
-                        &format!(
-                            "pdf-invalid: page {index} is out of range for {} pages",
-                            list.pages.len()
-                        ),
-                    )
-                })?;
-            let _ = page;
+                        &format!("pdf-invalid: page {index} has an invalid {name}"),
+                    ));
+                }
+            }
         }
         let chains: docx_layout::text_placement::FontChains = chains
             .into_iter()
@@ -951,35 +1050,64 @@ impl EditSession {
             })
             .collect();
         let mut images = docx_raster::ImageMap::new();
-        for &index in &selected {
-            let display_page = &list.pages[index as usize];
-            collect_png_images(
-                &document,
-                &display_page.primitives,
-                docx_raster::ImageScope::Body,
-                &mut images,
-            );
-            for region in [&display_page.header, &display_page.footer]
-                .into_iter()
-                .flatten()
-            {
-                collect_png_images(
+        let mut collected = 0u64;
+        let cap = docx_layout::pdf::MAX_IMAGE_CACHE_BYTES;
+        let collect_result = (|| -> std::result::Result<(), ()> {
+            for &index in &selected {
+                let display_page = &list.pages[index as usize];
+                collect_pdf_images(
                     &document,
-                    &region.primitives,
-                    docx_raster::ImageScope::HeaderFooter(&region.r_id),
+                    &display_page.primitives,
+                    docx_raster::ImageScope::Body,
                     &mut images,
-                );
+                    &mut collected,
+                    cap,
+                )?;
+                for region in [&display_page.header, &display_page.footer]
+                    .into_iter()
+                    .flatten()
+                {
+                    collect_pdf_images(
+                        &document,
+                        &region.primitives,
+                        docx_raster::ImageScope::HeaderFooter(&region.r_id),
+                        &mut images,
+                        &mut collected,
+                        cap,
+                    )?;
+                }
+                for area in &display_page.note_areas {
+                    let kind = if area.kind.as_deref() == Some("endnote") {
+                        docx_raster::NoteKind::Endnote
+                    } else {
+                        docx_raster::NoteKind::Footnote
+                    };
+                    let scope = docx_raster::ImageScope::Notes(kind);
+                    collect_pdf_images(
+                        &document,
+                        &area.separator_primitives,
+                        scope,
+                        &mut images,
+                        &mut collected,
+                        cap,
+                    )?;
+                    collect_pdf_images(
+                        &document,
+                        &area.primitives,
+                        scope,
+                        &mut images,
+                        &mut collected,
+                        cap,
+                    )?;
+                }
             }
-            for area in &display_page.note_areas {
-                let kind = if area.kind.as_deref() == Some("endnote") {
-                    docx_raster::NoteKind::Endnote
-                } else {
-                    docx_raster::NoteKind::Footnote
-                };
-                let scope = docx_raster::ImageScope::Notes(kind);
-                collect_png_images(&document, &area.separator_primitives, scope, &mut images);
-                collect_png_images(&document, &area.primitives, scope, &mut images);
-            }
+            Ok(())
+        })();
+        if collect_result.is_err() {
+            return Err(throw_error(
+                &env,
+                &format!("pdf-resource-limit: collected pictures exceed {cap} bytes"),
+            ));
         }
         let mut raster = docx_raster::PdfPictureRaster::new();
         let raster_ref: &mut dyn docx_layout::pdf::PictureRaster = &mut raster;

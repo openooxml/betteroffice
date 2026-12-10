@@ -20,18 +20,24 @@ mod tests {
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><circle cx="2" cy="2" r="2"/></svg>"#,
         );
         let fonts = FontStore::default();
+        let emf = include_bytes!("../../../ooxml-metafile/tests/fixtures/shapes.emf");
         let mut raster = PdfPictureRaster::new();
+        for _ in 0..100_000 {
+            let _ = raster.prepare_raster_picture(emf, &fonts, 1_000_000, 1);
+        }
         assert!(
             raster
-                .prepare_raster_picture(
-                    include_bytes!("../../../ooxml-metafile/tests/fixtures/shapes.emf"),
-                    &fonts,
-                    1_000_000,
-                    0,
-                )
+                .prepare_raster_picture(emf, &fonts, 1_000_000, 1_000_000)
                 .is_none()
         );
         assert!(raster.render_raster_picture().is_none());
+        raster.begin_page();
+        assert!(
+            raster
+                .prepare_raster_picture(emf, &fonts, 1_000_000, 1_000_000)
+                .is_some()
+        );
+        assert!(raster.render_raster_picture().is_some());
 
         let raster_ref: &mut dyn PictureRaster = &mut raster;
         let mut painter = docx_layout::pdf::PdfPainter::new(None, None, Some(raster_ref));
