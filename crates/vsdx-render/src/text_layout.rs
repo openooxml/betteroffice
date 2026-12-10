@@ -122,7 +122,6 @@ impl Renderer {
         offset: u32,
         cache: &mut LayoutCache,
     ) {
-        #[cfg(test)]
         if self.disable_rtl_glyphs {
             return;
         }

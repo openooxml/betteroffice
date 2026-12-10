@@ -504,7 +504,6 @@ pub struct Renderer {
     font_bytes: usize,
     registered_fonts: BTreeMap<(String, bool, bool), ooxml_text::FontId>,
     layer_overrides: BTreeMap<(String, u32), bool>,
-    #[cfg(test)]
     disable_rtl_glyphs: bool,
 }
 impl Default for Renderer {
@@ -520,7 +519,6 @@ impl Renderer {
             font_bytes: 0,
             registered_fonts: BTreeMap::new(),
             layer_overrides: BTreeMap::new(),
-            #[cfg(test)]
             disable_rtl_glyphs: false,
         }
     }
