@@ -2888,6 +2888,14 @@ mod tests {
                                     );
                                 }
                             }
+                            if family == "Calibri" && text == "fi fi ffi" {
+                                let shaped: u32 = line
+                                    .glyph_runs
+                                    .iter()
+                                    .map(|run| run.end - run.start)
+                                    .sum();
+                                assert_eq!(shaped, line.end - line.start, "{label}");
+                            }
                         }
                     }
                 }
