@@ -61,7 +61,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ROUTE_GROUPS: browser:4:self corpus:self
-          ROUTE_PEER_GROUPS: ${{ github.event_name != 'workflow_dispatch' && 'packages python native_viewer package_tests:2:self rust:2:self' || '' }}
+          ROUTE_PEER_GROUPS: ${{ github.event_name != 'workflow_dispatch' && 'packages python native_viewer package_tests:2:self rust:2:self render_parity:self' || '' }}
           BO_CI_GH_LIMIT: ${{ vars.BO_CI_GH_LIMIT }}
           BO_CI_GH_RESERVE: ${{ vars.BO_CI_GH_RESERVE }}
           BO_CI_SH_LIMIT: ${{ vars.BO_CI_SH_LIMIT }}
