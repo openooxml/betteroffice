@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createRef } from 'react';
 import JSZip from 'jszip';
+import { parseDocx } from '@betteroffice/docx/docx';
 import type { DisplayList } from '@betteroffice/docx/layout/render';
 import { DEFAULT_PARAGRAPH_FLASH_COLOR, DEFAULT_PARAGRAPH_FLASH_DURATION_MS } from '@betteroffice/docx/utils';
 
@@ -194,7 +195,7 @@ test('an in-thread preview paints first and onReady exposes the committed full d
   });
 }, 40_000);
 
-test('readDocument matches legacy getDocument after the same edits on both routes', async () => {
+test('readDocument agrees across routes after text edits and carries a worker comment', async () => {
   const { workers } = await installPeerlessWorker();
   const buffer = await pagedDocx(1, 2);
   const inThreadRef = createRef<Editor>();
@@ -203,7 +204,9 @@ test('readDocument matches legacy getDocument after the same edits on both route
   const workerReady = mock(() => {});
   render(<DocxEditor ref={inThreadRef} documentBuffer={buffer.slice(0)} experimentalWorkerOpen={false}
     showToolbar={false} onReady={inThreadReady} />);
-  render(<DocxEditor ref={workerRef} documentBuffer={buffer.slice(0)} showToolbar={false} onReady={workerReady} />);
+  const workerBuffer = buffer.slice(0);
+  const workerProps = { ref: workerRef, documentBuffer: workerBuffer, showToolbar: false, onReady: workerReady };
+  render(<DocxEditor {...workerProps} />);
   await waitFor(() => {
     expect(inThreadReady).toHaveBeenCalledTimes(1);
     expect(workerReady).toHaveBeenCalledTimes(1);
@@ -235,6 +238,41 @@ test('readDocument matches legacy getDocument after the same edits on both route
     expect(inThreadRead).toEqual({ version: routes[0]!.version, document: legacy });
     expect(workerRead).toEqual({ version: routes[1]!.version, document: legacy });
   }
+
+  const comment = { search: 'Page 1', text: 'Review this paragraph', author: 'Reviewer' };
+  const before = await worker.readDocument();
+  expect(before.document.package.document.comments ?? []).toHaveLength(0);
+  await act(async () => {
+    expect(await worker.insertComment({ ...comment, paraId: routes[1]!.paraId })).toBe(1);
+  });
+  const workerRead = await worker.readDocument();
+  expect(workerRead.document.package.document.comments).toMatchObject([{ author: 'Reviewer' }]);
+  expect(JSON.stringify(workerRead.document.package.document.comments)).toContain('Review this paragraph');
+}, 40_000);
+
+test('readDocument reflects edits after loading a parsed document in the worker', async () => {
+  const { workers } = await installPeerlessWorker();
+  const parsed = await parseDocx(await pagedDocx(1, 2), { preloadFonts: false });
+  const ref = createRef<Editor>();
+  const ready = mock(() => {});
+  render(<DocxEditor ref={ref} showToolbar={false} onReady={ready} />);
+  await waitFor(() => expect(ref.current).not.toBeNull());
+  act(() => ref.current!.loadDocument(parsed));
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+  expect(workers.some(worker => worker.requests.includes('openSource'))).toBe(true);
+
+  const api = ref.current!;
+  const read = await api.readParagraphs({ view: 'accepted' });
+  if (!read.ok) throw new Error(read.failure.message);
+  await act(async () => {
+    const result = await api.applyEdits({ expectVersion: read.version, steps: [{
+      op: 'insertText', target: { kind: 'paragraph', story: 'body', paraId: read.paragraphs[0]!.paraId }, at: 'end', text: ' Edited.',
+    }] });
+    expect(result).toMatchObject({ ok: true, applied: true });
+  });
+  const { document, version } = await api.readDocument();
+  expect(version).not.toBe(read.version);
+  expect(JSON.stringify(document.package.document.content)).toContain(' Edited.');
 }, 40_000);
 
 for (const route of ['worker', 'in-thread', 'capability fallback'] as const) {

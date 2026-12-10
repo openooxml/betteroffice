@@ -48,7 +48,7 @@ for the limits of each replacement.
 
 | Throws | Use instead |
 | --- | --- |
-| `getDocument` | `readParagraphs` or `exportStructuredWithPages` |
+| `getDocument` | `readDocument` |
 | `getPageContent` | `exportStructuredWithPages` |
 | `findInDocument` | `findParagraphs` |
 | `getSelectionInfo` | `readSelectionInfo` |
@@ -184,12 +184,11 @@ After `onReady`, use `readParagraphs` for text or `exportStructuredWithPages`
 for structured content with page locations. Use `onDocumentChange` to decide
 when to refresh those reads. To locate paragraphs by identity, use
 `getParagraphIdentities` for the current document and `resolveParagraphAnchors`
-for existing anchors. When you need the full parsed document, call `save()`
-directly to produce a DOCX snapshot and parse it on demand. This bypasses
-`onSaveRequest` and calls `onSave` if you supplied it.
+for existing anchors. Use `readDocument()` for the full model and its version.
+For DOCX snapshot bytes, call `save()` directly. This bypasses `onSaveRequest`
+and calls `onSave` if you supplied it.
 
 ```ts
-import { parseDocx } from "@betteroffice/docx";
 import type { DocxEditorRef } from "@betteroffice/docx-react";
 
 async function readBodyParagraphs(editor: DocxEditorRef) {
@@ -197,9 +196,8 @@ async function readBodyParagraphs(editor: DocxEditorRef) {
   return result.ok ? result.paragraphs : null;
 }
 
-async function parseCurrentSnapshot(editor: DocxEditorRef) {
-  const bytes = await editor.save();
-  return bytes ? await parseDocx(bytes) : null;
+async function readCurrentDocument(editor: DocxEditorRef) {
+  return (await editor.readDocument()).document;
 }
 ```
 

@@ -39,6 +39,7 @@ import {
   LAYOUT_POLL_MS,
   LAYOUT_REFUSALS,
 } from '../internals/workerOpenExport';
+import { workerOpenSave } from '../internals/workerOpenSave';
 import type { DocxHostSearch } from './useHostSearch';
 import {
   awaitWorkerOpenReplica,
@@ -824,7 +825,8 @@ export function useDocxEditorRefApi({
       readDocument: async () => {
         if (held() && readWorkerDocument) {
           const { session } = await flushedSession(pagedEditorRef, experimentalWorkerOpen);
-          const { version, value } = await readWorkerDocument({ kind: 'document' });
+          const projection = workerOpenSave(session)?.documentProjection?.(commentsRef?.current ?? comments);
+          const { version, value } = await readWorkerDocument({ kind: 'document', ...projection });
           if (pagedEditorRef.current?.getYrsSession() !== session) throw new Error('The document changed while reading it');
           return { version, document: value };
         }

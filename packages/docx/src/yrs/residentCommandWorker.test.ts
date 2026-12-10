@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from 'bun:test';
+import { beforeAll, expect, setSystemTime, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
@@ -6,6 +6,7 @@ import { applyFrameDeltaOwned, decodeFrameDelta, type RetainedFrame } from '../l
 import { displayPrimitiveRect } from '../layout/render/displayListGeometry';
 import { loadRustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
 import { getCommentText } from '../utils/comments';
+import { DEFAULT_COMPATIBILITY_FLAGS } from '../docx/settingsParser';
 import { preloadEditWasm } from './wasm/index';
 import { EditSession as EngineEditSession } from '../wasm/engineEdit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
@@ -1295,15 +1296,54 @@ test('the document read returns the live model and edit version before saving', 
     const edit = applied.editState?.batch?.result;
     if (!edit?.ok || !edit.applied) throw new Error('The worker did not apply the edit');
 
-    const after = await client.documentRead({ kind: 'document' });
+    const settings = { defaultTabStop: 420, compatibilityFlags: DEFAULT_COMPATIBILITY_FLAGS };
+    const host = { package: { ...before.value.package, settings } };
+    const after = await client.documentRead({ kind: 'document', host });
     expect(after.version).toBe(edit.version);
     expect(after.version).not.toBe(before.version);
     expect(getCommentText(before.value.package.document.content)).toBe('Seed');
     expect(getCommentText(after.value.package.document.content)).toBe('Seed edited');
     expect(getCommentText(after.value.package.headers?.get('rIdHeader')?.content)).toBe('H');
+    expect(after.value.package.settings).toEqual(settings);
     expect(after.value.originalBuffer).toEqual(before.value.originalBuffer);
     expect(worker.requests).not.toContain('save');
   } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('reading an edited document preserves the bytes of its next worker save', async () => {
+  const saveEdited = async (read: boolean) => {
+    const headerXml = '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:p w14:paraId="0000E001"><w:r><w:t>Header</w:t></w:r></w:p></w:hdr>';
+    const { client, initial, point } = await openWorker({ headersFooters: true, headerXml });
+    try {
+      const { version } = await client.documentRead({ kind: 'readParagraphs', request: { view: 'accepted' } });
+      const applied = await client.edit(intent(1, initial.version, 'applyEdits', { request: {
+        expectVersion: version,
+        steps: [
+          { op: 'insertText', target: { kind: 'paragraph', story: 'body', paraId: point.paraId }, at: 'end', text: ' body edit' },
+          { op: 'insertText', target: { kind: 'paragraph', story: 'hf:rIdHeader', paraId: '0000E001' }, at: 'end', text: ' header edit' },
+        ],
+      } }));
+      expect(applied.editState?.batch?.result).toMatchObject({ ok: true, applied: true });
+      if (read) {
+        const { value } = await client.documentRead({ kind: 'document' });
+        expect(getCommentText(value.package.document.content)).toBe('Seed body edit');
+        expect(getCommentText(value.package.headers?.get('rIdHeader')?.content)).toBe('Header header edit');
+      }
+      const { bytes } = await client.save({ comments: [] });
+      const saved = new Uint8Array(bytes);
+      const parts = unzipContainer(saved);
+      const decoder = new TextDecoder();
+      expect(decoder.decode(parts['word/document.xml'])).toContain(' body edit');
+      expect(decoder.decode(parts['word/header.xml'])).toContain(' header edit');
+      return saved;
+    } finally { client.destroy(); }
+  };
+
+  setSystemTime(new Date('2026-10-02T12:00:00Z'));
+  try {
+    const withoutRead = await saveEdited(false);
+    expect(await saveEdited(true)).toEqual(withoutRead);
+  } finally { setSystemTime(); }
 }, TIMEOUT);
 
 test('worker batch validation and ordered edits return receipts, refuse stale requests, and undo once', async () => {

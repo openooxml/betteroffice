@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import { useRef } from 'react';
 import { createStyleResolver } from '@betteroffice/docx/styles';
+import type { Comment } from '@betteroffice/docx/types/content';
 import type { Document } from '@betteroffice/docx/types/document';
 import type { DisplayList, DisplayListQueries } from '@betteroffice/docx/layout/render';
 import type { Layout } from '@betteroffice/docx/layout/pagination';
@@ -34,6 +35,7 @@ import * as workerOpenReplica from '../internals/workerOpenReplica';
 import { deferWorkerOpenReplica, holdWorkerOpenDocument, releaseWorkerOpenDocument, workerOpenReplicaStarted } from '../internals/workerOpenReplica';
 import { beginWorkerProposalHandover, registerWorkerProposalAuthority } from '../internals/workerProposalAuthority';
 import { exportWorkerOpenPages, registerWorkerOpenExport, VIEWER_LAYOUT_WAIT_MS } from '../internals/workerOpenExport';
+import { registerWorkerOpenSave } from '../internals/workerOpenSave';
 import { workerExportVersions } from '../internals/workerExportVersions';
 import { usePagedEditorRefApi } from './usePagedEditorRefApi';
 import { useDocxCommandBinding, type DocxCommandInputs } from './useDocxCommands';
@@ -921,7 +923,7 @@ test('editor findText still flushes and reads the main session', async () => {
   expect(host.events).toEqual(['flush']);
 });
 
-test('readDocument flushes a held viewer and reads the worker without requesting a replica', async () => {
+test('readDocument flushes a held viewer and uses its save projection without requesting a replica', async () => {
   const document: Document = { package: { document: { content: [] } } };
   const values: Partial<DocxDocumentReadValues> = { document };
   const reads: DocxDocumentRead[] = [];
@@ -936,9 +938,12 @@ test('readDocument flushes a held viewer and reads the worker without requesting
     return { version: 'worker-v', value };
   };
   const host = apiFor(true, true, undefined, false, true, readWorkerDocument);
+  const documentProjection = mock((comments: Comment[]) => ({ host: document, comments }));
+  registerWorkerOpenSave(host.session, { available: () => true, save: async () => new ArrayBuffer(0), documentProjection });
   const project = spyOn(host.editor, 'getDocument');
   expect(await host.api.readDocument()).toEqual({ version: 'worker-v', document });
-  expect(reads).toEqual([{ kind: 'document' }]);
+  expect(documentProjection).toHaveBeenCalledWith([]);
+  expect(reads).toEqual([{ kind: 'document', host: document, comments: [] }]);
   expect(project).not.toHaveBeenCalled();
   expect(host.request).not.toHaveBeenCalled();
   expect(host.replica?.started).toBe(false);

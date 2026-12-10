@@ -289,7 +289,11 @@ export type ResidentEngineSession = Pick<
   decodeFont(bytes: Uint8Array): Uint8Array;
   takeBaseLatinMiss?(): boolean;
   openDocument(document: Document, options: { generation?: string; mediaTokens?: boolean; initialUpdate?: Uint8Array }): void;
-  readDocument(record: ResidentSaveRecord, source: { bytes: ArrayBuffer; hostJson: string } | null): Promise<Document>;
+  readDocument(record: ResidentSaveRecord, source: { bytes: ArrayBuffer; hostJson: string } | null, projection: {
+    host?: Document;
+    comments?: Comment[];
+    commentIds?: ReadonlyMap<number, string>;
+  }): Promise<Document>;
   saveDocument(host: Document | undefined, comments: Comment[], record: ResidentSaveRecord): Promise<ArrayBuffer>;
   /** Caches save seed states while unchanged, within a paragraph and inflated package budget. */
   primeSaveSeedStates(maxParagraphs: number, maxInflatedBytes: number): boolean;
@@ -485,17 +489,14 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     if (marginsTouched || sectionsTouched || session.section_margins_json() !== '{}') projectedHost = withSectionSnapshot(projectedHost ?? partDocument(), sectionProperties([]));
     return projectedHost;
   };
-  const projectParsedDocument = async (host: Document | undefined, record: ResidentSaveRecord) => {
-    const facade = parsedFacade;
-    const base = record.base ?? partBase;
-    if (!facade || !base) throw new Error('The document worker holds no parsed document');
+  const projectParsedDocument = async (facade: YrsSession, base: Document, host: Document | undefined, commentIds?: ReadonlyMap<number, string>) => {
     const { mergeDocxHostMetadata } = await import('./editorSave');
     const { noteYrsStoriesDirty, yrsToDocument } = await import('./yrsToDocument');
     const pending = projectionStories.capture();
     const changed = storiesChangedSince(parsedStoryRevision);
     noteYrsStoriesDirty(facade, [...pending.stories, ...changed.stories]);
-    const document = yrsToDocument(facade, mergeDocxHostMetadata(base, host ?? partDocument()));
-    return { facade, document, pending, revision: changed.revision };
+    const document = yrsToDocument(facade, mergeDocxHostMetadata(base, host ?? partDocument()), { commentIds });
+    return { document, pending, revision: changed.revision };
   };
   let nativeStoryRevision = 0;
   let storyRevision = 0;
@@ -1072,19 +1073,29 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     primeSaveSeedStatesSlice: (maxParagraphs, maxInflatedBytes, maxBytes) =>
       session.prime_save_seed_states_slice(maxParagraphs, maxInflatedBytes, maxBytes),
     primeLastSliceCost: () => session.prime_last_slice_cost(),
-    readDocument: async (record, source) => {
-      if (!source) return (await projectParsedDocument(undefined, record)).document;
+    readDocument: async (record, source, { host, comments, commentIds }) => {
+      const withComments = (metadata: Document): Document => {
+        const pkg = metadata.package;
+        if (!comments || (!comments.length && pkg.document.comments === undefined)) return metadata;
+        return { ...metadata, package: { ...pkg, document: { ...pkg.document, comments } } };
+      };
+      if (!source) {
+        if (!parsedFacade || !partBase) throw new Error('The document worker holds no parsed document');
+        return (await projectParsedDocument(parsedFacade, record.base ?? partBase, withComments(host ?? partDocument()), commentIds)).document;
+      }
       const { mergeDocxHostMetadata } = await import('./editorSave');
       const { yrsToDocument } = await import('./yrsToDocument');
       const opened = wrapOpenedEditSession(session, clientId, new Uint8Array(source.bytes), source.hostJson);
       const base = record.base ?? opened.session.materializeDocx();
       if (!base?.originalBuffer) throw new Error('The document worker holds no opened package');
-      const host = sourceProjectionHost(undefined) ?? opened.host.document;
-      return yrsToDocument(opened.session, mergeDocxHostMetadata(base, host));
+      const metadata = sourceProjectionHost(host) ?? opened.host.document;
+      return yrsToDocument(opened.session, mergeDocxHostMetadata(base, withComments(metadata)), { commentIds });
     },
     saveDocument: async (host, comments, record) => {
+      if (!parsedFacade || !partBase) throw new Error('The document worker holds no parsed document');
       const { saveEditorDocument } = await import('./editorSave');
-      const { facade, document, pending, revision } = await projectParsedDocument(host, record);
+      const facade = parsedFacade;
+      const { document, pending, revision } = await projectParsedDocument(facade, record.base ?? partBase, host);
       const saved = await saveEditorDocument(facade, document, comments, record);
       document.originalBuffer = saved;
       record.base = document;

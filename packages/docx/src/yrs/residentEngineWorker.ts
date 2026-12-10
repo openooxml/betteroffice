@@ -50,6 +50,7 @@ import type {
   DocxWorkerCommandEngine,
 } from './residentCommandProtocol';
 import type { CollaborationCursor } from '../collaboration/types';
+import type { Comment } from '../types/content';
 import type { YrsLoc, YrsRegionLayoutProgress, YrsRenderEnv, YrsResidentCaretRect, YrsResidentWorkerSnapshot } from './index';
 import { createDisplayListQueries, onDisplayListQuerySourceFailure } from '../layout/render/displayListQueries';
 import { canvasPageStack } from '../layout/render/canvasPageMetrics';
@@ -1409,6 +1410,18 @@ let editorSaves: ResidentSaveRecord = { full: false };
 let saveSeedStatesPrimed = false;
 class SaveUnavailableError extends Error {}
 class SourceCutKeptError extends Error {}
+
+function documentComments<T extends Comment[] | undefined>(
+  session: ResidentEngineSession,
+  comments: T,
+  commentsSource?: 'host',
+) {
+  const projection = commandHost ? session.commentProjection(commentsSource !== 'host') : null;
+  return {
+    comments: commentsSource === 'host' ? comments : projection?.comments ?? comments,
+    commentIds: projection?.sessionIds,
+  };
+}
 class InvalidSelectionError extends Error {}
 let openedVersion: string | null | undefined;
 /** A change before the whole document's first frame leaves no frame as opened. */
@@ -2180,9 +2193,8 @@ async function handle(request: ScheduledRequest): Promise<void> {
     const before = session.proposalEngine.version();
     try {
       await preloadSaveWasm();
-      const projection = commandHost ? session.commentProjection(request.commentsSource !== 'host') : null;
-      editorSaves.commentIds = projection?.sessionIds;
-      const comments = request.commentsSource === 'host' ? request.comments : projection?.comments ?? request.comments;
+      const { comments, commentIds } = documentComments(session, request.comments, request.commentsSource);
+      editorSaves.commentIds = commentIds;
       const saved = openedParsed ? await session.saveDocument(request.host, comments, editorSaves) : await session.save(
         new Uint8Array(openedSource!.bytes),
         openedSource!.hostJson,
@@ -2514,11 +2526,13 @@ async function handle(request: ScheduledRequest): Promise<void> {
           results: request.read.anchors.map((anchor) => engine.resolveParagraphAnchor(anchor)),
         };
         break;
-      case 'document':
+      case 'document': {
         if (previewing || (!openedSource && !openedParsed)) throw new Error('The document worker holds no full document');
         await preloadSaveWasm();
-        value = await session.readDocument(editorSaves, openedSource);
+        const { host, comments, commentsSource } = request.read;
+        value = await session.readDocument(editorSaves, openedSource, { host, ...documentComments(session, comments, commentsSource) });
         break;
+      }
       case 'readParagraphs':
         value = engine.readParagraphs(request.read.request);
         break;
