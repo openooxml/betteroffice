@@ -30,5 +30,15 @@
       "failedTiles": 29,
       "over32": 4082
     }
+  },
+  "pptx": {
+    "betteroffice-demo.pptx": {
+      "failedTiles": 118,
+      "over32": 7872
+    },
+    "text-overflow.pptx": {
+      "failedTiles": 86,
+      "over32": 4969
+    }
   }
 }
