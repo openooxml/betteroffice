@@ -1,5 +1,5 @@
 import type {
-  Proposal, ProposalEdit, WorkbookHandle, XlsxPngOptions, XlsxPngTarget, XlsxReadRequest, XlsxReadResult, XlsxFindRequest,
+  Proposal, ProposalEdit, SaveResult, WorkbookHandle, XlsxPngOptions, XlsxPngTarget, XlsxReadRequest, XlsxReadResult, XlsxFindRequest,
   XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxFontFace, XlsxPngFont, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import { editorExportFaces } from '../useDefaultFonts';
@@ -48,6 +48,7 @@ export interface XlsxAsyncEditorApi {
   validateEdits(request: XlsxEditRequest): Promise<XlsxValidationResult>;
   /** Applies against `expectVersion` after pending input commits; notifies once if applied. */
   applyEdits(request: XlsxEditRequest): Promise<XlsxEditResult>;
+  save(options: { warnings: true }): Promise<SaveResult>;
   /** Commits pending input, returns bytes and calls onSave without downloading. */
   save(): Promise<Uint8Array>;
   readonly commands: XlsxCommandStore;
@@ -137,6 +138,31 @@ export function createAsyncEditorApi(
     const document = editorDocument();
     return await admittedValue(await document.admit(session, () => operation(document), true));
   });
+  function save(options: { warnings: true }): Promise<SaveResult>;
+  function save(): Promise<Uint8Array>;
+  function save(options?: { warnings: true }): Promise<Uint8Array | SaveResult> {
+    return call(async () => {
+      if (!session.ready) throw new XlsxCommandAdmissionError('editor-unavailable');
+      const input = bridge().exportCoordinator?.();
+      if (!input) throw new XlsxCommandAdmissionError('editor-unavailable');
+      if (options?.warnings === true) {
+        const result = await input.runAfterPendingInput(() => {
+          assertCurrent();
+          if (session.failure) throw session.failure;
+          return session.session.saveWithWarnings();
+        }, true);
+        assertCurrent();
+        if (session.failure) throw session.failure;
+        bridge().saved?.(result.bytes);
+        return result;
+      }
+      const bytes = await input.save();
+      assertCurrent();
+      if (session.failure) throw session.failure;
+      bridge().saved?.(bytes);
+      return bytes;
+    });
+  }
   const collaboration: AsyncCollaborationReplica | null = replica ? {
     clientId: replica.clientId,
     encodeStateVector: () => call(() => session.session.call.collaborationStateVector()),
@@ -213,16 +239,7 @@ export function createAsyncEditorApi(
         return admittedValue(await document.admitEdits<never>(session, captured, () => null, (write) => write()));
       });
     },
-    save: () => call(async () => {
-      if (!session.ready) throw new XlsxCommandAdmissionError('editor-unavailable');
-      const input = bridge().exportCoordinator?.();
-      if (!input) throw new XlsxCommandAdmissionError('editor-unavailable');
-      const bytes = await input.save();
-      assertCurrent();
-      if (session.failure) throw session.failure;
-      bridge().saved?.(bytes);
-      return bytes;
-    }),
+    save,
     commands: xlsxCommandController(commands)!.guarded(assertCurrent),
     collaboration,
     async proposeChanges(request) {

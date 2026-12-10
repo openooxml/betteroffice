@@ -12,6 +12,7 @@ import { hostProposalWorkbook } from './__fixtures__/hostProposalWorkbook';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } from 'bun:test';
 import JSZip from 'jszip';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { useEffect } from 'react';
@@ -28,6 +29,7 @@ import type {
   CellAddr,
   ChartRegion,
   GridMeta,
+  SaveResult,
   Selection,
   WorkbookHandle,
   XlsxEditFailureCode,
@@ -64,6 +66,7 @@ import * as workbookLoader from '../../xlsx/src/wasm/loader';
 import { XlsxWorkerEditor } from './worker/XlsxWorkerEditor';
 import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { MOUNTED } from './__fixtures__/mounted';
+import { isClientMessage } from '../../../shared/office-session/protocol';
 
 const WASM = resolve(import.meta.dir, '../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm');
 const FIXTURE = resolve(import.meta.dir, '../../xlsx/test-fixtures/sample.xlsx');
@@ -5166,6 +5169,115 @@ async function layoutTestWorkbook(): Promise<Uint8Array> {
   }
   return zip.generateAsync({ type: 'uint8array' });
 }
+
+const validationSheetPart = 'xl/worksheets/sheet2.xml';
+
+function encodeCheckpointLength(length: number): number[] {
+  const prefix: number[] = [];
+  while (length >= 128) {
+    prefix.push((length & 127) | 128);
+    length >>>= 7;
+  }
+  prefix.push(length);
+  return prefix;
+}
+
+async function validationWarningCheckpoint(file: Uint8Array, name: string, formula: string): Promise<Uint8Array> {
+  const handle = workbookLoader.openWorkbook(file);
+  let checkpoint: Uint8Array;
+  try {
+    handle.applyOps([{ type: 'renameSheet', sheet: 0, name }]);
+    expect(handle.sheetInfo().sheetNames[0]).toBe(name);
+    checkpoint = workbookLoader.workbookRecoveryCheckpoint(handle, 0);
+  } finally { handle.dispose(); }
+
+  const zip = await JSZip.loadAsync(file);
+  const sheet = await zip.file(validationSheetPart)!.async('string');
+  const validation = `<dataValidations count="1"><dataValidation type="list" sqref="B1"><formula1>${formula}</formula1></dataValidation></dataValidations>`;
+  zip.file(validationSheetPart, sheet.replace('</worksheet>', `${validation}</worksheet>`));
+  const source = await zip.generateAsync({ type: 'uint8array' });
+
+  const sourceOffset = checkpoint.length - file.length - 1;
+  const originalLength = encodeCheckpointLength(file.length);
+  const lengthOffset = sourceOffset - originalLength.length;
+  expect(checkpoint.subarray(lengthOffset - 1, sourceOffset)).toEqual(new Uint8Array([1, ...originalLength]));
+  expect(checkpoint.subarray(sourceOffset, -1)).toEqual(file);
+  expect(checkpoint[checkpoint.length - 1]).toBe(0);
+
+  const newLength = encodeCheckpointLength(source.length);
+  const restored = new Uint8Array(lengthOffset + newLength.length + source.length + 1);
+  restored.set(checkpoint.subarray(0, lengthOffset));
+  restored.set(newLength, lengthOffset);
+  restored.set(source, lengthOffset + newLength.length);
+  const digestOffset = 9;
+  const payloadOffset = digestOffset + 32;
+  restored.set(createHash('sha256').update(restored.subarray(payloadOffset)).digest(), digestOffset);
+  return restored;
+}
+
+describe('async editor host props', () => {
+  for (const [code, name, formula] of [
+    [null, '', ''],
+    ['unrewritable-formula', 'New Data', 'Data!A1<x/>'],
+    ['unwritable-reference', 'D\u0001', 'Data!$A$1:$A$5'],
+  ] as const) {
+    it(`matches legacy saves on both editor routes ${code ? `with ${code}` : 'without warnings'}`, async () => {
+      const file = await hostProposalWorkbook([{ name: 'Data' }, { name: 'Other' }]);
+      const checkpoint = code ? await validationWarningCheckpoint(file, name, formula) : null;
+      const legacy = checkpoint ? workbookLoader.openWorkbookRecoveryCheckpoint(checkpoint, 0)
+        : workbookLoader.openWorkbook(file);
+      let expected: SaveResult;
+      try { expected = legacy.saveWithWarnings(); }
+      finally { legacy.dispose(); }
+      expect(expected.warnings).toEqual(code ? [expect.objectContaining({
+        code, part: validationSheetPart, element: 'data-validation', sheet: 'Other',
+      })] : []);
+
+      const opening = checkpoint ? spyOn(workbookLoader, 'openWorkbook').mockImplementation((_bytes, options) =>
+        workbookLoader.openWorkbookRecoveryCheckpoint(checkpoint, 0, options)) : null;
+      try {
+        const saveCalls: string[] = [];
+        const open = spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+          createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), (transport) => ({
+            ...transport,
+            listen: (listener) => transport.listen((message) => {
+              if (isClientMessage(message) && message.kind === 'call' &&
+                (message.method === 'save' || message.method === 'saveWithWarnings')) saveCalls.push(message.method);
+              listener(message);
+            }),
+          }), options));
+        try {
+          for (const worker of [false, true]) {
+            let api!: XlsxAsyncEditorApi;
+            const onSave = mock((_bytes: Uint8Array) => {});
+            const props = { file, showToolbar: false, defaultFonts: false, onSave,
+              onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+            const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+              : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+            try {
+              await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+              await act(async () => {
+                const detailedSave: Promise<SaveResult> = api.save({ warnings: true });
+                const detailed = await detailedSave;
+                expect(detailed).toEqual(expected);
+                expect(onSave).toHaveBeenCalledTimes(1);
+                expect(onSave.mock.calls[0]![0]).toBe(detailed.bytes);
+                expect(saveCalls).toEqual(worker ? ['saveWithWarnings'] : []);
+                onSave.mockClear();
+                const plainSave: Promise<Uint8Array> = api.save();
+                const plain = await plainSave;
+                expect(plain).toEqual(detailed.bytes);
+                expect(onSave).toHaveBeenCalledTimes(1);
+                expect(onSave.mock.calls[0]![0]).toBe(plain);
+                expect(saveCalls).toEqual(worker ? ['saveWithWarnings', 'saveWithWarnings'] : []);
+              });
+            } finally { view.unmount(); }
+          }
+        } finally { open.mockRestore(); }
+      } finally { opening?.mockRestore(); }
+    }, 20_000);
+  }
+});
 
 async function mediaTestWorkbook() {
   const zip = await JSZip.loadAsync(await hostProposalWorkbook([{ name: 'Pictures' }]));
