@@ -4258,7 +4258,7 @@ mod tests {
             assert!(needs_full_edit_recalculation(&plan.steps, &plan.changed));
             assert_eq!(
                 plan.changed[1].cells,
-                BTreeSet::from([(1, 0), (1, 1), (2, 0), (2, 1)]),
+                BTreeSet::from([(SheetId(0), 1, 0), (SheetId(0), 1, 1), (SheetId(0), 2, 0), (SheetId(0), 2, 1)]),
             );
         }
         let sheet = SheetId(0);
