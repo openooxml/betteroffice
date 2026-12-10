@@ -2910,11 +2910,7 @@ impl Workbook {
         protection: ProtectedSheets,
         budget: Option<MoveBudget>,
     ) -> std::result::Result<Vec<Op>, MoveError> {
-        self.ensure_cells_writable(
-            sheet,
-            cells_in(source).chain(cells_in(target)),
-            protection,
-        )?;
+        self.ensure_cells_writable(sheet, cells_in(source).chain(cells_in(target)), protection)?;
         if source.start.row == target.start.row && source.start.col == target.start.col {
             return Ok(Vec::new());
         }

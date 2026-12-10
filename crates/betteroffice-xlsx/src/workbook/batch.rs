@@ -1704,8 +1704,7 @@ impl Workbook {
                 "move target must be one cell or match the source dimensions".to_owned(),
             );
         }
-        let destination = match self.move_range_target(sheet, source.range, requested.range.start)
-        {
+        let destination = match self.move_range_target(sheet, source.range, requested.range.start) {
             Ok(range) => range,
             Err(error @ Error::CellOutOfRange(_)) => {
                 return refuse(EditFailureCode::InvalidStep, error.to_string());
@@ -1730,8 +1729,8 @@ impl Workbook {
                 error => return Err(error),
             }
         }
-        let shared = overlap(source.range, destination)
-            .map_or(0, |range| Resolved { sheet, range }.cells());
+        let shared =
+            overlap(source.range, destination).map_or(0, |range| Resolved { sheet, range }.cells());
         let visits = source.cells() * 2 - shared
             + if step.expect.is_some() {
                 requested.cells()
@@ -1832,9 +1831,10 @@ impl Workbook {
             };
             let current = current_cell_state(&self.model, *sheet, *at);
             let names = defined.visible_from(Some(*sheet));
-            cell.formula = cell.formula.take().map(|formula| {
-                committed_formula(formula, current.formula.as_deref(), names)
-            });
+            cell.formula = cell
+                .formula
+                .take()
+                .map(|formula| committed_formula(formula, current.formula.as_deref(), names));
             *cell != current
         });
         Ok(Ok(Planned {
@@ -2989,7 +2989,11 @@ impl Workbook {
                 ops.extend(fill.into_iter().map(|op| (planned.index, op)));
             }
             if let Effect::MoveRange { ops: moved, .. } = &mut planned.effect {
-                ops.extend(std::mem::take(moved).into_iter().map(|op| (planned.index, op)));
+                ops.extend(
+                    std::mem::take(moved)
+                        .into_iter()
+                        .map(|op| (planned.index, op)),
+                );
             }
         }
         for planned in &steps {
@@ -3169,7 +3173,9 @@ impl Workbook {
             } else {
                 for undone in &inverse {
                     if let Op::SetCell { at, .. } = undone {
-                        change.cells.insert((planned.resolved.sheet, at.row, at.col));
+                        change
+                            .cells
+                            .insert((planned.resolved.sheet, at.row, at.col));
                     }
                 }
             }
@@ -3441,9 +3447,7 @@ impl Workbook {
                 changed_cells: change
                     .cells
                     .iter()
-                    .map(|&(sheet, row, col)| {
-                        cell_target(&keys, sheet, CellRef::new(row, col))
-                    })
+                    .map(|&(sheet, row, col)| cell_target(&keys, sheet, CellRef::new(row, col)))
                     .collect(),
                 replace: planned.replace.clone(),
             })
@@ -3989,7 +3993,8 @@ mod tests {
 
     #[test]
     fn move_range_refuses_locked_target_before_cell_budget() {
-        let mut parts = ooxml_opc::unzip_parts(&super::super::edit_tests::workbook_bytes()).unwrap();
+        let mut parts =
+            ooxml_opc::unzip_parts(&super::super::edit_tests::workbook_bytes()).unwrap();
         let (_, xml) = parts
             .iter_mut()
             .find(|(path, _)| path == "xl/worksheets/sheet1.xml")
