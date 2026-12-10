@@ -83,6 +83,10 @@ const collaboration = { clientId, initialUpdate, onReplica };
 shared starting state for that document. The demo generates these states with
 [`build-collaboration-seeds.ts`](https://github.com/openooxml/betteroffice/blob/main/apps/demo/scripts/build-collaboration-seeds.ts).
 
+When the documents are uploads rather than build artifacts, that starting state has to be produced at
+runtime and saved back by your application — see
+[Hosting collaboration for your own documents](./collaboration-hosting).
+
 Call `provider.destroy()` and disconnect the transport when the editor unmounts
 or changes rooms.
 

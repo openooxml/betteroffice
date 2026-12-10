@@ -1,0 +1,134 @@
+---
+title: Hosting collaboration for your own documents
+description: Give runtime documents one canonical opening state, wire presence per format, and decide who saves
+---
+
+The [collaboration guide](./collaboration) shows how to connect an editor to a transport. This page
+covers the part that only appears once your own application hosts the documents: the files are
+uploads, not build artifacts, so the shared starting state has to be produced at runtime, and the
+application has to decide which peer writes the file back.
+
+The [node relay example](https://github.com/openooxml/betteroffice/tree/main/examples/node-relay)
+implements everything below in one dependency-free file you can run.
+
+## A room needs exactly one opening state
+
+Two peers that import the same document bytes independently produce two unrelated Yrs id spaces.
+Merging those replicas does not reconcile them — it duplicates the whole document. Every editor
+takes `initialUpdate` for this reason, and it must be **the same bytes for every peer in the room**.
+
+Build-time seeds (as the demo does with
+[`build-collaboration-seeds.ts`](https://github.com/openooxml/betteroffice/blob/main/apps/demo/scripts/build-collaboration-seeds.ts))
+are one way; for uploads, let the first visitor produce it:
+
+1. The application asks its relay for the room's opening state.
+2. Empty room: the relay hands out a **claim**, with a short TTL.
+3. That visitor opens the document with `initialUpdate` omitted, encodes the replica it is handed,
+   and publishes the bytes back with the claim token.
+4. Every later visitor receives those bytes as `initialUpdate` and therefore starts in the same id
+   space.
+5. When the room empties, drop the state. The next visitor rebuilds it from whatever the last save
+   wrote, which is the only state that is still true.
+
+A visitor that arrives while a claim is outstanding must **wait** rather than build its own state.
+Two concurrent opening states is the failure mode this whole handshake exists to prevent.
+
+## Encoding the state: two replica shapes
+
+The replica an editor hands to `onReplica` is not always synchronously readable. DOCX parses in a
+worker, so its replica is worker-hosted and its synchronous encoder throws
+`encodeStateAsUpdate is not available on a worker-hosted replica`. XLSX and PPTX run in-thread and
+return a `Uint8Array` directly.
+
+```ts
+async function fullState(replica: CollaborationReplica): Promise<Uint8Array> {
+  const source = replica.async ?? replica;
+  const state = source.encodeStateAsUpdate();
+  return state instanceof Uint8Array ? state : await state;
+}
+```
+
+Call the same helper when re-publishing after a failed handshake; a seed is a whole state, never a
+diff.
+
+## Presence is spelled differently per package
+
+The provider carries awareness — names, colours, carets — but the option that accepts it is not the
+same key everywhere. Passing it under the wrong name is silently ignored: the room relays fine and
+no caret ever paints.
+
+| Format | Collaboration option | Notes |
+| --- | --- | --- |
+| DOCX | `presence` | also takes `user` for this peer's own label |
+| XLSX | `provider` | awareness provider, not `presence` |
+| PPTX | `presence` | accepts the same user shape as DOCX |
+| VSDX (from source) | `presence` | `VsdxPresence`, as DOCX |
+
+The provider needs the editor's replica and the editor needs the provider for presence, so wire them
+in the order the provider requires: build it inside `onReplica`, keep it in state, and pass it back to
+the editor on the next render.
+
+```tsx
+const collaboration = {
+  clientId,
+  initialUpdate,          // the room's opening state, or undefined for the visitor that builds it
+  onReplica: (replica) => {
+    provider?.destroy();
+    if (!replica) return;
+    provider = new CollaborationProvider(replica, transport, { user });
+    provider.connect();
+  },
+  presence: provider,     // DOCX and PPTX; XLSX uses `provider`
+};
+```
+
+## Know whether your replica holds the room
+
+`onStatus` reports `{ status, synced }`. `synced` means the peer has reconciled with the room, which
+is what makes a whole-file save safe — a peer that saved while unsynced would write a document
+missing everyone else's edits.
+
+One case has no counterpart to sync with: **a peer alone in its room never receives the reply that
+flips `synced`**, because nobody is there to answer its state vector. It is not missing anything, so
+treat it as synced rather than blocking the first visitor from ever saving:
+
+```ts
+provider.onStatus(({ status, synced }) => {
+  const holdsRoom = synced || (status === "connected" && peerCount <= 1);
+  canSave = holdsRoom;
+});
+```
+
+## Who writes the file
+
+Pick one of two models; do not mix them.
+
+**Client-side save, gated on `synced`.** The peer that saves holds the room's state, so a whole-file
+write cannot drop another peer's edit. This is what the sample pane does: it POSTs the editor's bytes
+to its own save endpoint. Simple, and correct only while some peer is synced — a room where every
+peer has disconnected keeps its edits nowhere.
+
+**Server-side replica, as [WOPI](./wopi) does.** The server holds the replica, applies an update
+before broadcasting it, and saves from the server. No peer has to be online, there is no
+lost-edit window, and the file never depends on which client happened to be connected. It is more
+work and it is the model to choose when edits matter.
+
+Either way, a relay's retained state is **not** a saved Office file: persist the document and its
+backups yourself.
+
+## Limits to honour
+
+- A collaboration frame is up to 16 MiB, and a fragmented message is capped at the same size.
+- Awareness payloads are capped at 32 KiB per frame with a burst of 30 frames per connection,
+  replenishing 30 per second, and these limits apply to frames that also carry document updates.
+- XLSX peers must run the same BetterOffice version line, and its structural edits (row and column
+  inserts, sheet renames and moves) are refused while collaborating. See [XLSX limits](./collaboration#xlsx-limits).
+- DOCX peers reconcile through the worker; calling the synchronous encoder on its replica throws.
+
+## Before production
+
+Add authentication and room authorization to the upgrade (a `authorize(roomId)` hook is enough to
+start), bound connections per room and per user, decide how long a room survives idle time, and
+choose where the opening state lives if the process restarts. If a restart must not drop live rooms,
+persist the retained updates and checkpoint them the way `apps/relay` does; otherwise rebuilding from
+the saved file on the next visit is simpler and always consistent with what is on disk.
