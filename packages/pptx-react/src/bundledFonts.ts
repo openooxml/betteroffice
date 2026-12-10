@@ -3,6 +3,7 @@ import type { PptxFontFace } from '@betteroffice/pptx';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFontWarning } from './fontFaces';
 import type { FontPolicyOption } from '../../../shared/pptxDefaultFonts';
+import { versionedBundledRoot } from '../../../shared/pptxMissingFontPack';
 
 /**
  * A bundled face decoded before opening the presentation. It serves the font it substitutes
@@ -21,7 +22,8 @@ function sameFont(left: Font, right: Font): boolean {
     return 'face' in left && 'face' in right && left.face.file === right.face.file &&
       left.face.family === right.face.family && left.face.weight === right.face.weight &&
       left.face.style === right.face.style && left.face.metricCompatWith === right.face.metricCompatWith &&
-      left.baseUrl?.toString() === right.baseUrl?.toString();
+      left.baseUrl?.toString() === right.baseUrl?.toString() &&
+      (versionedBundledRoot in left) === (versionedBundledRoot in right);
   }
   return left.family === right.family && (left.bold ?? false) === (right.bold ?? false) &&
     (left.italic ?? false) === (right.italic ?? false) &&

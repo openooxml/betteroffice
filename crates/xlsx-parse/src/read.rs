@@ -789,6 +789,7 @@ impl SourceCellFacts {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WorksheetCellFacts {
     pub(crate) source: SourceCellFacts,
+    pub(crate) saved_scroll_cell: Option<CellRef>,
     pub(crate) alternate_cells: BTreeSet<(u32, u32)>,
     // The XML and model disagree about whether these cells hold a cache.
     cache_presence_overrides: BTreeSet<(u32, u32)>,
@@ -845,6 +846,9 @@ fn parse_worksheet(
     let mut shared_formulas = SharedFormulas::default();
     let mut alternate_depth: usize = 0;
     let mut seen_view = false;
+    let mut in_sheet_views = false;
+    let mut seen_scroll_view = false;
+    let mut has_pane = false;
 
     loop {
         match next_event(&mut reader, &mut buf, &mut depth)? {
@@ -959,6 +963,7 @@ fn parse_worksheet(
                     }
                 }
                 b"pane" => {
+                    has_pane = true;
                     if sheet.freeze_pane.is_none() {
                         sheet.freeze_pane = parse_freeze_pane(&e)?;
                     }
@@ -991,10 +996,28 @@ fn parse_worksheet(
                         ..sheet.format
                     };
                 }
-                b"sheetView" if !seen_view => {
-                    seen_view = true;
-                    sheet.format.hide_gridlines = attr(&e, b"showGridLines")?
-                        .is_some_and(|value| matches!(value.as_str(), "0" | "false"));
+                b"sheetViews" if depth == 2 => in_sheet_views = true,
+                b"sheetView" => {
+                    if !seen_view {
+                        seen_view = true;
+                        sheet.format.hide_gridlines = attr(&e, b"showGridLines")?
+                            .is_some_and(|value| matches!(value.as_str(), "0" | "false"));
+                    }
+                    if in_sheet_views && depth == 3 && !seen_scroll_view {
+                        seen_scroll_view = true;
+                        facts.saved_scroll_cell = e
+                            .try_get_attribute(b"topLeftCell")
+                            .ok()
+                            .flatten()
+                            .and_then(|attribute| {
+                                let value = attribute
+                                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                    .ok()?;
+                                CellRef::parse_a1(&value).ok()
+                            })
+                            .filter(|cell| cell.row != 0 || cell.col != 0)
+                            .map(|cell| CellRef::new(cell.row, cell.col));
+                    }
                 }
                 _ => {}
             },
@@ -1016,6 +1039,7 @@ fn parse_worksheet(
                         col_cursor += 1;
                     }
                     b"row" => cur_row = None,
+                    b"sheetViews" if depth == 1 => in_sheet_views = false,
                     b"AlternateContent" => {
                         alternate_depth = alternate_depth.saturating_sub(1);
                     }
@@ -1025,6 +1049,9 @@ fn parse_worksheet(
             Event::Eof => break,
             _ => {}
         }
+    }
+    if has_pane {
+        facts.saved_scroll_cell = None;
     }
     shared_formulas.resolve(&mut sheet)?;
     normalize_merges(&mut sheet.merges);

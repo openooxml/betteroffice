@@ -1,0 +1,451 @@
+use std::ops::Range;
+
+use ooxml_text::ShapedGlyph;
+use rustybuzz::ttf_parser;
+use unicode_bidi::{BidiClass, bidi_class};
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
+use super::{
+    CaretStop, LayoutCache, LayoutFace, PositionedGlyph, PositionedGlyphRun, PositionedLine,
+    Renderer, RichParagraph, RunCursor, TextRun, UnderlineRect,
+};
+
+struct Cluster {
+    start: usize,
+    end: usize,
+    width: f32,
+    span: Option<usize>,
+    glyphs: Range<usize>,
+    tracking: f32,
+}
+
+struct Span<'a> {
+    run: &'a TextRun,
+    face: LayoutFace,
+    size: f32,
+    baseline: f32,
+    underline: Option<(f32, f32)>,
+    glyphs: Vec<ShapedGlyph>,
+}
+
+impl Renderer {
+    pub(super) fn wrap_paragraph(
+        &self,
+        paragraph: &RichParagraph,
+        available: f32,
+        x: f32,
+        y: f32,
+        offset: u32,
+        cache: &mut LayoutCache,
+    ) -> Vec<PositionedLine> {
+        let mut text = String::new();
+        let mut clusters = Vec::new();
+        let mut spans = Vec::new();
+        let mut height = 0.2f32;
+        for run in &paragraph.runs {
+            if !run.text.is_empty() {
+                height = height.max(run.size_in * 1.2);
+            }
+            self.collect_clusters(run, text.len(), cache, &mut clusters, &mut spans);
+            text.push_str(&run.text);
+        }
+        resolve_tabs(&text, &paragraph.runs, &mut clusters);
+
+        let breaks = ooxml_text::break_opportunities(&text);
+        let mut breaks = breaks.iter().peekable();
+        let mut lines = Vec::new();
+        let mut start = 0;
+        let mut cursor = 0.0;
+        let mut last_break = None;
+        let mut mandatory = false;
+        let mut emit = |clusters| {
+            let top = y + lines.len() as f32 * height;
+            lines.push(line(
+                &text,
+                clusters,
+                &spans,
+                x,
+                top,
+                height,
+                offset,
+                paragraph.align,
+                available,
+            ));
+        };
+        let mut index = 0;
+        for group in clusters.chunk_by(|before, after| {
+            text.get(after.start..)
+                .is_some_and(|rest| rest.starts_with(is_combining_mark))
+                && !text.get(before.start..before.end).is_some_and(|previous| {
+                    previous.ends_with(|ch: char| {
+                        ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')
+                    })
+                })
+        }) {
+            let Some(end) = group.last().map(|cluster| cluster.end) else {
+                continue;
+            };
+            let end_index = index + group.len();
+            let width = group.iter().map(|cluster| cluster.width).sum::<f32>();
+            if mandatory {
+                emit(clusters.get(start..index).unwrap_or_default());
+                start = index;
+                cursor = 0.0;
+                last_break = None;
+            }
+            if index > start && available > 0.0 && cursor + width > available {
+                let (end, width) = last_break.take().unwrap_or((index, cursor));
+                emit(clusters.get(start..end).unwrap_or_default());
+                start = end;
+                cursor -= width;
+            }
+            cursor += width;
+            mandatory = false;
+            while let Some(point) = breaks.next_if(|point| point.byte_index <= end) {
+                if point.byte_index == end {
+                    mandatory = point.mandatory && end < text.len();
+                    last_break = Some((end_index, cursor));
+                }
+            }
+            index = end_index;
+        }
+        emit(clusters.get(start..).unwrap_or_default());
+        lines
+    }
+
+    fn collect_clusters<'a>(
+        &self,
+        run: &'a TextRun,
+        start: usize,
+        cache: &mut LayoutCache,
+        clusters: &mut Vec<Cluster>,
+        spans: &mut Vec<Span<'a>>,
+    ) {
+        let rtl = run.text.chars().any(is_right_to_left);
+        let face = self
+            .cached_font_for(run, cache)
+            .filter(|_| run.size_in.is_finite() && run.size_in > 0.0 && !rtl);
+        let mut chars = run.text.char_indices().peekable();
+        while let Some((from, ch)) = chars.next() {
+            let small = run.small_caps && ch.is_lowercase();
+            let control = is_text_control(ch);
+            while !control
+                && chars.peek().is_some_and(|(_, next)| {
+                    !is_text_control(*next)
+                        && (is_combining_mark(*next)
+                            || (run.small_caps && next.is_lowercase()) == small)
+                })
+            {
+                chars.next();
+            }
+            let to = chars.peek().map_or(run.text.len(), |&(index, _)| index);
+            if let Some(face) = face
+                && !control
+                && let Some(span) =
+                    self.shape_span(run, from..to, face, small, start, spans.len(), clusters)
+            {
+                spans.push(span);
+                continue;
+            }
+            for (relative, ch) in run.text.get(from..to).unwrap_or_default().char_indices() {
+                let index = from + relative;
+                let end = index + ch.len_utf8();
+                let tracking = if end < run.text.len() {
+                    run.letter_spacing
+                } else {
+                    0.0
+                };
+                let width = if face.is_some() && control {
+                    0.0
+                } else {
+                    self.measure(run, ch, cache) + tracking
+                };
+                clusters.push(Cluster {
+                    start: start + index,
+                    end: start + end,
+                    width,
+                    span: None,
+                    glyphs: 0..0,
+                    tracking: 0.0,
+                });
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn shape_span<'a>(
+        &self,
+        run: &'a TextRun,
+        range: Range<usize>,
+        face: LayoutFace,
+        small: bool,
+        start: usize,
+        span: usize,
+        clusters: &mut Vec<Cluster>,
+    ) -> Option<Span<'a>> {
+        let source = run.text.get(range.clone())?;
+        let mut size = run.size_in;
+        let mut baseline = size * 0.8;
+        if run.superscript || run.subscript {
+            baseline += size * if run.superscript { -0.3 } else { 0.2 };
+            size *= 0.65;
+        }
+        let mut expanded = String::new();
+        let mut source_bytes = Vec::new();
+        let text = if small {
+            size *= 0.8;
+            for (index, ch) in source.char_indices() {
+                expanded.extend(ch.to_uppercase());
+                source_bytes.resize(expanded.len(), index as u32);
+            }
+            &expanded
+        } else {
+            source
+        };
+        let mut glyphs = ooxml_text::shape(&self.fonts, face.id, text, size, &[]).ok()?;
+        if glyphs.is_empty() || glyphs.iter().any(|glyph| glyph.glyph_id == 0) {
+            return None;
+        }
+        if small {
+            for glyph in &mut glyphs {
+                glyph.cluster = *source_bytes.get(glyph.cluster as usize)?;
+            }
+        }
+        let mut end = source.len();
+        let first = clusters.len();
+        let mut at = glyphs.len();
+        let groups = glyphs.chunk_by(|a, b| {
+            a.cluster == b.cluster
+                || source
+                    .get(b.cluster as usize..)
+                    .is_some_and(|rest| rest.starts_with(is_combining_mark))
+        });
+        for group in groups.rev() {
+            let first_glyph = at.saturating_sub(group.len());
+            at = first_glyph;
+            let byte = group
+                .first()
+                .map_or(usize::MAX, |glyph| glyph.cluster as usize);
+            let Some(cluster_text) = source.get(byte..end).filter(|text| !text.is_empty()) else {
+                clusters.truncate(first);
+                return None;
+            };
+            let count = cluster_text.chars().count();
+            let gaps = count.saturating_sub((range.start + end == run.text.len()) as usize);
+            let tracking = gaps as f32 * run.letter_spacing;
+            let width = group.iter().map(|glyph| glyph.x_advance).sum::<f32>() + tracking;
+            clusters.push(Cluster {
+                start: start + range.start + byte,
+                end: start + range.start + end,
+                width,
+                span: Some(span),
+                glyphs: first_glyph..first_glyph + group.len(),
+                tracking,
+            });
+            end = byte;
+        }
+        if end != 0 {
+            clusters.truncate(first);
+            return None;
+        }
+        clusters.get_mut(first..)?.reverse();
+        let underline = run.underline.then(|| {
+            let metrics = self
+                .fonts
+                .font_bytes(face.id)
+                .ok()
+                .and_then(|bytes| ttf_parser::Face::parse(bytes, 0).ok())
+                .and_then(|face| {
+                    let em = f32::from(face.units_per_em());
+                    let metrics = face.underline_metrics()?;
+                    Some((
+                        f32::from(metrics.position) / em,
+                        f32::from(metrics.thickness) / em,
+                    ))
+                });
+            metrics.unwrap_or((-0.1, 0.05))
+        });
+        Some(Span {
+            run,
+            face,
+            size,
+            baseline,
+            underline,
+            glyphs,
+        })
+    }
+}
+
+fn is_text_control(ch: char) -> bool {
+    matches!(ch, '\t' | '\n' | '\r')
+}
+
+fn is_combining_mark(ch: char) -> bool {
+    ch.general_category_group() == GeneralCategoryGroup::Mark
+}
+
+fn is_right_to_left(ch: char) -> bool {
+    matches!(
+        bidi_class(ch),
+        BidiClass::R
+            | BidiClass::AL
+            | BidiClass::AN
+            | BidiClass::RLE
+            | BidiClass::RLO
+            | BidiClass::RLI
+    )
+}
+
+fn resolve_tabs(text: &str, runs: &[TextRun], clusters: &mut [Cluster]) {
+    let mut runs = RunCursor::new(runs);
+    let mut cursor = 0.0;
+    for index in 0..clusters.len() {
+        let start = clusters[index].start;
+        if text.as_bytes().get(start) == Some(&b'\t')
+            && let Some(tab) = runs.advance_to(start).and_then(|(run, _)| run.tab)
+        {
+            let position = tab.default_interval.map_or(tab.position, |interval| {
+                ((cursor / interval).floor() + 1.0) * interval
+            });
+            let mut following = 0.0;
+            if matches!(tab.alignment, 1..=3) {
+                for cluster in clusters.get(index + 1..).unwrap_or_default() {
+                    let source = text.get(cluster.start..cluster.end).unwrap_or_default();
+                    if source == "\t" {
+                        break;
+                    }
+                    if tab.alignment == 3
+                        && let Some((before, _)) = source.split_once('.')
+                    {
+                        following += cluster.width * before.chars().count() as f32
+                            / source.chars().count() as f32;
+                        break;
+                    }
+                    following += cluster.width;
+                }
+            }
+            let aligned = position - following * if tab.alignment == 1 { 0.5 } else { 1.0 };
+            clusters[index].width = (aligned - cursor).max(0.0);
+        }
+        cursor += clusters[index].width;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn line(
+    text: &str,
+    clusters: &[Cluster],
+    spans: &[Span<'_>],
+    x: f32,
+    y: f32,
+    height: f32,
+    offset: u32,
+    align: i32,
+    available: f32,
+) -> PositionedLine {
+    let width = clusters.iter().map(|cluster| cluster.width).sum::<f32>();
+    let x = x + match align {
+        1 => (available - width) * 0.5,
+        2 => available - width,
+        _ => 0.0,
+    };
+    let start = offset + clusters.first().map_or(0, |cluster| cluster.start as u32);
+    let end = offset + clusters.last().map_or(0, |cluster| cluster.end as u32);
+    let mut caret_stops = Vec::new();
+    let mut glyph_runs = Vec::new();
+    let mut advance = 0.0;
+    for group in clusters.chunk_by(|a, b| a.span == b.span) {
+        let left = x + advance;
+        for cluster in group {
+            let source = text.get(cluster.start..cluster.end).unwrap_or_default();
+            let step = cluster.width / source.chars().count() as f32;
+            for (index, (byte, _)) in source.char_indices().enumerate() {
+                caret_stops.push(CaretStop {
+                    position: offset + (cluster.start + byte) as u32,
+                    x: x + advance + step * index as f32,
+                    y,
+                });
+            }
+            advance += cluster.width;
+        }
+        let span = group
+            .first()
+            .and_then(|cluster| cluster.span)
+            .and_then(|index| spans.get(index));
+        if let Some(run) = span.and_then(|span| span.position(group, left, y, offset)) {
+            glyph_runs.push(run);
+        }
+    }
+    if !clusters.is_empty() {
+        caret_stops.push(CaretStop {
+            position: end,
+            x: x + width,
+            y,
+        });
+    }
+    PositionedLine {
+        x,
+        y,
+        width,
+        height,
+        start,
+        end,
+        caret_stops,
+        glyph_runs,
+    }
+}
+
+impl Span<'_> {
+    fn position(
+        &self,
+        clusters: &[Cluster],
+        x: f32,
+        y: f32,
+        offset: u32,
+    ) -> Option<PositionedGlyphRun> {
+        let (first, last) = (clusters.first()?, clusters.last()?);
+        let mut glyphs = Vec::new();
+        let baseline = y + self.baseline;
+        let mut pen = 0.0;
+        for cluster in clusters {
+            let mut inside = 0.0;
+            let shaped = self.glyphs.get(cluster.glyphs.clone())?;
+            for (index, glyph) in shaped.iter().enumerate() {
+                let last = index + 1 == cluster.glyphs.len();
+                glyphs.push(PositionedGlyph {
+                    id: glyph.glyph_id,
+                    x: x + (pen + inside + glyph.x_offset),
+                    y: baseline - glyph.y_offset,
+                    cluster: offset + cluster.start as u32,
+                    advance: glyph.x_advance + if last { cluster.tracking } else { 0.0 },
+                });
+                inside += glyph.x_advance;
+            }
+            pen += cluster.width;
+        }
+        let underline = self
+            .underline
+            .filter(|_| pen > 0.0)
+            .map(|(position, thickness)| {
+                let height = (thickness * self.size).max(0.0);
+                UnderlineRect {
+                    x,
+                    y: baseline - position * self.size - height / 2.0,
+                    width: pen,
+                    height,
+                }
+            });
+        Some(PositionedGlyphRun {
+            font_id: self.face.id.to_u32(),
+            start: offset + first.start as u32,
+            end: offset + last.end as u32,
+            size_in: self.size,
+            color: super::vector::rgb(&self.run.color)
+                .map_or_else(|| "#000000".into(), |_| self.run.color.clone()),
+            glyphs,
+            synthetic_bold: self.face.synthetic_bold,
+            synthetic_italic: self.face.synthetic_italic,
+            underline,
+        })
+    }
+}

@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.join(root, 'crates/vsdx-parse/tests/fixtures/foundation.vsdx');
@@ -32,6 +33,76 @@ async function writeZip(file: string, parts: Record<string, string | Uint8Array>
   const zip = new JSZip();
   for (const [name, contents] of Object.entries(parts)) zip.file(name, contents, { date: zipDate, createFolders: false });
   fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', platform: 'DOS' }));
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const contents = Buffer.concat([Buffer.from(type), data]);
+  let crc = 0xffffffff;
+  for (const byte of contents) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  const chunk = Buffer.alloc(contents.length + 8);
+  chunk.writeUInt32BE(data.length);
+  contents.copy(chunk, 4);
+  chunk.writeUInt32BE((crc ^ 0xffffffff) >>> 0, contents.length + 4);
+  return chunk;
+}
+
+function parityPicture(): Buffer {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(2);
+  header.writeUInt32BE(2, 4);
+  header.set([8, 2], 8);
+  const rows = Buffer.from([0, 237, 86, 45, 28, 93, 185, 0, 39, 160, 101, 249, 203, 67]);
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', deflateSync(rows)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+async function writeParityFixtures(): Promise<void> {
+  const directory = path.join(root, 'crates/vsdx-raster/tests/fixtures/parity');
+  fs.mkdirSync(directory, { recursive: true });
+  const relNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const base = {
+    ...parts,
+    'visio/document.xml': `<VisioDocument ${ns}><FaceNames><FaceName ID='0' Name='Arial'/></FaceNames></VisioDocument>`,
+    'visio/pages/pages.xml': `<Pages ${ns} xmlns:r='${relNs}'><Page ID='1' NameU='Page-1' Name='Page-1' r:id='rId1'><PageSheet><Cell N='PageWidth' V='5'/><Cell N='PageHeight' V='3'/></PageSheet></Page></Pages>`,
+  };
+  const page = (shapes: string, connects = '') => `<PageContents ${ns}><Shapes>${shapes}</Shapes>${connects}</PageContents>`;
+  const paint = (color: string, line: number) => `<Cell N='FillPattern' V='1'/><Cell N='FillForegnd' V='${color}'/><Cell N='LinePattern' V='${line}'/><Cell N='LineColor' V='RGB(23,32,51)'/><Cell N='LineWeight' V='0.04'/>`;
+  const box = (id: number, x: number, y: number, connection = '') =>
+    `<Shape ID='${id}' Type='Shape'>${xform(1, 1, x, y, 0.5, 0.5, 0, 0, 0)}${paint('RGB(48,120,190)', 1)}${rect}${connection}</Shape>`;
+  const ellipse = `<Shape ID='2' Type='Shape'>${xform(1.5, 1, 3.5, 1.5, 0.75, 0.5, 0, 0, 0)}${paint('RGB(237,164,68)', 2)}<Section N='Geometry'><Row IX='0' T='Ellipse'><Cell N='X' V='0.75'/><Cell N='Y' V='0.5'/><Cell N='A' V='1.5'/><Cell N='B' V='0.5'/><Cell N='C' V='0.75'/><Cell N='D' V='1'/></Row></Section></Shape>`;
+  await writeZip(path.join(directory, 'parity-shapes.vsdx'), {
+    ...base,
+    'visio/pages/page1.xml': page(box(1, 1.25, 1.5) + ellipse),
+  });
+
+  const point = (x: number, y: number) => `<Section N='Connection'><Row IX='0' T='Connection'><Cell N='X' V='${x}'/><Cell N='Y' V='${y}'/></Row></Section>`;
+  const connector = `<Shape ID='3' Name='Dynamic connector' NameU='Dynamic connector' Type='Shape'>${xform(2, 0.75, 2.75, 1.875, 1, 0.375, 0, 0, 0)}<Cell N='OneD' V='1'/><Cell N='BeginX' V='1.75'/><Cell N='BeginY' V='2.25'/><Cell N='EndX' V='3.75'/><Cell N='EndY' V='1.5'/><Cell N='ShapeRouteStyle' V='1'/><Cell N='BeginArrow' V='4'/><Cell N='EndArrow' V='4'/><Cell N='LinePattern' V='1'/><Cell N='LineColor' V='RGB(23,32,51)'/><Cell N='LineWeight' V='0.04'/></Shape>`;
+  const glue = `<Connects><Connect FromSheet='3' FromCell='BeginX' FromPart='9' ToSheet='1' ToCell='Connections.X1' ToPart='100'/><Connect FromSheet='3' FromCell='EndX' FromPart='12' ToSheet='2' ToCell='Connections.X1' ToPart='100'/></Connects>`;
+  await writeZip(path.join(directory, 'parity-connectors.vsdx'), {
+    ...base,
+    'visio/pages/page1.xml': page(box(1, 1.25, 2.25, point(1, 0.5)) + box(2, 3.75, 1, point(0.5, 1)) + connector, glue),
+  });
+
+  await writeZip(path.join(directory, 'parity-picture.vsdx'), {
+    ...base,
+    '[Content_Types].xml': parts['[Content_Types].xml'].replace('</Types>', "<Default Extension='png' ContentType='image/png'/></Types>"),
+    'visio/pages/page1.xml': page(`<Shape ID='1' Type='Foreign'>${xform(1.5, 1.5, 2.5, 1.5, 0.75, 0.75, 0, 0, 0)}<ForeignData ForeignType='Bitmap' CompressionType='PNG'><Rel xmlns:r='${relNs}' r:id='rIdImage'/></ForeignData></Shape>`),
+    'visio/pages/_rels/page1.xml.rels': `<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='rIdImage' Type='${relNs}/image' Target='../media/parity.png'/></Relationships>`,
+    'visio/media/parity.png': parityPicture(),
+  });
+
+  const text = `<Shape ID='1' Type='Shape'>${xform(4, 2, 2.5, 1.5, 2, 1, 0, 0, 0)}<Cell N='LinePattern' V='0'/><Cell N='FillPattern' V='0'/>${rect}<Section N='Character'><Row IX='0'><Cell N='Font' V='0'/><Cell N='Size' V='0.25'/><Cell N='Color' V='RGB(23,32,51)'/><Cell N='Style' V='1'/></Row><Row IX='1'><Cell N='Style' V='2'/></Row><Row IX='2'><Cell N='Style' V='4'/><Cell N='Letterspace' V='36'/></Row></Section><Section N='Paragraph'><Row IX='0'><Cell N='HorzAlign' V='0'/></Row><Row IX='1'><Cell N='HorzAlign' V='1'/></Row></Section><Text><pp IX='0'/><cp IX='0'/>Bold <cp IX='1'/>italic<pp IX='1'/><cp IX='2'/>Underlined and spaced</Text></Shape>`;
+  await writeZip(path.join(directory, 'parity-text.vsdx'), {
+    ...base,
+    'visio/pages/page1.xml': page(text),
+  });
 }
 
 async function writeTestFixtures(): Promise<void> {
@@ -242,10 +313,14 @@ async function writeBenchmarkFixtures(directory: string): Promise<void> {
 }
 
 if (import.meta.main) {
-  const benchmarkDirectory = process.argv.slice(2).find((argument) => argument.startsWith('--benchmark-dir='));
+  const args = process.argv.slice(2);
+  const benchmarkDirectory = args.find((argument) => argument.startsWith('--benchmark-dir='));
   if (benchmarkDirectory) {
     await writeBenchmarkFixtures(path.resolve(root, benchmarkDirectory.slice('--benchmark-dir='.length)));
+  } else if (args.includes('--parity')) {
+    await writeParityFixtures();
   } else {
     await writeTestFixtures();
+    await writeParityFixtures();
   }
 }

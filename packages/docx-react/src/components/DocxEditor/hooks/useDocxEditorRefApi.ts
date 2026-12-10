@@ -62,6 +62,7 @@ import {
 
 import { isWorkerViewer } from '../internals/workerViewer';
 import { warnDeprecatedViewerMember } from '../internals/deprecatedViewerMembers';
+import { resolveAnchorTarget } from '../../../plugins/anchorGeometry';
 
 class ProposalAdmissionRefusal extends Error {
   constructor(readonly result: DocxProposalResult) { super('The editor is read-only'); }
@@ -98,6 +99,7 @@ export const DOCX_REF_REPLICA_ACCESS = {
   setZoom: 'independent',
   getZoom: 'independent',
   focus: 'sync',
+  blur: 'independent',
   getCurrentPage: 'independent',
   getTotalPages: 'independent',
   getMemoryStats: 'independent',
@@ -153,6 +155,7 @@ export const DOCX_REF_REPLICA_ACCESS = {
   findParagraphs: 'independent',
   scrollToParagraph: 'independent',
   scrollToComment: 'independent',
+  scrollToRange: 'independent',
   scrollToChange: 'independent',
   insertComment: 'independent',
   insertCommentReply: 'independent',
@@ -826,6 +829,7 @@ export function useDocxEditorRefApi({
       setZoom,
       getZoom: () => zoom,
       focus: () => pagedEditorRef.current?.focus(),
+      blur: () => pagedEditorRef.current?.blur(),
       getCurrentPage: () => readCurrentPage?.() ?? scrollPageInfo.currentPage,
       // A preview's layouts are partial, so the count is the full document's even
       // before its pages replace the preview's, as `whenLayoutComplete` reports it.
@@ -1019,6 +1023,33 @@ export function useDocxEditorRefApi({
         if (viewer()) return (await pagedEditorRef.current?.navigateViewer({ kind: 'commentTarget', commentId: String(commentId) })) ?? false;
         await flush();
         return api.scrollToCommentId(commentId);
+      },
+      scrollToRange: async (range) => {
+        try {
+          if (viewer()) return (await pagedEditorRef.current?.navigateViewer({ kind: 'range', range })) ?? false;
+          const flushed = await flushEditorInput(pagedEditorRef, experimentalWorkerOpen);
+          if (!flushed.ok) return false;
+          const { editor, session } = flushed;
+          const version = session.version();
+          const resolved = resolveAnchorTarget(session, { kind: 'range', version, range }, version);
+          if (!resolved.ok) return false;
+          const start = resolved.ranges[0]!.start;
+          const end = resolved.ranges.at(-1)!.end;
+          const displayPosition = (loc: YrsLoc) => {
+            const position = editor.yrsLocToDisplayPosition(loc);
+            if (position === null) return null;
+            const mapped = editor.displayPositionToYrsLoc(position);
+            return mapped?.story === loc.story && mapped.paraId === loc.paraId && mapped.offset === loc.offset
+              ? position : null;
+          };
+          const from = displayPosition(start);
+          const to = displayPosition(end);
+          if (from === null || to === null || from > to) return false;
+          editor.highlightRange(from, to);
+          return true;
+        } catch {
+          return false;
+        }
       },
       scrollToChange: async (revisionId) => {
         if (viewer()) return (await pagedEditorRef.current?.navigateViewer({ kind: 'revisionTarget', revisionId: String(revisionId) })) ?? false;

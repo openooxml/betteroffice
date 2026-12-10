@@ -4,6 +4,8 @@ import type { DocxEditorProps, DocxEditorRef } from '../../DocxEditor';
 import type { DocxCommandId, DocxCommandResult } from '../../../commands/types';
 import { useTranslation } from '../../../i18n';
 
+const resetMissingPackReportKey = Symbol.for('betteroffice.docx.reset-missing-pack-report');
+
 export function useWorkerFileIO(props: DocxEditorProps, ref: DocxEditorRef,
   load: (source: DocxInput) => Promise<void>, identity: () => object | null) {
   const input = useRef<HTMLInputElement>(null);
@@ -49,7 +51,13 @@ export function useWorkerFileIO(props: DocxEditorProps, ref: DocxEditorRef,
     try {
       const current = latest.current;
       if (current.props.onOpen) await current.props.onOpen(file);
-      else { await current.load(file); current.props.onDocumentNameChange?.(file.name.replace(/\.docx$/i, '')); }
+      else {
+        const provider = current.props.measurementFontProvider as
+          (NonNullable<DocxEditorProps['measurementFontProvider']> & { [resetMissingPackReportKey]?: () => void }) | undefined;
+        try { provider?.[resetMissingPackReportKey]?.(); } catch {}
+        await current.load(file);
+        current.props.onDocumentNameChange?.(file.name.replace(/\.docx$/i, ''));
+      }
     } catch (cause) { latest.current.props.onError?.(cause instanceof Error ? cause : new Error(String(cause))); }
   }, []);
   const pickImage = useCallback((insert: NonNullable<typeof imageInsert.current>) => {

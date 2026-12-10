@@ -143,8 +143,9 @@ beside a tracked run retains its existing behavior.
 
 | tool | purpose |
 | --- | --- |
-| `office_files` | List DOCX, XLSX and PPTX files, subdirectories and open document IDs. |
+| `office_files` | List DOCX, XLSX and PPTX files, subdirectories and open document IDs. An unsaved document from `office_create` has `open[].path` set to `null`. |
 | `office_open` | Open a file and return its document ID, format and capabilities. |
+| `office_create` | Open a new blank, unsaved DOCX, XLSX or PPTX document; `office_export` writes it to a new file. |
 | `office_outline` | Page through DOCX paragraphs, PPTX slide paragraphs or XLSX sheets. |
 | `office_grep` | Literal search with context; returns match IDs or cell handles. |
 | `office_read` | Read a paragraph or a cell field; DOCX reads include run formatting. |

@@ -2725,6 +2725,109 @@ fn frozen_panes_survive_the_facade_and_drive_the_initial_view() {
 }
 
 #[test]
+fn saved_sheet_view_drives_the_initial_scroll_without_panes() {
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Data"));
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    let frozen = r#"<pane xSplit="1" ySplit="1" topLeftCell="D5" state="frozen"/>"#;
+    let split = r#"<pane xSplit="1000" ySplit="1000" topLeftCell="D5" state="split"/>"#;
+    for (attribute, pane, address, origin) in [
+        (r#" topLeftCell="C40""#, "", "C40", "A1"),
+        (r#" topLeftCell="C40""#, frozen, "D5", "B2"),
+        (r#" topLeftCell="C40""#, split, "A1", "A1"),
+        (r#" topLeftCell="A1""#, "", "A1", "A1"),
+        (r#" topLeftCell="C0""#, "", "A1", "A1"),
+        ("", "", "A1", "A1"),
+    ] {
+        set_test_part(&mut parts, "xl/worksheets/sheet1.xml", format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"{attribute}>{pane}</sheetView><sheetView workbookViewId="1" topLeftCell="E50"/></sheetViews><cols><col min="1" max="1" width="19" customWidth="1"/><col min="2" max="2" width="9" hidden="1"/></cols><sheetData><row r="1" ht="27" customHeight="1"><c r="A1"><v>1</v></c></row><row r="2" hidden="1"/></sheetData></worksheet>"#
+        ).into_bytes());
+        let workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+        let info = workbook.sheet_info().unwrap();
+        let top_left = workbook.cell_rect(SheetId(0), cell(address)).unwrap();
+        let origin = workbook.cell_rect(SheetId(0), cell(origin)).unwrap();
+        assert_eq!(
+            (info.initial_scroll_x, info.initial_scroll_y),
+            (top_left.x - origin.x, top_left.y - origin.y),
+            "{attribute} {pane}"
+        );
+    }
+}
+
+fn workbook_with_worksheet_body(body: &str) -> Workbook {
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Data"));
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    set_test_part(
+        &mut parts,
+        "xl/worksheets/sheet1.xml",
+        format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x="urn:test">{body}</worksheet>"#
+        )
+        .into_bytes(),
+    );
+    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+}
+
+#[test]
+fn saved_scroll_ignores_sheet_views_outside_the_worksheet_views() {
+    for body in [
+        r#"<sheetData/><extLst><ext uri="urn:test"><x:sheetView topLeftCell="A40"/></ext></extLst>"#,
+        r#"<sheetData/><extLst><ext uri="urn:test"><x:sheetViews><x:sheetView topLeftCell="A40"/></x:sheetViews></ext></extLst>"#,
+        r#"<sheetViews><x:wrapper><x:sheetView topLeftCell="A40"/></x:wrapper></sheetViews><sheetData/>"#,
+    ] {
+        let workbook = workbook_with_worksheet_body(body);
+        let info = workbook.sheet_info().unwrap();
+        assert_eq!((info.initial_scroll_x, info.initial_scroll_y), (0.0, 0.0));
+    }
+}
+
+#[test]
+fn saved_scroll_ignores_a_prefixed_top_left_cell() {
+    let workbook = workbook_with_worksheet_body(
+        r#"<sheetViews><sheetView xmlns:x="urn:x" x:topLeftCell="C40"/></sheetViews><sheetData/>"#,
+    );
+    let info = workbook.sheet_info().unwrap();
+    assert_eq!((info.initial_scroll_x, info.initial_scroll_y), (0.0, 0.0));
+}
+
+#[test]
+fn saved_scroll_skips_hidden_tracks_and_falls_back_after_the_last_visible_track() {
+    for (saved, visible) in [("C2", "C3"), ("C40", "C1"), ("B3", "C3"), ("D3", "A3")] {
+        let body = format!(
+            concat!(
+                r#"<sheetViews><sheetView workbookViewId="0" topLeftCell="{}"/></sheetViews>"#,
+                r#"<sheetFormatPr defaultRowHeight="15" zeroHeight="1" defaultColWidth="0"/>"#,
+                r#"<cols><col min="1" max="1" width="10"/><col min="3" max="3" width="10"/></cols>"#,
+                r#"<sheetData><row r="1" ht="15" customHeight="1"/><row r="3" ht="30" customHeight="1"/></sheetData>"#,
+            ),
+            saved
+        );
+        let workbook = workbook_with_worksheet_body(&body);
+        let info = workbook.sheet_info().unwrap();
+        let target = workbook.cell_rect(SheetId(0), cell(visible)).unwrap();
+        assert_eq!(
+            (info.initial_scroll_x, info.initial_scroll_y),
+            (target.x, target.y),
+            "{saved}"
+        );
+    }
+}
+
+#[test]
+fn saved_scroll_expands_sheet_content_through_the_saved_cell() {
+    let workbook = workbook_with_worksheet_body(concat!(
+        r#"<sheetViews><sheetView workbookViewId="0" topLeftCell="D40"/></sheetViews>"#,
+        r#"<cols><col min="4" max="4" width="19" customWidth="1"/></cols>"#,
+        r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="40" ht="27" customHeight="1"/></sheetData>"#,
+    ));
+    let target = workbook.cell_rect(SheetId(0), cell("D40")).unwrap();
+    let info = workbook.sheet_info().unwrap();
+    assert!(info.content_width >= target.x + target.w);
+    assert!(info.content_height >= target.y + target.h);
+}
+
+#[test]
 fn sheet_view_reads_reuse_geometry_without_changing_the_workbook() {
     let mut frozen = Sheet::new("Frozen");
     frozen.freeze_pane = Some(FreezePane::new(2, 1, cell("D5")));

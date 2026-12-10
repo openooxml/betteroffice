@@ -1,7 +1,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { useLayoutEffect } from 'react';
+import { createRef, useLayoutEffect } from 'react';
 import { rezipPartsToArrayBuffer, toBytes } from '@betteroffice/docx/docx/rezip/parts';
 import { residentWorkerFactory, type InProcessResidentWorker } from '@betteroffice/docx/yrs/__fixtures__/residentWorker';
 import { preloadEditWasm } from '@betteroffice/docx/yrs/wasm/index';
@@ -10,8 +10,10 @@ import type { DocxEngineWorkerRequest, DocxFontEnvironment } from '@betteroffice
 import { configureFonts, resetFontOptionsForTests } from '@betteroffice/fonts/options';
 import { spyOnFontFetch } from '../../../../../fonts/src/fontFetch.test-support';
 import { fontAssetResponse } from '../../../../../fonts/src/test-assets';
+import { createFontRuntime } from '../../../../../fonts/src/fontRuntime';
 import intlManifest from '../../../../../fonts-intl/assets/manifest.json';
-import { DocxEditor, type DocxEditorProps, type DocxErrorInfo } from '../../DocxEditor';
+import latinManifest from '../../../../../fonts-latin/assets/manifest.json';
+import { DocxEditor, type DocxEditorProps, type DocxEditorRef, type DocxErrorInfo } from '../../DocxEditor';
 import { usePeerlessEditSession, type PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import { resetEngineChoiceForTests, setMissingWorkerCapabilitiesForTests } from '../internals/engineChoice';
 import * as paged from './PeerlessPagedEditor';
@@ -110,6 +112,7 @@ function watchFonts(baseUrl?: string, fail?: string) {
 type EditorOptions = Pick<DocxEditorProps, 'documentBuffer' | 'fontSource' | 'fontLoading' | 'fonts' | 'onError' | 'measurementFontProvider'>;
 
 function mountEditor(props: EditorOptions, onPaint = () => {}) {
+  const ref = createRef<DocxEditorRef>();
   let binding: PeerlessEditSessionBinding | undefined;
   const canvas = document.createElement('canvas');
   const canvasForPage = () => canvas;
@@ -125,10 +128,11 @@ function mountEditor(props: EditorOptions, onPaint = () => {}) {
     return null;
   });
   restorers.push(() => context.mockRestore(), () => surface.mockRestore());
-  const editor = (name?: string, options?: EditorOptions) => <DocxEditor documentBuffer={source} {...props} {...options}
+  const editor = (name?: string, options?: EditorOptions) => <DocxEditor ref={ref} documentBuffer={source} {...props} {...options}
     documentName={name} showToolbar={false} />;
   const view = render(editor());
   return {
+    ref,
     rerender(name: string, options?: EditorOptions) { view.rerender(editor(name, options)); },
     unmount: view.unmount,
     async rendered() {
@@ -168,7 +172,7 @@ test('a configured pack subset loads only selected faces and uses Base Latin for
   configureFonts({ fontSource: { bundled: { packs: ['intl'], baseUrl } } });
   const editor = mountEditor({});
   await editor.rendered();
-  expect(faceRequests(urls)).toEqual([`${baseUrl}NotoSansThai-Regular.ttf.zst`]);
+  expect(faceRequests(urls)).toEqual([`${baseUrl}intl/${intlManifest.version}/NotoSansThai-Regular.ttf.zst`]);
   expect(firstFace('calibri|0|0')).toEqual(baseLatin);
 }, 20_000);
 
@@ -180,7 +184,8 @@ test('a baseUrl reaches createFontProvider unchanged and changing loading after 
   const editor = mountEditor({ fontSource: { bundled: { baseUrl } } });
   await editor.rendered();
   const options = create.mock.calls[0]?.[0];
-  expect(options && 'baseUrl' in options ? options.baseUrl : undefined).toBe(baseUrl);
+  const source = options && 'fontSource' in options ? options.fontSource : undefined;
+  expect(source && typeof source === 'object' && 'bundled' in source ? source.bundled.baseUrl : undefined).toBe(baseUrl);
   editor.rerender('Same document', { fontLoading: 'preload' });
   await settleFonts();
   expect(create).toHaveBeenCalledTimes(1);
@@ -209,13 +214,70 @@ test('preload completes the selected pack before paint and shares one preparatio
   for (let index = 0; index < 50; index++) editor.rerender(`Rename ${index}`);
   await editor.rendered();
   await waitForFontRefresh();
-  const expected = [...intlFiles.map(file => `${baseUrl}${file}`), appUrl, unusedAppUrl].sort();
+  const expected = [...intlFiles.map(file => `${baseUrl}intl/${intlManifest.version}/${file}`), appUrl, unusedAppUrl].sort();
   expect(faceRequests(firstPaintUrls ?? []).sort()).toEqual(expected);
   expect(urls).toEqual(firstPaintUrls!);
   expect(firstFace('calibri|0|0')).toEqual(appFace);
   expect(preparation).toHaveBeenCalledTimes(1);
   expect(workerRequests.filter(request => request.type === 'openSource')).toHaveLength(1);
 }, 30_000);
+
+for (const explicitRoot of [true, false]) {
+  test(`on-demand paint reports missing packs only with an explicit root (${explicitRoot})`, async () => {
+    const root = 'https://missing-docx.example/fonts/';
+    const files = { latin: 'Carlito-Regular.ttf.zst', intl: 'NotoSansThai-Regular.ttf.zst' };
+    const runtime = createFontRuntime(async pack => {
+      const file = pack === 'latin' || pack === 'intl' ? files[pack] : undefined;
+      return { urls: file === undefined ? undefined : { [file]: () => new URL(file, root) } };
+    });
+    const create = spyOn(await import('@betteroffice/fonts'), 'createFontProvider').mockImplementation(runtime.createFontProvider);
+    restorers.push(() => create.mockRestore());
+    const urls = watchFonts();
+    const onError = mock((_error: Error, _info?: DocxErrorInfo) => {});
+    const fontSource: EditorOptions['fontSource'] = {
+      bundled: { packs: ['latin', 'intl'], ...(explicitRoot ? { baseUrl: root } : {}) },
+    };
+    const editor = mountEditor({ fontSource, onError });
+    const expected = explicitRoot
+      ? [`${root}latin/${latinManifest.version}/${files.latin}`, `${root}intl/${intlManifest.version}/${files.intl}`]
+      : [root + files.latin, root + files.intl];
+    const checkOpen = async (count: number) => {
+      await editor.rendered();
+      await waitFor(() => {
+        expect(workerRequests.filter(request => request.type === 'commandInit')).toHaveLength(count);
+        expect(urls).toEqual(expect.arrayContaining(expected));
+      });
+      await settleFonts();
+      expect(onError).toHaveBeenCalledTimes(explicitRoot ? count : 0);
+      if (explicitRoot) expect(onError.mock.lastCall).toEqual([
+        expect.objectContaining({ code: 'MissingFontPack' }), { recoverable: true },
+      ]);
+    };
+
+    await checkOpen(1);
+    urls.length = 0;
+    editor.rerender('New document', { documentBuffer: documentBytes() });
+    await checkOpen(2);
+    if (explicitRoot) {
+      urls.length = 0;
+      let loaded!: Promise<void>;
+      act(() => { loaded = editor.ref.current!.loadDocumentBuffer(documentBytes()); });
+      await loaded;
+      await checkOpen(3);
+    }
+  }, 20_000);
+}
+
+test('a missing file under a versioned preload root reports MissingFontPack', async () => {
+  const baseUrl = 'https://missing-docx-preload.example/fonts/';
+  const urls = watchFonts();
+  const onError = mock((_error: Error, _info?: DocxErrorInfo) => {});
+  const editor = mountEditor({ fontSource: { bundled: { packs: ['intl'], baseUrl } }, fontLoading: 'preload', onError });
+  await editor.rendered();
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(onError.mock.lastCall).toEqual([expect.objectContaining({ code: 'MissingFontPack' }), { recoverable: true }]);
+  expect(faceRequests(urls)).toEqual([expect.stringContaining(`${baseUrl}intl/${intlManifest.version}/`)]);
+}, 20_000);
 
 for (const fontSource of ['bundled', 'backstop', 'google'] as const) {
   test(`${fontSource} preload uses a regular app face for a bold run in the first frame`, async () => {

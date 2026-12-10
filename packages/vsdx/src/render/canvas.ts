@@ -1,4 +1,5 @@
 import type { Affine, PageDisplayList, PagePrimitive, Paint, PlaceholderPrimitive, ShapePrimitive, ShapeShadow, Stroke, TextBoxPrimitive, TextRun } from '../types';
+import { glyphSources, resolveGlyphs, textFallbacks, visitTextFragments } from './text';
 
 export type CanvasImageResolver = (assetId: string) => CanvasImageSource | Promise<CanvasImageSource | null> | null;
 export interface PaintPageOptions { resolveImage?: CanvasImageResolver; signal?: AbortSignal; outlineMissingImages?: boolean; textFace?: (run: TextRun) => TextFace | undefined; }
@@ -56,11 +57,16 @@ export async function paintPage(ctx: CanvasRenderingContext2D, list: PageDisplay
   collect(list.primitives, 0);
   await Promise.all(pending.values());
   if (options.signal?.aborted || paintRequests.get(ctx) !== request) return;
+  const text: TextPaint = {
+    outlines: glyphSources.exports.get(ctx),
+    fallback: () => textFallbacks.set(list, (textFallbacks.get(list) ?? 0) + 1),
+  };
   ctx.save();
-  try { ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0); ctx.clearRect(0, 0, list.width, list.height); const device = { a: dpr * scale, b: 0, c: 0, d: dpr * scale }; for (const primitive of [...list.primitives].sort((a, b) => a.zOrder - b.zOrder)) paintPrimitive(ctx, primitive, list.paintTransform, images, device, options.outlineMissingImages, options.textFace); }
+  try { ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0); ctx.clearRect(0, 0, list.width, list.height); const device = { a: dpr * scale, b: 0, c: 0, d: dpr * scale }; for (const primitive of [...list.primitives].sort((a, b) => a.zOrder - b.zOrder)) paintPrimitive(ctx, primitive, list.paintTransform, images, device, text, options.outlineMissingImages, options.textFace); }
   finally { ctx.restore(); }
 }
-function paintPrimitive(ctx: CanvasRenderingContext2D, primitive: PagePrimitive, paintTransform: Affine, images: Map<string, CanvasImageSource | null>, device: Linear, outlineMissing = false, textFace?: (run: TextRun) => TextFace | undefined): void {
+interface TextPaint { outlines: ReturnType<typeof glyphSources.exports.get>; fallback(): void; }
+function paintPrimitive(ctx: CanvasRenderingContext2D, primitive: PagePrimitive, paintTransform: Affine, images: Map<string, CanvasImageSource | null>, device: Linear, text: TextPaint, outlineMissing = false, textFace?: (run: TextRun) => TextFace | undefined): void {
   ctx.save();
   try {
     const transform = 'transform' in primitive ? primitive.transform ?? identity() : identity(); ctx.transform(paintTransform.a, paintTransform.b, paintTransform.c, paintTransform.d, paintTransform.e, paintTransform.f); ctx.transform(transform.a, transform.b, transform.c, transform.d, transform.e, transform.f);
@@ -68,9 +74,9 @@ function paintPrimitive(ctx: CanvasRenderingContext2D, primitive: PagePrimitive,
     switch (primitive.kind) {
       case 'shape': paintShape(ctx, primitive, linear); break;
       case 'image': { const source = images.get(primitive.assetId); if (source) { ctx.translate(0, 2 * primitive.y + primitive.height); ctx.scale(1, -1); ctx.drawImage(source, primitive.x, primitive.y, primitive.width, primitive.height); } else if (outlineMissing) strokePlaceholder(ctx, primitive); break; }
-      case 'textBox': paintTextBox(ctx, primitive, textFace); break;
-      case 'placeholder': paintPlaceholder(ctx, primitive); break;
-      case 'group': for (const child of [...primitive.primitives].sort((a, b) => a.zOrder - b.zOrder)) paintPrimitive(ctx, child, identity(), images, linear, outlineMissing, textFace); break;
+      case 'textBox': paintTextBox(ctx, primitive, text, Math.hypot(linear.a, linear.b), textFace); break;
+      case 'placeholder': paintPlaceholder(ctx, primitive, text.fallback); break;
+      case 'group': for (const child of [...primitive.primitives].sort((a, b) => a.zOrder - b.zOrder)) paintPrimitive(ctx, child, identity(), images, linear, text, outlineMissing, textFace); break;
     }
   } finally { ctx.restore(); }
 }
@@ -114,23 +120,37 @@ function paintStyle(ctx: CanvasRenderingContext2D, paint: Paint, box: { x: numbe
   return gradient;
 }
 function stroke(ctx: CanvasRenderingContext2D, value: Stroke): void { ctx.strokeStyle = value.color; ctx.lineWidth = value.width; ctx.setLineDash(value.dashed ? [value.width * 2, value.width * 2] : []); ctx.stroke(); }
-function paintTextBox(ctx: CanvasRenderingContext2D, text: TextBoxPrimitive, textFace?: (run: TextRun) => TextFace | undefined): void {
+function paintTextBox(ctx: CanvasRenderingContext2D, text: TextBoxPrimitive, paint: TextPaint, device: number, textFace?: (run: TextRun) => TextFace | undefined): void {
   ctx.translate(0, 2 * text.y + text.height); ctx.scale(1, -1); ctx.textBaseline = 'top';
-  let offset = 0;
-  const runs = text.paragraphs.flatMap(paragraph => paragraph.runs.map(run => {
-    const start = offset;
-    offset += utf8Length(run.text);
-    return { run, start, end: offset };
-  }));
-  for (const line of text.lines) for (const entry of runs) {
-    const start = Math.max(line.start, entry.start), end = Math.min(line.end, entry.end);
-    if (start >= end) continue;
+  visitTextFragments(text, (run, line, start, value, glyphs) => {
+    if (glyphs) {
+      const outlines = paint.outlines ? paint.outlines.get(glyphs) : resolveGlyphs(glyphSources.lines.get(line)?.cache, glyphs);
+      if (outlines) {
+        ctx.fillStyle = glyphs.color;
+        for (const [index, outline] of outlines.entries()) {
+          if (!outline.path) continue;
+          const glyph = glyphs.glyphs[index], scale = glyphs.sizeIn / outline.upem;
+          ctx.save();
+          ctx.transform(scale, 0, glyphs.syntheticItalic ? 0.21 * scale : 0, -scale, glyph.x, glyph.y);
+          ctx.fill(outline.path);
+          ctx.restore();
+        }
+        if (glyphs.underline) {
+          const { x, y, width, height } = glyphs.underline;
+          const thickness = Math.max(height, device > 0 ? 0.5 / device : 0);
+          ctx.fillRect(x, y + (height - thickness) / 2, width, thickness);
+        }
+        return;
+      }
+    }
     const x = line.caretStops.find(stop => stop.position === start)?.x ?? line.x;
-    paintTextRun(ctx, entry.run, textFace?.(entry.run), utf8Slice(entry.run.text, start - entry.start, end - entry.start), x, line.y);
-  }
+    const fallback = value();
+    if (!fallback) return;
+    paintTextRun(ctx, run, textFace?.(run), fallback, x, line.y, paint.fallback);
+  });
 }
 const TEXT_UNITS_PER_INCH = 96;
-function paintTextRun(ctx: CanvasRenderingContext2D, run: TextRun, face: TextFace | undefined, value: string, x: number, y: number): void {
+function paintTextRun(ctx: CanvasRenderingContext2D, run: TextRun, face: TextFace | undefined, value: string, x: number, y: number, fallback: () => void): void {
   ctx.save();
   ctx.scale(1 / TEXT_UNITS_PER_INCH, 1 / TEXT_UNITS_PER_INCH);
   const size = run.sizeIn * TEXT_UNITS_PER_INCH, left = x * TEXT_UNITS_PER_INCH, top = y * TEXT_UNITS_PER_INCH;
@@ -139,7 +159,7 @@ function paintTextRun(ctx: CanvasRenderingContext2D, run: TextRun, face: TextFac
   ctx.fillStyle = run.color;
   const spacing = Number.isFinite(run.letterSpacing) ? run.letterSpacing * TEXT_UNITS_PER_INCH : 0;
   const plain = ctx.measureText(value);
-  fillSpacedText(ctx, value, left, top, spacing);
+  fillSpacedText(ctx, value, left, top, spacing, fallback);
   if (run.underline) {
     const width = plain.width + spacing * Math.max(1, [...value].length);
     const position = face?.underlinePosition ?? DEFAULT_UNDERLINE_POSITION_EM, thickness = face?.underlineThickness ?? DEFAULT_UNDERLINE_THICKNESS_EM;
@@ -152,19 +172,21 @@ function paintTextRun(ctx: CanvasRenderingContext2D, run: TextRun, face: TextFac
   ctx.restore();
 }
 const BASELINE_EM = 0.8, DEFAULT_UNDERLINE_POSITION_EM = -0.1, DEFAULT_UNDERLINE_THICKNESS_EM = 0.05;
-function fillSpacedText(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, spacing: number): void {
-  if (spacing === 0) { ctx.fillText(value, x, y); return; }
+function fillSpacedText(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, spacing: number, fallback: () => void): void {
+  if (spacing === 0) { fillFallbackText(ctx, value, x, y, fallback); return; }
   const spaced = ctx as unknown as { letterSpacing?: unknown };
   if (typeof spaced.letterSpacing === 'string') {
     spaced.letterSpacing = `${spacing}px`;
-    ctx.fillText(value, x, y);
+    fillFallbackText(ctx, value, x, y, fallback);
     return;
   }
   let pen = x;
-  for (const glyph of value) { ctx.fillText(glyph, pen, y); pen += ctx.measureText(glyph).width + spacing; }
+  for (const glyph of value) { fillFallbackText(ctx, glyph, pen, y, fallback); pen += ctx.measureText(glyph).width + spacing; }
 }
-function utf8Length(value: string): number { return new TextEncoder().encode(value).byteLength; }
-function utf8Slice(value: string, start: number, end: number): string { return new TextDecoder().decode(new TextEncoder().encode(value).slice(start, end)); }
+function fillFallbackText(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, fallback: () => void): void {
+  fallback();
+  ctx.fillText(value, x, y);
+}
 /** The canvas font string a text run paints with. */
 export function canvasFontFor(run: Pick<TextRun, 'family' | 'bold' | 'italic'>, sizePx: number): string { return `${run.italic ? 'italic ' : ''}${run.bold ? 'bold ' : ''}${sizePx}px ${quote(run.family)}`; }
 function quote(family: string): string { return family.includes(' ') ? JSON.stringify(family) : family; }
@@ -175,7 +197,7 @@ function strokePlaceholder(ctx: CanvasRenderingContext2D, value: { x: number; y:
   ctx.strokeStyle = '#8a94a6'; ctx.lineWidth = devicePerInch > 0 ? Math.max(pixel, 1 / devicePerInch) : pixel; ctx.setLineDash([4 * pixel, 3 * pixel]); ctx.strokeRect(value.x, value.y, value.width, value.height); ctx.setLineDash([]);
 }
 const PLACEHOLDER_LABEL_IN = 10 / 72;
-function paintPlaceholder(ctx: CanvasRenderingContext2D, value: PlaceholderPrimitive): void {
+function paintPlaceholder(ctx: CanvasRenderingContext2D, value: PlaceholderPrimitive, fallback: () => void): void {
   strokePlaceholder(ctx, value);
   if (!value.reason) return;
   ctx.save();
@@ -185,6 +207,6 @@ function paintPlaceholder(ctx: CanvasRenderingContext2D, value: PlaceholderPrimi
   (ctx as CanvasRenderingContext2D & { textRendering?: string }).textRendering = 'geometricPrecision';
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = '#5d6675';
-  ctx.fillText(value.reason, 0, PLACEHOLDER_LABEL_IN * 0.8 * TEXT_UNITS_PER_INCH);
+  fillFallbackText(ctx, value.reason, 0, PLACEHOLDER_LABEL_IN * 0.8 * TEXT_UNITS_PER_INCH, fallback);
   ctx.restore();
 }
