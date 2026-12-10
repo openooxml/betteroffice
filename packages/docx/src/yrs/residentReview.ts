@@ -1,4 +1,5 @@
 import { commentRanges, commentThreadRanges, readReviewComments } from '../../../../shared/office-session/docxReview';
+import { isEngineTrap } from '../../../../shared/office-session/trap';
 import type { YrsCommentInfo, YrsRevisionInfo, YrsStoryRange } from './index';
 import type { ResidentEngineSession } from './residentEngineSession';
 import { savedCommentIds } from './residentCommentProjection';
@@ -89,6 +90,16 @@ function reviewComments(engine: ResidentEngineSession) {
 export function readResidentReviewComments(engine: ResidentEngineSession) {
   const { comments, sessionIds, bodyOf } = reviewComments(engine);
   return readReviewComments(commentReader(engine), comments, sessionIds, bodyOf);
+}
+
+export function readResidentCommentLiveness(engine: ResidentEngineSession, includeComments?: boolean) {
+  const { comments, sessionIds } = reviewComments(engine);
+  const live: number[] = [];
+  for (const [id, nativeId] of sessionIds) {
+    try { if (engine.resolveComment(nativeId).length) live.push(id); }
+    catch (error) { if (isEngineTrap(error)) throw error; }
+  }
+  return { live, ...(includeComments ? { comments } : {}) };
 }
 
 export function readReviewTarget(engine: ResidentEngineSession, target: DocxReviewTarget): DocxReviewTargetRanges | null {

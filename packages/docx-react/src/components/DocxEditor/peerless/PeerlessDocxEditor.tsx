@@ -253,7 +253,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const [commentsOpen, setCommentsOpen] = useControllableBoolean(props.commentsSidebarOpen, props.onCommentsSidebarOpenChange);
   const [expandedSidebarItem, setExpandedSidebarItem] = useState<string | null>(null);
   const controllerOptions = { ...recoverableProps, zoom, focus, read, readAt, save, loadBuffer, loadDocument, print, onZoom: setZoom, isDark,
-    comments: () => props.comments ?? sourceComments.current, hostComments: props.comments,
+    comments: () => sourceComments.current, hostComments: props.comments,
     commentsSidebar: { open: commentsOpen, control: props.commentsSidebarOpen === undefined ? 'internal' as const : props.onCommentsSidebarOpenChange ? 'host' as const : 'fixed' as const,
       toggle: () => { setCommentsOpen(open => !open); setExpandedSidebarItem(null); } },
     tableGridlines, onTableGridlines: setTableGridlines,
@@ -1251,6 +1251,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   }, [controller, pluginGeometry, zoom]);
   const workerComments = useWorkerComments({ controller, documentKey: shellState.view?.identity.session, readOnly: effectiveReadOnly, setOpen: setCommentsOpen,
     setExpanded: setExpandedSidebarItem, selectionAnchor, focus, onError: reportRecoverableError });
+  const composerVisible = commentsOpen && workerComments.adding && !workerComments.composerHidden;
+  useLayoutEffect(() => controller.commentComposer(composerVisible), [controller, composerVisible]);
   const pictureMoves = useMemo(() => ({
     canMove: () => { const environment = controller.environment(); return !environment.readOnly && environment.mode === 'editing'; },
     canMoveInline: () => { const environment = controller.environment(); return !props.collaboration && !environment.readOnly && environment.mode === 'editing'; },
@@ -1397,9 +1399,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const trackedChanges = controller.trackedChanges();
   const revisionCallbacks = useMemo(() => workerRevisionCallbacks(controller), [controller]);
   const documentKey = shellState.view?.identity.session;
-  const commentPlacement = useMemo(() => ({ comments: undefined as DocxEditorProps['comments'], positions: new Map<string, number>() }),
+  const commentPlacement = useMemo(() => ({ positions: new Map<string, number>() }),
     [sourceKey, documentKey, shellState.view?.identity.incarnation, shellState.view?.identity.epoch]);
-  const comments = props.comments ?? review?.uiComments ?? commentPlacement.comments ?? sourceComments.current;
+  const comments = props.comments ?? controller.displayComments();
   const dotsMode = props.trackedChanges?.display === 'dots';
   const hasComments = comments.some(comment => comment.parentId == null);
   const hasCards = (dotsMode ? hasComments : comments.length > 0) || (!dotsMode && !!trackedChanges?.entries.length);
@@ -1429,10 +1431,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     return previousY !== undefined ? { ...item, fixedY: previousY } : { ...item, hidden: true };
   }), [commentItems, commentPlacement, workerComments.composerHidden, review?.commentIds, review?.commentGeometry, commentGeometryCurrent, documentReady, shellState.view?.geometry, trackedChanges, geometry, zoom]);
   useLayoutEffect(() => {
-    if (review?.uiComments) commentPlacement.comments = review.uiComments;
     commentPlacement.positions = new Map(positionedComments.flatMap(item =>
       !item.hidden && !item.isTemporary && item.fixedY != null ? [[item.id, item.fixedY] as const] : []));
-  }, [commentPlacement, review, positionedComments]);
+  }, [commentPlacement, positionedComments]);
   const selected = shellState.view?.workerSelection;
   const floating = documentReady && !effectiveReadOnly && !workerComments.adding && !dragSelecting && !!selected &&
     (selected.focus.story === 'body' || selected.focus.story.startsWith('body:')) && selected.anchor.story === selected.focus.story &&

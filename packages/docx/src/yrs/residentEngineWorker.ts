@@ -6,7 +6,7 @@ import { resolveReservations, validReservationsPayload, type DocxResolvedReserva
 import { readParsedToolbarMetadata, readResidentToolbarMetadata, type DocxToolbarMetadata } from './residentToolbarMetadata';
 import { readResidentRangeHighlights } from './residentRangeHighlights';
 import { releaseResidentDisplayListQueries, residentDisplayListQueries } from './residentDisplayListQueries';
-import { readResidentReviewComments, readResidentReviewSnapshot, readReviewTarget } from './residentReview';
+import { readResidentCommentLiveness, readResidentReviewComments, readResidentReviewSnapshot, readReviewTarget } from './residentReview';
 import { createResidentCollaboration, readResidentCollaborationState, readResidentPresence } from './residentCollaboration';
 import { stateVectorClock } from '../collaboration/protocol';
 import { LAYOUT_META_VERSION, type LayoutMetaV1, type RetainedLayoutMeta } from './layoutMeta';
@@ -2516,6 +2516,9 @@ async function handle(request: ScheduledRequest): Promise<void> {
         break;
       case 'readParagraphs':
         value = engine.readParagraphs(request.read.request);
+        break;
+      case 'commentLiveness':
+        value = readResidentCommentLiveness(session, request.read.includeComments);
         break;
       case 'readRevisions':
       case 'readReview': {
