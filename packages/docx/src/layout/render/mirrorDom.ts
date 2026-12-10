@@ -1602,8 +1602,9 @@ function createMirrorPrimitive(
       applyPrimitiveVisualStyle(el, p.opacity, p.rotationDeg);
       if (p.filter) el.style.filter = p.filter;
       applyDocAttrs(el, p);
-      if (p.revision) {
-        el.style.outline = `2px solid ${p.revision.kind === 'ins' ? 'rgb(46, 125, 50)' : 'rgb(198, 40, 40)'}`;
+      const revision = p.revision;
+      if (revision && !('revisionColor' in revision && revision.revisionColor)) {
+        el.style.outline = `2px solid ${revision.kind === 'ins' ? 'rgb(46, 125, 50)' : 'rgb(198, 40, 40)'}`;
       }
       // The mirror is pointer-inert as a whole (page root: pointer-events
       // none), but images keep the painter's contract of a directly
