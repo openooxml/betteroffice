@@ -312,28 +312,30 @@ function chartRounded(region: ChartRegion): { x: number; y: number } {
 
 function readySignal<T>(timeoutMs = MOUNTED.timeout): {
   onReady(value: T): void;
-  ready(): Promise<T>;
+  ready(nth?: number, deliveryTimeoutMs?: number): Promise<T>;
 } {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((resolveReady, rejectReady) => {
-    resolve = resolveReady;
-    reject = rejectReady;
-  });
-  let received = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const values: T[] = [];
+  const listeners = new Set<(delivery: number, value: T) => void>();
   return {
     onReady(value) {
-      if (received) return;
-      received = true;
-      clearTimeout(timer);
-      resolve(value);
+      values.push(value);
+      for (const listener of listeners) listener(values.length, value);
     },
-    ready() {
-      if (!received && timer === undefined) {
-        timer = setTimeout(() => reject(new Error(`onReady was not called within ${timeoutMs}ms`)), timeoutMs);
-      }
-      return promise;
+    ready(nth = 1, deliveryTimeoutMs = timeoutMs) {
+      if (nth <= values.length) return Promise.resolve(values[nth - 1]!);
+      return new Promise<T>((resolve, reject) => {
+        const listener = (delivery: number, value: T) => {
+          if (delivery !== nth) return;
+          clearTimeout(timer);
+          listeners.delete(listener);
+          resolve(value);
+        };
+        const timer = setTimeout(() => {
+          listeners.delete(listener);
+          reject(new Error(`onReady was not called within ${deliveryTimeoutMs}ms`));
+        }, deliveryTimeoutMs);
+        listeners.add(listener);
+      });
     },
   };
 }
@@ -4556,15 +4558,18 @@ describe('XlsxEditor edit batches', () => {
         (error: unknown) => error
       );
       let current = api;
+      const replacement = readySignal<XlsxEditorApi>(getConfig().asyncUtilTimeout);
       view.rerender(
         <XlsxEditor legacySyncApi experimentalWorkerOpen={false}
           file={plain.bytes.slice()}
           onReady={(ready) => {
             current = ready;
+            replacement.onReady(ready);
           }}
         />
       );
-      await waitFor(() => expect(current).not.toBe(api));
+      await replacement.ready();
+      expect(current).not.toBe(api);
       const applied = await settled(() =>
         current.applyEdits(setB3(current.handle.version(), 'fresh'))
       );
@@ -4732,12 +4737,15 @@ describe('XlsxEditor edit batches', () => {
         });
         fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'x', ctrlKey: true });
         let current = api;
-        const swap = (ready: XlsxEditorApi) => {
-          current = ready;
-        };
         if (change === 'replace') {
+          const replacement = readySignal<XlsxEditorApi>(getConfig().asyncUtilTimeout);
+          const swap = (ready: XlsxEditorApi) => {
+            current = ready;
+            replacement.onReady(ready);
+          };
           view.rerender(<XlsxEditor legacySyncApi experimentalWorkerOpen={false} file={plain.bytes.slice()} onReady={swap} />);
-          await waitFor(() => expect(current).not.toBe(api));
+          await replacement.ready();
+          expect(current).not.toBe(api);
         } else {
           view.rerender(<XlsxEditor legacySyncApi experimentalWorkerOpen={false} file={file} onReady={onReady} readOnly />);
         }
@@ -4965,14 +4973,16 @@ describe('XlsxEditor host controls', () => {
 
   it('rejects stale flushes and discards a save waiting on the replaced workbook', async () => {
     const opened: XlsxEditorApi[] = [];
+    const mounted = readySignal<XlsxEditorApi>();
     let requests = 0;
     let release!: (value: boolean) => void;
     const pending = new Promise<boolean>((resolve) => { release = resolve; });
     const saved: Uint8Array[] = [];
-    const props = { onReady: (ready: XlsxEditorApi) => { opened.push(ready); },
+    const props = { onReady: (ready: XlsxEditorApi) => { opened.push(ready); mounted.onReady(ready); },
       onSaveRequest: () => { requests++; return pending; }, onSave: (bytes: Uint8Array) => { saved.push(bytes); } };
     const view = render(<XlsxEditor legacySyncApi experimentalWorkerOpen={false} {...props} file={plain.bytes.slice()} />);
-    await waitFor(() => expect(opened).toHaveLength(1), MOUNTED);
+    await mounted.ready();
+    expect(opened).toHaveLength(1);
     fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 's', ctrlKey: true });
     await waitFor(() => expect(requests).toBe(1));
     fireEvent.compositionStart(view.getByTestId('xlsx-formula-input'));
@@ -4980,7 +4990,8 @@ describe('XlsxEditor host controls', () => {
     void flushed.catch(() => {});
     await act(async () => { view.rerender(<XlsxEditor legacySyncApi experimentalWorkerOpen={false} {...props} file={plain.bytes.slice()} />); });
     await expect(flushed).rejects.toThrow(XlsxCommandAdmissionError);
-    await waitFor(() => expect(opened).toHaveLength(2));
+    await mounted.ready(2, getConfig().asyncUtilTimeout);
+    expect(opened).toHaveLength(2);
     await act(async () => { release(true); });
     expect(saved).toHaveLength(0);
     expect(() => opened[0].save()).toThrow(XlsxCommandAdmissionError);
@@ -7059,9 +7070,11 @@ describe('async editor host props', () => {
   it('opens an ArrayBuffer once across rerenders', async () => {
     const file = plain.bytes.slice().buffer;
     const ready: unknown[] = [];
-    const onReady = (api: unknown) => { ready.push(api); };
+    const mounted = readySignal<unknown>();
+    const onReady = (api: unknown) => { ready.push(api); mounted.onReady(api); };
     const view = render(<XlsxEditor experimentalWorkerOpen={false} file={file} onReady={onReady} />);
-    await waitFor(() => expect(ready).toHaveLength(1), MOUNTED);
+    await mounted.ready();
+    expect(ready).toHaveLength(1);
     view.rerender(<XlsxEditor experimentalWorkerOpen={false} file={file} onReady={onReady} className="updated" />);
     await act(async () => {});
     expect(ready).toHaveLength(1);
