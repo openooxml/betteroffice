@@ -596,7 +596,7 @@ jobs:
 
       - name: Test the DOCX PDF adapter
         if: steps.ws.outputs.present == 'true'
-        run: cargo test --locked -p betteroffice-docx-layout --features pdf,base-latin,test-support --lib pdf::
+        run: "cargo test --locked -p betteroffice-docx-layout --features pdf,base-latin,test-support --lib pdf::"
 
       - name: Read the locked wasm-bindgen version
         id: wasm-bindgen
