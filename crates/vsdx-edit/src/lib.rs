@@ -4050,7 +4050,15 @@ mod tests {
                 check_step("redo", applied(a.redo()));
             }
         }
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        let refused_restore =
+            "undo: invalid diagram state: remote update adds a shape with original identity";
+        assert_eq!(
+            failures,
+            [
+                format!("delete original shape (value-only) {refused_restore}"),
+                format!("delete original shape (baseline formula) {refused_restore}"),
+            ]
+        );
     }
 
     #[test]

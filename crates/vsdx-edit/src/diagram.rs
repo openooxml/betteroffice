@@ -3336,21 +3336,34 @@ fn validate_formula_mutations(before: &Doc, staged: &Doc) -> EditResult<()> {
             for (key, cell) in cells.iter(&before_txn) {
                 let Out::YMap(cell) = cell else { continue };
                 let before_formula = map_string(&cell, &before_txn, "formula");
-                let after_formula =
-                    staged_cells
-                        .get(&staged_txn, key)
-                        .and_then(|cell| match cell {
-                            Out::YMap(cell) => map_string(&cell, &staged_txn, "formula"),
-                            _ => None,
-                        });
+                let staged_cell = match staged_cells.get(&staged_txn, key) {
+                    Some(Out::YMap(cell)) => Some(cell),
+                    _ => None,
+                };
+                let after_formula = staged_cell
+                    .as_ref()
+                    .and_then(|cell| map_string(cell, &staged_txn, "formula"));
                 if before_formula == after_formula {
                     continue;
                 }
-                let formula = after_formula.ok_or_else(|| {
+                let removes_formula = after_formula.is_none();
+                let removal_error = || {
                     EditError::InvalidState(format!(
                         "remote update removes formula from {page_id}/{shape_id}/{key}"
                     ))
-                })?;
+                };
+                let formula = match (after_formula, before_formula, staged_cell) {
+                    (Some(formula), _, _) => formula,
+                    (None, Some(formula), Some(staged_cell))
+                        if cell.get(&before_txn, "baselineFormula").is_none()
+                            && staged_cell.get(&staged_txn, "baselineFormula").is_none()
+                            && cell.get(&before_txn, "value")
+                                == staged_cell.get(&staged_txn, "value") =>
+                    {
+                        map_string(&staged_cell, &staged_txn, "value").unwrap_or(formula)
+                    }
+                    _ => return Err(removal_error()),
+                };
                 let locator = context.locator(cell_locator(&cell, &before_txn, 0, 0)?);
                 match decide_mutation(
                     &context,
@@ -3360,6 +3373,7 @@ fn validate_formula_mutations(before: &Doc, staged: &Doc) -> EditResult<()> {
                     &ParseLimits::default(),
                 ) {
                     MutationOutcome::Allowed { target, .. } if target == locator => {}
+                    _ if removes_formula => return Err(removal_error()),
                     MutationOutcome::Allowed { .. } => {
                         return Err(EditError::InvalidState(format!(
                             "remote update bypasses formula redirect at {page_id}/{shape_id}/{key}"
