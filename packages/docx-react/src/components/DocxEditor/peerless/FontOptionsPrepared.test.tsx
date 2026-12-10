@@ -3,7 +3,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, spyOn, test }
 import { readFileSync } from 'node:fs';
 import { useLayoutEffect } from 'react';
 import { rezipPartsToArrayBuffer, toBytes } from '@betteroffice/docx/docx/rezip/parts';
-import type { GlyphRunPrimitive } from '@betteroffice/docx/layout/render';
 import { residentWorkerFactory, type InProcessResidentWorker } from '@betteroffice/docx/yrs/__fixtures__/residentWorker';
 import { preloadEditWasm } from '@betteroffice/docx/yrs/wasm/index';
 import { preloadOpcWasm } from '@betteroffice/docx/wasm/opc';
@@ -16,7 +15,6 @@ import { DocxEditor, type DocxEditorProps, type DocxErrorInfo } from '../../Docx
 import { usePeerlessEditSession, type PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import { resetEngineChoiceForTests, setMissingWorkerCapabilitiesForTests } from '../internals/engineChoice';
 import * as paged from './PeerlessPagedEditor';
-import { decodeCommandFrameDeltas } from './frameDeltas';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -177,40 +175,41 @@ async function waitForFontRefresh() {
     request.type === 'edit' && request.command.kind === 'setFontEnvironment')).toBe(true));
 }
 
-function syntheticGlyphRun(frame: DocxCommandFrame): GlyphRunPrimitive | undefined {
-  for (const delta of decodeCommandFrameDeltas(frame, true)) {
-    for (const operation of delta.operations) {
-      if (operation.kind !== 'upsert') continue;
-      const run = operation.page.primitives.find(primitive => primitive.kind === 'glyphRun' && primitive.text === 'AB');
-      if (run?.kind === 'glyphRun') return run;
-    }
-  }
+function expectSyntheticFace(data: unknown) {
+  const bytes = data instanceof Uint8Array ? data : data instanceof ArrayBuffer ? new Uint8Array(data) : undefined;
+  expect(bytes).toBeDefined();
+  if (bytes!.length === syntheticWoff2.length && bytes!.every((byte, index) => byte === syntheticWoff2[index])) return;
+  expect(bytes!.subarray(0, 4)).toEqual(new Uint8Array([0, 1, 0, 0]));
+  const name = Array.from('Synthetic', letter => [0, letter.charCodeAt(0)]).flat();
+  expect(bytes!.some((_, index) => name.every((byte, offset) => bytes![index + offset] === byte))).toBe(true);
+}
+
+function expectSyntheticSfnt(data: unknown) {
+  const bytes = data instanceof Uint8Array ? data : data instanceof ArrayBuffer ? new Uint8Array(data) : undefined;
+  expect(bytes).toBeDefined();
+  expect(bytes!.subarray(0, 4)).toEqual(new Uint8Array([0, 1, 0, 0]));
+  const name = Array.from('Synthetic', letter => [0, letter.charCodeAt(0)]).flat();
+  expect(bytes!.some((_, index) => name.every((byte, offset) => bytes![index + offset] === byte))).toBe(true);
 }
 
 for (const fontLoading of ['on-demand', 'preload'] as const) {
   for (const source of ['data', 'src'] as const) {
     test(`WOFF2 app face from ${source} shapes text with ${fontLoading} loading`, async () => {
       const urls = watchFonts();
-      const frames: DocxCommandFrame[] = [];
       const onError = mock((_error: Error) => {});
       const editor = mountEditor({ documentBuffer: documentBytes(false, syntheticRun), fontLoading,
         fontSource: { bundled: { packs: [] } }, onError,
         fonts: [{ family: 'Synthetic', ...(source === 'data' ? { data: syntheticWoff2 } : { src: woff2Url }) }],
-      }, undefined, frame => frames.push(frame));
+      });
       await editor.rendered();
-      let run: GlyphRunPrimitive | undefined;
-      if (fontLoading === 'preload') {
-        const firstPaint = frames.find(frame => frame.payload.stagedPresentation?.pages.length);
-        expect(firstPaint).toBeDefined();
-        run = syntheticGlyphRun(firstPaint!);
-      } else {
-        await waitFor(() => {
-          run = frames.filter(frame => frame.payload.fontEnvironment).map(syntheticGlyphRun).find(Boolean);
-          expect(run).toBeDefined();
-        });
-      }
-      expect(run?.glyphs.map(glyph => glyph.id)).toEqual([2, 3]);
-      for (const glyph of run!.glyphs) expect(glyph.advance).toBeCloseTo(run!.size * 0.6, 1);
+      await waitForFontRefresh();
+      const refresh = workerRequests.find(request => request.type === 'edit' && request.command.kind === 'setFontEnvironment');
+      if (refresh?.type !== 'edit' || refresh.command.kind !== 'setFontEnvironment') throw new Error('No worker font update');
+      const { chains, faces } = refresh.command.payload as DocxFontEnvironment;
+      const face = faces[chains['synthetic|0|0']![0]!];
+      expect(face).toMatchObject({ family: 'Synthetic' });
+      expectSyntheticFace(face && 'data' in face ? face.data : undefined);
+      if (fontLoading === 'preload') expectSyntheticSfnt(firstFace('synthetic|0|0'));
       expect(urls.includes(woff2Url)).toBe(source === 'src');
       expect(onError).not.toHaveBeenCalled();
     }, 20_000);

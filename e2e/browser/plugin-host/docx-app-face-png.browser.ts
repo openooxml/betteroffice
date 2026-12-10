@@ -3,8 +3,9 @@ import { expect, test, type Page } from 'playwright/test';
 import JSZip from 'jszip';
 
 type AppFaceInput = { data: number[] } | { src: string } | 'control';
+type FontLoading = 'on-demand' | 'preload';
 type PrintProbe = {
-  __configuredFonts: { ready: boolean; fontsReady: number[]; errors: string[]; load(bytes: number[], face: AppFaceInput): void };
+  __configuredFonts: { ready: boolean; fontsReady: number[]; errors: string[]; load(bytes: number[], face: AppFaceInput, fontLoading: FontLoading): void };
   __printPopups: Window[];
 };
 
@@ -18,10 +19,10 @@ async function syntheticDocument(): Promise<number[]> {
   return [...await zip.generateAsync({ type: 'uint8array' })];
 }
 
-async function printPng(page: Page, bytes: number[], face: AppFaceInput): Promise<string> {
+async function printPng(page: Page, bytes: number[], face: AppFaceInput, fontLoading: FontLoading): Promise<string> {
   await page.goto('/docx-configured-fonts.html');
   await page.waitForFunction(() => (window as unknown as PrintProbe).__configuredFonts?.ready, undefined, { timeout: 60_000 });
-  await page.evaluate(({ bytes, face }) => (window as unknown as PrintProbe).__configuredFonts.load(bytes, face), { bytes, face });
+  await page.evaluate(({ bytes, face, fontLoading }) => (window as unknown as PrintProbe).__configuredFonts.load(bytes, face, fontLoading), { bytes, face, fontLoading });
   await expect(page.locator('[data-docx-worker-editor] canvas[data-page-index="0"]')).toBeVisible({ timeout: 60_000 });
   await page.waitForFunction(() => {
     const { fontsReady, errors } = (window as unknown as PrintProbe).__configuredFonts;
@@ -64,12 +65,14 @@ test('DocxEditor prints the same glyphs from WOFF2 data and src as from TrueType
     fetched++;
     return route.fulfill({ body: woff2, contentType: 'font/woff2' });
   });
-  const fallback = await printPng(page, document, 'control');
-  const reference = await printPng(page, document, { data: [...ttf] });
-  expect(reference !== fallback, 'TrueType app face changes the printed pixels').toBe(true);
-  const cases: [string, AppFaceInput][] = [['data', { data: [...woff2] }], ['src', { src }]];
-  for (const [label, face] of cases) {
-    expect(await printPng(page, document, face) === reference, `printed WOFF2 ${label} matches TrueType`).toBe(true);
+  const fallback = await printPng(page, document, 'control', 'on-demand');
+  for (const fontLoading of ['on-demand', 'preload'] as const) {
+    const reference = await printPng(page, document, { data: [...ttf] }, fontLoading);
+    if (fontLoading === 'on-demand') expect(reference !== fallback, 'TrueType app face changes the printed pixels').toBe(true);
+    const cases: [string, AppFaceInput][] = [['data', { data: [...woff2] }], ['src', { src }]];
+    for (const [label, face] of cases) {
+      expect(await printPng(page, document, face, fontLoading) === reference, `printed WOFF2 ${label} with ${fontLoading} matches TrueType`).toBe(true);
+    }
   }
   expect(fetched).toBeGreaterThan(0);
 });
