@@ -345,7 +345,7 @@ export function createPresentationSessionHost(
       options.workerRender?.defaultFonts(installed);
       return installed;
     },
-    loadFontFace: (request) => fontFaces.load(request),
+    loadFontFace: (request, retry) => fontFaces.load(request, retry),
     onDefaultFonts: (result) => host.emit('defaultFonts', result.value, result.transfer),
     onSlicedFaces: () => options.workerRender?.invalidateFonts?.(), onPipeOutput() {
     if (disposed || pipeOutputTimer !== undefined) return;

@@ -42,8 +42,10 @@ import type { createCommandDefaultFonts } from './commandDefaultFonts';
 import type { createSlicedFontFaces } from './commandSlicedFonts';
 import type { PaintFontCoverage } from '../render/canvas';
 import { presentationEnableBrowserCoverageFallback, presentationRequestedFontFaces } from '../wasm/fontRequests';
-import type { DefaultFontFace, DefaultFontLanding, DefaultFontPayload, RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
-import type { FontFaceLoader } from '../../../../shared/fontFaceRequest';
+import type {
+  DefaultFontFace, DefaultFontLanding, DefaultFontPayload, FontFaceLookup, FontPolicy, FontPolicyOption,
+  HostFontFaceLoader, RequestedFontFace,
+} from '../../../../shared/pptxDefaultFonts';
 import { createPresentationCommandProjection,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
 import { findLine, hitGeometry, indexHitGeometry, navigateGeometry, transformedRect,
@@ -112,7 +114,7 @@ export interface PresentationCommandHostOptions {
   onSlicedFaces?(): void;
   installDefaultFonts?(faces: readonly DefaultFontFace[]): Promise<readonly DefaultFontFace[]>;
   /** Asks the main thread for a face; used only when the session opened with `hostFontFaces`. */
-  loadFontFace?: FontFaceLoader;
+  loadFontFace?(request: FontFaceLookup, retry?: () => void): Promise<DefaultFontFace | null>;
   svgDecoder?: Pick<ReturnType<typeof createCommandSvgDecoder>, 'decodeCanvas' | 'signal'>;
   pictureProgress?(): void;
 }
@@ -195,6 +197,7 @@ export function registerPresentationCommandHandlers(
   const gatedDefaultFonts: DefaultFontLanding[] = [];
   let fontProvider: ReturnType<FontModule['commandFontProvider']['load']> | undefined;
   let fontCdn: FontCdnConfiguration | undefined;
+  let fontPolicy: FontPolicy | undefined;
   function useFontCdn(configuration: FontCdnConfiguration | undefined): void {
     if (fontCdnCacheKey(fontCdn ?? null) !== fontCdnCacheKey(configuration ?? null)) fontProvider = undefined;
     fontCdn = configuration;
@@ -202,7 +205,8 @@ export function registerPresentationCommandHandlers(
   }
   const sessionFontProvider = (fonts: FontModule) => () => {
     if (!fontProvider) {
-      const loading = fonts.commandFontProvider.load(fontCdn);
+      const loading = fontPolicy?.kind === 'bundled'
+        ? fonts.commandFontProvider.load(fontCdn, fontPolicy) : fonts.commandFontProvider.load(fontCdn);
       fontProvider = loading;
       void loading.catch(() => { if (fontProvider === loading) fontProvider = undefined; });
     }
@@ -211,6 +215,20 @@ export function registerPresentationCommandHandlers(
   let requestedFonts: ((slideId?: string) => RequestedFontFace[]) | undefined;
   const suppliedFonts: { family: string; bold?: boolean; italic?: boolean }[] = [];
   let hostFontFaces = false;
+  let openingFontLookupSent = false;
+  const prefetchedCoverage = new Map<string, Promise<DefaultFontFace | null>>();
+  const loadHostFontFace = (request: Parameters<HostFontFaceLoader>[0], retry?: () => void) => {
+    if (!hostFontFaces || disposed) return Promise.resolve(null);
+    if (request.kind === 'coverage' && !request.family && !request.bold && !request.italic) {
+      const prefetched = prefetchedCoverage.get(request.script);
+      if (prefetched) {
+        prefetchedCoverage.delete(request.script);
+        return prefetched;
+      }
+    }
+    if (opening) openingFontLookupSent = true;
+    return options.loadFontFace?.(request, retry) ?? Promise.resolve(null);
+  };
   let fontTimer: ReturnType<typeof setTimeout> | undefined;
   const fontSlides = new Set<string>();
   let collectDeckFonts = false;
@@ -402,10 +420,12 @@ export function registerPresentationCommandHandlers(
               options.onDefaultFonts(transferable({ ...result.value, defaultFonts: faces }, result.transfer));
             }
           }, options.installDefaultFonts, () => presentationEnableBrowserCoverageFallback(presentation()),
-          sessionFontProvider(fonts), slicedFonts, loadFontFace ? async (request) => {
-            const bytes = await loadFontFace(request);
+          sessionFontProvider(fonts), slicedFonts,
+          loadFontFace && fontPolicy?.kind !== 'host' ? async (request, retry) => {
+            const bytes = (await loadFontFace(request, retry))?.bytes ?? null;
             return bytes && decodeWoff2FontFace(bytes).catch(() => null);
-          } : undefined);
+          } : undefined,
+          fontPolicy?.kind === 'host' ? loadHostFontFace : undefined);
         finish(defaultFonts);
         creatingDefaultFonts = undefined;
         if (late) loadDefaultFonts();
@@ -1981,9 +2001,15 @@ export function registerPresentationCommandHandlers(
         (input.hostFontFaces !== undefined && typeof input.hostFontFaces !== 'boolean')) {
         throw new TypeError('Invalid presentation command open options');
       }
-      useFontCdn(input.fontCdn);
+      const { fontPolicy: policy, appFontFaces } = input as FontPolicyOption;
+      if (policy) {
+        fontPolicy = structuredClone(policy);
+        fontProvider = undefined;
+      }
+      if (fontPolicy?.kind !== 'host') useFontCdn(input.fontCdn);
+      hostFontFaces = input.hostFontFaces === true;
       opening = true;
-      const useSlices = input.slicedFonts === true && slicedFacesSupported();
+      const useSlices = !fontPolicy && input.slicedFonts === true && slicedFacesSupported();
       const slicing = useSlices
         ? import('./commandSlicedFonts').then((sliced) => sliced.createSlicedFontFaces(), () => undefined) : undefined;
       try {
@@ -1996,7 +2022,13 @@ export function registerPresentationCommandHandlers(
           scanned = result;
           if (result.openingSlideMetafile) openingMetafiles = loadMetafiles().catch(() => {});
           else if (result.packageMetafile && !opening && !metafiles.ready()) idleMetafiles();
-          if (input.defaultFonts !== false && result.scripts.length) {
+          if (fontPolicy?.kind === 'host') {
+            if (!opening || openingFontLookupSent) return;
+            for (const script of result.scripts) {
+              const loading = loadHostFontFace({ kind: 'coverage', script, family: '', bold: false, italic: false }).catch(() => null);
+              prefetchedCoverage.set(script, loading);
+            }
+          } else if (input.defaultFonts !== false && result.scripts.length) {
             void commandDefaultFontModule.load().then((fonts) => {
               if (!disposed) fonts.prefetchCoverageFaces(result.scripts, wasmReady, sessionFontProvider(fonts), useSlices, () => !disposed);
             }).catch(() => {});
@@ -2015,15 +2047,19 @@ export function registerPresentationCommandHandlers(
           fallbackFonts: input.fallbackFonts?.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })),
           initialUpdate: input.initialUpdate, retainSource: false });
         const context = presentationContexts.get(handle);
-        if (context) context.pngPictures = {
-          decodeSvg: options.svgDecoder?.decodeCanvas,
-          signal: options.svgDecoder?.signal,
-          progress: options.pictureProgress,
-          convertMetafile: convertExportMetafile,
-        };
-        if (input.defaultFonts !== false) {
+        if (context) {
+          if (fontPolicy) context.fontPolicy = fontPolicy;
+          if (appFontFaces === true) context.appFontFaces = true;
+          if (fontPolicy?.kind === 'host' || context.appFontFaces) context.loadHostFontFace = loadHostFontFace;
+          context.pngPictures = {
+            decodeSvg: options.svgDecoder?.decodeCanvas,
+            signal: options.svgDecoder?.signal,
+            progress: options.pictureProgress,
+            convertMetafile: convertExportMetafile,
+          };
+        }
+        if (input.defaultFonts !== false || fontPolicy?.kind === 'host') {
           for (const face of input.fonts ?? []) suppliedFonts.push({ family: face.family, bold: face.bold, italic: face.italic });
-          hostFontFaces = input.hostFontFaces === true;
           requestedFonts = (slideId) => presentationRequestedFontFaces(handle!, slideId);
         }
         offUpdates = handle.onUpdate((update, origin) => {
@@ -2085,6 +2121,7 @@ export function registerPresentationCommandHandlers(
         throw error;
       } finally {
         opening = false;
+        prefetchedCoverage.clear();
         if (!disposed && metafiles.ready() && pendingMetafiles.size) {
           metafileTimer = setTimeout(() => { metafileTimer = undefined; repaintMetafiles(); }, 0);
         }
@@ -2251,6 +2288,7 @@ export function registerPresentationCommandHandlers(
     requestedFonts = undefined;
     suppliedFonts.length = 0;
     hostFontFaces = false;
+    prefetchedCoverage.clear();
     fontSlides.clear();
     const opened = handle;
     pipe?.dispose(); pipe = undefined;
