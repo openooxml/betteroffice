@@ -5,7 +5,6 @@ import { PARAGRAPH_PATCH_WRITER_VERSION, paragraphPatchWriterVersionWire } from 
 import { normalizeSeedError } from './documentToYrs';
 import { readRetainedLayoutMeta } from './layoutMeta';
 import type {
-  DocxPdfResult,
   YrsChangeTarget,
   YrsCommentInfo,
   YrsCommentReceipt,
@@ -1826,7 +1825,7 @@ export function wrapSession(
       ) as YrsSelectionText,
 
     exportPdf: async (displayListJson, optionsJson) =>
-      (session as unknown as { exportPdf(list: string, options: string): DocxPdfResult })
+      (session as unknown as { exportPdf(list: string, options: string): { bytes: Buffer; warnings: Array<{ page: number | null; kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'other'; name: string | null }> } })
         .exportPdf(displayListJson, optionsJson),
     renderPngTarget: (displayListJson, targetJson, optionsJson) =>
       (session as unknown as { renderPngTarget(list: string, target: string, options: string): Uint8Array })

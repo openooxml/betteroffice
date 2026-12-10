@@ -2,7 +2,23 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from 'bun:test';
 
 type Session = import('./index.js').EditSession;
-type PdfResult = { bytes: Buffer; warnings: Array<{ page: number | null; kind: string; name: string | null }> };
+const KNOWN_WARNING_KINDS = [
+  'text_shadow_dropped',
+  'effect_dropped',
+  'picture_rasterized',
+  'image_undecodable',
+  'font_substituted',
+  'font_collection_index_ignored',
+  'font_variation_ignored',
+  'font_embedded_whole',
+  'link_scheme_rejected',
+  'destination_missing',
+  'vertical_text_unsupported',
+  'op_unsupported',
+  'text_unmapped',
+  'other',
+] as const;
+type PdfResult = { bytes: Buffer; warnings: Array<{ page: number | null; kind: typeof KNOWN_WARNING_KINDS[number]; name: string | null }> };
 type PdfSession = Session & { exportPdf(displayListJson: string, optionsJson: string): PdfResult };
 
 const raw = require('./index.js') as typeof import('./index.js');
@@ -65,22 +81,15 @@ function pageCount(bytes: Uint8Array): number {
   return (text.match(/\/Type \/Page(?!s)/g) ?? []).length;
 }
 
-const KNOWN_WARNING_KINDS = [
-  'text_shadow_dropped',
-  'effect_dropped',
-  'picture_rasterized',
-  'image_undecodable',
-  'font_substituted',
-  'font_collection_index_ignored',
-  'font_variation_ignored',
-  'font_embedded_whole',
-  'link_scheme_rejected',
-  'destination_missing',
-  'vertical_text_unsupported',
-  'op_unsupported',
-  'text_unmapped',
-  'other',
-];
+test('native docx PDF warning kinds match the Python stub', () => {
+  const stub = readFileSync(new URL('../python-docx/python/betteroffice_docx/_betteroffice_docx.pyi', import.meta.url), 'utf8');
+  const block = [...stub.matchAll(/Literal\[([\s\S]*?)\]/g)]
+    .map((match) => match[1])
+    .find((candidate) => candidate.includes('text_shadow_dropped'));
+  expect(block).toBeDefined();
+  const pythonKinds = [...block!.matchAll(/'([^']+)'|"([^"]+)"/g)].map((match) => match[1] ?? match[2]);
+  expect(pythonKinds).toEqual([...KNOWN_WARNING_KINDS]);
+});
 
 test('native docx exports its laid-out pages as a PDF with metadata', async () => {
   const session = new raw.EditSession(501);
@@ -130,6 +139,26 @@ test('native docx PDF refuses invalid page selections and oversized output', asy
     const error = caughtValue(() => exportPdf(session, list, { maxBytes: 1 }));
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toStartWith('pdf-resource-limit:');
+  } finally {
+    session.free();
+  }
+});
+
+test('native docx PDF embeds a synthetic PNG picture from the document', async () => {
+  const parts = raw.unzip_docx(onePage) as Record<string, Uint8Array>;
+  const blue = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==';
+  parts['word/media/image1.png'] = new Uint8Array(Buffer.from(blue, 'base64'));
+  parts['[Content_Types].xml'] = encoder.encode(new TextDecoder().decode(parts['[Content_Types].xml'])
+    .replace('</Types>', '<Default Extension="png" ContentType="image/png"/></Types>'));
+  const session = new raw.EditSession(505);
+  try {
+    session.set_media_tokens(true);
+    session.open_docx(raw.rezip_docx(parts), true);
+    const list = JSON.stringify({ pages: [{ pageIndex: 0, width: 160, height: 60, primitives: [{ kind: 'image', relId: 'media:0', x: 10, y: 10, w: 10, h: 10 }] }] });
+    const exported = await exportPdf(session, list);
+    expect(pageCount(exported.bytes)).toBe(1);
+    expect(exported.bytes.toString('latin1')).toContain('/Subtype /Image');
+    expect(exported.warnings.some((warning) => warning.kind === 'image_undecodable')).toBe(false);
   } finally {
     session.free();
   }

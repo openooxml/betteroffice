@@ -206,28 +206,11 @@ fn pdf_request(options_json: &str) -> std::result::Result<PdfRequest, String> {
 }
 
 fn pdf_warning_kind(kind: &docx_layout::pdf::PdfWarningKind) -> (&'static str, Option<String>) {
-    match kind {
-        docx_layout::pdf::PdfWarningKind::TextShadowDropped => ("text_shadow_dropped", None),
-        docx_layout::pdf::PdfWarningKind::EffectDropped => ("effect_dropped", None),
-        docx_layout::pdf::PdfWarningKind::PictureRasterized => ("picture_rasterized", None),
-        docx_layout::pdf::PdfWarningKind::ImageUndecodable => ("image_undecodable", None),
-        docx_layout::pdf::PdfWarningKind::FontSubstituted => ("font_substituted", None),
-        docx_layout::pdf::PdfWarningKind::FontCollectionIndexIgnored => {
-            ("font_collection_index_ignored", None)
-        }
-        docx_layout::pdf::PdfWarningKind::FontVariationIgnored => ("font_variation_ignored", None),
-        docx_layout::pdf::PdfWarningKind::FontEmbeddedWhole => ("font_embedded_whole", None),
-        docx_layout::pdf::PdfWarningKind::LinkSchemeRejected => ("link_scheme_rejected", None),
-        docx_layout::pdf::PdfWarningKind::DestinationMissing { name } => {
-            ("destination_missing", Some(name.clone()))
-        }
-        docx_layout::pdf::PdfWarningKind::VerticalTextUnsupported => {
-            ("vertical_text_unsupported", None)
-        }
-        docx_layout::pdf::PdfWarningKind::OpUnsupported => ("op_unsupported", None),
-        docx_layout::pdf::PdfWarningKind::TextUnmapped => ("text_unmapped", None),
-        _ => ("other", None),
-    }
+    let name = match kind {
+        docx_layout::pdf::PdfWarningKind::DestinationMissing { name } => Some(name.clone()),
+        _ => None,
+    };
+    (docx_layout::pdf::pdf_warning_kind_name(kind), name)
 }
 
 fn pdf_warning_report(warning: &docx_layout::pdf::PdfWarning) -> PdfWarningReport {
@@ -924,8 +907,42 @@ impl EditSession {
                 )
             })
             .collect();
+        let mut images = docx_raster::ImageMap::new();
+        for &index in &selected {
+            let display_page = &list.pages[index as usize];
+            collect_png_images(
+                &document,
+                &display_page.primitives,
+                docx_raster::ImageScope::Body,
+                &mut images,
+            );
+            for region in [&display_page.header, &display_page.footer]
+                .into_iter()
+                .flatten()
+            {
+                collect_png_images(
+                    &document,
+                    &region.primitives,
+                    docx_raster::ImageScope::HeaderFooter(&region.r_id),
+                    &mut images,
+                );
+            }
+            for area in &display_page.note_areas {
+                let kind = if area.kind.as_deref() == Some("endnote") {
+                    docx_raster::NoteKind::Endnote
+                } else {
+                    docx_raster::NoteKind::Footnote
+                };
+                let scope = docx_raster::ImageScope::Notes(kind);
+                collect_png_images(&document, &area.separator_primitives, scope, &mut images);
+                collect_png_images(&document, &area.primitives, scope, &mut images);
+            }
+        }
+        let mut raster = docx_raster::PdfPictureRaster::new();
+        let raster_ref: &mut dyn docx_layout::pdf::PictureRaster = &mut raster;
         let painted = document.with_measure_fonts_ref(|fonts| {
-            let mut painter = docx_layout::pdf::PdfPainter::new(None, None, None);
+            let mut painter =
+                docx_layout::pdf::PdfPainter::new(None, Some(&images), Some(raster_ref));
             for &index in &selected {
                 painter.paint_page(&list.pages[index as usize], index, fonts, &chains)?;
             }

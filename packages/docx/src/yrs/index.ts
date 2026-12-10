@@ -1104,24 +1104,6 @@ export interface YrsTableInheritance {
   }>>;
 }
 
-export interface DocxPdfOptions {
-  pages?: readonly number[];
-  title?: string;
-  author?: string;
-  maxBytes?: number;
-}
-
-export interface DocxPdfWarning {
-  page: number | null;
-  kind: string;
-  name: string | null;
-}
-
-export interface DocxPdfResult {
-  bytes: Buffer;
-  warnings: DocxPdfWarning[];
-}
-
 export interface YrsSession extends CollaborationReplica {
   /** The yrs client id this replica writes with. */
   readonly clientId: number;
@@ -1839,7 +1821,7 @@ export interface YrsSession extends CollaborationReplica {
    */
   renderPng(target: DocxPngTarget, options?: DocxPngOptions): Promise<Uint8Array>;
   /** @internal */
-  exportPdf?(displayListJson: string, optionsJson: string): Promise<DocxPdfResult>;
+  exportPdf?(displayListJson: string, optionsJson: string): Promise<{ bytes: Buffer; warnings: Array<{ page: number | null; kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'other'; name: string | null }> }>;
   /** The native engine's rasterizer; the wasm engine has none. @internal */
   renderPngTarget?(displayListJson: string, targetJson: string, optionsJson: string): Uint8Array;
   /** {@link renderPngTarget}, with the pictures it drew as placeholders and the kinds of effect it skipped. @internal */
