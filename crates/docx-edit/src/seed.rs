@@ -588,7 +588,84 @@ pub(crate) fn cell_margin_sides(margins: Option<&Value>, bidi: bool) -> [Option<
     ]
 }
 
+/// A table's style resolved for cells the seed never projected.
+pub(crate) struct UnseededTableStyle<'a> {
+    styles: &'a StyleResolver,
+    table: Value,
+    theme: Option<Value>,
+    columns: usize,
+    edge_columns: usize,
+}
+
+impl UnseededTableStyle<'_> {
+    /// The borders and background color the table's style gives the cell in grid columns
+    /// `start_column..end_column` of row `row_index`, as seeding projects them.
+    pub(crate) fn cell(
+        &self,
+        row_index: usize,
+        start_column: usize,
+        end_column: usize,
+        rowspan: usize,
+    ) -> (Option<Value>, Option<String>) {
+        let table = &self.table;
+        let formatting = field(Some(table), "formatting");
+        let (style, borders) = table_style_borders(formatting, self.styles);
+        let rows = array(field(Some(table), "rows")).len();
+        let outer = cell_outer_edges(rows, row_index, start_column, end_column, self.edge_columns);
+        let style_cell = table_cell_style_properties(
+            table,
+            style,
+            row_index,
+            start_column,
+            end_column,
+            self.columns,
+            rowspan,
+            outer,
+        );
+        let mut attrs = project_cell(
+            &json!({}),
+            CellOptions {
+                is_header: false,
+                rowspan,
+                grid_width: None,
+                first_row: outer[0],
+                last_row: outer[1],
+                first_column: outer[2],
+                last_column: outer[3],
+                table_borders: borders,
+                style_cell: style_cell.as_ref(),
+                default_margins: None,
+                theme: self.theme.as_ref(),
+                table_bidi: truthy(field(formatting, "bidi")),
+            },
+        )
+        .attrs;
+        let background = attrs
+            .remove("backgroundColor")
+            .and_then(|value| value.as_str().map(str::to_owned));
+        (attrs.remove("borders"), background)
+    }
+}
+
 impl SourceMetadata {
+    /// Style resolution for the cells of `table`, a table the seed never projected, in the parsed
+    /// model shape: `formatting`, `columnWidths` and `rows` with their `formatting` and `cells`.
+    pub(crate) fn unseeded_table_style(
+        &self,
+        table: Value,
+        theme: Option<Value>,
+    ) -> UnseededTableStyle<'_> {
+        let columns = table_column_count(&table);
+        let edge_columns = row_total_columns(&table);
+        UnseededTableStyle {
+            styles: &self.styles,
+            table,
+            theme,
+            columns,
+            edge_columns,
+        }
+    }
+
     pub(crate) fn table_cell_margins(
         &self,
         style_id: Option<&str>,
@@ -6336,6 +6413,27 @@ fn table_style_regions(
     regions
 }
 
+/// The grid columns a row's cells measure their outer edges against.
+fn row_total_columns(table: &Value) -> usize {
+    let widths = array(field(Some(table), "columnWidths")).len();
+    if widths > 0 {
+        return widths;
+    }
+    array(field(Some(table), "rows"))
+        .iter()
+        .map(|row| {
+            array(field(Some(row), "cells"))
+                .iter()
+                .map(|cell| {
+                    number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0)
+                        as usize
+                })
+                .sum()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 fn project_row<'a>(
     row: &'a Value,
     table: &Value,
@@ -6377,22 +6475,7 @@ fn project_row<'a>(
         .collect();
     let total_width: f64 = widths.iter().flatten().sum();
     let rows = array(field(Some(table), "rows"));
-    let total_columns = if !widths.is_empty() {
-        widths.len()
-    } else {
-        rows.iter()
-            .map(|row| {
-                array(field(Some(row), "cells"))
-                    .iter()
-                    .map(|cell| {
-                        number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0)
-                            as usize
-                    })
-                    .sum()
-            })
-            .max()
-            .unwrap_or(0)
-    };
+    let total_columns = row_total_columns(table);
     let grid_before = row_grid_before(row);
     let cells_source = array(field(Some(row), "cells"));
     let mut column = 0usize;
@@ -6533,6 +6616,22 @@ fn project_row<'a>(
     }
 }
 
+/// A table's effective style, its own else the default table style, and its borders: its own,
+/// else its style's, else the default table style's.
+fn table_style_borders<'a>(
+    formatting: Option<&'a Value>,
+    styles: &'a StyleResolver,
+) -> (Option<&'a Value>, Option<&'a Value>) {
+    let default_style = styles.default_style("table");
+    let table_style = string(field(formatting, "styleId"))
+        .or_else(|| default_style.and_then(|style| string(field(Some(style), "styleId"))))
+        .and_then(|id| styles.style(id));
+    let borders = field(formatting, "borders")
+        .or_else(|| field(field(table_style, "tblPr"), "borders"))
+        .or_else(|| field(field(default_style, "tblPr"), "borders"));
+    (table_style.or(default_style), borders)
+}
+
 fn project_table<'a>(
     table: &'a Value,
     styles: &StyleResolver,
@@ -6545,9 +6644,7 @@ fn project_table<'a>(
     let effective_style_id =
         style_id.or_else(|| default_style.and_then(|style| string(field(Some(style), "styleId"))));
     let table_style = effective_style_id.and_then(|id| styles.style(id));
-    let borders = field(formatting, "borders")
-        .or_else(|| field(field(table_style, "tblPr"), "borders"))
-        .or_else(|| field(field(default_style, "tblPr"), "borders"));
+    let (style, borders) = table_style_borders(formatting, styles);
     let margin_layers: Vec<&Value> = [
         field(formatting, "cellMargins"),
         field(field(table_style, "tblPr"), "cellMargins")
@@ -6636,7 +6733,7 @@ fn project_table<'a>(
                 &row_spans,
                 &TableStyleContext {
                     column_count,
-                    style: table_style.or(default_style),
+                    style,
                     borders,
                     margins: default_margins.as_ref(),
                     theme,
