@@ -123,9 +123,18 @@ fn row_layout(table: &str) -> (Value, Value) {
         r#"<w:document xmlns:w="{ns}"><w:body>{table}<w:p/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#
     );
     let parts = [
-        ("[Content_Types].xml".to_owned(), r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#),
-        ("_rels/.rels".to_owned(), r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#),
-        ("word/_rels/document.xml.rels".to_owned(), r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="styles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#),
+        (
+            "[Content_Types].xml".to_owned(),
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels".to_owned(),
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="styles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#,
+        ),
         ("word/document.xml".to_owned(), document.as_str()),
         ("word/styles.xml".to_owned(), styles.as_str()),
     ];
@@ -201,6 +210,8 @@ fn assert_text_offsets(output: &Value, display: &Value, expected: &[(usize, f64)
     }
 }
 
+type RowHeightCase<'a> = (&'a str, &'a str, [(&'a str, &'a str); 2], f64);
+
 #[test]
 fn auto_rows_share_the_largest_resolved_margin_on_each_side() {
     let short = lines(1);
@@ -211,7 +222,7 @@ fn auto_rows_share_the_largest_resolved_margin_on_each_side() {
     let zero = vertical_margins(0);
     let direct = margin_xml("tblCellMar", &[("top", 100), ("bottom", 100)]);
     let large = vertical_margins(300);
-    let cases: [(&str, &str, [(&str, &str); 2], f64); 5] = [
+    let cases: [RowHeightCase<'_>; 5] = [
         ("padded first", "", [(&both, &short), ("", &tall)], 39.1),
         ("padded second", "", [("", &tall), (&both, &short)], 39.1),
         (
@@ -291,7 +302,7 @@ fn minimum_rows_share_margins_and_exact_rows_keep_cell_padding() {
     let both = vertical_margins(115);
     let top = margin_xml("tcMar", &[("top", 200)]);
     let bottom = margin_xml("tcMar", &[("bottom", 200)]);
-    let cases: [(&str, &str, [(&str, &str); 2], f64); 5] = [
+    let cases: [RowHeightCase<'_>; 5] = [
         ("no margins", "", [("", &tall), ("", &tall)], 27.6),
         (
             "minimum 600",
@@ -361,12 +372,7 @@ fn table_property_margin_exceptions_keep_per_cell_padding() {
         &format!("<w:tr><w:tblPrEx>{exception_top}</w:tblPrEx>"),
         1,
     );
-    let (output, _) = row_layout(&table_xml(
-        COLUMN,
-        2,
-        &table_top,
-        &format!("{exception}{row}"),
-    ));
+    let (output, _) = row_layout(&table_xml(COLUMN, 2, &table_top, &format!("{exception}{row}")));
     let table = &output["measured"][0];
     for (index, (top, height)) in [(0.0, 27.6), (15.0, 42.6)].into_iter().enumerate() {
         let cell = &table["block"]["rows"][index]["cells"][0];
@@ -388,11 +394,7 @@ fn merged_nested_and_rotated_rows_keep_their_per_cell_margins() {
     let tall = lines(2);
     let both = vertical_margins(115);
     let restart = r#"<w:vMerge w:val="restart"/>"#;
-    let start = row_xml(
-        3008,
-        "",
-        &[(restart, &short), ("", &tall), (&both, &short)],
-    );
+    let start = row_xml(3008, "", &[(restart, &short), ("", &tall), (&both, &short)]);
     let end = row_xml(
         3008,
         "",
