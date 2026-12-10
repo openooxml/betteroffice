@@ -1,5 +1,12 @@
 import { ProposalPictureMediaTooLargeError } from '@betteroffice/pptx';
 import type { PresentationCommandAck, PresentationCommandMutation } from '@betteroffice/pptx/worker';
+import { PptxCommandAdmissionError } from '../commands/createPptxCommandStore';
+
+export function copyExportFaceBytes(bytes: Uint8Array): Uint8Array {
+  if (bytes.byteLength > 64 * 1024 * 1024) throw new PptxCommandAdmissionError('invalid-arguments');
+  const snapshot = bytes.slice();
+  return snapshot.buffer === bytes.buffer ? new Uint8Array(snapshot) : snapshot;
+}
 
 export function checkProposalPictureMedia(mutation: PresentationCommandMutation): void {
   if (mutation.method !== 'propose' || !Array.isArray(mutation.args[2])) return;

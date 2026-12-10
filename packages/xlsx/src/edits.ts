@@ -97,6 +97,8 @@ export type XlsxEditOperation =
       op: 'setCellInputs';
       target: XlsxRangeTarget;
       inputs: string[][];
+      /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+      copyFrom?: XlsxCellAddress;
     }
   | {
       op: 'setCellValues';
@@ -108,6 +110,8 @@ export type XlsxEditOperation =
       op: 'setFormulas';
       target: XlsxRangeTarget;
       formulas: string[][];
+      /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+      copyFrom?: XlsxCellAddress;
     }
   | {
       /** Relative mutations resolve against each cell's current format. */
@@ -116,6 +120,8 @@ export type XlsxEditOperation =
       format: NumberFormatMutation;
     }
   | { op: 'patchStyle'; target: XlsxRangeTarget; patch: RangeStylePatch }
+  | { op: 'applyFormat'; target: XlsxRangeTarget; source: XlsxRangeTarget }
+  | { op: 'fillRange'; source: XlsxRangeTarget; target: XlsxRangeTarget }
   | { op: 'setColumnWidth'; target: XlsxRangeTarget; width: number | null }
   | { op: 'setRowHeight'; target: XlsxRangeTarget; height: number | null }
   | { op: 'setColumnsHidden'; target: XlsxRangeTarget; hidden: boolean }

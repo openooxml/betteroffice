@@ -232,6 +232,9 @@ pub enum EditOperation {
         target: ParagraphTarget,
         style_id: String,
     },
+    InsertPageBreakAfter {
+        target: ParagraphTarget,
+    },
     InsertSectionBreakAfter {
         target: ParagraphTarget,
         kind: String,
@@ -414,6 +417,9 @@ mod wire {
             target: ParagraphTarget,
             style_id: String,
         },
+        InsertPageBreakAfter {
+            target: ParagraphTarget,
+        },
         InsertSectionBreakAfter {
             target: ParagraphTarget,
             kind: String,
@@ -563,6 +569,7 @@ impl<'a> BatchStep<'a> {
             | EditOperation::FormatText { target, .. } => Some(target.story()),
             EditOperation::InsertParagraphs { target, .. }
             | EditOperation::SetParagraphStyle { target, .. }
+            | EditOperation::InsertPageBreakAfter { target }
             | EditOperation::InsertSectionBreakAfter { target, .. } => Some(target.story.as_str()),
             EditOperation::DeleteParagraphs { story, .. } => Some(story.as_str()),
             EditOperation::SetSectionProperties { .. }
@@ -816,6 +823,10 @@ enum Effect {
         at: u32,
         records: Vec<ParagraphRecord>,
     },
+    PageBreak {
+        at: u32,
+        split: bool,
+    },
     RemoveParagraphs {
         start: u32,
         end: u32,
@@ -840,7 +851,9 @@ impl Effect {
     /// The story index the effect starts at, for effects that shift later indices.
     fn shifting_start(&self) -> Option<u32> {
         match self {
-            Self::Insert { at, .. } | Self::Paragraphs { at, .. } => Some(*at),
+            Self::Insert { at, .. } | Self::Paragraphs { at, .. } | Self::PageBreak { at, .. } => {
+                Some(*at)
+            }
             Self::Replace { start, .. }
             | Self::Delete { start, .. }
             | Self::Rich { start, .. }
@@ -898,6 +911,7 @@ struct Planned {
     effect: Option<Effect>,
     shape: Shape,
     removed: Vec<String>,
+    /// Paragraphs guaranteed before staging.
     new_paragraph_count: u32,
     suggest: bool,
     control: Option<ResolvedControl>,
@@ -1172,11 +1186,17 @@ fn check_budget(steps: &[BatchStep<'_>]) -> Result<(), EditFailure> {
         )));
     }
     if paragraphs > MAX_INSERTED_PARAGRAPHS {
-        return Err(limit(format!(
-            "a batch inserts at most {MAX_INSERTED_PARAGRAPHS} paragraphs"
-        )));
+        return Err(paragraph_limit());
     }
     Ok(())
+}
+
+fn paragraph_limit() -> EditFailure {
+    failure(
+        EditFailureCode::LimitExceeded,
+        format!("a batch inserts at most {MAX_INSERTED_PARAGRAPHS} paragraphs"),
+        None,
+    )
 }
 
 /// What a text step or new paragraph holds.
@@ -2857,6 +2877,76 @@ fn plan_section<T: ReadTxn>(
     })
 }
 
+fn plan_page_break<T: ReadTxn>(
+    views: &mut Views<'_, T>,
+    source: Option<&SourceMetadata>,
+    index: u32,
+    step: &EditStep,
+    target: &ParagraphTarget,
+) -> Result<Planned, EditFailure> {
+    let requested = EditTarget::Paragraph(target.clone());
+    refuse_suggestion(step, &requested)?;
+    if step.expect.is_some() {
+        return Err(invalid("page break steps do not take expect", &requested));
+    }
+    let (story, slot) = views.paragraph(target, EditTextView::Accepted)?;
+    views.check_story_writable(&target.story, &requested)?;
+    if target.story != "body" {
+        return Err(unsupported(
+            "page breaks require a body paragraph",
+            &requested,
+        ));
+    }
+    let paragraph = &story.paragraphs[slot];
+    if story.structurally_revised(slot)
+        || paragraph.has_revisions()
+        || paragraph.has_suggested_formatting()
+    {
+        return Err(revision_conflict(
+            "the paragraph carries a tracked change",
+            &requested,
+        ));
+    }
+    if field_result_blocks(&story, views.txn()).contains(&paragraph.para_id) {
+        return Err(unsupported(
+            "the paragraph holds a field's cached result",
+            &requested,
+        ));
+    }
+    let source = require_source(source, &requested)?;
+    opaque_anchors(source, &story, &[], &requested)?;
+    let text = story_ref(views.txn(), &target.story)
+        .map_err(|error| unsupported(error.to_string(), &requested))?;
+    if story
+        .paragraphs
+        .last()
+        .is_none_or(|last| last.pilcrow + 1 != text.len(views.txn()))
+    {
+        return Err(unsupported(
+            "the body story does not end in a paragraph mark",
+            &requested,
+        ));
+    }
+    let at = paragraph.pilcrow;
+    let split = paragraph.node_start < at;
+    Ok(Planned {
+        index,
+        story: target.story.clone(),
+        target: requested,
+        claims: vec![Claim::Point(at)],
+        touched: vec![target.para_id.clone()],
+        exclusive: true,
+        effect: Some(Effect::PageBreak { at, split }),
+        shape: Shape::Replacement { start: at, len: 1 },
+        removed: Vec::new(),
+        new_paragraph_count: u32::from(split),
+        suggest: false,
+        control: None,
+        also_changes: None,
+        companion: false,
+    })
+}
+
 fn plan_step<'a, T: ReadTxn>(
     views: &mut Views<'_, T>,
     source: Option<&SourceMetadata>,
@@ -2920,6 +3010,9 @@ fn plan_step<'a, T: ReadTxn>(
         ),
         EditOperation::SetParagraphStyle { target, style_id } => {
             plan_style(views, source, index, step, target, style_id)
+        }
+        EditOperation::InsertPageBreakAfter { target } => {
+            plan_page_break(views, source, index, step, target)
         }
         EditOperation::InsertSectionBreakAfter { target, kind } => {
             if target.story != "body" {
@@ -3238,6 +3331,31 @@ fn execute(stage: &EditingDoc, steps: &[Planned]) -> EditResult<Vec<Option<Execu
                 outcome.new_ids = stage
                     .insert_paragraph_records(story, *at, records)
                     .map_err(fail)?;
+            }
+            Some(Effect::PageBreak { at, split }) => {
+                let ctx = EditCtx::local("", "");
+                let result = (|| {
+                    if *split {
+                        let split = stage.split_paragraph(&ctx, Position::new(story, *at), None)?;
+                        outcome.new_ids.push(split.second_para_id);
+                        outcome.inserted_offset = 1;
+                    }
+                    stage.insert_embed(
+                        &ctx,
+                        Position::new(story, *at + outcome.inserted_offset),
+                        "pageBreak",
+                        Vec::new(),
+                    )
+                })();
+                match result {
+                    Ok(receipt) => outcome.new_ids.extend(receipt.new_para_ids),
+                    Err(error) => {
+                        outcome.refused =
+                            Some(unsupported(error.to_string(), &planned.target).at(planned.index));
+                        executed[slot] = Some(outcome);
+                        break;
+                    }
+                }
             }
             Some(Effect::RemoveParagraphs { start, end }) => {
                 stage
@@ -3576,13 +3694,7 @@ impl EditingDoc {
         if inserted > MAX_INSERTED_PARAGRAPHS {
             return Err(refusal(
                 version,
-                numbered.first_refusal.unwrap_or_else(|| {
-                    failure(
-                        EditFailureCode::LimitExceeded,
-                        format!("a batch inserts at most {MAX_INSERTED_PARAGRAPHS} paragraphs"),
-                        None,
-                    )
-                }),
+                numbered.first_refusal.unwrap_or_else(paragraph_limit),
             ));
         }
         if let Some(first) = &numbered.first_refusal {
@@ -3687,19 +3799,22 @@ impl EditingDoc {
             Ok(planned) => planned,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        if let Some(base) = base
-            && let Err(refusal) = self.stage(&plan, base)?
-        {
-            return Ok(Err(refusal));
-        }
+        let executed = match base {
+            Some(base) => match self.stage(&plan, base)? {
+                Ok(staged) => staged.executed,
+                Err(refusal) => return Ok(Err(refusal)),
+            },
+            None => Vec::new(),
+        };
         Ok(Ok(EditValidation {
             base_version: plan.base_version,
             would_apply: plan.steps.iter().any(|planned| planned.effect.is_some()),
             previews: plan
                 .steps
                 .iter()
-                .filter(|planned| !planned.companion)
-                .map(|planned| EditPreview {
+                .enumerate()
+                .filter(|(_, planned)| !planned.companion)
+                .map(|(slot, planned)| EditPreview {
                     step_index: planned.index,
                     target: planned.target.clone(),
                     would_change: planned.effect.is_some()
@@ -3708,7 +3823,12 @@ impl EditingDoc {
                                 && other.index == planned.index
                                 && other.effect.is_some()
                         }),
-                    new_paragraph_count: planned.new_paragraph_count,
+                    new_paragraph_count: executed
+                        .get(slot)
+                        .and_then(Option::as_ref)
+                        .map_or(planned.new_paragraph_count, |outcome| {
+                            outcome.new_ids.len() as u32
+                        }),
                     would_create_revisions: planned.suggest && planned.effect.is_some(),
                     control: planned.control.clone(),
                 })
@@ -4099,6 +4219,9 @@ fn validate_stage(
         .flatten()
         .flat_map(|outcome| &outcome.new_ids)
         .collect();
+    if minted.len() > MAX_INSERTED_PARAGRAPHS {
+        return Err(paragraph_limit());
+    }
     if minted
         .iter()
         .any(|id| ids.iter().filter(|existing| existing == id).count() > 1)

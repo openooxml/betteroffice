@@ -1,8 +1,9 @@
 import type {
   Proposal, ProposalEdit, WorkbookHandle, XlsxPngOptions, XlsxPngTarget, XlsxReadRequest, XlsxReadResult, XlsxFindRequest,
-  XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxValidationResult,
+  XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxFontFace, XlsxPngFont, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import { editorExportFaces } from '../useDefaultFonts';
+import { hasLoneSurrogate } from '../mediaPath';
 import type { XlsxPluginDocumentAccess } from '../plugins/createPluginDocumentAccess';
 import type { XlsxAdmission } from '../plugins/createPluginClients';
 import { guardAsyncEditorApi } from './guardAsyncEditorApi';
@@ -41,6 +42,8 @@ export interface XlsxAsyncEditorApi {
   readCells(request: XlsxReadRequest): Promise<XlsxReadResult>;
   /** Searches display text after pending input commits. */
   findText(request: XlsxFindRequest): Promise<XlsxFindResult>;
+  /** Original bytes of a picture part; `undefined` when no picture draws it. */
+  mediaBytes(path: string): Promise<Uint8Array | undefined>;
   /** Refuses with `read-only` while the editor is read-only. */
   validateEdits(request: XlsxEditRequest): Promise<XlsxValidationResult>;
   /** Applies against `expectVersion` after pending input commits; notifies once if applied. */
@@ -72,7 +75,8 @@ export interface XlsxAsyncExportBridge {
 export function createAsyncEditorApi(
   session: PeerlessWorkbookSession,
   commands: XlsxCommandStore,
-  bridge: () => WorkerEditorApiBridge & Partial<XlsxAsyncExportBridge>
+  bridge: () => WorkerEditorApiBridge & Partial<XlsxAsyncExportBridge>,
+  exportFonts?: (fonts: readonly XlsxPngFont[]) => Promise<XlsxFontFace[] | undefined>,
 ): XlsxAsyncEditorApi {
   const assertCurrent = () => {
     if (!session.current || session.retiring) throw new XlsxCommandAdmissionError('document-replaced');
@@ -183,6 +187,16 @@ export function createAsyncEditorApi(
         return result;
       });
     },
+    mediaBytes: (path) => hostRead(async () => {
+      if (hasLoneSurrogate(path)) return undefined;
+      try {
+        const bytes = await session.session.call.mediaBytes(path);
+        return bytes === undefined ? undefined : new Uint8Array(bytes);
+      } catch (error) {
+        if (error instanceof Error && error.message === `no picture draws ${path}`) return undefined;
+        throw error;
+      }
+    }),
     validateEdits(request) {
       const captured = structuredClone(request);
       return hostRead(async (document) => {
@@ -248,8 +262,13 @@ export function createAsyncEditorApi(
       const wire = structuredClone(rest);
       const defaultFonts = bridge().defaultFonts?.();
       return async () => {
+        if (exportFonts) signal?.throwIfAborted();
         const call = session.session.call;
-        const fonts = wire.fonts ?? await editorExportFaces(await call.renderPngFonts(captured, wire), call.decodeFontFace, defaultFonts);
+        const fonts = wire.fonts ?? (exportFonts ? await call.renderPngFonts(captured, wire).then((requests) => {
+          assertCurrent();
+          signal?.throwIfAborted();
+          return exportFonts(requests);
+        }) : await editorExportFaces(await call.renderPngFonts(captured, wire), call.decodeFontFace, defaultFonts));
         return call.renderPng(captured, { ...wire, fonts, signal });
       };
     }),

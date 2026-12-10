@@ -312,22 +312,28 @@ test('a real editor keeps one collaboration session across replica publication a
   } finally { view.unmount(); opener.mockRestore(); }
 });
 
-for (const capability of ['Worker', 'OffscreenCanvas', 'experimentalWorkerOpen'] as const) {
-  test(`${capability === 'experimentalWorkerOpen' ? 'disabled' : 'missing'} ${capability} uses the in-thread async API and warns once`, async () => {
+const missingWorkerWarning = '[PptxEditor] `Worker` is not available in this environment; using the deprecated in-thread engine.';
+for (const [missing, warning] of [
+  [['Worker'], missingWorkerWarning],
+  [['OffscreenCanvas'], '[PptxEditor] `OffscreenCanvas` is not available in this environment; using the deprecated in-thread engine.'],
+  [['Worker', 'OffscreenCanvas'], missingWorkerWarning],
+  [[], '[PptxEditor] `experimentalWorkerOpen={false}` selects the deprecated in-thread engine. Omit it and `legacySyncApi` to use the worker-owned async editor.'],
+] as const) {
+  test(`${missing.join(' and ') || 'experimentalWorkerOpen={false}'} falls back to the in-thread async API and warns once`, async () => {
     const { view, bytes } = await open();
     view.unmount();
     resetPptxEngineWarningsForTests();
-    const descriptor = Object.getOwnPropertyDescriptor(globalThis, capability);
-    if (capability !== 'experimentalWorkerOpen') Object.defineProperty(globalThis, capability, { configurable: true, value: undefined });
+    const descriptors = missing.map((capability) => [capability, Object.getOwnPropertyDescriptor(globalThis, capability)] as const);
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     const opener = spyOn(peerlessSessionOpener, 'open');
     opener.mockClear();
     const hybrid = spyOn(workerEditorSessionOpener, 'open');
     let api: PptxAsyncEditorApi | undefined;
     try {
+      for (const capability of missing) Object.defineProperty(globalThis, capability, { configurable: true, value: undefined });
       const font = await readFile(new URL('../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url));
       const props = { fonts: [{ family: 'Liberation Sans', bytes: new Uint8Array(font) }], file: bytes,
-        experimentalWorkerOpen: capability === 'experimentalWorkerOpen' ? false : undefined,
+        experimentalWorkerOpen: missing.length === 0 ? false : undefined,
         onReady: (value: PptxAsyncEditorApi) => { api = value; } };
       const fallback = render(<PptxEditor {...props} />);
       await waitFor(() => expect(api).toBeDefined());
@@ -345,12 +351,12 @@ for (const capability of ['Worker', 'OffscreenCanvas', 'experimentalWorkerOpen']
       api = undefined;
       render(<PptxEditor {...props} />);
       await waitFor(() => expect(api).toBeDefined());
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0]?.[0]).toContain(capability);
-      expect(warn.mock.calls[0]?.[0]).toContain('in-thread');
+      expect(warn.mock.calls).toEqual([[warning]]);
     } finally {
-      if (descriptor) Object.defineProperty(globalThis, capability, descriptor);
-      else Reflect.deleteProperty(globalThis, capability);
+      for (const [capability, descriptor] of descriptors) {
+        if (descriptor) Object.defineProperty(globalThis, capability, descriptor);
+        else Reflect.deleteProperty(globalThis, capability);
+      }
       warn.mockRestore(); opener.mockRestore(); hybrid.mockRestore(); resetPptxEngineWarningsForTests();
     }
   });

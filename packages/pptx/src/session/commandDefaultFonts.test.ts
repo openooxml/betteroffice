@@ -203,7 +203,7 @@ test('a font face loader serves a face before bundled ones; null falls back to t
     undefined, undefined, undefined, undefined, loadFontFace);
   try {
     expect(await fonts.load()).toEqual([brand, regular]);
-    expect(loadFontFace.mock.calls).toEqual([[brand], [regular]]);
+    expect(loadFontFace.mock.calls.map(([request]) => request)).toEqual([brand, regular]);
     expect(source.resolve.mock.calls.map(([family]) => family)).toEqual(['Calibri']);
     expect(register.mock.calls.map(([face]) => [face.family, face.bold, face.bytes])).toEqual([
       ['Brand Sans', true, hosted], ['Calibri', false, bytes]]);
@@ -240,7 +240,7 @@ test('with a font face loader, a family supplied in Regular still asks it for ot
     undefined, undefined, undefined, undefined, loadFontFace);
   try {
     expect(await fonts.load()).toEqual([bold, italic]);
-    expect(loadFontFace.mock.calls).toEqual([[bold], [italic]]);
+    expect(loadFontFace.mock.calls.map(([request]) => request)).toEqual([bold, italic]);
     expect(source.resolve.mock.calls).toEqual([['Calibri', false, true]]);
     expect(register.mock.calls.map(([face]) => [face.family, face.bold, face.italic, face.bytes])).toEqual([
       ['Calibri', true, false, hosted], ['Calibri', false, true, bytes]]);
