@@ -2803,7 +2803,9 @@ mod tests {
         let tables = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
         let offset = bytes.len().next_multiple_of(4);
         let record = bytes[12..12 + tables * 16]
-            .chunks_exact_mut(16)
+            .as_chunks_mut::<16>()
+            .0
+            .iter_mut()
             .find(|record| &record[..4] == b"cmap")
             .unwrap();
         let characters = text.chars().collect::<BTreeSet<_>>();
@@ -2901,7 +2903,8 @@ mod tests {
     fn rtl_marks_keep_shaped_offsets_from_the_span_baseline() {
         let renderer = rtl_renderer();
         let mut cache = LayoutCache::default();
-        for (text, family) in [("שָׁלוֹם", "Noto Sans Hebrew"), ("سَلَام", "Noto Sans Arabic")] {
+        for (text, family) in [("שָׁלוֹם", "Noto Sans Hebrew"), ("سَلَام", "Noto Sans Arabic")]
+        {
             for (superscript, subscript, shift) in
                 [(false, false, 0.0), (true, false, -0.3), (false, true, 0.2)]
             {
@@ -2946,7 +2949,10 @@ mod tests {
                     );
                     assert_point_close(
                         (glyph.x, glyph.y),
-                        (origin + pen + expected.x_offset, baseline - expected.y_offset),
+                        (
+                            origin + pen + expected.x_offset,
+                            baseline - expected.y_offset,
+                        ),
                     );
                     pen += expected.x_advance;
                 }

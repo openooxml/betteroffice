@@ -414,10 +414,16 @@ fn has_single_script(text: &str) -> bool {
         {
             return false;
         }
-        if matches!(current, script::COMMON | script::INHERITED | script::UNKNOWN) {
+        if matches!(
+            current,
+            script::COMMON | script::INHERITED | script::UNKNOWN
+        ) {
             continue;
         }
-        if resolved.replace(current).is_some_and(|script| script != current) {
+        if resolved
+            .replace(current)
+            .is_some_and(|script| script != current)
+        {
             return false;
         }
     }
