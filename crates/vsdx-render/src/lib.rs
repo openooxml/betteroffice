@@ -2933,18 +2933,14 @@ mod tests {
                         glyph.x_offset,
                         glyph.y_offset
                     );
+                    assert!(
+                        glyph.x_advance >= 0.0,
+                        "{source}: glyph {} x_advance {}",
+                        glyph.glyph_id,
+                        glyph.x_advance
+                    );
                     pen += glyph.x_advance;
                 }
-                assert!(
-                    run.glyphs
-                        .iter()
-                        .zip(&shaped)
-                        .map(|(placed, glyph)| placed.x - glyph.x_offset)
-                        .collect::<Vec<_>>()
-                        .windows(2)
-                        .all(|pair| pair[0] <= pair[1]),
-                    "{source}"
-                );
                 let clusters = glyphs
                     .into_iter()
                     .map(|(_, cluster)| cluster)
