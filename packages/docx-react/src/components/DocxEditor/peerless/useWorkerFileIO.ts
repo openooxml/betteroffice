@@ -54,7 +54,7 @@ export function useWorkerFileIO(props: DocxEditorProps, ref: DocxEditorRef,
       else {
         const provider = current.props.measurementFontProvider as
           (NonNullable<DocxEditorProps['measurementFontProvider']> & { [resetMissingPackReportKey]?: () => void }) | undefined;
-        provider?.[resetMissingPackReportKey]?.();
+        try { provider?.[resetMissingPackReportKey]?.(); } catch {}
         await current.load(file);
         current.props.onDocumentNameChange?.(file.name.replace(/\.docx$/i, ''));
       }

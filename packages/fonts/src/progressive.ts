@@ -130,7 +130,7 @@ export function sliceSourceOf(face: ProgressiveFontFace): Promise<SliceSource> |
   const url = entry?.[2].url;
   if (!entry || !url) return undefined;
   const [ref, index, transport] = entry;
-  const { timeoutMs, base } = transport as SliceTransport & { base?: string };
+  const { timeoutMs, base } = transport as SliceTransport & { base?: unknown };
   let source = sources.get(face);
   if (source === undefined) {
     source = (async () => {
@@ -143,7 +143,7 @@ export function sliceSourceOf(face: ProgressiveFontFace): Promise<SliceSource> |
       return {
         ref, urls,
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
-        ...(base?.endsWith('#redirect-error') ? { rejectRedirects: true as const } : {}),
+        ...(typeof base === 'string' && base.endsWith('#redirect-error') ? { rejectRedirects: true as const } : {}),
         ...(implicitCdnFiles.length === 0 ? {} : { implicitCdnFiles }),
       };
     })();

@@ -113,7 +113,7 @@ export function createPeerlessShellController(initial: Options) {
   const resetMissingPackReport = () => {
     const provider = options.measurementFontProvider as
       (NonNullable<DocxEditorProps['measurementFontProvider']> & { [resetMissingPackReportKey]?: () => void }) | undefined;
-    provider?.[resetMissingPackReportKey]?.();
+    try { provider?.[resetMissingPackReportKey]?.(); } catch {}
   };
   let binding: PeerlessEditSessionBinding | null = null;
   let unsubscribe: (() => void) | undefined;
