@@ -595,6 +595,26 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
         None
     };
     let _reads = recording.as_ref().map(preview::UnitRecorder::read_guard);
+    let repeat_bases = || {
+        story_id
+            .rmatch_indices(":repeat:")
+            .map(|(end, _)| &story_id[..end])
+    };
+    let inside_cell = std::iter::once(story_id)
+        .chain(
+            story_id
+                .rmatch_indices(":sdt")
+                .map(|(end, _)| &story_id[..end]),
+        )
+        .chain(repeat_bases())
+        .any(|id| crate::structured::source::cell_table(id).is_some())
+        || (story_id.contains(":repeat:")
+            && (repeat_bases().any(|base| crate::story_text(&txn, base).is_none())
+                || crate::policy::Ownership::build(doc, &txn)
+                    .chain(story_id)
+                    .map_or(true, |owners| {
+                        owners.is_empty() || owners.iter().any(|owner| owner.cell)
+                    })));
     let (mut blocks, _) = lower_story_with_preview(
         &txn,
         story_id,
@@ -602,7 +622,10 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
         0,
         &mut active_stories,
         &mut list_state,
-        CellEdges::default(),
+        CellEdges {
+            inside_cell,
+            ..CellEdges::default()
+        },
         &mut map,
         &mut opaque_sequences,
         revealable,
@@ -628,6 +651,7 @@ fn yrs_doc_to_mapped_layout_blocks_inner(
 struct CellEdges {
     before: bool,
     after: bool,
+    inside_cell: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1081,6 +1105,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         CellEdges {
                             before: cell_edges.before,
                             after: false,
+                            ..cell_edges
                         },
                         opaque_sequences,
                         revealable,
@@ -1161,6 +1186,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     CellEdges {
                         before: cell_edges.before && block_start == 0,
                         after: cell_edges.after && story_index + 1 == story.len(txn),
+                        ..cell_edges
                     },
                 );
                 let paragraph_blocks: Vec<LayoutBlock> = placed
@@ -1207,6 +1233,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         CellEdges {
                             before: cell_edges.before,
                             after: false,
+                            ..cell_edges
                         },
                         opaque_sequences,
                         revealable,
@@ -1237,6 +1264,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         story_id,
                         story_index,
                         pm_cursor,
+                        cell_edges.inside_cell,
                         env,
                         active_stories,
                         unnumbered.as_mut().unwrap_or(&mut *list_state),
@@ -1291,6 +1319,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         CellEdges {
                             before: cell_edges.before,
                             after: false,
+                            ..cell_edges
                         },
                         opaque_sequences,
                         revealable,
@@ -1375,6 +1404,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         CellEdges {
                             before: cell_edges.before,
                             after: false,
+                            ..cell_edges
                         },
                         opaque_sequences,
                         revealable,
@@ -1408,6 +1438,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     CellEdges {
                         before: cell_edges.before && story_index == 0,
                         after: cell_edges.after && story_index + 1 == story.len(txn),
+                        ..cell_edges
                     },
                     map,
                     opaque_sequences,
@@ -2301,6 +2332,7 @@ impl FieldJoin {
             CellEdges {
                 before: cell_edges.before && self.story_start == 0,
                 after: cell_edges.after,
+                ..cell_edges
             },
         );
         blocks
@@ -2363,6 +2395,7 @@ fn lower_table<T: ReadTxn>(
     parent_story: &str,
     story_index: u32,
     pm_start: u64,
+    inside_cell: bool,
     env: &RenderEnv,
     active_stories: &mut BTreeSet<String>,
     list_state: &mut ListState,
@@ -2428,6 +2461,8 @@ fn lower_table<T: ReadTxn>(
     let total_grid_width: f64 = grid_widths.iter().flatten().sum();
     let mut column_row_ends = vec![0usize; grid_widths.len()];
     let mut rows = Vec::with_capacity(row_values.len());
+    let mut excluded_rows = Vec::with_capacity(row_values.len());
+    let mut vertical_merge_end = 0;
     let mut row_pm_start = pm_start + 1;
 
     for (row_index, row_value) in row_values.iter().enumerate() {
@@ -2475,6 +2510,7 @@ fn lower_table<T: ReadTxn>(
         };
 
         let mut cells = Vec::with_capacity(cell_values.len());
+        let mut has_vertical_merge = row_index < vertical_merge_end;
         let mut cell_pm_start = row_pm_start + 1;
         let mut column = grid_before.unwrap_or(0) as usize;
         for (cell_index, cell_value) in cell_values.iter().enumerate() {
@@ -2502,6 +2538,7 @@ fn lower_table<T: ReadTxn>(
             let cell_edges = CellEdges {
                 before: true,
                 after: true,
+                inside_cell: true,
             };
             let (mut blocks, content_size) = if crate::story_text(txn, &cell_story).is_some() {
                 lower_story(
@@ -2556,6 +2593,17 @@ fn lower_table<T: ReadTxn>(
             }
             let col_span = map_number(tc_pr, "colspan").map(|span| span.min(16_384.0));
             let row_span = map_number(tc_pr, "rowspan");
+            let rowspan = row_span.unwrap_or(1.0) as usize;
+            let v_merge = tc_pr
+                .get("_originalFormatting")
+                .and_then(any_map)
+                .and_then(|formatting| formatting.get("vMerge"))
+                .and_then(any_str);
+            has_vertical_merge |= matches!(v_merge, Some("restart" | "continue"));
+            if rowspan > 1 {
+                has_vertical_merge = true;
+                vertical_merge_end = vertical_merge_end.max(row_index.saturating_add(rowspan));
+            }
             let colspan = col_span.unwrap_or(1.0) as usize;
             let width_type = map_string(tc_pr, "widthType");
             let width_value = map_number(tc_pr, "width");
@@ -2611,21 +2659,17 @@ fn lower_table<T: ReadTxn>(
                 padding: Some(lower_cell_padding(tc_pr, table_margins, default_margins)),
                 no_wrap: (map_bool(tc_pr, "noWrap") == Some(true)).then_some(true),
                 tracked_marker: tc_pr.get("cellMarker").and_then(any_json),
-                merge_continuation: tc_pr
-                    .get("_originalFormatting")
-                    .and_then(any_map)
-                    .and_then(|formatting| map_string(formatting, "vMerge"))
-                    .is_some_and(|merge| merge == "continue")
-                    .then_some(true),
+                merge_continuation: (v_merge == Some("continue")).then_some(true),
             });
             for end in column_row_ends.iter_mut().skip(column).take(colspan) {
-                *end = row_index.saturating_add(row_span.unwrap_or(1.0) as usize);
+                *end = row_index.saturating_add(rowspan);
             }
             column = column.saturating_add(colspan);
             cell_pm_start += content_size + 2;
         }
 
         let row_node_size = cell_pm_start + 1 - row_pm_start;
+        excluded_rows.push(has_vertical_merge);
         rows.push(TableRow {
             id: BlockId::Str(format!("{table_id}:r{row_index}")),
             cells,
@@ -2724,6 +2768,39 @@ fn lower_table<T: ReadTxn>(
     };
     if !env.show_hidden_text {
         docx_layout::table_grid::drop_hidden_rows(&mut block);
+    }
+    if !inside_cell {
+        for (index, row) in block.rows.iter_mut().enumerate() {
+            let source_index = row.source_row.map_or(index, |source| source as usize);
+            if excluded_rows.get(source_index).copied().unwrap_or(true)
+                || !matches!(row.height_rule.as_deref(), None | Some("auto" | "atLeast"))
+                || (row.height_rule.as_deref() == Some("auto") && row.height.is_some())
+                || row.cells.iter().any(|cell| {
+                    !matches!(cell.text_direction.as_deref(), None | Some("lr" | "lrTb"))
+                })
+            {
+                continue;
+            }
+            let (top, bottom) = row
+                .cells
+                .iter()
+                .filter_map(|cell| cell.padding.as_ref())
+                .fold((0.0_f64, 0.0_f64), |(top, bottom), padding| {
+                    (top.max(padding.top), bottom.max(padding.bottom))
+                });
+            for padding in row
+                .cells
+                .iter_mut()
+                .filter_map(|cell| cell.padding.as_mut())
+            {
+                if padding.top < top {
+                    padding.top = top;
+                }
+                if padding.bottom < bottom {
+                    padding.bottom = bottom;
+                }
+            }
+        }
     }
     Ok((block, node_size))
 }

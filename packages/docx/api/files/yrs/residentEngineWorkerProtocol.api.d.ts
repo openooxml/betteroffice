@@ -35,7 +35,7 @@ import type { Document } from '../types/document';
 import type { EmbeddedFontFace } from '../utils/embeddedFonts';
 import type { DocxProposalRegistryState, DocxProposalRequest, DocxProposalResult, DocxProposalStateRequest, DocxProposalWithdrawRequest } from './proposals';
 import type { DocxParagraphAnchor, DocxParagraphAnchorResult, DocxParagraphIdentitySnapshot } from './paragraphIdentity';
-import type { DocxEditRequest, DocxValidationResult, DocxFindTextRequest, DocxFindTextResult, DocxReadParagraphsRequest, DocxReadParagraphsResult, DocxReadStoriesRequest, DocxReadStoriesResult } from './edits';
+import type { DocxEditRequest, DocxValidationResult, DocxFindTextRequest, DocxFindTextResult, DocxReadParagraphsRequest, DocxReadParagraphsResult, DocxReadStoriesRequest, DocxReadStoriesResult, DocxTextRange } from './edits';
 import type { DocxListStoriesResult } from './stories';
 import type { AnchorGeometryTarget, ProposalGeometryMirror, ProposalGeometryTarget, resolveNavigationTarget } from './proposalGeometry';
 import type { DocxPageExportOptions } from './pagedExport';
@@ -213,6 +213,9 @@ export type DocxDocumentRead = {
     kind: 'reviewTarget';
     target: DocxReviewTarget;
 } | {
+    kind: 'textRangeTarget';
+    range: DocxTextRange;
+} | {
     kind: 'pointPosition';
     hit: PointPosition;
     expectVersion: string;
@@ -335,6 +338,10 @@ export interface DocxDocumentReadValues {
     } | null;
     anchorTargets: ProposalGeometryTarget[];
     reviewTarget: DocxReviewTargetRanges | null;
+    textRangeTarget: {
+        start: YrsLoc;
+        end: YrsLoc;
+    } | null;
     searchText: ResidentSearchResult;
     findParagraphs: DocxParagraphMatch[];
     stickyAnchors: Array<YrsStickyPosition | null>;

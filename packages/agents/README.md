@@ -109,7 +109,6 @@ call `doc.accept(id, { tracked: true, date: '2026-09-27T12:00:00Z' })`.
 | `attachXlsx(handle, options?)` | Wraps a live `WorkbookHandle`. |
 | `openPptx(bytes, { name?, wasm? })` | Opens a PPTX presentation: outline, slide reads, text proposals, atomic `edit` batches and `preview`. |
 | `attachPptx(handle, options?)` | Wraps a live `PresentationHandle`. |
-| `blankDocument(format)` | Bytes of a new blank `docx`, `xlsx` or `pptx` package with built-in styles, a sheet or slide layouts, to pass to the `open*` functions. |
 | `renderDocxPage` (from `@betteroffice/agents/render`) | Engine PNG renderer for DOCX page previews. |
 | `renderPptxSlide` | Engine PNG renderer for PPTX slide previews. |
 | `createOfficeMcpServer({ root, renderer?, readOnly?, formats?, tools?, maxEdits? })` (from `@betteroffice/agents/mcp`) | The MCP server, for hosts that connect their own transport; `maxEdits` defaults to 32, range 1-500. |
@@ -170,7 +169,7 @@ beside a tracked run retains its existing behavior.
 
 | tool | purpose |
 | --- | --- |
-| `office_files` | List DOCX, XLSX and PPTX files, subdirectories and open document IDs; unsaved documents have path `null`. |
+| `office_files` | List DOCX, XLSX and PPTX files, subdirectories and open document IDs. An unsaved document from `office_create` has `open[].path` set to `null`. |
 | `office_open` | Open a file and return its document ID, format and capabilities. |
 | `office_create` | Open a new blank, unsaved DOCX, XLSX or PPTX document; `office_export` writes it to a new file. |
 | `office_outline` | Page through DOCX paragraphs, PPTX slide paragraphs or XLSX sheets. |

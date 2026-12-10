@@ -296,7 +296,11 @@ test('read-only stdio exposes inspection tools and refuses writes', async () => 
     const names = (await client.listTools()).tools.map(tool => tool.name);
     expect(names).toContain('office_open');
     expect(names).toContain('office_cells');
-    for (const name of ['office_create', 'office_propose', 'office_propose_cells', 'office_accept', 'office_reject', 'office_export']) {
+    expect(names).not.toContain('office_create');
+    const create = await client.callTool({ name: 'office_create', arguments: { format: 'docx' } });
+    expect(create.isError).toBe(true);
+    expect(create.structuredContent).toMatchObject({ code: 'UNKNOWN_TOOL' });
+    for (const name of ['office_propose', 'office_propose_cells', 'office_accept', 'office_reject', 'office_export']) {
       expect(names).not.toContain(name);
       expect((await client.callTool({ name, arguments: {} })).isError).toBe(true);
     }

@@ -97,7 +97,7 @@ export class PeerlessWorkbookSession {
       get: (target, key) => {
         if (key === 'call') return calls;
         if (key === 'dispose') return this.disposeSession;
-        if (key === 'submit' || key === 'save' || key === 'whenPresented') return sessionMethod(key);
+        if (key === 'submit' || key === 'save' || key === 'saveWithWarnings' || key === 'whenPresented') return sessionMethod(key);
         return Reflect.get(target, key, target);
       },
     });
