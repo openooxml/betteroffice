@@ -135,7 +135,10 @@ fn link_whitespace_is_trimmed_and_internal_destinations_are_deferred() {
             _ => None,
         })
         .collect();
-    assert_eq!(links, [&LinkTarget::Uri("https://example.com/docx".to_owned())]);
+    assert_eq!(
+        links,
+        [&LinkTarget::Uri("https://example.com/docx".to_owned())]
+    );
     assert!(output.artifacts.is_empty());
 
     let next = paint_page(
@@ -213,10 +216,7 @@ fn malformed_encoded_image_never_reaches_the_writer() {
     )
     .unwrap();
     assert!(!output.ops.iter().any(|op| matches!(op, Op::Image { .. })));
-    assert_eq!(
-        resources.warnings[0].kind,
-        PdfWarningKind::ImageUndecodable
-    );
+    assert_eq!(resources.warnings[0].kind, PdfWarningKind::ImageUndecodable);
 }
 
 struct SvgStub;
@@ -1019,7 +1019,10 @@ fn reading_order_follows_the_story_with_watermark_after_body() {
         ],
     );
     assert_eq!(output.artifacts[0].kind, ooxml_pdf::ArtifactKind::Other);
-    assert_eq!(output.artifacts[1].kind, ooxml_pdf::ArtifactKind::PageNumber);
+    assert_eq!(
+        output.artifacts[1].kind,
+        ooxml_pdf::ArtifactKind::PageNumber
+    );
 }
 
 #[cfg(feature = "base-latin")]

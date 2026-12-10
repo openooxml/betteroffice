@@ -52,18 +52,14 @@ impl PictureRaster for PdfPictureRaster {
         Some((pixels, cost))
     }
 
-    fn decode_reduced_picture(
-        &mut self,
-        bytes: &[u8],
-        max_pixels: u64,
-    ) -> Option<ImageSource> {
-        ooxml_raster::downscale::decode_reduced(bytes, max_pixels).map(
-            |(pixels, width, height)| ImageSource::Rgba8 {
+    fn decode_reduced_picture(&mut self, bytes: &[u8], max_pixels: u64) -> Option<ImageSource> {
+        ooxml_raster::downscale::decode_reduced(bytes, max_pixels).map(|(pixels, width, height)| {
+            ImageSource::Rgba8 {
                 width,
                 height,
                 pixels: pixels.into(),
-            },
-        )
+            }
+        })
     }
 
     fn prepare_raster_picture(
@@ -139,8 +135,7 @@ mod tests {
 
         let raster_ref: &mut dyn PictureRaster = &mut raster;
         let mut painter = docx_layout::pdf::PdfPainter::new(None, None, Some(raster_ref));
-        painter
-            .set_next_picture_spent(docx_layout::pdf::MAX_PAGE_IMAGE_PIXELS - 1, 0, 0);
+        painter.set_next_picture_spent(docx_layout::pdf::MAX_PAGE_IMAGE_PIXELS - 1, 0, 0);
         painter
             .paint_page(
                 &display_page(vec![image(&oversized, 10.0, 10.0)]),
@@ -153,11 +148,7 @@ mod tests {
             painter.picture_spent().0,
             docx_layout::pdf::MAX_PAGE_IMAGE_PIXELS - 1
         );
-        painter.set_next_picture_spent(
-            0,
-            0,
-            docx_layout::pdf::MAX_PAGE_SVG_WORK,
-        );
+        painter.set_next_picture_spent(0, 0, docx_layout::pdf::MAX_PAGE_SVG_WORK);
         painter
             .paint_page(
                 &display_page(vec![image(&reference, 10.0, 10.0)]),
@@ -166,11 +157,7 @@ mod tests {
                 &Default::default(),
             )
             .unwrap();
-        painter.set_next_picture_spent(
-            0,
-            0,
-            docx_layout::pdf::MAX_PAGE_SVG_WORK,
-        );
+        painter.set_next_picture_spent(0, 0, docx_layout::pdf::MAX_PAGE_SVG_WORK);
         painter
             .paint_page(
                 &display_page(vec![image(&metafile, 10.0, 10.0)]),
@@ -203,12 +190,12 @@ mod tests {
                 .iter()
                 .all(|warning| warning.kind == crate::PdfWarningKind::PictureRasterized)
         );
-        assert!(
-            document.pages[..3].iter().all(|page| !page
+        assert!(document.pages[..3].iter().all(|page| {
+            !page
                 .ops
                 .iter()
-                .any(|op| matches!(op, ooxml_pdf::Op::Image { .. })))
-        );
+                .any(|op| matches!(op, ooxml_pdf::Op::Image { .. }))
+        }));
         assert_eq!(
             document.pages[3]
                 .ops

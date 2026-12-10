@@ -1191,4 +1191,3 @@ mod tests {
         next.primitive(&primitive, Scope::Body, 0, None).unwrap();
     }
 }
-

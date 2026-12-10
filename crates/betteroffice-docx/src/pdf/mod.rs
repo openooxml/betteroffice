@@ -120,8 +120,7 @@ impl Document {
         #[cfg(feature = "raster")]
         let mut raster_impl = raster::PdfPictureRaster::new();
         #[cfg(feature = "raster")]
-        let raster: Option<&mut dyn docx_layout::pdf::PictureRaster> =
-            Some(&mut raster_impl);
+        let raster: Option<&mut dyn docx_layout::pdf::PictureRaster> = Some(&mut raster_impl);
         #[cfg(not(feature = "raster"))]
         let raster: Option<&mut dyn docx_layout::pdf::PictureRaster> = None;
         let mut painter = PdfPainter::new(
@@ -133,7 +132,10 @@ impl Document {
             painter.collect_agreement();
         }
         if !report.is_empty() {
-            painter.add_warning(docx_layout::pdf::warning(None, PdfWarningKind::FontSubstituted));
+            painter.add_warning(docx_layout::pdf::warning(
+                None,
+                PdfWarningKind::FontSubstituted,
+            ));
         }
         let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
         for (index, page) in list
@@ -157,7 +159,10 @@ impl Document {
                         && page.used == layout.used
                 })
             }) {
-                painter.add_warning(docx_layout::pdf::warning(Some(index as u32), PdfWarningKind::FontSubstituted));
+                painter.add_warning(docx_layout::pdf::warning(
+                    Some(index as u32),
+                    PdfWarningKind::FontSubstituted,
+                ));
             }
             let chains = display_font_chains(&fonts.chains, aliases);
             painter

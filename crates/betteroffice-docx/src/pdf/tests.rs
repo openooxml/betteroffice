@@ -1,11 +1,11 @@
 #[cfg(feature = "raster")]
 use docx_layout::display_list::Primitive;
 #[cfg(feature = "raster")]
+use docx_layout::pdf::PdfPainter;
+#[cfg(feature = "raster")]
 use docx_layout::text_placement::{
     FontSpecCache, PlacementEvent, PreparedGlyphRun, PreparedText, place_glyph_run, place_text,
 };
-#[cfg(feature = "raster")]
-use docx_layout::pdf::PdfPainter;
 #[cfg(feature = "raster")]
 use ooxml_pdf::{ArtifactKind, GlyphRun};
 #[cfg(feature = "raster")]
@@ -371,28 +371,64 @@ fn empty_page_selection_is_invalid() {
 #[test]
 fn writer_receives_the_memory_and_output_limits() {
     let options = PdfOptions::default().max_bytes(4096).write_options();
-    assert_eq!(options.max_memory, Some(docx_layout::pdf::MAX_WRITER_MEMORY));
+    assert_eq!(
+        options.max_memory,
+        Some(docx_layout::pdf::MAX_WRITER_MEMORY)
+    );
     assert_eq!(options.max_bytes, Some(4096));
 }
 
 #[cfg(all(feature = "pdf", feature = "raster"))]
 #[test]
 fn pdf_limits_match_docx_raster() {
-    assert_eq!(docx_layout::pdf::MAX_DATA_URL_BYTES, docx_raster::MAX_DATA_URL_BYTES);
-    assert_eq!(docx_layout::pdf::MAX_IMAGE_BYTES, docx_raster::MAX_IMAGE_BYTES);
-    assert_eq!(docx_layout::pdf::MAX_IMAGE_CACHE_BYTES, docx_raster::MAX_IMAGE_CACHE_BYTES);
-    assert_eq!(docx_layout::pdf::MAX_IMAGE_PIXELS, docx_raster::MAX_IMAGE_PIXELS);
-    assert_eq!(docx_layout::pdf::MAX_PAGE_GLYPHS, docx_raster::MAX_PAGE_GLYPHS);
-    assert_eq!(docx_layout::pdf::MAX_PAGE_IMAGE_BYTES, docx_raster::MAX_PAGE_IMAGE_BYTES);
-    assert_eq!(docx_layout::pdf::MAX_PAGE_IMAGE_PIXELS, docx_raster::MAX_PAGE_IMAGE_PIXELS);
-    assert_eq!(docx_layout::pdf::MAX_PAGE_PIXELS, docx_raster::MAX_PAGE_PIXELS);
+    assert_eq!(
+        docx_layout::pdf::MAX_DATA_URL_BYTES,
+        docx_raster::MAX_DATA_URL_BYTES
+    );
+    assert_eq!(
+        docx_layout::pdf::MAX_IMAGE_BYTES,
+        docx_raster::MAX_IMAGE_BYTES
+    );
+    assert_eq!(
+        docx_layout::pdf::MAX_IMAGE_CACHE_BYTES,
+        docx_raster::MAX_IMAGE_CACHE_BYTES
+    );
+    assert_eq!(
+        docx_layout::pdf::MAX_IMAGE_PIXELS,
+        docx_raster::MAX_IMAGE_PIXELS
+    );
+    assert_eq!(
+        docx_layout::pdf::MAX_PAGE_GLYPHS,
+        docx_raster::MAX_PAGE_GLYPHS
+    );
+    assert_eq!(
+        docx_layout::pdf::MAX_PAGE_IMAGE_BYTES,
+        docx_raster::MAX_PAGE_IMAGE_BYTES
+    );
+    assert_eq!(
+        docx_layout::pdf::MAX_PAGE_IMAGE_PIXELS,
+        docx_raster::MAX_PAGE_IMAGE_PIXELS
+    );
+    assert_eq!(
+        docx_layout::pdf::MAX_PAGE_PIXELS,
+        docx_raster::MAX_PAGE_PIXELS
+    );
     assert_eq!(
         docx_layout::pdf::MAX_PAGE_SCRATCH_BYTES_PER_PIXEL,
         docx_raster::MAX_PAGE_SCRATCH_BYTES_PER_PIXEL
     );
-    assert_eq!(docx_layout::pdf::MIN_PAGE_SCRATCH_BYTES, docx_raster::MIN_PAGE_SCRATCH_BYTES);
-    assert_eq!(docx_layout::pdf::PATH_SEGMENT_BYTES, docx_raster::PATH_SEGMENT_BYTES);
-    assert_eq!(docx_layout::pdf::MAX_PAGE_SVG_WORK, docx_raster::MAX_PAGE_SVG_WORK);
+    assert_eq!(
+        docx_layout::pdf::MIN_PAGE_SCRATCH_BYTES,
+        docx_raster::MIN_PAGE_SCRATCH_BYTES
+    );
+    assert_eq!(
+        docx_layout::pdf::PATH_SEGMENT_BYTES,
+        docx_raster::PATH_SEGMENT_BYTES
+    );
+    assert_eq!(
+        docx_layout::pdf::MAX_PAGE_SVG_WORK,
+        docx_raster::MAX_PAGE_SVG_WORK
+    );
 }
 
 #[cfg(feature = "raster")]
