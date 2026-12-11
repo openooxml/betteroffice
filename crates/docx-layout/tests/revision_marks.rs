@@ -276,6 +276,50 @@ fn word_paired_moves_keep_green_words_and_double_rules() {
 }
 
 #[test]
+fn an_inserted_inline_chart_keeps_its_title_paint_and_revision_colour() {
+    let runs = json!([changed("image", "", "isInsertion", json!({
+        "width": 192,
+        "height": 96,
+        "inlineChart": {
+            "id": "chart:inline", "width": 192, "height": 96,
+            "chart": { "chartType": "column", "title": "Sales", "series": [{
+                "name": "North", "categories": ["Q1"], "values": [2.0]
+            }] }
+        }
+    }))]);
+    let dl = line_word(runs, ada_is_known(), false);
+    let title = dl.pages[0]
+        .primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Primitive::Text(text) if text.text == "Sales" => Some(text),
+            _ => None,
+        })
+        .expect("chart title");
+    let revision = title.attrs.revision.as_deref().expect("title revision");
+    assert_eq!(title.color, "#222222");
+    assert_eq!(revision.revision_color.as_deref(), Some(HASH_INS));
+}
+
+#[test]
+fn an_inline_image_inside_both_changes_uses_the_deletion_colour_underline() {
+    let runs = json!([changed("image", "", "isInsertion", json!({
+        "src": "test-image", "height": 12, "isDeletion": true, "changeAuthor": "Bea"
+    }))]);
+    let dl = line_word(runs, ada_is_known(), false);
+    let revision = dl.pages[0]
+        .primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Primitive::Image(image) => image.attrs.revision.as_deref(),
+            _ => None,
+        })
+        .expect("inline image revision");
+    assert_eq!(revision.kind, RevisionKind::Ins);
+    assert_eq!(revision.revision_color.as_deref(), Some(HASH_DEL));
+}
+
+#[test]
 fn word_keeps_the_hash_colour_for_an_unlisted_or_colourless_author() {
     for authors in [json!([]), json!([{ "id": "reviewer-1", "name": "Ada" }])] {
         let dl = line_word(deleted_then_inserted(), authors, false);

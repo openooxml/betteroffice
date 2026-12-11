@@ -7259,22 +7259,23 @@ fn apply_review_primitive_metadata(
             decoration.color = review_color(author);
         }
         if word_revisions {
-            let (revision, recolor) = match primitive {
-                Primitive::Decoration(decoration) => (
-                    decoration.attrs.revision.as_deref_mut(),
-                    matches!(decoration.deco, DecoKind::Underline | DecoKind::Strike),
-                ),
-                Primitive::Text(text) => (text.attrs.revision.as_deref_mut(), true),
-                Primitive::GlyphRun(run) => (run.attrs.revision.as_deref_mut(), true),
-                _ => (None, false),
+            let revision = match &*primitive {
+                Primitive::Decoration(decoration)
+                    if matches!(decoration.deco, DecoKind::Underline | DecoKind::Strike) =>
+                {
+                    decoration.attrs.revision.as_deref()
+                }
+                Primitive::Text(text) => text.attrs.revision.as_deref(),
+                Primitive::GlyphRun(run) => run.attrs.revision.as_deref(),
+                _ => None,
             };
             let author_color = revision
-                .filter(|revision| matches!(revision.kind, RevisionKind::Ins | RevisionKind::Del))
+                .filter(|revision| {
+                    // Preserve the revision color already stamped for moves and inline drawings.
+                    revision.revision_color.is_none()
+                        && matches!(revision.kind, RevisionKind::Ins | RevisionKind::Del)
+                })
                 .and_then(|revision| {
-                    // The move paint is fixed. Remove its temporary color from the metadata.
-                    if revision.revision_color.take().is_some() || !recolor {
-                        return None;
-                    }
                     let name = Some(revision.author.as_str());
                     authors
                         .iter()
@@ -8963,6 +8964,13 @@ fn emit_line<'a>(
                 img_attrs.logical_order = *logical_order;
                 img_attrs.bidi_level = logical_order.map(|_| *level);
                 stamp_image_run_attrs(&mut img_attrs, imr, pen_x, y, ctx.word_revisions);
+                if ctx.word_revisions
+                    && imr.is_insertion == Some(true)
+                    && imr.is_deletion == Some(true)
+                    && let Some(revision) = &mut img_attrs.revision
+                {
+                    revision.kind = RevisionKind::Ins;
+                }
                 prims.push(Primitive::Image(ImagePrimitive {
                     rel_id: imr.src.clone(),
                     x: px(pen_x),
