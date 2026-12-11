@@ -408,10 +408,32 @@ describe('Canvas glyph baselines', () => {
     drawGlyphRunPrimitive(ctx, run, { glyphCache });
 
     expect(origins).toHaveLength(run.glyphs.length);
+    const first = d * run.glyphs[0].y + f;
+    const shift = Math.round(first) - first;
+    expect(origins[0][1]).toBeCloseTo(Math.round(first), 10);
     run.glyphs.forEach(({ x, y }, i) => {
       expect(origins[i][0]).toBe(a * x + e);
-      expect(origins[i][1]).toBeCloseTo(Math.round(d * y + f), 10);
+      expect(origins[i][1]).toBeCloseTo(d * y + f + shift, 10);
     });
+  });
+
+  it('moves a combining mark with its base, keeping their shaped separation', () => {
+    const { ctx } = recordingContext(new Map());
+    ctx.scale(0.75, 0.75);
+    const origins: number[] = [];
+    ctx.fill = () => { origins.push(ctx.getTransform().f); };
+    const marked: GlyphRunPrimitive = {
+      ...run,
+      text: 'e\u0301',
+      glyphs: [
+        { id: 1, x: 10, y: 100.68, cluster: 0 },
+        { id: 2, x: 10, y: 97.99, cluster: 0 },
+      ],
+    };
+
+    drawGlyphRunPrimitive(ctx, marked, { glyphCache });
+
+    expect(origins[0] - origins[1]).toBeCloseTo(0.75 * (100.68 - 97.99), 10);
   });
 
   it.each([
@@ -429,7 +451,7 @@ describe('Canvas glyph baselines', () => {
     expect(translate.mock.calls.slice(-run.glyphs.length)).toEqual(run.glyphs.map(({ x, y }) => [x, y]));
   });
 
-  it('leaves the display-list glyph positions that caret and selection read unsnapped', () => {
+  it('does not change the display-list glyph positions while it paints', () => {
     const { ctx } = recordingContext(new Map());
     ctx.translate(0.125, 0.375);
     ctx.scale(0.75, 0.75);
@@ -440,10 +462,14 @@ describe('Canvas glyph baselines', () => {
     expect(primitive.glyphs).toEqual(run.glyphs);
   });
 
-  it('paints outlines unsnapped, without a fallback, on a context that has no transform to read', () => {
+  it.each([
+    { name: 'no getTransform', value: undefined },
+    { name: 'a getTransform that returns null', value: () => null },
+    { name: 'a getTransform that throws', value: () => { throw new Error('no transform'); } },
+  ])('paints outlines unsnapped, without a fallback, on a context with $name', ({ value }) => {
     const { ctx } = recordingContext(new Map());
     ctx.scale(0.75, 0.75);
-    Object.defineProperty(ctx, 'getTransform', { value: undefined });
+    Object.defineProperty(ctx, 'getTransform', { value });
     const translate = spyOn(ctx, 'translate');
     const fallbacks: unknown[] = [];
 
