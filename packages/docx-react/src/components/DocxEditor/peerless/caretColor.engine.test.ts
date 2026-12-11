@@ -47,6 +47,7 @@ function insertedLine(): DisplayList {
               changeAuthor: 'Ada',
               changeDate: '2026',
               changeRevisionId: 5,
+              revisionPaint: { insertionColor: '#5D5A58' },
             },
           ],
         },
@@ -69,7 +70,7 @@ function insertedLine(): DisplayList {
       },
     ],
     fontChains: { 'liberation sans|0|0': [fontId] },
-    options: {},
+    options: { trackedChangeAppearance: 'word' },
     layout: {
       pages: [
         {

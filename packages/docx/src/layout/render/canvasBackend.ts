@@ -339,7 +339,8 @@ async function drawPrimitiveCore(
       }
       if (primitive.dashed || primitive.dotted) {
         // dashed/dotted rules: stroke a segmented line along the decoration
-        // rect's vertical center instead of filling it.
+        // rect's vertical center instead of filling it. Tracked insertions use
+        // dashed; hidden text uses dotted.
         const thickness = Math.max(primitive.h, 1);
         const dash = primitive.dotted ? thickness : Math.max(Math.round(thickness * 2), 2);
         const gap = primitive.dotted ? Math.max(Math.round(thickness * 2), 2) : dash;
@@ -1553,7 +1554,7 @@ async function drawImagePrimitive(
   }
   drawImageBorder(ctx, image, frame);
   const revision = image.revision;
-  const revisionColor = revision?.revisionColor;
+  const revisionColor = revision && 'revisionColor' in revision ? revision.revisionColor : undefined;
   if (revision && typeof revisionColor === 'string' && revisionColor && revision.kind !== 'format') {
     const inserted = revision.kind === 'ins';
     const y = inserted ? frame.y + frame.h + IMAGE_REVISION_UNDERLINE_GAP : frame.y + frame.h / 2;

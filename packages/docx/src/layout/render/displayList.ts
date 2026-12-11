@@ -363,13 +363,7 @@ export interface DocAttrs {
    * note's mirror element (W17 backlinks).
    */
   noteRef?: DisplayNoteRef;
-  revision?: {
-    author: string;
-    date: string;
-    revisionId: string;
-    kind: 'ins' | 'del' | 'format';
-    revisionColor?: string;
-  };
+  revision?: { author: string; date: string; revisionId: string; kind: 'ins' | 'del' | 'format' };
   /** Synthetic numbering glyph for the first line of a list paragraph. */
   listMarker?: boolean;
   /** The marker is a number or label a reader needs, not a bullet. */
@@ -790,8 +784,8 @@ export interface DecorationPrimitive extends DocAttrs {
   w: number;
   h: number;
   color: string;
-  // dashed rule instead of a solid one, set for a dash-style underline and a
-  // hyphen tab leader. Absent = solid.
+  // dashed rule instead of a solid one — set for the tracked-change insertion
+  // underline (the painter's `border-bottom: 2px dashed`). Absent = solid.
   dashed?: boolean;
   // dotted rule instead of a solid one — set for hidden-run dotted underline.
   dotted?: boolean;

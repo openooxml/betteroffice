@@ -1374,8 +1374,8 @@ pub struct DecorationPrimitive {
     pub w: Number,
     pub h: Number,
     pub color: String,
-    /// Dashed rule instead of a solid one, set for a dash-style underline and a
-    /// hyphen tab leader. Omitted for a plain solid decoration.
+    /// Dashed rule instead of a solid one, used for the tracked-change
+    /// insertion underline. Omitted for a plain solid decoration.
     #[serde(default, skip_serializing_if = "is_false")]
     pub dashed: bool,
     /// dotted rule instead of a solid one — set for hidden-run dotted underline.
@@ -7259,27 +7259,30 @@ fn apply_review_primitive_metadata(
             decoration.color = review_color(author);
         }
         if word_revisions {
-            let changed = |revision: &&Revision| {
-                matches!(revision.kind, RevisionKind::Ins | RevisionKind::Del)
-            };
-            let revision = match &*primitive {
-                Primitive::Decoration(decoration)
-                    if matches!(decoration.deco, DecoKind::Underline | DecoKind::Strike) =>
-                {
-                    decoration.attrs.revision.as_deref()
-                }
-                Primitive::Text(text) => text.attrs.revision.as_deref().filter(changed),
-                Primitive::GlyphRun(run) => run.attrs.revision.as_deref().filter(changed),
-                _ => None,
+            let (revision, recolor) = match primitive {
+                Primitive::Decoration(decoration) => (
+                    decoration.attrs.revision.as_deref_mut(),
+                    matches!(decoration.deco, DecoKind::Underline | DecoKind::Strike),
+                ),
+                Primitive::Text(text) => (text.attrs.revision.as_deref_mut(), true),
+                Primitive::GlyphRun(run) => (run.attrs.revision.as_deref_mut(), true),
+                _ => (None, false),
             };
             let author_color = revision
+                .filter(|revision| matches!(revision.kind, RevisionKind::Ins | RevisionKind::Del))
                 .and_then(|revision| {
-                    authors.iter().find(|entry| {
-                        entry.name.as_deref() == Some(revision.author.as_str())
-                            || entry.id.as_deref() == Some(revision.author.as_str())
-                    })
-                })
-                .and_then(|entry| entry.color.clone());
+                    // The move paint is fixed. Remove its temporary color from the metadata.
+                    if revision.revision_color.take().is_some() || !recolor {
+                        return None;
+                    }
+                    let name = Some(revision.author.as_str());
+                    authors
+                        .iter()
+                        .filter(|entry| {
+                            entry.name.as_deref() == name || entry.id.as_deref() == name
+                        })
+                        .find_map(|entry| entry.color.clone())
+                });
             if let Some(color) = author_color {
                 match primitive {
                     Primitive::Decoration(decoration) => decoration.color = color,
@@ -8822,7 +8825,7 @@ fn emit_line<'a>(
                     attrs.logical_order = logical_order.or(run.fmt.logical_order);
                     attrs.bidi_level = run.fmt.bidi_level;
                     if ctx.word_revisions {
-                        attrs.revision = run_change(&run.fmt)
+                        attrs.revision = run_change(&run.fmt, true)
                             .or_else(|| run.fmt.format_change.clone())
                             .map(Box::new);
                     }
@@ -9156,7 +9159,7 @@ fn emit_tab_leader(
         attrs.logical_order = logical_order.or(tab.fmt.logical_order);
         attrs.bidi_level = tab.fmt.bidi_level;
         if ctx.word_revisions {
-            attrs.revision = run_change(&tab.fmt).map(Box::new);
+            attrs.revision = run_change(&tab.fmt, true).map(Box::new);
         }
         attrs.leader_glyphs = Some(Box::new(LeaderGlyphMetadata {
             glyph: Some(
@@ -9226,7 +9229,7 @@ fn emit_tab_leader(
     attrs.logical_order = logical_order.or(tab.fmt.logical_order);
     attrs.bidi_level = tab.fmt.bidi_level;
     if ctx.word_revisions {
-        attrs.revision = run_change(&tab.fmt).map(Box::new);
+        attrs.revision = run_change(&tab.fmt, true).map(Box::new);
     }
     prims.push(Primitive::Decoration(DecorationPrimitive {
         deco: DecoKind::Underline,
@@ -9282,26 +9285,23 @@ fn underline_decoration(
     })
 }
 
-/// A run's tracked insertion or deletion, which its words and its tab's leader
-/// and underline carry, so a known author colors them alike.
-fn run_change(fmt: &RunFormattingIn) -> Option<Revision> {
-    if fmt.is_insertion != Some(true) && fmt.is_deletion != Some(true) {
-        return None;
+fn run_change(fmt: &RunFormattingIn, word_revisions: bool) -> Option<Revision> {
+    let mut revision = run_revision(
+        fmt.is_insertion,
+        fmt.is_deletion,
+        fmt.change_author.as_ref(),
+        fmt.change_date.as_ref(),
+        fmt.change_revision_id.map(|id| id.to_string()),
+        word_revisions,
+    )?;
+    if word_revisions && let Some(paint) = &fmt.revision_paint {
+        revision.revision_color = match revision.kind {
+            RevisionKind::Ins if paint.insertion_move => paint.insertion_color.clone(),
+            RevisionKind::Del if paint.deletion_move => paint.deletion_color.clone(),
+            _ => None,
+        };
     }
-    Some(Revision {
-        author: fmt.change_author.clone().unwrap_or_default(),
-        date: fmt.change_date.clone().unwrap_or_default(),
-        revision_id: fmt
-            .change_revision_id
-            .map(|id| id.to_string())
-            .unwrap_or_default(),
-        kind: if fmt.is_deletion == Some(true) {
-            RevisionKind::Del
-        } else {
-            RevisionKind::Ins
-        },
-        revision_color: None,
-    })
+    Some(revision)
 }
 
 /// one styled text slice: comment tint and highlight paint behind the glyphs,
@@ -9340,14 +9340,7 @@ fn emit_text_segment(
         .as_ref()
         .filter(|ids| !ids.is_empty())
         .map(|ids| ids.iter().map(|id| id.to_string()).collect());
-    let revision = run_revision(
-        fmt.is_insertion,
-        fmt.is_deletion,
-        fmt.change_author.as_ref(),
-        fmt.change_date.as_ref(),
-        fmt.change_revision_id.map(|id| id.to_string()),
-        word_revisions,
-    );
+    let revision = run_change(fmt, word_revisions);
     let mut attrs = block_ref.attrs();
     attrs.doc_start = pm_start;
     attrs.doc_end = pm_end;
@@ -9573,15 +9566,17 @@ fn emit_text_segment(
 
     let thickness = (font_px / 16.0).round().max(1.0);
     let paint = fmt.revision_paint.as_deref().filter(|_| word_revisions);
-    let insertion = insertion_mark(paint, fmt.is_insertion);
     let deletion = deletion_mark(paint, fmt.is_deletion);
     let underline_y = paint_baseline + (font_px * 0.1875).round();
     let strike_y = paint_baseline - (font_px * 0.3).round();
     // Word replaces an inserted run's own underline with a single rule, double for a move.
-    if let Some(mark) = &insertion {
+    if let Some(mut mark) = insertion_mark(paint, fmt.is_insertion) {
+        if let Some(deletion) = &deletion {
+            mark.color.clone_from(&deletion.color);
+        }
         prims.push(Primitive::Decoration(revision_rule(
             DecoKind::Underline,
-            mark,
+            &mark,
             &attrs,
             x,
             underline_y,

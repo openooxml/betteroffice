@@ -883,6 +883,7 @@ function insertedLineDisplayList(): DisplayList {
               changeAuthor: 'Ada',
               changeDate: '2026',
               changeRevisionId: 5,
+              revisionPaint: { insertionColor: '#5D5A58' },
             },
           ],
         },
@@ -904,7 +905,7 @@ function insertedLineDisplayList(): DisplayList {
         },
       },
     ],
-    options: {},
+    options: { trackedChangeAppearance: 'word' },
     layout: {
       pages: [
         {

@@ -5834,9 +5834,12 @@ fn lower_revisions(attributes: Option<&Attrs>, env: &RenderEnv, result: &mut Run
         paint.insertion_move = insertion.as_ref().is_some_and(|revision| revision.is_move);
         paint.deletion_move = deletion.as_ref().is_some_and(|revision| revision.is_move);
     }
-    // The layout contract has one metadata triple even when both flags are present. Preserve the
-    // insertion triple in the nested ins+del case; use deletion metadata when it is the only site.
-    if let Some(revision) = insertion.or(deletion) {
+    let revision = if env.tracked_change_appearance.is_word() {
+        deletion.or(insertion)
+    } else {
+        insertion.or(deletion)
+    };
+    if let Some(revision) = revision {
         result.change_revision_id = Some(revision.id);
         result.change_author = revision.author;
         result.change_date = revision.date;
@@ -7015,6 +7018,34 @@ mod tests {
     fn yrs_attrs(value: Value) -> Attrs {
         let value = crate::seed::any_from_value(value).unwrap();
         attrs_from_any(Some(&value))
+    }
+
+    #[test]
+    fn nested_revisions_use_deletion_metadata_in_the_word_look() {
+        let attrs = yrs_attrs(json!({
+            "ins": { "id": 5, "author": "Ada", "date": DATE },
+            "del": { "id": 7, "author": "Bea", "date": "2026-07-14T12:00:00Z" }
+        }));
+        for (appearance, author, id, date) in [
+            (TrackedChangeAppearance::Default, "Ada", 5.0, DATE),
+            (
+                TrackedChangeAppearance::Word,
+                "Bea",
+                7.0,
+                "2026-07-14T12:00:00Z",
+            ),
+        ] {
+            let env = RenderEnv {
+                tracked_change_appearance: appearance,
+                ..Default::default()
+            };
+            let run = lower_run_formatting(Some(&attrs), &env);
+            assert_eq!(run.is_insertion, Some(true));
+            assert_eq!(run.is_deletion, Some(true));
+            assert_eq!(run.change_author.as_deref(), Some(author));
+            assert_eq!(run.change_revision_id, Some(id));
+            assert_eq!(run.change_date.as_deref(), Some(date));
+        }
     }
 
     #[test]

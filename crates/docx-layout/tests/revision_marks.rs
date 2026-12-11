@@ -15,8 +15,10 @@ const LIBERATION: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/Liberatio
 const INSERTED: &str = "June";
 const DELETED: &str = "May";
 const ADA: &str = "#123456";
+const BEA: &str = "#654321";
 const HASH_INS: &str = "#0078D4";
-const HASH_DEL: &str = "#5C2E91";
+const HASH_DEL: &str = "#8E562E";
+const MOVE: &str = "#2C6234";
 
 /// One line of `runs`, numbered from position 1, with these comment authors; in a registered
 /// face, so its words are shaped glyph runs, when `shaped`.
@@ -71,6 +73,9 @@ fn line(mut runs: Value, authors: Value, shaped: bool) -> DisplayList {
 
 fn line_word(mut runs: Value, authors: Value, shaped: bool) -> DisplayList {
     for run in runs.as_array_mut().unwrap() {
+        if !run["revisionPaint"].is_null() {
+            continue;
+        }
         let mut paint = json!({});
         if run["isInsertion"] == json!(true) {
             paint["insertionColor"] = json!(HASH_INS);
@@ -205,7 +210,7 @@ fn underlines_at(dl: &DisplayList, at: i64) -> Vec<(String, Option<DisplayBorder
 }
 
 #[test]
-fn an_insertion_is_marked_as_strongly_as_a_deletion() {
+fn the_default_look_keeps_black_insertions_with_a_dashed_rule() {
     let dl = line(deleted_then_inserted(), json!([]), false);
     assert_eq!(words_color(&dl, INSERTED), "#000000");
     let (underline, broken) = rule(&dl, DecoKind::Underline, RevisionKind::Ins);
@@ -226,6 +231,48 @@ fn a_known_author_colors_each_change_words_rule_and_strike() {
     assert_eq!(rule(&dl, DecoKind::Underline, RevisionKind::Ins).0, ADA);
     assert_eq!(words_color(&dl, DELETED), ADA);
     assert_eq!(rule(&dl, DecoKind::Strike, RevisionKind::Del).0, ADA);
+}
+
+#[test]
+fn word_uses_the_first_listed_colour_for_an_author() {
+    let authors = json!([
+        { "name": "Ada" },
+        { "id": "Ada", "color": ADA },
+        { "name": "Ada", "color": BEA }
+    ]);
+    let dl = line_word(deleted_then_inserted(), authors, false);
+    assert_eq!(words_color(&dl, INSERTED), ADA);
+    assert_eq!(rule(&dl, DecoKind::Underline, RevisionKind::Ins).0, ADA);
+    assert_eq!(words_color(&dl, DELETED), ADA);
+    assert_eq!(rule(&dl, DecoKind::Strike, RevisionKind::Del).0, ADA);
+}
+
+#[test]
+fn word_paired_moves_keep_green_words_and_double_rules() {
+    let runs = json!([
+        changed("text", "Before", "isDeletion", json!({
+            "revisionPaint": { "deletionColor": MOVE, "deletionMove": true }
+        })),
+        changed("text", "After", "isInsertion", json!({
+            "revisionPaint": { "insertionColor": MOVE, "insertionMove": true }
+        }))
+    ]);
+    for shaped in [false, true] {
+        let dl = line_word(runs.clone(), ada_is_known(), shaped);
+        assert_eq!(words_color(&dl, "Before"), MOVE);
+        assert_eq!(words_color(&dl, "After"), MOVE);
+        for (deco, kind) in [
+            (DecoKind::Strike, RevisionKind::Del),
+            (DecoKind::Underline, RevisionKind::Ins),
+        ] {
+            assert_eq!(rule(&dl, deco, kind), (MOVE.to_owned(), false));
+            assert!(dl.pages[0].primitives.iter().any(|primitive| matches!(
+                primitive,
+                Primitive::Decoration(d) if d.deco == deco
+                    && d.attrs.style == Some(DisplayBorderStyle::Double)
+            )));
+        }
+    }
 }
 
 #[test]
@@ -252,21 +299,46 @@ fn the_default_look_recolors_only_rules_for_a_listed_author() {
 }
 
 #[test]
-fn an_insertion_inside_a_deletion_keeps_the_deletion_colour() {
-    let mut nested = changed("text", "Nested", "isInsertion", json!({}));
-    nested["isDeletion"] = json!(true);
-    nested["changeAuthor"] = json!("Bea");
-    let runs = json!([nested]);
-
-    let default = line(runs.clone(), ada_is_known(), false);
+fn an_insertion_inside_a_deletion_uses_the_deletion_colour_for_words_rules_and_leaders() {
+    let mut text = changed("text", "Nested", "isInsertion", json!({ "isDeletion": true }));
+    let default = line(json!([text.clone()]), ada_is_known(), false);
     assert_eq!(words_color(&default, "Nested"), "#c62828");
 
-    let bea = json!([{ "id": "reviewer-2", "name": "Bea", "color": "#654321" }]);
-    let word = line_word(runs.clone(), bea, false);
-    assert_eq!(words_color(&word, "Nested"), "#654321");
-
-    let unlisted = line_word(runs, json!([]), false);
-    assert_eq!(words_color(&unlisted, "Nested"), HASH_DEL);
+    text["changeAuthor"] = json!("Bea");
+    for (authors, color) in [
+        (ada_is_known(), HASH_DEL),
+        (
+            json!([{ "name": "Ada", "color": ADA }, { "name": "Bea", "color": BEA }]),
+            BEA,
+        ),
+    ] {
+        for glyphs in [
+            json!(null),
+            json!({ "glyph": ".", "count": 3, "advance": 5.0 }),
+        ] {
+            let tab = changed("tab", "", "isInsertion", json!({
+                "isDeletion": true, "changeAuthor": "Bea", "leaderGlyphs": glyphs
+            }));
+            let dl = line_word(json!([text.clone(), tab]), authors.clone(), false);
+            assert_eq!(words_color(&dl, "Nested"), color);
+            for deco in [DecoKind::Underline, DecoKind::Strike] {
+                assert_eq!(rule(&dl, deco, RevisionKind::Del), (color.to_owned(), false));
+            }
+            let leader = dl.pages[0]
+                .primitives
+                .iter()
+                .find_map(|primitive| match primitive {
+                    Primitive::Decoration(d) if d.dotted => Some((d.color.as_str(), None)),
+                    Primitive::Text(t) => t
+                        .attrs
+                        .leader_glyphs
+                        .as_ref()
+                        .map(|leader| (t.color.as_str(), leader.color.as_deref())),
+                    _ => None,
+                });
+            assert_eq!(leader, Some((color, (!glyphs.is_null()).then_some(color))));
+        }
+    }
 }
 
 #[test]
@@ -414,6 +486,20 @@ fn a_format_change_keeps_its_words_own_color() {
         let dl = line(runs.clone(), ada_is_known(), shaped);
         assert_eq!(words_color(&dl, "Bold"), "#445566", "shaped: {shaped}");
     }
+}
+
+#[test]
+fn a_word_format_change_keeps_its_own_rule_colours() {
+    let format = json!({ "author": "Ada", "date": "2026", "revisionId": "3", "kind": "format" });
+    let runs = json!([{ "kind": "text", "text": "Bold", "color": "#445566", "strike": true,
+        "underline": { "style": "single", "color": "#778899" }, "formatChange": format }]);
+    let dl = line_word(runs, ada_is_known(), false);
+    assert_eq!(words_color(&dl, "Bold"), "#445566");
+    assert_eq!(
+        rule(&dl, DecoKind::Underline, RevisionKind::Format).0,
+        "#778899"
+    );
+    assert_eq!(rule(&dl, DecoKind::Strike, RevisionKind::Format).0, "#445566");
 }
 
 #[test]
