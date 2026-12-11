@@ -233,7 +233,10 @@ fn word_keeps_the_hash_colour_for_an_unlisted_or_colourless_author() {
     for authors in [json!([]), json!([{ "id": "reviewer-1", "name": "Ada" }])] {
         let dl = line_word(deleted_then_inserted(), authors, false);
         assert_eq!(words_color(&dl, INSERTED), HASH_INS);
-        assert_eq!(rule(&dl, DecoKind::Underline, RevisionKind::Ins).0, HASH_INS);
+        assert_eq!(
+            rule(&dl, DecoKind::Underline, RevisionKind::Ins).0,
+            HASH_INS
+        );
         assert_eq!(words_color(&dl, DELETED), HASH_DEL);
         assert_eq!(rule(&dl, DecoKind::Strike, RevisionKind::Del).0, HASH_DEL);
     }
