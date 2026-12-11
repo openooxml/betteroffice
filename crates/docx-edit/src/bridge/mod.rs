@@ -7018,6 +7018,29 @@ mod tests {
     }
 
     #[test]
+    fn nested_revisions_use_insertion_metadata_in_both_looks() {
+        let attrs = yrs_attrs(json!({
+            "ins": { "id": 5, "author": "Ada", "date": DATE },
+            "del": { "id": 7, "author": "Bea", "date": "2026-07-14T12:00:00Z" }
+        }));
+        for appearance in [
+            TrackedChangeAppearance::Default,
+            TrackedChangeAppearance::Word,
+        ] {
+            let env = RenderEnv {
+                tracked_change_appearance: appearance,
+                ..Default::default()
+            };
+            let run = lower_run_formatting(Some(&attrs), &env);
+            assert_eq!(run.is_insertion, Some(true));
+            assert_eq!(run.is_deletion, Some(true));
+            assert_eq!(run.change_author.as_deref(), Some("Ada"));
+            assert_eq!(run.change_revision_id, Some(5.0));
+            assert_eq!(run.change_date.as_deref(), Some(DATE));
+        }
+    }
+
+    #[test]
     fn a_field_without_nested_results_renders_its_stored_label_in_both_modes() {
         let result = json!([{"type": "run", "content": [{"type": "text", "text": 42}]}]);
         let field = json!({
