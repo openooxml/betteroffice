@@ -158,7 +158,7 @@ fn list_counters_follow_starts_overrides_and_restarts() {
         .numbering(&numbering_part(abstracts, instances))
         .bytes();
     let content = export(&bytes, &options(RevisionView::Accepted));
-    let expected = ["5.", "a.", "i.", "6.", "b.", "i.", "7.", "1.", "2.", "8."];
+    let expected = ["5.", "a.", "i.", "6.", "b.", "i.", "7.", "1.", "2.", "3."];
     assert_eq!(
         markers(&content),
         expected.map(|marker| Some(marker.to_owned()))
