@@ -14,6 +14,7 @@ if (ownsDom) GlobalRegistrator.register();
 
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import * as wasm from '@betteroffice/docx/yrs/wasm/index';
+import * as projectionModule from '@betteroffice/docx/yrs/yrsToDocument';
 import { takePreloadedResidentEngineWorker } from '@betteroffice/docx/yrs';
 import { residentWorkerFactory, type InProcessResidentWorker } from '@betteroffice/docx/yrs/__fixtures__/residentWorker';
 import type {
@@ -276,7 +277,9 @@ test('readDocument reflects edits after loading a parsed document in the worker'
 }, 40_000);
 
 for (const source of ['bytes', 'parsed'] as const) {
-  test(`worker readDocument preserves the next save after a table-cell edit from ${source}`, async () => {
+  test(source === 'bytes'
+    ? 'worker readDocument preserves the table-cell edit and save projection after a bytes open'
+    : 'worker readDocument and save both include the table-cell edit after a parsed open', async () => {
     const { workers } = await installPeerlessWorker();
     const zip = await JSZip.loadAsync(await pagedDocx(1, 2));
     const part = 'word/document.xml';
@@ -301,6 +304,7 @@ for (const source of ['bytes', 'parsed'] as const) {
         }
         await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
         const api = ref.current!;
+        if (!(await api.save())) throw new Error('The editor did not return the initial saved bytes');
         const story = 'body:t0:r0c0';
         const before = await api.readParagraphs({ story, view: 'accepted' });
         if (!before.ok) throw new Error(before.failure.message);
@@ -315,13 +319,17 @@ for (const source of ['bytes', 'parsed'] as const) {
           const { document } = await api.readDocument();
           expect(JSON.stringify(document.package.document.content)).toContain(edit);
         }
-        const saved = await api.save();
-        if (!saved) throw new Error('The editor did not return saved bytes');
-        expect(workers.slice(workerCount).some(worker =>
-          (['openSource', 'commandInit', 'save'] as const).every(request => worker.requests.includes(request)))).toBe(true);
-        const savedZip = await JSZip.loadAsync(saved);
-        expect(await savedZip.file(part)!.async('string')).toContain(edit);
-        return new Uint8Array(saved);
+        const project = source === 'bytes' ? spyOn(projectionModule, 'yrsToDocument') : undefined;
+        try {
+          const saved = await api.save();
+          if (!saved) throw new Error('The editor did not return saved bytes');
+          expect(workers.slice(workerCount).some(worker => worker.requests.includes('openSource') &&
+            worker.requests.includes('commandInit') && worker.requests.filter(request => request === 'save').length === 2)).toBe(true);
+          const savedZip = await JSZip.loadAsync(saved);
+          expect(await savedZip.file(part)!.async('string')).toContain(edit);
+          if (project) expect(project.mock.calls[0]?.[2]?.storyIds).toEqual(new Set(['body']));
+          return new Uint8Array(saved);
+        } finally { project?.mockRestore(); }
       } finally { view.unmount(); }
     };
 

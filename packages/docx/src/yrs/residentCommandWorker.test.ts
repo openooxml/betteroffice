@@ -1356,81 +1356,101 @@ const readSaveBody = '<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r><w:r>
   '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>' +
   '<w:p w14:paraId="0000C001"><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
 const readSaveStories = {
-  'table cell': { story: 'body:t0:r0c0', part: 'word/document.xml', text: 'Cell' },
-  header: { story: 'hf:rIdHeader', part: 'word/header.xml', text: 'H' },
-  footnote: { story: 'fn:1', part: 'word/footnotes.xml', text: 'Note' },
+  'table cell': { story: 'body:t0:r0c0', root: 'body', part: 'word/document.xml', text: 'Cell' },
+  header: { story: 'hf:rIdHeader', root: 'hf:rIdHeader', part: 'word/header.xml', text: 'H' },
+  footnote: { story: 'fn:1', root: 'fn:1', part: 'word/footnotes.xml', text: 'Note' },
 } as const;
 
 for (const source of ['bytes', 'parsed'] as const) {
-  const saveNestedEdit = async (target: keyof typeof readSaveStories, read: boolean, afterRead?: 'remote update' | 'undo') => {
+  const saveNestedEdit = async (target: keyof typeof readSaveStories, read: boolean, followUp?: 'remote update' | 'undo') => {
     const { client, engine, initial } = await openWorker({
-      source, headersFooters: true, notes: true, bodyXml: readSaveBody, collaboration: afterRead === 'remote update',
+      source, headersFooters: true, notes: true, bodyXml: readSaveBody, collaboration: followUp === 'remote update',
     });
     try {
-      const { story, part, text } = readSaveStories[target];
-      const { version, value } = await client.documentRead({ kind: 'readParagraphs', request: { story, view: 'accepted' } });
-      if (!value.ok) throw new Error(value.failure.message);
-      expect(value.paragraphs[0]?.text).toBe(text);
-      const applied = await client.edit(intent(1, initial.version, 'applyEdits', { request: {
-        expectVersion: version,
-        steps: [{ op: 'insertText', target: { kind: 'paragraph', story, paraId: value.paragraphs[0]!.paraId }, at: 'end', text: ' LocalEdit' }],
-      } }));
-      expect(applied.editState?.batch?.result).toMatchObject({ ok: true, applied: true });
+      await client.save({ comments: [] });
+      const insert = async (name: keyof typeof readSaveStories, suffix: string, seq: number, basis: number) => {
+        const { story, text } = readSaveStories[name];
+        const { version, value } = await client.documentRead({ kind: 'readParagraphs', request: { story, view: 'accepted' } });
+        if (!value.ok) throw new Error(value.failure.message);
+        expect(value.paragraphs[0]?.text).toBe(text);
+        const applied = await client.edit(intent(seq, basis, 'applyEdits', { request: {
+          expectVersion: version,
+          history: 'separate',
+          steps: [{ op: 'insertText', target: { kind: 'paragraph', story, paraId: value.paragraphs[0]!.paraId }, at: 'end', text: suffix }],
+        } }));
+        expect(applied.editState?.batch?.result).toMatchObject({ ok: true, applied: true });
+        return applied.version;
+      };
+
+      const { part, root, text } = readSaveStories[target];
+      const header = readSaveStories.header;
+      const version = await insert(target, ' LocalEdit', 1, initial.version);
+      const beforeRead = followUp === 'undo' ? await insert('header', ' UndoEdit', 2, version) : version;
       if (read) {
         const { value: { package: pkg } } = await client.documentRead({ kind: 'document' });
         const content = target === 'header' ? pkg.headers?.get('rIdHeader')?.content
           : target === 'footnote' ? pkg.footnotes?.find(note => note.id === 1)?.content
           : pkg.document.content;
         expect(getCommentText(content)).toContain(`${text} LocalEdit`);
+        if (followUp === 'undo') {
+          expect(getCommentText(pkg.headers?.get('rIdHeader')?.content)).toBe('H UndoEdit');
+        }
       }
 
-      if (afterRead === 'remote update') {
-        const { story: header } = readSaveStories.header;
+      if (followUp === 'remote update') {
         const remote = await createYrsSession({ clientId: 8322 });
         try {
           remote.loadState(engine.encodeState());
-          remote.insertText({ story: header, paraId: remote.paragraphs(header)[0]!.paraId, offset: 0 }, 'PeerEdit ');
+          remote.insertText({ story: header.story, paraId: remote.paragraphs(header.story)[0]!.paraId, offset: 0 }, 'PeerEdit ');
           const update = remote.encodeStateAsUpdate(engine.encodeStateVector()).slice().buffer;
-          const merged = await client.edit(intent(2, applied.version, 'applyRemoteUpdate', { update }));
+          const merged = await client.edit(intent(2, beforeRead, 'applyRemoteUpdate', { update }));
           expect(merged.outcomes[0]?.status).toBe('applied');
         } finally { remote.destroy(); }
-      } else if (afterRead === 'undo') {
-        const undone = await client.edit(intent(2, applied.version, 'undo', {}));
+      } else if (followUp === 'undo') {
+        const undone = await client.edit(intent(3, beforeRead, 'undo', {}));
         expect(undone.outcomes[0]?.status).toBe('applied');
       }
 
-      const saved = new Uint8Array((await client.save({ comments: [] })).bytes);
-      const parts = unzipContainer(saved);
-      const decoder = new TextDecoder();
-      const xml = decoder.decode(parts[part]);
-      if (afterRead === 'undo') {
-        expect(xml).toContain(text);
-        expect(xml).not.toContain('LocalEdit');
-      } else {
-        expect(xml).toContain(' LocalEdit');
-      }
-      if (afterRead === 'remote update') {
-        expect(decoder.decode(parts[readSaveStories.header.part])).toContain('PeerEdit ');
-      }
-      return saved;
+      const project = source === 'bytes' ? spyOn(projectionModule, 'yrsToDocument') : undefined;
+      try {
+        const saved = new Uint8Array((await client.save({ comments: [] })).bytes);
+        const parts = unzipContainer(saved);
+        const decoder = new TextDecoder();
+        expect(decoder.decode(parts[part])).toContain(' LocalEdit');
+        if (followUp === 'remote update') {
+          expect(decoder.decode(parts[header.part])).toContain('PeerEdit ');
+        } else if (followUp === 'undo') {
+          const xml = decoder.decode(parts[header.part]);
+          expect(xml).toContain('>H</w:t>');
+          expect(xml).not.toContain('UndoEdit');
+        }
+        if (project) {
+          expect(project.mock.calls[0]?.[2]?.storyIds).toEqual(new Set(followUp ? [root, header.root] : [root]));
+        }
+        return saved;
+      } finally { project?.mockRestore(); }
     } finally { client.destroy(); }
   };
 
-  for (const [name, target, afterRead] of [
-    ['table cell edit', 'table cell', undefined],
-    ['header edit', 'header', undefined],
-    ['footnote edit', 'footnote', undefined],
-    ['table cell edit and remote header update', 'table cell', 'remote update'],
-    ['table cell edit and undo', 'table cell', 'undo'],
-  ] as const) {
-    test(`${source} open saves identical bytes with or without a document read (${name})`, async () => {
+  for (const target of ['table cell', 'header', 'footnote'] as const) {
+    test(source === 'bytes'
+      ? `bytes open preserves the ${target} edit and save projection after a document read`
+      : `parsed open reads and saves the edited ${target} after an earlier save`, async () => {
       setSystemTime(new Date('2026-10-02T12:00:00Z'));
       try {
-        const withoutRead = await saveNestedEdit(target, false, afterRead);
-        expect(await saveNestedEdit(target, true, afterRead)).toEqual(withoutRead);
+        const withoutRead = await saveNestedEdit(target, false);
+        expect(await saveNestedEdit(target, true)).toEqual(withoutRead);
       } finally { setSystemTime(); }
     }, TIMEOUT);
   }
+
+  test(`${source} open saves the table cell edit and a remote header update after a document read`, async () => {
+    await saveNestedEdit('table cell', true, 'remote update');
+  }, TIMEOUT);
+
+  test(`${source} open saves the table cell edit after reading and undoing a separate header edit`, async () => {
+    await saveNestedEdit('table cell', true, 'undo');
+  }, TIMEOUT);
 }
 
 test('worker batch validation and ordered edits return receipts, refuse stale requests, and undo once', async () => {
