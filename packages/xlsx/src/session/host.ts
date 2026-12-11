@@ -12,7 +12,7 @@ import type { XlsxExportOptions, XlsxExportResult, XlsxStructuredContent } from 
 import { wasmAssetUrl } from '../wasm/asset';
 import {
   decodeFontFace, engineAllocationFailure, initWasm, isPngExportAvailable, openWorkbook, openWorkbookPeer, StaleProposalError, workbookDisplayListJson, workbookPeerHydration,
-  workbookPeerSnapshot,
+  workbookPeerSnapshot, workbookRecoveryCheckpoint,
   openWorkbookRecoveryCheckpoint, adoptWorkbookPeerVersion, translateFormulasOn,
   type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle,
   type Viewport, type WasmInitOptions,
@@ -308,6 +308,30 @@ export function createWorkbookSessionHost(
         return transferable({ displayList: buffer, version: speculative.version(), epoch: 0,
           sequence, sheet, viewport, mergedRanges: speculative.visibleMergedRanges(sheet, viewport) }, [buffer]);
       } finally { speculative.dispose(); }
+    },
+    async readProposals() {
+      const opened = workbook();
+      const version = opened.version();
+      const pending = opened.listProposals();
+      if (pending.length === 0) return { ok: true as const, version, proposals: [] };
+      const checkpoint = workbookRecoveryCheckpoint(opened, 0);
+      const proposals: (typeof pending[number] & { stale: boolean })[] = [];
+      for (const proposal of pending) {
+        if (proposals.length > 0) {
+          host.progress();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          if (disposed) throw new Error('Workbook session is disposed');
+        }
+        const draft = openWorkbookRecoveryCheckpoint(checkpoint, 0);
+        try {
+          draft.acceptProposal(proposal.id);
+          proposals.push({ ...proposal, stale: false });
+        } catch (error) {
+          if (!(error instanceof StaleProposalError)) throw error;
+          proposals.push({ ...proposal, stale: true });
+        } finally { draft.dispose(); }
+      }
+      return { ok: true as const, version, proposals };
     },
     attachPeer(_, peerVersion, peerSequence) {
       peerAttached = false;
