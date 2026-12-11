@@ -285,7 +285,19 @@ pub(crate) fn renders_format(format: &str) -> bool {
 fn format_list_counter(value: i64, format: Option<&str>) -> Result<String, Unrenderable> {
     let zero_capable = matches!(
         format,
-        None | Some("decimal" | "decimalZero" | "decimalZero3" | "decimalZero4" | "decimalZero5")
+        None | Some(
+            "decimal"
+                | "decimalZero"
+                | "decimalZero3"
+                | "decimalZero4"
+                | "decimalZero5"
+                | "chineseCounting"
+                | "chineseCountingThousand"
+                | "taiwaneseCounting"
+                | "taiwaneseCountingThousand"
+                | "chineseLegalSimplified"
+                | "ideographTraditional"
+        )
     );
     if value < 0 || (value == 0 && !zero_capable) {
         return Ok(String::new());
@@ -306,16 +318,21 @@ fn format_list_counter(value: i64, format: Option<&str>) -> Result<String, Unren
         Some("decimalZero4") => format!("{value:04}"),
         Some("decimalZero5") => format!("{value:05}"),
         Some("none") => String::new(),
-        Some(
-            "chineseCounting"
-            | "chineseCountingThousand"
-            | "taiwaneseCounting"
-            | "taiwaneseCountingThousand",
-        ) => format_chinese_counting(value, &CHINESE_DIGITS, &CHINESE_UNITS),
-        Some("chineseLegalSimplified") => {
-            format_chinese_counting(value, &CHINESE_LEGAL_DIGITS, &CHINESE_LEGAL_UNITS)
+        Some("chineseCounting" | "taiwaneseCounting") if value == 0 || value >= 100 => value
+            .to_string()
+            .bytes()
+            .map(|digit| CHINESE_COUNTING_DIGITS[(digit - b'0') as usize])
+            .collect(),
+        Some("chineseCountingThousand") => {
+            format_chinese_counting(value, &CHINESE_THOUSAND_DIGITS, &CHINESE_UNITS, "万")
         }
-        Some("ideographTraditional") if value <= 10 => {
+        Some("chineseCounting" | "taiwaneseCounting" | "taiwaneseCountingThousand") => {
+            format_chinese_counting(value, &CHINESE_DIGITS, &CHINESE_UNITS, "萬")
+        }
+        Some("chineseLegalSimplified") => {
+            format_chinese_counting(value, &CHINESE_LEGAL_DIGITS, &CHINESE_LEGAL_UNITS, "萬")
+        }
+        Some("ideographTraditional") if (1..=10).contains(&value) => {
             ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"][value as usize - 1]
                 .to_owned()
         }
@@ -324,15 +341,46 @@ fn format_list_counter(value: i64, format: Option<&str>) -> Result<String, Unren
 }
 
 const CHINESE_DIGITS: [&str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+const CHINESE_COUNTING_DIGITS: [&str; 10] = {
+    let mut digits = CHINESE_DIGITS;
+    digits[0] = "\u{25cb}";
+    digits
+};
+const CHINESE_THOUSAND_DIGITS: [&str; 10] = {
+    let mut digits = CHINESE_DIGITS;
+    digits[0] = "\u{3007}";
+    digits
+};
 const CHINESE_UNITS: [&str; 4] = ["", "十", "百", "千"];
 const CHINESE_LEGAL_DIGITS: [&str; 10] =
     ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"];
 const CHINESE_LEGAL_UNITS: [&str; 4] = ["", "拾", "佰", "仟"];
 
-/// Word's Chinese counting (`chineseCounting`, `chineseCountingThousand`).
-fn format_chinese_counting(value: i64, digits: &[&str; 10], units: &[&str; 4]) -> String {
-    if !(1..=9999).contains(&value) {
+fn format_chinese_counting(
+    value: i64,
+    digits: &[&str; 10],
+    units: &[&str; 4],
+    ten_thousand_unit: &str,
+) -> String {
+    if value == 0 {
+        return digits[0].to_owned();
+    }
+    if !(1..1_000_000).contains(&value) {
         return value.to_string();
+    }
+    let mut output = String::new();
+    let ten_thousands = value / 10_000;
+    if ten_thousands > 0 {
+        let tens = ten_thousands / 10;
+        let ones = ten_thousands % 10;
+        if tens > 0 {
+            output.push_str(digits[tens as usize]);
+            output.push_str(units[1]);
+        }
+        if ones > 0 {
+            output.push_str(digits[ones as usize]);
+        }
+        output.push_str(ten_thousand_unit);
     }
     let places = [
         value / 1000 % 10,
@@ -340,7 +388,6 @@ fn format_chinese_counting(value: i64, digits: &[&str; 10], units: &[&str; 4]) -
         value / 10 % 10,
         value % 10,
     ];
-    let mut output = String::new();
     let mut pending_zero = false;
     for (index, &digit) in places.iter().enumerate() {
         let unit = 3 - index;
@@ -782,10 +829,10 @@ mod tests {
             (20, "二十"),
             (23, "二十三"),
             (100, "一百"),
-            (101, "一百零一"),
+            (101, "一百\u{3007}一"),
             (110, "一百一十"),
-            (1001, "一千零一"),
-            (2020, "二千零二十"),
+            (1001, "一千\u{3007}一"),
+            (2020, "二千\u{3007}二十"),
         ] {
             assert_eq!(
                 format_list_counter(value, Some("chineseCountingThousand")).unwrap(),
@@ -802,8 +849,166 @@ mod tests {
         );
         assert_eq!(
             format_list_counter(10000, Some("chineseCounting")).unwrap(),
-            "10000"
+            "一\u{25cb}\u{25cb}\u{25cb}\u{25cb}"
         );
+    }
+
+    #[test]
+    fn chinese_formats_match_word_labels() {
+        const VALUES: [i64; 48] = [
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+            23, 24, 25, 26, 27, 28, 29, 30, 100, 101, 110, 1000, 10000, 1001, 1010, 1100, 2019,
+            9999, 10001, 10010, 12345, 20000, 99999, 100000, 123456,
+        ];
+        const COUNTING: [&str; VALUES.len()] = [
+            "\u{25cb}",
+            "一",
+            "二",
+            "三",
+            "四",
+            "五",
+            "六",
+            "七",
+            "八",
+            "九",
+            "十",
+            "十一",
+            "十二",
+            "十三",
+            "十四",
+            "十五",
+            "十六",
+            "十七",
+            "十八",
+            "十九",
+            "二十",
+            "二十一",
+            "二十二",
+            "二十三",
+            "二十四",
+            "二十五",
+            "二十六",
+            "二十七",
+            "二十八",
+            "二十九",
+            "三十",
+            "一\u{25cb}\u{25cb}",
+            "一\u{25cb}一",
+            "一一\u{25cb}",
+            "一\u{25cb}\u{25cb}\u{25cb}",
+            "一\u{25cb}\u{25cb}\u{25cb}\u{25cb}",
+            "一\u{25cb}\u{25cb}一",
+            "一\u{25cb}一\u{25cb}",
+            "一一\u{25cb}\u{25cb}",
+            "二\u{25cb}一九",
+            "九九九九",
+            "一\u{25cb}\u{25cb}\u{25cb}一",
+            "一\u{25cb}\u{25cb}一\u{25cb}",
+            "一二三四五",
+            "二\u{25cb}\u{25cb}\u{25cb}\u{25cb}",
+            "九九九九九",
+            "一\u{25cb}\u{25cb}\u{25cb}\u{25cb}\u{25cb}",
+            "一二三四五六",
+        ];
+        for (format, expected) in [
+            ("chineseCounting", COUNTING),
+            ("taiwaneseCounting", COUNTING),
+            (
+                "chineseCountingThousand",
+                [
+                    "\u{3007}",
+                    "一",
+                    "二",
+                    "三",
+                    "四",
+                    "五",
+                    "六",
+                    "七",
+                    "八",
+                    "九",
+                    "十",
+                    "十一",
+                    "十二",
+                    "十三",
+                    "十四",
+                    "十五",
+                    "十六",
+                    "十七",
+                    "十八",
+                    "十九",
+                    "二十",
+                    "二十一",
+                    "二十二",
+                    "二十三",
+                    "二十四",
+                    "二十五",
+                    "二十六",
+                    "二十七",
+                    "二十八",
+                    "二十九",
+                    "三十",
+                    "一百",
+                    "一百\u{3007}一",
+                    "一百一十",
+                    "一千",
+                    "一万",
+                    "一千\u{3007}一",
+                    "一千\u{3007}一十",
+                    "一千一百",
+                    "二千\u{3007}一十九",
+                    "九千九百九十九",
+                    "一万\u{3007}一",
+                    "一万\u{3007}一十",
+                    "一万二千三百四十五",
+                    "二万",
+                    "九万九千九百九十九",
+                    "一十万",
+                    "一十二万三千四百五十六",
+                ],
+            ),
+            (
+                "taiwaneseCountingThousand",
+                [
+                    "零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一",
+                    "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十",
+                    "二十一", "二十二", "二十三", "二十四", "二十五", "二十六", "二十七", "二十八",
+                    "二十九", "三十", "一百", "一百零一", "一百一十", "一千", "一萬",
+                    "一千零一", "一千零一十", "一千一百", "二千零一十九", "九千九百九十九",
+                    "一萬零一", "一萬零一十", "一萬二千三百四十五", "二萬", "九萬九千九百九十九",
+                    "一十萬", "一十二萬三千四百五十六",
+                ],
+            ),
+            (
+                "chineseLegalSimplified",
+                [
+                    "零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖", "壹拾", "壹拾壹",
+                    "壹拾贰", "壹拾叁", "壹拾肆", "壹拾伍", "壹拾陆", "壹拾柒", "壹拾捌", "壹拾玖",
+                    "贰拾", "贰拾壹", "贰拾贰", "贰拾叁", "贰拾肆", "贰拾伍", "贰拾陆", "贰拾柒",
+                    "贰拾捌", "贰拾玖", "叁拾", "壹佰", "壹佰零壹", "壹佰壹拾", "壹仟", "壹萬",
+                    "壹仟零壹", "壹仟零壹拾", "壹仟壹佰", "贰仟零壹拾玖", "玖仟玖佰玖拾玖",
+                    "壹萬零壹", "壹萬零壹拾", "壹萬贰仟叁佰肆拾伍", "贰萬", "玖萬玖仟玖佰玖拾玖",
+                    "壹拾萬", "壹拾贰萬叁仟肆佰伍拾陆",
+                ],
+            ),
+            (
+                "ideographTraditional",
+                [
+                    "0", "甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸", "11", "12",
+                    "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25",
+                    "26", "27", "28", "29", "30", "100", "101", "110", "1000", "10000",
+                    "1001", "1010", "1100", "2019", "9999", "10001", "10010", "12345", "20000",
+                    "99999", "100000", "123456",
+                ],
+            ),
+        ] {
+            for (value, label) in VALUES.into_iter().zip(expected) {
+                assert_eq!(
+                    format_list_counter(value, Some(format)).unwrap(),
+                    label,
+                    "{format} at {value}"
+                );
+            }
+        }
     }
 
     #[test]
