@@ -79,6 +79,34 @@ pub(crate) enum MarginBarRule {
     Spec(MarginBar),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BarPaint {
+    pub(crate) color: &'static str,
+    pub(crate) width: f64,
+}
+
+impl MarginBarRule {
+    fn paint(self) -> Option<BarPaint> {
+        let bar = match self {
+            MarginBarRule::Off => return None,
+            MarginBarRule::On => MarginBar {
+                side: None,
+                color: None,
+                width: None,
+            },
+            MarginBarRule::Spec(bar) => bar,
+        };
+        let color = match bar.color {
+            Some(MarkColor::Value(color)) => color,
+            Some(MarkColor::Author) | None => CHANGE_BAR_COLOR,
+        };
+        Some(BarPaint {
+            color,
+            width: bar.width.unwrap_or(CHANGE_BAR_WIDTH_PX),
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct MarkStyle {
     pub(crate) color: Option<MarkColor>,
@@ -105,6 +133,20 @@ pub(crate) struct MarkStyles {
     pub(crate) move_from: MarkStyle,
     pub(crate) move_to: MarkStyle,
     pub(crate) format_change: MarkStyle,
+}
+
+impl MarkStyles {
+    pub(crate) fn margin_bar(&self) -> Option<BarPaint> {
+        [
+            &self.insertion,
+            &self.deletion,
+            &self.move_from,
+            &self.move_to,
+            &self.format_change,
+        ]
+        .into_iter()
+        .find_map(|row| row.margin_bar.and_then(MarginBarRule::paint))
+    }
 }
 
 const EMPTY_STYLE: MarkStyle = MarkStyle {
@@ -297,5 +339,46 @@ mod tests {
             assert!(std::ptr::eq(preset(base), styles));
             assert_eq!(styles.base, Some(base));
         }
+    }
+
+    #[test]
+    fn margin_bar_paint_follows_the_first_row_with_a_bar() {
+        assert_eq!(DEFAULT_MARK_STYLES.margin_bar(), None);
+        assert_eq!(
+            WORD_MARK_STYLES.margin_bar(),
+            Some(BarPaint {
+                color: CHANGE_BAR_COLOR,
+                width: CHANGE_BAR_WIDTH_PX,
+            })
+        );
+
+        let mut styles = DEFAULT_MARK_STYLES.clone();
+        styles.insertion.margin_bar = Some(MarginBarRule::Off);
+        styles.deletion.margin_bar = Some(MarginBarRule::Spec(MarginBar {
+            side: None,
+            color: Some(MarkColor::Value("#123456")),
+            width: Some(2.5),
+        }));
+        styles.move_to.margin_bar = Some(MarginBarRule::On);
+        assert_eq!(
+            styles.margin_bar(),
+            Some(BarPaint {
+                color: "#123456",
+                width: 2.5,
+            })
+        );
+
+        styles.deletion.margin_bar = Some(MarginBarRule::Spec(MarginBar {
+            side: None,
+            color: Some(MarkColor::Author),
+            width: None,
+        }));
+        assert_eq!(
+            styles.margin_bar(),
+            Some(BarPaint {
+                color: CHANGE_BAR_COLOR,
+                width: CHANGE_BAR_WIDTH_PX,
+            })
+        );
     }
 }

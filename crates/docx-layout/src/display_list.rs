@@ -79,7 +79,9 @@
 //! host with a single number type.
 
 use crate::fmath;
-use crate::mark_style::{Line, LineStyle, MarkBase, MarkColor, MarkStyle, MarkStyles, preset};
+use crate::mark_style::{
+    BarPaint, Line, LineStyle, MarkBase, MarkColor, MarkStyle, MarkStyles, preset,
+};
 use crate::types::RevisionPaint;
 use crate::utf16_index::RunTexts;
 use ooxml_drawingml::GeometryPathCommand;
@@ -3924,14 +3926,14 @@ fn structural_revision(
     }
 }
 
-/// A black tracked-change bar in the page margin from `top` to `bottom`.
-fn change_bar(x: f64, top: f64, bottom: f64, attrs: DocAttrs) -> Primitive {
+/// A tracked-change bar in the page margin from `top` to `bottom`.
+fn change_bar(x: f64, top: f64, bottom: f64, bar: BarPaint, attrs: DocAttrs) -> Primitive {
     Primitive::Rect(RectPrimitive {
         x: px(x),
         y: px(top),
-        w: px(crate::revision_colors::CHANGE_BAR_WIDTH_PX),
+        w: px(bar.width),
         h: px(bottom - top),
-        fill: crate::revision_colors::CHANGE_BAR_COLOR.to_owned(),
+        fill: bar.color.to_owned(),
         attrs,
     })
 }
@@ -3956,7 +3958,8 @@ fn structural_bar(
     if ctx.word_revisions {
         return ctx
             .change_bar_x
-            .map(|x| change_bar(x, top, top + height, attrs));
+            .zip(ctx.mark_styles.margin_bar())
+            .map(|(x, bar)| change_bar(x, top, top + height, bar, attrs));
     }
     Some(Primitive::Rect(RectPrimitive {
         x: px(x),
@@ -3969,11 +3972,14 @@ fn structural_bar(
 }
 
 /// Change bars sit in the page margin, so cell clipping leaves them alone.
-fn is_change_bar(primitive: &Primitive, x: Option<f64>) -> bool {
+fn is_change_bar(primitive: &Primitive, ctx: &RenderCtx<'_>) -> bool {
+    let (Some(x), Some(bar)) = (ctx.change_bar_x, ctx.mark_styles.margin_bar()) else {
+        return false;
+    };
     matches!(primitive, Primitive::Rect(rect)
-        if x.is_some_and(|x| num_f64(&rect.x) == round3(x))
-            && rect.fill == crate::revision_colors::CHANGE_BAR_COLOR
-            && num_f64(&rect.w) == crate::revision_colors::CHANGE_BAR_WIDTH_PX)
+        if num_f64(&rect.x) == round3(x)
+            && rect.fill == bar.color
+            && num_f64(&rect.w) == round3(bar.width))
 }
 
 fn change_bar_x(page: &PageIn, page_number: u64, mirror_margins: bool) -> f64 {
@@ -6733,7 +6739,7 @@ fn build_display_list_selected(
             field_widths: None,
             reservations: Some(&page_reservations),
             gridlines: Some(&page_gridlines),
-            change_bar_x: word_revisions.then(|| {
+            change_bar_x: mark_styles.margin_bar().is_some().then(|| {
                 change_bar_x(
                     page,
                     page_number,
@@ -6908,7 +6914,7 @@ fn build_display_list_selected(
                             h: Some(px(tf.height.max(0.0))),
                         };
                         for primitive in &mut prims[stamp_from..] {
-                            if is_change_bar(primitive, ctx.change_bar_x) {
+                            if is_change_bar(primitive, &ctx) {
                                 continue;
                             }
                             let attrs = match primitive {
@@ -7583,14 +7589,14 @@ pub(crate) fn emit_paragraph_fragment(
 
         line_top += line.line_height;
     }
-    if let Some(bar_x) = ctx.change_bar_x {
+    if let (Some(bar_x), Some(bar)) = (ctx.change_bar_x, ctx.mark_styles.margin_bar()) {
         let bar_count = bars.len();
         for (index, (top, bottom)) in bars.into_iter().enumerate() {
             let mut bar_attrs = block_ref.attrs();
             if shows_pmark_line && index + 1 == bar_count {
                 bar_attrs.structural_revision = pmark_revision.clone().map(Box::new);
             }
-            prims.push(change_bar(bar_x, top, bottom, bar_attrs));
+            prims.push(change_bar(bar_x, top, bottom, bar, bar_attrs));
         }
     }
     let shown_lines = measure
@@ -13241,7 +13247,7 @@ fn emit_table_fragment_inner(
                 line_clip.y = Some(px(line_clip_top));
                 line_clip.h = Some(px((line_clip_bottom - line_clip_top).max(0.0)));
                 apply_clip_group(&mut line.attrs, clip_id.clone(), line_clip);
-            } else if !is_change_bar(primitive, ctx.change_bar_x)
+            } else if !is_change_bar(primitive, ctx)
                 && let Some(attrs) = doc_attrs_mut(primitive)
             {
                 apply_clip_group(attrs, clip_id.clone(), cell_clip.clone());
@@ -13992,9 +13998,7 @@ fn emit_cell_content(
     if rotated {
         let mut bars: Vec<_> = if ctx.change_bar_x.is_some() {
             prims
-                .extract_if(stamp_from.., |primitive| {
-                    is_change_bar(primitive, ctx.change_bar_x)
-                })
+                .extract_if(stamp_from.., |primitive| is_change_bar(primitive, ctx))
                 .collect()
         } else {
             Vec::new()
@@ -18561,6 +18565,46 @@ mod tests {
         assert_eq!(strike.deco, DecoKind::Strike);
         assert_eq!(strike.color, "#456789");
         assert_eq!(strike.attrs.style, None);
+    }
+
+    #[test]
+    fn word_change_bars_use_custom_margin_bar() {
+        use crate::mark_style::{MarginBar, MarginBarRule};
+
+        let mut styles = preset(MarkBase::Word).clone();
+        let bar = MarginBarRule::Spec(MarginBar {
+            side: None,
+            color: Some(MarkColor::Value("#123456")),
+            width: Some(2.5),
+        });
+        for row in [
+            &mut styles.insertion,
+            &mut styles.deletion,
+            &mut styles.move_from,
+            &mut styles.move_to,
+            &mut styles.format_change,
+        ] {
+            row.margin_bar = Some(bar);
+        }
+        let primitives = mark_style_primitives(
+            vec![json!({"kind": "text", "text": "I", "isInsertion": true,
+                "revisionPaint": {"insertionColor": "#223344"}})],
+            styles,
+            json!({"trackedChangeAppearance": "word"}),
+            json!({}),
+        );
+        let bars: Vec<_> = primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::Rect(rect) => Some(rect),
+                _ => None,
+            })
+            .collect();
+        let [bar] = bars.as_slice() else {
+            panic!("expected one change bar, found {bars:?}");
+        };
+        assert_eq!(bar.fill, "#123456");
+        assert_eq!(num_f64(&bar.w), 2.5);
     }
 
     #[test]
