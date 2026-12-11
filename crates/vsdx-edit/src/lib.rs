@@ -3331,7 +3331,60 @@ mod tests {
     }
 
     #[test]
-    fn remote_undo_of_session_guard_on_locked_cell_is_refused() {
+    fn undo_restoring_formula_over_session_guard_is_refused_and_peers_differ() {
+        let source = undo_redo_fixture(Some("3"));
+        let a = DiagramSession::open(&source, 7).unwrap();
+        let b = DiagramSession::open_from_update(&a.encode_state_as_update_v1(), 9).unwrap();
+        let before = a.snapshot().unwrap();
+        a.set_cell_formula(
+            &EditCtx::local("a"),
+            "page:1",
+            "page:1:shape:1",
+            "Width",
+            "GUARD(5)",
+        )
+        .unwrap();
+        let guarded = a.snapshot().unwrap();
+        assert_eq!(sync_peer(&a, &b).unwrap(), guarded);
+
+        assert!(a.undo());
+        assert_eq!(a.snapshot().unwrap(), before);
+        let error = sync_peer(&a, &b).unwrap_err();
+        assert!(matches!(error, EditError::InvalidState(reason)
+            if reason == "GUARD protects the requested cell"));
+        assert_eq!(b.snapshot().unwrap(), guarded);
+        assert_ne!(a.snapshot().unwrap(), b.snapshot().unwrap());
+    }
+
+    #[test]
+    fn undo_of_session_lock_is_refused_and_peers_differ() {
+        let a = session();
+        add_cell(&a, "Width", None, Some("1"));
+        add_cell(&a, "LockWidth", None, Some("0"));
+        let b = DiagramSession::open_from_update(&a.encode_state_as_update_v1(), 9).unwrap();
+        let before = a.snapshot().unwrap();
+        a.set_cell_formula(
+            &EditCtx::local("a"),
+            "page:1",
+            "page:1:shape:1",
+            "LockWidth",
+            "1",
+        )
+        .unwrap();
+        let locked = a.snapshot().unwrap();
+        assert_eq!(sync_peer(&a, &b).unwrap(), locked);
+
+        assert!(a.undo());
+        assert_eq!(a.snapshot().unwrap(), before);
+        let error = sync_peer(&a, &b).unwrap_err();
+        assert!(matches!(error, EditError::InvalidState(reason)
+            if reason == "remote update removes protected cell page:1:shape:1/LockWidth while its shape survives"));
+        assert_eq!(b.snapshot().unwrap(), locked);
+        assert_ne!(a.snapshot().unwrap(), b.snapshot().unwrap());
+    }
+
+    #[test]
+    fn undo_of_session_guard_under_shape_lock_is_refused_and_peers_differ() {
         let a = session();
         add_cell(&a, "Width", None, Some("1"));
         add_cell(&a, "LockWidth", None, Some("0"));
@@ -3360,6 +3413,7 @@ mod tests {
         assert!(matches!(error, EditError::InvalidState(reason)
             if reason == "remote update removes formula from page:1/page:1:shape:1/Width"));
         assert_eq!(b.snapshot().unwrap(), before);
+        assert_ne!(a.snapshot().unwrap(), b.snapshot().unwrap());
     }
 
     #[test]
