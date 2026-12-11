@@ -54,7 +54,7 @@ import { DirtyProjectionStories } from './dirtyProjectionStories';
 import { resolveHostJsonCommentMedia } from './hostMedia';
 import { editSessionUpdateEvents } from './updateEvents';
 import { createEditSession, preloadEditWasm, setEditWasmHeapLimit } from './wasm/index';
-import { decodeDocxHostJson, forgetMaterializedSource, seedDocxCommentMetadata, wrapSession } from './yrsSessionFacade';
+import { decodeDocxHostJson, forgetMaterializedSource, seedDocxCommentMetadata, wrapOpenedEditSession, wrapSession } from './yrsSessionFacade';
 import { documentToYrs } from './documentToYrs';
 import { residentSvgSources, tokenizeResidentDocument } from './residentSource';
 import { partMetadata, withPartMetadata, readPartGeometry, type ResidentPartMetadata, type ResidentPartGeometry } from './residentParts';
@@ -289,6 +289,11 @@ export type ResidentEngineSession = Pick<
   decodeFont(bytes: Uint8Array): Uint8Array;
   takeBaseLatinMiss?(): boolean;
   openDocument(document: Document, options: { generation?: string; mediaTokens?: boolean; initialUpdate?: Uint8Array }): void;
+  readDocument(record: ResidentSaveRecord, source: { bytes: ArrayBuffer; hostJson: string } | null, projection: {
+    host?: Document;
+    comments?: Comment[];
+    commentIds?: ReadonlyMap<number, string>;
+  }): Promise<Document>;
   saveDocument(host: Document | undefined, comments: Comment[], record: ResidentSaveRecord): Promise<ArrayBuffer>;
   /** Caches save seed states while unchanged, within a paragraph and inflated package budget. */
   primeSaveSeedStates(maxParagraphs: number, maxInflatedBytes: number): boolean;
@@ -478,6 +483,21 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   const geometryOutlines = new Map<string, { version: string; outline: YrsPositionOutline | null }>();
   const storyRevisions = new Map<string, number>();
   const projectionStories = new DirtyProjectionStories();
+  const sourceProjectionHost = (host: Document | undefined) => {
+    let projectedHost = partsTouched || session.part_metadata_json() !== '{}'
+      ? withPartMetadata(host ?? partDocument(), partMetadata(partDocument())) : host;
+    if (marginsTouched || sectionsTouched || session.section_margins_json() !== '{}') projectedHost = withSectionSnapshot(projectedHost ?? partDocument(), sectionProperties([]));
+    return projectedHost;
+  };
+  const projectParsedDocument = async (facade: YrsSession, base: Document, host: Document | undefined, commentIds?: ReadonlyMap<number, string>) => {
+    const { mergeDocxHostMetadata } = await import('./editorSave');
+    const { noteYrsStoriesDirty, yrsToDocument } = await import('./yrsToDocument');
+    const pending = projectionStories.capture();
+    const changed = storiesChangedSince(parsedStoryRevision);
+    noteYrsStoriesDirty(facade, [...pending.stories, ...changed.stories]);
+    const document = yrsToDocument(facade, mergeDocxHostMetadata(base, host ?? partDocument()), { commentIds });
+    return { document, pending, revision: changed.revision };
+  };
   let nativeStoryRevision = 0;
   let storyRevision = 0;
 
@@ -1053,20 +1073,34 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     primeSaveSeedStatesSlice: (maxParagraphs, maxInflatedBytes, maxBytes) =>
       session.prime_save_seed_states_slice(maxParagraphs, maxInflatedBytes, maxBytes),
     primeLastSliceCost: () => session.prime_last_slice_cost(),
+    readDocument: async (record, source, { host, comments, commentIds }) => {
+      const withComments = (metadata: Document): Document => {
+        const pkg = metadata.package;
+        if (!comments || (!comments.length && pkg.document.comments === undefined)) return metadata;
+        return { ...metadata, package: { ...pkg, document: { ...pkg.document, comments } } };
+      };
+      if (!source) {
+        if (!parsedFacade || !partBase) throw new Error('The document worker holds no parsed document');
+        return (await projectParsedDocument(parsedFacade, record.base ?? partBase, withComments(host ?? partDocument()), commentIds)).document;
+      }
+      const { mergeDocxHostMetadata } = await import('./editorSave');
+      const { yrsToDocument } = await import('./yrsToDocument');
+      const opened = wrapOpenedEditSession(session, clientId, new Uint8Array(source.bytes), source.hostJson);
+      const base = record.base ?? opened.session.materializeDocx();
+      if (!base?.originalBuffer) throw new Error('The document worker holds no opened package');
+      const metadata = sourceProjectionHost(host) ?? opened.host.document;
+      return yrsToDocument(opened.session, mergeDocxHostMetadata(base, withComments(metadata)), { commentIds });
+    },
     saveDocument: async (host, comments, record) => {
       if (!parsedFacade || !partBase) throw new Error('The document worker holds no parsed document');
-      const { saveEditorDocument, mergeDocxHostMetadata } = await import('./editorSave');
-      const { noteYrsStoriesDirty, yrsToDocument } = await import('./yrsToDocument');
-      const pending = projectionStories.capture();
-      // The native stamps name each nested story a remote update, undo or redo changed.
-      const changed = storiesChangedSince(parsedStoryRevision);
-      noteYrsStoriesDirty(parsedFacade, [...pending.stories, ...changed.stories]);
-      const document = yrsToDocument(parsedFacade, mergeDocxHostMetadata(record.base ?? partBase, host ?? partDocument()));
-      const saved = await saveEditorDocument(parsedFacade, document, comments, record);
+      const { saveEditorDocument } = await import('./editorSave');
+      const facade = parsedFacade;
+      const { document, pending, revision } = await projectParsedDocument(facade, record.base ?? partBase, host);
+      const saved = await saveEditorDocument(facade, document, comments, record);
       document.originalBuffer = saved;
       record.base = document;
       pending.clear();
-      parsedStoryRevision = changed.revision;
+      parsedStoryRevision = revision;
       return saved;
     },
     openDocx: (bytes, digest, generation, seedStories = true) => {
@@ -1145,11 +1179,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     save: async (source, hostJson, host, comments, record, stories, yieldSave) => {
       const { saveResidentDocument } = await import('./residentSave');
       if (yieldSave) await yieldSave();
-      let projectedHost = partsTouched || session.part_metadata_json() !== '{}'
-        ? withPartMetadata(host ?? partDocument(), partMetadata(partDocument())) : host;
-      if (marginsTouched || sectionsTouched || session.section_margins_json() !== '{}') projectedHost = withSectionSnapshot(projectedHost ?? partDocument(), sectionProperties([]));
       return saveResidentDocument(
-        session, clientId, source, hostJson, projectedHost, comments, record, projectionStories, stories, yieldSave
+        session, clientId, source, hostJson, sourceProjectionHost(host), comments, record, projectionStories, stories, yieldSave
       );
     },
     markProjectionStories,
