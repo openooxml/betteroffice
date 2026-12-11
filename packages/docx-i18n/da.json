@@ -15,7 +15,7 @@
     "reply": "Svar",
     "accept": "Acceptér",
     "reject": "Afvis",
-    "dismiss": "Afvis",
+    "dismiss": "Luk",
     "change": "Skift",
     "clear": "Ryd",
     "px": "px",
@@ -44,7 +44,7 @@
     "image": "Billede",
     "table": "Tabel",
     "break": "Skift",
-    "pageBreak": "Sideombrydning",
+    "pageBreak": "Sideskift",
     "sectionBreakNextPage": "Sektionsskift (næste side)",
     "sectionBreakContinuous": "Sektionsskift (fortløbende)",
     "tableOfContents": "Indholdsfortegnelse",
@@ -72,7 +72,7 @@
       "styles": "Typografier",
       "font": "Skrifttype",
       "textFormatting": "Tekstformatering",
-      "script": "Skrift",
+      "script": "Hævet/sænket skrift",
       "alignment": "Justering",
       "listFormatting": "Listeformatering",
       "image": "Billede",
@@ -82,7 +82,7 @@
     "redo": "Annuller fortryd",
     "bold": "Fed",
     "italic": "Kursiv",
-    "underline": "Understregning",
+    "underline": "Understreget",
     "strikethrough": "Gennemstreget",
     "fontColor": "Skriftfarve",
     "highlightColor": "Fremhævelsesfarve for tekst",
@@ -100,7 +100,7 @@
     "centerShortcut": "Ctrl+E",
     "alignRight": "Højrestil",
     "alignRightShortcut": "Ctrl+R",
-    "justify": "Juster",
+    "justify": "Lige margener",
     "justifyShortcut": "Ctrl+J"
   },
   "lists": {
@@ -194,7 +194,7 @@
       "replaceCurrentTitle": "Erstat den aktuelle forekomst",
       "replaceAllButton": "Erstat alle",
       "replaceAllTitle": "Erstat alle forekomster",
-      "matchCase": "Match store og små bogstaver",
+      "matchCase": "Forskel på store og små bogstaver",
       "wholeWords": "Hele ord",
       "toggleReplace": "+ Erstat"
     },
@@ -208,7 +208,7 @@
       "urlHint": "Indtast en webadresse, en e-mailadresse (mailto:) eller et telefonnummer (tel:)",
       "bookmarkLabel": "Bogmærke",
       "bookmarkPlaceholder": "Vælg et bogmærke...",
-      "displayTextLabel": "Vis tekst",
+      "displayTextLabel": "Tekst, der skal vises",
       "displayTextPlaceholder": "Tekst, der skal vises (valgfrit)",
       "displayTextHint": "Lad feltet stå tomt for at bruge den markerede tekst",
       "tooltipLabel": "Værktøjstip (valgfrit)",
@@ -394,7 +394,7 @@
         "navigation": "Navigation",
         "clipboard": "Udklipsholder",
         "selection": "Markering",
-        "view": "Visning",
+        "view": "Vis",
         "file": "Filer",
         "other": "Andet"
       },
@@ -419,7 +419,7 @@
         "cutDescription": "Klip den markerede tekst",
         "copy": "Kopiér",
         "copyDescription": "Kopiér den markerede tekst",
-        "paste": "Indsæt",
+        "paste": "Sæt ind",
         "pasteDescription": "Indsæt fra udklipsholderen",
         "pastePlainText": "Indsæt som klartekst",
         "pastePlainTextDescription": "Indsæt uden formatering",
@@ -427,7 +427,7 @@
         "boldDescription": "Slå fed skrift til eller fra",
         "italic": "Kursiv",
         "italicDescription": "Slå kursiv til eller fra",
-        "underline": "Understregning",
+        "underline": "Understreget",
         "underlineDescription": "Slå understregning til eller fra",
         "strikethrough": "Gennemstreget",
         "strikethroughDescription": "Slå gennemstregning til eller fra",
@@ -443,8 +443,8 @@
         "alignCenterDescription": "Centrer afsnittet",
         "alignRight": "Højrestil",
         "alignRightDescription": "Højrestil afsnittet",
-        "justify": "Juster",
-        "justifyDescription": "Juster afsnittet",
+        "justify": "Lige margener",
+        "justifyDescription": "Juster afsnittet til begge margener",
         "increaseIndent": "Forøg indrykning",
         "increaseIndentDescription": "Forøg afsnittets indrykning",
         "decreaseIndent": "Formindsk indrykning",
@@ -527,8 +527,8 @@
     "acceptAllChanges": "Acceptér alle ændringer"
   },
   "revisions": {
-    "paragraphMarkInserted": "Indsat afsnitsskift",
-    "paragraphMarkDeleted": "Slettet afsnitsskift",
+    "paragraphMarkInserted": "Indsat afsnitsmærke",
+    "paragraphMarkDeleted": "Slettet afsnitsmærke",
     "paragraphPropertiesChanged": "Ændrede afsnitsegenskaber",
     "runPropertiesChanged": "Ændret tekstformatering",
     "rowInserted": "Indsat række",
@@ -555,7 +555,7 @@
     "cutShortcut": "Ctrl+X",
     "copy": "Kopiér",
     "copyShortcut": "Ctrl+C",
-    "paste": "Indsæt",
+    "paste": "Sæt ind",
     "pasteShortcut": "Ctrl+V",
     "pastePlainText": "Indsæt som klartekst",
     "pastePlainTextShortcut": "Ctrl+Shift+V",
@@ -564,7 +564,7 @@
     "selectAll": "Vælg alt",
     "selectAllShortcut": "Ctrl+A",
     "selected": "Markeret:",
-    "addComment": "Kommentar",
+    "addComment": "Ny kommentar",
     "resizeImage": "Tilpas billedstørrelse",
     "moveImage": "Flyt billede",
     "columnWidth": "Kolonnebredde"
@@ -589,7 +589,7 @@
   },
   "errors": {
     "loadingDocument": "Indlæser dokument...",
-    "stillOpening": "Dokumentet er stadig ved at åbne. Du kan skrive, når det er klar.",
+    "stillOpening": "Dokumentet er stadig ved at åbne. Du kan skrive, når det er klart.",
     "noDocumentLoaded": "Der er ikke indlæst noget dokument",
     "failedToLoad": "Dokumentet kunne ikke åbnes",
     "failedToLoadDescription": "Filen kan være beskadiget, eller den bruger noget, som denne editor endnu ikke kan læse.",
@@ -613,7 +613,7 @@
       "parse": "Dokumentet kunne ikke fortolkes. Det kan være beskadiget eller i et ikke-understøttet format.",
       "permission": "Adgang nægtet. Du har muligvis ikke tilladelse til at få adgang til denne fil.",
       "notFound": "Den ønskede fil blev ikke fundet.",
-      "timeout": "Handlingen fik timeout. Prøv igen.",
+      "timeout": "Handlingen overskred tidsgrænsen. Prøv igen.",
       "unexpected": "Der opstod en uventet fejl. Prøv igen."
     }
   },
@@ -638,7 +638,7 @@
     "borderColor": "Kantfarve",
     "borderWidth": "Kantbredde",
     "unknownAction": "Ukendt handling",
-    "viewGridlines": "Vis hjælpelinjer",
+    "viewGridlines": "Vis gitterlinjer",
     "borders": {
       "all": "Alle kantlinjer",
       "outside": "Ydre kantlinjer",
@@ -755,7 +755,7 @@
     "documentTextChanged": "Dokumentteksten er ændret. Læs den igen."
   },
   "hyperlinkPopup": {
-    "displayTextPlaceholder": "Vis tekst",
+    "displayTextPlaceholder": "Tekst, der skal vises",
     "urlPlaceholder": "https://eksempel.dk",
     "copyLink": "Kopiér link",
     "editLink": "Rediger link",
@@ -774,7 +774,7 @@
     "placeholder": "Pladsholder for billede"
   },
   "ruler": {
-    "tabStop": "{alignment}tabulator ved {position}",
+    "tabStop": "Tabulator ({alignment}) ved {position}",
     "tabAlignments": {
       "left": "Venstre",
       "center": "Centrer",
@@ -820,7 +820,7 @@
     "trackedInsertion": "Sporet indsættelse",
     "trackedDeletion": "Sporet sletning",
     "listItem": "Listeelement, niveau {level}",
-    "contentControl": "Indholdskontrol",
+    "contentControl": "Indholdskontrolelement",
     "addRepeatingItem": "Tilføj element",
     "removeRepeatingItem": "Fjern element"
   },

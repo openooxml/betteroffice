@@ -10,7 +10,7 @@
   ],
   "Cut": "Klip",
   "Copy": "Kopiér",
-  "Paste": "Indsæt",
+  "Paste": "Sæt ind",
   "Paste Special": [
     "Indsæt specielt",
     "Indsæt indhold"
@@ -30,13 +30,13 @@
   "Replace All": "Erstat alle",
   "Find and Replace": "Søg og erstat",
   "Match case": [
-    "Match store og små bogstaver",
+    "Forskel på store og små bogstaver",
     "Der skelnes mellem store og små bogstaver"
   ],
   "Insert": "Indsæt",
   "Delete": "Slet",
   "Format": "Format",
-  "View": "Visning",
+  "View": "Vis",
   "Help": "Hjælp",
   "Zoom": "Zoom",
   "Zoom in": "Zoom ind",
@@ -46,7 +46,7 @@
   "Font family": "Skrifttype",
   "Bold": "Fed",
   "Italic": "Kursiv",
-  "Underline": "Understregning",
+  "Underline": "Understreget",
   "Strikethrough": "Gennemstreget",
   "Subscript": [
     "Sænket",
@@ -80,7 +80,7 @@
   "Align Left": "Venstrestil",
   "Center": "Centrer",
   "Align Right": "Højrestil",
-  "Justify": "Juster",
+  "Justify": "Lige margener",
   "Line spacing": "Linjeafstand",
   "Bullet List": [
     "Punktopstilling",
@@ -129,7 +129,7 @@
   "Bookmark": "Bogmærke",
   "Symbol": "Symbol",
   "Watermark": "Vandmærke",
-  "Page break": "Sideombrydning",
+  "Page break": "Sideskift",
   "Section break (next page)": "Sektionsskift (næste side)",
   "Section break (continuous)": "Sektionsskift (fortløbende)",
   "Table of contents": "Indholdsfortegnelse",
@@ -145,7 +145,10 @@
   "Orientation": "Retning",
   "Portrait": "Stående",
   "Landscape": "Liggende",
-  "Comment": "Kommentar",
+  "Comment": [
+    "Kommentar",
+    "Ny kommentar"
+  ],
   "Reply": "Svar",
   "Resolve": [
     "Løs",
@@ -179,7 +182,7 @@
   "Scientific": "Videnskabelig",
   "Date": "Dato",
   "Time": "Klokkeslæt",
-  "Plain text": "Klartekst",
+  "Plain text": "Tekst",
   "Increase decimal places": "Forøg antal decimaler",
   "Decrease decimal places": "Formindsk antal decimaler",
   "Wrap": [
@@ -191,7 +194,6 @@
     "Lad teksten løbe over"
   ],
   "Clip": [
-    "Klip",
     "Afskær"
   ],
   "Unmerge": [
@@ -202,25 +204,25 @@
   "Vertical alignment": "Lodret justering",
   "Presentation": "Præsentation",
   "Slide": "Dias",
-  "New slide": "Ny dias",
+  "New slide": "Nyt dias",
   "Delete slide": "Slet dias",
   "Layout": "Layout",
   "Text box": "Tekstboks",
-  "Shape": "Form",
+  "Shape": "Figur",
   "Arrange": "Arranger",
   "Bring to front": "Bring i forgrunden",
   "Bring forward": "Flyt fremad",
   "Send backward": "Flyt bagud",
   "Send to back": "Send i baggrunden",
   "Speaker notes": [
-    "Bemærkninger",
+    "Noter",
     "Talenoter"
   ],
   "Present": [
     "Præsenter",
     "Start diasshow"
   ],
-  "No fill": "Ingen fyld",
+  "No fill": "Ingen udfyldning",
   "No border": "Ingen kant",
   "Collaborators": [
     "Deltagere",

@@ -9,7 +9,7 @@
     "save": "Gem"
   },
   "notice": {
-    "dismissError": "Afvis fejlen"
+    "dismissError": "Luk fejlmeddelelsen"
   },
   "room": {
     "roomId": "Rum-id",
