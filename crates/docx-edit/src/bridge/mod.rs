@@ -2457,6 +2457,12 @@ fn lower_table<T: ReadTxn>(
     let original = tbl_pr.get("_originalFormatting").and_then(any_map);
     let table_margins = tbl_pr.get("cellMargins").and_then(any_map);
     let default_margins = style_cell_margins(tbl_pr, env, local.source.upgrade().as_deref());
+    let style_source = local.source.upgrade().filter(|_| original.is_none());
+    let style = style_source.as_deref().map(|source| {
+        let theme = (!env.theme_colors.is_empty())
+            .then(|| serde_json::json!({ "colorScheme": env.theme_colors }));
+        source.unseeded_table_style(unseeded_style_table(tbl_pr, grid, row_values), theme)
+    });
     let grid_widths: Vec<Option<f64>> = grid.iter().map(any_number).collect();
     let total_grid_width: f64 = grid_widths.iter().flatten().sum();
     let mut column_row_ends = vec![0usize; grid_widths.len()];
@@ -2605,6 +2611,33 @@ fn lower_table<T: ReadTxn>(
                 vertical_merge_end = vertical_merge_end.max(row_index.saturating_add(rowspan));
             }
             let colspan = col_span.unwrap_or(1.0) as usize;
+            let style_cell = style.as_ref().map(|style| {
+                let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
+                style.cell(
+                    row_index,
+                    start,
+                    start + colspan,
+                    row_span.unwrap_or(1.0) as usize,
+                )
+            });
+            let style_background = style_cell
+                .as_ref()
+                .and_then(|(_, background)| background.clone());
+            let style_borders = style_cell
+                .and_then(|(borders, _)| borders)
+                .map(|mut borders| {
+                    if let (Some(sides), Some(Value::Object(own))) = (
+                        borders.as_object_mut(),
+                        tc_pr.get("borders").and_then(any_json),
+                    ) {
+                        sides.extend(own);
+                    }
+                    borders
+                })
+                .and_then(|borders| {
+                    crate::session::args::json_to_any(&serde_json::json!({ "borders": borders }))
+                        .ok()
+                });
             let width_type = map_string(tc_pr, "widthType");
             let width_value = map_number(tc_pr, "width");
             let authored_width = tc_pr
@@ -2631,7 +2664,9 @@ fn lower_table<T: ReadTxn>(
                         _ => None,
                     }
                 });
-            let background = map_string(tc_pr, "backgroundColor").map(|value| format!("#{value}"));
+            let background = map_string(tc_pr, "backgroundColor")
+                .or(style_background)
+                .map(|value| format!("#{value}"));
             for block in &mut blocks {
                 if let LayoutBlock::Paragraph(paragraph) = block {
                     resolve_paragraph_auto_text_color(paragraph, background.as_deref(), None);
@@ -2655,7 +2690,10 @@ fn lower_table<T: ReadTxn>(
                 max_content_width: None,
                 vertical_align: map_string(tc_pr, "verticalAlign"),
                 background,
-                borders: lower_cell_borders(tc_pr, env),
+                borders: match style_borders.as_ref().and_then(any_map) {
+                    Some(merged) => lower_cell_borders(merged, env),
+                    None => lower_cell_borders(tc_pr, env),
+                },
                 padding: Some(lower_cell_padding(tc_pr, table_margins, default_margins)),
                 no_wrap: (map_bool(tc_pr, "noWrap") == Some(true)).then_some(true),
                 tracked_marker: tc_pr.get("cellMarker").and_then(any_json),
@@ -4068,6 +4106,51 @@ fn style_cell_margins(
         [None; 4]
     };
     DefaultCellMargins(sides.map(|side| side.unwrap_or(0.0)))
+}
+
+/// A table the seed never projected, in the parsed model shape its style resolution reads.
+fn unseeded_style_table(
+    tbl_pr: &std::collections::HashMap<String, Any>,
+    grid: &[Any],
+    rows: &[Any],
+) -> Value {
+    let formatting: serde_json::Map<String, Value> = ["styleId", "look", "bidi", "borders"]
+        .into_iter()
+        .filter_map(|key| Some((key.to_owned(), tbl_pr.get(key).and_then(any_json)?)))
+        .collect();
+    let rows: Vec<Value> = rows
+        .iter()
+        .filter_map(any_map)
+        .map(|row| {
+            let formatting = row
+                .get("trPr")
+                .and_then(any_map)
+                .and_then(|tr_pr| tr_pr.get("_originalFormatting"))
+                .and_then(any_json)
+                .unwrap_or_else(|| Value::Object(Default::default()));
+            let cells: Vec<Value> = match row.get("cells") {
+                Some(Any::Array(cells)) => cells
+                    .iter()
+                    .filter_map(any_map)
+                    .map(|cell| {
+                        let span = cell
+                            .get("tcPr")
+                            .and_then(any_map)
+                            .and_then(|tc_pr| map_number(tc_pr, "colspan"))
+                            .unwrap_or(1.0);
+                        serde_json::json!({ "formatting": { "gridSpan": span } })
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            serde_json::json!({ "formatting": formatting, "cells": cells })
+        })
+        .collect();
+    let widths: Vec<Value> = grid
+        .iter()
+        .map(|width| any_number(width).map_or(Value::Null, Value::from))
+        .collect();
+    serde_json::json!({ "formatting": formatting, "columnWidths": widths, "rows": rows })
 }
 
 fn lower_cell_borders(
