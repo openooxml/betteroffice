@@ -2,6 +2,7 @@ import type { PipeCommandPayload } from '../../../../shared/collaboration-pipe/p
 import type { AwarenessCursor } from '../collaboration/types';
 import { DEFAULT_MAX_FRAME_BYTES, XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../collaboration/validation';
 import { SessionFailure } from '../../../../shared/office-session/types';
+import { isWorkbookCalculationContextCommand } from '../../../../shared/office-session/workbookCalculationContext';
 import type { XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget, XlsxValidationResult } from '../edits';
 import { StaleProposalError, type CapturedFormat, type CellPoint, type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import {
@@ -806,6 +807,19 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
   applyPipe?: (payload: PipeCommandPayload<AwarenessCursor>) => void): CommandStatus {
   validateWorkbookCommandPayload(command, state.pipeFrameBytes);
   if (command.frame && command.frame.sheet >= handle.sheetCount()) throw new WorkbookCommandRefusal('missing-target');
+  if (isWorkbookCalculationContextCommand(command.kind) && 'context' in command.payload) {
+    const payload = command.payload;
+    const context = payload.context === null && 'calculation' in payload
+      ? payload.calculation as WorkbookCalculationContext : payload.context as WorkbookCalculationContext | null;
+    const status = { seq: command.seq, status: 'noop' as const, committed: false };
+    try { handle.setCalculationContext(context); }
+    catch (error) {
+      if (error instanceof TypeError) return { ...status, result: error.message };
+      throw error;
+    }
+    state.calculation = context;
+    return status;
+  }
   if (command.kind === 'collabPipe') {
     if (!applyPipe) throw new WorkbookCommandRefusal('unsupported');
     const before = handle.version();

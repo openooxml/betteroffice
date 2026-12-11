@@ -1,4 +1,3 @@
-use docx_layout::display_list::{ShapePathCommand, ShapePrimitive};
 use ooxml_pdf::{
     GradientStop, LineCap, LineJoin, LinearGradient, Op, Paint, Path, PathSeg, Point,
     RadialGradient,
@@ -12,7 +11,8 @@ use super::geometry::{
     shape_dash, stroke, transform, transformed_bounds, visual,
 };
 use super::pictures::cropped_rect;
-use crate::{Error, Result};
+use super::{PdfAdapterError as Error, Result};
+use crate::display_list::{ShapePathCommand, ShapePrimitive};
 
 impl Painter<'_, '_> {
     pub(super) fn shape(
