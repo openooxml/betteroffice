@@ -7,6 +7,7 @@ import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
 import { isImplicitFontCdnError, reportImplicitCdnFailure, type FontCdnDiagnostic, type FontCdnReporter } from '../../../../shared/fontCdnDiagnostics';
 import { scriptFontFace } from './commandScriptFonts';
 import type { BundledFontPolicy, DefaultFontFace, DefaultFontLanding, HostFontFaceLoader, RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
+import { isMissingFontPack } from '../../../../shared/pptxMissingFontPack';
 import type { FontDecoder } from '../../../../shared/office-session/fontDecoder';
 import type { FontFaceLoader } from '../../../../shared/fontFaceRequest';
 import { decodeFontFace } from '../wasm/loader';
@@ -46,13 +47,35 @@ type SessionFontSource = Omit<FontSource, 'resolveLastResort'> & {
   resolveLastResort(...args: Parameters<FontSource['resolveLastResort']>): BundledFontLoader | undefined;
 };
 
-function restrictProvider(fonts: typeof import('@betteroffice/fonts'), source: FontSource, policy: BundledFontPolicy): SessionFontSource {
+function reportingLoaders(onMissing: (error: Error) => void) {
+  const loaders = new WeakMap<BundledFontLoader, BundledFontLoader>();
+  const reporting = (read: () => Promise<ArrayBuffer>) => async () => {
+    try { return await read(); } catch (error) {
+      if (isMissingFontPack(error)) onMissing(error);
+      throw error;
+    }
+  };
+  return (load: BundledFontLoader | undefined) => {
+    if (!load) return load;
+    let wrapped = loaders.get(load);
+    if (!wrapped) {
+      wrapped = Object.assign(reporting(load), load, load.readOnlyBytes ? { readOnlyBytes: reporting(load.readOnlyBytes) } : {});
+      loaders.set(load, wrapped);
+    }
+    return wrapped;
+  };
+}
+
+function restrictProvider(
+  fonts: typeof import('@betteroffice/fonts'), source: FontSource, policy: BundledFontPolicy, onMissing?: (error: Error) => void,
+): SessionFontSource {
+  const report = onMissing ? reportingLoaders(onMissing) : (load: BundledFontLoader | undefined) => load;
   const restrict = <Args extends unknown[]>(
     resolveFace: (...args: Args) => BundledFontFace | undefined,
     resolveLoader: ((...args: Args) => BundledFontLoader | undefined) | undefined,
   ) => (...args: Args) => {
     const face = resolveFace(...args);
-    return face && fontPolicyAllowsFace(policy, face) ? resolveLoader?.(...args) : undefined;
+    return face && fontPolicyAllowsFace(policy, face) ? report(resolveLoader?.(...args)) : undefined;
   };
   return {
     resolve: restrict(fonts.resolveMetricCompatFace, source.resolve),
@@ -70,6 +93,7 @@ function httpStatus(error: unknown): number | undefined {
 }
 
 async function settledFontMiss(error: unknown): Promise<boolean> {
+  if (isMissingFontPack(error)) return true;
   const status = httpStatus(error);
   if (status === 403 || status === 404 || status === 410) return true;
   return !isImplicitFontCdnError(error) && await importFonts().then(
@@ -147,10 +171,10 @@ function fontSession(source: object) {
 export const commandFontProvider = {
   /** @internal */
   async load(
-    ...configuration: [fontCdn?: FontCdnConfiguration, fontPolicy?: BundledFontPolicy]
+    ...configuration: [fontCdn?: FontCdnConfiguration, fontPolicy?: BundledFontPolicy, onMissing?: (error: Error) => void]
   ): Promise<SessionFontSource> {
     if (configuration.length) setFontCdnConfiguration(configuration[0]);
-    const fontPolicy = configuration[1];
+    const [, fontPolicy, onMissing] = configuration;
     const fonts = await importFonts();
     const session = createFontSession();
     const runtime = {
@@ -158,8 +182,11 @@ export const commandFontProvider = {
       checkImplicitCdnPack: session.checkImplicitCdnPack,
     };
     if (fontPolicy) {
-      const source = fonts.createFontProvider({ baseUrl: fontPolicy.baseUrl }, { ...runtime, strict: true });
-      const provider = restrictProvider(fonts, source, fontPolicy);
+      const { baseUrl } = fontPolicy;
+      const source = baseUrl === undefined
+        ? fonts.createFontProvider({ baseUrl }, { ...runtime, strict: true })
+        : fonts.createFontProvider({ fontSource: { bundled: { baseUrl } } }, { decoder: runtime.decoder, strict: true });
+      const provider = restrictProvider(fonts, source, fontPolicy, baseUrl === undefined ? undefined : onMissing);
       fontSessions.set(provider, session);
       return provider;
     }

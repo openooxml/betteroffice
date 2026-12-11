@@ -2,9 +2,10 @@ import {
   FontOptionsError, fontPropsKey, normalizeFontOptions,
   type FontDefinition, type FontEnvironment, type FontOptions,
 } from '@betteroffice/fonts/options';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { shouldSlicePresentationFonts } from '../../../shared/office-session/render/pptxSlicedFonts';
 import type { FontPolicyOption } from '../../../shared/pptxDefaultFonts';
+import { isMissingFontPack, versionedBundledRoot } from '../../../shared/pptxMissingFontPack';
 import type { FontOptionsOpen, FontRouteProps, LegacyFont } from './fontOptionsRoute';
 import type { PptxAsyncEditorProps } from './PptxEditor';
 import type { PptxBundledFont } from './bundledFonts';
@@ -19,6 +20,7 @@ type SessionFontProps = Pick<FontRouteProps, 'defaultFonts' | 'loadFontFace'> & 
   fonts: readonly LegacyFont[];
   loadHostFontFace?: FontOptionsFaceLoader;
   warnFontFaces?: (error?: Error) => void;
+  reportMissingFontPack?: (error: Error) => void;
   experimentalSlicedFonts: boolean;
 };
 
@@ -56,7 +58,7 @@ function toSessionFontProps(environment: FontEnvironment, descriptors: PptxBundl
   }
   if (source.kind !== 'google') fonts.push(...descriptors.map((font) =>
     font.baseUrl === undefined && source.kind === 'bundled' && source.baseUrl !== undefined
-      ? { ...font, baseUrl: source.baseUrl } : font));
+      ? Object.defineProperty({ ...font, baseUrl: source.baseUrl }, versionedBundledRoot, { value: true }) : font));
   const loadHostFontFace: FontOptionsFaceLoader | undefined = provider || fontDefinitions.length ? async (request, warn, signal, retry) => {
     if (signal.aborted) return null;
     const { family, bold, italic } = request;
@@ -201,6 +203,16 @@ export function FontOptionsHost({ open, editorProps, warned, render, Failure, fa
   const warnFontFaces = useFontWarning(open);
   const [preloaded, setPreloaded] = useState<FontOptionsOpen>();
   const { preload, fontError } = session instanceof FontOptionsError ? {} : session;
+  const missingFontPack = useMemo(() => ({ live: false, reported: false }), [open]);
+  const reportMissingFontPack = useCallback((error: Error) => {
+    if (!missingFontPack.live || missingFontPack.reported) return;
+    missingFontPack.reported = true;
+    try { onError.current?.(error); } catch {}
+  }, [missingFontPack]);
+  useLayoutEffect(() => {
+    missingFontPack.live = true;
+    return () => { missingFontPack.live = false; };
+  }, [missingFontPack]);
   useLayoutEffect(() => {
     const file = open.props.file;
     if (fontError) warnFontFaces(fontError);
@@ -213,6 +225,7 @@ export function FontOptionsHost({ open, editorProps, warned, render, Failure, fa
     void untilAborted(loading, signal).catch((error: unknown) => {
       if (!active) return;
       if (error instanceof UnsupportedAppFont) warnFontFaces(error);
+      if (isMissingFontPack(error)) { reportMissingFontPack(error); return; }
       try { onError.current?.(error instanceof Error ? error : new Error(String(error))); } catch {}
     }).finally(() => {
       stop();
@@ -220,7 +233,7 @@ export function FontOptionsHost({ open, editorProps, warned, render, Failure, fa
       if (active) setPreloaded(open);
     });
     return () => { active = false; stop(); controller.abort(); };
-  }, [open, preload, fontError, warnFontFaces]);
+  }, [open, preload, fontError, warnFontFaces, reportMissingFontPack]);
   useEffect(() => {
     if (!warned.current && typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production') {
       const current = rawKey(editorProps);
@@ -241,5 +254,6 @@ export function FontOptionsHost({ open, editorProps, warned, render, Failure, fa
   return session instanceof FontOptionsError
     ? <Failure error={session} className={editorProps.className} style={editorProps.style} />
     : preload && preloaded !== open ? fallback
-      : render({ ...editorProps, ...session.props, warnFontFaces }, false, session.props.experimentalSlicedFonts);
+      : render({ ...editorProps, ...session.props, warnFontFaces, reportMissingFontPack }, false,
+        session.props.experimentalSlicedFonts);
 }

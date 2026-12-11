@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use ooxml_pdf::{Metadata, WarningKind, WriteOptions};
+use ooxml_pdf::{Metadata, WriteOptions};
+
+pub use docx_layout::pdf::{PdfWarning, PdfWarningKind};
 
 #[non_exhaustive]
 #[derive(Debug, Clone, Default)]
@@ -79,7 +81,7 @@ impl PdfOptions {
     }
 
     pub(super) fn write_options(&self) -> WriteOptions {
-        let options = WriteOptions::default().max_memory(super::budget::MAX_WRITER_MEMORY);
+        let options = WriteOptions::default().max_memory(docx_layout::pdf::MAX_WRITER_MEMORY);
         match self.max_bytes {
             Some(limit) => options.max_bytes(limit),
             None => options,
@@ -92,60 +94,4 @@ impl PdfOptions {
 pub struct PdfExport {
     pub bytes: Vec<u8>,
     pub warnings: Vec<PdfWarning>,
-}
-
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
-pub struct PdfWarning {
-    pub page: Option<u32>,
-    pub kind: PdfWarningKind,
-}
-
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq)]
-pub enum PdfWarningKind {
-    /// A text shadow was dropped.
-    TextShadowDropped,
-    /// A visual effect was dropped.
-    EffectDropped,
-    /// A picture was rasterized.
-    PictureRasterized,
-    /// Image decoding failed and a gray placeholder was drawn.
-    ImageUndecodable,
-    /// A font was substituted.
-    FontSubstituted,
-    /// The font collection index was ignored.
-    FontCollectionIndexIgnored,
-    /// The font's variation coordinates were ignored.
-    FontVariationIgnored,
-    /// A font was embedded in full.
-    FontEmbeddedWhole,
-    /// A link used an unsupported URI scheme.
-    LinkSchemeRejected,
-    /// A referenced named destination was missing.
-    DestinationMissing { name: String },
-    /// Vertical text could not be written.
-    VerticalTextUnsupported,
-    /// A drawing operation could not be written.
-    OpUnsupported,
-    /// Text of a run could not be mapped.
-    TextUnmapped,
-    /// Another recoverable issue was reported.
-    Other,
-}
-
-impl PdfWarningKind {
-    pub(super) fn from_writer(kind: WarningKind) -> Self {
-        match kind {
-            WarningKind::FontCollectionIndexIgnored { .. } => Self::FontCollectionIndexIgnored,
-            WarningKind::FontVariationIgnored { .. } => Self::FontVariationIgnored,
-            WarningKind::ImageUndecodable { .. } => Self::ImageUndecodable,
-            WarningKind::LinkSchemeRejected => Self::LinkSchemeRejected,
-            WarningKind::DestinationMissing { name } => Self::DestinationMissing { name },
-            WarningKind::FontEmbeddedWhole { .. } => Self::FontEmbeddedWhole,
-            WarningKind::VerticalTextUnsupported => Self::VerticalTextUnsupported,
-            WarningKind::OpUnsupported => Self::OpUnsupported,
-            _ => Self::Other,
-        }
-    }
 }

@@ -641,6 +641,10 @@ export type XlsxEditOperation = {
     source: XlsxRangeTarget;
     target: XlsxRangeTarget;
 } | {
+    op: 'moveRange';
+    source: XlsxRangeTarget;
+    target: XlsxRangeTarget;
+} | {
     op: 'setColumnWidth';
     target: XlsxRangeTarget;
     width: number | null;
@@ -1278,6 +1282,10 @@ export interface SelectionMerges {
 // ---- session/calculationClock.d.ts ----
 /** @internal */
 export declare function localNowSerial(ms: number): number;
+export declare function sampleCalculationContext(): {
+    nowSerial: number;
+    randSeed: number;
+};
 
 // ---- session/client.d.ts ----
 import type { XlsxPngOptions, XlsxPngTarget } from '../wasm/pngTarget';
@@ -1394,6 +1402,7 @@ export declare const workbookRecoveryBackend: {
 export declare function createWorkbookRecoverySession(bytes: Uint8Array, options: OpenWorkbookSessionOptions, transport: SessionTransport, checkpoint?: Checkpoint, version?: string): Promise<RecoverySession>;
 export declare function createWorkbookSessionRecovery(bytes: Uint8Array, options: OpenWorkbookSessionOptions, checkpoint: (allowed: () => boolean) => Promise<WorkbookCheckpoint | undefined>, epoch: number, liveCalculation?: boolean, version?: string, fail?: (error: unknown) => void): {
     recovery: WorkbookSessionRecovery;
+    stampCalculationClear: (payload: WorkbookCommand["payload"]) => WorkbookCommand["payload"];
     normalizePayload: (payload: WorkbookCommand["payload"]) => WorkbookCommand["payload"];
     admit(input: WorkbookSharedCommand): void;
     acknowledge(ack: WorkbookAck): void;

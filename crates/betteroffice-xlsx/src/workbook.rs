@@ -89,7 +89,9 @@ use crate::authority::{
     validate_hyperlink_edit_baseline,
 };
 use crate::conditional::Budget;
-use crate::move_range::{move_range_ops, preserved_move_unsupported_part};
+use crate::move_range::{
+    MoveBudget, MoveError, MovedAnswer, move_range_ops, preserved_move_unsupported_part,
+};
 use crate::sheet_json::{
     MAX_CHART_ANCHORS_PER_DRAWING, MAX_CHART_FIELD_BYTES, MAX_CHART_REFS_PER_CHART,
     MAX_CHARTS_PER_SHEET, MAX_HYPERLINK_FIELD_BYTES, MAX_HYPERLINKS_PER_SHEET,
@@ -383,8 +385,13 @@ impl SheetInfoCache {
         self.geometry_generation = None;
     }
 
-    fn refresh_content(&mut self, freeze_pane: Option<FreezePane>, geometry: &GridGeometry) {
-        let content = sheet_content(self.bounds, freeze_pane, geometry);
+    fn refresh_content(
+        &mut self,
+        freeze_pane: Option<FreezePane>,
+        saved_scroll_cell: Option<CellRef>,
+        geometry: &GridGeometry,
+    ) {
+        let content = sheet_content(self.bounds, freeze_pane, saved_scroll_cell, geometry);
         self.info.content_width = content.width;
         self.info.content_height = content.height;
         self.info.frozen_rows = content.frozen_rows;
@@ -394,9 +401,7 @@ impl SheetInfoCache {
     }
 }
 
-/// The fields `SheetInfo` derives from the used range, the freeze pane and the
-/// grid geometry — split out so the memoized copy can re-derive just these
-/// when a cell edit grows the bounds.
+/// Geometry-derived fields of `SheetInfo`, also refreshed when used bounds grow.
 struct SheetContent {
     width: f32,
     height: f32,
@@ -409,6 +414,7 @@ struct SheetContent {
 fn sheet_content(
     bounds: Option<CellRange>,
     freeze_pane: Option<FreezePane>,
+    saved_scroll_cell: Option<CellRef>,
     geometry: &GridGeometry,
 ) -> SheetContent {
     let mut content_col = bounds
@@ -434,7 +440,27 @@ fn sheet_content(
                 (geometry.row_y(pane.top_left.row) - geometry.row_y(pane.rows)).max(0.0),
             )
         }
-        None => (0, 0, 0.0, 0.0),
+        None => {
+            let mut x = 0.0;
+            let mut y = 0.0;
+            if let Some(cell) = saved_scroll_cell {
+                if let Some(last) = geometry
+                    .last_col_with_width()
+                    .filter(|&last| cell.col <= last)
+                {
+                    x = geometry.col_x(cell.col);
+                    content_col = content_col.max(geometry.col_at_x(x).min(last) + 1);
+                }
+                if let Some(last) = geometry
+                    .last_row_with_height()
+                    .filter(|&last| cell.row <= last)
+                {
+                    y = geometry.row_y(cell.row);
+                    content_row = content_row.max(geometry.row_at_y(y).min(last) + 1);
+                }
+            }
+            (0, 0, x, y)
+        }
     };
     SheetContent {
         width: geometry.col_x(content_col),
@@ -2048,14 +2074,23 @@ impl Workbook {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(cached) = &mut *slot {
                 if cached.geometry_generation != Some(generation) {
-                    cached.refresh_content(sheet.freeze_pane, &geometry);
+                    cached.refresh_content(
+                        sheet.freeze_pane,
+                        self.saved_scroll_cell(self.active_sheet),
+                        &geometry,
+                    );
                     cached.geometry_generation = Some(generation);
                 }
                 return Ok(cached.info.clone());
             }
         }
         let bounds = sheet.used_range();
-        let content = sheet_content(bounds, sheet.freeze_pane, &geometry);
+        let content = sheet_content(
+            bounds,
+            sheet.freeze_pane,
+            self.saved_scroll_cell(self.active_sheet),
+            &geometry,
+        );
         let info = SheetInfo {
             sheet_ids: self.sheet_keys(),
             sheet_names: self
@@ -2083,6 +2118,19 @@ impl Workbook {
         Ok(info)
     }
 
+    fn saved_scroll_cell(&self, sheet: SheetId) -> Option<CellRef> {
+        let origin = self
+            .preserved
+            .origins
+            .get(sheet.0 as usize)
+            .copied()
+            .flatten()?;
+        self.source_package
+            .as_ref()?
+            .facts()
+            .source_sheet_saved_scroll_cell(origin)
+    }
+
     pub fn cell_scroll_position(&self, sheet: SheetId, cell: CellRef) -> Result<(f32, f32)> {
         validate_cell_ref(cell)?;
         let geometry = self.sheet_geometry(sheet)?;
@@ -2102,7 +2150,12 @@ impl Workbook {
         }
         let sheet_ref = self.sheet(sheet)?;
         let geometry = self.sheet_geometry(sheet)?;
-        let content = sheet_content(sheet_ref.used_range(), sheet_ref.freeze_pane, &geometry);
+        let content = sheet_content(
+            sheet_ref.used_range(),
+            sheet_ref.freeze_pane,
+            self.saved_scroll_cell(sheet),
+            &geometry,
+        );
         Ok(SheetInfo {
             sheet_ids: self.sheet_keys(),
             sheet_names: self
@@ -2857,6 +2910,34 @@ impl Workbook {
         destination: CellRef,
         options: CalculationOptions,
     ) -> Result<MutationResult> {
+        let target = self.move_range_target(sheet, source, destination)?;
+        let ops = self
+            .plan_move_range(sheet, source, target, ProtectedSheets::Refuse, None)
+            .map_err(|error| match error {
+                MoveError::Unsupported(error) | MoveError::Workbook(error) => error,
+                MoveError::TextLimit | MoveError::CellLimit => {
+                    Error::InvalidOperation("range move exceeds the edit budget".to_owned())
+                }
+            })?;
+        if ops.is_empty() {
+            return Ok(MutationResult::default());
+        }
+        let moved_answers = self.moved_answers(sheet, source, target, &ops);
+        self.apply_ops_marked(
+            ops,
+            options,
+            FormulaEntry::Carried,
+            &moved_answers,
+            &mut |_| {},
+        )
+    }
+
+    fn move_range_target(
+        &self,
+        sheet: SheetId,
+        source: CellRange,
+        destination: CellRef,
+    ) -> Result<CellRange> {
         let (rows, cols) = self.validate_bounded_range(sheet, source)?;
         self.validate_target(sheet, destination)?;
         let end_row = destination
@@ -2869,15 +2950,29 @@ impl Workbook {
             .ok_or(Error::CellOutOfRange(destination))?;
         let target = CellRange::new(destination, CellRef::new(end_row, end_col));
         self.validate_bounded_range(sheet, target)?;
-        self.ensure_cells_writable(
-            sheet,
-            cells_in(source).chain(cells_in(target)),
-            ProtectedSheets::Refuse,
-        )?;
-        if source.start.row == destination.row && source.start.col == destination.col {
-            return Ok(MutationResult::default());
+        Ok(target)
+    }
+
+    fn plan_move_range(
+        &self,
+        sheet: SheetId,
+        source: CellRange,
+        target: CellRange,
+        protection: ProtectedSheets,
+        budget: Option<MoveBudget>,
+    ) -> std::result::Result<Vec<Op>, MoveError> {
+        self.ensure_cells_writable(sheet, cells_in(source).chain(cells_in(target)), protection)?;
+        if source.start.row == target.start.row && source.start.col == target.start.col {
+            return Ok(Vec::new());
         }
-        xlsx_ops::ensure_conditional_formats_allow_move(&self.model, sheet, source, target)?;
+        xlsx_ops::ensure_conditional_formats_allow_move(&self.model, sheet, source, target)
+            .map_err(|error| {
+                if matches!(error, OpError::InvalidConditionalFormat(_)) {
+                    MoveError::Unsupported(error.into())
+                } else {
+                    MoveError::Workbook(error.into())
+                }
+            })?;
         if let Some(package) = self.source_package.as_ref() {
             let package = package.materialize()?;
             if let Some(part) = preserved_move_unsupported_part(
@@ -2888,29 +2983,21 @@ impl Workbook {
                 source,
                 target,
             ) {
-                return Err(Error::InvalidOperation(format!(
+                return Err(MoveError::Unsupported(Error::InvalidOperation(format!(
                     "{part} contains worksheet features a cell move cannot safely preserve"
-                )));
+                ))));
             }
             let name = &self.sheet(sheet)?.name;
             let stranded = package
                 .reference_moved_by_rows(name, source.start.row)
                 .or_else(|| package.reference_moved_by_cols(name, source.start.col));
             if let Some(part) = stranded {
-                return Err(Error::InvalidOperation(format!(
+                return Err(MoveError::Unsupported(Error::InvalidOperation(format!(
                     "{part} references cells this move would relocate, and it cannot be rewritten"
-                )));
+                ))));
             }
         }
-        let ops = move_range_ops(&self.model, sheet, source, target)?;
-        let moved_answers = self.moved_answers(sheet, source, target, &ops);
-        self.apply_ops_marked(
-            ops,
-            options,
-            FormulaEntry::Carried,
-            &moved_answers,
-            &mut |_| {},
-        )
+        move_range_ops(&self.model, sheet, source, target, budget)
     }
 
     /// a move writes the cells it changes as plain values and formulas, and
@@ -2922,7 +3009,7 @@ impl Workbook {
         source: CellRange,
         target: CellRange,
         ops: &[Op],
-    ) -> Vec<(SheetId, CellRef, CellRef, String)> {
+    ) -> Vec<MovedAnswer> {
         if self.graph.is_none() {
             return Vec::new();
         }
@@ -2953,6 +3040,15 @@ impl Workbook {
                 }),
         );
         moves
+    }
+
+    fn graph_with_moved_answers(&self, moved_answers: &[MovedAnswer]) -> Option<DepGraph> {
+        self.graph.as_ref().map(|previous| {
+            let graph = DepGraph::build(&self.model);
+            graph.adopt_unevaluated(previous);
+            graph.carry_answers(moved_answers);
+            graph
+        })
     }
 
     /// Applies `ops` as one undoable edit. A `SetCell` whose formula text is
@@ -2995,7 +3091,7 @@ impl Workbook {
         mut ops: Vec<Op>,
         options: CalculationOptions,
         entry: FormulaEntry,
-        moved_answers: &[(SheetId, CellRef, CellRef, String)],
+        moved_answers: &[MovedAnswer],
         mark: &mut dyn FnMut(EditStage),
     ) -> Result<MutationResult> {
         if ops.is_empty() {
@@ -3211,7 +3307,7 @@ impl Workbook {
         ops: Vec<Op>,
         staged: StagedApply,
         options: CalculationOptions,
-        moved_answers: &[(SheetId, CellRef, CellRef, String)],
+        moved_answers: &[MovedAnswer],
     ) -> Result<PreparedOps> {
         // replicas holding stale results converge only through the full
         // recalculation every one of them runs on each exchange
@@ -3229,13 +3325,10 @@ impl Workbook {
         let scope = scope.confirmed(&inputs, &prepared.model);
         let staged_calculation =
             if scope != CalculationScope::Kept && self.needs_alternate_preview() {
-                let previous = self.graph.as_ref().map(|previous| {
-                    let graph = DepGraph::build(&self.model);
-                    graph.adopt_unevaluated(previous);
-                    graph.carry_answers(moved_answers);
-                    Self::rebase_graph_answers(&graph, &self.sheet_names(), &prepared.ops);
-                    graph
-                });
+                let previous = self.graph_with_moved_answers(moved_answers);
+                if let Some(graph) = &previous {
+                    Self::rebase_graph_answers(graph, &self.sheet_names(), &prepared.ops);
+                }
                 match (scope, previous) {
                     (CalculationScope::Renamed, Some(mut graph)) => {
                         let seeds = graph.rename_sheets(&prepared.model, &rewritten);
@@ -3276,7 +3369,7 @@ impl Workbook {
         &mut self,
         prepared: PreparedOps,
         options: CalculationOptions,
-        moved_answers: &[(SheetId, CellRef, CellRef, String)],
+        moved_answers: &[MovedAnswer],
         mark: &mut dyn FnMut(EditStage),
     ) -> Result<MutationResult> {
         let PreparedOps {

@@ -1,20 +1,20 @@
 use std::collections::{HashMap, HashSet};
 
-use docx_layout::display_list::{
-    DecorationPrimitive, DisplayBorderStyle, DisplayPage, DocAttrs, LinePrimitive,
-    PageBorderPrimitive, PageBorderZOrder, Primitive, TableCellRef,
-};
-use docx_layout::text_placement::{FontChains, FontSpecCache};
-use ooxml_pdf::{Artifact, ArtifactKind, GlyphRun, LinkTarget, Metadata, Op, Page};
+use ooxml_pdf::{Artifact, ArtifactKind, GlyphRun, LinkTarget, Op, Page};
 use ooxml_text::{FontId, FontStore};
 
 use super::budget::MAX_IMAGE_CACHE_BYTES;
 use super::geometry::{BoxPx, PT, clip, fill, line, number, optional, paint, stroke};
 use super::pictures::{PagePictures, Picture, PictureKey};
-use super::{PdfWarning, PdfWarningKind};
-use crate::{Error, Result};
+use super::{PdfAdapterError as Error, PdfWarning, PdfWarningKind, Result};
+use crate::display_list::{
+    DecorationPrimitive, DisplayBorderStyle, DisplayPage, DocAttrs, LinePrimitive,
+    PageBorderPrimitive, PageBorderZOrder, Primitive, TableCellRef,
+};
+use crate::text_placement::{FontChains, FontSpecCache};
 
-pub(super) struct AgreementRun {
+#[doc(hidden)]
+pub struct AgreementRun {
     pub baseline: f32,
     pub top: f32,
     pub bottom: f32,
@@ -34,18 +34,23 @@ pub(super) struct Resources<'a> {
     pub pictures: HashMap<PictureKey, Picture>,
     pub image_bytes_left: u64,
     pub registered_images: Option<&'a HashMap<String, Vec<u8>>>,
+    pub raster: Option<&'a mut dyn super::PictureRaster>,
     pub agreement: Vec<Vec<AgreementRun>>,
     pub text_counts: Vec<[usize; 4]>,
     pub collect_agreement: bool,
     pub unmapped_runs: usize,
     pub unmapped_pages: HashSet<u32>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub next_picture_spent: Option<(u64, u64, u64)>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub last_picture_spent: (u64, u64, u64),
 }
 
 impl<'a> Resources<'a> {
     pub(super) fn new(
         lang: Option<String>,
-        metadata: Option<Metadata>,
         registered_images: Option<&'a HashMap<String, Vec<u8>>>,
+        raster: Option<&'a mut dyn super::PictureRaster>,
     ) -> Self {
         Self {
             document: ooxml_pdf::Document {
@@ -54,18 +59,23 @@ impl<'a> Resources<'a> {
                 images: Vec::new(),
                 outline: Vec::new(),
                 lang,
-                metadata,
+                metadata: None,
             },
             warnings: Vec::new(),
             fonts: HashMap::new(),
             pictures: HashMap::new(),
             image_bytes_left: MAX_IMAGE_CACHE_BYTES,
             registered_images,
+            raster,
             agreement: Vec::new(),
             text_counts: Vec::new(),
             collect_agreement: false,
             unmapped_runs: 0,
             unmapped_pages: HashSet::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            next_picture_spent: None,
+            #[cfg(any(test, feature = "test-support"))]
+            last_picture_spent: (0, 0, 0),
         }
     }
 }
@@ -222,6 +232,10 @@ pub(super) fn paint_page(
     let rect = bounds.rect();
     painter.merge_glyph_runs();
     painter.assign_reading_indices()?;
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        painter.resources.last_picture_spent = painter.pictures.spent();
+    }
     Ok(Page {
         width: rect.width,
         height: rect.height,
@@ -251,6 +265,17 @@ impl<'a, 'r> Painter<'a, 'r> {
         chains: &'a FontChains,
         resources: &'a mut Resources<'r>,
     ) -> Self {
+        if let Some(raster) = &mut resources.raster {
+            raster.begin_page();
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        let preset = resources.next_picture_spent.take();
+        #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_mut))]
+        let mut pictures = PagePictures::default();
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((pixels, bytes, work)) = preset {
+            pictures.set_spent(pixels, bytes, work);
+        }
         Self {
             resources,
             fonts,
@@ -261,7 +286,7 @@ impl<'a, 'r> Painter<'a, 'r> {
             warned_unmapped_text: false,
             bounds,
             ops: Vec::new(),
-            pictures: PagePictures::default(),
+            pictures,
             glyphs_left: super::budget::MAX_PAGE_GLYPHS,
             reading_runs: Vec::new(),
             paths_left: super::budget::page_path_segments(bounds.w, bounds.h),

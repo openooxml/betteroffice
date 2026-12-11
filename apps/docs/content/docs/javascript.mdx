@@ -49,6 +49,7 @@ only without `onSave`), `initialZoom`, `loadingIndicator` and `style` match
 Both default to the worker-owned async editor, whose `onReady` API answers reads
 and exports with promises; deprecated `legacySyncApi` keeps the synchronous API
 and is removed in 0.7.0. See [Migrating to 0.5](./migrating-to-0-5).
+The XLSX async API offers `calculationStatus()` and `setCalculationContext(ctx)` to read live status and pin the clock and random seed for later edits. Pass `null` to return to the automatic clock and seed.
 
 ## Compose the DOCX toolbar
 
@@ -1100,8 +1101,8 @@ if (!result.ok) console.warn(result.failure.code);
 ```
 
 Cell steps are `setCellInputs`, `setCellValues`, `setFormulas`, `setNumberFormat`,
-`patchStyle`, `applyFormat`, `fillRange` and `replaceText`. Inputs are parsed against each
-cell's current number format, and formulas are stored as formulas regardless of format.
+`patchStyle`, `applyFormat`, `fillRange`, `moveRange` and `replaceText`. Inputs are
+parsed against each cell's current number format, and formulas are stored as formulas regardless of format.
 `setCellInputs` and `setFormulas` accept an optional `copyFrom` cell address
 (`sheetId`, `row`, `col` and `a1`) for the matrix's top-left entry.
 The source sheet must exist. Every formula shifts by the same source-to-target offset.
@@ -1117,6 +1118,7 @@ source cells untouched. A fill reads its source as it existed before any step in
 the request. Like the synchronous `fillRange`,
 the edit step refuses fills that intersect merged cells, tables or array formulas
 with `unsupported`.
+`moveRange` must be the only step in its request and requires `history: "separate"` (the default).
 Range targets name a sheet id from the current catalog and an
 A1 range or zero-based corners; value matrices and guards match the target
 exactly. Guards compare a cell's value, formula or display text before the
@@ -1129,7 +1131,8 @@ Only `applyFormat` paints those cells. Content writes refuse locked cells of
 protected sheets. Cell formats on a protected sheet need its protection to allow
 formatting cells. The React editor's `onReady` API exposes the same operations,
 plus `save()`, which returns the bytes and calls `onSave` without downloading.
-They commit pending drafts, nudges and
+`save({ warnings: true })` returns `{ bytes, warnings }` and calls `onSave` with
+the bytes. All of these methods, `save()` included, commit pending drafts, nudges and
 pastes first, and reject with `XlsxCommandAdmissionError` when that input
 cannot be written or the workbook is replaced meanwhile.
 

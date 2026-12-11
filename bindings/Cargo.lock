@@ -98,19 +98,16 @@ version = "0.6.0"
 name = "betteroffice-docx"
 version = "0.6.0"
 dependencies = [
- "base64 0.22.1",
  "betteroffice-docx-edit",
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
  "betteroffice-docx-raster",
- "betteroffice-drawingml",
  "betteroffice-fonts",
  "betteroffice-metafile",
  "betteroffice-ooxml-pdf",
  "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
- "image",
  "serde_json",
  "sha2",
 ]
@@ -151,13 +148,17 @@ dependencies = [
 name = "betteroffice-docx-layout"
 version = "0.6.0"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-drawingml",
+ "betteroffice-ooxml-pdf",
  "betteroffice-ooxml-text",
  "foldhash",
+ "image",
  "js-sys",
  "libm",
  "serde",
  "serde_json",
+ "sha2",
  "unicode-segmentation",
  "wasm-bindgen",
  "zmij",
@@ -542,9 +543,12 @@ dependencies = [
  "betteroffice-vsdx-eval",
  "betteroffice-vsdx-parse",
  "betteroffice-vsdx-resolve",
+ "rustybuzz",
  "serde",
  "serde_json",
  "thiserror",
+ "unicode-bidi",
+ "unicode-properties",
 ]
 
 [[package]]

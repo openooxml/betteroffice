@@ -6,7 +6,7 @@ import { workerDocumentVersion } from './workerPluginGeometry';
 import type { PeerlessFrameGeometry } from './viewStore';
 import { workerPageAtViewport } from './pageNavigation';
 import { sameShellValue } from './shellSnapshot';
-import type { DocxCommandSelection, DocxEchoRect, DocxOutlineHeading, DocxReviewTarget } from '@betteroffice/docx/yrs';
+import type { DocxCommandSelection, DocxEchoRect, DocxOutlineHeading, DocxReviewTarget, DocxTextRange } from '@betteroffice/docx/yrs';
 import { createDisplayListQueries, loadRustDisplayListQueryEngine } from '@betteroffice/docx/layout/render';
 import { createCanvasHostProjector } from '@betteroffice/docx/plugin-api/RenderedDomContext';
 import { DEFAULT_PARAGRAPH_FLASH_COLOR, DEFAULT_PARAGRAPH_FLASH_DURATION_MS, type ScrollToParaIdOptions } from '@betteroffice/docx/utils';
@@ -164,7 +164,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     }
   }, [atVersion, binding, controller]);
   const revealSelection = useCallback(async (current: PeerlessEditSessionBinding, selection: DocxCommandSelection, check: () => void = () => {}, requireGeometry = true,
-    onReveal?: (frame: PeerlessFrameGeometry, rect: DocxEchoRect) => void) => {
+    onReveal?: (frame: PeerlessFrameGeometry, rect: DocxEchoRect) => void, preserveDirection = false) => {
     const identity = current.viewStore.getSnapshot().identity;
     const isCurrent = () => current === binding() && identity.session === current.viewStore.getSnapshot().identity.session &&
       identity.incarnation === current.viewStore.getSnapshot().identity.incarnation && identity.epoch === current.viewStore.getSnapshot().identity.epoch;
@@ -187,9 +187,10 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     let shown = first?.caret;
     if (!first || !shown || !scroller.current || !host.current) return !requireGeometry;
     if (selection.anchor.story !== selection.focus.story || selection.anchor.paraId !== selection.focus.paraId || selection.anchor.offset !== selection.focus.offset) {
-      if (!await select({ anchor: selection.focus, focus: selection.anchor })) return false;
+      if (!await select(preserveDirection ? selection : { anchor: selection.focus, focus: selection.anchor })) return false;
       const final = current.viewStore.getSnapshot().geometry;
-      shown = final?.caret ?? final?.selectionFocus ?? (final && samePagePlacement(first, final) ? shown : null);
+      const start = final && samePagePlacement(first, final) ? shown : null;
+      shown = preserveDirection ? start ?? final?.selectionRects[0] : final?.caret ?? final?.selectionFocus ?? start;
       if (!shown) return !requireGeometry;
     }
     if (!scroller.current || !host.current) return false;
@@ -242,6 +243,14 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     if (!range || current !== binding()) return false;
     return revealSelection(current, { anchor: { story: range.story, ...range.start }, focus: { story: range.story, ...range.end } });
   }), [binding, controller, navigate, revealSelection]);
+  const scrollToRange = useCallback((range: DocxTextRange) => navigate(async (current, _check, overtaken) => {
+    const target = await controller.read({ kind: 'textRangeTarget', range }).catch(() => null);
+    if (!target || current !== binding() || overtaken()) return false;
+    const check = () => {
+      if (overtaken()) throw new WorkerReadSupersededError('Navigation was superseded');
+    };
+    return revealSelection(current, { anchor: target.start, focus: target.end }, check, true, undefined, true);
+  }), [binding, controller, navigate, revealSelection]);
   const revealParagraph = useCallback(async (paraId: string, story: string, focus = false, expectVersion?: string) => {
     if (focus) return scrollToParagraph(paraId, undefined, story, expectVersion);
     const { current, check: checkVersion } = atVersion(expectVersion);
@@ -289,5 +298,5 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     }
     return false;
   }, [atVersion, binding, controller, host, scroller, scrollToParagraph]);
-  return { showOutline, setShowOutline, headings, pageInfo, readCurrentPage, scrollToPage, scrollToParagraph, scrollToBookmark, scrollToReviewTarget, revealParagraph, paragraphFlash };
+  return { showOutline, setShowOutline, headings, pageInfo, readCurrentPage, scrollToPage, scrollToParagraph, scrollToBookmark, scrollToReviewTarget, scrollToRange, revealParagraph, paragraphFlash };
 }

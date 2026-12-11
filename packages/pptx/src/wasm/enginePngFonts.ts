@@ -135,10 +135,13 @@ async function loadDefaults(
   const installedFace: InstalledFace = async (face) =>
     face && !unavailable.has(face.file) && (!fontPolicy || fontPolicyAllowsFace(fontPolicy, face)) &&
       (baseUrl !== undefined || await fonts.bundledFaceInstalled(face).catch(() => true)) ? face : undefined;
+  const provider = baseUrl === undefined ? undefined
+    : fonts.createFontProvider({ fontSource: { bundled: { baseUrl } } }, { decoder: decodeFontFace, strict: true });
   const load = async (face: BundledFontFace, family: string): Promise<Uint8Array | undefined> => {
     try {
-      return new Uint8Array(await fonts.loadBundledFontBytes(face, baseUrl === undefined ? undefined : { baseUrl },
-        { decoder: decodeFontFace, strict: true }));
+      return new Uint8Array(await (provider
+        ? provider.resolveFamily(face.family === 'Selawik' ? face.metricCompatWith! : face.family, isBold(face), isItalic(face))!()
+        : fonts.loadBundledFontBytes(face, undefined, { decoder: decodeFontFace, strict: true })));
     } catch (error) {
       if (isImplicitFontCdnError(error) && (error.diagnostic.pack === 'cjk' || error.diagnostic.pack === 'intl')) {
         unavailable.add(face.file);

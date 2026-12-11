@@ -44,7 +44,6 @@ pub fn decode_font_face(
 pub struct VsdxRenderer {
     renderer: vsdx_render::Renderer,
     rendered: Option<vsdx_render::VsdxDisplayList>,
-    font_count: u32,
 }
 
 #[wasm_bindgen]
@@ -54,7 +53,6 @@ impl VsdxRenderer {
         Self {
             renderer: vsdx_render::Renderer::default(),
             rendered: None,
-            font_count: 0,
         }
     }
 
@@ -68,6 +66,21 @@ impl VsdxRenderer {
     ) -> Result<u32, JsValue> {
         self.register_font_inner(family, bold, italic, bytes)
             .map_err(|error| JsValue::from_str(&error))
+    }
+
+    /// Internal to the diagram raster crate, not a stable interface.
+    #[doc(hidden)]
+    #[wasm_bindgen(js_name = outlineGlyphJson)]
+    pub fn outline_glyph_json(
+        &self,
+        font_id: u32,
+        glyph_id: u32,
+        synthetic_bold: Option<bool>,
+    ) -> Result<String, JsValue> {
+        let glyph_id = u16::try_from(glyph_id).map_err(js_error)?;
+        self.renderer
+            .outline_glyph_json(font_id, glyph_id, synthetic_bold.unwrap_or_default())
+            .map_err(js_error)
     }
 
     #[wasm_bindgen(js_name = layoutPageJson)]
@@ -216,11 +229,6 @@ impl VsdxRenderer {
         italic: bool,
         bytes: Vec<u8>,
     ) -> Result<u32, String> {
-        let handle = self.font_count;
-        let next_font_count = self
-            .font_count
-            .checked_add(1)
-            .ok_or("font handle limit exceeded")?;
         if bytes.starts_with(b"wOF2") {
             return Err(
                 betteroffice_fonts::FaceError::UnsupportedCodec("woff2".into()).to_string(),
@@ -228,9 +236,8 @@ impl VsdxRenderer {
         }
         self.renderer
             .register_font(family, bold, italic, bytes)
-            .map_err(|error| error.to_string())?;
-        self.font_count = next_font_count;
-        Ok(handle)
+            .map(|id| id.to_u32())
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -265,11 +272,12 @@ mod tests {
         let bytes =
             include_bytes!("../../betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2");
         let mut renderer = VsdxRenderer::new();
+        let fonts = renderer.renderer.fonts().font_count();
         let error = renderer
             .register_font_inner("Synthetic", false, false, bytes.to_vec())
             .unwrap_err();
         assert_eq!(error, "unsupported font face codec: woff2");
-        assert_eq!(renderer.font_count, 0);
+        assert_eq!(renderer.renderer.fonts().font_count(), fonts);
     }
 
     fn nested_document() -> VsdxDocument {

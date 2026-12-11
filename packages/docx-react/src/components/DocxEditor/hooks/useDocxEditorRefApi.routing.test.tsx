@@ -2,13 +2,14 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { rezipPartsToArrayBuffer, toBytes } from '@betteroffice/docx/docx/rezip/parts';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import { useRef } from 'react';
 import { createStyleResolver } from '@betteroffice/docx/styles';
 import type { Document } from '@betteroffice/docx/types/document';
 import type { DisplayList, DisplayListQueries } from '@betteroffice/docx/layout/render';
 import type { Layout } from '@betteroffice/docx/layout/pagination';
-import { createYrsSession, layoutMetaSummary, ResidentWorkerFailureError } from '@betteroffice/docx/yrs';
+import { createYrsInputPositionMap, createYrsPositionProjection, createYrsSession, displayPositionToYrsLoc, layoutMetaSummary, ResidentWorkerFailureError } from '@betteroffice/docx/yrs';
 import type {
   DocxContentControlsResult,
   DocxFindTextRequest,
@@ -16,6 +17,7 @@ import type {
   DocxParagraphIdentitySnapshot,
   DocxProposalRequest,
   DocxDocumentRead,
+  DocxTextRange,
   ResidentEngineWorkerClient,
   ResidentProposalReply,
   YrsSession,
@@ -54,6 +56,9 @@ afterEach(() => {
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
 const INFO = { paraId: 'p', selectedText: 'hello', paragraphText: 'hello', before: '', after: '' };
+const TEXT_RANGE: DocxTextRange = {
+  story: 'body', start: { paraId: 'p', offset: 1 }, end: { paraId: 'p', offset: 3 }, view: 'original',
+};
 const PAGE_OPTIONS = { revisionView: 'markup' } as const;
 const PAGE_REQUEST = JSON.stringify({ renderEnv: {} });
 const PAGE_EXPORT = {
@@ -1157,6 +1162,7 @@ test('unavailable editor twins have nothing to flush', async () => {
   expect(await host.api.findParagraphs('hello')).toEqual([]);
   expect(await host.api.scrollToParagraph('p')).toBe(false);
   expect(await host.api.scrollToComment(1)).toBe(false);
+  expect(await host.api.scrollToRange(TEXT_RANGE)).toBe(false);
   expect(await host.api.scrollToChange(1)).toBe(false);
   expect(await host.api.insertComment({ paraId: 'p', text: '', author: '' })).toBeNull();
 });
@@ -1197,10 +1203,12 @@ test('worker twins read through PagedEditor and authority without requesting a r
   expect(await host.api.readPositionAtPoint(1, 2)).toBeNull();
   await host.api.scrollToParagraph('p', { highlight: { color: 'red' } });
   await host.api.scrollToComment(1);
+  expect(await host.api.scrollToRange(TEXT_RANGE)).toBe(true);
   await host.api.scrollToChange(2);
   expect(host.editor.navigateViewer.mock.calls).toEqual([
     [{ kind: 'paragraphTarget', paraId: 'p' }, { highlight: { color: 'red' } }],
     [{ kind: 'commentTarget', commentId: '1' }],
+    [{ kind: 'range', range: TEXT_RANGE }],
     [{ kind: 'revisionTarget', revisionId: '2' }],
   ]);
   expect(await host.api.insertCommentReply(1, 'Reply', 'Author')).toBeNull();
@@ -1279,7 +1287,7 @@ for (const cleared of [false, true]) {
   });
 }
 
-const TARGETS: ViewerNavigationTarget[] = [
+const TARGETS: Exclude<ViewerNavigationTarget, { kind: 'range' }>[] = [
   { kind: 'paragraphTarget', paraId: 'p' }, { kind: 'commentTarget', commentId: '1' }, { kind: 'revisionTarget', revisionId: '2' },
 ];
 for (const target of TARGETS) {
@@ -1320,6 +1328,118 @@ test('superseded reads are bounded', async () => {
   const host = readAccess(async () => ({ version: 'old', value: null }));
   expect(await navigateViewer(host.access, TARGETS[0]!, () => {})).toBe(false);
   expect(host.reads.length).toBe(5);
+});
+
+test('viewer range navigation reveals the requested range in its presented frame', async () => {
+  const host = readAccess(async (read) => {
+    if (read.kind !== 'anchorTargets' || read.targets[0]?.kind !== 'range') throw new Error('unexpected read');
+    const version = read.targets[0].version;
+    return version === 'v'
+      ? { version: 'v2', value: [{ ok: false }] }
+      : { version, value: [{ ok: true, ranges: [{ from: 4, to: 8 }], paragraph: 1 }] };
+  });
+  const apply = mock(() => {});
+  const target = { kind: 'range', range: TEXT_RANGE } as const;
+  expect(await navigateViewer(host.access, target, apply)).toBe(true);
+  expect(host.reads).toEqual([
+    { kind: 'anchorTargets', targets: [{ ...target, version: 'v' }] },
+    { kind: 'anchorTargets', targets: [{ ...target, version: 'v2' }] },
+  ]);
+  expect(apply).toHaveBeenCalledWith({ anchor: 4, head: 8 }, undefined);
+});
+
+test('viewer range navigation returns false when the worker cannot resolve the range', async () => {
+  const host = readAccess(async () => ({ version: 'v', value: [{ ok: false }] }));
+  const apply = mock(() => {});
+  expect(await navigateViewer(host.access, { kind: 'range', range: TEXT_RANGE }, apply)).toBe(false);
+  expect(apply).not.toHaveBeenCalled();
+});
+
+function trackedRangeDocument(): Uint8Array {
+  const runs = '<w:r><w:t>A</w:t></w:r><w:del w:id="1" w:author="Reviewer"><w:r><w:delText>dd</w:delText></w:r></w:del>' +
+    '<w:r><w:t>B</w:t></w:r><w:ins w:id="2" w:author="Reviewer"><w:r><w:t>ii</w:t></w:r></w:ins><w:r><w:t>C</w:t></w:r>';
+  return new Uint8Array(rezipPartsToArrayBuffer(new Map([
+    ['[Content_Types].xml', toBytes('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')],
+    ['_rels/.rels', toBytes('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')],
+    ['word/document.xml', toBytes('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>' +
+      `<w:p w14:paraId="00000001">${runs}</w:p>` +
+      '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>' +
+      '<w:p w14:paraId="00000002"><w:r><w:t>Cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:sectPr/></w:body></w:document>')],
+  ])));
+}
+
+test.each(['editing', 'viewing'] as const)('in-thread %s selects and reveals revision-view ranges', async (mode) => {
+  const host = apiFor(false, false, undefined, false, mode === 'viewing');
+  const session = await createYrsSession();
+  sessions.push(session);
+  session.openDocx(trackedRangeDocument(), true);
+  const projection = createYrsPositionProjection(session, 'body');
+  if (!projection) throw new Error('missing body projection');
+  const locAt = (position: number, story: string) =>
+    displayPositionToYrsLoc(createYrsInputPositionMap(story, session.paragraphSpans(story)), position);
+  const input = {
+    flushPendingInput: mock(async () => { host.events.push('flush'); }),
+    setSelectionFromDisplay: (from: number, to: number, story: string) => {
+      const start = locAt(from, story);
+      const end = locAt(to, story);
+      if (!start || !end) throw new Error('missing selection endpoints');
+      host.events.push('select');
+      session.setSelection(start, end);
+    },
+  };
+  const scroll = mock((_position: number, _forParaIdScroll?: boolean) => { host.events.push('scroll'); });
+  const hook = renderHook(() => {
+    const ref = useRef<PagedEditorRef>(null);
+    usePagedEditorRefApi({
+      ref, yrsSession: session, yrsInputRef: { current: input as unknown as YrsInputRef },
+      layout: null, documentFromYrs: () => null, runLayoutPipeline: () => {},
+      getLayoutRequest: () => null, readLayoutRequest: async () => null,
+      scrollToPositionImpl: scroll, revealPositionImpl: () => 'scrolled',
+      scrollToParaIdImpl: () => false, scrollToPageImpl: () => {},
+      setIsFocused: () => {}, onReadyRef: { current: undefined },
+      yrsLocToDisplayPosition: (loc) => projection.positionForLoc(loc),
+      syncYrsInputState: () => true, applyYrsFormatting: () => false, applyYrsCommand: () => false,
+      getYrsPositionProjection: () => projection,
+      displayPositionToYrsLoc: (position) => {
+        if (typeof position !== 'number') return null;
+        const target = projection.targetAt(position);
+        return locAt(target.displayPosition, target.story);
+      },
+      getPositionAtPoint: () => null,
+    });
+    return ref;
+  });
+  host.pagedEditorRef.current = hook.result.current.current;
+  const paraId = '00000001';
+  const cases = {
+    accepted: [[0, 1, 0, 1], [1, 1, 3, 3], [1, 2, 3, 4], [2, 3, 4, 5], [4, 5, 6, 7]],
+    original: [[0, 1, 0, 1], [1, 2, 1, 2], [3, 4, 3, 4], [4, 4, 6, 6], [4, 5, 6, 7]],
+  } as const;
+  for (const view of ['accepted', 'original'] as const) {
+    for (const [from, to, start, end] of cases[view]) {
+      host.events.length = 0;
+      const story = 'body';
+      expect(await host.api.scrollToRange({ story, view, start: { paraId, offset: from }, end: { paraId, offset: to } })).toBe(true);
+      const anchor = { story, paraId, offset: start };
+      expect(session.selection()).toEqual({ anchor, head: { story, paraId, offset: end } });
+      expect(scroll).toHaveBeenLastCalledWith(projection.positionForLoc(anchor), true);
+      expect(host.events).toEqual(['flush', 'select', 'scroll']);
+    }
+    const selection = session.selection();
+    for (const at of [{ paraId: '00000003', offset: 0 }, { paraId, offset: 6 }]) {
+      host.events.length = 0;
+      expect(await host.api.scrollToRange({ story: 'body', view, start: at, end: at })).toBe(false);
+      expect(session.selection()).toEqual(selection);
+      expect(host.events).toEqual(['flush']);
+    }
+  }
+  const story = 'body:t0:r0c0';
+  const cellId = '00000002';
+  const start = { paraId: cellId, offset: 1 };
+  const end = { paraId: cellId, offset: 5 };
+  expect(await host.api.scrollToRange({ story, start, end, view: 'accepted' })).toBe(true);
+  expect(session.selection()).toEqual({ anchor: { story, ...start }, head: { story, ...end } });
+  expect(scroll).toHaveBeenLastCalledWith(projection.positionForLoc({ story, ...start }), true);
 });
 
 

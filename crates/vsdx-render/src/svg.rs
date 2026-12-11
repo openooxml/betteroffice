@@ -591,6 +591,7 @@ mod tests {
                     start: 0,
                     end: 2,
                     caret_stops: Vec::new(),
+                    glyph_runs: Vec::new(),
                 }],
                 transform: Affine::identity(),
             }),

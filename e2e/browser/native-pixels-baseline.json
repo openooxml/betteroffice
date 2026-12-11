@@ -30,5 +30,33 @@
       "failedTiles": 29,
       "over32": 4082
     }
+  },
+  "pptx": {
+    "betteroffice-demo.pptx": {
+      "failedTiles": 118,
+      "over32": 7872
+    },
+    "text-overflow.pptx": {
+      "failedTiles": 86,
+      "over32": 4969
+    }
+  },
+  "vsdx": {
+    "parity-shapes.vsdx": {
+      "failedTiles": 0,
+      "over32": 29
+    },
+    "parity-connectors.vsdx": {
+      "failedTiles": 0,
+      "over32": 0
+    },
+    "parity-picture.vsdx": {
+      "failedTiles": 0,
+      "over32": 0
+    },
+    "parity-text.vsdx": {
+      "failedTiles": 3,
+      "over32": 101
+    }
   }
 }

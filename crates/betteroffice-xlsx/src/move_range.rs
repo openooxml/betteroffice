@@ -1,12 +1,30 @@
-use std::collections::BTreeMap;
-
 use xlsx_calc::parser::{Expr, parse_formula_for_rewrite};
 use xlsx_model::sheet_qualifier::is_path_qualifier;
-use xlsx_model::{CellRange, CellRef, SheetId, Workbook as WorkbookModel};
+use xlsx_model::{CellRange, CellRef, CellValue, SheetId, Workbook as WorkbookModel};
 use xlsx_ops::{CellState, Op};
 
 use crate::workbook::PreservedSheetState;
 use crate::{Error, Result};
+
+pub(crate) type MovedAnswer = (SheetId, CellRef, CellRef, String);
+
+pub(crate) enum MoveError {
+    Unsupported(Error),
+    TextLimit,
+    CellLimit,
+    Workbook(Error),
+}
+
+impl From<Error> for MoveError {
+    fn from(error: Error) -> Self {
+        Self::Workbook(error)
+    }
+}
+
+pub(crate) struct MoveBudget {
+    pub(crate) text_units: u64,
+    pub(crate) dependent_cells: u64,
+}
 
 pub(crate) fn preserved_move_unsupported_part<'a>(
     package: &'a xlsx_parse::PreservedPackage,
@@ -16,6 +34,7 @@ pub(crate) fn preserved_move_unsupported_part<'a>(
     source: CellRange,
     target: CellRange,
 ) -> Option<&'a str> {
+    let target_name = &model.sheet(sheet)?.name;
     let origin = preserved.origins.get(sheet.0 as usize).copied().flatten();
     let axes = preserved
         .axes
@@ -56,7 +75,7 @@ pub(crate) fn preserved_move_unsupported_part<'a>(
             }
             let name = origin
                 .and_then(|origin| package.source_sheet_name(origin))
-                .unwrap_or(&model.sheets[sheet.0 as usize].name);
+                .unwrap_or(target_name);
             let moved_sheet = SheetId(origin.map_or(u32::MAX, |origin| origin as u32));
             [source, target].into_iter().any(|range| {
                 !matches!(
@@ -80,21 +99,22 @@ pub(crate) fn move_range_ops(
     sheet: SheetId,
     source: CellRange,
     target: CellRange,
-) -> Result<Vec<Op>> {
+    mut budget: Option<MoveBudget>,
+) -> std::result::Result<Vec<Op>, MoveError> {
     if !model.defined_names.is_empty() {
-        return Err(unsupported("defined names"));
+        return Err(MoveError::Unsupported(unsupported("defined names")));
     }
     if model.tables.iter().any(|table| {
         table.sheet == sheet && (table.range.overlaps(&source) || table.range.overlaps(&target))
     }) {
-        return Err(unsupported("Excel tables"));
+        return Err(MoveError::Unsupported(unsupported("Excel tables")));
     }
     for current in &model.sheets {
         if !current.charts.is_empty() {
-            return Err(unsupported("charts"));
+            return Err(MoveError::Unsupported(unsupported("charts")));
         }
         if !current.hyperlinks.is_empty() {
-            return Err(unsupported("hyperlinks"));
+            return Err(MoveError::Unsupported(unsupported("hyperlinks")));
         }
     }
     let moved_sheet = model.sheet(sheet).ok_or(Error::SheetOutOfRange(sheet))?;
@@ -103,46 +123,88 @@ pub(crate) fn move_range_ops(
         .iter()
         .any(|range| range.overlaps(&source) || range.overlaps(&target))
     {
-        return Err(unsupported("merged cells"));
+        return Err(MoveError::Unsupported(unsupported("merged cells")));
     }
     if moved_sheet
         .array_formulas()
         .any(|(_, range)| range.overlaps(&source) || range.overlaps(&target))
     {
-        return Err(unsupported("array formulas"));
+        return Err(MoveError::Unsupported(unsupported("array formulas")));
     }
 
     let target_name = &moved_sheet.name;
     let mut defaults = xlsx_model::workbook::ColumnDefaults::new(moved_sheet);
-    let mut desired = BTreeMap::<(u32, u32, u32), CellState>::new();
+    let mut ops = Vec::new();
+    let mut record = |owner: SheetId, at: CellRef, state: CellState, dependent: bool| {
+        let current = model
+            .sheet(owner)
+            .and_then(|current| current.cell(at))
+            .map(CellState::from)
+            .unwrap_or_default();
+        if current == state {
+            return Ok(());
+        }
+        if let Some(budget) = &mut budget {
+            let units = state
+                .formula
+                .as_deref()
+                .map_or(0, |formula| formula.encode_utf16().count() as u64)
+                + match &state.value {
+                    CellValue::Text { value } => value.encode_utf16().count() as u64,
+                    _ => 0,
+                };
+            budget.text_units = budget
+                .text_units
+                .checked_sub(units)
+                .ok_or(MoveError::TextLimit)?;
+            budget.dependent_cells = budget
+                .dependent_cells
+                .checked_sub(u64::from(dependent))
+                .ok_or(MoveError::CellLimit)?;
+        }
+        ops.push(Op::SetCell {
+            sheet: owner,
+            at,
+            cell: state,
+        });
+        Ok::<(), MoveError>(())
+    };
+    // Each cell is recorded at most once, so comparing it to the model at once is final:
+    // the clears cover source cells outside the target, the moves cover the target (the
+    // source's size, one source cell per target cell), and the dependent pass skips every
+    // source and target cell of the moved sheet.
     for row in source.start.row..=source.end.row {
         for col in source.start.col..=source.end.col {
+            let at = CellRef::new(row, col);
+            if target.contains(at) {
+                continue;
+            }
             let cleared = CellState {
-                style: defaults.inherited_style(CellRef::new(row, col)).map(|_| 0),
+                style: defaults.inherited_style(at).map(|_| 0),
                 ..CellState::default()
             };
-            desired.insert((sheet.0, row, col), cleared);
+            record(sheet, at, cleared, false)?;
         }
     }
     for row in source.start.row..=source.end.row {
         for col in source.start.col..=source.end.col {
             let at = CellRef::new(row, col);
             let to = moved_ref(at, source, target);
-            let current = moved_sheet
+            let mut moved = moved_sheet
                 .cell(at)
                 .map(CellState::from)
                 .unwrap_or_default();
-            let mut moved = current.clone();
             moved.style = defaults
                 .effective_style(at)
                 .or_else(|| defaults.inherited_style(to).map(|_| 0));
-            if let Some(formula) = current.formula.as_deref()
+            if let Some(formula) = moved.formula.as_deref()
                 && let Some(rewritten) =
-                    rewrite_formula(formula, sheet, target_name, sheet, source, target)?
+                    rewrite_formula(formula, sheet, target_name, sheet, source, target)
+                        .map_err(MoveError::Unsupported)?
             {
                 moved.formula = Some(rewritten);
             }
-            desired.insert((sheet.0, to.row, to.col), moved);
+            record(sheet, to, moved, false)?;
         }
     }
 
@@ -156,32 +218,25 @@ pub(crate) fn move_range_ops(
                 continue;
             };
             if let Some(rewritten) =
-                rewrite_formula(formula, owner, target_name, sheet, source, target)?
+                rewrite_formula(formula, owner, target_name, sheet, source, target)
+                    .map_err(MoveError::Unsupported)?
             {
                 let mut state = CellState::from(current);
                 state.formula = Some(rewritten);
-                desired.insert((owner.0, at.row, at.col), state);
+                record(owner, at, state, true)?;
             }
         }
     }
 
-    let mut ops = Vec::new();
-    for ((sheet_index, row, col), state) in desired {
-        let at = CellRef::new(row, col);
-        let owner = SheetId(sheet_index);
-        let current = model
-            .sheet(owner)
-            .and_then(|current| current.cell(at))
-            .map(CellState::from)
-            .unwrap_or_default();
-        if current != state {
-            ops.push(Op::SetCell {
-                sheet: owner,
-                at,
-                cell: state,
-            });
-        }
-    }
+    let key = |op: &Op| match op {
+        Op::SetCell { sheet, at, .. } => (sheet.0, at.row, at.col),
+        _ => (0, 0, 0),
+    };
+    ops.sort_by_key(key);
+    debug_assert!(
+        ops.windows(2).all(|pair| key(&pair[0]) != key(&pair[1])),
+        "a range move records each cell at most once"
+    );
     Ok(ops)
 }
 

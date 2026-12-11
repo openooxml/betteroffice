@@ -13,7 +13,7 @@ import { DocxAgentDocument } from './document';
 import { docxEditSchema, docxVersionSchema } from './docx-schema';
 import { editLimit } from './edit-limits';
 import { version as packageVersion } from '../package.json';
-import { buildInstructions, isToolEnabled, normalizeFormats, normalizeTools, type OfficeFormat } from './tool-filter';
+import { buildInstructions, isToolEnabled, normalizeFormats, normalizeTools, OFFICE_FORMATS, type OfficeFormat } from './tool-filter';
 
 export type { OfficeFormat } from './tool-filter';
 
@@ -48,10 +48,11 @@ export async function createOfficeMcpServer(options: { root: string; renderer?: 
   const maxEdits = editLimit(options.maxEdits);
   const formats = normalizeFormats(options.formats);
   const toolFilter = normalizeTools(options.tools);
-  const workspace = await FileWorkspace.create(options.root, options.renderer, formats, maxEdits);
+  const createEnabled = !options.readOnly && isToolEnabled('office_create', formats, toolFilter);
+  const workspace = await FileWorkspace.create(options.root, options.renderer, formats, maxEdits, createEnabled);
   const server = new Server({ name: 'betteroffice', version: packageVersion }, {
     capabilities: { tools: {} },
-    instructions: buildInstructions(formats),
+    instructions: buildInstructions(formats, createEnabled),
   });
   let queue = Promise.resolve();
   const tools: Tool[] = [];
@@ -110,6 +111,7 @@ export async function createOfficeMcpServer(options: { root: string; renderer?: 
   tool('office_verify', 'Save and reopen the current document or a pending proposal in memory. Reports completed checks explicitly; does not assert semantic or visual correctness. DOCX also compares the saved package with the original (structure check, on unless structure is false): parts, element counts, field instructions, drawings and relationships. structure.lost lists losses the edits do not explain and sets ok false; structure.unattributed lists drops it cannot attribute after edits that removed content, to review even when ok is true; structure.summary says so. Also reports keptUnchanged and structureDropped like office_export.', { document, proposal: proposal.optional(), structure: z.boolean().optional() }, true, async args => result(await workspace.get(args.document).verify(args.proposal, { structure: args.structure })));
   tool('office_close', 'Release an open document and its in-memory proposals. Export any work you want to keep first.', { document }, false, args => result(workspace.close(args.document)));
   if (!options.readOnly) {
+    tool('office_create', 'Open a new blank, unsaved DOCX, XLSX or PPTX document in memory and return its document ID and overview like office_open. Edit it with the usual tools, then office_export to write it to a new path. DOCX: one empty paragraph, a US Letter section (docx_edit set_section changes it) and the styles Normal, Title, Subtitle, Heading1-3, ListParagraph, Quote, Caption, Hyperlink and TableGrid. XLSX: one empty sheet, Sheet1. PPTX: one 16:9 title slide and the layouts Title Slide, Title and Content, Title Only and Blank.', { format: z.enum((formats ?? OFFICE_FORMATS) as [OfficeFormat, ...OfficeFormat[]]) }, false, async args => result(await workspace.createBlank(args.format)));
     tool('office_propose', `DOCX/PPTX: stage 1 to ${maxEdits} text replacements without changing the document. XLSX uses office_propose_cells. First grep for the exact text you want to replace, then copy the desired occurrence\'s match ID. Supply edits [{match: ID_FROM_GREP, newText: REPLACEMENT}]. To change part of a sentence, grep that part; do not reuse a match for the whole sentence. New text inherits formatting at its start. No paragraph/embedded-content/tracked-change crossings. PPTX also accepts slide edits with type insertSlide {ref?, afterSlideId, layoutPartPath?}, duplicateSlide {ref?, slideId, afterSlideId?}, deleteSlide {slideId}, moveSlide {slideId, afterSlideId}. afterSlideId null means first; omitted on duplicateSlide means after its source. PPTX also accepts addTextBox, addShape, addPicture with {ref?, slideId, draft}, and removeShape with {slideId, shapeId}. Draft rectangles use EMU (12700 per point), and picture drafts carry contentType and mediaBase64 with an 8 MB decoded total limit. Later slide IDs, shape IDs and anchors may use @ref. replaceText, formatText and setParagraphAlignment may target storyId @ref for a created shape first text story. PPTX also accepts setStoryParagraphs {storyId, paragraphs: [{alignment?, bullet?, runs: [{text, style?}]}]} for whole-story rewrites and bullet lists. It accepts 1 to 100 paragraphs, up to 64 runs per paragraph and 16000 UTF-16 text units total. storyId may be @ref for a created shape first text story. PPTX also accepts setSlideLayout {slideId, layoutPartPath, mapping?: [[shapeId, layoutPlaceholderId]]} and setSlideBackground {slideId, background: ShapeFill | null}. Null inherits the layout or master background. Both accept slideId @ref. PPTX also accepts insertTableRow and insertTableColumn {slideId, shapeId, index, position: before | after, cells?}, deleteTableRow and deleteTableColumn {slideId, shapeId, index}. Indices are zero-based. Column inserts accept width: split (default) | copy. Table targets accept slideId and shapeId @ref where available; cells follow row or column order. PPTX also accepts reorderShape {slideId, shapeId, to: front | back | forward | backward} for top-level shapes. Both IDs may use @ref from earlier edits. Boundary reorders are accepted without changes.`, {
       document, author: z.string().min(1).max(200), note: z.string().max(2000).optional(),
       edits: z.array(proposalEdit).min(1).max(maxEdits),

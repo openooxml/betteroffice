@@ -44,6 +44,7 @@ type Events = { [K in keyof PresentationSessionEvents]: PresentationSessionEvent
   defaultFonts: PresentationCommandEvents['ack'] & DefaultFontPayload;
   defaultFontInstall: DefaultFontInstallRequest;
   fontFaceRequest: FontFaceLoadRequest;
+  missingFontPack: { message: string };
 };
 
 function fonts(faces?: readonly PresentationSessionFont[]): PptxFontFace[] | undefined {
@@ -347,6 +348,7 @@ export function createPresentationSessionHost(
     },
     loadFontFace: (request, retry) => fontFaces.load(request, retry),
     onDefaultFonts: (result) => host.emit('defaultFonts', result.value, result.transfer),
+    onMissingFontPack: (error) => host.emit('missingFontPack', { message: error.message }),
     onSlicedFaces: () => options.workerRender?.invalidateFonts?.(), onPipeOutput() {
     if (disposed || pipeOutputTimer !== undefined) return;
     pipeOutputTimer = setTimeout(() => {
