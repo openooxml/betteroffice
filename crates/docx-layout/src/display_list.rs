@@ -18473,7 +18473,6 @@ mod tests {
         let mut styles = preset(MarkBase::Default).clone();
         styles.insertion.backdrop = Some(Backdrop {
             color: MarkColor::Value("#010203"),
-            ..styles.insertion.backdrop.unwrap()
         });
         styles.insertion.underline = Some(Line {
             style: Some(LineStyle::Dotted),
@@ -18482,7 +18481,6 @@ mod tests {
         });
         styles.deletion.backdrop = Some(Backdrop {
             color: MarkColor::Author,
-            ..styles.deletion.backdrop.unwrap()
         });
         styles.deletion.strikethrough = Some(Line {
             style: Some(LineStyle::Double),

@@ -199,7 +199,11 @@ mod tests {
     use super::*;
 
     fn line(style: LineStyle, color: MarkColor, width: Option<f64>) -> Option<Line> {
-        Some(rule(style, color, width))
+        Some(Line {
+            style: Some(style),
+            color: Some(color),
+            width,
+        })
     }
 
     #[test]
