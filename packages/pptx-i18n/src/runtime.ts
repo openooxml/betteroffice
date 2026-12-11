@@ -1,4 +1,21 @@
+/**
+ * Locale-free translation helpers.
+ *
+ * @packageDocumentation
+ * @example
+ * ```ts
+ * import { createT, deepMerge } from '@betteroffice/pptx-i18n/runtime';
+ * import en from '@betteroffice/pptx-i18n/en';
+ * import type { LocaleStrings } from '@betteroffice/pptx-i18n';
+ *
+ * const overrides = { toolbar: { save: 'Save presentation' } };
+ * const t = createT(deepMerge(en, overrides) as LocaleStrings);
+ * t('toolbar.save');
+ * ```
+ */
 import type { LocaleStrings, TFunction } from './index';
+
+export type { TFunction };
 
 type AnyRecord = Record<string, unknown>;
 
