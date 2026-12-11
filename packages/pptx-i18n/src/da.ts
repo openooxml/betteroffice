@@ -1,5 +1,5 @@
 /**
- * Danish (de) locale.
+ * Danish (da) locale.
  *
  * @packageDocumentation
  * @public
