@@ -5,6 +5,7 @@ import { createRelay, roomIdFromUrl } from "./relay.mjs";
 
 const DEFAULT_PORT = 8788;
 const MAX_IN_FLIGHT_UPLOAD_BYTES = 128 * 1024 * 1024;
+const UPLOAD_TIMEOUT_MS = 15_000;
 
 function json(res, status, value, close = false) {
   const body = Buffer.from(JSON.stringify(value));
@@ -18,29 +19,65 @@ function json(res, status, value, close = false) {
   res.end(body);
 }
 
-async function readBody(req, limit) {
-  let body = Buffer.alloc(0);
-  let length = 0;
-  // Keep the response socket open long enough to send 413 on an oversized stream.
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    const nextLength = length + chunk.length;
-    if (nextLength > limit) return null;
-    if (nextLength > body.length) {
-      const grown = Buffer.allocUnsafe(Math.min(limit, Math.max(nextLength, body.length * 2)));
-      body.copy(grown, 0, 0, length);
-      body = grown;
+function staleClaim(room) {
+  return { status: 409, ok: false, error: "stale claim", room };
+}
+
+function readBody(req, length, signal) {
+  return new Promise((resolve) => {
+    const body = Buffer.allocUnsafe(length);
+    let received = 0;
+
+    function finish(result) {
+      signal.removeEventListener("abort", onAbort);
+      req.pause();
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("close", onInterrupted);
+      req.off("error", onInterrupted);
+      resolve(result);
     }
-    chunk.copy(body, length);
-    length = nextLength;
-  }
-  return body.subarray(0, length);
+
+    function onData(chunk) {
+      if (received + chunk.length > length) return finish({ status: 413, error: "state too large" });
+      chunk.copy(body, received);
+      received += chunk.length;
+    }
+
+    function onEnd() {
+      if (received === length) finish({ bytes: body });
+      else onInterrupted();
+    }
+
+    function onInterrupted() {
+      finish({ status: 400, error: "incomplete upload" });
+    }
+
+    function onAbort() {
+      finish(signal.reason);
+    }
+
+    if (signal.aborted) return onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    req.once("end", onEnd);
+    req.once("close", onInterrupted);
+    req.once("error", onInterrupted);
+    req.on("data", onData);
+  });
 }
 
 export function createRelayServer({
+  now = Date.now,
   maxInFlightUploadBytes = MAX_IN_FLIGHT_UPLOAD_BYTES,
+  uploadTimeoutMs = UPLOAD_TIMEOUT_MS,
   ...relayOptions
 } = {}) {
-  const relay = createRelay(relayOptions);
+  const activeUploads = new Map();
+  const relay = createRelay({
+    ...relayOptions,
+    now,
+    onClaimExpired: (roomId, token) => activeUploads.get(token)?.abort(staleClaim(roomId)),
+  });
   const maxOpeningBytes = relay.limits.MAX_OPENING_BYTES;
   let inFlightBytes = 0;
 
@@ -65,25 +102,49 @@ export function createRelayServer({
       return json(res, opening.error ? 429 : 200, opening, expectContinue);
     }
 
+    const contentLength = req.headers["content-length"];
+    if (contentLength === undefined) return json(res, 411, { error: "Content-Length required" }, true);
     const token = req.headers["x-claim-token"];
-    if (!relay.hasClaim(roomId, token)) {
-      return json(res, 409, { ok: false, error: "stale claim", room: roomId }, true);
+    const startedAt = now();
+    const claimDeadline = relay.claimDeadline(roomId, token);
+    if (claimDeadline === undefined || claimDeadline <= startedAt) {
+      const { status, ...error } = staleClaim(roomId);
+      return json(res, status, error, true);
     }
+    if (activeUploads.has(token)) return json(res, 409, { error: "upload already in progress" }, true);
 
-    const reserved = Number(req.headers["content-length"] ?? maxOpeningBytes);
-    if (reserved > maxOpeningBytes) return json(res, 413, { error: "state too large" }, true);
+    const reserved = Number(contentLength);
+    if (!Number.isSafeInteger(reserved) || reserved < 0 || reserved > maxOpeningBytes) {
+      return json(res, 413, { error: "state too large" }, true);
+    }
     if (inFlightBytes + reserved > maxInFlightUploadBytes) {
       return json(res, 429, { error: "upload capacity reached" }, true);
     }
 
+    const claimRemaining = claimDeadline - startedAt;
+    const uploadTimeout = { status: 408, error: "upload timed out" };
+    const timeoutResult = claimRemaining <= uploadTimeoutMs ? staleClaim(roomId) : uploadTimeout;
+    const upload = new AbortController();
+    const timer = setTimeout(() => upload.abort(timeoutResult), Math.min(claimRemaining, uploadTimeoutMs));
+    timer.unref();
+    activeUploads.set(token, upload);
     inFlightBytes += reserved;
     try {
       if (expectContinue) res.writeContinue();
-      const bytes = await readBody(req, reserved);
-      if (!bytes) return json(res, 413, { error: "state too large" }, true);
+      let read = await readBody(req, reserved, upload.signal);
+      if (res.destroyed) return;
+      if (read.bytes) {
+        const finishedAt = now();
+        if (finishedAt >= claimDeadline) read = staleClaim(roomId);
+        else if (finishedAt - startedAt >= uploadTimeoutMs) read = uploadTimeout;
+      }
+      const { bytes, status: readStatus, ...error } = read;
+      if (readStatus) return json(res, readStatus, error, true);
       const { status = 200, ...result } = relay.publishOpening(roomId, token, bytes);
       return json(res, status, { ...result, room: roomId });
     } finally {
+      clearTimeout(timer);
+      activeUploads.delete(token);
       inFlightBytes -= reserved;
     }
   }

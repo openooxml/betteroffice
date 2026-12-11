@@ -13,9 +13,11 @@ const MAX_CONNECTIONS = 128;
 const MAX_PEERS_PER_ROOM = 16;
 const MAX_SOCKET_BACKLOG = 2 * (MAX_FRAME_BYTES + 10);
 const MAX_FRAGMENTS = 256;
+const MAX_INCOMPLETE_MESSAGE_BYTES = 128 * 1024 * 1024;
+const MESSAGE_ASSEMBLY_TIMEOUT_MS = 10_000;
 const HEARTBEAT_MS = 30_000;
 const CLAIM_TTL_MS = 25_000;
-const IDLE_GRACE_MS = 30_000;
+const FIRST_JOIN_TTL_MS = 30_000;
 const SWEEP_MS = 1_000;
 const UPGRADE_TIMEOUT_MS = 5_000;
 const CLOSE_DEADLINE_MS = 250;
@@ -58,7 +60,6 @@ function upgradeKey(req) {
     req.method !== "GET" || req.httpVersion !== "1.1" ||
     headers.upgrade?.toLowerCase() !== "websocket" ||
     !headers.connection?.split(",").some((token) => token.trim().toLowerCase() === "upgrade") ||
-    headers["sec-websocket-version"] !== "13" ||
     !WS_KEY.test(key ?? "") ||
     Buffer.from(key, "base64").toString("base64") !== key
   ) return null;
@@ -150,19 +151,24 @@ export function createRelay({
   authorize = () => true,
   log = () => {},
   now = Date.now,
+  onClaimExpired = () => {},
   maxRooms = MAX_ROOMS,
   maxConnections = MAX_CONNECTIONS,
   maxOpeningBytes = MAX_OPENING_BYTES,
   maxRetainedOpeningBytes = MAX_RETAINED_OPENING_BYTES,
   maxSocketBacklog = MAX_SOCKET_BACKLOG,
+  maxIncompleteMessageBytes = MAX_INCOMPLETE_MESSAGE_BYTES,
+  messageAssemblyTimeoutMs = MESSAGE_ASSEMBLY_TIMEOUT_MS,
   heartbeatMs = HEARTBEAT_MS,
-  idleGraceMs = IDLE_GRACE_MS,
+  firstJoinTtlMs = FIRST_JOIN_TTL_MS,
   sweepMs = SWEEP_MS,
   closeDeadlineMs = CLOSE_DEADLINE_MS,
 } = {}) {
   const rooms = new Map();
   const sockets = new Set();
+  let generation = BigInt(`0x${crypto.randomBytes(16).toString("hex")}`);
   let retainedOpeningBytes = 0;
+  let incompleteMessageBytes = 0;
   let shuttingDown = false;
 
   async function isAuthorized(roomId, request) {
@@ -173,14 +179,19 @@ export function createRelay({
     }
   }
 
+  function dropRoom(room) {
+    if (rooms.get(room.id) !== room) return;
+    retainedOpeningBytes -= room.opening?.length ?? 0;
+    room.opening = null;
+    rooms.delete(room.id);
+    if (room.claim) onClaimExpired(room.id, room.claim);
+    log("room removed", room.id);
+  }
+
   function currentRoom(id, time) {
     const room = rooms.get(id);
-    if (!room || room.peers.size > 0) return room;
-    if (room.claim && time - room.claim.at >= CLAIM_TTL_MS) room.claim = null;
-    if (room.claim || (room.opening && time < room.idleUntil)) return room;
-    retainedOpeningBytes -= room.opening?.length ?? 0;
-    rooms.delete(id);
-    log("room expired", id);
+    if (!room || room.peers.size > 0 || time < room.expiresAt) return room;
+    dropRoom(room);
     return undefined;
   }
 
@@ -211,6 +222,8 @@ export function createRelay({
       this.frame = null;
       this.fragments = [];
       this.fragmentBytes = 0;
+      this.assemblyBytes = 0;
+      this.assemblyTimer = null;
       this.awarenessTokens = AWARENESS_BURST;
       this.awarenessAt = now();
       this.alive = true;
@@ -235,11 +248,29 @@ export function createRelay({
 
     finish(payload) {
       if (this.closed || this.socket.destroyed) return;
-      this.closed = true;
-      this.frame = null;
-      this.fragments = [];
+      this.leave();
       const frame = encodeFrame(0x8, payload);
       endSocket(this.socket, this.socket.writableLength + frame.length <= maxSocketBacklog ? frame : undefined);
+    }
+
+    clearAssembly() {
+      clearTimeout(this.assemblyTimer);
+      this.assemblyTimer = null;
+      incompleteMessageBytes -= this.assemblyBytes;
+      this.assemblyBytes = 0;
+      this.fragments = [];
+      this.fragmentBytes = 0;
+    }
+
+    leave() {
+      if (this.closed) return;
+      this.closed = true;
+      this.frame = null;
+      this.clearAssembly();
+      const { room } = this;
+      if (!room?.peers.delete(this)) return;
+      if (room.peers.size === 0) dropRoom(room);
+      else queueMicrotask(() => broadcastPeers(room));
     }
 
     readHeader() {
@@ -278,6 +309,12 @@ export function createRelay({
         return this.close(CLOSE_TOO_BIG, "Message too large");
       }
 
+      if (!control && !this.assemblyTimer) {
+        this.assemblyTimer = setTimeout(
+          () => this.close(CLOSE_POLICY, "Message assembly timed out"), messageAssemblyTimeoutMs,
+        );
+        this.assemblyTimer.unref();
+      }
       this.frame = { fin, opcode, length, maskOffset: this.headerBytes - 4, payload: Buffer.alloc(0), received: 0 };
     }
 
@@ -313,7 +350,15 @@ export function createRelay({
         const received = frame.received + count;
         if (received > frame.payload.length) {
           // Grow with received bytes so a header alone can't reserve a whole frame.
-          const capacity = Math.min(frame.length, Math.max(received, frame.payload.length * 2));
+          let capacity = Math.min(frame.length, Math.max(received, frame.payload.length * 2));
+          if (frame.opcode < 0x8) {
+            const available = frame.payload.length + maxIncompleteMessageBytes - incompleteMessageBytes;
+            if (received > available) return this.close(CLOSE_TOO_BIG, "Incomplete message capacity reached");
+            capacity = Math.min(capacity, available);
+            const growth = capacity - frame.payload.length;
+            incompleteMessageBytes += growth;
+            this.assemblyBytes += growth;
+          }
           const payload = Buffer.allocUnsafe(capacity);
           frame.payload.copy(payload, 0, 0, frame.received);
           frame.payload = payload;
@@ -346,13 +391,15 @@ export function createRelay({
         return;
       }
 
-      if (opcode === 0x2 && fin) return this.deliver(payload);
+      if (opcode === 0x2 && fin) {
+        this.clearAssembly();
+        return this.deliver(payload);
+      }
       this.fragments.push(payload);
       this.fragmentBytes += payload.length;
       if (!fin) return;
       const whole = Buffer.concat(this.fragments, this.fragmentBytes);
-      this.fragments = [];
-      this.fragmentBytes = 0;
+      this.clearAssembly();
       this.deliver(whole);
     }
 
@@ -385,9 +432,9 @@ export function createRelay({
     }
   }
 
-  function reject(socket, status, message) {
+  function reject(socket, status, message, headers = "") {
     if (!socket.destroyed) {
-      endSocket(socket, `HTTP/1.1 ${status} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+      endSocket(socket, `HTTP/1.1 ${status} ${message}\r\n${headers}Connection: close\r\nContent-Length: 0\r\n\r\n`);
     }
   }
 
@@ -395,6 +442,9 @@ export function createRelay({
     socket.on("error", () => socket.destroy());
     const key = upgradeKey(req);
     if (!key) return reject(socket, 400, "Bad Request");
+    if (req.headers["sec-websocket-version"] !== "13") {
+      return reject(socket, 426, "Upgrade Required", "Sec-WebSocket-Version: 13\r\n");
+    }
     const id = roomIdFromUrl(req.url);
     if (!id) return reject(socket, 404, "Not Found");
     if (shuttingDown || sockets.size >= maxConnections) return reject(socket, 503, "Connection limit");
@@ -410,8 +460,11 @@ export function createRelay({
     if (socket.destroyed) return;
 
     const room = currentRoom(id, now());
+    const requestedGenerations = new URL(req.url, "http://localhost").searchParams.getAll("generation");
+    const hasGeneration = room?.opening && requestedGenerations.length === 1 &&
+      requestedGenerations[0] === room.generation;
     socket.setTimeout(0);
-    if (room?.peers.size >= MAX_PEERS_PER_ROOM) return reject(socket, 503, "Room full");
+    if (hasGeneration && room.peers.size >= MAX_PEERS_PER_ROOM) return reject(socket, 503, "Room full");
 
     const accept = crypto.createHash("sha1").update(key + WS_MAGIC).digest("base64");
     socket.setNoDelay(true);
@@ -419,19 +472,15 @@ export function createRelay({
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
     );
     const peer = new Peer(socket, room);
-    if (!room?.opening) {
-      peer.close(CLOSE_REFETCH, "Opening state unavailable; refetch");
+    if (!hasGeneration) {
+      peer.close(CLOSE_REFETCH, "Opening state changed; refetch");
       return;
     }
 
     room.peers.add(peer);
     socket.on("data", (chunk) => peer.onData(chunk));
     socket.once("end", () => peer.close(1000, ""));
-    socket.once("close", () => {
-      room.peers.delete(peer);
-      if (room.peers.size === 0) room.idleUntil = now() + idleGraceMs;
-      else broadcastPeers(room);
-    });
+    socket.once("close", () => peer.leave());
     const welcome = { type: "welcome", peerId: crypto.randomBytes(8).toString("hex"), hasOpeningState: true };
     peer.send(encodeFrame(0x1, Buffer.from(JSON.stringify(welcome))));
     broadcastPeers(room);
@@ -462,18 +511,18 @@ export function createRelay({
     if (!validRoomId(id)) return { error: "invalid room id" };
     const time = now();
     const room = currentRoom(id, time);
-    if (room?.opening) return { seed: room.opening.toString("base64"), peers: room.peers.size };
+    if (room?.opening) return { seed: room.opening.toString("base64"), generation: room.generation };
     if (room?.claim) return { wait: true, peers: 0 };
     if (rooms.size >= maxRooms) sweep(time);
     if (shuttingDown || rooms.size >= maxRooms) return { error: "room capacity reached" };
     const token = crypto.randomBytes(16).toString("hex");
-    rooms.set(id, { peers: new Set(), opening: null, claim: { token, at: time }, idleUntil: 0 });
+    rooms.set(id, { id, peers: new Set(), opening: null, claim: token, expiresAt: time + CLAIM_TTL_MS });
     return { claim: token, peers: 0 };
   }
 
   function claimedRoom(id, token, time) {
     const room = currentRoom(id, time);
-    if (!shuttingDown && room?.claim?.token === token && token) return room;
+    if (!shuttingDown && token && room?.claim === token) return room;
     return undefined;
   }
 
@@ -489,7 +538,8 @@ export function createRelay({
     }
     room.opening = Buffer.from(bytes);
     room.claim = null;
-    room.idleUntil = time + idleGraceMs;
+    room.generation = (++generation).toString();
+    room.expiresAt = time + firstJoinTtlMs;
     retainedOpeningBytes += room.opening.length;
     return { ok: true, bytes: room.opening.length };
   }
@@ -498,7 +548,7 @@ export function createRelay({
     handleUpgrade,
     isAuthorized,
     openingState,
-    hasClaim: (id, token) => Boolean(claimedRoom(id, token, now())),
+    claimDeadline: (id, token) => claimedRoom(id, token, now())?.expiresAt,
     publishOpening,
     stats() {
       let peers = 0;

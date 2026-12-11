@@ -14,9 +14,10 @@ WebSocket rooms and their opening state.
 
 ## A room needs exactly one opening state
 
-With DOCX, independent imports of the same file can create separate Yrs identities and duplicate
-content when the replicas merge. XLSX, PPTX, and VSDX bootstrap shared identities for imports of
-the same file. Use **one opening state per room** for every format so all peers start from the same
+With DOCX, replicas seeded independently from the same file can create separate Yrs identities
+for the same story. A merge can converge by keeping one copy of the story, so an edit made to the
+other copy can be lost. XLSX, PPTX, and VSDX bootstrap shared identities for imports of the same
+file. Use **one opening state per room** for every format so all peers start from the same
 snapshot. Pass the same bytes as `initialUpdate` to every editor joining that room.
 
 Build-time seeds are one way to create that snapshot, as the demo does with
@@ -28,16 +29,21 @@ implements it. The BetterOffice packages and `apps/relay` leave this handshake t
 2. If the room has no opening state or active claim, the relay hands out a **claim** with a short
    time limit. Once it expires, another request can claim the room.
 3. That visitor opens the document with `initialUpdate` omitted, encodes the replica it is handed,
-   and publishes the bytes with `POST /room/:id/opening`, using the `x-claim-token` header.
-4. Later visitors decode the returned base64 seed and pass those bytes as `initialUpdate`. Once
-   the seed is available, peers can connect to the example's collaboration WebSocket at `/room/:id`.
-5. The example drops the opening state when the room expires after a short idle period. The next
-   visitor builds it from the saved file. `apps/relay` keeps its retained updates until its room
-   expires.
+   and publishes the bytes with `POST /room/:id/opening`, using the `x-claim-token` and
+   `Content-Length` headers.
+4. Once published, `GET /room/:id/opening` returns `{ seed, generation }`. Decode the base64 seed
+   and pass those bytes as `initialUpdate`. The publisher can reuse its replica if the returned
+   seed matches the bytes it published. All peers connect to `/room/:id?generation=<value>` with
+   the opaque generation returned for that seed.
+5. The example drops the opening state as soon as the last peer leaves. A published seed expires
+   after 30 seconds if nobody connects. The next visitor builds it from the saved file.
+   `apps/relay` keeps its retained updates until its room expires.
 
 A visitor that arrives while a claim is active **waits** and asks again for the room's opening state.
 If the relay rejects a stale token on publish, ask again and use the accepted opening state or a new
-claim.
+claim. If the generation is missing or stale, or the room has no opening state, the example closes
+the socket with code `1013` and a reason asking the visitor to refetch. Use the newly returned seed
+and generation when reconnecting.
 
 ## Encoding the opening state
 
@@ -59,7 +65,6 @@ import type {
   AsyncCollaborationReplica as PptxAsyncReplica,
   CollaborationReplica as PptxReplica,
 } from "@betteroffice/pptx/collaboration";
-import type { CollaborationReplica as VsdxReplica } from "@betteroffice/vsdx";
 
 type OpeningReplica =
   | DocxReplica
@@ -67,8 +72,7 @@ type OpeningReplica =
   | XlsxReplica
   | XlsxAsyncAdapter
   | PptxReplica
-  | PptxAsyncReplica
-  | VsdxReplica;
+  | PptxAsyncReplica;
 
 async function fullState(replica: OpeningReplica): Promise<Uint8Array> {
   const source = "async" in replica ? replica.async : replica;
@@ -77,7 +81,7 @@ async function fullState(replica: OpeningReplica): Promise<Uint8Array> {
 ```
 
 Call the helper with the replica for the current claim. Omitting the remote state vector encodes
-the whole state for the seed.
+the whole state for the seed. For VSDX from source, call `encodeStateAsUpdate()` on its replica.
 
 ## Presence is spelled differently per package
 
@@ -183,9 +187,10 @@ Persist the Office file and its backups separately from the updates the relay re
 ## Limits to honour
 
 - `apps/relay` enforces a 16 MiB collaboration frame cap, including messages sent in fragments.
-  It validates awareness and caps awareness payloads at 32 KiB per frame, with a burst of 30 frames
-  per connection and a refill of 30 per second. These limits include frames that also carry
-  document updates. The Node example validates awareness and applies the same caps.
+  Both relays check the awareness envelope, including its length, and treat the payload contents
+  as opaque. Both cap awareness payloads at 32 KiB per frame, with a burst of 30 frames per
+  connection and a refill of 30 per second. These limits include frames that also carry document
+  updates.
 - Run XLSX peers on the same BetterOffice version line for compatibility. The engine checks workbook
   schemas. Structural edits such as row and column inserts or sheet renames and moves are refused
   while collaborating. See [XLSX limits](./collaboration#xlsx-limits).

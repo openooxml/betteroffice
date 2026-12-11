@@ -33,9 +33,9 @@ Before using it in production, add:
 
 | Direction | What |
 | --- | --- |
-| `GET /room/:id/opening` | `{ seed }` contains base64 opening state. `{ claim }` lets the caller publish it. `{ wait: true }` tells the caller to poll while another visitor holds a claim. |
-| `POST /room/:id/opening` | Send raw encoded state bytes with the current claim in `x-claim-token`. |
-| `ws://…/room/:id` | Send binary collaboration messages. The relay sends binary collaboration messages and text control frames (`welcome`, `peers`). |
+| `GET /room/:id/opening` | `{ seed, generation }` contains base64 opening state and an opaque generation string. `{ claim }` lets the caller publish the seed. `{ wait: true }` tells the caller to poll while another visitor holds a claim. |
+| `POST /room/:id/opening` | Send raw encoded state bytes with the current claim in `x-claim-token` and the body size in `Content-Length`. A missing length returns HTTP 411. |
+| `ws://…/room/:id?generation=<value>` | Use the generation returned with the seed. Send binary collaboration messages. The relay sends binary collaboration messages and text control frames (`welcome`, `peers`). |
 | `GET /healthz` | Aggregate room and peer counts. |
 
 Room IDs are 1–96 ASCII letters, digits, underscores, dots, or hyphens. Standalone `.` and `..`
@@ -48,32 +48,36 @@ The control frames are what the samples' status pills read:
 { "type": "peers", "count": 2 }
 ```
 
-The socket path matches `createRoomTransport`, the editor-host helper inside this repository.
-Your app can also implement `CollaborationTransport` directly. See the [collaboration guide](../../apps/docs/content/docs/collaboration.mdx).
+Pass the socket URL with its generation through your app's `CollaborationTransport`. See the
+[collaboration guide](../../apps/docs/content/docs/collaboration.mdx).
 
 ## Why the opening state is the hard part
 
-Two peers that open the same Office file independently produce two unrelated Yrs ID spaces.
-Merging those replicas duplicates the document. So a room needs one canonical starting state, and
-the first visitor is the only one who can build it.
+Two DOCX peers that open the same file independently can create separate Yrs identities for the
+same story. During a merge, one copy of the story can win, losing an edit made to the other copy.
+XLSX, PPTX, and VSDX bootstrap shared identities when they import the same file. Use one canonical
+starting state for every format.
 
 1. `GET /room/:id/opening` returns a claim to the first visitor. Claims expire after 25 seconds.
 2. That visitor opens the file, encodes its replica, and publishes the bytes before the claim
    expires. The relay cannot validate the seed's bytes. The host must authorize the publisher for
    the room.
-3. Other visitors decode the base64 seed to a `Uint8Array` and pass it as `initialUpdate`. Connect
-   once the opening state is published. If the socket closes with code `1013` and asks you to
-   refetch, repeat the opening-state request before connecting again.
-4. The seed remains available for a 30-second idle grace period after publication or after the
-   last peer leaves. Once it expires, the next visitor rebuilds from the saved file.
+3. Every visitor fetches the published opening state and uses its generation in the WebSocket URL.
+   The publisher can reuse its replica if the returned seed matches the bytes it published.
+   Otherwise, open the editor with the decoded base64 seed as `initialUpdate`. With a missing or
+   stale generation or an unavailable seed, the socket closes with code `1013` and a reason asking
+   the visitor to refetch. Use the new opening state before reconnecting.
+4. The relay drops the opening state as soon as the last peer leaves. A published seed waits up
+   to 30 seconds for its first peer. When the seed is dropped, the next visitor rebuilds it from
+   the saved file.
 
-Step 2 differs per format. A worker-hosted replica uses the async encoder. A synchronous replica
-returns a `Uint8Array` directly.
+Step 2 differs per format. The DOCX and XLSX worker adapters expose the async encoder under
+`replica.async`. An async PPTX replica returns a promise directly from its encoder.
 
 ```js
 const state = replica.async
   ? await replica.async.encodeStateAsUpdate()
-  : replica.encodeStateAsUpdate();
+  : await replica.encodeStateAsUpdate();
 ```
 
 For step 3, decode the seed before passing it to the editor:
@@ -91,5 +95,9 @@ payloads total at most 32 KiB per message. Each peer starts with 30 awareness to
 
 The example allows 16 peers per room, 128 rooms, and 128 WebSocket connections across rooms.
 Opening state is capped at 64 MiB per upload, with 128 MiB each for in-flight uploads and retained
-seeds across the process. A socket's write queue is capped at two maximum-size wire frames.
-The relay drops slow peers and uses a 30-second heartbeat.
+seeds across the process. Each claim permits one upload at a time. An upload reserves its declared
+size until it completes, disconnects, reaches the 15-second upload deadline, or its claim expires.
+Incomplete messages share a 128 MiB buffer budget across the relay. The relay closes the sender
+with `1009` if that budget is exceeded or `1008` if message assembly takes longer than 10 seconds.
+A socket's write queue is capped at two maximum-size wire frames. The relay drops slow peers and
+uses a 30-second heartbeat.

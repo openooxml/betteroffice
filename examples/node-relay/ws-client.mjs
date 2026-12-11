@@ -4,6 +4,13 @@ import crypto from "node:crypto";
 
 const WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
+function headerValues(headers, name) {
+  const prefix = `${name}:`;
+  return headers
+    .filter((line) => line.toLowerCase().startsWith(prefix))
+    .map((line) => line.slice(prefix.length).trim());
+}
+
 export function maskedFrame(opcode, payload, fin = true) {
   const length = payload.length;
   let header;
@@ -200,9 +207,15 @@ export function open(port, path) {
         }
         const [status, ...headers] = buffer.subarray(0, headEnd).toString("latin1").split("\r\n");
         if (!/^HTTP\/1\.1 101(?: |$)/.test(status)) return fail(new Error(status));
-        const values = headers
-          .filter((line) => /^sec-websocket-accept:/i.test(line))
-          .map((line) => line.slice(line.indexOf(":") + 1).trim());
+        const upgrade = headerValues(headers, "upgrade");
+        if (upgrade.length !== 1 || upgrade[0].toLowerCase() !== "websocket") {
+          return fail(new Error("invalid Upgrade header"));
+        }
+        const connection = headerValues(headers, "connection").flatMap((value) => value.split(","));
+        if (!connection.some((token) => token.trim().toLowerCase() === "upgrade")) {
+          return fail(new Error("invalid Connection header"));
+        }
+        const values = headerValues(headers, "sec-websocket-accept");
         if (values.length !== 1 || values[0] !== accept) return fail(new Error("invalid Sec-WebSocket-Accept"));
         clearTimeout(handshakeTimer);
         start = headEnd + 4;
