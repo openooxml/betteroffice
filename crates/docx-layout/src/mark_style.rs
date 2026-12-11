@@ -8,6 +8,15 @@ pub(crate) enum MarkColor {
     Author,
 }
 
+impl MarkColor {
+    pub(crate) fn resolve(self, author: Option<&str>) -> Option<&str> {
+        match self {
+            Self::Value(value) => Some(value),
+            Self::Author => author,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum LineStyle {
     Solid,
@@ -30,6 +39,15 @@ pub(crate) enum Line {
     Off,
     On,
     Spec(LineSpec),
+}
+
+impl Line {
+    pub(crate) fn spec(self) -> Option<LineSpec> {
+        match self {
+            Self::Spec(spec) => Some(spec),
+            Self::Off | Self::On => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

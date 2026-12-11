@@ -79,6 +79,7 @@
 //! host with a single number type.
 
 use crate::fmath;
+use crate::mark_style::{Line, LineStyle, MarkBase, MarkStyles, preset};
 use crate::utf16_index::RunTexts;
 use ooxml_drawingml::GeometryPathCommand;
 use ooxml_drawingml::chart::{
@@ -1410,6 +1411,8 @@ pub struct BuildInput {
     defer_stale_block_pruning: bool,
     #[cfg(any(test, feature = "test-support"))]
     stale_block_pruning_passes: usize,
+    #[cfg(test)]
+    mark_styles_override: Option<&'static MarkStyles>,
     contract_version: Option<u32>,
     measured: Vec<MeasuredBlockIn>,
     converted_measurements: HashMap<String, ConvertedMeasurement>,
@@ -1643,6 +1646,8 @@ impl BuildInput {
             defer_stale_block_pruning: false,
             #[cfg(any(test, feature = "test-support"))]
             stale_block_pruning_passes: 0,
+            #[cfg(test)]
+            mark_styles_override: None,
             contract_version: wire.contract_version,
             measured: wire.measured,
             converted_measurements: HashMap::new(),
@@ -4199,36 +4204,6 @@ fn resolved_css_font(shape: Option<&ShapeFonts<'_>>, text: &str, fmt: &RunFormat
     }
 }
 
-/// Resolves deletion, hyperlink, and explicit run colors.
-/// A pending revision side's Word color and whether it is a move.
-#[derive(Clone)]
-struct RevisionMark {
-    color: String,
-    is_move: bool,
-}
-
-fn insertion_mark(
-    paint: Option<&crate::types::RevisionPaint>,
-    pending: Option<bool>,
-) -> Option<RevisionMark> {
-    let paint = paint.filter(|_| pending == Some(true))?;
-    paint.insertion_color.as_ref().map(|color| RevisionMark {
-        color: color.clone(),
-        is_move: paint.insertion_move,
-    })
-}
-
-fn deletion_mark(
-    paint: Option<&crate::types::RevisionPaint>,
-    pending: Option<bool>,
-) -> Option<RevisionMark> {
-    let paint = paint.filter(|_| pending == Some(true))?;
-    paint.deletion_color.as_ref().map(|color| RevisionMark {
-        color: color.clone(),
-        is_move: paint.deletion_move,
-    })
-}
-
 fn run_revision(
     is_insertion: Option<bool>,
     is_deletion: Option<bool>,
@@ -4250,6 +4225,7 @@ fn run_revision(
     })
 }
 
+/// Resolves deletion, hyperlink, and explicit run colors.
 fn run_color(fmt: &RunFormattingIn, word_revisions: bool) -> String {
     if word_revisions
         && let Some(paint) = fmt.revision_paint.as_ref()
@@ -5215,6 +5191,7 @@ pub(crate) struct RenderCtx<'a> {
     /// Left edge of tracked-change bars; `None` paints none.
     pub(crate) change_bar_x: Option<f64>,
     pub(crate) word_revisions: bool,
+    pub(crate) mark_styles: &'static MarkStyles,
 }
 
 impl RenderCtx<'_> {
@@ -6678,6 +6655,13 @@ fn build_display_list_selected(
         .and_then(|s| serde_json::from_str::<RenderOptionsIn>(&s).ok())
         .unwrap_or_default();
     let word_revisions = render_options.tracked_change_appearance.as_deref() == Some("word");
+    let mark_styles = preset(if word_revisions {
+        MarkBase::Word
+    } else {
+        MarkBase::Default
+    });
+    #[cfg(test)]
+    let mark_styles = input.mark_styles_override.unwrap_or(mark_styles);
 
     // Index measured blocks by canonical block key.
     let mut by_id: HashMap<Cow<'_, str>, &MeasuredBlockIn> = HashMap::new();
@@ -6728,6 +6712,7 @@ fn build_display_list_selected(
                 )
             }),
             word_revisions,
+            mark_styles,
         };
         let mut prims: Vec<Primitive> = Vec::new();
         let mut page_borders: Vec<PageBorderPrimitive> = Vec::new();
@@ -8768,11 +8753,10 @@ fn emit_line<'a>(
                     geom.line_top,
                     line_bottom,
                     block_ref,
-                    ctx.shape,
+                    ctx,
                     auto_space,
                     item.field,
                     scripts,
-                    ctx.word_revisions,
                 );
                 if item.pm_start.is_some() {
                     emitted_positioned_text = true;
@@ -9325,12 +9309,13 @@ fn emit_text_segment(
     line_top: f64,
     line_bottom: f64,
     block_ref: &BlockRef,
-    shape: Option<&ShapeFonts<'_>>,
+    ctx: &RenderCtx<'_>,
     auto_space: ooxml_text::AutoSpace,
     field: Option<&FieldRunIn>,
     scripts: &[String],
-    word_revisions: bool,
 ) {
+    let word_revisions = ctx.word_revisions;
+    let shape = ctx.shape;
     let font_px = effective_font_px_of(fmt);
     let paint_baseline = baseline_y_of(fmt, baseline);
     let comment_ids: Option<Vec<String>> = fmt
@@ -9435,35 +9420,42 @@ fn emit_text_segment(
             attrs: attrs.clone(),
         }));
     }
+    let is_insertion = fmt.is_insertion == Some(true);
+    let is_deletion = fmt.is_deletion == Some(true);
+    let paint = fmt.revision_paint.as_deref();
+    let insertion_color = paint.and_then(|paint| paint.insertion_color.as_deref());
+    let deletion_color = paint.and_then(|paint| paint.deletion_color.as_deref());
+    let insertion_style = if paint.is_some_and(|paint| paint.insertion_move) {
+        &ctx.mark_styles.move_to
+    } else {
+        &ctx.mark_styles.insertion
+    };
+    let deletion_style = if paint.is_some_and(|paint| paint.deletion_move) {
+        &ctx.mark_styles.move_from
+    } else {
+        &ctx.mark_styles.deletion
+    };
     if !word_revisions {
-        // Paint the insertion wash across the full line band.
-        if fmt.is_insertion == Some(true) {
-            prims.push(Primitive::Decoration(DecorationPrimitive {
-                deco: DecoKind::Highlight,
-                x: px(x),
-                y: px(line_top),
-                w: px(width),
-                h: px(line_bottom - line_top),
-                color: "rgba(52, 168, 83, 0.08)".to_string(),
-                dashed: false,
-                dotted: false,
-                attrs: attrs.clone(),
-            }));
-        }
-        // Suggested deletion: a red wash behind the glyphs. The red text itself
-        // comes from run_color and the strike from the Strike decoration below.
-        if fmt.is_deletion == Some(true) {
-            prims.push(Primitive::Decoration(DecorationPrimitive {
-                deco: DecoKind::Highlight,
-                x: px(x),
-                y: px(line_top),
-                w: px(width),
-                h: px(line_bottom - line_top),
-                color: "rgba(211, 47, 47, 0.08)".to_string(),
-                dashed: false,
-                dotted: false,
-                attrs: attrs.clone(),
-            }));
+        for (active, backdrop, author_color) in [
+            (is_insertion, insertion_style.backdrop, insertion_color),
+            (is_deletion, deletion_style.backdrop, deletion_color),
+        ] {
+            if active
+                && let Some(backdrop) = backdrop
+                && let Some(color) = backdrop.color.resolve(author_color)
+            {
+                prims.push(Primitive::Decoration(DecorationPrimitive {
+                    deco: DecoKind::Highlight,
+                    x: px(x),
+                    y: px(line_top),
+                    w: px(width),
+                    h: px(line_bottom - line_top),
+                    color: color.to_owned(),
+                    dashed: false,
+                    dotted: false,
+                    attrs: attrs.clone(),
+                }));
+            }
         }
     }
 
@@ -9563,43 +9555,45 @@ fn emit_text_segment(
     }
 
     let thickness = (font_px / 16.0).round().max(1.0);
-    let paint = fmt.revision_paint.as_deref().filter(|_| word_revisions);
-    let deletion = deletion_mark(paint, fmt.is_deletion);
+    let insertion_line = insertion_style.underline.and_then(Line::spec);
+    let deletion_line = deletion_style.strikethrough.and_then(Line::spec);
+    let word_deletion_color = deletion_color.filter(|_| word_revisions && is_deletion);
     let underline_y = paint_baseline + (font_px * 0.1875).round();
     let strike_y = paint_baseline - (font_px * 0.3).round();
-    // Word replaces an inserted run's own underline with a single rule, double for a move.
-    if let Some(mut mark) = insertion_mark(paint, fmt.is_insertion) {
-        if let Some(deletion) = &deletion {
-            mark.color.clone_from(&deletion.color);
-        }
+    if let Some(insertion_color) = insertion_color.filter(|_| word_revisions && is_insertion) {
         prims.push(Primitive::Decoration(revision_rule(
             DecoKind::Underline,
-            &mark,
-            &attrs,
+            word_deletion_color.unwrap_or(insertion_color).to_owned(),
+            insertion_line.and_then(|line| line.style),
+            attrs.clone(),
             x,
             underline_y,
             width,
             thickness,
+            word_revisions,
         )));
     } else if let Some(mut decoration) =
         underline_decoration(fmt, &attrs, x, paint_baseline, width, word_revisions)
     {
-        if let Some(mark) = &deletion {
-            decoration.color = mark.color.clone();
+        if let Some(deletion_color) = word_deletion_color {
+            decoration.color = deletion_color.to_owned();
         }
         prims.push(Primitive::Decoration(decoration));
-    } else if !word_revisions && fmt.is_insertion == Some(true) {
-        prims.push(Primitive::Decoration(DecorationPrimitive {
-            deco: DecoKind::Underline,
-            x: px(x),
-            y: px(underline_y),
-            w: px(width),
-            h: px(thickness),
-            color: REVISION_INS_COLOR.to_owned(),
-            dashed: true,
-            dotted: false,
-            attrs: attrs.clone(),
-        }));
+    } else if !word_revisions && is_insertion && let Some(line) = insertion_line {
+        prims.push(Primitive::Decoration(revision_rule(
+            DecoKind::Underline,
+            line.color
+                .and_then(|color| color.resolve(insertion_color))
+                .unwrap_or(&color)
+                .to_owned(),
+            line.style,
+            attrs.clone(),
+            x,
+            underline_y,
+            width,
+            thickness,
+            word_revisions,
+        )));
     } else if fmt.hidden == Some(true) {
         prims.push(Primitive::Decoration(DecorationPrimitive {
             deco: DecoKind::Underline,
@@ -9613,32 +9607,40 @@ fn emit_text_segment(
             attrs: attrs.clone(),
         }));
     }
-    if !word_revisions && let Some(change) = &fmt.format_change {
+    if !word_revisions
+        && let Some(change) = &fmt.format_change
+        && let Some(line) = ctx.mark_styles.format_change.underline.and_then(Line::spec)
+    {
         let mut cue_attrs = attrs.clone();
         cue_attrs.revision = Some(Box::new(change.clone()));
-        prims.push(Primitive::Decoration(DecorationPrimitive {
-            deco: DecoKind::Underline,
-            x: px(x),
-            y: px(paint_baseline + (font_px * 0.3).round()),
-            w: px(width),
-            h: px(1.0),
-            color: "#6a1b9a".to_owned(),
-            dashed: false,
-            dotted: true,
-            attrs: cue_attrs,
-        }));
+        prims.push(Primitive::Decoration(revision_rule(
+            DecoKind::Underline,
+            line.color
+                .and_then(|color| color.resolve(None))
+                .unwrap_or(&color)
+                .to_owned(),
+            line.style,
+            cue_attrs,
+            x,
+            paint_baseline + (font_px * 0.3).round(),
+            width,
+            line.width.unwrap_or(thickness),
+            word_revisions,
+        )));
     }
-    if let Some(mark) = &deletion {
+    if let Some(deletion_color) = word_deletion_color {
         prims.push(Primitive::Decoration(revision_rule(
             DecoKind::Strike,
-            mark,
-            &attrs,
+            deletion_color.to_owned(),
+            deletion_line.and_then(|line| line.style),
+            attrs,
             x,
             strike_y,
             width,
             thickness,
+            word_revisions,
         )));
-    } else if fmt.strike == Some(true) || (!word_revisions && fmt.is_deletion == Some(true)) {
+    } else if fmt.strike == Some(true) {
         prims.push(Primitive::Decoration(DecorationPrimitive {
             deco: DecoKind::Strike,
             x: px(x),
@@ -9650,35 +9652,60 @@ fn emit_text_segment(
             dotted: false,
             attrs,
         }));
+    } else if !word_revisions && is_deletion && let Some(line) = deletion_line {
+        prims.push(Primitive::Decoration(revision_rule(
+            DecoKind::Strike,
+            line.color
+                .and_then(|color| color.resolve(deletion_color))
+                .unwrap_or(&color)
+                .to_owned(),
+            line.style,
+            attrs,
+            x,
+            strike_y,
+            width,
+            thickness,
+            word_revisions,
+        )));
     }
 }
 
-/// A revision's underline or strike: one rule, or two for a move.
+#[allow(clippy::too_many_arguments)]
 fn revision_rule(
     deco: DecoKind,
-    mark: &RevisionMark,
-    attrs: &DocAttrs,
+    color: String,
+    style: Option<LineStyle>,
+    mut attrs: DocAttrs,
     x: f64,
     y: f64,
     width: f64,
     thickness: f64,
+    word_revisions: bool,
 ) -> DecorationPrimitive {
-    let mut attrs = attrs.clone();
-    let h = if mark.is_move {
+    let double = style == Some(LineStyle::Double);
+    let h = if double {
         attrs.style = Some(DisplayBorderStyle::Double);
         thickness * 2.0
     } else {
         thickness
     };
+    if style == Some(LineStyle::Wavy) {
+        attrs.style = Some(DisplayBorderStyle::Wave);
+    }
+    let y = if word_revisions || double {
+        y + thickness / 2.0 - h / 2.0
+    } else {
+        y
+    };
     DecorationPrimitive {
         deco,
         x: px(x),
-        y: px(y + thickness / 2.0 - h / 2.0),
+        y: px(y),
         w: px(width),
         h: px(h),
-        color: mark.color.clone(),
-        dashed: false,
-        dotted: false,
+        color,
+        dashed: style == Some(LineStyle::Dashed),
+        dotted: style == Some(LineStyle::Dotted),
         attrs,
     }
 }
@@ -15288,6 +15315,8 @@ fn resident_build_input_for(
         defer_stale_block_pruning: false,
         #[cfg(any(test, feature = "test-support"))]
         stale_block_pruning_passes: 0,
+        #[cfg(test)]
+        mark_styles_override: None,
         contract_version: extras.contract_version,
         measured,
         converted_measurements: HashMap::new(),
@@ -18357,6 +18386,151 @@ mod tests {
         assert_eq!(chains["calibri|0|0"], vec![1]);
     }
     use serde_json::json;
+
+    fn mark_style_decorations(
+        mut runs: Vec<Value>,
+        styles: MarkStyles,
+        options: Value,
+    ) -> Vec<DecorationPrimitive> {
+        for (index, run) in runs.iter_mut().enumerate() {
+            run["pmStart"] = json!(index + 1);
+            run["pmEnd"] = json!(index + 2);
+            run["fontSize"] = json!(12);
+        }
+        let tail = runs.len() - 1;
+        let end = runs.len() + 2;
+        let mut input: BuildInput = serde_json::from_value(json!({
+            "measured": [{
+                "block": {"kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": end, "runs": runs},
+                "measure": {"kind": "paragraph", "totalHeight": 24, "lines": [{
+                    "headRun": 0, "headChar": 0, "tailRun": tail, "tailChar": 1,
+                    "width": 160, "ascent": 12, "descent": 4, "lineHeight": 24
+                }]}
+            }],
+            "options": options,
+            "layout": {"pages": [{
+                "size": {"w": 400, "h": 200}, "margins": {}, "fragments": [{
+                    "kind": "paragraph", "blockId": 1, "x": 50, "y": 50, "width": 300,
+                    "height": 24, "fromLine": 0, "toLine": 1, "pmStart": 1, "pmEnd": end
+                }]
+            }]}
+        }))
+        .unwrap();
+        input.mark_styles_override = Some(Box::leak(Box::new(styles)));
+        build_display_list(&input, &ooxml_text::FontStore::new())
+            .pages
+            .remove(0)
+            .primitives
+            .into_iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::Decoration(decoration) => Some(decoration),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn default_revision_decorations_use_custom_mark_styles() {
+        use crate::mark_style::{Backdrop, LineSpec, MarkColor};
+
+        let mut styles = preset(MarkBase::Default).clone();
+        styles.insertion.backdrop = Some(Backdrop {
+            color: MarkColor::Value("#010203"),
+            ..styles.insertion.backdrop.unwrap()
+        });
+        styles.insertion.underline = Some(Line::Spec(LineSpec {
+            style: Some(LineStyle::Dotted),
+            color: Some(MarkColor::Value("#070809")),
+            width: None,
+            offset: None,
+        }));
+        styles.deletion.backdrop = Some(Backdrop {
+            color: MarkColor::Author,
+            ..styles.deletion.backdrop.unwrap()
+        });
+        styles.deletion.strikethrough = Some(Line::Spec(LineSpec {
+            style: Some(LineStyle::Double),
+            color: Some(MarkColor::Value("#040506")),
+            width: None,
+            offset: None,
+        }));
+        styles.format_change.underline = Some(Line::Spec(LineSpec {
+            style: Some(LineStyle::Dashed),
+            color: Some(MarkColor::Value("#0a0b0c")),
+            width: Some(3.0),
+            offset: None,
+        }));
+        let decorations = mark_style_decorations(
+            vec![
+                json!({"kind": "text", "text": "I", "isInsertion": true}),
+                json!({"kind": "text", "text": "D", "isDeletion": true,
+                    "revisionPaint": {"deletionColor": "#0d0e0f"}}),
+                json!({"kind": "text", "text": "F", "formatChange": {
+                    "author": "Ada", "date": "2026", "revisionId": "1", "kind": "format"
+                }}),
+            ],
+            styles,
+            json!({}),
+        );
+        let [insertion_band, underline, deletion_band, strike, format] = decorations.as_slice()
+        else {
+            panic!("expected five decorations, found {decorations:?}");
+        };
+        assert_eq!(insertion_band.deco, DecoKind::Highlight);
+        assert_eq!(insertion_band.color, "#010203");
+        assert_eq!(underline.deco, DecoKind::Underline);
+        assert_eq!(underline.color, "#070809");
+        assert!(underline.dotted && !underline.dashed);
+        assert_eq!(deletion_band.deco, DecoKind::Highlight);
+        assert_eq!(deletion_band.color, "#0d0e0f");
+        assert_eq!(strike.deco, DecoKind::Strike);
+        assert_eq!(strike.color, "#040506");
+        assert_eq!(strike.attrs.style, Some(DisplayBorderStyle::Double));
+        assert_eq!(format.deco, DecoKind::Underline);
+        assert_eq!(format.color, "#0a0b0c");
+        assert!(format.dashed && !format.dotted);
+        assert_eq!(format.h, px(3.0));
+    }
+
+    #[test]
+    fn word_revision_rules_use_custom_mark_styles() {
+        use crate::mark_style::LineSpec;
+
+        let mut styles = preset(MarkBase::Word).clone();
+        let Some(Line::Spec(insertion)) = styles.insertion.underline else {
+            panic!("expected a Word insertion underline");
+        };
+        let Some(Line::Spec(move_from)) = styles.move_from.strikethrough else {
+            panic!("expected a Word move-from strike");
+        };
+        styles.insertion.underline = Some(Line::Spec(LineSpec {
+            style: Some(LineStyle::Double),
+            ..insertion
+        }));
+        styles.move_from.strikethrough = Some(Line::Spec(LineSpec {
+            style: Some(LineStyle::Solid),
+            ..move_from
+        }));
+        let decorations = mark_style_decorations(
+            vec![
+                json!({"kind": "text", "text": "I", "isInsertion": true,
+                    "revisionPaint": {"insertionColor": "#123456"}}),
+                json!({"kind": "text", "text": "D", "isDeletion": true,
+                    "revisionPaint": {"deletionColor": "#456789", "deletionMove": true}}),
+            ],
+            styles,
+            json!({"trackedChangeAppearance": "word"}),
+        );
+        let [underline, strike] = decorations.as_slice() else {
+            panic!("expected two decorations, found {decorations:?}");
+        };
+        assert_eq!(underline.deco, DecoKind::Underline);
+        assert_eq!(underline.color, "#123456");
+        assert_eq!(underline.attrs.style, Some(DisplayBorderStyle::Double));
+        assert_eq!(strike.deco, DecoKind::Strike);
+        assert_eq!(strike.color, "#456789");
+        assert_eq!(strike.attrs.style, None);
+    }
 
     #[test]
     fn lenient_revision_options_preserve_page_borders() {
