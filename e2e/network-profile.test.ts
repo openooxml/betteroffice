@@ -34,6 +34,22 @@ const small = (url: string): ResourceEntry => ({
 });
 
 describe('profileResources', () => {
+  test('returns a zero profile for empty input', () => {
+    expect(profileResources([])).toEqual({
+      requests: 0,
+      transferBytes: 0,
+      cachedRequests: 0,
+      cachedBytes: 0,
+      opaqueRequests: 0,
+      truncated: false,
+      byCategory: {},
+      largest: [],
+      duplicateRequests: [],
+      identityAssets: [],
+      sharedModules: [],
+    });
+  });
+
   test('sums wire bytes and splits them by category', () => {
     const profile = profileResources([
       compressed('http://127.0.0.1:4186/assets/index-abc.mjs'),
@@ -75,14 +91,106 @@ describe('profileResources', () => {
     expect(allowed.duplicateRequests).toEqual([]);
   });
 
-  test('reports one shared runtime reached through two URLs', () => {
+  test('counts cached requests and encoded bytes without delivery violations', () => {
+    const cached = { ...identity('http://127.0.0.1:4186/assets/bo-frame.js', 36_000), transferSize: 0 };
+    const cachedCompressed = {
+      ...compressed('http://127.0.0.1:4186/assets/index-abc.mjs', 50_000),
+      transferSize: 0,
+    };
+    const profile = profileResources([cached, cached, cachedCompressed]);
+
+    expect(profile.transferBytes).toBe(0);
+    expect(profile.cachedRequests).toBe(3);
+    expect(profile.cachedBytes).toBe(36_000 * 2 + 8_500);
+    expect(profile.opaqueRequests).toBe(0);
+    expect(deliveryViolations(profile)).toEqual([]);
+  });
+
+  test('counts opaque cross-origin entries separately from cache hits', () => {
+    const opaque = {
+      name: 'https://example.com/assets/remote.js',
+      initiatorType: 'script',
+      transferSize: 0,
+      encodedBodySize: 0,
+      decodedBodySize: 0,
+    };
+    const profile = profileResources([opaque, opaque]);
+
+    expect(profile.opaqueRequests).toBe(2);
+    expect(profile.cachedRequests).toBe(0);
+    expect(profile.cachedBytes).toBe(0);
+    expect(profile.duplicateRequests).toEqual([]);
+  });
+
+  test('ignores fragments and preserves queries for duplicate transfers', () => {
+    const url = 'http://127.0.0.1:4186/assets/config.json';
     const profile = profileResources([
-      compressed('http://127.0.0.1:4186/assets/reactstack.mjs'),
-      compressed('http://127.0.0.1:4186/node_modules/.vite/deps/reactstack.mjs'),
-      // an unrelated basename collision must not be reported
-      compressed('http://127.0.0.1:4186/assets/index-abc.mjs'),
-      compressed('http://127.0.0.1:4186/node_modules/.vite/deps/index-def.mjs'),
+      small(`${url}?v=1#first`),
+      small(`${url}?v=1#second`),
+      small(`${url}?v=2`),
     ]);
+
+    expect(profile.duplicateRequests).toEqual([{ url: `${url}?v=1`, count: 2 }]);
+  });
+
+  test('excludes blob and data URLs from duplicate and opaque counts', () => {
+    const blob = small('blob:http://127.0.0.1:4186/asset');
+    const data = small('data:text/plain,asset');
+    const profile = profileResources([
+      blob,
+      blob,
+      data,
+      data,
+      { name: blob.name, initiatorType: 'fetch' },
+      { name: data.name, initiatorType: 'fetch' },
+    ]);
+
+    expect(profile.duplicateRequests).toEqual([]);
+    expect(profile.opaqueRequests).toBe(0);
+  });
+
+  test('treats missing and non-finite sizes as zero', () => {
+    const name = 'http://127.0.0.1:4186/assets/bo-frame.js';
+    const profile = profileResources([
+      { name, initiatorType: 'script' },
+      {
+        name,
+        initiatorType: 'script',
+        transferSize: NaN,
+        encodedBodySize: Infinity,
+        decodedBodySize: -Infinity,
+      },
+      small(name),
+    ]);
+
+    expect(profile.transferBytes).toBe(900);
+    expect(profile.byCategory.js).toBe(900);
+    expect(profile.largest).toEqual([{ url: name, transferBytes: 900 }]);
+    expect(profile.opaqueRequests).toBe(2);
+    expect(profile.cachedRequests).toBe(0);
+    expect(deliveryViolations(profile)).toEqual([]);
+  });
+
+  test('resets a global duplicate allowlist before each match', () => {
+    const first = small('http://127.0.0.1:4186/api/first');
+    const second = small('http://127.0.0.1:4186/api/second');
+    const allowDuplicates = /^\/api\//g;
+    allowDuplicates.lastIndex = 5;
+
+    const profile = profileResources([first, first, second, second], { allowDuplicates });
+    expect(profile.duplicateRequests).toEqual([]);
+  });
+
+  test('reports one shared runtime reached through two URLs', () => {
+    const profile = profileResources(
+      [
+        compressed('http://127.0.0.1:4186/assets/reactstack.mjs'),
+        compressed('http://127.0.0.1:4186/node_modules/.vite/deps/reactstack.mjs'),
+        compressed('http://127.0.0.1:4186/assets/index-abc.mjs'),
+        compressed('http://127.0.0.1:4186/node_modules/.vite/deps/index-abc.mjs'),
+      ],
+      { sharedRuntime: /^reactstack\.mjs$/gy }
+    );
     expect(profile.sharedModules).toEqual([
       {
         name: 'reactstack.mjs',
@@ -94,11 +202,22 @@ describe('profileResources', () => {
     ]);
   });
 
-  test('flags a large text asset that crossed the wire identity, not a small one', () => {
+  test('uses the encoded body size to flag large uncompressed text assets', () => {
     const big = identity('http://127.0.0.1:4186/assets/bo-frame.js', 35_735);
-    const profile = profileResources([big, small('http://127.0.0.1:4186/assets/tiny.js')]);
+    const profile = profileResources([
+      big,
+      { ...big, name: 'http://127.0.0.1:4186/assets/compressed.js', encodedBodySize: 30_000 },
+      { ...big, name: 'http://127.0.0.1:4186/assets/empty.js', encodedBodySize: 0 },
+      identity('http://127.0.0.1:4186/assets/tiny.js', 4_000),
+    ]);
     expect(profile.identityAssets.map((asset) => asset.url)).toEqual([big.name]);
     expect(deliveryViolations(profile)[0]).toStartWith('served uncompressed: /assets/bo-frame.js');
+  });
+
+  test('reports a truncated profile as a delivery violation', () => {
+    const profile = profileResources([], { truncated: true });
+    expect(profile.truncated).toBe(true);
+    expect(deliveryViolations(profile)).toContain('resource timing buffer filled; profile truncated');
   });
 
   test('a clean open has no violations', () => {

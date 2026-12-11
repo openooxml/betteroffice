@@ -38,16 +38,22 @@ CI runs them in the third browser shard.
 
 ### Network profile
 
-`e2e/browser/network-cache.browser.ts` records the resource profile of one DOCX open
-and attaches it to the report as `network-profile.json`: request count, wire bytes by
-category, URLs fetched twice, a shared runtime reached through two different URLs, and
-large text assets that crossed the wire uncompressed. Set `BETTEROFFICE_PERF_CONTRACT=1`
-to fail the run when one of those appears instead of only recording it — the demo app is
-served by `vite preview`, so by default the profile is a measurement, not a claim about a
-deployment.
+The network profile test opens the same DOCX twice in the desktop app served by
+`vite preview` from `apps/desktop`. The cold open starts in a fresh browser context.
+The warm open uses a new page in that context, sharing its HTTP cache and loading
+modules in a fresh page. The test logs a summary for each open and attaches both
+profiles as `network-profile.json`, including wire bytes by category, cache hits,
+opaque requests, duplicate transfers, shared runtimes, and uncompressed assets.
 
-The reduction lives in `e2e/network-profile.ts` and is unit-tested without a browser:
-`bun test e2e/network-profile.test.ts`. It answers the "cache reuse" item in #2967.
+By default the test records both profiles and only checks that both editors open.
+Set `BETTEROFFICE_PERF_CONTRACT=1` to require lower wire bytes on the warm open
+and fail on duplicate transfers, shared runtimes loaded through multiple URLs,
+large uncompressed assets, or a full Resource Timing buffer. The profiles include
+timings from workers that are still running at collection time. Requests from
+workers that already ended are missing from the profiles.
+
+Run the reducer unit tests with `bun test e2e/network-profile.test.ts`.
+Refs the cache reuse item in #2967.
 
 CI splits both browser configs into shards by measured time per file
 (`e2e/browser/shard-weights.json`), set with `BETTEROFFICE_BROWSER_SHARD=1/3`.

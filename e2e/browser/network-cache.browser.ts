@@ -1,25 +1,19 @@
-import { expect, test } from 'playwright/test';
+import { expect, test, type Page } from 'playwright/test';
 import { resolve } from 'node:path';
 
 import {
   collectNetworkProfile,
   deliveryViolations,
   describeProfile,
+  prepareNetworkProfile,
 } from '../network-profile';
 
 const root = resolve(import.meta.dirname, '../..');
 
-/**
- * Recording by default, enforcing with the variable set. The demo app is served by
- * `vite preview`, which is not the deployment these rules were written for, so a
- * hard assertion here would be a claim about the preview server rather than about
- * the packages: the profile is written into the report either way.
- */
 const enforce = process.env.BETTEROFFICE_PERF_CONTRACT === '1';
 
-test('a document open fetches every runtime once and compresses what crosses the wire', async ({
-  page,
-}, testInfo) => {
+async function profileDocumentOpen(page: Page) {
+  await prepareNetworkProfile(page);
   await page.goto('/?format=docx');
   await page
     .locator('input[type=file]')
@@ -29,23 +23,38 @@ test('a document open fetches every runtime once and compresses what crosses the
     timeout: 60_000,
   });
 
-  // the profile describes the finished open, so let trailing font and worker
-  // requests land before reading the timeline
-  await page.waitForLoadState('load');
-  await page.waitForTimeout(1_500);
+  return collectNetworkProfile(page);
+}
 
-  const profile = await collectNetworkProfile(page);
-  const summary = describeProfile(profile);
-  const violations = deliveryViolations(profile);
+test('records the network profile of a cold and a warm document open', async ({
+  context,
+  page,
+}, testInfo) => {
+  test.setTimeout(250_000);
 
-  console.log('network profile: ' + summary);
+  const cold = await profileDocumentOpen(page);
+  await page.close();
+  const warm = await profileDocumentOpen(await context.newPage());
+  const profiles = { cold, warm };
+
+  const violations: string[] = [];
+  for (const [phase, profile] of Object.entries(profiles)) {
+    const summary = `${phase}: ${describeProfile(profile)}`;
+    console.log('network profile: ' + summary);
+    testInfo.annotations.push({ type: 'network', description: summary });
+    violations.push(...deliveryViolations(profile).map((violation) => `${phase}: ${violation}`));
+  }
   for (const violation of violations) console.log('network violation: ' + violation);
 
-  testInfo.annotations.push({ type: 'network', description: summary });
   await testInfo.attach('network-profile.json', {
-    body: JSON.stringify(profile, null, 2),
+    body: JSON.stringify(profiles, null, 2),
     contentType: 'application/json',
   });
 
-  if (enforce) expect(violations).toEqual([]);
+  if (enforce) {
+    expect(violations).toEqual([]);
+    expect(warm.transferBytes, 'warm open should transfer fewer wire bytes').toBeLessThan(
+      cold.transferBytes
+    );
+  }
 });
