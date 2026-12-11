@@ -36,12 +36,34 @@ export interface PptxNativeExtras {
   };
 }
 
+/** @internal */
+export interface DocxPdfWarning {
+  page: number | null;
+  kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'other';
+  name: string | null;
+}
+
+/** @internal */
+export interface DocxPdfResult {
+  bytes: Buffer;
+  warnings: DocxPdfWarning[];
+}
+
+/** @internal */
+export interface DocxPdfOptions {
+  pages?: readonly number[];
+  title?: string;
+  author?: string;
+  maxBytes?: number;
+}
+
 export interface DocxNativeExtras {
   functions: {};
   members: {
     EditSession: {
       renderPngTarget(displayListJson: string, targetJson: string, optionsJson: string): Uint8Array;
       renderPngTargetReport(displayListJson: string, targetJson: string, optionsJson: string): { png: Uint8Array; pictures: PngUnavailablePicture[]; skippedEffects: string[] };
+      exportPdf(displayListJson: string, optionsJson: string): DocxPdfResult;
     };
   };
 }

@@ -64,7 +64,7 @@ test('worker viewer synchronous document reads throw DocxAsyncOnlyError with twi
   for (const readOnly of [true, false]) {
     const { ref } = viewer(readOnly);
     for (const [member, args, twin] of [
-      ['getDocument', [], 'readParagraphs or exportStructuredWithPages'],
+      ['getDocument', [], 'readDocument'],
       ['getPageContent', [1], 'exportStructuredWithPages'],
       ['findInDocument', ['text'], 'findParagraphs'],
     ] as const) {
