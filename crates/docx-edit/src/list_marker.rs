@@ -309,6 +309,16 @@ fn format_list_counter(value: i64, format: Option<&str>) -> Result<String, Unren
                 format: roman.to_owned(),
             });
         }
+        Some(
+            grouped @ ("chineseCountingThousand"
+            | "taiwaneseCountingThousand"
+            | "chineseLegalSimplified"),
+        ) if value >= 1_000_000 => {
+            return Err(Unrenderable {
+                value,
+                format: grouped.to_owned(),
+            });
+        }
         Some("upperRoman") => format_roman(value, true),
         Some("lowerRoman") => format_roman(value, false),
         Some("upperLetter") => format_alpha(value, true),
@@ -851,6 +861,21 @@ mod tests {
             format_list_counter(10000, Some("chineseCounting")).unwrap(),
             "一\u{25cb}\u{25cb}\u{25cb}\u{25cb}"
         );
+    }
+
+    #[test]
+    fn grouped_chinese_formats_stop_below_a_million() {
+        for format in [
+            "chineseCountingThousand",
+            "taiwaneseCountingThousand",
+            "chineseLegalSimplified",
+        ] {
+            assert!(format_list_counter(999_999, Some(format)).is_ok());
+            assert_eq!(
+                format_list_counter(1_000_000, Some(format)).unwrap_err().format,
+                format
+            );
+        }
     }
 
     #[test]
