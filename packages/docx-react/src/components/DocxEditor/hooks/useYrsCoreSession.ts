@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LayoutBlock } from '@betteroffice/docx/layout/pagination';
+import type { Comment } from '@betteroffice/docx/types/content';
 import type { Document } from '@betteroffice/docx/types/document';
 import type {
   YrsDocxHost,
@@ -691,18 +692,21 @@ export function useYrsCoreSession(
               },
             });
             const saveInOrder = serialWorkerSaves(dirtyStoriesRef.current);
+            const documentProjection = (comments: Comment[]) => {
+              const currentHost = documentRef.current ?? host?.document;
+              return { comments, ...(currentHost ? { host: hostSaveMetadata(currentHost) } : {}) };
+            };
             unregisterSave = registerWorkerOpenSave(next, {
               available: () => !stale() && worker.canSave(),
               sourceReplaced: () => compatibilitySourceBufferRef.current !== undefined &&
                 compatibilityBaseRef.current?.originalBuffer !== compatibilitySourceBufferRef.current,
+              documentProjection,
               save: (comments, peer) => {
                 const task = () => saveInOrder(async (stories) => {
                   if (stale()) throw new Error('The document changed while saving');
                   if (!worker.canSave()) throw new DocxWorkerSaveUnavailableError('No document worker');
-                  const currentHost = documentRef.current ?? host?.document;
                   return worker.save({
-                    comments,
-                    ...(currentHost ? { host: hostSaveMetadata(currentHost) } : {}),
+                    ...documentProjection(comments),
                     ...(peer ? { stories } : {}),
                   }, peer, (apply) => dirtyStoriesRef.current.adoptWorkerSaveUpdates(apply));
                 });

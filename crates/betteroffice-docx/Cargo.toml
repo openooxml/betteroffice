@@ -18,7 +18,7 @@ fonts-latin = ["fonts", "betteroffice-fonts/fonts-latin"]
 fonts-intl = ["fonts", "betteroffice-fonts/fonts-intl"]
 fonts-cjk = ["fonts", "betteroffice-fonts/fonts-cjk"]
 raster = ["dep:docx-raster", "dep:ooxml-metafile", "dep:ooxml-raster", "dep:ooxml-text", "docx-edit/base-latin", "docx-layout/base-latin"]
-pdf = ["dep:ooxml-pdf", "dep:ooxml-text", "docx-layout/font-registration", "docx-layout/pdf"]
+pdf = ["dep:ooxml-pdf", "dep:ooxml-text", "docx-layout/font-registration", "docx-layout/pdf", "docx-raster?/pdf"]
 render-path-counter = ["raster"]
 
 [dependencies]

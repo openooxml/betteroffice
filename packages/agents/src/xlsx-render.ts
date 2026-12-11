@@ -1,4 +1,5 @@
-import { engines, loadCanvas } from '#agents-engines';
+import { loadCanvas } from '#agents-engines';
+import { engineFor } from './handle-engine';
 import { createFontProvider, type BundledFontSource } from '@betteroffice/fonts';
 import type { DisplayList, Viewport, WorkbookHandle } from '@betteroffice/xlsx';
 
@@ -11,7 +12,7 @@ export async function renderXlsxRange(
   provider?: BundledFontSource,
 ): Promise<Uint8Array> {
   const { createCanvas, GlobalFonts } = await loadCanvas();
-  const { module } = await engines.load('xlsx');
+  const { module } = await engineFor(handle, 'xlsx');
   provider ??= createFontProvider(undefined, { decoder: module.decodeFontFace });
   const active = handle.sheetInfo().activeSheet;
   let list: DisplayList;

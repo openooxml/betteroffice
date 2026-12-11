@@ -13,8 +13,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use docx_engine::{Document, EngineError, EngineErrorKind, Host};
 use docx_layout::skipped_effects::{self, PrimitiveAt, SkippedEffect};
 use napi::bindgen_prelude::{
-    Array, ArrayBuffer, Either, Float64Array, FnArgs, Function, FunctionRef, JsObjectValue, Null,
-    Object, Uint8Array, Uint8ArraySlice, Uint32Array, Undefined,
+    Array, ArrayBuffer, Buffer, Either, Float64Array, FnArgs, Function, FunctionRef, JsObjectValue,
+    Null, Object, Uint8Array, Uint8ArraySlice, Uint32Array, Undefined,
 };
 use napi::{Env, Error, Result, Status, Unknown, ValueType};
 use napi_derive::napi;
@@ -72,6 +72,19 @@ pub struct PngTargetReport {
     pub png: Uint8Array,
     pub pictures: Vec<PngPictureReport>,
     pub skipped_effects: Vec<String>,
+}
+
+#[napi(object)]
+pub struct PdfWarningReport {
+    pub page: Either<u32, Null>,
+    pub kind: String,
+    pub name: Either<String, Null>,
+}
+
+#[napi(object)]
+pub struct PdfExportReport {
+    pub bytes: Buffer,
+    pub warnings: Vec<PdfWarningReport>,
 }
 
 #[napi(object)]
@@ -171,6 +184,115 @@ fn png_request(target_json: &str, options_json: &str) -> std::result::Result<(us
         ));
     }
     Ok((page, scale))
+}
+
+struct PdfRequest {
+    pages: Option<Vec<u32>>,
+    title: Option<String>,
+    author: Option<String>,
+    max_bytes: Option<u64>,
+}
+
+fn pdf_request(options_json: &str) -> std::result::Result<PdfRequest, String> {
+    let invalid = |message: &str| format!("pdf-invalid: {message}");
+    let value: serde_json::Value =
+        serde_json::from_str(options_json).map_err(|error| invalid(&error.to_string()))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid("options must be an object"))?;
+    if !object
+        .keys()
+        .all(|key| ["pages", "title", "author", "maxBytes"].contains(&key.as_str()))
+    {
+        return Err(invalid(
+            "options may only hold pages, title, author and maxBytes",
+        ));
+    }
+    let pages = match object.get("pages") {
+        None => None,
+        Some(pages) => {
+            let pages = pages
+                .as_array()
+                .ok_or_else(|| invalid("pages must be an array of page indexes"))?;
+            let mut selected = Vec::with_capacity(pages.len());
+            for page in pages {
+                let page = page
+                    .as_u64()
+                    .and_then(|page| u32::try_from(page).ok())
+                    .ok_or_else(|| invalid("pages must hold non-negative page indexes"))?;
+                selected.push(page);
+            }
+            Some(selected)
+        }
+    };
+    let text = |key: &str| -> std::result::Result<Option<String>, String> {
+        match object.get(key) {
+            None => Ok(None),
+            Some(value) => value
+                .as_str()
+                .map(|value| Some(value.to_owned()))
+                .ok_or_else(|| invalid(&format!("{key} must be a string"))),
+        }
+    };
+    let max_bytes = match object.get("maxBytes") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .ok_or_else(|| invalid("maxBytes must be a non-negative integer"))?,
+        ),
+    };
+    Ok(PdfRequest {
+        pages,
+        title: text("title")?,
+        author: text("author")?,
+        max_bytes,
+    })
+}
+
+fn pdf_warning_kind(kind: &docx_layout::pdf::PdfWarningKind) -> (&'static str, Option<String>) {
+    let name = match kind {
+        docx_layout::pdf::PdfWarningKind::DestinationMissing { name } => Some(name.clone()),
+        _ => None,
+    };
+    (docx_layout::pdf::pdf_warning_kind_name(kind), name)
+}
+
+fn pdf_warning_entry_report(
+    (page, kind, name): (Option<u32>, &'static str, Option<String>),
+) -> PdfWarningReport {
+    PdfWarningReport {
+        page: nullable(page),
+        kind: kind.to_owned(),
+        name: nullable(name),
+    }
+}
+
+fn nullable<T>(value: Option<T>) -> Either<T, Null> {
+    match value {
+        Some(value) => Either::A(value),
+        None => Either::B(Null),
+    }
+}
+
+fn throw_pdf_error(env: &Env, error: docx_layout::pdf::PdfAdapterError) -> Error {
+    let prefix = match error {
+        docx_layout::pdf::PdfAdapterError::ResourceLimit(_) => "pdf-resource-limit:",
+        docx_layout::pdf::PdfAdapterError::Font(_) => "pdf-font:",
+        docx_layout::pdf::PdfAdapterError::Render(_) => "pdf-render:",
+    };
+    throw_error(env, &format!("{prefix} {error}"))
+}
+
+fn throw_pdf_write_error(env: &Env, error: ooxml_pdf::PdfError) -> Error {
+    let prefix = match error {
+        ooxml_pdf::PdfError::MaxBytesExceeded { .. }
+        | ooxml_pdf::PdfError::MemoryBudgetExceeded { .. } => "pdf-resource-limit:",
+        ooxml_pdf::PdfError::FontNotEmbeddable { .. }
+        | ooxml_pdf::PdfError::MalformedFont { .. } => "pdf-font:",
+        _ => "pdf-render:",
+    };
+    throw_error(env, &format!("{prefix} {error}"))
 }
 
 fn throw_error(env: &Env, message: &str) -> Error {
@@ -339,6 +461,112 @@ fn collect_png_images(
             }
             _ => {}
         }
+    }
+}
+
+fn insert_pdf_picture(
+    images: &mut docx_raster::ImageMap,
+    collected: &mut u64,
+    cap: u64,
+    key: String,
+    bytes: Vec<u8>,
+) -> bool {
+    let size = bytes.len() as u64;
+    if size > docx_layout::pdf::MAX_IMAGE_BYTES {
+        return false;
+    }
+    let Some(total) = collected.checked_add(size).filter(|total| *total <= cap) else {
+        return false;
+    };
+    *collected = total;
+    images.insert(key, bytes);
+    true
+}
+
+fn collect_pdf_images(
+    document: &Document,
+    primitives: &[docx_layout::display_list::Primitive],
+    scope: docx_raster::ImageScope<'_>,
+    images: &mut docx_raster::ImageMap,
+    skipped: &mut std::collections::HashSet<String>,
+    collected: &mut u64,
+    cap: u64,
+) {
+    let mut collect = |reference: &str| {
+        let key = docx_raster::scoped_image_key(scope, reference);
+        if images.contains_key(&key) || skipped.contains(reference) {
+            return;
+        }
+        if let Some(bytes) = document.media_raster_bytes(reference)
+            && !insert_pdf_picture(images, collected, cap, key, bytes)
+        {
+            skipped.insert(reference.to_owned());
+        }
+    };
+    for primitive in primitives {
+        match primitive {
+            docx_layout::display_list::Primitive::Image(image) => collect(&image.rel_id),
+            docx_layout::display_list::Primitive::Shape(shape) => {
+                if let Some(reference) = shape
+                    .attrs
+                    .fill_paint
+                    .as_ref()
+                    .and_then(|paint| {
+                        paint
+                            .get("pictureSrc")
+                            .or_else(|| paint.get("pictureRelId"))
+                    })
+                    .and_then(serde_json::Value::as_str)
+                {
+                    collect(reference);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod pdf_picture_tests {
+    use super::*;
+
+    fn header_key(part: &str) -> String {
+        docx_raster::scoped_image_key(docx_raster::ImageScope::HeaderFooter(part), "media:0")
+    }
+
+    #[test]
+    fn pdf_warning_report_writes_null_for_a_missing_page_and_name() {
+        let (kind, name) = pdf_warning_kind(&docx_layout::pdf::PdfWarningKind::Other);
+        let report = pdf_warning_entry_report((None, kind, name));
+        assert!(matches!(report.page, Either::B(Null)));
+        assert!(matches!(report.name, Either::B(Null)));
+        assert_eq!(report.kind, "other");
+    }
+
+    #[test]
+    fn collected_picture_copies_past_the_cap_are_skipped() {
+        let mut images = docx_raster::ImageMap::new();
+        let mut collected = 0u64;
+        for index in 0..4 {
+            let key = header_key(&format!("r{index}"));
+            assert!(insert_pdf_picture(
+                &mut images,
+                &mut collected,
+                64,
+                key,
+                vec![7u8; 16]
+            ));
+        }
+        let key = header_key("r4");
+        assert!(!insert_pdf_picture(
+            &mut images,
+            &mut collected,
+            64,
+            key,
+            vec![7u8; 16]
+        ));
+        assert_eq!(collected, 64);
+        assert_eq!(images.len(), 4);
     }
 }
 
@@ -777,6 +1005,190 @@ impl EditSession {
         Ok((rendered, effects))
     }
 
+    fn export_pdf_report(
+        &self,
+        env: Env,
+        display_list_json: String,
+        options_json: String,
+    ) -> Result<PdfExportReport> {
+        let document = self.document(env)?;
+        let request = pdf_request(&options_json).map_err(|message| throw_error(&env, &message))?;
+        let value: serde_json::Value = serde_json::from_str(&display_list_json)
+            .map_err(|error| throw_error(&env, &format!("pdf-invalid: {error}")))?;
+        let chains: std::collections::HashMap<String, Vec<u32>> = match value.get("fontChains") {
+            Some(chains) => serde_json::from_value(chains.clone())
+                .map_err(|error| throw_error(&env, &format!("pdf-invalid: {error}")))?,
+            None => std::collections::HashMap::new(),
+        };
+        let list: docx_layout::display_list::DisplayList = serde_json::from_value(value)
+            .map_err(|error| throw_error(&env, &format!("pdf-invalid: {error}")))?;
+        if list.pages.is_empty() {
+            return Err(throw_error(&env, "pdf-invalid: document has no pages"));
+        }
+        let selected: Vec<u32> = match &request.pages {
+            None => (0..list.pages.len() as u32).collect(),
+            Some(pages) => {
+                if pages.is_empty() {
+                    return Err(throw_error(
+                        &env,
+                        "pdf-invalid: PDF page selection must contain at least one page",
+                    ));
+                }
+                let mut selected: Vec<u32> = pages.clone();
+                selected.sort_unstable();
+                selected.dedup();
+                selected
+            }
+        };
+        for &index in &selected {
+            let Some(page) = list.pages.get(index as usize) else {
+                return Err(throw_error(
+                    &env,
+                    &format!(
+                        "pdf-invalid: page {index} is out of range for {} pages",
+                        list.pages.len()
+                    ),
+                ));
+            };
+            if page.unbuilt {
+                return Err(throw_error(
+                    &env,
+                    &format!("pdf-invalid: page {index} is not laid out: page is unavailable"),
+                ));
+            }
+            for (name, number) in [("width", &page.width), ("height", &page.height)] {
+                if !number
+                    .as_f64()
+                    .is_some_and(|value| value.is_finite() && value > 0.0)
+                {
+                    return Err(throw_error(
+                        &env,
+                        &format!("pdf-invalid: page {index} has an invalid {name}"),
+                    ));
+                }
+            }
+        }
+        let chains: docx_layout::text_placement::FontChains = chains
+            .into_iter()
+            .map(|(key, ids)| {
+                (
+                    key,
+                    ids.into_iter().map(ooxml_text::FontId::from_u32).collect(),
+                )
+            })
+            .collect();
+        let mut images = docx_raster::ImageMap::new();
+        let mut skipped = std::collections::HashSet::new();
+        let mut collected = 0u64;
+        let cap = docx_layout::pdf::MAX_IMAGE_CACHE_BYTES;
+        for &index in &selected {
+            let display_page = &list.pages[index as usize];
+            collect_pdf_images(
+                &document,
+                &display_page.primitives,
+                docx_raster::ImageScope::Body,
+                &mut images,
+                &mut skipped,
+                &mut collected,
+                cap,
+            );
+            for region in [&display_page.header, &display_page.footer]
+                .into_iter()
+                .flatten()
+            {
+                collect_pdf_images(
+                    &document,
+                    &region.primitives,
+                    docx_raster::ImageScope::HeaderFooter(&region.r_id),
+                    &mut images,
+                    &mut skipped,
+                    &mut collected,
+                    cap,
+                );
+            }
+            for area in &display_page.note_areas {
+                let kind = if area.kind.as_deref() == Some("endnote") {
+                    docx_raster::NoteKind::Endnote
+                } else {
+                    docx_raster::NoteKind::Footnote
+                };
+                let scope = docx_raster::ImageScope::Notes(kind);
+                collect_pdf_images(
+                    &document,
+                    &area.separator_primitives,
+                    scope,
+                    &mut images,
+                    &mut skipped,
+                    &mut collected,
+                    cap,
+                );
+                collect_pdf_images(
+                    &document,
+                    &area.primitives,
+                    scope,
+                    &mut images,
+                    &mut skipped,
+                    &mut collected,
+                    cap,
+                );
+            }
+        }
+        let mut raster = docx_raster::PdfPictureRaster::new();
+        let raster_ref: &mut dyn docx_layout::pdf::PictureRaster = &mut raster;
+        let painted = document.with_measure_fonts_ref(|fonts| {
+            let mut painter =
+                docx_layout::pdf::PdfPainter::new(None, Some(&images), Some(raster_ref));
+            for &index in &selected {
+                painter.paint_page(&list.pages[index as usize], index, fonts, &chains)?;
+            }
+            std::result::Result::Ok(painter.finish())
+        });
+        let (mut pdf_document, warnings) = painted.map_err(|error| throw_pdf_error(&env, error))?;
+        if request.title.is_some() || request.author.is_some() {
+            pdf_document.metadata = Some(ooxml_pdf::Metadata {
+                title: request.title.clone(),
+                author: request.author.clone(),
+                subject: None,
+                keywords: None,
+                creator: None,
+                creation_date: None,
+            });
+        }
+        let write_options =
+            ooxml_pdf::WriteOptions::default().max_memory(docx_layout::pdf::MAX_WRITER_MEMORY);
+        let write_options = match request.max_bytes {
+            Some(limit) => write_options.max_bytes(limit),
+            None => write_options,
+        };
+        let output = ooxml_pdf::write(&pdf_document, &write_options)
+            .map_err(|error| throw_pdf_write_error(&env, error))?;
+        let mut entries: Vec<(Option<u32>, &'static str, Option<String>)> = warnings
+            .iter()
+            .map(|warning| {
+                let (kind, name) = pdf_warning_kind(&warning.kind);
+                (warning.page, kind, name)
+            })
+            .collect();
+        for warning in output.warnings {
+            let (kind, name) =
+                pdf_warning_kind(&docx_layout::pdf::PdfWarningKind::from_writer(warning.kind));
+            let page = warning
+                .page
+                .and_then(|index| selected.get(index as usize))
+                .copied();
+            let entry = (page, kind, name);
+            if !entries.contains(&entry) {
+                entries.push(entry);
+            }
+        }
+        let reports: Vec<PdfWarningReport> =
+            entries.into_iter().map(pdf_warning_entry_report).collect();
+        Ok(PdfExportReport {
+            bytes: Buffer::from(output.bytes),
+            warnings: reports,
+        })
+    }
+
     fn clear_observer(&self, env: Env) -> Result<()> {
         let observer = self
             .update_observer
@@ -1123,6 +1535,17 @@ impl EditSession {
         let _call = EngineCall::new(env);
         self.render_png_target_page(env, display_list_json, target_json, options_json)
             .and_then(|(page, _)| byte_result(env, page.bytes))
+    }
+
+    #[napi(catch_unwind, js_name = "exportPdf")]
+    pub fn export_pdf(
+        &self,
+        env: Env,
+        display_list_json: String,
+        options_json: String,
+    ) -> Result<PdfExportReport> {
+        let _call = EngineCall::new(env);
+        self.export_pdf_report(env, display_list_json, options_json)
     }
 
     #[napi(catch_unwind, js_name = "renderPngTargetReport")]

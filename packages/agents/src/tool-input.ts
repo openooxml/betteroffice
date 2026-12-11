@@ -1,8 +1,9 @@
 import { z } from 'zod';
 
-export const dateSchema = z.union([z.string().datetime(), z.iso.date()])
-  .transform(value => value.length === 10 ? `${value}T00:00:00Z` : value)
-  .describe('ISO timestamp or YYYY-MM-DD, normalized to midnight UTC for date-only input.');
+const isoDate = z.union([z.string().datetime(), z.iso.date()]);
+const dateDescription = 'ISO timestamp or YYYY-MM-DD, normalized to midnight UTC for date-only input.';
+export const acceptDateSchema = isoDate.describe(dateDescription);
+export const dateSchema = isoDate.transform(value => value.length === 10 ? `${value}T00:00:00Z` : value).describe(dateDescription);
 
 export function readLimit(cap: number) {
   return z.number().int().min(1).transform(value => Math.min(value, cap)).optional()
