@@ -439,6 +439,19 @@ describe('Canvas glyph baselines', () => {
 
     expect(primitive.glyphs).toEqual(run.glyphs);
   });
+
+  it('paints outlines unsnapped, without a fallback, on a context that has no transform to read', () => {
+    const { ctx } = recordingContext(new Map());
+    ctx.scale(0.75, 0.75);
+    Object.defineProperty(ctx, 'getTransform', { value: undefined });
+    const translate = spyOn(ctx, 'translate');
+    const fallbacks: unknown[] = [];
+
+    drawGlyphRunPrimitive(ctx, run, { glyphCache, onGlyphFallback: (error) => fallbacks.push(error) });
+
+    expect(fallbacks).toEqual([]);
+    expect(translate.mock.calls.slice(-run.glyphs.length)).toEqual(run.glyphs.map(({ x, y }) => [x, y]));
+  });
 });
 
 describe('Canvas text-run slot clipping', () => {
