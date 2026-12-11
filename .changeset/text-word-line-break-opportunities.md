@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Aligns text line-break opportunities with Word and Latin-language presentation rules, including punctuation and CJK boundary breaking.
+DOCX line breaking follows Word: no break after `/`, `?`, `!`, `}` or `|` when a letter, digit or ideograph follows, and a break after a hyphen that a digit follows.
