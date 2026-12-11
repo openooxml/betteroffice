@@ -956,7 +956,9 @@ jobs:
         run: |
           cargo run --locked -p betteroffice-vsdx-raster --example parity_png -- \
             crates/vsdx-raster/tests/fixtures/parity target/vsdx-parity-png 2 \
-            packages/fonts/assets/ComicRelief-Regular.ttf
+            packages/fonts/assets/ComicRelief-Regular.ttf \
+            packages/fonts/assets/NotoSansHebrew-Regular.ttf \
+            packages/fonts/assets/NotoSansArabic-Regular.ttf
 
       - name: Check the crate save against the product save
         env:
