@@ -574,6 +574,83 @@ describe('workbook sessions', () => {
     },
   );
 
+  test('recalculates volatile cells and replays the sampled clock after clearing the context', async () => {
+    const pinned = { nowSerial: 45_000.75, randSeed: 42 };
+    const source = openWorkbook(await numbersWorkbook(1), { calculation: pinned });
+    let bytes: Uint8Array;
+    try {
+      source.editCells(0, ['=NOW()', '=TODAY()', '=RAND()', '=RANDBETWEEN(1,1000000)']
+        .map((input, col) => ({ row: 1, col, input })));
+      bytes = source.save();
+    } finally { source.dispose(); }
+    const worker = await createTestWorkbookSession(bytes, undefined, { includeEditState: true, calculation: pinned });
+    const legacy = openWorkbook(bytes, { calculation: pinned });
+    const recovery = workbookSessionRecovery.get(worker)!;
+    const restart = spyOn(workbookRecoveryBackend, 'open').mockImplementation((source, settings, checkpoint, version) => {
+      const pair = createInProcessPair();
+      createWorkbookSessionHost(pair.host);
+      return createWorkbookRecoverySession(source, settings, pair.client, checkpoint, version);
+    });
+    const now = spyOn(Date, 'now');
+    const timezone = spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(0);
+    const entropy = spyOn(globalThis.crypto, 'getRandomValues');
+    let seq = 0;
+    const identity = () => ({ ...worker.commandIdentity, seq: ++seq, basis: worker.confirmedBasis });
+    const set = (context: WorkbookCalculationContext | null) => worker.submit({
+      ...identity(), kind: SET_WORKBOOK_CALCULATION_CONTEXT, payload: { context },
+    } as unknown as WorkbookCommand);
+    const recalculate = () => worker.submit({ ...identity(), kind: 'recalculate', payload: { args: [] } });
+    const query = { ranges: [target('A2:D2')] };
+    const values = (result: XlsxReadResult) => read(result).ranges[0].cells[0].map((cell) => cell.value);
+    try {
+      const initial = await worker.call.version();
+      const initialSessionVersion = worker.state.version;
+      expect(await recalculate()).toMatchObject({ status: 'noop', committed: false, result: legacy.recalculate() });
+      expect(await worker.call.version()).toBe(initial);
+      expect(worker.state).toMatchObject({ dirty: false, version: initialSessionVersion });
+
+      const next = { nowSerial: 46_000.25, randSeed: 73 };
+      await set(next);
+      legacy.setCalculationContext(next);
+      expect(await recalculate()).toMatchObject({ status: 'applied', committed: true, result: legacy.recalculate() });
+      expect(await worker.call.version()).not.toBe(initial);
+      expect(worker.state).toMatchObject({ dirty: true, version: initialSessionVersion + 1 });
+      expect(values(await worker.call.readCells(query))).toEqual(values(legacy.readCells(query)));
+      expect(worker.editState.canUndo).toBe(false);
+
+      const serial = 47_000.25;
+      now.mockReturnValue((serial - 1 - 25_569) * 86_400_000);
+      await set(null);
+      now.mockReturnValue((serial - 25_569) * 86_400_000);
+      entropy.mockClear();
+      const automatic = await recalculate();
+      const sampled = entropy.mock.calls.find(([array]) => array instanceof Uint32Array && array.length === 1)?.[0];
+      expect(sampled).toBeInstanceOf(Uint32Array);
+      legacy.setCalculationContext({ nowSerial: serial, randSeed: (sampled as Uint32Array)[0]! });
+      expect(automatic).toMatchObject({ status: 'applied', committed: true, result: legacy.recalculate() });
+      expect(values(await worker.call.readCells(query))).toEqual(values(legacy.readCells(query)));
+      expect(worker.editState.canUndo).toBe(false);
+
+      await worker.submit({ ...identity(), kind: 'setReadOnly', payload: { readOnly: true } });
+      const version = await worker.call.version();
+      expect(await recalculate()).toMatchObject({ status: 'refused', reason: 'read-only', committed: false });
+      expect(await worker.call.version()).toBe(version);
+
+      const sheetXml = async (saved: Uint8Array) =>
+        (await JSZip.loadAsync(saved)).file('xl/worksheets/sheet1.xml')!.async('string');
+      const expected = await sheetXml(await worker.save());
+      now.mockReturnValue((48_000 - 25_569) * 86_400_000);
+      expect(await sheetXml(await recovery.save(() => {}))).toBe(expected);
+    } finally {
+      entropy.mockRestore();
+      timezone.mockRestore();
+      now.mockRestore();
+      restart.mockRestore();
+      legacy.dispose();
+      await worker.dispose();
+    }
+  });
+
   for (const name of ['sample.xlsx', 'charts.xlsx'] as const) {
     test(`matches ${name} frames at open and after edits with increasing epochs`, async () => {
       const bytes = name === 'sample.xlsx' ? fixture : chartFixture;

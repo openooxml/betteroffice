@@ -291,6 +291,7 @@ function harness(realFacade = false, normalizeInput = false) {
       mergedRanges: [], displayList: display('preview', values) };
   });
   workbookSessionInternals.set(session, { replay, editPeerAttached: false, preview,
+    readProposals: async () => ({ ok: true, version: `v${version}`, proposals: [] }),
     cellInput: async (sheet, row, col) => workerCells.get(`${sheet}:${row}:${col}`) ?? '' });
   if (!realFacade) workbookEditPeerInternals.set(edits, {
     fail: () => {},

@@ -7,7 +7,7 @@ import type {
   CommandAck as SharedCommandAck, CommandConnection, CommandEnvelope as SharedCommandEnvelope,
   CommandOutcome, CommandTicket, EchoHooks, FrameEnvelope, SubmitOptions, TicketOutcome,
 } from '../../../../shared/office-session/commands/types';
-import type { CalculationStatus, CellPoint, MergedRange, SelectionFormatting, Viewport, WorkbookHandle } from '../wasm/loader';
+import type { CalculationStatus, CellPoint, MergedRange, SelectionFormatting, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookFrame, WorkbookSheetSummary, WorkbookWireFrame } from './methods';
 import { validWorkbookToolbarArgs } from './commandToolbar';
 import { validateWorkbookReplayEnvelope, type WorkbookReplayMethod, type WorkbookReplayOp } from './replay';
@@ -89,7 +89,7 @@ type ReplayPayload<K extends WorkbookReplayMethod> = Extract<WorkbookReplayOp, {
     { target?: XlsxRangeTarget } & (K extends 'setActiveSheet' ? { expectVersion?: string } : {}) : never
   : never;
 
-export type WorkbookCommandKind = WorkbookReplayMethod | 'select' | 'setReadOnly' | 'applyUpdate' | 'collabPipe';
+export type WorkbookCommandKind = WorkbookReplayMethod | 'recalculate' | 'select' | 'setReadOnly' | 'applyUpdate' | 'collabPipe';
 
 export type WorkbookToolbarPayload = {
   id: 'bold' | 'italic' | 'strikethrough' | 'paintFormat' | 'clear' | 'fontFamily' | 'fontSize' |
@@ -108,6 +108,7 @@ export type WorkbookCommandPayload<K extends WorkbookCommandKind> = K extends Wo
   (K extends 'applyFormat' ? WorkbookIntent & { target: XlsxRangeTarget; formatToken: string } | WorkbookIntent & {
     target: XlsxRangeTarget; capturedFrom: XlsxRangeTarget;
   } : never)
+  : K extends 'recalculate' ? WorkbookIntent & { args: []; calculation?: WorkbookCalculationContext; target?: never }
   : K extends 'collabPipe' ? PipeCommandPayload<AwarenessCursor>
   : K extends 'select' ? { selection: WorkbookCommandSelection }
   : K extends 'applyUpdate' ? { update: Uint8Array; updates?: Uint8Array[] }
@@ -295,6 +296,9 @@ export function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFra
       valid &&= Object.prototype.hasOwnProperty.call(payload, 'context') &&
         (!Object.prototype.hasOwnProperty.call(payload, 'calculation') ||
           payload.context === null && isValidWorkbookCalculationContext(payload.calculation));
+    } else if (command.kind === 'recalculate') {
+      valid &&= payload.target === undefined && Array.isArray(payload.args) && payload.args.length === 0 &&
+        (payload.calculation === undefined || isValidWorkbookCalculationContext(payload.calculation));
     } else if (command.kind === 'select') valid &&= selection(payload.selection);
     else if (command.kind === 'collabPipe') {
       valid &&= validWorkbookPipePayload(payload, pipeFrameBytes);

@@ -763,6 +763,7 @@ export async function createWorkbookSession(
       return (await client.call.cellInputs(sheet, `${column}${row + 1}`)).cells[0]?.[0]?.input ?? '';
     } : undefined,
     preview: source ? async (viewport, sheet, ops) => decodeFrame(await client.call.preview(viewport, sheet, ops)) : undefined,
+    readProposals: () => edits.runAfterEdits(() => client.call.readProposals()),
     get initialCalculation() { return source?.initialCalculation; },
   });
   if (peerSource) peerSources.set(session, peerSource);

@@ -15,7 +15,7 @@ export function XlsxAsyncInThreadSession(props: Omit<XlsxAsyncEditorProps, 'file
     current.current = api;
     const cleanup = props.onReady?.(createInThreadAsyncEditorApi(api, props.collaboration !== undefined, () => {
       if (current.current !== api) throw new XlsxCommandAdmissionError('document-replaced');
-    }, () => latest.current.onSave, () => latest.current.defaultFonts, host?.saveWithWarnings, host?.afterInput));
+    }, () => latest.current.onSave, () => latest.current.defaultFonts, host?.saveWithWarnings, host?.afterInput, host?.recalculate));
     return () => {
       if (current.current === api) current.current = null;
       cleanup?.();

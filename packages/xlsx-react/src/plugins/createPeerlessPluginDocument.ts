@@ -1,6 +1,6 @@
-import type { XlsxEditFailureCode, XlsxEditRequest, XlsxEditResult } from '@betteroffice/xlsx';
+import type { CalculationStatus, XlsxEditFailureCode, XlsxEditRefusal, XlsxEditRequest, XlsxEditResult } from '@betteroffice/xlsx';
 import { XlsxCommandAdmissionError } from '../commands/createXlsxCommandStore';
-import { PeerlessWorkerCommandRefusal, type PeerlessWorkerInputCoordinator } from '../commands/peerlessWorkerInputCoordinator';
+import { PeerlessWorkerCommandRefusal, type PeerlessWorkerCommandInput, type PeerlessWorkerInputCoordinator } from '../commands/peerlessWorkerInputCoordinator';
 import type { PeerlessWorkbookSession } from '../worker/usePeerlessSessionWorkbook';
 import { pluginRefusal, unlessAborted, type XlsxAdmission } from './createPluginClients';
 import type { XlsxPluginDocumentAccess } from './createPluginDocumentAccess';
@@ -16,12 +16,17 @@ interface PeerlessPluginOptions {
   navigator: XlsxPluginDocumentAccess['navigator'];
 }
 
+interface PeerlessPluginDocument extends XlsxPluginDocumentAccess {
+  admitEdits: NonNullable<XlsxPluginDocumentAccess['admitEdits']> & ((identity: object, request: 'recalculate') =>
+    Promise<XlsxAdmission<CalculationStatus | XlsxEditRefusal>>);
+}
+
 const EDIT_FAILURES: ReadonlySet<string> = new Set<XlsxEditFailureCode>([
   'stale-version', 'missing-target', 'content-mismatch', 'overlapping-steps', 'locked-target',
   'read-only', 'unsupported', 'invalid-step', 'limit-exceeded',
 ]);
 
-export function createPeerlessPluginDocument(options: PeerlessPluginOptions): XlsxPluginDocumentAccess {
+export function createPeerlessPluginDocument(options: PeerlessPluginOptions): PeerlessPluginDocument {
   const owner = (identity: object): PeerlessWorkbookSession => {
     const current = options.owner();
     if (current !== identity || !current?.current || current.retiring) {
@@ -50,7 +55,7 @@ export function createPeerlessPluginDocument(options: PeerlessPluginOptions): Xl
     navigations.set(opened, work.then(() => {}, () => {}));
     return work;
   };
-  const document: XlsxPluginDocumentAccess = {
+  const document: PeerlessPluginDocument = {
     identity: () => {
       const current = options.owner();
       return current?.ready && current.current && !current.retiring && !current.failure ? current : null;
@@ -89,61 +94,72 @@ export function createPeerlessPluginDocument(options: PeerlessPluginOptions): Xl
       failure: { code: 'read-only', message: 'The editor is read-only' },
     } : null,
     applyEdits: () => { throw pluginRefusal('unsupported-policy'); },
-    async admitEdits<Refusal>(identity: object, request: XlsxEditRequest,
-      authorize: (recovering: boolean) => Refusal | null, commit: <T>(write: () => T) => T,
-      signals: readonly AbortSignal[] = []) {
-      let started = false;
-      let opened: PeerlessWorkbookSession | null = null;
-      try {
-        opened = owner(identity);
-        const coordinator = input();
-        const work = coordinator.runAfterPendingInput<XlsxEditResult | Refusal>(() => {
-          owner(identity);
-          const denial = authorize(false);
-          if (denial) return denial;
-          const readOnly = document.readOnlyRefusal(identity);
-          if (readOnly) return readOnly;
-          return coordinator.command({ kind: 'applyEdits', payload: { args: [request] } }, {
-            acknowledge: commit,
-            dispatch(write) {
-              owner(identity);
-              const denied = authorize(false) ?? document.readOnlyRefusal(identity);
-              if (denied) throw denied;
-              started = true;
-              return commit(write);
-            },
-          }).result.then((status) => {
-            if (!status.result) throw pluginRefusal('input-failed');
-            return status.result as XlsxEditResult;
-          });
-        });
-        const value = await unlessAborted(signals, work, () => started);
-        if (value === null) {
-          const denial = authorize(false);
-          if (denial) return { ok: true as const, value: denial };
-          throw pluginRefusal('aborted');
-        }
-        if (!started) owner(identity);
-        return { ok: true as const, value };
-      } catch (error) {
-        if (refused(error)) return { ok: true as const, value: error as Refusal };
-        if (error instanceof PeerlessWorkerCommandRefusal) {
-          if (error.status.result) return { ok: true as const, value: error.status.result as XlsxEditResult };
-          const code = error.status.reason;
-          if (code && EDIT_FAILURES.has(code) && opened) return { ok: true as const, value: {
-            ok: false as const, version: opened.session.confirmedBasis.version,
-            failure: { code: code as XlsxEditFailureCode, message: error.message },
-          } };
-        }
-        return admissionFailure<XlsxEditResult | Refusal>(error);
-      }
-    },
+    admitEdits,
     commands: options.commands,
     navigator: {
       selectCells: (identity, ...args) => navigate(identity, () => options.navigator.selectCells(identity, ...args)),
       scrollToCell: (identity, ...args) => navigate(identity, () => options.navigator.scrollToCell(identity, ...args)),
     },
   };
+
+  function admitEdits(identity: object, request: 'recalculate'): Promise<XlsxAdmission<CalculationStatus | XlsxEditRefusal>>;
+  function admitEdits<Refusal>(identity: object, request: XlsxEditRequest,
+    authorize: (recovering: boolean) => Refusal | null, commit: <T>(write: () => T) => T,
+    signals?: readonly AbortSignal[]): Promise<XlsxAdmission<XlsxEditResult | Refusal>>;
+  async function admitEdits<Refusal>(identity: object, request: XlsxEditRequest | 'recalculate',
+    authorize: (recovering: boolean) => Refusal | null = () => null,
+    commit: <T>(write: () => T) => T = (write) => write(), signals: readonly AbortSignal[] = []):
+    Promise<XlsxAdmission<XlsxEditResult | CalculationStatus | Refusal>> {
+    let started = false;
+    let opened: PeerlessWorkbookSession | null = null;
+    try {
+      opened = owner(identity);
+      const coordinator = input();
+      const work = coordinator.runAfterPendingInput<XlsxEditResult | CalculationStatus | Refusal>(() => {
+        owner(identity);
+        const denial = authorize(false);
+        if (denial) return denial;
+        const readOnly = document.readOnlyRefusal(identity);
+        if (readOnly) return readOnly;
+        const command: PeerlessWorkerCommandInput = request === 'recalculate'
+          ? { kind: 'recalculate', payload: { args: [] } }
+          : { kind: 'applyEdits', payload: { args: [request] } };
+        return coordinator.command(command, {
+          acknowledge: commit,
+          dispatch(write) {
+            owner(identity);
+            const denied = authorize(false) ?? document.readOnlyRefusal(identity);
+            if (denied) throw denied;
+            started = true;
+            return commit(write);
+          },
+        }).result.then((status) => {
+          if (!status.result) throw pluginRefusal('input-failed');
+          return status.result as XlsxEditResult | CalculationStatus;
+        });
+      });
+      const value = await unlessAborted(signals, work, () => started);
+      if (value === null) {
+        const denial = authorize(false);
+        if (denial) return { ok: true as const, value: denial };
+        throw pluginRefusal('aborted');
+      }
+      if (!started) owner(identity);
+      return { ok: true as const, value };
+    } catch (error) {
+      if (refused(error)) return { ok: true as const, value: error as Refusal };
+      if (error instanceof PeerlessWorkerCommandRefusal) {
+        if (error.status.result) return { ok: true as const, value: error.status.result as XlsxEditResult };
+        const code = error.status.reason;
+        if (code && EDIT_FAILURES.has(code) && opened) return { ok: true as const, value: {
+          ok: false as const, version: opened.session.confirmedBasis.version,
+          failure: { code: code as XlsxEditFailureCode, message: error.message },
+        } };
+      }
+      return admissionFailure<XlsxEditResult | CalculationStatus | Refusal>(error);
+    }
+  }
+
   return document;
 }
 
