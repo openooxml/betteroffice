@@ -162,7 +162,7 @@ pub(crate) static DEFAULT_MARK_STYLES: MarkStyles = MarkStyles {
 const WORD_MOVE_COLOR: MarkColor = MarkColor::Value("#2C6234");
 const WORD_MARGIN_STYLE: MarkStyle = MarkStyle {
     margin_bar: Some(MarginBarRule::Spec(MarginBar {
-        side: Some(Side::Left),
+        side: Some(Side::Outer),
         color: Some(MarkColor::Value(CHANGE_BAR_COLOR)),
         width: Some(CHANGE_BAR_WIDTH_PX),
     })),
@@ -260,7 +260,7 @@ mod tests {
         let double = line(LineStyle::Double, moved, None);
         let margin = MarkStyle {
             margin_bar: Some(MarginBarRule::Spec(MarginBar {
-                side: Some(Side::Left),
+                side: Some(Side::Outer),
                 color: Some(MarkColor::Value("#000000")),
                 width: Some(0.96),
             })),
