@@ -250,12 +250,22 @@ fn word_uses_the_first_listed_colour_for_an_author() {
 #[test]
 fn word_paired_moves_keep_green_words_and_double_rules() {
     let runs = json!([
-        changed("text", "Before", "isDeletion", json!({
-            "revisionPaint": { "deletionColor": MOVE, "deletionMove": true }
-        })),
-        changed("text", "After", "isInsertion", json!({
-            "revisionPaint": { "insertionColor": MOVE, "insertionMove": true }
-        }))
+        changed(
+            "text",
+            "Before",
+            "isDeletion",
+            json!({
+                "revisionPaint": { "deletionColor": MOVE, "deletionMove": true }
+            })
+        ),
+        changed(
+            "text",
+            "After",
+            "isInsertion",
+            json!({
+                "revisionPaint": { "insertionColor": MOVE, "insertionMove": true }
+            })
+        )
     ]);
     for shaped in [false, true] {
         let dl = line_word(runs.clone(), ada_is_known(), shaped);
@@ -277,16 +287,21 @@ fn word_paired_moves_keep_green_words_and_double_rules() {
 
 #[test]
 fn an_inserted_inline_chart_keeps_its_title_paint_and_revision_colour() {
-    let runs = json!([changed("image", "", "isInsertion", json!({
-        "width": 192,
-        "height": 96,
-        "inlineChart": {
-            "id": "chart:inline", "width": 192, "height": 96,
-            "chart": { "chartType": "column", "title": "Sales", "series": [{
-                "name": "North", "categories": ["Q1"], "values": [2.0]
-            }] }
-        }
-    }))]);
+    let runs = json!([changed(
+        "image",
+        "",
+        "isInsertion",
+        json!({
+            "width": 192,
+            "height": 96,
+            "inlineChart": {
+                "id": "chart:inline", "width": 192, "height": 96,
+                "chart": { "chartType": "column", "title": "Sales", "series": [{
+                    "name": "North", "categories": ["Q1"], "values": [2.0]
+                }] }
+            }
+        })
+    )]);
     let dl = line_word(runs, ada_is_known(), false);
     let title = dl.pages[0]
         .primitives
@@ -326,7 +341,12 @@ fn the_default_look_recolors_only_rules_for_a_listed_author() {
 
 #[test]
 fn an_insertion_inside_a_deletion_uses_the_deletion_colour_for_words_rules_and_leaders() {
-    let text = changed("text", "Nested", "isInsertion", json!({ "isDeletion": true }));
+    let text = changed(
+        "text",
+        "Nested",
+        "isInsertion",
+        json!({ "isDeletion": true }),
+    );
     let default = line(json!([text.clone()]), ada_is_known(), false);
     assert_eq!(words_color(&default, "Nested"), "#c62828");
 
@@ -341,13 +361,21 @@ fn an_insertion_inside_a_deletion_uses_the_deletion_colour_for_words_rules_and_l
             json!(null),
             json!({ "glyph": ".", "count": 3, "advance": 5.0 }),
         ] {
-            let tab = changed("tab", "", "isInsertion", json!({
-                "isDeletion": true, "leaderGlyphs": glyphs
-            }));
+            let tab = changed(
+                "tab",
+                "",
+                "isInsertion",
+                json!({
+                    "isDeletion": true, "leaderGlyphs": glyphs
+                }),
+            );
             let dl = line_word(json!([text.clone(), tab]), authors.clone(), false);
             assert_eq!(words_color(&dl, "Nested"), color);
             for deco in [DecoKind::Underline, DecoKind::Strike] {
-                assert_eq!(rule(&dl, deco, RevisionKind::Ins), (color.to_owned(), false));
+                assert_eq!(
+                    rule(&dl, deco, RevisionKind::Ins),
+                    (color.to_owned(), false)
+                );
             }
             let leader = dl.pages[0]
                 .primitives
@@ -524,7 +552,10 @@ fn a_word_format_change_keeps_its_own_rule_colours() {
         rule(&dl, DecoKind::Underline, RevisionKind::Format).0,
         "#778899"
     );
-    assert_eq!(rule(&dl, DecoKind::Strike, RevisionKind::Format).0, "#445566");
+    assert_eq!(
+        rule(&dl, DecoKind::Strike, RevisionKind::Format).0,
+        "#445566"
+    );
 }
 
 #[test]
