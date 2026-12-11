@@ -140,7 +140,11 @@ pub(crate) static DEFAULT_MARK_STYLES: MarkStyles = MarkStyles {
     move_from: DEFAULT_DELETION,
     move_to: DEFAULT_INSERTION,
     format_change: MarkStyle {
-        underline: Some(rule(LineStyle::Dotted, MarkColor::Value("#6a1b9a"), Some(1.0))),
+        underline: Some(rule(
+            LineStyle::Dotted,
+            MarkColor::Value("#6a1b9a"),
+            Some(1.0),
+        )),
         ..EMPTY_STYLE
     },
 };
