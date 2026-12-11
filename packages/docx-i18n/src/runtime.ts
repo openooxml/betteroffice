@@ -11,7 +11,9 @@
  * ```ts
  * import { createT, deepMerge } from '@betteroffice/docx-i18n/runtime';
  * import { en } from '@betteroffice/docx-i18n/en';
- * const t = createT(deepMerge(en, overrides), 'en');
+ * import type { LocaleStrings } from '@betteroffice/docx-i18n';
+ * const overrides = { formattingBar: { bold: 'Bold text' } };
+ * const t = createT(deepMerge(en, overrides) as LocaleStrings, 'en');
  * ```
  *
  * @packageDocumentation
