@@ -76,6 +76,7 @@ workbook, and its command store is shared with the toolbar and host controls.
 | `version()`, `readCells`, `findText` | Read after pending input commits. |
 | `mediaBytes(path)` | Read the original bytes of a picture part after pending input commits; `undefined` when no picture draws that path. |
 | `calculationStatus()`, `setCalculationContext(ctx)` | Read live status or pin the clock and random seed for later edits after pending input commits. Pass `null` to return to the automatic clock and seed. |
+| `recalculate()` | Recalculate all formulas after pending input commits and return the calculation status. |
 | `readProposals()` | Read pending proposals in the order they were made, after pending input commits, each marked `stale` when it no longer applies cleanly to the current workbook. |
 | `validateEdits`, `applyEdits` | Validate or apply version-checked batches; refuse while read-only. |
 | `save()` | Commit input, return bytes and call `onSave` without downloading or consulting `onSaveRequest`. |
