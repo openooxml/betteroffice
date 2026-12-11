@@ -3982,7 +3982,7 @@ fn is_change_bar(primitive: &Primitive, ctx: &RenderCtx<'_>) -> bool {
             && num_f64(&rect.w) == round3(bar.width))
 }
 
-fn change_bar_x(page: &PageIn, page_number: u64, mirror_margins: bool) -> f64 {
+fn change_bar_x(page: &PageIn, page_number: u64, mirror_margins: bool, width: f64) -> f64 {
     let offset = crate::revision_colors::CHANGE_BAR_MARGIN_OFFSET_PX;
     if mirror_margins
         && !page
@@ -3990,7 +3990,6 @@ fn change_bar_x(page: &PageIn, page_number: u64, mirror_margins: bool) -> f64 {
             .unwrap_or(page_number)
             .is_multiple_of(2)
     {
-        let width = crate::revision_colors::CHANGE_BAR_WIDTH_PX;
         (page.size.w - page.margins.right + offset).min(page.size.w - width)
     } else {
         (page.margins.left - offset).max(0.0)
@@ -6739,11 +6738,12 @@ fn build_display_list_selected(
             field_widths: None,
             reservations: Some(&page_reservations),
             gridlines: Some(&page_gridlines),
-            change_bar_x: mark_styles.margin_bar().is_some().then(|| {
+            change_bar_x: mark_styles.margin_bar().map(|bar| {
                 change_bar_x(
                     page,
                     page_number,
                     render_options.mirror_margins == Some(true),
+                    bar.width,
                 )
             }),
             word_revisions,
@@ -18788,9 +18788,10 @@ mod tests {
         }))
         .unwrap();
         let width = crate::revision_colors::CHANGE_BAR_WIDTH_PX;
-        assert_eq!(change_bar_x(&page, 1, true), 300.0 - width);
+        assert_eq!(change_bar_x(&page, 1, true, width), 300.0 - width);
+        assert_eq!(change_bar_x(&page, 1, true, 2.5), 300.0 - 2.5);
         page.section_page_number = Some(8);
-        assert_eq!(change_bar_x(&page, 2, true), 0.0);
+        assert_eq!(change_bar_x(&page, 2, true, width), 0.0);
     }
 
     #[test]

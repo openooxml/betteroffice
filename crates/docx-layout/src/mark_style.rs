@@ -361,6 +361,17 @@ mod tests {
         }));
         styles.move_to.margin_bar = Some(MarginBarRule::On);
         assert_eq!(
+            MarkStyles {
+                deletion: MarkStyle::default(),
+                ..styles.clone()
+            }
+            .margin_bar(),
+            Some(BarPaint {
+                color: CHANGE_BAR_COLOR,
+                width: CHANGE_BAR_WIDTH_PX,
+            })
+        );
+        assert_eq!(
             styles.margin_bar(),
             Some(BarPaint {
                 color: "#123456",
