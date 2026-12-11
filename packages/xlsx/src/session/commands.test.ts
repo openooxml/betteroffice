@@ -2023,6 +2023,30 @@ describe('workbook commands', () => {
     });
   }
 
+  test('reads conditional formats by command sheet ID after a sheet is removed and restored', async () => {
+    const { handle, session } = await trackedSession(undefined, plainBytes);
+    try {
+      const [first, second] = session.state.sheets;
+      const readRules = (sheetId: string) => session.call.readConditionalFormats({ sheetId });
+      const apply = (seq: number, kind: WorkbookCommand['kind'], args: unknown[]) =>
+        session.submit(command(session, seq, kind, { args }));
+      expect(await readRules(second.id)).toEqual({ ok: true, version: handle.version(), rules: [] });
+      expect(await apply(1, 'applyOps', [[{ type: 'removeSheet', index: 0 }]])).toMatchObject({ status: 'applied' });
+      expect(await apply(2, 'applyEdits', [{ expectVersion: handle.version(), steps: [{
+        op: 'addConditionalFormat', target: a1Target(second.id, 'A1'),
+        rule: { type: 'expression', formulas: ['1'], format: { bold: true } },
+      }] }])).toMatchObject({ status: 'applied' });
+      const rules = handle.conditionalFormats(0);
+      expect(rules).toHaveLength(1);
+      expect(await readRules(second.id)).toEqual({ ok: true, version: handle.version(), rules });
+      expect(await readRules(first.id)).toEqual({ ok: false, version: handle.version(), rules: [] });
+      expect(await apply(3, 'undo', [])).toMatchObject({ status: 'applied' });
+      expect(await apply(4, 'undo', [])).toMatchObject({ status: 'applied' });
+      expect(await readRules(first.id)).toEqual({ ok: true, version: handle.version(), rules: [] });
+      expect(await readRules(second.id)).toEqual({ ok: true, version: handle.version(), rules: [] });
+    } finally { await session.dispose(); }
+  });
+
   test('conditional format receipts read rules only after a committed addition', async () => {
     const { handle, session } = await trackedSession();
     const reads = spyOn(XlsxDocument.prototype, 'conditionalFormatsJson');

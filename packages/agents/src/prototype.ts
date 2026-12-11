@@ -1,5 +1,5 @@
 import { wasmBytes } from '#agents-engines';
-import { DocumentToolError, type GrepOptions, type RenderedPage } from './types';
+import { DocumentToolError, type AcceptResult, type GrepOptions, type ProposalList, type RejectResult, type RenderedPage, type VerifyReport } from './types';
 import { editLimit } from './edit-limits';
 
 export interface PrototypeOptions {
@@ -105,7 +105,7 @@ export abstract class PrototypeDocument<Change, Step> {
     return structuredClone({ ...held.value, stale: this.isStale(held) });
   }
 
-  listProposals() {
+  listProposals(): ProposalList<'xlsx' | 'pptx'> {
     this.alive();
     this.synchronizeProposals();
     return [...this.proposals.values()].map(held => {
@@ -114,7 +114,7 @@ export abstract class PrototypeDocument<Change, Step> {
     });
   }
 
-  async accept(id: string, options: { tracked?: boolean; date?: string } = {}) {
+  async accept(id: string, options: { tracked?: boolean; date?: string } = {}): Promise<AcceptResult<'xlsx' | 'pptx'>> {
     if (options.tracked || options.date) throw new DocumentToolError('UNSUPPORTED', 'Tracked acceptance is available for DOCX only. Omit tracked and date.');
     const held = this.pending(id);
     const receipt = held.engineId ? this.acceptProposal(held.engineId, held.steps, held.value.version) : this.apply(held.steps, held.value.version);
@@ -122,7 +122,7 @@ export abstract class PrototypeDocument<Change, Step> {
     return { id, status: 'accepted' as const, receipt };
   }
 
-  reject(id: string) {
+  reject(id: string): RejectResult<'xlsx' | 'pptx'> {
     const held = this.held(id);
     if (held.value.status !== 'pending') throw new DocumentToolError('PROPOSAL_CLOSED', `Proposal is ${held.value.status}.`);
     if (held.engineId) this.rejectProposal(held.engineId);
@@ -141,7 +141,7 @@ export abstract class PrototypeDocument<Change, Step> {
     return this.save(id ? this.pending(id).steps : undefined);
   }
 
-  async verify(id?: string, _options?: { structure?: boolean }) {
+  async verify(id?: string, _options?: { structure?: boolean }): Promise<VerifyReport<'xlsx' | 'pptx'>> {
     const bytes = await this.export(id);
     await this.reopen(bytes);
     return { reopened: true, bytes: bytes.length, checks: ['save', 'reopen'], unchecked: ['visual fidelity', 'semantic correctness', ...(this.format === 'xlsx' ? ['formula correctness'] : [])] };

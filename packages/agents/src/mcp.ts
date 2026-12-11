@@ -3,7 +3,7 @@ import { PptxAgentPresentation } from './pptx';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { clampingNotes, dateSchema, readLimit, toolInputIssues } from './tool-input';
+import { acceptDateSchema, clampingNotes, readLimit, toolInputIssues } from './tool-input';
 import { DocumentToolError, type DocumentRenderer } from './types';
 import { XlsxAgentWorkbook } from './xlsx';
 import { registerXlsxTools } from './xlsx-mcp';
@@ -84,9 +84,7 @@ export async function createOfficeMcpServer(options: { root: string; renderer?: 
   tool('office_outline', 'List DOCX paragraphs, PPTX slide paragraphs, or XLSX sheets (sheetId and name). For DOCX/PPTX comments use story \'comments\' to list IDs, parentId, author, date and bounded text. PPTX also lists initials, resolved/status, slideId, slide number and position in points; office_read accepts the comment ref for full text. DOCX includes done and anchor refs. Filter story; headingsOnly is DOCX-only. DOCX table cell paragraphs include table {story,index,row,column,rows,columns}, one-based, plus rowSpan/colSpan for merged cells; list paragraphs include list {level}, zero-based. DOCX sections lists one-based numbers, first/last paragraph refs, orientation, size and margins in twips; paginate independently with sectionOffset, sectionLimit and sections.nextOffset. Paginate paragraphs with nextOffset.', { document, story: path.optional(), headingsOnly: z.boolean().optional(), offset, limit, sectionOffset: offset, sectionLimit: limit }, true, args => result(workspace.get(args.document).list(args)));
   tool('office_grep', 'Find literal text with bounded context. DOCX/PPTX return match IDs for office_propose; XLSX returns cell handles for office_propose_cells, searching displayed values case-sensitively. story filters a DOCX/PPTX story or XLSX sheetId. Follow nextCursor; if truncated remains true, narrow query or story.', { document, query: z.string().min(1).max(1000), caseSensitive: z.boolean().optional(), story: path.optional(), limit, cursor: identifier.optional() }, true, args => result(workspace.get(args.document).grep(args)));
   tool('office_read', 'Read a ref from outline/grep/cells: a DOCX/PPTX paragraph, PPTX comment, or XLSX cell display text. Default 4000 UTF-16 units; follow nextStart. DOCX includes formatting in points and the table position of cell paragraphs; XLSX includes a bounded value/formula summary; field selects displayText (default), formula, or value for paginated full text.', { document, ref: identifier, start: offset, length: readLimit(16000), field: z.enum(['displayText', 'formula', 'value']).optional() }, true, args => {
-    const opened = workspace.get(args.document);
-    if (args.field && !(opened instanceof XlsxAgentWorkbook)) throw new DocumentToolError('UNSUPPORTED_FORMAT', 'field is an XLSX-only read option.');
-    return result(opened.read(args.ref, args));
+    return result(workspace.get(args.document).read(args.ref, args));
   });
   tool('docx_read_runs', 'DOCX: read paragraphs with stable run IDs and a deduplicated formats dictionary for docx_edit set_runs. IDs require the paragraph revision returned here. Fixed tokens {id,kind} cannot be edited. Default 50 paragraphs, maximum 200; maxChars defaults to 32000 UTF-16 units and stops at a paragraph boundary, returning at least one paragraph. Follow nextOffset.', {
     document, story: path.optional(), offset, limit: z.number().int().min(1).max(200).optional(), maxChars: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
@@ -96,14 +94,11 @@ export async function createOfficeMcpServer(options: { root: string; renderer?: 
     return result(opened.readRuns(args));
   });
   tool('office_cells', 'XLSX: read an A1 range and cell handles for staged edits with office_propose_cells. For direct range edits, use xlsx_read_range and xlsx_write_range. Includes empty cells, values and formulas; follow nextOffset. Long text uses office_read.', { document, sheet: identifier, range: z.string().min(1).max(40), offset, limit }, true, args => {
-    const workbook = workspace.get(args.document);
-    if (!(workbook instanceof XlsxAgentWorkbook)) throw new DocumentToolError('UNSUPPORTED_FORMAT', 'office_cells requires an XLSX workbook.');
-    return result(workbook.readCells(args));
+    return result(XlsxAgentWorkbook.prototype.readCells.call(workspace.get(args.document), args));
   });
   tool('office_render', 'DOCX only: view a page as PNG using the document engine. page is one-based. Supply proposal to see its proposed result without changing the live document. Returns pageCount and render warnings.', { document, page: z.number().int().min(1).max(100000).default(1), proposal: proposal.optional() }, true, async args => {
     const opened = workspace.get(args.document);
-    if (opened.overview().format === 'pptx') throw new DocumentToolError('UNSUPPORTED', 'Use pptx_preview with a slide ID from pptx_outline.');
-    const { png, ...metadata } = await opened.render(args.page, args.proposal);
+    const { png, ...metadata } = await (opened.format === 'pptx' ? opened.render() : opened.render(args.page, args.proposal));
     const output = result(metadata);
     output.content.push({ type: 'image', mimeType: 'image/png', data: Buffer.from(png).toString('base64') });
     return output;
@@ -131,7 +126,7 @@ export async function createOfficeMcpServer(options: { root: string; renderer?: 
       return result(workbook.proposeCells(args));
     });
     tool('office_review', 'List proposals, or supply proposal to inspect exact before/after changes, attribution, status, and staleness. A stale proposal must be re-created from fresh reads.', { document, proposal: proposal.optional() }, true, args => result(args.proposal ? workspace.get(args.document).review(args.proposal) : { proposals: workspace.get(args.document).listProposals() }));
-    tool('office_accept', 'Apply a proposal to the open document atomically. Stale targets are rejected. DOCX only: use tracked=true to retain native Word tracked changes; date is an ISO timestamp or YYYY-MM-DD (midnight UTC) and defaults to now. Export afterwards to save a file.', { document, proposal, tracked: z.boolean().optional(), date: dateSchema.optional() }, false, async args => result(await workspace.get(args.document).accept(args.proposal, args)));
+    tool('office_accept', 'Apply a proposal to the open document atomically. Stale targets are rejected. DOCX only: use tracked=true to retain native Word tracked changes; date is an ISO timestamp or YYYY-MM-DD (midnight UTC) and defaults to now. Export afterwards to save a file.', { document, proposal, tracked: z.boolean().optional(), date: acceptDateSchema.optional() }, false, async args => result(await workspace.get(args.document).accept(args.proposal, args)));
     tool('office_reject', 'Discard a pending proposal without editing the document.', { document, proposal }, false, async args => {
       const opened = workspace.get(args.document);
       return result(opened instanceof DocxAgentDocument ? await opened.rejectAsync(args.proposal) : opened.reject(args.proposal));

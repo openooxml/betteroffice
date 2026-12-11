@@ -1,4 +1,5 @@
-import { engines, loadCanvas } from '#agents-engines';
+import { loadCanvas } from '#agents-engines';
+import { engineFor } from './handle-engine';
 import { imageSize } from 'image-size';
 import { createFontProvider } from '@betteroffice/fonts';
 import type { YrsSession } from '@betteroffice/docx/yrs';
@@ -37,7 +38,7 @@ export const renderDocxPage: DocumentRenderer = async (session, pageNumber) => {
 
 /** Lays out a private copy, so a caller's session keeps its layout and display state. */
 async function layoutDocxPage(original: YrsSession) {
-  const { module } = await engines.load('docx');
+  const { module } = await engineFor(original, 'docx');
   const sourceDocument = original.materializeDocx();
   if (!sourceDocument) throw new DocumentToolError('UNSUPPORTED', 'Rendering requires a session opened from DOCX bytes.');
   const session = await module.yrs.createYrsSession();

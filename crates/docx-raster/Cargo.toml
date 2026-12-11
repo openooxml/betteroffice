@@ -17,8 +17,10 @@ name = "docx_raster"
 [features]
 default = ["base-latin"]
 base-latin = ["docx-layout/base-latin", "ooxml-text/base-latin"]
+pdf = ["docx-layout/pdf", "dep:ooxml-pdf"]
 
 [dependencies]
+ooxml-pdf = { workspace = true, optional = true }
 ooxml-raster = { workspace = true, features = ["svg", "downscale"] }
 ooxml-metafile = { workspace = true, features = ["svg"] }
 base64 = "0.22"
