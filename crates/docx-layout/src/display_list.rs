@@ -4235,12 +4235,10 @@ fn run_revision(
     author: Option<&String>,
     date: Option<&String>,
     revision_id: Option<String>,
-    word_revisions: bool,
 ) -> Option<Revision> {
-    let kind = match (is_insertion, is_deletion, word_revisions) {
-        (_, Some(true), true) => RevisionKind::Del,
-        (Some(true), _, _) => RevisionKind::Ins,
-        (_, Some(true), false) => RevisionKind::Del,
+    let kind = match (is_insertion, is_deletion) {
+        (Some(true), _) => RevisionKind::Ins,
+        (_, Some(true)) => RevisionKind::Del,
         _ => return None,
     };
     Some(Revision {
@@ -4784,7 +4782,6 @@ fn stamp_image_run_metadata(
         run.change_author.as_ref(),
         run.change_date.as_ref(),
         run.change_revision_id.map(|id| id.to_string()),
-        word_revisions,
     ) {
         if word_revisions && let Some(paint) = &run.revision_paint {
             revision.revision_color = paint
@@ -8964,13 +8961,6 @@ fn emit_line<'a>(
                 img_attrs.logical_order = *logical_order;
                 img_attrs.bidi_level = logical_order.map(|_| *level);
                 stamp_image_run_attrs(&mut img_attrs, imr, pen_x, y, ctx.word_revisions);
-                if ctx.word_revisions
-                    && imr.is_insertion == Some(true)
-                    && imr.is_deletion == Some(true)
-                    && let Some(revision) = &mut img_attrs.revision
-                {
-                    revision.kind = RevisionKind::Ins;
-                }
                 prims.push(Primitive::Image(ImagePrimitive {
                     rel_id: imr.src.clone(),
                     x: px(pen_x),
@@ -9300,10 +9290,10 @@ fn run_change(fmt: &RunFormattingIn, word_revisions: bool) -> Option<Revision> {
         fmt.change_author.as_ref(),
         fmt.change_date.as_ref(),
         fmt.change_revision_id.map(|id| id.to_string()),
-        word_revisions,
     )?;
     if word_revisions && let Some(paint) = &fmt.revision_paint {
         revision.revision_color = match revision.kind {
+            RevisionKind::Ins if fmt.is_deletion == Some(true) => paint.deletion_color.clone(),
             RevisionKind::Ins if paint.insertion_move => paint.insertion_color.clone(),
             RevisionKind::Del if paint.deletion_move => paint.deletion_color.clone(),
             _ => None,

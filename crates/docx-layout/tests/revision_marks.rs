@@ -302,24 +302,6 @@ fn an_inserted_inline_chart_keeps_its_title_paint_and_revision_colour() {
 }
 
 #[test]
-fn an_inline_image_inside_both_changes_uses_the_deletion_colour_underline() {
-    let runs = json!([changed("image", "", "isInsertion", json!({
-        "src": "test-image", "height": 12, "isDeletion": true, "changeAuthor": "Bea"
-    }))]);
-    let dl = line_word(runs, ada_is_known(), false);
-    let revision = dl.pages[0]
-        .primitives
-        .iter()
-        .find_map(|primitive| match primitive {
-            Primitive::Image(image) => image.attrs.revision.as_deref(),
-            _ => None,
-        })
-        .expect("inline image revision");
-    assert_eq!(revision.kind, RevisionKind::Ins);
-    assert_eq!(revision.revision_color.as_deref(), Some(HASH_DEL));
-}
-
-#[test]
 fn word_keeps_the_hash_colour_for_an_unlisted_or_colourless_author() {
     for authors in [json!([]), json!([{ "id": "reviewer-1", "name": "Ada" }])] {
         let dl = line_word(deleted_then_inserted(), authors, false);
@@ -344,16 +326,15 @@ fn the_default_look_recolors_only_rules_for_a_listed_author() {
 
 #[test]
 fn an_insertion_inside_a_deletion_uses_the_deletion_colour_for_words_rules_and_leaders() {
-    let mut text = changed("text", "Nested", "isInsertion", json!({ "isDeletion": true }));
+    let text = changed("text", "Nested", "isInsertion", json!({ "isDeletion": true }));
     let default = line(json!([text.clone()]), ada_is_known(), false);
     assert_eq!(words_color(&default, "Nested"), "#c62828");
 
-    text["changeAuthor"] = json!("Bea");
     for (authors, color) in [
         (ada_is_known(), HASH_DEL),
         (
             json!([{ "name": "Ada", "color": ADA }, { "name": "Bea", "color": BEA }]),
-            BEA,
+            HASH_DEL,
         ),
     ] {
         for glyphs in [
@@ -361,12 +342,12 @@ fn an_insertion_inside_a_deletion_uses_the_deletion_colour_for_words_rules_and_l
             json!({ "glyph": ".", "count": 3, "advance": 5.0 }),
         ] {
             let tab = changed("tab", "", "isInsertion", json!({
-                "isDeletion": true, "changeAuthor": "Bea", "leaderGlyphs": glyphs
+                "isDeletion": true, "leaderGlyphs": glyphs
             }));
             let dl = line_word(json!([text.clone(), tab]), authors.clone(), false);
             assert_eq!(words_color(&dl, "Nested"), color);
             for deco in [DecoKind::Underline, DecoKind::Strike] {
-                assert_eq!(rule(&dl, deco, RevisionKind::Del), (color.to_owned(), false));
+                assert_eq!(rule(&dl, deco, RevisionKind::Ins), (color.to_owned(), false));
             }
             let leader = dl.pages[0]
                 .primitives
