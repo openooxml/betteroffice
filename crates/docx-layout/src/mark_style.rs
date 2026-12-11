@@ -1,7 +1,5 @@
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
-
 use crate::revision_colors::{CHANGE_BAR_COLOR, CHANGE_BAR_WIDTH_PX};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,12 +80,6 @@ pub(crate) enum MarkBase {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum AuthorColors {
-    List(Vec<String>),
-    Map(BTreeMap<String, String>),
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MarkStyles {
     pub(crate) base: Option<MarkBase>,
     pub(crate) insertion: MarkStyle,
@@ -95,9 +87,6 @@ pub(crate) struct MarkStyles {
     pub(crate) move_from: MarkStyle,
     pub(crate) move_to: MarkStyle,
     pub(crate) format_change: MarkStyle,
-    pub(crate) hovered: Option<Box<MarkStyles>>,
-    pub(crate) selected: Option<Box<MarkStyles>>,
-    pub(crate) author_colors: Option<AuthorColors>,
 }
 
 const EMPTY_STYLE: MarkStyle = MarkStyle {
@@ -154,9 +143,6 @@ pub(crate) static DEFAULT_MARK_STYLES: MarkStyles = MarkStyles {
         underline: Some(rule(LineStyle::Dotted, MarkColor::Value("#6a1b9a"), Some(1.0))),
         ..EMPTY_STYLE
     },
-    hovered: None,
-    selected: None,
-    author_colors: None,
 };
 
 const WORD_MOVE_COLOR: MarkColor = MarkColor::Value("#2C6234");
@@ -192,9 +178,6 @@ pub(crate) static WORD_MARK_STYLES: MarkStyles = MarkStyles {
         ..WORD_MARGIN_STYLE
     },
     format_change: WORD_MARGIN_STYLE,
-    hovered: None,
-    selected: None,
-    author_colors: None,
 };
 
 pub(crate) fn preset(base: MarkBase) -> &'static MarkStyles {
@@ -293,9 +276,6 @@ mod tests {
         ] {
             assert!(std::ptr::eq(preset(base), styles));
             assert_eq!(styles.base, Some(base));
-            assert!(styles.hovered.is_none());
-            assert!(styles.selected.is_none());
-            assert!(styles.author_colors.is_none());
         }
     }
 }
