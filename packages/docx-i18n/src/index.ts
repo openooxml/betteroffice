@@ -34,6 +34,7 @@
 
 import enJson from '../en.json';
 import arJson from '../ar.json';
+import daJson from '../da.json';
 import deJson from '../de.json';
 import esJson from '../es.json';
 import frJson from '../fr.json';
@@ -73,6 +74,7 @@ export type LocaleStrings = typeof en;
 export type LocaleCode =
   | 'en'
   | 'ar'
+  | 'da'
   | 'de'
   | 'es'
   | 'fr'
@@ -97,6 +99,9 @@ export const en = enJson;
 
 /** Arabic (`ar`). Community-maintained; null leaves fall back to English. @public */
 export const ar: PartialLocaleStrings = arJson;
+
+/** Danish (`da`). Community-maintained; null leaves fall back to English. @public */
+export const da: PartialLocaleStrings = daJson;
 
 /** German (`de`). Community-maintained; null leaves fall back to English. @public */
 export const de: PartialLocaleStrings = deJson;
@@ -169,6 +174,7 @@ export const zhTW: PartialLocaleStrings = zhTWJson;
 export const locales: Record<LocaleCode, PartialLocaleStrings> = {
   en,
   ar,
+  da,
   de,
   es,
   fr,

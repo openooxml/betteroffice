@@ -172,6 +172,7 @@ test('remount_request_with_pending_echo_restages_context_and_background', async 
   const createCanvas = () => ({ width: 600, height: 800, getContext: () => ({
     save() {}, restore() {}, setTransform() {}, transform() {}, beginPath() {}, rect() {}, clip() {},
     clearRect() {}, fillRect() {}, translate() {}, scale() {},
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
     drawImage() { texts.push(''); },
     fill(path: { glyph: number }) { texts.push(texts.pop()! + String.fromCharCode(path.glyph)); },
   }) }) as unknown as HTMLCanvasElement;
