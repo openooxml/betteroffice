@@ -1,21 +1,35 @@
 import { editCharts, listCharts, readChartText, type XlsxChartEdit, type XlsxChartTextRead } from './xlsx-charts';
-import { translateFormulasOn, type WorkbookHandle, type XlsxCellRead, type XlsxEditStep } from '@betteroffice/xlsx';
+import { translateFormulasOn, type WorkbookHandle, type XlsxCellRead, type XlsxEditStep, type XlsxMarkdownOptions } from '@betteroffice/xlsx';
 import { engines } from '#agents-engines';
 import type { WorkbookEditPeer } from '@betteroffice/xlsx/worker';
-import { DocumentToolError, type GrepOptions, type TextEdit } from './types';
-import { setAutoFilter, applyXlsxFormatting, editConditionalFormats, editXlsxDefinedNames, listXlsxDefinedNames, editXlsxGrid, editXlsxSheets, findXlsx, listConditionalFormats, readConditionalFormatFormula, outlineXlsx, previewXlsx, sortXlsx, writeXlsx, type XlsxProtectionOptions, type XlsxConditionalFormatEdit, type XlsxDefinedNameEdit, type XlsxFormatEdit, type XlsxGridEdit, type XlsxSheetEdit, type XlsxWriteEdit } from './xlsx-operations';
+import { DocumentToolError, type EngineChoice, type GrepOptions, type TextEdit, type EditReceipt, type GrepResult, type MarkdownExport, type ReadResult } from './types';
+import { initializeEngine } from './engine-loader';
+import { bindEngine, boundEngine } from './handle-engine';
+import type { OfficeDocument } from './open-document';
+import { setAutoFilter, applyXlsxFormatting, editConditionalFormats, editXlsxDefinedNames, listXlsxDefinedNames, editXlsxGrid, editXlsxSheets, findXlsx, listConditionalFormats, readConditionalFormatFormula, outlineXlsx, previewXlsx, resolveWriteSheets, sortXlsx, writeXlsx, type XlsxProtectionOptions, type XlsxConditionalFormatEdit, type XlsxDefinedNameEdit, type XlsxFormatEdit, type XlsxGridEdit, type XlsxSheetEdit } from './xlsx-operations';
 import { initialize, integer, plainText, PrototypeDocument, textWindow, unwrap, type AgentProposal, type PrototypeOptions } from './prototype';
 
 export interface XlsxOptions extends PrototypeOptions { editPeer?: WorkbookEditPeer }
 
 export interface CellEdit { cell: string; input: string }
 export interface CellChange { ref: string; sheet: string; a1: string; before: XlsxCellRead; input: string }
+export type XlsxOutline = ReturnType<typeof outlineXlsx>;
+type VisibleCell = {
+  ref: string; cell: string; sheet: string; a1: string; version: string;
+  value: XlsxCellRead['value']; formula: string | null; displayText: string; numberFormat: string;
+  computed: XlsxCellRead['value']; truncated: boolean;
+};
+export type CellsPage = { version: string; sheet: string; range: string; cells: VisibleCell[]; total: number; nextOffset: number | null };
 interface CellTarget { sheet: string; a1: string; before: XlsxCellRead; version: string }
 type FormulaMoves = Parameters<typeof translateFormulasOn>[1];
 
 function translateAttachedFormulas(handle: WorkbookHandle, items: FormulaMoves) {
   if (!items.length) return [];
-  for (const translate of new Set([engines.getIfLoaded('xlsx')?.module.translateFormulasOn, translateFormulasOn])) {
+  for (const translate of new Set([
+    engines.getIfLoaded('xlsx')?.module.translateFormulasOn,
+    engines.getIfLoaded('xlsx', 'native')?.module.translateFormulasOn,
+    translateFormulasOn,
+  ])) {
     if (!translate) continue;
     try { return translate(handle, items); }
     catch (error) {
@@ -58,7 +72,9 @@ export class XlsxAgentWorkbook extends PrototypeDocument<CellChange, XlsxEditSte
 
   static attach(handle: WorkbookHandle, options: XlsxOptions = {}) {
     const attached = options.editPeer ? new Proxy(handle, { get: (target, key) => key === 'applyEdits' || key === 'applyOps' || key === 'propose' || key === 'acceptProposal' || key === 'rejectProposal' ? options.editPeer![key] : Reflect.get(target, key) }) : handle;
-    return new XlsxAgentWorkbook(attached, items => translateAttachedFormulas(handle, items), options.name, false, options.editPeer);
+    const engine = boundEngine(handle, 'xlsx');
+    if (engine) bindEngine(attached, engine);
+    return new XlsxAgentWorkbook(attached, items => engine ? engine.module.translateFormulasOn(handle, items) : translateAttachedFormulas(handle, items), options.name, false, options.editPeer);
   }
 
   catalog() {
@@ -73,6 +89,11 @@ export class XlsxAgentWorkbook extends PrototypeDocument<CellChange, XlsxEditSte
     const found = catalog.find(entry => entry.sheetId === sheet) ?? catalog.find(entry => entry.name === sheet);
     if (!found) throw new DocumentToolError('UNKNOWN_SHEET', `Unknown sheet ${JSON.stringify(sheet)}. Use a sheetId or exact name from xlsx_outline. Valid sheets: ${catalog.slice(0, 30).map(entry => `${entry.sheetId} (${entry.name})`).join(', ')}.`, { sheets: catalog.slice(0, 30).map(({ sheetId, name }) => ({ sheetId, name })), total: catalog.length });
     return found;
+  }
+
+  private defaultSheet() {
+    const catalog = this.catalog();
+    return catalog.length === 1 ? catalog[0] : undefined;
   }
 
   adoptSheets(sheets: Array<{ sheetId: string; name: string }>) {
@@ -102,8 +123,18 @@ export class XlsxAgentWorkbook extends PrototypeDocument<CellChange, XlsxEditSte
     return super.export(id);
   }
 
-  outline(options: { offset?: number; limit?: number; sheet?: string; nameOffset?: number; tableOffset?: number } = {}) { return outlineXlsx(this, options); }
-  writeRanges(options: { version: string; edits: XlsxWriteEdit[] } & XlsxProtectionOptions) { return writeXlsx(this, options); }
+  async exportMarkdown(options?: XlsxMarkdownOptions): Promise<MarkdownExport<'xlsx'>> {
+    this.alive();
+    await this.editPeer?.flush();
+    this.alive();
+    return this.handle.exportMarkdown(undefined, options);
+  }
+
+  outline(options: { offset?: number; limit?: number; sheet?: string; nameOffset?: number; tableOffset?: number } = {}): XlsxOutline { return outlineXlsx(this, options); }
+  writeRanges(options: { version: string; sheet?: string; edits: Parameters<typeof resolveWriteSheets>[0] } & XlsxProtectionOptions): EditReceipt<'xlsx'> {
+    const sheet = options.sheet ?? (Array.isArray(options.edits) && options.edits.some(edit => edit?.sheet === undefined) ? this.defaultSheet()?.sheetId : undefined);
+    return writeXlsx(this, options, sheet);
+  }
   editGrid(options: { version: string; edits: XlsxGridEdit[] }) { return editXlsxGrid(this, options); }
   editSheets(options: { version: string; edits: XlsxSheetEdit[] }) { return editXlsxSheets(this, options); }
   listDefinedNames(options: { sheet?: string; offset?: number; limit?: number } = {}) { return listXlsxDefinedNames(this, options); }
@@ -123,10 +154,11 @@ export class XlsxAgentWorkbook extends PrototypeDocument<CellChange, XlsxEditSte
   sortRange(options: { version: string; sheet: string; range: string; keys: Array<{ column: string; order: 'asc' | 'desc' }>; header?: boolean } & XlsxProtectionOptions) { return sortXlsx(this, options); }
   previewRange(options: { sheet: string; range: string; scale?: number }) { return previewXlsx(this, options); }
 
-  static async open(bytes: Uint8Array, options: PrototypeOptions = {}) {
-    const engine = await engines.load('xlsx');
-    await initialize('xlsx', engine.module.initWasm, options.wasm, engine.native);
+  static async open(bytes: Uint8Array, options: PrototypeOptions & { engine?: EngineChoice } = {}) {
+    const engine = await engines.load('xlsx', options.engine);
+    await initializeEngine('xlsx', options.engine ?? 'auto', () => initialize('xlsx', engine.module.initWasm, options.wasm, engine.native));
     const handle = engine.module.openWorkbook(bytes);
+    bindEngine(handle, engine);
     return new XlsxAgentWorkbook(handle, items => engine.module.translateFormulasOn(handle, items), options.name);
   }
 
@@ -149,9 +181,11 @@ export class XlsxAgentWorkbook extends PrototypeDocument<CellChange, XlsxEditSte
     return { version: read.version, items: items.slice(offset, offset + limit), nextOffset: offset + limit < sheets.length ? offset + limit : null, total: sheets.length };
   }
 
-  readCells(options: { sheet: string; range: string; offset?: number; limit?: number }) {
+  readCells(this: OfficeDocument, options: { sheet?: string; range: string; offset?: number; limit?: number }): CellsPage {
+    if (this.format !== 'xlsx') throw new DocumentToolError('UNSUPPORTED_FORMAT', 'office_cells requires an XLSX workbook.');
     this.alive();
-    const sheet = this.resolveSheet(options.sheet);
+    const sheet = options.sheet === undefined ? this.defaultSheet() : this.resolveSheet(options.sheet);
+    if (!sheet) throw new DocumentToolError('INVALID_ARGUMENT', 'sheet is required when the workbook does not have exactly one sheet.');
     const { start, end } = corners(options.range);
     const width = end.col - start.col + 1;
     const total = width * (end.row - start.row + 1);
@@ -175,7 +209,7 @@ export class XlsxAgentWorkbook extends PrototypeDocument<CellChange, XlsxEditSte
     return { version: read.version, sheet: sheet.sheetId, range: `${address(start.row, start.col)}:${address(end.row, end.col)}`, cells, total, nextOffset: offset + cells.length < total ? offset + cells.length : null };
   }
 
-  grep(options: GrepOptions) {
+  grep(options: GrepOptions): GrepResult<'xlsx'> {
     this.checkQuery(options);
     if (options.caseSensitive === false) throw new DocumentToolError('UNSUPPORTED', 'XLSX search is case-sensitive. Omit caseSensitive or set it to true.');
     const found = unwrap(this.handle.findText({ text: options.query, matchCase: true, sheetIds: options.story ? [this.resolveSheet(options.story).nativeId] : undefined, limit: 10000 }));
@@ -184,8 +218,9 @@ export class XlsxAgentWorkbook extends PrototypeDocument<CellChange, XlsxEditSte
     return { ...page, matches: page.matches.map((hit, index) => ({ ...hit, cell: this.hold(read.targets[index]) })) };
   }
 
-  read(ref: string, options: { start?: number; length?: number; field?: 'displayText' | 'formula' | 'value' } = {}) {
+  read(ref: string, options: { start?: number; length?: number; field?: 'displayText' | 'formula' | 'value' } = {}): ReadResult<'xlsx'> {
     this.alive();
+    if (options.field !== undefined && !['displayText', 'formula', 'value'].includes(options.field)) throw new DocumentToolError('INVALID_ARGUMENT', 'field must be displayText, formula, or value.');
     const at = this.refs.get(ref);
     if (!at) throw new DocumentToolError('UNKNOWN_REF', 'Use a ref from grep or readCells.');
     const target = this.cellAt(at.sheet, at.a1);
@@ -238,7 +273,8 @@ export class XlsxAgentWorkbook extends PrototypeDocument<CellChange, XlsxEditSte
       const calculation = this.handle.calculationStatus();
       return { applied: result.applied, version: this.currentVersion(), changedSheets: result.applied ? new Set(steps.flatMap(step => 'target' in step ? [step.target.sheetId] : [])).size : 0, calculation: { changedCells: result.changed?.length ?? 0, cycleCells: 0, limitedCells: calculation.limitedCells.length, truncated: calculation.budgetExhausted ?? false } };
     } catch (error) {
-      if ((this.ownsHandle && error instanceof engines.get('xlsx').module.StaleProposalError) || (!this.ownsHandle && error instanceof Error && error.name === 'StaleProposalError' && 'cells' in error && 'targets' in error)) throw new DocumentToolError('STALE_TARGET', 'Target cells changed. Read fresh cells and create a new proposal.', { cells: (error as { cells: unknown }).cells, targets: (error as { targets: unknown }).targets });
+      const engine = boundEngine(this.handle, 'xlsx');
+      if ((engine && error instanceof engine.module.StaleProposalError) || (!this.ownsHandle && error instanceof Error && error.name === 'StaleProposalError' && 'cells' in error && 'targets' in error)) throw new DocumentToolError('STALE_TARGET', 'Target cells changed. Read fresh cells and create a new proposal.', { cells: (error as { cells: unknown }).cells, targets: (error as { targets: unknown }).targets });
       if ((error instanceof Error ? error.message : String(error)).startsWith('Stale proposal:')) throw new DocumentToolError('STALE_TARGET', 'Target cells changed. Read fresh cells and create a new proposal.');
       throw error;
     }
@@ -255,16 +291,22 @@ export class XlsxAgentWorkbook extends PrototypeDocument<CellChange, XlsxEditSte
   }
   protected async save(steps?: XlsxEditStep[]) {
     if (!steps) return this.handle.save();
-    const engine = await engines.load('xlsx');
-    await initialize('xlsx', engine.module.initWasm, undefined, engine.native);
+    const engine = await this.reopenEngine();
     const draft = engine.module.openWorkbook(this.handle.save());
     try { unwrap(draft.applyEdits({ expectVersion: draft.version(), steps, source: 'agent' })); return draft.save(); }
     finally { draft.dispose(); }
   }
   protected async reopen(bytes: Uint8Array) {
+    const engine = await this.reopenEngine();
+    const reopened = engine.module.openWorkbook(bytes); reopened.dispose();
+  }
+
+  private async reopenEngine() {
+    const bound = boundEngine(this.handle, 'xlsx');
+    if (bound) return bound;
     const engine = await engines.load('xlsx');
     await initialize('xlsx', engine.module.initWasm, undefined, engine.native);
-    const reopened = engine.module.openWorkbook(bytes); reopened.dispose();
+    return engine;
   }
   protected dispose() { this.cells.clear(); this.refs.clear(); if (this.ownsHandle) this.handle.dispose(); }
 
@@ -294,14 +336,14 @@ export class XlsxAgentWorkbook extends PrototypeDocument<CellChange, XlsxEditSte
     return cell;
   }
 
-  private visible(target: CellTarget) {
+  private visible(target: CellTarget): VisibleCell {
     const { before, sheet, a1, version } = target;
-    const value = before.value.kind === 'text' ? { kind: 'text', value: before.value.value.slice(0, 400) } : before.value;
+    const value: VisibleCell['value'] = before.value.kind === 'text' ? { kind: 'text', value: before.value.value.slice(0, 400) } : before.value;
     return { ref: this.ref(sheet, a1), cell: this.hold(target), sheet, a1, version, value, formula: before.formula?.slice(0, 400) ?? null, displayText: before.displayText.slice(0, 400), numberFormat: (this.handle.selectionFormatting(this.resolveSheet(sheet).index, a1).numberFormatPattern ?? 'General').slice(0, 400), computed: value, truncated: before.displayText.length > 400 || (before.formula?.length ?? 0) > 400 || before.value.kind === 'text' && before.value.value.length > 400 };
   }
 }
 
-export async function openXlsx(bytes: Uint8Array, options: PrototypeOptions = {}) {
+export async function openXlsx(bytes: Uint8Array, options: PrototypeOptions & { engine?: EngineChoice } = {}) {
   return XlsxAgentWorkbook.open(bytes, options);
 }
 

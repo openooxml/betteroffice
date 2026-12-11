@@ -53,6 +53,11 @@ describe('wasm conditional formats', () => {
       expect(listed).toHaveLength(2);
       expect(listed[0]).toMatchObject({ range: 'A1:A5', type: 'cellIs', operator: 'greaterThan', formulas: ['5'], priority: expect.any(Number), editable: true, format: { fontColor: '#FF0000', bold: true, fill: '#00FF00' } });
       expect(listed[1]).toMatchObject({ range: 'B1:B5', type: 'expression', formulas: ['A1>5'], format: { bold: false } });
+      expect(() => handle.conditionalFormats(handle.sheetInfo().sheetIds.length)).toThrow('not found');
+      handle.applyOps([{ type: 'removeConditionalFormat', sheet: 0, id: listed[1].id }]);
+      expect(handle.conditionalFormats(0)).toEqual([listed[0]]);
+      handle.undo();
+      expect(handle.conditionalFormats(0)).toEqual(listed);
       const saved = handle.save();
       expect(zipEntry(saved, 'xl/worksheets/sheet1.xml')).toContain('conditionalFormatting');
       expect(zipEntry(saved, 'xl/styles.xml')).toContain('<dxfs');

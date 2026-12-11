@@ -1,0 +1,13 @@
+{
+  "name": "betteroffice-relay-example",
+  "private": true,
+  "type": "module",
+  "description": "A dependency-free collaboration relay for Node, including the opening-state handshake for host-uploaded documents",
+  "scripts": {
+    "start": "node ./server.mjs",
+    "test": "node --test ./relay.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

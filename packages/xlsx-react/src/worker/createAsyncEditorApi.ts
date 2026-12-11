@@ -1,7 +1,7 @@
 import type {
-  CalculationStatus, Proposal, ProposalEdit, SaveResult, WorkbookCalculationContext, WorkbookHandle, XlsxPngOptions,
-  XlsxPngTarget, XlsxReadRequest, XlsxReadResult, XlsxFindRequest, XlsxFindResult, XlsxEditRequest, XlsxEditResult,
-  XlsxFontFace, XlsxPngFont, XlsxValidationResult,
+  CalculationStatus, ConditionalFormatInfo, Proposal, ProposalEdit, SaveResult, WorkbookCalculationContext, WorkbookHandle,
+  XlsxDefinedNamesRequest, XlsxDefinedNamesResult, XlsxPngOptions, XlsxPngTarget, XlsxReadRequest, XlsxReadResult,
+  XlsxFindRequest, XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxFontFace, XlsxPngFont, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import { editorExportFaces } from '../useDefaultFonts';
 import { hasLoneSurrogate } from '../mediaPath';
@@ -51,6 +51,8 @@ export interface XlsxAsyncEditorApi {
   /** Original bytes of a picture part; `undefined` when no picture draws it. */
   mediaBytes(path: string): Promise<Uint8Array | undefined>;
   readProposals(): Promise<{ ok: true; version: string; proposals: (Proposal & { stale: boolean })[] }>;
+  readConditionalFormats(request: { sheetId: string }): Promise<{ ok: boolean; version: string; rules: ConditionalFormatInfo[] }>;
+  readDefinedNames(request?: XlsxDefinedNamesRequest): Promise<XlsxDefinedNamesResult>;
   /** Refuses with `read-only` while the editor is read-only. */
   validateEdits(request: XlsxEditRequest): Promise<XlsxValidationResult>;
   /** Applies against `expectVersion` after pending input commits; notifies once if applied. */
@@ -252,6 +254,13 @@ export function createAsyncEditorApi(
       }
     }),
     readProposals: () => hostRead(() => session.readProposals()),
+    readConditionalFormats({ sheetId }) {
+      return hostRead(() => session.session.call.readConditionalFormats({ sheetId }));
+    },
+    readDefinedNames(request) {
+      const captured = structuredClone(request);
+      return hostRead(() => session.session.call.listDefinedNames(captured));
+    },
     validateEdits(request) {
       const captured = structuredClone(request);
       return hostRead(async (document) => {

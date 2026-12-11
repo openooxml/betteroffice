@@ -11,6 +11,7 @@ import { beforeAll, describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
+import JSZip from 'jszip';
 
 import { initWasm, openWorkbook } from './loader';
 
@@ -40,6 +41,28 @@ function zipEntry(bytes: Uint8Array, wanted: string): string {
 
 describe('wasm defined names', () => {
   beforeAll(() => initWasm(new Uint8Array(readFileSync(WASM))));
+
+  it('lists workbook and sheet-scoped names with pagination and a bounded limit', async () => {
+    const zip = await JSZip.loadAsync(fixtureBytes());
+    const path = 'xl/workbook.xml';
+    const xml = await zip.file(path)!.async('string');
+    zip.file(path, xml.replace(/<definedNames\b[^>]*>[\s\S]*?<\/definedNames>/, `<definedNames>
+      <definedName name="Rate">1</definedName>
+      <definedName name="Rate" localSheetId="0" hidden="1">2</definedName>
+    </definedNames>`));
+    const handle = openWorkbook(await zip.generateAsync({ type: 'uint8array' }));
+    try {
+      const version = handle.version();
+      const global = { name: 'Rate', refersTo: '1', scope: null, hidden: false };
+      const local = { name: 'Rate', refersTo: '2', scope: 0, hidden: true };
+      expect(handle.listDefinedNames()).toEqual({ version, items: [global, local], total: 2, nextOffset: null });
+      expect(handle.listDefinedNames({ scope: null })).toEqual({ version, items: [global], total: 1, nextOffset: null });
+      expect(handle.listDefinedNames({ scope: 0 })).toEqual({ version, items: [local], total: 1, nextOffset: null });
+      expect(handle.listDefinedNames({ limit: 1 })).toEqual({ version, items: [global], total: 2, nextOffset: 1 });
+      expect(handle.listDefinedNames({ limit: 1, offset: 1 })).toEqual({ version, items: [local], total: 2, nextOffset: null });
+      expect(() => handle.listDefinedNames({ limit: 101 })).toThrow('limit must be between 1 and 100');
+    } finally { handle.dispose(); }
+  });
 
   it('inserts rows beside a dynamic-range name and shifts it', () => {
     const handle = openWorkbook(fixtureBytes());

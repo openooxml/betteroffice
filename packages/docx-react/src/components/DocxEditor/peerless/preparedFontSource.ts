@@ -1,5 +1,6 @@
 import type { EmbeddedFontFace } from '@betteroffice/docx/utils';
-import type { FontLoading, FontPack, FontProvider, FontEnvironment, FontWorkerOptions } from '@betteroffice/fonts/options';
+import { decodeFontFace } from '@betteroffice/docx/yrs';
+import { FontOptionsError, type FontLoading, type FontPack, type FontProvider, type FontEnvironment, type FontWorkerOptions } from '@betteroffice/fonts/options';
 import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../../../../shared/fontCdnDiagnostics';
 import { baseLatinLoader } from './baseLatinProvider';
 
@@ -28,6 +29,20 @@ function loadError(label: string, error: unknown): Error {
   return new Error(`Could not load ${label}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 }
 
+const WOFF2_SIGNATURE = [0x77, 0x4f, 0x46, 0x32];
+const MAX_FACE_BYTES = 64 * 1024 * 1024;
+
+async function sfntAppFace(family: string, data: ArrayBuffer): Promise<ArrayBuffer> {
+  const bytes = new Uint8Array(data);
+  if (bytes.byteLength > MAX_FACE_BYTES || !WOFF2_SIGNATURE.every((byte, index) => bytes[index] === byte)) return data;
+  try {
+    return (await decodeFontFace(bytes, { codec: 'woff2' })).font;
+  } catch (error) {
+    throw new FontOptionsError('InvalidFontOptions',
+      `fonts: "${family}" could not be decoded as WOFF2: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 async function preloadAppFaces(faces: AppFaces): Promise<EmbeddedFontFace[]> {
   const bytesBySource = new Map<string, ArrayBuffer>();
   const loaded: EmbeddedFontFace[] = [];
@@ -41,11 +56,14 @@ async function preloadAppFaces(faces: AppFaces): Promise<EmbeddedFontFace[]> {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           bytes = await response.arrayBuffer();
           if (bytes.byteLength === 0) throw new Error('Empty font response');
-          bytesBySource.set(src, bytes);
         } catch (error) {
           throw loadError(`font "${family}"`, error);
         }
+        bytes = await sfntAppFace(family, bytes);
+        bytesBySource.set(src, bytes);
       }
+    } else {
+      bytes = await sfntAppFace(family, bytes!);
     }
     loaded.push({ family, weight: bold ? 'bold' : 'normal', style, data: bytes!, subsetted: false });
   }
