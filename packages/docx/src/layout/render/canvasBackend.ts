@@ -503,13 +503,19 @@ function drawGlyphRun(
       const effects = run.modernEffects;
       const paint = modernTextFillStyle(ctx, effects, rect, run.color);
       const paintOutlines = (): void => {
+        const m = ctx.getTransform();
+        const scaleY = Math.abs(m.d);
+        const snapBaseline =
+          m.b === 0 && m.c === 0 && m.d !== 0 &&
+          Math.abs(scaleY - Math.round(scaleY)) > 1e-6;
         for (let i = 0; i < run.glyphs.length; i++) {
           const { path, upem } = outlines[i];
           if (!path) continue; // whitespace / empty-contour glyph
           const g = run.glyphs[i];
           const scale = run.size / upem;
           ctx.save();
-          ctx.translate(g.x, g.y);
+          const y = snapBaseline ? (Math.round(m.d * g.y + m.f) - m.f) / m.d : g.y;
+          ctx.translate(g.x, y);
           ctx.scale(scale, -scale);
           const modernOutline = effects?.textOutline;
           if (run.textOutline || modernOutline) {

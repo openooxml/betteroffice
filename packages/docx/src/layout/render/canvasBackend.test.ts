@@ -9,6 +9,7 @@ import {
 } from '../../wasm/layout';
 import {
   drawDisplayPage,
+  drawGlyphRunPrimitive,
   drawPrimitive,
   rasterizeDisplayPageToBackBuffer,
   releaseOffscreenPageCanvas,
@@ -43,16 +44,9 @@ interface TextInk {
   descent: number;
 }
 
-interface TransformState {
-  x: number;
-  y: number;
-  scaleX: number;
-  scaleY: number;
-}
-
 interface CanvasState {
   clip: Bounds;
-  transform: TransformState;
+  transform: Pick<DOMMatrix, 'a' | 'b' | 'c' | 'd' | 'e' | 'f'>;
 }
 
 interface FakeGlyphPath {
@@ -109,20 +103,19 @@ function recordingContext(textInk: ReadonlyMap<string, TextInk>): {
   const stack: CanvasState[] = [];
   let state: CanvasState = {
     clip: { left: -Infinity, right: Infinity, top: -Infinity, bottom: Infinity },
-    transform: { x: 0, y: 0, scaleX: 1, scaleY: 1 },
+    transform: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
   };
   let path: Bounds | undefined;
 
   const transformedBounds = (x: number, y: number, width: number, height: number): Bounds => {
-    const x1 = state.transform.x + x * state.transform.scaleX;
-    const x2 = state.transform.x + (x + width) * state.transform.scaleX;
-    const y1 = state.transform.y + y * state.transform.scaleY;
-    const y2 = state.transform.y + (y + height) * state.transform.scaleY;
+    const { a, b, c, d, e, f } = state.transform;
+    const left = a * x + c * y + e;
+    const top = b * x + d * y + f;
     return {
-      left: Math.min(x1, x2),
-      right: Math.max(x1, x2),
-      top: Math.min(y1, y2),
-      bottom: Math.max(y1, y2),
+      left: left + Math.min(0, a * width) + Math.min(0, c * height),
+      right: left + Math.max(0, a * width) + Math.max(0, c * height),
+      top: top + Math.min(0, b * width) + Math.min(0, d * height),
+      bottom: top + Math.max(0, b * width) + Math.max(0, d * height),
     };
   };
 
@@ -157,12 +150,34 @@ function recordingContext(textInk: ReadonlyMap<string, TextInk>): {
       if (path) state.clip = intersect(state.clip, path);
     },
     translate(x: number, y: number): void {
-      state.transform.x += x * state.transform.scaleX;
-      state.transform.y += y * state.transform.scaleY;
+      const { a, b, c, d } = state.transform;
+      state.transform.e += a * x + c * y;
+      state.transform.f += b * x + d * y;
     },
     scale(x: number, y: number): void {
-      state.transform.scaleX *= x;
-      state.transform.scaleY *= y;
+      state.transform.a *= x;
+      state.transform.b *= x;
+      state.transform.c *= y;
+      state.transform.d *= y;
+    },
+    rotate(angle: number): void {
+      const { a, b, c, d, e, f } = state.transform;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      state.transform = {
+        a: a * cos + c * sin,
+        b: b * cos + d * sin,
+        c: c * cos - a * sin,
+        d: d * cos - b * sin,
+        e,
+        f,
+      };
+    },
+    getTransform() {
+      return { ...state.transform };
+    },
+    resetTransform(): void {
+      state.transform = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
     },
     fill(pathToFill: Path2D): void {
       const glyph = pathToFill as unknown as FakeGlyphPath;
@@ -364,6 +379,66 @@ describe('Canvas page layers', () => {
       ]);
     }
   );
+});
+
+describe('Canvas glyph baselines', () => {
+  const run: GlyphRunPrimitive = {
+    kind: 'glyphRun', fontId: 1, size: 16, color: '#000000', text: 'ab',
+    docStart: 1, docEnd: 3,
+    glyphs: [
+      { id: 1, x: 10.25, y: 100.37, cluster: 0 },
+      { id: 2, x: 18.5, y: 101.21, cluster: 1 },
+    ],
+  };
+  const glyphCache = {
+    get: () => ({ path: { width: 2048, height: 2048 }, upem: 2048 }),
+  } as unknown as GlyphCache;
+
+  it('snaps only device-space y at 75 percent zoom with a fractional offset', () => {
+    const { ctx } = recordingContext(new Map());
+    ctx.translate(0.125, 0.375);
+    ctx.scale(0.75, 0.75);
+    const { a, d, e, f } = ctx.getTransform();
+    const origins: Array<[number, number]> = [];
+    ctx.fill = () => {
+      const { e, f } = ctx.getTransform();
+      origins.push([e, f]);
+    };
+
+    drawGlyphRunPrimitive(ctx, run, { glyphCache });
+
+    expect(origins).toHaveLength(run.glyphs.length);
+    run.glyphs.forEach(({ x, y }, i) => {
+      expect(origins[i][0]).toBe(a * x + e);
+      expect(origins[i][1]).toBeCloseTo(Math.round(d * y + f), 10);
+    });
+  });
+
+  it.each([
+    { scale: 1, rotationDeg: 0 },
+    { scale: 2, rotationDeg: 0 },
+    { scale: 0.75, rotationDeg: 30 },
+  ])('preserves glyph translates at scale $scale and rotation $rotationDeg', ({ scale, rotationDeg }) => {
+    const { ctx } = recordingContext(new Map());
+    ctx.translate(0.125, 0.375);
+    ctx.scale(scale, scale);
+    const translate = spyOn(ctx, 'translate');
+
+    drawGlyphRunPrimitive(ctx, { ...run, rotationDeg }, { glyphCache });
+
+    expect(translate.mock.calls.slice(-run.glyphs.length)).toEqual(run.glyphs.map(({ x, y }) => [x, y]));
+  });
+
+  it('leaves the display-list glyph positions that caret and selection read unsnapped', () => {
+    const { ctx } = recordingContext(new Map());
+    ctx.translate(0.125, 0.375);
+    ctx.scale(0.75, 0.75);
+    const primitive = structuredClone(run);
+
+    drawGlyphRunPrimitive(ctx, primitive, { glyphCache });
+
+    expect(primitive.glyphs).toEqual(run.glyphs);
+  });
 });
 
 describe('Canvas text-run slot clipping', () => {
