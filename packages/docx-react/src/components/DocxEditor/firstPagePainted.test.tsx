@@ -1,6 +1,6 @@
 import { LEGACY_SYNC_API_PROP } from './peerless/contracts';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, setSystemTime, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createRef } from 'react';
@@ -274,6 +274,64 @@ test('readDocument reflects edits after loading a parsed document in the worker'
   expect(version).not.toBe(read.version);
   expect(JSON.stringify(document.package.document.content)).toContain(' Edited.');
 }, 40_000);
+
+for (const source of ['bytes', 'parsed'] as const) {
+  test(`worker readDocument preserves the next save after a table-cell edit from ${source}`, async () => {
+    const { workers } = await installPeerlessWorker();
+    const zip = await JSZip.loadAsync(await pagedDocx(1, 2));
+    const part = 'word/document.xml';
+    const xml = await zip.file(part)!.async('string');
+    const table = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>' +
+      '<w:p w14:paraId="0000C001"><w:r><w:t>Table cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+    zip.file(part, xml.replace('</w:body>', `${table}</w:body>`));
+    const buffer = await zip.generateAsync({ type: 'arraybuffer' });
+    const edit = ' Saved cell edit.';
+
+    const saveEdited = async (read: boolean) => {
+      const workerCount = workers.length;
+      const ref = createRef<Editor>();
+      const ready = mock(() => {});
+      const view = render(<DocxEditor ref={ref} showToolbar={false} onReady={ready}
+        {...(source === 'bytes' ? { documentBuffer: buffer.slice(0) } : {})} />);
+      try {
+        if (source === 'parsed') {
+          const parsed = await parseDocx(buffer.slice(0), { preloadFonts: false });
+          await waitFor(() => expect(ref.current).not.toBeNull());
+          act(() => ref.current!.loadDocument(parsed));
+        }
+        await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+        const api = ref.current!;
+        const story = 'body:t0:r0c0';
+        const before = await api.readParagraphs({ story, view: 'accepted' });
+        if (!before.ok) throw new Error(before.failure.message);
+        expect(before.paragraphs[0]?.text).toBe('Table cell');
+        await act(async () => {
+          const result = await api.applyEdits({ expectVersion: before.version, steps: [{
+            op: 'insertText', target: { kind: 'paragraph', story, paraId: before.paragraphs[0]!.paraId }, at: 'end', text: edit,
+          }] });
+          expect(result).toMatchObject({ ok: true, applied: true });
+        });
+        if (read) {
+          const { document } = await api.readDocument();
+          expect(JSON.stringify(document.package.document.content)).toContain(edit);
+        }
+        const saved = await api.save();
+        if (!saved) throw new Error('The editor did not return saved bytes');
+        expect(workers.slice(workerCount).some(worker =>
+          (['openSource', 'commandInit', 'save'] as const).every(request => worker.requests.includes(request)))).toBe(true);
+        const savedZip = await JSZip.loadAsync(saved);
+        expect(await savedZip.file(part)!.async('string')).toContain(edit);
+        return new Uint8Array(saved);
+      } finally { view.unmount(); }
+    };
+
+    setSystemTime(new Date('2026-10-02T12:00:00Z'));
+    try {
+      const withoutRead = await saveEdited(false);
+      expect(await saveEdited(true)).toEqual(withoutRead);
+    } finally { setSystemTime(); }
+  }, 60_000);
+}
 
 for (const route of ['worker', 'in-thread', 'capability fallback'] as const) {
   test(`${route} calls onReady once per source after paint with a readable ref`, async () => {
