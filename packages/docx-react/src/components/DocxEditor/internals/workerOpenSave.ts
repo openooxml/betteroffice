@@ -1,9 +1,10 @@
 import type { Comment } from '@betteroffice/docx/types/content';
-import type { YrsSession } from '@betteroffice/docx/yrs';
+import type { DocxDocumentRead, YrsSession } from '@betteroffice/docx/yrs';
 
 export interface WorkerOpenSave {
   available(): boolean;
   sourceReplaced?(): boolean;
+  documentProjection?(comments: Comment[]): Omit<Extract<DocxDocumentRead, { kind: 'document' }>, 'kind'>;
   save(comments: Comment[], peer?: YrsSession): Promise<ArrayBuffer>;
 }
 

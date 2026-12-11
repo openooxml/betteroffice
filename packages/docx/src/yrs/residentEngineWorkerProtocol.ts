@@ -116,6 +116,13 @@ export interface ResidentProposalResponse {
   fontRequirements?: { layoutInput: string; requirementsJson: string };
 }
 
+type WorkerDocumentProjection = {
+  comments: Comment[];
+  /** `host` when `comments` is the host's list and wins over the worker's own comments. @internal */
+  commentsSource?: 'host';
+  host?: Document;
+};
+
 /** @internal */
 export type DocxDocumentRead =
   | { kind: 'collabStateVector' }
@@ -138,6 +145,7 @@ export type DocxDocumentRead =
   | { kind: 'toolbarMetadata' }
   | { kind: 'paragraphIdentities' }
   | { kind: 'resolveParagraphAnchors'; anchors: DocxParagraphAnchor[] }
+  | ({ kind: 'document' } & Partial<WorkerDocumentProjection>)
   | { kind: 'readParagraphs'; request: DocxReadParagraphsRequest }
   | { kind: 'readRevisions' }
   | { kind: 'readReview' }
@@ -203,6 +211,7 @@ export interface DocxDocumentReadValues {
   toolbarMetadata: DocxToolbarMetadata;
   paragraphIdentities: DocxParagraphIdentitySnapshot;
   resolveParagraphAnchors: { results: DocxParagraphAnchorResult[] };
+  document: Document;
   readParagraphs: DocxReadParagraphsResult;
   readRevisions: YrsRevisionInfo[];
   readReview: {
@@ -315,17 +324,13 @@ export type DocxEngineWorkerRequest =
   | { id: number; type: 'fontRequirements'; layoutInput: string }
   | { id: number; type: 'layoutJson'; layoutRevision: number }
   | { id: number; type: 'encodeState'; peerMetadata?: true }
-  | {
+  | ({
       id: number;
       type: 'save';
-      comments: Comment[];
-      /** `host` when `comments` is the host's list and wins over the worker's own comments. @internal */
-      commentsSource?: 'host';
-      host?: Document;
       stateVector?: Uint8Array;
       /** The editor peer's marked stories. @internal */
       stories?: readonly string[];
-    }
+    } & WorkerDocumentProjection)
   | { id: number; type: 'syncUpdate'; update: Uint8Array; stateVector: Uint8Array }
   | { id: number; type: 'revisionCount' }
   | { id: number; type: 'proposal'; operation: ResidentProposalOperation }

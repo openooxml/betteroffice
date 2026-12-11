@@ -7,7 +7,8 @@ import { rangeExtent, renderXlsxRange } from './xlsx-render';
 export interface XlsxProtectionOptions { protectedSheets?: 'refuse' | 'allow' }
 
 export type XlsxScalar = string | number | boolean | null;
-export type XlsxWriteEdit = { sheet: string; range: string } & ({ values: XlsxScalar[][] } | { formulas: string[][] });
+type XlsxWriteContent = { range: string } & ({ values: XlsxScalar[][] } | { formulas: string[][] });
+export type XlsxWriteEdit = XlsxWriteContent & { sheet: string };
 export interface XlsxGridEdit { sheet: string; axis: 'rows' | 'columns'; action: 'insert' | 'delete'; at: number; count: number }
 export type XlsxSheetEdit = { action: 'add'; name: string; index?: number } | { action: 'rename'; sheet: string; name: string } | { action: 'delete'; sheet: string } | { action: 'move'; sheet: string; index: number };
 export type XlsxDefinedNameEdit = { action: 'set_defined_name'; name: string; refersTo: string; sheet?: string; hidden?: boolean } | { action: 'delete_defined_name'; name: string; sheet?: string };
@@ -117,6 +118,14 @@ export function batch(edits: unknown[]) {
   if (JSON.stringify(edits).length > 64000) throw new DocumentToolError('EDIT_LIMIT', 'Batch inputs must fit in 64000 characters. Split the batch and read its new version.');
 }
 
+export function resolveWriteSheets(edits: Array<XlsxWriteContent & { sheet?: string }>, sheet?: string): XlsxWriteEdit[] {
+  return edits.map((edit, index) => {
+    const target = edit.sheet ?? sheet;
+    if (target === undefined) throw new DocumentToolError('INVALID_ARGUMENT', `edits.${index}.sheet is required when no top-level sheet is supplied.`, { failedIndex: index });
+    return { ...edit, sheet: target };
+  });
+}
+
 function sized(range: string, max = 1024) {
   const bounds = corners(range);
   const rows = bounds.end.row - bounds.start.row + 1;
@@ -198,12 +207,12 @@ function editResult(book: XlsxAgentWorkbook, steps: XlsxEditStep[], edits: Array
   return { ...(options.protectedSheets === 'allow' ? { protectedCells: protectedCells.filter(cell => changed.has(cell)) } : {}), version: result.version, baseVersion: result.baseVersion, applied: result.applied, items: result.receipts.map((receipt, index) => ({ index, changed: receipt.changed, changedCells: receipt.changedCells.length, ...compactPage(book.readCells({ ...edits[index], limit: Math.max(1, Math.floor(20 / edits.length)) })) })), calculation: calculation(book, result) };
 }
 
-export function writeXlsx(book: XlsxAgentWorkbook, options: { version: string; edits: XlsxWriteEdit[] } & XlsxProtectionOptions) {
+export function writeXlsx(book: XlsxAgentWorkbook, options: { version: string; edits: Parameters<typeof resolveWriteSheets>[0] } & XlsxProtectionOptions, sheet?: string) {
   protectionRequest(book, options);
   book.checkVersion(options.version);
   batch(options.edits);
   let total = 0;
-  const edits = options.edits.map((edit, index) => {
+  const edits = resolveWriteSheets(options.edits, sheet).map((edit, index) => {
     try {
       const sheet = book.resolveSheet(edit.sheet);
       const bounds = sized(edit.range);
