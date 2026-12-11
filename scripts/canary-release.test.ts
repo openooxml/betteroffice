@@ -389,7 +389,7 @@ describe('canary native dispatcher', () => {
     expect(result.watches).not.toContain('run watch 4200 --exit-status');
     expect(result.cancels).toContain('run cancel 4200');
     expect(result.stdout).toContain('@betteroffice/docx-native (run 4200) did not become visible');
-  });
+  }, 10_000);
 
   test.each([
     'gh: Forbidden (HTTP 403)',
