@@ -4896,14 +4896,13 @@ describe('XlsxEditor host controls', () => {
 
   for (const decision of [true, false, undefined] as const) {
     it(`awaits one save request returning ${String(decision)} before exporting`, async () => {
-      let api: XlsxEditorApi | undefined;
       const mounted = readySignal<XlsxEditorApi>();
       let requests = 0;
       let release!: (value: boolean | void) => void;
       const pending = new Promise<boolean | void>((resolve) => { release = resolve; });
       const saved: Uint8Array[] = [];
       const view = render(<XlsxEditor legacySyncApi experimentalWorkerOpen={false} file={plain.bytes.slice()}
-        onReady={(ready) => { api = ready; mounted.onReady(ready); }}
+        onReady={mounted.onReady}
         onSaveRequest={() => { requests++; return pending; }} onSave={(bytes) => saved.push(bytes)} />);
       await mounted.ready();
       fireEvent.change(view.getByTestId('xlsx-formula-input'), { target: { value: 'Host save draft' } });
