@@ -574,6 +574,15 @@ export function createWorkbookSessionHost(
       return workbook().encodeStateAsUpdate(remoteStateVector);
     },
     listDefinedNames: (_, request) => workbook().listDefinedNames(request),
+    readConditionalFormats(_, { sheetId }) {
+      const opened = workbook();
+      const sheetIds = commands && (commands.throughSeq || commands.sheetRevision)
+        ? commands.sheetIds : opened.sheetInfo().sheetIds;
+      const sheet = sheetIds.indexOf(sheetId);
+      const version = opened.version();
+      if (sheet < 0) return { ok: false, version, rules: [] };
+      return { ok: true, version, rules: opened.conditionalFormats(sheet) };
+    },
     readCells: (_, request) => orderedRequest(request, (resolved) => workbook().readCells(resolved)),
     findText: (_, request) => orderedRequest(request, (resolved) => workbook().findText(resolved)),
     validateEdits(_, request) {

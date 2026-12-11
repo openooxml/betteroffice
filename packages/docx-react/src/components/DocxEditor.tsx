@@ -606,8 +606,11 @@ export interface DocxEditorRef {
    * @experimental
    */
   readonly commands: DocxCommandStore;
-  /** @deprecated Use {@link readParagraphs} or {@link exportStructuredWithPages}. Throws DocxAsyncOnlyError in worker viewers. */
+  /** @deprecated Use {@link readDocument}. Throws DocxAsyncOnlyError in worker viewers. */
   getDocument: () => Document | null;
+  /** Reads the whole document model as it stands at `version`, the edit version the read reflects.
+   * Replaces `getDocument` on the worker route. */
+  readDocument(): Promise<{ version: string; document: Document }>;
   /** @deprecated The paged editor is internal; use the editor ref's members. Returns null in viewer sessions. */
   getEditorRef: () => PagedEditorRef | null;
   /** Commits accepted input and selection; waits for active IME composition. */

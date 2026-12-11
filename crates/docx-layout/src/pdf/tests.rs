@@ -56,6 +56,34 @@ pub(super) fn png_pixel() -> Vec<u8> {
 }
 
 #[test]
+fn warning_kind_names_cover_every_variant_without_duplicates() {
+    let variants = [
+        PdfWarningKind::TextShadowDropped,
+        PdfWarningKind::EffectDropped,
+        PdfWarningKind::PictureRasterized,
+        PdfWarningKind::ImageUndecodable,
+        PdfWarningKind::FontSubstituted,
+        PdfWarningKind::FontCollectionIndexIgnored,
+        PdfWarningKind::FontVariationIgnored,
+        PdfWarningKind::FontEmbeddedWhole,
+        PdfWarningKind::LinkSchemeRejected,
+        PdfWarningKind::DestinationMissing {
+            name: "bookmark".into(),
+        },
+        PdfWarningKind::VerticalTextUnsupported,
+        PdfWarningKind::OpUnsupported,
+        PdfWarningKind::TextUnmapped,
+        PdfWarningKind::Other,
+    ];
+    assert_eq!(variants.len(), super::PDF_WARNING_KIND_NAMES.len());
+    for variant in &variants {
+        assert!(super::PDF_WARNING_KIND_NAMES.contains(&super::pdf_warning_kind_name(variant)));
+    }
+    let unique: std::collections::HashSet<_> = super::PDF_WARNING_KIND_NAMES.iter().collect();
+    assert_eq!(unique.len(), super::PDF_WARNING_KIND_NAMES.len());
+}
+
+#[test]
 fn empty_clips_skip_invalid_primitives() {
     let mut off_page = shape(10, 10);
     off_page["fill"] = json!("invalid");

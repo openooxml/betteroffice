@@ -1,9 +1,11 @@
 use std::ops::Range;
 
-use ooxml_text::ShapedGlyph;
-use rustybuzz::ttf_parser;
+use ooxml_text::{
+    BaseDirection, ShapeDirection, ShapedGlyph, bidi_paragraphs, shape_with_direction,
+};
+use rustybuzz::{UnicodeBuffer, script, ttf_parser};
 use unicode_bidi::{BidiClass, bidi_class};
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use super::{
     CaretStop, LayoutCache, LayoutFace, PositionedGlyph, PositionedGlyphRun, PositionedLine,
@@ -113,6 +115,105 @@ impl Renderer {
         lines
     }
 
+    pub(super) fn add_rtl_glyph_runs(
+        &self,
+        paragraph: &RichParagraph,
+        lines: &mut [PositionedLine],
+        offset: u32,
+        cache: &mut LayoutCache,
+    ) {
+        if self.disable_rtl_glyphs {
+            return;
+        }
+        if let [run] = paragraph.runs.as_slice()
+            && run.tab.is_none()
+            && run.size_in.is_finite()
+            && run.size_in > 0.0
+            && !run.text.contains('\t')
+            && let Some(face) = self.cached_font_for(run, cache)
+        {
+            for line in lines {
+                if line.glyph_runs.is_empty()
+                    && let Some(glyphs) = self.shape_rtl_line(run, face, line, offset)
+                {
+                    line.glyph_runs.push(glyphs);
+                }
+            }
+        }
+    }
+
+    fn shape_rtl_line(
+        &self,
+        run: &TextRun,
+        face: LayoutFace,
+        line: &PositionedLine,
+        offset: u32,
+    ) -> Option<PositionedGlyphRun> {
+        let start = line.start.checked_sub(offset)? as usize;
+        let end = line.end.checked_sub(offset)? as usize;
+        let source = run.text.get(start..end)?.trim_end_matches(['\r', '\n']);
+        let paragraphs = bidi_paragraphs(source, BaseDirection::Auto);
+        let [paragraph] = paragraphs.as_slice() else {
+            return None;
+        };
+        let [bidi] = paragraph.runs.as_slice() else {
+            return None;
+        };
+        if !bidi.is_rtl()
+            || bidi.start != 0
+            || bidi.end != source.len()
+            || !has_single_script(source)
+        {
+            return None;
+        }
+        let small = run.small_caps && source.starts_with(char::is_lowercase);
+        if run.small_caps
+            && source
+                .chars()
+                .any(|ch| !is_combining_mark(ch) && ch.is_lowercase() != small)
+        {
+            return None;
+        }
+        let span = self.shape_text(run, source, face, small, ShapeDirection::Rtl)?;
+        let x = super::vector::stop_x(line, line.start).unwrap_or(line.x);
+        let baseline = line.y + span.baseline;
+        let mut glyphs = Vec::with_capacity(span.glyphs.len());
+        let mut shaped = span.glyphs.iter().peekable();
+        let mut pen = 0.0;
+        while let Some(glyph) = shaped.next() {
+            let cluster = glyph.cluster as usize;
+            if cluster >= source.len() || !source.is_char_boundary(cluster) {
+                return None;
+            }
+            let tracking = if shaped
+                .peek()
+                .is_some_and(|next| next.cluster != glyph.cluster)
+            {
+                run.letter_spacing
+            } else {
+                0.0
+            };
+            let advance = glyph.x_advance + tracking;
+            glyphs.push(PositionedGlyph {
+                id: glyph.glyph_id,
+                x: x + (pen + glyph.x_offset),
+                y: baseline - glyph.y_offset,
+                cluster: line.start + glyph.cluster,
+                advance,
+            });
+            pen += advance;
+        }
+        let run = span.positioned_run(
+            line.start,
+            line.start + source.len() as u32,
+            x,
+            baseline,
+            pen,
+            glyphs,
+        );
+        (pen.is_finite() && super::glyph_run_finite(&run)).then_some(run)
+    }
+
     fn collect_clusters<'a>(
         &self,
         run: &'a TextRun,
@@ -184,37 +285,11 @@ impl Renderer {
         clusters: &mut Vec<Cluster>,
     ) -> Option<Span<'a>> {
         let source = run.text.get(range.clone())?;
-        let mut size = run.size_in;
-        let mut baseline = size * 0.8;
-        if run.superscript || run.subscript {
-            baseline += size * if run.superscript { -0.3 } else { 0.2 };
-            size *= 0.65;
-        }
-        let mut expanded = String::new();
-        let mut source_bytes = Vec::new();
-        let text = if small {
-            size *= 0.8;
-            for (index, ch) in source.char_indices() {
-                expanded.extend(ch.to_uppercase());
-                source_bytes.resize(expanded.len(), index as u32);
-            }
-            &expanded
-        } else {
-            source
-        };
-        let mut glyphs = ooxml_text::shape(&self.fonts, face.id, text, size, &[]).ok()?;
-        if glyphs.is_empty() || glyphs.iter().any(|glyph| glyph.glyph_id == 0) {
-            return None;
-        }
-        if small {
-            for glyph in &mut glyphs {
-                glyph.cluster = *source_bytes.get(glyph.cluster as usize)?;
-            }
-        }
+        let shaped = self.shape_text(run, source, face, small, ShapeDirection::Auto)?;
         let mut end = source.len();
         let first = clusters.len();
-        let mut at = glyphs.len();
-        let groups = glyphs.chunk_by(|a, b| {
+        let mut at = shaped.glyphs.len();
+        let groups = shaped.glyphs.chunk_by(|a, b| {
             a.cluster == b.cluster
                 || source
                     .get(b.cluster as usize..)
@@ -249,6 +324,45 @@ impl Renderer {
             return None;
         }
         clusters.get_mut(first..)?.reverse();
+        Some(shaped)
+    }
+
+    fn shape_text<'a>(
+        &self,
+        run: &'a TextRun,
+        source: &str,
+        face: LayoutFace,
+        small: bool,
+        direction: ShapeDirection,
+    ) -> Option<Span<'a>> {
+        let mut size = run.size_in;
+        let mut baseline = size * 0.8;
+        if run.superscript || run.subscript {
+            baseline += size * if run.superscript { -0.3 } else { 0.2 };
+            size *= 0.65;
+        }
+        let mut expanded = String::new();
+        let mut source_bytes = Vec::new();
+        let text = if small {
+            size *= 0.8;
+            for (index, ch) in source.char_indices() {
+                expanded.extend(ch.to_uppercase());
+                source_bytes.resize(expanded.len(), index as u32);
+            }
+            &expanded
+        } else {
+            source
+        };
+        let mut glyphs =
+            shape_with_direction(&self.fonts, face.id, text, size, &[], direction).ok()?;
+        if glyphs.is_empty() || glyphs.iter().any(|glyph| glyph.glyph_id == 0) {
+            return None;
+        }
+        if small {
+            for glyph in &mut glyphs {
+                glyph.cluster = *source_bytes.get(glyph.cluster as usize)?;
+            }
+        }
         let underline = run.underline.then(|| {
             let metrics = self
                 .fonts
@@ -282,6 +396,38 @@ fn is_text_control(ch: char) -> bool {
 
 fn is_combining_mark(ch: char) -> bool {
     ch.general_category_group() == GeneralCategoryGroup::Mark
+}
+
+fn has_single_script(text: &str) -> bool {
+    let mut buffer = UnicodeBuffer::new();
+    let mut resolved = None;
+    for ch in text.chars() {
+        buffer.clear();
+        buffer.add(ch, 0);
+        buffer.guess_segment_properties();
+        let current = buffer.script();
+        if current == script::UNKNOWN
+            && matches!(
+                ch.general_category(),
+                GeneralCategory::PrivateUse | GeneralCategory::Unassigned
+            )
+        {
+            return false;
+        }
+        if matches!(
+            current,
+            script::COMMON | script::INHERITED | script::UNKNOWN
+        ) {
+            continue;
+        }
+        if resolved
+            .replace(current)
+            .is_some_and(|script| script != current)
+        {
+            return false;
+        }
+    }
+    resolved.is_some()
 }
 
 fn is_right_to_left(ch: char) -> bool {
@@ -423,22 +569,41 @@ impl Span<'_> {
             }
             pen += cluster.width;
         }
+        Some(self.positioned_run(
+            offset + first.start as u32,
+            offset + last.end as u32,
+            x,
+            baseline,
+            pen,
+            glyphs,
+        ))
+    }
+
+    fn positioned_run(
+        &self,
+        start: u32,
+        end: u32,
+        x: f32,
+        baseline: f32,
+        width: f32,
+        glyphs: Vec<PositionedGlyph>,
+    ) -> PositionedGlyphRun {
         let underline = self
             .underline
-            .filter(|_| pen > 0.0)
+            .filter(|_| width > 0.0)
             .map(|(position, thickness)| {
                 let height = (thickness * self.size).max(0.0);
                 UnderlineRect {
                     x,
                     y: baseline - position * self.size - height / 2.0,
-                    width: pen,
+                    width,
                     height,
                 }
             });
-        Some(PositionedGlyphRun {
+        PositionedGlyphRun {
             font_id: self.face.id.to_u32(),
-            start: offset + first.start as u32,
-            end: offset + last.end as u32,
+            start,
+            end,
             size_in: self.size,
             color: super::vector::rgb(&self.run.color)
                 .map_or_else(|| "#000000".into(), |_| self.run.color.clone()),
@@ -446,6 +611,6 @@ impl Span<'_> {
             synthetic_bold: self.face.synthetic_bold,
             synthetic_italic: self.face.synthetic_italic,
             underline,
-        })
+        }
     }
 }

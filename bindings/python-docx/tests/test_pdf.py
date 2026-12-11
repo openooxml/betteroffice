@@ -220,10 +220,15 @@ def test_pdf_warning_kinds_match_stub() -> None:
 
 
 def test_pdf_warning_kind_rust_names_match_stub() -> None:
-    lib = (Path(__file__).resolve().parents[1] / "src" / "lib.rs").read_text(
-        encoding="utf-8"
-    )
-    function = re.search(r"fn pdf_warning_kind\(.*?\n\}", lib, re.DOTALL)
+    lib = (
+        Path(__file__).resolve().parents[3]
+        / "crates"
+        / "docx-layout"
+        / "src"
+        / "pdf"
+        / "mod.rs"
+    ).read_text(encoding="utf-8")
+    function = re.search(r"fn pdf_warning_kind_name\(.*?\n\}", lib, re.DOTALL)
     assert function is not None
     rust_kinds = set(re.findall(r'=>\s*"([^"]+)"', function.group(0)))
     stub = (

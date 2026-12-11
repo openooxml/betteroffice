@@ -1,14 +1,44 @@
 import { engines } from '#agents-engines';
+import { initializeEngine } from './engine-loader';
+import { bindEngine, boundEngine } from './handle-engine';
 import { imageSize } from 'image-size';
 import { pptxBatchSchema, pptxProposalEditSchema, type PptxAgentBatch, type PptxAgentEdit, type PptxProposalEdit } from './pptx-schema';
 import { loadPptxFonts, pptxFontFaces, pptxThemeFonts, renderPptxSlide, type PptxThemeFonts } from './pptx-render';
-import type { CommentSnapshot, PptxEditStep, PptxStoryText, PptxStoryTarget, ProposalEdit, Proposal, PresentationHandle, ShapeSnapshot, SlideSnapshot, ShapeRect, StorySnapshot, TextStyle } from '@betteroffice/pptx';
-import { DocumentToolError, unknownMatchError, type GrepOptions, type TextEdit, type RenderedPage } from './types';
+import type { CommentSnapshot, PptxEditStep, PptxExportOptions, PptxStoryText, PptxStoryTarget, ProposalEdit, Proposal, PresentationHandle, ShapeSnapshot, SlideSnapshot, ShapeRect, StorySnapshot, TextStyle } from '@betteroffice/pptx';
+import { DocumentToolError, unknownMatchError, type AcceptResult, type EditReceipt, type EngineChoice, type GrepOptions, type GrepResult, type MarkdownExport, type ProposalList, type ReadResult, type RejectResult, type TextEdit, type RenderedPage } from './types';
 import { initialize, integer, plainText, PrototypeDocument, textWindow, unwrap, type PrototypeOptions, type AgentProposal } from './prototype';
 
 export interface SlideTextChange { ref: string; slide: number; story: string; start: number; oldText: string; newText: string; kind?: 'content' | 'inserted' | 'deleted' | 'moved'; slideId?: string; beforeIndex?: number | null; afterIndex?: number | null }
 interface Paragraph { ref: string; paragraphId: string; slide: number; story: PptxStoryText; start: number; end: number; editable: boolean }
 interface HeldMatch { ref: string; slide: number; target: PptxStoryTarget; start: number; paragraphStart: number; text: string; version: string }
+
+type Rectangle = { x: number; y: number; width: number; height: number };
+type Position = { emu: Rectangle; points: Rectangle };
+type ShapeSummary = {
+  id: string; type: ShapeSnapshot['kind']; table: { rows: number; columns: number } | undefined;
+  name: string; nameTruncated: boolean; geometry: string; parentId: string | null; depth: number;
+  childCount: number; placeholder: ShapeSnapshot['placeholder']; position: Position; coordinateSpace: string;
+  text: { text: string; length: number; truncated: boolean };
+};
+type Layout = ReturnType<PresentationHandle['layouts']>[number];
+export type PptxOutline = {
+  version: string;
+  size: Position;
+  slides: Array<{
+    index: number; id: string; layoutId: string | null; layoutName: string | null; title: string; titleTruncated: boolean;
+    shapes: ShapeSummary[]; shapeCount: number; nextShapeOffset: number | null;
+  }>;
+  total: number;
+  nextOffset: number | null;
+  layouts: Array<Omit<Layout, 'placeholders'> & {
+    nameTruncated: boolean;
+    placeholders: Array<Layout['placeholders'][number] & { nameTruncated: boolean }>;
+    placeholderCount: number;
+    nextPlaceholderOffset: number | null;
+  }>;
+  nextLayoutOffset: number | null;
+  ids: string;
+};
 
 const SAVE_FONT_STYLES = 192;
 
@@ -39,12 +69,15 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     if (owned) this.sourceVersion = handle.version();
   }
 
-  static async open(bytes: Uint8Array, options: PrototypeOptions & { maxEdits?: number } = {}) {
-    const engine = await engines.load('pptx');
-    await initialize('pptx', engine.module.initWasm, options.wasm, engine.native);
+  static async open(bytes: Uint8Array, options: PrototypeOptions & { maxEdits?: number; engine?: EngineChoice } = {}) {
+    const engine = await engines.load('pptx', options.engine);
+    await initializeEngine('pptx', options.engine ?? 'auto', () => initialize('pptx', engine.module.initWasm, options.wasm, engine.native));
     if (bytes.length > 64 * 1024 * 1024) throw new DocumentToolError('FILE_TOO_LARGE', 'Open a PPTX file up to 64 MiB.');
     const source = bytes.slice();
-    return new PptxAgentPresentation(engine.module.openPresentation(source), options.name, true, await pptxThemeFonts(source), options.maxEdits);
+    const theme = await pptxThemeFonts(source);
+    const handle = engine.module.openPresentation(source);
+    bindEngine(handle, engine);
+    return new PptxAgentPresentation(handle, options.name, true, theme, options.maxEdits);
   }
 
   static attach(handle: PresentationHandle, options: { name?: string; maxEdits?: number } = {}) {
@@ -78,7 +111,7 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     return { version: read.version, items: items.slice(offset, offset + limit).map(p => ({ ...this.reference(p), text: p.story.text.slice(p.start, Math.min(p.end, p.start + 120)), length: p.end - p.start, editable: p.editable })), total: items.length, nextOffset: offset + limit < items.length ? offset + limit : null };
   }
 
-  grep(options: GrepOptions) {
+  grep(options: GrepOptions): GrepResult<'pptx'> {
     this.checkQuery(options);
     const read = this.content();
     this.checkStory(options.story, read.stories);
@@ -104,7 +137,8 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     }) };
   }
 
-  read(ref: string, options: { start?: number; length?: number } = {}) {
+  read(ref: string, options: { start?: number; length?: number } = {}): ReadResult<'pptx'> {
+    if ('field' in options && options.field !== undefined) throw new DocumentToolError('UNSUPPORTED_FORMAT', 'field is an XLSX-only read option.');
     const deck = this.snapshot();
     const comment = deck.comments?.find(comment => comment.id === ref);
     if (comment) return { version: this.handle.version(), ...this.commentSummary(comment, deck), ...textWindow(comment.text, options) };
@@ -215,7 +249,7 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     return structuredClone({ ...held.value, stale: Boolean(live?.staleTargets.length) });
   }
 
-  override listProposals() {
+  override listProposals(): ProposalList<'pptx'> {
     const listed = super.listProposals();
     const live = this.handle.listProposals();
     const liveIds = new Set(live.map(proposal => proposal.id));
@@ -228,7 +262,7 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     }))];
   }
 
-  override async accept(id: string, options: { tracked?: boolean; date?: string } = {}) {
+  override async accept(id: string, options: { tracked?: boolean; date?: string } = {}): Promise<AcceptResult<'pptx'>> {
     this.alive();
     const held = this.slideProposals.get(id);
     if (!held) return super.accept(id, options);
@@ -240,7 +274,7 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
       changedSlides: held.value.changes.length, changedStories: 0 } };
   }
 
-  override reject(id: string) {
+  override reject(id: string): RejectResult<'pptx'> {
     this.alive();
     const held = this.slideProposals.get(id);
     if (!held) return super.reject(id);
@@ -272,7 +306,7 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     } finally { replica.dispose(); }
   }
 
-  outline(options: { offset?: number; limit?: number; shapeOffset?: number; shapeLimit?: number; layoutOffset?: number; layoutPlaceholderOffset?: number } = {}) {
+  outline(options: { offset?: number; limit?: number; shapeOffset?: number; shapeLimit?: number; layoutOffset?: number; layoutPlaceholderOffset?: number } = {}): PptxOutline {
     const deck = this.snapshot();
     const offset = integer(options.offset ?? 0, 0, deck.slides.length, 'offset');
     const limit = integer(options.limit ?? 10, 1, 100, 'limit');
@@ -348,7 +382,7 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     return { version: this.handle.version(), ...this.slideSummary(slide, deck.slides.findIndex(s => s.id === slide.id)), shapes, shapeCount: nodes.length, nextOffset: offset + shapes.length < nodes.length ? offset + shapes.length : null, notes: textWindow(slide.notes ?? '', { start: options.notesStart, length: 4000 }) };
   }
 
-  edit(input: PptxAgentBatch) {
+  edit(input: PptxAgentBatch): EditReceipt<'pptx'> {
     this.alive();
     const parsed = pptxBatchSchema.safeParse(input);
     if (!parsed.success) throw new DocumentToolError('INVALID_ARGUMENT', 'Use the pptx_edit schema: version and 1–32 edits.', { issues: parsed.error.issues.map(issue => ({ path: issue.path, message: issue.message })) });
@@ -382,13 +416,18 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     return renderPptxSlide(this.handle, deck.slides.findIndex(s => s.id === slide.id) + 1, options.scale, undefined, this.themeFonts);
   }
 
+  async exportMarkdown(options?: PptxExportOptions): Promise<MarkdownExport<'pptx'>> {
+    this.alive();
+    return this.handle.exportMarkdown(options);
+  }
+
   override async render(page?: number, proposal?: string): Promise<RenderedPage> {
     this.alive();
-    if (page === undefined) throw new DocumentToolError('UNSUPPORTED', 'Use pptx_preview with a slide ID, or render(1) with a one-based slide index.');
+    if (page === undefined) throw new DocumentToolError('UNSUPPORTED', 'Use pptx_preview with a slide ID from pptx_outline.');
     if (!proposal) return renderPptxSlide(this.handle, page, undefined, undefined, this.themeFonts);
-    const engine = await engines.load('pptx');
-    await initialize('pptx', engine.module.initWasm, undefined, engine.native);
+    const engine = await this.reopenEngine();
     const draft = engine.module.openPresentation(await this.export(proposal));
+    bindEngine(draft, engine);
     try { return await renderPptxSlide(draft, page, undefined, undefined, this.themeFonts); }
     finally { draft.dispose(); }
   }
@@ -749,9 +788,15 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     }
   }
   protected async reopen(bytes: Uint8Array) {
+    const engine = await this.reopenEngine();
+    const reopened = engine.module.openPresentation(bytes); reopened.dispose();
+  }
+  private async reopenEngine() {
+    const bound = boundEngine(this.handle, 'pptx');
+    if (bound) return bound;
     const engine = await engines.load('pptx');
     await initialize('pptx', engine.module.initWasm, undefined, engine.native);
-    const reopened = engine.module.openPresentation(bytes); reopened.dispose();
+    return engine;
   }
   protected dispose() {
     for (const held of this.slideProposals.values()) {
@@ -782,7 +827,7 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
   }
 }
 
-export async function openPptx(bytes: Uint8Array, options: PrototypeOptions & { maxEdits?: number } = {}) {
+export async function openPptx(bytes: Uint8Array, options: PrototypeOptions & { maxEdits?: number; engine?: EngineChoice } = {}) {
   return PptxAgentPresentation.open(bytes, options);
 }
 

@@ -321,6 +321,22 @@
         "@napi-rs/canvas",
       ],
     },
+    "packages/cli": {
+      "name": "@betteroffice/cli",
+      "version": "0.1.0",
+      "bin": {
+        "betteroffice": "./dist/cli.js",
+      },
+      "dependencies": {
+        "@betteroffice/agents": "workspace:^",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.3.14",
+        "@types/node": "^26.0.0",
+        "tsup": "^8.5.1",
+        "typescript": "^6.0.3",
+      },
+    },
     "packages/docx": {
       "name": "@betteroffice/docx",
       "version": "0.6.1",
@@ -758,6 +774,8 @@
     "@base-ui/utils": ["@base-ui/utils@0.3.1", "", { "dependencies": { "@babel/runtime": "^7.29.2", "@floating-ui/utils": "^0.2.11", "reselect": "^5.2.0", "use-sync-external-store": "^1.6.0" }, "peerDependencies": { "@types/react": "^17 || ^18 || ^19", "react": "^17 || ^18 || ^19", "react-dom": "^17 || ^18 || ^19" }, "optionalPeers": ["@types/react"] }, "sha512-gFFiltORVmW/N6IILTGxizP3PBpVpysqML1ALY5Vk0mH+7faVkCknOU31goYHN5Aoek2dkjxva1XOD2Ce9WuIg=="],
 
     "@betteroffice/agents": ["@betteroffice/agents@workspace:packages/agents"],
+
+    "@betteroffice/cli": ["@betteroffice/cli@workspace:packages/cli"],
 
     "@betteroffice/collaboration-relay": ["@betteroffice/collaboration-relay@workspace:apps/relay"],
 

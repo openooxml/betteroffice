@@ -1,0 +1,31 @@
+{
+  "name": "@betteroffice/cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Read, edit, verify, and render Office files from the command line.",
+  "type": "module",
+  "bin": {
+    "betteroffice": "./dist/cli.js"
+  },
+  "files": ["dist", "LICENSE"],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "bench:startup": "bun scripts/bench-startup.ts",
+    "pack:smoke": "bun scripts/pack-smoke.mjs"
+  },
+  "dependencies": {
+    "@betteroffice/agents": "workspace:^"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.14",
+    "@types/node": "^26.0.0",
+    "tsup": "^8.5.1",
+    "typescript": "^6.0.3"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "license": "Apache-2.0"
+}

@@ -7,7 +7,7 @@ import { residentWorkerFactory, type InProcessResidentWorker } from '@betteroffi
 import { preloadEditWasm } from '@betteroffice/docx/yrs/wasm/index';
 import { preloadOpcWasm } from '@betteroffice/docx/wasm/opc';
 import type { DocxEngineWorkerRequest, DocxFontEnvironment } from '@betteroffice/docx/yrs';
-import { configureFonts, resetFontOptionsForTests } from '@betteroffice/fonts/options';
+import { configureFonts, FontOptionsError, resetFontOptionsForTests } from '@betteroffice/fonts/options';
 import { spyOnFontFetch } from '../../../../../fonts/src/fontFetch.test-support';
 import { fontAssetResponse } from '../../../../../fonts/src/test-assets';
 import { createFontRuntime } from '../../../../../fonts/src/fontRuntime';
@@ -36,6 +36,11 @@ const appFace = new Uint8Array(readFileSync(new URL('../../../../../../crates/oo
 const baseLatin = new Uint8Array(readFileSync(new URL('../../../../../../crates/base-latin/fonts/BetterOfficeBaseLatin-Regular.ttf', import.meta.url)));
 const appUrl = 'https://app.example/fonts/regular.ttf';
 const unusedAppUrl = 'https://app.example/fonts/unused.ttf';
+const woff2Url = 'https://app.example/fonts/synthetic.woff2';
+const syntheticWoff2 = new Uint8Array(readFileSync(new URL(
+  '../../../../../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2', import.meta.url,
+)));
+const syntheticRun = '<w:p><w:r><w:rPr><w:rFonts w:ascii="Synthetic" w:hAnsi="Synthetic"/></w:rPr><w:t>AB</w:t></w:r></w:p>';
 const intlFiles = intlManifest.faces.map(face => face.file);
 const workers: InProcessResidentWorker[] = [];
 const workerRequests: DocxEngineWorkerRequest[] = [];
@@ -43,14 +48,16 @@ const restorers: (() => void)[] = [];
 let start: Awaited<ReturnType<typeof residentWorkerFactory>>;
 let source: Uint8Array;
 
-function documentBytes(bold = false): Uint8Array {
+function documentBytes(bold = false, bodyXml?: string): Uint8Array {
   const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
   const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const parts = 'http://schemas.openxmlformats.org/package/2006/relationships';
+  const body = bodyXml ?? '<w:p><w:r><w:rPr><w:rFonts w:ascii="Noto Sans Thai" w:hAnsi="Noto Sans Thai" w:cs="Noto Sans Thai"/></w:rPr><w:t>ไทย</w:t></w:r></w:p>' +
+    `<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/>${bold ? '<w:b/>' : ''}</w:rPr><w:t>Plain text</w:t></w:r></w:p>`;
   return new Uint8Array(rezipPartsToArrayBuffer(new Map<string, Uint8Array>([
     ['[Content_Types].xml', toBytes(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`)],
     ['_rels/.rels', toBytes(`<Relationships xmlns="${parts}"><Relationship Id="doc" Type="${office}/officeDocument" Target="word/document.xml"/></Relationships>`)],
-    ['word/document.xml', toBytes(`<w:document xmlns:w="${word}"><w:body><w:p><w:r><w:rPr><w:rFonts w:ascii="Noto Sans Thai" w:hAnsi="Noto Sans Thai" w:cs="Noto Sans Thai"/></w:rPr><w:t>ไทย</w:t></w:r></w:p><w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/>${bold ? '<w:b/>' : ''}</w:rPr><w:t>Plain text</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`)],
+    ['word/document.xml', toBytes(`<w:document xmlns:w="${word}"><w:body>${body}<w:sectPr/></w:body></w:document>`)],
   ])));
 }
 
@@ -94,7 +101,7 @@ afterEach(async () => {
 
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
-function watchFonts(baseUrl?: string, fail?: string) {
+function watchFonts(baseUrl?: string, fail?: string, woff2 = syntheticWoff2) {
   const requested: string[] = [];
   const fetch = spyOnFontFetch(async input => {
     const url = typeof input === 'string' ? input : 'url' in input ? input.url : input.href;
@@ -102,6 +109,7 @@ function watchFonts(baseUrl?: string, fail?: string) {
     requested.push(url);
     if (url === fail) return new Response(null, { status: 503 });
     if (url === appUrl || url === unusedAppUrl) return new Response(appFace);
+    if (url === woff2Url) return new Response(woff2, { headers: { 'Content-Type': 'font/woff2' } });
     if (baseUrl && url.startsWith(baseUrl)) return fontAssetResponse(url);
     return new Response(null, { status: 404 });
   });
@@ -165,6 +173,77 @@ async function waitForFontRefresh() {
   await waitFor(() => expect(workerRequests.some(request =>
     request.type === 'edit' && request.command.kind === 'setFontEnvironment')).toBe(true));
 }
+
+function expectSyntheticFace(data: unknown) {
+  const bytes = data instanceof Uint8Array ? data : data instanceof ArrayBuffer ? new Uint8Array(data) : undefined;
+  expect(bytes).toBeDefined();
+  if (bytes!.length === syntheticWoff2.length && bytes!.every((byte, index) => byte === syntheticWoff2[index])) return;
+  expect(bytes!.subarray(0, 4)).toEqual(new Uint8Array([0, 1, 0, 0]));
+  const name = Array.from('Synthetic', letter => [0, letter.charCodeAt(0)]).flat();
+  expect(bytes!.some((_, index) => name.every((byte, offset) => bytes![index + offset] === byte))).toBe(true);
+}
+
+function expectSyntheticSfnt(data: unknown) {
+  const bytes = data instanceof Uint8Array ? data : data instanceof ArrayBuffer ? new Uint8Array(data) : undefined;
+  expect(bytes).toBeDefined();
+  expect(bytes!.subarray(0, 4)).toEqual(new Uint8Array([0, 1, 0, 0]));
+  const name = Array.from('Synthetic', letter => [0, letter.charCodeAt(0)]).flat();
+  expect(bytes!.some((_, index) => name.every((byte, offset) => bytes![index + offset] === byte))).toBe(true);
+}
+
+for (const fontLoading of ['on-demand', 'preload'] as const) {
+  for (const source of ['data', 'src'] as const) {
+    test(`WOFF2 app face from ${source} shapes text with ${fontLoading} loading`, async () => {
+      const urls = watchFonts();
+      const onError = mock((_error: Error) => {});
+      const editor = mountEditor({ documentBuffer: documentBytes(false, syntheticRun), fontLoading,
+        fontSource: { bundled: { packs: [] } }, onError,
+        fonts: [{ family: 'Synthetic', ...(source === 'data' ? { data: syntheticWoff2 } : { src: woff2Url }) }],
+      });
+      await editor.rendered();
+      await waitForFontRefresh();
+      const refresh = workerRequests.find(request => request.type === 'edit' && request.command.kind === 'setFontEnvironment');
+      if (refresh?.type !== 'edit' || refresh.command.kind !== 'setFontEnvironment') throw new Error('No worker font update');
+      const { chains, faces } = refresh.command.payload as DocxFontEnvironment;
+      const face = faces[chains['synthetic|0|0']![0]!];
+      expect(face).toMatchObject({ family: 'Synthetic' });
+      expectSyntheticFace(face && 'data' in face ? face.data : undefined);
+      if (fontLoading === 'preload') expectSyntheticSfnt(firstFace('synthetic|0|0'));
+      expect(urls.includes(woff2Url)).toBe(source === 'src');
+      expect(onError).not.toHaveBeenCalled();
+    }, 20_000);
+  }
+}
+
+for (const source of ['data', 'src'] as const) {
+  test(`undecodable WOFF2 app face from ${source} reports a FontOptionsError once when preloaded`, async () => {
+    const bytes = new Uint8Array(64).fill(0xff);
+    bytes.set(new TextEncoder().encode('wOF2'));
+    watchFonts(undefined, undefined, bytes);
+    const onError = mock((_error: Error) => {});
+    mountEditor({ documentBuffer: documentBytes(false, syntheticRun), fontLoading: 'preload',
+      fontSource: { bundled: { packs: [] } }, onError,
+      fonts: [{ family: 'Synthetic', ...(source === 'data' ? { data: bytes } : { src: woff2Url }) }],
+    });
+    await waitFor(() => expect(onError).toHaveBeenCalled());
+    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(FontOptionsError);
+    expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: 'InvalidFontOptions' });
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(onError).toHaveBeenCalledTimes(1);
+  }, 20_000);
+}
+
+test('a preloaded WOFF2 face over the worker input limit is left to the worker as on-demand faces are', async () => {
+  const bytes = new Uint8Array(64 * 1024 * 1024 + 16);
+  bytes.set(new TextEncoder().encode('wOF2'));
+  watchFonts();
+  const onError = mock((_error: Error) => {});
+  mountEditor({ documentBuffer: documentBytes(false, syntheticRun), fontLoading: 'preload',
+    fontSource: { bundled: { packs: [] } }, onError, fonts: [{ family: 'Synthetic', data: bytes }],
+  });
+  await waitFor(() => expect(onError).toHaveBeenCalled());
+  expect(onError.mock.calls[0]?.[0]).not.toBeInstanceOf(FontOptionsError);
+}, 20_000);
 
 test('a configured pack subset loads only selected faces and uses Base Latin for excluded families', async () => {
   const baseUrl = 'https://subset.example/fonts/';

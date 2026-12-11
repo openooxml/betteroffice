@@ -180,6 +180,14 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
         mediaTokens?: boolean;
         initialUpdate?: Uint8Array;
     }): void;
+    readDocument(record: ResidentSaveRecord, source: {
+        bytes: ArrayBuffer;
+        hostJson: string;
+    } | null, projection: {
+        host?: Document;
+        comments?: Comment[];
+        commentIds?: ReadonlyMap<number, string>;
+    }): Promise<Document>;
     saveDocument(host: Document | undefined, comments: Comment[], record: ResidentSaveRecord): Promise<ArrayBuffer>;
     /** Caches save seed states while unchanged, within a paragraph and inflated package budget. */
     primeSaveSeedStates(maxParagraphs: number, maxInflatedBytes: number): boolean;
