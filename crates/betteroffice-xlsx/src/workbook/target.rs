@@ -1067,7 +1067,10 @@ mod tests {
             assert_eq!(read["ok"], true);
             let edited = &read["sheets"][0];
             let unedited = &read["sheets"][1];
-            assert_eq!(edited["frozen"], json!({ "rows": rows, "columns": columns }));
+            assert_eq!(
+                edited["frozen"],
+                json!({ "rows": rows, "columns": columns })
+            );
             assert_eq!(
                 edited.get("autoFilter"),
                 Some(&json!(enabled.then_some("A1:B3"))),
