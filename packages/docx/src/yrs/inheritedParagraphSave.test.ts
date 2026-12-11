@@ -373,6 +373,30 @@ for (const { attribute, bidi, directBidi, side } of [
   }
 }
 
+test('model seeding cancels style indents for a direct numId of zero', async () => {
+  const numZero = '<w:numPr><w:numId w:val="0"/></w:numPr>';
+  const bytes = fixture(
+    `${numZero}<w:ind w:firstLine="180"/>`,
+    '<w:ind w:start="720" w:end="360" w:hanging="360"/>',
+    '',
+    { firstProperties: numZero },
+  );
+  const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
+  const session = await createYrsSession({ clientId: 66101 });
+  try {
+    documentToYrs(session, parsed);
+    const [canceled, inherited, direct] = session.paragraphs('body');
+    expect(canceled?.properties.indentLeft ?? 0).toBe(0);
+    expect(canceled?.properties.indentFirstLine ?? 0).toBe(0);
+    expect(canceled?.properties.indentRight).toBe(360);
+    expect(inherited?.properties).toMatchObject({ indentLeft: 720, indentFirstLine: -360, hangingIndent: true });
+    expect(direct?.properties.indentLeft ?? 0).toBe(0);
+    expect(direct?.properties).toMatchObject({ indentFirstLine: 180, hangingIndent: false });
+  } finally {
+    session.destroy();
+  }
+});
+
 test('a direct indent that differs from its style survives a rewrite', async () => {
   const bytes = fixture('<w:ind w:left="1440"/>', '<w:ind w:left="720"/>');
   const xml = await repackAfter(bytes, editFirstText);

@@ -37,6 +37,7 @@ import type {
 } from '../types/document';
 import { ensureHexPrefix, resolveColorToHex } from '../utils/colorResolver';
 import { resolveThemeFont } from '../utils/fontResolver';
+import { mergeParagraphFormatting } from '../utils/paragraphFormattingMerge';
 import { mergeStyleRunFormatting, mergeTextFormatting } from '../utils/textFormattingMerge';
 import {
   cellOuterEdges,
@@ -1383,11 +1384,13 @@ function paragraphAttrs(
 ): Attrs {
   const formatting = paragraph.formatting;
   const styleId = formatting?.styleId;
+  const cancelsStyleIndents = formatting?.numPr?.numId === 0 && formatting.numPrFromStyle == null;
+  const listIndent = cancelsStyleIndents ? undefined : paragraph.listRendering;
   const directFirst = formatting?.indentFirstLine === 0 ? undefined : formatting?.indentFirstLine;
-  const firstLine = directFirst ?? paragraph.listRendering?.indentFirstLine ?? formatting?.indentFirstLine;
-  const hanging = directFirst === undefined && paragraph.listRendering?.indentFirstLine !== undefined
-    ? paragraph.listRendering.hangingIndent
-    : formatting?.hangingIndent ?? paragraph.listRendering?.hangingIndent;
+  const firstLine = directFirst ?? listIndent?.indentFirstLine ?? formatting?.indentFirstLine;
+  const hanging = directFirst === undefined && listIndent?.indentFirstLine !== undefined
+    ? listIndent.hangingIndent
+    : formatting?.hangingIndent ?? listIndent?.hangingIndent;
   const attrs: Attrs = {
     paraId: paragraph.paraId ?? null,
     textId: paragraph.textId ?? null,
@@ -1426,22 +1429,26 @@ function paragraphAttrs(
     attrs.lineSpacing = formatting?.lineSpacing ?? stylePpr?.lineSpacing ?? null;
     attrs.lineSpacingRule = formatting?.lineSpacingRule ?? stylePpr?.lineSpacingRule ?? null;
     attrs.spacingExplicit = formatting?.spacingExplicit || null;
+    const inheritedIndent = cancelsStyleIndents
+      ? mergeParagraphFormatting(styleResolver.getDocDefaults()?.pPr, tableParagraphFormatting)
+      : stylePpr;
     attrs.indentLeft =
       formatting?.indentLeft ??
-      paragraph.listRendering?.indentLeft ??
-      stylePpr?.indentLeft ??
+      listIndent?.indentLeft ??
+      inheritedIndent?.indentLeft ??
       null;
     attrs.indentRight = formatting?.indentRight ?? stylePpr?.indentRight ?? null;
     const numberingRemoved =
       formatting?.numPr?.numId === 0 && stylePpr?.numPr && stylePpr.numPr.numId !== 0;
-    const styleFirstLine = numberingRemoved ? undefined : stylePpr;
+    const inheritedFirstIndent =
+      numberingRemoved || (cancelsStyleIndents && firstLine != null) ? undefined : inheritedIndent;
     attrs.indentFirstLine =
       firstLine ??
-      styleFirstLine?.indentFirstLine ??
+      inheritedFirstIndent?.indentFirstLine ??
       null;
     attrs.hangingIndent =
       hanging ??
-      styleFirstLine?.hangingIndent ??
+      inheritedFirstIndent?.hangingIndent ??
       false;
     attrs.borders = formatting?.borders ?? stylePpr?.borders ?? null;
     attrs.shading = formatting?.shading ?? stylePpr?.shading ?? null;
@@ -1482,7 +1489,7 @@ function paragraphAttrs(
     attrs.lineSpacing = formatting?.lineSpacing ?? null;
     attrs.lineSpacingRule = formatting?.lineSpacingRule ?? null;
     attrs.spacingExplicit = formatting?.spacingExplicit || null;
-    attrs.indentLeft = formatting?.indentLeft ?? paragraph.listRendering?.indentLeft ?? null;
+    attrs.indentLeft = formatting?.indentLeft ?? listIndent?.indentLeft ?? null;
     attrs.indentRight = formatting?.indentRight ?? null;
     attrs.indentFirstLine =
       firstLine ?? null;
