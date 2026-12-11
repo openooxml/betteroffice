@@ -30,7 +30,7 @@ pub fn break_opportunities(text: &str) -> Vec<BreakOpportunity> {
 /// The opportunities Word itself breaks at: UAX-14's, less a break right
 /// after `/ ? ! } |` when a letter or digit follows, plus a break after a `-`
 /// that a digit follows (`1998-|09-26`).
-pub fn word_break_opportunities(text: &str) -> Vec<BreakOpportunity> {
+pub(crate) fn word_break_opportunities(text: &str) -> Vec<BreakOpportunity> {
     let mut opportunities = break_opportunities(text);
     opportunities.retain(|opportunity| {
         opportunity.mandatory || word_latin_allows(text, opportunity.byte_index)
@@ -47,7 +47,9 @@ pub fn word_break_opportunities(text: &str) -> Vec<BreakOpportunity> {
                 .chars()
                 .next_back()
                 .is_some_and(|c| !c.is_whitespace())
-            && !opportunities.iter().any(|o| o.byte_index == after)
+            && opportunities
+                .binary_search_by_key(&after, |o| o.byte_index)
+                .is_err()
             && word_kinsoku_allows(text, after)
         {
             extra.push(after);
@@ -87,33 +89,9 @@ pub fn break_allowed_between(before: char, after: char) -> bool {
 /// slide takes this set instead: the UAX-14 opportunities plus one after every
 /// hyphen that a digit follows.
 pub fn presentation_break_opportunities(text: &str) -> Vec<BreakOpportunity> {
-    presentation_break_opportunities_with(text, true)
-}
-
-/// [`presentation_break_opportunities`], where `east_asian` says whether the
-/// text carries an East Asian `lang`. Without one PowerPoint wraps it by its
-/// Latin rules.
-pub fn presentation_break_opportunities_with(
-    text: &str,
-    east_asian: bool,
-) -> Vec<BreakOpportunity> {
     let mut opportunities = break_opportunities(text);
     let mut extra: Vec<usize> = Vec::new();
     for (byte_index, character) in text.char_indices() {
-        if !east_asian {
-            let after = byte_index + character.len_utf8();
-            let previous = text[..byte_index].chars().next_back();
-            let next = text[after..].chars().next();
-            if matches!(character, '\u{201C}' | '\u{2018}')
-                && previous.is_some_and(is_ideograph)
-                && next.is_some_and(is_ideograph)
-            {
-                extra.push(after);
-            }
-            if is_full_width_symbol(character) && previous.is_some_and(is_ideograph) {
-                extra.push(byte_index);
-            }
-        }
         if !matches!(character, '-' | '\u{2010}') {
             continue;
         }
@@ -142,20 +120,6 @@ pub fn presentation_break_opportunities_with(
     opportunities
 }
 
-fn is_full_width_symbol(character: char) -> bool {
-    matches!(
-        character as u32,
-        0xFF01..=0xFF0F | 0xFF1A..=0xFF20 | 0xFF3B..=0xFF40 | 0xFF5B..=0xFF60
-    )
-}
-
-fn is_ideograph(character: char) -> bool {
-    matches!(
-        character as u32,
-        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x2_0000..=0x3_FFFF
-    )
-}
-
 /// Word's default East Asian prohibited-start/prohibited-end refinement.
 /// UAX-14 supplies the broad opportunity set; kinsoku removes breaks that
 /// would strand opening punctuation at line end or closing punctuation at
@@ -182,7 +146,7 @@ fn word_kinsoku_allows(text: &str, byte_index: usize) -> bool {
 
 #[cfg(test)]
 mod word_latin_tests {
-    use super::word_break_opportunities;
+    use super::{break_allowed_between, word_break_opportunities};
 
     fn breaks_after(text: &str, prefix: &str) -> bool {
         word_break_opportunities(text)
@@ -194,10 +158,18 @@ mod word_latin_tests {
     fn word_keeps_a_token_whole_across_slash_question_bang_brace_bar() {
         for probe in ['/', '?', '!', '}', '|'] {
             let prefix = format!("abcdef{probe}");
-            assert!(
-                !breaks_after(&format!("{prefix}ghij"), &prefix),
-                "{probe:?}"
-            );
+            for next in ['g', '1', '中'] {
+                let text = format!("{prefix}{next}");
+                assert!(!breaks_after(&text, &prefix), "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn word_breaks_after_hyphens_before_digits() {
+        for prefix in ["aaa-", "111-", "aa(-"] {
+            let text = format!("{prefix}111");
+            assert!(breaks_after(&text, prefix), "{text:?}");
         }
     }
 
@@ -207,6 +179,14 @@ mod word_latin_tests {
             let prefix = format!("abcdef{probe}");
             assert!(breaks_after(&format!("{prefix}ghij"), &prefix), "{probe:?}");
         }
+    }
+
+    #[test]
+    fn space_before_negative_number_and_run_seams_kept_as_main() {
+        assert!(breaks_after("aaa -111", "aaa "));
+        assert!(!breaks_after("aaa -111", "aaa -"));
+        assert!(break_allowed_between('/', 'b'));
+        assert!(!break_allowed_between('-', '1'));
     }
 }
 
@@ -238,23 +218,6 @@ mod word_tests {
         assert!(!indices.contains(&after_open));
         assert!(!indices.contains(&before_close));
         assert_eq!(indices.last().copied(), Some(text.len()));
-    }
-
-    #[test]
-    fn text_without_an_east_asian_lang_wraps_around_ideographs_by_latin_rules() {
-        let indexes = |text: &str, east_asian: bool| {
-            presentation_break_opportunities_with(text, east_asian)
-                .into_iter()
-                .map(|value| value.byte_index)
-                .collect::<Vec<_>>()
-        };
-        let quoted = "测试\u{201C}文字";
-        assert!(indexes(quoted, false).contains(&"测试\u{201C}".len()));
-        assert!(!indexes(quoted, true).contains(&"测试\u{201C}".len()));
-        assert!(!indexes("a \u{201C}word", false).contains(&"a \u{201C}".len()));
-        let comma = "于人，守护";
-        assert!(indexes(comma, false).contains(&"于人".len()));
-        assert!(!indexes(comma, true).contains(&"于人".len()));
     }
 
     #[test]
