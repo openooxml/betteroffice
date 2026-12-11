@@ -167,7 +167,6 @@ pub(crate) static DEFAULT_MARK_STYLES: MarkStyles = MarkStyles {
     },
 };
 
-const WORD_MOVE_COLOR: MarkColor = MarkColor::Value("#2C6234");
 const WORD_MARGIN_STYLE: MarkStyle = MarkStyle {
     margin_bar: Some(MarginBarRule::Spec(MarginBar {
         side: Some(Side::Outer),
@@ -190,13 +189,13 @@ pub(crate) static WORD_MARK_STYLES: MarkStyles = MarkStyles {
         ..WORD_MARGIN_STYLE
     },
     move_from: MarkStyle {
-        color: Some(WORD_MOVE_COLOR),
-        strikethrough: Some(rule(LineStyle::Double, WORD_MOVE_COLOR, None)),
+        color: Some(MarkColor::Author),
+        strikethrough: Some(rule(LineStyle::Double, MarkColor::Author, None)),
         ..WORD_MARGIN_STYLE
     },
     move_to: MarkStyle {
-        color: Some(WORD_MOVE_COLOR),
-        underline: Some(rule(LineStyle::Double, WORD_MOVE_COLOR, None)),
+        color: Some(MarkColor::Author),
+        underline: Some(rule(LineStyle::Double, MarkColor::Author, None)),
         ..WORD_MARGIN_STYLE
     },
     format_change: WORD_MARGIN_STYLE,
@@ -260,9 +259,8 @@ mod tests {
     fn word_rows() {
         let word = &WORD_MARK_STYLES;
         let author = MarkColor::Author;
-        let moved = MarkColor::Value("#2C6234");
         let single = line(LineStyle::Solid, author, None);
-        let double = line(LineStyle::Double, moved, None);
+        let double = line(LineStyle::Double, author, None);
         let margin = MarkStyle {
             margin_bar: Some(MarginBarRule::Spec(MarginBar {
                 side: Some(Side::Outer),
@@ -271,16 +269,16 @@ mod tests {
             })),
             ..MarkStyle::default()
         };
-        for (row, color, underline, strikethrough) in [
-            (word.insertion, author, single, None),
-            (word.deletion, author, None, single),
-            (word.move_from, moved, None, double),
-            (word.move_to, moved, double, None),
+        for (row, underline, strikethrough) in [
+            (word.insertion, single, None),
+            (word.deletion, None, single),
+            (word.move_from, None, double),
+            (word.move_to, double, None),
         ] {
             assert_eq!(
                 row,
                 MarkStyle {
-                    color: Some(color),
+                    color: Some(author),
                     underline,
                     strikethrough,
                     ..margin

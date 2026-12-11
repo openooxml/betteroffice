@@ -79,7 +79,8 @@
 //! host with a single number type.
 
 use crate::fmath;
-use crate::mark_style::{Line, LineStyle, MarkBase, MarkStyles, preset};
+use crate::mark_style::{Line, LineStyle, MarkBase, MarkColor, MarkStyle, MarkStyles, preset};
+use crate::types::RevisionPaint;
 use crate::utf16_index::RunTexts;
 use ooxml_drawingml::GeometryPathCommand;
 use ooxml_drawingml::chart::{
@@ -4225,16 +4226,44 @@ fn run_revision(
     })
 }
 
-/// Resolves deletion, hyperlink, and explicit run colors.
-fn run_color(fmt: &RunFormattingIn, word_revisions: bool) -> String {
-    if word_revisions
-        && let Some(paint) = fmt.revision_paint.as_ref()
-        && let Some(color) = paint
-            .deletion_color
-            .as_ref()
-            .or(paint.insertion_color.as_ref())
-    {
-        return color.clone();
+fn run_mark_styles<'a>(
+    styles: &'a MarkStyles,
+    paint: Option<&RevisionPaint>,
+) -> (&'a MarkStyle, &'a MarkStyle) {
+    let insertion = if paint.is_some_and(|paint| paint.insertion_move) {
+        &styles.move_to
+    } else {
+        &styles.insertion
+    };
+    let deletion = if paint.is_some_and(|paint| paint.deletion_move) {
+        &styles.move_from
+    } else {
+        &styles.deletion
+    };
+    (insertion, deletion)
+}
+
+fn run_color(fmt: &RunFormattingIn, mark_styles: &MarkStyles) -> String {
+    let paint = fmt.revision_paint.as_deref();
+    let (insertion, deletion) = run_mark_styles(mark_styles, paint);
+    for (style, active, author) in [
+        (
+            deletion,
+            fmt.is_deletion == Some(true),
+            paint.and_then(|paint| paint.deletion_color.as_deref()),
+        ),
+        (
+            insertion,
+            fmt.is_insertion == Some(true),
+            paint.and_then(|paint| paint.insertion_color.as_deref()),
+        ),
+    ] {
+        if let Some(mark_color) = style.color
+            && (active || mark_color == MarkColor::Author)
+            && let Some(color) = mark_color.resolve(author)
+        {
+            return color.to_owned();
+        }
     }
     if fmt.is_deletion == Some(true) {
         return REVISION_DEL_COLOR.to_string();
@@ -8817,7 +8846,7 @@ fn emit_line<'a>(
                         pen_x,
                         baseline_y_of(&run.fmt, baseline),
                         *width,
-                        ctx.word_revisions,
+                        ctx.mark_styles,
                     ) {
                         prims.push(Primitive::Decoration(decoration));
                     }
@@ -9143,6 +9172,7 @@ fn emit_tab_leader(
         if ctx.word_revisions {
             attrs.revision = run_change(&tab.fmt, true).map(Box::new);
         }
+        let color = run_color(&fmt, ctx.mark_styles);
         attrs.leader_glyphs = Some(Box::new(LeaderGlyphMetadata {
             glyph: Some(
                 text_paint_override(shape, glyph, &fmt).unwrap_or_else(|| glyph.to_string()),
@@ -9155,7 +9185,7 @@ fn emit_tab_leader(
             font: leader_font,
             font_id: None,
             size: measured.font_size.map(|size| px(size * 96.0 / 72.0)),
-            color: Some(run_color(&fmt, ctx.word_revisions)),
+            color: Some(color.clone()),
             rtl: tab.fmt.rtl.filter(|rtl| *rtl),
         }));
         prims.push(Primitive::Text(TextRunPrimitive {
@@ -9167,7 +9197,7 @@ fn emit_tab_leader(
             paint_clip: None,
             font,
             scripts: None,
-            color: run_color(&fmt, ctx.word_revisions),
+            color,
             letter_spacing: None,
             word_spacing: None,
             rtl: tab.fmt.rtl.filter(|rtl| *rtl),
@@ -9219,7 +9249,7 @@ fn emit_tab_leader(
         y: px(y),
         w: px(width),
         h: px(h),
-        color: run_color(&tab.fmt, ctx.word_revisions),
+        color: run_color(&tab.fmt, ctx.mark_styles),
         dashed,
         dotted,
         attrs,
@@ -9232,16 +9262,16 @@ fn underline_decoration(
     x: f64,
     baseline: f64,
     width: f64,
-    word_revisions: bool,
+    mark_styles: &MarkStyles,
 ) -> Option<DecorationPrimitive> {
     let (color, style) = match &fmt.underline {
-        Some(Value::Bool(true)) => (run_color(fmt, word_revisions), DisplayBorderStyle::Solid),
+        Some(Value::Bool(true)) => (run_color(fmt, mark_styles), DisplayBorderStyle::Solid),
         Some(Value::Object(value)) => (
             value
                 .get("color")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
-                .unwrap_or_else(|| run_color(fmt, word_revisions)),
+                .unwrap_or_else(|| run_color(fmt, mark_styles)),
             display_border_style(value.get("style").and_then(Value::as_str)),
         ),
         _ => return None,
@@ -9425,16 +9455,7 @@ fn emit_text_segment(
     let paint = fmt.revision_paint.as_deref();
     let insertion_color = paint.and_then(|paint| paint.insertion_color.as_deref());
     let deletion_color = paint.and_then(|paint| paint.deletion_color.as_deref());
-    let insertion_style = if paint.is_some_and(|paint| paint.insertion_move) {
-        &ctx.mark_styles.move_to
-    } else {
-        &ctx.mark_styles.insertion
-    };
-    let deletion_style = if paint.is_some_and(|paint| paint.deletion_move) {
-        &ctx.mark_styles.move_from
-    } else {
-        &ctx.mark_styles.deletion
-    };
+    let (insertion_style, deletion_style) = run_mark_styles(ctx.mark_styles, paint);
     if !word_revisions {
         for (active, backdrop, author_color) in [
             (is_insertion, insertion_style.backdrop, insertion_color),
@@ -9459,7 +9480,7 @@ fn emit_text_segment(
         }
     }
 
-    let color = run_color(fmt, word_revisions);
+    let color = run_color(fmt, ctx.mark_styles);
     let paint_clip = synthetic_fallback.then(|| ClipRect {
         x: Some(px(x)),
         y: None,
@@ -9573,7 +9594,7 @@ fn emit_text_segment(
             word_revisions,
         )));
     } else if let Some(mut decoration) =
-        underline_decoration(fmt, &attrs, x, paint_baseline, width, word_revisions)
+        underline_decoration(fmt, &attrs, x, paint_baseline, width, ctx.mark_styles)
     {
         if let Some(deletion_color) = word_deletion_color {
             decoration.color = deletion_color.to_owned();
@@ -18388,10 +18409,25 @@ mod tests {
     use serde_json::json;
 
     fn mark_style_decorations(
-        mut runs: Vec<Value>,
+        runs: Vec<Value>,
         styles: MarkStyles,
         options: Value,
     ) -> Vec<DecorationPrimitive> {
+        mark_style_primitives(runs, styles, options, json!({}))
+            .into_iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::Decoration(decoration) => Some(decoration),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn mark_style_primitives(
+        mut runs: Vec<Value>,
+        styles: MarkStyles,
+        options: Value,
+        attrs: Value,
+    ) -> Vec<Primitive> {
         for (index, run) in runs.iter_mut().enumerate() {
             run["pmStart"] = json!(index + 1);
             run["pmEnd"] = json!(index + 2);
@@ -18401,7 +18437,8 @@ mod tests {
         let end = runs.len() + 2;
         let mut input: BuildInput = serde_json::from_value(json!({
             "measured": [{
-                "block": {"kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": end, "runs": runs},
+                "block": {"kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": end,
+                    "runs": runs, "attrs": attrs},
                 "measure": {"kind": "paragraph", "totalHeight": 24, "lines": [{
                     "headRun": 0, "headChar": 0, "tailRun": tail, "tailChar": 1,
                     "width": 160, "ascent": 12, "descent": 4, "lineHeight": 24
@@ -18421,12 +18458,6 @@ mod tests {
             .pages
             .remove(0)
             .primitives
-            .into_iter()
-            .filter_map(|primitive| match primitive {
-                Primitive::Decoration(decoration) => Some(decoration),
-                _ => None,
-            })
-            .collect()
     }
 
     #[test]
@@ -18530,6 +18561,140 @@ mod tests {
         assert_eq!(strike.deco, DecoKind::Strike);
         assert_eq!(strike.color, "#456789");
         assert_eq!(strike.attrs.style, None);
+    }
+
+    #[test]
+    fn default_revision_text_uses_custom_mark_colors() {
+        let mut styles = preset(MarkBase::Default).clone();
+        styles.insertion.color = Some(MarkColor::Value("#0d0e0f"));
+        styles.deletion.color = Some(MarkColor::Value("#0a0b0c"));
+        let primitives = mark_style_primitives(
+            vec![
+                json!({"kind": "text", "text": "I", "isInsertion": true, "color": "#112233",
+                    "revisionPaint": {"insertionColor": "#223344"}}),
+                json!({"kind": "text", "text": "D", "isInsertion": true, "isDeletion": true,
+                    "revisionPaint": {"insertionColor": "#334455", "deletionColor": "#445566"}}),
+                json!({"kind": "text", "text": "L", "isInsertion": true,
+                    "hyperlink": {"href": "https://example.com"},
+                    "revisionPaint": {"insertionColor": "#556677", "insertionMove": true}}),
+            ],
+            styles,
+            json!({}),
+            json!({}),
+        );
+        let colors: Vec<_> = primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::Text(text) => Some((text.text.as_str(), text.color.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            colors,
+            [("I", "#0d0e0f"), ("D", "#0a0b0c"), ("L", "#0563c1")]
+        );
+    }
+
+    #[test]
+    fn word_revision_text_uses_custom_mark_colors() {
+        let mut styles = preset(MarkBase::Word).clone();
+        styles.insertion.color = Some(MarkColor::Value("#0d0e0f"));
+        styles.move_from.color = Some(MarkColor::Value("#0a0b0c"));
+        let primitives = mark_style_primitives(
+            vec![
+                json!({"kind": "text", "text": "I", "isInsertion": true,
+                    "revisionPaint": {"insertionColor": "#112233"}}),
+                json!({"kind": "text", "text": "D", "isDeletion": true,
+                    "revisionPaint": {"deletionColor": "#223344", "deletionMove": true}}),
+                json!({"kind": "text", "text": "A", "isInsertion": true,
+                    "revisionPaint": {"insertionColor": "#334455", "deletionColor": "#445566"}}),
+                json!({"kind": "text", "text": "M", "isDeletion": true,
+                    "revisionPaint": {"insertionColor": "#556677", "insertionMove": true}}),
+                json!({"kind": "text", "text": "R", "isDeletion": true, "color": "#667788"}),
+                json!({"kind": "text", "text": "E", "color": "#778899",
+                    "revisionPaint": {"insertionColor": "#8899aa"}}),
+                json!({"kind": "text", "text": "B",
+                    "hyperlink": {"href": "https://example.com", "noDefaultStyle": true}}),
+            ],
+            styles,
+            json!({"trackedChangeAppearance": "word"}),
+            json!({}),
+        );
+        let colors: Vec<_> = primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::Text(text) => Some((text.text.as_str(), text.color.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            colors,
+            [
+                ("I", "#0d0e0f"),
+                ("D", "#0a0b0c"),
+                ("A", "#445566"),
+                ("M", "#556677"),
+                ("R", "#c62828"),
+                ("E", "#778899"),
+                ("B", "#000000"),
+            ]
+        );
+    }
+
+    #[test]
+    fn revision_tab_leaders_use_custom_mark_colors() {
+        for (base, options) in [
+            (MarkBase::Default, json!({})),
+            (MarkBase::Word, json!({"trackedChangeAppearance": "word"})),
+        ] {
+            let mut styles = preset(base).clone();
+            styles.insertion.color = Some(MarkColor::Value("#0d0e0f"));
+            styles.deletion.color = Some(MarkColor::Value("#0a0b0c"));
+            let primitives = mark_style_primitives(
+                vec![
+                    json!({"kind": "tab", "width": 20, "isInsertion": true,
+                        "leaderGlyphs": {"glyph": ".", "advance": 4, "color": "#112233"},
+                        "revisionPaint": {"insertionColor": "#223344"}}),
+                    json!({"kind": "tab", "width": 20, "isDeletion": true,
+                        "revisionPaint": {"deletionColor": "#334455"}}),
+                    json!({"kind": "tab", "width": 20, "isInsertion": true, "underline": true}),
+                ],
+                styles,
+                options,
+                json!({"tabs": [{"pos": 600, "leader": "dot"}]}),
+            );
+            let measured = primitives
+                .iter()
+                .find_map(|primitive| match primitive {
+                    Primitive::Text(text) if text.attrs.leader_glyphs.is_some() => Some(text),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(measured.color, "#0d0e0f");
+            assert_eq!(
+                measured
+                    .attrs
+                    .leader_glyphs
+                    .as_ref()
+                    .unwrap()
+                    .color
+                    .as_deref(),
+                Some("#0d0e0f")
+            );
+            let rules: Vec<_> = primitives
+                .iter()
+                .filter_map(|primitive| match primitive {
+                    Primitive::Decoration(rule) if rule.deco == DecoKind::Underline => {
+                        Some((rule.attrs.doc_start, rule.dotted, rule.color.as_str()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                rules,
+                [(Some(2), true, "#0a0b0c"), (Some(3), false, "#0d0e0f")]
+            );
+        }
     }
 
     #[test]
