@@ -17,6 +17,10 @@ export interface NetworkProfile {
   cachedRequests: number;
   /** Encoded body bytes served from cache. */
   cachedBytes: number;
+  /** Conditional requests answered without a body (HTTP 304): only headers crossed the wire. */
+  revalidatedRequests: number;
+  /** Encoded body bytes reused after a revalidation. */
+  revalidatedBytes: number;
   opaqueRequests: number;
   unknownRequests: number;
   truncated: boolean;
@@ -84,8 +88,12 @@ function finiteSize(value: number | undefined): number {
   return value !== undefined && value > 0 && Number.isFinite(value) ? value : 0;
 }
 
-function statelessPattern(pattern: RegExp): RegExp {
-  return new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ''));
+function statelessPattern(pattern: RegExp): (text: string) => boolean {
+  const copy = new RegExp(pattern.source, pattern.flags);
+  return (text) => {
+    copy.lastIndex = 0;
+    return copy.test(text);
+  };
 }
 
 function isCrossOrigin(url: string, pageOrigin: string | undefined): boolean {
@@ -124,6 +132,8 @@ export function profileResources(
   let transferBytes = 0;
   let cachedRequests = 0;
   let cachedBytes = 0;
+  let revalidatedRequests = 0;
+  let revalidatedBytes = 0;
   let opaqueRequests = 0;
   let unknownRequests = 0;
 
@@ -147,7 +157,10 @@ export function profileResources(
       transfers.push({ url: entry.name, transferBytes: transferSize });
     }
     if (!LOCAL_RESOURCE.test(entry.name)) {
-      if (transferSize > 0) {
+      if (transferSize > 0 && encodedBodySize > 0 && transferSize < encodedBodySize) {
+        revalidatedRequests++;
+        revalidatedBytes += encodedBodySize;
+      } else if (transferSize > 0) {
         const url = entry.name.replace(/#.*/, '');
         counts.set(url, (counts.get(url) ?? 0) + 1);
       } else if (transferSize === 0 && encodedBodySize > 0) {
@@ -160,7 +173,7 @@ export function profileResources(
     }
 
     const base = basenameOf(entry.name);
-    if (runtimePattern.test(base)) {
+    if (runtimePattern(base)) {
       const urls = shared.get(base) ?? new Set<string>();
       urls.add(entry.name);
       shared.set(base, urls);
@@ -186,7 +199,7 @@ export function profileResources(
   const duplicateRequests = [...contexts]
     .flatMap(([context, { counts }]) =>
       [...counts]
-        .filter(([url, count]) => count > 1 && !duplicateAllowlist?.test(pathOf(url)))
+        .filter(([url, count]) => count > 1 && !duplicateAllowlist?.(pathOf(url)))
         .map(([url, count]) => ({ context, url, count }))
     )
     .sort((left, right) => right.count - left.count || left.url.localeCompare(right.url));
@@ -206,6 +219,8 @@ export function profileResources(
     transferBytes,
     cachedRequests,
     cachedBytes,
+    revalidatedRequests,
+    revalidatedBytes,
     opaqueRequests,
     unknownRequests,
     truncated,
@@ -225,6 +240,7 @@ export function profileResources(
 export function deliveryViolations(profile: NetworkProfile): string[] {
   const violations: string[] = [];
   if (profile.truncated) violations.push('resource timing buffer filled; profile truncated');
+  if (profile.workersIncomplete) violations.push('a worker timeline could not be read; profile incomplete');
   for (const duplicate of profile.duplicateRequests) {
     violations.push(
       `duplicate request: ${pathOf(duplicate.url)} ×${duplicate.count} (${duplicate.context})`
@@ -256,7 +272,7 @@ export function describeProfile(profile: NetworkProfile, limit = 8): string {
   return (
     `${profile.requests} requests, ${kilobytes(profile.transferBytes)} on the wire` +
     (categories ? ` (${categories})` : '') +
-    `, ${profile.cachedRequests} cache hits (${kilobytes(profile.cachedBytes)}), ${profile.opaqueRequests} opaque, ${profile.unknownRequests} unknown` +
+    `, ${profile.cachedRequests} cache hits (${kilobytes(profile.cachedBytes)}), ${profile.revalidatedRequests} revalidated (${kilobytes(profile.revalidatedBytes)}), ${profile.opaqueRequests} opaque, ${profile.unknownRequests} unknown` +
     (largest ? `; heaviest ${largest}` : '')
   );
 }

@@ -54,8 +54,8 @@ test('records the network profile of a cold and a warm document open', async ({
   if (enforce) {
     expect(violations).toEqual([]);
     expect(
-      warm.cachedRequests,
-      'warm open should serve a request from the HTTP cache'
+      warm.cachedRequests + warm.revalidatedRequests,
+      'warm open should reuse a response from the HTTP cache'
     ).toBeGreaterThan(0);
   }
 });

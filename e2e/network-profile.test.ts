@@ -28,7 +28,7 @@ const identity = (url: string, decoded = 676_000): ResourceEntry => ({
 const small = (url: string): ResourceEntry => ({
   name: url,
   initiatorType: 'fetch',
-  transferSize: 900,
+  transferSize: 1500,
   encodedBodySize: 1200,
   decodedBodySize: 4000,
 });
@@ -172,9 +172,9 @@ describe('profileResources', () => {
       small(name),
     ]);
 
-    expect(profile.transferBytes).toBe(900);
-    expect(profile.byCategory.js).toBe(900);
-    expect(profile.largest).toEqual([{ url: name, transferBytes: 900 }]);
+    expect(profile.transferBytes).toBe(1500);
+    expect(profile.byCategory.js).toBe(1500);
+    expect(profile.largest).toEqual([{ url: name, transferBytes: 1500 }]);
     expect(profile.unknownRequests).toBe(3);
     expect(profile.opaqueRequests).toBe(0);
     expect(profile.cachedRequests).toBe(0);
@@ -226,7 +226,7 @@ describe('profileResources', () => {
     ]);
 
     expect(profile.requests).toBe(4);
-    expect(profile.transferBytes).toBe(2 * (900 + Math.round(676_000 * 0.17)));
+    expect(profile.transferBytes).toBe(2 * (1500 + Math.round(676_000 * 0.17)));
     expect(deliveryViolations(profile)).toEqual([]);
   });
 
@@ -242,14 +242,59 @@ describe('profileResources', () => {
     expect(deliveryViolations(profile)[0]).toStartWith('served uncompressed: /assets/bo-frame.js');
   });
 
+  test('counts a body-less revalidation as reuse, not as a duplicate transfer', () => {
+    const revalidated: ResourceEntry = {
+      name: 'http://127.0.0.1:4186/assets/index-abc.mjs',
+      initiatorType: 'script',
+      transferSize: 300,
+      encodedBodySize: 115_000,
+      decodedBodySize: 676_000,
+    };
+    const profile = profileResources([revalidated, revalidated]);
+    expect(profile.revalidatedRequests).toBe(2);
+    expect(profile.revalidatedBytes).toBe(230_000);
+    expect(profile.cachedRequests).toBe(0);
+    expect(profile.transferBytes).toBe(600);
+    expect(profile.duplicateRequests).toEqual([]);
+  });
+
+  test('reports duplicate transfers and shared runtimes inside one worker', () => {
+    const resource = { ...small('http://127.0.0.1:4186/assets/config.json'), context: 'worker 1' };
+    const profile = profileResources([
+      resource,
+      resource,
+      { ...compressed('http://127.0.0.1:4186/assets/yjs.mjs'), context: 'worker 1' },
+      { ...compressed('http://127.0.0.1:4186/deps/yjs.mjs'), context: 'worker 1' },
+    ]);
+    expect(profile.duplicateRequests).toEqual([
+      { context: 'worker 1', url: 'http://127.0.0.1:4186/assets/config.json', count: 2 },
+    ]);
+    expect(profile.sharedModules.map(({ context, name }) => ({ context, name }))).toEqual([
+      { context: 'worker 1', name: 'yjs.mjs' },
+    ]);
+    expect(deliveryViolations(profile)).toHaveLength(2);
+  });
+
+  test('keeps a sticky allowlist anchored at the start of each path', () => {
+    const config = small('http://127.0.0.1:4186/api/config');
+    const profile = profileResources([config, config], { allowDuplicates: /config/y });
+    expect(profile.duplicateRequests).toEqual([
+      { context: 'page', url: 'http://127.0.0.1:4186/api/config', count: 2 },
+    ]);
+  });
+
   test('reports a truncated profile as a delivery violation', () => {
     const profile = profileResources([], { truncated: true });
     expect(profile.truncated).toBe(true);
     expect(deliveryViolations(profile)).toContain('resource timing buffer filled; profile truncated');
   });
 
-  test('marks a profile with incomplete worker timings', () => {
-    expect(profileResources([], { workersIncomplete: true }).workersIncomplete).toBe(true);
+  test('reports a profile with incomplete worker timings as a delivery violation', () => {
+    const profile = profileResources([], { workersIncomplete: true });
+    expect(profile.workersIncomplete).toBe(true);
+    expect(deliveryViolations(profile)).toContain(
+      'a worker timeline could not be read; profile incomplete'
+    );
   });
 
   test('a clean open has no violations', () => {
@@ -291,6 +336,7 @@ describe('describeProfile', () => {
     expect(line).toContain('4 requests');
     expect(line).toContain('wasm 6.48 MB');
     expect(line).toContain('2 cache hits');
+    expect(line).toContain('0 revalidated');
     expect(line).toContain('1 opaque');
     expect(line).toContain('docx_edit_bg.wasm 6.48 MB');
   });

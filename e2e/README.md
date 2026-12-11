@@ -43,15 +43,17 @@ The network profile test opens the same DOCX twice in the desktop app served by
 The warm open uses a new page in that context, sharing its HTTP cache and loading
 modules in a fresh page. The test logs a summary for each open and attaches both
 profiles as `network-profile.json`, including wire bytes by category, cache hits,
-opaque and unknown requests, duplicate transfers, shared runtimes, and
-uncompressed assets.
+revalidations answered without a body (HTTP 304), opaque and unknown requests,
+duplicate transfers, shared runtimes, and uncompressed assets.
 
 By default the test records both profiles and only checks that both editors open.
-Set `BETTEROFFICE_PERF_CONTRACT=1` to require at least one HTTP cache hit on the
-warm open. Both wire byte totals are reported for reference. The contract also
-fails on duplicate transfers or shared runtimes loaded through multiple URLs
-within a single page or worker, large uncompressed assets, or a full Resource
-Timing buffer.
+Set `BETTEROFFICE_PERF_CONTRACT=1` to require that the warm open reuses at least
+one cached response, from the cache or revalidated without a body. Both wire byte
+totals are reported for reference. The contract also fails on duplicate transfers
+or shared runtimes loaded through multiple URLs within a single page or worker,
+large uncompressed assets, a full Resource Timing buffer, or a worker timeline
+that could not be read. Under `vite preview` the contract currently fails: the
+WebAssembly is served uncompressed.
 
 Worker timelines are snapshots taken after the page timeline settles. Requests
 from workers that have already ended and worker requests that start after the
