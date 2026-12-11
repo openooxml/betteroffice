@@ -486,10 +486,6 @@ jobs:
           cargo test --locked -p betteroffice-docx-parse --lib nesting::tests
           cargo test --locked -p betteroffice-docx-parse -p betteroffice-docx-edit --test deep_nesting --test deep_nesting_session
 
-      - name: Test XLSX stored formats with serde_json arbitrary_precision
-        if: steps.ws.outputs.present == 'true'
-        run: cargo test --locked -p betteroffice-xlsx-ops --features serde_json/arbitrary_precision --lib preserved_format
-
       - name: Package publishable crates
         if: steps.ws.outputs.present == 'true'
         run: node scripts/publish-crates.mjs --dry-run
@@ -598,6 +594,10 @@ jobs:
           cargo test -p betteroffice-fonts --features woff2
           cargo test -p betteroffice-fonts --features manager
           cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk
+
+      - name: Test XLSX stored formats with serde_json arbitrary_precision
+        if: steps.ws.outputs.present == 'true'
+        run: cargo test --locked -p betteroffice-xlsx-ops --features serde_json/arbitrary_precision --lib preserved_format
 
       - name: Test the DOCX PDF adapter
         if: steps.ws.outputs.present == 'true'
