@@ -1714,7 +1714,7 @@ import { type PipeCommandPayload } from '../../../../shared/collaboration-pipe/p
 import type { AwarenessCursor } from '../collaboration/types';
 import type { XlsxRangeTarget } from '../edits';
 import type { CommandAck as SharedCommandAck, CommandConnection, CommandEnvelope as SharedCommandEnvelope, CommandOutcome, CommandTicket, EchoHooks, FrameEnvelope, SubmitOptions, TicketOutcome } from '../../../../shared/office-session/commands/types';
-import type { CalculationStatus, CellPoint, MergedRange, SelectionFormatting, Viewport, WorkbookHandle } from '../wasm/loader';
+import type { CalculationStatus, CellPoint, MergedRange, SelectionFormatting, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookFrame, WorkbookSheetSummary, WorkbookWireFrame } from './methods';
 import { type WorkbookReplayMethod, type WorkbookReplayOp } from './replay';
 export interface CommandIdentity {
@@ -1773,7 +1773,7 @@ type ReplayPayload<K extends WorkbookReplayMethod> = Extract<WorkbookReplayOp, {
 } & (K extends 'setActiveSheet' ? {
     expectVersion?: string;
 } : {}) : never : never;
-export type WorkbookCommandKind = WorkbookReplayMethod | 'select' | 'setReadOnly' | 'applyUpdate' | 'collabPipe';
+export type WorkbookCommandKind = WorkbookReplayMethod | 'recalculate' | 'select' | 'setReadOnly' | 'applyUpdate' | 'collabPipe';
 export type WorkbookToolbarPayload = {
     id: 'bold' | 'italic' | 'strikethrough' | 'paintFormat' | 'clear' | 'fontFamily' | 'fontSize' | 'fontSizeStep' | 'decimalPlaces' | 'textColor' | 'fillColor' | 'borderColor' | 'numberFormat' | 'borderPreset' | 'borderStyle' | 'merge' | 'horizontalAlignment' | 'verticalAlignment' | 'textWrapping';
     args: unknown;
@@ -1794,7 +1794,11 @@ export type WorkbookCommandPayload<K extends WorkbookCommandKind> = K extends Wo
 } | WorkbookIntent & {
     target: XlsxRangeTarget;
     capturedFrom: XlsxRangeTarget;
-} : never) : K extends 'collabPipe' ? PipeCommandPayload<AwarenessCursor> : K extends 'select' ? {
+} : never) : K extends 'recalculate' ? WorkbookIntent & {
+    args: [];
+    calculation?: WorkbookCalculationContext;
+    target?: never;
+} : K extends 'collabPipe' ? PipeCommandPayload<AwarenessCursor> : K extends 'select' ? {
     selection: WorkbookCommandSelection;
 } : K extends 'applyUpdate' ? {
     update: Uint8Array;
@@ -2202,7 +2206,7 @@ export declare class WorkbookPeerHydrationError extends Error {
 // ---- session/replay.d.ts ----
 import type { MethodPolicies } from '../../../../shared/office-session';
 import type { XlsxEditRequest, XlsxEditStep } from '../edits';
-import type { StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
+import type { Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
 export declare const WORKBOOK_REPLAY_MUTATORS: {
@@ -2263,6 +2267,13 @@ export type WorkbookInternalSessionMethods = {
     detachPeer(): void;
     replay(envelope: WorkbookReplayEnvelope): WorkbookReplayReply;
     preview(viewport: Viewport, sheet: number, ops: readonly WorkbookReplayOp[]): WorkbookWireFrame;
+    readProposals(): {
+        ok: true;
+        version: string;
+        proposals: (Proposal & {
+            stale: boolean;
+        })[];
+    };
 };
 export declare const WORKBOOK_INTERNAL_SESSION_METHODS: {
     readonly beginPeerSnapshot: true;
@@ -2272,6 +2283,7 @@ export declare const WORKBOOK_INTERNAL_SESSION_METHODS: {
     readonly detachPeer: true;
     readonly replay: true;
     readonly preview: true;
+    readonly readProposals: true;
 };
 export declare const WORKBOOK_INTERNAL_SESSION_POLICIES: MethodPolicies<WorkbookInternalSessionMethods>;
 export declare const workbookSessionInternals: WeakMap<WorkbookSession, {
@@ -2283,6 +2295,7 @@ export declare const workbookSessionInternals: WeakMap<WorkbookSession, {
     cellInput?(sheet: number, row: number, col: number): Promise<string>;
     initialCalculation?: WorkbookCalculationContext | null;
     preview?(viewport: Viewport, sheet: number, ops: readonly WorkbookReplayOp[]): Promise<WorkbookFrame>;
+    readProposals?(): Promise<ReturnType<WorkbookInternalSessionMethods["readProposals"]>>;
 }>;
 export declare function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | undefined;
 export declare function hasLayoutEdit(request: XlsxEditRequest): boolean;

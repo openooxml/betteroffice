@@ -1,4 +1,4 @@
-import type { SaveResult } from '@betteroffice/xlsx';
+import type { CalculationStatus, SaveResult } from '@betteroffice/xlsx';
 import { XlsxSaveRefusedError } from './XlsxSaveRefusedError';
 import { editorExportFaces } from './useDefaultFonts';
 import type { XlsxEditorApi } from './XlsxEditor.types';
@@ -15,6 +15,7 @@ export function createInThreadAsyncEditorApi(
   defaultFonts: () => boolean | undefined = () => undefined,
   saveWithWarnings?: () => SaveResult,
   afterInput?: <T>(operation: () => T) => Promise<T>,
+  recalculate?: () => Promise<CalculationStatus>,
 ): XlsxAsyncEditorApi {
   async function read<T>(operation: () => T): Promise<T> {
     await api.flushPendingInput();
@@ -29,7 +30,7 @@ export function createInThreadAsyncEditorApi(
     } catch (error) { assertCurrent(); throw error; }
   };
   const handle = api.handle;
-  const calculation = <T>(operation: () => T): Promise<T> => host(() => (afterInput ?? read)(() => {
+  const hostAfterInput = <T>(operation: () => T): Promise<T> => host(() => (afterInput ?? read)(() => {
     assertCurrent();
     return operation();
   }));
@@ -68,12 +69,16 @@ export function createInThreadAsyncEditorApi(
     hydrated: true,
     failure: null,
     version: () => host(() => api.version()),
-    calculationStatus: () => calculation(() => handle.calculationStatus()),
+    calculationStatus: () => hostAfterInput(() => handle.calculationStatus()),
     async setCalculationContext(ctx) {
       assertCurrent();
       const captured = copyWorkbookCalculationContext(ctx);
-      return calculation(() => handle.setCalculationContext(captured));
+      return hostAfterInput(() => handle.setCalculationContext(captured));
     },
+    recalculate: () => host(() => {
+      if (!recalculate) throw new XlsxCommandAdmissionError('editor-unavailable');
+      return recalculate();
+    }),
     readCells(request) {
       const captured = structuredClone(request);
       return host(() => api.readCells(captured));
@@ -90,6 +95,13 @@ export function createInThreadAsyncEditorApi(
         throw error;
       }
     })),
+    readProposals: () => hostAfterInput(() => {
+      const version = handle.version();
+      const proposals = handle.listProposals().map((proposal) => ({
+        ...proposal, stale: handle.isProposalStale(proposal.id),
+      }));
+      return { ok: true as const, version, proposals };
+    }),
     validateEdits(request) {
       const captured = structuredClone(request);
       return host(() => api.validateEdits(captured));
