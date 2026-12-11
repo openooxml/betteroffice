@@ -41,7 +41,9 @@ describe('profileResources', () => {
       cachedRequests: 0,
       cachedBytes: 0,
       opaqueRequests: 0,
+      unknownRequests: 0,
       truncated: false,
+      workersIncomplete: false,
       byCategory: {},
       largest: [],
       duplicateRequests: [],
@@ -82,8 +84,8 @@ describe('profileResources', () => {
   test('reports a URL fetched twice, and honours the duplicate allowlist', () => {
     const url = 'http://127.0.0.1:4186/assets/reactstack.mjs';
     const profile = profileResources([compressed(url), compressed(url)]);
-    expect(profile.duplicateRequests).toEqual([{ url, count: 2 }]);
-    expect(deliveryViolations(profile)).toContain('duplicate request: /assets/reactstack.mjs ×2');
+    expect(profile.duplicateRequests).toEqual([{ context: 'page', url, count: 2 }]);
+    expect(deliveryViolations(profile)).toContain('duplicate request: /assets/reactstack.mjs ×2 (page)');
 
     const allowed = profileResources([compressed(url), compressed(url)], {
       allowDuplicates: /reactstack/,
@@ -106,7 +108,8 @@ describe('profileResources', () => {
     expect(deliveryViolations(profile)).toEqual([]);
   });
 
-  test('counts opaque cross-origin entries separately from cache hits', () => {
+  test('counts cross-origin zero sizes as opaque and same-origin zero sizes as unknown', () => {
+    const pageOrigin = 'http://127.0.0.1:4186';
     const opaque = {
       name: 'https://example.com/assets/remote.js',
       initiatorType: 'script',
@@ -114,9 +117,13 @@ describe('profileResources', () => {
       encodedBodySize: 0,
       decodedBodySize: 0,
     };
-    const profile = profileResources([opaque, opaque]);
+    const profile = profileResources(
+      [opaque, opaque, { ...opaque, name: `${pageOrigin}/assets/local.js` }],
+      { pageOrigin }
+    );
 
     expect(profile.opaqueRequests).toBe(2);
+    expect(profile.unknownRequests).toBe(1);
     expect(profile.cachedRequests).toBe(0);
     expect(profile.cachedBytes).toBe(0);
     expect(profile.duplicateRequests).toEqual([]);
@@ -130,10 +137,10 @@ describe('profileResources', () => {
       small(`${url}?v=2`),
     ]);
 
-    expect(profile.duplicateRequests).toEqual([{ url: `${url}?v=1`, count: 2 }]);
+    expect(profile.duplicateRequests).toEqual([{ context: 'page', url: `${url}?v=1`, count: 2 }]);
   });
 
-  test('excludes blob and data URLs from duplicate and opaque counts', () => {
+  test('excludes blob and data URLs from duplicate, opaque and unknown counts', () => {
     const blob = small('blob:http://127.0.0.1:4186/asset');
     const data = small('data:text/plain,asset');
     const profile = profileResources([
@@ -147,9 +154,10 @@ describe('profileResources', () => {
 
     expect(profile.duplicateRequests).toEqual([]);
     expect(profile.opaqueRequests).toBe(0);
+    expect(profile.unknownRequests).toBe(0);
   });
 
-  test('treats missing and non-finite sizes as zero', () => {
+  test('treats missing, non-finite and negative sizes as zero', () => {
     const name = 'http://127.0.0.1:4186/assets/bo-frame.js';
     const profile = profileResources([
       { name, initiatorType: 'script' },
@@ -160,18 +168,20 @@ describe('profileResources', () => {
         encodedBodySize: Infinity,
         decodedBodySize: -Infinity,
       },
+      { name, initiatorType: 'script', transferSize: -1, encodedBodySize: -2, decodedBodySize: -3 },
       small(name),
     ]);
 
     expect(profile.transferBytes).toBe(900);
     expect(profile.byCategory.js).toBe(900);
     expect(profile.largest).toEqual([{ url: name, transferBytes: 900 }]);
-    expect(profile.opaqueRequests).toBe(2);
+    expect(profile.unknownRequests).toBe(3);
+    expect(profile.opaqueRequests).toBe(0);
     expect(profile.cachedRequests).toBe(0);
     expect(deliveryViolations(profile)).toEqual([]);
   });
 
-  test('resets a global duplicate allowlist before each match', () => {
+  test('matches each duplicate against a global allowlist without changing lastIndex', () => {
     const first = small('http://127.0.0.1:4186/api/first');
     const second = small('http://127.0.0.1:4186/api/second');
     const allowDuplicates = /^\/api\//g;
@@ -179,20 +189,20 @@ describe('profileResources', () => {
 
     const profile = profileResources([first, first, second, second], { allowDuplicates });
     expect(profile.duplicateRequests).toEqual([]);
+    expect(allowDuplicates.lastIndex).toBe(5);
   });
 
-  test('reports one shared runtime reached through two URLs', () => {
-    const profile = profileResources(
-      [
-        compressed('http://127.0.0.1:4186/assets/reactstack.mjs'),
-        compressed('http://127.0.0.1:4186/node_modules/.vite/deps/reactstack.mjs'),
-        compressed('http://127.0.0.1:4186/assets/index-abc.mjs'),
-        compressed('http://127.0.0.1:4186/node_modules/.vite/deps/index-abc.mjs'),
-      ],
-      { sharedRuntime: /^reactstack\.mjs$/gy }
-    );
-    expect(profile.sharedModules).toEqual([
+  test('reports a shared runtime with the default matcher or a frozen matcher', () => {
+    const entries = [
+      compressed('http://127.0.0.1:4186/assets/reactstack.mjs'),
+      compressed('http://127.0.0.1:4186/node_modules/.vite/deps/reactstack.mjs'),
+      compressed('http://127.0.0.1:4186/assets/index-abc.mjs'),
+      compressed('http://127.0.0.1:4186/node_modules/.vite/deps/index-abc.mjs'),
+    ];
+    const { sharedModules } = profileResources(entries);
+    expect(sharedModules).toEqual([
       {
+        context: 'page',
         name: 'reactstack.mjs',
         urls: [
           'http://127.0.0.1:4186/assets/reactstack.mjs',
@@ -200,6 +210,24 @@ describe('profileResources', () => {
         ],
       },
     ]);
+    const sharedRuntime = Object.freeze(/^reactstack\.mjs$/gy);
+    expect(profileResources(entries, { sharedRuntime }).sharedModules).toEqual(sharedModules);
+  });
+
+  test('checks duplicate transfers and shared runtimes within each context', () => {
+    const resource = small('http://127.0.0.1:4186/assets/config.json');
+    const pageRuntime = compressed('http://127.0.0.1:4186/assets/reactstack.mjs');
+    const workerRuntime = compressed('http://127.0.0.1:4186/worker/reactstack.mjs');
+    const profile = profileResources([
+      { ...resource, context: 'page' },
+      { ...pageRuntime, context: 'page' },
+      { ...resource, context: 'worker 1' },
+      { ...workerRuntime, context: 'worker 1' },
+    ]);
+
+    expect(profile.requests).toBe(4);
+    expect(profile.transferBytes).toBe(2 * (900 + Math.round(676_000 * 0.17)));
+    expect(deliveryViolations(profile)).toEqual([]);
   });
 
   test('uses the encoded body size to flag large uncompressed text assets', () => {
@@ -220,6 +248,10 @@ describe('profileResources', () => {
     expect(deliveryViolations(profile)).toContain('resource timing buffer filled; profile truncated');
   });
 
+  test('marks a profile with incomplete worker timings', () => {
+    expect(profileResources([], { workersIncomplete: true }).workersIncomplete).toBe(true);
+  });
+
   test('a clean open has no violations', () => {
     const profile = profileResources([
       compressed('http://127.0.0.1:4186/assets/index-abc.mjs'),
@@ -237,21 +269,29 @@ describe('profileResources', () => {
 });
 
 describe('describeProfile', () => {
-  test('summarises requests, categories and the heaviest files', () => {
+  test('summarises requests, categories, cache hits, opaque entries and the heaviest files', () => {
+    const cached = { ...compressed('http://127.0.0.1:4186/assets/index-abc.mjs'), transferSize: 0 };
     const line = describeProfile(
-      profileResources([
-        compressed('http://127.0.0.1:4186/assets/index-abc.mjs'),
-        {
-          name: 'http://127.0.0.1:4186/assets/docx_edit_bg.wasm',
-          initiatorType: 'fetch',
-          transferSize: 6_800_000,
-          encodedBodySize: 6_800_000,
-          decodedBodySize: 23_000_000,
-        },
-      ])
+      profileResources(
+        [
+          cached,
+          cached,
+          { name: 'https://example.com/remote.js', initiatorType: 'script' },
+          {
+            name: 'http://127.0.0.1:4186/assets/docx_edit_bg.wasm',
+            initiatorType: 'fetch',
+            transferSize: 6_800_000,
+            encodedBodySize: 6_800_000,
+            decodedBodySize: 23_000_000,
+          },
+        ],
+        { pageOrigin: 'http://127.0.0.1:4186' }
+      )
     );
-    expect(line).toContain('2 requests');
+    expect(line).toContain('4 requests');
     expect(line).toContain('wasm 6.48 MB');
+    expect(line).toContain('2 cache hits');
+    expect(line).toContain('1 opaque');
     expect(line).toContain('docx_edit_bg.wasm 6.48 MB');
   });
 });

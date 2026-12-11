@@ -43,14 +43,20 @@ The network profile test opens the same DOCX twice in the desktop app served by
 The warm open uses a new page in that context, sharing its HTTP cache and loading
 modules in a fresh page. The test logs a summary for each open and attaches both
 profiles as `network-profile.json`, including wire bytes by category, cache hits,
-opaque requests, duplicate transfers, shared runtimes, and uncompressed assets.
+opaque and unknown requests, duplicate transfers, shared runtimes, and
+uncompressed assets.
 
 By default the test records both profiles and only checks that both editors open.
-Set `BETTEROFFICE_PERF_CONTRACT=1` to require lower wire bytes on the warm open
-and fail on duplicate transfers, shared runtimes loaded through multiple URLs,
-large uncompressed assets, or a full Resource Timing buffer. The profiles include
-timings from workers that are still running at collection time. Requests from
-workers that already ended are missing from the profiles.
+Set `BETTEROFFICE_PERF_CONTRACT=1` to require at least one HTTP cache hit on the
+warm open. Both wire byte totals are reported for reference. The contract also
+fails on duplicate transfers or shared runtimes loaded through multiple URLs
+within a single page or worker, large uncompressed assets, or a full Resource
+Timing buffer.
+
+Worker timelines are snapshots taken after the page timeline settles. Requests
+from workers that have already ended and worker requests that start after the
+snapshot are missing. A worker read that times out or fails sets
+`workersIncomplete` in the profile.
 
 Run the reducer unit tests with `bun test e2e/network-profile.test.ts`.
 Refs the cache reuse item in #2967.

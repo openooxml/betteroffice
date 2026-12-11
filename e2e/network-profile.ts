@@ -3,6 +3,7 @@ import type { Page } from 'playwright/test';
 export interface ResourceEntry {
   name: string;
   initiatorType: string;
+  context?: string;
   transferSize?: number;
   encodedBodySize?: number;
   decodedBodySize?: number;
@@ -17,17 +18,19 @@ export interface NetworkProfile {
   /** Encoded body bytes served from cache. */
   cachedBytes: number;
   opaqueRequests: number;
+  unknownRequests: number;
   truncated: boolean;
+  workersIncomplete: boolean;
   /** Wire bytes per category (`js`, `wasm`, `fonts`, `css`, `api`, `other`). */
   byCategory: Record<string, number>;
   /** Heaviest resources, descending, at most `largestLimit`. */
   largest: { url: string; transferBytes: number }[];
-  /** Same URL transferred more than once in one open. */
-  duplicateRequests: { url: string; count: number }[];
+  /** Same URL transferred more than once in one context. */
+  duplicateRequests: { context: string; url: string; count: number }[];
   /** Large text assets whose encoded and decoded sizes are nearly equal. */
   identityAssets: { url: string; transferBytes: number; encodedBytes: number; decodedBytes: number }[];
-  /** One shared runtime file reached through two different URLs. */
-  sharedModules: { name: string; urls: string[] }[];
+  /** One runtime reached through multiple URLs in one context. */
+  sharedModules: { context: string; name: string; urls: string[] }[];
 }
 
 export interface ProfileOptions {
@@ -35,12 +38,14 @@ export interface ProfileOptions {
   identityMinBytes?: number;
   /** `encodedBodySize / decodedBodySize` above this means "served uncompressed". */
   identityRatio?: number;
-  /** Filenames of runtimes that must exist once per page. */
+  /** Filenames of runtimes that must exist once per context. */
   sharedRuntime?: RegExp;
   /** Path fragments whose duplicate requests are expected and uninteresting. */
   allowDuplicates?: RegExp;
   largestLimit?: number;
+  pageOrigin?: string;
   truncated?: boolean;
+  workersIncomplete?: boolean;
 }
 
 /** Runtimes that break (or merely cost) when two copies are alive. */
@@ -76,12 +81,20 @@ function basenameOf(url: string): string {
 }
 
 function finiteSize(value: number | undefined): number {
-  return value !== undefined && Number.isFinite(value) ? value : 0;
+  return value !== undefined && value > 0 && Number.isFinite(value) ? value : 0;
 }
 
-function matches(pattern: RegExp, value: string): boolean {
-  pattern.lastIndex = 0;
-  return pattern.test(value);
+function statelessPattern(pattern: RegExp): RegExp {
+  return new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ''));
+}
+
+function isCrossOrigin(url: string, pageOrigin: string | undefined): boolean {
+  if (pageOrigin === undefined) return false;
+  try {
+    return new URL(url).origin !== pageOrigin;
+  } catch {
+    return false;
+  }
 }
 
 export function profileResources(
@@ -94,23 +107,37 @@ export function profileResources(
     sharedRuntime = DEFAULT_SHARED_RUNTIME,
     allowDuplicates,
     largestLimit = 8,
+    pageOrigin,
     truncated = false,
+    workersIncomplete = false,
   } = options;
 
+  const runtimePattern = statelessPattern(sharedRuntime);
+  const duplicateAllowlist = allowDuplicates && statelessPattern(allowDuplicates);
   const byCategory: Record<string, number> = {};
-  const counts = new Map<string, number>();
-  const shared = new Map<string, Set<string>>();
+  const contexts = new Map<
+    string,
+    { counts: Map<string, number>; shared: Map<string, Set<string>> }
+  >();
   const transfers: NetworkProfile['largest'] = [];
   const identityAssets: NetworkProfile['identityAssets'] = [];
   let transferBytes = 0;
   let cachedRequests = 0;
   let cachedBytes = 0;
   let opaqueRequests = 0;
+  let unknownRequests = 0;
 
   for (const entry of entries) {
     const transferSize = finiteSize(entry.transferSize);
     const encodedBodySize = finiteSize(entry.encodedBodySize);
     const decodedBodySize = finiteSize(entry.decodedBodySize);
+    const context = entry.context ?? 'page';
+    let findings = contexts.get(context);
+    if (!findings) {
+      findings = { counts: new Map(), shared: new Map() };
+      contexts.set(context, findings);
+    }
+    const { counts, shared } = findings;
 
     transferBytes += transferSize;
     const category = categoryOf(entry);
@@ -127,12 +154,13 @@ export function profileResources(
         cachedRequests++;
         cachedBytes += encodedBodySize;
       } else if (transferSize === 0 && encodedBodySize === 0 && decodedBodySize === 0) {
-        opaqueRequests++;
+        if (isCrossOrigin(entry.name, pageOrigin)) opaqueRequests++;
+        else unknownRequests++;
       }
     }
 
     const base = basenameOf(entry.name);
-    if (matches(sharedRuntime, base)) {
+    if (runtimePattern.test(base)) {
       const urls = shared.get(base) ?? new Set<string>();
       urls.add(entry.name);
       shared.set(base, urls);
@@ -155,16 +183,19 @@ export function profileResources(
     }
   }
 
-  const duplicateRequests = [...counts.entries()]
-    .filter(
-      ([url, count]) => count > 1 && !(allowDuplicates && matches(allowDuplicates, pathOf(url)))
+  const duplicateRequests = [...contexts]
+    .flatMap(([context, { counts }]) =>
+      [...counts]
+        .filter(([url, count]) => count > 1 && !duplicateAllowlist?.test(pathOf(url)))
+        .map(([url, count]) => ({ context, url, count }))
     )
-    .map(([url, count]) => ({ url, count }))
     .sort((left, right) => right.count - left.count || left.url.localeCompare(right.url));
 
-  const sharedModules = [...shared.entries()]
-    .filter(([, urls]) => urls.size > 1)
-    .map(([name, urls]) => ({ name, urls: [...urls].sort() }));
+  const sharedModules = [...contexts].flatMap(([context, { shared }]) =>
+    [...shared]
+      .filter(([, urls]) => urls.size > 1)
+      .map(([name, urls]) => ({ context, name, urls: [...urls].sort() }))
+  );
 
   const largest = transfers
     .sort((left, right) => right.transferBytes - left.transferBytes)
@@ -176,7 +207,9 @@ export function profileResources(
     cachedRequests,
     cachedBytes,
     opaqueRequests,
+    unknownRequests,
     truncated,
+    workersIncomplete,
     byCategory,
     largest,
     duplicateRequests,
@@ -193,11 +226,13 @@ export function deliveryViolations(profile: NetworkProfile): string[] {
   const violations: string[] = [];
   if (profile.truncated) violations.push('resource timing buffer filled; profile truncated');
   for (const duplicate of profile.duplicateRequests) {
-    violations.push(`duplicate request: ${pathOf(duplicate.url)} ×${duplicate.count}`);
+    violations.push(
+      `duplicate request: ${pathOf(duplicate.url)} ×${duplicate.count} (${duplicate.context})`
+    );
   }
   for (const module of profile.sharedModules) {
     violations.push(
-      `shared runtime loaded twice: ${module.name} via ${module.urls.map(pathOf).join(' , ')}`
+      `shared runtime loaded twice: ${module.name} via ${module.urls.map(pathOf).join(' , ')} (${module.context})`
     );
   }
   for (const asset of profile.identityAssets) {
@@ -221,7 +256,7 @@ export function describeProfile(profile: NetworkProfile, limit = 8): string {
   return (
     `${profile.requests} requests, ${kilobytes(profile.transferBytes)} on the wire` +
     (categories ? ` (${categories})` : '') +
-    `, ${profile.cachedRequests} cache hits (${kilobytes(profile.cachedBytes)}), ${profile.opaqueRequests} opaque` +
+    `, ${profile.cachedRequests} cache hits (${kilobytes(profile.cachedBytes)}), ${profile.opaqueRequests} opaque, ${profile.unknownRequests} unknown` +
     (largest ? `; heaviest ${largest}` : '')
   );
 }
@@ -269,20 +304,38 @@ export async function collectNetworkProfile(
     }
   });
 
-  const [entries, truncated, workerEntries] = await Promise.all([
+  let workersIncomplete = false;
+  const [entries, { pageOrigin, truncated }, workerEntries] = await Promise.all([
     page.evaluate(readResourceEntries),
-    page.evaluate((mark) => performance.getEntriesByName(mark, 'mark').length > 0, BUFFER_FULL_MARK),
+    page.evaluate(
+      (mark) => ({
+        pageOrigin: location.origin,
+        truncated: performance.getEntriesByName(mark, 'mark').length > 0,
+      }),
+      BUFFER_FULL_MARK
+    ),
     Promise.all(
-      page.workers().map(async (worker) => {
+      page.workers().map(async (worker, index) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('worker resource timing timed out')), 2_000);
+        });
         try {
-          return await worker.evaluate(readResourceEntries);
+          const entries = await Promise.race([worker.evaluate(readResourceEntries), timeout]);
+          return entries.map((entry) => ({ ...entry, context: `worker ${index + 1}` }));
         } catch {
+          workersIncomplete = true;
           return [];
+        } finally {
+          clearTimeout(timer);
         }
       })
     ),
   ]);
-  return profileResources([...entries, ...workerEntries.flat()], { ...options, truncated });
+  return profileResources(
+    [...entries.map((entry) => ({ ...entry, context: 'page' })), ...workerEntries.flat()],
+    { ...options, pageOrigin, truncated, workersIncomplete }
+  );
 }
 
 function kilobytes(bytes: number): string {

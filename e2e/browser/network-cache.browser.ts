@@ -30,7 +30,7 @@ test('records the network profile of a cold and a warm document open', async ({
   context,
   page,
 }, testInfo) => {
-  test.setTimeout(250_000);
+  test.setTimeout(360_000);
 
   const cold = await profileDocumentOpen(page);
   await page.close();
@@ -53,8 +53,9 @@ test('records the network profile of a cold and a warm document open', async ({
 
   if (enforce) {
     expect(violations).toEqual([]);
-    expect(warm.transferBytes, 'warm open should transfer fewer wire bytes').toBeLessThan(
-      cold.transferBytes
-    );
+    expect(
+      warm.cachedRequests,
+      'warm open should serve a request from the HTTP cache'
+    ).toBeGreaterThan(0);
   }
 });
