@@ -83,8 +83,8 @@ const collaboration = { clientId, initialUpdate, onReplica };
 shared starting state for that document. The demo generates these states with
 [`build-collaboration-seeds.ts`](https://github.com/openooxml/betteroffice/blob/main/apps/demo/scripts/build-collaboration-seeds.ts).
 
-When the documents are uploads rather than build artifacts, that starting state has to be produced at
-runtime and saved back by your application — see
+For uploads, your application establishes the room's opening state at runtime and coordinates who
+saves the document. See
 [Hosting collaboration for your own documents](./collaboration-hosting).
 
 Call `provider.destroy()` and disconnect the transport when the editor unmounts
@@ -182,8 +182,8 @@ changes, for example from a copy of the workbook edited outside the session, is
 refused with `remote update changes the frozen workbook structure`
 (`Error::CollaborativeStructureChanged`).
 
-Collaborating peers must run the same BetterOffice version line. A peer that
-predates sheet appends refuses a room that has them with
+Use the same BetterOffice version line for collaborating peers. The engine checks
+workbook schemas. A peer that predates sheet appends refuses a room that has them with
 `unsupported schema version 7`, and one that predates replicated names refuses a
 room with a name edit with `collaborative document roots do not match the schema`.
 
