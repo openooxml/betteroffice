@@ -1,4 +1,4 @@
-import type { SaveResult } from '@betteroffice/xlsx';
+import type { CalculationStatus, SaveResult } from '@betteroffice/xlsx';
 import { XlsxSaveRefusedError } from './XlsxSaveRefusedError';
 import { editorExportFaces } from './useDefaultFonts';
 import type { XlsxEditorApi } from './XlsxEditor.types';
@@ -15,6 +15,7 @@ export function createInThreadAsyncEditorApi(
   defaultFonts: () => boolean | undefined = () => undefined,
   saveWithWarnings?: () => SaveResult,
   afterInput?: <T>(operation: () => T) => Promise<T>,
+  recalculate?: () => Promise<CalculationStatus>,
 ): XlsxAsyncEditorApi {
   async function read<T>(operation: () => T): Promise<T> {
     await api.flushPendingInput();
@@ -74,6 +75,10 @@ export function createInThreadAsyncEditorApi(
       const captured = copyWorkbookCalculationContext(ctx);
       return hostAfterInput(() => handle.setCalculationContext(captured));
     },
+    recalculate: () => host(() => {
+      if (!recalculate) throw new XlsxCommandAdmissionError('editor-unavailable');
+      return recalculate();
+    }),
     readCells(request) {
       const captured = structuredClone(request);
       return host(() => api.readCells(captured));

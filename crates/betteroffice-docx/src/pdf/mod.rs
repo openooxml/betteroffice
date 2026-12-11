@@ -1,10 +1,6 @@
-mod adapter;
-mod budget;
-mod geometry;
 mod options;
-mod pictures;
-mod shapes;
-mod text;
+#[cfg(feature = "raster")]
+mod raster;
 
 #[cfg(test)]
 mod tests;
@@ -12,12 +8,12 @@ mod tests;
 use std::sync::PoisonError;
 
 use betteroffice_fonts::{FontPolicy, FontSubstitution};
+use docx_layout::pdf::{PdfAdapterError, PdfPainter};
 
 use crate::font::BackstopFonts;
 use crate::render_layout::display_font_chains;
 use crate::{DisplayList, Document, Error, Result};
 
-use adapter::Resources;
 pub use options::{PdfExport, PdfOptions, PdfWarning, PdfWarningKind};
 
 #[doc(hidden)]
@@ -70,13 +66,13 @@ impl Document {
                     .filter(|&index| options.selects(index))
                     .collect();
                 for warning in output.warnings {
-                    let warning = PdfWarning {
-                        page: warning
+                    let warning = docx_layout::pdf::warning(
+                        warning
                             .page
                             .and_then(|index| pages.get(index as usize))
                             .map(|&index| index as u32),
-                        kind: PdfWarningKind::from_writer(warning.kind),
-                    };
+                        PdfWarningKind::from_writer(warning.kind),
+                    );
                     if !warnings.contains(&warning) {
                         warnings.push(warning);
                     }
@@ -121,17 +117,25 @@ impl Document {
         let registered_images = Some(&self.images.entries);
         #[cfg(not(feature = "raster"))]
         let registered_images = None;
-        let mut resources = Resources::new(
+        #[cfg(feature = "raster")]
+        let mut raster_impl = raster::PdfPictureRaster::new();
+        #[cfg(feature = "raster")]
+        let raster: Option<&mut dyn docx_layout::pdf::PictureRaster> = Some(&mut raster_impl);
+        #[cfg(not(feature = "raster"))]
+        let raster: Option<&mut dyn docx_layout::pdf::PictureRaster> = None;
+        let mut painter = PdfPainter::new(
             self.default_pdf_language().map(str::to_owned),
-            options.metadata(),
             registered_images,
+            raster,
         );
-        resources.collect_agreement = collect_agreement;
+        if collect_agreement {
+            painter.collect_agreement();
+        }
         if !report.is_empty() {
-            resources.warnings.push(PdfWarning {
-                page: None,
-                kind: PdfWarningKind::FontSubstituted,
-            });
+            painter.add_warning(docx_layout::pdf::warning(
+                None,
+                PdfWarningKind::FontSubstituted,
+            ));
         }
         let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
         for (index, page) in list
@@ -155,15 +159,15 @@ impl Document {
                         && page.used == layout.used
                 })
             }) {
-                resources.warnings.push(PdfWarning {
-                    page: Some(index as u32),
-                    kind: PdfWarningKind::FontSubstituted,
-                });
+                painter.add_warning(docx_layout::pdf::warning(
+                    Some(index as u32),
+                    PdfWarningKind::FontSubstituted,
+                ));
             }
             let chains = display_font_chains(&fonts.chains, aliases);
-            let painted =
-                adapter::paint_page(page, index as u32, &fonts.store, &chains, &mut resources)?;
-            resources.document.pages.push(painted);
+            painter
+                .paint_page(page, index as u32, &fonts.store, &chains)
+                .map_err(pdf_adapter_error)?;
         }
         let mut agreement = Vec::new();
         let mut text_counts = Vec::new();
@@ -173,14 +177,14 @@ impl Document {
             .enumerate()
             .filter(|(index, _)| options.selects(*index))
         {
-            text_counts.push(resources.text_counts.get(index).copied().unwrap_or([0; 4]));
-            let entries: &[adapter::AgreementRun] = resources
-                .agreement
+            text_counts.push(painter.text_counts().get(index).copied().unwrap_or([0; 4]));
+            let entries: &[docx_layout::pdf::AgreementRun] = painter
+                .agreement()
                 .get(index)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             let mut text = String::new();
-            let mut previous: Option<&adapter::AgreementRun> = None;
+            let mut previous: Option<&docx_layout::pdf::AgreementRun> = None;
             for entry in entries {
                 let filtered: String = entry
                     .text
@@ -215,12 +219,15 @@ impl Document {
             let ink = entries.iter().filter_map(|entry| entry.ink).collect();
             agreement.push((text, ink));
         }
-        let unmapped_pages = resources.unmapped_pages.len();
+        let unmapped_pages = painter.unmapped_pages();
+        let unmapped_runs = painter.unmapped_runs();
+        let (mut document, warnings) = painter.finish();
+        document.metadata = options.metadata();
         Ok((
-            resources.document,
-            resources.warnings,
+            document,
+            warnings,
             agreement,
-            resources.unmapped_runs,
+            unmapped_runs,
             unmapped_pages,
             text_counts,
         ))
@@ -242,6 +249,14 @@ impl Document {
             .as_deref()
             .or(language.east_asia.as_deref())
             .or(language.bidi.as_deref())
+    }
+}
+
+fn pdf_adapter_error(error: PdfAdapterError) -> Error {
+    match error {
+        PdfAdapterError::Render(message) => Error::Render(message),
+        PdfAdapterError::ResourceLimit(message) => Error::ResourceLimit(message),
+        PdfAdapterError::Font(message) => Error::Font(message),
     }
 }
 

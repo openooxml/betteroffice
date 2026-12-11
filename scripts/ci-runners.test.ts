@@ -493,13 +493,14 @@ describe('CI runner routing', () => {
       ...setup,
       'Clippy optional features',
       'Test optional features',
+      'Test the DOCX PDF adapter',
       'Read the locked wasm-bindgen version',
       'taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12',
       'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
       'Test JavaScript-free WebAssembly',
       'Check DOCX PDF text with PDFium',
     ]);
-    for (const step of features.steps.slice(-7)) {
+    for (const step of features.steps.slice(-8)) {
       expect(step.if, step.name).toBe("steps.ws.outputs.present == 'true'");
     }
   });
