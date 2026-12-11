@@ -156,8 +156,9 @@ export function profileResources(
     if (transferSize > 0) {
       transfers.push({ url: entry.name, transferBytes: transferSize });
     }
+    const bodyless = transferSize > 0 && encodedBodySize > 0 && transferSize < encodedBodySize;
     if (!LOCAL_RESOURCE.test(entry.name)) {
-      if (transferSize > 0 && encodedBodySize > 0 && transferSize < encodedBodySize) {
+      if (bodyless) {
         revalidatedRequests++;
         revalidatedBytes += encodedBodySize;
       } else if (transferSize > 0) {
@@ -182,6 +183,7 @@ export function profileResources(
     if (
       TEXT_ASSET.test(pathOf(entry.name)) &&
       transferSize > 0 &&
+      !bodyless &&
       encodedBodySize > 0 &&
       decodedBodySize > 0 &&
       decodedBodySize >= identityMinBytes &&

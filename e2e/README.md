@@ -61,7 +61,6 @@ snapshot are missing. A worker read that times out or fails sets
 `workersIncomplete` in the profile.
 
 Run the reducer unit tests with `bun test e2e/network-profile.test.ts`.
-Refs the cache reuse item in #2967.
 
 CI splits both browser configs into shards by measured time per file
 (`e2e/browser/shard-weights.json`), set with `BETTEROFFICE_BROWSER_SHARD=1/3`.

@@ -40,6 +40,8 @@ describe('profileResources', () => {
       transferBytes: 0,
       cachedRequests: 0,
       cachedBytes: 0,
+      revalidatedRequests: 0,
+      revalidatedBytes: 0,
       opaqueRequests: 0,
       unknownRequests: 0,
       truncated: false,
@@ -256,6 +258,9 @@ describe('profileResources', () => {
     expect(profile.cachedRequests).toBe(0);
     expect(profile.transferBytes).toBe(600);
     expect(profile.duplicateRequests).toEqual([]);
+
+    const identity304 = { ...revalidated, encodedBodySize: 40_000, decodedBodySize: 40_000 };
+    expect(profileResources([identity304]).identityAssets).toEqual([]);
   });
 
   test('reports duplicate transfers and shared runtimes inside one worker', () => {
