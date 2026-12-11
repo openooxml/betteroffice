@@ -377,10 +377,10 @@ for (const { attribute, bidi, directBidi, side } of [
 test('model seeding cancels style indents for a direct numId of zero', async () => {
   const numZero = '<w:numPr><w:numId w:val="0"/></w:numPr>';
   const bytes = fixture(
-    `${numZero}<w:ind w:firstLine="180"/>`,
+    `<w:pStyle w:val="Normal"/>${numZero}<w:ind w:firstLine="180"/>`,
     '<w:ind w:start="720" w:end="360" w:hanging="360"/>',
     '',
-    { firstProperties: numZero },
+    { firstProperties: `<w:pStyle w:val="Normal"/>${numZero}` },
   );
   const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
   const session = await createYrsSession({ clientId: 66101 });
@@ -398,10 +398,29 @@ test('model seeding cancels style indents for a direct numId of zero', async () 
   }
 });
 
+test('direct numId zero ignores a table style named as the paragraph style', async () => {
+  const numZero = '<w:numPr><w:numId w:val="0"/></w:numPr>';
+  const bytes = fixture(
+    '<w:pStyle w:val="Cells"/>',
+    '',
+    '<w:style w:type="table" w:styleId="Cells"><w:pPr><w:ind w:left="540"/></w:pPr></w:style>',
+    { firstProperties: `<w:pStyle w:val="Cells"/>${numZero}` },
+  );
+  const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
+  const session = await createYrsSession({ clientId: 66101 });
+  try {
+    documentToYrs(session, parsed);
+    const paragraphs = session.paragraphs('body');
+    expect(paragraphs[0]?.properties.indentLeft ?? null).toBe(paragraphs[2]?.properties.indentLeft ?? null);
+  } finally {
+    session.destroy();
+  }
+});
+
 test('direct numId zero preserves an explicit style zero over document defaults', async () => {
   const bytes = fixture('', '<w:ind w:left="0"/>', '', {
     defaults: '<w:ind w:left="720" w:hanging="180"/>',
-    firstProperties: '<w:numPr><w:numId w:val="0"/></w:numPr>',
+    firstProperties: '<w:pStyle w:val="Normal"/><w:numPr><w:numId w:val="0"/></w:numPr>',
   });
   const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
   const session = await createYrsSession({ clientId: 66101 });
@@ -424,7 +443,7 @@ test('both seeders clear the style first-line pair over table and document defau
       defaults: '<w:ind w:hanging="360"/>',
       table: true,
       tableStyle: 'Cells',
-      cellProperties: '<w:numPr><w:numId w:val="0"/></w:numPr>',
+      cellProperties: '<w:pStyle w:val="Normal"/><w:numPr><w:numId w:val="0"/></w:numPr>',
     },
   );
   const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });

@@ -4701,8 +4701,12 @@ fn paragraph_attrs(
     let style_id = string(field(formatting, "styleId"));
     let list = field(Some(paragraph), "listRendering");
     let num_id = number(field(field(formatting, "numPr"), "numId"));
-    let cancels_style_indents =
-        num_id == Some(0.0) && field(formatting, "numPrFromStyle").is_none_or(Value::is_null);
+    let cancels_style_indents = num_id == Some(0.0)
+        && field(formatting, "numPrFromStyle").is_none_or(Value::is_null)
+        && style_id
+            .filter(|id| !id.is_empty())
+            .and_then(|id| styles.style(id))
+            .is_some_and(|style| string(field(Some(style), "type")) == Some("paragraph"));
     let list_indent = if cancels_style_indents { None } else { list };
     let direct_value = field(formatting, "indentFirstLine");
     let direct_nonzero = direct_value.filter(|value| number(Some(value)) != Some(0.0));
@@ -4755,9 +4759,7 @@ fn paragraph_attrs(
             && field(style_ppr_ref, "numPr").is_some()
             && number(field(field(style_ppr_ref, "numPr"), "numId")) != Some(0.0);
         let paragraph_style = if cancels_style_indents {
-            style_id
-                .and_then(|id| styles.style(id))
-                .or_else(|| styles.default_style("paragraph"))
+            style_id.and_then(|id| styles.style(id))
         } else {
             None
         };
@@ -12486,18 +12488,33 @@ mod tests {
                 r#"<w:ind w:firstLine="180"/>"#,
                 [0.0, 0.0, 12.0, 0.0],
             ),
-            ("Derived", num_zero, "<w:mirrorIndents/>", [0.0, 0.0, 0.0, 0.0]),
+            (
+                "Derived",
+                num_zero,
+                "<w:mirrorIndents/>",
+                [0.0, 0.0, 0.0, 0.0],
+            ),
             ("StyleZero", "", "", [48.0, 0.0, 0.0, 24.0]),
             ("StyleZero", num_zero, "", [0.0, 0.0, 0.0, 0.0]),
             ("Plain", "", "", [48.0, 0.0, 0.0, 0.0]),
-            ("Plain", num_zero, r#"<w:ind w:left="360"/>"#, [24.0, 0.0, 0.0, 0.0]),
+            (
+                "Plain",
+                num_zero,
+                r#"<w:ind w:left="360"/>"#,
+                [24.0, 0.0, 0.0, 0.0],
+            ),
             (
                 "Hanging",
                 num_zero,
                 r#"<w:ind w:hanging="180"/>"#,
                 [0.0, 0.0, 0.0, 12.0],
             ),
-            ("Plain", num_zero, r#"<w:ind w:start="360"/>"#, [24.0, 0.0, 0.0, 0.0]),
+            (
+                "Plain",
+                num_zero,
+                r#"<w:ind w:start="360"/>"#,
+                [24.0, 0.0, 0.0, 0.0],
+            ),
             ("Plain", num_one, "", [60.0, 0.0, 0.0, 12.0]),
             ("Hanging", "", revision.as_str(), [48.0, 0.0, 0.0, 24.0]),
         ];
@@ -12564,13 +12581,41 @@ mod tests {
     }
 
     #[test]
+    fn direct_num_id_zero_ignores_a_table_style_named_as_paragraph_style() {
+        let styles = StyleResolver::new(Some(&json!({
+            "styles": [
+                {"styleId": "Normal", "type": "paragraph", "default": true},
+                {"styleId": "Cells", "type": "table", "pPr": {"indentLeft": 540}}
+            ]
+        })));
+        let named = |style: &str, num_zero: bool| {
+            let formatting = if num_zero {
+                json!({"styleId": style, "numPr": {"numId": 0}})
+            } else {
+                json!({"styleId": style})
+            };
+            paragraph_attrs(
+                &json!({"formatting": formatting, "content": []}),
+                &styles,
+                &[],
+                &[],
+                None,
+            )
+        };
+        assert_eq!(
+            named("Cells", true)["indentLeft"],
+            named("Cells", false)["indentLeft"]
+        );
+    }
+
+    #[test]
     fn direct_num_id_zero_preserves_explicit_style_zero_over_doc_defaults() {
         let styles = StyleResolver::new(Some(&json!({
             "docDefaults": {"pPr": {"indentLeft": 720, "indentFirstLine": -180, "hangingIndent": true}},
             "styles": [{"styleId": "Normal", "type": "paragraph", "default": true, "pPr": {"indentLeft": 0}}]
         })));
         let attrs = paragraph_attrs(
-            &json!({"formatting": {"numPr": {"numId": 0}}, "content": []}),
+            &json!({"formatting": {"styleId": "Normal", "numPr": {"numId": 0}}, "content": []}),
             &styles,
             &[],
             &[],
@@ -12590,7 +12635,7 @@ mod tests {
         })));
         styles.set_table_paragraph_formatting(Some(json!({"indentFirstLine": 240})));
         let attrs = paragraph_attrs(
-            &json!({"formatting": {"numPr": {"numId": 0}}, "content": []}),
+            &json!({"formatting": {"styleId": "Normal", "numPr": {"numId": 0}}, "content": []}),
             &styles,
             &[],
             &[],

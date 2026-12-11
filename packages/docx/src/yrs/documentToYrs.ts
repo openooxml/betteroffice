@@ -1383,7 +1383,11 @@ function paragraphAttrs(
 ): Attrs {
   const formatting = paragraph.formatting;
   const styleId = formatting?.styleId;
-  const cancelsStyleIndents = formatting?.numPr?.numId === 0 && formatting.numPrFromStyle == null;
+  const cancelsStyleIndents =
+    formatting?.numPr?.numId === 0 &&
+    formatting.numPrFromStyle == null &&
+    !!formatting.styleId &&
+    styleResolver?.getStyle(formatting.styleId)?.type === 'paragraph';
   const listIndent = cancelsStyleIndents ? undefined : paragraph.listRendering;
   const directFirst = formatting?.indentFirstLine === 0 ? undefined : formatting?.indentFirstLine;
   const firstLine = directFirst ?? listIndent?.indentFirstLine ?? formatting?.indentFirstLine;
@@ -1429,7 +1433,7 @@ function paragraphAttrs(
     attrs.lineSpacingRule = formatting?.lineSpacingRule ?? stylePpr?.lineSpacingRule ?? null;
     attrs.spacingExplicit = formatting?.spacingExplicit || null;
     const paragraphStyle = cancelsStyleIndents
-      ? (styleId ? styleResolver.getStyle(styleId) : undefined) ?? styleResolver.getDefaultParagraphStyle()
+      ? styleResolver.getStyle(styleId!)
       : undefined;
     const styleIndents = paragraphStyle?.pPr;
     const inheritedLeft = styleIndents?.indentLeft != null ? 0 : stylePpr?.indentLeft;
