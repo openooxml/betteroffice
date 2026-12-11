@@ -1097,6 +1097,35 @@ fn parse_hyperlink_composed(
             structured.push(node);
         }
     }
+    let holds_display_code_field = element.child_elements().any(|child| {
+        child.local_name() == "r"
+            && child.child_elements().any(|content| {
+                content.local_name() == "instrText"
+                    && ["MACROBUTTON", "GOTOBUTTON"]
+                        .iter()
+                        .any(|name| content.text_content().trim_start().starts_with(name))
+            })
+    });
+    if holds_display_code_field {
+        structured = filter_field_inline(
+            parse_paragraph_contents(
+                element,
+                relationships,
+                theme,
+                styles,
+                doc_defaults,
+                part,
+                budget,
+                drawing,
+                depth + 1,
+                false,
+                in_control,
+                watermark_claimed_separately,
+                scopes,
+            )?,
+            in_control,
+        );
+    }
     hyperlink.children = children;
     hyperlink.structured_children = structured
         .iter()

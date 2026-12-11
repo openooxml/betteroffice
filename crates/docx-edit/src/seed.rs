@@ -2644,19 +2644,20 @@ fn formatting_to_marks(formatting: Option<&Value>) -> Vec<Mark> {
         ));
     }
     if let Some(font) = object(formatting.get("fontFamily")) {
-        marks.push(mark(
-            "fontFamily",
-            ordered_object([
-                ("ascii", nullish(font.get("ascii"))),
-                ("hAnsi", nullish(font.get("hAnsi"))),
-                ("eastAsia", nullish(font.get("eastAsia"))),
-                ("cs", nullish(font.get("cs"))),
-                ("asciiTheme", nullish(font.get("asciiTheme"))),
-                ("hAnsiTheme", nullish(font.get("hAnsiTheme"))),
-                ("eastAsiaTheme", nullish(font.get("eastAsiaTheme"))),
-                ("csTheme", nullish(font.get("csTheme"))),
-            ]),
-        ));
+        let mut attrs = ordered_object([
+            ("ascii", nullish(font.get("ascii"))),
+            ("hAnsi", nullish(font.get("hAnsi"))),
+            ("eastAsia", nullish(font.get("eastAsia"))),
+            ("cs", nullish(font.get("cs"))),
+            ("asciiTheme", nullish(font.get("asciiTheme"))),
+            ("hAnsiTheme", nullish(font.get("hAnsiTheme"))),
+            ("eastAsiaTheme", nullish(font.get("eastAsiaTheme"))),
+            ("csTheme", nullish(font.get("csTheme"))),
+        ]);
+        if let Some(hint) = font.get("hint").filter(|value| !value.is_null()) {
+            attrs.push(("hint".to_owned(), hint.clone()));
+        }
+        marks.push(mark("fontFamily", attrs));
     }
     match string(formatting.get("vertAlign")) {
         Some("superscript") => marks.push(mark("superscript", vec![])),
@@ -3531,6 +3532,109 @@ fn field_display_text(
     nested_text.unwrap_or(cached_text)
 }
 
+struct CodeDisplay<'a> {
+    text: String,
+    formatting: Option<&'a Value>,
+}
+
+/// Fields whose code, after the macro name, is the text Word displays.
+fn code_display_instruction(instruction: &str) -> Option<&str> {
+    let trimmed = instruction.trim_start();
+    let name_end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+    if !["MACROBUTTON", "GOTOBUTTON"]
+        .iter()
+        .any(|name| trimmed[..name_end].eq_ignore_ascii_case(name))
+    {
+        return None;
+    }
+    let rest = trimmed[name_end..].trim_start();
+    let target_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    Some(rest[target_end..].trim())
+}
+
+/// The text a result-less display-code field shows, with the formatting of
+/// the first code run that carries any of it.
+fn code_display(field_value: &Value) -> Option<CodeDisplay<'_>> {
+    let instruction = string(field(Some(field_value), "instruction"))?;
+    let text = code_display_instruction(instruction)?;
+    if text.is_empty() {
+        return None;
+    }
+    let mut formatting = None;
+    let mut prefix = String::new();
+    'runs: for run in array(field(Some(field_value), "fieldCode")) {
+        for content in array(field(Some(run), "content")) {
+            if string(field(Some(content), "type")) != Some("instrText") {
+                continue;
+            }
+            let piece = string(field(Some(content), "text")).unwrap_or_default();
+            prefix.push_str(piece);
+            let shown = code_display_instruction(&prefix).unwrap_or("");
+            if !shown.is_empty() {
+                formatting = field(Some(run), "formatting");
+                break 'runs;
+            }
+        }
+    }
+    Some(CodeDisplay {
+        text: text.to_owned(),
+        formatting,
+    })
+}
+
+fn nested_code_display_text(field_value: &Value) -> Option<String> {
+    let nodes = array(field(
+        field(Some(field_value), "structuredResult"),
+        "inline",
+    ));
+    let mut text = String::new();
+    let mut found = false;
+    structured_display_text(nodes, &mut text, &mut found);
+    found.then_some(text)
+}
+
+fn structured_display_text(nodes: &[Value], out: &mut String, found: &mut bool) {
+    for node in nodes {
+        match string(field(Some(node), "type")) {
+            Some("run") => push_run_text(node, out),
+            Some("hyperlink") => {
+                structured_display_text(array(field(Some(node), "children")), out, found)
+            }
+            Some("simpleField") => {
+                for run in array(field(Some(node), "content")) {
+                    push_run_text(run, out);
+                }
+            }
+            Some("complexField") => {
+                let before = out.len();
+                for run in array(field(Some(node), "fieldResult")) {
+                    push_run_text(run, out);
+                }
+                if out.len() == before
+                    && let Some(display) = code_display(node)
+                {
+                    out.push_str(&display.text);
+                    *found = true;
+                }
+                structured_display_text(
+                    array(field(field(Some(node), "structuredResult"), "inline")),
+                    &mut String::new(),
+                    found,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn push_run_text(run: &Value, out: &mut String) {
+    for content in array(field(Some(run), "content")) {
+        if string(field(Some(content), "type")) == Some("text") {
+            out.push_str(string(field(Some(content), "text")).unwrap_or_default());
+        }
+    }
+}
+
 fn field_payload(
     field_value: &Value,
     style_formatting: Option<&Value>,
@@ -3558,8 +3662,18 @@ fn field_payload_with_projection(
         false,
     );
     let has_cached_result = !cached_text.is_empty();
-    let display_text = nested_text.unwrap_or(cached_text);
-    let formatting = field_formatting_from_runs(field_value, runs);
+    let mut display_text = nested_text.unwrap_or(cached_text);
+    let mut formatting = field_formatting_from_runs(field_value, runs);
+    if kind == "complexField" {
+        if display_text.is_empty() {
+            if let Some(display) = code_display(field_value) {
+                display_text = display.text;
+                formatting = display.formatting.or(formatting);
+            }
+        } else if let Some(nested) = nested_code_display_text(field_value) {
+            display_text = nested;
+        }
+    }
     let merged = merge_text_formatting(style_formatting, formatting);
     (
         map_from_value(json!({
