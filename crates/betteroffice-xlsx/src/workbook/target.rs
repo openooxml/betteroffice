@@ -1076,4 +1076,34 @@ mod tests {
             assert_eq!(unedited.get("autoFilter"), Some(&Value::Null));
         }
     }
+
+    #[test]
+    fn read_cells_matches_sheet_info_for_scrolled_freeze_pane() {
+        let mut workbook = Workbook::from_model(WorkbookModel {
+            sheets: vec![Sheet::new("Sheet1")],
+            ..Default::default()
+        })
+        .unwrap();
+        let sheet = SheetId(0);
+        let pane = FreezePane::new(1, 1, CellRef::parse_a1("D6").unwrap());
+        let result = workbook
+            .apply_ops(
+                vec![Op::SetFreezePane {
+                    sheet,
+                    pane: Some(pane),
+                }],
+                CalculationOptions::default(),
+            )
+            .unwrap();
+        assert!(result.applied);
+
+        let wire = workbook.read_cells_json(r#"{"ranges":[]}"#).unwrap();
+        let read: Value = serde_json::from_str(&wire).unwrap();
+        let wire = workbook.sheet_info_for_json(sheet).unwrap();
+        let info: Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(
+            read["sheets"][0]["frozen"],
+            json!({ "rows": info["frozenRows"], "columns": info["frozenCols"] }),
+        );
+    }
 }
