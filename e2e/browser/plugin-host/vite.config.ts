@@ -118,6 +118,10 @@ export default defineConfig({
         replacement: resolve(root, 'packages/xlsx-react/src/index.ts'),
       },
       {
+        find: /^@betteroffice\/xlsx-i18n\/(runtime|en)$/,
+        replacement: resolve(root, 'packages/xlsx-i18n/src/$1.ts'),
+      },
+      {
         find: /^@betteroffice\/xlsx-i18n$/,
         replacement: resolve(root, 'packages/xlsx-i18n/src/index.ts'),
       },

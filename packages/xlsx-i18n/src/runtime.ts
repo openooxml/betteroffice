@@ -9,9 +9,12 @@
  * re-exporting them, so existing imports are unaffected.
  *
  * ```ts
+ * import type { LocaleStrings } from '@betteroffice/xlsx-i18n';
  * import { createT, deepMerge } from '@betteroffice/xlsx-i18n/runtime';
  * import { en } from '@betteroffice/xlsx-i18n/en';
- * const t = createT(deepMerge(en, overrides), 'en');
+ * const overrides = { toolbar: { save: 'Save workbook' } };
+ * const t = createT(deepMerge(en, overrides) as LocaleStrings, 'en');
+ * t('toolbar.save');
  * ```
  *
  * @packageDocumentation
