@@ -4,9 +4,14 @@
 compile_error!("betteroffice-docx-raster is server-side only");
 
 mod font;
+#[cfg(feature = "pdf")]
+mod pdf_raster;
 mod shadow;
 
 pub use font::{GlyphCache, measure_text};
+#[cfg(feature = "pdf")]
+#[doc(hidden)]
+pub use pdf_raster::PdfPictureRaster;
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, Hasher};
