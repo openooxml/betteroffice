@@ -3955,7 +3955,7 @@ fn structural_bar(
     kind: StructuralRevisionKind,
     attrs: DocAttrs,
 ) -> Option<Primitive> {
-    if ctx.word_revisions {
+    if ctx.mark_styles.margin_bar().is_some() {
         return ctx
             .change_bar_x
             .zip(ctx.mark_styles.margin_bar())
@@ -5224,7 +5224,6 @@ pub(crate) struct RenderCtx<'a> {
     pub(crate) gridlines: Option<&'a std::cell::RefCell<Vec<DisplayGridline>>>,
     /// Left edge of tracked-change bars; `None` paints none.
     pub(crate) change_bar_x: Option<f64>,
-    pub(crate) word_revisions: bool,
     pub(crate) mark_styles: &'static MarkStyles,
 }
 
@@ -6516,7 +6515,7 @@ fn recompose_hf_region(
                     origin_y + cursor,
                     &geom,
                     true,
-                    ctx.word_revisions,
+                    ctx.mark_styles.is_word(),
                 );
                 let fragment = ParagraphFragmentIn {
                     horizontal_frame: None,
@@ -6542,7 +6541,7 @@ fn recompose_hf_region(
                     origin_y + cursor,
                     &geom,
                     false,
-                    ctx.word_revisions,
+                    ctx.mark_styles.is_word(),
                 );
             }
             (BlockIn::Table(block), MeasureIn::Table(measure)) => {
@@ -6677,6 +6676,14 @@ pub fn build_display_list(input: &BuildInput, fonts: &ooxml_text::FontStore) -> 
     build_display_list_selected(input, fonts, None)
 }
 
+fn appearance_mark_styles(appearance: Option<&str>) -> &'static MarkStyles {
+    preset(if appearance == Some("word") {
+        MarkBase::Word
+    } else {
+        MarkBase::Default
+    })
+}
+
 fn build_display_list_selected(
     input: &BuildInput,
     fonts: &ooxml_text::FontStore,
@@ -6688,12 +6695,7 @@ fn build_display_list_selected(
         .ok()
         .and_then(|s| serde_json::from_str::<RenderOptionsIn>(&s).ok())
         .unwrap_or_default();
-    let word_revisions = render_options.tracked_change_appearance.as_deref() == Some("word");
-    let mark_styles = preset(if word_revisions {
-        MarkBase::Word
-    } else {
-        MarkBase::Default
-    });
+    let mark_styles = appearance_mark_styles(render_options.tracked_change_appearance.as_deref());
     #[cfg(test)]
     let mark_styles = input.mark_styles_override.unwrap_or(mark_styles);
 
@@ -6746,7 +6748,6 @@ fn build_display_list_selected(
                     bar.width,
                 )
             }),
-            word_revisions,
             mark_styles,
         };
         let mut prims: Vec<Primitive> = Vec::new();
@@ -6840,7 +6841,7 @@ fn build_display_list_selected(
                         image,
                         fragment_y,
                         &geom,
-                        word_revisions,
+                        mark_styles.is_word(),
                     );
                 }
                 BehindObject::Shape { fragment, block } => {
@@ -7034,7 +7035,7 @@ fn build_display_list_selected(
                     pf.y,
                     &geom,
                     false,
-                    word_revisions,
+                    mark_styles.is_word(),
                 );
             }
         }
@@ -7052,6 +7053,7 @@ fn build_display_list_selected(
                 input.layout.cached_page_totals,
                 shape_fonts.as_ref(),
                 ctx.change_bar_x,
+                ctx.mark_styles,
             ),
             None => (None, None),
         };
@@ -7101,7 +7103,7 @@ fn build_display_list_selected(
         &input.resolved_comment_ids,
         &input.comment_authors,
         &input.comment_threads,
-        word_revisions,
+        mark_styles.is_word(),
     );
     // A resident list keeps every page, so no page holds spare capacity.
     for page in &mut display_list.pages {
@@ -7453,7 +7455,7 @@ pub(crate) fn emit_paragraph_fragment(
     });
 
     if emit_block_chrome {
-        if !ctx.word_revisions
+        if !ctx.mark_styles.is_word()
             && let Some(rev) = pmark_revision.clone()
         {
             let mut bar_attrs = block_ref.attrs();
@@ -7515,7 +7517,7 @@ pub(crate) fn emit_paragraph_fragment(
     let mut bars: Vec<(f64, f64)> = Vec::new();
     let mut pmark_position = None;
     let mut shows_pmark_line = false;
-    let show_pilcrow = !ctx.word_revisions
+    let show_pilcrow = !ctx.mark_styles.is_word()
         || attrs
             .and_then(|attrs| attrs.p_pr_ins.as_ref().or(attrs.p_pr_del.as_ref()))
             .is_some_and(|revision| !revision.change_bar_only);
@@ -7566,7 +7568,7 @@ pub(crate) fn emit_paragraph_fragment(
         }
         let last_fragment = frag.carried_to_next != Some(true);
         let ends_paragraph = is_last_line && last_fragment;
-        if last_fragment && show_pilcrow && (!ctx.word_revisions || ends_paragraph) {
+        if last_fragment && show_pilcrow && (!ctx.mark_styles.is_word() || ends_paragraph) {
             pmark_position = Some((end_x, baseline));
         }
         let pmark_line = ends_paragraph && pmark_revision.is_some();
@@ -8841,7 +8843,7 @@ fn emit_line<'a>(
                     attrs.doc_end = run.pm_end;
                     attrs.logical_order = logical_order.or(run.fmt.logical_order);
                     attrs.bidi_level = run.fmt.bidi_level;
-                    if ctx.word_revisions {
+                    if ctx.mark_styles.is_word() {
                         attrs.revision = run_change(&run.fmt, true)
                             .or_else(|| run.fmt.format_change.clone())
                             .map(Box::new);
@@ -8924,7 +8926,7 @@ fn emit_line<'a>(
                                 imr,
                                 *logical_order,
                                 logical_order.map(|_| *level),
-                                ctx.word_revisions,
+                                ctx.mark_styles.is_word(),
                             );
                         }
                     }
@@ -8960,7 +8962,7 @@ fn emit_line<'a>(
                                 imr,
                                 *logical_order,
                                 logical_order.map(|_| *level),
-                                ctx.word_revisions,
+                                ctx.mark_styles.is_word(),
                             );
                         }
                     }
@@ -8979,7 +8981,7 @@ fn emit_line<'a>(
                 img_attrs.doc_end = *pm_end;
                 img_attrs.logical_order = *logical_order;
                 img_attrs.bidi_level = logical_order.map(|_| *level);
-                stamp_image_run_attrs(&mut img_attrs, imr, pen_x, y, ctx.word_revisions);
+                stamp_image_run_attrs(&mut img_attrs, imr, pen_x, y, ctx.mark_styles.is_word());
                 prims.push(Primitive::Image(ImagePrimitive {
                     rel_id: imr.src.clone(),
                     x: px(pen_x),
@@ -9175,7 +9177,7 @@ fn emit_tab_leader(
         attrs.doc_end = tab.pm_end;
         attrs.logical_order = logical_order.or(tab.fmt.logical_order);
         attrs.bidi_level = tab.fmt.bidi_level;
-        if ctx.word_revisions {
+        if ctx.mark_styles.is_word() {
             attrs.revision = run_change(&tab.fmt, true).map(Box::new);
         }
         let color = run_color(&fmt, ctx.mark_styles);
@@ -9246,7 +9248,7 @@ fn emit_tab_leader(
     attrs.doc_end = tab.pm_end;
     attrs.logical_order = logical_order.or(tab.fmt.logical_order);
     attrs.bidi_level = tab.fmt.bidi_level;
-    if ctx.word_revisions {
+    if ctx.mark_styles.is_word() {
         attrs.revision = run_change(&tab.fmt, true).map(Box::new);
     }
     prims.push(Primitive::Decoration(DecorationPrimitive {
@@ -9350,7 +9352,7 @@ fn emit_text_segment(
     field: Option<&FieldRunIn>,
     scripts: &[String],
 ) {
-    let word_revisions = ctx.word_revisions;
+    let word_revisions = ctx.mark_styles.is_word();
     let shape = ctx.shape;
     let font_px = effective_font_px_of(fmt);
     let paint_baseline = baseline_y_of(fmt, baseline);
@@ -9462,27 +9464,25 @@ fn emit_text_segment(
     let insertion_color = paint.and_then(|paint| paint.insertion_color.as_deref());
     let deletion_color = paint.and_then(|paint| paint.deletion_color.as_deref());
     let (insertion_style, deletion_style) = run_mark_styles(ctx.mark_styles, paint);
-    if !word_revisions {
-        for (active, backdrop, author_color) in [
-            (is_insertion, insertion_style.backdrop, insertion_color),
-            (is_deletion, deletion_style.backdrop, deletion_color),
-        ] {
-            if active
-                && let Some(backdrop) = backdrop
-                && let Some(color) = backdrop.color.resolve(author_color)
-            {
-                prims.push(Primitive::Decoration(DecorationPrimitive {
-                    deco: DecoKind::Highlight,
-                    x: px(x),
-                    y: px(line_top),
-                    w: px(width),
-                    h: px(line_bottom - line_top),
-                    color: color.to_owned(),
-                    dashed: false,
-                    dotted: false,
-                    attrs: attrs.clone(),
-                }));
-            }
+    for (active, backdrop, author_color) in [
+        (is_insertion, insertion_style.backdrop, insertion_color),
+        (is_deletion, deletion_style.backdrop, deletion_color),
+    ] {
+        if active
+            && let Some(backdrop) = backdrop
+            && let Some(color) = backdrop.color.resolve(author_color)
+        {
+            prims.push(Primitive::Decoration(DecorationPrimitive {
+                deco: DecoKind::Highlight,
+                x: px(x),
+                y: px(line_top),
+                w: px(width),
+                h: px(line_bottom - line_top),
+                color: color.to_owned(),
+                dashed: false,
+                dotted: false,
+                attrs: attrs.clone(),
+            }));
         }
     }
 
@@ -9582,12 +9582,15 @@ fn emit_text_segment(
     }
 
     let thickness = (font_px / 16.0).round().max(1.0);
-    let insertion_line = insertion_style.underline.and_then(Line::spec);
-    let deletion_line = deletion_style.strikethrough.and_then(Line::spec);
-    let word_deletion_color = deletion_color.filter(|_| word_revisions && is_deletion);
+    let insertion_line = insertion_style.underline;
+    let deletion_line = deletion_style.strikethrough;
+    let author_line =
+        |line: Option<Line>| line.is_some_and(|line| line.color == Some(MarkColor::Author));
+    let author_insertion = is_insertion && author_line(insertion_line);
+    let word_deletion_color = deletion_color.filter(|_| is_deletion && author_line(deletion_line));
     let underline_y = paint_baseline + (font_px * 0.1875).round();
     let strike_y = paint_baseline - (font_px * 0.3).round();
-    if let Some(insertion_color) = insertion_color.filter(|_| word_revisions && is_insertion) {
+    if let Some(insertion_color) = insertion_color.filter(|_| author_insertion) {
         prims.push(Primitive::Decoration(revision_rule(
             DecoKind::Underline,
             word_deletion_color.unwrap_or(insertion_color).to_owned(),
@@ -9606,7 +9609,7 @@ fn emit_text_segment(
             decoration.color = deletion_color.to_owned();
         }
         prims.push(Primitive::Decoration(decoration));
-    } else if !word_revisions && is_insertion && let Some(line) = insertion_line {
+    } else if is_insertion && !author_line(insertion_line) && let Some(line) = insertion_line {
         prims.push(Primitive::Decoration(revision_rule(
             DecoKind::Underline,
             line.color
@@ -9634,9 +9637,8 @@ fn emit_text_segment(
             attrs: attrs.clone(),
         }));
     }
-    if !word_revisions
-        && let Some(change) = &fmt.format_change
-        && let Some(line) = ctx.mark_styles.format_change.underline.and_then(Line::spec)
+    if let Some(change) = &fmt.format_change
+        && let Some(line) = ctx.mark_styles.format_change.underline
     {
         let mut cue_attrs = attrs.clone();
         cue_attrs.revision = Some(Box::new(change.clone()));
@@ -9679,7 +9681,7 @@ fn emit_text_segment(
             dotted: false,
             attrs,
         }));
-    } else if !word_revisions && is_deletion && let Some(line) = deletion_line {
+    } else if is_deletion && !author_line(deletion_line) && let Some(line) = deletion_line {
         prims.push(Primitive::Decoration(revision_rule(
             DecoKind::Strike,
             line.color
@@ -12936,7 +12938,7 @@ fn emit_table_fragment_inner(
 
         if let Some(marker) = &cell.tracked_marker {
             let parent_row_revision_id = row_parent_revision_id(&block.rows[p.g.row_index]);
-            let height = if ctx.word_revisions {
+            let height = if ctx.mark_styles.is_word() {
                 p.cell_h
             } else {
                 CELL_STRUCTURAL_BAR_HEIGHT
@@ -13734,7 +13736,7 @@ fn emit_cell_content(
         cell_ref,
         selectable,
         true,
-        ctx.word_revisions,
+        ctx.mark_styles.is_word(),
     );
 
     for (i, cell_block) in cell.blocks.iter().enumerate() {
@@ -13981,7 +13983,7 @@ fn emit_cell_content(
         cell_ref,
         selectable,
         false,
-        ctx.word_revisions,
+        ctx.mark_styles.is_word(),
     );
     paint_shapes(prims, false);
     if windowed_lines {
@@ -18466,35 +18468,32 @@ mod tests {
 
     #[test]
     fn default_revision_decorations_use_custom_mark_styles() {
-        use crate::mark_style::{Backdrop, LineSpec, MarkColor};
+        use crate::mark_style::{Backdrop, MarkColor};
 
         let mut styles = preset(MarkBase::Default).clone();
         styles.insertion.backdrop = Some(Backdrop {
             color: MarkColor::Value("#010203"),
             ..styles.insertion.backdrop.unwrap()
         });
-        styles.insertion.underline = Some(Line::Spec(LineSpec {
+        styles.insertion.underline = Some(Line {
             style: Some(LineStyle::Dotted),
             color: Some(MarkColor::Value("#070809")),
             width: None,
-            offset: None,
-        }));
+        });
         styles.deletion.backdrop = Some(Backdrop {
             color: MarkColor::Author,
             ..styles.deletion.backdrop.unwrap()
         });
-        styles.deletion.strikethrough = Some(Line::Spec(LineSpec {
+        styles.deletion.strikethrough = Some(Line {
             style: Some(LineStyle::Double),
             color: Some(MarkColor::Value("#040506")),
             width: None,
-            offset: None,
-        }));
-        styles.format_change.underline = Some(Line::Spec(LineSpec {
+        });
+        styles.format_change.underline = Some(Line {
             style: Some(LineStyle::Dashed),
             color: Some(MarkColor::Value("#0a0b0c")),
             width: Some(3.0),
-            offset: None,
-        }));
+        });
         let decorations = mark_style_decorations(
             vec![
                 json!({"kind": "text", "text": "I", "isInsertion": true}),
@@ -18529,23 +18528,21 @@ mod tests {
 
     #[test]
     fn word_revision_rules_use_custom_mark_styles() {
-        use crate::mark_style::LineSpec;
-
         let mut styles = preset(MarkBase::Word).clone();
-        let Some(Line::Spec(insertion)) = styles.insertion.underline else {
+        let Some(insertion) = styles.insertion.underline else {
             panic!("expected a Word insertion underline");
         };
-        let Some(Line::Spec(move_from)) = styles.move_from.strikethrough else {
+        let Some(move_from) = styles.move_from.strikethrough else {
             panic!("expected a Word move-from strike");
         };
-        styles.insertion.underline = Some(Line::Spec(LineSpec {
+        styles.insertion.underline = Some(Line {
             style: Some(LineStyle::Double),
             ..insertion
-        }));
-        styles.move_from.strikethrough = Some(Line::Spec(LineSpec {
+        });
+        styles.move_from.strikethrough = Some(Line {
             style: Some(LineStyle::Solid),
             ..move_from
-        }));
+        });
         let decorations = mark_style_decorations(
             vec![
                 json!({"kind": "text", "text": "I", "isInsertion": true,
@@ -18569,14 +18566,13 @@ mod tests {
 
     #[test]
     fn word_change_bars_use_custom_margin_bar() {
-        use crate::mark_style::{MarginBar, MarginBarRule};
+        use crate::mark_style::MarginBar;
 
         let mut styles = preset(MarkBase::Word).clone();
-        let bar = MarginBarRule::Spec(MarginBar {
-            side: None,
+        let bar = MarginBar {
             color: Some(MarkColor::Value("#123456")),
             width: Some(2.5),
-        });
+        };
         for row in [
             &mut styles.insertion,
             &mut styles.deletion,

@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::revision_colors::{CHANGE_BAR_COLOR, CHANGE_BAR_WIDTH_PX};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,56 +25,21 @@ pub(crate) enum LineStyle {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct LineSpec {
+pub(crate) struct Line {
     pub(crate) style: Option<LineStyle>,
     pub(crate) color: Option<MarkColor>,
     pub(crate) width: Option<f64>,
-    pub(crate) offset: Option<f64>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Line {
-    Off,
-    On,
-    Spec(LineSpec),
-}
-
-impl Line {
-    pub(crate) fn spec(self) -> Option<LineSpec> {
-        match self {
-            Self::Spec(spec) => Some(spec),
-            Self::Off | Self::On => None,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Backdrop {
     pub(crate) color: MarkColor,
-    pub(crate) radius: Option<f64>,
-    pub(crate) pad_x: Option<f64>,
-    pub(crate) pad_y: Option<f64>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Side {
-    Left,
-    Right,
-    Outer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MarginBar {
-    pub(crate) side: Option<Side>,
     pub(crate) color: Option<MarkColor>,
     pub(crate) width: Option<f64>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum MarginBarRule {
-    Off,
-    On,
-    Spec(MarginBar),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,25 +48,16 @@ pub(crate) struct BarPaint {
     pub(crate) width: f64,
 }
 
-impl MarginBarRule {
-    fn paint(self) -> Option<BarPaint> {
-        let bar = match self {
-            MarginBarRule::Off => return None,
-            MarginBarRule::On => MarginBar {
-                side: None,
-                color: None,
-                width: None,
-            },
-            MarginBarRule::Spec(bar) => bar,
-        };
-        let color = match bar.color {
+impl MarginBar {
+    fn paint(self) -> BarPaint {
+        let color = match self.color {
             Some(MarkColor::Value(color)) => color,
             Some(MarkColor::Author) | None => CHANGE_BAR_COLOR,
         };
-        Some(BarPaint {
+        BarPaint {
             color,
-            width: bar.width.unwrap_or(CHANGE_BAR_WIDTH_PX),
-        })
+            width: self.width.unwrap_or(CHANGE_BAR_WIDTH_PX),
+        }
     }
 }
 
@@ -113,10 +67,7 @@ pub(crate) struct MarkStyle {
     pub(crate) backdrop: Option<Backdrop>,
     pub(crate) underline: Option<Line>,
     pub(crate) strikethrough: Option<Line>,
-    pub(crate) overline: Option<Line>,
-    pub(crate) outline: Option<Line>,
-    pub(crate) margin_bar: Option<MarginBarRule>,
-    pub(crate) opacity: Option<f64>,
+    pub(crate) margin_bar: Option<MarginBar>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -136,6 +87,10 @@ pub(crate) struct MarkStyles {
 }
 
 impl MarkStyles {
+    pub(crate) fn is_word(&self) -> bool {
+        self.base == Some(MarkBase::Word)
+    }
+
     pub(crate) fn margin_bar(&self) -> Option<BarPaint> {
         [
             &self.insertion,
@@ -145,7 +100,7 @@ impl MarkStyles {
             &self.format_change,
         ]
         .into_iter()
-        .find_map(|row| row.margin_bar.and_then(MarginBarRule::paint))
+        .find_map(|row| row.margin_bar.map(MarginBar::paint))
     }
 }
 
@@ -154,27 +109,20 @@ const EMPTY_STYLE: MarkStyle = MarkStyle {
     backdrop: None,
     underline: None,
     strikethrough: None,
-    overline: None,
-    outline: None,
     margin_bar: None,
-    opacity: None,
 };
 
 const fn rule(style: LineStyle, color: MarkColor, width: Option<f64>) -> Line {
-    Line::Spec(LineSpec {
+    Line {
         style: Some(style),
         color: Some(color),
         width,
-        offset: None,
-    })
+    }
 }
 
 const DEFAULT_INSERTION: MarkStyle = MarkStyle {
     backdrop: Some(Backdrop {
         color: MarkColor::Value("rgba(52, 168, 83, 0.08)"),
-        radius: None,
-        pad_x: None,
-        pad_y: None,
     }),
     underline: Some(rule(LineStyle::Dashed, MarkColor::Value("#2e7d32"), None)),
     ..EMPTY_STYLE
@@ -185,9 +133,6 @@ const DEFAULT_DELETION: MarkStyle = MarkStyle {
     color: Some(DEFAULT_DELETION_COLOR),
     backdrop: Some(Backdrop {
         color: MarkColor::Value("rgba(211, 47, 47, 0.08)"),
-        radius: None,
-        pad_x: None,
-        pad_y: None,
     }),
     strikethrough: Some(rule(LineStyle::Solid, DEFAULT_DELETION_COLOR, None)),
     ..EMPTY_STYLE
@@ -210,11 +155,10 @@ pub(crate) static DEFAULT_MARK_STYLES: MarkStyles = MarkStyles {
 };
 
 const WORD_MARGIN_STYLE: MarkStyle = MarkStyle {
-    margin_bar: Some(MarginBarRule::Spec(MarginBar {
-        side: Some(Side::Outer),
+    margin_bar: Some(MarginBar {
         color: Some(MarkColor::Value(CHANGE_BAR_COLOR)),
         width: Some(CHANGE_BAR_WIDTH_PX),
-    })),
+    }),
     ..EMPTY_STYLE
 };
 
@@ -255,12 +199,7 @@ mod tests {
     use super::*;
 
     fn line(style: LineStyle, color: MarkColor, width: Option<f64>) -> Option<Line> {
-        Some(Line::Spec(LineSpec {
-            style: Some(style),
-            color: Some(color),
-            width,
-            offset: None,
-        }))
+        Some(rule(style, color, width))
     }
 
     #[test]
@@ -268,9 +207,6 @@ mod tests {
         let backdrop = |color| {
             Some(Backdrop {
                 color: MarkColor::Value(color),
-                radius: None,
-                pad_x: None,
-                pad_y: None,
             })
         };
         let insertion = MarkStyle {
@@ -304,11 +240,10 @@ mod tests {
         let single = line(LineStyle::Solid, author, None);
         let double = line(LineStyle::Double, author, None);
         let margin = MarkStyle {
-            margin_bar: Some(MarginBarRule::Spec(MarginBar {
-                side: Some(Side::Outer),
+            margin_bar: Some(MarginBar {
                 color: Some(MarkColor::Value("#000000")),
                 width: Some(0.96),
-            })),
+            }),
             ..MarkStyle::default()
         };
         for (row, underline, strikethrough) in [
@@ -338,6 +273,7 @@ mod tests {
         ] {
             assert!(std::ptr::eq(preset(base), styles));
             assert_eq!(styles.base, Some(base));
+            assert_eq!(styles.is_word(), base == MarkBase::Word);
         }
     }
 
@@ -353,24 +289,14 @@ mod tests {
         );
 
         let mut styles = DEFAULT_MARK_STYLES.clone();
-        styles.insertion.margin_bar = Some(MarginBarRule::Off);
-        styles.deletion.margin_bar = Some(MarginBarRule::Spec(MarginBar {
-            side: None,
+        styles.deletion.margin_bar = Some(MarginBar {
             color: Some(MarkColor::Value("#123456")),
             width: Some(2.5),
-        }));
-        styles.move_to.margin_bar = Some(MarginBarRule::On);
-        assert_eq!(
-            MarkStyles {
-                deletion: MarkStyle::default(),
-                ..styles.clone()
-            }
-            .margin_bar(),
-            Some(BarPaint {
-                color: CHANGE_BAR_COLOR,
-                width: CHANGE_BAR_WIDTH_PX,
-            })
-        );
+        });
+        styles.move_to.margin_bar = Some(MarginBar {
+            color: None,
+            width: None,
+        });
         assert_eq!(
             styles.margin_bar(),
             Some(BarPaint {
@@ -378,12 +304,19 @@ mod tests {
                 width: 2.5,
             })
         );
+        styles.deletion.margin_bar = None;
+        assert_eq!(
+            styles.margin_bar(),
+            Some(BarPaint {
+                color: CHANGE_BAR_COLOR,
+                width: CHANGE_BAR_WIDTH_PX,
+            })
+        );
 
-        styles.deletion.margin_bar = Some(MarginBarRule::Spec(MarginBar {
-            side: None,
+        styles.move_to.margin_bar = Some(MarginBar {
             color: Some(MarkColor::Author),
             width: None,
-        }));
+        });
         assert_eq!(
             styles.margin_bar(),
             Some(BarPaint {
