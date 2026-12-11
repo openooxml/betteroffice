@@ -68,6 +68,7 @@ test('checkpoints_capture_one_synchronous_handoff', async () => {
     getImageData: () => ({ width: 100, height: 20 }) as ImageData,
     putImageData() {}, transform() {}, beginPath() {}, rect() {}, clip() {}, fillRect() {},
     translate() {}, scale() {}, fill(path: unknown) { pixels += glyphChar(path); },
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
     drawImage(bitmap: ImageBitmap) { pixels = (bitmap as ImageBitmap & { pixels: string }).pixels; },
   }) } as unknown as HTMLCanvasElement;
   const restorePaths = installGlyphPaths();
