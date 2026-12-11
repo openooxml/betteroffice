@@ -1,6 +1,6 @@
 //! Sheet-catalog targets, versioned cell reads and exact text search for edit batches.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use xlsx_model::workbook::ColumnDefaults;
 use xlsx_model::{CellRange, CellRef, CellValue, MAX_COLS, MAX_ROWS, Sheet, SheetId};
 use xlsx_ops::Op;
@@ -11,7 +11,8 @@ use super::batch::{
     DocumentVersion, EditFailure, EditFailureCode, EditOperation, EditRefusal,
     MAX_DIAGNOSTIC_CELLS, ReplaceLookIn, ReplaceWithin, failure, refusal, text_matches,
 };
-use super::{Workbook, entered_text};
+use super::reads::sheet_auto_filter;
+use super::{Workbook, entered_text, freeze_pane_counts};
 use crate::{CellAddress, Error, Result, XlsxSheetKind, XlsxSheetVisibility};
 
 /// Most cells one read may return.
@@ -81,6 +82,13 @@ pub struct ReadRequest {
 pub struct SheetEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header_footer: Option<Option<xlsx_parse::SheetHeaderFooter>>,
+    #[serde(
+        default,
+        serialize_with = "FrozenPanes::serialize_counts",
+        deserialize_with = "FrozenPanes::deserialize_counts"
+    )]
+    pub frozen: (u32, u32),
+    pub auto_filter: Option<String>,
     pub visibility: XlsxSheetVisibility,
     /// The source part's sheet type; `worksheet` for sheets without a source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +98,28 @@ pub struct SheetEntry {
     /// False for non-worksheets, which batches refuse to write, and protected worksheets, which
     /// take content only in unlocked cells and formats only when they allow formatting cells.
     pub editable: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct FrozenPanes {
+    rows: u32,
+    columns: u32,
+}
+
+impl FrozenPanes {
+    fn serialize_counts<S: Serializer>(
+        &(rows, columns): &(u32, u32),
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        Self { rows, columns }.serialize(serializer)
+    }
+
+    fn deserialize_counts<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<(u32, u32), D::Error> {
+        let Self { rows, columns } = Self::deserialize(deserializer)?;
+        Ok((rows, columns))
+    }
 }
 
 /// One cell: its tagged value (a formula's current result), its formula source without the
@@ -783,6 +813,8 @@ impl Workbook {
                     facts.as_ref(),
                     self.preserved.created.get(index).copied().unwrap_or(false),
                 ),
+                frozen: freeze_pane_counts(sheet.freeze_pane),
+                auto_filter: sheet_auto_filter(sheet),
                 sheet_id: keys[index].clone(),
                 name: sheet.name.clone(),
                 visibility: crate::structured::sheet_visibility(
@@ -996,5 +1028,52 @@ impl Workbook {
             });
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CalculationOptions, FreezePane, WorkbookModel};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn read_cells_reports_frozen_panes_and_auto_filter() {
+        let mut workbook = Workbook::from_model(WorkbookModel {
+            sheets: vec![Sheet::new("Edited"), Sheet::new("Unedited")],
+            ..Default::default()
+        })
+        .unwrap();
+        let sheet = SheetId(0);
+        let filter = CellRange::parse_a1("A1:B3").unwrap();
+        for (rows, columns, enabled) in [(2, 0, true), (0, 3, true), (2, 3, true), (0, 0, false)] {
+            let pane = (rows != 0 || columns != 0)
+                .then(|| FreezePane::new(rows, columns, CellRef::new(rows, columns)));
+            let result = workbook
+                .apply_ops(
+                    vec![
+                        Op::SetFreezePane { sheet, pane },
+                        Op::SetAutoFilter {
+                            sheet,
+                            range: enabled.then_some(filter),
+                        },
+                    ],
+                    CalculationOptions::default(),
+                )
+                .unwrap();
+            assert!(result.applied);
+            let wire = workbook.read_cells_json(r#"{"ranges":[]}"#).unwrap();
+            let read: Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(read["ok"], true);
+            let edited = &read["sheets"][0];
+            let unedited = &read["sheets"][1];
+            assert_eq!(edited["frozen"], json!({ "rows": rows, "columns": columns }));
+            assert_eq!(
+                edited.get("autoFilter"),
+                Some(&json!(enabled.then_some("A1:B3"))),
+            );
+            assert_eq!(unedited["frozen"], json!({ "rows": 0, "columns": 0 }));
+            assert_eq!(unedited.get("autoFilter"), Some(&Value::Null));
+        }
     }
 }
