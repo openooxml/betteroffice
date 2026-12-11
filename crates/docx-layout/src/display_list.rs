@@ -7255,6 +7255,46 @@ fn apply_review_primitive_metadata(
         {
             decoration.color = review_color(author);
         }
+        if word_revisions {
+            let revision = match &*primitive {
+                Primitive::Decoration(decoration)
+                    if matches!(decoration.deco, DecoKind::Underline | DecoKind::Strike) =>
+                {
+                    decoration.attrs.revision.as_deref()
+                }
+                Primitive::Text(text) => text.attrs.revision.as_deref(),
+                Primitive::GlyphRun(run) => run.attrs.revision.as_deref(),
+                _ => None,
+            };
+            let author_color = revision
+                .filter(|revision| {
+                    // Preserve the revision color already stamped for moves and inline drawings.
+                    revision.revision_color.is_none()
+                        && matches!(revision.kind, RevisionKind::Ins | RevisionKind::Del)
+                })
+                .and_then(|revision| {
+                    let name = Some(revision.author.as_str());
+                    authors
+                        .iter()
+                        .filter(|entry| {
+                            entry.name.as_deref() == name || entry.id.as_deref() == name
+                        })
+                        .find_map(|entry| entry.color.clone())
+                });
+            if let Some(color) = author_color {
+                match primitive {
+                    Primitive::Decoration(decoration) => decoration.color = color,
+                    Primitive::Text(text) => {
+                        if let Some(leader) = text.attrs.leader_glyphs.as_mut() {
+                            leader.color = Some(color.clone());
+                        }
+                        text.color = color;
+                    }
+                    Primitive::GlyphRun(run) => run.color = color,
+                    _ => {}
+                }
+            }
+        }
         true
     });
 }
@@ -8782,6 +8822,11 @@ fn emit_line<'a>(
                     attrs.doc_end = run.pm_end;
                     attrs.logical_order = logical_order.or(run.fmt.logical_order);
                     attrs.bidi_level = run.fmt.bidi_level;
+                    if ctx.word_revisions {
+                        attrs.revision = run_change(&run.fmt, true)
+                            .or_else(|| run.fmt.format_change.clone())
+                            .map(Box::new);
+                    }
                     if let Some(decoration) = underline_decoration(
                         &run.fmt,
                         &attrs,
@@ -9111,6 +9156,9 @@ fn emit_tab_leader(
         attrs.doc_end = tab.pm_end;
         attrs.logical_order = logical_order.or(tab.fmt.logical_order);
         attrs.bidi_level = tab.fmt.bidi_level;
+        if ctx.word_revisions {
+            attrs.revision = run_change(&tab.fmt, true).map(Box::new);
+        }
         attrs.leader_glyphs = Some(Box::new(LeaderGlyphMetadata {
             glyph: Some(
                 text_paint_override(shape, glyph, &fmt).unwrap_or_else(|| glyph.to_string()),
@@ -9178,6 +9226,9 @@ fn emit_tab_leader(
     attrs.doc_end = tab.pm_end;
     attrs.logical_order = logical_order.or(tab.fmt.logical_order);
     attrs.bidi_level = tab.fmt.bidi_level;
+    if ctx.word_revisions {
+        attrs.revision = run_change(&tab.fmt, true).map(Box::new);
+    }
     prims.push(Primitive::Decoration(DecorationPrimitive {
         deco: DecoKind::Underline,
         x: px(x),
@@ -9232,6 +9283,25 @@ fn underline_decoration(
     })
 }
 
+fn run_change(fmt: &RunFormattingIn, word_revisions: bool) -> Option<Revision> {
+    let mut revision = run_revision(
+        fmt.is_insertion,
+        fmt.is_deletion,
+        fmt.change_author.as_ref(),
+        fmt.change_date.as_ref(),
+        fmt.change_revision_id.map(|id| id.to_string()),
+    )?;
+    if word_revisions && let Some(paint) = &fmt.revision_paint {
+        revision.revision_color = match revision.kind {
+            RevisionKind::Ins if fmt.is_deletion == Some(true) => paint.deletion_color.clone(),
+            RevisionKind::Ins if paint.insertion_move => paint.insertion_color.clone(),
+            RevisionKind::Del if paint.deletion_move => paint.deletion_color.clone(),
+            _ => None,
+        };
+    }
+    Some(revision)
+}
+
 /// one styled text slice: comment tint and highlight paint behind the glyphs,
 /// the text primitive itself, then underline/strike over it
 #[allow(clippy::too_many_arguments)]
@@ -9268,13 +9338,7 @@ fn emit_text_segment(
         .as_ref()
         .filter(|ids| !ids.is_empty())
         .map(|ids| ids.iter().map(|id| id.to_string()).collect());
-    let revision = run_revision(
-        fmt.is_insertion,
-        fmt.is_deletion,
-        fmt.change_author.as_ref(),
-        fmt.change_date.as_ref(),
-        fmt.change_revision_id.map(|id| id.to_string()),
-    );
+    let revision = run_change(fmt, word_revisions);
     let mut attrs = block_ref.attrs();
     attrs.doc_start = pm_start;
     attrs.doc_end = pm_end;
@@ -9500,15 +9564,17 @@ fn emit_text_segment(
 
     let thickness = (font_px / 16.0).round().max(1.0);
     let paint = fmt.revision_paint.as_deref().filter(|_| word_revisions);
-    let insertion = insertion_mark(paint, fmt.is_insertion);
     let deletion = deletion_mark(paint, fmt.is_deletion);
     let underline_y = paint_baseline + (font_px * 0.1875).round();
     let strike_y = paint_baseline - (font_px * 0.3).round();
     // Word replaces an inserted run's own underline with a single rule, double for a move.
-    if let Some(mark) = &insertion {
+    if let Some(mut mark) = insertion_mark(paint, fmt.is_insertion) {
+        if let Some(deletion) = &deletion {
+            mark.color.clone_from(&deletion.color);
+        }
         prims.push(Primitive::Decoration(revision_rule(
             DecoKind::Underline,
-            mark,
+            &mark,
             &attrs,
             x,
             underline_y,
