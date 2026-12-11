@@ -51,6 +51,7 @@ function setup(options: { requestFullFrame?(): void; onPaint?(predicted?: Peerle
   const ctx = {
     save() {}, restore() {}, setTransform(...values: number[]) { transforms.push(values); },
     transform() {}, beginPath() {}, rect(...values: number[]) { rects.push(values); }, clip() {}, translate() {}, scale() {},
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
     clearRect() {}, fillRect() {}, fillText() { throw new Error('the echo paints glyph outlines only'); },
     fill(path: { glyph: number }) { texts.push(texts.pop()! + String.fromCodePoint(path.glyph)); },
     drawImage(...args: unknown[]) { draws.push(args); if (args.length === 3) texts.push(''); },
