@@ -37,12 +37,7 @@ def document(name, body):
             archive.writestr(zipfile.ZipInfo(key, date_time=(1980, 1, 1, 0, 0, 0)), value)
 
 
-def macro(text):
-    return f'<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> MACROBUTTON  AcceptAllChangesShown [{text}] </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
-
-
 def main():
-    indent = '<w:pPr><w:ind w:firstLine="360"/></w:pPr>'
     indent = '<w:pPr><w:ind w:firstLine="360"/></w:pPr>'
     direct = f"<w:p>{indent}{run('D' + TEXT, SMALL)}</w:p>"
     styled = f"<w:p>{indent}{run('S' + TEXT, STYLED)}</w:p>"
@@ -51,7 +46,6 @@ def main():
     outline = '<a:ln w="152400"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>'
     plain = f"<w:p>{run(TEXT, SMALL)}</w:p>"
     document("outline", f'<w:p>{box(plain, 0, outline)}<w:r><w:t>ANCHOR</w:t></w:r></w:p>')
-    document("macro", f"<w:p>{macro('MACRO TEXT')}</w:p><w:p><w:r><w:t>AFTER</w:t></w:r></w:p>")
 
 if __name__ == "__main__":
     main()
