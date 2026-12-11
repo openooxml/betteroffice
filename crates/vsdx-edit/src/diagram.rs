@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use vsdx_eval::{
@@ -2959,7 +2959,7 @@ pub(crate) fn validate_remote_update(before: &Doc, staged: &Doc) -> EditResult<(
     validate_schema(staged)?;
     validate_immutable_metadata(before, staged)?;
     validate_session_topology(before, staged)?;
-    validate_formula_mutations(before, staged)?;
+    let formula_removals = validate_formula_mutations(before, staged)?;
     validate_remote_text(before, staged)?;
     serializable_doc(staged)?;
     let before_identities = shape_identities(before)?;
@@ -3005,8 +3005,8 @@ pub(crate) fn validate_remote_update(before: &Doc, staged: &Doc) -> EditResult<(
             }
         }
     }
-    let before_protected = protected_formulas(before)?;
-    let after_protected = protected_formulas(staged)?;
+    let before_protected = protected_formulas(before, &formula_removals)?;
+    let after_protected = protected_formulas(staged, &FormulaRemovals::new())?;
     for (key, formula) in before_protected {
         match after_protected.get(&key) {
             Some(after_formula) => {
@@ -3317,18 +3317,21 @@ fn validate_immutable_metadata(before: &Doc, staged: &Doc) -> EditResult<()> {
     Ok(())
 }
 
-fn validate_formula_mutations(before: &Doc, staged: &Doc) -> EditResult<()> {
+type FormulaRemovals = HashMap<String, HashSet<String>>;
+
+fn validate_formula_mutations(before: &Doc, staged: &Doc) -> EditResult<FormulaRemovals> {
     let before_txn = before.transact();
     let staged_txn = staged.transact();
     let pages = required_map(&before_txn, PAGES)?;
     let sheets = required_map(&before_txn, SHEETS)?;
     let staged_sheets = required_map(&staged_txn, SHEETS)?;
+    let mut formula_removals = FormulaRemovals::new();
     for (page_id, page) in pages.iter(&before_txn) {
         let Out::YMap(page) = page else { continue };
         for shape_id in reachable_shape_ids(&sheets, &before_txn, &page)? {
             let shape = map_ref(&sheets, &before_txn, &shape_id)?;
             let cells = map_map(&shape, &before_txn, "cells")?;
-            let context = CrdtMutationContext::new(&before_txn, page_id, &shape_id)?;
+            let mut context = CrdtMutationContext::new(&before_txn, page_id, &shape_id)?;
             let Some(Out::YMap(staged_shape)) = staged_sheets.get(&staged_txn, &shape_id) else {
                 continue;
             };
@@ -3336,22 +3339,36 @@ fn validate_formula_mutations(before: &Doc, staged: &Doc) -> EditResult<()> {
             for (key, cell) in cells.iter(&before_txn) {
                 let Out::YMap(cell) = cell else { continue };
                 let before_formula = map_string(&cell, &before_txn, "formula");
-                let after_formula =
-                    staged_cells
-                        .get(&staged_txn, key)
-                        .and_then(|cell| match cell {
-                            Out::YMap(cell) => map_string(&cell, &staged_txn, "formula"),
-                            _ => None,
-                        });
+                let staged_cell = match staged_cells.get(&staged_txn, key) {
+                    Some(Out::YMap(cell)) => Some(cell),
+                    _ => None,
+                };
+                let after_formula = staged_cell
+                    .as_ref()
+                    .and_then(|cell| map_string(cell, &staged_txn, "formula"));
                 if before_formula == after_formula {
                     continue;
                 }
-                let formula = after_formula.ok_or_else(|| {
+                let removes_formula = after_formula.is_none();
+                let removal_error = || {
                     EditError::InvalidState(format!(
                         "remote update removes formula from {page_id}/{shape_id}/{key}"
                     ))
-                })?;
+                };
+                let formula = match (after_formula, before_formula, staged_cell) {
+                    (Some(formula), _, _) => formula,
+                    (None, Some(formula), Some(staged_cell))
+                        if cell.get(&before_txn, "baselineFormula").is_none()
+                            && staged_cell.get(&staged_txn, "baselineFormula").is_none()
+                            && cell.get(&before_txn, "value")
+                                == staged_cell.get(&staged_txn, "value") =>
+                    {
+                        map_string(&staged_cell, &staged_txn, "value").unwrap_or(formula)
+                    }
+                    _ => return Err(removal_error()),
+                };
                 let locator = context.locator(cell_locator(&cell, &before_txn, 0, 0)?);
+                context.ignore_formula_at = removes_formula.then(|| locator.clone());
                 match decide_mutation(
                     &context,
                     locator.clone(),
@@ -3359,7 +3376,15 @@ fn validate_formula_mutations(before: &Doc, staged: &Doc) -> EditResult<()> {
                     formula,
                     &ParseLimits::default(),
                 ) {
-                    MutationOutcome::Allowed { target, .. } if target == locator => {}
+                    MutationOutcome::Allowed { target, .. } if target == locator => {
+                        if removes_formula {
+                            formula_removals
+                                .entry(shape_id.clone())
+                                .or_default()
+                                .insert(key.to_owned());
+                        }
+                    }
+                    _ if removes_formula => return Err(removal_error()),
                     MutationOutcome::Allowed { .. } => {
                         return Err(EditError::InvalidState(format!(
                             "remote update bypasses formula redirect at {page_id}/{shape_id}/{key}"
@@ -3402,7 +3427,7 @@ fn validate_formula_mutations(before: &Doc, staged: &Doc) -> EditResult<()> {
             }
         }
     }
-    Ok(())
+    Ok(formula_removals)
 }
 
 type ShapeIdentity = (Option<String>, Option<String>, Option<String>, Option<f64>);
@@ -3486,13 +3511,17 @@ fn baseline_formulas(doc: &Doc) -> EditResult<std::collections::BTreeMap<String,
     Ok(baselines)
 }
 
-fn protected_formulas(doc: &Doc) -> EditResult<std::collections::BTreeMap<String, String>> {
+fn protected_formulas(
+    doc: &Doc,
+    formula_removals: &FormulaRemovals,
+) -> EditResult<std::collections::BTreeMap<String, String>> {
     let txn = doc.transact();
     let sheets = required_map(&txn, SHEETS)?;
     let mut protected = std::collections::BTreeMap::new();
     for (shape_id, shape) in sheets.iter(&txn) {
         let Out::YMap(shape) = shape else { continue };
         let cells = map_map(&shape, &txn, "cells")?;
+        let removed = formula_removals.get(shape_id);
         let values = cells
             .iter(&txn)
             .filter_map(|(name, cell)| match cell {
@@ -3532,7 +3561,9 @@ fn protected_formulas(doc: &Doc) -> EditResult<std::collections::BTreeMap<String
                             .and_then(|value| value.as_deref())
                             .is_some_and(|value| lock_is_enabled(value, &values))
                 });
-            if locked || protected_target || formula.as_deref().is_some_and(is_guarded) {
+            let guarded = !removed.is_some_and(|cells| cells.contains(name))
+                && formula.as_deref().is_some_and(is_guarded);
+            if locked || protected_target || guarded {
                 protected.insert(format!("{shape_id}/{name}"), formula.unwrap_or_default());
             }
         }
@@ -4972,6 +5003,7 @@ struct CrdtMutationContext {
     formulas: std::collections::BTreeMap<String, String>,
     values: std::collections::BTreeMap<String, String>,
     references: vsdx_resolve::ResolvedShape,
+    ignore_formula_at: Option<CellLocator>,
 }
 
 impl CrdtMutationContext {
@@ -5006,6 +5038,7 @@ impl CrdtMutationContext {
             formulas,
             values,
             references: local_references(&cells, txn)?,
+            ignore_formula_at: None,
         })
     }
 
@@ -5029,6 +5062,9 @@ impl MutationContext for CrdtMutationContext {
         if locator.sheet != CellSheet::Page(self.page_id) || locator.shape_id != Some(self.shape_id)
         {
             return Err("cross-sheet mutation targets are not supported".to_owned());
+        }
+        if self.ignore_formula_at.as_ref() == Some(locator) {
+            return Ok(None);
         }
         Ok(self.formulas.get(&locator_key(locator)).cloned())
     }
@@ -5343,12 +5379,66 @@ fn array_string<T: ReadTxn>(array: &ArrayRef, txn: &T, index: u32) -> Option<Str
 mod tests {
     use super::*;
     use crate::EditCtx;
+    use crate::tests::{add_cell, peer_doc, session};
 
     const GROUP_MASTER_TEXT: &[u8] =
         include_bytes!("../../vsdx-parse/tests/fixtures/group-master-text.vsdx");
     const SUB_SHAPE: &str = "page:1:shape:1:shape:2";
     const MASTER_PART: &str = "visio/masters/master7.xml";
     const PAGE_PART: &str = "visio/pages/page1.xml";
+
+    fn validate_width_formula_removal(
+        tamper: impl FnOnce(&mut TransactionMut<'_>, &MapRef, &MapRef),
+    ) -> EditResult<()> {
+        let before = session();
+        add_cell(&before, "Width", Some("2"), Some("1"));
+        let staged = peer_doc(&before, 9);
+        {
+            let mut txn = staged.transact_mut();
+            let sheets = required_map(&txn, SHEETS).unwrap();
+            let shape = map_ref(&sheets, &txn, "page:1:shape:1").unwrap();
+            let cells = map_map(&shape, &txn, "cells").unwrap();
+            let cell = map_ref(&cells, &txn, "Width").unwrap();
+            cell.remove(&mut txn, "formula");
+            tamper(&mut txn, &cells, &cell);
+        }
+        validate_formula_mutations(before.yrs_doc(), &staged).map(drop)
+    }
+
+    fn assert_formula_removal_error(result: EditResult<()>) {
+        let error = result.unwrap_err();
+        assert!(matches!(error, EditError::InvalidState(reason)
+            if reason == "remote update removes formula from page:1/page:1:shape:1/Width"));
+    }
+
+    #[test]
+    fn validate_formula_removal_requires_a_cell_map() {
+        assert_formula_removal_error(validate_width_formula_removal(|txn, cells, _| {
+            cells.remove(txn, "Width");
+        }));
+        assert_formula_removal_error(validate_width_formula_removal(|txn, cells, _| {
+            cells.insert(txn, "Width", "invalid");
+        }));
+    }
+
+    #[test]
+    fn validate_formula_removal_refuses_staged_baseline() {
+        assert_formula_removal_error(validate_width_formula_removal(|txn, _, cell| {
+            cell.insert(txn, "baselineFormula", "2");
+        }));
+    }
+
+    #[test]
+    fn validate_formula_removal_refuses_cached_value_change() {
+        assert_formula_removal_error(validate_width_formula_removal(|txn, _, cell| {
+            cell.insert(txn, "value", "3");
+        }));
+    }
+
+    #[test]
+    fn validate_formula_removal_accepts_unchanged_cached_value() {
+        validate_width_formula_removal(|_, _, _| {}).unwrap();
+    }
 
     fn part(bytes: &[u8], path: &str) -> Vec<u8> {
         vsdx_parse::parse_vsdx(bytes)
