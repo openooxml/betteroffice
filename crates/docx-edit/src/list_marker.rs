@@ -162,43 +162,38 @@ struct List {
     key: String,
     /// Per level: its start and the `w:lvlRestart` value.
     levels: [(i64, Option<f64>); LEVELS],
-    /// Per level: this instance's `w:startOverride`.
-    overrides: [Option<i64>; LEVELS],
 }
 
 impl List {
     fn resolve(numbering: &NumberingMap, num_id: f64) -> Option<Self> {
         let instance = numbering.get_instance(num_id)?;
-        let level_overrides = instance.level_overrides.as_deref().unwrap_or_default();
-        let clamp = |start: f64| start.clamp(0.0, MAX_START as f64) as i64;
+        let overrides = instance.level_overrides.as_deref().unwrap_or_default();
+        let own = overrides.iter().any(|value| value.start_override.is_some());
+        let key = if own {
+            format!("{}#{num_id}", instance.abstract_num_id)
+        } else {
+            instance.abstract_num_id.to_string()
+        };
         let mut levels = [(1, None); LEVELS];
-        let mut overrides = [None; LEVELS];
         for (level, entry) in levels.iter_mut().enumerate() {
-            overrides[level] = level_overrides
-                .iter()
-                .find(|value| value.ilvl == level as f64)
-                .and_then(|value| value.start_override)
-                .filter(|start| start.is_finite())
-                .map(clamp);
             let Some(definition) = numbering.get_level(num_id, level as f64) else {
                 continue;
             };
-            let start = definition
-                .start
+            let start = overrides
+                .iter()
+                .find(|value| value.ilvl == level as f64)
+                .and_then(|value| value.start_override)
+                .or(definition.start)
                 .or_else(|| {
                     numbering
                         .get_abstract_level(instance.abstract_num_id, level as f64)?
                         .start
                 })
                 .filter(|start| start.is_finite())
-                .map_or(0, clamp);
+                .map_or(0, |start| start.clamp(0.0, MAX_START as f64) as i64);
             *entry = (start, definition.lvl_restart);
         }
-        Some(Self {
-            key: instance.abstract_num_id.to_string(),
-            levels,
-            overrides,
-        })
+        Some(Self { key, levels })
     }
 
     fn initial(&self) -> Vec<i64> {
@@ -503,11 +498,6 @@ pub(crate) fn list_marker(
     }
     match &list {
         Some(list) => {
-            if state.seen_num_ids.insert(format!("{num_id}:{level}"))
-                && let Some(start) = list.overrides[level]
-            {
-                counters[level] = start - 1;
-            }
             counters[level] = counters[level].saturating_add(1);
             list.restart_below(counters, level);
         }
@@ -679,12 +669,13 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_numbering_instance_counts_again_from_its_override() {
+    fn a_start_override_restarts_as_a_list_of_its_own() {
         let numbering = definitions(
             &decimal_level(1),
             concat!(
                 r#"<w:num w:numId="1"><w:abstractNumId w:val="4"/></w:num>"#,
                 r#"<w:num w:numId="2"><w:abstractNumId w:val="4"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>"#,
+                r#"<w:num w:numId="3"><w:abstractNumId w:val="4"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="20"/><w:lvl w:ilvl="0"><w:start w:val="5"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:lvlOverride></w:num>"#
             ),
         );
         let mut state = ListState::new(Some(numbering));
@@ -694,61 +685,90 @@ mod tests {
                 &[
                     paragraph(1.0, 0.0, "%1."),
                     paragraph(1.0, 0.0, "%1."),
+                    paragraph(2.0, 0.0, "%1."),
+                    paragraph(2.0, 0.0, "%1."),
                     paragraph(1.0, 0.0, "%1."),
-                    paragraph(2.0, 0.0, "%1."),
-                    paragraph(2.0, 0.0, "%1."),
+                    paragraph(3.0, 0.0, "%1."),
                 ]
             ),
-            ["1.", "2.", "3.", "1.", "2."]
+            ["1.", "2.", "1.", "2.", "3.", "20."],
+            "a start override also wins over a whole level override"
         );
     }
 
     #[test]
-    fn an_override_applies_once_and_instances_share_counters() {
-        let lvl = |ilvl: u32, start: u32, extra: &str| {
-            format!(
-                r#"<w:lvl w:ilvl="{ilvl}"><w:start w:val="{start}"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/>{extra}</w:lvl>"#
-            )
-        };
-        let over = |level: u32, value: u32| {
-            format!(
-                r#"<w:lvlOverride w:ilvl="{level}"><w:startOverride w:val="{value}"/></w:lvlOverride>"#
-            )
-        };
-        let instance = |id: u32, chapter: u32| {
-            format!(
-                r#"<w:num w:numId="{id}"><w:abstractNumId w:val="4"/>{}{}</w:num>"#,
-                over(0, chapter),
-                over(1, 1)
-            )
-        };
+    fn a_start_override_does_not_reset_the_plain_instance() {
         let numbering = definitions(
-            &[lvl(0, 1, ""), lvl(1, 3, r#"<w:lvlRestart w:val="0"/>"#)].concat(),
-            &[
-                r#"<w:num w:numId="5"><w:abstractNumId w:val="4"/></w:num>"#.to_owned(),
-                instance(24, 1),
-                instance(25, 2),
-            ]
-            .concat(),
+            &decimal_level(1),
+            concat!(
+                r#"<w:num w:numId="1"><w:abstractNumId w:val="4"/></w:num>"#,
+                r#"<w:num w:numId="2"><w:abstractNumId w:val="4"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>"#
+            ),
         );
         let mut state = ListState::new(Some(numbering));
-        let heading = |level: f64| paragraph(5.0, level, if level == 0.0 { "%1" } else { "%1.%2" });
-        let first = |id: f64| paragraph(id, 1.0, "%1.%2");
         assert_eq!(
             markers(
                 &mut state,
                 &[
-                    heading(0.0),
-                    first(24.0),
-                    heading(1.0),
-                    first(24.0),
-                    heading(0.0),
-                    first(25.0),
-                    heading(1.0),
+                    paragraph(1.0, 0.0, "%1."),
+                    paragraph(1.0, 0.0, "%1."),
+                    paragraph(2.0, 0.0, "%1."),
+                    paragraph(1.0, 0.0, "%1."),
                 ]
             ),
-            ["1", "1.1", "1.2", "1.3", "2", "2.1", "2.2"],
-            "lvlRestart=0 never rewinds level 1; a repeated numId does not reapply its override"
+            ["1.", "2.", "1.", "3."]
+        );
+    }
+
+    #[test]
+    fn a_deeper_level_restarts_at_its_start_override() {
+        let level_one = r#"<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl>"#;
+        let numbering = definitions(
+            &[
+                r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1"/></w:lvl>"#,
+                level_one,
+            ]
+            .concat(),
+            &format!(
+                r#"<w:num w:numId="2"><w:abstractNumId w:val="4"/><w:lvlOverride w:ilvl="1"><w:startOverride w:val="7"/>{level_one}</w:lvlOverride></w:num>"#
+            ),
+        );
+        let mut state = ListState::new(Some(numbering));
+        assert_eq!(
+            markers(
+                &mut state,
+                &[
+                    paragraph(2.0, 0.0, "%1"),
+                    paragraph(2.0, 1.0, "%1.%2"),
+                    paragraph(2.0, 0.0, "%1"),
+                    paragraph(2.0, 1.0, "%1.%2"),
+                ]
+            ),
+            ["1", "1.7", "2", "2.7"]
+        );
+    }
+
+    #[test]
+    fn interleaved_start_overrides_keep_separate_counters() {
+        let numbering = definitions(
+            r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1"/></w:lvl>"#,
+            concat!(
+                r#"<w:num w:numId="1"><w:abstractNumId w:val="4"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>"#,
+                r#"<w:num w:numId="2"><w:abstractNumId w:val="4"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>"#
+            ),
+        );
+        let mut state = ListState::new(Some(numbering));
+        assert_eq!(
+            markers(
+                &mut state,
+                &[
+                    paragraph(1.0, 0.0, "%1"),
+                    paragraph(2.0, 0.0, "%1"),
+                    paragraph(1.0, 0.0, "%1"),
+                    paragraph(2.0, 0.0, "%1"),
+                ]
+            ),
+            ["1", "1", "2", "2"]
         );
     }
 
