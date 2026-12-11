@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import {
   createAutosaveController,
   resolveAutosavePolicy,
@@ -54,12 +54,7 @@ const INERT: AutosaveHandle = {
   hasPendingChanges: () => false,
 };
 
-/**
- * Runs autosave for one editor. One controller lives for as long as the
- * resolved policy does, so a `beforeunload` handler keeps its identity across
- * renders while a policy change restarts the timer.
- */
-export function useAutosave({ autosave, autosavePaused, onSaveState, save }: UseAutosaveOptions): AutosaveHandle {
+export function useAutosave({ autosave, autosavePaused, onSaveState, save }: UseAutosaveOptions, source?: unknown): AutosaveHandle {
   const policy = resolveAutosavePolicy(autosave);
   const key = policy
     ? `${policy.idleMs}:${policy.maxMs}:${policy.retryMs}:${policy.maxRetries}`
@@ -73,29 +68,52 @@ export function useAutosave({ autosave, autosavePaused, onSaveState, save }: Use
   const pausedRef = useRef(autosavePaused ?? false);
   pausedRef.current = autosavePaused ?? false;
   const controller = useRef<ReturnType<typeof createAutosaveController> | null>(null);
+  const pending = useRef<{ source: unknown; version: string | undefined } | null>(null);
+  const version = useRef<string | undefined>(undefined);
+  const saving = useRef(new Map<unknown, Promise<number | null>>());
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const previous = pending.current;
+    pending.current = null;
+    version.current = undefined;
     const resolved = policyRef.current;
     if (!resolved) return;
     const created = createAutosaveController({
       policy: resolved,
-      save: () => saveRef.current(),
+      save: async () => {
+        const previousSave = saving.current.get(source);
+        if (previousSave) await previousSave.catch(() => null);
+        if (controller.current !== created) return null;
+        const work = saveRef.current();
+        saving.current.set(source, work);
+        try { return await work; }
+        finally { saving.current.delete(source); }
+      },
       onState: (state, info) => stateRef.current?.(state, info),
     });
     created.setPaused(pausedRef.current);
-    created.start();
     controller.current = created;
+    if (previous && Object.is(previous.source, source)) {
+      version.current = previous.version;
+      created.changed(previous.version);
+    }
+    created.start();
     return () => {
+      if (created.hasPendingChanges()) pending.current = { source, version: version.current };
       controller.current = null;
       created.dispose();
     };
-  }, [key]);
+  }, [key, source]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     controller.current?.setPaused(autosavePaused ?? false);
   }, [autosavePaused, key]);
 
-  const changed = useCallback((version?: string) => controller.current?.changed(version), []);
+  const changed = useCallback((nextVersion?: string) => {
+    if (!controller.current) return;
+    if (nextVersion !== undefined) version.current = nextVersion;
+    controller.current.changed(nextVersion);
+  }, []);
   const flush = useCallback(() => controller.current?.flush() ?? Promise.resolve(), []);
   const hasPendingChanges = useCallback(() => controller.current?.hasPendingChanges() ?? false, []);
 

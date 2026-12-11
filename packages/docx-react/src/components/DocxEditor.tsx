@@ -65,7 +65,7 @@ import {
 } from './DocxEditor/internals/layoutProvenance';
 import { SupersededPreviewError } from './DocxEditor/internals/supersededPreview';
 import { useEditorEngineChoice, useDocxEditorRoute } from './DocxEditor/internals/engineChoice';
-import { useAutosave, type AutosaveProps } from '../../../../shared/autosave/useAutosave';
+import type { AutosaveProps } from '../../../../shared/autosave/useAutosave';
 import { useDocxFileAliases } from './DocxEditor/internals/fileAliases';
 import { useOutlineSidebar } from './DocxEditor/hooks/useOutlineSidebar';
 import { useKeyboardShortcuts } from './DocxEditor/hooks/useKeyboardShortcuts';
@@ -294,6 +294,9 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    * behaves as before; `true` takes the defaults and an object chooses them.
    * The library stores no preference and renders no chrome: host chrome reads
    * `onSaveState`.
+   * Requires `onSave`.
+   * Autosave is inactive in read-only mode or during collaboration.
+   * The legacy editor ignores all autosave props.
    */
   autosave?: AutosaveProps['autosave'];
   /** The host's autosave lock: while true, changes only mark the document dirty. */
@@ -994,36 +997,10 @@ export const DocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Do
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [props.measurementFontProvider, hostedFamilies]
   );
-  // Autosave runs the ref's own `save()`, which hands its bytes to `onSave` and never downloads.
-  const editorRef = useRef<DocxEditorRef | null>(null);
-  const autosave = useAutosave({
-    autosave: props.autosave,
-    autosavePaused: props.autosavePaused,
-    onSaveState: props.onSaveState,
-    save: async () => {
-      const bytes = await editorRef.current?.save();
-      return bytes ? bytes.byteLength : null;
-    },
-  });
-  const onDocumentChangeRef = useRef(props.onDocumentChange);
-  onDocumentChangeRef.current = props.onDocumentChange;
-  const onDocumentChange = useCallback((change: DocxDocumentChange) => {
-    autosave.changed(change.version);
-    onDocumentChangeRef.current?.(change);
-  }, [autosave]);
-  const setRef = useCallback((value: DocxEditorRef | null) => {
-    editorRef.current = value;
-    if (typeof ref === 'function') ref(value);
-    else if (ref) (ref as { current: DocxEditorRef | null }).current = value;
-  }, [ref]);
-  // With autosave off the host's own callbacks pass through untouched.
-  const autosaveOn = Boolean(props.autosave);
-  const changeProp = autosaveOn ? onDocumentChange : props.onDocumentChange;
   const choice = useDocxEditorRoute(props);
   if (choice.route === 'sync-api-error') return <DocxSyncApiRefusal key={choice.route} {...props} />;
-  const editorRefProp = autosaveOn ? setRef : ref;
-  if (choice.route === 'peerless') return <LazyPeerlessDocxEditor key={choice.route} {...props} onDocumentChange={changeProp} measurementFontProvider={measurementFontProvider} ref={editorRefProp} />;
-  return <LegacyDocxEditor key={choice.route} {...props} onDocumentChange={changeProp} measurementFontProvider={measurementFontProvider} ref={editorRefProp} />;
+  if (choice.route === 'peerless') return <LazyPeerlessDocxEditor key={choice.route} {...props} measurementFontProvider={measurementFontProvider} ref={ref} />;
+  return <LegacyDocxEditor key={choice.route} {...props} measurementFontProvider={measurementFontProvider} ref={ref} />;
 });
 
 function DocxSyncApiRefusal(props: Pick<DocxEditorProps, 'onError' | 'className' | 'style'>) {

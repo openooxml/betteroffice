@@ -1,12 +1,7 @@
-/**
- * Autosave against the real in-thread editor: the host sets a policy, edits the
- * deck through the editor's own commands, and the deck's `save()` writes the
- * bytes the host sees in `onSave`, with no download and no host timer.
- */
 import { open } from './worker/peerlessTestHarness';
-import { describe, expect, mock, test } from 'bun:test';
+import { describe, expect, jest, mock, test } from 'bun:test';
 import { act, waitFor } from '@testing-library/react';
-import type { AutosaveState } from '../../../shared/autosave/autosave';
+import type { AutosaveInfo, AutosaveState } from '../../../shared/autosave/autosave';
 
 /** The states a host chip renders, with repeats collapsed as a repaint would show them. */
 function transitions(states: AutosaveState[]): AutosaveState[] {
@@ -64,6 +59,66 @@ describe('PptxEditor autosave', () => {
 
     await insertSlide(initial.api);
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+  }, 30_000);
+
+  test('saves edits after autosave is enabled on a ready editor', async () => {
+    const saved = mock((_bytes: Uint8Array) => {});
+    const initial = await open({ onSave: saved });
+    initial.view.rerender(initial.ui(undefined, false, { autosave: { idleMs: 20, maxMs: 500 } }));
+
+    await insertSlide(initial.api);
+
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  }, 30_000);
+
+  test('drops a dirty deck when another deck opens in the same editor', async () => {
+    const saved = mock((_bytes: Uint8Array) => {});
+    const onSaveState = mock((_state: AutosaveState, _info: AutosaveInfo) => {});
+    const initial = await open({ autosave: { idleMs: 100 }, autosavePaused: true, onSave: saved, onSaveState });
+    await insertSlide(initial.api);
+    expect(onSaveState).toHaveBeenCalledWith('dirty', expect.anything());
+
+    const file = initial.bytes.slice();
+    const onReady = mock(() => {});
+    initial.view.rerender(initial.ui(undefined, false, { file, onReady }));
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+
+    const now = new Date();
+    jest.useFakeTimers();
+    jest.setSystemTime(now);
+    try {
+      initial.view.rerender(initial.ui(undefined, false, { file, onReady, autosavePaused: false }));
+      await act(async () => { jest.advanceTimersByTime(100); });
+      expect(onSaveState).not.toHaveBeenCalledWith('saving', expect.anything());
+      expect(saved).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  }, 30_000);
+
+  test('keeps autosave inactive without onSave', async () => {
+    const onSaveState = mock(() => {});
+    const initial = await open({ autosave: { idleMs: 20, maxMs: 500 }, onSaveState });
+
+    await insertSlide(initial.api);
+
+    expect(onSaveState).not.toHaveBeenCalled();
+  }, 30_000);
+
+  test('keeps autosave inactive in a read-only editor', async () => {
+    const onSaveState = mock(() => {});
+    await open({ readOnly: true, autosave: true, onSave: mock(() => {}), onSaveState });
+
+    expect(onSaveState).not.toHaveBeenCalled();
+  }, 30_000);
+
+  test('keeps autosave inactive in a collaboration session', async () => {
+    const onSaveState = mock(() => {});
+    const initial = await open({ collaboration: { clientId: 7 }, autosave: true, onSave: mock(() => {}), onSaveState });
+
+    await insertSlide(initial.api);
+
+    expect(onSaveState).not.toHaveBeenCalled();
   }, 30_000);
 
   test('saves nothing without the policy, and nothing after unmount', async () => {

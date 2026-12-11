@@ -234,6 +234,8 @@ export interface XlsxAutosaveProps {
    * downloaded. Off unless set, so an editor without it behaves as before;
    * `true` takes the defaults and an object chooses them. The library stores no
    * preference and renders no chrome: host chrome reads `onSaveState`.
+   * Requires `onSave`.
+   * Autosave is inactive in read-only mode or during collaboration.
    */
   autosave?: AutosaveProps['autosave'];
   /** The host's autosave lock: while true, changes only mark the workbook dirty. */

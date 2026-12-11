@@ -1,4 +1,5 @@
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
+import { useAutosave } from '../../../../shared/autosave/useAutosave';
 import { initialPptxZoom } from '../initialPptxZoom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, PointerEvent, RefObject } from 'react';
@@ -10,7 +11,7 @@ import type { PptxCommandStore } from '../commands/types';
 import { usePeerlessInsertion, peerlessInsertionOrigin, type PeerlessInsertionOrigin } from './usePeerlessInsertion';
 import { PeerlessImagePicker } from './PeerlessImagePicker';
 import { fitSlideScale, type SlideFit } from '../fitSlideScale';
-import type { PptxAsyncEditorInternalProps } from '../PptxEditor';
+import type { PptxAsyncEditorInternalProps, PptxDocumentChange } from '../PptxEditor';
 import { EditorToolbar } from '../components/EditorToolbar';
 import { PresentButton } from '../components/PresentButton';
 import { ProposalsButton } from '../components/ProposalsButton';
@@ -232,7 +233,31 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const selectableRef = useRef(selectable);
   selectableRef.current = selectable;
   const allowsSelection = useCallback(() => selectableRef.current, []);
-  const { presentation, pending, failure } = usePeerlessPresentation(props, canvas, allowsSelection);
+  const callbacks = useRef(props);
+  callbacks.current = props;
+  const api = useRef<PptxAsyncEditorApi | null>(null);
+  const autosavePolicy = props.onSave && !props.readOnly && !props.collaboration ? props.autosave : false;
+  const { presentation, pending, failure } = usePeerlessPresentation(
+    autosavePolicy ? { ...props, onDocumentChange: changed } : props, canvas, allowsSelection,
+  );
+  const source = useMemo(() => ({}), [props.file, presentation]);
+  const autosave = useAutosave({
+    autosave: presentation?.current ? autosavePolicy : false,
+    autosavePaused: props.autosavePaused,
+    onSaveState: props.onSaveState,
+    save: async () => {
+      const value = api.current;
+      if (!value || !presentation?.current || !presentation.hydrated || presentation.store.getSnapshot().editState.readOnly) return null;
+      const bytes = await value.save();
+      if (api.current !== value) return null;
+      callbacks.current.onSave?.(bytes);
+      return bytes.byteLength;
+    },
+  }, source);
+  function changed(change: PptxDocumentChange) {
+    autosave.changed(change.version);
+    props.onDocumentChange?.(change);
+  }
   const chrome = pending ?? presentation;
   const subscribeStructure = useCallback((listener: () => void) => chrome?.store.subscribeStructure(listener) ?? (() => {}), [chrome]);
   const structureSnapshot = useCallback(() => chrome?.client.state.slides ?? null, [chrome]);
@@ -260,9 +285,6 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const showToolbarShell = Boolean(toolbarVisible && (editorToolbar || showPresent));
   const { fit, previewFit, current } = useStageFit(stage, pending ?? presentation, chrome, toolbar, showToolbarShell, zoom);
   const zoomAt = usePptxPinchZoom(stage, canvas, fit?.scale ?? null, setZoom, props.file);
-  const callbacks = useRef(props);
-  callbacks.current = props;
-  const api = useRef<PptxAsyncEditorApi | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const focus = useCallback(() => {
     (inputRef.current ?? stage.current)?.focus();

@@ -60,7 +60,7 @@ written, so the editor behaves exactly as it did before.
 
 ```tsx
 const [enabled, setEnabled] = useState(() => localStorage.getItem("autosave") !== "off");
-const [state, setState] = useState<AutosaveState>("idle");
+const [state, setState] = useState("idle");
 
 <DocxEditor
   documentBuffer={bytes}

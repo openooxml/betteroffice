@@ -95,6 +95,7 @@ import { useTranslation } from '../../../i18n';
 import { resolvedLocale } from '../../../i18n/LocaleContext';
 import { visibleViewport } from '../../../plugins/geometry';
 import { createSelectionSettle } from '../../../../../../shared/plugin-host/selectionSettle';
+import { useAutosave } from '../../../../../../shared/autosave/useAutosave';
 import { trackFocus } from '../../../../../../shared/plugin-host/focusTracker';
 import { subscribeSelectionActivity } from '../../../plugins/selectionIdentity';
 
@@ -600,6 +601,16 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     return () => document.removeEventListener('keydown', keydown, true);
   }, [prepareSave]);
   const sourceGeneration = useMemo(() => ({}), [documentBuffer, parsedDocument, replaced ? replacement : null]);
+  const autosaveEnabled = Boolean(props.autosave && props.onSave && !effectiveReadOnly && !props.collaboration);
+  const autosave = useAutosave({
+    autosave: autosaveEnabled && props.autosave,
+    autosavePaused: props.autosavePaused,
+    onSaveState: props.onSaveState,
+    save: async () => documentReady ? (await controller.ref.save())?.byteLength ?? null : null,
+  }, sourceGeneration);
+  useLayoutEffect(() => {
+    if (autosaveEnabled) return controller.ref.onDocumentChange((change) => autosave.changed(change.version));
+  }, [autosaveEnabled, autosave, controller]);
   const [loaded, setLoaded] = useState<{ generation: object; source: Uint8Array } | null>(null);
   const reportError = useCallback((error: Error, recoveryFailed?: boolean) => { workerCollaboration.retire(); controller.fail(error, recoveryFailed); errorHandler.current?.(error); }, [controller, workerCollaboration.retire]);
   const reportShellError = useCallback((error: Error) => { pluginHost.checkFocus(); reportError(error); }, [reportError, pluginHost]);

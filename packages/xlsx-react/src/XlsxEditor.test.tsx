@@ -7071,31 +7071,44 @@ describe('async editor host props', () => {
     view.unmount();
   });
 
-  it('autosaves a committed edit through the async save, once, and reports every state', async () => {
-    let api!: import('./worker/createAsyncEditorApi').XlsxAsyncEditorApi;
+  it.each(['worker', 'in-thread'] as const)('autosaves once when enabled after the workbook is ready (%s)', async (backend) => {
+    let api!: XlsxAsyncEditorApi;
     const saved = mock((_bytes: Uint8Array) => {});
     const states: import('../../../shared/autosave/autosave').AutosaveState[] = [];
     const sizes: number[] = [];
-    const view = render(<XlsxEditor experimentalWorkerOpen={false} file={plain.bytes}
-      autosave={{ idleMs: 20, maxMs: 5_000 }} onSave={saved}
-      onReady={(value) => { api = value; }}
-      onSaveState={(state, info) => { states.push(state); if (state === 'saved') sizes.push(info.bytes ?? 0); }} />);
-    await waitFor(() => expect(api).toBeDefined(), MOUNTED);
-    expect(saved).not.toHaveBeenCalled();
-    await act(async () => {
-      await api.applyEdits({ expectVersion: await api.version(), steps: [{ op: 'setCellInputs',
-        target: { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'B3' } }, inputs: [['autosaved']] }] });
-    });
-    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 20_000 });
-    const bytes = saved.mock.calls[0]![0];
-    expect(bytes.byteLength).toBeGreaterThan(0);
-    expect(sizes).toEqual([bytes.byteLength]);
-    // One quiet moment, one write.
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(saved).toHaveBeenCalledTimes(1);
-    expect(states.filter((state, index) => state !== states[index - 1]))
-      .toEqual(['idle', 'dirty', 'saving', 'saved']);
-    view.unmount();
+    const file = await hostProposalWorkbook([{ name: 'Autosave' }]);
+    const onReady = (value: XlsxAsyncEditorApi) => { api = value; };
+    const open = backend === 'worker' ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+      createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+    const onSaveState: XlsxAsyncEditorProps['onSaveState'] = (state, info) => {
+      states.push(state);
+      if (state === 'saved') sizes.push(info.bytes ?? 0);
+    };
+    const editor = (autosave: XlsxAsyncEditorProps['autosave']) => {
+      const props = { file, defaultFonts: false, autosave, onSave: saved, onReady, onSaveState };
+      return backend === 'worker' ? <XlsxWorkerEditor {...props} backend="peerless" />
+        : <XlsxEditor {...props} experimentalWorkerOpen={false} />;
+    };
+    const view = render(editor(undefined));
+    try {
+      await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+      expect(states).toEqual([]);
+      view.rerender(editor({ idleMs: 20, maxMs: 5_000 }));
+      await act(async () => {
+        await api.applyEdits({ expectVersion: await api.version(), steps: [{ op: 'setCellInputs',
+          target: { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'B3' } }, inputs: [['autosaved']] }] });
+      });
+      await waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+      const bytes = saved.mock.calls[0]![0];
+      expect(bytes.byteLength).toBeGreaterThan(0);
+      expect(sizes).toEqual([bytes.byteLength]);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(saved).toHaveBeenCalledTimes(1);
+      expect(states).toEqual(['idle', 'dirty', 'saving', 'saved']);
+    } finally {
+      view.unmount();
+      open?.mockRestore();
+    }
   }, 40_000);
 
   for (const [initialZoom, scale] of [[2, 2], [0, 0.1], [99, 5], [NaN, 1]] as const) {

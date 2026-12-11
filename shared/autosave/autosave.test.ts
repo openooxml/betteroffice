@@ -253,6 +253,73 @@ describe("createAutosaveController", () => {
     expect(clock.pending()).toBe(0);
   });
 
+  it("retries the latest edit once after an older save fails", async () => {
+    const clock = fakeClock();
+    let fail = (_cause: Error) => {};
+    const save = mock(async () => 4);
+    save.mockImplementationOnce(() => new Promise<number>((_, reject) => { fail = reject; }));
+    const controller = createAutosaveController({
+      policy: resolveAutosavePolicy({ idleMs: 100, retryMs: 100 })!,
+      save,
+      timers: clock.timers,
+    });
+
+    controller.changed("v1");
+    await clock.advance(100);
+    controller.changed("v2");
+    fail(new Error("v1 failed"));
+    await clock.advance(0);
+    await clock.advance(1_000);
+
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(controller.hasPendingChanges()).toBe(false);
+  });
+
+  it.each(["failure", "postponement"])("requires a new edit after %s retries are exhausted", async (result) => {
+    const clock = fakeClock();
+    const save = mock(async () => {
+      if (result === "failure") throw new Error("save failed");
+      return null;
+    });
+    const controller = createAutosaveController({
+      policy: resolveAutosavePolicy({ idleMs: 100, retryMs: 100, maxRetries: 1 })!,
+      save,
+      timers: clock.timers,
+    });
+
+    controller.changed("v1");
+    await clock.advance(1_000);
+    expect(save).toHaveBeenCalledTimes(2);
+    controller.setPaused(true);
+    controller.setPaused(false);
+    await clock.advance(1_000);
+    expect(save).toHaveBeenCalledTimes(2);
+
+    controller.changed("v2");
+    await clock.advance(1_000);
+    expect(save).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(["failure", "postponement"])("renews the %s retry budget on an edit before exhaustion", async (result) => {
+    const clock = fakeClock();
+    const save = mock(async () => {
+      if (result === "failure") throw new Error("save failed");
+      return null;
+    });
+    const controller = createAutosaveController({
+      policy: resolveAutosavePolicy({ idleMs: 100, retryMs: 100, maxRetries: 1 })!,
+      save,
+      timers: clock.timers,
+    });
+
+    controller.changed("v1");
+    await clock.advance(100);
+    controller.changed("v2");
+    await clock.advance(1_000);
+
+    expect(save).toHaveBeenCalledTimes(3);
+  });
+
   it("holds changes while paused and saves once released", async () => {
     const clock = fakeClock();
     const seen = recorder();

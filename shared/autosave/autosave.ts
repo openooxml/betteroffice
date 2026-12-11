@@ -210,9 +210,9 @@ export function createAutosaveController({
   async function attempt(): Promise<void> {
     if (disposed || inFlight || firstDirtyAt === null) return;
     clear();
-    emit("saving");
+    rerun = false;
     const attemptVersion = version;
-    const work = save().then(
+    const work = Promise.resolve().then(() => disposed ? null : save()).then(
       (bytes) => ({ bytes, failure: null as Error | null }),
       (cause: unknown) => ({
         bytes: null as number | null,
@@ -220,29 +220,33 @@ export function createAutosaveController({
       })
     );
     inFlight = work.then(() => undefined);
+    emit("saving");
     const { bytes, failure } = await work;
     inFlight = null;
     if (disposed) return;
     if (failure) {
-      failures += 1;
-      emit("error", { error: failure, failures, version: attemptVersion });
+      if (!rerun) failures += 1;
+      const attempts = Math.max(failures, 1);
+      emit("error", { error: failure, failures: attempts, version: attemptVersion });
       if (failures > policy.maxRetries) {
         gaveUp = true;
         return;
       }
-      arm(policy.retryMs * 2 ** (failures - 1));
+      arm(policy.retryMs * 2 ** (attempts - 1));
       return;
     }
     if (bytes === null) {
       // The editor could not save yet: still dirty, and bounded so it cannot spin.
-      postponements += 1;
-      emit("dirty", { version: attemptVersion });
-      if (postponements <= policy.maxRetries) arm(policy.retryMs);
+      if (!rerun) postponements += 1;
+      emit("dirty", { version });
+      gaveUp = postponements > policy.maxRetries;
+      if (!gaveUp) arm(policy.retryMs);
       return;
     }
     emit("saved", { bytes, version: attemptVersion });
     failures = 0;
     postponements = 0;
+    gaveUp = false;
     if (rerun) {
       rerun = false;
       emit("dirty", { version });
@@ -256,12 +260,10 @@ export function createAutosaveController({
     if (disposed) return;
     const now = timers.now();
     if (nextVersion !== undefined) version = nextVersion;
-    if (firstDirtyAt === null || gaveUp) {
-      firstDirtyAt = now;
-      failures = 0;
-      postponements = 0;
-      gaveUp = false;
-    }
+    if (firstDirtyAt === null || gaveUp) firstDirtyAt = now;
+    failures = 0;
+    postponements = 0;
+    gaveUp = false;
     lastChangeAt = now;
     if (inFlight) {
       rerun = true;
@@ -285,7 +287,7 @@ export function createAutosaveController({
     if (disposed || paused === next) return;
     paused = next;
     if (paused) clear();
-    else if (!inFlight) armDue();
+    else if (!inFlight && !gaveUp) armDue();
   };
 
   return {

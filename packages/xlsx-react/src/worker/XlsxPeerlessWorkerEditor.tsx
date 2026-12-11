@@ -1,5 +1,6 @@
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../sheetLimits';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
+import { useAutosave } from '../../../../shared/autosave/useAutosave';
 import type { NavigationContext } from '../selectionData';
 import {
   copiedSelection, createSelectionDataNavigation, MAX_CLEAR_CELLS, mergeAnchorCell, sameSelection, selectionDataRequest, selectionFrameContains, selectionHidden, selectionMerges,
@@ -63,7 +64,7 @@ import {
 } from '../components/ReplaceDialog';
 import { cellInViewport, deriveLimits, extendScrollExtent, nearestCellScroll, positionAtPoint } from '../viewer/sessionGeometry';
 import type { WorkerEditorApiBridge } from './createWorkerEditorApi';
-import type { XlsxAsyncExportBridge } from './createAsyncEditorApi';
+import type { XlsxAsyncEditorApi, XlsxAsyncExportBridge } from './createAsyncEditorApi';
 import { PeerlessWorkbookSession, type PeerlessSessionWorkbookProps } from './usePeerlessSessionWorkbook';
 import { usePeerlessSessionWorkbook } from './usePeerlessSessionWorkbook';
 import {
@@ -297,7 +298,16 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     clearSelection: () => {}, refreshProposals: () => {}, recoverInput: async () => {},
     selectCells: () => false, selectCellsAsync: async () => false, apply: () => {},
   }));
-  const { run, error, loading, fonts } = usePeerlessSessionWorkbook(props, commands.store, bridge, {
+  const api = useRef<XlsxAsyncEditorApi | null>(null);
+  const onReady = (value: XlsxAsyncEditorApi) => {
+    api.current = value;
+    const cleanup = propsRef.current.onReady?.(value);
+    return () => {
+      if (api.current === value) api.current = null;
+      cleanup?.();
+    };
+  };
+  const { run, error, loading, fonts } = usePeerlessSessionWorkbook({ ...props, onReady }, commands.store, bridge, {
     backend: 'peerless', initialViewport: () => {
       const scroll = scrollRef.current;
       if (!scroll?.clientWidth || !scroll.clientHeight) return undefined;
@@ -305,6 +315,22 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         dpr: window.devicePixelRatio || 1, requestGeneration: 0 };
     },
   });
+  const autosaveEnabled = Boolean(props.autosave && props.onSave && !props.readOnly && !props.collaboration);
+  const autosave = useAutosave({
+    autosave: autosaveEnabled && run !== null && props.autosave,
+    autosavePaused: props.autosavePaused,
+    onSaveState: props.onSaveState,
+    save: async () => run?.ready && !run.readOnly ? (await api.current?.save())?.byteLength ?? null : null,
+  }, run);
+  useLayoutEffect(() => {
+    if (!autosaveEnabled || !run) return;
+    let version = run.session.confirmedBasis.version;
+    return run.session.onAck(() => {
+      const next = run.session.confirmedBasis.version;
+      if (next !== version && run.current && !run.readOnly) autosave.changed(next);
+      version = next;
+    });
+  }, [autosaveEnabled, autosave, run]);
   const ownerRef = useRef(run);
   ownerRef.current = run;
   const workerPaint = run && xlsxSessionPaintOf(run.session);
