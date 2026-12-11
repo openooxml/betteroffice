@@ -1,6 +1,7 @@
 import { createT, deepMerge, type LocaleCode, type LocaleStrings } from "@betteroffice/docx-i18n";
 import enJson from "./en.json";
 import arJson from "./ar.json";
+import daJson from "./da.json";
 import deJson from "./de.json";
 import esJson from "./es.json";
 import frJson from "./fr.json";
@@ -39,6 +40,7 @@ export type DesktopT = (
 const strings: Record<LocaleCode, DesktopStrings> = {
   en: enJson,
   ar: arJson as DesktopStrings,
+  da: daJson as DesktopStrings,
   de: deJson as DesktopStrings,
   es: esJson as DesktopStrings,
   fr: frJson as DesktopStrings,

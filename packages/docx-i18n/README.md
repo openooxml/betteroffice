@@ -32,7 +32,7 @@ const custom = { ...de, formattingBar: { ...de.formattingBar, bold: 'Fettdruck' 
 
 ## Locales
 
-`en` (source), `ar`, `de`, `es`, `fr`, `he`, `hi`, `id`, `it`, `ja`, `ko`, `nl`, `pl`, `pt-BR`, `ru`,
+`en` (source), `ar`, `da`, `de`, `es`, `fr`, `he`, `hi`, `id`, `it`, `ja`, `ko`, `nl`, `pl`, `pt-BR`, `ru`,
 `tr`, `uk`, `vi`, `zh-CN` and `zh-TW`. The exports for `pt-BR`, `zh-CN` and `zh-TW` are `ptBR`,
 `zhCN` and `zhTW`. Every locale translates every string.
 
