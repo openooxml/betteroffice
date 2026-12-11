@@ -891,9 +891,11 @@ describe('wasm loader — proposals', () => {
       ]);
       expect(proposal.staleTargets).toEqual([]);
       expect(handle.listProposals()).toEqual([proposal]);
+      expect(handle.isProposalStale(proposal.id)).toBe(false);
       // mutate the proposal's target cell out from under it.
       handle.editCell(0, 6, 4, '999');
       expect(handle.listProposals()[0]?.staleTargets).toEqual(['E7']);
+      expect(handle.isProposalStale(proposal.id)).toBe(true);
 
       let stale: StaleProposalError | null = null;
       try {
