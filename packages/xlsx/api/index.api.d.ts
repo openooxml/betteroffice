@@ -2206,7 +2206,7 @@ export declare class WorkbookPeerHydrationError extends Error {
 // ---- session/replay.d.ts ----
 import type { MethodPolicies } from '../../../../shared/office-session';
 import type { XlsxEditRequest, XlsxEditStep } from '../edits';
-import type { StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
+import type { Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
 export declare const WORKBOOK_REPLAY_MUTATORS: {
@@ -2267,6 +2267,13 @@ export type WorkbookInternalSessionMethods = {
     detachPeer(): void;
     replay(envelope: WorkbookReplayEnvelope): WorkbookReplayReply;
     preview(viewport: Viewport, sheet: number, ops: readonly WorkbookReplayOp[]): WorkbookWireFrame;
+    readProposals(): {
+        ok: true;
+        version: string;
+        proposals: (Proposal & {
+            stale: boolean;
+        })[];
+    };
 };
 export declare const WORKBOOK_INTERNAL_SESSION_METHODS: {
     readonly beginPeerSnapshot: true;
@@ -2276,6 +2283,7 @@ export declare const WORKBOOK_INTERNAL_SESSION_METHODS: {
     readonly detachPeer: true;
     readonly replay: true;
     readonly preview: true;
+    readonly readProposals: true;
 };
 export declare const WORKBOOK_INTERNAL_SESSION_POLICIES: MethodPolicies<WorkbookInternalSessionMethods>;
 export declare const workbookSessionInternals: WeakMap<WorkbookSession, {
@@ -2287,6 +2295,7 @@ export declare const workbookSessionInternals: WeakMap<WorkbookSession, {
     cellInput?(sheet: number, row: number, col: number): Promise<string>;
     initialCalculation?: WorkbookCalculationContext | null;
     preview?(viewport: Viewport, sheet: number, ops: readonly WorkbookReplayOp[]): Promise<WorkbookFrame>;
+    readProposals?(): Promise<ReturnType<WorkbookInternalSessionMethods["readProposals"]>>;
 }>;
 export declare function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | undefined;
 export declare function hasLayoutEdit(request: XlsxEditRequest): boolean;
