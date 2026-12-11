@@ -1,0 +1,235 @@
+{
+  "File": "Filer",
+  "Open": "Åbn",
+  "Save": "Gem",
+  "Print": "Udskriv",
+  "Undo": "Fortryd",
+  "Redo": [
+    "Annuller fortryd",
+    "Gentag"
+  ],
+  "Cut": "Klip",
+  "Copy": "Kopiér",
+  "Paste": "Sæt ind",
+  "Paste Special": [
+    "Indsæt specielt",
+    "Indsæt indhold"
+  ],
+  "Select All": [
+    "Vælg alt",
+    "Markér alt"
+  ],
+  "Find": [
+    "Søg",
+    "Søg efter"
+  ],
+  "Replace": [
+    "Erstat",
+    "Erstat med"
+  ],
+  "Replace All": "Erstat alle",
+  "Find and Replace": "Søg og erstat",
+  "Match case": [
+    "Forskel på store og små bogstaver",
+    "Der skelnes mellem store og små bogstaver"
+  ],
+  "Insert": "Indsæt",
+  "Delete": "Slet",
+  "Format": "Format",
+  "View": "Vis",
+  "Help": "Hjælp",
+  "Zoom": "Zoom",
+  "Zoom in": "Zoom ind",
+  "Zoom out": "Zoom ud",
+  "Font": "Skrifttype",
+  "Font size": "Skriftstørrelse",
+  "Font family": "Skrifttype",
+  "Bold": "Fed",
+  "Italic": "Kursiv",
+  "Underline": "Understreget",
+  "Strikethrough": "Gennemstreget",
+  "Subscript": [
+    "Sænket",
+    "Sænket skrift"
+  ],
+  "Superscript": [
+    "Hævet",
+    "Hævet skrift"
+  ],
+  "Text color": [
+    "Skriftfarve",
+    "Tekstfarve"
+  ],
+  "Fill color": "Fyldfarve",
+  "Text Highlight Color": [
+    "Fremhævelsesfarve for tekst",
+    "Fremhævning"
+  ],
+  "Clear formatting": [
+    "Ryd formatering",
+    "Ryd al formatering"
+  ],
+  "Paint format": [
+    "Formatpensel",
+    "Formatkopi"
+  ],
+  "Styles": "Typografier",
+  "Title": "Titel",
+  "Subtitle": "Undertitel",
+  "Normal text": "Normal",
+  "Align Left": "Venstrestil",
+  "Center": "Centrer",
+  "Align Right": "Højrestil",
+  "Justify": "Lige margener",
+  "Line spacing": "Linjeafstand",
+  "Bullet List": [
+    "Punktopstilling",
+    "Punktliste"
+  ],
+  "Numbered List": [
+    "Nummereret liste",
+    "Nummerering"
+  ],
+  "Increase Indent": "Forøg indrykning",
+  "Decrease Indent": "Formindsk indrykning",
+  "Table": "Tabel",
+  "Insert Table": "Indsæt tabel",
+  "Merge cells": [
+    "Flet celler",
+    "Flet"
+  ],
+  "Split Cell": "Opdel celle",
+  "Insert row above": "Indsæt række ovenover",
+  "Insert row below": "Indsæt række nedenunder",
+  "Insert column left": "Indsæt kolonne til venstre",
+  "Insert column right": "Indsæt kolonne til højre",
+  "Delete row": "Slet række",
+  "Delete column": "Slet kolonne",
+  "Delete table": "Slet tabel",
+  "Select table": "Vælg tabel",
+  "Borders": "Kantlinjer",
+  "All borders": "Alle kantlinjer",
+  "Border color": "Kantfarve",
+  "Border width": "Kantbredde",
+  "Image": "Billede",
+  "Picture": "Billede",
+  "Alt Text": [
+    "Alternativ tekst",
+    "Alt-tekst"
+  ],
+  "Text wrapping": [
+    "Tekstombrydning",
+    "Tekstomløb"
+  ],
+  "Inline with text": "I linje med teksten",
+  "Behind text": "Bag teksten",
+  "Top and bottom": "Over og under",
+  "Hyperlink": "Hyperlink",
+  "Insert link": "Indsæt hyperlink",
+  "Bookmark": "Bogmærke",
+  "Symbol": "Symbol",
+  "Watermark": "Vandmærke",
+  "Page break": "Sideskift",
+  "Section break (next page)": "Sektionsskift (næste side)",
+  "Section break (continuous)": "Sektionsskift (fortløbende)",
+  "Table of contents": "Indholdsfortegnelse",
+  "Header": "Sidehoved",
+  "Footer": "Sidefod",
+  "Footnotes": "Fodnoter",
+  "Endnotes": "Slutnoter",
+  "Page setup": [
+    "Sideopsætning",
+    "Opsætning af side"
+  ],
+  "Margins": "Margener",
+  "Orientation": "Retning",
+  "Portrait": "Stående",
+  "Landscape": "Liggende",
+  "Comment": [
+    "Kommentar",
+    "Ny kommentar"
+  ],
+  "Reply": "Svar",
+  "Resolve": [
+    "Løs",
+    "Markér som løst"
+  ],
+  "Reopen": "Genåbn",
+  "Track changes": "Spor ændringer",
+  "Accept": "Acceptér",
+  "Reject": "Afvis",
+  "Accept all changes": [
+    "Acceptér alle ændringer",
+    "Acceptér alle"
+  ],
+  "Previous change": "Forrige ændring",
+  "Next change": "Næste ændring",
+  "Keyboard Shortcuts": [
+    "Tastaturgenveje",
+    "Tastaturgenvejene"
+  ],
+  "Spreadsheet": "Regneark",
+  "Workbook": "Projektmappe",
+  "Sheet": "Ark",
+  "Cell": "Celle",
+  "Row": "Række",
+  "Column": "Kolonne",
+  "Formula bar": "Formellinje",
+  "Name box": "Navnefelt",
+  "Number format": "Talformat",
+  "Currency": "Valuta",
+  "Percent": "Procent",
+  "Scientific": "Videnskabelig",
+  "Date": "Dato",
+  "Time": "Klokkeslæt",
+  "Plain text": "Tekst",
+  "Increase decimal places": "Forøg antal decimaler",
+  "Decrease decimal places": "Formindsk antal decimaler",
+  "Wrap": [
+    "Ombryd",
+    "Tekstombrydning"
+  ],
+  "Overflow": [
+    "Overløb",
+    "Lad teksten løbe over"
+  ],
+  "Clip": [
+    "Afskær"
+  ],
+  "Unmerge": [
+    "Ophæv fletning",
+    "Opdel"
+  ],
+  "Horizontal alignment": "Vandret justering",
+  "Vertical alignment": "Lodret justering",
+  "Presentation": "Præsentation",
+  "Slide": "Dias",
+  "New slide": "Nyt dias",
+  "Delete slide": "Slet dias",
+  "Layout": "Layout",
+  "Text box": "Tekstboks",
+  "Shape": "Figur",
+  "Arrange": "Arranger",
+  "Bring to front": "Bring i forgrunden",
+  "Bring forward": "Flyt fremad",
+  "Send backward": "Flyt bagud",
+  "Send to back": "Send i baggrunden",
+  "Speaker notes": [
+    "Noter",
+    "Talenoter"
+  ],
+  "Present": [
+    "Præsenter",
+    "Start diasshow"
+  ],
+  "No fill": "Ingen udfyldning",
+  "No border": "Ingen kant",
+  "Collaborators": [
+    "Deltagere",
+    "Samarbejdspartnere"
+  ],
+  "Plugins": [
+    "Plugins",
+    "Tilføjelsesprogrammer"
+  ]
+}

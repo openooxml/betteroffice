@@ -42,6 +42,11 @@
       "import": "./dist/ar.mjs",
       "default": "./dist/ar.mjs"
     },
+    "./da": {
+      "types": "./dist/da.d.mts",
+      "import": "./dist/da.mjs",
+      "default": "./dist/da.mjs"
+    },
     "./de": {
       "types": "./dist/de.d.mts",
       "import": "./dist/de.mjs",
