@@ -50,6 +50,7 @@ export interface XlsxAsyncEditorApi {
   findText(request: XlsxFindRequest): Promise<XlsxFindResult>;
   /** Original bytes of a picture part; `undefined` when no picture draws it. */
   mediaBytes(path: string): Promise<Uint8Array | undefined>;
+  readProposals(): Promise<{ ok: true; version: string; proposals: (Proposal & { stale: boolean })[] }>;
   /** Refuses with `read-only` while the editor is read-only. */
   validateEdits(request: XlsxEditRequest): Promise<XlsxValidationResult>;
   /** Applies against `expectVersion` after pending input commits; notifies once if applied. */
@@ -250,6 +251,7 @@ export function createAsyncEditorApi(
         throw error;
       }
     }),
+    readProposals: () => hostRead(() => session.readProposals()),
     validateEdits(request) {
       const captured = structuredClone(request);
       return hostRead(async (document) => {

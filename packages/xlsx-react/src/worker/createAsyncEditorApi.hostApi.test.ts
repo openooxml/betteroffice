@@ -6,7 +6,7 @@ import { createAsyncEditorApi, type XlsxAsyncExportBridge } from './createAsyncE
 import type { WorkerEditorApiBridge } from './createWorkerEditorApi';
 import type { PeerlessWorkbookSession } from './usePeerlessSessionWorkbook';
 
-const methods = ['version', 'readCells', 'findText', 'validateEdits', 'applyEdits', 'save', 'saveWithWarnings'] as const;
+const methods = ['version', 'readCells', 'findText', 'readProposals', 'validateEdits', 'applyEdits', 'save', 'saveWithWarnings'] as const;
 function harness() {
   let release!: () => void;
   const pending = new Promise<void>((resolve) => { release = resolve; });
@@ -23,7 +23,11 @@ function harness() {
       return method === 'version' ? 'v1' : method === 'validateEdits'
         ? { ok: true, baseVersion: 'v1', wouldApply: true, previews: [] } : result;
     })]));
-  const session = { current: true, retiring: false, ready: true, failure: null,
+  const readProposals = mock(async () => {
+    events.push('readProposals');
+    return { ok: true as const, version: 'v1', proposals: [] };
+  });
+  const session = { current: true, retiring: false, ready: true, failure: null, readProposals,
     session: { call, editState: {}, confirmedBasis: { version: 'v1' }, saveWithWarnings } } as unknown as PeerlessWorkbookSession;
   const input = {
     async runAfterPendingInput<T>(operation: () => T) {
@@ -41,8 +45,8 @@ function harness() {
   const bridge = { editorDocument: () => document, exportCoordinator: () => input, saved } as unknown as WorkerEditorApiBridge & XlsxAsyncExportBridge;
   const api = createAsyncEditorApi(session, createXlsxCommandController().store, () => bridge);
   const invoke = (method: typeof methods[number]) => method === 'saveWithWarnings' ? api.save({ warnings: true })
-    : Reflect.apply(Reflect.get(api, method), api, ['version', 'save'].includes(method) ? [] : [request]);
-  return { api, session, state, release, events, invoke, saved, bytes, request, call, input, detailed, saveWithWarnings };
+    : Reflect.apply(Reflect.get(api, method), api, ['version', 'readProposals', 'save'].includes(method) ? [] : [request]);
+  return { api, session, state, release, events, invoke, saved, bytes, request, call, readProposals, input, detailed, saveWithWarnings };
 }
 for (const method of methods) {
   test(`host ${method} waits for pending input`, async () => {
@@ -120,10 +124,11 @@ test('host requests are captured before input admission', async () => {
   expect(h.call.readCells).toHaveBeenCalledWith({ expectVersion: 'v0', steps: [] });
 });
 
-for (const method of ['version', 'readCells', 'findText', 'validateEdits'] as const) {
+for (const method of ['version', 'readCells', 'findText', 'readProposals', 'validateEdits'] as const) {
   test(`host ${method} checks replacement after a read reply`, async () => {
     const h = harness();
-    h.call[method]!.mockImplementation(async () => {
+    const operation = method === 'readProposals' ? h.readProposals : h.call[method]!;
+    operation.mockImplementation(async () => {
       await Promise.resolve();
       Object.defineProperty(h.session, 'current', { value: false });
       throw new Error('Read failed');
