@@ -375,9 +375,9 @@ export interface PdfExportReport {
 }
 
 export interface PdfWarningReport {
-  page?: number
+  page: number | null
   kind: string
-  name?: string
+  name: string | null
 }
 
 export interface PngPictureReport {

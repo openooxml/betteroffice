@@ -76,9 +76,9 @@ pub struct PngTargetReport {
 
 #[napi(object)]
 pub struct PdfWarningReport {
-    pub page: Option<u32>,
+    pub page: Either<u32, Null>,
     pub kind: String,
-    pub name: Option<String>,
+    pub name: Either<String, Null>,
 }
 
 #[napi(object)]
@@ -258,12 +258,20 @@ fn pdf_warning_kind(kind: &docx_layout::pdf::PdfWarningKind) -> (&'static str, O
     (docx_layout::pdf::pdf_warning_kind_name(kind), name)
 }
 
-fn pdf_warning_report(warning: &docx_layout::pdf::PdfWarning) -> PdfWarningReport {
-    let (kind, name) = pdf_warning_kind(&warning.kind);
+fn pdf_warning_entry_report(
+    (page, kind, name): (Option<u32>, &'static str, Option<String>),
+) -> PdfWarningReport {
     PdfWarningReport {
-        page: warning.page,
+        page: nullable(page),
         kind: kind.to_owned(),
-        name,
+        name: nullable(name),
+    }
+}
+
+fn nullable<T>(value: Option<T>) -> Either<T, Null> {
+    match value {
+        Some(value) => Either::A(value),
+        None => Either::B(Null),
     }
 }
 
@@ -524,6 +532,15 @@ mod pdf_picture_tests {
 
     fn header_key(part: &str) -> String {
         docx_raster::scoped_image_key(docx_raster::ImageScope::HeaderFooter(part), "media:0")
+    }
+
+    #[test]
+    fn pdf_warning_report_writes_null_for_a_missing_page_and_name() {
+        let (kind, name) = pdf_warning_kind(&docx_layout::pdf::PdfWarningKind::Other);
+        let report = pdf_warning_entry_report((None, kind, name));
+        assert!(matches!(report.page, Either::B(Null)));
+        assert!(matches!(report.name, Either::B(Null)));
+        assert_eq!(report.kind, "other");
     }
 
     #[test]
@@ -1145,26 +1162,27 @@ impl EditSession {
         };
         let output = ooxml_pdf::write(&pdf_document, &write_options)
             .map_err(|error| throw_pdf_write_error(&env, error))?;
-        let mut reports: Vec<PdfWarningReport> = warnings.iter().map(pdf_warning_report).collect();
+        let mut entries: Vec<(Option<u32>, &'static str, Option<String>)> = warnings
+            .iter()
+            .map(|warning| {
+                let (kind, name) = pdf_warning_kind(&warning.kind);
+                (warning.page, kind, name)
+            })
+            .collect();
         for warning in output.warnings {
             let (kind, name) =
                 pdf_warning_kind(&docx_layout::pdf::PdfWarningKind::from_writer(warning.kind));
-            let report = PdfWarningReport {
-                page: warning
-                    .page
-                    .and_then(|index| selected.get(index as usize))
-                    .copied(),
-                kind: kind.to_owned(),
-                name,
-            };
-            if !reports.iter().any(|existing| {
-                existing.page == report.page
-                    && existing.kind == report.kind
-                    && existing.name == report.name
-            }) {
-                reports.push(report);
+            let page = warning
+                .page
+                .and_then(|index| selected.get(index as usize))
+                .copied();
+            let entry = (page, kind, name);
+            if !entries.contains(&entry) {
+                entries.push(entry);
             }
         }
+        let reports: Vec<PdfWarningReport> =
+            entries.into_iter().map(pdf_warning_entry_report).collect();
         Ok(PdfExportReport {
             bytes: Buffer::from(output.bytes),
             warnings: reports,

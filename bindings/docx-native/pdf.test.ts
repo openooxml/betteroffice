@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'bun:test';
+import { createYrsSession } from '@betteroffice/docx-native/yrs';
 
 type Session = import('./index.js').EditSession;
 const KNOWN_WARNING_KINDS = [
@@ -223,6 +224,22 @@ test('native docx PDF refuses invalid page sizes as pdf-invalid', async () => {
   }
 });
 
+test('native docx PDF through the package facade reports a dropped picture with a known warning kind', async () => {
+  const session = await createYrsSession({ clientId: 509 });
+  try {
+    session.seedFromDocx(onePage);
+    const displayListJson = JSON.stringify({ pages: [{ pageIndex: 0, width: 160, height: 60, primitives: [{ kind: 'image', relId: 'media:999', x: 10, y: 10, w: 10, h: 10 }] }] });
+    const exported = await session.exportPdf!(displayListJson, '{}');
+    const dropped = exported.warnings.find((warning) => warning.kind === 'image_undecodable');
+    expect(dropped).toBeDefined();
+    expect(dropped!.page).toBe(0);
+    expect(dropped!.name).toBeNull();
+    expect(Object.keys(dropped!).sort()).toEqual(['kind', 'name', 'page']);
+  } finally {
+    session.destroy();
+  }
+});
+
 test('native docx PDF reports a dropped picture with a known warning kind', async () => {
   const session = new raw.EditSession(504);
   try {
@@ -232,7 +249,11 @@ test('native docx PDF reports a dropped picture with a known warning kind', asyn
     expect(pageCount(exported.bytes)).toBe(1);
     expect(exported.warnings.length).toBeGreaterThan(0);
     for (const warning of exported.warnings) expect(KNOWN_WARNING_KINDS).toContain(warning.kind);
-    expect(exported.warnings.some((warning) => warning.kind === 'image_undecodable')).toBe(true);
+    const dropped = exported.warnings.find((warning) => warning.kind === 'image_undecodable');
+    expect(dropped).toBeDefined();
+    expect(dropped!.page).toBe(0);
+    expect(dropped!.name).toBeNull();
+    expect(Object.keys(dropped!).sort()).toEqual(['kind', 'name', 'page']);
   } finally {
     session.free();
   }
