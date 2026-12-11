@@ -1,140 +1,593 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
 import http from "node:http";
+import net from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 
-import { createRelay } from "./relay.mjs";
-import { open, unmaskedFrame, waitForPeers } from "./ws-client.mjs";
+import { MAX_FRAME_BYTES } from "./relay.mjs";
+import { createRelayServer } from "./server.mjs";
+import { maskedFrame, open, waitForPeers } from "./ws-client.mjs";
 
-async function startRelay(options) {
-  const relay = createRelay(options);
-  const server = http.createServer((_req, res) => {
-    res.writeHead(404).end();
+const UPDATE = Buffer.from([0, 2, 2, 0, 0]);
+const SEED = Buffer.from([10, 20, 30]);
+const MiB = 1024 * 1024;
+
+async function startRelay(t, options) {
+  const { relay, server } = createRelayServer(options);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address();
+  t.after(async () => {
+    relay.close();
+    const closed = new Promise((resolve) => server.close(resolve));
+    server.closeAllConnections();
+    await closed;
   });
-  server.on("upgrade", (req, socket, head) => {
-    relay.handleUpgrade(req, socket, head).catch(() => socket.destroy());
-  });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  return {
-    relay,
-    port: server.address().port,
-    async stop() {
-      relay.close();
-      await new Promise((done) => server.close(done));
-    },
-  };
+  return { relay, port };
 }
 
-const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+function seedRoom(relay, id) {
+  const { claim } = relay.openingState(id);
+  assert.ok(claim);
+  assert.deepEqual(relay.publishOpening(id, claim, SEED), { ok: true, bytes: SEED.length });
+}
 
-test("a frame reaches the other peers in the room and nobody else", async (t) => {
-  const { port, stop } = await startRelay();
-  t.after(stop);
+function httpRequest(port, path, { method = "GET", headers } = {}) {
+  const req = http.request({ hostname: "127.0.0.1", port, path, method, headers, agent: false });
+  req.setTimeout(2000, () => req.destroy(new Error("timed out waiting for an HTTP response")));
+  const response = new Promise((resolve, reject) => {
+    req.on("error", reject);
+    req.on("response", async (res) => {
+      try {
+        const chunks = [];
+        for await (const chunk of res) chunks.push(chunk);
+        resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString()) });
+      } catch (error) {
+        reject(error);
+      }
+    });
+  });
+  return { req, response };
+}
 
-  const first = await open(port, "/rooms/doc-a");
-  const second = await open(port, "/rooms/doc-a");
-  const other = await open(port, "/rooms/doc-b");
+function request(port, path, { body, ...options } = {}) {
+  const { req, response } = httpRequest(port, path, options);
+  req.end(body);
+  return response;
+}
+
+function claim(port, id) {
+  return request(port, `/room/${id}/opening`);
+}
+
+function upload(port, id, token, body) {
+  return request(port, `/room/${id}/opening`, {
+    method: "POST",
+    headers: { "x-claim-token": token, "content-length": body.length },
+    body,
+  });
+}
+
+async function until(predicate) {
+  const deadline = Date.now() + 1000;
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, "timed out waiting for relay state");
+    await delay(5);
+  }
+}
+
+function varUint(value) {
+  const bytes = [];
+  while (value >= 128) {
+    bytes.push((value % 128) | 0x80);
+    value = Math.floor(value / 128);
+  }
+  bytes.push(value);
+  return Buffer.from(bytes);
+}
+
+function sizedUpdate(size) {
+  const length = size - 2 - varUint(size - 2).length;
+  const bytes = Buffer.alloc(size);
+  bytes[1] = 2;
+  varUint(length).copy(bytes, 2);
+  return bytes;
+}
+
+function awareness(size) {
+  return Buffer.concat([Buffer.from([1]), varUint(size), Buffer.alloc(size)]);
+}
+
+function extendedHeader(lengthCode, length, opcode = 0x2) {
+  const header = Buffer.alloc(lengthCode === 126 ? 8 : 14);
+  header[0] = 0x80 | opcode;
+  header[1] = 0x80 | lengthCode;
+  if (lengthCode === 126) header.writeUInt16BE(length, 2);
+  else header.writeBigUInt64BE(BigInt(length), 2);
+  return header;
+}
+
+function rawUpgrade(port, overrides) {
+  const {
+    method = "GET",
+    path = "/room/doc",
+    version = "1.1",
+    upgrade = "websocket",
+    connection = "Upgrade",
+    wsVersion = "13",
+    key = "dGhlIHNhbXBsZSBub25jZQ==",
+  } = overrides;
+
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, "127.0.0.1");
+    let response = "";
+    socket.setTimeout(2000, () => socket.destroy(new Error("timed out waiting for upgrade refusal")));
+    socket.on("error", reject);
+    socket.on("connect", () => {
+      socket.write([
+        `${method} ${path} HTTP/${version}`,
+        `Host: 127.0.0.1:${port}`,
+        `Upgrade: ${upgrade}`,
+        `Connection: ${connection}`,
+        `Sec-WebSocket-Version: ${wsVersion}`,
+        `Sec-WebSocket-Key: ${key}`,
+        "\r\n",
+      ].join("\r\n"));
+    });
+    socket.on("data", (chunk) => {
+      response += chunk.toString("latin1");
+      if (response.includes("\r\n")) {
+        resolve(response.split("\r\n")[0]);
+        socket.destroy();
+      }
+    });
+    socket.on("close", () => reject(new Error("socket closed before an upgrade response")));
+  });
+}
+
+const nextBinary = (peer) => peer.waitFor((message) => message.binary !== undefined);
+const nextClose = (peer) => peer.waitFor((message) => message.close !== undefined);
+
+test("frames and peer counts stay within a room", async (t) => {
+  const { relay, port } = await startRelay(t);
+  seedRoom(relay, "doc-a");
+  seedRoom(relay, "doc-b");
+
+  const first = await open(port, "/room/doc-a");
+  const second = await open(port, "/room/doc-a");
+  const other = await open(port, "/room/doc-b");
   await waitForPeers(first, 2);
   await waitForPeers(second, 2);
   await waitForPeers(other, 1);
 
-  first.send(Buffer.from([0, 1, 2, 250]));
-  const relayed = await second.waitFor((message) => !!message.binary);
-  assert.deepEqual([...relayed.binary], [0, 1, 2, 250]);
+  first.send(UPDATE);
+  assert.deepEqual((await nextBinary(second)).binary, UPDATE);
+  await Promise.all([
+    assert.rejects(first.next(25), /timed out/),
+    assert.rejects(other.next(25), /timed out/),
+  ]);
 
-  // The sender never gets its own frame back, and another room is not part of this conversation.
-  await assert.rejects(other.next(200), /timed out/);
-  await assert.rejects(first.next(200), /timed out/);
-});
-
-test("peer counts follow joins and leaves", async (t) => {
-  const { port, stop } = await startRelay();
-  t.after(stop);
-
-  const first = await open(port, "/rooms/doc-c");
-  await waitForPeers(first, 1);
-  const second = await open(port, "/rooms/doc-c");
-  await waitForPeers(first, 2);
-  await waitForPeers(second, 2);
-
+  first.sendRaw(Buffer.concat([
+    maskedFrame(0x2, UPDATE.subarray(0, 2), false),
+    maskedFrame(0x9, Buffer.from("ping")),
+    maskedFrame(0x0, UPDATE.subarray(2)),
+  ]));
+  assert.deepEqual((await nextBinary(second)).binary, UPDATE);
   second.close();
   await waitForPeers(first, 1);
 });
 
-test("the first visitor claims the opening state and its peers start from it", async (t) => {
-  const { relay, port, stop } = await startRelay();
-  t.after(stop);
+test("the HTTP opening routes claim, wait, publish, and return a seed", async (t) => {
+  const { port } = await startRelay(t);
 
-  const opening = relay.openingState("doc-d");
-  assert.ok(opening.claim, "an empty room hands out a claim");
-  assert.equal(opening.seed, undefined);
-
-  // A second request while the claim is live must not hand out a second opening state: two peers
-  // encoding the same document independently would produce unrelated id spaces, and merging them
-  // duplicates the document.
-  assert.deepEqual(relay.openingState("doc-d"), { wait: true, peers: 0 });
-
-  const bytes = Buffer.from([10, 20, 30]);
-  assert.deepEqual(relay.publishOpening("doc-d", opening.claim, bytes), { ok: true, bytes: 3 });
-
-  const shared = relay.openingState("doc-d");
-  assert.deepEqual(Buffer.from(shared.seed, "base64"), bytes);
-
-  const late = await open(port, "/rooms/doc-d");
-  const welcome = await late.waitFor((message) => !!message.text && message.text.includes("welcome"));
-  assert.equal(JSON.parse(welcome.text).hasOpeningState, true);
-});
-
-test("a wrong or expired claim token writes nothing", async (t) => {
-  const { relay, stop } = await startRelay();
-  t.after(stop);
-
-  const opening = relay.openingState("doc-e");
-  assert.deepEqual(relay.publishOpening("doc-e", "not-the-token", Buffer.from([1, 2])), {
-    ok: false,
-    error: "stale claim",
+  const first = await claim(port, "doc");
+  assert.equal(first.status, 200);
+  assert.match(first.body.claim, /^[a-f0-9]{32}$/);
+  assert.deepEqual(await claim(port, "doc"), { status: 200, body: { wait: true, peers: 0 } });
+  assert.deepEqual(await upload(port, "doc", first.body.claim, SEED), {
+    status: 200, body: { ok: true, bytes: SEED.length, room: "doc" },
   });
-  assert.equal(relay.openingState("doc-e").seed, undefined, "the claim is still outstanding");
-  assert.deepEqual(relay.publishOpening("doc-e", opening.claim, Buffer.from([])), {
-    ok: false,
-    error: "empty state",
-  });
-});
+  const shared = await claim(port, "doc");
+  assert.equal(shared.status, 200);
+  assert.deepEqual(Buffer.from(shared.body.seed, "base64"), SEED);
 
-test("an empty room forgets its opening state", async (t) => {
-  const { relay, port, stop } = await startRelay();
-  t.after(stop);
-
-  const peer = await open(port, "/rooms/doc-f");
+  const peer = await open(port, "/room/doc");
+  const welcome = JSON.parse((await peer.next()).text);
+  assert.equal(welcome.type, "welcome");
+  assert.equal(welcome.hasOpeningState, true);
   await waitForPeers(peer, 1);
-  const opening = relay.openingState("doc-f");
-  relay.publishOpening("doc-f", opening.claim, Buffer.from([7, 7, 7]));
-  assert.ok(relay.openingState("doc-f").seed);
+  assert.deepEqual(await request(port, "/healthz"), {
+    status: 200, body: { ok: true, rooms: 1, peers: 1 },
+  });
 
-  peer.close();
-  await sleep(150);
+  for (const path of ["/rooms/doc/opening", "/room/doc", "/room/%2F/opening", "/room/../opening", `/room/${"a".repeat(97)}/opening`]) {
+    assert.equal((await request(port, path)).status, 404, path);
+  }
+  assert.equal((await request(port, "/room/doc/opening", { method: "PUT" })).status, 405);
+});
 
-  // The next visitor rebuilds from whatever the last save wrote; a stale in-memory state would be
-  // older than the file.
-  assert.ok(relay.openingState("doc-f").claim, "the room starts over");
+test("authorize receives the request and gates upgrades, claims, and publishes", async (t) => {
+  const calls = [];
+  const { relay, port } = await startRelay(t, {
+    authorize: async (id, req) => {
+      calls.push([id, req.method, req.url]);
+      return id !== "private";
+    },
+  });
+  const { body } = await claim(port, "public");
+  assert.equal((await upload(port, "public", body.claim, SEED)).status, 200);
+  await waitForPeers(await open(port, "/room/public"), 1);
+
+  assert.equal((await claim(port, "private")).status, 403);
+  const post = httpRequest(port, "/room/private/opening", {
+    method: "POST",
+    headers: { expect: "100-continue", "content-length": SEED.length },
+  });
+  post.req.flushHeaders();
+  assert.equal((await post.response).status, 403);
+  await assert.rejects(open(port, "/room/private"), /403/);
+  assert.deepEqual(calls, [
+    ["public", "GET", "/room/public/opening"],
+    ["public", "POST", "/room/public/opening"],
+    ["public", "GET", "/room/public"],
+    ["private", "GET", "/room/private/opening"],
+    ["private", "POST", "/room/private/opening"],
+    ["private", "GET", "/room/private"],
+  ]);
   assert.equal(relay.stats().rooms, 1);
 });
 
-test("an unmasked client frame is a protocol error", async (t) => {
-  const { port, stop } = await startRelay();
-  t.after(stop);
+test("missing and wrong claims are refused before the request body", async (t) => {
+  const { port } = await startRelay(t);
+  const { body } = await claim(port, "doc");
 
-  const peer = await open(port, "/rooms/doc-g");
-  await waitForPeers(peer, 1);
-  peer.sendRaw(unmaskedFrame(0x1, Buffer.from("nope")));
-  const closed = await peer.waitFor((message) => message.close !== undefined);
-  assert.equal(closed.close, 1002);
+  for (const token of [undefined, "wrong-token"]) {
+    const headers = { expect: "100-continue", "content-length": SEED.length };
+    if (token) headers["x-claim-token"] = token;
+    const post = httpRequest(port, "/room/doc/opening", { method: "POST", headers });
+    post.req.flushHeaders();
+    assert.equal((await post.response).status, 409);
+  }
+
+  assert.equal((await upload(port, "doc", body.claim, Buffer.alloc(0))).status, 400);
+  assert.equal((await upload(port, "doc", body.claim, SEED)).status, 200);
 });
 
-test("authorize can refuse a room", async (t) => {
-  const { port, stop } = await startRelay({ authorize: (roomId) => roomId !== "private" });
-  t.after(stop);
+test("a claim can expire while its seed is uploading", async (t) => {
+  let time = 0;
+  const { relay, port } = await startRelay(t, { now: () => time });
+  const { body } = await claim(port, "doc");
+  const post = httpRequest(port, "/room/doc/opening", {
+    method: "POST",
+    headers: { expect: "100-continue", "content-length": SEED.length, "x-claim-token": body.claim },
+  });
+  t.after(() => post.req.destroy());
+  const ready = once(post.req, "continue");
+  post.req.flushHeaders();
+  await ready;
+  time += relay.limits.CLAIM_TTL_MS;
+  post.req.end(SEED);
 
-  await assert.rejects(open(port, "/rooms/private"), /403/);
-  const allowed = await open(port, "/rooms/public");
-  await waitForPeers(allowed, 1);
+  assert.equal((await post.response).status, 409);
+  const next = await claim(port, "doc");
+  assert.ok(next.body.claim);
+  assert.notEqual(next.body.claim, body.claim);
+});
+
+test("oversized uploads receive 413 and release their reservation", async (t) => {
+  const { port } = await startRelay(t, { maxOpeningBytes: 8, maxInFlightUploadBytes: 8 });
+  const { body } = await claim(port, "doc");
+  const headers = { "x-claim-token": body.claim };
+  const declared = httpRequest(port, "/room/doc/opening", {
+    method: "POST",
+    headers: { ...headers, expect: "100-continue", "content-length": 9 },
+  });
+  declared.req.flushHeaders();
+  assert.equal((await declared.response).status, 413);
+
+  const chunked = await request(port, "/room/doc/opening", {
+    method: "POST",
+    headers: { ...headers, "transfer-encoding": "chunked" },
+    body: Buffer.alloc(9),
+  });
+  assert.equal(chunked.status, 413);
+  assert.equal((await upload(port, "doc", body.claim, SEED)).status, 200);
+});
+
+test("concurrent uploads share a global byte budget", async (t) => {
+  const { port } = await startRelay(t, { maxOpeningBytes: 8, maxInFlightUploadBytes: 8 });
+  const first = await claim(port, "a");
+  const second = await claim(port, "b");
+  const post = httpRequest(port, "/room/a/opening", {
+    method: "POST",
+    headers: { expect: "100-continue", "content-length": 8, "x-claim-token": first.body.claim },
+  });
+  t.after(() => post.req.destroy());
+  const ready = once(post.req, "continue");
+  post.req.flushHeaders();
+  await ready;
+  assert.equal((await upload(port, "b", second.body.claim, SEED)).status, 429);
+  post.req.end(Buffer.alloc(8));
+  assert.equal((await post.response).status, 200);
+  assert.equal((await upload(port, "b", second.body.claim, SEED)).status, 200);
+});
+
+test("joins without an opening state ask the client to refetch", async (t) => {
+  const { relay, port } = await startRelay(t);
+  for (const id of ["missing", "claimed"]) {
+    if (id === "claimed") assert.ok((await claim(port, id)).body.claim);
+    const peer = await open(port, `/room/${id}`);
+    const closed = await nextClose(peer);
+    assert.equal(closed.close, 1013);
+    assert.match(closed.reason, /refetch/);
+  }
+  assert.deepEqual(relay.stats(), { rooms: 1, peers: 0 });
+});
+
+test("a room keeps its seed through idle grace, then the timer drops it", async (t) => {
+  let time = 0;
+  const idleGraceMs = 100;
+  const { relay, port } = await startRelay(t, { now: () => time, idleGraceMs, sweepMs: 5 });
+  seedRoom(relay, "doc");
+  let peer = await open(port, "/room/doc");
+  await waitForPeers(peer, 1);
+  time += 500;
+  assert.equal((await claim(port, "doc")).body.seed, SEED.toString("base64"));
+
+  peer.close();
+  await until(() => relay.stats().peers === 0);
+  time += idleGraceMs - 1;
+  assert.equal((await claim(port, "doc")).body.seed, SEED.toString("base64"));
+  peer = await open(port, "/room/doc");
+  await waitForPeers(peer, 1);
+  peer.close();
+  await until(() => relay.stats().peers === 0);
+  time += idleGraceMs;
+  await until(() => relay.stats().rooms === 0);
+  assert.ok((await claim(port, "doc")).body.claim);
+});
+
+test("room and retained seed caps recover after unused rooms expire", async (t) => {
+  let time = 0;
+  const { relay, port } = await startRelay(t, {
+    now: () => time, idleGraceMs: 100, sweepMs: 5, maxRooms: 2, maxRetainedOpeningBytes: SEED.length,
+  });
+  seedRoom(relay, "a");
+  const { body } = await claim(port, "b");
+  assert.equal((await claim(port, "c")).status, 429);
+  assert.equal((await upload(port, "b", body.claim, SEED)).status, 429);
+  time += 100;
+  await until(() => relay.stats().rooms === 1);
+  assert.equal((await upload(port, "b", body.claim, SEED)).status, 200);
+
+  assert.ok((await claim(port, "c")).body.claim);
+  time += relay.limits.CLAIM_TTL_MS;
+  await until(() => relay.stats().rooms === 0);
+  assert.ok((await claim(port, "c")).body.claim);
+});
+
+test("a full room refuses more peers", async (t) => {
+  const { relay, port } = await startRelay(t);
+  seedRoom(relay, "doc");
+  for (let i = 0; i < relay.limits.MAX_PEERS_PER_ROOM; i += 1) {
+    await open(port, "/room/doc");
+  }
+  await assert.rejects(open(port, "/room/doc"), /503 Room full/);
+});
+
+test("the connection cap applies across rooms", async (t) => {
+  const { relay, port } = await startRelay(t, { maxConnections: 1 });
+  seedRoom(relay, "a");
+  seedRoom(relay, "b");
+  const first = await open(port, "/room/a");
+  await assert.rejects(open(port, "/room/b"), /503 Connection limit/);
+  first.close();
+  await until(() => relay.stats().peers === 0);
+  await waitForPeers(await open(port, "/room/b"), 1);
+});
+
+test("bad upgrades are refused without allocating rooms", async (t) => {
+  const { relay, port } = await startRelay(t);
+  for (const overrides of [
+    { method: "POST" },
+    { version: "1.0" },
+    { upgrade: "h2c" },
+    { upgrade: "" },
+    { connection: "keep-alive" },
+    { wsVersion: "12" },
+    { key: "bad-key" },
+    { key: Buffer.alloc(15).toString("base64") },
+    { key: "dGhlIHNhbXBsZSBub25jZR==" },
+    { path: "/room/.." },
+    { path: "/rooms/doc" },
+  ]) {
+    assert.match(await rawUpgrade(port, overrides), /^HTTP\/1\.1 40[04] /, JSON.stringify(overrides));
+  }
+  assert.deepEqual(relay.stats(), { rooms: 0, peers: 0 });
+});
+
+test("invalid WebSocket frames are rejected on the wire", async (t) => {
+  const { relay, port } = await startRelay(t);
+  seedRoom(relay, "doc");
+  const rsv = maskedFrame(0x2, UPDATE);
+  rsv[0] |= 0x40;
+
+  const malformed = [
+    ["unmasked data", Buffer.from([0x82, 0]), 1002],
+    ["reserved bits", rsv, 1002],
+    ["reserved opcode", maskedFrame(0x3, UPDATE), 1002],
+    ["fragmented control", maskedFrame(0x9, Buffer.alloc(0), false), 1002],
+    ["oversized control", maskedFrame(0x9, Buffer.alloc(126)), 1002],
+    ["one-byte close", maskedFrame(0x8, Buffer.from([0])), 1002],
+    ["reserved close code", maskedFrame(0x8, Buffer.from([3, 237])), 1002],
+    ["unnegotiated close code", maskedFrame(0x8, Buffer.from([7, 208])), 1002],
+    ["invalid close reason", maskedFrame(0x8, Buffer.from([3, 232, 0xff])), 1007],
+    ["non-minimal 16-bit length", extendedHeader(126, 125), 1002],
+    ["non-minimal 64-bit length", extendedHeader(127, 65535), 1002],
+    ["high bit of 64-bit length", extendedHeader(127, 1n << 63n), 1002],
+    ["frame larger than limit", extendedHeader(127, MAX_FRAME_BYTES + 1), 1009],
+    ["unexpected continuation", maskedFrame(0x0, UPDATE), 1002],
+    ["new data before continuation", Buffer.concat([
+      maskedFrame(0x2, UPDATE, false), maskedFrame(0x2, UPDATE),
+    ]), 1002],
+    ["text", maskedFrame(0x1, Buffer.from("hello")), 1003],
+  ];
+  for (const [label, bytes, code] of malformed) {
+    const peer = await open(port, "/room/doc");
+    peer.sendRaw(bytes);
+    assert.equal((await nextClose(peer)).close, code, label);
+  }
+});
+
+test("two max-size frames in one write are accepted and relayed", async (t) => {
+  const { relay, port } = await startRelay(t);
+  seedRoom(relay, "doc");
+  const sender = await open(port, "/room/doc");
+  const receiver = await open(port, "/room/doc");
+  await waitForPeers(sender, 2);
+  await waitForPeers(receiver, 2);
+  const first = sizedUpdate(MAX_FRAME_BYTES);
+  const second = Buffer.from(first);
+  second[second.length - 1] = 1;
+
+  sender.sendRaw(Buffer.concat([maskedFrame(0x2, first), maskedFrame(0x2, second)]));
+  for (const expected of [first, second]) {
+    const { binary } = await receiver.waitFor((message) => message.binary !== undefined, 5000);
+    assert.ok(binary.equals(expected));
+  }
+});
+
+test("fragment count and assembled message size are bounded", async (t) => {
+  const { relay, port } = await startRelay(t);
+  seedRoom(relay, "doc");
+  const peer = await open(port, "/room/doc");
+  const continuation = maskedFrame(0x0, Buffer.alloc(0), false);
+  peer.sendRaw(Buffer.concat([
+    maskedFrame(0x2, Buffer.alloc(0), false),
+    ...Array(relay.limits.MAX_FRAGMENTS).fill(continuation),
+  ]));
+  assert.equal((await nextClose(peer)).close, 1009);
+
+  const another = await open(port, "/room/doc");
+  another.sendRaw(Buffer.concat([
+    maskedFrame(0x2, Buffer.from([0]), false),
+    extendedHeader(127, MAX_FRAME_BYTES, 0x0),
+  ]));
+  assert.equal((await nextClose(another)).close, 1009);
+});
+
+test("invalid collaboration messages close only the sender", async (t) => {
+  const { relay, port } = await startRelay(t);
+  seedRoom(relay, "doc");
+  const receiver = await open(port, "/room/doc");
+  await waitForPeers(receiver, 1);
+  for (const [payload, code] of [
+    [Buffer.from([0x80, 0x00, 0, 0]), 1002],
+    [Buffer.from([0, 3, 0]), 1002],
+    [Buffer.from([2, 0, 0]), 1008],
+    [Buffer.concat([UPDATE, awareness(16 * 1024), awareness(16 * 1024 + 1)]), 1009],
+  ]) {
+    const sender = await open(port, "/room/doc");
+    await waitForPeers(receiver, 2);
+    sender.send(payload);
+    assert.equal((await nextClose(sender)).close, code);
+    await waitForPeers(receiver, 1);
+  }
+});
+
+test("mixed update and awareness frames share the per-peer burst and refill", async (t) => {
+  let time = 0;
+  const { relay, port } = await startRelay(t, { now: () => time });
+  seedRoom(relay, "doc");
+  const sender = await open(port, "/room/doc");
+  const receiver = await open(port, "/room/doc");
+  await waitForPeers(receiver, 2);
+  const mixed = Buffer.concat([UPDATE, awareness(1)]);
+
+  for (let i = 0; i < 30; i += 1) sender.send(mixed);
+  for (let i = 0; i < 30; i += 1) assert.deepEqual((await nextBinary(receiver)).binary, mixed);
+  sender.send(UPDATE);
+  assert.deepEqual((await nextBinary(receiver)).binary, UPDATE);
+  time += 34;
+  sender.send(mixed);
+  assert.deepEqual((await nextBinary(receiver)).binary, mixed);
+  sender.send(awareness(1));
+  assert.equal((await nextClose(sender)).close, 1008);
+  await waitForPeers(receiver, 1);
+});
+
+test("a slow reader is dropped even when its socket will not drain", async (t) => {
+  const size = 4 * MiB;
+  const { relay, port } = await startRelay(t, { maxSocketBacklog: size + 10, closeDeadlineMs: 25 });
+  seedRoom(relay, "doc");
+  const sender = await open(port, "/room/doc");
+  const slow = await open(port, "/room/doc");
+  t.after(() => slow.close());
+  await waitForPeers(sender, 2);
+  await waitForPeers(slow, 2);
+  slow.pause();
+
+  const frame = maskedFrame(0x2, sizedUpdate(size));
+  for (let i = 0; i < 6; i += 1) sender.sendRaw(frame);
+  await sender.waitFor((message) => message.text && JSON.parse(message.text).count === 1, 5000);
+  assert.equal(relay.stats().peers, 1);
+});
+
+test("the test client removes timed-out waiters and settles waits on close", async (t) => {
+  const { relay, port } = await startRelay(t);
+  seedRoom(relay, "doc");
+  const first = await open(port, "/room/doc");
+  const second = await open(port, "/room/doc");
+  await waitForPeers(first, 2);
+  await waitForPeers(second, 2);
+  await assert.rejects(first.next(20), /timed out/);
+  second.send(UPDATE);
+  assert.deepEqual((await first.next()).binary, UPDATE);
+
+  const closed = first.next();
+  const remaining = assert.rejects(first.next(), /closed/);
+  first.close();
+  assert.equal((await closed).close, 1005);
+  await remaining;
+});
+
+test("the test client checks the handshake and reassembles unmasked fragments", async (t) => {
+  const server = http.createServer();
+  const sockets = new Set();
+  let validSocket;
+  server.on("upgrade", (req, socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    const accept = createHash("sha1")
+      .update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+      .digest("base64");
+    const valid = req.url === "/valid";
+    socket.write([
+      "HTTP/1.1 101 Switching Protocols",
+      "Upgrade: websocket",
+      "Connection: Upgrade",
+      `Sec-WebSocket-Accept: ${valid ? accept : "incorrect"}`,
+      "\r\n",
+    ].join("\r\n"));
+    if (valid) {
+      validSocket = socket;
+      socket.write(Buffer.from([0x02, 2, 1, 2, 0x80, 1, 3]));
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    return new Promise((resolve) => server.close(resolve));
+  });
+
+  const { port } = server.address();
+  await assert.rejects(open(port, "/invalid"), /invalid Sec-WebSocket-Accept/);
+  const peer = await open(port, "/valid");
+  assert.deepEqual((await nextBinary(peer)).binary, Buffer.from([1, 2, 3]));
+  const rejected = assert.rejects(peer.next(), /server frame is masked/);
+  validSocket.write(maskedFrame(0x2, UPDATE));
+  await rejected;
 });

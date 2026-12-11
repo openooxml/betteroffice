@@ -1,40 +1,45 @@
 # Node relay example
 
-A collaboration relay in ~350 lines of `node:http` + `node:crypto`, with no dependencies, plus the
-one piece the reference relays in `apps/relay` and `apps/wopi` do not cover: how a room gets its
-**opening state** when the document arrives at runtime instead of at build time.
+A dependency-free Node collaboration relay that shows how a room gets its **opening state** when
+the document arrives at runtime. Read [Hosting collaboration for your own documents](../../apps/docs/content/docs/collaboration-hosting.mdx)
+for the full pattern.
 
-Read [Hosting collaboration for your own documents](../../apps/docs/content/docs/collaboration-hosting.mdx)
-first — this example implements the pattern that page describes.
+From the repository root with Node 20 or later:
 
 ```sh
-node server.mjs            # http://127.0.0.1:8788
-node --test relay.test.mjs # 7 tests, no browser, no network
+node examples/node-relay/server.mjs
+node --test examples/node-relay/relay.test.mjs
 ```
 
-## What it is, and what it is not
+The example listens on `127.0.0.1:8788` by default. Set `PORT` to use another port.
 
-The relay is dumb on purpose: it routes Yjs sync and awareness frames to the other peers in a room
-and never interprets them, because the CRDT does that work. Its whole job is to know which sockets
-share a room and to keep that mapping small.
+## This is an example
 
-It is **not** production infrastructure, and it is not a replacement for `apps/relay`:
+Rooms live in one process. The relay checks message framing and broadcasts Yjs sync and awareness
+messages to peers in the same room. Editors synchronize through Yjs state vectors, and your
+application saves the Office file.
 
-- Rooms live in one process's memory. Restart and they are gone — which is safe, because a room's
-  opening state is derived from the saved document, not from the relay.
-- There is no persistence, no checkpointing, no authentication beyond the `authorize` hook, and no
-  quotas. `apps/relay` (Cloudflare Durable Objects) checkpoints retained frames and survives restarts.
-- Frames are relayed verbatim, without sequencing or retention. A peer that reconnects gets the room
-  as it is going forward, plus whatever the editors re-derive through their own state vectors.
+Before using it in production, add:
+
+- Authentication and per-room authorization on the WebSocket upgrade and both opening-state
+  endpoints. The default `authorize(roomId, request)` hook accepts every valid room ID.
+- TLS and WebSocket origin checks. Serve or proxy the relay under the editor's origin so the
+  browser can send `x-claim-token` without a cross-origin preflight.
+- Persistence for room state that must survive a restart and an application save path for the file.
+- Limits tuned to your deployment, including per-user quotas and connection, upload, and retention
+  budgets.
 
 ## The wire contract
 
 | Direction | What |
 | --- | --- |
-| `GET /rooms/:id/opening` | `{ seed }` — pass it as `initialUpdate`; `{ claim }` — you are first, build and publish it; `{ wait: true }` — someone else is building it, poll |
-| `POST /rooms/:id/opening` | body is the encoded state; `x-claim-token` from the claim must match |
-| `ws://…/rooms/:id` | the collaboration socket: binary frames are document and awareness updates, text frames are relay control (`welcome`, `peers`) |
-| `GET /healthz` | room and peer counts |
+| `GET /room/:id/opening` | `{ seed }` contains base64 opening state. `{ claim }` lets the caller publish it. `{ wait: true }` tells the caller to poll while another visitor holds a claim. |
+| `POST /room/:id/opening` | Send raw encoded state bytes with the current claim in `x-claim-token`. |
+| `ws://…/room/:id` | Send binary collaboration messages. The relay sends binary collaboration messages and text control frames (`welcome`, `peers`). |
+| `GET /healthz` | Aggregate room and peer counts. |
+
+Room IDs are 1–96 ASCII letters, digits, underscores, dots, or hyphens. Standalone `.` and `..`
+are invalid.
 
 The control frames are what the samples' status pills read:
 
@@ -43,45 +48,48 @@ The control frames are what the samples' status pills read:
 { "type": "peers", "count": 2 }
 ```
 
-Client side, point `createRoomTransport` at `ws://127.0.0.1:8788/rooms/<documentId>`, or implement
-`CollaborationTransport` yourself — see the [collaboration guide](../../apps/docs/content/docs/collaboration.mdx).
+The socket path matches `createRoomTransport`, the editor-host helper inside this repository.
+Your app can also implement `CollaborationTransport` directly. See the [collaboration guide](../../apps/docs/content/docs/collaboration.mdx).
 
 ## Why the opening state is the hard part
 
-Two peers that open the same `.docx` independently produce two unrelated Yrs id spaces. Merging
-those two replicas does not reconcile them; it duplicates the document. So a room needs exactly one
-canonical starting state, and the first visitor is the only one who can build it:
+Two peers that open the same Office file independently produce two unrelated Yrs ID spaces.
+Merging those replicas duplicates the document. So a room needs one canonical starting state, and
+the first visitor is the only one who can build it.
 
-1. `GET /rooms/:id/opening` returns a claim (with a TTL) to the first visitor.
-2. That visitor opens the file, encodes its replica, and `POST`s the bytes back.
-3. Everyone else receives those bytes as `initialUpdate` and therefore starts in the same id space.
-4. When the last peer leaves, the room — and its claim — is discarded. The next visitor rebuilds from
-   whatever the last save wrote, which is the only state that is still true.
+1. `GET /room/:id/opening` returns a claim to the first visitor. Claims expire after 25 seconds.
+2. That visitor opens the file, encodes its replica, and publishes the bytes before the claim
+   expires. The relay cannot validate the seed's bytes. The host must authorize the publisher for
+   the room.
+3. Other visitors decode the base64 seed to a `Uint8Array` and pass it as `initialUpdate`. Connect
+   once the opening state is published. If the socket closes with code `1013` and asks you to
+   refetch, repeat the opening-state request before connecting again.
+4. The seed remains available for a 30-second idle grace period after publication or after the
+   last peer leaves. Once it expires, the next visitor rebuilds from the saved file.
 
-Step 2 differs per format, and this is the part that is easy to get wrong:
+Step 2 differs per format. A worker-hosted replica uses the async encoder. A synchronous replica
+returns a `Uint8Array` directly.
 
 ```js
-// docx parses in a worker, so the replica handed to onReplica is worker-hosted:
-// its synchronous encoder throws, and the state comes from `async`.
-const state = replica.async ? await replica.async.encodeStateAsUpdate() : replica.encodeStateAsUpdate();
+const state = replica.async
+  ? await replica.async.encodeStateAsUpdate()
+  : replica.encodeStateAsUpdate();
 ```
 
-A sync replica (xlsx and pptx in-thread) returns a `Uint8Array` directly. Handle both shapes in one
-helper or the first visitor publishes nothing and every later visitor waits for a seed that never
-arrives.
+For step 3, decode the seed before passing it to the editor:
+
+```js
+const initialUpdate = Uint8Array.from(atob(seed), (character) => character.charCodeAt(0));
+```
 
 ## Limits
 
-Matched to `shared/collaboration-limits.ts` so a full collaboration frame is accepted, not truncated:
-16 MiB per frame and per message (fragmented messages are reassembled and capped), 64 MiB per
-opening state, 16 peers per room, a 12 MiB socket backlog before a peer is dropped, and a 30 s
-heartbeat that removes a peer which missed a round.
+The 16 MiB collaboration and 32 KiB awareness limits match the reference relay. Each binary frame
+and assembled message can carry up to 16 MiB, with up to 256 fragments per message. Awareness
+payloads total at most 32 KiB per message. Each peer starts with 30 awareness tokens and refills
+30 per second, including when a message combines a document update and awareness.
 
-## Running it in front of real documents
-
-Keep the relay generic and put your own rules in the `authorize` hook — the sample calls it once per
-upgrade and accepts any well-formed room id. Before real traffic, also add authentication, per-room
-and per-user connection limits, a retention policy for long-lived documents, and persistence if a
-restart must not drop a room. Saving stays your application's job: a relay's retained state is not a
-saved Office file, so write the document from the editor's own save path (or a server-side replica,
-as `apps/wopi` does), and treat the relay as transport only.
+The example allows 16 peers per room, 128 rooms, and 128 WebSocket connections across rooms.
+Opening state is capped at 64 MiB per upload, with 128 MiB each for in-flight uploads and retained
+seeds across the process. A socket's write queue is capped at two maximum-size wire frames.
+The relay drops slow peers and uses a 30-second heartbeat.
