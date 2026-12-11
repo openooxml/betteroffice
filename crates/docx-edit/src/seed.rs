@@ -2475,7 +2475,7 @@ impl StyleResolver {
             paragraph = merge_paragraph_formatting(
                 Some(&json!({
                     "spaceAfter": 160,
-                    "lineSpacing": 259,
+                    "lineSpacing": 278,
                     "lineSpacingRule": "auto"
                 })),
                 self.table_paragraph_formatting.as_ref(),
@@ -8632,7 +8632,9 @@ fn lower_package(
     let compatibility_mode = compatibility_mode_from_package(Some(package));
     let mut context = LoweringContext {
         package_depth: depth,
-        styles: StyleResolver::new(field(Some(package), "styles")),
+        styles: StyleResolver::new(Some(
+            field(Some(package), "styles").unwrap_or(&Value::Object(Default::default())),
+        )),
         theme: field(Some(package), "theme").cloned(),
         source_json: Arc::new(source_json),
         plans: Vec::new(),
@@ -12536,7 +12538,7 @@ mod tests {
         let undefined = styles.resolve_paragraph_style(Some("Missing"));
         assert_eq!(
             absent.paragraph,
-            Some(json!({ "spaceAfter": 160, "lineSpacing": 259, "lineSpacingRule": "auto" }))
+            Some(json!({ "spaceAfter": 160, "lineSpacing": 278, "lineSpacingRule": "auto" }))
         );
         assert_eq!(undefined.paragraph, None);
         assert!(!Arc::ptr_eq(&absent, &undefined));
