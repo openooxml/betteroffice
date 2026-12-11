@@ -396,7 +396,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Budget",
@@ -404,7 +409,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Summary",
@@ -412,7 +422,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Styled",
@@ -637,7 +652,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Budget",
@@ -645,7 +665,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Summary",
@@ -653,7 +678,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Styled",
@@ -729,7 +759,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Budget",
@@ -737,7 +772,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Summary",
@@ -745,7 +785,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Styled",
@@ -829,7 +874,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Budget",
@@ -837,7 +887,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Summary",
@@ -845,7 +900,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Styled",
@@ -929,7 +989,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Budget",
@@ -937,7 +1002,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Summary",
@@ -945,7 +1015,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Styled",
@@ -3219,7 +3294,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Budget",
@@ -3227,7 +3307,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Summary",
@@ -3235,7 +3320,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Styled",
@@ -3537,7 +3627,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Budget",
@@ -3545,7 +3640,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Summary",
@@ -3553,7 +3653,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Styled",
@@ -3629,7 +3734,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Budget",
@@ -3637,7 +3747,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Summary",
@@ -3645,7 +3760,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Styled",
@@ -3810,7 +3930,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": "A2:D10",
           "editable": true,
+          "frozen": {
+            "columns": 1,
+            "rows": 1
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Budget",
@@ -3818,7 +3943,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Summary",
@@ -3826,7 +3956,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Styled",
@@ -4057,7 +4192,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Budget",
@@ -4065,7 +4205,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Summary",
@@ -4073,7 +4218,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Styled",
@@ -5238,7 +5388,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Budget",
@@ -5246,7 +5401,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Summary",
@@ -5254,7 +5414,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Styled",
@@ -5364,7 +5529,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Budget",
@@ -5372,7 +5542,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Summary",
@@ -5380,7 +5555,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Styled",
@@ -6126,7 +6306,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Renamed",
@@ -6134,7 +6319,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Budget",
@@ -6142,7 +6332,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Summary",
@@ -6150,7 +6345,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Styled",
@@ -6457,7 +6657,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Renamed",
@@ -6465,7 +6670,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Budget",
@@ -6473,7 +6683,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Summary",
@@ -6481,7 +6696,12 @@
           "visibility": "visible"
         },
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Styled",
@@ -7009,7 +7229,12 @@
       ],
       "sheets": [
         {
+          "autoFilter": null,
           "editable": true,
+          "frozen": {
+            "columns": 0,
+            "rows": 0
+          },
           "headerFooter": null,
           "kind": "worksheet",
           "name": "Sheet1",
