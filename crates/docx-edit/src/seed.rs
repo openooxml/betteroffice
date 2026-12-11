@@ -4754,33 +4754,43 @@ fn paragraph_attrs(
         let numbering_removed = num_id == Some(0.0)
             && field(style_ppr_ref, "numPr").is_some()
             && number(field(field(style_ppr_ref, "numPr"), "numId")) != Some(0.0);
-        let base_paragraph;
-        let inherited_indent = if cancels_style_indents {
-            base_paragraph = merge_paragraph_formatting(
-                field(styles.doc_defaults.as_ref(), "pPr"),
-                styles.table_paragraph_formatting.as_ref(),
-            );
-            base_paragraph.as_ref()
+        let paragraph_style = if cancels_style_indents {
+            style_id
+                .and_then(|id| styles.style(id))
+                .or_else(|| styles.default_style("paragraph"))
         } else {
-            style_ppr_ref
-        };
-        let inherited_first_indent = if numbering_removed {
             None
+        };
+        let style_indents = field(paragraph_style, "pPr");
+        let zero = Value::from(0);
+        let inherited_left = if number(field(style_indents, "indentLeft")).is_some() {
+            Some(&zero)
         } else {
-            inherited_indent
+            field(style_ppr_ref, "indentLeft")
+        };
+        let cancels_first = number(field(style_indents, "indentFirstLine")).is_some();
+        let (inherited_first, inherited_hanging) = if cancels_first {
+            (Some(&zero), None)
+        } else if numbering_removed {
+            (None, None)
+        } else {
+            (
+                field(style_ppr_ref, "indentFirstLine"),
+                field(style_ppr_ref, "hangingIndent"),
+            )
         };
         attrs.insert(
             "indentLeft".to_owned(),
             field(formatting, "indentLeft")
                 .or_else(|| field(list_indent, "indentLeft"))
-                .or_else(|| field(inherited_indent, "indentLeft"))
+                .or(inherited_left)
                 .cloned()
                 .unwrap_or(Value::Null),
         );
         attrs.insert(
             "indentFirstLine".to_owned(),
             selected_first
-                .or_else(|| field(inherited_first_indent, "indentFirstLine"))
+                .or(inherited_first)
                 .cloned()
                 .unwrap_or(Value::Null),
         );
@@ -4789,7 +4799,7 @@ fn paragraph_attrs(
             if selected_first.is_some() {
                 selected_hanging
             } else {
-                field(inherited_first_indent, "hangingIndent")
+                inherited_hanging
             }
             .cloned()
             .unwrap_or(Value::Bool(false)),
@@ -12511,8 +12521,12 @@ mod tests {
                 fixture::run("Cell")
             ),
         );
+        let table_only = fixture::para(
+            "10000002",
+            &format!("<w:pPr>{num_zero}</w:pPr>{}", fixture::run("Table only")),
+        );
         let body = format!(
-            r#"{body}<w:tbl><w:tblPr><w:tblStyle w:val="Cells"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>"#
+            r#"{body}<w:tbl><w:tblPr><w:tblStyle w:val="Cells"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{cell}{table_only}</w:tc></w:tr></w:tbl>"#
         );
         let bytes = fixture::Package::new(&body)
             .styles(&styles)
@@ -12545,7 +12559,46 @@ mod tests {
         let blocks =
             crate::bridge::yrs_doc_to_layout_blocks(&doc, "body:t0:r0c0", &Default::default())
                 .unwrap();
-        assert_eq!(indents(&blocks[0]), [36.0, 0.0, 0.0, 12.0]);
+        assert_eq!(indents(&blocks[0]), [0.0, 0.0, 0.0, 12.0]);
+        assert_eq!(indents(&blocks[1]), [36.0, 0.0, 0.0, 12.0]);
+    }
+
+    #[test]
+    fn direct_num_id_zero_preserves_explicit_style_zero_over_doc_defaults() {
+        let styles = StyleResolver::new(Some(&json!({
+            "docDefaults": {"pPr": {"indentLeft": 720, "indentFirstLine": -180, "hangingIndent": true}},
+            "styles": [{"styleId": "Normal", "type": "paragraph", "default": true, "pPr": {"indentLeft": 0}}]
+        })));
+        let attrs = paragraph_attrs(
+            &json!({"formatting": {"numPr": {"numId": 0}}, "content": []}),
+            &styles,
+            &[],
+            &[],
+            None,
+        );
+        assert_eq!(attrs["indentLeft"], json!(0));
+        assert_eq!(attrs["indentFirstLine"], json!(-180));
+        assert_eq!(attrs["hangingIndent"], json!(true));
+    }
+
+    #[test]
+    fn direct_num_id_zero_clears_style_first_line_pair_over_table_and_defaults() {
+        let mut styles = StyleResolver::new(Some(&json!({
+            "docDefaults": {"pPr": {"indentFirstLine": -360, "hangingIndent": true}},
+            "styles": [{"styleId": "Normal", "type": "paragraph", "default": true,
+                "pPr": {"indentLeft": 720, "indentFirstLine": 360, "hangingIndent": false}}]
+        })));
+        styles.set_table_paragraph_formatting(Some(json!({"indentFirstLine": 240})));
+        let attrs = paragraph_attrs(
+            &json!({"formatting": {"numPr": {"numId": 0}}, "content": []}),
+            &styles,
+            &[],
+            &[],
+            None,
+        );
+        assert_eq!(attrs["indentLeft"], json!(0));
+        assert_eq!(attrs["indentFirstLine"], json!(0));
+        assert_eq!(attrs["hangingIndent"], json!(false));
     }
 
     #[test]

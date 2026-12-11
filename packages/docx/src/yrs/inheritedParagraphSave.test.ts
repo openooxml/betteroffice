@@ -33,11 +33,12 @@ function fixture(
   normalProperties = '',
   extraStyles = '',
   {
-    styles, numbering, table, normalBasedOn, firstProperties, tableStyle, headerProperties, latentStyles,
+    styles, numbering, table, normalBasedOn, firstProperties, tableStyle, cellProperties, headerProperties, latentStyles,
     defaults = '<w:spacing w:after="200" w:line="276" w:lineRule="auto"/>',
   }: {
     styles?: string; numbering?: string; table?: boolean; normalBasedOn?: string;
-    firstProperties?: string; tableStyle?: string; headerProperties?: string; latentStyles?: string; defaults?: string;
+    firstProperties?: string; tableStyle?: string; cellProperties?: string; headerProperties?: string;
+    latentStyles?: string; defaults?: string;
   } = {}
 ): Uint8Array {
   const parts: PartsMap = new Map();
@@ -72,7 +73,7 @@ function fixture(
   <w:p>${firstProperties ? `<w:pPr>${firstProperties}</w:pPr>` : ''}<w:r><w:t>Finding QA</w:t></w:r></w:p>
   <w:p><w:r><w:t>Conclusion QA</w:t></w:r></w:p>
   ${thirdProperties ? `<w:p><w:pPr>${thirdProperties}</w:pPr><w:r><w:t>Override QA</w:t></w:r></w:p>` : ''}
-  ${table ? `<w:tbl>${tableProperties}<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell QA</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` : ''}
+  ${table ? `<w:tbl>${tableProperties}<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p>${cellProperties ? `<w:pPr>${cellProperties}</w:pPr>` : ''}<w:r><w:t>Cell QA</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` : ''}
   ${headerProperties ? `<w:sectPr><w:headerReference w:type="default" r:id="${HEADER_RELATIONSHIP}"/></w:sectPr>` : ''}
 </w:body></w:document>`));
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
@@ -394,6 +395,50 @@ test('model seeding cancels style indents for a direct numId of zero', async () 
     expect(direct?.properties).toMatchObject({ indentFirstLine: 180, hangingIndent: false });
   } finally {
     session.destroy();
+  }
+});
+
+test('direct numId zero preserves an explicit style zero over document defaults', async () => {
+  const bytes = fixture('', '<w:ind w:left="0"/>', '', {
+    defaults: '<w:ind w:left="720" w:hanging="180"/>',
+    firstProperties: '<w:numPr><w:numId w:val="0"/></w:numPr>',
+  });
+  const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
+  const session = await createYrsSession({ clientId: 66101 });
+  try {
+    documentToYrs(session, parsed);
+    expect(session.paragraphs('body')[0]?.properties).toMatchObject({
+      indentLeft: 0, indentFirstLine: -180, hangingIndent: true,
+    });
+  } finally {
+    session.destroy();
+  }
+});
+
+test('both seeders clear the style first-line pair over table and document defaults for direct numId zero', async () => {
+  const bytes = fixture(
+    '',
+    '<w:ind w:left="720" w:firstLine="360"/>',
+    '<w:style w:type="table" w:styleId="Cells"><w:pPr><w:ind w:firstLine="240"/></w:pPr></w:style>',
+    {
+      defaults: '<w:ind w:hanging="360"/>',
+      table: true,
+      tableStyle: 'Cells',
+      cellProperties: '<w:numPr><w:numId w:val="0"/></w:numPr>',
+    },
+  );
+  const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
+  for (const seeder of ['native', 'projected'] as const) {
+    const session = await createYrsSession({ clientId: 66101 });
+    try {
+      if (seeder === 'native') session.seedFromDocx(bytes);
+      else documentToYrs(session, parsed);
+      expect(session.paragraphs('body:t0:r0c0')[0]?.properties).toMatchObject({
+        indentLeft: 0, indentFirstLine: 0, hangingIndent: false,
+      });
+    } finally {
+      session.destroy();
+    }
   }
 });
 

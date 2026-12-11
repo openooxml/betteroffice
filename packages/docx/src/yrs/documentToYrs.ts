@@ -37,7 +37,6 @@ import type {
 } from '../types/document';
 import { ensureHexPrefix, resolveColorToHex } from '../utils/colorResolver';
 import { resolveThemeFont } from '../utils/fontResolver';
-import { mergeParagraphFormatting } from '../utils/paragraphFormattingMerge';
 import { mergeStyleRunFormatting, mergeTextFormatting } from '../utils/textFormattingMerge';
 import {
   cellOuterEdges,
@@ -1429,27 +1428,23 @@ function paragraphAttrs(
     attrs.lineSpacing = formatting?.lineSpacing ?? stylePpr?.lineSpacing ?? null;
     attrs.lineSpacingRule = formatting?.lineSpacingRule ?? stylePpr?.lineSpacingRule ?? null;
     attrs.spacingExplicit = formatting?.spacingExplicit || null;
-    const inheritedIndent = cancelsStyleIndents
-      ? mergeParagraphFormatting(styleResolver.getDocDefaults()?.pPr, tableParagraphFormatting)
-      : stylePpr;
-    attrs.indentLeft =
-      formatting?.indentLeft ??
-      listIndent?.indentLeft ??
-      inheritedIndent?.indentLeft ??
-      null;
+    const paragraphStyle = cancelsStyleIndents
+      ? (styleId ? styleResolver.getStyle(styleId) : undefined) ?? styleResolver.getDefaultParagraphStyle()
+      : undefined;
+    const styleIndents = paragraphStyle?.pPr;
+    const inheritedLeft = styleIndents?.indentLeft != null ? 0 : stylePpr?.indentLeft;
+    attrs.indentLeft = formatting?.indentLeft ?? listIndent?.indentLeft ?? inheritedLeft ?? null;
     attrs.indentRight = formatting?.indentRight ?? stylePpr?.indentRight ?? null;
     const numberingRemoved =
       formatting?.numPr?.numId === 0 && stylePpr?.numPr && stylePpr.numPr.numId !== 0;
-    const inheritedFirstIndent =
-      numberingRemoved || (cancelsStyleIndents && firstLine != null) ? undefined : inheritedIndent;
-    attrs.indentFirstLine =
-      firstLine ??
-      inheritedFirstIndent?.indentFirstLine ??
-      null;
-    attrs.hangingIndent =
-      hanging ??
-      inheritedFirstIndent?.hangingIndent ??
-      false;
+    const inheritedFirstIndent = numberingRemoved ? undefined : stylePpr;
+    const cancelsFirst = styleIndents?.indentFirstLine != null;
+    const inheritedFirst = cancelsFirst ? 0 : inheritedFirstIndent?.indentFirstLine;
+    const inheritedHanging = cancelsFirst ? undefined : inheritedFirstIndent?.hangingIndent;
+    attrs.indentFirstLine = firstLine ?? inheritedFirst ?? null;
+    attrs.hangingIndent = cancelsStyleIndents
+      ? (firstLine != null ? hanging : inheritedHanging) ?? false
+      : hanging ?? inheritedHanging ?? false;
     attrs.borders = formatting?.borders ?? stylePpr?.borders ?? null;
     attrs.shading = formatting?.shading ?? stylePpr?.shading ?? null;
     attrs.tabs = formatting?.tabs ?? stylePpr?.tabs ?? null;
