@@ -764,6 +764,29 @@ describe('VSDX wasm boundary', () => {
     } finally { diagram.dispose(); peer.dispose(); }
   });
 
+  test('resize undo and redo updates reach the peer', () => {
+    const a = openDiagram(demo, { clientId: 9080 });
+    const b = openDiagram(demo, { clientId: 9081 });
+    try {
+      const updates: Uint8Array[] = [];
+      a.onUpdate(update => updates.push(update));
+      const sync = () => {
+        expect(updates.length).toBeGreaterThan(0);
+        for (const update of updates.splice(0)) {
+          expect(() => b.applyUpdate(update)).not.toThrow();
+        }
+        expect(b.snapshot()).toEqual(a.snapshot());
+      };
+
+      a.setShapeBounds('page:1', 'page:1:shape:20', '2', '3', '4', '5');
+      sync();
+      expect(a.undo().applied).toBe(true);
+      sync();
+      expect(a.redo().applied).toBe(true);
+      sync();
+    } finally { a.dispose(); b.dispose(); }
+  });
+
   test('a batch move and delete is one undo entry, and a refused shape refuses the batch', () => {
     const diagram = openDiagram(foundation, { clientId: 9017 });
     try {

@@ -1532,6 +1532,15 @@ export interface YrsSession extends CollaborationReplica {
      * A picture it cannot draw paints a placeholder, reported to `onDiagnostic`.
      */
     renderPng(target: DocxPngTarget, options?: DocxPngOptions): Promise<Uint8Array>;
+    /** @internal */
+    exportPdf?(displayListJson: string, optionsJson: string): Promise<{
+        bytes: Uint8Array;
+        warnings: Array<{
+            page: number | null;
+            kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'other';
+            name: string | null;
+        }>;
+    }>;
     /** The native engine's rasterizer; the wasm engine has none. @internal */
     renderPngTarget?(displayListJson: string, targetJson: string, optionsJson: string): Uint8Array;
     /** {@link renderPngTarget}, with the pictures it drew as placeholders and the kinds of effect it skipped. @internal */

@@ -74,6 +74,68 @@ describe("api-surface", () => {
     }
   });
 
+  test.each([false, true])("keeps workspace dependency references with shared snapshots set to %s", (shared) => {
+    const root = mkdtempSync(join(tmpdir(), "api-surface-external-"));
+    const config = {
+      packageDir: "consumer",
+      packageName: "@test/consumer",
+      entries: { ".": "src/index.ts" },
+      shared,
+    };
+    const write = (file: string, content: string) => {
+      const path = join(root, file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+    };
+    const source = [
+      'import type { DependencyRoot } from "@test/dependency";',
+      'import { makeValue } from "@test/dependency/subpath";',
+      'export type PublicInput = DependencyRoot;',
+      'export const make = () => makeValue();',
+      'export declare function own(value: string): void;',
+    ].join("\n");
+    try {
+      write("consumer/package.json", JSON.stringify({ name: config.packageName, type: "module" }));
+      write("consumer/tsconfig.json", JSON.stringify({
+        compilerOptions: {
+          paths: {
+            "@test/dependency": ["../dependency/src/index.d.ts"],
+            "@test/dependency/*": ["../dependency/src/*"],
+          },
+        },
+        include: ["src"],
+      }));
+      write("consumer/src/index.ts", source);
+      write("dependency/package.json", JSON.stringify({ name: "@test/dependency", type: "module" }));
+      write("dependency/src/index.d.ts", "export interface DependencyRoot { input: string; }");
+      write("dependency/src/subpath.ts", [
+        "export interface DependencyValue { result: string; }",
+        "export declare function makeValue(): DependencyValue;",
+      ].join("\n"));
+
+      const externalConfig = { ...config, external: ["@test/dependency"] };
+      const entryFile = shared ? "files/index.api.d.ts" : "index.api.d.ts";
+      const snapshots = generateSnapshotsForPackage(externalConfig, root);
+      const snapshot = snapshots.get(entryFile);
+      expect(snapshot).toContain('from "@test/dependency"');
+      expect(snapshot).toContain('export declare const make: () => import("@test/dependency/subpath").DependencyValue;');
+      const declarations = [...snapshots.values()].join("\n");
+      expect(declarations).not.toContain("interface DependencyRoot");
+      expect(declarations).not.toContain("interface DependencyValue");
+
+      const inlined = [...generateSnapshotsForPackage(config, root).values()].join("\n");
+      expect(inlined).toContain("interface DependencyRoot");
+      expect(inlined).toContain("interface DependencyValue");
+
+      write("consumer/src/index.ts", source.replace("value: string", "value: number"));
+      const changed = generateSnapshotsForPackage(externalConfig, root).get(entryFile);
+      expect(changed).not.toBe(snapshot);
+      expect(changed).toContain("export declare function own(value: number): void;");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("fails clearly on an unresolved local declaration import", () => {
     const files = new Map([["index.d.ts", 'export type { Missing } from "./missing.js";']]);
     expect(() => buildSnapshot("@test/fixture", ".", "index.d.ts", files))
