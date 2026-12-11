@@ -1,4 +1,4 @@
-import type { SaveResult } from '@betteroffice/xlsx';
+import type { CalculationStatus, SaveResult } from '@betteroffice/xlsx';
 import { XlsxSaveRefusedError } from './XlsxSaveRefusedError';
 import { editorExportFaces } from './useDefaultFonts';
 import type { XlsxEditorApi } from './XlsxEditor.types';
@@ -6,6 +6,7 @@ import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { guardAsyncEditorApi } from './worker/guardAsyncEditorApi';
 import { XlsxCommandAdmissionError, xlsxCommandController } from './commands/createXlsxCommandStore';
 import { commandReason } from './commands/evaluate';
+import { copyWorkbookCalculationContext } from '../../../shared/office-session/workbookCalculationContext';
 import { hasLoneSurrogate } from './mediaPath';
 
 export function createInThreadAsyncEditorApi(
@@ -13,6 +14,8 @@ export function createInThreadAsyncEditorApi(
   onSave: () => ((bytes: Uint8Array) => void) | undefined = () => undefined,
   defaultFonts: () => boolean | undefined = () => undefined,
   saveWithWarnings?: () => SaveResult,
+  afterInput?: <T>(operation: () => T) => Promise<T>,
+  recalculate?: () => Promise<CalculationStatus>,
 ): XlsxAsyncEditorApi {
   async function read<T>(operation: () => T): Promise<T> {
     await api.flushPendingInput();
@@ -27,6 +30,10 @@ export function createInThreadAsyncEditorApi(
     } catch (error) { assertCurrent(); throw error; }
   };
   const handle = api.handle;
+  const calculation = <T>(operation: () => T): Promise<T> => host(() => (afterInput ?? read)(() => {
+    assertCurrent();
+    return operation();
+  }));
   async function saveAfterInput<T>(serialize: () => T, bytes: (result: T) => Uint8Array): Promise<T> {
     let result: T;
     try {
@@ -62,6 +69,16 @@ export function createInThreadAsyncEditorApi(
     hydrated: true,
     failure: null,
     version: () => host(() => api.version()),
+    calculationStatus: () => calculation(() => handle.calculationStatus()),
+    async setCalculationContext(ctx) {
+      assertCurrent();
+      const captured = copyWorkbookCalculationContext(ctx);
+      return calculation(() => handle.setCalculationContext(captured));
+    },
+    recalculate: () => host(() => {
+      if (!recalculate) throw new XlsxCommandAdmissionError('editor-unavailable');
+      return recalculate();
+    }),
     readCells(request) {
       const captured = structuredClone(request);
       return host(() => api.readCells(captured));

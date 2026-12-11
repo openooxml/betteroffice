@@ -1,10 +1,12 @@
 import type {
-  Proposal, ProposalEdit, SaveResult, WorkbookHandle, XlsxPngOptions, XlsxPngTarget, XlsxReadRequest, XlsxReadResult, XlsxFindRequest,
-  XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxFontFace, XlsxPngFont, XlsxValidationResult,
+  CalculationStatus, Proposal, ProposalEdit, SaveResult, WorkbookCalculationContext, WorkbookHandle, XlsxPngOptions,
+  XlsxPngTarget, XlsxReadRequest, XlsxReadResult, XlsxFindRequest, XlsxFindResult, XlsxEditRequest, XlsxEditResult,
+  XlsxFontFace, XlsxPngFont, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import { editorExportFaces } from '../useDefaultFonts';
 import { hasLoneSurrogate } from '../mediaPath';
 import type { XlsxPluginDocumentAccess } from '../plugins/createPluginDocumentAccess';
+import type { createPeerlessPluginDocument } from '../plugins/createPeerlessPluginDocument';
 import type { XlsxAdmission } from '../plugins/createPluginClients';
 import { guardAsyncEditorApi } from './guardAsyncEditorApi';
 import { XlsxCommandAdmissionError, xlsxCommandController } from '../commands/createXlsxCommandStore';
@@ -14,6 +16,7 @@ import { PeerlessWorkerCommandRefusal, type PeerlessWorkerInputCoordinator } fro
 import type { WorkerEditorApiBridge } from './createWorkerEditorApi';
 import type { PeerlessWorkbookSession } from './usePeerlessSessionWorkbook';
 import type { AsyncCollaborationReplica } from '@betteroffice/xlsx/collaboration';
+import { copyWorkbookCalculationContext } from '../../../../shared/office-session/workbookCalculationContext';
 
 export interface XlsxProposalRequest {
   agentId: string;
@@ -38,6 +41,9 @@ export interface XlsxAsyncEditorApi {
   recoverySave(): Promise<{ bytes: Uint8Array; recovery: true }>;
   /** Commits pending input before reading the workbook version. */
   version(): Promise<string>;
+  calculationStatus(): Promise<CalculationStatus>;
+  setCalculationContext(ctx: WorkbookCalculationContext | null): Promise<void>;
+  recalculate(): Promise<CalculationStatus>;
   /** Reads cells after pending input commits. */
   readCells(request: XlsxReadRequest): Promise<XlsxReadResult>;
   /** Searches display text after pending input commits. */
@@ -66,7 +72,7 @@ export interface XlsxAsyncEditorApi {
 export { XlsxAsyncApiSyncAccessError } from './asyncApiErrors';
 
 export interface XlsxAsyncExportBridge {
-  editorDocument?(): XlsxPluginDocumentAccess | null;
+  editorDocument?(): ReturnType<typeof createPeerlessPluginDocument> | null;
   saved?(bytes: Uint8Array): void;
   exportCoordinator(): PeerlessWorkerInputCoordinator | null;
   /** The editor's `defaultFonts` setting, which decides the faces a PNG export forwards. */
@@ -196,6 +202,27 @@ export function createAsyncEditorApi(
       const result = await document.readVersion(session);
       if (!result.ok) throw new XlsxCommandAdmissionError('input-failed');
       return result.version;
+    }),
+    calculationStatus: () => hostRead(() => session.session.call.calculationStatus()),
+    setCalculationContext(ctx) {
+      return call(async () => {
+        const captured = copyWorkbookCalculationContext(ctx);
+        const document = editorDocument();
+        const input = bridge().exportCoordinator?.();
+        if (!input) throw new XlsxCommandAdmissionError('editor-unavailable');
+        const status = await input.setCalculationContext(captured, () => {
+          if (document.identity() !== session) throw new XlsxCommandAdmissionError('document-replaced');
+        });
+        if (typeof status.result === 'string') throw new TypeError(status.result);
+      });
+    },
+    recalculate: () => call(async () => {
+      const document = editorDocument();
+      const result = admittedValue(await document.admitEdits(session, 'recalculate'));
+      if ('failure' in result) {
+        throw Object.assign(new Error(result.failure.message), result, { code: result.failure.code });
+      }
+      return result;
     }),
     readCells(request) {
       const captured = structuredClone(request);

@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use std::io::Cursor;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use docx_layout::display_list::{ImagePrimitive, RevisionKind};
 use image::ImageDecoder as _;
 use ooxml_pdf::{FillRule, ImageData, ImageId, ImageSource, Op, Path};
 use sha2::{Digest, Sha256};
@@ -11,17 +10,15 @@ use sha2::{Digest, Sha256};
 use super::PdfWarningKind;
 use super::adapter::{Painter, Scope};
 use super::budget::{
-    MAX_DATA_URL_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, MAX_PAGE_IMAGE_BYTES,
-    MAX_PAGE_IMAGE_PIXELS,
+    MAX_DATA_URL_BYTES, MAX_IMAGE_BYTES, MAX_PAGE_IMAGE_BYTES, MAX_PAGE_IMAGE_PIXELS,
+    MAX_PAGE_SVG_WORK,
 };
 use super::geometry::{
     BoxPx, clip, dash_array, ellipse, fill, finite, line, number, paint, property, shape_dash,
     stroke, transform, transformed_bounds, visual,
 };
-use crate::{Error, Result};
-
-#[cfg(feature = "raster")]
-use docx_raster::MAX_PAGE_SVG_WORK;
+use super::{PdfAdapterError as Error, Result};
+use crate::display_list::{ImagePrimitive, RevisionKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum PictureKey {
@@ -37,11 +34,10 @@ pub(super) struct Picture {
 }
 
 #[derive(Clone, Copy, Default)]
-struct ImageCharge {
+pub(super) struct ImageCharge {
     pixels: u64,
     bytes: u64,
     encoded_bytes: u64,
-    #[cfg(feature = "raster")]
     work: u64,
 }
 
@@ -49,8 +45,6 @@ struct ImageCharge {
 pub(super) struct PagePictures {
     resolved: HashMap<PictureKey, Option<Picture>>,
     spent: ImageCharge,
-    #[cfg(feature = "raster")]
-    replay: ooxml_metafile::ReplayBudget,
 }
 
 impl PagePictures {
@@ -64,21 +58,30 @@ impl PagePictures {
         MAX_PAGE_IMAGE_BYTES
             .checked_sub(self.spent.encoded_bytes)?
             .checked_sub(cost.encoded_bytes)?;
-        #[cfg(feature = "raster")]
-        {
-            MAX_PAGE_SVG_WORK
-                .checked_sub(self.spent.work)?
-                .checked_sub(cost.work)?;
-            self.spent.work += cost.work;
-        }
+        MAX_PAGE_SVG_WORK
+            .checked_sub(self.spent.work)?
+            .checked_sub(cost.work)?;
+        self.spent.work += cost.work;
         self.spent.pixels += cost.pixels;
         self.spent.bytes += cost.bytes;
         self.spent.encoded_bytes += cost.encoded_bytes;
         Some(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn set_spent(&mut self, pixels: u64, bytes: u64, work: u64) {
+        self.spent.pixels = pixels;
+        self.spent.bytes = bytes;
+        self.spent.work = work;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn spent(&self) -> (u64, u64, u64) {
+        (self.spent.pixels, self.spent.bytes, self.spent.work)
+    }
+
     fn charge_decode(&mut self, cost: ImageCharge) -> Option<()> {
-        if cost.pixels > MAX_IMAGE_PIXELS
+        if cost.pixels > super::budget::MAX_IMAGE_PIXELS
             || cost.bytes > MAX_IMAGE_BYTES
             || cost.encoded_bytes > MAX_IMAGE_BYTES
         {
@@ -373,19 +376,31 @@ impl Painter<'_, '_> {
     }
 
     fn picture_source(&mut self, bytes: Cow<'_, [u8]>) -> Option<(ImageSource, ImageCharge)> {
-        #[cfg(feature = "raster")]
         let mut bytes = bytes;
-        #[cfg(feature = "raster")]
-        {
-            use ooxml_raster::svg;
-
-            if ooxml_metafile::is_placeholder_svg(&bytes) {
+        if let Some(raster) = &mut self.resources.raster {
+            if raster.is_placeholder_svg(&bytes) {
                 return None;
             }
-            if ooxml_metafile::is_metafile(&bytes) || svg::looks_like_svg(&bytes) {
-                return self.raster_picture(&bytes);
+            if raster.is_vector(&bytes) {
+                let pixels = MAX_PAGE_IMAGE_PIXELS
+                    .checked_sub(self.pictures.spent.pixels)?
+                    .min(MAX_PAGE_IMAGE_BYTES.checked_sub(self.pictures.spent.bytes)? / 8)
+                    .min(super::budget::MAX_IMAGE_PIXELS);
+                let work = MAX_PAGE_SVG_WORK.checked_sub(self.pictures.spent.work)?;
+                let fonts = self.fonts;
+                let (pixels, bytes_cost, work) =
+                    raster.prepare_raster_picture(&bytes, fonts, pixels, work)?;
+                let charge = ImageCharge {
+                    pixels,
+                    bytes: bytes_cost,
+                    work,
+                    ..Default::default()
+                };
+                self.pictures.charge_decode(charge)?;
+                let source = raster.render_raster_picture()?;
+                return Some((source, charge));
             }
-            let with_end = match ooxml_raster::png_with_end(&bytes) {
+            let with_end = match raster.png_with_end(&bytes) {
                 Cow::Borrowed(_) => None,
                 Cow::Owned(with_end) => Some(with_end),
             };
@@ -412,91 +427,33 @@ impl Painter<'_, '_> {
         if pixels == 0 {
             return None;
         }
-        #[cfg(feature = "raster")]
-        if pixels > MAX_IMAGE_PIXELS {
-            return self.reduced_picture(&bytes, width, height);
+        if pixels > super::budget::MAX_IMAGE_PIXELS
+            && let Some(raster) = &mut self.resources.raster
+        {
+            let (pixels, cost) = raster.prepare_reduced_picture(
+                &bytes,
+                width,
+                height,
+                super::budget::MAX_IMAGE_PIXELS,
+                MAX_IMAGE_BYTES,
+            )?;
+            let charge = ImageCharge {
+                pixels,
+                bytes: cost,
+                ..Default::default()
+            };
+            self.pictures.charge(charge)?;
+            let source = raster.decode_reduced_picture(&bytes, super::budget::MAX_IMAGE_PIXELS)?;
+            return Some((source, charge));
         }
         let charge = ImageCharge {
             pixels,
             bytes: decoded_bytes.saturating_add(pixels.saturating_mul(4)),
             encoded_bytes: bytes.len() as u64,
-            #[cfg(feature = "raster")]
             work: 0,
         };
         self.pictures.charge_decode(charge)?;
         Some((ImageSource::Encoded(bytes.into_owned().into()), charge))
-    }
-
-    #[cfg(feature = "raster")]
-    fn reduced_picture(
-        &mut self,
-        bytes: &[u8],
-        width: u32,
-        height: u32,
-    ) -> Option<(ImageSource, ImageCharge)> {
-        use ooxml_raster::downscale;
-
-        let (pixels, cost) = downscale::reduced_cost(bytes, width, height, MAX_IMAGE_PIXELS)?;
-        if cost > MAX_IMAGE_BYTES {
-            return None;
-        }
-        let charge = ImageCharge {
-            pixels,
-            bytes: cost,
-            ..Default::default()
-        };
-        self.pictures.charge(charge)?;
-        let (pixels, width, height) = downscale::decode_reduced(bytes, MAX_IMAGE_PIXELS)?;
-        Some((
-            ImageSource::Rgba8 {
-                width,
-                height,
-                pixels: pixels.into(),
-            },
-            charge,
-        ))
-    }
-
-    #[cfg(feature = "raster")]
-    fn raster_picture(&mut self, bytes: &[u8]) -> Option<(ImageSource, ImageCharge)> {
-        use ooxml_raster::svg;
-
-        let pixels = MAX_PAGE_IMAGE_PIXELS
-            .checked_sub(self.pictures.spent.pixels)?
-            .min(MAX_PAGE_IMAGE_BYTES.checked_sub(self.pictures.spent.bytes)? / 8)
-            .min(MAX_IMAGE_PIXELS);
-        let work = MAX_PAGE_SVG_WORK
-            .checked_sub(self.pictures.spent.work)?
-            .min(svg::MAX_SVG_RENDER_WORK);
-        if pixels == 0 || work == 0 {
-            return None;
-        }
-        let image = if ooxml_metafile::is_metafile(bytes) {
-            let markup =
-                ooxml_metafile::to_svg_with_budget(bytes, &mut self.pictures.replay).ok()?;
-            let markup = markup.markup.as_bytes();
-            let fonts = svg::has_text_element(markup).then(|| svg::metafile_fontdb(self.fonts));
-            svg::parse_metafile_within(markup, pixels, work, fonts).ok()?
-        } else {
-            svg::parse_within_work(bytes, pixels, work).ok()?
-        };
-        let pixels = image.pixels();
-        let charge = ImageCharge {
-            pixels,
-            bytes: pixels.saturating_mul(8),
-            work: image.work(),
-            ..Default::default()
-        };
-        self.pictures.charge_decode(charge)?;
-        let (pixels, size) = image.render().ok()?;
-        Some((
-            ImageSource::Rgba8 {
-                width: size.width(),
-                height: size.height(),
-                pixels: pixels.into(),
-            },
-            charge,
-        ))
     }
 }
 
@@ -579,17 +536,6 @@ pub(super) fn cropped_rect(
 }
 
 fn scoped_key(scope: Scope<'_>, reference: &str) -> String {
-    #[cfg(feature = "raster")]
-    {
-        let scope = match scope {
-            Scope::Body => docx_raster::ImageScope::Body,
-            Scope::HeaderFooter(part) => docx_raster::ImageScope::HeaderFooter(part),
-            Scope::Notes(true) => docx_raster::ImageScope::Notes(docx_raster::NoteKind::Endnote),
-            Scope::Notes(false) => docx_raster::ImageScope::Notes(docx_raster::NoteKind::Footnote),
-        };
-        docx_raster::scoped_image_key(scope, reference)
-    }
-    #[cfg(not(feature = "raster"))]
     match scope {
         Scope::Body => format!("\u{1f}{reference}"),
         Scope::HeaderFooter(part) => format!("hf:{part}\u{1f}{reference}"),
@@ -644,7 +590,7 @@ mod tests {
         let png = png_pixel();
         let len = png.len() as u64;
         let images = HashMap::from([("rId1".to_owned(), png)]);
-        let mut resources = Resources::new(None, None, Some(&images));
+        let mut resources = Resources::new(None, Some(&images), None);
         let fonts = Default::default();
         let chains = Default::default();
         let bounds = BoxPx::new(0.0, 0.0, 96.0, 96.0).unwrap();
@@ -660,53 +606,6 @@ mod tests {
         assert_eq!(
             second.resources.warnings[0].kind,
             PdfWarningKind::ImageUndecodable
-        );
-    }
-
-    #[cfg(feature = "raster")]
-    #[test]
-    fn vector_refusals_do_not_poison_later_pages() {
-        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#;
-        let reference = inline_picture("image/svg+xml", svg);
-        let metafile = inline_picture(
-            "image/emf",
-            include_bytes!("../../../ooxml-metafile/tests/fixtures/shapes.emf"),
-        );
-        let mut resources = Resources::new(None, None, None);
-        let fonts = Default::default();
-        let chains = Default::default();
-        let bounds = BoxPx::new(0.0, 0.0, 96.0, 96.0).unwrap();
-        let mut first = Painter::new(bounds, 0, &fonts, &chains, &mut resources);
-        let oversized = inline_picture(
-            "image/svg+xml",
-            br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><circle cx="2" cy="2" r="2"/></svg>"#,
-        );
-        first.pictures.spent.pixels = MAX_PAGE_IMAGE_PIXELS - 1;
-        assert!(first.picture(&oversized, Scope::Body).unwrap().is_none());
-        assert_eq!(first.pictures.spent.pixels, MAX_PAGE_IMAGE_PIXELS - 1);
-        first.pictures.spent.pixels = 0;
-        first.pictures.spent.work = MAX_PAGE_SVG_WORK;
-        assert!(first.picture(&reference, Scope::Body).unwrap().is_none());
-        first.pictures.spent.work = 0;
-        first.pictures.replay.work = 0;
-        assert!(first.picture(&metafile, Scope::Body).unwrap().is_none());
-        assert_eq!(first.resources.warnings.len(), 3);
-        assert!(
-            first
-                .resources
-                .warnings
-                .iter()
-                .all(|warning| warning.kind == PdfWarningKind::ImageUndecodable)
-        );
-
-        let mut second = Painter::new(bounds, 1, &fonts, &chains, &mut resources);
-        assert!(second.picture(&oversized, Scope::Body).unwrap().is_some());
-        assert!(second.picture(&reference, Scope::Body).unwrap().is_some());
-        assert!(second.picture(&metafile, Scope::Body).unwrap().is_some());
-        assert!(
-            second.resources.warnings[3..]
-                .iter()
-                .all(|warning| warning.kind == PdfWarningKind::PictureRasterized)
         );
     }
 }
