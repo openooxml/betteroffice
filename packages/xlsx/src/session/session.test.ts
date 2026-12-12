@@ -198,6 +198,45 @@ describe('workbook sessions', () => {
     } finally { await worker.dispose(); }
   });
 
+  test('readSheetLayout reads sizes and the size a hidden track unhides to', async () => {
+    const worker = await session();
+    let seq = 0;
+    const applyOps = async (ops: unknown[]) => {
+      const ack = await worker.submit({ ...worker.commandIdentity,
+        basis: worker.confirmedBasis, seq: ++seq,
+        kind: 'applyOps', payload: { args: [ops] } });
+      expect(ack.status).toBe('applied');
+    };
+    try {
+      await applyOps([
+        { type: 'setColWidth', sheet: 0, col: 1, width: 20 },
+        { type: 'setColWidth', sheet: 0, col: 2, width: 14 },
+        { type: 'setRowHeight', sheet: 0, row: 3, height: 30 },
+      ]);
+      await applyOps([{ type: 'setColVisibility', sheet: 0, col: 2, hidden: true }]);
+      const version = await worker.call.version();
+      const layout = await worker.call.readSheetLayout({ sheetId: 'sheet:0', columns: 'B:D', rows: '4' });
+      expect(layout.ok).toBe(true);
+      expect(layout.version).toBe(version);
+      expect(layout.columns.slice(0, 2)).toEqual([
+        { index: 1, width: 20, hidden: false }, { index: 2, width: 14, hidden: true },
+      ]);
+      expect(layout.columns.map((column) => column.index)).toEqual([1, 2, 3]);
+      expect(layout.rows).toEqual([{ index: 3, height: 30, hidden: false }]);
+      const reference = openWorkbook(await worker.save());
+      try {
+        expect(layout).toEqual({ ...reference.sheetLayout!(0, { columns: 'B:D', rows: '4' }), version });
+      } finally { reference.dispose(); }
+      const refused = { ok: false, version, columns: [], rows: [] };
+      expect(await worker.call.readSheetLayout({ sheetId: 'sheet:missing', columns: 'A' })).toEqual(refused);
+      expect(await worker.call.readSheetLayout({ sheetId: 'sheet:0', rows: 'A1' })).toEqual(refused);
+      expect(await worker.call.readSheetLayout({ sheetId: 'sheet:0', columns: 'A:XFD', rows: '1:83617' }))
+        .toEqual(refused);
+      expect(await worker.call.readSheetLayout({ sheetId: 'sheet:0' }))
+        .toEqual({ ok: true, version, columns: [], rows: [] });
+    } finally { await worker.dispose(); }
+  });
+
   test('command reply contains the final requested frame', async () => {
     const zip = new JSZip();
     zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>');
