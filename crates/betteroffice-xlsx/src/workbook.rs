@@ -411,6 +411,10 @@ struct SheetContent {
     initial_scroll_y: f32,
 }
 
+fn freeze_pane_counts(pane: Option<FreezePane>) -> (u32, u32) {
+    pane.map_or((0, 0), |pane| (pane.rows, pane.cols))
+}
+
 fn sheet_content(
     bounds: Option<CellRange>,
     freeze_pane: Option<FreezePane>,
@@ -423,21 +427,20 @@ fn sheet_content(
     let mut content_row = bounds
         .map_or(50, |range| range.end.row.saturating_add(2))
         .min(MAX_ROWS);
-    let (frozen_rows, frozen_cols, initial_scroll_x, initial_scroll_y) = match freeze_pane {
+    let (frozen_rows, frozen_cols) = freeze_pane_counts(freeze_pane);
+    let (initial_scroll_x, initial_scroll_y) = match freeze_pane {
         Some(pane) => {
             content_col = content_col
-                .max(pane.cols.saturating_add(1))
+                .max(frozen_cols.saturating_add(1))
                 .max(pane.top_left.col.saturating_add(2))
                 .min(MAX_COLS);
             content_row = content_row
-                .max(pane.rows.saturating_add(1))
+                .max(frozen_rows.saturating_add(1))
                 .max(pane.top_left.row.saturating_add(2))
                 .min(MAX_ROWS);
             (
-                pane.rows,
-                pane.cols,
-                (geometry.col_x(pane.top_left.col) - geometry.col_x(pane.cols)).max(0.0),
-                (geometry.row_y(pane.top_left.row) - geometry.row_y(pane.rows)).max(0.0),
+                (geometry.col_x(pane.top_left.col) - geometry.col_x(frozen_cols)).max(0.0),
+                (geometry.row_y(pane.top_left.row) - geometry.row_y(frozen_rows)).max(0.0),
             )
         }
         None => {
@@ -459,7 +462,7 @@ fn sheet_content(
                     content_row = content_row.max(geometry.row_at_y(y).min(last) + 1);
                 }
             }
-            (0, 0, x, y)
+            (x, y)
         }
     };
     SheetContent {
@@ -2135,9 +2138,7 @@ impl Workbook {
         validate_cell_ref(cell)?;
         let geometry = self.sheet_geometry(sheet)?;
         let sheet = self.sheet(sheet)?;
-        let (frozen_rows, frozen_cols) = sheet
-            .freeze_pane
-            .map_or((0, 0), |pane| (pane.rows, pane.cols));
+        let (frozen_rows, frozen_cols) = freeze_pane_counts(sheet.freeze_pane);
         Ok((
             (geometry.col_x(cell.col) - geometry.col_x(frozen_cols)).max(0.0),
             (geometry.row_y(cell.row) - geometry.row_y(frozen_rows)).max(0.0),
