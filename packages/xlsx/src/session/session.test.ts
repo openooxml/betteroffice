@@ -448,6 +448,42 @@ describe('workbook sessions', () => {
     }
   });
 
+  test('reads the same editable inputs as cell() through the worker', async () => {
+    const zip = await JSZip.loadAsync(await numbersWorkbook(1));
+    zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <sheetData><row r="1">
+        <c r="A1"><f>1+2</f><v>3</v></c>
+        <c r="B1"><f t="array" ref="B1:C1">_xlfn.SEQUENCE(1,2)</f><v>1</v></c>
+        <c r="C1"><v>2</v></c>
+        <c r="D1"><v>0.25</v></c>
+        <c r="E1" t="inlineStr"><is><t>001</t></is></c>
+        <c r="F1" t="inlineStr"><is><t>styled</t></is></c>
+      </row></sheetData></worksheet>`);
+    const main = openWorkbook(await zip.generateAsync({ type: 'uint8array' }));
+    let worker: WorkbookSession | undefined;
+    try {
+      main.setNumberFormat(0, 'D1', 'percent');
+      main.patchRangeStyle(0, 'F1:G1', { bold: true });
+      expect(main.cell(0, 0, 1).isArrayFormula).toBe(true);
+      expect(main.cell(0, 0, 2).isArrayFormula).toBe(true);
+      worker = await session(main.save());
+      const ranges = [target('A1:H1')];
+      const plain = read(await worker.call.readCells({ ranges }));
+      expect(await worker.call.readCells({ ranges, include: [] })).toEqual(plain);
+      const included = read(await worker.call.readCells({ ranges, include: ['input'] }));
+      expect(content(included)).toEqual(content(main.readCells({ ranges, include: ['input'] })));
+      const cells = included.ranges[0].cells[0];
+      expect(cells).toHaveLength(8);
+      for (const [col, cell] of cells.entries()) {
+        expect(plain.ranges[0].cells[0][col]).not.toHaveProperty('input');
+        expect(cell.input).toBe(main.cell(0, 0, col).input);
+      }
+    } finally {
+      main.dispose();
+      await worker?.dispose();
+    }
+  });
+
   test('matches main-thread projections, reads, edits and saved bytes', async () => {
     const main = openWorkbook(fixture);
     let worker: WorkbookSession | undefined;
