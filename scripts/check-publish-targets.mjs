@@ -227,10 +227,11 @@ export async function checkNpm({
     const body = await fetchPackage(native.name);
     if (!(native.version in (body?.versions ?? {}))) heldNames.add(name);
   }
+  const pendingVersions = new Map(pending.map(({ name, version }) => [name, version]));
   for (let grew = true; grew; ) {
     grew = false;
-    for (const { name, dependency } of dependencies) {
-      if (heldNames.has(dependency) && !heldNames.has(name)) {
+    for (const { name, dependency, range } of dependencies) {
+      if (heldNames.has(dependency) && !heldNames.has(name) && satisfies(pendingVersions.get(dependency), range)) {
         heldNames.add(name);
         grew = true;
       }

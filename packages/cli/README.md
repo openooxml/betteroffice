@@ -11,7 +11,7 @@ betteroffice --help
 
 Or run it without installing: `npx @betteroffice/cli --help`.
 
-The CLI uses the native engine where its platform package installs, and WebAssembly otherwise. `betteroffice engines` shows the engine and version for each format; `--engine native|wasm|auto` chooses one (default `auto`).
+The CLI uses the native engine where its platform package installs, and WebAssembly otherwise. `betteroffice engines` shows the engine and version for each format; `--engine native|wasm|auto` chooses one (default `auto`). With WebAssembly, `render` also needs `@napi-rs/canvas` installed where the CLI is installed, for example `npm install -g @napi-rs/canvas`.
 
 ## Commands
 

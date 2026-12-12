@@ -17,7 +17,7 @@ const releaseSource = readFileSync(releaseWorkflow, 'utf8');
 const release = Bun.YAML.parse(releaseSource) as any;
 const packages = publishedPackageVersions();
 const agents = packages.find(({ name }) => name === '@betteroffice/agents')!;
-const cli = packages.find(({ name }) => name === '@betteroffice/cli')!;
+const cliPackage = packages.find(({ name }) => name === '@betteroffice/cli')!;
 const repository = repositoryScan(packages);
 const workspaceVersions = new Map(workspaceEntries().map(({ manifest }) => [manifest.name, manifest.version]));
 const platforms = platformPackageVersions();
@@ -414,7 +414,7 @@ describe('workspace dependency versions', () => {
     const result = await check('--npm', older, repository);
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
-    expect(result.held).toEqual([agents, cli]);
+    expect(result.held).toEqual([agents, cliPackage]);
   });
 
   test('fails when agents would publish before its new native versions', async () => {
@@ -439,7 +439,7 @@ describe('workspace dependency versions', () => {
     try {
       const skipped = await check('--npm', older, repository);
       expect(skipped.status).toBe(0);
-      expect(skipped.held).toEqual([agents, cli]);
+      expect(skipped.held).toEqual([agents, cliPackage]);
     } finally {
       if (prior === undefined) delete process.env.RELEASE_SKIP_NATIVE;
       else process.env.RELEASE_SKIP_NATIVE = prior;
@@ -516,6 +516,21 @@ describe('workspace dependency versions', () => {
     expect(result.status).toBe(1);
     expect(result.held).toEqual([latin, fonts]);
     expect(result.stderr).toContain(`${releaseTag(fonts)} depends on ${latin.name}@^0.0.0, but its held version ${latin.version} does not satisfy that range`);
+  });
+
+  test('leaves a dependent immediate when its range excludes the held version', async () => {
+    const native = natives[0]!;
+    const result = await check('--npm', (name) => name === agents.name ? versions('0.0.0', '0.0.1') : versions('0.0.0'), {
+      packages: [agents, fonts], natives: [native], later: [], platforms: [],
+      workspaces: workspaceFixture([
+        { ...agents, dependencies: { [native.name]: 'workspace:*' } },
+        { ...fonts, dependencies: { [agents.name]: '0.0.1' } },
+        native
+      ])
+    });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.held).toEqual([agents]);
   });
 
   test('holds a package that would otherwise publish before the held version it depends on', async () => {
@@ -1407,7 +1422,7 @@ describe('the mode argument', () => {
     try {
       const precomputed = await check('--npm', older, repository);
       expect(cli.status).toBe(0);
-      expect(readFileSync(output, 'utf8')).toBe(`held=${JSON.stringify([agents, cli])}\n`);
+      expect(readFileSync(output, 'utf8')).toBe(`held=${JSON.stringify([agents, cliPackage])}\n`);
       expect([cli.status, cli.stdout.trimEnd(), cli.stderr.trimEnd()])
         .toEqual([precomputed.status, precomputed.stdout, precomputed.stderr]);
     } finally {
