@@ -1,6 +1,7 @@
 import { readClipboardFragment } from '../internals/clipboardHtml';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createT, deepMerge, en } from '@betteroffice/docx-i18n';
+import { createT, deepMerge } from '@betteroffice/docx-i18n/runtime';
+import { en } from '@betteroffice/docx-i18n/en';
 import type { LocaleStrings, Translations } from '@betteroffice/docx-i18n';
 import type { ImageLayoutTarget } from '@betteroffice/docx/docx';
 import { captureInlinePositionEmuFromDisplayList } from '@betteroffice/docx/layout/render';

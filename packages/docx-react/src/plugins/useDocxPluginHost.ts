@@ -7,13 +7,9 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import {
-  createT,
-  deepMerge,
-  en,
-  type LocaleStrings,
-  type Translations,
-} from '@betteroffice/docx-i18n';
+import { createT, deepMerge } from '@betteroffice/docx-i18n/runtime';
+import { en } from '@betteroffice/docx-i18n/en';
+import type { LocaleStrings, Translations } from '@betteroffice/docx-i18n';
 import {
   effectiveZoom,
   resolveDisplayPageClientRect,

@@ -21,6 +21,7 @@
     "paths": {
       "#session-worker": ["../pptx/src/session/sessionWorker.node.ts"],
       "@betteroffice/pptx": ["../pptx/src/index.ts"],
+      "@betteroffice/pptx-i18n/runtime": ["../pptx-i18n/src/runtime.ts"],
       "@betteroffice/pptx-i18n": ["../pptx-i18n/src/index.ts"],
       "@betteroffice/pptx-i18n/editor": ["../pptx-i18n/src/editor.ts"],
       "@betteroffice/pptx-i18n/proposals": ["../pptx-i18n/src/proposals.ts"],
