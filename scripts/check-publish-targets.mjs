@@ -228,16 +228,27 @@ export async function checkNpm({
     if (!(native.version in (body?.versions ?? {}))) heldNames.add(name);
   }
   const pendingVersions = new Map(pending.map(({ name, version }) => [name, version]));
+  const builtReferences = references ?? siblingReferences(packages, workspaces);
+  const needs = [
+    ...dependencies.filter(({ dependency, range }) => satisfies(pendingVersions.get(dependency) ?? '0.0.0-none', range)),
+    ...builtReferences
+      .filter(({ name, version }) => pendingVersions.get(name) === version)
+      .map(({ dependent, name }) => ({ name: dependent, dependency: name }))
+  ].filter(({ name }) => pendingVersions.has(name));
   for (let grew = true; grew; ) {
     grew = false;
-    for (const { name, dependency, range } of dependencies) {
-      if (heldNames.has(dependency) && !heldNames.has(name) && satisfies(pendingVersions.get(dependency), range)) {
+    for (const { name, dependency } of needs) {
+      if (heldNames.has(dependency) && !heldNames.has(name)) {
         heldNames.add(name);
         grew = true;
       }
     }
   }
-  const held = dependencyFirst(pending.filter(({ name }) => heldNames.has(name)), dependencies);
+  const { ordered: held, cycle } = dependencyFirst(pending.filter(({ name }) => heldNames.has(name)), needs);
+  if (cycle) {
+    out.error(`${cycle} and the packages it needs are held and need each other, so none can publish first`);
+    failed = true;
+  }
   const heldVersions = new Map(held.map(({ name, version }) => [name, version]));
   for (const { name, version } of held) out.log(`${name}@${version} is held for its native dependencies.`);
   onHeld(held);
@@ -254,14 +265,7 @@ export async function checkNpm({
   };
   for (const { name, version, dependency, range } of dependencies) {
     if (heldNames.has(name)) {
-      if (heldNames.has(dependency)) {
-        const heldVersion = heldVersions.get(dependency);
-        if (!satisfies(heldVersion, range)) {
-          out.error(`${name}@${version} depends on ${dependency}@${range}, but its held version ${heldVersion} does not satisfy that range`);
-          failed = true;
-        }
-        continue;
-      }
+      if (heldNames.has(dependency) && satisfies(heldVersions.get(dependency), range)) continue;
       const nativeVersion = nativeVersions.get(dependency);
       if (nativeVersion !== undefined) {
         if (!satisfies(nativeVersion, range)) {
@@ -275,7 +279,8 @@ export async function checkNpm({
     out.error(`${name}@${version} depends on ${dependency}@${range}, which is neither in this release nor on npm`);
     failed = true;
   }
-  for (const { dependent, name, version, file, line } of references ?? siblingReferences(packages, workspaces)) {
+  for (const { dependent, name, version, file, line } of builtReferences) {
+    if (heldNames.has(dependent) && heldVersions.get(name) === version) continue;
     if (await available(name, version, true)) continue;
     out.error(`${dependent} builds references to ${name}@${version} (${file}:${line}), which is neither in this release nor on npm`);
     failed = true;
@@ -287,16 +292,21 @@ function dependencyFirst(entries, dependencies) {
   const byName = new Map(entries.map((entry) => [entry.name, entry]));
   const ordered = [];
   const placed = new Set();
+  const visiting = new Set();
+  let cycle;
   const place = (entry) => {
+    if (visiting.has(entry.name)) cycle ??= entry.name;
     if (placed.has(entry.name)) return;
     placed.add(entry.name);
+    visiting.add(entry.name);
     for (const { name, dependency } of dependencies) {
       if (name === entry.name && byName.has(dependency)) place(byName.get(dependency));
     }
+    visiting.delete(entry.name);
     ordered.push(entry);
   };
   for (const entry of entries) place(entry);
-  return ordered;
+  return { ordered, cycle };
 }
 
 function npmVersionUrl(registry, name, version) {

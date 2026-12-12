@@ -503,19 +503,35 @@ describe('workspace dependency versions', () => {
     expect(result.held).toEqual([latin, fonts, intl]);
   });
 
-  test('rejects a held package whose range the held version does not satisfy', async () => {
+  test('checks a held dependency outside the held range against npm', async () => {
+    const native = natives[0]!;
+    for (const [range, status] of [['^0.0.0', 0], ['^0.0.5', 1]] as const) {
+      const result = await check('--npm', () => versions('0.0.0'), {
+        packages: [fonts, latin], natives: [native], later: [], platforms: [],
+        workspaces: workspaceFixture([
+          { ...fonts, dependencies: { [native.name]: 'workspace:*', [latin.name]: range } },
+          { ...latin, dependencies: { [native.name]: 'workspace:*' } },
+          native
+        ])
+      });
+      expect(result.status).toBe(status);
+      expect(result.held).toEqual([fonts, latin]);
+      if (status) expect(result.stderr).toContain(`${releaseTag(fonts)} depends on ${latin.name}@^0.0.5, which is neither in this release nor on npm`);
+    }
+  });
+
+  test('rejects held packages that need each other', async () => {
     const native = natives[0]!;
     const result = await check('--npm', () => versions('0.0.0'), {
-      packages: [fonts, latin], natives: [native], later: [], platforms: [],
+      packages: [fonts, intl], natives: [native], later: [], platforms: [],
       workspaces: workspaceFixture([
-        { ...fonts, dependencies: { [native.name]: 'workspace:*', [latin.name]: '^0.0.0' } },
-        { ...latin, dependencies: { [native.name]: 'workspace:*' } },
+        { ...fonts, dependencies: { [native.name]: 'workspace:*', [intl.name]: 'workspace:*' } },
+        { ...intl, dependencies: { [fonts.name]: 'workspace:*' } },
         native
       ])
     });
     expect(result.status).toBe(1);
-    expect(result.held).toEqual([latin, fonts]);
-    expect(result.stderr).toContain(`${releaseTag(fonts)} depends on ${latin.name}@^0.0.0, but its held version ${latin.version} does not satisfy that range`);
+    expect(result.stderr).toContain('need each other');
   });
 
   test('leaves a dependent immediate when its range excludes the held version', async () => {

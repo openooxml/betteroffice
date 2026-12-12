@@ -25,8 +25,8 @@ To run it without installing, use `npx @betteroffice/cli --help`.
 | `read <file> <ref>` | One paragraph, table, sheet range, or slide, such as `p1`, `table:1`, `'Q1!A1:D20'` or `slide:3` |
 | `cells <file> <sheet>[!<range>]` | Cell values as an aligned table, or CSV with `--csv` |
 | `review <file>` | DOCX tracked changes, and DOCX or PPTX comments |
-| `verify <file>` | Checks that the file saves, reopens, and keeps its structure |
-| `replace <file> <find> <with>` | Replaces text; `--all` for every match, `--track --author NAME` for Word revisions |
+| `verify <file>` | Checks that the file saves and reopens; for DOCX also that its structure is kept |
+| `replace <file> <find> <with>` | Replaces one match; `--all` for every match (up to 32 in DOCX and PPTX), `--track --author NAME` for Word revisions |
 | `set <file> <sheet>!<cell> <value>` | Sets one cell to a value or an `=formula` |
 | `edit <file> --edits <json\|->` | Applies a JSON edit batch, from a file or stdin |
 | `accept <file> [--id ID\|--all]` | Accepts DOCX tracked changes |
@@ -58,8 +58,6 @@ $ betteroffice verify report.docx
 ok
 ```
 
-`grep` prints one line per match, so a paragraph with two matches appears twice.
-
 Write commands never change the input unless you ask. They write to `-o PATH`, or over the
 input with `--in-place`, and print a summary to stderr:
 
@@ -80,7 +78,7 @@ Accepted 2 tracked changes.
 
 `-o` refuses an existing file unless you add `--force`, and naming the input as `-o` also
 needs `--force`. Output goes through a temporary file in the destination directory.
-Symbolic links and other paths to the input are refused as output destinations.
+Symbolic links are refused as output destinations.
 
 ## Files, pipes and JSON
 
@@ -102,7 +100,7 @@ variable, turns off colour.
 The CLI uses the native engine of a format where its platform package installs, and
 WebAssembly otherwise. When a native engine cannot load, the CLI says so on stderr and
 continues with WebAssembly. `--engine native|wasm|auto` chooses the engine; the default is
-`auto`. `betteroffice engines` prints a `format  engine  version` table for DOCX, XLSX
+`auto`. With `--engine native`, a format whose native engine cannot load fails instead. `betteroffice engines` prints a `format  engine  version` table for DOCX, XLSX
 and PPTX.
 
 With WebAssembly, `render` also needs `@napi-rs/canvas` installed where the CLI is
