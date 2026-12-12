@@ -1,4 +1,7 @@
 import { HOST_FONT_MAX_BYTES } from '../../../shared/pptxDefaultFonts';
+import { decodeWoff2AppFace } from '../../../shared/woff2AppFace';
+
+export { isWoff2 } from '../../../shared/woff2AppFace';
 
 export const fontOptionsDeadline = {
   start(ms: number, expire: () => void) {
@@ -14,10 +17,15 @@ export class UnsupportedAppFont extends Error {
 export function appFontError(data: ArrayBuffer | Uint8Array): Error | undefined {
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
   const signature = String.fromCharCode(...bytes.subarray(0, 4));
-  if (signature === 'wOFF' || signature === 'wOF2') return new UnsupportedAppFont(signature === 'wOFF' ? 'WOFF' : 'WOFF2');
-  if (signature !== '\x00\x01\x00\x00' && signature !== 'OTTO' && signature !== 'true') {
+  if (signature === 'wOFF') return new UnsupportedAppFont('WOFF');
+  if (signature !== '\x00\x01\x00\x00' && signature !== 'OTTO' && signature !== 'true' && signature !== 'wOF2') {
     return new Error('Invalid TTF or OTF font signature');
   }
+}
+
+export function sfntAppFace<T extends ArrayBuffer | Uint8Array>(family: string, data: T): Promise<T | ArrayBuffer> {
+  return decodeWoff2AppFace(family, data, (bytes, options) =>
+    import('@betteroffice/pptx').then(({ decodeFontFace }) => decodeFontFace(bytes, options)));
 }
 
 export function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -31,7 +39,7 @@ export function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<
 
 export function createAppFontLoader() {
   const requests = new Map<string, { bytes: Promise<ArrayBuffer>; signal: AbortSignal; loaded?: boolean }>();
-  return (src: string, owner: AbortSignal, wait?: number): Promise<ArrayBuffer> => {
+  return (family: string, src: string, owner: AbortSignal, wait?: number): Promise<ArrayBuffer> => {
     owner.throwIfAborted();
     const existing = requests.get(src);
     if (existing && (existing.loaded || !existing.signal.aborted)) return existing.bytes;
@@ -46,9 +54,10 @@ export function createAppFontLoader() {
       if (!response.ok) throw new Error(`Failed to fetch font ${src}: HTTP ${response.status}`);
       const data = await response.arrayBuffer();
       if (!data.byteLength || data.byteLength > HOST_FONT_MAX_BYTES) throw new Error(`Invalid font size for ${src}`);
-      const error = appFontError(data);
+      const font = await sfntAppFace(family, data);
+      const error = appFontError(font);
       if (error) throw error;
-      return data;
+      return font;
     })(), signal).finally(() => {
       stop?.();
       owner.removeEventListener('abort', abort);
