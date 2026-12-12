@@ -49,7 +49,7 @@ const probe = (page: Page) =>
 
 async function open(page: Page, engine: 'legacy' | 'worker', workbook?: Buffer) {
   if (workbook) {
-    await page.route('**/synthetic.xlsx', (route) => route.fulfill({
+    await page.route((url) => url.pathname === '/synthetic.xlsx', (route) => route.fulfill({
       body: workbook, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     }));
   }
