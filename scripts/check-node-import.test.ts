@@ -43,3 +43,25 @@ test('the editor stylesheet is the one export left out', () => {
     failures: [],
   });
 });
+
+test('an executable-only package has nothing to import', () => {
+  expect(importPlan({ name: '@betteroffice/cli', bin: { betteroffice: './dist/cli.js' } })).toEqual({
+    entries: [],
+    failures: [],
+  });
+});
+
+test('a package without an exports map is refused unless it is executable-only', () => {
+  const bin = { tool: './dist/cli.js' };
+  for (const manifest of [
+    {},
+    { bin, main: './dist/index.js' },
+    { bin, module: './dist/index.mjs' },
+    { bin, types: './dist/index.d.ts' },
+    { bin, typings: './dist/index.d.ts' },
+  ]) {
+    expect(importPlan({ name: '@betteroffice/fixture', ...manifest }).failures).toEqual([
+      '@betteroffice/fixture: no exports map',
+    ]);
+  }
+});

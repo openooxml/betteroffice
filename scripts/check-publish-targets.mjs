@@ -227,7 +227,17 @@ export async function checkNpm({
     const body = await fetchPackage(native.name);
     if (!(native.version in (body?.versions ?? {}))) heldNames.add(name);
   }
-  const held = pending.filter(({ name }) => heldNames.has(name));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const { name, dependency } of dependencies) {
+      if (heldNames.has(dependency) && !heldNames.has(name)) {
+        heldNames.add(name);
+        grew = true;
+      }
+    }
+  }
+  const held = dependencyFirst(pending.filter(({ name }) => heldNames.has(name)), dependencies);
+  const heldVersions = new Map(held.map(({ name, version }) => [name, version]));
   for (const { name, version } of held) out.log(`${name}@${version} is held for its native dependencies.`);
   onHeld(held);
 
@@ -244,8 +254,11 @@ export async function checkNpm({
   for (const { name, version, dependency, range } of dependencies) {
     if (heldNames.has(name)) {
       if (heldNames.has(dependency)) {
-        out.error(`${name}@${version} depends on ${dependency}@${range}, which is also held`);
-        failed = true;
+        const heldVersion = heldVersions.get(dependency);
+        if (!satisfies(heldVersion, range)) {
+          out.error(`${name}@${version} depends on ${dependency}@${range}, but its held version ${heldVersion} does not satisfy that range`);
+          failed = true;
+        }
         continue;
       }
       const nativeVersion = nativeVersions.get(dependency);
@@ -267,6 +280,22 @@ export async function checkNpm({
     failed = true;
   }
   return failed ? 1 : 0;
+}
+
+function dependencyFirst(entries, dependencies) {
+  const byName = new Map(entries.map((entry) => [entry.name, entry]));
+  const ordered = [];
+  const placed = new Set();
+  const place = (entry) => {
+    if (placed.has(entry.name)) return;
+    placed.add(entry.name);
+    for (const { name, dependency } of dependencies) {
+      if (name === entry.name && byName.has(dependency)) place(byName.get(dependency));
+    }
+    ordered.push(entry);
+  };
+  for (const entry of entries) place(entry);
+  return ordered;
 }
 
 function npmVersionUrl(registry, name, version) {
