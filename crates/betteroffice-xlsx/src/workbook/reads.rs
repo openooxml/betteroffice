@@ -126,7 +126,8 @@ impl SheetLayout {
         }
         let default_width = xlsx_render::default_col_width(sheet, styles);
         let default_height = xlsx_render::declared_row_height(sheet);
-        let unhidden_height = if sheet.format.zero_height && default_height <= 0.0 {
+        let collapsed_default = default_height.is_nan() || default_height <= 0.0;
+        let unhidden_height = if sheet.format.zero_height && collapsed_default {
             15.0
         } else {
             default_height
