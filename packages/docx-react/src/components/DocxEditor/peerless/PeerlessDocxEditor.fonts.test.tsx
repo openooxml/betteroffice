@@ -12,7 +12,7 @@ import { stageCommandPresentation } from '../../../../../docx/src/yrs/residentCo
 import { openCommandEngine, closeCommandEngines } from '../../../../../docx/src/yrs/residentCommandTestSupport';
 import { projectCommandEchoContext } from '../../../../../docx/src/yrs/residentCommandViewProjection';
 import { EchoGlyphSources } from '../../../../../docx/src/yrs/residentEchoGlyphSource';
-import { buildGlyphPath, parseOutlineJson } from '../../../../../docx/src/layout/render/glyphCache';
+import { buildGlyphPath, parseOutlineJson } from '../../../../../../shared/glyphCache';
 import { customWorkerFontFaces, fontEnvironmentForRegistrations, uncoveredFontRequirements, type prepareWorkerFontEnvironment } from './workerFonts';
 import { createEchoPainter, type PeerlessEchoIntent } from './echoPainter';
 import { createFramePresentation } from './framePresentation';
@@ -367,6 +367,7 @@ test('typed_input_draws_on_page_canvas_with_authoritative_frame_held', async () 
     const canvas = { width: retained.pages[0]!.page.width, height: retained.pages[0]!.page.height,
       getContext: () => ({ save() {}, restore() {}, setTransform() {}, transform() {}, beginPath() {}, rect() {}, clip() {}, fillRect() {},
         translate() {}, scale() {}, clearRect() { pixels = ''; },
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
         drawImage(image: ImageBitmap & { text: string }) { pixels = image.text; if (!image.text) texts.push(''); },
         fill(path: RecordingPath) {
           pixels += glyphChars.get(path.commands.join(' ')) ?? '?';

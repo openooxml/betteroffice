@@ -1,6 +1,7 @@
 import { PngExportError } from '../../../shared/office-session/pngExportError';
 import { slidePngRequest } from '../../../packages/pptx/src/render/png';
 import type { PptxEnginePngOptions, PptxPngEngine } from '../../../packages/pptx/src/wasm/enginePng';
+import { fontFaceBytes } from '../../../packages/pptx/src/wasm/fontFaceBytes';
 import type { PptxFontFace } from '../../../packages/pptx/src/types';
 import { PptxRenderer } from './engine';
 import type { PptxNativeExtras } from '../../native-extras-types';
@@ -34,7 +35,8 @@ function exportRenderer(faces: ReadonlyArray<PptxFontFace & { fallback?: boolean
   try {
     for (const face of faces) {
       const register = face.fallback ? renderer.registerFallbackFont : renderer.registerFont;
-      register.call(renderer, face.family, face.bold ?? false, face.italic ?? false, face.bytes);
+      const bytes = fontFaceBytes(face);
+      register.call(renderer, face.family, face.bold ?? false, face.italic ?? false, bytes);
     }
     return renderer;
   } catch (error) {

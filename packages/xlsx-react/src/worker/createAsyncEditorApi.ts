@@ -1,9 +1,12 @@
 import type {
-  Proposal, ProposalEdit, WorkbookHandle, XlsxPngOptions, XlsxPngTarget, XlsxReadRequest, XlsxReadResult, XlsxFindRequest,
-  XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxValidationResult,
+  CalculationStatus, ConditionalFormatInfo, Proposal, ProposalEdit, SaveResult, WorkbookCalculationContext, WorkbookHandle,
+  XlsxDefinedNamesRequest, XlsxDefinedNamesResult, XlsxPngOptions, XlsxPngTarget, XlsxReadRequest, XlsxReadResult,
+  XlsxFindRequest, XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxFontFace, XlsxPngFont, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import { editorExportFaces } from '../useDefaultFonts';
+import { hasLoneSurrogate } from '../mediaPath';
 import type { XlsxPluginDocumentAccess } from '../plugins/createPluginDocumentAccess';
+import type { createPeerlessPluginDocument } from '../plugins/createPeerlessPluginDocument';
 import type { XlsxAdmission } from '../plugins/createPluginClients';
 import { guardAsyncEditorApi } from './guardAsyncEditorApi';
 import { XlsxCommandAdmissionError, xlsxCommandController } from '../commands/createXlsxCommandStore';
@@ -13,6 +16,7 @@ import { PeerlessWorkerCommandRefusal, type PeerlessWorkerInputCoordinator } fro
 import type { WorkerEditorApiBridge } from './createWorkerEditorApi';
 import type { PeerlessWorkbookSession } from './usePeerlessSessionWorkbook';
 import type { AsyncCollaborationReplica } from '@betteroffice/xlsx/collaboration';
+import { copyWorkbookCalculationContext } from '../../../../shared/office-session/workbookCalculationContext';
 
 export interface XlsxProposalRequest {
   agentId: string;
@@ -37,14 +41,23 @@ export interface XlsxAsyncEditorApi {
   recoverySave(): Promise<{ bytes: Uint8Array; recovery: true }>;
   /** Commits pending input before reading the workbook version. */
   version(): Promise<string>;
+  calculationStatus(): Promise<CalculationStatus>;
+  setCalculationContext(ctx: WorkbookCalculationContext | null): Promise<void>;
+  recalculate(): Promise<CalculationStatus>;
   /** Reads cells after pending input commits. */
   readCells(request: XlsxReadRequest): Promise<XlsxReadResult>;
   /** Searches display text after pending input commits. */
   findText(request: XlsxFindRequest): Promise<XlsxFindResult>;
+  /** Original bytes of a picture part; `undefined` when no picture draws it. */
+  mediaBytes(path: string): Promise<Uint8Array | undefined>;
+  readProposals(): Promise<{ ok: true; version: string; proposals: (Proposal & { stale: boolean })[] }>;
+  readConditionalFormats(request: { sheetId: string }): Promise<{ ok: boolean; version: string; rules: ConditionalFormatInfo[] }>;
+  readDefinedNames(request?: XlsxDefinedNamesRequest): Promise<XlsxDefinedNamesResult>;
   /** Refuses with `read-only` while the editor is read-only. */
   validateEdits(request: XlsxEditRequest): Promise<XlsxValidationResult>;
   /** Applies against `expectVersion` after pending input commits; notifies once if applied. */
   applyEdits(request: XlsxEditRequest): Promise<XlsxEditResult>;
+  save(options: { warnings: true }): Promise<SaveResult>;
   /** Commits pending input, returns bytes and calls onSave without downloading. */
   save(): Promise<Uint8Array>;
   readonly commands: XlsxCommandStore;
@@ -62,7 +75,7 @@ export interface XlsxAsyncEditorApi {
 export { XlsxAsyncApiSyncAccessError } from './asyncApiErrors';
 
 export interface XlsxAsyncExportBridge {
-  editorDocument?(): XlsxPluginDocumentAccess | null;
+  editorDocument?(): ReturnType<typeof createPeerlessPluginDocument> | null;
   saved?(bytes: Uint8Array): void;
   exportCoordinator(): PeerlessWorkerInputCoordinator | null;
   /** The editor's `defaultFonts` setting, which decides the faces a PNG export forwards. */
@@ -72,7 +85,8 @@ export interface XlsxAsyncExportBridge {
 export function createAsyncEditorApi(
   session: PeerlessWorkbookSession,
   commands: XlsxCommandStore,
-  bridge: () => WorkerEditorApiBridge & Partial<XlsxAsyncExportBridge>
+  bridge: () => WorkerEditorApiBridge & Partial<XlsxAsyncExportBridge>,
+  exportFonts?: (fonts: readonly XlsxPngFont[]) => Promise<XlsxFontFace[] | undefined>,
 ): XlsxAsyncEditorApi {
   const assertCurrent = () => {
     if (!session.current || session.retiring) throw new XlsxCommandAdmissionError('document-replaced');
@@ -133,6 +147,31 @@ export function createAsyncEditorApi(
     const document = editorDocument();
     return await admittedValue(await document.admit(session, () => operation(document), true));
   });
+  function save(options: { warnings: true }): Promise<SaveResult>;
+  function save(): Promise<Uint8Array>;
+  function save(options?: { warnings: true }): Promise<Uint8Array | SaveResult> {
+    return call(async () => {
+      if (!session.ready) throw new XlsxCommandAdmissionError('editor-unavailable');
+      const input = bridge().exportCoordinator?.();
+      if (!input) throw new XlsxCommandAdmissionError('editor-unavailable');
+      if (options?.warnings === true) {
+        const result = await input.runAfterPendingInput(() => {
+          assertCurrent();
+          if (session.failure) throw session.failure;
+          return session.session.saveWithWarnings();
+        }, true);
+        assertCurrent();
+        if (session.failure) throw session.failure;
+        bridge().saved?.(result.bytes);
+        return result;
+      }
+      const bytes = await input.save();
+      assertCurrent();
+      if (session.failure) throw session.failure;
+      bridge().saved?.(bytes);
+      return bytes;
+    });
+  }
   const collaboration: AsyncCollaborationReplica | null = replica ? {
     clientId: replica.clientId,
     encodeStateVector: () => call(() => session.session.call.collaborationStateVector()),
@@ -167,6 +206,27 @@ export function createAsyncEditorApi(
       if (!result.ok) throw new XlsxCommandAdmissionError('input-failed');
       return result.version;
     }),
+    calculationStatus: () => hostRead(() => session.session.call.calculationStatus()),
+    setCalculationContext(ctx) {
+      return call(async () => {
+        const captured = copyWorkbookCalculationContext(ctx);
+        const document = editorDocument();
+        const input = bridge().exportCoordinator?.();
+        if (!input) throw new XlsxCommandAdmissionError('editor-unavailable');
+        const status = await input.setCalculationContext(captured, () => {
+          if (document.identity() !== session) throw new XlsxCommandAdmissionError('document-replaced');
+        });
+        if (typeof status.result === 'string') throw new TypeError(status.result);
+      });
+    },
+    recalculate: () => call(async () => {
+      const document = editorDocument();
+      const result = admittedValue(await document.admitEdits(session, 'recalculate'));
+      if ('failure' in result) {
+        throw Object.assign(new Error(result.failure.message), result, { code: result.failure.code });
+      }
+      return result;
+    }),
     readCells(request) {
       const captured = structuredClone(request);
       return hostRead(async (document) => {
@@ -182,6 +242,24 @@ export function createAsyncEditorApi(
         if (!result.ok && !('version' in result)) throw new XlsxCommandAdmissionError('input-failed');
         return result;
       });
+    },
+    mediaBytes: (path) => hostRead(async () => {
+      if (hasLoneSurrogate(path)) return undefined;
+      try {
+        const bytes = await session.session.call.mediaBytes(path);
+        return bytes === undefined ? undefined : new Uint8Array(bytes);
+      } catch (error) {
+        if (error instanceof Error && error.message === `no picture draws ${path}`) return undefined;
+        throw error;
+      }
+    }),
+    readProposals: () => hostRead(() => session.readProposals()),
+    readConditionalFormats({ sheetId }) {
+      return hostRead(() => session.session.call.readConditionalFormats({ sheetId }));
+    },
+    readDefinedNames(request) {
+      const captured = structuredClone(request);
+      return hostRead(() => session.session.call.listDefinedNames(captured));
     },
     validateEdits(request) {
       const captured = structuredClone(request);
@@ -199,16 +277,7 @@ export function createAsyncEditorApi(
         return admittedValue(await document.admitEdits<never>(session, captured, () => null, (write) => write()));
       });
     },
-    save: () => call(async () => {
-      if (!session.ready) throw new XlsxCommandAdmissionError('editor-unavailable');
-      const input = bridge().exportCoordinator?.();
-      if (!input) throw new XlsxCommandAdmissionError('editor-unavailable');
-      const bytes = await input.save();
-      assertCurrent();
-      if (session.failure) throw session.failure;
-      bridge().saved?.(bytes);
-      return bytes;
-    }),
+    save,
     commands: xlsxCommandController(commands)!.guarded(assertCurrent),
     collaboration,
     async proposeChanges(request) {
@@ -248,8 +317,13 @@ export function createAsyncEditorApi(
       const wire = structuredClone(rest);
       const defaultFonts = bridge().defaultFonts?.();
       return async () => {
+        if (exportFonts) signal?.throwIfAborted();
         const call = session.session.call;
-        const fonts = wire.fonts ?? await editorExportFaces(await call.renderPngFonts(captured, wire), call.decodeFontFace, defaultFonts);
+        const fonts = wire.fonts ?? (exportFonts ? await call.renderPngFonts(captured, wire).then((requests) => {
+          assertCurrent();
+          signal?.throwIfAborted();
+          return exportFonts(requests);
+        }) : await editorExportFaces(await call.renderPngFonts(captured, wire), call.decodeFontFace, defaultFonts));
         return call.renderPng(captured, { ...wire, fonts, signal });
       };
     }),

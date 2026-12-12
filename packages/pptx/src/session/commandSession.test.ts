@@ -13,6 +13,8 @@ import type { SlideDisplayList } from '../types';
 import { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection } from '../textFormatting';
 import type { PptxDocument } from '../wasm/engine';
 import * as wasm from '../wasm/loader';
+import { directMutationCases, directMutationError, pictureTransportCases } from './__fixtures__/directMutations';
+import { addSourceLayouts } from './__fixtures__/sourceLayouts';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
 import { registerPresentationCommandHandlers } from './commandHost';
 import { hitGeometry, indexGeometry, indexHitGeometry, navigateGeometry } from './commandGeometry';
@@ -28,6 +30,7 @@ import {
   type PresentationCommandIntent,
   type PresentationCommandMethods,
   type PresentationCommandMotion,
+  type PresentationCommandMutation,
   type PresentationCommandFrameTag,
   type PresentationCommandOpenResult,
   type PresentationCommandOutcome,
@@ -144,13 +147,13 @@ async function engineHost() {
     }
     pair.host.post(message, transfer);
   } };
-  createSessionHost<PresentationCommandMethods, PresentationCommandEvents, null>(transport, {
+  const { scheduler } = createSessionHost<PresentationCommandMethods, PresentationCommandEvents, null>(transport, {
     handlers: registration.handlers, policies: registration.policies,
     context: null, onDispose: registration.dispose,
   });
   const font = await readFile(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url));
   return {
-    transport: pair.client, Document, documents, sentBuffers, registration,
+    transport: pair.client, Document, documents, sentBuffers, registration, scheduler,
     options: { ...identity, clientId: 7811,
       fonts: [{ family: 'Liberation Sans', bytes: new Uint8Array(font).buffer }] },
     document(): PptxDocument {
@@ -185,6 +188,252 @@ async function open(texts?: string[], readOnly = false, bytes?: Uint8Array) {
     throw error;
   }
 }
+
+test('invoke routes direct text and shape mutations and refuses engine validation failures', async () => {
+  const file = await deck();
+  const session = await open(undefined, false, file);
+  const handle = session.handle();
+  const direct = wasm.openPresentation(file, { clientId: session.options.clientId });
+  try {
+    let ack: PresentationCommandAck = session.state;
+    let seq = 0;
+    const { slideId, storyId } = (await session.read()).stories[0]!;
+    const cases = directMutationCases(slideId, storyId);
+    const invoke = (method: string, args: unknown[]) => session.rpc.call.command(envelope(ack, ++seq, {
+      kind: 'invoke', payload: { ...input, ...{ method, args } as PresentationCommandMutation },
+    }));
+    for (const [method, { valid, invalid }] of Object.entries(cases)) {
+      const version = ack.version;
+      const mutation = direct[method as keyof typeof cases];
+      const { name, message } = directMutationError(() => Reflect.apply(mutation, direct, invalid));
+      ack = await invoke(method, invalid);
+      expect(ack.outcomes).toEqual([{ seq, status: 'refused', reason: 'invalid-payload', committed: false }]);
+      expect(ack.version).toBe(version);
+      expect(ack.mutationResult).toMatchObject({ seq, error: { name, message } });
+      expect(session.rpc.failure).toBeUndefined();
+
+      const expected = Reflect.apply(mutation, direct, valid);
+      ack = await invoke(method, valid);
+      expect(ack.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+      expect(ack.mutationResult).toEqual(expected);
+      expect(handle.snapshot()).toEqual(direct.snapshot());
+      expect(handle.story(storyId)).toEqual(direct.story(storyId));
+    }
+
+    ack = await session.rpc.call.command(envelope(ack, ++seq, { kind: 'setReadOnly', payload: { ...input, readOnly: true } }));
+    for (const [method, { valid }] of Object.entries(cases)) {
+      const version = ack.version;
+      ack = await invoke(method, valid);
+      expect(ack.outcomes).toEqual([{ seq, status: 'refused', reason: 'read-only', committed: false }]);
+      expect(ack.version).toBe(version);
+    }
+  } finally { direct.dispose(); await session.dispose(); }
+}, 30_000);
+
+test('invoke addPicture rejects unmeasurable or oversized media sent directly to the host', async () => {
+  const session = await open();
+  try {
+    const { slideId, storyId } = (await session.read()).stories[0]!;
+    let ack: PresentationCommandAck = session.state;
+    let seq = 0;
+    const addPicture = spyOn(session.handle(), 'addPicture');
+    const cases = pictureTransportCases(slideId);
+    for (const testCase of [cases['one byte over the limit'], cases['non-string media']]) {
+      const args = testCase.args as Extract<PresentationCommandMutation, { method: 'addPicture' }>['args'];
+      ack = await session.rpc.call.command(envelope(ack, ++seq, { kind: 'invoke',
+        payload: { ...input, method: 'addPicture', args } }));
+      expect(ack.outcomes).toEqual([{ seq, status: 'refused', reason: 'invalid-payload', committed: false }]);
+      expect(ack.mutationResult).toMatchObject({ seq, error: { name: 'Error' } });
+      expect(ack.version).toBe(session.state.version);
+    }
+    expect(addPicture).not.toHaveBeenCalled();
+    expect(session.rpc.failure).toBeUndefined();
+    const { valid } = directMutationCases(slideId, storyId).addPicture;
+    ack = await session.rpc.call.command(envelope(ack, ++seq, { kind: 'invoke',
+      payload: { ...input, method: 'addPicture', args: valid } }));
+    expect(ack.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+    expect(ack.mutationResult).toMatchObject({ slideId, index: 1 });
+    expect(addPicture).toHaveBeenCalledTimes(1);
+  } finally { await session.dispose(); }
+});
+
+test('invoke refuses a method that is not a string and serves the next command', async () => {
+  const session = await open();
+  try {
+    const { storyId } = (await session.read()).stories[0]!;
+    const { length } = session.handle().story(storyId);
+    let ack: PresentationCommandAck = session.state;
+    let seq = 0;
+    const invoke = (method: unknown) => session.rpc.call.command(envelope(ack, ++seq, { kind: 'invoke',
+      payload: { ...input, ...{ method, args: [storyId, 0, 'Next '] } as unknown as PresentationCommandMutation } }));
+    for (const method of [{ toString: null, valueOf: null }, ['insertText'], null, 42]) {
+      ack = await invoke(method);
+      expect(ack.outcomes).toEqual([{ seq, status: 'refused', reason: 'invalid-payload', committed: false }]);
+      expect(session.rpc.failure).toBeUndefined();
+    }
+    ack = await invoke('insertText');
+    expect(ack.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+    expect(session.handle().story(storyId).length).toBe(length + 'Next '.length);
+  } finally { await session.dispose(); }
+});
+
+test('invoke groups direct text mutations into separate undo steps', async () => {
+  const session = await open();
+  try {
+    const { storyId } = (await session.read()).stories[0]!;
+    const original = session.handle().story(storyId);
+    const inserted = await session.rpc.call.command(envelope(session.state, 1, { kind: 'invoke',
+      payload: { ...input, method: 'insertText', args: [storyId, 0, 'Inserted ', { bold: true }] } }));
+    const afterInsert = session.handle().story(storyId);
+    const split = await session.rpc.call.command(envelope(inserted, 2, { kind: 'invoke',
+      payload: { ...input, method: 'insertParagraphBreak', args: [storyId, 4] } }));
+    expect(session.handle().story(storyId)).not.toEqual(afterInsert);
+    const firstUndo = await session.rpc.call.command(envelope(split, 3, { kind: 'undo', payload: input }));
+    expect(session.handle().story(storyId)).toEqual(afterInsert);
+    await session.rpc.call.command(envelope(firstUndo, 4, { kind: 'undo', payload: input }));
+    expect(session.handle().story(storyId)).toEqual(original);
+  } finally { await session.dispose(); }
+});
+
+test('worker inspects source layouts once after the open reply carries the first frame', async () => {
+  const host = await engineHost();
+  const schedule = spyOn(host.scheduler, 'schedule');
+  const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(
+    host.transport, { methods: PRESENTATION_COMMAND_METHODS }
+  );
+  const inspectLayouts = wasm.inspectPresentationLayouts;
+  const frameRepliesAtInspection: number[] = [];
+  let inspected!: () => void;
+  const inspection = new Promise<void>((resolve) => { inspected = resolve; });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts').mockImplementation((source) => {
+    frameRepliesAtInspection.push(host.sentBuffers.length);
+    inspected();
+    return inspectLayouts(source);
+  });
+  try {
+    const source = await deck();
+    const state = await rpc.call.openCommandEditor(source.slice().buffer, { ...host.options, defaultFonts: false });
+    expect(state.frame).toBeDefined();
+    await inspection;
+    expect(frameRepliesAtInspection).toEqual([1]);
+    const expected = inspectLayouts(source);
+    await expect(rpc.call.accessCommandEditor({ ...identity, seq: 0 }, 'layouts', [])).resolves.toEqual(expected);
+    await expect(rpc.call.accessCommandEditor({ ...identity, seq: 0 }, 'layouts', [])).resolves.toEqual(expected);
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(schedule.mock.calls.filter(([task]) => task.kind === 'source-layouts')).toHaveLength(1);
+  } finally { schedule.mockRestore(); inspect.mockRestore(); await rpc.dispose(); host.dispose(); }
+});
+
+test('worker layout reads before inspection return all in-thread layouts', async () => {
+  const zip = await JSZip.loadAsync(await deck());
+  await addSourceLayouts(zip);
+  const source = await zip.generateAsync({ type: 'uint8array' });
+  const host = await engineHost();
+  const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(host.transport,
+    { methods: PRESENTATION_COMMAND_METHODS });
+  const schedule = host.scheduler.schedule;
+  const held: Parameters<typeof schedule>[0][] = [];
+  const scheduled = spyOn(host.scheduler, 'schedule').mockImplementation((task) => {
+    if (task.kind === 'source-layouts') held.push(task);
+    else schedule(task);
+  });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts');
+  try {
+    await rpc.call.openCommandEditor(source.slice().buffer, { ...host.options, defaultFonts: false });
+    const fence = { ...identity, seq: 0 };
+    const read = rpc.call.accessCommandEditor(fence, 'layouts', []);
+    void read.catch(() => {});
+    await rpc.call.accessCommandEditor(fence, 'snapshot', []);
+    expect(inspect).not.toHaveBeenCalled();
+    expect(held).toHaveLength(1);
+    schedule(held[0]!);
+    const actual = await read;
+    expect(inspect).toHaveBeenCalledTimes(1);
+    const direct = wasm.openPresentation(source);
+    try {
+      const expected = direct.layouts();
+      expect(expected).toHaveLength(2);
+      expect(actual).toEqual(expected);
+    } finally { direct.dispose(); }
+  } finally { scheduled.mockRestore(); inspect.mockRestore(); await rpc.dispose(); host.dispose(); }
+});
+
+test('headless worker inspects source layouts without a follow-up request', async () => {
+  const source = await deck();
+  const inspectLayouts = wasm.inspectPresentationLayouts;
+  let inspected!: () => void;
+  const inspection = new Promise<void>((resolve) => { inspected = resolve; });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts').mockImplementation((bytes) => {
+    const layouts = inspectLayouts(bytes);
+    inspected();
+    return layouts;
+  });
+  try {
+    const host = await open(undefined, false, source);
+    try {
+      await inspection;
+      expect(inspect).toHaveBeenCalledTimes(1);
+    } finally { await host.dispose(); }
+  } finally { inspect.mockRestore(); }
+});
+
+test('disposing with a queued source layout inspection rejects the pending read', async () => {
+  const host = await engineHost();
+  const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(host.transport,
+    { methods: PRESENTATION_COMMAND_METHODS });
+  const schedule = host.scheduler.schedule;
+  const queued: Parameters<typeof schedule>[0][] = [];
+  const scheduled = spyOn(host.scheduler, 'schedule').mockImplementation((task) => {
+    if (task.kind === 'source-layouts') queued.push(task);
+    else schedule(task);
+  });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts');
+  try {
+    const source = await deck();
+    await rpc.call.openCommandEditor(source.slice().buffer, { ...host.options, defaultFonts: false });
+    const fence = { ...identity, seq: 0 };
+    const outcome = rpc.call.accessCommandEditor(fence, 'layouts', []).catch((error: unknown) => error);
+    await rpc.call.accessCommandEditor(fence, 'snapshot', []);
+    expect(queued).toHaveLength(1);
+    host.registration.dispose();
+    const error = await outcome;
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toHaveProperty('message', 'Presentation command session is disposed');
+    expect(await queued[0]!.run(0)).toBe('done');
+    expect(inspect).not.toHaveBeenCalled();
+  } finally { scheduled.mockRestore(); inspect.mockRestore(); await rpc.dispose(); host.dispose(); }
+});
+
+test('worker fails the session on an idle source layout trap before any layout read', async () => {
+  const host = await engineHost();
+  const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(
+    host.transport, { methods: PRESENTATION_COMMAND_METHODS });
+  const trap = new Error('BetterOffice engine memory budget exceeded');
+  const failure = new Promise<SessionFailure>((resolve) => { rpc.onFailure(resolve); });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts').mockImplementation(() => { throw trap; });
+  try {
+    const source = await deck();
+    await rpc.call.openCommandEditor(source.slice().buffer, { ...host.options, defaultFonts: false });
+    expect(await failure).toMatchObject({ name: 'SessionFailure', code: 'trap', message: trap.message });
+    expect(inspect).toHaveBeenCalledTimes(1);
+    await expect(rpc.call.accessCommandEditor({ ...identity, seq: 0 }, 'snapshot', []))
+      .rejects.toMatchObject({ name: 'SessionFailure', code: 'trap', message: trap.message });
+    expect(rpc.failure).toMatchObject({ code: 'trap', message: trap.message });
+  } finally { inspect.mockRestore(); await rpc.dispose(); host.dispose(); }
+});
+
+test('worker layout reads preserve the inspection error name and code', async () => {
+  const error = Object.assign(new TypeError('Invalid layout source'), { code: 'invalid-source' });
+  const inspect = spyOn(wasm, 'inspectPresentationLayouts').mockImplementation(() => { throw error; });
+  try {
+    const host = await open();
+    try {
+      await expect(host.rpc.call.accessCommandEditor(host.fence(0), 'layouts', []))
+        .rejects.toMatchObject({ name: error.name, code: error.code, message: error.message });
+      expect((await host.read()).stories).not.toHaveLength(0);
+    } finally { await host.dispose(); }
+  } finally { inspect.mockRestore(); }
+});
 
 test('font decoder RPC works before document open and preserves payload and decode errors', async () => {
   const host = await engineHost();
@@ -408,6 +657,93 @@ test('command frames reuse metadata until activation or topology changes', async
   } finally { metadata.mockRestore(); await host.dispose(); }
 });
 
+test('invoke setSlideLayout publishes slide metadata through undo and redo', async () => {
+  const zip = await JSZip.loadAsync(await deck(['alpha', 'beta']));
+  await addSourceLayouts(zip);
+  zip.file('ppt/slides/_rels/slide2.xml.rels', await zip.file('ppt/slides/_rels/slide1.xml.rels')!.async('string'));
+  const host = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+  const metadata = spyOn(wasm, 'presentationMetadata');
+  try {
+    const { id: slideId, layoutPartPath: originalLayout } = host.state.slides[0]!;
+    const secondSlide = host.state.slides[1]!;
+    const targetLayout = 'ppt/slideLayouts/slideLayout2.xml';
+    expect(originalLayout).toBe('ppt/slideLayouts/slideLayout1.xml');
+    expect(secondSlide.layoutPartPath).toBe(originalLayout);
+    expect(host.state.activeSlideId).toBe(slideId);
+    const command = async (basis: PresentationCommandAck, seq: number, intent: PresentationCommandIntent) => {
+      const reply = await host.registration.handlers.command(null, envelope(basis, seq, intent));
+      if (!('value' in reply)) throw new Error('Expected a transferable command acknowledgement');
+      return reply.value;
+    };
+    const setLayout = (id: string): PresentationCommandIntent => ({
+      kind: 'invoke', payload: { ...input, method: 'setSlideLayout', args: [id, targetLayout] },
+    });
+    const changed = await command(host.state, 1, setLayout(slideId));
+    expect(changed.outcomes).toEqual([{ seq: 1, status: 'applied', committed: true }]);
+    const heldSlides = changed.slides!;
+    const heldRow = heldSlides[0]!;
+    expect(heldRow.layoutPartPath).toBe(targetLayout);
+
+    const undone = await command(changed, 2, { kind: 'undo', payload: input });
+    expect(undone.slides?.[0]?.layoutPartPath).toBe(originalLayout);
+    expect(undone.slides).not.toBe(heldSlides);
+    expect(heldSlides[0]).toBe(heldRow);
+    expect(heldRow.layoutPartPath).toBe(targetLayout);
+    const redone = await command(undone, 3, { kind: 'redo', payload: input });
+    expect(redone.slides?.[0]?.layoutPartPath).toBe(targetLayout);
+
+    const changedSecond = await command(redone, 4, setLayout(secondSlide.id));
+    expect(changedSecond.outcomes).toEqual([{ seq: 4, status: 'applied', committed: true }]);
+    expect(changedSecond.activeSlideId).toBe(slideId);
+    expect(changedSecond.slides?.[1]).toMatchObject({ id: secondSlide.id, layoutPartPath: targetLayout });
+    expect(changedSecond.slides?.[0]).toBe(redone.slides?.[0]);
+    expect(metadata).not.toHaveBeenCalled();
+  } finally { metadata.mockRestore(); await host.dispose(); }
+});
+
+test('refused setSlideLayout and addTextBox have the same effect on typing undo', async () => {
+  const textAfterUndo = async (method: 'setSlideLayout' | 'addTextBox') => {
+    const host = await open(['alpha']);
+    try {
+      const story = (await host.read()).stories[0]!;
+      const [, draft] = directMutationCases(story.slideId, story.storyId).addTextBox.valid;
+      const mutation: PresentationCommandMutation = method === 'setSlideLayout'
+        ? { method, args: [story.slideId, 'ppt/slideLayouts/missing.xml'] }
+        : { method, args: ['missing-slide', draft] };
+      const typedA = await host.rpc.call.command(envelope(host.state, 1, insert(selection(story), 'a')));
+      const refused = await host.rpc.call.command(envelope(typedA, 2, {
+        kind: 'invoke', payload: { ...input, ...mutation },
+      }));
+      expect(refused.outcomes).toEqual([{ seq: 2, status: 'refused', reason: 'invalid-payload', committed: false }]);
+      expect(refused.mutationResult).toMatchObject({ seq: 2, error: { message: expect.any(String) } });
+      const typedB = await host.rpc.call.command(envelope(refused, 3, insert(selection(story, 1), 'b')));
+      expect((await host.read(3)).stories[0]?.text).toBe(`ab${story.text}`);
+      const undone = await host.rpc.call.command(envelope(typedB, 4, { kind: 'undo', payload: input }));
+      expect(undone.outcomes).toEqual([{ seq: 4, status: 'applied', committed: true }]);
+      return (await host.read(4)).stories[0]!.text;
+    } finally { await host.dispose(); }
+  };
+  expect(await textAfterUndo('setSlideLayout')).toBe(await textAfterUndo('addTextBox'));
+});
+
+test('undoing plain typing does not read presentation metadata', async () => {
+  const host = await open();
+  const metadata = spyOn(wasm, 'presentationMetadata');
+  try {
+    const target = selection((await host.read()).stories[0]!);
+    const original = host.handle().story(target.storyId);
+    const selected = await host.rpc.call.command(envelope(host.state, 1,
+      { kind: 'setSelection', payload: { ...input, selection: target } }));
+    const edited = await host.rpc.call.command(envelope(selected, 2, insert(target, 'typed ')));
+    expect(edited.outcomes).toMatchObject([{ status: 'applied', committed: true }]);
+    metadata.mockClear();
+    const undone = await host.rpc.call.command(envelope(edited, 3, { kind: 'undo', payload: input }));
+    expect(undone.outcomes).toMatchObject([{ status: 'applied', committed: true }]);
+    expect(host.handle().story(target.storyId)).toEqual(original);
+    expect(metadata).not.toHaveBeenCalled();
+  } finally { metadata.mockRestore(); await host.dispose(); }
+});
+
 test('deleted_thumbnail_targets_are_refused_before_revision_short_circuit', async () => {
   const host = await open();
   try {
@@ -464,6 +800,23 @@ test('s1_empty_open_read_save_without_frame', async () => {
     expect(client.state.activeSlideId).toBeNull();
     expect(frames).toHaveLength(0);
     expect((await client.save()).byteLength).toBeGreaterThan(0);
+  } finally { try { await client?.dispose(); } finally { host.dispose(); } }
+});
+
+test('client save options apply only to that save', async () => {
+  const host = await engineHost();
+  let client: PresentationCommandClient | undefined;
+  try {
+    client = await createPresentationCommandClient(await deck(), host.options, host.transport);
+    const plain = host.handle().save();
+    const save = spyOn(host.handle(), 'save');
+    try {
+      const options = { fonts: host.options.fonts.map((face) => ({ ...face, bytes: new Uint8Array(face.bytes) })) };
+      await client.save(options);
+      expect(save).toHaveBeenCalledWith(options);
+      expect(await client.save()).toEqual(plain);
+      expect(save).toHaveBeenNthCalledWith(2, undefined);
+    } finally { save.mockRestore(); }
   } finally { try { await client?.dispose(); } finally { host.dispose(); } }
 });
 

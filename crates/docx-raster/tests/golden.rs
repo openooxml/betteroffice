@@ -7,18 +7,22 @@ use docx_raster::{
     FontChains, ImageMap, ImageScope, RenderResources, measure_text, render_page, render_png,
     scoped_image_key,
 };
-use ooxml_text::{FontId, FontStore, shape};
+use ooxml_text::{FontId, FontStore, ShapedGlyph, ligature_features, shape};
 use serde_json::{Value, json};
 
 const FONT: &[u8] = include_bytes!("assets/Carlito-Regular.ttf");
+const ITALIC: &[u8] = include_bytes!("../../../packages/fonts/assets/Carlito-Italic.ttf");
+const LIBERATION: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
 
 fn fixture_resources() -> (FontStore, FontChains, ImageMap) {
     let mut fonts = FontStore::new();
     let id = fonts.register(FONT.to_vec()).expect("font");
+    let italic = fonts.register(ITALIC.to_vec()).expect("italic");
+    let liberation = fonts.register(LIBERATION.to_vec()).expect("liberation");
     let chains = FontChains::from([
-        ("carlito|0|0".to_string(), vec![id]),
+        ("carlito|0|0".to_string(), vec![id, liberation]),
         ("carlito|1|0".to_string(), vec![id]),
-        ("carlito|0|1".to_string(), vec![id]),
+        ("carlito|0|1".to_string(), vec![italic]),
         ("carlito|1|1".to_string(), vec![id]),
     ]);
     let images = ImageMap::from([(scoped_image_key(ImageScope::Body, "rIdImage"), source_png())]);
@@ -69,23 +73,25 @@ fn text_scene(fonts: &FontStore, font: FontId) -> DisplayList {
     )
 }
 
-fn glyph_scene(fonts: &FontStore, font: FontId) -> DisplayList {
-    let shaped = shape(fonts, font, "Glyph run", 20.0, &[]).expect("shape");
-    let mut pen = 12.0_f64;
-    let glyphs: Vec<Value> = shaped
+fn placed_glyphs(shaped: Vec<ShapedGlyph>, mut pen: f64, baseline: f64) -> Vec<Value> {
+    shaped
         .into_iter()
         .map(|glyph| {
             let placed = json!({
                 "id": glyph.glyph_id,
                 "x": pen + f64::from(glyph.x_offset),
-                "y": 33.0 - f64::from(glyph.y_offset),
+                "y": baseline - f64::from(glyph.y_offset),
                 "cluster": glyph.cluster,
                 "advance": glyph.x_advance
             });
             pen += f64::from(glyph.x_advance);
             placed
         })
-        .collect();
+        .collect()
+}
+
+fn glyph_scene(fonts: &FontStore, font: FontId) -> DisplayList {
+    let shaped = shape(fonts, font, "Glyph run", 20.0, &[]).expect("shape");
     list(
         180.0,
         50.0,
@@ -95,8 +101,204 @@ fn glyph_scene(fonts: &FontStore, font: FontId) -> DisplayList {
             "size": 20,
             "color": "#7030a0",
             "text": "Glyph run",
-            "glyphs": glyphs
+            "glyphs": placed_glyphs(shaped, 12.0, 33.0)
         })],
+    )
+}
+
+fn small_caps_scene() -> DisplayList {
+    list(
+        150.0,
+        48.0,
+        vec![json!({
+            "kind": "text",
+            "text": "Mix Maß",
+            "x": 12,
+            "baselineY": 32,
+            "width": 120,
+            "font": "400 26px Carlito, sans-serif",
+            "color": "#17365d",
+            "smallCaps": true,
+            "lang": "tr-TR",
+            "letterSpacing": 0.75
+        })],
+    )
+}
+
+fn all_caps_scene() -> DisplayList {
+    list(
+        150.0,
+        48.0,
+        vec![json!({
+            "kind": "text",
+            "text": "Straße",
+            "x": 12,
+            "baselineY": 32,
+            "width": 120,
+            "font": "400 26px Carlito, sans-serif",
+            "color": "#17365d",
+            "allCaps": true,
+            "lang": "de-DE"
+        })],
+    )
+}
+
+fn text_spacing_scene() -> DisplayList {
+    list(
+        170.0,
+        48.0,
+        vec![json!({
+            "kind": "text",
+            "text": "one two",
+            "x": 12,
+            "baselineY": 32,
+            "width": 140,
+            "font": "400 24px Carlito, sans-serif",
+            "color": "#17365d",
+            "letterSpacing": 1.25,
+            "wordSpacing": 9.5
+        })],
+    )
+}
+
+fn tab_leaders_scene() -> DisplayList {
+    list(
+        164.0,
+        75.0,
+        vec![
+            json!({
+                "kind": "text",
+                "text": "שלום",
+                "x": 105,
+                "baselineY": 28,
+                "width": 48,
+                "font": "400 22px Carlito, sans-serif",
+                "color": "#17365d",
+                "lang": "he-IL",
+                "rtl": true
+            }),
+            json!({
+                "kind": "text",
+                "text": "..........",
+                "x": 13,
+                "baselineY": 28,
+                "width": 85,
+                "font": "400 22px Carlito, sans-serif",
+                "color": "#17365d",
+                "rtl": true,
+                "leaderGlyphs": {"glyph": ".", "count": 10, "advance": 8.5, "rtl": true}
+            }),
+            json!({
+                "kind": "text",
+                "text": "Tabs",
+                "x": 12,
+                "baselineY": 56,
+                "width": 42,
+                "font": "400 22px Carlito, sans-serif",
+                "color": "#17365d",
+                "rtl": false
+            }),
+            json!({
+                "kind": "text",
+                "text": "..........",
+                "x": 64,
+                "baselineY": 56,
+                "width": 85,
+                "font": "400 22px Carlito, sans-serif",
+                "color": "#17365d",
+                "rtl": false,
+                "leaderGlyphs": {"glyph": ".", "count": 10, "advance": 8.5, "rtl": false}
+            }),
+        ],
+    )
+}
+
+fn text_styles_scene() -> DisplayList {
+    list(
+        160.0,
+        48.0,
+        vec![
+            json!({
+                "kind": "text",
+                "text": "Bold",
+                "x": 12,
+                "baselineY": 32,
+                "width": 53,
+                "font": "700 26px Carlito, sans-serif",
+                "color": "#17365d"
+            }),
+            json!({
+                "kind": "text",
+                "text": "Italic",
+                "x": 82,
+                "baselineY": 32,
+                "width": 55,
+                "font": "italic 400 26px Carlito, sans-serif",
+                "color": "#17365d"
+            }),
+        ],
+    )
+}
+
+fn text_shadow_scene() -> DisplayList {
+    list(
+        160.0,
+        62.0,
+        vec![json!({
+            "kind": "text",
+            "text": "Shadow",
+            "x": 12,
+            "baselineY": 41,
+            "width": 130,
+            "font": "400 32px Carlito, sans-serif",
+            "color": "#17365d",
+            "textShadow": "shadow"
+        })],
+    )
+}
+
+fn text_fallback_scene() -> DisplayList {
+    list(
+        160.0,
+        48.0,
+        vec![json!({
+            "kind": "text",
+            "text": "AאבZ",
+            "x": 12,
+            "baselineY": 32,
+            "width": 120,
+            "font": "400 26px Carlito, sans-serif",
+            "color": "#17365d"
+        })],
+    )
+}
+
+fn glyph_run_and_text_scene(fonts: &FontStore, font: FontId) -> DisplayList {
+    let text = "fi ti";
+    let features = ligature_features(Some("standardContextual"), None);
+    let shaped = shape(fonts, font, text, 26.0, &features).expect("shape");
+    list(
+        150.0,
+        48.0,
+        vec![
+            json!({
+                "kind": "glyphRun",
+                "fontId": font.to_u32(),
+                "size": 26,
+                "color": "#17365d",
+                "text": text,
+                "glyphs": placed_glyphs(shaped, 12.0, 32.0)
+            }),
+            json!({
+                "kind": "text",
+                "text": text,
+                "x": 82,
+                "baselineY": 32,
+                "width": 56,
+                "font": "400 26px Carlito, sans-serif",
+                "color": "#17365d"
+            }),
+        ],
     )
 }
 
@@ -261,6 +463,50 @@ fn golden_text() {
 fn golden_glyph_run() {
     let (fonts, _, _) = fixture_resources();
     check("glyph-run", &glyph_scene(&fonts, FontId::from_u32(0)));
+}
+
+#[test]
+fn golden_small_caps() {
+    check("small-caps", &small_caps_scene());
+}
+
+#[test]
+fn golden_all_caps() {
+    check("all-caps", &all_caps_scene());
+}
+
+#[test]
+fn golden_text_spacing() {
+    check("text-spacing", &text_spacing_scene());
+}
+
+#[test]
+fn golden_tab_leaders() {
+    check("tab-leaders", &tab_leaders_scene());
+}
+
+#[test]
+fn golden_text_styles() {
+    check("text-styles", &text_styles_scene());
+}
+
+#[test]
+fn golden_text_shadow() {
+    check("text-shadow", &text_shadow_scene());
+}
+
+#[test]
+fn golden_text_fallback() {
+    check("text-fallback", &text_fallback_scene());
+}
+
+#[test]
+fn golden_glyph_run_and_text() {
+    let (fonts, _, _) = fixture_resources();
+    check(
+        "glyph-run-and-text",
+        &glyph_run_and_text_scene(&fonts, FontId::from_u32(0)),
+    );
 }
 
 #[test]

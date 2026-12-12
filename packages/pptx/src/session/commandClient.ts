@@ -9,12 +9,15 @@ import { cancelWorkerEditTicket, createWorkerEditSession,
   sessionUnacknowledged } from '../../../../shared/office-session/commands/session';
 import type { CommandTicket } from '../../../../shared/office-session/commands/types';
 import type { PptxFontFace } from '../types';
-import type {
-  DefaultFontInstallation, DefaultFontInstallRequest, DefaultFontPayload, FontFaceLoading, FontFaceLoadRequest,
+import {
+  HOST_FONT_MAX_BYTES, type DefaultFontFace, type DefaultFontInstallation, type DefaultFontInstallRequest,
+  type DefaultFontPayload, type FontFaceLoading, type FontFaceLoadRequest, type FontPolicyOption,
 } from '../../../../shared/pptxDefaultFonts';
+import type { MissingFontPackReporting } from '../../../../shared/pptxMissingFontPack';
 import { createPresentationSharedAdapter,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
 import { presentationSharedInputs, type PresentationSharedInput } from './commandSharedInput';
+import { withCommandSvgDecoding } from './commandSvgDecoding';
 import {
   CommandOutcomeUnknown, PRESENTATION_COMMAND_METHODS,
   type PresentationCommandAck,
@@ -39,7 +42,6 @@ type CommandOpenInput = Omit<PresentationCommandOpenOptions, 'fonts' | 'fallback
   fallbackFonts?: readonly CommandFont[];
 };
 
-const HOST_FONT_MAX_BYTES = 64 * 1024 * 1024;
 const familyKey = (family: string) => family.trim().toLowerCase();
 const faceKey = ({ family, bold = false, italic = false }: Omit<PptxFontFace, 'bytes'>) =>
   JSON.stringify([familyKey(family), bold, italic]);
@@ -67,8 +69,10 @@ async function createCommandClient(
   transport: SessionTransport,
   shared: boolean
 ): Promise<PresentationCommandClient> {
-  const { pptxDefaultFontInstaller: installDefaultFonts, pptxFontFaceLoader: loadFontFace, ...wireOptions } =
-    options as CommandOpenInput & DefaultFontInstallation & FontFaceLoading;
+  const {
+    pptxDefaultFontInstaller: installDefaultFonts, pptxFontFaceLoader: loadFontFace, pptxMissingFontPack: reportMissingFontPack,
+    fontPolicy, ...wireOptions
+  } = options as CommandOpenInput & DefaultFontInstallation & FontFaceLoading & MissingFontPackReporting & FontPolicyOption;
   const pipe = createPresentationCollaborationPipe();
   type PendingPipeOutput = { batches: PipeOutputBatch<PptxPresencePeer>[]; ready: boolean };
   const pendingPipeOutputs: PendingPipeOutput[] = [];
@@ -103,6 +107,7 @@ async function createCommandClient(
   const transportErrors = new Set<(error: unknown) => void>();
   const outstandingCalls = new Set<number>();
   const suppliedFaces = new Set(options.fonts?.map(faceKey));
+  const svgTransport = withCommandSvgDecoding(transport);
   const guarded: SessionTransport = {
     post(message, transfer) {
       if (installDefaultFonts && isClientMessage(message) && message.kind === 'call' &&
@@ -132,16 +137,22 @@ async function createCommandClient(
         }
         listener(message);
       };
-      return transport.listen((message) => {
+      return svgTransport.listen((message) => {
         if (isHostMessage(message) && message.kind === 'event' && message.name === 'fontFaceRequest') {
-          const { id, family, bold, italic } = message.payload as FontFaceLoadRequest;
-          const reply = (bytes: ArrayBuffer | null) => {
-            try { transport.post({ protocol: 1, kind: 'pptx-font-face', id, bytes }, bytes ? [bytes] : []); } catch {}
+          const { id, ...request } = message.payload as FontFaceLoadRequest;
+          const retry = () => {
+            try { transport.post({ protocol: 1, kind: 'pptx-font-face', id, retry: true }); } catch {}
+          };
+          const reply = (result: ArrayBuffer | DefaultFontFace | null) => {
+            try {
+              const { bytes: source, ...face } = result instanceof ArrayBuffer ? { bytes: result } : result ?? { bytes: null };
+              const bytes = source instanceof ArrayBuffer && source.byteLength <= HOST_FONT_MAX_BYTES ? source.slice(0) : null;
+              transport.post({ protocol: 1, kind: 'pptx-font-face', id, bytes,
+                ...(bytes && !(result instanceof ArrayBuffer) ? { face } : {}) }, bytes ? [bytes] : []);
+            } catch {}
           };
           try {
-            void (loadFontFace?.({ family, bold, italic }) ?? Promise.resolve(null))
-              .then((bytes) => reply(bytes instanceof ArrayBuffer && bytes.byteLength <= HOST_FONT_MAX_BYTES
-                ? bytes.slice(0) : null), () => reply(null));
+            void (loadFontFace?.(request, retry) ?? Promise.resolve(null)).then(reply, () => reply(null));
           } catch { reply(null); }
           return;
         }
@@ -177,8 +188,14 @@ async function createCommandClient(
   };
   const rpc = createSessionClient<PresentationCommandMethods & PresentationSharedMethods, PresentationCommandEvents & {
     defaultFonts: PresentationCommandAck & DefaultFontPayload;
+    missingFontPack: { message: string };
   }>(guarded, {
     methods: { ...PRESENTATION_COMMAND_METHODS, edit: true, checkpoint: true },
+  });
+  const unmissing = rpc.on('missingFontPack', ({ message }) => {
+    try {
+      reportMissingFontPack?.(Object.assign(new Error(message), { name: 'MissingFontPack', code: 'MissingFontPack' }));
+    } catch {}
   });
   let state: PresentationCommandOpenResult;
   let recoveryUpdate: ArrayBuffer | undefined;
@@ -187,7 +204,8 @@ async function createCommandClient(
   try {
     const document = copyBytes(bytes);
     const transfer: Transferable[] = [document];
-    const input: PresentationCommandOpenOptions = { ...wireOptions, ...(loadFontFace ? { hostFontFaces: true } : {}),
+    const input: PresentationCommandOpenOptions & FontPolicyOption = { ...wireOptions, ...(loadFontFace ? { hostFontFaces: true } : {}),
+      ...(fontPolicy ? { fontPolicy } : {}),
       fonts: options.fonts?.map((face) => {
         const bytes = copyBytes(face.bytes);
         transfer.push(bytes);
@@ -459,13 +477,14 @@ async function createCommandClient(
       const position = fence(seq);
       return rpc.call.flushCommandEditor(position).then(install, (error: unknown) => reject(error, position.seq));
     },
-    async save() {
+    async save(options) {
       const error = unavailable();
       if (error) throw error;
+      const snapshot = options ? structuredClone(options) : undefined;
       if (editSession) await editSession.flush();
       const position = fence();
       try {
-        const result = await rpc.call.saveCommandEditor(position);
+        const result = await rpc.call.saveCommandEditor(position, snapshot);
         return new Uint8Array(result.bytes);
       } catch (error) { return reject(error, position.seq); }
     },
@@ -572,6 +591,7 @@ async function createCommandClient(
       unpipe();
       unack();
       unfonts();
+      unmissing();
       unfailure();
       listeners.clear();
       frameListeners.clear();

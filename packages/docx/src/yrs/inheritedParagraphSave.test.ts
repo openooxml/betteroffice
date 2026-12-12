@@ -33,11 +33,12 @@ function fixture(
   normalProperties = '',
   extraStyles = '',
   {
-    styles, numbering, table, normalBasedOn, firstProperties, tableStyle, headerProperties, latentStyles,
+    styles, numbering, table, normalBasedOn, firstProperties, tableStyle, cellProperties, headerProperties, latentStyles,
     defaults = '<w:spacing w:after="200" w:line="276" w:lineRule="auto"/>',
   }: {
     styles?: string; numbering?: string; table?: boolean; normalBasedOn?: string;
-    firstProperties?: string; tableStyle?: string; headerProperties?: string; latentStyles?: string; defaults?: string;
+    firstProperties?: string; tableStyle?: string; cellProperties?: string; headerProperties?: string;
+    latentStyles?: string; defaults?: string;
   } = {}
 ): Uint8Array {
   const parts: PartsMap = new Map();
@@ -72,7 +73,7 @@ function fixture(
   <w:p>${firstProperties ? `<w:pPr>${firstProperties}</w:pPr>` : ''}<w:r><w:t>Finding QA</w:t></w:r></w:p>
   <w:p><w:r><w:t>Conclusion QA</w:t></w:r></w:p>
   ${thirdProperties ? `<w:p><w:pPr>${thirdProperties}</w:pPr><w:r><w:t>Override QA</w:t></w:r></w:p>` : ''}
-  ${table ? `<w:tbl>${tableProperties}<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell QA</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` : ''}
+  ${table ? `<w:tbl>${tableProperties}<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p>${cellProperties ? `<w:pPr>${cellProperties}</w:pPr>` : ''}<w:r><w:t>Cell QA</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` : ''}
   ${headerProperties ? `<w:sectPr><w:headerReference w:type="default" r:id="${HEADER_RELATIONSHIP}"/></w:sectPr>` : ''}
 </w:body></w:document>`));
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
@@ -373,6 +374,93 @@ for (const { attribute, bidi, directBidi, side } of [
   }
 }
 
+test('model seeding cancels style indents for a direct numId of zero', async () => {
+  const numZero = '<w:numPr><w:numId w:val="0"/></w:numPr>';
+  const bytes = fixture(
+    `<w:pStyle w:val="Normal"/>${numZero}<w:ind w:firstLine="180"/>`,
+    '<w:ind w:start="720" w:end="360" w:hanging="360"/>',
+    '',
+    { firstProperties: `<w:pStyle w:val="Normal"/>${numZero}` },
+  );
+  const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
+  const session = await createYrsSession({ clientId: 66101 });
+  try {
+    documentToYrs(session, parsed);
+    const [canceled, inherited, direct] = session.paragraphs('body');
+    expect(canceled?.properties.indentLeft ?? 0).toBe(0);
+    expect(canceled?.properties.indentFirstLine ?? 0).toBe(0);
+    expect(canceled?.properties.indentRight).toBe(360);
+    expect(inherited?.properties).toMatchObject({ indentLeft: 720, indentFirstLine: -360, hangingIndent: true });
+    expect(direct?.properties.indentLeft ?? 0).toBe(0);
+    expect(direct?.properties).toMatchObject({ indentFirstLine: 180, hangingIndent: false });
+  } finally {
+    session.destroy();
+  }
+});
+
+test('direct numId zero ignores a table style named as the paragraph style', async () => {
+  const numZero = '<w:numPr><w:numId w:val="0"/></w:numPr>';
+  const bytes = fixture(
+    '<w:pStyle w:val="Cells"/>',
+    '',
+    '<w:style w:type="table" w:styleId="Cells"><w:pPr><w:ind w:left="540"/></w:pPr></w:style>',
+    { firstProperties: `<w:pStyle w:val="Cells"/>${numZero}` },
+  );
+  const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
+  const session = await createYrsSession({ clientId: 66101 });
+  try {
+    documentToYrs(session, parsed);
+    const paragraphs = session.paragraphs('body');
+    expect(paragraphs[0]?.properties.indentLeft ?? null).toBe(paragraphs[2]?.properties.indentLeft ?? null);
+  } finally {
+    session.destroy();
+  }
+});
+
+test('direct numId zero preserves an explicit style zero over document defaults', async () => {
+  const bytes = fixture('', '<w:ind w:left="0"/>', '', {
+    defaults: '<w:ind w:left="720" w:hanging="180"/>',
+    firstProperties: '<w:pStyle w:val="Normal"/><w:numPr><w:numId w:val="0"/></w:numPr>',
+  });
+  const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
+  const session = await createYrsSession({ clientId: 66101 });
+  try {
+    documentToYrs(session, parsed);
+    expect(session.paragraphs('body')[0]?.properties).toMatchObject({
+      indentLeft: 0, indentFirstLine: -180, hangingIndent: true,
+    });
+  } finally {
+    session.destroy();
+  }
+});
+
+test('both seeders clear the style first-line pair over table and document defaults for direct numId zero', async () => {
+  const bytes = fixture(
+    '',
+    '<w:ind w:left="720" w:firstLine="360"/>',
+    '<w:style w:type="table" w:styleId="Cells"><w:pPr><w:ind w:firstLine="240"/></w:pPr></w:style>',
+    {
+      defaults: '<w:ind w:hanging="360"/>',
+      table: true,
+      tableStyle: 'Cells',
+      cellProperties: '<w:pStyle w:val="Normal"/><w:numPr><w:numId w:val="0"/></w:numPr>',
+    },
+  );
+  const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
+  for (const seeder of ['native', 'projected'] as const) {
+    const session = await createYrsSession({ clientId: 66101 });
+    try {
+      if (seeder === 'native') session.seedFromDocx(bytes);
+      else documentToYrs(session, parsed);
+      expect(session.paragraphs('body:t0:r0c0')[0]?.properties).toMatchObject({
+        indentLeft: 0, indentFirstLine: 0, hangingIndent: false,
+      });
+    } finally {
+      session.destroy();
+    }
+  }
+});
+
 test('a direct indent that differs from its style survives a rewrite', async () => {
   const bytes = fixture('<w:ind w:left="1440"/>', '<w:ind w:left="720"/>');
   const xml = await repackAfter(bytes, editFirstText);
@@ -671,6 +759,73 @@ function numberingInstance(levels: string): string {
   return `<w:abstractNum w:abstractNumId="0">${levels}</w:abstractNum>` +
     '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
 }
+
+async function expectHostNumberedInsertRoundTrip(
+  styleId: string,
+  level: number,
+  numFmt: string,
+  levels: string,
+  styleName = styleId,
+): Promise<void> {
+  const style = `<w:style w:type="paragraph" w:styleId="${styleId}"><w:name w:val="${styleName}"/>` +
+    `<w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>`;
+  const bytes = fixture('', '', style, {
+    defaults: '',
+    numbering: numberingInstance(levels),
+  });
+  const session = await createYrsSession();
+  const reopened = await createYrsSession();
+  try {
+    session.openDocx(bytes, true);
+    const anchor = session.paragraphs('body')[0]!;
+    const result = session.applyEdits({
+      expectVersion: session.version(),
+      source: 'host',
+      steps: [{
+        op: 'insertParagraphs',
+        target: { story: 'body', paraId: anchor.paraId },
+        at: 'end',
+        paragraphs: [{ text: 'Numbered entry', styleId }],
+      }],
+    });
+    expect(result).toMatchObject({ ok: true, applied: true });
+    const live = session.paragraphs('body')[1]!;
+    expect(live.text).toBe('Numbered entry');
+    expect(live.properties).toMatchObject({
+      pStyle: styleId,
+      numPr: { numId: 1, ilvl: level },
+      listNumFmt: numFmt,
+    });
+
+    const saved = await saveYrsDocx(session, { updateModifiedDate: false });
+    reopened.openDocx(saved.bytes, true);
+    const paragraph = reopened.paragraphs('body')[1]!;
+    expect(paragraph.text).toBe(live.text);
+    expect(paragraph.properties).toEqual(live.properties);
+    const savedParagraph = paragraphs(documentXml(saved.bytes))[1]!;
+    expect(savedParagraph).toContain('>Numbered entry</w:t>');
+    expect(savedParagraph.match(/<w:pPr\b[^>]*>[\s\S]*?<\/w:pPr>/)?.[0])
+      .toBe(`<w:pPr><w:pStyle w:val="${styleId}"/></w:pPr>`);
+  } finally {
+    reopened.destroy();
+    session.destroy();
+  }
+}
+
+test('saveYrsDocx reopens a Host numbered insert with the same paragraph attributes', async () => {
+  await expectHostNumberedInsertRoundTrip('ListNumber', 0, 'decimal', numberingLevel(0, 1440));
+});
+
+test('saveYrsDocx reopens a Host List Bullet insert with the same paragraph attributes', async () => {
+  const level = '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="&#x2022;"/>' +
+    '<w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>';
+  await expectHostNumberedInsertRoundTrip('ListBullet', 0, 'bullet', level, 'List Bullet');
+});
+
+test('saveYrsDocx reopens a Host level-1 numbered insert with the same paragraph attributes', async () => {
+  const levels = numberingLevel(0, 720) + numberingLevel(1, 1440);
+  await expectHostNumberedInsertRoundTrip('ListLevelOne', 1, 'decimal', levels);
+});
 
 test('preserves the saved indent after zero edits in a styled cell and a numbered paragraph', async () => {
   const table = fixture('', '', INDENTED_TABLE_STYLE, { defaults: '', table: true, tableStyle: 'IndentedTable' });

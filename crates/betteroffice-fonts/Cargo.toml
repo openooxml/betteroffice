@@ -22,6 +22,7 @@ required-features = ["build"]
 [features]
 default = []
 wasm = ["dep:lol_alloc"]
+woff2 = ["dep:brotli-decompressor"]
 build = ["dep:zstd", "dep:serde", "dep:serde_json", "dep:sha2", "dep:semver", "wuff/brotli"]
 manager = ["dep:serde", "dep:serde_json", "dep:quick-xml"]
 fonts-latin = ["manager", "dep:betteroffice-fonts-latin"]
@@ -32,6 +33,7 @@ fonts-cjk = ["manager", "dep:betteroffice-fonts-cjk"]
 betteroffice-fonts-latin = { workspace = true, optional = true }
 betteroffice-fonts-intl = { workspace = true, optional = true }
 betteroffice-fonts-cjk = { workspace = true, optional = true }
+brotli-decompressor = { version = "=6.3.1", default-features = false, optional = true }
 wuff = { version = "=0.2.10", default-features = false }
 zstd = { version = "0.14.3", default-features = false, optional = true }
 serde = { version = "1", features = ["derive"], optional = true }

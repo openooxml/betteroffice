@@ -6,17 +6,18 @@ import { openXlsx, type XlsxAgentWorkbook } from './xlsx';
 import { openPptx, type PptxAgentPresentation } from './pptx';
 import { DocumentToolError, type DocumentRenderer } from './types';
 import type { OfficeFormat } from './tool-filter';
+import { blankDocument } from './blank';
 
 export class FileWorkspace {
-  private readonly documents = new Map<string, { path: string; document: DocxAgentDocument | XlsxAgentWorkbook | PptxAgentPresentation }>();
+  private readonly documents = new Map<string, { path?: string; document: DocxAgentDocument | XlsxAgentWorkbook | PptxAgentPresentation }>();
   private nextId = 1;
 
-  private constructor(readonly root: string, private readonly renderer?: DocumentRenderer, private readonly formats?: readonly OfficeFormat[], private readonly maxEdits?: number) {}
+  private constructor(readonly root: string, private readonly renderer?: DocumentRenderer, private readonly formats?: readonly OfficeFormat[], private readonly maxEdits?: number, private readonly createEnabled = false) {}
 
-  static async create(root: string, renderer?: DocumentRenderer, formats?: readonly OfficeFormat[], maxEdits?: number) {
+  static async create(root: string, renderer?: DocumentRenderer, formats?: readonly OfficeFormat[], maxEdits?: number, createEnabled = false) {
     const canonical = await realpath(root);
     if (!(await stat(canonical)).isDirectory()) throw new DocumentToolError('INVALID_ROOT', 'Workspace root must be a directory.');
-    return new FileWorkspace(canonical, renderer, formats, maxEdits);
+    return new FileWorkspace(canonical, renderer, formats, maxEdits, createEnabled);
   }
 
   async files(directory = '.', offset = 0) {
@@ -28,7 +29,7 @@ export class FileWorkspace {
     return {
       files: entries.slice(offset, offset + 100).map(entry => ({ path: relative(this.root, resolve(folder, entry.name)), kind: entry.isDirectory() ? 'directory' : extname(entry.name).slice(1).toLowerCase() })),
       nextOffset: offset + 100 < entries.length ? offset + 100 : null,
-      open: [...this.documents].map(([document, entry]) => ({ document, path: relative(this.root, entry.path) })),
+      open: [...this.documents].map(([document, entry]) => ({ document, path: entry.path === undefined ? null : relative(this.root, entry.path) })),
     };
   }
 
@@ -54,16 +55,28 @@ export class FileWorkspace {
       if (length !== info.size) throw new DocumentToolError('FILE_CHANGED', 'The file changed during access. Retry with a stable workspace.');
       bytes = buffer.subarray(0, length);
     } finally { await handle.close(); }
-    const options = { name: basename(file), maxEdits: this.maxEdits };
-    const document = format === '.xlsx' ? await openXlsx(bytes, options) : format === '.pptx' ? await openPptx(bytes, options) : await openDocx(bytes, { ...options, renderer: this.renderer });
+    return this.load(format.slice(1) as OfficeFormat, bytes, basename(file), file);
+  }
+
+  async createBlank(format: OfficeFormat) {
+    if (this.formats && !this.formats.includes(format)) throw new DocumentToolError('UNSUPPORTED_FORMAT', `Format ${format} is not enabled. Enabled formats: ${this.formats.join(', ')}.`);
+    if (this.documents.size >= 10) throw new DocumentToolError('DOCUMENT_LIMIT', 'Close a document before opening more than 10.');
+    return this.load(format, await blankDocument(format), `Untitled.${format}`);
+  }
+
+  private async load(format: OfficeFormat, bytes: Uint8Array, name: string, path?: string) {
+    const options = { name, maxEdits: this.maxEdits };
+    const document = format === 'xlsx' ? await openXlsx(bytes, options) : format === 'pptx' ? await openPptx(bytes, options) : await openDocx(bytes, { ...options, renderer: this.renderer });
     const id = `doc${this.nextId++}`;
-    this.documents.set(id, { path: file, document });
+    this.documents.set(id, { path, document });
     return { document: id, ...document.overview() };
   }
 
   get(id: string) {
     const entry = this.documents.get(id);
-    if (!entry) throw new DocumentToolError('UNKNOWN_DOCUMENT', 'Use office_open first, or office_files to list open document IDs.', { document: id });
+    if (!entry) throw new DocumentToolError('UNKNOWN_DOCUMENT', this.createEnabled
+      ? 'Use office_open or office_create first, or office_files to list open document IDs.'
+      : 'Use office_open first, or office_files to list open document IDs.', { document: id });
     return entry.document;
   }
 

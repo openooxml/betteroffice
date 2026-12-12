@@ -3,6 +3,9 @@ import { closeSync, mkdirSync, openSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+const LABEL = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const COLLECTION_MANIFEST_NOT_FOUND_EXIT_CODE = 44;
+
 export function privateMode(environment = process.env) {
   const value = environment.QUALITY_PRIVATE?.trim() ?? '';
   if (!['', 'false', 'true'].includes(value)) throw new Error('QUALITY_PRIVATE must be true, false or empty');
@@ -17,7 +20,7 @@ export function privateLogDirectory(environment = process.env) {
 }
 
 export async function runStep(label, command, args, environment = process.env) {
-  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(label ?? '')) throw new Error('Invalid private step label');
+  if (!LABEL.test(label ?? '')) throw new Error('Invalid private step label');
   if (!command) throw new Error('Missing private step command');
   const isPrivate = privateMode(environment);
   let output;
@@ -32,7 +35,11 @@ export async function runStep(label, command, args, environment = process.env) {
       child.on('error', () => done(127));
       child.on('close', (status, signal) => done(signal ? 1 : status ?? 1));
     });
-    if (isPrivate) process.stdout.write(`${label}: exit ${code}; output kept in the private log\n`);
+    if (isPrivate) {
+      process.stdout.write(`${label}: exit ${code}; output kept in the private log\n`);
+      if (label === 'plan' && code === COLLECTION_MANIFEST_NOT_FOUND_EXIT_CODE)
+        process.stdout.write('the private store answered HTTP 404 for the collection manifest\n');
+    }
     return code;
   } finally {
     if (output !== undefined) closeSync(output);
@@ -48,7 +55,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     process.exitCode = await runStep(label, command, args);
   } catch (error) {
-    process.stderr.write(`private-step: ${error.message}\n`);
+    process.stderr.write(process.env.QUALITY_PRIVATE?.trim() === 'true'
+      ? `${LABEL.test(label ?? '') ? label : 'private-step'}: exit 2\n`
+      : `private-step: ${error.message}\n`);
     process.exitCode = 2;
   }
 }

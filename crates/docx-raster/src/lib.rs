@@ -4,9 +4,14 @@
 compile_error!("betteroffice-docx-raster is server-side only");
 
 mod font;
+#[cfg(feature = "pdf")]
+mod pdf_raster;
 mod shadow;
 
 pub use font::{GlyphCache, measure_text};
+#[cfg(feature = "pdf")]
+#[doc(hidden)]
+pub use pdf_raster::PdfPictureRaster;
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, Hasher};
@@ -22,11 +27,12 @@ use docx_layout::display_list::{
     RevisionKind, ShapePathCommand, ShapePrimitive,
 };
 use docx_layout::skipped_effects::{PrimitiveAt, Region};
+use docx_layout::text_placement::FontSpecCache;
 use ooxml_raster::svg;
 use ooxml_raster::{
     clip_dashed_polyline, clipped_dash_outline, encode_png, parse_css_color, stroke_path_length,
 };
-use ooxml_text::{FontId, FontStore};
+use ooxml_text::FontStore;
 use serde_json::{Number, Value};
 use tiny_skia::{
     Color, FillRule, FilterQuality, GradientStop, IntRect, IntSize, LineCap, LineJoin,
@@ -34,10 +40,9 @@ use tiny_skia::{
     Rect, SpreadMode, Stroke, StrokeDash, Transform,
 };
 
-use font::{FontSpecCache, PaintContext};
+use font::PaintContext;
 
-/// Layout font chains keyed as `"<family lowercase>|<bold>|<italic>"`.
-pub type FontChains = HashMap<String, Vec<FontId>>;
+pub use docx_layout::text_placement::FontChains;
 
 /// Embedded image bytes keyed by display-list relationship ID.
 pub type ImageMap = HashMap<String, Vec<u8>>;
@@ -77,7 +82,8 @@ const MASK_BYTES_PER_PIXEL: u64 = 1;
 const CLIP_BYTES_PER_PIXEL: u64 = 5;
 // Keeps the affordable wave step count under f32 stagnation: raising the scratch
 // budget per pixel or lowering this turns `paint_wave`'s loop into a hang.
-const PATH_SEGMENT_BYTES: u64 = 40;
+#[doc(hidden)]
+pub const PATH_SEGMENT_BYTES: u64 = 40;
 const MAX_CACHED_CROP_MASKS: usize = 16;
 const MAX_CACHED_CROP_MASK_BYTES_PER_PIXEL: u64 = 8;
 const CLIP_SURFACE_SLACK: u64 = 4;
@@ -224,6 +230,8 @@ pub struct RenderedPage {
     pub skipped_images: usize,
     pub skipped_pictures: Vec<SkippedPicture>,
     pub skipped_effects: BTreeMap<String, usize>,
+    /// Stand-in faces drawn for requested families; filled by the facade.
+    pub substitutions: Vec<betteroffice_fonts::FontSubstitution>,
 }
 
 /// Renders one display-list page to deterministic PNG bytes.
@@ -292,6 +300,7 @@ pub fn render_page_cached_scaled(
         skipped_images: renderer.scratch.images.skipped,
         skipped_pictures: renderer.scratch.images.pictures,
         skipped_effects: renderer.scratch.skipped,
+        substitutions: Vec::new(),
     })
 }
 
@@ -3039,6 +3048,30 @@ fn paint_image_revision(
     let Some(revision) = &image.attrs.revision else {
         return Ok(());
     };
+    if let Some(color) = revision.revision_color.as_deref() {
+        let (y, width) = match revision.kind {
+            RevisionKind::Ins => (frame.y + frame.h + 3.0, 1.0),
+            RevisionKind::Del => (frame.y + frame.h / 2.0, 2.0),
+            RevisionKind::Format => return Ok(()),
+        };
+        return stroke_segment(
+            pixmap,
+            Segment {
+                x1: frame.x,
+                y1: y,
+                x2: frame.x + frame.w,
+                y2: y,
+            },
+            width,
+            color,
+            None,
+            transform,
+            mask,
+            opacity,
+            StrokeStyle::default(),
+            budget,
+        );
+    }
     let color = match revision.kind {
         RevisionKind::Ins => "rgb(46, 125, 50)",
         RevisionKind::Del => "rgb(198, 40, 40)",

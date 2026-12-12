@@ -108,6 +108,39 @@ the repository secret `NPM_FALLBACK_TOKEN`. The npm publish steps of
 tries OIDC first and uses the token only where the exchange fails. Delete the
 secret after the release and add the missing Trusted Publishers.
 
+## Canary releases
+
+`release.yml` schedules npm canaries daily at 03:17 UTC (`17 3 * * *`). The
+schedule runs when `CANARY_RELEASE` is `true`, and publishing requires green CI
+on main's head and no release in progress. A scheduled run is a no-op when
+every package in the plan already has a canary built from main's current head.
+An empty snapshot plan also skips the build. Publishing updates the `canary`
+dist-tag and leaves `latest` in place. The native platform packages publish
+before their roots, and all three roots publish before agents.
+
+- Install with `npm install @betteroffice/docx@canary`.
+- To dispatch a canary at any time, run **Release** on main with `canary`
+  checked. With `dry_run` (on by default), the workflow packages the canary for
+  validation and dispatches the native workflows for their packed install checks.
+
+**Which version a canary carries.** Changesets calculates base versions from
+pending patch, minor and major changesets.
+The canary appends `-canary.<UTC timestamp>` using `snapshot.useCalculatedVersion`
+and `snapshot.prereleaseTemplate` (`{tag}.{datetime}`) in `.changeset/config.json`.
+Packages with no calculated bump use their current base version. Each of the
+two published fixed groups shares a version based on its highest bump. One
+contains the twelve docx, xlsx and pptx packages (each format's core, `-react`,
+`-i18n` and `-native`). The other contains the four
+`@betteroffice/fonts{,-cjk,-intl,-latin}` packages.
+The `@betteroffice/vsdx{,-react,-i18n}` packages are private and get no canary.
+Other packages such as `@betteroffice/agents` are versioned individually.
+With `updateInternalDependencies` set to `patch`, a package gets at least a
+patch bump when a new internal runtime dependency version leaves its declared
+range, as when the format group moves from `0.6.1` to `0.7.0` and leaves the
+`^0.6.1` range used by `@betteroffice/agents`. A minor bump takes the format
+group from `0.6.1` to `0.7.0-canary.<timestamp>`, and a major bump takes it to
+`1.0.0-canary.<timestamp>`.
+
 ## Native packages
 
 `@betteroffice/{docx,pptx,xlsx}-native` are three roots with eight platform packages

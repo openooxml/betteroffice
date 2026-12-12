@@ -17,7 +17,9 @@ test('default and in-thread props preserve the async contextual API', () => {
       assertType<Equal<ReturnType<typeof api.exportStructured>, Promise<ReturnType<import('@betteroffice/xlsx').WorkbookHandle['exportStructured']>>>>();
       // @ts-expect-error
       api.handle;
+      assertType<Equal<Parameters<typeof api.save>, []>>();
       assertType<Equal<ReturnType<typeof api.save>, Promise<Uint8Array>>>();
+      assertType<Equal<typeof api.recalculate, () => Promise<import('@betteroffice/xlsx').CalculationStatus>>>();
     }} />,
     <XlsxEditor experimentalWorkerOpen={false} onReady={(api) => {
       assertType<Equal<typeof api, XlsxAsyncEditorApi>>();
@@ -69,7 +71,7 @@ test('exported union narrows and forwards through React wrappers', () => {
   const check = (props: XlsxEditorProps) => {
     if (!props.legacySyncApi) {
       assertType<Equal<typeof props, XlsxAsyncEditorProps>>();
-      props.onReady?.({} as XlsxAsyncEditorApi);
+      props.onReady?.({ recalculate: async () => ({ limitedCells: [] as string[] }) } as XlsxAsyncEditorApi);
     }
     const options: XlsxEditorProps = { onReady: (api) => {
       assertType<Equal<typeof api, XlsxAsyncEditorApi>>();

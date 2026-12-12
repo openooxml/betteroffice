@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { ImageLayoutTarget } from '@betteroffice/docx/docx';
 import type { WrapType } from '@betteroffice/docx/docx/wrapTypes';
-import { en as defaultLocale } from '@betteroffice/docx-i18n';
+import { en as defaultLocale } from '@betteroffice/docx-i18n/en';
 import { useTranslation } from '../../../i18n';
 import type { Translations } from '@betteroffice/docx-i18n';
 import { useImageContextMenu } from '../../ImageContextMenu';

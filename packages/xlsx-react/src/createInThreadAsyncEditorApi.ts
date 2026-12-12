@@ -1,3 +1,4 @@
+import type { CalculationStatus, SaveResult } from '@betteroffice/xlsx';
 import { XlsxSaveRefusedError } from './XlsxSaveRefusedError';
 import { editorExportFaces } from './useDefaultFonts';
 import type { XlsxEditorApi } from './XlsxEditor.types';
@@ -5,10 +6,16 @@ import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { guardAsyncEditorApi } from './worker/guardAsyncEditorApi';
 import { XlsxCommandAdmissionError, xlsxCommandController } from './commands/createXlsxCommandStore';
 import { commandReason } from './commands/evaluate';
+import { copyWorkbookCalculationContext } from '../../../shared/office-session/workbookCalculationContext';
+import { hasLoneSurrogate } from './mediaPath';
 
 export function createInThreadAsyncEditorApi(
   api: XlsxEditorApi, collaborative: boolean, assertCurrent: () => void,
-  onSave: () => ((bytes: Uint8Array) => void) | undefined = () => undefined
+  onSave: () => ((bytes: Uint8Array) => void) | undefined = () => undefined,
+  defaultFonts: () => boolean | undefined = () => undefined,
+  saveWithWarnings?: () => SaveResult,
+  afterInput?: <T>(operation: () => T) => Promise<T>,
+  recalculate?: () => Promise<CalculationStatus>,
 ): XlsxAsyncEditorApi {
   async function read<T>(operation: () => T): Promise<T> {
     await api.flushPendingInput();
@@ -23,10 +30,55 @@ export function createInThreadAsyncEditorApi(
     } catch (error) { assertCurrent(); throw error; }
   };
   const handle = api.handle;
+  const hostAfterInput = <T>(operation: () => T): Promise<T> => host(() => (afterInput ?? read)(() => {
+    assertCurrent();
+    return operation();
+  }));
+  async function saveAfterInput<T>(serialize: () => T, bytes: (result: T) => Uint8Array): Promise<T> {
+    let result: T;
+    try {
+      await api.flushPendingInput();
+      assertCurrent();
+      try { result = serialize(); }
+      catch (error) {
+        if (!(error instanceof XlsxSaveRefusedError) || error.code !== 'input-pending') throw error;
+        await api.flushPendingInput();
+        assertCurrent();
+        result = serialize();
+      }
+    } catch (error) {
+      if (error instanceof XlsxSaveRefusedError) throw new XlsxCommandAdmissionError('input-failed');
+      throw error;
+    }
+    assertCurrent();
+    onSave()?.(bytes(result));
+    return result;
+  }
+  function save(options: { warnings: true }): Promise<SaveResult>;
+  function save(): Promise<Uint8Array>;
+  function save(options?: { warnings: true }): Promise<Uint8Array | SaveResult> {
+    return host<Uint8Array | SaveResult>(() => {
+      if (options?.warnings === true) {
+        if (!saveWithWarnings) throw new XlsxCommandAdmissionError('editor-unavailable');
+        return saveAfterInput(saveWithWarnings, (result) => result.bytes);
+      }
+      return saveAfterInput(() => api.save(), (bytes) => bytes);
+    });
+  }
   return guardAsyncEditorApi({
     hydrated: true,
     failure: null,
     version: () => host(() => api.version()),
+    calculationStatus: () => hostAfterInput(() => handle.calculationStatus()),
+    async setCalculationContext(ctx) {
+      assertCurrent();
+      const captured = copyWorkbookCalculationContext(ctx);
+      return hostAfterInput(() => handle.setCalculationContext(captured));
+    },
+    recalculate: () => host(() => {
+      if (!recalculate) throw new XlsxCommandAdmissionError('editor-unavailable');
+      return recalculate();
+    }),
     readCells(request) {
       const captured = structuredClone(request);
       return host(() => api.readCells(captured));
@@ -34,6 +86,33 @@ export function createInThreadAsyncEditorApi(
     findText(request) {
       const captured = structuredClone(request);
       return host(() => api.findText(captured));
+    },
+    mediaBytes: (path) => host(() => read(() => {
+      if (hasLoneSurrogate(path)) return undefined;
+      try { return handle.mediaBytes(path); }
+      catch (error) {
+        if (error instanceof Error && error.message === `no picture draws ${path}`) return undefined;
+        throw error;
+      }
+    })),
+    readProposals: () => hostAfterInput(() => {
+      const version = handle.version();
+      const proposals = handle.listProposals().map((proposal) => ({
+        ...proposal, stale: handle.isProposalStale(proposal.id),
+      }));
+      return { ok: true as const, version, proposals };
+    }),
+    readConditionalFormats({ sheetId }) {
+      return hostAfterInput(() => {
+        const sheet = handle.sheetInfo().sheetIds.indexOf(sheetId);
+        const version = handle.version();
+        if (sheet < 0) return { ok: false, version, rules: [] };
+        return { ok: true, version, rules: handle.conditionalFormats(sheet) };
+      });
+    },
+    readDefinedNames(request) {
+      const captured = structuredClone(request);
+      return hostAfterInput(() => handle.listDefinedNames(captured));
     },
     validateEdits(request) {
       const captured = structuredClone(request);
@@ -49,26 +128,7 @@ export function createInThreadAsyncEditorApi(
         ok: false as const, failure: commandReason('unsupported-command', null),
       }));
     },
-    save: () => host(async () => {
-      let bytes: Uint8Array;
-      try {
-        await api.flushPendingInput();
-        assertCurrent();
-        try { bytes = api.save(); }
-        catch (error) {
-          if (!(error instanceof XlsxSaveRefusedError) || error.code !== 'input-pending') throw error;
-          await api.flushPendingInput();
-          assertCurrent();
-          bytes = api.save();
-        }
-      } catch (error) {
-        if (error instanceof XlsxSaveRefusedError) throw new XlsxCommandAdmissionError('input-failed');
-        throw error;
-      }
-      assertCurrent();
-      onSave()?.(bytes);
-      return bytes;
-    }),
+    save,
     whenHydrated: api.flushPendingInput,
     recoverySave: () => read(() => ({ bytes: api.save(), recovery: true as const })),
     commands: xlsxCommandController(api.commands)!.guarded(assertCurrent),
@@ -90,8 +150,9 @@ export function createInThreadAsyncEditorApi(
       const { signal, ...rest } = options;
       const captured = structuredClone(target);
       const wire = structuredClone(rest);
+      const defaults = defaultFonts();
       return await read(async () => {
-        const fonts = wire.fonts ?? await editorExportFaces(handle.renderPngFonts(captured, wire), null, undefined, captured);
+        const fonts = wire.fonts ?? await editorExportFaces(handle.renderPngFonts(captured, wire), null, defaults, captured);
         return handle.renderPng(captured, { ...wire, fonts, signal });
       });
     },

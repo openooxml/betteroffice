@@ -13,7 +13,7 @@ import {
   SELECTION_FILL,
 } from './selectionOutline';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { SetStateAction } from 'react';
+import type { RefObject, SetStateAction } from 'react';
 import {
   buildA11yGrid,
   cellAtPoint,
@@ -36,6 +36,7 @@ import {
   toTsv,
 } from '@betteroffice/xlsx';
 import type {
+  CalculationStatus,
   CellAddr,
   CellEdit,
   CellInputEdit,
@@ -49,6 +50,7 @@ import type {
   EditResult,
   MergedRange,
   Proposal,
+  SaveResult,
   Selection,
   SelectionData,
   SelectionLimits,
@@ -438,6 +440,12 @@ function useSyncedState<T>(initial: T) {
   return [value, set, ref] as const;
 }
 
+export interface XlsxInThreadHostFunctions {
+  afterInput<T>(operation: () => T): Promise<T>;
+  saveWithWarnings(): SaveResult;
+  recalculate(): Promise<CalculationStatus>;
+}
+
 export function XlsxEditorContent({
   file,
   fileName,
@@ -452,6 +460,7 @@ export function XlsxEditorContent({
   onError,
   collaboration,
   onReady,
+  asyncHostRef,
   className,
   readOnly = false,
   showSheetHeaders = false,
@@ -469,7 +478,10 @@ export function XlsxEditorContent({
   onPluginError,
   shortcuts,
   onShortcutIssue,
-}: Omit<XlsxInThreadEditorProps, 'file'> & { file?: Uint8Array }) {
+}: Omit<XlsxInThreadEditorProps, 'file'> & {
+  file?: Uint8Array;
+  asyncHostRef?: RefObject<XlsxInThreadHostFunctions | undefined>;
+}) {
   const { t, lang } = useTranslation();
   const collaborationEnabled = collaboration !== undefined;
   const collaborationClientId = collaboration?.clientId;
@@ -494,6 +506,7 @@ export function XlsxEditorContent({
   usePluginGestures(rootRef);
   const editorInputRef = useRef<HTMLInputElement>(null);
   const formulaInputRef = useRef<HTMLInputElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
   const clickStartRef = useRef<CellAddr | null>(null);
   // an in-flight chart drag: which chart, and where the pointer went down.
@@ -556,6 +569,7 @@ export function XlsxEditorContent({
   allowHostProposalsRef.current = allowHostProposals;
 
   const [sheetInfo, setSheetInfo, sheetInfoRef] = useSyncedState<SheetInfo | null>(null);
+  const [renaming, setRenaming, renamingRef] = useSyncedState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<{ code: XlsxCommandFailureCode } | { message: string } | null>(null);
   /** Shows a failed edit: a sheet protection refusal as a notice, anything else as a failure. */
@@ -683,6 +697,7 @@ export function XlsxEditorContent({
   const showSheet = useCallback(
     (handle: WorkbookHandle, sheet: number, next: Selection | null) => {
       handle.setActiveSheet(sheet);
+      setRenaming(null);
       setSheetInfo(handle.sheetInfo());
       setSelection(next ? structuredClone(next) : null);
       setSelectedChart(null);
@@ -695,7 +710,7 @@ export function XlsxEditorContent({
       setRefusal(null);
       commandController.refresh();
     },
-    [dropDrafts, showRejected, commandController]
+    [dropDrafts, showRejected, commandController, setRenaming]
   );
 
   const selectCells = useCallback(
@@ -782,6 +797,7 @@ export function XlsxEditorContent({
 
   useEffect(() => {
     if (!readOnly) return;
+    setRenaming(null);
     dropDrafts();
     setCapturedFormat(null);
     paintSourceRef.current = null;
@@ -792,7 +808,7 @@ export function XlsxEditorContent({
     setNudgeOffset(null);
     if (nudgeTimerRef.current != null) clearTimeout(nudgeTimerRef.current);
     nudgeTimerRef.current = null;
-  }, [readOnly, cancelChartResize]);
+  }, [readOnly, cancelChartResize, setRenaming]);
 
   // whether the embedded core was built with png export (raster cargo feature).
   // stable for the module's lifetime, so the export control can pre-disable.
@@ -964,6 +980,7 @@ export function XlsxEditorContent({
     generationRef.current += 1;
     beginPluginLoad();
     setOpenedHandle(null);
+    setRenaming(null);
     dropDrafts();
     setSelectedChart(null);
     cancelChartResize();
@@ -1037,16 +1054,20 @@ export function XlsxEditorContent({
           }
           handleRef.current = handle;
           lastDocumentVersionRef.current = handle.version();
-          const offUpdates = handle.onUpdate((_update, _origin, { fromPeer }) => {
-            if (disposed || !handle) return;
+          const opened = handle;
+          const refreshAfterMutation = () => {
             cellClipboard.changed();
             mutationRef.current += 1;
+            setSheetInfo(opened.sheetInfo());
+            setRevision((current) => current + 1);
+            setStaleFor({});
+            refreshProposals();
+            setError(null);
+          };
+          const offUpdates = handle.onUpdate((_update, _origin, { fromPeer }) => {
+            if (disposed || !handle) return;
             try {
-              setSheetInfo(handle.sheetInfo());
-              setRevision((current) => current + 1);
-              setStaleFor({});
-              refreshProposals();
-              setError(null);
+              refreshAfterMutation();
               if (notifyDocumentChange(handle) && fromPeer) onChangeRef.current?.();
             } catch (e) {
               setError(e instanceof Error ? e.message : String(e));
@@ -1074,7 +1095,15 @@ export function XlsxEditorContent({
           setCollaborationReplica(handle);
           setError(null);
           refreshProposals();
-          const opened = handle;
+          const save = <T,>(serialize: () => T): T => {
+            if (handleRef.current !== opened) throw new XlsxCommandAdmissionError('document-replaced');
+            if (hasRejectedRef.current()) throw new XlsxSaveRefusedError('input-failed');
+            if (coordinator.pending || compositionRef.current || chartDragRef.current || draggingRef.current) {
+              throw new XlsxSaveRefusedError('input-pending');
+            }
+            if (!settlePendingEditsRef.current()) throw new XlsxSaveRefusedError('input-failed');
+            return serialize();
+          };
           const api: XlsxEditorApi = {
             clearSelection,
             commands: commandController.store,
@@ -1104,15 +1133,7 @@ export function XlsxEditorContent({
               if (handleRef.current !== opened) throw new XlsxCommandAdmissionError('document-replaced');
             },
             getPositionAtPoint: (x, y) => handleRef.current === opened ? hostPointRef.current(x, y) : null,
-            save: () => {
-              if (handleRef.current !== opened) throw new XlsxCommandAdmissionError('document-replaced');
-              if (hasRejectedRef.current()) throw new XlsxSaveRefusedError('input-failed');
-              if (coordinator.pending || compositionRef.current || chartDragRef.current || draggingRef.current) {
-                throw new XlsxSaveRefusedError('input-pending');
-              }
-              if (!settlePendingEditsRef.current()) throw new XlsxSaveRefusedError('input-failed');
-              return opened.save();
-            },
+            save: () => save(() => opened.save()),
             selectCells,
             version: () => afterInput(opened, () => opened.version()),
             readCells: (request) => afterInput(opened, () => opened.readCells(request)),
@@ -1137,6 +1158,31 @@ export function XlsxEditorContent({
             fire: () => {
               if (disposed || handleRef.current !== opened) return;
               try {
+                if (asyncHostRef) asyncHostRef.current = {
+                  afterInput: (operation) => afterInput(opened, operation),
+                  saveWithWarnings: () => save(() => opened.saveWithWarnings()),
+                  recalculate: async () => {
+                    const assertWritable = () => {
+                      if (readOnlyRef.current) {
+                        const refusal = readOnlyRefusal(opened);
+                        throw Object.assign(new Error(refusal.failure.message), refusal, { code: refusal.failure.code });
+                      }
+                    };
+                    if (handleRef.current === opened) assertWritable();
+                    return afterInput(opened, () => {
+                      assertWritable();
+                      const before = opened.version();
+                      const result = opened.recalculate();
+                      if (opened.version() !== before) {
+                        refreshAfterMutation();
+                        notifyDocumentChange(opened);
+                        onChangeRef.current?.();
+                        commandController.refresh();
+                      }
+                      return result;
+                    });
+                  },
+                };
                 const cleanup = onReadyRef.current?.(api);
                 if (typeof cleanup === 'function') cleanupReady = cleanup;
               } catch (e) {
@@ -1184,6 +1230,7 @@ export function XlsxEditorContent({
     notifyDocumentChange,
     refreshProposals,
     selectCells,
+    setRenaming,
   ]);
 
   useEffect(() => {
@@ -1427,16 +1474,35 @@ export function XlsxEditorContent({
     if (editing) editorInputRef.current?.focus({ preventScroll: true });
   }, [editing]);
 
+  const resetSheetView = useCallback(() => {
+    pendingSheetViewRef.current = true;
+    setSelection(selectionAt({ row: 0, col: 0 }));
+    setSelectedChart(null);
+    cancelChartResize();
+    setChartPreview(null);
+    dropDrafts();
+    setCapturedFormat(null);
+    paintSourceRef.current = null;
+    setRenaming(null);
+  }, [setSelection, setSelectedChart, cancelChartResize, dropDrafts, setCapturedFormat, setRenaming]);
+
   // fold a mutation result back into state and queue a repaint. re-reads the
   // pending proposals because structural ops and undo/redo can drop them.
   const applyResult = useCallback(
-    (result: EditResult) => {
+    (result: EditResult, resetView = false) => {
       if (result.applied) {
         cellClipboard.changed();
         setRefusal(null);
       }
       mutationRef.current += 1;
+      const tab = renamingRef.current;
+      if (tab !== null && (tab !== result.sheetInfo.activeSheet ||
+        sheetInfoRef.current?.sheetNames[tab] !== result.sheetInfo.sheetNames[tab])) setRenaming(null);
       setSheetInfo(result.sheetInfo);
+      if (resetView) {
+        resetSheetView();
+        showRejected(result.sheetInfo.activeSheet);
+      }
       setRevision((r) => r + 1);
       refreshProposals();
       if (result.applied) {
@@ -1444,7 +1510,7 @@ export function XlsxEditorContent({
         onChangeRef.current?.();
       }
     },
-    [refreshProposals, cellClipboard, notifyDocumentChange]
+    [refreshProposals, cellClipboard, notifyDocumentChange, resetSheetView, showRejected, setRenaming]
   );
 
   const applyReplaceResult = useCallback(
@@ -2431,8 +2497,6 @@ export function XlsxEditorContent({
       selectHeaderTrack(axis, index, 'replace');
       const sheet = activeSheetRef.current;
       const disabled = !handleRef.current || readOnlyRef.current || editing !== null;
-      // the command store has no insert/delete row or column commands, so the
-      // entries go straight to the header op helper.
       const structural = (op: Record<string, unknown>) => () => { applyHeaderOps([op]); };
       const entries: OverflowMenuEntry[] = axis === 'col' ? [
         { kind: 'item', id: 'insertColumnsLeft', label: t('commands.insertColumnsLeft'), disabled,
@@ -2628,6 +2692,7 @@ export function XlsxEditorContent({
       if (targetSheet < 0) return true;
       try {
         handle.setActiveSheet(targetSheet);
+        setRenaming(null);
         const position = handle.cellPosition(targetSheet, destination.row, destination.col);
         setSheetInfo(handle.sheetInfo());
         requestAnimationFrame(() => {
@@ -2646,7 +2711,7 @@ export function XlsxEditorContent({
       }
       return true;
     },
-    [activeSheet, sheetInfo, zoom]
+    [activeSheet, sheetInfo, zoom, setRenaming]
   );
   const followLinkFromMirror = useCallback(
     (row: number, col: number) => {
@@ -2774,19 +2839,31 @@ export function XlsxEditorContent({
     }
     try {
       handle.setActiveSheet(index);
-      pendingSheetViewRef.current = true;
-      setSelection(selectionAt({ row: 0, col: 0 }));
-      setSelectedChart(null);
-      cancelChartResize();
-      setChartPreview(null);
-      dropDrafts();
-      setCapturedFormat(null);
-      paintSourceRef.current = null;
+      resetSheetView();
       setSheetInfo(handle.sheetInfo());
       showRejected(index);
       commandController.refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const finishRename = (input: HTMLInputElement, commit: boolean, returnFocus = false) => {
+    const sheet = renamingRef.current;
+    if (sheet === null || sheet !== activeSheetRef.current || readOnlyRef.current) return;
+    setRenaming(null);
+    const generation = generationRef.current;
+    if (returnFocus) requestAnimationFrame(() => {
+      const { activeElement, body } = input.ownerDocument;
+      if (generationRef.current === generation && activeSheetRef.current === sheet &&
+        (activeElement === input || activeElement === body)) {
+        tabsRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+      }
+    });
+    if (commit) {
+      void commandController.store.execute('renameSheet', { name: input.value }).then((result) => {
+        if (!result.ok && generationRef.current === generation) setRefusal({ message: result.failure.message });
+      });
     }
   };
 
@@ -2847,8 +2924,9 @@ export function XlsxEditorContent({
     translate: t,
     fontFamilies,
     apply: applyResult,
+    beginSheetRename: () => setRenaming(activeSheetRef.current),
     fail: (cause) => setError(cause instanceof Error ? cause.message : String(cause)),
-    refuse: (code) => setRefusal({ code }),
+    refuse: (code, message) => setRefusal(message === undefined ? { code } : { message }),
     setZoom,
     setProposalsPanelOpen,
     setReplaceOpen: (open) => { if (open) openReplaceDialog(); else setReplaceOpen(false); },
@@ -3330,6 +3408,7 @@ export function XlsxEditorContent({
 
       {sheetInfo && sheetInfo.sheetNames.length > 0 && (
         <div
+          ref={tabsRef}
           data-testid="xlsx-sheet-tabs"
           role="tablist"
           aria-label={t('editor.sheetTabsLabel')}
@@ -3344,12 +3423,28 @@ export function XlsxEditorContent({
         >
           {sheetInfo.sheetNames.map((name, i) => {
             const active = i === sheetInfo.activeSheet;
-            return (
+            return !readOnly && renaming === i && active ? (
+              <input key={i} data-testid="xlsx-sheet-rename" aria-label={t('editor.renameSheetLabel')}
+                defaultValue={name} maxLength={31} autoFocus onFocus={(event) => event.currentTarget.select()}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    finishRename(event.currentTarget, event.key === 'Enter', true);
+                  }
+                }}
+                onBlur={(event) => finishRename(event.currentTarget, true)}
+                style={{ border: `1px solid ${BRAND}`, padding: '3px 8px', font: 'inherit', width: Math.max(80, name.length * 9) }}
+              />
+            ) : (
               <button
                 key={i}
                 role="tab"
                 aria-selected={active}
                 onClick={() => switchSheet(i)}
+                onDoubleClick={() => {
+                  if (commandController.store.getState('renameSheet').enabled) void commandController.store.execute('renameSheet', null);
+                }}
                 style={{
                   border: 'none',
                   padding: '4px 12px',

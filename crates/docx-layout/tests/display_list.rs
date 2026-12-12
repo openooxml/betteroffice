@@ -93,6 +93,126 @@ fn demo_fixture_round_trips_through_serde_types() {
 }
 
 #[test]
+fn list_free_display_list_matches_body_line_boxes() {
+    use docx_layout::display_list::build_display_list_value_from_resident_with_fonts;
+    use docx_layout::measure_blocks::{MeasurementConfig, measure_blocks};
+    use docx_layout::types::{BlockExtent, Input, LayoutBlock, MeasuredBlock};
+    use ooxml_text::{
+        CompatFlags, FontStore, LineSpacingRule, apply_spacing_rule, single_line_box,
+    };
+    use serde_json::json;
+
+    let mut fonts = FontStore::new();
+    let sans = fonts
+        .register_slice(include_bytes!(
+            "../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"
+        ))
+        .unwrap();
+    let serif = fonts
+        .register_slice(include_bytes!(
+            "../../../packages/fonts/assets/LiberationSerif-Regular.ttf"
+        ))
+        .unwrap();
+    let config = MeasurementConfig {
+        font_chains: serde_json::from_value(json!({
+            "liberation sans|0|0": [sans.to_u32()], "liberation serif|0|0": [serif.to_u32()]
+        }))
+        .unwrap(),
+        defaults: json!({"fontFamily": "Liberation Sans", "fontSize": 12}),
+        authoritative_shaping: true,
+        ..Default::default()
+    };
+    let paragraph = |id, start, spacing| {
+        json!({
+            "kind": "paragraph", "id": id, "attrs": {"spacing": spacing},
+            "pmStart": start, "pmEnd": start + 5,
+            "runs": [
+                {"kind": "text", "text": "Ab", "fontFamily": "Liberation Sans", "fontSize": 10,
+                 "pmStart": start, "pmEnd": start + 2},
+                {"kind": "text", "text": "Cd", "fontFamily": "Liberation Serif", "fontSize": 14,
+                 "pmStart": start + 2, "pmEnd": start + 4}
+            ]
+        })
+    };
+    let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([
+        paragraph("single", 1, json!({"lineRule": "auto", "lineUnit": "multiplier", "line": 1})),
+        paragraph(
+            "multiple",
+            6,
+            json!({"lineRule": "auto", "lineUnit": "multiplier", "line": 1.15}),
+        ),
+        {"kind": "table", "id": "table", "layoutMode": "fixed", "columnWidths": [120],
+         "rows": [{"id": "row", "cells": [{"id": "cell", "blocks": [
+             paragraph(
+                 "cell-text",
+                 11,
+                 json!({"lineRule": "atLeast", "lineUnit": "px", "line": 26}),
+             )
+         ]}]}]},
+        paragraph("exact", 16, json!({"lineRule": "exact", "lineUnit": "px", "line": 24}))
+    ]))
+    .unwrap();
+    let measures = docx_layout::with_measure_font_store(&mut fonts, || {
+        measure_blocks(&mut blocks, 220.0, &config)
+    })
+    .unwrap();
+    let input = Input {
+        measured: blocks
+            .into_iter()
+            .zip(measures)
+            .map(|(block, measure)| MeasuredBlock { block, measure })
+            .collect(),
+        options: serde_json::from_value(json!({
+            "pageSize": {"w": 320, "h": 300},
+            "margins": {"top": 50, "right": 50, "bottom": 50, "left": 50}
+        }))
+        .unwrap(),
+    };
+    let mut expected = input.clone();
+    let compat = CompatFlags::default();
+    let sans_box = single_line_box(fonts.metrics(sans).unwrap(), 10.0 * 96.0 / 72.0, &compat);
+    let serif_box = single_line_box(fonts.metrics(serif).unwrap(), 14.0 * 96.0 / 72.0, &compat);
+    let content = ooxml_text::LineBox {
+        ascent: sans_box.ascent.max(serif_box.ascent),
+        descent: sans_box.descent.max(serif_box.descent),
+        leading: 0.0,
+    };
+    let rules = [
+        LineSpacingRule::Auto { line_240ths: 240 },
+        LineSpacingRule::Auto { line_240ths: 276 },
+        LineSpacingRule::AtLeast { px: 26.0 },
+        LineSpacingRule::Exact { px: 24.0 },
+    ];
+    for (block, rule) in expected.measured.iter_mut().zip(rules) {
+        let extent = match &mut block.measure {
+            BlockExtent::Table(table) => &mut table.rows[0].cells[0].blocks[0],
+            extent => extent,
+        };
+        let BlockExtent::Paragraph(paragraph) = extent else {
+            panic!("expected a paragraph extent");
+        };
+        let [line] = paragraph.lines.as_mut_slice() else {
+            panic!("expected a single line");
+        };
+        assert!(line.glyph_runs.is_some());
+        let ruled = apply_spacing_rule(content, &rule);
+        line.ascent = f64::from(ruled.ascent);
+        line.descent = f64::from(ruled.descent);
+        line.line_height = f64::from(ruled.height());
+        paragraph.total_height = line.line_height;
+    }
+    let extras = json!({"fontChains": config.font_chains}).to_string();
+    let render = |mut input: Input| {
+        let layout = docx_layout::compute_layout_input(&mut input).unwrap();
+        let list =
+            build_display_list_value_from_resident_with_fonts(&input, &layout, &extras, &fonts)
+                .unwrap();
+        serde_json::to_string(&list).unwrap()
+    };
+    assert_eq!(render(input), render(expected));
+}
+
+#[test]
 fn paragraph_scenarios_snapshot_and_determinism() {
     let update = std::env::var("DL_SNAPSHOT_UPDATE").as_deref() == Ok("1");
 
@@ -4250,4 +4370,389 @@ fn section_page_borders_paint_on_their_pages() {
             .page_borders
             .is_empty()
     );
+}
+
+#[test]
+fn tracked_change_runs_paint_word_marks() {
+    use docx_layout::display_list::DisplayBorderStyle;
+
+    let input = serde_json::json!({
+        "measured": [{
+            "block": { "kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": 23, "runs": [
+                { "kind": "text", "text": "inserted", "pmStart": 1, "pmEnd": 9,
+                  "underline": { "style": "dotted", "color": "#00FF00" },
+                  "isInsertion": true, "changeAuthor": "A", "changeDate": "2026", "changeRevisionId": 5,
+                  "revisionPaint": { "insertionColor": "#0078D4" } },
+                { "kind": "text", "text": "deleted", "pmStart": 9, "pmEnd": 16,
+                  "isDeletion": true, "changeAuthor": "B", "changeDate": "2026", "changeRevisionId": 6,
+                  "revisionPaint": { "deletionColor": "#5C2E91" } },
+                { "kind": "text", "text": "moved", "pmStart": 16, "pmEnd": 21,
+                  "isInsertion": true, "changeAuthor": "B", "changeDate": "2026", "changeRevisionId": 7,
+                  "revisionPaint": { "insertionColor": "#2C6234", "insertionMove": true } }
+            ] },
+            "measure": { "kind": "paragraph", "totalHeight": 24.0, "lines": [
+                { "headRun": 0, "headChar": 0, "tailRun": 2, "tailChar": 5,
+                  "width": 160.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }
+            ] }
+        }],
+        "options": { "trackedChangeAppearance": "word" },
+        "layout": { "pages": [
+            { "size": { "w": 400.0, "h": 200.0 }, "margins": { "left": 96.0 }, "fragments": [
+                { "kind": "paragraph", "blockId": 1, "x": 96.0, "y": 50.0, "width": 200.0,
+                  "height": 24.0, "fromLine": 0, "toLine": 1, "pmStart": 1, "pmEnd": 23 }
+            ] }
+        ] }
+    });
+
+    let a = build_display_list_json(&input.to_string()).expect("builds");
+    let b = build_display_list_json(&input.to_string()).expect("builds");
+    assert_eq!(a, b, "tracked-change build is not deterministic");
+
+    let dl: DisplayList = serde_json::from_str(&a).unwrap();
+    let primitives = &dl.pages[0].primitives;
+    let decos: Vec<&DecorationPrimitive> = primitives
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::Decoration(d) => Some(d),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        decos.iter().all(|d| d.deco != DecoKind::Highlight),
+        "Word paints no revision wash"
+    );
+    let text_color = |text: &str| {
+        primitives.iter().find_map(|p| match p {
+            Primitive::Text(t) if t.text == text => Some(t.color.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(text_color("inserted").as_deref(), Some("#0078D4"));
+    assert_eq!(text_color("deleted").as_deref(), Some("#5C2E91"));
+    assert_eq!(text_color("moved").as_deref(), Some("#2C6234"));
+
+    let rules: Vec<(DecoKind, &str, bool, bool, Option<DisplayBorderStyle>)> = decos
+        .iter()
+        .map(|d| (d.deco, d.color.as_str(), d.dashed, d.dotted, d.attrs.style))
+        .collect();
+    assert_eq!(
+        rules,
+        vec![
+            (DecoKind::Underline, "#0078D4", false, false, None),
+            (DecoKind::Strike, "#5C2E91", false, false, None),
+            (
+                DecoKind::Underline,
+                "#2C6234",
+                false,
+                false,
+                Some(DisplayBorderStyle::Double)
+            ),
+        ],
+        "an insertion replaces the run's underline with one solid rule; a move doubles it"
+    );
+
+    let bars: Vec<(f64, f64, f64, f64, &str)> = primitives
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::Rect(r) => Some((
+                r.x.as_f64().unwrap(),
+                r.y.as_f64().unwrap(),
+                r.w.as_f64().unwrap(),
+                r.h.as_f64().unwrap(),
+                r.fill.as_str(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bars, vec![(48.0, 50.0, 0.96, 24.0, "#000000")]);
+}
+
+#[test]
+fn word_change_bars_stay_in_the_page_margin_for_vertical_cells() {
+    for direction in ["tbRl", "btLr"] {
+        let input = serde_json::json!({
+            "measured": [{
+                "block": { "kind": "table", "id": 2, "rows": [{ "cells": [{
+                    "textDirection": direction,
+                    "blocks": [{ "kind": "paragraph", "id": 3, "pmStart": 1, "pmEnd": 2,
+                        "runs": [{ "kind": "text", "text": "A", "pmStart": 1, "pmEnd": 2,
+                            "isInsertion": true, "revisionPaint": { "insertionColor": "#D13438" } }]
+                    }]
+                }] }] },
+                "measure": { "kind": "table", "columnWidths": [80.0], "totalHeight": 64.0,
+                    "rows": [{ "height": 64.0, "cells": [{ "blocks": [{
+                        "kind": "paragraph", "totalHeight": 24.0, "lines": [{
+                            "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                            "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0
+                        }]
+                    }] }] }]
+                }
+            }],
+            "options": { "trackedChangeAppearance": "word" },
+            "layout": { "pages": [{
+                "size": { "w": 400.0, "h": 300.0 }, "margins": { "left": 96.0 },
+                "fragments": [{ "kind": "table", "blockId": 2, "x": 96.0, "y": 90.0,
+                    "width": 80.0, "height": 64.0, "rowStart": 0, "rowEnd": 1 }]
+            }] }
+        });
+        let dl = build_dl(&input.to_string());
+        let bars: Vec<_> = dl.pages[0]
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::Rect(bar) if bar.fill == "#000000" => Some(bar),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bars.len(), 1, "{direction}");
+        let bar = bars[0];
+        assert_eq!(bar.x.as_f64(), Some(48.0), "{direction}");
+        assert_eq!(bar.y.as_f64(), Some(90.0), "{direction}");
+        assert_eq!(bar.w.as_f64(), Some(0.96), "{direction}");
+        assert_eq!(bar.h.as_f64(), Some(64.0), "{direction}");
+        assert!(bar.attrs.clip_group.is_none(), "{direction}");
+    }
+}
+
+#[test]
+fn word_change_bars_escape_unequal_column_table_clipping() {
+    let input = serde_json::json!({
+        "measured": [{
+            "block": { "kind": "table", "id": 2, "rows": [{ "cells": [{
+                "blocks": [{ "kind": "paragraph", "id": 3, "pmStart": 1, "pmEnd": 2,
+                    "runs": [{ "kind": "text", "text": "A", "pmStart": 1, "pmEnd": 2,
+                        "isInsertion": true, "revisionPaint": { "insertionColor": "#D13438" } }]
+                }]
+            }] }] },
+            "measure": { "kind": "table", "columnWidths": [100.0], "totalHeight": 24.0,
+                "rows": [{ "height": 24.0, "cells": [{ "blocks": [{
+                    "kind": "paragraph", "totalHeight": 24.0, "lines": [{
+                        "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                        "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0
+                    }]
+                }] }] }]
+            }
+        }],
+        "options": { "trackedChangeAppearance": "word" },
+        "layout": { "pages": [{
+            "size": { "w": 400.0, "h": 300.0 }, "margins": { "left": 96.0 },
+            "columns": { "count": 2, "equalWidth": false, "columns": [
+                { "width": 80.0 }, { "width": 120.0 }
+            ] },
+            "fragments": [{ "kind": "table", "blockId": 2, "x": 96.0, "y": 90.0,
+                "width": 80.0, "height": 24.0, "rowStart": 0, "rowEnd": 1 }]
+        }] }
+    });
+    let dl = build_dl(&input.to_string());
+    let primitives = &dl.pages[0].primitives;
+    let bar = primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Primitive::Rect(bar) if bar.x.as_f64() == Some(48.0) && bar.fill == "#000000" => {
+                Some(bar)
+            }
+            _ => None,
+        })
+        .expect("margin change bar");
+    assert!(bar.attrs.clip_group.is_none());
+    assert!(primitives.iter().any(|primitive| {
+        matches!(primitive, Primitive::Text(text)
+            if text.attrs.clip_group.as_ref().and_then(|group| group.id.as_deref()) == Some("clip-2-column"))
+    }));
+}
+
+#[test]
+fn word_structural_revisions_emit_pinned_margin_bars() {
+    let para = serde_json::json!({
+        "block": { "kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": 2,
+            "attrs": { "pPrIns": { "revisionId": 10, "author": "Ada", "date": "2026-01-01T00:00:00Z", "changeBarOnly": true } },
+            "runs": [{ "kind": "text", "text": "A", "pmStart": 1, "pmEnd": 2 }] },
+        "measure": { "kind": "paragraph", "totalHeight": 24.0,
+            "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                        "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }] }
+    });
+    let structural_table = serde_json::json!({
+        "block": { "kind": "table", "id": 2, "rows": [
+            { "trackedIns": { "revisionId": 20, "author": "Ada", "date": "2026-01-02T00:00:00Z" },
+              "cells": [{ "blocks": [{ "kind": "paragraph", "id": 20, "pmStart": 10, "pmEnd": 11,
+                  "runs": [{ "kind": "text", "text": "R", "pmStart": 10, "pmEnd": 11 }] }] }] },
+            { "cells": [{ "trackedMarker": { "kind": "del",
+                    "info": { "revisionId": 21, "author": "Ada", "date": "2026-01-03T00:00:00Z" } },
+                "blocks": [{ "kind": "paragraph", "id": 21, "pmStart": 12, "pmEnd": 13,
+                  "runs": [{ "kind": "text", "text": "C", "pmStart": 12, "pmEnd": 13 }] }] }] }
+        ] },
+        "measure": { "kind": "table", "columnWidths": [80.0], "totalHeight": 48.0,
+            "rows": [
+                { "height": 24.0, "cells": [{ "blocks": [{ "kind": "paragraph", "totalHeight": 24.0,
+                    "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                                "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }] }] }] },
+                { "height": 24.0, "cells": [{ "blocks": [{ "kind": "paragraph", "totalHeight": 24.0,
+                    "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                                "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }] }] }] }
+            ] }
+    });
+    let whole_table = serde_json::json!({
+        "block": { "kind": "table", "id": 3, "rows": [
+            { "trackedDel": { "revisionId": 30, "author": "Ada", "date": "2026-01-04T00:00:00Z" },
+              "cells": [{ "blocks": [{ "kind": "paragraph", "id": 30, "pmStart": 20, "pmEnd": 21,
+                  "runs": [{ "kind": "text", "text": "T", "pmStart": 20, "pmEnd": 21 }] }] }] },
+            { "trackedDel": { "revisionId": 31, "author": "Ada", "date": "2026-01-04T00:00:00Z" },
+              "cells": [{ "blocks": [{ "kind": "paragraph", "id": 31, "pmStart": 22, "pmEnd": 23,
+                  "runs": [{ "kind": "text", "text": "U", "pmStart": 22, "pmEnd": 23 }] }] }] }
+        ] },
+        "measure": { "kind": "table", "columnWidths": [80.0], "totalHeight": 48.0,
+            "rows": [
+                { "height": 24.0, "cells": [{ "blocks": [{ "kind": "paragraph", "totalHeight": 24.0,
+                    "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                                "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }] }] }] },
+                { "height": 24.0, "cells": [{ "blocks": [{ "kind": "paragraph", "totalHeight": 24.0,
+                    "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                                "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }] }] }] }
+            ] }
+    });
+    let input = serde_json::json!({
+        "measured": [para, structural_table, whole_table],
+        "options": { "trackedChangeAppearance": "word" },
+        "layout": { "pages": [{ "size": { "w": 400.0, "h": 300.0 }, "margins": { "left": 96.0 }, "fragments": [
+            { "kind": "paragraph", "blockId": 1, "x": 50.0, "y": 50.0, "width": 100.0,
+              "height": 24.0, "fromLine": 0, "toLine": 1, "pmStart": 1, "pmEnd": 2 },
+            { "kind": "table", "blockId": 2, "x": 50.0, "y": 90.0, "width": 80.0,
+              "height": 48.0, "rowStart": 0, "rowEnd": 2 },
+            { "kind": "table", "blockId": 3, "x": 50.0, "y": 150.0, "width": 80.0,
+              "height": 48.0, "rowStart": 0, "rowEnd": 2 }
+        ] }] }
+    });
+
+    let a = build_display_list_json(&input.to_string()).expect("builds");
+    let b = build_display_list_json(&input.to_string()).expect("builds");
+    assert_eq!(
+        a, b,
+        "structural revision display list is not deterministic"
+    );
+
+    let dl: DisplayList = serde_json::from_str(&a).unwrap();
+    let pins: Vec<StructuralPin> = dl.pages[0]
+        .primitives
+        .iter()
+        .filter_map(structural_pin)
+        .collect();
+    assert_eq!(
+        pins,
+        vec![
+            StructuralPin {
+                visual: "rect",
+                scope: "pmark",
+                kind: "ins",
+                revision_id: "10".to_string(),
+                row_index: None,
+                col_index: None,
+                text: None,
+                fill: Some("#000000".to_string()),
+                x: 48.0,
+                y: 50.0,
+                w: 0.96,
+                h: 24.0,
+            },
+            StructuralPin {
+                visual: "rect",
+                scope: "row",
+                kind: "ins",
+                revision_id: "20".to_string(),
+                row_index: Some(0),
+                col_index: None,
+                text: None,
+                fill: Some("#000000".to_string()),
+                x: 48.0,
+                y: 90.0,
+                w: 0.96,
+                h: 24.0,
+            },
+            StructuralPin {
+                visual: "rect",
+                scope: "cell",
+                kind: "del",
+                revision_id: "21".to_string(),
+                row_index: Some(1),
+                col_index: Some(0),
+                text: None,
+                fill: Some("#000000".to_string()),
+                x: 48.0,
+                y: 114.0,
+                w: 0.96,
+                h: 24.0,
+            },
+            StructuralPin {
+                visual: "rect",
+                scope: "table",
+                kind: "del",
+                revision_id: "30".to_string(),
+                row_index: None,
+                col_index: None,
+                text: None,
+                fill: Some("#000000".to_string()),
+                x: 48.0,
+                y: 150.0,
+                w: 0.96,
+                h: 48.0,
+            },
+        ]
+    );
+}
+
+#[test]
+fn paragraph_attrs_accept_a_tracked_property_change_array() {
+    let attrs: docx_layout::types::ParagraphAttrs =
+        serde_json::from_value(serde_json::json!({ "pPrChange": [{ "info": { "id": 1 } }] }))
+            .expect("a pPrChange array parses as on main");
+    assert_eq!(attrs.p_pr_change, None);
+}
+
+#[test]
+fn display_list_distinguishes_paragraph_revisions_from_word_change_bars() {
+    use serde_json::json;
+
+    let mut input = json!({
+        "measured": [{
+            "block": { "kind": "paragraph", "id": 1, "pmStart": 1, "pmEnd": 2,
+                "attrs": {},
+                "runs": [{ "kind": "text", "text": "A", "pmStart": 1, "pmEnd": 2 }] },
+            "measure": { "kind": "paragraph", "totalHeight": 24.0, "lines": [
+                { "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                  "width": 10.0, "ascent": 12.0, "descent": 4.0, "lineHeight": 24.0 }
+            ] }
+        }],
+        "options": {},
+        "layout": { "pages": [{
+            "size": { "w": 400.0, "h": 200.0 }, "margins": { "left": 96.0 },
+            "fragments": [{ "kind": "paragraph", "blockId": 1, "x": 96.0, "y": 50.0,
+                "width": 200.0, "height": 24.0, "fromLine": 0, "toLine": 1,
+                "pmStart": 1, "pmEnd": 2 }]
+        }] }
+    });
+
+    let baseline = build_dl(&input.to_string());
+    input["measured"][0]["block"]["attrs"]["pPrChange"] = json!([{ "info": { "id": 1 } }]);
+    let with_change = build_dl(&input.to_string());
+    assert_eq!(
+        with_change.pages[0].primitives,
+        baseline.pages[0].primitives
+    );
+
+    input["options"]["trackedChangeAppearance"] = json!("word");
+    input["measured"][0]["block"]["attrs"]["wordParagraphChangeBar"] = json!(true);
+    let word = build_dl(&input.to_string());
+    let mut bars = word.pages[0]
+        .primitives
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Primitive::Rect(bar) => Some(bar),
+            _ => None,
+        });
+    let bar = bars.next().expect("one paragraph change bar");
+    assert!(bars.next().is_none());
+    assert_eq!(bar.x.as_f64(), Some(48.0));
+    assert_eq!(bar.y.as_f64(), Some(50.0));
+    assert_eq!(bar.w.as_f64(), Some(0.96));
+    assert_eq!(bar.h.as_f64(), Some(24.0));
+    assert_eq!(bar.fill, "#000000");
 }

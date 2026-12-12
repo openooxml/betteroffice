@@ -14,6 +14,7 @@ import {
 } from '@betteroffice/xlsx/collaboration';
 import { decodeMessages } from '../../../packages/xlsx/src/collaboration/protocol';
 import { workbookSessionInternals, WORKBOOK_REPLAY_MUTATORS } from '../../../packages/xlsx/src/session/replay';
+import { hostProposalWorkbook } from '../../../packages/xlsx-react/src/__fixtures__/hostProposalWorkbook';
 import type { WorkerEditorProbe } from './xlsx-worker-editor-probe';
 import { addPatternSheet } from './xlsx-pattern-workbook';
 
@@ -380,6 +381,7 @@ function renderPeerlessEditor(bytes: Uint8Array, index: number) {
         </div>
       ) : undefined}
       style={gridRoot ? { position: 'static', display: 'grid', gap: 8 } : staticRoot ? { position: 'static' } : undefined}
+      showSheetHeaders={parameters.has('headers')}
       plugins={[slotPlugin]}
       pluginGrants={{ routes: { document: 'write', editBatches: true } }}
       collaboration={
@@ -472,6 +474,11 @@ const open = (bytes: Uint8Array) => {
 };
 const ready = (async () => {
   await document.fonts.ready;
+  if (parameters.has('inThread')) {
+    root.render(<XlsxEditor file={await hostProposalWorkbook()} experimentalWorkerOpen={false}
+      onReady={(value) => { Object.assign(window, { __xlsxInThreadEditor: value }); }} />);
+    return;
+  }
   open(await workbook());
   if (peerless) {
     const editors = await Promise.all(slots.map((slot) => slot.ready.promise));

@@ -7,6 +7,7 @@
 
 import enJson from '../en.json';
 import arJson from '../ar.json';
+import daJson from '../da.json';
 import deJson from '../de.json';
 import esJson from '../es.json';
 import frJson from '../fr.json';
@@ -30,6 +31,7 @@ export type LocaleStrings = typeof en;
 export type LocaleCode =
   | 'en'
   | 'ar'
+  | 'da'
   | 'de'
   | 'es'
   | 'fr'
@@ -51,6 +53,7 @@ export type LocaleCode =
 
 export const en = enJson;
 export const ar: PartialLocaleStrings = arJson;
+export const da: PartialLocaleStrings = daJson;
 export const de: PartialLocaleStrings = deJson;
 export const es: PartialLocaleStrings = esJson;
 export const fr: PartialLocaleStrings = frJson;
@@ -73,6 +76,7 @@ export const zhTW: PartialLocaleStrings = zhTWJson;
 export const locales: Record<LocaleCode, PartialLocaleStrings> = {
   en,
   ar,
+  da,
   de,
   es,
   fr,
@@ -111,86 +115,8 @@ type DotPath<T, Prefix extends string = ''> = {
 
 export type TranslationKey = DotPath<LocaleStrings>;
 
-type AnyRecord = Record<string, unknown>;
-
-function isRecord(v: unknown): v is AnyRecord {
-  return v !== null && typeof v === 'object' && !Array.isArray(v);
-}
-
-export function deepMerge(base: AnyRecord, override: AnyRecord | undefined): AnyRecord {
-  if (!override) return base;
-  const result: AnyRecord = { ...base };
-  for (const key of Object.keys(override)) {
-    const overVal = override[key];
-    if (overVal === null) continue;
-    if (isRecord(base[key]) && isRecord(overVal)) {
-      result[key] = deepMerge(base[key], overVal);
-    } else if (overVal !== undefined) {
-      result[key] = overVal;
-    }
-  }
-  return result;
-}
-
-function lookupKey(obj: AnyRecord, path: string): string | undefined {
-  let current: unknown = obj;
-  for (const part of path.split('.')) {
-    if (!isRecord(current)) return undefined;
-    current = current[part];
-  }
-  return typeof current === 'string' ? current : undefined;
-}
-
-function parseBranches(branchStr: string): Record<string, string> {
-  const parsed: Record<string, string> = {};
-  const regex = /(=\d+|\w+)\s*\{([^}]*)\}/g;
-  let match;
-  while ((match = regex.exec(branchStr)) !== null) {
-    parsed[match[1]] = match[2];
-  }
-  return parsed;
-}
-
-function formatMessage(
-  template: string,
-  vars?: Record<string, string | number>,
-  lang?: string
-): string {
-  if (!vars) return template;
-
-  const result = template.replace(
-    /\{(\w+),\s*plural,((?:[^{}]|\{[^{}]*\})*)\}/g,
-    (full, varName, branchStr) => {
-      const count = Number(vars[varName]);
-      if (isNaN(count)) return full;
-      const parsed = parseBranches(branchStr);
-      const exact = parsed[`=${count}`];
-      if (exact !== undefined) return exact.replace(/#/g, String(count));
-      let category: string;
-      try {
-        category = new Intl.PluralRules(lang || 'en').select(count);
-      } catch {
-        category = count === 1 ? 'one' : 'other';
-      }
-      const text = parsed[category] ?? parsed['other'] ?? '';
-      return text.replace(/#/g, String(count));
-    }
-  );
-
-  return result.replace(/\{(\w+)\}/g, (_, key) => {
-    const val = vars[key];
-    return val !== undefined ? String(val) : `{${key}}`;
-  });
-}
-
-export type TFunction = (
-  key: TranslationKey,
-  vars?: Record<string, string | number>
-) => string;
-
-export function createT(strings: LocaleStrings, lang = 'en'): TFunction {
-  return (key, vars) => {
-    const value = lookupKey(strings as AnyRecord, key);
-    return formatMessage(value ?? key, vars, lang);
-  };
-}
+// The locale-free helpers live in their own entry so a host that loads the
+// published dist over HTTP (no bundler, no tree-shaking) can use them without
+// pulling every dictionary. Re-exported here for compatibility.
+export { createT, deepMerge } from './runtime';
+export type { TFunction } from './runtime';

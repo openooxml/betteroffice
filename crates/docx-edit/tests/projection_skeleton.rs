@@ -1,8 +1,14 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use docx_edit::projection::{ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput};
-use docx_edit::{EditCtx, EditingDoc, FormatPolicy, ListKind, Position, seed_from_docx};
+use docx_edit::projection::{
+    ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
+};
+use docx_edit::save::session::{SessionSaveError, Unsupported};
+use docx_edit::{
+    EditCtx, EditingDoc, FormatPolicy, ListKind, Position, StoryRange, seed_from_docx,
+    seed_from_docx_with_generation_and_limits,
+};
 use docx_parse::BlockContent;
 use docx_parse::inline::{InlineNode, Run, RunContent};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
@@ -135,6 +141,333 @@ fn projection_after_edit_matches_freshly_opened_copy() {
 }
 
 #[test]
+fn projects_source_and_session_revisions_as_tracked_wrappers() {
+    let doc = seeded(
+        r#"<w:p w14:paraId="00000031"><w:r><w:t xml:space="preserve">A </w:t></w:r><w:ins w:id="7" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>B</w:t></w:r></w:ins><w:del w:id="8" w:author="Source"><w:r><w:delText>C</w:delText></w:r></w:del></w:p>"#,
+    );
+    let ctx = EditCtx::local("Ada", "2026-09-24T00:00:00Z").suggesting();
+    doc.insert_text(&ctx, Position::new("body", 0), "N", FormatPolicy::Inherit)
+        .unwrap();
+    let projection = doc.project_document(&ProjectionInput::default()).unwrap();
+
+    let tracked: Vec<_> = paragraph(&body(&projection)[0])
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            ParagraphContent::Tracked(change) => Some((
+                change.node_type.as_str(),
+                change.info.id,
+                change.info.author.as_str(),
+                change.info.date.as_deref(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let [session] = projection
+        .session_revision_placeholders
+        .iter()
+        .copied()
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("expected one session revision");
+    };
+    assert_eq!(
+        tracked,
+        [
+            (
+                "insertion",
+                session as f64,
+                "Ada",
+                Some("2026-09-24T00:00:00Z")
+            ),
+            ("insertion", 7.0, "Source", Some("2025-01-01T00:00:00Z")),
+            ("deletion", 8.0, "Source", None),
+        ]
+    );
+    assert!(
+        projection
+            .deferred
+            .iter()
+            .all(|deferral| !matches!(deferral.kind.as_str(), "ins" | "del")),
+        "{:?}",
+        projection.deferred
+    );
+}
+
+const REVISION_41_1_PLACEHOLDER: u64 = 7_265_403_427_571_727;
+
+fn suggested_insertion(body: &str) -> EditingDoc {
+    let doc = seeded(body);
+    suggest_insertion(&doc, "41:1");
+    doc
+}
+
+fn suggest_insertion(doc: &EditingDoc, expected_revision_id: &str) {
+    let ctx = EditCtx::local("Ada", "2026-09-24T00:00:00Z").suggesting();
+    let receipt = doc
+        .insert_text(
+            &ctx,
+            Position::new("body", 0),
+            "New ",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+    assert_eq!(receipt.revision_ids, [expected_revision_id]);
+}
+
+fn mapped_insertion(id: f64) -> ProjectionInput {
+    ProjectionInput {
+        revision_ids: [(
+            "41:1".to_owned(),
+            ProjectionRevisionIds {
+                insertion: Some(id),
+                deletion: None,
+            },
+        )]
+        .into(),
+        ..ProjectionInput::default()
+    }
+}
+
+fn saved_document_xml(doc: &EditingDoc) -> String {
+    let saved = doc.save_docx().unwrap();
+    let (_, xml) = ooxml_opc::unzip_parts(&saved.bytes)
+        .unwrap()
+        .into_iter()
+        .find(|(path, _)| path == "word/document.xml")
+        .unwrap();
+    String::from_utf8(xml).unwrap()
+}
+
+fn assert_source_insertion_refusal(doc: &EditingDoc) {
+    let result = doc.save_docx();
+    assert!(
+        matches!(
+            result,
+            Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
+                family: ProjectionFamily::Markers,
+                ref kind,
+                ..
+            })) if kind == "ins"
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn repro_m1_projection_switches_revision_id_mappings_in_both_orders() {
+    let default = ProjectionInput::default();
+    let mapped = mapped_insertion(777.0);
+    let project = |doc: &EditingDoc, input: &ProjectionInput| {
+        let output = doc.project_document(input).unwrap();
+        let ParagraphContent::Tracked(change) = &paragraph(&body(&output)[0]).content[0] else {
+            panic!("expected suggested insertion")
+        };
+        (change.info.id, output.session_revision_placeholders)
+    };
+    let source = r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r></w:p>"#;
+    let default_first = suggested_insertion(source);
+    let mapped_first = suggested_insertion(source);
+    let actual = [
+        project(&default_first, &default),
+        project(&default_first, &mapped),
+        project(&mapped_first, &mapped),
+        project(&mapped_first, &default),
+    ];
+    let placeholder = (
+        REVISION_41_1_PLACEHOLDER as f64,
+        BTreeSet::from([REVISION_41_1_PLACEHOLDER]),
+    );
+    let explicit = (777.0, BTreeSet::new());
+    assert_eq!(
+        actual,
+        [placeholder.clone(), explicit.clone(), explicit, placeholder]
+    );
+}
+
+#[test]
+fn repro_m1_cached_projection_revision_ids_leak_into_save() {
+    let plain = r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r></w:p>"#;
+    let tracked = r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r><w:ins w:id="11" w:author="Source"><w:r><w:t>old</w:t></w:r></w:ins></w:p>"#;
+    let plain = suggested_insertion(plain);
+    plain.project_document(&mapped_insertion(777.0)).unwrap();
+    let xml = saved_document_xml(&plain);
+    assert!(xml.contains(r#"<w:ins w:id="1" w:author="Ada""#), "{xml}");
+    assert_eq!(saved_document_xml(&plain), xml);
+
+    let tracked = suggested_insertion(tracked);
+    tracked.project_document(&mapped_insertion(11.0)).unwrap();
+    assert_source_insertion_refusal(&tracked);
+}
+
+const READ1_BODY: &str = r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r></w:p>"#;
+const READ1_NOTE_RELS: &str = concat!(
+    r#"<Relationship Id="notes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="extra-notes.xml"/>"#,
+    r#"<Relationship Id="endnotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="extra-endnotes.xml"/>"#,
+);
+
+#[test]
+fn read1_n3_reserves_ids_without_parsing_note_targets() {
+    let text = "x".repeat(32_768);
+    let bytes = package_with_parts(
+        READ1_BODY,
+        "",
+        READ1_NOTE_RELS,
+        &[
+            (
+                "word/footnotes.xml",
+                format!(
+                    r#"<w:footnotes xmlns:w="{WORD}"><w:footnote w:id="1"><w:p><w:ins w:id="2" w:author="Source"><w:bookmarkStart w:id="8" w:name="reserved"/><w:r><w:t>Note</w:t></w:r><w:bookmarkEnd w:id="8"/></w:ins></w:p></w:footnote></w:footnotes>"#
+                ),
+            ),
+            (
+                "word/extra-notes.xml",
+                format!(
+                    r#"<w:footnotes xmlns:w="{WORD}"><w:footnote w:id="10"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+                ),
+            ),
+        ],
+    );
+    let doc = EditingDoc::new(41);
+    let limits = docx_parse::ParseLimits {
+        max_xml_text_bytes: 16_384,
+        ..docx_parse::ParseLimits::default()
+    };
+    seed_from_docx_with_generation_and_limits(&doc, &bytes, "read1-n3", &limits).unwrap();
+    suggest_insertion(&doc, "41:2");
+    let xml = saved_document_xml(&doc);
+    assert!(xml.contains(r#"<w:ins w:id="11" w:author="Ada""#), "{xml}");
+}
+
+#[test]
+fn read1_n5_allows_save_with_malformed_unread_note_target() {
+    let doc = seeded_with_parts(
+        READ1_BODY,
+        "",
+        READ1_NOTE_RELS,
+        &[(
+            "word/extra-notes.xml",
+            format!(r#"<w:footnotes xmlns:w="{WORD}"><w:p></w:footnotes>"#),
+        )],
+    );
+    suggest_insertion(&doc, "41:1");
+    let xml = saved_document_xml(&doc);
+    assert!(xml.contains(r#"<w:ins w:id="1" w:author="Ada""#), "{xml}");
+}
+
+#[test]
+fn read1_u1_reserves_ids_from_all_parts_and_prefixes() {
+    let doc = seeded_with_parts(
+        READ1_BODY,
+        "",
+        READ1_NOTE_RELS,
+        &[
+            (
+                "customXml/item1.xml",
+                format!(r#"<m:ins xmlns:m="{WORD}" m:id = '999'/>"#),
+            ),
+            (
+                "word/extra-notes.xml",
+                format!(r#"<w:ins xmlns:w="{WORD}" w:id="998"/>"#),
+            ),
+            (
+                "word/footnotes.xml",
+                format!(
+                    r#"<w:footnotes xmlns:w="{WORD}"><w:footnote w:id="1"><w:p><w:ins w:id="8" w:author="Source"><w:r><w:t>Note</w:t></w:r></w:ins></w:p></w:footnote></w:footnotes>"#
+                ),
+            ),
+        ],
+    );
+    suggest_insertion(&doc, "41:2");
+    let xml = saved_document_xml(&doc);
+    assert!(
+        xml.contains(r#"<w:ins w:id="1000" w:author="Ada""#),
+        "{xml}"
+    );
+}
+
+#[test]
+fn suggested_insertion_reserves_id_from_non_default_footnotes_target() {
+    let doc = seeded_with_parts(
+        READ1_BODY,
+        r#"<Override PartName="/word/extra-notes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>"#,
+        READ1_NOTE_RELS,
+        &[(
+            "word/extra-notes.xml",
+            format!(
+                r#"<w:footnotes xmlns:w="{WORD}"><w:footnote w:id="1"><w:p/></w:footnote></w:footnotes>"#
+            ),
+        )],
+    );
+    suggest_insertion(&doc, "41:1");
+    let xml = saved_document_xml(&doc);
+    assert!(xml.contains(r#"<w:ins w:id="2" w:author="Ada""#), "{xml}");
+}
+
+#[test]
+fn assigns_revision_ids_with_a_utf16be_part() {
+    let package = package_with_parts(READ1_BODY, "", "", &[]);
+    let mut parts = ooxml_opc::unzip_parts(&package).unwrap();
+    let xml = format!(r#"<w:ins xmlns:w="{WORD}" w:id="1"/>"#);
+    let bytes = [0xfe, 0xff]
+        .into_iter()
+        .chain(xml.encode_utf16().flat_map(u16::to_be_bytes))
+        .collect();
+    parts.push(("customXml/item1.XML".to_owned(), bytes));
+    let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    let doc = EditingDoc::new(41);
+    seed_from_docx(&doc, &bytes).unwrap();
+    suggest_insertion(&doc, "41:1");
+    let xml = saved_document_xml(&doc);
+    assert!(xml.contains(r#"<w:ins w:id="2" w:author="Ada""#), "{xml}");
+}
+
+#[test]
+fn suggested_insertion_saves_with_unresolvable_footnotes_target() {
+    let doc = seeded_with_parts(
+        READ1_BODY,
+        "",
+        r#"<Relationship Id="notes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="../../footnotes.xml"/>"#,
+        &[],
+    );
+    suggest_insertion(&doc, "41:1");
+    let xml = saved_document_xml(&doc);
+    assert!(xml.contains(r#"<w:ins w:id="1" w:author="Ada""#), "{xml}");
+}
+
+#[test]
+fn read1_n6_cached_saves_refuse_source_rewrites_and_json_keeps_numeric_ids() {
+    let doc = suggested_insertion(
+        r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r><w:ins w:id="11" w:author="Source"><w:r><w:t>old</w:t></w:r></w:ins></w:p>"#,
+    );
+    assert_source_insertion_refusal(&doc);
+    assert_source_insertion_refusal(&doc);
+
+    let json: serde_json::Value =
+        serde_json::from_str(&doc.project_document_json("{}").unwrap()).unwrap();
+    let content = json["document"]["package"]["document"]["content"][0]["content"]
+        .as_array()
+        .unwrap();
+    let insertion_ids: Vec<_> = content
+        .iter()
+        .filter(|node| node["type"] == "insertion")
+        .map(|node| node["info"]["id"].as_f64())
+        .collect();
+    assert_eq!(
+        insertion_ids,
+        [Some(REVISION_41_1_PLACEHOLDER as f64), Some(11.0)]
+    );
+}
+
+#[test]
+fn repro_m6_refuses_edit_when_source_revision_id_matches_placeholder() {
+    let doc = suggested_insertion(&format!(
+        r#"<w:p w14:paraId="00000031"><w:r><w:t>Text</w:t></w:r><w:ins w:id="{REVISION_41_1_PLACEHOLDER}" w:author="Source"><w:r><w:t>old</w:t></w:r></w:ins></w:p>"#
+    ));
+    assert_source_insertion_refusal(&doc);
+}
+
+#[test]
 fn restores_authored_run_properties_and_boundaries() {
     let doc = seeded(concat!(
         r#"<w:p><w:r><w:rPr><w:b w:val="0"/><w:i/><w:sz w:val="26"/><w:rFonts w:ascii="Arial" w:eastAsia="Yu Gothic"/><w:lang w:val="en-US" w:eastAsia="ja-JP"/></w:rPr><w:t>First</w:t></w:r>"#,
@@ -155,6 +488,28 @@ fn restores_authored_run_properties_and_boundaries() {
     assert_eq!(language.latin.as_deref(), Some("en-US"));
     assert_eq!(language.east_asia.as_deref(), Some("ja-JP"));
     assert_eq!(run(second).formatting.as_ref().unwrap().bold, Some(true));
+}
+
+#[test]
+fn repro_m4_surviving_run_hint_matches_typescript() {
+    let doc = seeded(concat!(
+        r#"<w:p><w:r><w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr><w:t>a</w:t></w:r>"#,
+        r#"<w:r><w:rPr><w:rFonts w:hint="cs"/></w:rPr><w:t>b</w:t></w:r></w:p>"#,
+    ));
+    let ctx = EditCtx::local("Ada", "2026-09-24T00:00:00Z");
+    doc.delete_range(&ctx, StoryRange::new("body", 0, 1))
+        .unwrap();
+    doc.insert_text(&ctx, Position::new("body", 1), "ba", FormatPolicy::Inherit)
+        .unwrap();
+    let output = doc.project_document(&ProjectionInput::default()).unwrap();
+    let projected = paragraph(&body(&output)[0]);
+    assert_eq!(text(projected), "bba");
+    let fonts = run(&projected.content[0])
+        .formatting
+        .as_ref()
+        .and_then(|format| format.font_family.as_ref())
+        .unwrap();
+    assert_eq!(fonts.hint.as_deref(), Some("eastAsia"));
 }
 
 #[test]
@@ -263,6 +618,21 @@ fn removes_cleared_source_paragraph_markers() {
     assert!(projected.p_pr_del.is_none());
     assert!(projected.property_changes.is_none());
     assert_eq!(text(projected), "Text");
+}
+
+#[test]
+fn repro_m8_defers_malformed_paragraph_insertion_mark() {
+    let doc = seeded("<w:p><w:r><w:t>Text</w:t></w:r></w:p>");
+    let id = &doc.paragraphs("body").unwrap()[0].para_id;
+    doc.set_paragraph_attr(id, "pPrIns", Any::Bool(true))
+        .unwrap();
+    let output = doc.project_document(&ProjectionInput::default()).unwrap();
+    assert!(output.deferred.iter().any(|entry| {
+        entry.family == ProjectionFamily::Markers
+            && entry.kind == "pPrIns"
+            && entry.story_id == "body"
+            && entry.paragraph == Some(0)
+    }));
 }
 
 #[test]

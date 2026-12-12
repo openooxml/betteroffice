@@ -410,6 +410,7 @@ pub fn measure_paragraph_typed(
         }
         Ok(extent)
     };
+    let marker_ascent = || list_marker::marker_ascent(store, request);
 
     if runs.is_empty() {
         if attrs.is_some_and(|a| a.suppress_empty_paragraph_height) {
@@ -430,12 +431,12 @@ pub fn measure_paragraph_typed(
         let font = regular_chain_head(store, request, family)?;
         return line_filler::empty_paragraph_extent(
             store,
-            font,
-            size_pt,
+            (font, size_pt),
             spacing,
             &request.compat,
             snap_pitch_px,
             (zones, paragraph_y_offset),
+            marker_ascent(),
         )
         .and_then(with_inline_marker);
     }
@@ -456,12 +457,12 @@ pub fn measure_paragraph_typed(
         let font = regular_chain_head(store, request, family)?;
         return line_filler::empty_paragraph_extent(
             store,
-            font,
-            size_pt,
+            (font, size_pt),
             spacing,
             &request.compat,
             snap_pitch_px,
             (zones, paragraph_y_offset),
+            marker_ascent(),
         )
         .and_then(with_inline_marker);
     }
@@ -502,6 +503,9 @@ pub fn measure_paragraph_typed(
         first_line_width,
         default_font_size_pt: request.defaults.font_size,
         mark_font,
+        has_list_marker: insets.has_list_marker,
+        in_table_cell: request.in_table_cell,
+        marker_ascent: marker_ascent(),
         compat: &request.compat,
         tabs: attrs.and_then(|a| a.tabs.as_deref()).unwrap_or(&[]),
         default_tab_twips: if request.authoritative_shaping {
@@ -534,6 +538,7 @@ struct LineInsets {
     first_line_offset: f32,
     inline_list_marker: Option<InlineListMarker<f32>>,
     marker_tab_overrun: f32,
+    has_list_marker: bool,
 }
 
 fn line_insets(
@@ -546,19 +551,19 @@ fn line_insets(
     let hanging = indent.and_then(|i| i.hanging).unwrap_or(0.0);
     let inline_list_marker =
         list_marker::measure_inline_list_marker(store, request, max_width, false)?;
-    let visible_marker = attrs.is_some_and(|a| {
+    let has_list_marker = attrs.is_some_and(|a| {
         !a.list_marker_hidden
             && a.list_marker
                 .as_ref()
                 .is_some_and(|marker| !marker.is_empty())
     });
     let marker_tab_overrun = match attrs {
-        Some(a) if visible_marker && hanging > 0.0 => {
+        Some(a) if has_list_marker && hanging > 0.0 => {
             list_marker::list_marker_tab_overrun(store, request, a)?
         }
         _ => 0.0,
     };
-    let first_line_offset = if visible_marker && hanging > 0.0 {
+    let first_line_offset = if has_list_marker && hanging > 0.0 {
         marker_tab_overrun
     } else {
         indent.and_then(|i| i.first_line).unwrap_or(0.0) - hanging
@@ -569,6 +574,7 @@ fn line_insets(
         first_line_offset,
         inline_list_marker,
         marker_tab_overrun,
+        has_list_marker,
     })
 }
 
@@ -772,6 +778,42 @@ mod authoritative_tests {
         assert_eq!(extent.lines[0].descent, 6.0);
         assert_eq!(extent.lines[0].line_height, 16.0);
         assert_eq!(extent.total_height, 16.0);
+    }
+
+    #[test]
+    fn line_metric_experiments_measure_a_substitute_in_its_own_em() {
+        let mut store = FontStore::new();
+        let base = store
+            .register(include_bytes!("../../tests/fonts/NotoSansKR-Subset.otf").to_vec())
+            .unwrap();
+        let requested = crate::word_fonts::requested_line_metrics("Cambria").unwrap();
+        let view = store.register_substitute(base, requested).unwrap();
+        let mut input: MeasureInput = serde_json::from_value(serde_json::json!({
+            "block": {
+                "kind": "paragraph",
+                "runs": [{ "kind": "text", "text": "Cambria" }]
+            },
+            "maxWidth": 1000.0,
+            "fontChains": { "cambria|0|0": [view.to_u32()] },
+            "defaults": { "fontSize": 11.0, "fontFamily": "Cambria" }
+        }))
+        .unwrap();
+        input.compat.gdi_line_metrics = true;
+        input.compat.typo_line_spacing = true;
+        let flags = crate::word_metrics::CompatFlags {
+            gdi_line_metrics: true,
+            typo_line_spacing: true,
+            ..crate::word_metrics::CompatFlags::default()
+        };
+        let expected = crate::word_metrics::single_line_box(
+            store.metrics(view).unwrap(),
+            pt_to_px(11.0),
+            &flags,
+        );
+
+        let line = &measure_paragraph(&store, &input).unwrap().lines[0];
+        assert_eq!(line.ascent, expected.ascent);
+        assert_eq!(line.line_height, expected.height());
     }
 
     #[test]

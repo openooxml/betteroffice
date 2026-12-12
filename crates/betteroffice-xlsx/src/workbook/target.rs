@@ -1,6 +1,6 @@
 //! Sheet-catalog targets, versioned cell reads and exact text search for edit batches.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use xlsx_model::workbook::ColumnDefaults;
 use xlsx_model::{CellRange, CellRef, CellValue, MAX_COLS, MAX_ROWS, Sheet, SheetId};
 use xlsx_ops::Op;
@@ -11,7 +11,8 @@ use super::batch::{
     DocumentVersion, EditFailure, EditFailureCode, EditOperation, EditRefusal,
     MAX_DIAGNOSTIC_CELLS, ReplaceLookIn, ReplaceWithin, failure, refusal, text_matches,
 };
-use super::{Workbook, entered_text};
+use super::reads::sheet_auto_filter;
+use super::{Workbook, entered_text, freeze_pane_counts};
 use crate::{CellAddress, Error, Result, XlsxSheetKind, XlsxSheetVisibility};
 
 /// Most cells one read may return.
@@ -81,6 +82,13 @@ pub struct ReadRequest {
 pub struct SheetEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header_footer: Option<Option<xlsx_parse::SheetHeaderFooter>>,
+    #[serde(
+        default,
+        serialize_with = "FrozenPanes::serialize_counts",
+        deserialize_with = "FrozenPanes::deserialize_counts"
+    )]
+    pub frozen: (u32, u32),
+    pub auto_filter: Option<String>,
     pub visibility: XlsxSheetVisibility,
     /// The source part's sheet type; `worksheet` for sheets without a source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +98,28 @@ pub struct SheetEntry {
     /// False for non-worksheets, which batches refuse to write, and protected worksheets, which
     /// take content only in unlocked cells and formats only when they allow formatting cells.
     pub editable: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct FrozenPanes {
+    rows: u32,
+    columns: u32,
+}
+
+impl FrozenPanes {
+    fn serialize_counts<S: Serializer>(
+        &(rows, columns): &(u32, u32),
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        Self { rows, columns }.serialize(serializer)
+    }
+
+    fn deserialize_counts<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<(u32, u32), D::Error> {
+        let Self { rows, columns } = Self::deserialize(deserializer)?;
+        Ok((rows, columns))
+    }
 }
 
 /// One cell: its tagged value (a formula's current result), its formula source without the
@@ -288,7 +318,7 @@ fn capped_cell_targets(keys: &[String], cells: &[CellAddress]) -> (Vec<CellTarge
     (targets, cells.len() > MAX_DIAGNOSTIC_CELLS)
 }
 
-fn parse_cell(text: &str) -> Option<CellRef> {
+pub(super) fn parse_cell(text: &str) -> Option<CellRef> {
     CellRef::parse_a1(&text.to_ascii_uppercase())
         .ok()
         .map(|cell| CellRef::new(cell.row, cell.col))
@@ -384,6 +414,18 @@ impl Workbook {
         keys: &[String],
         target: &RangeTarget,
     ) -> std::result::Result<Resolved, EditFailure> {
+        let sheet = self.resolve_target_sheet(keys, target)?;
+        let range = parse_range(&target.range).map_err(|message| {
+            failure(EditFailureCode::InvalidStep, message, Some(target.clone()))
+        })?;
+        Ok(Resolved { sheet, range })
+    }
+
+    pub(super) fn resolve_target_sheet(
+        &self,
+        keys: &[String],
+        target: &RangeTarget,
+    ) -> std::result::Result<SheetId, EditFailure> {
         let refused = |code, message: String| failure(code, message, Some(target.clone()));
         let Some(index) = keys.iter().position(|key| *key == target.sheet_id) else {
             return Err(refused(
@@ -397,12 +439,7 @@ impl Workbook {
                 format!("no sheet has the id {:?}", target.sheet_id),
             ));
         }
-        let range = parse_range(&target.range)
-            .map_err(|message| refused(EditFailureCode::InvalidStep, message))?;
-        Ok(Resolved {
-            sheet: SheetId(index as u32),
-            range,
-        })
+        Ok(SheetId(index as u32))
     }
 
     fn sheet_lock(&self, sheet: SheetId) -> Option<SheetLock> {
@@ -448,19 +485,27 @@ impl Workbook {
 
     /// Whether a search over every sheet covers `sheet`: a worksheet that is not hidden.
     pub(super) fn searched_by_default(&self, index: usize) -> bool {
+        self.is_worksheet(SheetId(index as u32)) && self.sheet_is_visible(index)
+    }
+
+    fn sheet_is_visible(&self, index: usize) -> bool {
         let facts = self.source_package.as_ref().map(|slot| slot.facts());
-        let visibility = crate::structured::sheet_visibility(
-            self.preserved.origins.get(index).copied().flatten(),
-            facts
-                .as_ref()
-                .map(|facts| move |origin| facts.source_sheet_visibility(origin)),
-            self.preserved.created.get(index).copied().unwrap_or(false),
-        );
-        self.is_worksheet(SheetId(index as u32))
-            && !matches!(
-                visibility,
-                XlsxSheetVisibility::Hidden | XlsxSheetVisibility::VeryHidden
-            )
+        !matches!(
+            crate::structured::sheet_visibility(
+                self.preserved.origins.get(index).copied().flatten(),
+                facts
+                    .as_ref()
+                    .map(|facts| move |origin| facts.source_sheet_visibility(origin)),
+                self.preserved.created.get(index).copied().unwrap_or(false),
+            ),
+            XlsxSheetVisibility::Hidden | XlsxSheetVisibility::VeryHidden
+        )
+    }
+
+    pub(super) fn visible_sheet_neighbor(&self, index: usize) -> Option<usize> {
+        (index + 1..self.model.sheets.len())
+            .chain((0..index).rev())
+            .find(|&neighbor| self.sheet_is_visible(neighbor))
     }
 
     /// `at` when a protected sheet's cell style leaves it locked. `None` on an unprotected
@@ -487,6 +532,7 @@ impl Workbook {
         operation: &EditOperation,
         target: Resolved,
         allow_protected: bool,
+        fill_source: Option<CellRange>,
     ) -> Option<(EditFailureCode, String)> {
         let workbook_wide = matches!(
             operation,
@@ -502,19 +548,72 @@ impl Workbook {
         };
         match operation {
             EditOperation::ReplaceText { .. } => None,
+            EditOperation::FillRange { .. } => self
+                .locked_cell(
+                    target.sheet,
+                    target
+                        .iter()
+                        .filter(|at| fill_source.is_none_or(|source| !source.contains(*at))),
+                )
+                .map(|message| (EditFailureCode::LockedTarget, message)),
             EditOperation::SetCellInputs { .. }
+            | EditOperation::SetCopiedCellInputs { .. }
             | EditOperation::SetCellValues { .. }
-            | EditOperation::SetFormulas { .. } => self
+            | EditOperation::SetFormulas { .. }
+            | EditOperation::SetCopiedFormulas { .. } => self
                 .locked_cell(target.sheet, target.iter())
                 .map(|message| (EditFailureCode::LockedTarget, message)),
-            EditOperation::SetNumberFormat { .. } | EditOperation::PatchStyle { .. } => {
+            EditOperation::SetNumberFormat { .. }
+            | EditOperation::PatchStyle { .. }
+            | EditOperation::ApplyFormat { .. } => {
                 if format_cells {
                     None
                 } else {
                     self.sheet_write_refusal(target.sheet)
                 }
             }
+            EditOperation::SetColumnWidth { .. } | EditOperation::SetColumnsHidden { .. } => {
+                self.layout_protection_refusal(target.sheet, "formatColumns")
+            }
+            EditOperation::SetRowHeight { .. } | EditOperation::SetRowsHidden { .. } => {
+                self.layout_protection_refusal(target.sheet, "formatRows")
+            }
+            EditOperation::MergeCells { .. } | EditOperation::UnmergeCells { .. } => {
+                self.sheet_write_refusal(target.sheet)
+            }
+            EditOperation::SetAutoFilter { .. } => {
+                self.layout_protection_refusal(target.sheet, "autoFilter")
+            }
+            EditOperation::SetFreezePanes { .. }
+            | EditOperation::SetDefinedName { .. }
+            | EditOperation::DeleteDefinedName { .. } => None,
+            EditOperation::AddConditionalFormat { .. }
+            | EditOperation::RemoveConditionalFormat { .. } => {
+                self.sheet_write_refusal(target.sheet)
+            }
+            _ => unreachable!("structure steps use their own planner"),
         }
+    }
+
+    fn layout_protection_refusal(
+        &self,
+        sheet: SheetId,
+        action: &str,
+    ) -> Option<(EditFailureCode, String)> {
+        let origin = self
+            .preserved
+            .origins
+            .get(sheet.0 as usize)
+            .copied()
+            .flatten()?;
+        let slot = self.source_package.as_ref()?;
+        if slot
+            .materialize()
+            .is_ok_and(|package| package.source_sheet_protection_allows(origin, action))
+        {
+            return None;
+        }
+        self.sheet_write_refusal(sheet)
     }
 
     /// The first of `cells` that is locked on `sheet`, named as a refusal.
@@ -714,6 +813,8 @@ impl Workbook {
                     facts.as_ref(),
                     self.preserved.created.get(index).copied().unwrap_or(false),
                 ),
+                frozen: freeze_pane_counts(sheet.freeze_pane),
+                auto_filter: sheet_auto_filter(sheet),
                 sheet_id: keys[index].clone(),
                 name: sheet.name.clone(),
                 visibility: crate::structured::sheet_visibility(
@@ -927,5 +1028,85 @@ impl Workbook {
             });
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CalculationOptions, FreezePane, WorkbookModel};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn read_cells_reports_frozen_panes_and_auto_filter() {
+        let mut workbook = Workbook::from_model(WorkbookModel {
+            sheets: vec![Sheet::new("Edited"), Sheet::new("Unedited")],
+            ..Default::default()
+        })
+        .unwrap();
+        let sheet = SheetId(0);
+        let filter = CellRange::parse_a1("A1:B3").unwrap();
+        for (rows, columns, enabled) in [(2, 0, true), (0, 3, true), (2, 3, true), (0, 0, false)] {
+            let pane = (rows != 0 || columns != 0)
+                .then(|| FreezePane::new(rows, columns, CellRef::new(rows, columns)));
+            let result = workbook
+                .apply_ops(
+                    vec![
+                        Op::SetFreezePane { sheet, pane },
+                        Op::SetAutoFilter {
+                            sheet,
+                            range: enabled.then_some(filter),
+                        },
+                    ],
+                    CalculationOptions::default(),
+                )
+                .unwrap();
+            assert!(result.applied);
+            let wire = workbook.read_cells_json(r#"{"ranges":[]}"#).unwrap();
+            let read: Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(read["ok"], true);
+            let edited = &read["sheets"][0];
+            let unedited = &read["sheets"][1];
+            assert_eq!(
+                edited["frozen"],
+                json!({ "rows": rows, "columns": columns })
+            );
+            assert_eq!(
+                edited.get("autoFilter"),
+                Some(&json!(enabled.then_some("A1:B3"))),
+            );
+            assert_eq!(unedited["frozen"], json!({ "rows": 0, "columns": 0 }));
+            assert_eq!(unedited.get("autoFilter"), Some(&Value::Null));
+        }
+    }
+
+    #[test]
+    fn read_cells_matches_sheet_info_for_scrolled_freeze_pane() {
+        let mut workbook = Workbook::from_model(WorkbookModel {
+            sheets: vec![Sheet::new("Sheet1")],
+            ..Default::default()
+        })
+        .unwrap();
+        let sheet = SheetId(0);
+        let pane = FreezePane::new(1, 1, CellRef::parse_a1("D6").unwrap());
+        let result = workbook
+            .apply_ops(
+                vec![Op::SetFreezePane {
+                    sheet,
+                    pane: Some(pane),
+                }],
+                CalculationOptions::default(),
+            )
+            .unwrap();
+        assert!(result.applied);
+
+        let wire = workbook.read_cells_json(r#"{"ranges":[]}"#).unwrap();
+        let read: Value = serde_json::from_str(&wire).unwrap();
+        let wire = workbook.sheet_info_for_json(sheet).unwrap();
+        let info: Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(
+            read["sheets"][0]["frozen"],
+            json!({ "rows": info["frozenRows"], "columns": info["frozenCols"] }),
+        );
     }
 }

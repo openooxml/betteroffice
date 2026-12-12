@@ -33,6 +33,14 @@ const CONSUMER = `import {
   type XlsxPluginGrant,
   type XlsxPluginNavigationResult,
 } from '@betteroffice/xlsx-react';
+import { createT as createRootT } from '@betteroffice/xlsx-i18n';
+import { en } from '@betteroffice/xlsx-i18n/en';
+import { createT, deepMerge } from '@betteroffice/xlsx-i18n/runtime';
+
+const merged = deepMerge(en, { toolbar: { save: 'Save workbook' } }) as typeof en;
+const translated: string = createT(merged)('toolbar.save');
+const rootTranslated: string = createRootT(en)('toolbar.save');
+void [translated, rootTranslated];
 
 type State = { count: number };
 

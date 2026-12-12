@@ -71,6 +71,7 @@ mod extent_key;
 mod fmath;
 pub mod hooks;
 mod line_fit;
+mod mark_style;
 pub mod page_flow;
 pub mod page_text;
 pub mod paragraph_spacing;
@@ -80,10 +81,14 @@ pub mod prescan;
 pub mod progress;
 pub mod regions;
 pub mod resolve_lines;
+mod revision_colors;
 mod transcode;
 pub mod types;
 mod utf16_index;
 mod whole_number;
+
+#[cfg(feature = "pdf")]
+pub mod pdf;
 
 pub mod break_policy;
 pub mod cell_layout;
@@ -103,6 +108,7 @@ pub mod session;
 pub mod skipped_effects;
 pub mod table_grid;
 pub mod table_row_break;
+pub mod text_placement;
 
 mod leading_inline_box;
 mod typed_measure;
@@ -1326,6 +1332,8 @@ mod tests {
     // metric-compatible Arial stand-in) to exercise the outline wasm surface.
     const LIBERATION_SANS: &[u8] =
         include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+    const NOTO_KR_1000: &[u8] =
+        include_bytes!("../../ooxml-text/tests/fonts/NotoSansKR-Subset.otf");
 
     #[test]
     #[cfg(feature = "base-latin")]
@@ -1422,6 +1430,31 @@ mod tests {
         let base_width = width(base);
         assert!((measured - f64::from(expected)).abs() < 1e-3);
         assert!((measured / base_width - 0.82).abs() < 0.01);
+        clear_measure_fonts();
+    }
+
+    #[test]
+    fn substitutes_whose_metrics_round_alike_stay_separate_faces() {
+        clear_measure_fonts();
+        let base = register_measure_font_bytes(NOTO_KR_1000).unwrap();
+        let same = with_measure_fonts(|store| {
+            let mut store = store.borrow_mut();
+            let mut requested = ooxml_text::word_fonts::requested_line_metrics("Cambria").unwrap();
+            requested.units_per_em = 4096;
+            let mut view = |ascender| {
+                requested.hhea_ascender = ascender;
+                store
+                    .register_substitute(ooxml_text::FontId::from_u32(base), requested)
+                    .unwrap()
+            };
+            let views = [view(4096), view(4097), view(4096)];
+            assert_eq!(
+                store.metrics(views[0]).unwrap(),
+                store.metrics(views[1]).unwrap()
+            );
+            views.map(|id| store.canonical_face(id) == views[0])
+        });
+        assert_eq!(same, [true, false, true]);
         clear_measure_fonts();
     }
 

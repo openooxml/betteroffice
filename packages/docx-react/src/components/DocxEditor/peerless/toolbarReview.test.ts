@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'bun:test';
+import { expect, mock, spyOn, test } from 'bun:test';
 import type { DocxReviewSnapshot } from '@betteroffice/docx/yrs';
 import type { DocxWorkerEditSession } from '@betteroffice/docx/worker';
 import type { CommandTicket, TicketOutcome } from '../../../../../../shared/office-session/commands/types';
@@ -76,6 +76,51 @@ test('worker tracked changes skip host proposals and survive until a newer read 
   expect(controller.environment().revisions).toEqual([]);
 });
 
+test.each(['read', 'later'])('a projection at the %s version retires a resolved read id', async (projectionVersion) => {
+  const { controller, read, submit, viewStore } = toolbarFixture();
+  let version = 'older';
+  read.mockImplementation((async (request: { kind: string }) => ({ version,
+    value: request.kind === 'readRevisions' ? [site('13', 'p1', 0, 3)] : { version, paragraphs: [] } })) as never);
+  const readAt = async (_request: unknown, expectVersion: string) => expectVersion === version
+    ? { status: 'ok', version, value: { version, revisions: [], proposals: { proposals: [] } } }
+    : { status: 'superseded' };
+  controller.update({ read: read as never, readAt: readAt as never, focus() {}, zoom: 1 });
+  const older = await controller.query({ kind: 'reviewSnapshot' });
+
+  version = 'read';
+  const { revisions: [revision] } = await controller.ref.readRevisions();
+  const args = { revisionId: revision!.id };
+  const { commands } = controller.ref;
+  controller.revisions(older, null);
+  expect(commands.getState('reviewAccept', args)).toMatchObject({ enabled: true });
+  expect(await commands.execute('reviewAccept', args)).toEqual({ ok: true, status: 'executed' });
+  expect(submit).toHaveBeenCalledWith({ kind: 'acceptRevision', payload: args }, { fence: true });
+  submit.mockClear();
+
+  version = projectionVersion;
+  if (version === 'later') {
+    const view = viewStore.getSnapshot();
+    viewStore.acceptWorkerState(view.identity, { ...view, epoch: view.identity.epoch, version: view.version + 1, selection: null });
+  }
+  controller.revisions(await controller.query({ kind: 'reviewSnapshot' }), null);
+  expect(commands.getState('reviewAccept', args)).toMatchObject({ enabled: false, disabledReason: { code: 'revision-not-found' } });
+  expect(await commands.execute('reviewAccept', args)).toMatchObject({ ok: false, failure: { code: 'revision-not-found' } });
+  expect(submit).not.toHaveBeenCalled();
+});
+
+test('readRevisions resolves when a command subscriber throws', async () => {
+  const { controller, read } = toolbarFixture();
+  read.mockImplementationOnce((async () => ({ version: 'native', value: [site('13', 'p1', 0, 3)] })) as never);
+  const { commands } = controller.ref;
+  expect(commands.getState('reviewAccept', { revisionId: '13' })).toMatchObject({ enabled: false });
+  const listener = mock(() => { throw new Error('Subscriber failed'); });
+  const unsubscribe = commands.subscribe(listener);
+  try {
+    expect(await controller.ref.readRevisions()).toMatchObject({ revisions: [{ id: '13' }] });
+    expect(listener).toHaveBeenCalledTimes(1);
+  } finally { unsubscribe(); }
+});
+
 test('worker next and previous reveal the change the worker finds from the selection', async () => {
   const { controller, viewStore, parity, reveal, feed, readAt, adjacent, selection } = reviewFixture();
   expect(controller.commands.store.getState('reviewNext')).toMatchObject({ enabled: false, disabledReason: { code: 'no-revisions' } });
@@ -118,7 +163,8 @@ test('a queued review command settles as replaced instead of reaching the next d
   expect(next.submit).not.toHaveBeenCalled();
 });
 
-function workerAdmission({ binding, viewStore }: ReturnType<typeof reviewFixture>) {
+function workerAdmission({ binding, viewStore }: ReturnType<typeof reviewFixture>,
+  { onSuggestedInsert, refuseFirstEdit = false }: { onSuggestedInsert?: (text: string) => void; refuseFirstEdit?: boolean } = {}) {
   const applied: string[] = [];
   const decided = new Set<string>();
   const revisionAt: Record<string, string | undefined> = { p1: '7', p2: '9' };
@@ -131,11 +177,18 @@ function workerAdmission({ binding, viewStore }: ReturnType<typeof reviewFixture
       const seq = tickets.length + 1;
       const ack: Promise<TicketOutcome> = Promise.all([options?.after?.ack, seq === 1 ? gate : undefined]).then(([previous]) => {
         if (previous?.status === 'refused' || previous?.status === 'cancelled') return { seq, status: 'cancelled', reason: 'dependency-refused' };
+        if (seq === 1 && refuseFirstEdit) return { seq, status: 'refused', reason: 'invalid-payload' };
         if ('expectVersion' in payload && payload.expectVersion !== session.state.editState?.documentVersion) return { seq, status: 'refused', reason: 'stale-version' };
         const revisionId = (payload as { revisionId?: string }).revisionId;
         if (revisionId !== undefined && decided.has(revisionId)) return { seq, status: 'refused', reason: 'unknown-revision' };
         if (revisionId !== undefined) decided.add(revisionId);
-        applied.push(kind === 'insertText' ? (payload as { text: string }).text : revisionId ? `${kind} ${revisionId}` : kind);
+        if (kind === 'insertText') {
+          const { text, suggesting } = payload as Extract<PeerlessInputIntent, { kind: 'insertText' }>['payload'];
+          if (suggesting) onSuggestedInsert?.(text);
+          applied.push(text);
+        } else {
+          applied.push(revisionId ? `${kind} ${revisionId}` : kind);
+        }
         const editState = { ...session.state.editState!, documentVersion: `v${seq}`,
           ...(kind === 'select' ? { currentRevisionId: revisionAt[(payload as { selection: { anchor: { paraId: string } } }).selection.anchor.paraId] } : {}) };
         session.state = { ...session.state, throughSeq: seq, editState };
@@ -157,6 +210,35 @@ function workerAdmission({ binding, viewStore }: ReturnType<typeof reviewFixture
   const select = (paraId: string) => admit({ kind: 'select', payload: { selection: { anchor: { story: 'body', paraId, offset: 1 }, focus: { story: 'body', paraId, offset: 1 } } } });
   return { applied, release, type, select };
 }
+
+test.each([
+  ['reviewAccept', 'acceptRevision'],
+  ['reviewReject', 'rejectRevision'],
+] as const)('%s uses a freshly read id after a suggested edit while the review projection is stale', async (command, intent) => {
+  const fixture = reviewFixture();
+  const { binding, controller, viewStore, read } = fixture;
+  await fixture.feed();
+  const changes = controller.trackedChanges();
+  const sites: ReturnType<typeof site>[] = [];
+  const { applied, release, type } = workerAdmission(fixture, { onSuggestedInsert(text) {
+    sites.push({ ...site('13', 'p1', 0, text.length), preview: text });
+  } });
+  read.mockImplementation((async () => ({ status: 'ok', version: viewStore.getSnapshot().editState!.documentVersion, value: sites })) as never);
+  try {
+    expect(await controller.ref.commands.execute('editingMode', { mode: 'suggesting' })).toEqual({ ok: true, status: 'executed' });
+    const edit = type('New');
+    release();
+    expect(await edit).toMatchObject({ status: 'applied' });
+    const args = { revisionId: '13' };
+    expect(controller.ref.commands.getState(command, args)).toMatchObject({ enabled: false, disabledReason: { code: 'revision-not-found' } });
+    const { revisions: [revision] } = await controller.ref.readRevisions();
+    expect(revision).toMatchObject({ id: '13', preview: 'New' });
+    expect(controller.trackedChanges()).toBe(changes);
+    expect(controller.ref.commands.getState(command, args)).toMatchObject({ enabled: true });
+    expect(await controller.ref.commands.execute(command, { revisionId: revision!.id })).toEqual({ ok: true, status: 'executed' });
+    expect(applied).toEqual(['New', `${intent} 13`]);
+  } finally { binding.admission.dispose(); }
+});
 
 test('review commands take their admission place between keystrokes and expect the version their predecessor left', async () => {
   const fixture = reviewFixture();
@@ -212,12 +294,57 @@ test('an implicit review decision targets the change at the selection its admitt
   binding.admission.dispose();
 });
 
-test('host proposal revisions stay addressable by id and a vanished revision answers revision-not-found', async () => {
+test.each([
+  ['read-only document', '7', 'read-only', 'read-only'],
+  ['stale expected version', '7', 'stale-version', 'command-failed'],
+  ['host proposal revision', '11', 'tracked-revision-conflict', 'command-failed'],
+  ['unknown revision', '12', 'unknown-revision', 'revision-not-found'],
+  ['lone surrogate revision id', '\uD800', 'invalid-payload', 'revision-not-found'],
+] as const)('explicit worker revision decisions preserve the failure code for %s', async (_title, revisionId, reason, code) => {
+  const { controller, submit, feed, read } = reviewFixture();
+  await feed();
+  const unknown = code === 'revision-not-found';
+  expect(controller.environment().revisionIds.has(revisionId)).toBe(!unknown);
+  if (reason === 'read-only') controller.update({ read: read as never, focus() {}, zoom: 1, readOnly: true });
+  submit.mockImplementation(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'refused', reason }) } }) as never);
+  for (const command of ['reviewAccept', 'reviewReject'] as const) {
+    expect(await controller.ref.commands.execute(command, { revisionId })).toMatchObject({ ok: false, failure: { code } });
+  }
+  if (unknown || reason === 'read-only') expect(submit).not.toHaveBeenCalled();
+});
+
+test('a scoped review decision without a gesture refuses an unknown revision before checking gesture policy', async () => {
   const { controller, submit, feed } = reviewFixture();
   await feed();
-  expect([...controller.environment().revisionIds].sort()).toEqual(['11', '7', '9']);
-  expect(await controller.commands.store.execute('reviewReject', { revisionId: '11' })).toMatchObject({ ok: true });
-  expect(submit.mock.lastCall![0]).toMatchObject({ kind: 'rejectRevision', payload: { revisionId: '11' } });
-  submit.mockImplementationOnce(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'refused', reason: 'unknown-revision' }) } }) as never);
-  expect(await controller.commands.store.execute('reviewAccept', { revisionId: '7' })).toMatchObject({ ok: false, failure: { code: 'revision-not-found' } });
+  const scoped = controller.commands.scoped({ gesture: () => false, deny: () => null, subscribe: () => () => {} });
+  expect(await scoped.execute('reviewReject', { revisionId: 'missing' }))
+    .toMatchObject({ ok: false, failure: { code: 'revision-not-found' } });
+  expect(submit).not.toHaveBeenCalled();
+});
+
+test('a scoped review decision checks the grant before revision membership', async () => {
+  const { controller, submit } = reviewFixture();
+  const scoped = controller.commands.scoped({ gesture: () => false, deny: () => 'permission-denied', subscribe: () => () => {} });
+  expect(controller.environment().revisionIds.size).toBe(0);
+  const results = await Promise.all(['missing', '7'].map(revisionId => scoped.execute('reviewReject', { revisionId })));
+  for (const result of results) {
+    expect(result).toMatchObject({ ok: false, failure: { code: 'permission-denied' } });
+  }
+  expect(submit).not.toHaveBeenCalled();
+});
+
+test('an unknown revision is refused without admission behind a pending edit the worker refuses', async () => {
+  const fixture = reviewFixture();
+  await fixture.feed();
+  const { controller, binding } = fixture;
+  const { release, type } = workerAdmission(fixture, { refuseFirstEdit: true });
+  const submit = spyOn(binding.commands, 'submit');
+  try {
+    const edit = type('x');
+    const decision = controller.ref.commands.execute('reviewAccept', { revisionId: 'missing' });
+    release();
+    expect(await edit).toMatchObject({ status: 'refused' });
+    expect(await decision).toMatchObject({ ok: false, failure: { code: 'revision-not-found' } });
+    expect(submit).not.toHaveBeenCalled();
+  } finally { binding.admission.dispose(); }
 });

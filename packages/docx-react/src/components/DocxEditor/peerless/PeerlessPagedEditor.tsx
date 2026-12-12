@@ -1,7 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
 import type { DocxEchoRect } from '@betteroffice/docx/worker';
 import type { DocxCommandPageIdentity } from '@betteroffice/docx/worker';
-import { displayPageNoteAnchorRevision, displayPageRevision, loadedRustDisplayListQueryEngine, loadRustDisplayListQueryEngine, type DisplayPage } from '@betteroffice/docx/layout/render';
+import { displayPageNoteAnchorRevision, displayPageRevision, loadedRustDisplayListQueryEngine, loadRustDisplayListQueryEngine } from '@betteroffice/docx/layout/render';
 import { findVerticalScrollParentOrRoot } from '@betteroffice/docx/utils/findVerticalScrollParent';
 import { nextPageWindow } from '../CanvasPagesView';
 import { viewportColumnBand } from '../internals/viewportBand';
@@ -79,15 +79,6 @@ function provisionalTextHitAtPoint(page: PageGeometry, x: number, y: number, cac
   } finally {}
 }
 
-function TableGridlines({ page }: { page: DisplayPage }): ReactElement | null {
-  if (!page.tableGridlines?.length) return null;
-  return <svg aria-hidden data-table-gridlines="" viewBox={`0 0 ${page.width} ${page.height}`} preserveAspectRatio="none"
-    style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', overflow: 'visible' }}>
-    {page.tableGridlines.map((line, index) => <line key={index} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2}
-      stroke="#a6a6a6" strokeWidth={1} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" shapeRendering="crispEdges" />)}
-  </svg>;
-}
-
 const PeerlessPage = memo(function PeerlessPage({ geometry, canvasForPage, visible, noteAnchorRevision, hold, fullMirror }: {
   geometry: PageGeometry;
   canvasForPage(page: DocxCommandPageIdentity): HTMLCanvasElement | null;
@@ -117,8 +108,7 @@ const PeerlessPage = memo(function PeerlessPage({ geometry, canvasForPage, visib
     style={{ position: 'absolute', left: geometry.bounds.x, top: geometry.bounds.y, width: geometry.bounds.width, height: geometry.bounds.height, background: 'white', touchAction: 'manipulation', cursor: 'text',
       contentVisibility: 'auto', containIntrinsicSize: `${geometry.bounds.width}px ${geometry.bounds.height}px` }}
   >{geometry.displayPage && <CanvasPageMirror page={geometry.displayPage} active={visible && fullMirror} visible={visible}
-    noteAnchorRevision={noteAnchorRevision} hold={hold} />}
-    {geometry.displayPage && <TableGridlines page={geometry.displayPage} />}</div>;
+    noteAnchorRevision={noteAnchorRevision} hold={hold} />}</div>;
 }, (previous, next) => previous.canvasForPage === next.canvasForPage &&
   previous.visible === next.visible && previous.hold === next.hold && previous.fullMirror === next.fullMirror &&
   previous.geometry.displayPage === next.geometry.displayPage &&
@@ -149,9 +139,9 @@ const PeerlessPages = memo(function PeerlessPages({ pages, visiblePages, canvasF
       const range = unbuiltMirrors.snapshot.ranges.find(({ from }) => from === index + 1);
       const section = sections.get(index);
       if (page.displayPage?.unbuilt && !visible.has(page.page.pageId)) return <Fragment key={page.page.pageId}>
-        {range && <section data-docx-unbuilt-range={`${range.from}-${range.to}`}
+        {range && <section data-docx-unbuilt-range={`${range.from}-${range.to}`} data-docx-unbuilt-pending={range.pending ? '' : undefined}
           style={{ position: 'absolute', left: page.bounds.x, top: page.bounds.y, width: page.bounds.width, height: page.bounds.height, opacity: 0, pointerEvents: 'none' }}>
-          {t('a11y.unbuiltPagesNotMirrored', range)}<button type="button" tabIndex={-1}
+          {t('a11y.unbuiltPagesNotMirrored', { from: range.from, to: range.to })}<button type="button" tabIndex={-1}
             onClick={() => unbuiltMirrors.navigate(range.from)}>{t('a11y.goToPage', { number: range.from })}</button>
         </section>}
         {section && <UnbuiltMirrorSection page={page} value={section} remember={unbuiltMirrors.remember} />}

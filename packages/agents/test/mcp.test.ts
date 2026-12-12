@@ -158,7 +158,7 @@ const DEFAULT_TOOLS = [
   'xlsx_write_range', 'xlsx_edit_grid', 'xlsx_edit_sheets', 'xlsx_edit_defined_names', 'xlsx_format', 'xlsx_sort',
   'xlsx_set_auto_filter', 'xlsx_edit_charts', 'xlsx_edit_conditional_formats',
   'office_files', 'office_open', 'office_outline', 'office_grep', 'office_read', 'docx_read_runs', 'office_cells', 'office_render',
-  'office_verify', 'office_close', 'office_propose', 'office_propose_cells', 'office_review', 'office_accept',
+  'office_verify', 'office_close', 'office_create', 'office_propose', 'office_propose_cells', 'office_review', 'office_accept',
   'office_reject', 'docx_edit', 'office_export',
   'pptx_outline', 'pptx_read_slide', 'pptx_preview', 'pptx_edit',
 ];
@@ -296,6 +296,10 @@ test('read-only stdio exposes inspection tools and refuses writes', async () => 
     const names = (await client.listTools()).tools.map(tool => tool.name);
     expect(names).toContain('office_open');
     expect(names).toContain('office_cells');
+    expect(names).not.toContain('office_create');
+    const create = await client.callTool({ name: 'office_create', arguments: { format: 'docx' } });
+    expect(create.isError).toBe(true);
+    expect(create.structuredContent).toMatchObject({ code: 'UNKNOWN_TOOL' });
     for (const name of ['office_propose', 'office_propose_cells', 'office_accept', 'office_reject', 'office_export']) {
       expect(names).not.toContain(name);
       expect((await client.callTool({ name, arguments: {} })).isError).toBe(true);

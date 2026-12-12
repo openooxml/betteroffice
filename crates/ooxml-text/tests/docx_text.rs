@@ -1382,20 +1382,21 @@ fn a_substituted_corpus_face_measures_at_the_span_word_embeds() {
     }
 }
 
-/// Yu Mincho is a sixth taller than Yu Gothic; measuring it with Yu Gothic's
-/// span shortened every Mincho line in a Japanese document.
 #[test]
-fn yu_mincho_does_not_measure_at_yu_gothics_span() {
-    let gothic = ooxml_text::word_fonts::requested_line_metrics("Yu Gothic").unwrap();
-    let mincho = ooxml_text::word_fonts::requested_line_metrics("Yu Mincho").unwrap();
-    assert_eq!(
-        mincho,
-        ooxml_text::word_fonts::requested_line_metrics("游明朝").unwrap()
-    );
-    assert_ne!(mincho, gothic);
-    assert_eq!(mincho.hhea_ascender, 2038);
-    assert_eq!(mincho.hhea_descender, -598);
-    assert!(mincho.east_asian);
+fn yu_mincho_matches_yu_gothic_line_height_at_10_5_pt() {
+    let (mut store, base) = store_with_font();
+    let size_px = 10.5 * 96.0 / 72.0;
+    let [mincho, gothic] = ["Yu Mincho", "Yu Gothic"].map(|family| {
+        let requested = ooxml_text::word_fonts::requested_line_metrics(family).expect(family);
+        let view = store.register_substitute(base, requested).expect(family);
+        single_line_box(
+            store.metrics(view).unwrap(),
+            size_px,
+            &CompatFlags::default(),
+        )
+        .height()
+    });
+    assert_eq!(mincho, gothic);
 }
 
 #[test]
@@ -1418,6 +1419,56 @@ fn a_grid_rounds_a_line_up_to_a_whole_number_of_rows() {
     );
     assert_eq!(snap_line_height(2.0 * pitch, pitch), 2.0 * pitch);
     assert_eq!(snap_line_height(2.0 * pitch + 0.1, pitch), 3.0 * pitch);
+}
+
+#[test]
+fn east_asian_line_boxes_snap_to_words_grid_rows() {
+    let (mut store, sans_2048) = store_with_font();
+    let noto_1000 = store
+        .register(include_bytes!("fonts/NotoSansKR-Subset.otf").to_vec())
+        .expect("fixture font registers");
+    let cases: [(_, _, &[(f32, f32)]); 4] = [
+        (
+            "Yu Gothic",
+            11.0,
+            &[(314.0, 2.0), (315.0, 2.0), (316.0, 1.0), (317.0, 1.0)],
+        ),
+        (
+            "Yu Gothic",
+            9.5,
+            &[(271.0, 2.0), (272.0, 2.0), (273.0, 1.0)],
+        ),
+        (
+            "Microsoft YaHei",
+            10.5,
+            &[(359.0, 2.0), (360.0, 2.0), (361.0, 1.0)],
+        ),
+        (
+            "MS Mincho",
+            12.0,
+            &[(311.0, 2.0), (312.0, 1.0), (313.0, 1.0)],
+        ),
+    ];
+    for (family, size_pt, pitches) in cases {
+        let requested = ooxml_text::word_fonts::requested_line_metrics(family).expect(family);
+        for base in [sans_2048, noto_1000] {
+            let view = store.register_substitute(base, requested).expect(family);
+            let line = single_line_box(
+                store.metrics(view).unwrap(),
+                size_pt * 96.0 / 72.0,
+                &CompatFlags::default(),
+            );
+            for &(pitch_twips, rows) in pitches {
+                let pitch_px = pitch_twips / 15.0;
+                let height = snap_line_box(line, pitch_px).height();
+                assert!(
+                    (height - rows * pitch_px).abs() < 1e-3,
+                    "{family} {size_pt} pt at {pitch_twips} twips: expected {rows} rows, got {}",
+                    height / pitch_px
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1455,4 +1506,26 @@ fn a_grid_grown_box_keeps_ascent_and_descent() {
     assert_eq!(two_rows.ascent, 36.0);
     assert_eq!(two_rows.descent, 9.0);
     assert_eq!(two_rows.height(), 80.0, "content past one row takes two");
+}
+
+#[test]
+fn grid_rows_survive_float_error_on_tall_lines() {
+    let (mut store, sans_2048) = store_with_font();
+    let requested = ooxml_text::word_fonts::requested_line_metrics("Cambria").unwrap();
+    let view = store.register_substitute(sans_2048, requested).unwrap();
+    let line = single_line_box(
+        store.measured_face(view).unwrap().1,
+        512.0 * 96.0 / 72.0,
+        &CompatFlags::default(),
+    );
+    let pitch_px = 35.0 / 15.0;
+    let rows = snap_line_box(line, pitch_px).height() / pitch_px;
+    assert!((rows - 343.0).abs() < 1e-3, "{rows}");
+}
+
+#[test]
+fn grid_rows_never_take_more_slack_than_before() {
+    let pitch_px = 3.0_f32 / 15.0;
+    let rows = snap_line_height(819.200_3, pitch_px) / pitch_px;
+    assert!((rows - 4097.0).abs() < 1e-2, "{rows}");
 }

@@ -49,16 +49,19 @@ import type {
 import { createWorkbookEditSession, type WorkbookEditSession } from './editSession';
 import { runAfterEditsUntilPosted } from './postedReads';
 import { type AsyncReplicaAdapter } from '../collaboration/asyncReplica';
-import { localNowSerial } from './calculationClock';
+import { sampleCalculationContext } from './calculationClock';
 import { createWorkbookSessionRecovery, workbookSessionRecovery } from './clientRecovery';
+import { isWorkbookCalculationContextCommand } from '../../../../shared/office-session/workbookCalculationContext';
 import { workbookCollaborationClientLoader } from './collaborationLoader';
 import type { FontDecoder } from '../../../../shared/office-session/fontDecoder';
+import { recordXlsxPaintFont, xlsxSessionPaint, type XlsxSessionPaint } from '../../../../shared/office-session/xlsxSessionPaint';
+import type { WorkbookSessionPaintMethods } from './workerPaint';
 
 type Events = { [K in keyof WorkbookSessionEvents]: WorkbookSessionEvents[K] } & {
   peerOpened: { version: string; initialCalculation?: WorkbookCalculationContext | null };
   collaborationPipe: PipeOutputBatch<AwarenessPeer>[];
 };
-type Methods = WorkbookSessionMethods & WorkbookInternalSessionMethods;
+type Methods = WorkbookSessionMethods & WorkbookInternalSessionMethods & WorkbookSessionPaintMethods;
 const wasmModules = new Map<string, WebAssembly.Module>();
 const PEER_SNAPSHOT_BUDGET = { records: 256, bytes: 16 * 1024 } as const;
 const PEER_SNAPSHOT_SLICE_MS = 8;
@@ -136,7 +139,7 @@ function copyBytes(bytes: Uint8Array | ArrayBuffer): Uint8Array<ArrayBuffer> {
     : new Uint8Array(bytes).slice();
 }
 
-function decodeFrame(frame: WorkbookWireFrame): WorkbookFrame {
+function decodeWorkbookFrame(frame: WorkbookWireFrame): WorkbookFrame {
   return {
     ...frame,
     displayList: JSON.parse(new TextDecoder().decode(frame.displayList)) as WorkbookFrame['displayList'],
@@ -163,7 +166,7 @@ function prepareOpen(bytes: Uint8Array | ArrayBuffer, options: OpenWorkbookSessi
   const document = copyBytes(bytes).buffer;
   const transfer: Transferable[] = [document];
   const calculation = options.calculation ?? (options.includeEditState && !options.retainPeerHydration && !options.collaborative
-    ? { nowSerial: localNowSerial(Date.now()), randSeed: globalThis.crypto.getRandomValues(new Uint32Array(1))[0] >>> 0 }
+    ? sampleCalculationContext()
     : undefined);
   const fontCdn = getFontCdnConfiguration();
   const input: WorkbookSessionOpenOptions & { retainPeerHydration?: boolean } = {
@@ -307,15 +310,23 @@ export async function createWorkbookSession(
     });
   } };
   let document: ArrayBuffer;
-  let input: WorkbookSessionOpenOptions;
+  let input: WorkbookSessionOpenOptions & { sessionPaint?: true };
   let transfer: Transferable[];
   let client: SessionClient<Methods, Events>;
   let peerSource: WorkbookPeerSource | undefined;
   let rejectHydration: ((error: WorkbookPeerHydrationError) => void) | undefined;
   let hydrationFailure: Promise<never> | undefined;
   let recoverySource: Uint8Array | undefined;
+  const paintFrames = (options as Record<symbol, unknown>)[xlsxSessionPaint] === true
+    ? new WeakMap<WorkbookFrame['displayList'], ArrayBuffer>() : undefined;
+  const decodeFrame = paintFrames ? (wire: WorkbookWireFrame) => {
+    const frame = decodeWorkbookFrame(wire);
+    paintFrames.set(frame.displayList, wire.displayList);
+    return frame;
+  } : decodeWorkbookFrame;
   try {
     ({ document, input, transfer } = prepareOpen(bytes, options));
+    if (paintFrames) input.sessionPaint = true;
     if (options.includeEditState && !options.retainPeerHydration && !input.collaborative) {
       recoverySource = new Uint8Array(document).slice();
     }
@@ -331,8 +342,10 @@ export async function createWorkbookSession(
         disposed: false,
       };
     }
+    const methods = { ...WORKBOOK_SESSION_METHODS, ...WORKBOOK_INTERNAL_SESSION_METHODS };
+    if (paintFrames) Object.assign(methods, { paintSessionFrame: true });
     client = createSessionClient<Methods, Events>(pipeTransport, {
-      methods: { ...WORKBOOK_SESSION_METHODS, ...WORKBOOK_INTERNAL_SESSION_METHODS },
+      methods: methods as { readonly [K in keyof Methods]: true },
       onWasmModuleMessage: ({ url, module, hydration, version, sequence }) => {
         if (url !== wasmAssetUrl(options.png !== false).href) return;
         if (peerSource) {
@@ -456,8 +469,8 @@ export async function createWorkbookSession(
     } });
   }
   const {
-    version, listDefinedNames, readCells, findText, validateEdits, applyEdits, frame, sheetView, cellGeometry, selectionData,
-    cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, saveWithWarnings,
+    version, listDefinedNames, readConditionalFormats, readCells, findText, validateEdits, applyEdits, frame,
+    sheetView, cellGeometry, selectionData, cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, saveWithWarnings,
     renderPng, renderPngFonts, exportStructured, exportMarkdown, printDisplayList,
     collaborationStateVector, collaborationStateAsUpdate,
   } = calls;
@@ -550,6 +563,9 @@ export async function createWorkbookSession(
     if (peerSource || workbookSessionInternals.get(session)?.editPeerAttached) {
       throw new Error('Workbook commands require a session without an edit peer');
     }
+    if (recovery && isWorkbookCalculationContextCommand(input.kind)) {
+      input = { ...input, payload: recovery.stampCalculationClear(input.payload) } as WorkbookCommand;
+    }
     return edits.command(input);
   }
   const session: WorkbookSession = {
@@ -581,8 +597,8 @@ export async function createWorkbookSession(
     },
     call: {
       decodeFontFace: (bytes, options) => calls.decodeFontFace(bytes as ArrayBuffer, options),
-      version, listDefinedNames, readCells, findText, validateEdits, applyEdits, sheetView, cellGeometry, selectionData, cellInputs,
-      translateFormulas, captureFormat, sheets, calculationStatus, command, exportStructured, exportMarkdown,
+      version, listDefinedNames, readConditionalFormats, readCells, findText, validateEdits, applyEdits, sheetView,
+      cellGeometry, selectionData, cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, command, exportStructured, exportMarkdown,
       save: async () => {
         const { bytes, warnings } = await saveWithWarnings();
         warnSaveWarnings(warnings);
@@ -622,6 +638,21 @@ export async function createWorkbookSession(
       return edits.dispose();
     },
   };
+  if (paintFrames) {
+    const fonts = recordXlsxPaintFont.retain();
+    const paint: XlsxSessionPaint = {
+      fonts,
+      paint(list, request, transfer) {
+        const frame = paintFrames.get(list);
+        if (!frame) throw new Error('The XLSX session did not build this frame');
+        return client.callWithTransfer('paintSessionFrame', [frame, request], transfer);
+      },
+    };
+    const dispose = session.dispose;
+    session.dispose = () => { fonts.dispose(); return dispose(); };
+    session.onFailure(() => fonts.dispose());
+    Object.defineProperty(session, xlsxSessionPaint, { value: paint });
+  }
   if (clientId !== undefined && !peerSource) {
     const { attachCollaborationPipe, createAsyncCollaborationReplica } = collaboration!;
     let applyRemote: ((update: Uint8Array) => Promise<unknown>) | undefined;
@@ -732,6 +763,7 @@ export async function createWorkbookSession(
       return (await client.call.cellInputs(sheet, `${column}${row + 1}`)).cells[0]?.[0]?.input ?? '';
     } : undefined,
     preview: source ? async (viewport, sheet, ops) => decodeFrame(await client.call.preview(viewport, sheet, ops)) : undefined,
+    readProposals: () => edits.runAfterEdits(() => client.call.readProposals()),
     get initialCalculation() { return source?.initialCalculation; },
   });
   if (peerSource) peerSources.set(session, peerSource);

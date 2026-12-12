@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use docx_parse::serializer::{XmlWriter, js_number};
+use docx_parse::serializer::{XmlWriter, escape_xml, js_number};
 use ooxml_opc::PackageBytes;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,8 @@ use crate::identity::{
     OOXML_PARA_ID, PARA_ORIGIN, SOURCE_PARA_ID, SYNTHETIC, SeededParagraph, SourceIndex,
     SourcePackage, SourcePartInput, SourceStory, SourceStoryKind,
 };
+use crate::list_marker::{LEVELS, numbering_level};
+use crate::ops::{paragraph::ParagraphRecord, text::OverlayRun};
 use crate::script_fonts::ScriptFontUse;
 use crate::structured::source::{
     CellLayout, CommentWrites, InlineRecord, InlineSource, Pin, Provenance, RawSource, ReadSource,
@@ -328,8 +330,23 @@ struct SourceStructure {
     #[serde(skip)]
     seeded_content: HashMap<String, (u32, u32)>,
     #[serde(skip)]
+    body_inline_slots: HashMap<String, BTreeMap<u32, BodyInlineSlot>>,
+    #[serde(skip)]
+    body_paragraph_properties: HashMap<String, BTreeMap<String, Any>>,
+    #[serde(skip)]
+    raw_marks: HashMap<String, Any>,
+    #[serde(skip)]
     patch_table_styles: PatchTableStyles,
 }
+
+struct BodyInlineSlot {
+    node: usize,
+    run_item: Option<usize>,
+    field_payload: Option<BTreeMap<String, Any>>,
+    attributes: BTreeMap<String, Any>,
+}
+
+const RETAINED_PARAGRAPH_PROPERTIES: [&str; 3] = ["tabs", "borders", "shading"];
 
 /// Package context retained after lowering, for planning host edits and exporting in Rust.
 #[derive(Serialize, Deserialize)]
@@ -349,6 +366,8 @@ pub(crate) struct SourceMetadata {
 struct PatchParagraphStyles {
     defaults_supported: bool,
     unsupported: BTreeSet<String>,
+    numbered_defaults_supported: bool,
+    numbered_styles: BTreeMap<String, bool>,
 }
 
 impl PatchParagraphStyles {
@@ -387,6 +406,16 @@ impl PatchParagraphStyles {
             .child("w", "docDefaults")
             .and_then(|defaults| defaults.child("w", "pPrDefault"))
             .and_then(|defaults| defaults.child("w", "pPr"));
+        let run_defaults = root
+            .child("w", "docDefaults")
+            .and_then(|defaults| defaults.child("w", "rPrDefault"));
+        let mut numbered_styles = BTreeMap::new();
+        for style in root.children_named("w", "style") {
+            if let Some(id) = style.attribute(Some("w"), "styleId") {
+                let supported = numbered_style_properties_supported(Some(style));
+                *numbered_styles.entry(id.to_owned()).or_insert(true) &= supported;
+            }
+        }
         let unsupported = root
             .children_named("w", "style")
             .filter(|style| !supported(style.child("w", "pPr")))
@@ -395,8 +424,97 @@ impl PatchParagraphStyles {
         Some(Self {
             defaults_supported: supported(defaults),
             unsupported,
+            numbered_defaults_supported: numbered_paragraph_properties_supported(defaults)
+                && numbered_style_properties_supported(run_defaults),
+            numbered_styles,
         })
     }
+}
+
+fn numbered_run_properties_supported(run: &docx_parse::XmlElement) -> bool {
+    run.child_elements().all(|property| {
+        property.namespace_prefix() == Some("w")
+            && matches!(property.local_name(), "b" | "i" | "sz" | "lang")
+    })
+}
+
+fn numbered_paragraph_properties_supported(properties: Option<&docx_parse::XmlElement>) -> bool {
+    properties.is_none_or(|properties| {
+        properties.child_elements().all(|property| {
+            property.namespace_prefix() == Some("w")
+                && match property.local_name() {
+                    "rPr" => numbered_run_properties_supported(property),
+                    "contextualSpacing"
+                    | "ind"
+                    | "keepLines"
+                    | "keepNext"
+                    | "numPr"
+                    | "outlineLvl"
+                    | "pBdr"
+                    | "shd"
+                    | "snapToGrid"
+                    | "spacing"
+                    | "suppressAutoHyphens"
+                    | "suppressLineNumbers"
+                    | "tabs" => true,
+                    _ => false,
+                }
+        })
+    })
+}
+
+fn numbered_style_properties_supported(style: Option<&docx_parse::XmlElement>) -> bool {
+    style.is_none_or(|style| {
+        style
+            .children_named("w", "rPr")
+            .all(numbered_run_properties_supported)
+            && style
+                .children_named("w", "pPr")
+                .all(|properties| numbered_paragraph_properties_supported(Some(properties)))
+    })
+}
+
+fn bounded_insert_numbering(
+    numbering: &docx_parse::NumberingMap,
+    properties: &docx_parse::NumberingProperties,
+) -> Option<()> {
+    const MAX_DEFINITIONS: usize = 256;
+    const MAX_LEVEL_TEXT_BYTES: usize = 256;
+
+    let num_id = properties.num_id.filter(|id| *id != 0.0)?;
+    let ilvl = properties.ilvl.unwrap_or(0.0);
+    numbering_level(ilvl)?;
+    if numbering.definitions.nums.len() > MAX_DEFINITIONS
+        || numbering.definitions.abstract_nums.len() > MAX_DEFINITIONS
+    {
+        return None;
+    }
+    let instance = numbering.get_instance(num_id)?;
+    let overrides = instance.level_overrides.as_deref().unwrap_or_default();
+    let abstract_numbering = numbering.get_abstract(instance.abstract_num_id)?;
+    if overrides.len() > LEVELS
+        || abstract_numbering.levels.len() > LEVELS
+        || (abstract_numbering.levels.is_empty()
+            && abstract_numbering
+                .num_style_link
+                .as_ref()
+                .is_some_and(|link| !link.is_empty()))
+    {
+        return None;
+    }
+    let level = |ilvl| {
+        overrides
+            .iter()
+            .find(|value| value.ilvl == ilvl)
+            .and_then(|value| value.lvl.as_ref())
+            .or_else(|| numbering.get_abstract_level(instance.abstract_num_id, ilvl))
+    };
+    level(ilvl)?;
+    (0..LEVELS)
+        .all(|ilvl| {
+            level(ilvl as f64).is_none_or(|level| level.lvl_text.len() <= MAX_LEVEL_TEXT_BYTES)
+        })
+        .then_some(())
 }
 
 /// A paragraph's style-derived pilcrow properties and run formatting.
@@ -470,7 +588,84 @@ pub(crate) fn cell_margin_sides(margins: Option<&Value>, bidi: bool) -> [Option<
     ]
 }
 
+/// A table's style resolved for cells the seed never projected.
+pub(crate) struct UnseededTableStyle<'a> {
+    styles: &'a StyleResolver,
+    table: Value,
+    theme: Option<Value>,
+    columns: usize,
+    edge_columns: usize,
+}
+
+impl UnseededTableStyle<'_> {
+    /// The borders and background color the table's style gives the cell in grid columns
+    /// `start_column..end_column` of row `row_index`, as seeding projects them.
+    pub(crate) fn cell(
+        &self,
+        row_index: usize,
+        start_column: usize,
+        end_column: usize,
+        rowspan: usize,
+    ) -> (Option<Value>, Option<String>) {
+        let table = &self.table;
+        let formatting = field(Some(table), "formatting");
+        let (style, borders) = table_style_borders(formatting, self.styles);
+        let rows = array(field(Some(table), "rows")).len();
+        let outer = cell_outer_edges(rows, row_index, start_column, end_column, self.edge_columns);
+        let style_cell = table_cell_style_properties(
+            table,
+            style,
+            row_index,
+            start_column,
+            end_column,
+            self.columns,
+            rowspan,
+            outer,
+        );
+        let mut attrs = project_cell(
+            &json!({}),
+            CellOptions {
+                is_header: false,
+                rowspan,
+                grid_width: None,
+                first_row: outer[0],
+                last_row: outer[1],
+                first_column: outer[2],
+                last_column: outer[3],
+                table_borders: borders,
+                style_cell: style_cell.as_ref(),
+                default_margins: None,
+                theme: self.theme.as_ref(),
+                table_bidi: truthy(field(formatting, "bidi")),
+            },
+        )
+        .attrs;
+        let background = attrs
+            .remove("backgroundColor")
+            .and_then(|value| value.as_str().map(str::to_owned));
+        (attrs.remove("borders"), background)
+    }
+}
+
 impl SourceMetadata {
+    /// Style resolution for the cells of `table`, a table the seed never projected, in the parsed
+    /// model shape: `formatting`, `columnWidths` and `rows` with their `formatting` and `cells`.
+    pub(crate) fn unseeded_table_style(
+        &self,
+        table: Value,
+        theme: Option<Value>,
+    ) -> UnseededTableStyle<'_> {
+        let columns = table_column_count(&table);
+        let edge_columns = row_total_columns(&table);
+        UnseededTableStyle {
+            styles: &self.styles,
+            table,
+            theme,
+            columns,
+            edge_columns,
+        }
+    }
+
     pub(crate) fn table_cell_margins(
         &self,
         style_id: Option<&str>,
@@ -521,6 +716,49 @@ impl SourceMetadata {
 
     pub(crate) fn seed_identity(&self, story: &str) -> Option<(u32, u32)> {
         self.structure.seeded_content.get(story).copied()
+    }
+
+    pub(crate) fn body_inline_slot(
+        &self,
+        paragraph: &str,
+        offset: u32,
+        field_payload: Option<&BTreeMap<String, Any>>,
+        attributes: &BTreeMap<String, Any>,
+    ) -> Option<(usize, Option<usize>)> {
+        let slot = self
+            .structure
+            .body_inline_slots
+            .get(paragraph)?
+            .get(&offset)?;
+        (slot.field_payload.as_ref() == field_payload && slot.attributes == *attributes)
+            .then_some((slot.node, slot.run_item))
+    }
+
+    pub(crate) fn changed_body_paragraph_property(
+        &self,
+        paragraph: &str,
+        attributes: &BTreeMap<String, Any>,
+    ) -> Option<&'static str> {
+        let seeded = self.structure.body_paragraph_properties.get(paragraph);
+        RETAINED_PARAGRAPH_PROPERTIES.into_iter().find(|key| {
+            let live = attributes
+                .get(*key)
+                .filter(|value| !matches!(value, Any::Null | Any::Undefined));
+            live != seeded.and_then(|seeded| seeded.get(*key))
+        })
+    }
+
+    pub(crate) fn raw_marks_match(&self, txn: &impl ReadTxn) -> bool {
+        let seeded = &self.structure.raw_marks;
+        txn.get_map(crate::RAW_INLINES).map_or_else(
+            || seeded.is_empty(),
+            |marks| {
+                marks.len(txn) as usize == seeded.len()
+                    && marks.iter(txn).all(|(id, value)| {
+                        matches!(value, Out::Any(value) if seeded.get(id) == Some(&value))
+                    })
+            },
+        )
     }
 
     pub(crate) fn has_seed_identities(&self) -> bool {
@@ -753,6 +991,179 @@ impl SourceMetadata {
             properties: payload(para_attrs_to_ppr(attrs))?,
             run: payload(inherited_run_attrs(&self.styles, style_id, None))?,
         })
+    }
+
+    pub(crate) fn numbered_insert_styles(
+        &self,
+        style_id: &str,
+        source: &SourceIndex,
+    ) -> Option<docx_parse::StyleMap> {
+        const INHERITED: &[&str] = &[
+            "afterAutospacing",
+            "beforeAutospacing",
+            "borders",
+            "contextualSpacing",
+            "hangingIndent",
+            "hangingIndentChars",
+            "indentFirstLine",
+            "indentFirstLineChars",
+            "indentLeft",
+            "indentLeftChars",
+            "indentRight",
+            "indentRightChars",
+            "keepLines",
+            "keepNext",
+            "lineSpacing",
+            "lineSpacingRule",
+            "numPr",
+            "outlineLevel",
+            "runProperties",
+            "shading",
+            "snapToGrid",
+            "spaceAfter",
+            "spaceAfterLines",
+            "spaceBefore",
+            "spaceBeforeLines",
+            "spacingExplicit",
+            "suppressAutoHyphens",
+            "suppressLineNumbers",
+            "tabs",
+        ];
+        let run_supported = |run| {
+            object(run).is_none_or(|properties| {
+                properties
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "bold" | "italic" | "fontSize" | "language"))
+            })
+        };
+        let supported = |style| {
+            let ppr = field(style, "pPr");
+            run_supported(field(style, "rPr"))
+                && run_supported(field(ppr, "runProperties"))
+                && array(field(ppr, "tabs")).len() <= 64
+                && ppr.and_then(Value::as_object).is_none_or(|properties| {
+                    properties
+                        .keys()
+                        .all(|key| INHERITED.contains(&key.as_str()))
+                })
+        };
+        let defaults = self.styles.doc_defaults.as_ref();
+        let raw = self
+            .patch_paragraph_styles
+            .get_or_init(|| PatchParagraphStyles::from_source(source))
+            .as_ref()?;
+        if !raw.numbered_defaults_supported
+            || field(field(defaults, "pPr"), "numPr").is_some()
+            || !supported(defaults)
+            || !supported(self.styles.default_style("character"))
+        {
+            return None;
+        }
+        let raw_supported = |id: &str| raw.numbered_styles.get(id) == Some(&true);
+        let mut current = self.styles.default_character.as_deref();
+        let mut seen = HashSet::new();
+        while let Some(id) = current {
+            if !seen.insert(id) || !raw_supported(id) {
+                return None;
+            }
+            current = string(field(self.styles.style(id), "basedOn"));
+        }
+        let mut current = Some(style_id);
+        let mut chain = Vec::new();
+        seen.clear();
+        while let Some(id) = current {
+            let style = self.styles.style(id)?;
+            if id.len() > 256
+                || id.chars().any(char::is_control)
+                || !seen.insert(id)
+                || !raw_supported(id)
+                || !supported(Some(style))
+            {
+                return None;
+            }
+            chain.push((id, style));
+            current = string(field(Some(style), "basedOn"));
+        }
+        let styles: docx_parse::StyleMap = chain
+            .into_iter()
+            .map(|(id, style)| {
+                let p_pr = field(Some(style), "pPr")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .ok()?;
+                Some((
+                    id.to_owned(),
+                    docx_parse::Style {
+                        style_id: id.to_owned(),
+                        style_type: "paragraph".to_owned(),
+                        based_on: string(field(Some(style), "basedOn")).map(str::to_owned),
+                        p_pr,
+                        ..Default::default()
+                    },
+                ))
+            })
+            .collect::<Option<_>>()?;
+        let properties = styles.get(style_id)?.p_pr.as_ref()?.num_pr.as_ref()?;
+        bounded_insert_numbering(&self.read.numbering, properties)?;
+        Some(styles)
+    }
+
+    pub(crate) fn numbered_paragraph(
+        &self,
+        styles: &docx_parse::StyleMap,
+        style_id: &str,
+        text: &str,
+        budget: &mut docx_parse::ParseBudget<'_>,
+        ids: &mut docx_parse::HexIdAllocator,
+    ) -> Result<Option<ParagraphRecord>, docx_parse::ParseError> {
+        let xml = format!(
+            r#"<w:p xmlns:w="{}"><w:pPr><w:pStyle w:val="{}"/></w:pPr><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
+            docx_parse::namespaces::W,
+            escape_xml(style_id),
+            escape_xml(text),
+        );
+        let part = &self.read.document_part;
+        let xml = docx_parse::parse_xml(xml.as_bytes(), part, budget)?;
+        let Some(root) = xml.root() else {
+            return Ok(None);
+        };
+        let paragraph = docx_parse::parse_paragraph(
+            root,
+            None,
+            None,
+            Some(styles),
+            None,
+            Some(&self.read.numbering),
+            part,
+            budget,
+            ids,
+            None,
+            false,
+            0,
+        )?;
+        Ok((|| {
+            paragraph.list_rendering.as_ref()?;
+            let paragraph = serde_json::to_value(paragraph).ok()?;
+            let seeded = paragraph_units(&paragraph, &self.styles, None, &BTreeMap::new());
+            let num_pr = seeded.ppr.get("numPr")?;
+            if field(seeded.ppr.get("_originalFormatting"), "numPrFromStyle") != Some(num_pr) {
+                return None;
+            }
+            let [unit]: [InlineUnit; 1] = seeded.units.try_into().ok()?;
+            let UnitContent::Text(content) = unit.content else {
+                return None;
+            };
+            (content == text).then_some(ParagraphRecord {
+                text: String::new(),
+                runs: vec![OverlayRun {
+                    text: content,
+                    overlay: payload(unit.attrs).ok()?,
+                }],
+                properties: payload(seeded.ppr).ok()?,
+                run: Vec::new(),
+            })
+        })())
     }
 
     /// The run formatting typed text takes in a paragraph of `style_id` inside a content control
@@ -4366,13 +4777,21 @@ fn paragraph_attrs(
     let formatting = field(Some(paragraph), "formatting");
     let style_id = string(field(formatting, "styleId"));
     let list = field(Some(paragraph), "listRendering");
+    let num_id = number(field(field(formatting, "numPr"), "numId"));
+    let cancels_style_indents = num_id == Some(0.0)
+        && field(formatting, "numPrFromStyle").is_none_or(Value::is_null)
+        && style_id
+            .filter(|id| !id.is_empty())
+            .and_then(|id| styles.style(id))
+            .is_some_and(|style| string(field(Some(style), "type")) == Some("paragraph"));
+    let list_indent = if cancels_style_indents { None } else { list };
     let direct_value = field(formatting, "indentFirstLine");
     let direct_nonzero = direct_value.filter(|value| number(Some(value)) != Some(0.0));
-    let list_value = field(list, "indentFirstLine");
+    let list_value = field(list_indent, "indentFirstLine");
     let (selected_first, selected_hanging) = if let Some(value) = direct_nonzero {
         (Some(value), field(formatting, "hangingIndent"))
     } else if let Some(value) = list_value {
-        (Some(value), field(list, "hangingIndent"))
+        (Some(value), field(list_indent, "hangingIndent"))
     } else if let Some(value) = direct_value {
         (Some(value), field(formatting, "hangingIndent"))
     } else {
@@ -4413,37 +4832,53 @@ fn paragraph_attrs(
                 .flatten()
                 .unwrap_or(Value::Null),
         );
-        let numbering_removed = number(field(field(formatting, "numPr"), "numId")) == Some(0.0)
+        let numbering_removed = num_id == Some(0.0)
             && field(style_ppr_ref, "numPr").is_some()
             && number(field(field(style_ppr_ref, "numPr"), "numId")) != Some(0.0);
+        let paragraph_style = if cancels_style_indents {
+            style_id.and_then(|id| styles.style(id))
+        } else {
+            None
+        };
+        let style_indents = field(paragraph_style, "pPr");
+        let zero = Value::from(0);
+        let inherited_left = if number(field(style_indents, "indentLeft")).is_some() {
+            Some(&zero)
+        } else {
+            field(style_ppr_ref, "indentLeft")
+        };
+        let cancels_first = number(field(style_indents, "indentFirstLine")).is_some();
+        let (inherited_first, inherited_hanging) = if cancels_first {
+            (Some(&zero), None)
+        } else if numbering_removed {
+            (None, None)
+        } else {
+            (
+                field(style_ppr_ref, "indentFirstLine"),
+                field(style_ppr_ref, "hangingIndent"),
+            )
+        };
         attrs.insert(
             "indentLeft".to_owned(),
             field(formatting, "indentLeft")
-                .or_else(|| field(list, "indentLeft"))
-                .or_else(|| field(style_ppr_ref, "indentLeft"))
+                .or_else(|| field(list_indent, "indentLeft"))
+                .or(inherited_left)
                 .cloned()
                 .unwrap_or(Value::Null),
         );
         attrs.insert(
             "indentFirstLine".to_owned(),
-            if selected_first.is_some() {
-                selected_first
-            } else if numbering_removed {
-                None
-            } else {
-                field(style_ppr_ref, "indentFirstLine")
-            }
-            .cloned()
-            .unwrap_or(Value::Null),
+            selected_first
+                .or(inherited_first)
+                .cloned()
+                .unwrap_or(Value::Null),
         );
         attrs.insert(
             "hangingIndent".to_owned(),
             if selected_first.is_some() {
                 selected_hanging
-            } else if numbering_removed {
-                None
             } else {
-                field(style_ppr_ref, "hangingIndent")
+                inherited_hanging
             }
             .cloned()
             .unwrap_or(Value::Bool(false)),
@@ -4503,7 +4938,7 @@ fn paragraph_attrs(
         attrs.insert(
             "indentLeft".to_owned(),
             field(formatting, "indentLeft")
-                .or_else(|| field(list, "indentLeft"))
+                .or_else(|| field(list_indent, "indentLeft"))
                 .cloned()
                 .unwrap_or(Value::Null),
         );
@@ -4992,6 +5427,7 @@ fn unmodelled_nodes(content: &Value, output: &mut Vec<String>) {
 /// A paragraph's units and pilcrow properties, with the content seeding leaves out of them.
 struct ParagraphUnits {
     units: Vec<InlineUnit>,
+    unit_counts: Vec<usize>,
     comment_marks: Vec<CommentMark>,
     raw_marks: Vec<RawMark>,
     ppr: JsonObject,
@@ -5226,6 +5662,7 @@ fn paragraph_units(
     ParagraphUnits {
         ppr: para_attrs_to_ppr(attrs),
         units,
+        unit_counts,
         comment_marks,
         raw_marks,
         omitted,
@@ -6000,6 +6437,27 @@ fn table_style_regions(
     regions
 }
 
+/// The grid columns a row's cells measure their outer edges against.
+fn row_total_columns(table: &Value) -> usize {
+    let widths = array(field(Some(table), "columnWidths")).len();
+    if widths > 0 {
+        return widths;
+    }
+    array(field(Some(table), "rows"))
+        .iter()
+        .map(|row| {
+            array(field(Some(row), "cells"))
+                .iter()
+                .map(|cell| {
+                    number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0)
+                        as usize
+                })
+                .sum()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 fn project_row<'a>(
     row: &'a Value,
     table: &Value,
@@ -6041,22 +6499,7 @@ fn project_row<'a>(
         .collect();
     let total_width: f64 = widths.iter().flatten().sum();
     let rows = array(field(Some(table), "rows"));
-    let total_columns = if !widths.is_empty() {
-        widths.len()
-    } else {
-        rows.iter()
-            .map(|row| {
-                array(field(Some(row), "cells"))
-                    .iter()
-                    .map(|cell| {
-                        number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0)
-                            as usize
-                    })
-                    .sum()
-            })
-            .max()
-            .unwrap_or(0)
-    };
+    let total_columns = row_total_columns(table);
     let grid_before = row_grid_before(row);
     let cells_source = array(field(Some(row), "cells"));
     let mut column = 0usize;
@@ -6197,6 +6640,22 @@ fn project_row<'a>(
     }
 }
 
+/// A table's effective style, its own else the default table style, and its borders: its own,
+/// else its style's, else the default table style's.
+fn table_style_borders<'a>(
+    formatting: Option<&'a Value>,
+    styles: &'a StyleResolver,
+) -> (Option<&'a Value>, Option<&'a Value>) {
+    let default_style = styles.default_style("table");
+    let table_style = string(field(formatting, "styleId"))
+        .or_else(|| default_style.and_then(|style| string(field(Some(style), "styleId"))))
+        .and_then(|id| styles.style(id));
+    let borders = field(formatting, "borders")
+        .or_else(|| field(field(table_style, "tblPr"), "borders"))
+        .or_else(|| field(field(default_style, "tblPr"), "borders"));
+    (table_style.or(default_style), borders)
+}
+
 fn project_table<'a>(
     table: &'a Value,
     styles: &StyleResolver,
@@ -6209,9 +6668,7 @@ fn project_table<'a>(
     let effective_style_id =
         style_id.or_else(|| default_style.and_then(|style| string(field(Some(style), "styleId"))));
     let table_style = effective_style_id.and_then(|id| styles.style(id));
-    let borders = field(formatting, "borders")
-        .or_else(|| field(field(table_style, "tblPr"), "borders"))
-        .or_else(|| field(field(default_style, "tblPr"), "borders"));
+    let (style, borders) = table_style_borders(formatting, styles);
     let margin_layers: Vec<&Value> = [
         field(formatting, "cellMargins"),
         field(field(table_style, "tblPr"), "cellMargins")
@@ -6300,7 +6757,7 @@ fn project_table<'a>(
                 &row_spans,
                 &TableStyleContext {
                     column_count,
-                    style: table_style.or(default_style),
+                    style,
                     borders,
                     margins: default_margins.as_ref(),
                     theme,
@@ -6974,6 +7431,7 @@ fn visit_story(
                 }
                 let ParagraphUnits {
                     mut units,
+                    unit_counts,
                     comment_marks,
                     raw_marks,
                     mut ppr,
@@ -7069,6 +7527,30 @@ fn visit_story(
                     cursor,
                     context.package_depth,
                 );
+                if story_id == "body" && source {
+                    let retained = RETAINED_PARAGRAPH_PROPERTIES
+                        .into_iter()
+                        .filter_map(|key| {
+                            let value = ppr.get(key).filter(|value| !value.is_null())?;
+                            Some((key.to_owned(), any_from_value(value.clone()).ok()?))
+                        })
+                        .collect::<BTreeMap<_, _>>();
+                    if !retained.is_empty() {
+                        context
+                            .source
+                            .body_paragraph_properties
+                            .insert(block_id.clone(), retained);
+                    }
+                    record_body_inline_slots(
+                        &mut context.source,
+                        &block_id,
+                        block,
+                        base,
+                        &offsets,
+                        &unit_counts,
+                        &units,
+                    );
+                }
                 let unit_base = context.plans[plan_index].units.len();
                 context.plans[plan_index]
                     .comment_marks
@@ -7307,6 +7789,80 @@ fn visit_story(
     }
     if options.seed_comments {
         add_comment_coverage(&mut context.plans[plan_index]);
+    }
+}
+
+fn record_body_inline_slots(
+    source: &mut SourceStructure,
+    paragraph: &str,
+    block: &Value,
+    base: u32,
+    offsets: &[u32],
+    counts: &[usize],
+    units: &[InlineUnit],
+) {
+    let mut slots = BTreeMap::new();
+    let mut start = 0;
+    for (node, (content, &count)) in array(field(Some(block), "content"))
+        .iter()
+        .zip(counts)
+        .enumerate()
+    {
+        match string(field(Some(content), "type")) {
+            Some("run") => {
+                let mut offset = base + offsets[start];
+                let mut unit = start;
+                for (child, item) in array(field(Some(content), "content")).iter().enumerate() {
+                    let width = run_content_width(item);
+                    if width == 1
+                        && matches!(
+                            string(field(Some(item), "type")),
+                            Some("tab" | "break" | "footnoteRef" | "endnoteRef")
+                        )
+                        && let Some(unit) = units.get(unit)
+                        && let Ok(attributes) = payload(unit.attrs.clone())
+                    {
+                        slots.insert(
+                            offset,
+                            BodyInlineSlot {
+                                node,
+                                run_item: Some(child),
+                                field_payload: None,
+                                attributes: attributes.into_iter().collect(),
+                            },
+                        );
+                    }
+                    offset += width;
+                    unit += run_content_unit_count(item);
+                }
+            }
+            Some("simpleField" | "complexField") if count > 0 => {
+                let owner = start + count - 1;
+                if let UnitContent::Embed {
+                    kind,
+                    payload: values,
+                } = &units[owner].content
+                    && kind == "field"
+                    && let Ok(values) = payload(values.clone())
+                    && let Ok(attributes) = payload(units[owner].attrs.clone())
+                {
+                    slots.insert(
+                        base + offsets[owner],
+                        BodyInlineSlot {
+                            node,
+                            run_item: None,
+                            field_payload: Some(values.into_iter().collect()),
+                            attributes: attributes.into_iter().collect(),
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+        start += count;
+    }
+    if !slots.is_empty() {
+        source.body_inline_slots.insert(paragraph.to_owned(), slots);
     }
 }
 
@@ -7961,6 +8517,15 @@ fn seed_lowered(
                 }
             })
             .collect();
+        if let Some(marks) = txn.get_map(crate::RAW_INLINES) {
+            structure.raw_marks = marks
+                .iter(&txn)
+                .filter_map(|(id, value)| match value {
+                    Out::Any(value) => Some((id.to_owned(), value)),
+                    _ => None,
+                })
+                .collect();
+        }
     }
     read.comment_writes = CommentWrites::watch(document);
     if let Some(index) = index {
@@ -8419,6 +8984,7 @@ pub(crate) fn source_index(
 /// Seeds every story of the parsed package, resolving source provenance against `parts`, and
 /// retains its identity index.
 /// `digest` is the package's [`package_digest`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn seed_parsed_docx(
     document: &EditingDoc,
     envelope: docx_parse::S9WireEnvelope,
@@ -8427,11 +8993,12 @@ pub(crate) fn seed_parsed_docx(
     digest: String,
     media: SeedMedia<'_>,
     depth: usize,
+    limits: &docx_parse::ParseLimits,
 ) -> Result<SeededFonts, String> {
     let ids = PackageIds::scan(&parts);
     let parts = SourceParts::new(parts);
     let mut lowered = lower_docx(envelope, Some(&parts), depth)?;
-    let index = build_source_index(
+    let mut index = build_source_index(
         bytes,
         digest,
         &parts,
@@ -8440,6 +9007,7 @@ pub(crate) fn seed_parsed_docx(
         &lowered.relationships,
         std::mem::take(&mut lowered.context.paragraphs),
     );
+    index.parse_limits = limits.clone();
     seed_lowered(document, lowered, Some(index), media, true)
 }
 
@@ -8460,12 +9028,10 @@ pub fn seed_from_docx_with_generation(
     bytes: &[u8],
     generation: &str,
 ) -> Result<(), String> {
-    seed_from_docx_with_generation_and_limits(
-        document,
-        bytes,
-        generation,
-        &docx_parse::ParseLimits::default(),
-    )
+    let fresh_seed = document.holds_nothing();
+    seed_stories(document, bytes)?;
+    begin_seeded_opening(document, Some(generation), fresh_seed);
+    Ok(())
 }
 
 #[doc(hidden)]
@@ -8476,6 +9042,27 @@ pub fn seed_from_docx_with_generation_and_limits(
     limits: &docx_parse::ParseLimits,
 ) -> Result<(), String> {
     let fresh_seed = document.holds_nothing();
+    if fresh_seed && document.client_id() != 1 {
+        let base = EditingDoc::new(1);
+        seed_stories_with_limits(&base, bytes, limits)?;
+        begin_seeded_opening(&base, Some(generation), true);
+        let source = base.source.lock().unwrap().take().expect("DOCX source");
+        let metadata = base.metadata.lock().unwrap().take().expect("DOCX metadata");
+        let mut metadata = Arc::try_unwrap(metadata)
+            .map_err(|_| "seeded DOCX metadata is still shared".to_owned())?;
+        document
+            .apply_verbatim_v1(&base.encode_state_as_update_v1())
+            .map_err(|error| error.to_string())?;
+        document.ids.adopt(&base.ids);
+        metadata.watch_comments(document);
+        document.retain_source(source);
+        *document.media.lock().unwrap() = base.media.lock().unwrap().take();
+        document.set_media_sources(base.media_sources());
+        document.package_depth.set(base.package_depth.get());
+        document.install_source(metadata, 0);
+        document.mark_seeded();
+        return Ok(());
+    }
     seed_stories_with_limits(document, bytes, limits)?;
     begin_seeded_opening(document, Some(generation), fresh_seed);
     Ok(())
@@ -8508,6 +9095,7 @@ pub fn seed_from_parsed_docx(
         package_digest(bytes),
         SeedMedia::AsParsed,
         depth,
+        &docx_parse::ParseLimits::default(),
     )?;
     document.begin_opening(None);
     Ok(())
@@ -8685,6 +9273,7 @@ pub(crate) fn seed_with_layout_tokens(document: &EditingDoc, bytes: &[u8]) -> Re
             layout_tokens: true,
         },
         depth,
+        &docx_parse::ParseLimits::default(),
     )?;
     document.install_media(media);
     begin_seeded_opening(document, None, fresh_seed);
@@ -8695,7 +9284,7 @@ pub(crate) fn seed_stories(document: &EditingDoc, bytes: &[u8]) -> Result<(), St
     seed_stories_with_limits(document, bytes, &docx_parse::ParseLimits::default())
 }
 
-fn seed_stories_with_limits(
+pub(crate) fn seed_stories_with_limits(
     document: &EditingDoc,
     bytes: &[u8],
     limits: &docx_parse::ParseLimits,
@@ -8717,6 +9306,7 @@ fn seed_stories_with_limits(
                 layout_tokens: false,
             },
             depth,
+            limits,
         )?;
         document.install_media(media);
         Ok(())
@@ -11957,6 +12547,200 @@ mod tests {
         assert_eq!(properties["indentLeft"], json!(2160.0));
         assert_eq!(properties["indentFirstLine"], json!(720.0));
         assert_eq!(properties["hangingIndent"], json!(false));
+    }
+
+    #[test]
+    fn direct_num_id_zero_cancels_paragraph_style_indents() {
+        let num_zero = r#"<w:numPr><w:numId w:val="0"/></w:numPr>"#;
+        let num_one = r#"<w:numPr><w:numId w:val="1"/></w:numPr>"#;
+        let hanging = r#"<w:ind w:left="720" w:hanging="360"/>"#;
+        let styles = format!(
+            r#"<w:styles {}>
+                <w:style w:type="paragraph" w:styleId="Plain"><w:pPr><w:ind w:left="720"/></w:pPr></w:style>
+                <w:style w:type="paragraph" w:styleId="List"><w:pPr>{num_one}<w:ind w:left="720" w:firstLine="360"/></w:pPr></w:style>
+                <w:style w:type="paragraph" w:styleId="Hanging"><w:pPr>{hanging}</w:pPr></w:style>
+                <w:style w:type="paragraph" w:styleId="Right"><w:pPr><w:ind w:left="720" w:right="360"/></w:pPr></w:style>
+                <w:style w:type="paragraph" w:styleId="Start"><w:pPr><w:ind w:start="720"/></w:pPr></w:style>
+                <w:style w:type="paragraph" w:styleId="Derived"><w:basedOn w:val="Start"/></w:style>
+                <w:style w:type="paragraph" w:styleId="StyleZero"><w:pPr>{num_zero}{hanging}</w:pPr></w:style>
+                <w:style w:type="table" w:styleId="Cells"><w:pPr><w:ind w:left="540" w:hanging="180"/></w:pPr></w:style>
+            </w:styles>"#,
+            fixture::namespaces()
+        );
+        let numbering = format!(
+            r#"<w:numbering {}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:pPr><w:ind w:left="900" w:hanging="180"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#,
+            fixture::namespaces()
+        );
+        let revision = format!(
+            r#"<w:pPrChange w:id="1" w:author="Author"><w:pPr>{num_zero}</w:pPr></w:pPrChange>"#
+        );
+        let cases = [
+            ("Plain", num_zero, "", [0.0, 0.0, 0.0, 0.0]),
+            ("List", num_zero, "", [0.0, 0.0, 0.0, 0.0]),
+            ("Hanging", num_zero, "", [0.0, 0.0, 0.0, 0.0]),
+            ("Right", num_zero, "", [0.0, 24.0, 0.0, 0.0]),
+            (
+                "Plain",
+                num_zero,
+                r#"<w:ind w:firstLine="180"/>"#,
+                [0.0, 0.0, 12.0, 0.0],
+            ),
+            (
+                "Derived",
+                num_zero,
+                "<w:mirrorIndents/>",
+                [0.0, 0.0, 0.0, 0.0],
+            ),
+            ("StyleZero", "", "", [48.0, 0.0, 0.0, 24.0]),
+            ("StyleZero", num_zero, "", [0.0, 0.0, 0.0, 0.0]),
+            ("Plain", "", "", [48.0, 0.0, 0.0, 0.0]),
+            (
+                "Plain",
+                num_zero,
+                r#"<w:ind w:left="360"/>"#,
+                [24.0, 0.0, 0.0, 0.0],
+            ),
+            (
+                "Hanging",
+                num_zero,
+                r#"<w:ind w:hanging="180"/>"#,
+                [0.0, 0.0, 0.0, 12.0],
+            ),
+            (
+                "Plain",
+                num_zero,
+                r#"<w:ind w:start="360"/>"#,
+                [24.0, 0.0, 0.0, 0.0],
+            ),
+            ("Plain", num_one, "", [60.0, 0.0, 0.0, 12.0]),
+            ("Hanging", "", revision.as_str(), [48.0, 0.0, 0.0, 24.0]),
+        ];
+        let body: String = cases
+            .iter()
+            .enumerate()
+            .map(|(index, (style, numbering, direct, _))| {
+                fixture::para(
+                    &format!("{:08X}", index + 1),
+                    &format!(
+                        r#"<w:pPr><w:pStyle w:val="{style}"/>{numbering}{direct}</w:pPr>{}"#,
+                        fixture::run("Text")
+                    ),
+                )
+            })
+            .collect();
+        let cell = fixture::para(
+            "10000001",
+            &format!(
+                r#"<w:pPr><w:pStyle w:val="Plain"/>{num_zero}</w:pPr>{}"#,
+                fixture::run("Cell")
+            ),
+        );
+        let table_only = fixture::para(
+            "10000002",
+            &format!("<w:pPr>{num_zero}</w:pPr>{}", fixture::run("Table only")),
+        );
+        let body = format!(
+            r#"{body}<w:tbl><w:tblPr><w:tblStyle w:val="Cells"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{cell}{table_only}</w:tc></w:tr></w:tbl>"#
+        );
+        let bytes = fixture::Package::new(&body)
+            .styles(&styles)
+            .numbering(&numbering)
+            .bytes();
+        let doc = EditingDoc::new(1);
+        seed_from_docx(&doc, &bytes).unwrap();
+        let indents = |block: &docx_layout::types::LayoutBlock| {
+            let docx_layout::types::LayoutBlock::Paragraph(paragraph) = block else {
+                panic!("expected paragraph");
+            };
+            paragraph
+                .attrs
+                .as_ref()
+                .and_then(|attrs| attrs.indent.as_ref())
+                .map_or([0.0; 4], |indent| {
+                    [indent.left, indent.right, indent.first_line, indent.hanging]
+                        .map(|value| value.unwrap_or_default())
+                })
+        };
+        let blocks =
+            crate::bridge::yrs_doc_to_layout_blocks(&doc, "body", &Default::default()).unwrap();
+        for (index, (style, numbering, direct, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(
+                indents(&blocks[index]),
+                expected,
+                "{style} {numbering} {direct}"
+            );
+        }
+        let blocks =
+            crate::bridge::yrs_doc_to_layout_blocks(&doc, "body:t0:r0c0", &Default::default())
+                .unwrap();
+        assert_eq!(indents(&blocks[0]), [0.0, 0.0, 0.0, 12.0]);
+        assert_eq!(indents(&blocks[1]), [36.0, 0.0, 0.0, 12.0]);
+    }
+
+    #[test]
+    fn direct_num_id_zero_ignores_a_table_style_named_as_paragraph_style() {
+        let styles = StyleResolver::new(Some(&json!({
+            "styles": [
+                {"styleId": "Normal", "type": "paragraph", "default": true},
+                {"styleId": "Cells", "type": "table", "pPr": {"indentLeft": 540}}
+            ]
+        })));
+        let named = |style: &str, num_zero: bool| {
+            let formatting = if num_zero {
+                json!({"styleId": style, "numPr": {"numId": 0}})
+            } else {
+                json!({"styleId": style})
+            };
+            paragraph_attrs(
+                &json!({"formatting": formatting, "content": []}),
+                &styles,
+                &[],
+                &[],
+                None,
+            )
+        };
+        assert_eq!(
+            named("Cells", true)["indentLeft"],
+            named("Cells", false)["indentLeft"]
+        );
+    }
+
+    #[test]
+    fn direct_num_id_zero_preserves_explicit_style_zero_over_doc_defaults() {
+        let styles = StyleResolver::new(Some(&json!({
+            "docDefaults": {"pPr": {"indentLeft": 720, "indentFirstLine": -180, "hangingIndent": true}},
+            "styles": [{"styleId": "Normal", "type": "paragraph", "default": true, "pPr": {"indentLeft": 0}}]
+        })));
+        let attrs = paragraph_attrs(
+            &json!({"formatting": {"styleId": "Normal", "numPr": {"numId": 0}}, "content": []}),
+            &styles,
+            &[],
+            &[],
+            None,
+        );
+        assert_eq!(attrs["indentLeft"], json!(0));
+        assert_eq!(attrs["indentFirstLine"], json!(-180));
+        assert_eq!(attrs["hangingIndent"], json!(true));
+    }
+
+    #[test]
+    fn direct_num_id_zero_clears_style_first_line_pair_over_table_and_defaults() {
+        let mut styles = StyleResolver::new(Some(&json!({
+            "docDefaults": {"pPr": {"indentFirstLine": -360, "hangingIndent": true}},
+            "styles": [{"styleId": "Normal", "type": "paragraph", "default": true,
+                "pPr": {"indentLeft": 720, "indentFirstLine": 360, "hangingIndent": false}}]
+        })));
+        styles.set_table_paragraph_formatting(Some(json!({"indentFirstLine": 240})));
+        let attrs = paragraph_attrs(
+            &json!({"formatting": {"styleId": "Normal", "numPr": {"numId": 0}}, "content": []}),
+            &styles,
+            &[],
+            &[],
+            None,
+        );
+        assert_eq!(attrs["indentLeft"], json!(0));
+        assert_eq!(attrs["indentFirstLine"], json!(0));
+        assert_eq!(attrs["hangingIndent"], json!(false));
     }
 
     #[test]

@@ -12,22 +12,25 @@ use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyVal
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyInt};
-use python_common::{generated_client_id, map_io_error};
+use python_common::{generated_client_id, host_font, map_io_error};
 
 use betteroffice_pptx::{
     Background, CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, EditCtx,
     EditError, EditOrigin, EditRequest, Error as CoreError, ExportError as CoreExportError,
-    FindRequest, MAX_COLLABORATION_BYTES, MAX_COLLABORATION_CLIENT_ID, MAX_REQUEST_BYTES,
-    ParagraphSnapshot, ParseLimits, PictureDraft, PptxExportOptions, PptxMarkdownOptions,
-    PptxStructuredContent, Presentation as CorePresentation, PresetShapeDraft, ProposalError,
-    ProposalRequest, ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFill,
-    ShapeFillReceipt, ShapeKind, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke,
-    ShapeStrokeReceipt, SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth, TableEdit,
-    TableInsertPosition, TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt,
-    TextRunSnapshot, TextStyle, TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent,
-    UpdateOrigin, UpdateSubscription, export_outcome_json, outcome_json, oversized_request,
+    FindRequest, FontPolicy, LineDraft, LineEnd, MAX_COLLABORATION_BYTES,
+    MAX_COLLABORATION_CLIENT_ID, MAX_REQUEST_BYTES, ParagraphSnapshot, ParseLimits, PictureDraft,
+    PptxExportOptions, PptxMarkdownOptions, PptxStructuredContent,
+    Presentation as CorePresentation, PresetShapeDraft, ProposalError, ProposalRequest,
+    ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
+    ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
+    SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition,
+    TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt, TextRunSnapshot, TextStyle,
+    TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateOrigin,
+    UpdateSubscription, export_outcome_json, outcome_json, oversized_request,
     snapshot_outcome_json,
 };
+
+const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
 
 create_exception!(
     _betteroffice_pptx,
@@ -336,6 +339,59 @@ fn autofit_name(autofit: TextAutofitMode) -> &'static str {
     }
 }
 
+fn parse_line_end(end: Option<&Bound<'_, PyDict>>, field: &str) -> PyResult<Option<LineEnd>> {
+    let Some(end) = end else {
+        return Ok(None);
+    };
+    let mut end_type: Option<String> = None;
+    let mut width: Option<String> = None;
+    let mut length: Option<String> = None;
+    for (key, value) in end.iter() {
+        let key = key
+            .extract::<String>()
+            .map_err(|_| PyTypeError::new_err(format!("{field} keys must be strings")))?;
+        let text =
+            if value.is_none() {
+                None
+            } else {
+                Some(value.extract::<String>().map_err(|_| {
+                    PyTypeError::new_err(format!("{field}[{key:?}] must be a string"))
+                })?)
+            };
+        match key.as_str() {
+            "type" => end_type = text,
+            "width" => width = text,
+            "length" => length = text,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown {field} key {other:?}"
+                )));
+            }
+        }
+    }
+    let Some(end_type) = end_type else {
+        return Err(PyValueError::new_err(format!(
+            "{field} requires a string \"type\""
+        )));
+    };
+    Ok(Some(LineEnd {
+        end_type,
+        width,
+        length,
+    }))
+}
+
+fn line_end_map(end: &LineEnd) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::from([("type".to_owned(), end.end_type.clone())]);
+    if let Some(width) = &end.width {
+        out.insert("width".to_owned(), width.clone());
+    }
+    if let Some(length) = &end.length {
+        out.insert("length".to_owned(), length.clone());
+    }
+    out
+}
+
 fn parse_text_insets(insets: Option<&Bound<'_, PyDict>>) -> PyResult<Option<TextInsets>> {
     let Some(insets) = insets else {
         return Ok(None);
@@ -517,6 +573,12 @@ pub struct PyStroke {
     color: Option<String>,
     #[pyo3(get)]
     width_pt: Option<f64>,
+    #[pyo3(get)]
+    dash: Option<String>,
+    #[pyo3(get)]
+    head_end: Option<BTreeMap<String, String>>,
+    #[pyo3(get)]
+    tail_end: Option<BTreeMap<String, String>>,
 }
 
 impl PyStroke {
@@ -524,6 +586,9 @@ impl PyStroke {
         Self {
             color: stroke.color,
             width_pt: stroke.width_pt,
+            dash: stroke.dash,
+            head_end: stroke.head_end.as_ref().map(line_end_map),
+            tail_end: stroke.tail_end.as_ref().map(line_end_map),
         }
     }
 }
@@ -535,9 +600,10 @@ impl PyStroke {
             .width_pt
             .map_or_else(|| "None".to_owned(), |width| width.to_string());
         format!(
-            "Stroke(color={}, width_pt={})",
+            "Stroke(color={}, width_pt={}, dash={})",
             optional_repr(&self.color),
-            width
+            width,
+            optional_repr(&self.dash)
         )
     }
 }
@@ -2030,6 +2096,59 @@ impl PyPresentation {
         Ok(PyShapeEdit::from_core(receipt))
     }
 
+    #[pyo3(signature = (
+        slide, *, from_x, from_y, to_x, to_y,
+        geometry = None, name = None, color = None, width_pt = None,
+        dash = None, head_end = None, tail_end = None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_line(
+        &self,
+        slide: &Bound<'_, PyAny>,
+        from_x: i64,
+        from_y: i64,
+        to_x: i64,
+        to_y: i64,
+        geometry: Option<String>,
+        name: Option<String>,
+        color: Option<String>,
+        width_pt: Option<f64>,
+        dash: Option<String>,
+        head_end: Option<&Bound<'_, PyDict>>,
+        tail_end: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<PyShapeEdit> {
+        let slide_id = self.resolve_slide_id(slide)?;
+        let head_end = parse_line_end(head_end, "head_end")?;
+        let tail_end = parse_line_end(tail_end, "tail_end")?;
+        let has_stroke = color.is_some()
+            || width_pt.is_some()
+            || dash.is_some()
+            || head_end.is_some()
+            || tail_end.is_some();
+        let draft = LineDraft {
+            name: name.unwrap_or_else(|| "Line".to_owned()),
+            from: ShapePoint {
+                x: from_x,
+                y: from_y,
+            },
+            to: ShapePoint { x: to_x, y: to_y },
+            geometry,
+            stroke: has_stroke.then_some(ShapeStroke {
+                color,
+                width_pt,
+                dash,
+                head_end,
+                tail_end,
+            }),
+        };
+        let receipt = self.committed(self.presentation.add_line(
+            &self.edit_ctx(),
+            &slide_id,
+            &draft,
+        ))?;
+        Ok(PyShapeEdit::from_core(receipt))
+    }
+
     /// `None` clears the fill.
     fn set_shape_fill(
         &self,
@@ -2047,17 +2166,30 @@ impl PyPresentation {
         Ok(PyFillEdit::from_core(receipt))
     }
 
-    /// Omitting both arguments clears the outline.
-    #[pyo3(signature = (slide, shape_id, *, color = None, width_pt = None))]
+    /// Omitting all stroke arguments clears the outline.
+    #[pyo3(signature = (
+        slide, shape_id, *, color = None, width_pt = None,
+        dash = None, head_end = None, tail_end = None
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn set_shape_stroke(
         &self,
         slide: &Bound<'_, PyAny>,
         shape_id: &str,
         color: Option<String>,
         width_pt: Option<f64>,
+        dash: Option<String>,
+        head_end: Option<&Bound<'_, PyDict>>,
+        tail_end: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<PyStrokeEdit> {
         let slide_id = self.resolve_slide_id(slide)?;
-        let stroke = ShapeStroke { color, width_pt };
+        let stroke = ShapeStroke {
+            color,
+            width_pt,
+            dash,
+            head_end: parse_line_end(head_end, "head_end")?,
+            tail_end: parse_line_end(tail_end, "tail_end")?,
+        };
         let receipt = self.committed(self.presentation.set_shape_stroke(
             &self.edit_ctx(),
             &slide_id,
@@ -2601,7 +2733,8 @@ impl PyPresentation {
         let deck = DetachedDeck(&mut self.presentation);
         py.detach(move || {
             let deck = deck;
-            deck.0.register_font(&family, bold, italic, data)
+            let data = host_font::decode(data, MAX_FONT_BYTES);
+            deck.0.register_font(&family, bold, italic, &data)
         })
         .map_err(map_error)
     }
@@ -2621,7 +2754,8 @@ impl PyPresentation {
         let deck = DetachedDeck(&mut self.presentation);
         py.detach(move || {
             let deck = deck;
-            deck.0.register_fallback_font(&family, bold, italic, data)
+            let data = host_font::decode(data, MAX_FONT_BYTES);
+            deck.0.register_fallback_font(&family, bold, italic, &data)
         })
         .map_err(map_error)
     }
@@ -2648,7 +2782,10 @@ impl PyPresentation {
 
         py.detach(move || {
             let deck = deck;
-            let rendered = deck.0.render_slide(index).map_err(Failure::Engine)?;
+            let rendered = deck
+                .0
+                .render_slide_with_fonts(index, FontPolicy::Strict)
+                .map_err(Failure::Engine)?;
             let payload = serde_json::to_string(&rendered.display_list).map_err(Failure::Json)?;
             Ok(PyDisplayList {
                 payload,
@@ -2683,6 +2820,7 @@ impl PyPresentation {
             background: parse_background(background)?,
             max_shadow_pixels: max_shadow_pixels
                 .unwrap_or_else(|| RenderOptions::default().max_shadow_pixels),
+            fonts: betteroffice_pptx::FontPolicy::Strict,
         };
         let deck = DetachedDeck(&self.presentation);
         py.detach(move || {
@@ -2908,7 +3046,7 @@ impl PyPresentation {
         let index = Self::slide_index_in(slide, &ids)?;
         let rendered = self
             .presentation
-            .render_proposal(id, index)
+            .render_proposal_with_fonts(id, index, FontPolicy::Strict)
             .map_err(map_error)?;
         Ok(PyDisplayList {
             payload: serde_json::to_string(&rendered.display_list)

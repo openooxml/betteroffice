@@ -24,7 +24,9 @@
 //! `tests/fixtures/line-spacing-baseline.docx` carries the line rules that
 //! sections 6a–6c pin, for opening in Word beside these expectations.
 
-use ooxml_text::{FontStore, measure_paragraph_json};
+use ooxml_text::{
+    FontId, FontStore, ParagraphExtentOut, TypesetRowOut, measure_paragraph, measure_paragraph_json,
+};
 use serde_json::{Value, json};
 
 const FIXTURE: &[u8] = include_bytes!("fonts/LiberationSans-Regular.ttf");
@@ -664,6 +666,319 @@ fn empty_runs_still_contribute_metrics_before_a_wrap() {
         measured["lines"][1]["lineHeight"].as_f64().unwrap(),
         LH,
         "following line only contains 12pt text",
+    );
+}
+
+#[test]
+fn tall_plain_spaces_at_line_start_keep_visible_metrics() {
+    let runs = json!([
+        { "kind": "text", "text": "  ", "fontSize": 20.0 },
+        { "kind": "text", "text": "00" }
+    ]);
+    let result = measure(runs, 200.0).unwrap();
+    assert_eq!(spans(&result), vec![(0, 0, 1, 2)]);
+    assert_visible_line_metrics(&result["lines"][0]);
+}
+
+#[test]
+fn tall_plain_spaces_at_line_start_in_table_cells_keep_the_tall_line_box() {
+    use ooxml_text::measure::{FontChains, MeasureInput, MeasureRequest, measure_paragraph_typed};
+
+    let input: MeasureInput = serde_json::from_value(json!({
+        "block": { "kind": "paragraph", "runs": [
+            { "kind": "text", "text": "  ", "fontSize": 20.0 },
+            { "kind": "text", "text": "00" }
+        ] },
+        "maxWidth": 200.0,
+        "fontChains": { "liberation sans|0|0": [0] },
+        "defaults": { "fontSize": 12.0, "fontFamily": "Liberation Sans" }
+    }))
+    .unwrap();
+    let request = MeasureRequest {
+        block: &input.block,
+        max_width: input.max_width,
+        font_chains: FontChains::Hash(&input.font_chains),
+        defaults: &input.defaults,
+        compat: input.compat,
+        floating_zones: None,
+        paragraph_y_offset: None,
+        authoritative_shaping: false,
+        in_table_cell: true,
+    };
+    let result = measure_paragraph_typed(&store(), &request).unwrap();
+    assert_eq!(result.lines.len(), 1);
+    let (ascent, descent, height) = line_box(&result.lines[0]);
+    approx(f64::from(ascent), ASC * 20.0 / 12.0, "20pt ascent");
+    approx(f64::from(descent), DESC * 20.0 / 12.0, "20pt descent");
+    approx(f64::from(height), LH * 20.0 / 12.0, "20pt height");
+}
+
+#[test]
+fn list_marker_first_line_keeps_tall_plain_space_metrics() {
+    let runs = json!([
+        { "kind": "text", "text": "  ", "fontSize": 20.0 },
+        { "kind": "text", "text": "00" }
+    ]);
+    for (spacing, multiplier) in [
+        (Value::Null, 1.0),
+        (
+            json!({ "lineRule": "auto", "lineUnit": "multiplier", "line": 0.5 }),
+            0.5,
+        ),
+    ] {
+        let (_, marked) = measure_marker_pair_with_runs(
+            ("Arial", 12.0),
+            json!({ "listMarker": "1.", "spacing": spacing }),
+            runs.clone(),
+        );
+        let (ascent, descent, height) = line_box(&marked.lines[0]);
+        let scale = 20.0 / 12.0 * multiplier;
+        approx(f64::from(ascent), ASC * scale, "20pt ascent");
+        approx(f64::from(descent), DESC * scale, "20pt descent");
+        approx(f64::from(height), LH * scale, "20pt height");
+    }
+}
+
+#[test]
+fn wrapped_list_marker_paragraph_filters_tall_plain_spaces_on_second_line() {
+    let (_, marked) = measure_marker_pair_with_runs(
+        ("Arial", 12.0),
+        json!({ "listMarker": "1." }),
+        json!([
+            { "kind": "text", "text": format!("{} ", "0".repeat(26)) },
+            { "kind": "text", "text": "0000000000" },
+            { "kind": "text", "text": " ", "fontSize": 20.0 },
+            { "kind": "text", "text": "0" }
+        ]),
+    );
+    assert_eq!(marked.lines.len(), 2);
+    let second = &marked.lines[1];
+    assert_eq!((second.head_run, second.tail_run), (1, 3));
+    assert_eq!(line_box(second), line_box(&marked.lines[0]));
+}
+
+#[test]
+fn tall_plain_spaces_between_text_keep_visible_metrics() {
+    let runs = json!([
+        { "kind": "text", "text": "0" },
+        { "kind": "text", "text": " ", "fontSize": 20.0 },
+        { "kind": "text", "text": "0" }
+    ]);
+    let result = measure(runs, 200.0).unwrap();
+    assert_eq!(spans(&result), vec![(0, 0, 2, 1)]);
+    assert_visible_line_metrics(&result["lines"][0]);
+}
+
+#[test]
+fn tall_plain_spaces_at_line_end_keep_visible_metrics_and_hang() {
+    let runs = json!([
+        { "kind": "text", "text": "00" },
+        { "kind": "text", "text": "  ", "fontSize": 20.0 }
+    ]);
+    let result = measure(runs, 2.0 * W0).unwrap();
+    assert_eq!(spans(&result), vec![(0, 0, 1, 2)]);
+    let line = &result["lines"][0];
+    assert_visible_line_metrics(line);
+    assert!(line["width"].as_f64().unwrap() > 2.0 * W0 + 2.0 * SP);
+}
+
+#[test]
+fn wrapped_text_run_only_grows_lines_containing_its_visible_text() {
+    let runs = json!([
+        { "kind": "text", "text": "00" },
+        { "kind": "text", "text": "  0000 ", "fontSize": 20.0 }
+    ]);
+    let result = measure(runs, 2.0 * W0 + 1.0).unwrap();
+    let spans = spans(&result);
+    assert_eq!(spans[0], (0, 0, 1, 2));
+    assert_eq!(spans.last().unwrap().3, 7);
+    assert_visible_line_metrics(&result["lines"][0]);
+    for line in &result["lines"].as_array().unwrap()[1..] {
+        assert_tall_line_metrics(line);
+    }
+}
+
+#[test]
+fn page_field_with_space_result_keeps_its_tall_metrics() {
+    let runs = json!([
+        { "kind": "text", "text": "0" },
+        { "kind": "field", "fieldType": "PAGE", "fallback": " ", "fontSize": 20.0 }
+    ]);
+    assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+}
+
+#[test]
+fn field_on_line_keeps_tall_plain_space_metrics() {
+    for fallback in ["1", ""] {
+        let runs = json!([
+            { "kind": "text", "text": "0" },
+            { "kind": "field", "fieldType": "PAGE", "fallback": fallback },
+            { "kind": "text", "text": " ", "fontSize": 20.0 }
+        ]);
+        assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+    }
+}
+
+#[test]
+fn soft_break_keeps_tall_plain_space_metrics_on_the_line_it_ends() {
+    let runs = json!([
+        { "kind": "text", "text": "0" },
+        { "kind": "text", "text": " ", "fontSize": 20.0 },
+        { "kind": "lineBreak" },
+        { "kind": "text", "text": "0" }
+    ]);
+    let result = measure(runs, 200.0).unwrap();
+    assert_eq!(spans(&result), vec![(0, 0, 2, 0), (3, 0, 3, 1)]);
+    assert_tall_line_metrics(&result["lines"][0]);
+    assert_visible_line_metrics(&result["lines"][1]);
+}
+
+#[test]
+fn whitespace_only_line_keeps_its_tall_plain_space_metrics() {
+    let runs = json!([
+        { "kind": "text", "text": " " },
+        { "kind": "text", "text": "  ", "fontSize": 20.0 },
+        { "kind": "lineBreak" },
+        { "kind": "text", "text": "0" }
+    ]);
+    let result = measure(runs, 200.0).unwrap();
+    assert_eq!(spans(&result), vec![(0, 0, 2, 0), (3, 0, 3, 1)]);
+    assert_tall_line_metrics(&result["lines"][0]);
+    assert_visible_line_metrics(&result["lines"][1]);
+}
+
+#[test]
+fn exact_spacing_keeps_its_fixed_box_with_tall_plain_spaces() {
+    let result = measure_with(
+        json!({
+            "kind": "paragraph",
+            "attrs": { "spacing": { "line": 24.0, "lineRule": "exact" } },
+            "runs": [
+                { "kind": "text", "text": "0" },
+                { "kind": "text", "text": " ", "fontSize": 20.0 }
+            ]
+        }),
+        200.0,
+    )
+    .unwrap();
+    let line = &result["lines"][0];
+    approx(line["lineHeight"].as_f64().unwrap(), 24.0, "height");
+    approx(line["ascent"].as_f64().unwrap(), 19.2, "ascent");
+}
+
+#[test]
+fn at_least_spacing_keeps_tall_plain_space_metrics() {
+    let result = measure_with(
+        json!({
+            "kind": "paragraph",
+            "attrs": { "spacing": { "line": 20.0, "lineRule": "atLeast" } },
+            "runs": [
+                { "kind": "text", "text": "0" },
+                { "kind": "text", "text": " ", "fontSize": 20.0 }
+            ]
+        }),
+        200.0,
+    )
+    .unwrap();
+    assert_tall_line_metrics(&result["lines"][0]);
+}
+
+#[test]
+fn tab_on_line_keeps_tall_plain_space_metrics() {
+    for font_size in [12.0, 16.0] {
+        let runs = json!([
+            { "kind": "tab", "fontSize": font_size },
+            { "kind": "text", "text": "0" },
+            { "kind": "text", "text": " ", "fontSize": 20.0 }
+        ]);
+        assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+    }
+}
+
+#[test]
+fn nbsp_on_line_keeps_tall_plain_space_metrics() {
+    for space in ["\u{a0}", "\u{2007}", "\u{202f}"] {
+        for font_size in [12.0, 16.0] {
+            let runs = json!([
+                { "kind": "text", "text": "0" },
+                { "kind": "text", "text": space, "fontSize": font_size },
+                { "kind": "text", "text": " ", "fontSize": 20.0 }
+            ]);
+            assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+        }
+    }
+}
+
+#[test]
+fn only_tall_other_whitespace_keeps_tall_plain_space_metrics() {
+    for (font_size, expected) in [(12, LH), (16, LH * 20.0 / 12.0)] {
+        let runs = json!([
+            { "kind": "text", "text": "0" },
+            { "kind": "text", "text": "\u{3000}", "fontSize": font_size },
+            { "kind": "text", "text": " ", "fontSize": 20.0 }
+        ]);
+        let result = measure(runs, 200.0).unwrap();
+        approx(
+            result["lines"][0]["lineHeight"].as_f64().unwrap(),
+            expected,
+            "height",
+        );
+    }
+}
+
+#[test]
+fn inline_object_on_line_keeps_tall_plain_space_metrics() {
+    let runs = json!([
+        { "kind": "text", "text": "0" },
+        { "kind": "image", "width": 10.0, "height": 10.0 },
+        { "kind": "text", "text": " ", "fontSize": 20.0 }
+    ]);
+    assert_tall_line_metrics(&measure(runs, 200.0).unwrap()["lines"][0]);
+}
+
+#[test]
+fn justified_tall_plain_space_keeps_its_width_and_compression() {
+    let block = json!({
+        "kind": "paragraph",
+        "attrs": { "alignment": "justify" },
+        "runs": [
+            { "kind": "text", "text": "00" },
+            { "kind": "text", "text": " ", "fontSize": 20.0 },
+            { "kind": "text", "text": "0" }
+        ]
+    });
+    let natural = measure_with_shaping(block.clone(), 200.0, true).unwrap();
+    let space_advance = |line: &Value| line["clusterAdvances"][2]["advance"].as_f64().unwrap();
+    let width = natural["lines"][0]["width"].as_f64().unwrap() - 0.5;
+    let result = measure_with_shaping(block, width, true).unwrap();
+    assert_eq!(spans(&result), vec![(0, 0, 2, 1)]);
+    let line = &result["lines"][0];
+    approx(line["width"].as_f64().unwrap(), width, "line width");
+    approx(
+        space_advance(line),
+        space_advance(&natural["lines"][0]) - 0.5,
+        "compressed advance",
+    );
+    assert_visible_line_metrics(line);
+}
+
+fn assert_visible_line_metrics(line: &Value) {
+    let text_only = measure(json!([{ "kind": "text", "text": "0" }]), 200.0).unwrap();
+    for metric in ["lineHeight", "ascent", "descent"] {
+        assert_eq!(line[metric], text_only["lines"][0][metric], "{metric}");
+    }
+}
+
+fn assert_tall_line_metrics(line: &Value) {
+    approx(
+        line["lineHeight"].as_f64().unwrap(),
+        LH * 20.0 / 12.0,
+        "20pt height",
+    );
+    approx(
+        line["ascent"].as_f64().unwrap(),
+        ASC * 20.0 / 12.0,
+        "20pt ascent",
     );
 }
 
@@ -1994,6 +2309,315 @@ fn marker_lines(attrs: Value, max_width: f64) -> usize {
 }
 
 const TEXT_00_00: f64 = 4.0 * W0 + SP; // 40.0390625
+
+const SYMBOL_12_ASCENT: f64 = 2059.0 / 2048.0 * 16.0;
+
+fn measure_marker_pair(
+    body: (&str, f64),
+    attrs: Value,
+) -> (ParagraphExtentOut, ParagraphExtentOut) {
+    let (family, size) = body;
+    let runs = json!([
+        {"kind": "text", "text": "First", "fontFamily": family, "fontSize": size},
+        {"kind": "lineBreak"},
+        {"kind": "text", "text": "Second", "fontFamily": family, "fontSize": size}
+    ]);
+    measure_marker_pair_with_runs(body, attrs, runs)
+}
+
+fn measure_marker_pair_with_runs(
+    (family, size): (&str, f64),
+    attrs: Value,
+    runs: Value,
+) -> (ParagraphExtentOut, ParagraphExtentOut) {
+    let mut fonts = store();
+    let arial = FontId::from_u32(0);
+    let symbol = fonts.register_named_substitute(arial, "Symbol").unwrap();
+    let consolas = fonts.register_named_substitute(arial, "Consolas").unwrap();
+    let times = fonts
+        .register(
+            include_bytes!("../../../packages/fonts/assets/LiberationSerif-Regular.ttf").to_vec(),
+        )
+        .unwrap();
+    let courier = fonts
+        .register(
+            include_bytes!("../../../packages/fonts/assets/LiberationMono-Regular.ttf").to_vec(),
+        )
+        .unwrap();
+    let mut input = json!({
+        "block": {
+            "kind": "paragraph",
+            "runs": runs,
+            "attrs": attrs
+        },
+        "maxWidth": 300.0,
+        "fontChains": {
+            "arial|0|0": [arial.to_u32()], "symbol|0|0": [symbol.to_u32()],
+            "consolas|0|0": [consolas.to_u32()],
+            "times new roman|0|0": [times.to_u32()], "courier new|0|0": [courier.to_u32()]
+        },
+        "defaults": {"fontFamily": family, "fontSize": size}
+    });
+    let measure =
+        |input| measure_paragraph(&fonts, &serde_json::from_value(input).unwrap()).unwrap();
+    let marked = measure(input.clone());
+    input["block"]["attrs"]
+        .as_object_mut()
+        .unwrap()
+        .remove("listMarker");
+    let body = measure(input);
+    (body, marked)
+}
+
+fn line_box(line: &TypesetRowOut) -> (f32, f32, f32) {
+    (line.ascent, line.descent, line.line_height)
+}
+
+fn check_symbol_raise(multiplier: f64) {
+    for hanging in [0, 24] {
+        let (body, marked) = measure_marker_pair(
+            ("Arial", 10.0),
+            json!({
+                "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                "indent": {"left": 24, "hanging": hanging}, "listMarkerSuffix": "nothing",
+                "spacing": {"lineRule": "auto", "lineUnit": "multiplier", "line": multiplier}
+            }),
+        );
+        let content_ascent = ASC * 10.0 / 12.0;
+        let body_ascent = content_ascent * multiplier.min(1.0);
+        let raise = SYMBOL_12_ASCENT - content_ascent;
+        assert_eq!(body.lines.len(), 2);
+        approx(f64::from(body.lines[0].ascent), body_ascent, "body ascent");
+        approx(
+            f64::from(marked.lines[0].ascent),
+            body_ascent + raise,
+            "first-line ascent",
+        );
+        approx(
+            f64::from(marked.lines[0].line_height),
+            f64::from(body.lines[0].line_height) + raise,
+            "first-line height",
+        );
+        assert_eq!(marked.lines[0].descent, body.lines[0].descent);
+        assert_eq!(marked.lines[1..], body.lines[1..]);
+        approx(
+            f64::from(marked.total_height - body.total_height),
+            raise,
+            "paragraph height",
+        );
+    }
+}
+
+#[test]
+fn symbol_bullet_raises_only_the_first_line() {
+    check_symbol_raise(1.0);
+}
+
+#[test]
+fn symbol_bullet_raise_is_unscaled_at_auto_multiples() {
+    check_symbol_raise(0.5);
+    check_symbol_raise(1.15);
+    check_symbol_raise(1.5);
+}
+
+#[test]
+fn snapped_grid_line_keeps_the_unraised_line_box() {
+    for runs in [json!([{"kind": "text", "text": "First"}]), json!([])] {
+        let (body, marked) = measure_marker_pair_with_runs(
+            ("Arial", 10.0),
+            json!({
+                "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                "docGridPitchPx": 24
+            }),
+            runs,
+        );
+        assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+    }
+}
+
+#[test]
+fn taller_inline_image_keeps_the_unraised_line_box() {
+    for spacing in [
+        Value::Null,
+        json!({"lineRule": "atLeast", "lineUnit": "px", "line": 12}),
+    ] {
+        let (body, marked) = measure_marker_pair_with_runs(
+            ("Arial", 10.0),
+            json!({
+                "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                "spacing": spacing
+            }),
+            json!([
+                {"kind": "text", "text": "First"},
+                {"kind": "image", "width": 8, "height": 40}
+            ]),
+        );
+        assert_eq!(body.lines[0].ascent, 40.0);
+        assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+    }
+}
+
+#[test]
+fn whitespace_marker_keeps_the_unraised_line_box() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({"listMarker": " ", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12}),
+    );
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn marker_ascent_uses_the_first_visible_text_run_as_body_fallback() {
+    let (body, marked) = measure_marker_pair_with_runs(
+        ("Arial", 10.0),
+        json!({"listMarker": "•"}),
+        json!([
+            {
+                "kind": "text", "text": "Hidden", "hidden": true,
+                "fontFamily": "Symbol", "fontSize": 12
+            },
+            {"kind": "text", "text": "First"}
+        ]),
+    );
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn empty_line_floor_absorbs_part_of_the_marker_raise() {
+    let ascent = ASC * 10.0 / 12.0;
+    let descent = DESC * 10.0 / 12.0;
+    for runs in [json!([]), json!([{"kind": "text", "text": " "}])] {
+        for spacing in [
+            Value::Null,
+            json!({"lineRule": "atLeast", "lineUnit": "px", "line": 12}),
+        ] {
+            let (body, marked) = measure_marker_pair_with_runs(
+                ("Arial", 10.0),
+                json!({
+                    "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                    "spacing": spacing
+                }),
+                runs.clone(),
+            );
+            let body_line = &body.lines[0];
+            let marked_line = &marked.lines[0];
+            assert!(f64::from(body_line.line_height) > ascent + descent);
+            approx(
+                f64::from(marked_line.ascent),
+                SYMBOL_12_ASCENT,
+                "marker ascent",
+            );
+            approx(
+                f64::from(marked_line.line_height),
+                SYMBOL_12_ASCENT + descent,
+                "marker line height",
+            );
+            assert_eq!(marked_line.descent, body_line.descent);
+        }
+    }
+}
+
+#[test]
+fn shorter_symbol_bullet_keeps_the_body_line_box() {
+    let (body, marked) = measure_marker_pair(
+        ("Times New Roman", 12.0),
+        json!({"listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 10}),
+    );
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn courier_bullet_descent_does_not_grow_the_line() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({
+            "listMarker": "•", "listMarkerFontFamily": "Courier New", "listMarkerFontSize": 10
+        }),
+    );
+    let scale = (10.0 * 96.0 / 72.0) / 2048.0;
+    let courier_descent = 615.0 * scale;
+    assert!(1705.0 * scale < f64::from(body.lines[0].ascent));
+    assert!(courier_descent > f64::from(body.lines[0].descent));
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn marker_line_gap_does_not_grow_the_line() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({"listMarker": "•", "listMarkerFontFamily": "Consolas", "listMarkerFontSize": 11}),
+    );
+    let scale = (11.0 * 96.0 / 72.0) / 2048.0;
+    let body_ascent = f64::from(body.lines[0].ascent);
+    assert!(1521.0 * scale < body_ascent && (1521.0 + 350.0) * scale > body_ascent);
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn taller_symbol_bullet_keeps_the_exact_line_box() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({
+            "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+            "spacing": {"lineRule": "exact", "lineUnit": "px", "line": 12}
+        }),
+    );
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn same_font_decimal_marker_keeps_the_body_line_box() {
+    let (body, marked) = measure_marker_pair(("Arial", 10.0), json!({"listMarker": "1."}));
+    assert_eq!(line_box(&marked.lines[0]), line_box(&body.lines[0]));
+}
+
+#[test]
+fn symbol_bullet_grows_at_least_only_beyond_the_floor() {
+    for floor in [12.0_f64, 17.0, 20.0] {
+        let (body, marked) = measure_marker_pair(
+            ("Arial", 10.0),
+            json!({
+                "listMarker": "•", "listMarkerFontFamily": "Symbol", "listMarkerFontSize": 12,
+                "spacing": {"lineRule": "atLeast", "lineUnit": "px", "line": floor}
+            }),
+        );
+        let descent = f64::from(body.lines[0].descent);
+        let height = (SYMBOL_12_ASCENT + descent).max(floor);
+        approx(
+            f64::from(marked.lines[0].line_height),
+            height,
+            "at-least height",
+        );
+        approx(
+            f64::from(marked.lines[0].ascent),
+            height - descent,
+            "at-least ascent",
+        );
+        assert_eq!(marked.lines[0].descent, body.lines[0].descent);
+        assert_eq!(marked.lines[1..], body.lines[1..]);
+    }
+}
+
+#[test]
+fn marker_ascent_prefers_level_then_paragraph_mark_over_body() {
+    let (body, marked) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({"listMarker": "•", "defaultFontFamily": "Symbol", "defaultFontSize": 12}),
+    );
+    approx(
+        f64::from(marked.lines[0].ascent),
+        SYMBOL_12_ASCENT,
+        "paragraph mark ascent",
+    );
+    let (_, explicit) = measure_marker_pair(
+        ("Arial", 10.0),
+        json!({
+            "listMarker": "•", "defaultFontFamily": "Symbol", "defaultFontSize": 12,
+            "listMarkerFontFamily": "Arial", "listMarkerFontSize": 10
+        }),
+    );
+    assert_eq!(line_box(&explicit.lines[0]), line_box(&body.lines[0]));
+}
 
 // 19. suffix semantics: nothing = natural width, space = + one space glyph,
 // tab (default) = grow to the next default-grid stop
@@ -4254,5 +4878,78 @@ fn leading_default_tab_uses_document_interval_only_with_authoritative_shaping() 
             stride + W0,
             &format!("line width with authoritativeShaping={authoritative_shaping}"),
         );
+    }
+}
+
+#[test]
+fn substitute_units_do_not_round_the_requested_line_box() {
+    let mut store = FontStore::new();
+    let bases = [
+        include_bytes!("fonts/LiberationSans-Regular.ttf").to_vec(),
+        include_bytes!("fonts/NotoSansKR-Subset.otf").to_vec(),
+    ]
+    .map(|bytes| store.register(bytes).unwrap());
+    assert_eq!(store.metrics(bases[1]).unwrap().units_per_em, 1000);
+    // (family, size in pt, hhea ascent, hhea descent, units per em, East Asian pitch)
+    for (family, size_pt, ascent, descent, upem, pitch) in [
+        ("Arial Black", 64.0, 2254.0, 634.0, 2048.0, 1.0),
+        ("Cambria", 11.0, 1946.0, 455.0, 2048.0, 1.0),
+        ("MS Mincho", 10.5, 220.0, 36.0, 256.0, 1.3),
+        ("Verdana", 23.0, 2059.0, 430.0, 2048.0, 1.0),
+        ("Calibri Light", 29.0, 1536.0 + 452.0, 512.0, 2048.0, 1.0),
+    ] {
+        let requested = ooxml_text::word_fonts::requested_line_metrics(family).unwrap();
+        let height = (ascent + descent) / upem * pitch * size_pt * 96.0 / 72.0;
+        let ascent_px =
+            (ascent + (ascent + descent) * (pitch - 1.0) / 2.0) / upem * size_pt * 96.0 / 72.0;
+        for base in bases {
+            let view = store.register_substitute(base, requested).unwrap();
+            for (runs, grid, expected) in [
+                (json!([{"kind": "text", "text": "A"}]), Value::Null, height),
+                (json!([]), Value::Null, height),
+                // a pitch of exactly one line box keeps one row
+                (
+                    json!([{"kind": "text", "text": "A"}]),
+                    json!(height),
+                    height,
+                ),
+                (json!([]), json!(height), height),
+                // Word adds a row for a box 0.002% over one
+                (
+                    json!([{"kind": "text", "text": "A"}]),
+                    json!(height * (1.0 - 2e-5)),
+                    2.0 * height * (1.0 - 2e-5),
+                ),
+                (
+                    json!([]),
+                    json!(height * (1.0 - 2e-5)),
+                    2.0 * height * (1.0 - 2e-5),
+                ),
+            ] {
+                let input = json!({
+                    "block": {"kind": "paragraph", "runs": runs, "attrs": {
+                        "defaultFontFamily": family, "defaultFontSize": size_pt,
+                        "docGridPitchPx": grid
+                    }},
+                    "maxWidth": 1000.0,
+                    "fontChains": {format!("{}|0|0", family.to_lowercase()): [view.to_u32()]},
+                    "defaults": {"fontSize": size_pt, "fontFamily": family}
+                });
+                let input = serde_json::from_value(input).unwrap();
+                let line = &measure_paragraph(&store, &input).unwrap().lines[0];
+                assert!(
+                    (f64::from(line.line_height) - expected).abs() < 1e-3,
+                    "{family} on {base:?}: expected {expected}, got {}",
+                    line.line_height
+                );
+                // a snapped line centres its added rows around the text
+                let ascent = ascent_px + (expected - height) / 2.0;
+                assert!(
+                    (f64::from(line.ascent) - ascent).abs() < 1e-3,
+                    "{family} on {base:?}: expected ascent {ascent}, got {}",
+                    line.ascent
+                );
+            }
+        }
     }
 }

@@ -1,3 +1,4 @@
+export type { FontDefinition, FontLoading, FontOptions, FontPack, FontProvider, FontSource } from '@betteroffice/fonts/options';
 export { paintSlide, sizeCanvasForSlide } from './render/canvas';
 export { decodePresentationImage, needsElementDecode, presentationImageBlob } from './render/image';
 export type { PresentationImageDecodeOptions } from './render/image';
@@ -125,6 +126,7 @@ export type {
   CommentFlavor,
   CommentReceipt,
   CommentSnapshot,
+  ConnectorGeometry,
   DeckSnapshot,
   EditProfile,
   GeometryPathCommand,
@@ -136,14 +138,19 @@ export type {
   ImagePrimitive,
   InheritedGeometry,
   LayoutProfile,
+  LineDraft,
+  LineEndSize,
+  LineEndType,
   Paint,
   ParagraphAlignment,
   ParagraphSnapshot,
+  PatternFill,
   PictureDraft,
   PlaceholderPrimitive,
   PositionedGlyph,
   PositionedTextLine,
   PositionedTextRun,
+  PresetLineDash,
   PresetShapeDraft,
   Profiled,
   ProfiledLayout,
@@ -160,6 +167,7 @@ export type {
   ShapeKind,
   ShapeLineEnd,
   ShapeOutline,
+  ShapePoint,
   ShapePrimitive,
   ShapeReceipt,
   ShapeRect,
@@ -168,6 +176,7 @@ export type {
   ShapeStrokeReceipt,
   ShapeZOrderReceipt,
   ShapeAltText,
+  StrokeLineEnd,
   TextLanguage,
   TextLink,
   TextLinkTarget,

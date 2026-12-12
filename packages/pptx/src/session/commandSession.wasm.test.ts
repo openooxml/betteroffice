@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { engineKind } from '../wasm/engine';
 import { sessionWasmFactory, type WasmTestWorker } from '../../../../shared/office-session/testing/wasmWorker';
 import type { ClientMessage } from '../../../../shared/office-session/protocol';
+import type { FontPolicy } from '../../../../shared/pptxDefaultFonts';
 import type { PresentationCommandOpenOptions } from './commandProtocol';
 
 type Client = typeof import('./commandSession');
@@ -38,6 +39,7 @@ test.each([
   const session = h.client.createPptxWorkerSession(new Uint8Array(), { defaultFonts: false, slicedFonts });
   try {
     await session.ready;
+    expect(input(h.workers[0]!)).not.toHaveProperty('fontPolicy');
     expect(input(h.workers[0]!).slicedFonts === true).toBe(expected);
   } finally {
     await session.dispose();
@@ -46,6 +48,17 @@ test.each([
       else Reflect.deleteProperty(globalThis, key);
     }
   }
+});
+
+test('the session carries a bundled font policy in its open request', async () => {
+  const h = factory();
+  const fontPolicy: FontPolicy = { kind: 'bundled', packs: ['latin'], baseUrl: 'https://fonts.example.test/' };
+  const session = h.client.createPptxWorkerSession(new Uint8Array(), Object.assign({ slicedFonts: true }, { fontPolicy }));
+  try {
+    await session.ready;
+    expect(input(h.workers[0]!)).toHaveProperty('fontPolicy', fontPolicy);
+    expect(input(h.workers[0]!)).not.toHaveProperty('slicedFonts');
+  } finally { await session.dispose(); }
 });
 
 describe.skipIf(engineKind === 'native')('peerless session wasm reuse', () => {

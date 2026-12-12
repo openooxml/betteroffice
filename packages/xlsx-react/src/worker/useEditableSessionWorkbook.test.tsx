@@ -109,6 +109,7 @@ function editorHarness(value: WorkbookSession, width = 800, height = 600) {
   globalThis.cancelAnimationFrame = (id) => { frames.delete(id); };
   globalThis.ResizeObserver = class {
     observe() {}
+    unobserve() {}
     disconnect() {}
   } as unknown as typeof ResizeObserver;
   restorers.push(() => {
@@ -159,6 +160,25 @@ afterEach(() => {
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
 describe('editable session workbook', () => {
+  test('a failed peerless session rejects an in-flight save with warnings', async () => {
+    const opened = session();
+    const pending = deferred<xlsx.SaveResult>();
+    opened.value.saveWithWarnings = () => pending.promise;
+    const run = new PeerlessWorkbookSession(opened.value, 1, {
+      changed: () => {}, onError: () => {}, onReady: () => {}, isCurrent: () => true,
+    });
+    run.firstPaint();
+    const saving = run.session.saveWithWarnings();
+    try {
+      opened.fail(new SessionFailure('crash', 'Worker stopped'));
+      expect(run.failure).toBeInstanceOf(XlsxWorkerSessionFailedError);
+      await expect(saving).rejects.toBe(run.failure);
+    } finally {
+      pending.resolve({ bytes: new Uint8Array([9]), warnings: [] });
+      await run.dispose();
+    }
+  });
+
   test('async recovery saving requires failure and preserves the failed editor', async () => {
     const opened = session();
     const save = mock(async () => new Uint8Array([7]));
@@ -539,7 +559,8 @@ describe('editable session workbook', () => {
       zoom: 1, dpr: window.devicePixelRatio || 1, requestGeneration: 0 });
     expect(editor.opener.mock.calls[0][1]?.retainPeerHydration).toBeUndefined();
     expect(editor.opener.mock.calls[0][1]?.includeEditState).toBe(true);
-    expect(editor.paint).toHaveBeenCalledWith(expect.anything(), frame.displayList, frame.dpr);
+    expect(editor.paint).toHaveBeenCalledWith(expect.anything(), frame.displayList, frame.dpr, undefined,
+      { resolveImage: expect.any(Function) });
     await editor.tick();
     expect(editor.frame).not.toHaveBeenCalled();
     expect(editor.sheetView).not.toHaveBeenCalled();

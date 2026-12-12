@@ -64,7 +64,7 @@ test('supports long DOCX references and preserves pages beyond the reference lim
   }
 });
 
-test('rejects larger geometry differences on either axis', () => {
+test('preserves native bounds for larger geometry differences on either axis', () => {
   const bounds = validatePageBounds(profile());
   for (const [width, height] of [
     [1239, 1755],
@@ -73,7 +73,12 @@ test('rejects larger geometry differences on either axis', () => {
     [1241, 1757],
     [1755, 1241],
   ]) {
-    expect(() => capturePageExtent(bounds, 0, width, height)).toThrow('more than 1 pixel');
+    expect(capturePageExtent(bounds, 0, width, height)).toEqual({
+      page: 1,
+      raw: { width_px: width, height_px: height },
+      output: { width_px: width, height_px: height },
+      adjustment: 'none',
+    });
   }
 });
 
@@ -126,11 +131,13 @@ test('rejects invalid page indices and native canvas dimensions', () => {
   }
 });
 
-test('keeps a mismatched page at its own size only when asked', () => {
-  const bounds = validatePageBounds(profile([a4]))!;
-  expect(() => capturePageExtent(bounds, 0, 1755, 1241)).toThrow('more than 1 pixel');
-  expect(capturePageExtent(bounds, 0, 1755, 1241, true)).toMatchObject({
-    output: { width_px: 1755, height_px: 1241 },
+test('uses the reference bounds at the same index in a mixed-orientation capture', () => {
+  const landscape = { width_pt: 842, height_pt: 595.25, width_px: 1755, height_px: 1241 };
+  const bounds = validatePageBounds(profile([a4, landscape]));
+  expect(capturePageExtent(bounds, 0, 1240, 1755).adjustment).toBe('office-page-bounds');
+  expect(capturePageExtent(bounds, 1, 1240, 1755)).toMatchObject({
+    page: 2,
+    output: { width_px: 1240, height_px: 1755 },
     adjustment: 'none',
   });
 });

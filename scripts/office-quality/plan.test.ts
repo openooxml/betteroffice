@@ -99,7 +99,7 @@ test('bounds metadata work while preserving canonical input order', async () => 
   expect(maximum).toBeLessThanOrEqual(2);
 });
 
-test('freezes canonical metadata and every package version in one plan', async () => {
+test('freezes an exact fonts-latin dependency pin with the other release versions', async () => {
   const plan = await preparePlan(
     {},
     {
@@ -123,7 +123,7 @@ test('freezes canonical metadata and every package version in one plan', async (
         gitHead: 'd'.repeat(40),
       }),
       packument: async () => ({ versions: {
-        '1.0.0': { gitHead: 'd'.repeat(40), peerDependencies: { '@betteroffice/fonts-cjk': '^1', '@betteroffice/fonts-intl': '^1' } },
+        '1.0.0': { gitHead: 'd'.repeat(40), dependencies: { '@betteroffice/fonts-latin': '1.4.2' }, peerDependencies: { '@betteroffice/fonts-cjk': '^1', '@betteroffice/fonts-intl': '^1' } },
         '2.0.0': { gitHead: 'e'.repeat(40) },
       } }),
       poolSize: 2,
@@ -134,6 +134,8 @@ test('freezes canonical metadata and every package version in one plan', async (
   expect(plan.versions).toEqual({ docx: '1.2.3', pptx: '1.2.3', xlsx: '1.2.3' });
   expect(plan.react_version).toBe('4.5.6');
   expect(plan.published_fonts).toEqual({ docx: '1.0.0', pptx: '1.0.0' });
+  expect(plan.published_fonts_latin).toEqual({ docx: '1.4.2', pptx: '1.4.2' });
+  expect(validatePlan(plan)).toEqual(plan);
   expect(plan.published_fonts_cjk).toEqual({ docx: '1.0.0', pptx: '1.0.0' });
   expect(plan.published_fonts_intl).toEqual({ docx: '1.0.0' });
   expect(plan.docx_published_source_sha).toBe('d'.repeat(40));
@@ -242,9 +244,11 @@ test('a DOCX plan marks fonts-intl absent when the published fonts release does 
   expect(plan.fonts_basis).toEqual({ docx: 'release-commit' });
   expect(plan.published_fonts_cjk).toEqual({ docx: '0.4.2' });
   expect(plan.fonts_cjk_basis).toEqual({ docx: 'release-commit' });
+  expect(plan).not.toHaveProperty('published_fonts_latin');
   expect(plan.published_fonts_intl).toEqual({ docx: 'absent' });
   expect(plan.fonts_intl_basis).toEqual({ docx: 'absent' });
   expect(requested).not.toContain('@betteroffice/fonts-intl');
+  expect(requested).not.toContain('@betteroffice/fonts-latin');
   expect(validatePlan(plan)).toEqual(plan);
 });
 

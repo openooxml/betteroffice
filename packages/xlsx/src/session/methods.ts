@@ -28,8 +28,8 @@ import type {
   XlsxValidationResult,
 } from '../edits';
 import type {
-  CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, MergedRange, OpenWorkbookOptions, PrintMetrics, SheetInfo,
-  Viewport,
+  CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, MergedRange,
+  OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport,
 } from '../wasm/loader';
 
 /** @internal */
@@ -142,6 +142,8 @@ export interface WorkbookSheetSummary {
   id: string;
   index: number;
   name: string;
+  /** In a command session's edit state: the sheet is hidden or very hidden, and Excel shows no tab for it. */
+  hidden?: true;
 }
 
 /**
@@ -161,7 +163,7 @@ export type WorkbookSessionState = Omit<SessionState, 'stage'> & {
  * @experimental
  */
 export interface WorkbookSessionEvents {
-  changed: { version: number; dirty: boolean };
+  changed: { version: number; dirty: boolean; sheets?: WorkbookSheetSummary[]; activeSheet?: number };
   collaborationUpdate: { update: Uint8Array; origin: CollaborationUpdateOrigin };
 }
 
@@ -177,6 +179,7 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
   collaborationStateVector(): Uint8Array;
   collaborationStateAsUpdate(remoteStateVector?: Uint8Array): Uint8Array;
   listDefinedNames(request?: XlsxDefinedNamesRequest): XlsxDefinedNamesResult;
+  readConditionalFormats(request: { sheetId: string }): { ok: boolean; version: string; rules: ConditionalFormatInfo[] };
   readCells(request: XlsxReadRequest): XlsxReadResult;
   findText(request: XlsxFindRequest): XlsxFindResult;
   validateEdits(request: XlsxEditRequest): XlsxValidationResult;
@@ -198,6 +201,8 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
   captureFormat(sheet: number, range: string): CapturedFormat;
   sheets(): WorkbookSheetSummary[];
   calculationStatus(): CalculationStatus;
+  /** The image part an `image` draw command names by `assetId`. */
+  mediaBytes(assetId: string): ArrayBuffer;
   renderPng(target: XlsxPngTarget, options?: WorkbookPngOptions): ArrayBuffer;
   /**
    * The fonts `renderPng` would paint for the same target. The editors use it to forward the faces they paint with; not public until every format has it.
@@ -220,6 +225,7 @@ export const WORKBOOK_SESSION_METHODS = {
   collaborationStateVector: true,
   collaborationStateAsUpdate: true,
   listDefinedNames: true,
+  readConditionalFormats: true,
   readCells: true,
   findText: true,
   validateEdits: true,
@@ -237,6 +243,7 @@ export const WORKBOOK_SESSION_METHODS = {
   captureFormat: true,
   sheets: true,
   calculationStatus: true,
+  mediaBytes: true,
   renderPng: true,
   renderPngFonts: true,
   exportStructured: true,
@@ -255,6 +262,7 @@ export const WORKBOOK_SESSION_POLICIES: MethodPolicies<WorkbookSessionMethods> =
   collaborationStateVector: { lane: 'collab', reorderable: false },
   collaborationStateAsUpdate: { lane: 'collab', reorderable: false },
   listDefinedNames: { lane: 'interactive' },
+  readConditionalFormats: { lane: 'interactive' },
   readCells: { lane: 'interactive' },
   findText: { lane: 'interactive' },
   validateEdits: { lane: 'interactive' },
@@ -272,6 +280,7 @@ export const WORKBOOK_SESSION_POLICIES: MethodPolicies<WorkbookSessionMethods> =
   captureFormat: { lane: 'interactive', reorderable: false },
   sheets: { lane: 'interactive' },
   calculationStatus: { lane: 'interactive' },
+  mediaBytes: { lane: 'interactive' },
   renderPng: { lane: 'interactive', reorderable: false },
   renderPngFonts: { lane: 'interactive', reorderable: false },
   exportStructured: { lane: 'interactive', reorderable: false },

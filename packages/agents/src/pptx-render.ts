@@ -1,4 +1,5 @@
-import { engines, loadCanvas } from '#agents-engines';
+import { loadCanvas } from '#agents-engines';
+import { engineFor } from './handle-engine';
 import JSZip from 'jszip';
 import { imageSize } from 'image-size';
 import { createFontProvider, resolveGlyphFallbackFace, type BundledFontSource } from '@betteroffice/fonts';
@@ -38,7 +39,7 @@ async function registerPptxFonts(handle: PresentationHandle, slide: SlideSnapsho
 
 async function renderPptxSlideCanvas(handle: PresentationHandle, page: number, scale: number, provider?: BundledFontSource, theme?: PptxThemeFonts): Promise<RenderedPage> {
   const { createCanvas, GlobalFonts, loadImage } = await loadCanvas();
-  const { module } = await engines.load('pptx');
+  const { module } = await engineFor(handle, 'pptx');
   provider ??= createFontProvider(undefined, { decoder: module.decodeFontFace });
   const snapshot = handle.snapshot();
   const slide = snapshot.slides[page - 1]!;

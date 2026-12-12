@@ -52,6 +52,7 @@ fn shape_operations_round_trip_through_history_and_updates() {
             &ShapeStroke {
                 color: Some("#EA4335".to_owned()),
                 width_pt: Some(3.0),
+                ..ShapeStroke::default()
             },
         )
         .unwrap();
@@ -288,6 +289,7 @@ fn snapshot_resolves_shape_colors_with_the_presentation_theme() {
             ..ColorValue::default()
         }),
         gradient: None,
+        pattern: None,
     });
     shape.outline = Some(ShapeOutline {
         color: Some(ColorValue {

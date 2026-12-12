@@ -3,6 +3,7 @@ import { readLimit } from './tool-input';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { DocumentToolError } from './types';
 import { XlsxAgentWorkbook } from './xlsx';
+import { resolveWriteSheets } from './xlsx-operations';
 
 type Register = <S extends z.ZodRawShape>(name: string, description: string, shape: S, readOnly: boolean, run: (args: z.infer<z.ZodObject<S>>) => CallToolResult | Promise<CallToolResult>) => void;
 
@@ -50,12 +51,8 @@ export function registerXlsxTools(register: Register, workspace: { get(id: strin
   }
   register('xlsx_find_replace', 'Find literal displayed text, case-insensitive by default. To replace, add replacement and the found version. Replaces all matches in scope, at most 32 text cells; formulas/numbers are refused. ' + protectionDescription, { ...findShape, protectedSheets, replacement: z.string().max(16000).optional(), version: version.optional() }, false, args => result(workbook(args.document).findReplace(args)));
   register('xlsx_write_range', 'XLSX: apply 1-32 range edits immediately in memory using the latest read version, at most 1024 cells. Each edit has values OR formulas in a matrix matching its A1 range. Top-level sheet is the default; an edit may override it. Strings are literal; null clears. Export to save. For staged review, use office_propose_cells. ' + protectionDescription, { document, version, protectedSheets, sheet: sheet.optional(), edits: edits(z.union([z.object({ ...target, sheet: sheet.optional(), values: matrix(scalar) }).strict(), z.object({ ...target, sheet: sheet.optional(), formulas: matrix(z.string().min(1).max(16000)) }).strict()])) }, false, args => {
-    const normalized = args.edits.map((edit, index) => {
-      const target = edit.sheet ?? args.sheet;
-      if (!target) throw new DocumentToolError('INVALID_ARGUMENT', `edits.${index}.sheet is required when no top-level sheet is supplied.`, { failedIndex: index });
-      return { ...edit, sheet: target };
-    });
-    return result(workbook(args.document).writeRanges({ ...args, edits: normalized }));
+    const edits = resolveWriteSheets(args.edits, args.sheet);
+    return result(workbook(args.document).writeRanges({ ...args, edits }));
   });
   register('xlsx_edit_grid', 'Insert/delete rows or columns atomically. at is one-based, insert is before at. Edits run in order, so later coordinates refer to the changed grid. Returns each change.', { document, version, edits: edits(z.object({ sheet, axis: z.enum(['rows', 'columns']), action: z.enum(['insert', 'delete']), at: z.number().int().min(1).max(1048576), count: z.number().int().min(1).max(10000) }).strict()) }, false, args => result(workbook(args.document).editGrid(args)));
   register('xlsx_edit_sheets', 'Add, rename, delete, or move sheets atomically. index is zero-based; move uses the final position. Sheet IDs remain stable. Later edits see earlier changes. Keep at least one sheet.', { document, version, edits: edits(z.discriminatedUnion('action', [z.object({ action: z.literal('add'), name: z.string().min(1).max(31), index: z.number().int().min(0).optional() }).strict(), z.object({ action: z.literal('rename'), sheet, name: z.string().min(1).max(31) }).strict(), z.object({ action: z.literal('delete'), sheet }).strict(), z.object({ action: z.literal('move'), sheet, index: z.number().int().min(0) }).strict()])) }, false, args => result(workbook(args.document).editSheets(args)));

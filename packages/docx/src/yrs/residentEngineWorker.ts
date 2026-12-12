@@ -6,7 +6,7 @@ import { resolveReservations, validReservationsPayload, type DocxResolvedReserva
 import { readParsedToolbarMetadata, readResidentToolbarMetadata, type DocxToolbarMetadata } from './residentToolbarMetadata';
 import { readResidentRangeHighlights } from './residentRangeHighlights';
 import { releaseResidentDisplayListQueries, residentDisplayListQueries } from './residentDisplayListQueries';
-import { readResidentReviewSnapshot, readReviewTarget } from './residentReview';
+import { readResidentCommentLiveness, readResidentReviewComments, readResidentReviewSnapshot, readReviewTarget } from './residentReview';
 import { createResidentCollaboration, readResidentCollaborationState, readResidentPresence } from './residentCollaboration';
 import { stateVectorClock } from '../collaboration/protocol';
 import { LAYOUT_META_VERSION, type LayoutMetaV1, type RetainedLayoutMeta } from './layoutMeta';
@@ -50,6 +50,7 @@ import type {
   DocxWorkerCommandEngine,
 } from './residentCommandProtocol';
 import type { CollaborationCursor } from '../collaboration/types';
+import type { Comment } from '../types/content';
 import type { YrsLoc, YrsRegionLayoutProgress, YrsRenderEnv, YrsResidentCaretRect, YrsResidentWorkerSnapshot } from './index';
 import { createDisplayListQueries, onDisplayListQuerySourceFailure } from '../layout/render/displayListQueries';
 import { canvasPageStack } from '../layout/render/canvasPageMetrics';
@@ -76,6 +77,7 @@ import {
   computeAnchorTargetGeometry,
   computeProposalGeometryMirror,
   hiddenRanges,
+  resolveAnchorTarget,
   resolveNavigationTarget,
 } from './proposalGeometry';
 import { findBodyMatches } from './findMatches';
@@ -121,7 +123,7 @@ import {
   retainedFramePageById,
   type RetainedFrame,
 } from '../layout/render/frameDelta';
-import { GlyphCache } from '../layout/render/glyphCache';
+import { GlyphCache } from '../../../../shared/glyphCache';
 import { wasmModuleMemories } from '../wasm/loadWasmAsset';
 import { saveWarmupPolicy, type SaveWarmupPolicy } from './saveWarmupPolicy';
 import {
@@ -569,13 +571,16 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     }),
   } : {}) };
   const applyCommand = hooks.apply;
-  const showsHiddenText = () => JSON.parse(init.layoutInput).renderEnv?.showHiddenText === true;
+  const shownTextSettings = () => {
+    const env = JSON.parse(init.layoutInput).renderEnv;
+    return [env?.showHiddenText === true, env?.trackedChangeAppearance === 'word'].join(',');
+  };
   hooks.apply = async (prepared, context) => {
     const { kind, payload } = prepared.command;
-    const hiddenBefore = kind === 'setRenderEnvironment' ? showsHiddenText() : undefined;
+    const shownBefore = kind === 'setRenderEnvironment' ? shownTextSettings() : undefined;
     const result = await applyCommand(prepared, context);
     if (!fontRequirementsHinted && ((result.status === 'applied' && commandMayNeedNewFonts(kind, payload)) ||
-      (hiddenBefore !== undefined && result.status !== 'refused' && showsHiddenText() !== hiddenBefore))) {
+      (shownBefore !== undefined && result.status !== 'refused' && shownTextSettings() !== shownBefore))) {
       fontRequirementsHinted = true;
       reply({ id: 0, ok: true, fontRequirementsHint: { session: init.session, incarnation: init.incarnation, epoch: init.epoch } });
     }
@@ -1170,7 +1175,11 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   commandShownText = () => {
     const input = JSON.parse(init.layoutWithRegions ? init.layoutInput : layoutInput);
     const renderEnv = (init.layoutWithRegions ? input : input.workerOwned).renderEnv ?? {};
-    return { showHiddenText: renderEnv.showHiddenText, revisionPreview: proposalRevisionPreview(registry.snapshot()) };
+    return {
+      showHiddenText: renderEnv.showHiddenText,
+      trackedChangeAppearance: renderEnv.trackedChangeAppearance,
+      revisionPreview: proposalRevisionPreview(registry.snapshot()),
+    };
   };
   releaseCommandHost = () => {
     commandQueries = null;
@@ -1348,7 +1357,8 @@ let requestedRequirements: { owner: ResidentEngineSession; layoutInput: string }
 /** Whether the host heard, since its last font requirements request, that an edit may need new fonts. */
 let fontRequirementsHinted = false;
 /** The command session's hidden-text setting and proposal preview, which decide which text its layout shows. */
-let commandShownText: (() => { showHiddenText?: unknown; revisionPreview?: unknown }) | null = null;
+type ShownTextSettings = { showHiddenText?: unknown; trackedChangeAppearance?: unknown; revisionPreview?: unknown };
+let commandShownText: (() => ShownTextSettings) | null = null;
 const REQUIREMENTS_CACHE_INPUTS = 8;
 /** Set while the session holds the document `open` seeded, with the heap limit it used. */
 let openedDocument: { heapLimitBytes?: number } | null = null;
@@ -1401,6 +1411,18 @@ let editorSaves: ResidentSaveRecord = { full: false };
 let saveSeedStatesPrimed = false;
 class SaveUnavailableError extends Error {}
 class SourceCutKeptError extends Error {}
+
+function documentComments<T extends Comment[] | undefined>(
+  session: ResidentEngineSession,
+  comments: T,
+  commentsSource?: 'host',
+) {
+  const projection = commandHost ? session.commentProjection(commentsSource !== 'host') : null;
+  return {
+    comments: commentsSource === 'host' ? comments : projection?.comments ?? comments,
+    commentIds: projection?.sessionIds,
+  };
+}
 class InvalidSelectionError extends Error {}
 let openedVersion: string | null | undefined;
 /** A change before the whole document's first frame leaves no frame as opened. */
@@ -2172,9 +2194,9 @@ async function handle(request: ScheduledRequest): Promise<void> {
     const before = session.proposalEngine.version();
     try {
       await preloadSaveWasm();
-      const projection = commandHost ? session.commentProjection(request.commentsSource !== 'host') : null;
-      editorSaves.commentIds = projection?.sessionIds;
-      const comments = request.commentsSource === 'host' ? request.comments : projection?.comments ?? request.comments;
+      const { comments: projected, commentIds } = documentComments(session, request.comments, request.commentsSource);
+      const comments = projected ?? request.comments;
+      editorSaves.commentIds = commentIds;
       const saved = openedParsed ? await session.saveDocument(request.host, comments, editorSaves) : await session.save(
         new Uint8Array(openedSource!.bytes),
         openedSource!.hostJson,
@@ -2189,7 +2211,11 @@ async function handle(request: ScheduledRequest): Promise<void> {
         ? [exactBuffer(session.encodeStateAsUpdate(request.stateVector))]
         : [];
       const stateVector = exactBuffer(session.encodeStateVector());
-      const answer = { saved: bytes, updates, stateVector, version: session.proposalEngine.version() };
+      const { keptUnchanged, structureDropped } = editorSaves;
+      const answer = {
+        saved: bytes, updates, stateVector, version: session.proposalEngine.version(),
+        ...(keptUnchanged || structureDropped ? { saveReport: { keptUnchanged, structureDropped } } : {}),
+      };
       if (commandHost && answer.version !== before) {
         // Identities the save assigned change the document as a remote update would; the answer waits for their frame.
         noteDocumentChange();
@@ -2502,13 +2528,25 @@ async function handle(request: ScheduledRequest): Promise<void> {
           results: request.read.anchors.map((anchor) => engine.resolveParagraphAnchor(anchor)),
         };
         break;
+      case 'document': {
+        if (previewing || (!openedSource && !openedParsed)) throw new Error('The document worker holds no full document');
+        await preloadSaveWasm();
+        const { host, comments, commentsSource } = request.read;
+        value = await session.readDocument(editorSaves, openedSource, { host, ...documentComments(session, comments, commentsSource) });
+        break;
+      }
       case 'readParagraphs':
         value = engine.readParagraphs(request.read.request);
         break;
-      case 'readRevisions': {
+      case 'commentLiveness':
+        value = readResidentCommentLiveness(session, request.read.includeComments);
+        break;
+      case 'readRevisions':
+      case 'readReview': {
         const owned = new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds));
-        value = session.geometryReader.listRevisions()
+        const revisions = session.geometryReader.listRevisions()
           .filter((revision) => !owned.has(revision.revisionId));
+        value = request.read.kind === 'readReview' ? { revisions, comments: readResidentReviewComments(session) } : revisions;
         break;
       }
       case 'listStories':
@@ -2538,6 +2576,13 @@ async function handle(request: ScheduledRequest): Promise<void> {
       case 'reviewTarget':
         value = readReviewTarget(session, request.read.target);
         break;
+      case 'textRangeTarget': {
+        const reader = session.geometryReader;
+        const version = reader.version();
+        const resolved = resolveAnchorTarget(reader, { kind: 'range', version, range: request.read.range }, version);
+        value = resolved.ok ? { start: resolved.ranges[0]!.start, end: resolved.ranges.at(-1)!.end } : null;
+        break;
+      }
       case 'anchorTargets': {
         const reader = session.geometryReader;
         value = computeAnchorTargetGeometry(reader, request.read.targets, () =>
@@ -3178,10 +3223,10 @@ function forgetRequirementsCache(): void {
 }
 
 /** `layoutInput` laid out with the given hidden-text setting and proposal preview, as the command session lays out. */
-function withShownText(layoutInput: string, shown: { showHiddenText?: unknown; revisionPreview?: unknown }): string {
+function withShownText(layoutInput: string, shown: ShownTextSettings): string {
   const input = JSON.parse(layoutInput) as { renderEnv?: Record<string, unknown> };
   const renderEnv = { ...input.renderEnv };
-  for (const key of ['showHiddenText', 'revisionPreview'] as const) {
+  for (const key of ['showHiddenText', 'trackedChangeAppearance', 'revisionPreview'] as const) {
     if (shown[key] === undefined) delete renderEnv[key];
     else renderEnv[key] = shown[key];
   }

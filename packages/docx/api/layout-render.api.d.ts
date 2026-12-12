@@ -37,7 +37,6 @@ files/layout/render/displayListImages.api.d.ts
 files/layout/render/displayListQueries.api.d.ts
 files/layout/render/displayListTables.api.d.ts
 files/layout/render/frameDelta.api.d.ts
-files/layout/render/glyphCache.api.d.ts
 files/layout/render/glyphOutlineWasm.api.d.ts
 files/layout/render/index.api.d.ts
 files/layout/render/interactiveOverlay.api.d.ts
@@ -51,6 +50,7 @@ files/plugin-api/types.api.d.ts
 files/shared/collaboration-pipe/main.api.d.ts
 files/shared/collaboration-pipe/protocol.api.d.ts
 files/shared/collaboration-pipe/worker.api.d.ts
+files/shared/glyphCache.api.d.ts
 files/shared/host-contracts/edits.api.d.ts
 files/shared/host-contracts/exports.api.d.ts
 files/shared/office-session/commands/spec.api.d.ts

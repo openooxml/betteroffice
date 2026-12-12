@@ -1,0 +1,196 @@
+name: Rust cache benchmark
+
+# Times the same Rust builds with plain Cargo and through mbx's shim, in one runner each with no Rust build cache restored.
+on:
+  workflow_dispatch:
+    inputs:
+      wasm:
+        description: Also time the DOCX wasm build cold and after removing target/ (adds about 20 minutes per job)
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/rust-cache-benchmark.yml
+      - scripts/ci-cache-timings.ts
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-cache-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  MBX_TARGET_VIEWS: "0"
+  MBX_SUMMARY: full
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
+  BUILD: cargo test --locked --no-run -p betteroffice-docx -p betteroffice-xlsx -p betteroffice-pptx
+
+jobs:
+  measure:
+    name: Measure (${{ matrix.tool }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [cargo, mbx]
+    defaults:
+      run:
+        shell: bash
+    env:
+      TOOL: ${{ matrix.tool }}
+      CHECK_CARGO: |
+        cargo_path="$(command -v cargo)"
+        shims="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+        case "$cargo_path" in
+          "$shims/"*) cargo_tool=mbx ;;
+          *) cargo_tool=cargo ;;
+        esac
+        if [ "$cargo_tool" != "$TOOL" ]; then
+          echo "::error::Expected $TOOL Cargo, found $cargo_path"
+          exit 1
+        fi
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.3"
+
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          targets: ${{ inputs.wasm && 'wasm32-unknown-unknown' || '' }}
+
+      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        if: matrix.tool == 'mbx'
+        with:
+          version: 1.31.0
+          backend: local
+
+      - name: Route Cargo through mbx
+        if: matrix.tool == 'mbx'
+        run: |
+          mbx setup --yes
+          shims="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+          test -x "$shims/cargo"
+          echo "$shims" >> "$GITHUB_PATH"
+
+      - name: Fetch crates
+        run: cargo fetch --locked
+
+      - name: Cold build
+        run: |
+          bash -e -c "$CHECK_CARGO"
+          bun scripts/ci-cache-timings.ts time --phase cold --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bash -c "$BUILD"
+
+      - name: Rebuild after removing target
+        run: |
+          rm -rf target
+          bash -e -c "$CHECK_CARGO"
+          bun scripts/ci-cache-timings.ts time --phase clean-rebuild --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bash -c "$BUILD"
+
+      - name: Rebuild after editing a facade crate
+        run: |
+          echo 'const _: () = ();' >> crates/betteroffice-docx/src/lib.rs
+          bash -e -c "$CHECK_CARGO"
+          bun scripts/ci-cache-timings.ts time --phase leaf-edit --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bash -c "$BUILD"
+
+      - name: Rebuild after editing the OPC crate
+        run: |
+          echo 'const _: () = ();' >> crates/ooxml-opc/src/lib.rs
+          bash -e -c "$CHECK_CARGO"
+          bun scripts/ci-cache-timings.ts time --phase base-edit --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bash -c "$BUILD"
+
+      - name: Build the unedited sources into a second target directory
+        env:
+          CARGO_TARGET_DIR: target/bench-second
+        run: |
+          git checkout -- crates
+          bash -e -c "$CHECK_CARGO"
+          bun scripts/ci-cache-timings.ts time --phase second-target --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bash -c "$BUILD"
+
+      - uses: ./.github/actions/wasm-toolchain
+        if: inputs.wasm
+        with:
+          wasm-pack-cache: 'false'
+
+      - uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2
+        if: inputs.wasm
+        with:
+          tool: wasm-pack@0.15.0
+
+      - name: Install the locked wasm-bindgen CLI
+        if: inputs.wasm
+        run: |
+          version=$(awk -F '"' '/^name = "wasm-bindgen"$/ { getline; print $2 }' Cargo.lock)
+          test -n "$version"
+          rustup component add rust-src
+          "$(rustup which cargo)" install --locked --version "=$version" --root "$RUNNER_TEMP/wasm-bindgen-cli" wasm-bindgen-cli
+          echo "$RUNNER_TEMP/wasm-bindgen-cli/bin" >> "$GITHUB_PATH"
+
+      - name: Build the DOCX wasm cold, then after removing target
+        if: inputs.wasm
+        run: |
+          rm -rf target
+          bash -e -c "$CHECK_CARGO"
+          bun scripts/ci-cache-timings.ts time --phase wasm-cold --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bun run build:docx-wasm
+          rm -rf target
+          bash -e -c "$CHECK_CARGO"
+          bun scripts/ci-cache-timings.ts time --phase wasm-clean-rebuild --tool "$TOOL" --out "$RUNNER_TEMP/timings.json" -- bun run build:docx-wasm
+
+      - name: Summarize
+        if: always()
+        run: |
+          test -f "$RUNNER_TEMP/timings.json" || exit 0
+          {
+            echo "### Rust build timings: $TOOL"
+            echo
+            bun scripts/ci-cache-timings.ts report "$RUNNER_TEMP/timings.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$TOOL" = mbx ]; then mbx stats; fi
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: rust-cache-benchmark-${{ matrix.tool }}
+          path: ${{ runner.temp }}/timings.json
+          if-no-files-found: ignore
+
+  compare:
+    name: Compare
+    needs: measure
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci-cache-timings.ts
+          sparse-checkout-cone-mode: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.3"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rust-cache-benchmark-*
+          path: ${{ runner.temp }}/timings
+
+      - name: Compare cargo with mbx
+        run: |
+          {
+            echo "### Rust build timings: Cargo vs mbx"
+            echo
+            echo "One ubuntu-latest runner per tool, no Rust build cache restored. mbx counts are from \`mbx stats --json\` before and after each mbx phase."
+            echo
+            bun scripts/ci-cache-timings.ts compare "$RUNNER_TEMP/timings/rust-cache-benchmark-cargo/timings.json" "$RUNNER_TEMP/timings/rust-cache-benchmark-mbx/timings.json"
+          } >> "$GITHUB_STEP_SUMMARY"

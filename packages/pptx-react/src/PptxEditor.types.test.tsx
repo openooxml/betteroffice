@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test';
 import { createElement, memo } from 'react';
 import type { ComponentProps } from 'react';
+import type { FontDefinition } from '@betteroffice/fonts/options';
 import type { AsyncCollaborationReplica, CollaborationReplica, PptxFontFace, PresentationHandle } from '@betteroffice/pptx';
+import type { PresentationCommandEvents, PresentationSessionEvents } from '@betteroffice/pptx/worker';
 import { PptxEditor } from './PptxEditor';
 import { definePptxPlugin } from './plugins/definePptxPlugin';
 import type { PptxAsyncEditorProps, PptxEditorApi, PptxEditorProps, PptxWorkerViewerApi } from './PptxEditor';
@@ -136,6 +138,8 @@ test('async editor parity types', () => {
   assertType<Equal<Awaited<ReturnType<PptxAsyncEditorApi['exportStructured']>>, ReturnType<PresentationHandle['exportStructured']>>>();
   assertType<Equal<Awaited<ReturnType<PptxAsyncEditorApi['exportMarkdown']>>, ReturnType<PresentationHandle['exportMarkdown']>>>();
   assertType<Equal<PptxAsyncEditorApi['exportStructured'], PptxAsyncEditorAccess['exportStructured']>>();
+  assertType<Equal<PptxAsyncEditorAccess['renderPng'], PresentationHandle['renderPng']>>();
+  assertType<Equal<Extract<'svg-decode', keyof PresentationCommandEvents | keyof PresentationSessionEvents>, never>>();
   assertType<Equal<PptxCommandAdmissionCode, 'input-failed' | 'document-replaced' | 'target-changed' | 'gesture-active'
     | 'editor-unavailable' | 'read-only' | 'invalid-arguments'>>();
   expect(check).toBeFunction();
@@ -143,9 +147,10 @@ test('async editor parity types', () => {
 
 test('public editor prop types accept byte faces and bundled descriptors', () => {
   type Fonts = ReadonlyArray<PptxFontFace | PptxBundledFont>;
-  assertType<Equal<PptxAsyncEditorProps['fonts'], Fonts>>();
-  assertType<Equal<PptxInThreadEditorProps['fonts'], Fonts>>();
-  assertType<Equal<import('./worker/PptxWorkerEditor').PptxWorkerEditorProps['fonts'], Fonts>>();
+  type FontOptions = readonly (FontDefinition | PptxFontFace | PptxBundledFont)[] | undefined;
+  assertType<Equal<PptxAsyncEditorProps['fonts'], FontOptions>>();
+  assertType<Equal<PptxInThreadEditorProps['fonts'], FontOptions>>();
+  assertType<Equal<import('./worker/PptxWorkerEditor').PptxWorkerEditorProps['fonts'], FontOptions>>();
   assertType<Equal<PptxBundledFont['face'], BundledFontFace>>();
   const face: BundledFontFace = { family: 'Noto Sans JP', file: 'NotoSansJP-Regular.ttf.zst',
     weight: 400, style: 'normal', byteLength: 1 };

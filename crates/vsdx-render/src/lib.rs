@@ -7,12 +7,14 @@ mod paint;
 mod pdf;
 mod shadow;
 mod svg;
+mod text_layout;
 mod vector;
 
 pub use display_list::*;
 pub use layout::{PIXELS_PER_INCH, final_paint_transform, to_canvas, to_canvas_length};
 pub use vector::{
-    LinearGradient, TextFragment, collect_ordered, linear_gradient, text_fragments, z_order,
+    LinearGradient, TextFragment, collect_ordered, linear_gradient, raster_text_fragments,
+    text_fragments, z_order,
 };
 
 use std::collections::{BTreeMap, HashMap};
@@ -26,8 +28,15 @@ const MAX_RECURSION_DEPTH: usize = 64;
 
 #[derive(Default)]
 struct LayoutCache {
-    fonts: HashMap<String, [Option<Option<ooxml_text::FontId>>; 4]>,
+    fonts: HashMap<String, [Option<Option<LayoutFace>>; 4]>,
     advances: HashMap<(Option<ooxml_text::FontId>, u32, char), f32>,
+}
+
+#[derive(Clone, Copy)]
+struct LayoutFace {
+    id: ooxml_text::FontId,
+    synthetic_bold: bool,
+    synthetic_italic: bool,
 }
 
 struct RichParagraph {
@@ -495,6 +504,7 @@ pub struct Renderer {
     font_bytes: usize,
     registered_fonts: BTreeMap<(String, bool, bool), ooxml_text::FontId>,
     layer_overrides: BTreeMap<(String, u32), bool>,
+    disable_rtl_glyphs: bool,
 }
 impl Default for Renderer {
     fn default() -> Self {
@@ -509,6 +519,7 @@ impl Renderer {
             font_bytes: 0,
             registered_fonts: BTreeMap::new(),
             layer_overrides: BTreeMap::new(),
+            disable_rtl_glyphs: false,
         }
     }
     /// Session-local layer visibility, shadowing the page sheet until cleared.
@@ -542,7 +553,7 @@ impl Renderer {
         bold: bool,
         italic: bool,
         bytes: Vec<u8>,
-    ) -> Result<(), RenderError> {
+    ) -> Result<ooxml_text::FontId, RenderError> {
         let key = (family.into(), bold, italic);
         if !self.registered_fonts.contains_key(&key)
             && self.registered_fonts.len() >= self.limits.max_fonts
@@ -562,12 +573,28 @@ impl Renderer {
             .map_err(|error| RenderError::Font(error.to_string()))?;
         self.font_bytes = font_bytes;
         self.registered_fonts.insert(key, id);
-        Ok(())
+        Ok(id)
     }
     /// The faces layout measured with, for backends that also paint glyphs.
     pub fn fonts(&self) -> &ooxml_text::FontStore {
         &self.fonts
     }
+
+    /// Internal to the diagram raster crate, not a stable interface.
+    #[doc(hidden)]
+    pub fn outline_glyph_json(
+        &self,
+        font_id: u32,
+        glyph_id: u16,
+        synthetic_bold: bool,
+    ) -> Result<String, ooxml_text::FontError> {
+        self.fonts.outline_glyph_json_with_weight(
+            ooxml_text::FontId::from_u32(font_id),
+            glyph_id,
+            synthetic_bold,
+        )
+    }
+
     /// The face layout measured `family` with, after style and generic fallback.
     pub fn font_id(&self, family: &str, bold: bool, italic: bool) -> Option<ooxml_text::FontId> {
         self.font_for(family, bold, italic)
@@ -1249,14 +1276,14 @@ impl Renderer {
                 append_diagnostic(run, "justify-fallback", "justify falls back to left");
             }
         }
-        let text = paragraphs
+        let paragraph_bytes = paragraphs
             .iter()
             .flat_map(|paragraph| paragraph.runs.iter())
-            .map(|run| run.text.as_str())
-            .collect::<String>();
+            .map(|run| run.text.len())
+            .sum::<usize>();
         let text_bytes = state
             .text_bytes
-            .checked_add(text.len())
+            .checked_add(paragraph_bytes)
             .ok_or(RenderError::Budget("text bytes"))?;
         if text_bytes > self.limits.max_text_bytes {
             return Err(RenderError::Budget("text bytes"));
@@ -1294,6 +1321,7 @@ impl Renderer {
         let y = bounds.y as f32 + top;
         let available_width = (block_width - left - right).max(0.0);
         let mut lines = Vec::new();
+        let mut paragraph_lines = Vec::new();
         let mut cursor_y = y;
         let mut offset = 0u32;
         for paragraph in &paragraphs {
@@ -1311,10 +1339,7 @@ impl Renderer {
                 cache,
             );
             if let Some(first) = laid_out.first_mut() {
-                first.x += paragraph.first;
-                for stop in &mut first.caret_stops {
-                    stop.x += paragraph.first;
-                }
+                first.translate(paragraph.first, 0.0);
             }
             if let Some(spacing) = paragraph.line_spacing {
                 let solid = laid_out.first().map_or(0.2, |line| line.height / 1.2);
@@ -1327,13 +1352,12 @@ impl Renderer {
                 };
                 for (index, line) in laid_out.iter_mut().enumerate() {
                     let y = cursor_y + index as f32 * line_height;
-                    line.y = y;
+                    line.translate(0.0, y - line.y);
                     line.height = line_height;
-                    for stop in &mut line.caret_stops {
-                        stop.y = y;
-                    }
                 }
             }
+            let first_line = lines.len();
+            let paragraph_offset = offset;
             offset += paragraph
                 .runs
                 .iter()
@@ -1341,6 +1365,7 @@ impl Renderer {
                 .sum::<u32>();
             cursor_y += laid_out.iter().map(|line| line.height).sum::<f32>() + paragraph.after;
             lines.extend(laid_out);
+            paragraph_lines.push((paragraph, paragraph_offset, first_line..lines.len()));
         }
         if state
             .text_lines
@@ -1360,9 +1385,11 @@ impl Renderer {
         }
         .max(0.0);
         for line in &mut lines {
-            line.y += dy;
-            for stop in &mut line.caret_stops {
-                stop.y += dy;
+            line.translate(0.0, dy);
+        }
+        for (paragraph, offset, range) in paragraph_lines {
+            if let Some(lines) = lines.get_mut(range) {
+                self.add_rtl_glyph_runs(paragraph, lines, offset, cache);
             }
         }
         let z_order = state.next_z();
@@ -1384,200 +1411,12 @@ impl Renderer {
         });
         Ok(())
     }
-    fn wrap_paragraph(
-        &self,
-        paragraph: &RichParagraph,
-        available_width: f32,
-        x: f32,
-        y: f32,
-        offset: u32,
-        cache: &mut LayoutCache,
-    ) -> Vec<PositionedLine> {
-        let text = paragraph
-            .runs
-            .iter()
-            .map(|run| run.text.as_str())
-            .collect::<String>();
-        let breaks = ooxml_text::break_opportunities(&text);
-        let mut widths = Vec::new();
-        let mut height = 0.0f32;
-        let mut runs = RunCursor::new(&paragraph.runs);
-        for (index, ch) in text.char_indices() {
-            let (run, run_end) = runs
-                .advance_to(index)
-                .map_or((None, None), |(run, end)| (Some(run), Some(end)));
-            let (mut width, line_height) = run
-                .map(|run| {
-                    (
-                        self.measure(run, ch, cache)
-                            + if run_end > Some(index + ch.len_utf8()) {
-                                run.letter_spacing
-                            } else {
-                                0.0
-                            },
-                        run.size_in * 1.2,
-                    )
-                })
-                .unwrap_or((0.0, 0.2));
-            if ch == '\t'
-                && let Some(tab) = run.and_then(|run| run.tab)
-            {
-                let cursor = widths.iter().map(|(_, _, width)| *width).sum::<f32>();
-                let position = tab.default_interval.map_or(tab.position, |interval| {
-                    ((cursor / interval).floor() + 1.0) * interval
-                });
-                let following = text[index + ch.len_utf8()..]
-                    .split('\t')
-                    .next()
-                    .unwrap_or_default();
-                let following_width =
-                    self.measure_text(paragraph, index + ch.len_utf8(), following, cache);
-                let before_decimal = following
-                    .split_once('.')
-                    .map_or(following, |(before, _)| before);
-                let decimal_width =
-                    self.measure_text(paragraph, index + ch.len_utf8(), before_decimal, cache);
-                let aligned = match tab.alignment {
-                    1 => position - following_width * 0.5,
-                    2 => position - following_width,
-                    3 => position - decimal_width,
-                    _ => position,
-                };
-                width = (aligned - cursor).max(0.0);
-            }
-            widths.push((index, ch.len_utf8(), width));
-            height = height.max(line_height);
-        }
-        let height = height.max(0.2);
-        let mut result = Vec::new();
-        let mut start = 0usize;
-        let mut start_index = 0usize;
-        let mut cursor = 0.0;
-        let mut last_break = None;
-        let mut mandatory_break = None;
-        let mut break_index = 0usize;
-        for (width_index, (position, length, width)) in widths.iter().copied().enumerate() {
-            if mandatory_break == Some(position) {
-                result.push(self.line(
-                    &text,
-                    &widths[start_index..width_index],
-                    start,
-                    position,
-                    x,
-                    y + result.len() as f32 * height,
-                    height,
-                    offset,
-                    paragraph.align,
-                    available_width,
-                ));
-                start = position;
-                start_index = width_index;
-                cursor = 0.0;
-                last_break = None;
-                mandatory_break = None;
-            }
-            if position > start && cursor + width > available_width && available_width > 0.0 {
-                let (break_position, break_index) = last_break.unwrap_or((position, width_index));
-                let end = break_position.max(start + 1);
-                result.push(self.line(
-                    &text,
-                    &widths[start_index..break_index],
-                    start,
-                    end,
-                    x,
-                    y + result.len() as f32 * height,
-                    height,
-                    offset,
-                    paragraph.align,
-                    available_width,
-                ));
-                start = end;
-                cursor = widths[break_index..width_index]
-                    .iter()
-                    .map(|(_, _, w)| *w)
-                    .sum();
-                start_index = break_index;
-                last_break = None;
-            }
-            cursor += width;
-            let next = position + length;
-            while break_index < breaks.len() && breaks[break_index].byte_index < next {
-                break_index += 1;
-            }
-            if break_index < breaks.len() && breaks[break_index].byte_index == next {
-                let opportunity = &breaks[break_index];
-                if opportunity.mandatory && next < text.len() {
-                    mandatory_break = Some(next);
-                } else {
-                    last_break = Some((next, width_index + 1));
-                }
-            }
-        }
-        if start < text.len() || result.is_empty() {
-            result.push(self.line(
-                &text,
-                &widths[start_index..],
-                start,
-                text.len(),
-                x,
-                y + result.len() as f32 * height,
-                height,
-                offset,
-                paragraph.align,
-                available_width,
-            ));
-        }
-        result
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn line(
-        &self,
-        _text: &str,
-        widths: &[(usize, usize, f32)],
-        start: usize,
-        end: usize,
-        x: f32,
-        y: f32,
-        height: f32,
-        offset: u32,
-        align: i32,
-        available: f32,
-    ) -> PositionedLine {
-        let width = widths.iter().map(|(_, _, width)| *width).sum::<f32>();
-        let line_x = x + match align {
-            1 => (available - width) * 0.5,
-            2 => available - width,
-            _ => 0.0,
-        };
-        let mut advance = 0.0;
-        let mut stops = Vec::new();
-        for (position, length, char_width) in widths.iter().copied() {
-            stops.push(CaretStop {
-                position: offset + position as u32,
-                x: line_x + advance,
-                y,
-            });
-            advance += char_width;
-            if position + length == end {
-                stops.push(CaretStop {
-                    position: offset + end as u32,
-                    x: line_x + advance,
-                    y,
-                });
-            }
-        }
-        PositionedLine {
-            x: line_x,
-            y,
-            width,
-            height,
-            start: offset + start as u32,
-            end: offset + end as u32,
-            caret_stops: stops,
-        }
-    }
     /// Uses the effective face, then its style variants, then Arial and sans-serif.
     fn font_for(&self, family: &str, bold: bool, italic: bool) -> Option<ooxml_text::FontId> {
+        self.layout_face(family, bold, italic).map(|face| face.id)
+    }
+
+    fn layout_face(&self, family: &str, bold: bool, italic: bool) -> Option<LayoutFace> {
         for candidate_family in [family, "Arial", "sans-serif"] {
             for (candidate_bold, candidate_italic) in [
                 (bold, italic),
@@ -1593,34 +1432,34 @@ impl Renderer {
                             .then_some(*font)
                     },
                 ) {
-                    return Some(font);
+                    return Some(LayoutFace {
+                        id: font,
+                        synthetic_bold: bold && !candidate_bold,
+                        synthetic_italic: italic && !candidate_italic,
+                    });
                 }
             }
         }
         None
     }
-    fn cached_font_for(
-        &self,
-        run: &TextRun,
-        cache: &mut LayoutCache,
-    ) -> Option<ooxml_text::FontId> {
+    fn cached_font_for(&self, run: &TextRun, cache: &mut LayoutCache) -> Option<LayoutFace> {
         let style = (run.bold as usize) << 1 | run.italic as usize;
         if let Some(styles) = cache.fonts.get_mut(run.family.as_str()) {
             if let Some(font) = styles[style] {
                 return font;
             }
-            let font = self.font_for(&run.family, run.bold, run.italic);
+            let font = self.layout_face(&run.family, run.bold, run.italic);
             styles[style] = Some(font);
             return font;
         }
-        let font = self.font_for(&run.family, run.bold, run.italic);
+        let font = self.layout_face(&run.family, run.bold, run.italic);
         let mut styles = [None; 4];
         styles[style] = Some(font);
         cache.fonts.insert(run.family.clone(), styles);
         font
     }
     fn measure(&self, run: &TextRun, ch: char, cache: &mut LayoutCache) -> f32 {
-        let font = self.cached_font_for(run, cache);
+        let font = self.cached_font_for(run, cache).map(|face| face.id);
         let key = (font, run.size_in.to_bits(), ch);
         if let Some(width) = cache.advances.get(&key) {
             return *width;
@@ -1641,24 +1480,6 @@ impl Renderer {
             .unwrap_or(run.size_in * 0.5);
         cache.advances.insert(key, width);
         width
-    }
-    fn measure_text(
-        &self,
-        paragraph: &RichParagraph,
-        start: usize,
-        text: &str,
-        cache: &mut LayoutCache,
-    ) -> f32 {
-        let mut runs = RunCursor::new(&paragraph.runs);
-        text.char_indices()
-            .map(|(relative, ch)| {
-                let index = start + relative;
-                runs.advance_to(index).map_or(0.0, |(run, end)| {
-                    self.measure(run, ch, cache)
-                        + (end > index + ch.len_utf8()) as u8 as f32 * run.letter_spacing
-                })
-            })
-            .sum()
     }
     fn placeholder(
         &self,
@@ -2217,6 +2038,7 @@ fn primitives_finite(primitives: &[Primitive]) -> bool {
                             .caret_stops
                             .iter()
                             .all(|stop| stop.x.is_finite() && stop.y.is_finite())
+                        && line.glyph_runs.iter().all(glyph_run_finite)
                 })
                 && paragraphs
                     .iter()
@@ -2244,6 +2066,19 @@ fn paint_finite(paint: &Option<Paint>) -> bool {
         }
         _ => true,
     }
+}
+fn glyph_run_finite(run: &PositionedGlyphRun) -> bool {
+    run.size_in.is_finite()
+        && run.glyphs.iter().all(|glyph| {
+            [glyph.x, glyph.y, glyph.advance]
+                .into_iter()
+                .all(f32::is_finite)
+        })
+        && run.underline.is_none_or(|rect| {
+            [rect.x, rect.y, rect.width, rect.height]
+                .into_iter()
+                .all(f32::is_finite)
+        })
 }
 fn command_finite(command: &ooxml_drawingml::GeometryPathCommand) -> bool {
     use ooxml_drawingml::GeometryPathCommand::*;
@@ -2587,6 +2422,8 @@ mod tests {
         );
     }
 
+    use std::collections::BTreeSet;
+
     use super::*;
     use ooxml_drawingml::GeometryPathCommand;
     use vsdx_parse::{
@@ -2760,11 +2597,753 @@ mod tests {
         }
         for run in &runs {
             assert_eq!(
-                renderer.cached_font_for(run, &mut cache),
+                renderer
+                    .cached_font_for(run, &mut cache)
+                    .map(|face| face.id),
                 renderer.font_for(&run.family, run.bold, run.italic)
             );
         }
         assert_eq!(cache.advances.len(), runs.len());
+    }
+
+    fn shaped_renderer() -> (Renderer, ooxml_text::FontId) {
+        let mut renderer = Renderer::default();
+        let font = renderer
+            .register_font(
+                "Calibri",
+                false,
+                false,
+                include_bytes!("../../../packages/fonts/assets/Carlito-Regular.ttf").to_vec(),
+            )
+            .unwrap();
+        (renderer, font)
+    }
+
+    fn shaped_paragraph(runs: Vec<TextRun>, align: i32) -> RichParagraph {
+        RichParagraph {
+            runs,
+            align,
+            before: 0.0,
+            after: 0.0,
+            left: 0.0,
+            right: 0.0,
+            first: 0.0,
+            line_spacing: None,
+        }
+    }
+
+    fn glyph_extent(run: &PositionedGlyphRun) -> f32 {
+        run.glyphs.iter().map(|glyph| glyph.advance).sum()
+    }
+
+    fn rtl_renderer() -> Renderer {
+        let (mut renderer, _) = shaped_renderer();
+        for (family, bytes) in [
+            (
+                "Heebo",
+                include_bytes!("../../../packages/fonts/assets/Heebo-Regular.ttf").as_slice(),
+            ),
+            (
+                "Liberation Sans",
+                include_bytes!("../../../packages/fonts/assets/LiberationSans-Regular.ttf")
+                    .as_slice(),
+            ),
+            (
+                "Noto Sans Hebrew",
+                include_bytes!("../../../packages/fonts/assets/NotoSansHebrew-Regular.ttf")
+                    .as_slice(),
+            ),
+            (
+                "Noto Sans Arabic",
+                include_bytes!("../../../packages/fonts/assets/NotoSansArabic-Regular.ttf")
+                    .as_slice(),
+            ),
+        ] {
+            renderer
+                .register_font(family, false, false, bytes.to_vec())
+                .unwrap();
+        }
+        renderer
+    }
+
+    #[test]
+    fn rtl_glyph_runs_only_add_outlines_to_existing_layout() {
+        let renderer = rtl_renderer();
+        let mut cache = LayoutCache::default();
+        for (text, family) in [
+            ("שלום עולם\r\nאבג דהו", "Noto Sans Hebrew"),
+            ("سلام عليكم\nمرحبا", "Noto Sans Arabic"),
+            ("ABC אבג DEF דהו", "Liberation Sans"),
+            ("AV fi ffi AV", "Calibri"),
+        ] {
+            for align in 0..=2 {
+                for available in [0.12, 0.6, 3.0] {
+                    let mut run = styled_run(text, family, false, false);
+                    run.letter_spacing = 0.015;
+                    let paragraph = shaped_paragraph(vec![run], align);
+                    let expected =
+                        renderer.wrap_paragraph(&paragraph, available, 1.0, 2.0, 9, &mut cache);
+                    let mut actual = expected.clone();
+                    renderer.add_rtl_glyph_runs(&paragraph, &mut actual, 9, &mut cache);
+                    if available == 0.12 {
+                        assert!(actual.len() > 1, "{text}");
+                    }
+                    if text.starts_with(['ש', 'س']) {
+                        assert!(
+                            actual.iter().any(|line| !line.glyph_runs.is_empty()),
+                            "{text}"
+                        );
+                    }
+                    for (line, baseline) in actual.iter_mut().zip(&expected) {
+                        if baseline.glyph_runs.is_empty() {
+                            for run in &line.glyph_runs {
+                                let start = (line.start - 9) as usize;
+                                let end = (line.end - 9) as usize;
+                                let source = text
+                                    .get(start..end)
+                                    .map(|source| source.trim_end_matches(['\r', '\n']));
+                                assert_eq!(run.start, line.start);
+                                assert_eq!(
+                                    source.map(str::len),
+                                    Some((run.end - run.start) as usize)
+                                );
+                            }
+                            line.glyph_runs.clear();
+                        }
+                    }
+                    assert_eq!(
+                        actual, expected,
+                        "{text} at width {available}, align {align}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hebrew_and_arabic_outlines_start_at_the_unshaped_caret() {
+        let renderer = rtl_renderer();
+        let mut cache = LayoutCache::default();
+        for (text, family) in [("שלום", "Noto Sans Hebrew"), ("سلام", "Noto Sans Arabic")] {
+            for align in 0..=2 {
+                let mut run = styled_run(text, family, true, true);
+                run.underline = true;
+                run.letter_spacing = 0.015;
+                let unshaped = text
+                    .char_indices()
+                    .map(|(index, ch)| {
+                        renderer.measure(&run, ch, &mut cache)
+                            + if index + ch.len_utf8() < text.len() {
+                                run.letter_spacing
+                            } else {
+                                0.0
+                            }
+                    })
+                    .sum::<f32>();
+                let font = renderer.font_id(family, true, true).unwrap();
+                let shaped = ooxml_text::shape_with_direction(
+                    &renderer.fonts,
+                    font,
+                    text,
+                    run.size_in,
+                    &[],
+                    ooxml_text::ShapeDirection::Rtl,
+                )
+                .unwrap();
+                assert!(shaped.iter().all(|glyph| glyph.glyph_id != 0), "{family}");
+                let gaps = shaped
+                    .windows(2)
+                    .filter(|pair| pair[0].cluster != pair[1].cluster)
+                    .count();
+                let extent = shaped.iter().map(|glyph| glyph.x_advance).sum::<f32>()
+                    + gaps as f32 * run.letter_spacing;
+                let paragraph = shaped_paragraph(vec![run], align);
+                let mut lines = renderer.wrap_paragraph(&paragraph, 3.0, 1.0, 2.0, 8, &mut cache);
+                renderer.add_rtl_glyph_runs(&paragraph, &mut lines, 8, &mut cache);
+                let [line] = lines.as_slice() else {
+                    panic!("expected one line for {text}");
+                };
+                let [run] = line.glyph_runs.as_slice() else {
+                    panic!("expected one glyph run for {text}");
+                };
+                assert_eq!((run.start, run.end), (8, 8 + text.len() as u32));
+                assert_eq!(run.font_id, font.to_u32());
+                assert!(run.synthetic_bold && run.synthetic_italic);
+                let origin = vector::stop_x(line, line.start).unwrap();
+                assert_eq!(run.glyphs[0].x, origin);
+                assert_eq!(line.width, unshaped);
+                assert!((glyph_extent(run) - extent).abs() < 1e-6);
+                let last = run.glyphs.last().unwrap();
+                let last_offset = shaped.last().unwrap().x_offset;
+                assert!((last.x - last_offset + last.advance - origin - extent).abs() < 1e-6);
+                assert!(
+                    run.glyphs.windows(2).all(|pair| {
+                        pair[0].x <= pair[1].x && pair[0].cluster >= pair[1].cluster
+                    })
+                );
+                for (glyph, shaped) in run.glyphs.iter().zip(&shaped) {
+                    assert_eq!(glyph.cluster, 8 + shaped.cluster);
+                    assert_eq!(glyph.id, shaped.glyph_id);
+                }
+                assert_eq!(run.glyphs.len(), shaped.len());
+                let underline = run.underline.unwrap();
+                assert_eq!(underline.x, origin);
+                assert!((underline.width - extent).abs() < 1e-6);
+                if family == "Noto Sans Arabic" {
+                    assert!((extent - line.width).abs() > 1e-3);
+                }
+            }
+        }
+    }
+
+    fn two_script_font(text: &str) -> Vec<u8> {
+        let mut bytes =
+            include_bytes!("../../betteroffice-fonts/tests/fixtures/Synthetic-Regular.ttf")
+                .to_vec();
+        let tables = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
+        let offset = bytes.len().next_multiple_of(4);
+        let record = bytes[12..12 + tables * 16]
+            .as_chunks_mut::<16>()
+            .0
+            .iter_mut()
+            .find(|record| &record[..4] == b"cmap")
+            .unwrap();
+        let characters = text.chars().collect::<BTreeSet<_>>();
+        let count = characters.len() as u32;
+        let mut cmap = vec![0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12, 0, 12, 0, 0];
+        for value in [16 + count * 12, 0, count] {
+            cmap.extend_from_slice(&value.to_be_bytes());
+        }
+        for ch in characters {
+            for value in [ch as u32, ch as u32, 3] {
+                cmap.extend_from_slice(&value.to_be_bytes());
+            }
+        }
+        record[8..12].copy_from_slice(&(offset as u32).to_be_bytes());
+        record[12..16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+        bytes.resize(offset, 0);
+        bytes.extend_from_slice(&cmap);
+        bytes
+    }
+
+    #[test]
+    fn rtl_lines_require_one_script_even_with_full_font_coverage() {
+        let mixed = "שלום سلام";
+        let family = "Synthetic";
+        let mut renderer = Renderer::default();
+        let font = renderer
+            .register_font(family, false, false, two_script_font(mixed))
+            .unwrap();
+        let mut cache = LayoutCache::default();
+        for (text, expected) in [(mixed, 0), ("שלום", 1), ("سلام", 1)] {
+            let run = styled_run(text, family, false, false);
+            let shaped = ooxml_text::shape_with_direction(
+                &renderer.fonts,
+                font,
+                text,
+                run.size_in,
+                &[],
+                ooxml_text::ShapeDirection::Rtl,
+            )
+            .unwrap();
+            assert!(!shaped.is_empty() && shaped.iter().all(|glyph| glyph.glyph_id != 0));
+            let paragraph = shaped_paragraph(vec![run], 0);
+            let mut lines = renderer.wrap_paragraph(&paragraph, 3.0, 0.0, 0.0, 0, &mut cache);
+            renderer.add_rtl_glyph_runs(&paragraph, &mut lines, 0, &mut cache);
+            let [line] = lines.as_slice() else {
+                panic!("expected one line for {text}");
+            };
+            assert_eq!(line.glyph_runs.len(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn wrapped_rtl_outlines_keep_line_ranges_and_visual_cluster_order() {
+        use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
+        let renderer = rtl_renderer();
+        let mut cache = LayoutCache::default();
+        let offset = 13;
+        for (words, family) in [
+            (["שָלום", "עולם", "ספרד"], "Noto Sans Hebrew"),
+            (["سمسم", "مرمر", "فلفل"], "Noto Sans Arabic"),
+        ] {
+            let text = words.join(" ");
+            let run = styled_run(&text, family, false, false);
+            let font = renderer.font_id(family, false, false).unwrap();
+            let size = run.size_in;
+            let word_width = words
+                .iter()
+                .map(|word| {
+                    word.chars()
+                        .map(|ch| renderer.measure(&run, ch, &mut cache))
+                        .sum::<f32>()
+                })
+                .fold(0.0, f32::max);
+            let width = word_width + renderer.measure(&run, ' ', &mut cache) + 1e-6;
+            let paragraph = shaped_paragraph(vec![run], 2);
+            let mut lines =
+                renderer.wrap_paragraph(&paragraph, width, 1.0, 2.0, offset, &mut cache);
+            renderer.add_rtl_glyph_runs(&paragraph, &mut lines, offset, &mut cache);
+            assert_eq!(lines.len(), words.len(), "{text}");
+            for (line, word) in lines.into_iter().zip(words) {
+                let [run] = line.glyph_runs.as_slice() else {
+                    panic!("expected one glyph run for {text} at {}", line.start);
+                };
+                assert_eq!((run.start, run.end), (line.start, line.end));
+                let origin = vector::stop_x(&line, line.start).unwrap_or(line.x);
+                assert_eq!(run.glyphs.first().unwrap().x, origin);
+                let source = text
+                    .get((line.start - offset) as usize..(line.end - offset) as usize)
+                    .unwrap();
+                assert_eq!(source.trim_end_matches(' '), word);
+                let characters = source
+                    .char_indices()
+                    .filter(|(_, ch)| ch.general_category_group() != GeneralCategoryGroup::Mark)
+                    .map(|(byte, _)| line.start + byte as u32)
+                    .collect::<BTreeSet<_>>();
+                let shaped = ooxml_text::shape_with_direction(
+                    &renderer.fonts,
+                    font,
+                    source,
+                    size,
+                    &[],
+                    ooxml_text::ShapeDirection::Rtl,
+                )
+                .unwrap();
+                let expected = shaped
+                    .iter()
+                    .map(|glyph| (glyph.glyph_id, line.start + glyph.cluster))
+                    .collect::<Vec<_>>();
+                let glyphs = run
+                    .glyphs
+                    .iter()
+                    .map(|glyph| (glyph.id, glyph.cluster))
+                    .collect::<Vec<_>>();
+                assert_eq!(glyphs, expected, "{source}");
+                assert_eq!(run.glyphs.len(), shaped.len(), "{source}");
+                let baseline = line.y + size * 0.8;
+                let mut pen = 0.0;
+                for (placed, glyph) in run.glyphs.iter().zip(&shaped) {
+                    assert_eq!(
+                        (placed.x, placed.y),
+                        (origin + (pen + glyph.x_offset), baseline - glyph.y_offset),
+                        "{source}: glyph {} x_offset {} y_offset {}",
+                        glyph.glyph_id,
+                        glyph.x_offset,
+                        glyph.y_offset
+                    );
+                    assert!(
+                        glyph.x_advance >= 0.0,
+                        "{source}: glyph {} x_advance {}",
+                        glyph.glyph_id,
+                        glyph.x_advance
+                    );
+                    pen += glyph.x_advance;
+                }
+                let clusters = glyphs
+                    .into_iter()
+                    .map(|(_, cluster)| cluster)
+                    .collect::<BTreeSet<_>>();
+                assert!(characters.is_subset(&clusters), "{source}");
+                assert!(clusters.iter().all(|&cluster| {
+                    (line.start..line.end).contains(&cluster)
+                        && source.is_char_boundary((cluster - line.start) as usize)
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn rtl_marks_keep_shaped_offsets_from_the_span_baseline() {
+        let renderer = rtl_renderer();
+        let mut cache = LayoutCache::default();
+        for (text, family) in [("שָׁלוֹם", "Noto Sans Hebrew"), ("سَلَام", "Noto Sans Arabic")]
+        {
+            for (superscript, subscript, shift) in
+                [(false, false, 0.0), (true, false, -0.3), (false, true, 0.2)]
+            {
+                let mut run = styled_run(text, family, false, false);
+                run.superscript = superscript;
+                run.subscript = subscript;
+                let span_baseline = run.size_in * 0.8 + run.size_in * shift;
+                let size = run.size_in * if superscript || subscript { 0.65 } else { 1.0 };
+                let font = renderer.font_id(family, false, false).unwrap();
+                let shaped = ooxml_text::shape_with_direction(
+                    &renderer.fonts,
+                    font,
+                    text,
+                    size,
+                    &[],
+                    ooxml_text::ShapeDirection::Rtl,
+                )
+                .unwrap();
+                assert!(
+                    shaped
+                        .iter()
+                        .any(|glyph| glyph.x_offset != 0.0 || glyph.y_offset != 0.0),
+                    "{text}"
+                );
+                let paragraph = shaped_paragraph(vec![run], 1);
+                let mut lines = renderer.wrap_paragraph(&paragraph, 3.0, 1.0, 2.0, 8, &mut cache);
+                renderer.add_rtl_glyph_runs(&paragraph, &mut lines, 8, &mut cache);
+                let [line] = lines.as_slice() else {
+                    panic!("expected one line for {text}");
+                };
+                let [run] = line.glyph_runs.as_slice() else {
+                    panic!("expected one glyph run for {text}");
+                };
+                let origin = vector::stop_x(line, line.start).unwrap_or(line.x);
+                let baseline = line.y + span_baseline;
+                let mut pen = 0.0;
+                assert_eq!(run.glyphs.len(), shaped.len());
+                for (glyph, expected) in run.glyphs.iter().zip(shaped) {
+                    assert_eq!(
+                        (glyph.id, glyph.cluster),
+                        (expected.glyph_id, 8 + expected.cluster)
+                    );
+                    assert_point_close(
+                        (glyph.x, glyph.y),
+                        (
+                            origin + pen + expected.x_offset,
+                            baseline - expected.y_offset,
+                        ),
+                    );
+                    pen += expected.x_advance;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kerned_ligatures_share_advances_with_tracked_carets() {
+        let (renderer, font) = shaped_renderer();
+        let mut run = styled_run("AV fi", "Calibri", true, true);
+        run.letter_spacing = 0.015;
+        run.underline = true;
+        let size = run.size_in;
+        let shaped = ooxml_text::shape(&renderer.fonts, font, &run.text, size, &[]).unwrap();
+        let unkerned = ooxml_text::shape(
+            &renderer.fonts,
+            font,
+            "AV fi",
+            size,
+            &[ooxml_text::ShapeFeature {
+                tag: *b"kern",
+                value: 0,
+            }],
+        )
+        .unwrap();
+        let extent = shaped.iter().map(|glyph| glyph.x_advance).sum::<f32>();
+        assert!(extent < unkerned.iter().map(|glyph| glyph.x_advance).sum::<f32>());
+        let paragraph = shaped_paragraph(vec![run], 2);
+        let lines =
+            renderer.wrap_paragraph(&paragraph, 3.0, 1.0, 2.0, 8, &mut LayoutCache::default());
+        let line = &lines[0];
+        let glyphs = &line.glyph_runs[0];
+        assert_eq!(glyphs.font_id, font.to_u32());
+        assert_eq!((glyphs.start, glyphs.end), (8, 13));
+        assert_eq!(glyphs.glyphs.len(), shaped.len());
+        assert!(glyphs.glyphs.len() < 5);
+        assert!(glyphs.synthetic_bold && glyphs.synthetic_italic);
+        assert!((line.x + line.width - 4.0).abs() < 1e-6);
+        assert!((line.width - (extent + 0.06)).abs() < 1e-6);
+        assert!((glyph_extent(glyphs) - line.width).abs() < 1e-6);
+        assert!(
+            (line.caret_stops[5].x - line.caret_stops[0].x - glyph_extent(glyphs)).abs() < 1e-6
+        );
+        for (index, stop) in line.caret_stops.iter().enumerate() {
+            assert_eq!(stop.position, 8 + index as u32);
+        }
+        assert!(
+            line.caret_stops
+                .windows(2)
+                .all(|pair| pair[0].x < pair[1].x)
+        );
+        let rect = glyphs.underline.unwrap();
+        assert_eq!(rect.x, line.x);
+        assert!((rect.width - glyph_extent(glyphs)).abs() < 1e-6);
+        assert!(rect.y > glyphs.glyphs[0].y && rect.height > 0.0);
+    }
+
+    #[test]
+    fn wrapped_clusters_and_aligned_tabs_keep_their_source_positions() {
+        let (renderer, _) = shaped_renderer();
+        let mut tab = styled_run("\t", "Calibri", false, false);
+        tab.tab = Some(TabStop {
+            position: 0.75,
+            alignment: 2,
+            default_interval: None,
+        });
+        let paragraph = shaped_paragraph(
+            vec![
+                styled_run("AV", "Calibri", false, false),
+                tab,
+                styled_run("fi", "Calibri", false, false),
+            ],
+            0,
+        );
+        let mut cache = LayoutCache::default();
+        let lines = renderer.wrap_paragraph(&paragraph, 1.0, 0.0, 0.0, 0, &mut cache);
+        let line = &lines[0];
+        assert_eq!(line.glyph_runs.len(), 2);
+        assert_eq!(line.glyph_runs[1].start, 3);
+        assert!((line.width - 0.75).abs() < 1e-6);
+        assert!((line.caret_stops[3].x + glyph_extent(&line.glyph_runs[1]) - 0.75).abs() < 1e-6);
+        let paragraph = shaped_paragraph(vec![styled_run("fi fi", "Calibri", false, false)], 2);
+        let natural = renderer.wrap_paragraph(&paragraph, 1.0, 0.0, 0.0, 0, &mut cache);
+        let width = natural[0].caret_stops[3].x - natural[0].x + 0.001;
+        let lines = renderer.wrap_paragraph(&paragraph, width, 0.0, 0.0, 0, &mut cache);
+        assert_eq!(lines.len(), 2);
+        assert_eq!((lines[0].start, lines[0].end), (0, 3));
+        assert_eq!((lines[1].start, lines[1].end), (3, 5));
+        for line in lines {
+            assert_eq!(line.glyph_runs.len(), 1);
+            assert_eq!(line.glyph_runs[0].glyphs[0].cluster, line.start);
+            assert!((line.x + glyph_extent(&line.glyph_runs[0]) - width).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn small_caps_expansions_and_script_offsets_keep_source_clusters() {
+        let (renderer, _) = shaped_renderer();
+        let mut super_run = styled_run("Aß", "Calibri", false, false);
+        super_run.small_caps = true;
+        super_run.superscript = true;
+        let mut sub_run = styled_run("2", "Calibri", false, false);
+        sub_run.subscript = true;
+        let paragraph = shaped_paragraph(vec![super_run, sub_run], 0);
+        let lines =
+            renderer.wrap_paragraph(&paragraph, 1.0, 0.0, 0.0, 0, &mut LayoutCache::default());
+        let line = &lines[0];
+        let [upper, small, sub] = line.glyph_runs.as_slice() else {
+            panic!("expected three sizes")
+        };
+        assert!(small.size_in < upper.size_in && upper.size_in == sub.size_in);
+        assert!(sub.glyphs[0].y > upper.glyphs[0].y);
+        assert_eq!((small.start, small.end), (1, 3));
+        assert_eq!(small.glyphs.len(), 2);
+        assert!(small.glyphs.iter().all(|glyph| glyph.cluster == 1));
+        assert_eq!(
+            line.caret_stops
+                .iter()
+                .map(|stop| stop.position)
+                .collect::<Vec<_>>(),
+            [0, 1, 3, 4]
+        );
+    }
+
+    #[test]
+    fn right_to_left_runs_keep_string_layout() {
+        let renderer = rtl_renderer();
+        let mut cache = LayoutCache::default();
+        for (text, family) in [
+            ("ABC אבג", "Liberation Sans"),
+            ("abc אבג", "Liberation Sans"),
+            ("ABC\u{200f}", "Liberation Sans"),
+            ("אבג\tדהו", "Noto Sans Hebrew"),
+            ("אבג\u{10900}", "Noto Sans Hebrew"),
+            ("שלום", "Heebo"),
+            ("שלום", "Missing"),
+        ] {
+            let mut run = styled_run(text, family, false, false);
+            run.small_caps = text.starts_with("abc");
+            run.letter_spacing = 0.015;
+            let expected = text
+                .char_indices()
+                .map(|(index, ch)| {
+                    renderer.measure(&run, ch, &mut cache)
+                        + if index + ch.len_utf8() < text.len() {
+                            run.letter_spacing
+                        } else {
+                            0.0
+                        }
+                })
+                .sum::<f32>();
+            let paragraph = shaped_paragraph(vec![run], 0);
+            let mut lines = renderer.wrap_paragraph(&paragraph, 3.0, 0.0, 0.0, 0, &mut cache);
+            renderer.add_rtl_glyph_runs(&paragraph, &mut lines, 0, &mut cache);
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].glyph_runs.is_empty(), "{text}");
+            assert_eq!(lines[0].width, expected);
+        }
+        let mut tab_stop = styled_run("אבג", "Noto Sans Hebrew", false, false);
+        tab_stop.tab = Some(TabStop {
+            position: 0.75,
+            alignment: 0,
+            default_interval: None,
+        });
+        for runs in [
+            vec![tab_stop],
+            vec![
+                styled_run("אבג", "Noto Sans Hebrew", false, false),
+                styled_run("דהו", "Noto Sans Hebrew", true, false),
+            ],
+        ] {
+            let paragraph = shaped_paragraph(runs, 0);
+            let mut lines = renderer.wrap_paragraph(&paragraph, 3.0, 0.0, 0.0, 0, &mut cache);
+            renderer.add_rtl_glyph_runs(&paragraph, &mut lines, 0, &mut cache);
+            assert!(lines.iter().all(|line| line.glyph_runs.is_empty()));
+        }
+    }
+
+    #[test]
+    fn combining_marks_stay_with_their_base_in_small_caps_and_wraps() {
+        let (renderer, _) = shaped_renderer();
+        let mut run = styled_run("a\u{301}B", "Calibri", false, false);
+        run.small_caps = true;
+        let paragraph = shaped_paragraph(vec![run], 0);
+        let mut cache = LayoutCache::default();
+        let lines = renderer.wrap_paragraph(&paragraph, 0.01, 0.0, 0.0, 0, &mut cache);
+        assert_eq!(lines.len(), 2);
+        let [small] = lines[0].glyph_runs.as_slice() else {
+            panic!("expected one small caps run")
+        };
+        assert_eq!((small.start, small.end), (0, 3));
+        assert!(small.glyphs.iter().all(|glyph| glyph.cluster == 0));
+        assert_eq!(lines[1].start, 3);
+
+        let paragraph = shaped_paragraph(
+            vec![
+                styled_run("a", "Missing", false, false),
+                styled_run("\u{301}B", "Missing", true, false),
+            ],
+            0,
+        );
+        let lines = renderer.wrap_paragraph(&paragraph, 0.01, 0.0, 0.0, 0, &mut cache);
+        assert_eq!(lines.len(), 2);
+        assert_eq!((lines[0].end, lines[1].start), (3, 3));
+    }
+
+    #[test]
+    fn hostile_text_lays_out_on_character_boundaries_without_panicking() {
+        let renderer = rtl_renderer();
+        let texts: [&[&str]; 13] = [
+            &[],
+            &[""],
+            &["", "A", ""],
+            &["fi fi ffi"],
+            &["\u{301}\u{302}\u{303}"],
+            &["a", "\u{301}", "\u{200D}\u{301}b"],
+            &["A\u{FFFD}B", "\u{FFFD}"],
+            &["ß\u{149}a\u{301}\u{1F600}e\u{301}"],
+            &["A\tB\r\n\n\u{2028}C\t", "\n"],
+            &["שָׁלוֹם\r\nאבג\u{200f}\n\n"],
+            &["سَلَام\u{200D}\u{FFFD}"],
+            &["ABC אבג DEF\u{2067}דהו\u{2069}"],
+            &["אבג", " ABC", "\tده", "וז"],
+        ];
+        for runs in texts {
+            for family in ["Calibri", "Noto Sans Hebrew", "Noto Sans Arabic", "Missing"] {
+                for (small_caps, spacing, raised) in
+                    [(false, 0.0, false), (true, 0.02, false), (true, -0.5, true)]
+                {
+                    for available in [0.0, 0.01, 0.2, 3.0, f32::NAN] {
+                        let runs: Vec<_> = runs
+                            .iter()
+                            .map(|text| {
+                                let mut run = styled_run(text, family, false, false);
+                                run.small_caps = small_caps;
+                                run.letter_spacing = spacing;
+                                run.superscript = raised;
+                                run.underline = true;
+                                run
+                            })
+                            .collect();
+                        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+                        let paragraph = shaped_paragraph(runs, 2);
+                        let mut cache = LayoutCache::default();
+                        let mut lines =
+                            renderer.wrap_paragraph(&paragraph, available, 0.0, 0.0, 0, &mut cache);
+                        renderer.add_rtl_glyph_runs(&paragraph, &mut lines, 0, &mut cache);
+                        let label = format!("{text:?} {family} {small_caps} {available}");
+                        let boundary = |position: u32| text.is_char_boundary(position as usize);
+                        assert_eq!(lines.first().map(|line| line.start), Some(0), "{label}");
+                        assert_eq!(
+                            lines.last().map(|line| line.end as usize),
+                            Some(text.len()),
+                            "{label}"
+                        );
+                        for pair in lines.windows(2) {
+                            assert_eq!(pair[0].end, pair[1].start, "{label}");
+                        }
+                        for line in &lines {
+                            assert!(boundary(line.start) && boundary(line.end), "{label}");
+                            let span = &text[line.start as usize..line.end as usize];
+                            let stops: Vec<_> =
+                                line.caret_stops.iter().map(|stop| stop.position).collect();
+                            let every_character: Vec<_> = span
+                                .char_indices()
+                                .map(|(byte, _)| line.start + byte as u32)
+                                .chain((!span.is_empty()).then_some(line.end))
+                                .collect();
+                            assert_eq!(stops, every_character, "{label}");
+                            let mut painted = line.start;
+                            for run in &line.glyph_runs {
+                                assert!(boundary(run.start) && boundary(run.end), "{label}");
+                                assert!(painted <= run.start && run.end <= line.end, "{label}");
+                                painted = run.end;
+                                assert!(run.start < run.end && !run.glyphs.is_empty(), "{label}");
+                                for glyph in &run.glyphs {
+                                    assert!(boundary(glyph.cluster), "{label}");
+                                    assert!(
+                                        (run.start..run.end).contains(&glyph.cluster),
+                                        "{label}"
+                                    );
+                                }
+                            }
+                            if family == "Calibri" && text == "fi fi ffi" {
+                                let shaped: u32 =
+                                    line.glyph_runs.iter().map(|run| run.end - run.start).sum();
+                                assert_eq!(shaped, line.end - line.start, "{label}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn missing_faces_and_missing_glyphs_keep_string_layout() {
+        let (renderer, _) = shaped_renderer();
+        let mut cache = LayoutCache::default();
+        let missing = styled_run("AV", "Missing", false, false);
+        let only_missing = shaped_paragraph(vec![missing.clone()], 0);
+        let lines = renderer.wrap_paragraph(&only_missing, 3.0, 0.0, 0.0, 0, &mut cache);
+        assert!(
+            serde_json::to_value(&lines[0])
+                .unwrap()
+                .get("glyphRuns")
+                .is_none()
+        );
+        let paragraph = shaped_paragraph(
+            vec![
+                missing,
+                styled_run("\u{10ffff}", "Calibri", false, false),
+                styled_run("AV", "Calibri", false, false),
+            ],
+            0,
+        );
+        let lines = renderer.wrap_paragraph(&paragraph, 3.0, 0.0, 0.0, 0, &mut cache);
+        let line = &lines[0];
+        assert_eq!(line.glyph_runs.len(), 1);
+        assert_eq!(line.glyph_runs[0].start, 6);
+        let missing = paragraph.runs[0].size_in;
+        assert!((line.caret_stops[2].x - missing).abs() < 1e-6);
+        let fragments = raster_text_fragments(
+            &[TextParagraph {
+                runs: paragraph.runs,
+            }],
+            &lines,
+        );
+        assert_eq!(
+            fragments
+                .iter()
+                .map(|(text, glyphs)| (text.text.as_str(), glyphs.is_some()))
+                .collect::<Vec<_>>(),
+            [("AV", false), ("\u{10ffff}", false), ("AV", true)]
+        );
     }
 
     fn package(shapes: Vec<Shape>) -> VsdxPackage {
@@ -3618,6 +4197,132 @@ mod tests {
         assert!((lines[0].x - 1.3).abs() < 1e-5);
         assert!((lines[1].x - 1.2).abs() < 1e-5);
         assert!((lines[1].y - lines[0].y - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn page_layout_only_adds_rtl_glyph_runs_after_paragraph_and_vertical_alignment() {
+        let mut renderer = rtl_renderer();
+        for (text, family, width, has_outlines) in [
+            ("שָׁלוֹם עולם", "Noto Sans Hebrew", "2", true),
+            ("שלום עולם שלום עולם", "Noto Sans Hebrew", "0.6", true),
+            ("سلام عليكم", "Noto Sans Arabic", "2", true),
+            ("ABC אבג", "Liberation Sans", "2", false),
+        ] {
+            for (vertical, vertical_factor, horizontal, horizontal_factor) in [
+                ("1", 0.5, "0", 0.0),
+                ("1", 0.5, "1", 0.5),
+                ("1", 0.5, "2", 1.0),
+                ("2", 1.0, "0", 0.0),
+                ("2", 1.0, "1", 0.5),
+                ("2", 1.0, "2", 1.0),
+            ] {
+                let mut shape = text_shape(vec![
+                    TextToken::Literal("AV".into()),
+                    TextToken::ParagraphRun(0),
+                    TextToken::CharacterRun(1),
+                    TextToken::Literal(text.into()),
+                ]);
+                with_cell(&mut shape, "TxtWidth", width);
+                with_cell(&mut shape, "TxtHeight", "3");
+                with_cell(&mut shape, "VerticalAlign", vertical);
+                shape.children.push(text_section(
+                    "Character",
+                    vec![
+                        row(0, "", vec![cell("Size", "0.18")]),
+                        row(1, "", vec![cell("Font", family)]),
+                    ],
+                ));
+                shape.children.push(text_section(
+                    "Paragraph",
+                    vec![row(
+                        0,
+                        "",
+                        vec![
+                            cell("HorzAlign", horizontal),
+                            cell("IndFirst", "0.125"),
+                            cell("SpLine", "0.3"),
+                        ],
+                    )],
+                ));
+                let package = package(vec![shape]);
+                renderer.disable_rtl_glyphs = false;
+                let mut actual = renderer.layout_page(&package, "page").unwrap();
+                renderer.disable_rtl_glyphs = true;
+                let expected = renderer.layout_page(&package, "page").unwrap();
+                let Primitive::TextBox {
+                    x,
+                    y,
+                    width: block_width,
+                    height,
+                    paragraphs,
+                    lines,
+                    ..
+                } = actual
+                    .primitives
+                    .iter_mut()
+                    .find(|primitive| matches!(primitive, Primitive::TextBox { .. }))
+                    .unwrap()
+                else {
+                    unreachable!();
+                };
+                let [_, paragraph] = paragraphs.as_slice() else {
+                    panic!("expected two paragraphs for {text}");
+                };
+                let [source] = paragraph.runs.as_slice() else {
+                    panic!("expected a single style for {text}");
+                };
+                let (ltr, remaining) = lines.split_first_mut().unwrap();
+                assert!(!ltr.glyph_runs.is_empty());
+                assert_eq!((ltr.start, ltr.end), (0, 2));
+                assert!(!remaining.is_empty());
+                assert_eq!(remaining.len() > 1, width == "0.6", "{text}");
+                let shift = (*height - ltr.height - 0.3 * remaining.len() as f32) * vertical_factor;
+                for (index, line) in remaining.iter_mut().enumerate() {
+                    let indent = if index == 0 { 0.125 } else { 0.0 };
+                    assert_point_close(
+                        (line.x, line.y),
+                        (
+                            *x + (*block_width - line.width) * horizontal_factor + indent,
+                            *y + shift + ltr.height + index as f32 * 0.3,
+                        ),
+                    );
+                    if has_outlines {
+                        let [run] = line.glyph_runs.as_slice() else {
+                            panic!("expected one glyph run for {text}");
+                        };
+                        let origin = vector::stop_x(line, line.start).unwrap_or(line.x);
+                        assert_eq!(run.glyphs.first().unwrap().x, origin);
+                        let text = source
+                            .text
+                            .get((line.start - ltr.end) as usize..(line.end - ltr.end) as usize)
+                            .unwrap();
+                        let font = renderer.font_id(&source.family, false, false).unwrap();
+                        let shaped = ooxml_text::shape_with_direction(
+                            &renderer.fonts,
+                            font,
+                            text,
+                            source.size_in,
+                            &[],
+                            ooxml_text::ShapeDirection::Rtl,
+                        )
+                        .unwrap();
+                        let baseline = line.y + source.size_in * 0.8;
+                        assert_eq!(run.glyphs.len(), shaped.len());
+                        for (glyph, shaped) in run.glyphs.iter().zip(shaped) {
+                            assert_eq!(glyph.y, baseline - shaped.y_offset, "{text}");
+                        }
+                        line.glyph_runs.clear();
+                    } else {
+                        assert!(line.glyph_runs.is_empty(), "{text}");
+                    }
+                }
+                assert_eq!(
+                    serde_json::to_vec(&actual).unwrap(),
+                    serde_json::to_vec(&expected).unwrap(),
+                    "{text}, width {width}, VerticalAlign {vertical}, HorzAlign {horizontal}"
+                );
+            }
+        }
     }
 
     #[test]
