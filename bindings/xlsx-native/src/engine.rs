@@ -691,6 +691,14 @@ impl XlsxDocument {
     }
 
     #[napi(catch_unwind)]
+    pub fn read_sheet_layout_json(&self, env: Env, sheet: u32, request: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .read_sheet_layout_json(sheet, &request)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
     pub fn selection_data_json(&self, env: Env, args: String) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
