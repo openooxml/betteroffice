@@ -1,5 +1,12 @@
 # @betteroffice/xlsx-i18n
 
+## 0.7.0
+
+### Minor Changes
+
+- 9a9dc4b: Adds `da` (Danish): the docx, xlsx and pptx editors now ship every UI string in Danish with Office terminology, its plurals and the shared glossary. The desktop app opens in Danish, and each package exposes the locale as a `da` subpath.
+- 91df531: `createT`, `deepMerge` and `TFunction` are now available from `@betteroffice/xlsx-i18n/runtime` without loading locale data and remain available from the package root. The XLSX editor now uses the runtime entry.
+
 ## 0.6.1
 
 ## 0.6.0

@@ -1,5 +1,19 @@
 # @betteroffice/python-xlsx
 
+## 0.4.0
+
+### Minor Changes
+
+- d0b1d51: `Workbook` adds `preview_proposal`, which reports each changed cell's input and value before and after a pending proposal, and `render_proposal`, which renders a sheet with the proposal applied. Neither changes the workbook.
+
+### Patch Changes
+
+- 305d381: A font picked for Chinese, Japanese or Korean text in a document now stays after saving and reopening in Word, and Latin text keeps its East Asian font. Spreadsheet cells given a font no longer follow the theme font in Excel.
+- bfaa2b6: The document and presentation engines (WebAssembly and native) and the Python packages decode standard WOFF2 faces. In Rust, `betteroffice-fonts` gains `Codec::Woff2`, so exhaustive matches on `Codec` need the new variant; decoding it needs the opt-in `woff2` feature.
+- a42798b: Documents saved on Windows are now byte-identical to the same documents saved on Linux and macOS. Saved content does not change.
+- 2258d36: Inserting or deleting rows and columns now moves comments, notes and data validations with their cells, dropping those on deleted cells, and a protected sheet refuses these edits unless its protection allows them, as Excel does.
+- 372e1e3: Printed sheets keep their stored row heights when the default row height is below the font's natural height, so they paginate closer to Excel.
+
 ## 0.3.0
 
 ### Minor Changes

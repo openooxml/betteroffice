@@ -1,5 +1,80 @@
 # @betteroffice/pptx-react
 
+## 0.7.0
+
+### Minor Changes
+
+- ba183f0: The PowerPoint and Excel editors accept `fontFamilies`, which sets the font menu's families, and `loadFontFace` (with its `FontFaceRequest` type), which supplies a missing face before bundled or remote faces. Both are optional; without them the editors behave as before.
+- cf24fc3: Adds `isProposalsAvailable`, `anchorCaret`, `resolveCaretAnchor`, `mediaBytes`, `readCommandContent`, `layouts`, and `metafileSvg` to `handleAsync()` in both editor modes by default.
+- 73f741c: Adds `handleAsync().renderPng` to both editor routes by default. Worker PNG exports now render SVG pictures and vector EMF/WMF images, leaving pictures that fail to decode blank.
+- a71adea: Both async editor routes now accept optional font settings in `save(options)` and provide `handleAsync().replaceExportFace(family, bytes)` for PNG export.
+- 23b0177: `PptxEditor` accepts `fontSource`, `fontLoading` and `FontDefinition` entries in `fonts`, now optional. Deprecates `defaultFonts`, `loadFontFace` and `fonts` entries with `bytes` or `face`. Hosts without a bundler must map `@betteroffice/fonts/options` in their import map.
+- af30d36: `hiddenToolbarCommands` optionally hides built-in controls in toolbars and More, including host replacements, while preserving shortcuts. Removing a focused toolbar control returns focus to the editor, and removing a focused More menu item returns focus to the More button if available or to the editor.
+- ca8b6c1: Adds opt-in `addLine` (and `addLine` proposal edits) for native connector lines, extends `ShapeStroke` with optional `dash`, `headEnd`, and `tailEnd` properties, and renders OOXML preset dash styles and line ends in canvas and PNG output. Existing strokes keep their defaults.
+- a12beb4: `onError` now reports refused input as the exported `PptxCommandRefusedError` (`code: 'command-refused'`) instead of `PptxWorkerEditorFailedError`. A click queued behind refused notes or comment edits is no longer refused.
+- 6a3e2d8: Adds opt-in `instantiatePlaceholders` to `insertSlide`, exposes `layouts` as `PresentationSlideLayoutSummary` in the worker command open result, and adds `placeholderType` to `TextBoxPrimitive`. In `PptxEditor`, inserting a slide now instantiates layout placeholders by default; untouched ones follow their layout and show its prompt or a localized guide.
+
+### Patch Changes
+
+- 504f163: Word and PowerPoint draw corrected bent connector paths and preserve dash alignment and opacity in PNG exports. Word arrowheads follow the connector’s direction, and PowerPoint bent connectors are selectable along the path, including mitered corners.
+- 3e1c6c2: `handleAsync()` now supports `setStoryParagraphs`, `insertParagraphBreak`, `addTextBox`, `addShape`, `addLine`, `addPicture`, and `insertText` with optional styling on both editor routes.
+- 6a66e09: `handleAsync()` applies the worker’s proposal overlap, proposal count, and notes length limits in-thread. Both routes accept six-digit hex with or without `#`, legacy replies, and single-axis comment positions, refuse blank font families, and return `false` when rejecting missing proposals.
+- 2d75e43: `handleAsync()` now supports `setSlideLayout` with optional placeholder mapping in both editor modes.
+- 31db688: The presentation editor loads `fontSource.bundled.baseUrl` packs in the versioned layout on screen, when preloading and in PNG export, and reports a missing pack file once per open through `onError`.
+- d24ea08: The slide text caret is now black or white by the background behind it, as PowerPoint draws it, instead of taking the text colour. Text being composed keeps its colour.
+- b888d2b: PowerPoint keeps queued typing and IME input when a refused host edit leaves the document unchanged and the worker confirms the expected text target.
+- fc72c4a: Text that overflows its text box can now be clicked, hovered and drag-selected where it spills past the box, not only inside it.
+- e14e1f3: On a narrow screen the PPTX editor shows the slide strip as a row under the slide, so the slide uses the full width, and a two-finger pinch zooms and pans the slide. Desktop layout is unchanged.
+- 4208ebb: Hides editing cursors, the caret, selection outlines, and empty speaker notes in read-only presentations. Text selection and copying remain available when selection is enabled.
+- 06b9ec0: Adds `readOnlySelection` to `PptxEditor`. Set it to false with `readOnly` to stop users selecting text and shapes while navigation, scrolling and zoom keep working. Defaults to true.
+- d13df4c: Stop allocating a canvas per text line and shape when painting slide thumbnails and exporting PNGs in the async editor.
+- 08094a4: PowerPoint editors load Chinese, Japanese, and Korean fonts in slices by default in Chromium and Firefox with worker rendering, and use whole fonts in other browsers. If slices fail, browser fallback keeps text visible.
+- 2c06c15: Use Up, Down, Page Up, Page Down, Home, or End to move between slide thumbnails. On the slide canvas, Up and Down switch slides when nothing is selected.
+- a672c00: Clicking into text keeps the text cursor instead of switching to the arrow until the mouse moves.
+- 01cd2da: The outline around a text box being edited is now a thin solid line instead of a thick dashed one.
+- 662a971: Arabic text in Latin fonts uses bundled Noto Naskh Arabic in document, presentation, and spreadsheet editors and in PNG exports, bringing its appearance closer to Office.
+- af30d36: Fixes memory retention when toolbar groups or submenu triggers are removed.
+- Updated dependencies [3a284a9]
+- Updated dependencies [504f163]
+- Updated dependencies [ba183f0]
+- Updated dependencies [926fbd3]
+- Updated dependencies [a252262]
+- Updated dependencies [e3868a7]
+- Updated dependencies [ca6d115]
+- Updated dependencies [e452fb5]
+- Updated dependencies [2fe9952]
+- Updated dependencies [71c52b6]
+- Updated dependencies [21815d4]
+- Updated dependencies [bfaa2b6]
+- Updated dependencies [9a9dc4b]
+- Updated dependencies [3e1c6c2]
+- Updated dependencies [cf24fc3]
+- Updated dependencies [6a66e09]
+- Updated dependencies [73f741c]
+- Updated dependencies [a71adea]
+- Updated dependencies [2d75e43]
+- Updated dependencies [31db688]
+- Updated dependencies [3ffe6ad]
+- Updated dependencies [23b0177]
+- Updated dependencies [dc42992]
+- Updated dependencies [4b7787b]
+- Updated dependencies [e163044]
+- Updated dependencies [ca8b6c1]
+- Updated dependencies [fc72c4a]
+- Updated dependencies [2a7580d]
+- Updated dependencies [20d5f79]
+- Updated dependencies [d13df4c]
+- Updated dependencies [08094a4]
+- Updated dependencies [6a3e2d8]
+- Updated dependencies [8996c46]
+- Updated dependencies [c91e3b4]
+- Updated dependencies [fd324a2]
+- Updated dependencies [2c71ca8]
+- Updated dependencies [662a971]
+  - @betteroffice/fonts@0.6.0
+  - @betteroffice/pptx@0.7.0
+  - @betteroffice/pptx-i18n@0.7.0
+
 ## 0.6.1
 
 ### Patch Changes
