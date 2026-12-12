@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use xlsx_parse::{DefinedFunctionNames, display_formula};
 
 use crate::{
-    CellEdit, CellRange, CellRef, DifferentialFormat, Error, Result, SheetId, SheetInfo, Viewport,
-    Workbook,
+    CellEdit, CellRange, CellRef, DifferentialFormat, Error, Result, Sheet, SheetId, SheetInfo,
+    Viewport, Workbook,
 };
 
 /// Sheet metadata shared by binding payloads.
@@ -176,6 +176,13 @@ pub struct UnevaluatedStatus {
     pub functions: Vec<String>,
 }
 
+pub(super) fn sheet_auto_filter(sheet: &Sheet) -> Option<String> {
+    sheet
+        .auto_filter
+        .as_ref()
+        .map(|filter| filter.range.to_a1())
+}
+
 impl Workbook {
     /// Serializes metadata for the active sheet, including its auto-filter.
     pub fn sheet_info_json(&self) -> Result<String> {
@@ -276,11 +283,7 @@ impl Workbook {
 
     /// Returns the sheet's auto-filter range in A1 notation, or None when absent.
     pub fn auto_filter(&self, sheet: SheetId) -> Result<Option<String>> {
-        Ok(self
-            .sheet(sheet)?
-            .auto_filter
-            .as_ref()
-            .map(|filter| filter.range.to_a1()))
+        self.sheet(sheet).map(sheet_auto_filter)
     }
 
     /// Returns whether the cell belongs to an array formula, including its anchor.

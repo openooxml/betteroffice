@@ -309,6 +309,8 @@ export interface XlsxSheetHeaderFooter {
 export interface XlsxSheetEntry {
   /** Null means known absent or empty; omitted means source facts are unknown. */
   headerFooter?: XlsxSheetHeaderFooter | null;
+  frozen?: { rows: number; columns: number };
+  autoFilter?: string | null;
   visibility?: XlsxSheetVisibility;
   /** The source part's sheet type; `worksheet` for sheets without a source. */
   kind?: 'worksheet' | 'chartsheet' | 'dialogsheet' | 'macrosheet' | 'other';
