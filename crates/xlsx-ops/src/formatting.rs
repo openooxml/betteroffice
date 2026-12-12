@@ -143,8 +143,8 @@ pub struct CapturedFormat {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "PreservedCellFormatWire", into = "PreservedCellFormatWire")]
 pub struct PreservedCellFormat {
-    #[serde(flatten)]
     pub format: CellFormat,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_xf: Option<u32>,
@@ -235,6 +235,101 @@ struct CapturedFormatWire {
     source_styles: Vec<Option<u32>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     source_formats: Vec<PreservedCellFormat>,
+}
+
+/// `PreservedCellFormat` with its `CellFormat` fields inlined. `serde(flatten)`
+/// cannot read numbers under serde_json's `arbitrary_precision`.
+#[derive(Serialize, Deserialize)]
+struct PreservedCellFormatWire {
+    font: Font,
+    fill: Fill,
+    border: Border,
+    #[serde(rename = "numberFormat")]
+    number_format: NumberFormat,
+    alignment: Alignment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protection: Option<Protection>,
+    #[serde(rename = "xfId", default, skip_serializing_if = "Option::is_none")]
+    xf_id: Option<u32>,
+    #[serde(rename = "quotePrefix", default, skip_serializing_if = "is_false")]
+    quote_prefix: bool,
+    #[serde(rename = "pivotButton", default, skip_serializing_if = "is_false")]
+    pivot_button: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_xf: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    derived_from: Option<u32>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+impl From<PreservedCellFormatWire> for PreservedCellFormat {
+    fn from(wire: PreservedCellFormatWire) -> Self {
+        let PreservedCellFormatWire {
+            font,
+            fill,
+            border,
+            number_format,
+            alignment,
+            protection,
+            xf_id,
+            quote_prefix,
+            pivot_button,
+            source_xf,
+            derived_from,
+        } = wire;
+        Self {
+            format: CellFormat {
+                font,
+                fill,
+                border,
+                number_format,
+                alignment,
+                protection,
+                xf_id,
+                quote_prefix,
+                pivot_button,
+            },
+            source_xf,
+            derived_from,
+        }
+    }
+}
+
+impl From<PreservedCellFormat> for PreservedCellFormatWire {
+    fn from(preserved: PreservedCellFormat) -> Self {
+        let PreservedCellFormat {
+            format:
+                CellFormat {
+                    font,
+                    fill,
+                    border,
+                    number_format,
+                    alignment,
+                    protection,
+                    xf_id,
+                    quote_prefix,
+                    pivot_button,
+                },
+            source_xf,
+            derived_from,
+        } = preserved;
+        Self {
+            font,
+            fill,
+            border,
+            number_format,
+            alignment,
+            protection,
+            xf_id,
+            quote_prefix,
+            pivot_button,
+            source_xf,
+            derived_from,
+        }
+    }
 }
 
 /// A `CellFormat` as captured: every facet it sets is written, and an absent
@@ -768,5 +863,48 @@ mod style_patch_tests {
             serde_json::from_str(r#"{"clear":["underline"]}"#).expect("valid clear underline");
         patch_cell_format(&mut format, &clear_via_list, range, 0, 0).expect("apply clear");
         assert_eq!(format.font.underline, RunUnderline::None);
+    }
+}
+
+#[cfg(test)]
+mod preserved_format_tests {
+    use super::*;
+
+    fn preserved() -> PreservedCellFormat {
+        let mut format = CellFormat::default();
+        format.font.name = Some("Calibri".into());
+        format.font.size_pt = Some(11.5);
+        format.font.color = Some(Color::Theme {
+            idx: 4,
+            tint: -0.25,
+        });
+        format.fill = Fill::Solid(Color::Rgb("#ff0000".into()));
+        format.number_format = NumberFormat::Builtin { id: 14 };
+        format.alignment.indent = Some(2);
+        format.alignment.text_rotation = Some(90);
+        format.protection = Some(Protection {
+            locked: false,
+            hidden: true,
+        });
+        format.xf_id = Some(3);
+        format.quote_prefix = true;
+        PreservedCellFormat {
+            format,
+            source_xf: Some(7),
+            derived_from: Some(5),
+        }
+    }
+
+    #[test]
+    fn preserved_format_json_round_trips() {
+        let json = serde_json::to_string(&preserved()).unwrap();
+        assert_eq!(
+            json,
+            r##"{"font":{"name":"Calibri","size_pt":11.5,"bold":false,"italic":false,"underline":false,"strike":false,"color":{"Theme":{"idx":4,"tint":-0.25}}},"fill":{"Solid":{"Rgb":"#ff0000"}},"border":{"left":null,"right":null,"top":null,"bottom":null},"numberFormat":{"kind":"builtin","id":14},"alignment":{"h":null,"v":null,"wrap_text":false,"shrink_to_fit":false,"text_rotation":90,"indent":2},"protection":{"locked":false,"hidden":true},"xfId":3,"quotePrefix":true,"source_xf":7,"derived_from":5}"##
+        );
+        assert_eq!(
+            serde_json::from_str::<PreservedCellFormat>(&json).unwrap(),
+            preserved()
+        );
     }
 }

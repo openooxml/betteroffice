@@ -478,6 +478,21 @@ function warnSyntheticPaintClipOnce(): void {
 }
 
 /** Paints cached glyph outlines, falling back to `fillText` for unresolved runs. */
+function baselineSnapOffset(ctx: CanvasRenderingContext2D, y: number): number {
+  let m: DOMMatrix | null | undefined;
+  try {
+    m = typeof ctx.getTransform === 'function' ? ctx.getTransform() : undefined;
+  } catch {
+    return 0;
+  }
+  if (!m || m.b !== 0 || m.c !== 0 || m.d === 0 || !Number.isFinite(m.d) || !Number.isFinite(m.f)) return 0;
+  const scaleY = Math.abs(m.d);
+  if (Math.abs(scaleY - Math.round(scaleY)) <= 1e-6) return 0;
+  const device = m.d * y + m.f;
+  const offset = (Math.round(device) - device) / m.d;
+  return Number.isFinite(offset) ? offset : 0;
+}
+
 function drawGlyphRun(
   ctx: CanvasRenderingContext2D,
   run: GlyphRunPrimitive,
@@ -503,13 +518,15 @@ function drawGlyphRun(
       const effects = run.modernEffects;
       const paint = modernTextFillStyle(ctx, effects, rect, run.color);
       const paintOutlines = (): void => {
+        const anchor = run.glyphs.find((_, i) => outlines[i].path);
+        const dy = anchor ? baselineSnapOffset(ctx, anchor.y) : 0;
         for (let i = 0; i < run.glyphs.length; i++) {
           const { path, upem } = outlines[i];
           if (!path) continue; // whitespace / empty-contour glyph
           const g = run.glyphs[i];
           const scale = run.size / upem;
           ctx.save();
-          ctx.translate(g.x, g.y);
+          ctx.translate(g.x, dy === 0 ? g.y : g.y + dy);
           ctx.scale(scale, -scale);
           const modernOutline = effects?.textOutline;
           if (run.textOutline || modernOutline) {

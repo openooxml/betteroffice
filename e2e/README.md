@@ -36,6 +36,32 @@ them with the variable set each time:
 `DOCX_PEERLESS_HARNESS=1 bunx playwright test --config e2e/browser/playwright.config.ts --grep @harness`.
 CI runs them in the third browser shard.
 
+### Network profile
+
+The network profile test opens the same DOCX twice in the desktop app served by
+`vite preview` from `apps/desktop`. The cold open starts in a fresh browser context.
+The warm open uses a new page in that context, sharing its HTTP cache and loading
+modules in a fresh page. The test logs a summary for each open and attaches both
+profiles as `network-profile.json`, including wire bytes by category, cache hits,
+revalidations answered without a body (HTTP 304), opaque and unknown requests,
+duplicate transfers, shared runtimes, and uncompressed assets.
+
+By default the test records both profiles and only checks that both editors open.
+Set `BETTEROFFICE_PERF_CONTRACT=1` to require that the warm open reuses at least
+one cached response, from the cache or revalidated without a body. Both wire byte
+totals are reported for reference. The contract also fails on duplicate transfers
+or shared runtimes loaded through multiple URLs within a single page or worker,
+large uncompressed assets, a full Resource Timing buffer, or a worker timeline
+that could not be read. Under `vite preview` the contract currently fails: the
+WebAssembly is served uncompressed.
+
+Worker timelines are snapshots taken after the page timeline settles. Requests
+from workers that have already ended and worker requests that start after the
+snapshot are missing. A worker read that times out or fails sets
+`workersIncomplete` in the profile.
+
+Run the reducer unit tests with `bun test e2e/network-profile.test.ts`.
+
 CI splits both browser configs into shards by measured time per file
 (`e2e/browser/shard-weights.json`), set with `BETTEROFFICE_BROWSER_SHARD=1/3`.
 After the suite changes a lot, refresh the weights from a CI run's
