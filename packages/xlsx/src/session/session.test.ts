@@ -225,7 +225,7 @@ describe('workbook sessions', () => {
       expect(layout.rows).toEqual([{ index: 3, height: 30, hidden: false }]);
       const reference = openWorkbook(await worker.save());
       try {
-        expect(layout).toEqual({ ...reference.sheetLayout!(0,{ columns: 'B:D', rows: '4' }), version });
+        expect(layout).toEqual({ ...reference.sheetLayout!(0, { columns: 'B:D', rows: '4' }), version });
       } finally { reference.dispose(); }
       const refused = { ok: false, version, columns: [], rows: [] };
       expect(await worker.call.readSheetLayout({ sheetId: 'sheet:missing', columns: 'A' })).toEqual(refused);

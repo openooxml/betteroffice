@@ -126,10 +126,10 @@ impl SheetLayout {
         }
         let default_width = xlsx_render::default_col_width(sheet, styles);
         let default_height = xlsx_render::declared_row_height(sheet);
-        let unhidden_height = if default_height > 0.0 {
-            default_height
-        } else {
+        let unhidden_height = if sheet.format.zero_height && default_height <= 0.0 {
             15.0
+        } else {
+            default_height
         };
         Self {
             ok: true,
@@ -158,12 +158,14 @@ impl SheetLayout {
                             .hidden_row_heights
                             .get(&index)
                             .copied()
+                            .filter(|height| height.is_finite() && *height > 0.0)
                             .unwrap_or(unhidden_height)
                     } else {
                         sheet
                             .row_heights
                             .get(&index)
                             .copied()
+                            .filter(|height| height.is_finite() && *height > 0.0)
                             .unwrap_or(default_height)
                     };
                     RowLayout {
