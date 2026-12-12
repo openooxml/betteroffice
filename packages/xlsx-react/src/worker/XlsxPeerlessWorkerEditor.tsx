@@ -345,11 +345,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const extentX = paneFree ? view.initialScrollX : 0;
     const extentY = paneFree ? view.initialScrollY : 0;
     const scale = zoomRef.current;
+    const width = scroll.clientWidth / scale;
+    const height = scroll.clientHeight / scale;
     const extended = extendScrollExtent(scroll, view, {
-      x: extentX,
-      y: extentY,
-      w: extentX ? scroll.clientWidth / scale : 0,
-      h: extentY ? scroll.clientHeight / scale : 0,
+      x: 0,
+      y: 0,
+      w: Math.max(extentX && extentX + width, position?.x ? position.x + width : 0),
+      h: Math.max(extentY && extentY + height, position?.y ? position.y + height : 0),
     }, scale);
     if (extended.contentWidth !== view.contentWidth || extended.contentHeight !== view.contentHeight) {
       revealedExtent.current = { sheet: view.sheet, contentWidth: extended.contentWidth, contentHeight: extended.contentHeight };
@@ -1146,11 +1148,6 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     }
     const scroll = scrollRef.current;
     if (!scroll) return 'layout-unavailable';
-    if (viewRef.current !== view) {
-      geometryRevision.current += 1;
-      viewSheetId.current = id;
-      setView(view);
-    }
     const scale = zoomRef.current;
     const left = scroll.scrollLeft / scale;
     const top = scroll.scrollTop / scale;
@@ -1160,6 +1157,19 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       geometry.rect.h, cell.row < view.frozenRows, top, scroll.clientHeight / scale - view.frozenHeight, align);
     const movedX = x !== null && x !== left;
     const movedY = y !== null && y !== top;
+    const extended = extendScrollExtent(scroll, view, {
+      x: 0,
+      y: 0,
+      w: movedX ? x + scroll.clientWidth / scale : 0,
+      h: movedY ? y + scroll.clientHeight / scale : 0,
+    }, scale);
+    const grown = extended.contentWidth !== view.contentWidth || extended.contentHeight !== view.contentHeight;
+    if (grown) revealedExtent.current = { sheet, contentWidth: extended.contentWidth, contentHeight: extended.contentHeight };
+    if (viewRef.current !== view) {
+      geometryRevision.current += 1;
+      viewSheetId.current = id;
+    }
+    if (viewRef.current !== view || grown) setView(extended);
     if (movedX) scroll.scrollLeft = x * scale;
     if (movedY) scroll.scrollTop = y * scale;
     if (movedX || movedY || painted?.request.sheet !== sheet || painted.version !== version) sourceRef.current?.schedule();
