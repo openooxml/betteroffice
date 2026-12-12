@@ -42,7 +42,10 @@ pub(crate) fn word_break_opportunities_for_runs<'a>(
     for run in runs {
         for (index, _) in run.match_indices('-') {
             let after = start + index + 1;
-            if run.as_bytes().get(index + 1).is_some_and(u8::is_ascii_digit)
+            if run
+                .as_bytes()
+                .get(index + 1)
+                .is_some_and(u8::is_ascii_digit)
                 && run[..index]
                     .chars()
                     .next_back()
