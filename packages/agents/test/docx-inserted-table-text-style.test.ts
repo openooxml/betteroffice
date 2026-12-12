@@ -16,6 +16,8 @@ interface Styles {
   normal?: string;
   defaultCharacter?: string;
   character?: string;
+  hyperlink?: string;
+  defaultTable?: boolean;
   whole?: Properties;
   regions?: Record<string, Properties>;
 }
@@ -28,7 +30,8 @@ function stylesXml(styles: Styles) {
     `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>${properties({ rPr: styles.normal })}</w:style>` +
     (styles.defaultCharacter ? `<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:rPr>${styles.defaultCharacter}</w:rPr></w:style>` : '') +
     (styles.character ? `<w:style w:type="character" w:styleId="Accent"><w:name w:val="Accent"/><w:rPr>${styles.character}</w:rPr></w:style>` : '') +
-    `<w:style w:type="table" w:styleId="Probe"><w:name w:val="Probe"/>${properties(styles.whole)}` +
+    (styles.hyperlink ? `<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr>${styles.hyperlink}</w:rPr></w:style>` : '') +
+    `<w:style w:type="table"${styles.defaultTable ? ' w:default="1"' : ''} w:styleId="Probe"><w:name w:val="Probe"/>${properties(styles.whole)}` +
     '<w:tblPr><w:tblStyleRowBandSize w:val="1"/><w:tblStyleColBandSize w:val="1"/></w:tblPr>' +
     Object.entries(styles.regions ?? {}).map(([type, region]) => `<w:tblStylePr w:type="${type}">${properties(region)}</w:tblStylePr>`).join('') +
     '</w:style></w:styles>';
@@ -62,12 +65,13 @@ interface Insert {
   look?: Look;
   run?: (row: number, column: number) => Record<string, unknown>;
   pilcrow?: Record<string, unknown>;
+  styleId?: string | null;
 }
 
-function table({ look = DEFAULT_LOOK, run = () => ({}), pilcrow = {} }: Insert): DocxTableFragment {
+function table({ look = DEFAULT_LOOK, run = () => ({}), pilcrow = {}, styleId = 'Probe' }: Insert): DocxTableFragment {
   const indexes = [0, 1, 2, 3];
   return {
-    tblPr: { width: 9000, widthType: 'dxa', styleId: 'Probe', look },
+    tblPr: { width: 9000, widthType: 'dxa', ...(styleId ? { styleId } : {}), look },
     grid: indexes.map(() => 2250),
     rows: indexes.map(row => ({
       trPr: {},
@@ -222,4 +226,44 @@ test('an export of a live inserted styled table writes none of the table style t
   const saved = xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/)![0];
   expect(saved).toContain('<w:tblStyle w:val="Probe"/>');
   expect(saved).not.toMatch(/<w:(?:b|i|color|jc)\b/);
+}, 30_000);
+
+const underlined = (run: Record<string, unknown>) => run.underline === true ||
+  (typeof run.underline === 'object' && run.underline !== null && (run.underline as { style?: string }).style !== 'none');
+
+test('a hyperlink style run whose underline was turned off renders as after reopening', async () => {
+  const underlines: Record<string, unknown>[] = [
+    {},
+    { underline: { style: 'none' } },
+    { underline: { style: 'single', inheritedHyperlink: true } },
+    { underline: { style: 'none', inheritedHyperlink: true } },
+  ];
+  const { live } = await expectLiveMatchesReopened('hyperlink underline', {
+    hyperlink: '<w:u w:val="single"/><w:color w:val="0563C1"/>',
+    regions: { firstRow: { rPr: '<w:b/>' } },
+  }, table({ run: (row, column) => (row < 2 ? { runStyle: { styleId: 'Hyperlink' }, ...underlines[column] } : {}) }));
+  for (const row of [0, 1]) {
+    expect(underlined(live[row]![0]![0]!.runs[0]!)).toBe(false);
+    expect(underlined(live[row]![1]![0]!.runs[0]!)).toBe(false);
+    expect(underlined(live[row]![2]![0]!.runs[0]!)).toBe(true);
+  }
+}, 30_000);
+
+test('a run opting out of the document grid in a styled cell renders as after reopening', async () => {
+  const { live, exported } = await expectLiveMatchesReopened('snapToGrid', {
+    regions: { firstRow: { rPr: '<w:b/>' } },
+  }, table({ run: (_, column) => (column === 1 ? { snapToGrid: false } : {}) }));
+  const xml = await (await JSZip.loadAsync(exported)).file('word/document.xml')!.async('string');
+  expect(xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/)![0]).not.toContain('w:snapToGrid');
+  expect(live[0]![1]![0]!.runs[0]).not.toHaveProperty('snapToGrid');
+}, 30_000);
+
+test('a table naming no style renders the default table style text formatting as after reopening', async () => {
+  const { live } = await expectLiveMatchesReopened('default table style', {
+    defaultTable: true,
+    whole: { rPr: '<w:b/>' },
+    regions: { firstRow: { rPr: '<w:b/><w:color w:val="C00000"/>' } },
+  }, table({ styleId: null }));
+  expect(live[0]![1]![0]!.runs[0]).toMatchObject({ bold: true, color: '#C00000' });
+  expect(live[2]![1]![0]!.runs[0]).toMatchObject({ bold: true });
 }, 30_000);

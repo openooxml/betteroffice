@@ -97,11 +97,7 @@ impl CellParagraph {
             .and_then(Value::as_str)
             .map(str::to_owned);
         let seeded = cell.style.paragraph_values(written).ok()?;
-        let numbered = live
-            .get("numPr")
-            .and_then(super::any_map)
-            .and_then(|numbering| super::map_number(numbering, "numId"))
-            .is_some_and(|id| id != 0.0);
+        let numbered = crate::list_definitions::resolve_list_identity(&live).is_some();
         let resolved = |key: &str| {
             (crate::seed::style_resolved_keys().any(|resolved| resolved == key)
                 && !(numbered && LIST_INDENTS.contains(&key)))
@@ -137,11 +133,20 @@ impl CellParagraph {
             .get("runStyle")
             .and_then(|style| style.get("styleId"))
             .and_then(Value::as_str);
-        let inherited: Map<String, Value> = cell
+        let mut inherited: Map<String, Value> = cell
             .style
             .exported_run_inheritance(self.live.get("pStyle").and_then(any_str), run_style)
             .into_iter()
             .collect();
+        if run_style.is_some_and(|style| !style.is_empty())
+            && live.get("underline").is_none_or(Value::is_null)
+            && let Some(underline) = inherited
+                .get_mut("underline")
+                .and_then(Value::as_object_mut)
+                .filter(|underline| underline.get("style") != Some(&Value::from("none")))
+        {
+            underline.remove("inheritedHyperlink");
+        }
         let written =
             crate::projection::written_run_formatting(&self.live, &live, &inherited, &cell.theme)
                 .ok()?

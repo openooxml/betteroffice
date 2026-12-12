@@ -1,7 +1,10 @@
 use docx_edit::bridge::{RenderEnv, yrs_doc_to_layout_blocks};
-use docx_edit::{EditCtx, EngineSession, Position, seed_from_docx};
+use docx_edit::{
+    EditCtx, EngineSession, Position, RawOp, SegmentContent, StoryInfoKind, seed_from_docx,
+};
 use docx_layout::types::{LayoutBlock, Run, RunFormatting, UnderlineSpec};
 use serde_json::{Map, Value, json};
+use yrs::Any;
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -405,4 +408,127 @@ fn live_style_is_render_only_and_follows_undo_redo_and_peer_updates() {
     assert!(cell_text(&live).is_none());
     assert!(undo.redo());
     assert_eq!(cell_text(&live).unwrap(), styled);
+}
+
+fn insert_with_pilcrow(engine: &EngineSession, pilcrow: &Value) {
+    let look: Map<String, Value> = look(&[])
+        .into_iter()
+        .map(|(flag, on)| (flag.to_owned(), json!(on)))
+        .collect();
+    let rows: Vec<_> = (0..2)
+        .map(|row| {
+            let cells: Vec<_> = (0..2)
+                .map(|column| {
+                    json!({"tcPr": {"rowspan": 1, "colspan": 1}, "content": [
+                        {"kind": "text", "text": format!("Cell {row},{column}"), "attributes": {}},
+                        {"kind": "pilcrow", "properties": pilcrow, "attributes": {}},
+                    ]})
+                })
+                .collect();
+            json!({"trPr": {}, "cells": cells})
+        })
+        .collect();
+    engine
+        .doc()
+        .insert_table_fragment(
+            &EditCtx::local("Owner", "2026-12-10T12:00:00Z"),
+            Position::new("body", 0),
+            &json!({
+                "tblPr": {"width": 4680, "widthType": "dxa", "styleId": "Regional", "look": look},
+                "grid": [2340, 2340],
+                "rows": rows,
+            }),
+        )
+        .unwrap();
+}
+
+fn first_row_runs(engine: &EngineSession, column: usize) -> Vec<Run> {
+    let blocks = yrs_doc_to_layout_blocks(engine.doc(), "body", &RenderEnv::default()).unwrap();
+    let table = blocks
+        .iter()
+        .find_map(|block| match block {
+            LayoutBlock::Table(table) => Some(table),
+            _ => None,
+        })
+        .unwrap();
+    let LayoutBlock::Paragraph(paragraph) = &table.rows[0].cells[column].blocks[0] else {
+        panic!("expected a cell paragraph");
+    };
+    paragraph.runs.clone()
+}
+
+fn assert_plain(formatting: &RunFormatting) {
+    assert_ne!(formatting.bold, Some(true));
+    assert_ne!(formatting.color.as_deref(), Some("#223344"));
+}
+
+#[test]
+fn live_runs_of_a_paragraph_with_saved_run_boundaries_render_their_own_marks() {
+    let engine = open(&package("", ""), 31723);
+    insert_with_pilcrow(
+        &engine,
+        &json!({"_originalRunBoundaries": [{"text": "Cell 0,1", "formatting": {}}]}),
+    );
+    let runs = first_row_runs(&engine, 1);
+    let Run::Text(run) = &runs[0] else {
+        panic!("expected cell text");
+    };
+    assert_plain(&run.fmt);
+}
+
+#[test]
+fn a_live_field_result_in_a_styled_cell_renders_its_own_marks() {
+    let engine = open(&package("", ""), 31724);
+    insert_with_pilcrow(&engine, &json!({}));
+    let holds_text = |story: &String| {
+        let segments = engine.doc().story_segments(story).unwrap();
+        segments
+            .iter()
+            .any(|segment| segment.content == SegmentContent::Text("Cell 0,1".to_owned()))
+    };
+    let story = engine
+        .doc()
+        .list_stories()
+        .stories
+        .into_iter()
+        .filter(|info| info.kind == StoryInfoKind::TableCell)
+        .map(|info| info.story)
+        .find(holds_text)
+        .unwrap();
+    engine
+        .doc()
+        .apply_raw_ops(
+            &story,
+            vec![RawOp::InsertEmbed {
+                index: 0,
+                kind: "field".to_owned(),
+                payload: vec![
+                    ("instruction".to_owned(), Any::from("PAGE")),
+                    ("fieldType".to_owned(), Any::from("PAGE")),
+                    ("fieldKind".to_owned(), Any::from("simple")),
+                    ("displayText".to_owned(), Any::from("7")),
+                    ("hasCachedResult".to_owned(), Any::from(true)),
+                ],
+                attrs: Default::default(),
+            }],
+            &EditCtx::local("Owner", "2026-12-10T12:00:00Z"),
+        )
+        .unwrap();
+    let runs = first_row_runs(&engine, 1);
+    let field = runs
+        .iter()
+        .find_map(|run| match run {
+            Run::Field(field) => Some(field),
+            _ => None,
+        })
+        .expect("expected the field");
+    assert_plain(&field.fmt);
+    let text = runs
+        .iter()
+        .find_map(|run| match run {
+            Run::Text(text) => Some(text),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(text.fmt.bold, Some(true));
 }
