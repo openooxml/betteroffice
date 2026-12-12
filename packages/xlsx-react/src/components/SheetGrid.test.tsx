@@ -523,7 +523,7 @@ test('resize strips cover each boundary and stop at the last track', () => {
 });
 
 test('resize sizes are clamped in pixels to the engine bounds', () => {
-  expect(MAX_COLUMN_WIDTH_PX).toBe(1790);
+  expect(MAX_COLUMN_WIDTH_PX).toBe(2040);
   expect(MAX_ROW_HEIGHT_PX).toBe(546);
   expect(clampTrackSize('col', 5000)).toBe(MAX_COLUMN_WIDTH_PX);
   expect(clampTrackSize('col', -5)).toBe(0);
@@ -532,12 +532,30 @@ test('resize sizes are clamped in pixels to the engine bounds', () => {
 });
 
 test('a dragged pixel size converts to the characters and points the engine stores', () => {
-  // the sample sheet's 34-character column paints 243.004px.
-  expect(columnWidthFromPx(243.004)).toBeCloseTo(34, 2);
+  // a stored 34 paints 204pt, 272px.
+  expect(columnWidthFromPx(272)).toBe(34);
   // excel's default 15pt row paints 20px.
   expect(rowHeightFromPx(20)).toBe(15);
   expect(columnWidthFromPx(0)).toBe(0);
   expect(rowHeightFromPx(-4)).toBe(0);
+});
+
+test('a dragged column width converts in the digit its frame names', () => {
+  // a 5pt digit (Calibri 10): 200px is 150pt, a stored 30.
+  expect(columnWidthFromPx(200, 5)).toBe(30);
+  // excel's 255-digit limit at 5pt is 1275pt, 1700px.
+  expect(clampTrackSize('col', 5000, 5)).toBe(1700);
+});
+
+test('a boundary drag clamps a column to the widest a 5pt digit stores', () => {
+  // excel's 255-digit limit at a 5pt digit (Calibri 10) is 1275pt, 1700px.
+  const { container } = mount(handlers, 1, { ...geometry, columnDigitPt: 5 });
+  const band = container.querySelector('[data-testid="xlsx-column-headers"]')!;
+  stubRect(band);
+  fireEvent.pointerDown(band, { button: 0, clientX: 80, clientY: 0, pointerId: 1 });
+  fireEvent.pointerMove(band, { clientX: 3000, clientY: 0, pointerId: 1 });
+  fireEvent.pointerUp(band, { clientX: 3000, clientY: 0, pointerId: 1 });
+  expect(resizes).toEqual([{ axis: 'col', index: 0, size: 1700 }]);
 });
 
 test('header bands are absent by default', () => {

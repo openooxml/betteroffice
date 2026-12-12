@@ -266,6 +266,59 @@ describe('Canvas2D text', () => {
     expect(formattedTrace('123456789', { left: 2, width: 26, parts: [], general: 123456789, overflow: true }, 30)[0].text).toBe('##');
   });
 
+  it('fits a number by its count of digits when the layout carries the fit rule', () => {
+    // Excel for Mac shows 12345678 whole in an unsized 53 pt column of Verdana 10, whose 8.48 px digit counts as 6 pt,
+    // and 1.2E+07 in a 52 pt one: every character of a General counts as a digit, the narrow ones too.
+    const shown = (points: number, fit?: { digit: number; width: number; room: number }) => {
+      const column = points * (96 / 72);
+      const fills: string[] = [];
+      const context = {
+        font: '', fillStyle: '', textAlign: '', textBaseline: '',
+        save() {}, restore() {}, setTransform() {}, clearRect() {},
+        beginPath() {}, rect() {}, clip() {},
+        measureText(value: string) { return { width: [...value].reduce((sum, c) => sum + (c >= '0' && c <= '9' ? 8.48 : 4), 0) }; },
+        fillText(value: string) { fills.push(value); },
+      };
+      paintDisplayList(context as unknown as CanvasRenderingContext2D, {
+        width: column, height: 20,
+        commands: [{ op: 'text', x: column - 2, y: 15, text: '12345678', fontSize: 10, color: '#000000',
+          align: 'right', clip: { x: 0, y: 0, w: column, h: 20 },
+          numberFormat: { left: 2, width: column - 4, parts: [], general: 12345678, overflow: true, ...(fit && { fit }) },
+        } as unknown as TextCmd],
+      }, 1);
+      return fills;
+    };
+    const fit = (points: number) => ({ digit: 6 * (96 / 72), width: (points - 5) * (96 / 72), room: points * (96 / 72) });
+    expect(shown(53, fit(53))).toEqual(['12345678']);
+    expect(shown(52, fit(52))).toEqual(['1.2E+07']);
+    // A count that fits still falls back when the drawn digits would leave the cell's room.
+    expect(shown(53, { ...fit(53), room: 66 })).toEqual(['1.23E+07']);
+    expect(shown(53)).not.toEqual(['12345678']);
+  });
+
+  it('lays a General fallback wider than the padded width out in the cell', () => {
+    // 1.23E+08 counts 8 digits of 6 pt in a 53 pt column but draws 69.4 px of its 70.67 px cell.
+    const column = 53 * (96 / 72);
+    const fills: [string, number][] = [];
+    const context = {
+      font: '', fillStyle: '', textAlign: '', textBaseline: '',
+      save() {}, restore() {}, setTransform() {}, clearRect() {},
+      beginPath() {}, rect() {}, clip() {},
+      measureText(value: string) { return { width: [...value].reduce((sum, c) => sum + (c >= '0' && c <= '9' ? 8.48 : 9), 0) }; },
+      fillText(value: string, x: number) { fills.push([value, x]); },
+    };
+    paintDisplayList(context as unknown as CanvasRenderingContext2D, {
+      width: column, height: 20,
+      commands: [{ op: 'text', x: column - 2, y: 15, text: '123456789', fontSize: 10, color: '#000000',
+        align: 'right', clip: { x: 0, y: 0, w: column, h: 20 },
+        numberFormat: { left: 2, width: column - 4, parts: [], general: 123456789, overflow: true,
+          fit: { digit: 6 * (96 / 72), width: 48 * (96 / 72), room: column } },
+      } as unknown as TextCmd],
+    }, 1);
+    expect(fills.map(([value]) => value)).toEqual(['1.23E+08']);
+    expect(fills[0][1]).toBeGreaterThanOrEqual(0);
+  });
+
   it('rounds fitted scientific Generals from fifteen significant digits', () => {
     for (const value of [1.005e12, 1.005e12 - 2 ** -13]) {
       expect(formattedTrace('1.005E+12', { left: 2, width: 86, parts: [], general: value, overflow: true }, 90)[0].text).toBe('1.01E+12');

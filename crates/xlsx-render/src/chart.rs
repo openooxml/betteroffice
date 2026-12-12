@@ -2804,6 +2804,54 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_moved_across_columns_lands_by_their_stored_widths_in_points() {
+        let mut sheet = charted_sheet(ChartAnchor::TwoCell {
+            from: cell(1, 0, 1, 0),
+            to: cell(3, 0, 6, 0),
+            edit_as: AnchorEditAs::TwoCell,
+        });
+        sheet.col_widths = [(0, 11.0), (1, 11.0), (2, 11.0), (3, 11.0)].into();
+        let geometry = GridGeometry::new(&sheet, &Stylesheet::default());
+        let moved = moved_chart_anchor(sheet.charts[0].anchor, &geometry, 100.0, 0.0).unwrap();
+        assert_eq!(
+            moved,
+            ChartAnchor::TwoCell {
+                from: cell(2, 114_300, 1, 0),
+                to: cell(4, 114_300, 6, 0),
+                edit_as: AnchorEditAs::TwoCell,
+            }
+        );
+    }
+
+    #[test]
+    fn a_chart_resized_across_columns_lands_by_their_stored_widths_in_points() {
+        let mut sheet = charted_sheet(ChartAnchor::TwoCell {
+            from: cell(1, 0, 1, 0),
+            to: cell(3, 0, 6, 0),
+            edit_as: AnchorEditAs::TwoCell,
+        });
+        sheet.col_widths = [(0, 11.0), (1, 11.0), (2, 11.0), (3, 11.0)].into();
+        let geometry = GridGeometry::new(&sheet, &Stylesheet::default());
+        let resized = resized_chart_anchor(
+            sheet.charts[0].anchor,
+            &geometry,
+            ChartResize {
+                right: 100.0,
+                ..ChartResize::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            resized,
+            ChartAnchor::TwoCell {
+                from: cell(1, 0, 1, 0),
+                to: cell(4, 114_300, 6, 0),
+                edit_as: AnchorEditAs::TwoCell,
+            }
+        );
+    }
+
+    #[test]
     fn a_one_cell_anchor_moves_without_resizing_and_clamps_at_the_origin() {
         let extent = AnchorExtent {
             cx: 952_500,

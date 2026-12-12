@@ -5689,6 +5689,83 @@ fn raster_rejects_excessive_total_pixel_area() {
     assert!(matches!(error, Error::RenderAreaTooLarge { .. }));
 }
 
+fn calibri_sheet_workbook(sheet_xml: &str) -> Workbook {
+    let mut model = WorkbookModel::default();
+    model.sheets.push(Sheet::new("Data"));
+    model.styles.fonts.push(xlsx_model::Font {
+        name: Some("Calibri".into()),
+        size_pt: Some(11.0),
+        ..Default::default()
+    });
+    model.styles.cell_xfs.push(xlsx_model::Xf {
+        font: Some(0),
+        ..Default::default()
+    });
+    let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    set_test_part(
+        &mut parts,
+        "xl/worksheets/sheet1.xml",
+        sheet_xml.as_bytes().to_vec(),
+    );
+    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn range_png_rejects_default_columns_over_the_dimension_limit() {
+    let workbook = calibri_sheet_workbook(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+            <row r="1"><c r="A1"><v>1</v></c><c r="HX1"><v>1</v></c></row>
+        </sheetData></worksheet>"#,
+    );
+    let render = |range: &str| {
+        workbook.render_png(
+            betteroffice_xlsx::PngTarget::Range {
+                sheet: SheetId(0),
+                range: CellRange::parse_a1(range).unwrap(),
+            },
+            &RenderOptions::default(),
+        )
+    };
+
+    assert!(render("A1:HW1").is_ok());
+    let error = render("A1:HX1").unwrap_err();
+    assert!(matches!(
+        error,
+        Error::RenderTooLarge { width, max, .. } if width > max && max == 16_384
+    ));
+}
+
+#[test]
+fn cell_rects_and_scroll_extents_count_stored_widths_in_whole_point_digits() {
+    let workbook = calibri_sheet_workbook(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <cols>
+                <col min="1" max="1" width="11" customWidth="1"/>
+                <col min="2" max="2" width="44" customWidth="1"/>
+            </cols>
+            <sheetData><row r="1"><c r="C1"><v>1</v></c></row></sheetData>
+        </worksheet>"#,
+    );
+    let default_column = 53.0 * 4.0 / 3.0;
+
+    let rect = workbook.cell_rect(SheetId(0), cell("C1")).unwrap();
+    assert_eq!(rect.x, 88.0 + 352.0);
+    assert!((rect.w - default_column).abs() < 0.01, "{rect:?}");
+    assert_eq!(
+        workbook
+            .cell_scroll_position(SheetId(0), cell("C1"))
+            .unwrap(),
+        (440.0, 0.0)
+    );
+    let info = workbook.sheet_info().unwrap();
+    assert!(
+        (info.content_width - (440.0 + 2.0 * default_column)).abs() < 0.01,
+        "{}",
+        info.content_width
+    );
+}
+
 #[test]
 fn collaboration_vectors_diffs_and_deterministic_baseline_handshake() {
     let bytes = sample_xlsx();
@@ -10664,7 +10741,7 @@ fn twin_anchors_on_one_chart_part_move_independently() {
         .unwrap()
         .expect("the fixture anchors a frame under this point");
     let right = workbook
-        .chart_at_point(&viewport, 620.0, 100.0)
+        .chart_at_point(&viewport, 700.0, 100.0)
         .unwrap()
         .expect("the fixture anchors a second frame under this point");
     assert_ne!(
@@ -13399,9 +13476,11 @@ fn oversized_column_width_opens_at_excel_limit_and_survives_save() {
         workbook.sheet(SheetId(0)).unwrap().col_widths.get(&1),
         Some(&255.0)
     );
-    assert_eq!(
-        workbook.cell_rect(SheetId(0), cell("B1")).unwrap().w,
-        xlsx_render::geometry::col_chars_to_px(255.0)
+    assert!(
+        (workbook.cell_rect(SheetId(0), cell("B1")).unwrap().w
+            - xlsx_render::geometry::col_chars_to_px(255.0))
+        .abs()
+            < 0.01
     );
     assert_eq!(
         package_map(&workbook.save().unwrap())["xl/worksheets/sheet1.xml"],

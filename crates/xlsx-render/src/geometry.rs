@@ -50,9 +50,9 @@ pub fn geometry_row_storage_allocations() -> u64 {
     ROW_STORAGE_ALLOCATIONS.get()
 }
 
-/// the stored `<col width>` of excel's default 64px calibri 11 column: 8.43
-/// digits plus padding.
-pub const DEFAULT_COL_WIDTH_CHARS: f64 = 9.140625;
+/// the stored `<col width>` of an unsized calibri 11 column: 8 digits of 6pt
+/// plus 5pt of padding, 53pt.
+pub const DEFAULT_COL_WIDTH_CHARS: f64 = 8.83203125;
 /// default row height in points (excel default for 11pt calibri).
 pub const DEFAULT_ROW_HEIGHT_PT: f64 = 15.0;
 /// excel's tallest row.
@@ -61,13 +61,15 @@ const MAX_ROW_HEIGHT_PT: f64 = 409.5;
 const DEFAULT_BASE_COL_WIDTH: f64 = 8.0;
 /// point size assumed for a cell whose style names none.
 const DEFAULT_FONT_SIZE_PT: f64 = 11.0;
-/// max-digit-width of the default font (calibri 11) in pixels at 96dpi.
+/// calibri 11's widest digit in whole pixels at 96dpi. the renderer does not
+/// count widths in it: it counts the normal font's whole-point digit, see
+/// [`ColumnScale`].
 pub const MAX_DIGIT_WIDTH_PX: f64 = 7.0;
 /// css/screen pixels per point at 96dpi (96/72).
 pub const PX_PER_PT: f64 = 96.0 / 72.0;
 pub const EMU_PER_PT: f64 = 12_700.0;
 
-/// a stored column width -> pixels in the default face (calibri 11), see [`ColumnScale`].
+/// a stored column width -> screen pixels in the default face (calibri 11), see [`ColumnScale`].
 pub fn col_chars_to_px(chars: f64) -> f32 {
     ColumnScale::DEFAULT.pixels(chars)
 }
@@ -82,17 +84,19 @@ struct ColumnScale {
 
 impl ColumnScale {
     const DEFAULT: Self = Self {
-        digit: MAX_DIGIT_WIDTH_PX,
-        dpi: 96.0,
+        digit: 6.0,
+        dpi: 72.0,
     };
 
-    /// the screen scale of `normal`: its widest digit rounded to whole pixels.
+    /// the screen scale of `normal`: its widest digit rounded to whole points
+    /// at 72dpi, as [`PrintMetrics`] counts it. the canvas draws text unhinted,
+    /// wider than a whole-pixel digit at 96dpi (7px for calibri 11).
     fn screen(normal: NormalFace<'_>) -> Self {
         Self {
-            digit: (digit_advance_em(normal.family) * normal.size_pt * PX_PER_PT)
+            digit: (digit_advance_em(normal.family) * normal.size_pt)
                 .round()
                 .max(1.0),
-            dpi: 96.0,
+            dpi: 72.0,
         }
     }
 
@@ -104,15 +108,15 @@ impl ColumnScale {
     }
 
     /// a screen column no `<col>` sizes: `defaultColWidth`, else `baseColWidth`
-    /// digits plus 5 pixels of padding and gridline, rounded up to a multiple
-    /// of 8 (ecma-376 §18.3.1.81).
+    /// digits plus 5 device pixels of padding and gridline (ecma-376
+    /// §18.3.1.81), as [`PrintMetrics::base_column_pixels`] counts it.
     fn default_pixels(self, format: &SheetFormat) -> f32 {
         format.default_col_width.map_or_else(
             || {
                 let base = format
                     .base_col_width
                     .map_or(DEFAULT_BASE_COL_WIDTH, f64::from);
-                (((base * self.digit + 5.0) / 8.0).ceil() * 8.0) as f32
+                ((base * self.digit + 5.0) * 96.0 / self.dpi) as f32
             },
             |width| self.pixels(width),
         )
@@ -1309,6 +1313,11 @@ impl GridGeometry {
         self.columns.offset(col)
     }
 
+    /// the digit in points a stored column width counts on this grid.
+    pub fn column_digit_pt(&self) -> f32 {
+        (self.column_scale.digit * 72.0 / self.column_scale.dpi) as f32
+    }
+
     pub fn row_y(&self, row: RowId) -> f32 {
         self.rows.offset(row)
     }
@@ -2145,7 +2154,10 @@ mod tests {
     #[test]
     fn unit_conversion_anchors() {
         let px = col_chars_to_px(DEFAULT_COL_WIDTH_CHARS);
-        assert!((px - 64.0).abs() < 0.1, "default col width was {px}");
+        assert!(
+            (px - 53.0 * 4.0 / 3.0).abs() < 0.01,
+            "default col width was {px}"
+        );
         assert_eq!(row_pt_to_px(DEFAULT_ROW_HEIGHT_PT), 20.0);
         assert_eq!(col_chars_to_px(0.0), 0.0);
         assert_eq!(emu_to_px(9_525), 1.0);
@@ -2161,19 +2173,38 @@ mod tests {
         styles
     }
 
+    /// a width in points as the renderer's 96dpi pixels, to a hundredth.
+    fn assert_pt(px: f32, pt: f64) {
+        assert!(
+            (f64::from(px) - pt * 4.0 / 3.0).abs() < 0.01,
+            "{px}px is not {pt}pt"
+        );
+    }
+
+    #[test]
+    fn screen_columns_are_the_widths_excel_draws() {
+        // excel for mac prints a stored 11 at 66pt and a stored 44 at 264pt; an
+        // unsized calibri 11 column is 8 digits of 6pt plus 5pt.
+        let sheet = sheet_with(&[(0, 11.0), (1, 44.0)], &[]);
+        let grid = GridGeometry::new(&sheet, &normal_styles("Calibri", 11.0));
+        assert_pt(grid.col_x(1), 66.0);
+        assert_pt(grid.col_x(2) - grid.col_x(1), 264.0);
+        assert_pt(grid.col_x(3) - grid.col_x(2), 53.0);
+    }
+
     #[test]
     fn screen_columns_count_in_the_normal_fonts_digit() {
         let sheet = sheet_with(&[(0, 17.0), (2, 0.0)], &[]);
         let calibri = GridGeometry::new(&sheet, &normal_styles("Calibri", 11.0));
-        assert_eq!(calibri.col_x(1), 119.0);
-        assert_eq!(calibri.col_x(2) - calibri.col_x(1), 64.0);
+        assert_pt(calibri.col_x(1), 102.0);
+        assert_pt(calibri.col_x(2) - calibri.col_x(1), 53.0);
         assert_eq!(calibri.col_x(3), calibri.col_x(2));
-        let verdana = GridGeometry::new(&sheet, &normal_styles("Verdana", 10.0));
-        assert_eq!(verdana.col_x(1), 136.0);
-        assert_eq!(verdana.col_x(2) - verdana.col_x(1), 72.0);
+        let verdana = GridGeometry::new(&sheet, &normal_styles("Verdana", 12.0));
+        assert_pt(verdana.col_x(1), 136.0);
+        assert_pt(verdana.col_x(2) - verdana.col_x(1), 69.0);
         let arial = GridGeometry::new(&sheet, &normal_styles("Arial", 10.0));
-        assert_eq!(arial.col_x(1), 119.0);
-        assert_eq!(arial.col_x(2) - arial.col_x(1), 64.0);
+        assert_pt(arial.col_x(1), 102.0);
+        assert_pt(arial.col_x(2) - arial.col_x(1), 53.0);
     }
 
     #[test]
@@ -2182,33 +2213,33 @@ mod tests {
         let mut sheet = sheet_with(&[(0, 17.0), (2, 0.0)], &[]);
         sheet.format.default_col_width = Some(22.86);
         let grid = GridGeometry::new(&sheet, &calibri);
-        assert_eq!(grid.col_x(1), 119.0);
-        assert_eq!(grid.col_x(2) - grid.col_x(1), 160.0);
+        assert_pt(grid.col_x(1), 102.0);
+        assert_pt(grid.col_x(2) - grid.col_x(1), 137.0);
         assert_eq!(grid.col_x(3), grid.col_x(2));
-        assert_eq!(grid.col_x(4) - grid.col_x(3), 160.0);
+        assert_pt(grid.col_x(4) - grid.col_x(3), 137.0);
         sheet.format.base_col_width = Some(20);
-        assert_eq!(GridGeometry::new(&sheet, &calibri).col_x(2), 279.0);
+        assert_pt(GridGeometry::new(&sheet, &calibri).col_x(2), 239.0);
 
         sheet.format.default_col_width = None;
         sheet.format.base_col_width = Some(10);
         let grid = GridGeometry::new(&sheet, &calibri);
-        assert_eq!(grid.col_x(2) - grid.col_x(1), 80.0);
-        let verdana = GridGeometry::new(&sheet, &normal_styles("Verdana", 10.0));
-        assert_eq!(verdana.col_x(2) - verdana.col_x(1), 88.0);
+        assert_pt(grid.col_x(2) - grid.col_x(1), 65.0);
+        let verdana = GridGeometry::new(&sheet, &normal_styles("Verdana", 12.0));
+        assert_pt(verdana.col_x(2) - verdana.col_x(1), 85.0);
         sheet.format.default_col_width = Some(10.66);
-        let verdana = GridGeometry::new(&sheet, &normal_styles("Verdana", 10.0));
-        assert_eq!(verdana.col_x(2) - verdana.col_x(1), 85.0);
+        let verdana = GridGeometry::new(&sheet, &normal_styles("Verdana", 12.0));
+        assert_pt(verdana.col_x(2) - verdana.col_x(1), 85.0);
     }
 
     #[test]
     fn resized_columns_keep_the_normal_fonts_digit() {
-        let styles = normal_styles("Verdana", 10.0);
+        let styles = normal_styles("Verdana", 12.0);
         let mut sheet = sheet_with(&[(0, 17.0)], &[]);
         let mut grid = GridGeometry::new(&sheet, &styles);
         sheet.col_widths.insert(0, 10.0);
         grid.update_columns(&sheet, &styles, [0]);
         assert_eq!(grid.col_x(1), GridGeometry::new(&sheet, &styles).col_x(1));
-        assert_eq!(grid.col_x(1), 80.0);
+        assert_pt(grid.col_x(1), 80.0);
     }
 
     #[test]

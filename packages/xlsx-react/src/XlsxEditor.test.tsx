@@ -415,7 +415,7 @@ describe('XlsxEditor grid pointer handling', () => {
   // the accessible mirror reports every selected cell, so a whole-track
   // selection is visible there however far past the painted window it reaches.
   const VIEWPORT_ROWS = 31;
-  const VIEWPORT_COLUMNS = 10;
+  const VIEWPORT_COLUMNS = 9;
   const selectedAddresses = (view: Awaited<ReturnType<typeof mountEditor>>) =>
     Array.from(view.view.queryAllByRole('gridcell', { selected: true }) as Element[],
       (cell) => (cell.textContent ?? '').split(',')[0]!.trim());
@@ -573,7 +573,7 @@ describe('XlsxEditor grid pointer handling', () => {
     fireEvent.mouseDown(grid.querySelector('[data-testid="xlsx-row-headers"] [data-row="0"]')!);
     await waitFor(() => expect(selectedAddresses(view).length).toBe(VIEWPORT_COLUMNS), MOUNTED);
     expect(selectedAddresses(view)).toEqual(
-      ['A1', 'B1', 'C1', 'D1', 'E1', 'F1', 'G1', 'H1', 'I1', 'J1']);
+      ['A1', 'B1', 'C1', 'D1', 'E1', 'F1', 'G1', 'H1', 'I1']);
     expect(view.selectionBox()!.style.width).toBe(
       `${Math.round(plain.grid.colOffsets[VIEWPORT_COLUMNS]!) - Math.round(plain.grid.colOffsets[0]!)}px`);
     expect(view.selectionBox()!.style.height).toBe(
@@ -709,6 +709,47 @@ describe('XlsxEditor grid pointer handling', () => {
       { type: 'setColWidth', sheet: 0, col: 1, width },
       { type: 'setColWidth', sheet: 0, col: 2, width },
       { type: 'setColWidth', sheet: 0, col: 3, width },
+    ]);
+  });
+
+  // the first font is the normal one: Calibri 10 counts widths in a 5pt digit.
+  const calibri10 = async () => {
+    const zip = await JSZip.loadAsync(plain.bytes);
+    const styles = await zip.file('xl/styles.xml')!.async('string');
+    zip.file('xl/styles.xml', styles.replace('<sz val="11"/>', '<sz val="10"/>'));
+    const small = fixtureFrom(await zip.generateAsync({ type: 'uint8array' }));
+    expect(small.grid.columnDigitPt).toBe(5);
+    return small;
+  };
+  const dragBoundary = (band: Element, grid: GridMeta, boundary: number) => {
+    const start = grid.colOffsets[boundary]!;
+    fireEvent.pointerDown(band, { button: 0, clientX: start, clientY: 5, pointerId: 5 });
+    fireEvent.pointerMove(band, { clientX: start + 35, clientY: 5, pointerId: 5 });
+    fireEvent.pointerUp(band, { clientX: start + 35, clientY: 5, pointerId: 5 });
+    return (grid.colSizes?.[boundary - 1] ?? start - grid.colOffsets[boundary - 1]!) + 35;
+  };
+
+  it('resizes a lone column in the digit of a workbook whose normal font is Calibri 10', async () => {
+    const small = await calibri10();
+    const view = await mountWithHeaders(small);
+    const applyOps = spyOn(view.workbook(), 'applyOps');
+    const size = dragBoundary(columnBand(view), small.grid, 2);
+    expect(applyOps.mock.calls.map(([ops]) => ops)).toEqual([
+      [{ type: 'setColWidth', sheet: 0, col: 1, width: columnWidthFromPx(size, 5) }],
+    ]);
+  });
+
+  it('resizes a column run in the digit of a workbook whose normal font is Calibri 10', async () => {
+    const small = await calibri10();
+    const view = await mountWithHeaders(small);
+    const band = columnBand(view);
+    fireEvent.mouseDown(band.querySelector('[data-col="1"]')!);
+    fireEvent.mouseDown(band.querySelector('[data-col="3"]')!, { shiftKey: true });
+    await waitFor(() => expect(selectedAddresses(view)).toHaveLength(VIEWPORT_ROWS * 3), MOUNTED);
+    const applyOps = spyOn(view.workbook(), 'applyOps');
+    const width = columnWidthFromPx(dragBoundary(band, small.grid, 4), 5);
+    expect(applyOps.mock.calls.map(([ops]) => ops)).toEqual([
+      [1, 2, 3].map((col) => ({ type: 'setColWidth', sheet: 0, col, width })),
     ]);
   });
 

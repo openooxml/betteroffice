@@ -1,5 +1,8 @@
 import type { NumberFormatLayout, TextAlign, TextCmd } from '../display-list/types';
 
+/** Slack for float sums of digits that fill a fit's width exactly. */
+const FIT_SLACK_PX = 0.01;
+
 /** Paints one run of `cmd` anchored at `x` by `align`, which the context's textAlign matches. */
 export type PaintRun = (
   ctx: CanvasRenderingContext2D,
@@ -25,30 +28,45 @@ export function paintNumberFormat(
     return;
   }
   ctx.textAlign = 'left';
+  const fit = layout.fit;
+  const budget = fit ? fit.width + FIT_SLACK_PX : layout.width;
   let cursor = 0;
   let fixed = 0;
+  let counted = 0;
   let hasFill = false;
+  const add = (segment: string) => {
+    const width = segment ? ctx.measureText(segment).width : 0;
+    fixed += width;
+    counted += fit ? fitWidth(segment, fit.digit, layout.general !== undefined, ctx) : width;
+  };
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
     const index = utf16Index(text, part.offset);
-    fixed += measureRange(ctx, text, cursor, index);
+    add(text.slice(cursor, index));
     if (part.kind === 'padding') {
-      fixed += ctx.measureText(part.character).width;
+      add(part.character);
       cursor = index + 1;
     } else {
       hasFill = true;
       cursor = index;
     }
   }
-  fixed += measureRange(ctx, text, cursor, text.length);
-  if (layout.overflow && fixed > layout.width) {
-    const fitted = layout.general === undefined ? undefined : fitGeneral(layout.general, layout.width, ctx);
+  add(cursor === 0 ? text : text.slice(cursor));
+  const room = fit ? fit.room + FIT_SLACK_PX : Infinity;
+  if (layout.overflow && (counted > budget || fixed > room)) {
+    const measure = fit
+      ? (value: string) => ctx.measureText(value).width > room ? Infinity : fitWidth(value, fit.digit, true, ctx)
+      : (value: string) => ctx.measureText(value).width;
+    const fitted = layout.general === undefined ? undefined : fitGeneral(layout.general, budget, measure);
     const result = fitted ?? hashes(layout.width, ctx);
-    paintRun(ctx, cmd, result, layout.left + offset(align, layout.width, ctx.measureText(result).width), 'left');
+    const used = ctx.measureText(result).width;
+    const [left, span] = fitted === undefined ? [layout.left, layout.width] : laidOut(layout, used);
+    paintRun(ctx, cmd, result, left + offset(align, span, used), 'left');
     return;
   }
   const extra = hasFill ? Math.max(0, layout.width - fixed) : 0;
-  let x = layout.left + offset(align, layout.width, fixed + extra);
+  const [left, span] = laidOut(layout, fixed);
+  let x = left + offset(align, span, fixed + extra);
   cursor = 0;
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
@@ -84,9 +102,17 @@ function utf16Index(text: string, offset: number): number {
   return index;
 }
 
-function measureRange(ctx: CanvasRenderingContext2D, text: string, start: number, end: number): number {
-  if (end <= start) return 0;
-  return ctx.measureText(start === 0 && end === text.length ? text : text.slice(start, end)).width;
+/** `value`'s width by Excel's count: a General value's characters each at `digit`, else its ASCII digits at `digit` and the rest measured. */
+function fitWidth(value: string, digit: number, general: boolean, ctx: CanvasRenderingContext2D): number {
+  if (general) return [...value].length * digit;
+  const rest = value.replace(/[0-9]/g, '');
+  return (value.length - rest.length) * digit + (rest ? ctx.measureText(rest).width : 0);
+}
+
+/** Where text `width` px wide is laid out: across the cell's room when a fit approved it wider than the padded width. */
+function laidOut(layout: NumberFormatLayout, width: number): [number, number] {
+  const fit = layout.fit;
+  return fit && width > layout.width ? [layout.left - (fit.room - layout.width) / 2, fit.room] : [layout.left, layout.width];
 }
 
 function offset(align: TextAlign, width: number, used: number): number {
@@ -98,7 +124,7 @@ function hashes(width: number, ctx: CanvasRenderingContext2D): string {
   return advance > 0 && width > 0 ? '#'.repeat(Math.max(1, Math.floor(width / advance))) : '';
 }
 
-function fitGeneral(value: number, width: number, ctx: CanvasRenderingContext2D): string | undefined {
+function fitGeneral(value: number, width: number, measure: (text: string) => number): string | undefined {
   if (!Number.isFinite(value) || value === 0) return undefined;
   const exponent = Math.floor(Math.log10(Math.abs(value)));
   if (exponent >= -4 && exponent < 11) {
@@ -106,12 +132,12 @@ function fitGeneral(value: number, width: number, ctx: CanvasRenderingContext2D)
       const factor = 10 ** decimals;
       const rounded = Math.sign(value) * Math.round(Math.abs(value) * factor) / factor;
       const candidate = trimZeros(rounded.toFixed(decimals));
-      if (Number(candidate) !== 0 && ctx.measureText(candidate).width <= width) return candidate;
+      if (Number(candidate) !== 0 && measure(candidate) <= width) return candidate;
     }
   }
   for (let decimals = 5; decimals >= 0; decimals--) {
     const candidate = scientific(value, decimals);
-    if (ctx.measureText(candidate).width <= width) return candidate;
+    if (measure(candidate) <= width) return candidate;
   }
   return undefined;
 }

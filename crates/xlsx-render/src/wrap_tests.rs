@@ -173,7 +173,7 @@ fn an_unsized_row_grows_to_its_word_wrapped_lines() {
         text("alpha beta gamma delta"),
         wrap_alignment(),
     )]);
-    assert_lines(&wb, 0, 4.0);
+    assert_lines(&wb, 0, 3.0);
     wb.sheets[0].col_widths.insert(0, 12.0);
     assert_lines(&wb, 0, 2.0);
 }
@@ -284,7 +284,7 @@ fn accounting_text_padding_still_wraps() {
         wrap_alignment(),
     )]);
     wb.styles.cell_xfs[0].num_fmt_id = Some(44);
-    assert_lines(&wb, 0, 4.0);
+    assert_lines(&wb, 0, 3.0);
     let cmds = text_commands(&wb);
     assert!(cmds[0]["wrap"].is_object(), "{cmds:?}");
     assert!(cmds[0].get("numberFormat").is_none(), "{cmds:?}");
@@ -297,7 +297,7 @@ fn an_unsized_row_grows_to_the_formatted_text_it_wraps() {
         .num_fmts
         .push((164, "0;0;0;\"alpha beta gamma delta \"@".into()));
     wb.styles.cell_xfs[0].num_fmt_id = Some(164);
-    assert_lines(&wb, 0, 4.0);
+    assert_lines(&wb, 0, 3.0);
     let cmds = text_commands(&wb);
     assert_eq!(cmds[0]["text"], "alpha beta gamma delta x", "{cmds:?}");
     assert!(cmds[0]["wrap"].is_object(), "{cmds:?}");
@@ -405,10 +405,10 @@ fn a_merge_across_the_frozen_rows_lays_out_as_before() {
     let clip = Rect {
         x: 0.0,
         y: 0.0,
-        w: 64.0,
+        w: 70.666664,
         h: 20.0,
     };
-    let laid_out = |baselines: [f32; 3]| [(2.0, clip, 60.0, 18.666666, baselines.to_vec())];
+    let laid_out = |baselines: [f32; 3]| [(2.0, clip, 66.666664, 18.666666, baselines.to_vec())];
     assert_eq!(
         layout(VAlign::Bottom),
         laid_out([-22.266666, -3.5999994, 15.066667])

@@ -409,6 +409,18 @@ export interface NumberFormatLayout {
     }[];
     general?: number;
     overflow?: boolean;
+    /**
+     * Excel's fit test on screen, for a regular cell in the normal font: the text fits when
+     * a General value's characters, each `digit` px, or another format's ASCII digits
+     * at `digit` px and its other characters as measured, take at most `width` px,
+     * and the drawn text takes at most `room`, the cell less its indents, where it
+     * is then laid out. Absent, the measured text must fit `width` above.
+     */
+    fit?: {
+        digit: number;
+        width: number;
+        room: number;
+    };
 }
 /** Fractions of an image discarded from each edge; absent edges are `0`. */
 export interface ImageCrop {
@@ -469,6 +481,14 @@ export interface GridMeta {
      */
     rowSizes?: number[];
     colSizes?: number[];
+    /**
+     * The normal font's digit in points, the unit a stored column width counts
+     * (ECMA-376 §18.3.1.13): on screen a stored width `w` draws
+     * `floor((256 * w + floor(128 / d)) / 256 * d)` points, `d` being this digit.
+     * On a print list, the print font's digit in points. Absent on lists that
+     * predate the field.
+     */
+    columnDigitPt?: number;
 }
 export interface HyperlinkRegion {
     top: number;

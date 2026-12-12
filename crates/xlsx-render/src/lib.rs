@@ -59,7 +59,7 @@ pub use header_footer_layout::{
     section_lines,
 };
 pub use hit::chart_at_point;
-pub use number_format::{NumberFormatLayout, paint_number_format};
+pub use number_format::{NumberFit, NumberFormatLayout, paint_number_format};
 pub use paginate::{
     Margins, PageOrder, PaginateError, PaperSize, PrintLayoutInput, PrintPage, PrintScaling,
     paginate, paper_size_for_code, parse_paper_dimension,
@@ -1021,6 +1021,7 @@ where
         col_offsets: cols.offsets(),
         row_sizes: rows.sizes(),
         col_sizes: cols.sizes(),
+        column_digit_pt: Some(geom.column_digit_pt()),
     };
     let hyperlinks = sheet_ref
         .hyperlinks
@@ -1360,6 +1361,18 @@ where
                     _ => None,
                 },
                 overflow: matches!(cell.value, CellValue::Number { .. }),
+                fit: match cell.value {
+                    CellValue::Number { .. }
+                        if print.is_none() && !bold && in_normal_font(font, styles) =>
+                    {
+                        Some(NumberFit {
+                            digit: geom.column_digit_pt() * 96.0 / 72.0,
+                            width: cell_box.w - 5.0 * 96.0 / 72.0 - left_indent - right_indent,
+                            room: cell_box.w - left_indent - right_indent,
+                        })
+                    }
+                    _ => None,
+                },
             });
         let (rotation_deg, stacked) = if hyperlink_only {
             (None, false)
@@ -1446,6 +1459,7 @@ where
             let number_format = number_format.map(|mut layout| {
                 layout.left = 0.0;
                 layout.width = rotated_available_length(text_box.w, text_box.h, deg, size);
+                layout.fit = None;
                 layout
             });
             (
@@ -2429,6 +2443,17 @@ struct ResolvedFont {
     color: Option<Arc<str>>,
 }
 
+/// whether a cell draws in the normal font's face and size, the font a
+/// column's width in characters counts.
+fn in_normal_font(font: Option<&ResolvedFont>, styles: &Stylesheet) -> bool {
+    let normal = geometry::normal_font(styles);
+    let face = |name: Option<&str>| name.map(|name| name.trim().to_ascii_lowercase());
+    let family = font.and_then(|font| font.family.as_deref());
+    let size = |size_pt: Option<f64>| size_pt.unwrap_or(f64::from(FONT_SIZE_PT));
+    (family.is_none() || face(family) == face(normal.and_then(|font| font.name.as_deref())))
+        && size(font.and_then(|font| font.size_pt)) == size(normal.and_then(|font| font.size_pt))
+}
+
 #[derive(Clone)]
 struct ResolvedBorder {
     top: Option<ResolvedBorderEdge>,
@@ -3155,6 +3180,281 @@ mod tests {
     }
 
     #[test]
+    fn a_number_excel_shows_whole_paints_whole_at_the_true_digit_advance() {
+        let mut wb = Workbook::default();
+        wb.styles.cell_xfs.push(Xf {
+            num_fmt_id: Some(1),
+            ..Xf::default()
+        });
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.col_widths.insert(0, 13.0);
+        let mut cell = num_cell(123_456_789_012.0);
+        cell.style = Some(0);
+        sheet.set_cell(CellRef::new(0, 0), cell);
+        wb.sheets.push(sheet);
+        let vp = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        };
+        let dl = build_display_list(&wb, SheetId(0), &vp).unwrap();
+        let Some(DrawCmd::Text {
+            text,
+            number_format: Some(layout),
+            align,
+            ..
+        }) = dl
+            .commands
+            .iter()
+            .find(|c| matches!(c, DrawCmd::Text { .. }))
+        else {
+            panic!("missing numeric layout")
+        };
+        // excel shows twelve digits whole in a stored width of 13; the canvas
+        // draws calibri 11 unhinted, a digit advancing 1038/2048 em.
+        let digit = (1038.0 / 2048.0 * 11.0 * geometry::PX_PER_PT) as f32;
+        let mut displayed = String::new();
+        paint_number_format(
+            text,
+            layout,
+            *align,
+            |s| s.chars().count() as f32 * digit,
+            |run, _| displayed.push_str(run),
+        );
+        assert_eq!(displayed, "123456789012");
+    }
+
+    /// column A's width in points, to a hundredth, and what A1 = 12345678
+    /// (General) shows in it, each character measured at the font's own digit.
+    fn general_number_in_column(name: &str, size_pt: f64, stored: Option<f64>) -> (f32, String) {
+        let (column_pt, shown, _) =
+            general_number_in_font(name, size_pt, size_pt, false, stored, 12_345_678.0);
+        (column_pt, shown)
+    }
+
+    /// as [`general_number_in_column`], with A1 = `value` set in `cell_pt` of the
+    /// normal font's face, bold or not; also where the painted text starts.
+    fn general_number_in_font(
+        name: &str,
+        size_pt: f64,
+        cell_pt: f64,
+        bold: bool,
+        stored: Option<f64>,
+        value: f64,
+    ) -> (f32, String, f32) {
+        let mut wb = Workbook::default();
+        let font = |size_pt, bold| Font {
+            name: Some(name.into()),
+            size_pt: Some(size_pt),
+            bold,
+            ..Font::default()
+        };
+        wb.styles.fonts = vec![font(size_pt, false), font(cell_pt, bold)];
+        wb.styles.cell_xfs.extend([0, 1].map(|font| Xf {
+            font: Some(font),
+            ..Xf::default()
+        }));
+        let mut sheet = Sheet::new("Sheet1");
+        if let Some(width) = stored {
+            sheet.col_widths.insert(0, width);
+        }
+        let mut cell = num_cell(value);
+        cell.style = Some(1);
+        sheet.set_cell(CellRef::new(0, 0), cell);
+        wb.sheets.push(sheet);
+        let vp = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        };
+        let dl = build_display_list(&wb, SheetId(0), &vp).unwrap();
+        let Some(DrawCmd::Text {
+            text,
+            number_format: Some(layout),
+            align,
+            ..
+        }) = dl
+            .commands
+            .iter()
+            .find(|c| matches!(c, DrawCmd::Text { .. }))
+        else {
+            panic!("missing numeric layout")
+        };
+        let em = match (name, bold) {
+            ("Verdana", true) => 0.711,
+            ("Aptos", _) => 0.534,
+            ("Verdana", _) => 0.6362,
+            ("Tahoma", _) => 0.5464,
+            _ => 1038.0 / 2048.0,
+        };
+        let digit = (em * cell_pt * geometry::PX_PER_PT) as f32;
+        let mut displayed = String::new();
+        let mut start = f32::INFINITY;
+        paint_number_format(
+            text,
+            layout,
+            *align,
+            |s| s.chars().count() as f32 * digit,
+            |run, x| {
+                displayed.push_str(run);
+                start = start.min(x);
+            },
+        );
+        let column_pt = (dl.grid.col_offsets[1] * 75.0).round() / 100.0;
+        (column_pt, displayed, start)
+    }
+
+    #[test]
+    fn a_general_number_fills_an_unsized_column_as_excel_shows_it() {
+        // excel for mac 16.115.3 shows 12345678 whole in each unsized column:
+        // 8 characters of a whole-point digit plus 5pt.
+        let shown: Vec<_> = [
+            ("Calibri", 11.0),
+            ("Aptos", 12.0),
+            ("Verdana", 10.0),
+            ("Tahoma", 10.0),
+        ]
+        .into_iter()
+        .map(|(name, size_pt)| {
+            let (column_pt, shown, start) =
+                general_number_in_font(name, size_pt, size_pt, false, None, 12_345_678.0);
+            (name, column_pt, shown, start >= 0.0)
+        })
+        .collect();
+        let whole = String::from("12345678");
+        assert_eq!(
+            shown,
+            [
+                ("Calibri", 53.0, whole.clone(), true),
+                ("Aptos", 53.0, whole.clone(), true),
+                ("Verdana", 53.0, whole.clone(), true),
+                ("Tahoma", 45.0, whole, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_counted_number_drawn_wider_than_its_cell_is_not_cut_off() {
+        let mut wb = Workbook::default();
+        wb.styles.fonts = vec![Font {
+            name: Some("Tahoma".into()),
+            size_pt: Some(10.0),
+            ..Font::default()
+        }];
+        wb.styles.cell_xfs.push(Xf {
+            font: Some(0),
+            num_fmt_id: Some(1),
+            ..Xf::default()
+        });
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.col_widths.insert(0, 16.0);
+        let mut cell = num_cell(123_456_789_012_345.0);
+        cell.style = Some(0);
+        sheet.set_cell(CellRef::new(0, 0), cell);
+        wb.sheets.push(sheet);
+        let vp = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        };
+        let dl = build_display_list(&wb, SheetId(0), &vp).unwrap();
+        let Some(DrawCmd::Text {
+            text,
+            number_format: Some(layout),
+            align,
+            ..
+        }) = dl
+            .commands
+            .iter()
+            .find(|c| matches!(c, DrawCmd::Text { .. }))
+        else {
+            panic!("missing numeric layout")
+        };
+        let digit = (0.5464 * 10.0 * geometry::PX_PER_PT) as f32;
+        let mut runs = Vec::new();
+        paint_number_format(
+            text,
+            layout,
+            *align,
+            |s| s.chars().count() as f32 * digit,
+            |run, x| runs.push((run.to_string(), x)),
+        );
+        assert!(
+            runs.iter()
+                .all(|(run, x)| *x >= 0.0 && run.chars().all(|c| c == '#')),
+            "{runs:?}"
+        );
+    }
+
+    #[test]
+    fn a_number_in_a_larger_font_than_the_normal_one_stays_inside_its_cell() {
+        let (_, shown, start) =
+            general_number_in_font("Calibri", 11.0, 16.0, false, None, 12_345_678.0);
+        assert_ne!(shown, "12345678");
+        assert!(start >= 0.0, "{shown} starts at {start}");
+    }
+
+    #[test]
+    fn a_bold_number_whose_digits_are_wider_stays_inside_its_cell() {
+        let (_, shown, start) =
+            general_number_in_font("Verdana", 10.0, 10.0, true, None, 12_345_678.0);
+        assert_ne!(shown, "12345678");
+        assert!(start >= 0.0, "{shown} starts at {start}");
+    }
+
+    #[test]
+    fn a_general_fallback_drawn_wider_than_its_padded_width_starts_inside_its_cell() {
+        let (_, shown, start) =
+            general_number_in_font("Tahoma", 10.0, 10.0, false, None, 123_456_789.0);
+        assert_eq!(shown, "1.23E+08");
+        assert!(start >= 0.0, "{shown} starts at {start}");
+    }
+
+    #[test]
+    fn a_general_number_narrower_than_its_digits_falls_back_as_excel_shows_it() {
+        // excel for mac 16.115.3: 1.2E+07 one point narrower than 12345678
+        // fits, 1E+07 once 1.2E+07's seven characters no longer fit.
+        for (name, size_pt, stored, column, expected) in [
+            ("Calibri", 11.0, 8.6, 52.0, "1.2E+07"),
+            ("Calibri", 11.0, 7.6, 46.0, "1E+07"),
+            ("Tahoma", 10.0, 8.8, 44.0, "1.2E+07"),
+            ("Tahoma", 10.0, 7.8, 39.0, "1E+07"),
+        ] {
+            let shown = general_number_in_column(name, size_pt, Some(stored));
+            assert_eq!(shown, (column, expected.to_string()), "{name} {size_pt}");
+        }
+    }
+
+    #[test]
+    fn the_grid_names_the_digit_a_stored_column_width_counts() {
+        let vp = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        };
+        let digit = |name: &str, size_pt: f64| {
+            let mut wb = Workbook::default();
+            wb.styles.fonts = vec![Font {
+                name: Some(name.into()),
+                size_pt: Some(size_pt),
+                ..Font::default()
+            }];
+            wb.sheets.push(Sheet::new("Sheet1"));
+            build_display_list(&wb, SheetId(0), &vp)
+                .unwrap()
+                .grid
+                .column_digit_pt
+        };
+        // calibri's digit is 1038/2048 em, in whole points.
+        assert_eq!(digit("Calibri", 11.0), Some(6.0));
+        assert_eq!(digit("Calibri", 10.0), Some(5.0));
+    }
+
+    #[test]
     fn fill_only_sections_reach_the_painter() {
         let mut wb = Workbook::default();
         wb.styles.num_fmts.push((164, "*x".into()));
@@ -3266,8 +3566,9 @@ mod tests {
             })
             .unwrap();
         let dc = geometry::col_chars_to_px(geometry::DEFAULT_COL_WIDTH_CHARS);
-        assert_eq!(long_text.x, dc * 2.0);
-        assert_eq!(long_text.w, dc * 5.0);
+        assert!((long_text.x - dc * 2.0).abs() < 0.01);
+        // the label spans four default columns at excel for mac's width.
+        assert!((long_text.w - dc * 4.0).abs() < 0.01);
     }
 
     /// A neighbour the painter draws is not blank, whatever draws it: it also
@@ -3305,7 +3606,7 @@ mod tests {
             tooltip: None,
             display: Some("Open".into()),
         });
-        assert_eq!(clip_of(sheet), dc * 2.0);
+        assert!((clip_of(sheet) - dc * 2.0).abs() < 0.01);
     }
 
     /// A frozen split is a pane boundary: Excel does not run text across it,
@@ -3378,20 +3679,29 @@ mod tests {
                 .unwrap();
             (clip.x, clip.w)
         };
+        let close = |(x, w): (f32, f32), (at, width): (f32, f32)| {
+            (x - at).abs() < 0.01 && (w - width).abs() < 0.01
+        };
 
         let mut open = Sheet::new("Sheet1");
         open.set_cell(CellRef::new(0, 1), text_cell(long));
-        assert_eq!(clip_of(open, Stylesheet::default()), (dc, dc * 6.0));
+        assert!(close(clip_of(open, Stylesheet::default()), (dc, dc * 6.0)));
 
         let mut blocked = Sheet::new("Sheet1");
         blocked.set_cell(CellRef::new(0, 1), text_cell(long));
         blocked.set_cell(CellRef::new(0, 3), num_cell(1.0));
-        assert_eq!(clip_of(blocked, Stylesheet::default()), (dc, dc * 2.0));
+        assert!(close(
+            clip_of(blocked, Stylesheet::default()),
+            (dc, dc * 2.0)
+        ));
 
         let mut merged = Sheet::new("Sheet1");
         merged.set_cell(CellRef::new(0, 1), text_cell(long));
         merged.merges.push(CellRange::parse_a1("D1:E1").unwrap());
-        assert_eq!(clip_of(merged, Stylesheet::default()), (dc, dc * 2.0));
+        assert!(close(
+            clip_of(merged, Stylesheet::default()),
+            (dc, dc * 2.0)
+        ));
 
         let mut wrapped_styles = Stylesheet::default();
         wrapped_styles.cell_xfs.push(Xf {
@@ -3409,7 +3719,7 @@ mod tests {
                 ..text_cell(long)
             },
         );
-        assert_eq!(clip_of(wrapped, wrapped_styles), (dc, dc));
+        assert!(close(clip_of(wrapped, wrapped_styles), (dc, dc)));
 
         let mut numeric = Sheet::new("Sheet1");
         numeric.set_cell(CellRef::new(0, 1), num_cell(123_456_789_012_345.0));
@@ -3424,7 +3734,7 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        assert_eq!((clip.x, clip.w), (dc, dc));
+        assert!(close((clip.x, clip.w), (dc, dc)));
     }
 
     #[test]
@@ -3686,10 +3996,19 @@ mod tests {
         assert_eq!(wire["grid"]["dividerY"], serde_json::json!(dr));
         assert_eq!(dl.grid.col_indices.as_deref(), Some(&[0, 3, 4, 5][..]));
         assert_eq!(dl.grid.row_indices.as_deref(), Some(&[0, 4, 5, 6][..]));
-        assert_eq!(
-            dl.grid.col_offsets,
-            vec![0.0, dc, dc * 2.0, dc * 3.0, dc * 4.0]
-        );
+        assert_eq!(dl.grid.col_offsets.len(), 5);
+        for (offset, expected) in
+            dl.grid
+                .col_offsets
+                .iter()
+                .zip([0.0, dc, dc * 2.0, dc * 3.0, dc * 4.0])
+        {
+            assert!(
+                (offset - expected).abs() < 0.01,
+                "{:?}",
+                dl.grid.col_offsets
+            );
+        }
         assert_eq!(
             dl.grid.row_offsets,
             vec![0.0, dr, dr * 2.0, dr * 3.0, dr * 4.0]
@@ -3715,18 +4034,13 @@ mod tests {
                 }
             )
         );
-        assert_eq!(
-            clips[1],
-            (
-                "body",
-                Rect {
-                    x: dc,
-                    y: dr,
-                    w: dc * 3.0,
-                    h: dr
-                }
-            )
+        assert_eq!(clips[1].0, "body");
+        let body = clips[1].1;
+        assert!(
+            (body.x - dc).abs() < 0.01 && (body.w - dc * 3.0).abs() < 0.01,
+            "{body:?}"
         );
+        assert_eq!((body.y, body.h), (dr, dr));
         assert!(dl.commands.iter().any(|command| matches!(
             command,
             DrawCmd::Line { x1, x2, width, color, .. }
@@ -3816,6 +4130,37 @@ mod tests {
         let wire = serde_json::to_value(&dl).unwrap();
         assert!(wire["grid"]["colSizes"][1].as_f64().unwrap() > (dc - 1.0) as f64);
         assert!(wire["grid"]["rowSizes"][1].as_f64().unwrap() > (dr - 1.0) as f64);
+    }
+
+    #[test]
+    fn a_frozen_column_band_is_as_wide_as_its_stored_widths_draw() {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.col_widths = [(0, 11.0), (1, 44.0)].into();
+        sheet.freeze_pane = Some(FreezePane::new(0, 2, CellRef::new(0, 2)));
+        sheet.set_cell(CellRef::new(0, 2), text_cell("body"));
+        let mut wb = Workbook::default();
+        wb.sheets.push(sheet);
+
+        let dl = build_display_list(
+            &wb,
+            SheetId(0),
+            &Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: 800.0,
+                height: 100.0,
+            },
+        )
+        .unwrap();
+
+        let band_width = 88.0 + 352.0;
+        assert_eq!(dl.grid.frozen_cols, Some(2));
+        assert_eq!(&dl.grid.col_offsets[..3], &[0.0, 88.0, band_width]);
+        assert_eq!(dl.grid.divider_x, Some(band_width));
+        assert!(dl.commands.iter().any(|command| matches!(
+            command,
+            DrawCmd::Text { text, clip, .. } if &**text == "body" && clip.x == band_width
+        )));
     }
 
     #[test]
@@ -4152,13 +4497,14 @@ mod tests {
 
     #[test]
     fn stacked_ghost_exactly_filling_a_default_column_stays_whole() {
-        let texts = default_cell_ghost_texts("$1,000.00", "$2,000.00");
-        assert_eq!(texts, vec!["$2,000.00", "$1,000.00"]);
+        // ten characters of the stacked ghost fill the 70.67px default column's 66.67px exactly.
+        let texts = default_cell_ghost_texts("$1,000.00", "$20,000.00");
+        assert_eq!(texts, vec!["$20,000.00", "$1,000.00"]);
     }
 
     #[test]
     fn stacked_ghost_one_char_past_a_default_column_is_shortened() {
-        let texts = default_cell_ghost_texts("$1,000.00", "$20,000.00");
+        let texts = default_cell_ghost_texts("$1,000.00", "$200,000.00");
         assert_eq!(texts.len(), 2);
         assert!(texts[0].ends_with('…'));
         assert_eq!(texts[1], "$1,000.00");

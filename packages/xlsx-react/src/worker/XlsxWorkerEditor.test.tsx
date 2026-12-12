@@ -470,6 +470,7 @@ function peerlessHarness(toolbarCommands = false, workerCommands = false, defaul
   const cells = new Map<string, string>([['0:0:0', 'initial']]);
   const charts: xlsx.ChartRegion[] = [];
   const hidden = { rows: [] as [number, number][], cols: [] as [number, number][] };
+  const gridFields: { columnDigitPt?: number } = {};
   let throughSeq = 0;
   const confirmedBasis = { epoch: 1, version: 'v1' };
   let presentedThroughSeq = 0;
@@ -486,7 +487,7 @@ function peerlessHarness(toolbarCommands = false, workerCommands = false, defaul
         .filter((row) => !hidden.rows.some(([start, end]) => row >= start && row <= end)).slice(0, 4),
       colIndices: Array.from({ length: 6 }, (_, col) => col)
         .filter((col) => !hidden.cols.some(([start, end]) => col >= start && col <= end)).slice(0, 3),
-      rowOffsets: [0, 24, 48, 72, 96], colOffsets: [0, 96, 192, 288] },
+      rowOffsets: [0, 24, 48, 72, 96], colOffsets: [0, 96, 192, 288], ...gridFields },
     commands: [...cells].map(([key, text]) => {
       const [, row, col] = key.split(':').map(Number);
       return { op: 'text' as const, text, x: col * 96 + 8, y: row * 24 + 18, fontSize: 11, color: '#000000' };
@@ -644,7 +645,7 @@ function peerlessHarness(toolbarCommands = false, workerCommands = false, defaul
       <XlsxWorkerEditor backend="peerless" file={file} readOnly={readOnly} toolbar={<Chrome />} onReady={ready} />
     </Profiler>);
   const fail = (error: SessionFailure) => { for (const listener of failures) listener(error); };
-  return { mount, replace, asyncEditor, setReadOnly, fail, ready, open, sent, commandAt, ack, push, session, frame, sheetView, cellInputs, cellGeometry, selectionData, hydrate, attach, cells, charts, hidden,
+  return { mount, replace, asyncEditor, setReadOnly, fail, ready, open, sent, commandAt, ack, push, session, frame, sheetView, cellInputs, cellGeometry, selectionData, hydrate, attach, cells, charts, hidden, gridFields,
     renderCount, commands: () => commands };
 }
 
@@ -11385,7 +11386,7 @@ describe('workbook worker editor header interactions', () => {
     await waitFor(() => expect(host.sent.filter((command) => command.kind === 'applyOps')).toHaveLength(1));
     expect(host.sent.filter((command) => command.kind === 'applyOps')).toEqual([
       expect.objectContaining({ payload: { args: [[
-        { type: 'setColWidth', sheet: 0, col: 1, width: 18 },
+        { type: 'setColWidth', sheet: 0, col: 1, width: 16.375 },
       ]] } }),
     ]);
     expect(host.sent.filter((command) => command.kind === 'resizeChart')).toEqual([]);
@@ -11407,7 +11408,7 @@ describe('workbook worker editor header interactions', () => {
     fireEvent.pointerMove(band, { clientX: 227, clientY: 0, pointerId: 4 });
     fireEvent.pointerUp(band, { clientX: 227, clientY: 0, pointerId: 4 });
     expect(applyOps).toHaveBeenCalledTimes(1);
-    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setColWidth', sheet: 0, col: 1, width: 18 }]);
+    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setColWidth', sheet: 0, col: 1, width: 16.375 }]);
     expect(host.editMethods.resizeChart).not.toHaveBeenCalled();
   });
 
@@ -11587,6 +11588,26 @@ describe('workbook worker editor header interactions', () => {
         rowOffsets: Array.from({ length: 10 }, (_, index) => index * 24) } } };
     });
   };
+  it('writes a dragged legacy column width in the digit its frame names', async () => {
+    const host = harness();
+    const applyOps = mock((_ops: unknown[]): EditResult => ({ applied: true, sheetInfo: host.peerMethods.sheetInfo() }));
+    Object.assign(host.editMethods, { applyOps });
+    const base = host.sessionMethods.frame.getMockImplementation()!;
+    host.sessionMethods.frame.mockImplementation(async (...args) => {
+      const painted = await base(...args);
+      return { ...painted, displayList: { ...painted.displayList,
+        grid: { ...painted.displayList.grid!, columnDigitPt: 5 } } };
+    });
+    const view = await mountLegacy();
+    // a 5pt digit (Calibri 10): B, 96px, dragged to 131px is 98.25pt, a stored 5030/256.
+    const band = view.getByTestId('xlsx-column-headers');
+    fireEvent.pointerDown(band, { button: 0, clientX: 192, clientY: 0, pointerId: 1 });
+    fireEvent.pointerMove(band, { clientX: 227, clientY: 0, pointerId: 1 });
+    fireEvent.pointerUp(band, { clientX: 227, clientY: 0, pointerId: 1 });
+    expect(applyOps).toHaveBeenCalledTimes(1);
+    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setColWidth', sheet: 0, col: 1, width: 5030 / 256 }]);
+  });
+
   it('writes a dragged column width in characters, not pixels', async () => {
     const host = harness();
     const applyOps = mock((_ops: unknown[]): EditResult => ({ applied: true, sheetInfo: host.peerMethods.sheetInfo() }));
@@ -11598,7 +11619,7 @@ describe('workbook worker editor header interactions', () => {
     fireEvent.pointerMove(band, { clientX: 131, clientY: 0, pointerId: 1 });
     fireEvent.pointerUp(band, { clientX: 131, clientY: 0, pointerId: 1 });
     expect(applyOps).toHaveBeenCalledTimes(1);
-    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setColWidth', sheet: 0, col: 0, width: 18 }]);
+    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setColWidth', sheet: 0, col: 0, width: 16.375 }]);
   });
 
   it('resizes the whole selected legacy column run in one edit', async () => {
@@ -11619,10 +11640,35 @@ describe('workbook worker editor header interactions', () => {
     // one applyOps call, so the whole-run drag is one undo step.
     expect(applyOps).toHaveBeenCalledTimes(1);
     expect(applyOps.mock.calls[0]![0]).toEqual([
-      { type: 'setColWidth', sheet: 0, col: 1, width: 18 },
-      { type: 'setColWidth', sheet: 0, col: 2, width: 18 },
-      { type: 'setColWidth', sheet: 0, col: 3, width: 18 },
+      { type: 'setColWidth', sheet: 0, col: 1, width: 16.375 },
+      { type: 'setColWidth', sheet: 0, col: 2, width: 16.375 },
+      { type: 'setColWidth', sheet: 0, col: 3, width: 16.375 },
     ]);
+  });
+
+  it('resizes a legacy column run in the digit its frame names', async () => {
+    const host = harness();
+    const applyOps = mock((_ops: unknown[]): EditResult => ({ applied: true, sheetInfo: host.peerMethods.sheetInfo() }));
+    Object.assign(host.editMethods, { applyOps });
+    widen(host.sessionMethods.frame);
+    const wide = host.sessionMethods.frame.getMockImplementation()!;
+    host.sessionMethods.frame.mockImplementation(async (...args) => {
+      const painted = await wide(...args);
+      return { ...painted, displayList: { ...painted.displayList,
+        grid: { ...painted.displayList.grid!, columnDigitPt: 5 } } };
+    });
+    const view = await mountLegacy();
+    fireEvent.mouseDown(columnLabel(view, 1));
+    fireEvent.mouseDown(columnLabel(view, 3), { shiftKey: true });
+    await waitFor(() => expect(selectedAddresses(view)).toHaveLength(12));
+    const band = view.getByTestId('xlsx-column-headers');
+    // a 5pt digit (Calibri 10): D, 96px, dragged to 131px is 98.25pt, a stored 5030/256 for each of B:D.
+    fireEvent.pointerDown(band, { button: 0, clientX: 384, clientY: 12, pointerId: 3 });
+    fireEvent.pointerMove(band, { clientX: 419, clientY: 12, pointerId: 3 });
+    fireEvent.pointerUp(band, { clientX: 419, clientY: 12, pointerId: 3 });
+    expect(applyOps).toHaveBeenCalledTimes(1);
+    expect(applyOps.mock.calls[0]![0]).toEqual(
+      [1, 2, 3].map((col) => ({ type: 'setColWidth', sheet: 0, col, width: 5030 / 256 })));
   });
 
   it('resizes the whole selected peerless column run in one transaction', async () => {
@@ -11639,10 +11685,31 @@ describe('workbook worker editor header interactions', () => {
     await waitFor(() => expect(host.sent.filter((command) => command.kind === 'applyOps')).toHaveLength(1));
     expect(host.sent.filter((command) => command.kind === 'applyOps')).toEqual([
       expect.objectContaining({ payload: { args: [[
-        { type: 'setColWidth', sheet: 0, col: 1, width: 18 },
-        { type: 'setColWidth', sheet: 0, col: 2, width: 18 },
-        { type: 'setColWidth', sheet: 0, col: 3, width: 18 },
+        { type: 'setColWidth', sheet: 0, col: 1, width: 16.375 },
+        { type: 'setColWidth', sheet: 0, col: 2, width: 16.375 },
+        { type: 'setColWidth', sheet: 0, col: 3, width: 16.375 },
       ]] } }),
+    ]);
+  });
+
+  it('resizes a peerless column run in the digit its frame names', async () => {
+    const host = peerlessHarness();
+    host.gridFields.columnDigitPt = 5;
+    widen(host.frame);
+    const view = await host.mount(undefined, false, { showSheetHeaders: true });
+    fireEvent.mouseDown(columnLabel(view, 1));
+    fireEvent.mouseDown(columnLabel(view, 3), { shiftKey: true });
+    await waitFor(() => expect(selectedAddresses(view)).toHaveLength(12));
+    const band = view.getByTestId('xlsx-column-headers');
+    // a 5pt digit (Calibri 10): D dragged to 131px stores 5030/256 for each of B:D.
+    fireEvent.pointerDown(band, { button: 0, clientX: 384, clientY: 12, pointerId: 3 });
+    fireEvent.pointerMove(band, { clientX: 419, clientY: 12, pointerId: 3 });
+    fireEvent.pointerUp(band, { button: 0, clientX: 419, clientY: 12, pointerId: 3 });
+    await waitFor(() => expect(host.sent.filter((command) => command.kind === 'applyOps')).toHaveLength(1));
+    expect(host.sent.filter((command) => command.kind === 'applyOps')).toEqual([
+      expect.objectContaining({ payload: { args: [
+        [1, 2, 3].map((col) => ({ type: 'setColWidth', sheet: 0, col, width: 5030 / 256 })),
+      ] } }),
     ]);
   });
 
@@ -11657,7 +11724,24 @@ describe('workbook worker editor header interactions', () => {
     fireEvent.pointerMove(band, { clientX: 227, clientY: 0, pointerId: 4 });
     fireEvent.pointerUp(band, { clientX: 227, clientY: 0, pointerId: 4 });
     expect(applyOps).toHaveBeenCalledTimes(1);
-    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setColWidth', sheet: 0, col: 1, width: 18 }]);
+    expect(applyOps.mock.calls[0]![0]).toEqual([{ type: 'setColWidth', sheet: 0, col: 1, width: 16.375 }]);
+  });
+
+  it('stores a dragged peerless column in the digit its frame names', async () => {
+    const host = peerlessHarness();
+    // a 5pt digit (Calibri 10): the 131px drag stores 131 * 3/4 / 5 in 256ths.
+    host.gridFields.columnDigitPt = 5;
+    const view = await host.mount(undefined, false, { showSheetHeaders: true });
+    const band = view.getByTestId('xlsx-column-headers');
+    fireEvent.pointerDown(band, { button: 0, clientX: 192, clientY: 0, pointerId: 4 });
+    fireEvent.pointerMove(band, { clientX: 227, clientY: 0, pointerId: 4 });
+    fireEvent.pointerUp(band, { clientX: 227, clientY: 0, pointerId: 4 });
+    await waitFor(() => expect(host.sent.filter((command) => command.kind === 'applyOps')).toHaveLength(1));
+    expect(host.sent.filter((command) => command.kind === 'applyOps')).toEqual([
+      expect.objectContaining({ payload: { args: [[
+        { type: 'setColWidth', sheet: 0, col: 1, width: 5030 / 256 },
+      ]] } }),
+    ]);
   });
 
   it('resizes a lone peerless column from its boundary with one transaction', async () => {
@@ -11670,7 +11754,7 @@ describe('workbook worker editor header interactions', () => {
     await waitFor(() => expect(host.sent.filter((command) => command.kind === 'applyOps')).toHaveLength(1));
     expect(host.sent.filter((command) => command.kind === 'applyOps')).toEqual([
       expect.objectContaining({ payload: { args: [[
-        { type: 'setColWidth', sheet: 0, col: 1, width: 18 },
+        { type: 'setColWidth', sheet: 0, col: 1, width: 16.375 },
       ]] } }),
     ]);
   });
