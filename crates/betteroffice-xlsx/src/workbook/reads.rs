@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 use xlsx_calc::{ColumnRange, RowRange};
-use xlsx_model::{Sheet, Stylesheet};
+use xlsx_model::Stylesheet;
 use xlsx_parse::{DefinedFunctionNames, display_formula};
 
 use super::batch::MAX_REQUEST_BYTES;
