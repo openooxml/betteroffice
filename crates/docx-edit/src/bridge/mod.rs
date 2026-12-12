@@ -2611,14 +2611,17 @@ fn lower_table<T: ReadTxn>(
                 after: true,
                 inside_cell: true,
             };
-            let outer_cell_text = cell_text.take().zip(style.as_ref()).map(|(mut text, style)| {
-                let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
-                text.enter(
-                    cell_story.clone(),
-                    style.cell_text(row_index, start, start + colspan),
-                );
-                local.cell_text.replace(text)
-            });
+            let outer_cell_text = cell_text
+                .take()
+                .zip(style.as_ref())
+                .map(|(mut text, style)| {
+                    let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
+                    text.enter(
+                        cell_story.clone(),
+                        style.cell_text(row_index, start, start + colspan),
+                    );
+                    local.cell_text.replace(text)
+                });
             let lowered = if crate::story_text(txn, &cell_story).is_some() {
                 lower_story(
                     txn,

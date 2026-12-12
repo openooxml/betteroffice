@@ -284,7 +284,12 @@ pub(super) fn make_run(
             .table_run_attrs(paragraph_style, style, table.clone()),
         None => context.inheritance.run_attrs(paragraph_style, style),
     };
-    let formatting = written(attrs, &inherited.into_iter().collect(), source, context.theme)?;
+    let formatting = written(
+        attrs,
+        &inherited.into_iter().collect(),
+        source,
+        context.theme,
+    )?;
     Ok(Run {
         node_type: RunType::Run,
         formatting,
