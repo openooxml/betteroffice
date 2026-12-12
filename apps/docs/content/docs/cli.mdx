@@ -1,0 +1,128 @@
+---
+title: CLI
+description: Read, search, edit, verify, and render DOCX, XLSX, and PPTX files from the command line.
+---
+
+`@betteroffice/cli` installs the `betteroffice` command. It works on local DOCX, XLSX, and PPTX
+files and needs Node.js 22.12 or newer. It makes no network calls of its own.
+
+## Install
+
+```bash
+npm install -g @betteroffice/cli
+betteroffice --help
+```
+
+To run it without installing, use `npx @betteroffice/cli --help`.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `outline <file>` | Headings, sheets, or slides, with the refs other commands take |
+| `text <file>` | Markdown, or plain text with `--format txt`; `--accepted` shows DOCX with revisions accepted |
+| `grep <file> <pattern>` | Matching lines with refs; `-i`, `-F` for literal text, `--max N` |
+| `read <file> <ref>` | One paragraph, table, sheet range, or slide, such as `p1`, `table:1`, `'Q1!A1:D20'` or `slide:3` |
+| `cells <file> <sheet>[!<range>]` | Cell values as an aligned table, or CSV with `--csv` |
+| `review <file>` | DOCX tracked changes, and DOCX or PPTX comments |
+| `verify <file>` | Checks that the file saves, reopens, and keeps its structure |
+| `replace <file> <find> <with>` | Replaces text; `--all` for every match, `--track --author NAME` for Word revisions |
+| `set <file> <sheet>!<cell> <value>` | Sets one cell to a value or an `=formula` |
+| `edit <file> --edits <json\|->` | Applies a JSON edit batch, from a file or stdin |
+| `accept <file> [--id ID\|--all]` | Accepts DOCX tracked changes |
+| `reject <file> [--id ID\|--all]` | Rejects DOCX tracked changes; take IDs from `review` |
+| `render <file> -o out.png` | Writes a PNG of a page (`--page N`), a sheet range (`--sheet S --range R`) or a slide (`--slide N`); `--scale` for XLSX and PPTX |
+| `engines` | The engine and version each format would use |
+| `help [command]` | The options of a command, with an example |
+
+`betteroffice help <command>` prints the options and an example for one command.
+
+## Examples
+
+These are the outputs of the commands on small test documents.
+
+```
+$ betteroffice outline budget.xlsx
+  Budget  A1:D62
+  Summary  A1:B2
+  Styled  A1:D4
+
+$ betteroffice grep report.docx draft -i
+p3: The forecast is draft; the appendix is draft.
+p3: The forecast is draft; the appendix is draft.
+
+$ betteroffice read report.docx table:1
+Table target: approved
+
+$ betteroffice verify report.docx
+ok
+```
+
+`grep` prints one line per match, so a paragraph with two matches appears twice.
+
+Write commands never change the input unless you ask. They write to `-o PATH`, or over the
+input with `--in-place`, and print a summary to stderr:
+
+```
+$ betteroffice replace report.docx draft final --all --track --author Legal -o tracked.docx
+Replaced 2 occurrences with tracked changes.
+
+$ betteroffice review tracked.docx
+id  kind       author  date                  text
+1   deletion   Legal   2026-12-12T03:22:33Z  draft
+1   insertion  Legal   2026-12-12T03:22:33Z  final
+2   deletion   Legal   2026-12-12T03:22:33Z  draft
+2   insertion  Legal   2026-12-12T03:22:33Z  final
+
+$ betteroffice accept tracked.docx --all -o clean.docx
+Accepted 2 tracked changes.
+```
+
+`-o` refuses an existing file unless you add `--force`, and naming the input as `-o` also
+needs `--force`. Output goes through a temporary file in the destination directory.
+Symbolic links and other paths to the input are refused as output destinations.
+
+## Files, pipes and JSON
+
+The file extension selects the format; `--format docx|xlsx|pptx` overrides it. Use `-` to
+read a document from stdin, and `-o -` to write the resulting document or PNG to a pipe.
+
+With `--json`, a read command prints one JSON object on stdout:
+
+```
+$ betteroffice outline report.docx --json
+{"format":"docx","version":0,"items":[{"ref":"p1","revision":1,"story":"body","paragraph":1,"style":"Heading1","headingLevel":1,"text":"Executive summary","length":17}]}
+```
+
+`--quiet` hides summaries and engine notes. `--no-color`, or the `NO_COLOR` environment
+variable, turns off colour.
+
+## Engines
+
+The CLI uses the native engine of a format where its platform package installs, and
+WebAssembly otherwise. When a native engine cannot load, the CLI says so on stderr and
+continues with WebAssembly. `--engine native|wasm|auto` chooses the engine; the default is
+`auto`. `betteroffice engines` prints a `format  engine  version` table for DOCX, XLSX
+and PPTX.
+
+With WebAssembly, `render` also needs `@napi-rs/canvas` installed where the CLI is
+installed, for example `npm install -g @napi-rs/canvas`.
+
+## Errors and exit codes
+
+Errors go to stderr, with a code in parentheses. With `--json`, an error is an object with
+`code`, `message`, and `details` when there are any.
+
+```
+$ betteroffice outline missing.docx
+Cannot find "missing.docx". (FILE_NOT_FOUND)
+
+$ betteroffice replace report.docx draft final
+Supply -o PATH or --in-place. (USAGE)
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Success |
+| `1` | The operation failed or was refused |
+| `2` | Invalid usage |
