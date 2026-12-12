@@ -67,6 +67,19 @@ Contributors are required to sign our [Contributor License Agreement](CLA.md). T
    ```
 6. **Submit a PR** against `main` — the CLA bot will prompt you on your first one
 
+## Continuous integration on a pull request from a fork
+
+In this repository, if you do not have write access, then when you open a pull request from your fork or push new commits to its branch, workflows such as `CI` and `End-to-end` wait for someone with write access to approve them before any job starts. The CLA check does not need this approval. While a run waits, GitHub shows it as awaiting approval; in the API its conclusion is `action_required`.
+
+A run that fails while still waiting for approval executed nothing, and its failure notification is not about your change:
+
+- GitHub marks a run that has waited for approval for more than 30 days as failed, with an annotation saying that the approval expired. We have also seen runs that were never approved fail when the pull request merges. Such a run lists no jobs and has no logs.
+- A newer push does not cancel or approve earlier runs that are still waiting for approval: they stay waiting, and can later fail as described above. You may therefore get failure emails for older commits around merge time.
+- While the runs of your latest commit wait, the required `Rust gate` check shows *Expected — Waiting for status to be reported* rather than failing: the pull request is waiting for approval, not failing because of your change.
+- Each push creates runs that need approval, so push your commits together when the change is ready for review rather than one at a time, and comment on the pull request if your latest push has been waiting for approval long enough to hold up the review.
+
+You cannot approve a run from your pull request. Once your latest commit's runs are approved and pass, you can ignore older runs that were never approved or that expired.
+
 ## Translations
 
 Editor UI text lives in `packages/docx-i18n`, `packages/xlsx-i18n` and `packages/pptx-i18n`. `en.json` is the source; PPTX also uses `proposals/en.json` for lazy review messages. Every other locale file has the combined English keys, placeholders and the plural categories of its language. A new key needs a translation in every locale file of that package. Use the Office terms in `shared/i18n-glossary/<locale>.json`. React code never renders literal text: use `t()` (allowed exceptions go in `scripts/hardcoded-ui-strings.allowlist.json` with a reason). Check with:
