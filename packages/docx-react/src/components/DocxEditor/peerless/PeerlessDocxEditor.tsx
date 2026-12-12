@@ -95,6 +95,7 @@ import { useTranslation } from '../../../i18n';
 import { resolvedLocale } from '../../../i18n/LocaleContext';
 import { visibleViewport } from '../../../plugins/geometry';
 import { createSelectionSettle } from '../../../../../../shared/plugin-host/selectionSettle';
+import { useAutosave } from '../../../../../../shared/autosave/useAutosave';
 import { trackFocus } from '../../../../../../shared/plugin-host/focusTracker';
 import { subscribeSelectionActivity } from '../../../plugins/selectionIdentity';
 
@@ -1626,5 +1627,20 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
           </>} /></MirrorLinkRouteContext.Provider>
       ) : hasSource ? null : placeholder ?? <DefaultPlaceholder />}
     </div>} />
+    {props.autosave !== undefined && !props.collaboration && <AutosaveBridge props={props} editor={controller.ref} document={sourceGeneration}
+      ready={documentReady} readOnly={effectiveReadOnly} />}
   </DocxCommandProvider>;
 });
+
+function AutosaveBridge({ props, editor, document, ready, readOnly }: {
+  props: DocxEditorProps; editor: DocxEditorRef; document: object; ready: boolean; readOnly: boolean;
+}) {
+  useAutosave({
+    autosave: props.autosave,
+    blocked: readOnly || !props.onSave,
+    onSaveState: props.onSaveState,
+    save: async () => ready ? (await editor.save())?.byteLength ?? null : null,
+    subscribe: (changed) => editor.onDocumentChange((change) => changed(change.version)),
+  }, document);
+  return null;
+}
