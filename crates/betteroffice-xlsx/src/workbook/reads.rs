@@ -126,12 +126,6 @@ impl SheetLayout {
         }
         let default_width = xlsx_render::default_col_width(sheet, styles);
         let default_height = xlsx_render::declared_row_height(sheet);
-        let collapsed_default = default_height.is_nan() || default_height <= 0.0;
-        let unhidden_height = if sheet.format.zero_height && collapsed_default {
-            15.0
-        } else {
-            default_height
-        };
         Self {
             ok: true,
             columns: columns
@@ -160,7 +154,7 @@ impl SheetLayout {
                             .get(&index)
                             .copied()
                             .filter(|height| height.is_finite() && *height > 0.0)
-                            .unwrap_or(unhidden_height)
+                            .unwrap_or(default_height)
                     } else {
                         sheet
                             .row_heights
@@ -682,21 +676,11 @@ mod tests {
     }
 
     #[test]
-    fn an_unsized_row_a_zero_height_sheet_hides_reports_what_unhiding_restores() {
-        let mut sheet = Sheet::new("Sheet1");
-        sheet.format.zero_height = true;
-        sheet.format.default_row_height_pt = Some(0.0);
-        assert!(sheet.row_hidden(2));
-        assert_eq!(read(&sheet, None, Some("3")).rows, vec![row(2, 15.0, true)]);
-    }
-
-    #[test]
     fn a_hidden_row_reports_the_height_unhiding_it_gives() {
         let mut model = WorkbookModel::default();
-        let mut zero_height = Sheet::new("Sheet1");
-        zero_height.format.zero_height = true;
-        zero_height.format.default_row_height_pt = Some(0.0);
-        model.sheets.push(zero_height);
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.format.default_row_height_pt = Some(18.0);
+        model.sheets.push(sheet);
         let visibility = |hidden| Op::SetRowVisibility {
             sheet: SheetId(0),
             row: 2,
@@ -704,11 +688,11 @@ mod tests {
         };
         xlsx_ops::apply(&mut model, &visibility(true)).unwrap();
         let reported = read(&model.sheets[0], None, Some("3")).rows;
-        assert_eq!(reported, vec![row(2, 15.0, true)]);
+        assert_eq!(reported, vec![row(2, 18.0, true)]);
         xlsx_ops::apply(&mut model, &visibility(false)).unwrap();
         assert_eq!(
-            model.sheets[0].row_heights.get(&2).copied(),
-            Some(reported[0].height)
+            read(&model.sheets[0], None, Some("3")).rows,
+            vec![row(2, 18.0, false)]
         );
     }
 
