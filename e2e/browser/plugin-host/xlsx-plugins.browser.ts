@@ -1,4 +1,5 @@
 import { test, expect, type Page } from 'playwright/test';
+import JSZip from 'jszip';
 import { pinnedEvaluate } from '../pinned-evaluate';
 import { renderedBox } from '../rendered-box';
 import { selectionClock } from './selection-clock';
@@ -46,8 +47,13 @@ const probe = (page: Page) =>
     return { navigation: value.navigation, selection: value.selection, marks: value.marks };
   });
 
-async function open(page: Page, engine: 'legacy' | 'worker') {
-  await page.goto(`/xlsx.html?engine=${engine}`);
+async function open(page: Page, engine: 'legacy' | 'worker', workbook?: Buffer) {
+  if (workbook) {
+    await page.route((url) => url.pathname === '/synthetic.xlsx', (route) => route.fulfill({
+      body: workbook, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }));
+  }
+  await page.goto(`/xlsx.html?engine=${engine}${workbook ? '&workbook=/synthetic.xlsx' : ''}`);
   await expect(page.getByTestId('xlsx-scroll').locator('canvas')).toBeVisible({
     timeout: 120_000,
   });
@@ -401,3 +407,114 @@ test('xlsx: plugin text fields keep their keys; built-in shortcuts in plugin chr
 
   });
 }
+
+const spreadsheetMain = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+const officeRelationships = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const packageRelationships = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
+/** A workbook whose sheets each hold only A1, with an optional frozen pane. */
+async function sparseWorkbook(sheets: { name: string; pane?: string }[]) {
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+    <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+    <Default Extension="xml" ContentType="application/xml"/>
+    <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+    <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+    ${sheets.map((_, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}
+  </Types>`);
+  zip.file('_rels/.rels', `<Relationships xmlns="${packageRelationships}"><Relationship Id="rId1" Type="${officeRelationships}/officeDocument" Target="xl/workbook.xml"/></Relationships>`);
+  zip.file('xl/workbook.xml', `<workbook xmlns="${spreadsheetMain}" xmlns:r="${officeRelationships}"><bookViews><workbookView activeTab="0"/></bookViews><sheets>
+    ${sheets.map((sheet, index) => `<sheet name="${sheet.name}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join('')}
+  </sheets></workbook>`);
+  zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="${packageRelationships}">
+    ${sheets.map((_, index) => `<Relationship Id="rId${index + 1}" Type="${officeRelationships}/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('')}
+    <Relationship Id="styles" Type="${officeRelationships}/styles" Target="styles.xml"/>
+  </Relationships>`);
+  zip.file('xl/styles.xml', `<styleSheet xmlns="${spreadsheetMain}">
+    <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
+    <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+    <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+    <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+    <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>
+    <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+  </styleSheet>`);
+  sheets.forEach((sheet, index) => {
+    zip.file(`xl/worksheets/sheet${index + 1}.xml`, `<worksheet xmlns="${spreadsheetMain}" xmlns:r="${officeRelationships}">
+      ${sheet.pane ? `<sheetViews><sheetView workbookViewId="0">${sheet.pane}</sheetView></sheetViews>` : ''}
+      <sheetFormatPr defaultRowHeight="15"/>
+      <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${sheet.name} origin</t></is></c></row></sheetData></worksheet>`);
+  });
+  return zip.generateAsync({ type: 'nodebuffer' });
+}
+
+/**
+ * Whether the cell lies wholly inside the scrolled body: below and right of the
+ * header strips and of `frozen` leading rows and columns, inside the client box.
+ */
+function cellInBody(page: Page, sheetId: string, row: number, col: number, frozen = { rows: 0, cols: 0 },
+  flushBottom = false) {
+  return pinnedEvaluate(page, ([sheetId, row, col, frozen, flushBottom]) =>
+    (window as unknown as { __probe: Probe }).__probe.act(async (context) => {
+      const rect = context.geometry?.getCellRect({ sheetId, row, col });
+      const corner = frozen.rows || frozen.cols ? context.geometry?.getCellRect({
+        sheetId, row: Math.max(0, frozen.rows - 1), col: Math.max(0, frozen.cols - 1) }) : null;
+      const layer = document.querySelector('[data-testid="plugin-overlays"]')?.getBoundingClientRect();
+      const element = document.querySelector('[data-testid="xlsx-scroll"]')!;
+      const box = element.getBoundingClientRect();
+      const columns = document.querySelector('[data-testid="xlsx-column-headers"]')?.getBoundingClientRect();
+      const rows = document.querySelector('[data-testid="xlsx-row-headers"]')?.getBoundingClientRect();
+      if (!rect || !layer || rect.width <= 0 || rect.height <= 0 || (frozen.rows || frozen.cols) && !corner) return false;
+      const top = Math.max(box.top, columns?.bottom ?? box.top, frozen.rows && corner ? layer.top + corner.y + corner.height : box.top);
+      const left = Math.max(box.left, rows?.right ?? box.left, frozen.cols && corner ? layer.left + corner.x + corner.width : box.left);
+      const bottom = box.top + element.clientTop + element.clientHeight;
+      const right = box.left + element.clientLeft + element.clientWidth;
+      const cellBottom = layer.top + rect.y + rect.height;
+      return layer.top + rect.y >= top - 1 && layer.left + rect.x >= left - 1 && cellBottom <= bottom + 1 &&
+        layer.left + rect.x + rect.width <= right + 1 && (!flushBottom || cellBottom >= bottom - 1);
+    }), [sheetId, row, col, frozen, flushBottom] as const);
+}
+
+async function scrollTo(page: Page, sheetId: string, row: number, col: number) {
+  expect(await pinnedEvaluate(page, ([sheetId, row, col]) =>
+    (window as unknown as { __probe: Probe }).__probe.act((context) =>
+      context.navigation.scrollToCell({ sheetId, row, col }, { expectVersion: context.snapshot.version, align: 'start' })),
+  [sheetId, row, col] as const)).toEqual({ ok: true });
+}
+
+test('xlsx plugins (worker): scrollToCell on another sheet at 200% zoom brings the cell on screen', async ({ page }) => {
+  await open(page, 'worker', await sparseWorkbook([{ name: 'Origin' }, { name: 'Sparse' }]));
+  await zoom(page, 2);
+  await expect(page.locator('canvas[data-worker-zoom]').first()).toHaveAttribute('data-worker-zoom', '2');
+  await scrollTo(page, 'sheet:1', 499, 0);
+  await expect(page.getByTestId('xlsx-sheet-tabs').getByRole('tab', { selected: true })).toHaveText('Sparse');
+  await expect.poll(() => cellInBody(page, 'sheet:1', 499, 0), { timeout: 30_000 }).toBe(true);
+});
+
+for (const axis of ['row', 'column'] as const) {
+  test(`xlsx plugins (worker): scrollToCell start on a short sheet keeps the cell clear of a frozen ${axis}`, async ({ page }) => {
+    const pane = axis === 'row'
+      ? '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+      : '<pane xSplit="1" topLeftCell="B1" activePane="topRight" state="frozen"/>';
+    await open(page, 'worker', await sparseWorkbook([{ name: 'Short', pane }]));
+    const [row, col] = axis === 'row' ? [1, 0] : [0, 1];
+    await scrollTo(page, 'sheet:0', row, col);
+    const scroll = page.getByTestId('xlsx-scroll');
+    expect(await scroll.evaluate((element) => [element.scrollLeft, element.scrollTop])).toEqual([0, 0]);
+    await expect.poll(() => cellInBody(page, 'sheet:0', row, col, axis === 'row' ? { rows: 1, cols: 0 } : { rows: 0, cols: 1 }),
+      { timeout: 30_000 }).toBe(true);
+  });
+}
+
+test('xlsx plugins (worker): scrollToCell start on the last row leaves no blank band below it after a resize', async ({ page }) => {
+  await open(page, 'worker', await sparseWorkbook([{ name: 'Sparse' }]));
+  await scrollTo(page, 'sheet:0', 1_048_575, 0);
+  await expect.poll(() => cellInBody(page, 'sheet:0', 1_048_575, 0), { timeout: 30_000 }).toBe(true);
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: viewport.width, height: viewport.height - 300 });
+  const scroll = page.getByTestId('xlsx-scroll');
+  await expect.poll(() => scroll.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop > 0;
+  })).toBe(true);
+  await expect.poll(() => cellInBody(page, 'sheet:0', 1_048_575, 0, undefined, true), { timeout: 30_000 }).toBe(true);
+});
