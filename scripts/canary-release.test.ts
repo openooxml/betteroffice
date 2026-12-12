@@ -382,14 +382,14 @@ describe('canary native dispatcher', () => {
   test('fails a run that stays invisible through the deadline', () => {
     const result = dispatch({
       READ_DELAY: 'always', READ_STATUS: '1', READ_ERROR: 'gh: Not Found (HTTP 404)',
-      DISPATCH_VISIBLE_SECONDS: '2', DISPATCH_VISIBLE_INTERVAL_SECONDS: '1'
+      DISPATCH_VISIBLE_INTERVAL_SECONDS: '1'
     });
     expect(result.status).toBe(1);
     expect(result.calls.filter((call) => call === visibility(4200)).length).toBeGreaterThan(1);
     expect(result.watches).not.toContain('run watch 4200 --exit-status');
     expect(result.cancels).toContain('run cancel 4200');
     expect(result.stdout).toContain('@betteroffice/docx-native (run 4200) did not become visible');
-  });
+  }, 10_000);
 
   test.each([
     'gh: Forbidden (HTTP 403)',
