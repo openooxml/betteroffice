@@ -1640,7 +1640,7 @@ describe('canary set', () => {
     expect(keepDependencyRanges(before, after)).toEqual({ ...after, dependencies: { '@x/b': 'workspace:^0' } });
   });
 
-  test('in this repository: the format, React, i18n, font and native packages and agents', () => {
+  test('in this repository: the format, React, i18n, font and native packages, agents and the CLI', () => {
     const roots = new Set(NATIVE_PACKAGES.map((path) =>
       JSON.parse(readFileSync(fileURLToPath(new URL(`../${path}/package.json`, import.meta.url)), 'utf8')).name));
     const everyVersionACanary = workspaceEntries().map(({ directory, manifest }) => ({
@@ -1649,8 +1649,9 @@ describe('canary set', () => {
     }));
     const names = canarySet(everyVersionACanary, roots).map(({ name }) => name);
     for (const root of roots) expect(names.indexOf(root)).toBeLessThan(names.indexOf('@betteroffice/agents'));
+    expect(names.indexOf('@betteroffice/agents')).toBeLessThan(names.indexOf('@betteroffice/cli'));
     expect(names.sort()).toEqual([
-      '@betteroffice/agents', '@betteroffice/docx', '@betteroffice/docx-i18n', '@betteroffice/docx-native', '@betteroffice/docx-react',
+      '@betteroffice/agents', '@betteroffice/cli', '@betteroffice/docx', '@betteroffice/docx-i18n', '@betteroffice/docx-native', '@betteroffice/docx-react',
       '@betteroffice/fonts', '@betteroffice/fonts-cjk', '@betteroffice/fonts-intl', '@betteroffice/fonts-latin',
       '@betteroffice/pptx', '@betteroffice/pptx-i18n', '@betteroffice/pptx-native', '@betteroffice/pptx-react',
       '@betteroffice/xlsx', '@betteroffice/xlsx-i18n', '@betteroffice/xlsx-native', '@betteroffice/xlsx-react'

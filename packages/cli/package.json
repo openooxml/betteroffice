@@ -1,7 +1,6 @@
 {
   "name": "@betteroffice/cli",
   "version": "0.1.0",
-  "private": true,
   "description": "Read, edit, verify, and render Office files from the command line.",
   "type": "module",
   "bin": {
@@ -27,5 +26,26 @@
   "engines": {
     "node": ">=22.12.0"
   },
-  "license": "Apache-2.0"
+  "keywords": [
+    "docx",
+    "xlsx",
+    "pptx",
+    "ooxml",
+    "office",
+    "cli"
+  ],
+  "author": "OpenOOXML",
+  "license": "Apache-2.0",
+  "homepage": "https://betteroffice.dev/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/openooxml/betteroffice.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/openooxml/betteroffice/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
 }
