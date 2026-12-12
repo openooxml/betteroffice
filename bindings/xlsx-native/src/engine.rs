@@ -669,18 +669,21 @@ impl XlsxDocument {
     ) -> Result<Uint8Array> {
         let _call = EngineCall::new(env);
         let decoded = fonts.as_deref().map(decode_png_faces);
-        let faces: Option<Vec<_>> = fonts.as_ref().zip(decoded.as_ref()).map(|(fonts, decoded)| {
-            fonts
-                .iter()
-                .zip(decoded)
-                .map(|(face, bytes)| xlsx_engine::PngFontFace {
-                    family: &face.family,
-                    bold: face.bold.unwrap_or(false),
-                    italic: face.italic.unwrap_or(false),
-                    bytes,
-                })
-                .collect()
-        });
+        let faces: Option<Vec<_>> = fonts
+            .as_ref()
+            .zip(decoded.as_ref())
+            .map(|(fonts, decoded)| {
+                fonts
+                    .iter()
+                    .zip(decoded)
+                    .map(|(face, bytes)| xlsx_engine::PngFontFace {
+                        family: &face.family,
+                        bold: face.bold.unwrap_or(false),
+                        italic: face.italic.unwrap_or(false),
+                        bytes,
+                    })
+                    .collect()
+            });
         self.document(env)?
             .render_png_target_with_faces(&target_json, &options_json, faces.as_deref())
             .map_err(|error| map_error(env, error))
