@@ -1,6 +1,12 @@
+use std::collections::BTreeMap;
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
+use xlsx_calc::{ColumnRange, RowRange};
+use xlsx_model::{Sheet, Stylesheet};
 use xlsx_parse::{DefinedFunctionNames, display_formula};
 
+use super::target::MAX_READ_CELLS;
 use crate::{
     CellEdit, CellRange, CellRef, DifferentialFormat, Error, Result, SheetId, SheetInfo, Viewport,
     Workbook,
@@ -64,6 +70,124 @@ struct TextSearchMatchWire {
 
 fn read_json(value: &impl Serialize) -> Result<String> {
     serde_json::to_string(value).map_err(|error| Error::InvalidOperation(error.to_string()))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SheetLayoutRequest {
+    columns: Option<String>,
+    rows: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct SheetLayout {
+    ok: bool,
+    columns: Vec<ColumnLayout>,
+    rows: Vec<RowLayout>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct ColumnLayout {
+    index: u32,
+    width: f64,
+    hidden: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct RowLayout {
+    index: u32,
+    height: f64,
+    hidden: bool,
+}
+
+impl SheetLayout {
+    const REFUSED: Self = Self {
+        ok: false,
+        columns: Vec::new(),
+        rows: Vec::new(),
+    };
+
+    fn read(sheet: &Sheet, styles: &Stylesheet, request: &SheetLayoutRequest) -> Self {
+        let column_span = |source: &str| ColumnRange::parse_a1(source).map(|r| (r.start, r.end));
+        let row_span = |source: &str| RowRange::parse_a1(source).map(|r| (r.start, r.end));
+        let (Some(columns), Some(rows)) = (
+            layout_span(request.columns.as_deref(), column_span),
+            layout_span(request.rows.as_deref(), row_span),
+        ) else {
+            return Self::REFUSED;
+        };
+        if u64::from(columns.end - columns.start) + u64::from(rows.end - rows.start)
+            > MAX_READ_CELLS
+        {
+            return Self::REFUSED;
+        }
+        let default_width = xlsx_render::default_col_width(sheet, styles);
+        let default_height = xlsx_render::declared_row_height(sheet);
+        Self {
+            ok: true,
+            columns: columns
+                .map(|index| {
+                    let hidden = sheet.col_hidden(index);
+                    ColumnLayout {
+                        index,
+                        width: track_size(
+                            index,
+                            hidden,
+                            (&sheet.hidden_col_widths, &sheet.col_widths),
+                            default_width,
+                        ),
+                        hidden,
+                    }
+                })
+                .collect(),
+            rows: rows
+                .map(|index| {
+                    let hidden = sheet.row_hidden(index);
+                    RowLayout {
+                        index,
+                        height: track_size(
+                            index,
+                            hidden,
+                            (&sheet.hidden_row_heights, &sheet.row_heights),
+                            default_height,
+                        ),
+                        hidden,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+/// An omitted span reads no tracks; a single column or row reads as a span of one.
+fn layout_span<E>(
+    source: Option<&str>,
+    parse: impl Fn(&str) -> std::result::Result<(u32, u32), E>,
+) -> Option<Range<u32>> {
+    let source = match source {
+        None => return Some(0..0),
+        Some(source) if source.contains(':') => source.to_owned(),
+        Some(source) => format!("{source}:{source}"),
+    };
+    let (start, end) = parse(&source).ok()?;
+    Some(start..end.checked_add(1)?)
+}
+
+/// The size a hidden track unhides to, or a visible track's own size.
+fn track_size(
+    index: u32,
+    hidden: bool,
+    (preserved, stored): (&BTreeMap<u32, f64>, &BTreeMap<u32, f64>),
+    default: f64,
+) -> f64 {
+    preserved
+        .get(&index)
+        .filter(|_| hidden)
+        .into_iter()
+        .chain(stored.get(&index))
+        .copied()
+        .find(|size| size.is_finite() && *size > 0.0)
+        .unwrap_or(default)
 }
 
 /// Filters and pagination for [`Workbook::list_defined_names`].
@@ -386,6 +510,20 @@ impl Workbook {
         serde_json::to_string(&value).map_err(|error| Error::InvalidOperation(error.to_string()))
     }
 
+    /// Reads every column and row of the JSON request's `columns` and `rows` A1 spans, in the
+    /// units `<col width>` and `<row ht>` take. A hidden track reports the size unhiding
+    /// restores. An unknown sheet, an unparsable span, or more than 100,000 tracks reads
+    /// `ok: false` with no tracks.
+    pub fn read_sheet_layout_json(&self, sheet: SheetId, request: &str) -> Result<String> {
+        let request: SheetLayoutRequest = serde_json::from_str(request)
+            .map_err(|error| Error::InvalidRequest(error.to_string()))?;
+        let layout = match self.model().sheet(sheet) {
+            Some(sheet) => SheetLayout::read(sheet, &self.model().styles, &request),
+            None => SheetLayout::REFUSED,
+        };
+        read_json(&layout)
+    }
+
     /// Returns the last recalculation's limited cells and budget status.
     pub fn calculation_status(&self) -> CalculationStatus {
         let calculation = self.last_calculation();
@@ -406,5 +544,168 @@ impl Workbook {
                 })
                 .collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xlsx_model::Workbook as WorkbookModel;
+
+    const DEFAULT_WIDTH: f64 = 9.140625;
+
+    fn sheet() -> Sheet {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.col_widths.insert(1, 20.5);
+        sheet.col_widths.insert(2, 0.0);
+        sheet.hidden_col_widths.insert(2, 14.0);
+        sheet.col_widths.insert(3, 0.0);
+        sheet.row_heights.insert(1, 30.0);
+        sheet.row_heights.insert(4, 0.0);
+        sheet.hidden_row_heights.insert(4, 22.5);
+        sheet.row_heights.insert(5, 0.0);
+        sheet
+    }
+
+    fn read(sheet: &Sheet, columns: Option<&str>, rows: Option<&str>) -> SheetLayout {
+        let request = SheetLayoutRequest {
+            columns: columns.map(Into::into),
+            rows: rows.map(Into::into),
+        };
+        SheetLayout::read(sheet, &Stylesheet::default(), &request)
+    }
+
+    fn column(index: u32, width: f64, hidden: bool) -> ColumnLayout {
+        ColumnLayout {
+            index,
+            width,
+            hidden,
+        }
+    }
+
+    fn row(index: u32, height: f64, hidden: bool) -> RowLayout {
+        RowLayout {
+            index,
+            height,
+            hidden,
+        }
+    }
+
+    #[test]
+    fn columns_report_overrides_hidden_sizes_and_the_default() {
+        let layout = read(&sheet(), Some("A:E"), None);
+        assert!(layout.ok);
+        assert_eq!(
+            layout.columns,
+            vec![
+                column(0, DEFAULT_WIDTH, false),
+                column(1, 20.5, false),
+                column(2, 14.0, true),
+                column(3, DEFAULT_WIDTH, true),
+                column(4, DEFAULT_WIDTH, false),
+            ]
+        );
+        assert!(layout.rows.is_empty());
+    }
+
+    #[test]
+    fn rows_report_overrides_hidden_sizes_and_the_default() {
+        let layout = read(&sheet(), None, Some("1:6"));
+        assert!(layout.ok);
+        assert!(layout.columns.is_empty());
+        assert_eq!(
+            layout.rows,
+            vec![
+                row(0, 15.0, false),
+                row(1, 30.0, false),
+                row(2, 15.0, false),
+                row(3, 15.0, false),
+                row(4, 22.5, true),
+                row(5, 15.0, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn defaults_follow_the_sheet_format() {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.format.default_col_width = Some(12.5);
+        sheet.format.default_row_height_pt = Some(18.0);
+        let layout = read(&sheet, Some("B"), Some("3"));
+        assert_eq!(layout.columns, vec![column(1, 12.5, false)]);
+        assert_eq!(layout.rows, vec![row(2, 18.0, false)]);
+        sheet.format.default_col_width = None;
+        sheet.format.base_col_width = Some(10);
+        assert_eq!(
+            read(&sheet, Some("B"), None).columns,
+            vec![column(1, 2925.0 / 256.0, false)]
+        );
+    }
+
+    #[test]
+    fn spans_read_every_index_in_order() {
+        let layout = read(&sheet(), Some("D:B"), Some("3:2"));
+        assert!(layout.ok);
+        let columns: Vec<_> = layout.columns.iter().map(|column| column.index).collect();
+        let rows: Vec<_> = layout.rows.iter().map(|row| row.index).collect();
+        assert_eq!(columns, [1, 2, 3]);
+        assert_eq!(rows, [1, 2]);
+    }
+
+    #[test]
+    fn unparsable_spans_read_nothing() {
+        for (columns, rows) in [
+            (Some("A1:B2"), None),
+            (Some("1:2"), None),
+            (Some(""), None),
+            (None, Some("A:B")),
+        ] {
+            assert_eq!(read(&sheet(), columns, rows), SheetLayout::REFUSED);
+        }
+    }
+
+    #[test]
+    fn more_tracks_than_the_read_bound_read_nothing() {
+        let layout = read(&sheet(), Some("A:XFD"), Some("1:83616"));
+        assert!(layout.ok);
+        assert_eq!(
+            layout.columns.len() + layout.rows.len(),
+            MAX_READ_CELLS as usize
+        );
+        assert_eq!(
+            read(&sheet(), Some("A:XFD"), Some("1:83617")),
+            SheetLayout::REFUSED
+        );
+        assert_eq!(
+            read(&sheet(), None, Some("1:1048576")),
+            SheetLayout::REFUSED
+        );
+    }
+
+    #[test]
+    fn the_json_read_refuses_an_unknown_sheet() {
+        let mut model = WorkbookModel::default();
+        model.sheets.push(sheet());
+        let workbook = Workbook::from_model_collaborative(model, 73).unwrap();
+        assert_eq!(
+            workbook
+                .read_sheet_layout_json(SheetId(1), r#"{"columns":"A"}"#)
+                .unwrap(),
+            r#"{"ok":false,"columns":[],"rows":[]}"#
+        );
+        assert_eq!(
+            workbook
+                .read_sheet_layout_json(SheetId(0), r#"{"columns":"B","rows":"2"}"#)
+                .unwrap(),
+            concat!(
+                r#"{"ok":true,"columns":[{"index":1,"width":20.5,"hidden":false}],"#,
+                r#""rows":[{"index":1,"height":30.0,"hidden":false}]}"#
+            )
+        );
+        assert!(
+            workbook
+                .read_sheet_layout_json(SheetId(0), r#"{"cols":"B"}"#)
+                .is_err()
+        );
     }
 }

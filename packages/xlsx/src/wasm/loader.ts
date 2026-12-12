@@ -649,6 +649,17 @@ export interface WorkbookHandle extends CollaborationReplica {
   charts(sheet: number): ChartInfo[];
   editCharts(edits: ChartMutation[]): EditResult;
   conditionalFormats(sheet: number): ConditionalFormatInfo[];
+  /**
+   * Every column and row of the inclusive A1 spans in index order, in the units `<col width>` and
+   * `<row ht>` take; a hidden track reports the size unhiding restores. An unknown sheet, an
+   * unparsable span or more than 100,000 tracks reads `ok: false` with none.
+   * @internal
+   */
+  sheetLayout(sheet: number, request: { columns?: string; rows?: string }): {
+    ok: boolean;
+    columns: { index: number; width: number; hidden: boolean }[];
+    rows: { index: number; height: number; hidden: boolean }[];
+  };
   /** raw op-list escape hatch for structural ops (insert/delete rows, merges…). */
   applyOps(ops: unknown[]): EditResult;
   /** `applyOps` with the facade's stage timings attached. */
@@ -1313,6 +1324,9 @@ function wrapWorkbookDocument(
     },
     conditionalFormats(sheet: number): ConditionalFormatInfo[] {
       return parseJson(() => doc.conditionalFormatsJson(sheet));
+    },
+    sheetLayout(sheet, { columns, rows }) {
+      return parseJson(() => doc.readSheetLayoutJson(sheet, JSON.stringify({ columns, rows })));
     },
     applyOps(ops: unknown[]): EditResult {
       return parseJson(() => doc.applyOpsJson(JSON.stringify({ ops })), true);

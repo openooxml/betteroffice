@@ -110,6 +110,14 @@ export function createInThreadAsyncEditorApi(
         return { ok: true, version, rules: handle.conditionalFormats(sheet) };
       });
     },
+    readSheetLayout({ sheetId, columns, rows }) {
+      return hostAfterInput(() => {
+        const sheet = handle.sheetInfo().sheetIds.indexOf(sheetId);
+        const version = handle.version();
+        if (sheet < 0) return { ok: false, version, columns: [], rows: [] };
+        return { ...handle.sheetLayout(sheet, { columns, rows }), version };
+      });
+    },
     readDefinedNames(request) {
       const captured = structuredClone(request);
       return hostAfterInput(() => handle.listDefinedNames(captured));

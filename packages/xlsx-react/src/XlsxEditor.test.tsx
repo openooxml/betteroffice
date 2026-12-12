@@ -6048,6 +6048,67 @@ describe('async editor host props', () => {
       }
     }, 20_000);
 
+    it(`reads back column widths and row heights through the ${route} host`, async () => {
+      const bytes = await layoutTestWorkbook();
+      const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+        createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+      let api!: XlsxAsyncEditorApi;
+      const mounted = readySignal<XlsxAsyncEditorApi>();
+      const props = { file: bytes, showToolbar: false, defaultFonts: false,
+        onReady: (ready: XlsxAsyncEditorApi) => { api = ready; mounted.onReady(ready); } };
+      const view = render(worker
+        ? <XlsxWorkerEditor {...props} backend="peerless" />
+        : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+      try {
+        await mounted.ready();
+        const catalog = await api.readCells({ ranges: [] });
+        if (!catalog.ok) throw new Error('Expected sheet catalog');
+        const sheetId = catalog.sheets[0]!.sheetId;
+        const target = (a1: string): XlsxRangeTarget => ({ sheetId, range: { kind: 'a1', a1 } });
+        const defaults = await api.readSheetLayout({ sheetId, columns: 'Z', rows: '200' });
+        expect(defaults).toEqual({ ok: true, version: await api.version(),
+          columns: [{ index: 25, width: expect.any(Number), hidden: false }],
+          rows: [{ index: 199, height: expect.any(Number), hidden: false }] });
+        expect(defaults.columns[0]!.width).toBeGreaterThan(0);
+        expect(defaults.rows[0]!.height).toBeGreaterThan(0);
+        const sizes = [
+          { op: 'setColumnWidth', target: target('B2:C3'), width: 21.5 },
+          { op: 'setRowHeight', target: target('A5:B6'), height: 27.5 },
+          { op: 'setColumnWidth', target: target('J1:K1'), width: 12.25 },
+          { op: 'setRowHeight', target: target('A8:A9'), height: 18.75 },
+        ] satisfies XlsxEditStep[];
+        const hides = [
+          { op: 'setColumnsHidden', target: target('J2:K3'), hidden: true },
+          { op: 'setRowsHidden', target: target('B8:C9'), hidden: true },
+        ] satisfies XlsxEditStep[];
+        for (const steps of [sizes, hides]) {
+          await act(async () => {
+            expect(await api.applyEdits({ expectVersion: await api.version(), steps }))
+              .toMatchObject({ ok: true, applied: true });
+          });
+        }
+        const version = await api.version();
+        expect(await api.readSheetLayout({ sheetId, columns: 'B:C', rows: '5:6' })).toEqual({ ok: true, version,
+          columns: [{ index: 1, width: 21.5, hidden: false }, { index: 2, width: 21.5, hidden: false }],
+          rows: [{ index: 4, height: 27.5, hidden: false }, { index: 5, height: 27.5, hidden: false }] });
+        expect(await api.readSheetLayout({ sheetId, columns: 'J:K', rows: '8:9' })).toEqual({ ok: true, version,
+          columns: [{ index: 9, width: 12.25, hidden: true }, { index: 10, width: 12.25, hidden: true }],
+          rows: [{ index: 7, height: 18.75, hidden: true }, { index: 8, height: 18.75, hidden: true }] });
+        expect(await api.readSheetLayout({ sheetId, columns: 'Z', rows: '200' })).toEqual({ ...defaults, version });
+        expect(await api.readSheetLayout({ sheetId, rows: '6' })).toEqual({ ok: true, version,
+          columns: [], rows: [{ index: 5, height: 27.5, hidden: false }] });
+        const refused = { ok: false, version, columns: [], rows: [] };
+        expect(await api.readSheetLayout({ sheetId: 'missing', columns: 'A' })).toEqual(refused);
+        expect(await api.readSheetLayout({ sheetId, columns: 'A:XFD', rows: '1:83617' })).toEqual(refused);
+        expect(await api.readSheetLayout({ sheetId, columns: 'A1' })).toEqual(refused);
+        expect(await api.readSheetLayout({ sheetId, columns: 'A:XFD', rows: '1:83616' }))
+          .toMatchObject({ ok: true, version });
+      } finally {
+        view.unmount();
+        open?.mockRestore();
+      }
+    }, 20_000);
+
     it(`refuses removal of the last visible sheet through the ${route} route`, async () => {
       await withStructureEditor([{ name: 'Only' }, { name: 'Hidden', visibility: 'hidden' },
         { name: 'VeryHidden', visibility: 'veryHidden' }], async (api) => {

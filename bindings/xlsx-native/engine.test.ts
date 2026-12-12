@@ -47,6 +47,8 @@ type EngineDocument = {
   drainUpdateEvent(): Uint8Array;
   undoJson(): string;
   readCellsJson(request: string): string;
+  readSheetLayoutJson(sheet: number, request: string): string;
+  applyOpsJson(transactionJson: string): string;
   calculationStatusJson(): string;
   documentVersion(): string;
   clearUpdateObservation(): void;
@@ -639,6 +641,37 @@ describe('xlsx native engine parity', () => {
       expect(withoutVersion(nativeResult.readCells)).toBe(withoutVersion(wasmResult.readCells));
       expect(withoutVersion(nativeResult.exported)).toBe(withoutVersion(wasmResult.exported));
       expect(new Uint8Array(nativeResult.saved)).toEqual(new Uint8Array(wasmResult.saved));
+    } finally {
+      wasmDoc.free();
+      nativeDoc.free();
+    }
+  });
+
+  test('sheet layout reads the same on both engines', () => {
+    const wasmDoc = WasmDocument.open(new Uint8Array(fixture)) as EngineDocument;
+    const nativeDoc = native.XlsxDocument.open(new Uint8Array(fixture)) as EngineDocument;
+    const ops = JSON.stringify({ ops: [
+      { type: 'setColWidth', sheet: 0, col: 1, width: 20 },
+      { type: 'setColWidth', sheet: 0, col: 2, width: 14 },
+      { type: 'setColVisibility', sheet: 0, col: 2, hidden: true },
+      { type: 'setRowHeight', sheet: 0, row: 3, height: 30 },
+    ] });
+    const requests: Array<[number, string]> = [
+      [0, JSON.stringify({ columns: 'B:D', rows: '3:4' })],
+      [0, JSON.stringify({ columns: 'C' })],
+      [0, JSON.stringify({ rows: 'A1' })],
+      [0, JSON.stringify({ columns: 'A:XFD', rows: '1:83617' })],
+      [99, JSON.stringify({ columns: 'A' })],
+    ];
+    try {
+      wasmDoc.applyOpsJson(ops);
+      nativeDoc.applyOpsJson(ops);
+      const layouts = requests.map(([sheet, request]) => nativeDoc.readSheetLayoutJson(sheet, request));
+      expect(layouts).toEqual(requests.map(([sheet, request]) => wasmDoc.readSheetLayoutJson(sheet, request)));
+      expect(JSON.parse(layouts[1])).toEqual({ ok: true, columns: [{ index: 2, width: 14, hidden: true }], rows: [] });
+      expect(JSON.parse(layouts[0]).rows[1]).toEqual({ index: 3, height: 30, hidden: false });
+      for (const refused of layouts.slice(2)) expect(JSON.parse(refused)).toEqual({ ok: false, columns: [], rows: [] });
+      expect(() => nativeDoc.readSheetLayoutJson(0, '{"cols":"A"}')).toThrow();
     } finally {
       wasmDoc.free();
       nativeDoc.free();
