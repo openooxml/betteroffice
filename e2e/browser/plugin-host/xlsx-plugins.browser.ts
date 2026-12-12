@@ -401,3 +401,22 @@ test('xlsx: plugin text fields keep their keys; built-in shortcuts in plugin chr
 
   });
 }
+
+test('xlsx plugins (worker): scrollToCell on another sheet at 200% zoom brings the cell on screen', async ({ page }) => {
+  await open(page, 'worker');
+  await zoom(page, 2);
+  await expect(page.locator('canvas[data-worker-zoom]').first()).toHaveAttribute('data-worker-zoom', '2');
+  const result = await pinnedEvaluate(page, () =>
+    (window as unknown as { __probe: Probe }).__probe.act((context) =>
+      context.navigation.scrollToCell({ sheetId: 'sheet:1', row: 499, col: 0 }, { expectVersion: context.snapshot.version, align: 'start' })));
+  expect(result).toEqual({ ok: true });
+  await expect(page.getByTestId('xlsx-sheet-tabs').getByRole('tab', { selected: true })).toHaveText('Summary');
+  await expect.poll(() => pinnedEvaluate(page, () =>
+    (window as unknown as { __probe: Probe }).__probe.act(async (context) => {
+      const rect = context.geometry?.getCellRect({ sheetId: 'sheet:1', row: 499, col: 0 });
+      const layer = document.querySelector('[data-testid="plugin-overlays"]')?.getBoundingClientRect();
+      const scroll = document.querySelector('[data-testid="xlsx-scroll"]')!.getBoundingClientRect();
+      return Boolean(rect && layer && rect.height > 0 && layer.top + rect.y >= scroll.top - 1 &&
+        layer.top + rect.y + rect.height <= scroll.bottom + 1);
+    })), { timeout: 30_000 }).toBe(true);
+});

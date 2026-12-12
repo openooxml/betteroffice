@@ -540,3 +540,51 @@ test('xlsx view: thirty sheet tabs scroll into view and select every sheet', asy
   await page.getByRole('tab', { name: 'Worksheet 30', exact: true }).click();
   await expect(page.getByTestId('xlsx-formula-input')).toHaveValue('Content of sheet 30');
 });
+
+async function selectionOnScreen(page: Page) {
+  const clip = (await page.getByTestId('xlsx-scroll').boundingBox())!;
+  await expect.poll(async () => {
+    const box = await page.getByTestId('xlsx-selection').boundingBox();
+    return Boolean(box && box.width > 0 && box.height > 0 && box.x >= clip.x - 1 && box.y >= clip.y - 1 &&
+      box.x + box.width <= clip.x + clip.width + 1 && box.y + box.height <= clip.y + clip.height + 1);
+  }).toBe(true);
+}
+
+test('xlsx view: at 50% zoom a frozen sheet keeps a far selection on screen across a tab switch', async ({ page }) => {
+  const source = await workbook([
+    { name: 'Frozen',
+      before: '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="30" customHeight="1"/><cols><col min="1" max="20" width="20"/></cols>',
+      data: `<row r="1">${textCell('A1', 'Frozen header')}</row><row r="2">${textCell('A2', 'First body row')}</row>` },
+    { name: 'Other', data: `<row r="1">${textCell('A1', 'Other origin')}</row>` },
+  ]);
+  await open(page, source);
+  await zoom(page, 50);
+  const nameBox = page.getByTestId('xlsx-name-box');
+  await nameBox.fill('A80');
+  await nameBox.press('Enter');
+  await expect(nameBox).toHaveValue('A80');
+  await selectionOnScreen(page);
+  for (const name of ['Other', 'Frozen']) {
+    const tab = page.getByRole('tab', { name, exact: true });
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+  }
+  await expect(nameBox).toHaveValue('A80');
+  await selectionOnScreen(page);
+});
+
+test('xlsx view: at 200% zoom a link to a far cell on a sparse sheet brings it on screen', async ({ page }) => {
+  const source = await workbook([
+    { name: 'Sheet1', data: `<row r="1">${textCell('A1', 'Go to Sheet2 A21')}</row>`,
+      after: '<hyperlinks><hyperlink ref="A1" location="#Sheet2!A21" display="Go to Sheet2 A21"/></hyperlinks>' },
+    { name: 'Sheet2', before: '<sheetFormatPr defaultRowHeight="18" customHeight="1"/>',
+      data: `<row r="1">${textCell('A1', 'Sparse origin')}</row>` },
+  ]);
+  await open(page, source);
+  await zoom(page, 200);
+  const origin = await selectionBox(page);
+  await page.mouse.click(origin.x + origin.width / 2, origin.y + origin.height / 2);
+  await expect(page.getByRole('tab', { name: 'Sheet2', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('xlsx-name-box')).toHaveValue('A21');
+  await selectionOnScreen(page);
+});
