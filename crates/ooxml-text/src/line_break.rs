@@ -27,14 +27,9 @@ pub fn break_opportunities(text: &str) -> Vec<BreakOpportunity> {
         .collect()
 }
 
-/// The opportunities Word itself breaks at: UAX-14's, less a break right
-/// after `/ ? ! } |` when a letter or digit follows, plus a break after a `-`
-/// that a digit follows (`1998-|09-26`).
+/// Word also allows breaks after `-` between a non-space character and an ASCII digit.
 pub(crate) fn word_break_opportunities(text: &str) -> Vec<BreakOpportunity> {
     let mut opportunities = break_opportunities(text);
-    opportunities.retain(|opportunity| {
-        opportunity.mandatory || word_latin_allows(text, opportunity.byte_index)
-    });
     let mut extra: Vec<usize> = Vec::new();
     for (byte_index, character) in text.char_indices() {
         let after = byte_index + character.len_utf8();
@@ -63,16 +58,6 @@ pub(crate) fn word_break_opportunities(text: &str) -> Vec<BreakOpportunity> {
         opportunities.sort_by_key(|o| o.byte_index);
     }
     opportunities
-}
-
-fn word_latin_allows(text: &str, byte_index: usize) -> bool {
-    if byte_index == 0 || byte_index >= text.len() {
-        return true;
-    }
-    let previous = text[..byte_index].chars().next_back();
-    let next = text[byte_index..].chars().next();
-    !(previous.is_some_and(|ch| matches!(ch, '/' | '?' | '!' | '}' | '|'))
-        && next.is_some_and(char::is_alphanumeric))
 }
 
 /// Whether a line may break between `before` and `after` when they meet,
@@ -155,14 +140,8 @@ mod word_latin_tests {
     }
 
     #[test]
-    fn word_keeps_a_token_whole_across_slash_question_bang_brace_bar() {
-        for probe in ['/', '?', '!', '}', '|'] {
-            let prefix = format!("abcdef{probe}");
-            for next in ['g', '1', '中'] {
-                let text = format!("{prefix}{next}");
-                assert!(!breaks_after(&text, &prefix), "{text:?}");
-            }
-        }
+    fn word_allows_a_break_after_a_slash_before_a_letter() {
+        assert!(breaks_after("abc/def", "abc/"));
     }
 
     #[test]

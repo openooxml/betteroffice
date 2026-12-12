@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-DOCX line breaking follows Word: no break after `/`, `?`, `!`, `}` or `|` when a letter, digit or ideograph follows, and a break after a hyphen between a non-space character and an ASCII digit.
+DOCX text can now wrap after a hyphen between a non-space character and an ASCII digit, as in `1998-09-26`.
