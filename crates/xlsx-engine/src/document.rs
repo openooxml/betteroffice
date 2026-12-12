@@ -406,6 +406,12 @@ impl Document {
         self.session.sheet_info_for_json(sheet).map_err(message)
     }
 
+    pub fn read_sheet_layout_json(&self, sheet: u32, request: &str) -> Result<String, EngineError> {
+        self.session
+            .read_sheet_layout_json(sheet, request)
+            .map_err(message)
+    }
+
     pub fn selection_data_json(&self, args: &str) -> Result<String, EngineError> {
         self.session.selection_data_json(args).map_err(message)
     }

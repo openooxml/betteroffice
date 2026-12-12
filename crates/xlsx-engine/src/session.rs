@@ -938,6 +938,12 @@ impl Session {
             .map_err(|error| error.to_string())
     }
 
+    pub fn read_sheet_layout_json(&self, sheet: u32, request: &str) -> Result<String, String> {
+        self.workbook
+            .read_sheet_layout_json(SheetId(sheet), request)
+            .map_err(|error| error.to_string())
+    }
+
     /// Recalculate every formula with the handle clock (or `now_serial`), counting it as an
     /// edit so the next save writes the recalculated values, and report the calculation
     /// status.
