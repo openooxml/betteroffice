@@ -655,7 +655,7 @@ export interface WorkbookHandle extends CollaborationReplica {
    * unparsable span or more than 100,000 tracks reads `ok: false` with none.
    * @internal
    */
-  sheetLayout(sheet: number, request: { columns?: string; rows?: string }): {
+  sheetLayout?(sheet: number, request: { columns?: string; rows?: string }): {
     ok: boolean;
     columns: { index: number; width: number; hidden: boolean }[];
     rows: { index: number; height: number; hidden: boolean }[];

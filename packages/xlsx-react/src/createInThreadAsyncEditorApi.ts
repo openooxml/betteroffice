@@ -114,8 +114,8 @@ export function createInThreadAsyncEditorApi(
       return hostAfterInput(() => {
         const sheet = handle.sheetInfo().sheetIds.indexOf(sheetId);
         const version = handle.version();
-        if (sheet < 0) return { ok: false, version, columns: [], rows: [] };
-        return { ...handle.sheetLayout(sheet, { columns, rows }), version };
+        const layout = sheet < 0 ? undefined : handle.sheetLayout?.(sheet, { columns, rows });
+        return layout ? { ...layout, version } : { ok: false, version, columns: [], rows: [] };
       });
     },
     readDefinedNames(request) {

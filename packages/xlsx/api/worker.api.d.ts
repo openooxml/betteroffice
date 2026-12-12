@@ -4219,7 +4219,7 @@ export interface WorkbookHandle extends CollaborationReplica {
      * unparsable span or more than 100,000 tracks reads `ok: false` with none.
      * @internal
      */
-    sheetLayout(sheet: number, request: {
+    sheetLayout?(sheet: number, request: {
         columns?: string;
         rows?: string;
     }): {

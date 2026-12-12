@@ -6067,10 +6067,8 @@ describe('async editor host props', () => {
         const target = (a1: string): XlsxRangeTarget => ({ sheetId, range: { kind: 'a1', a1 } });
         const defaults = await api.readSheetLayout({ sheetId, columns: 'Z', rows: '200' });
         expect(defaults).toEqual({ ok: true, version: await api.version(),
-          columns: [{ index: 25, width: expect.any(Number), hidden: false }],
-          rows: [{ index: 199, height: expect.any(Number), hidden: false }] });
-        expect(defaults.columns[0]!.width).toBeGreaterThan(0);
-        expect(defaults.rows[0]!.height).toBeGreaterThan(0);
+          columns: [{ index: 25, width: 9.140625, hidden: false }],
+          rows: [{ index: 199, height: 15, hidden: false }] });
         const sizes = [
           { op: 'setColumnWidth', target: target('B2:C3'), width: 21.5 },
           { op: 'setRowHeight', target: target('A5:B6'), height: 27.5 },
@@ -7045,7 +7043,7 @@ describe('async editor host props', () => {
       }
     }, 30_000);
 
-    it(`admits format and name reads after pending input and rejects stale ${route} reads`, async () => {
+    it(`admits format, name and layout reads after pending input and rejects stale ${route} reads`, async () => {
       const file = await hostProposalWorkbook();
       const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
         createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
@@ -7062,21 +7060,28 @@ describe('async editor host props', () => {
         const [api] = opened;
         const request = { sheetId: 'sheet:0' };
         const bounds = { scope: null, limit: 1 };
+        const layoutRequest = { sheetId: 'sheet:0', columns: 'A' };
         const input = view.getByTestId('xlsx-formula-input');
         const before = await api.version();
         await act(async () => {
           fireEvent.change(input, { target: { value: 'Committed first' } });
           const formats = api.readConditionalFormats(request);
           const names = api.readDefinedNames(bounds);
+          const layout = api.readSheetLayout(layoutRequest);
           request.sheetId = 'missing';
           bounds.limit = 101;
-          const [formatResult, nameResult] = await Promise.all([formats, names]);
+          layoutRequest.sheetId = 'missing';
+          layoutRequest.columns = 'A1';
+          const [formatResult, nameResult, layoutResult] = await Promise.all([formats, names, layout]);
           expect(formatResult).toEqual({ ok: true, version: await api.version(), rules: [] });
           expect(nameResult.version).toBe(formatResult.version);
+          expect(layoutResult).toEqual({ ok: true, version: formatResult.version,
+            columns: [{ index: 0, width: 9.140625, hidden: false }], rows: [] });
           expect(formatResult.version).not.toBe(before);
         });
         fireEvent.compositionStart(input);
-        const pending = Promise.allSettled([api.readConditionalFormats(request), api.readDefinedNames()]);
+        const pending = Promise.allSettled([api.readConditionalFormats(request), api.readDefinedNames(),
+          api.readSheetLayout(layoutRequest)]);
         view.rerender(editor(file.slice()));
         await waitFor(() => expect(opened).toHaveLength(2), MOUNTED);
         for (const result of await pending) {
@@ -7084,18 +7089,22 @@ describe('async editor host props', () => {
         }
         await expect(api.readConditionalFormats(request)).rejects.toMatchObject({ code: 'document-replaced' });
         await expect(api.readDefinedNames()).rejects.toMatchObject({ code: 'document-replaced' });
+        await expect(api.readSheetLayout(layoutRequest)).rejects.toMatchObject({ code: 'document-replaced' });
 
         let refusedFormats!: Promise<unknown>;
         let refusedNames!: Promise<unknown>;
+        let refusedLayout!: Promise<unknown>;
         await act(async () => {
           fireEvent.change(view.getByTestId('xlsx-formula-input'), { target: { value: 'x'.repeat(32_768) } });
           const current = opened[1];
           refusedFormats = current.readConditionalFormats({ sheetId: 'sheet:0' });
           refusedNames = current.readDefinedNames();
-          await Promise.allSettled([refusedFormats, refusedNames]);
+          refusedLayout = current.readSheetLayout({ sheetId: 'sheet:0', rows: '1' });
+          await Promise.allSettled([refusedFormats, refusedNames, refusedLayout]);
         });
         await expect(refusedFormats).rejects.toMatchObject({ code: 'input-failed' });
         await expect(refusedNames).rejects.toMatchObject({ code: 'input-failed' });
+        await expect(refusedLayout).rejects.toMatchObject({ code: 'input-failed' });
       } finally {
         view.unmount();
         open?.mockRestore();

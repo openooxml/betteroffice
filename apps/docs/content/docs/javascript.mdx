@@ -59,9 +59,10 @@ zero-based sheet index for local names.
 `readSheetLayout({ sheetId, columns?, rows? })` reads column widths and row heights after pending input
 commits, with the workbook version. `columns` and `rows` are inclusive A1 spans such as `"B:D"`, `"C"`,
 `"2:5"` or `"7"`; an omitted span returns an empty array. Each index gets `{ index, width, hidden }` or
-`{ index, height, hidden }`, zero-based and in order, in the units `setColumnWidth` (characters) and
-`setRowHeight` (points) take. A track without its own size reports the sheet default, and a hidden track
-the size unhiding restores. An unknown sheet, an unparsable span or more than 100,000 entries in total
+`{ index, height, hidden }`, zero-based and in order: `width` is the stored column width in characters
+and `height` the declared row height in points, before rows autofit their content, the units
+`setColumnWidth` and `setRowHeight` take. A track without its own size reports the sheet default, and a
+hidden track reports what unhiding it restores. An unknown sheet, an unparsable span or more than 100,000 entries in total
 returns `ok: false` with empty arrays.
 
 ## Compose the DOCX toolbar

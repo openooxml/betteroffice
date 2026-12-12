@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -6,6 +5,7 @@ use xlsx_calc::{ColumnRange, RowRange};
 use xlsx_model::{Sheet, Stylesheet};
 use xlsx_parse::{DefinedFunctionNames, display_formula};
 
+use super::batch::MAX_REQUEST_BYTES;
 use super::target::MAX_READ_CELLS;
 use crate::{
     CellEdit, CellRange, CellRef, DifferentialFormat, Error, Result, SheetId, SheetInfo, Viewport,
@@ -72,6 +72,9 @@ fn read_json(value: &impl Serialize) -> Result<String> {
     serde_json::to_string(value).map_err(|error| Error::InvalidOperation(error.to_string()))
 }
 
+/// Longest `columns` or `rows` span a layout read parses; a valid A1 span is far shorter.
+const MAX_SPAN_BYTES: usize = 32;
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SheetLayoutRequest {
@@ -123,19 +126,26 @@ impl SheetLayout {
         }
         let default_width = xlsx_render::default_col_width(sheet, styles);
         let default_height = xlsx_render::declared_row_height(sheet);
+        let unhidden_height = if default_height > 0.0 {
+            default_height
+        } else {
+            15.0
+        };
         Self {
             ok: true,
             columns: columns
                 .map(|index| {
                     let hidden = sheet.col_hidden(index);
+                    let preserved = sheet.hidden_col_widths.get(&index).filter(|_| hidden);
+                    let width = preserved
+                        .into_iter()
+                        .chain(sheet.col_widths.get(&index))
+                        .copied()
+                        .find(|width| width.is_finite() && *width > 0.0)
+                        .unwrap_or(default_width);
                     ColumnLayout {
                         index,
-                        width: track_size(
-                            index,
-                            hidden,
-                            (&sheet.hidden_col_widths, &sheet.col_widths),
-                            default_width,
-                        ),
+                        width,
                         hidden,
                     }
                 })
@@ -143,14 +153,22 @@ impl SheetLayout {
             rows: rows
                 .map(|index| {
                     let hidden = sheet.row_hidden(index);
+                    let height = if hidden {
+                        sheet
+                            .hidden_row_heights
+                            .get(&index)
+                            .copied()
+                            .unwrap_or(unhidden_height)
+                    } else {
+                        sheet
+                            .row_heights
+                            .get(&index)
+                            .copied()
+                            .unwrap_or(default_height)
+                    };
                     RowLayout {
                         index,
-                        height: track_size(
-                            index,
-                            hidden,
-                            (&sheet.hidden_row_heights, &sheet.row_heights),
-                            default_height,
-                        ),
+                        height,
                         hidden,
                     }
                 })
@@ -166,28 +184,12 @@ fn layout_span<E>(
 ) -> Option<Range<u32>> {
     let source = match source {
         None => return Some(0..0),
+        Some(source) if source.len() > MAX_SPAN_BYTES => return None,
         Some(source) if source.contains(':') => source.to_owned(),
         Some(source) => format!("{source}:{source}"),
     };
     let (start, end) = parse(&source).ok()?;
     Some(start..end.checked_add(1)?)
-}
-
-/// The size a hidden track unhides to, or a visible track's own size.
-fn track_size(
-    index: u32,
-    hidden: bool,
-    (preserved, stored): (&BTreeMap<u32, f64>, &BTreeMap<u32, f64>),
-    default: f64,
-) -> f64 {
-    preserved
-        .get(&index)
-        .filter(|_| hidden)
-        .into_iter()
-        .chain(stored.get(&index))
-        .copied()
-        .find(|size| size.is_finite() && *size > 0.0)
-        .unwrap_or(default)
 }
 
 /// Filters and pagination for [`Workbook::list_defined_names`].
@@ -515,6 +517,9 @@ impl Workbook {
     /// restores. An unknown sheet, an unparsable span, or more than 100,000 tracks reads
     /// `ok: false` with no tracks.
     pub fn read_sheet_layout_json(&self, sheet: SheetId, request: &str) -> Result<String> {
+        if request.len() > MAX_REQUEST_BYTES {
+            return read_json(&SheetLayout::REFUSED);
+        }
         let request: SheetLayoutRequest = serde_json::from_str(request)
             .map_err(|error| Error::InvalidRequest(error.to_string()))?;
         let layout = match self.model().sheet(sheet) {
@@ -551,6 +556,7 @@ impl Workbook {
 mod tests {
     use super::*;
     use xlsx_model::Workbook as WorkbookModel;
+    use xlsx_ops::Op;
 
     const DEFAULT_WIDTH: f64 = 9.140625;
 
@@ -662,6 +668,45 @@ mod tests {
         ] {
             assert_eq!(read(&sheet(), columns, rows), SheetLayout::REFUSED);
         }
+    }
+
+    #[test]
+    fn spans_longer_than_the_span_bound_read_nothing() {
+        let span = format!("{}A:B", " ".repeat(30));
+        assert_eq!(span.len(), MAX_SPAN_BYTES + 1);
+        assert_eq!(read(&sheet(), Some(&span), None), SheetLayout::REFUSED);
+        assert_eq!(read(&sheet(), None, Some(&span)), SheetLayout::REFUSED);
+    }
+
+    #[test]
+    fn an_unsized_row_a_zero_height_sheet_hides_reports_what_unhiding_restores() {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.format.zero_height = true;
+        sheet.format.default_row_height_pt = Some(0.0);
+        assert!(sheet.row_hidden(2));
+        assert_eq!(read(&sheet, None, Some("3")).rows, vec![row(2, 15.0, true)]);
+    }
+
+    #[test]
+    fn a_hidden_row_reports_the_height_unhiding_it_gives() {
+        let mut model = WorkbookModel::default();
+        let mut zero_height = Sheet::new("Sheet1");
+        zero_height.format.zero_height = true;
+        zero_height.format.default_row_height_pt = Some(0.0);
+        model.sheets.push(zero_height);
+        let visibility = |hidden| Op::SetRowVisibility {
+            sheet: SheetId(0),
+            row: 2,
+            hidden,
+        };
+        xlsx_ops::apply(&mut model, &visibility(true)).unwrap();
+        let reported = read(&model.sheets[0], None, Some("3")).rows;
+        assert_eq!(reported, vec![row(2, 15.0, true)]);
+        xlsx_ops::apply(&mut model, &visibility(false)).unwrap();
+        assert_eq!(
+            model.sheets[0].row_heights.get(&2).copied(),
+            Some(reported[0].height)
+        );
     }
 
     #[test]
