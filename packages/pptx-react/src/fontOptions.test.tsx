@@ -924,7 +924,7 @@ test.each(['on-demand', 'preload'] as const)('WOFF2 data and src faces lay out l
       expect(reference).not.toEqual(control);
       expect(await syntheticLayout(live, fontLoading, onError, face(syntheticWoff2, woff2Url))).toEqual(reference);
       if (via === 'data') {
-        expect(live.opener.mock.calls.at(-1)![1]!.fonts).toEqual([{ family: 'Synthetic', bold: false, italic: false, bytes: await syntheticSfnt() }]);
+        expect(live.opener.mock.calls[live.opener.mock.calls.length - 1]![1]!.fonts).toEqual([{ family: 'Synthetic', bold: false, italic: false, bytes: await syntheticSfnt() }]);
       }
     }
     expect(live.fetch.mock.calls.filter(([url]) => String(url) === woff2Url)).toHaveLength(1);
