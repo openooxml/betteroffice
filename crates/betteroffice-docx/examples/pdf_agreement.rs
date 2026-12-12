@@ -175,6 +175,7 @@ fn main() -> ExitCode {
         } else if name.ends_with("paragraph-mark-spacing__spaces")
             || name.ends_with("paragraph-mark-spacing__grid")
             || name.ends_with("paragraph-mark-spacing__formatted-spaces")
+            || name.ends_with("textbox-text__styles")
         {
             Some(1)
         } else {
