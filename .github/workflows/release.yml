@@ -58,7 +58,7 @@ jobs:
 
       - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -132,7 +132,7 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -271,7 +271,7 @@ jobs:
           bun-version: "1.4.3"
 
       # Node 24 ships npm >= 11.5.1, required for provenance and OIDC publishing.
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -562,7 +562,7 @@ jobs:
         with:
           bun-version: "1.4.3"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -637,7 +637,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "24"
 
@@ -751,7 +751,7 @@ jobs:
 
       # Node 24 ships npm >= 11.5.1, required for OIDC publishing. No registry-url:
       # npm reaches the public registry by default and the job writes no .npmrc.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
