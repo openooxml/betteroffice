@@ -27,6 +27,8 @@
       "@betteroffice/docx/mcp": ["../docx/src/mcp/index.ts"],
       "@betteroffice/docx/plugin-api/*": ["../docx/src/plugin-api/*"],
       "@betteroffice/docx/*": ["../docx/src/*"],
+      "@betteroffice/docx-i18n/runtime": ["../docx-i18n/src/runtime.ts"],
+      "@betteroffice/docx-i18n/en": ["../docx-i18n/src/en.ts"],
       "@betteroffice/docx-i18n": ["../docx-i18n/src/index.ts"]
     }
   },
