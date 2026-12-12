@@ -9609,7 +9609,10 @@ fn emit_text_segment(
             decoration.color = deletion_color.to_owned();
         }
         prims.push(Primitive::Decoration(decoration));
-    } else if is_insertion && !author_line(insertion_line) && let Some(line) = insertion_line {
+    } else if is_insertion
+        && !author_line(insertion_line)
+        && let Some(line) = insertion_line
+    {
         prims.push(Primitive::Decoration(revision_rule(
             DecoKind::Underline,
             line.color
@@ -9681,7 +9684,10 @@ fn emit_text_segment(
             dotted: false,
             attrs,
         }));
-    } else if is_deletion && !author_line(deletion_line) && let Some(line) = deletion_line {
+    } else if is_deletion
+        && !author_line(deletion_line)
+        && let Some(line) = deletion_line
+    {
         prims.push(Primitive::Decoration(revision_rule(
             DecoKind::Strike,
             line.color
