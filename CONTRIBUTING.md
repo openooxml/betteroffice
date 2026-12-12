@@ -67,6 +67,17 @@ Contributors are required to sign our [Contributor License Agreement](CLA.md). T
    ```
 6. **Submit a PR** against `main` — the CLA bot will prompt you on your first one
 
+## Continuous integration on a pull request from a fork
+
+Workflow runs triggered by a pull request from a fork wait for a maintainer to approve them before a single job is created. Until then the run reads `action_required`: the pull request shows *Awaiting approval*, the CLA workflow (which runs against the base repository) reports normally, and nothing else does.
+
+A run in that state that later turns red executed nothing, and its "Run failed" notification is not about your change:
+
+- GitHub fails an unapproved run with the annotation *"This workflow run required approval but was not approved before it expired"*: when a newer commit supersedes the pending set, when the pull request merges and the ref the run waits on disappears, and after 30 days regardless. The run lists no jobs, has no logs, and the required `Rust gate` check stays absent instead of failing, so the pull request can read as blocked while nothing is wrong — and the mails for a set created by an earlier push arrive whenever that set is superseded, often at merge time.
+- Each push replaces the pending set, so a burst of commits leaves a trail of superseded runs and their notifications. Push a batch once the change is ready for review, and comment on the pull request if a run has been awaiting approval long enough to block the review.
+
+Only a maintainer can approve a run — nothing in the pull request can — and a superseded or expired run needs no repair once a fresh commit is approved.
+
 ## Translations
 
 Editor UI text lives in `packages/docx-i18n`, `packages/xlsx-i18n` and `packages/pptx-i18n`. `en.json` is the source; PPTX also uses `proposals/en.json` for lazy review messages. Every other locale file has the combined English keys, placeholders and the plural categories of its language. A new key needs a translation in every locale file of that package. Use the Office terms in `shared/i18n-glossary/<locale>.json`. React code never renders literal text: use `t()` (allowed exceptions go in `scripts/hardcoded-ui-strings.allowlist.json` with a reason). Check with:
