@@ -226,25 +226,21 @@ type XlsxFontProps = {
   fonts?: readonly FontDefinition[];
 };
 
-/** Autosave on the async editor: the library's timer, the host's policy and lock. */
-export interface XlsxAutosaveProps {
+export type XlsxAsyncEditorProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'experimentalWorkerOpen'> & XlsxFontProps & {
   /**
-   * Saves the workbook after the host's quiet period, through the async
-   * editor's own `save()`: `onSave` still receives the bytes and nothing is
-   * downloaded. Off unless set, so an editor without it behaves as before;
-   * `true` takes the defaults and an object chooses them. The library stores no
-   * preference and renders no chrome: host chrome reads `onSaveState`.
-   * Requires `onSave`.
-   * Autosave is inactive in read-only mode or during collaboration.
+   * Saves the workbook after the host's quiet period, through the editor's own
+   * `save()`: `onSave` receives the bytes and nothing is downloaded, and
+   * `onSaveRequest` does not run. Omitted, the editor behaves as before; `true`
+   * takes the defaults and an object chooses them. `false` pauses: changes stay
+   * dirty and are saved once it is truthy again. Unmounting drops unsaved
+   * changes; call `save()` first to keep them. Autosave runs on the default
+   * worker editor only, never saves while read-only or without `onSave`, and
+   * stays off during collaboration. The library stores no preference and
+   * renders no chrome: host chrome reads `onSaveState`.
    */
   autosave?: AutosaveProps['autosave'];
-  /** The host's autosave lock: while true, changes only mark the workbook dirty. */
-  autosavePaused?: AutosaveProps['autosavePaused'];
   /** Receives every autosave transition, for host chrome such as a status chip. */
   onSaveState?: AutosaveProps['onSaveState'];
-}
-
-export type XlsxAsyncEditorProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'experimentalWorkerOpen'> & XlsxFontProps & XlsxAutosaveProps & {
   /** @deprecated Removed in 0.7.0. Omit for the async editor. */
   [LEGACY_SYNC_API]?: false;
   /** @deprecated False selects the in-thread engine. */

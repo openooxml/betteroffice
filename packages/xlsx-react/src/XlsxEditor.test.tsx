@@ -7071,7 +7071,7 @@ describe('async editor host props', () => {
     view.unmount();
   });
 
-  it.each(['worker', 'in-thread'] as const)('autosaves once when enabled after the workbook is ready (%s)', async (backend) => {
+  const autosaveEditor = async (backend: 'worker' | 'in-thread') => {
     let api!: XlsxAsyncEditorApi;
     const saved = mock((_bytes: Uint8Array) => {});
     const states: import('../../../shared/autosave/autosave').AutosaveState[] = [];
@@ -7090,14 +7090,21 @@ describe('async editor host props', () => {
         : <XlsxEditor {...props} experimentalWorkerOpen={false} />;
     };
     const view = render(editor(undefined));
+    await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+    const edit = () => act(async () => {
+      await api.applyEdits({ expectVersion: await api.version(), steps: [{ op: 'setCellInputs',
+        target: { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'B3' } }, inputs: [['autosaved']] }] });
+    });
+    const close = () => { view.unmount(); open?.mockRestore(); };
+    return { view, editor, edit, close, saved, states, sizes };
+  };
+
+  it('autosaves once when enabled after the workbook is ready', async () => {
+    const { view, editor, edit, close, saved, states, sizes } = await autosaveEditor('worker');
     try {
-      await waitFor(() => expect(api).toBeDefined(), MOUNTED);
       expect(states).toEqual([]);
       view.rerender(editor({ idleMs: 20, maxMs: 5_000 }));
-      await act(async () => {
-        await api.applyEdits({ expectVersion: await api.version(), steps: [{ op: 'setCellInputs',
-          target: { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'B3' } }, inputs: [['autosaved']] }] });
-      });
+      await edit();
       await waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 20_000 });
       const bytes = saved.mock.calls[0]![0];
       expect(bytes.byteLength).toBeGreaterThan(0);
@@ -7106,8 +7113,32 @@ describe('async editor host props', () => {
       expect(saved).toHaveBeenCalledTimes(1);
       expect(states).toEqual(['idle', 'dirty', 'saving', 'saved']);
     } finally {
-      view.unmount();
-      open?.mockRestore();
+      close();
+    }
+  }, 40_000);
+
+  it('autosaves an edit made before autosave was enabled', async () => {
+    const { view, editor, edit, close, saved, states } = await autosaveEditor('worker');
+    try {
+      await edit();
+      view.rerender(editor({ idleMs: 20, maxMs: 5_000 }));
+      expect(states).toEqual(['idle', 'dirty']);
+      await waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+    } finally {
+      close();
+    }
+  }, 40_000);
+
+  it('leaves autosave to the worker editor', async () => {
+    const { view, editor, edit, close, saved, states } = await autosaveEditor('in-thread');
+    try {
+      view.rerender(editor({ idleMs: 20, maxMs: 5_000 }));
+      await edit();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(saved).not.toHaveBeenCalled();
+      expect(states).toEqual([]);
+    } finally {
+      close();
     }
   }, 40_000);
 

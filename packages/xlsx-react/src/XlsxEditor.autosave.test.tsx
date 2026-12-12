@@ -39,11 +39,12 @@ test('forwards autosave props and the original callbacks to the deferred workboo
   const onSaveState = mock(() => {});
   const onDocumentChange = mock(() => {});
   const onReady = mock(() => {});
-  render(<XlsxEditor file={Uint8Array.of(1)} autosave={autosave} autosavePaused
+  render(<XlsxEditor file={Uint8Array.of(1)} autosave={autosave}
     onSaveState={onSaveState} onDocumentChange={onDocumentChange} onReady={onReady} />);
 
-  expect(workerEditor.mock.calls.at(-1)?.[0]).toMatchObject({
-    autosave, autosavePaused: true, onSaveState, onDocumentChange, onReady,
+  const calls = workerEditor.mock.calls;
+  expect(calls[calls.length - 1]?.[0]).toMatchObject({
+    autosave, onSaveState, onDocumentChange, onReady,
   });
   expect(onSaveState).not.toHaveBeenCalled();
 });

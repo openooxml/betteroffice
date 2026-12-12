@@ -601,16 +601,6 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     return () => document.removeEventListener('keydown', keydown, true);
   }, [prepareSave]);
   const sourceGeneration = useMemo(() => ({}), [documentBuffer, parsedDocument, replaced ? replacement : null]);
-  const autosaveEnabled = Boolean(props.autosave && props.onSave && !effectiveReadOnly && !props.collaboration);
-  const autosave = useAutosave({
-    autosave: autosaveEnabled && props.autosave,
-    autosavePaused: props.autosavePaused,
-    onSaveState: props.onSaveState,
-    save: async () => documentReady ? (await controller.ref.save())?.byteLength ?? null : null,
-  }, sourceGeneration);
-  useLayoutEffect(() => {
-    if (autosaveEnabled) return controller.ref.onDocumentChange((change) => autosave.changed(change.version));
-  }, [autosaveEnabled, autosave, controller]);
   const [loaded, setLoaded] = useState<{ generation: object; source: Uint8Array } | null>(null);
   const reportError = useCallback((error: Error, recoveryFailed?: boolean) => { workerCollaboration.retire(); controller.fail(error, recoveryFailed); errorHandler.current?.(error); }, [controller, workerCollaboration.retire]);
   const reportShellError = useCallback((error: Error) => { pluginHost.checkFocus(); reportError(error); }, [reportError, pluginHost]);
@@ -1637,5 +1627,20 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
           </>} /></MirrorLinkRouteContext.Provider>
       ) : hasSource ? null : placeholder ?? <DefaultPlaceholder />}
     </div>} />
+    {props.autosave !== undefined && !props.collaboration && <AutosaveBridge props={props} editor={controller.ref} document={sourceGeneration}
+      ready={documentReady} readOnly={effectiveReadOnly} />}
   </DocxCommandProvider>;
 });
+
+function AutosaveBridge({ props, editor, document, ready, readOnly }: {
+  props: DocxEditorProps; editor: DocxEditorRef; document: object; ready: boolean; readOnly: boolean;
+}) {
+  useAutosave({
+    autosave: props.autosave,
+    blocked: readOnly || !props.onSave,
+    onSaveState: props.onSaveState,
+    save: async () => ready ? (await editor.save())?.byteLength ?? null : null,
+    subscribe: (changed) => editor.onDocumentChange((change) => changed(change.version)),
+  }, document);
+  return null;
+}

@@ -288,19 +288,16 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
   onDocumentChange?: (change: DocxDocumentChange) => void;
   /**
    * Saves the document after the host's quiet period, through the editor's own
-   * `save()`: `onSave` still receives the bytes and nothing is downloaded. This
-   * is not a user-initiated save, so `onSaveRequest` does not run; hold saves
-   * back with `autosavePaused` instead. Off unless set, so an editor without it
-   * behaves as before; `true` takes the defaults and an object chooses them.
-   * The library stores no preference and renders no chrome: host chrome reads
-   * `onSaveState`.
-   * Requires `onSave`.
-   * Autosave is inactive in read-only mode or during collaboration.
-   * The legacy editor ignores all autosave props.
+   * `save()`: `onSave` receives the bytes and nothing is downloaded, and
+   * `onSaveRequest` does not run. Omitted, the editor behaves as before; `true`
+   * takes the defaults and an object chooses them. `false` pauses: changes stay
+   * dirty and are saved once it is truthy again. Unmounting drops unsaved
+   * changes; call `save()` first to keep them. Autosave runs on the default
+   * worker editor only, never saves while read-only or without `onSave`, and
+   * stays off during collaboration. The library stores no preference and
+   * renders no chrome: host chrome reads `onSaveState`.
    */
   autosave?: AutosaveProps['autosave'];
-  /** The host's autosave lock: while true, changes only mark the document dirty. */
-  autosavePaused?: AutosaveProps['autosavePaused'];
   /** Receives every autosave transition, for host chrome such as a status chip. */
   onSaveState?: AutosaveProps['onSaveState'];
   /** Callback when selection changes */

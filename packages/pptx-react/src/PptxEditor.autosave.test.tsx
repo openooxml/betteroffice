@@ -74,9 +74,9 @@ describe('PptxEditor autosave', () => {
   test('drops a dirty deck when another deck opens in the same editor', async () => {
     const saved = mock((_bytes: Uint8Array) => {});
     const onSaveState = mock((_state: AutosaveState, _info: AutosaveInfo) => {});
-    const initial = await open({ autosave: { idleMs: 100 }, autosavePaused: true, onSave: saved, onSaveState });
+    const initial = await open({ autosave: false, onSave: saved, onSaveState });
     await insertSlide(initial.api);
-    expect(onSaveState).toHaveBeenCalledWith('dirty', expect.anything());
+    await waitFor(() => expect(onSaveState).toHaveBeenCalledWith('dirty', expect.anything()), { timeout: 10_000 });
 
     const file = initial.bytes.slice();
     const onReady = mock(() => {});
@@ -87,7 +87,7 @@ describe('PptxEditor autosave', () => {
     jest.useFakeTimers();
     jest.setSystemTime(now);
     try {
-      initial.view.rerender(initial.ui(undefined, false, { file, onReady, autosavePaused: false }));
+      initial.view.rerender(initial.ui(undefined, false, { file, onReady, autosave: { idleMs: 100 } }));
       await act(async () => { jest.advanceTimersByTime(100); });
       expect(onSaveState).not.toHaveBeenCalledWith('saving', expect.anything());
       expect(saved).not.toHaveBeenCalled();
@@ -96,20 +96,47 @@ describe('PptxEditor autosave', () => {
     }
   }, 30_000);
 
-  test('keeps autosave inactive without onSave', async () => {
-    const onSaveState = mock(() => {});
-    const initial = await open({ autosave: { idleMs: 20, maxMs: 500 }, onSaveState });
+  test('holds an edit while autosave is false and saves it once when it is true again', async () => {
+    const saved = mock((_bytes: Uint8Array) => {});
+    const initial = await open({ autosave: { idleMs: 300, maxMs: 10_000 }, onSave: saved });
 
     await insertSlide(initial.api);
+    initial.view.rerender(initial.ui(undefined, false, { autosave: false }));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(saved).not.toHaveBeenCalled();
 
-    expect(onSaveState).not.toHaveBeenCalled();
+    initial.view.rerender(initial.ui(undefined, false, { autosave: true }));
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    expect(saved).toHaveBeenCalledTimes(1);
   }, 30_000);
 
-  test('keeps autosave inactive in a read-only editor', async () => {
-    const onSaveState = mock(() => {});
-    await open({ readOnly: true, autosave: true, onSave: mock(() => {}), onSaveState });
+  test('holds an edit without onSave and saves it once onSave arrives', async () => {
+    const onSaveState = mock((_state: AutosaveState, _info: AutosaveInfo) => {});
+    const autosave = { idleMs: 20, maxMs: 500 };
+    const initial = await open({ autosave, onSaveState });
 
-    expect(onSaveState).not.toHaveBeenCalled();
+    await insertSlide(initial.api);
+    await waitFor(() => expect(onSaveState).toHaveBeenCalledWith('dirty', expect.anything()), { timeout: 10_000 });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(onSaveState).not.toHaveBeenCalledWith('saving', expect.anything());
+
+    const saved = mock((_bytes: Uint8Array) => {});
+    initial.view.rerender(initial.ui(undefined, false, { autosave, onSaveState, onSave: saved }));
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  }, 30_000);
+
+  test('holds an edit while read-only and saves it once editable again', async () => {
+    const saved = mock((_bytes: Uint8Array) => {});
+    const initial = await open({ autosave: { idleMs: 300, maxMs: 10_000 }, onSave: saved });
+
+    await insertSlide(initial.api);
+    initial.view.rerender(initial.ui(true));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(saved).not.toHaveBeenCalled();
+
+    initial.view.rerender(initial.ui(false));
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   }, 30_000);
 
   test('keeps autosave inactive in a collaboration session', async () => {

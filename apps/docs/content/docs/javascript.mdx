@@ -59,14 +59,15 @@ where the preference lives. Without `autosave`, no timer starts and nothing is
 written, so the editor behaves exactly as it did before.
 
 ```tsx
-const [enabled, setEnabled] = useState(() => localStorage.getItem("autosave") !== "off");
-const [state, setState] = useState("idle");
+import { DocxEditor, type AutosaveState } from "@betteroffice/docx-react";
+
+const [enabled] = useState(() => localStorage.getItem("autosave") !== "off");
+const [state, setState] = useState<AutosaveState>("idle");
 
 <DocxEditor
   documentBuffer={bytes}
   onSave={(saved) => upload(saved)}
-  autosave={enabled ? { idleMs: 2_000, maxMs: 60_000 } : false}
-  autosavePaused={!connection.online}
+  autosave={enabled && connection.online ? { idleMs: 2_000, maxMs: 60_000 } : false}
   onSaveState={(next) => setState(next)}
 />;
 ```
@@ -76,8 +77,10 @@ const [state, setState] = useState("idle");
 after the last change; `maxMs` caps how long a change waits while edits keep
 coming, measured from the first unsaved change. Values that are not numbers, or
 are negative, fall back to the defaults; a cap below the idle window is raised to
-it. `XlsxEditor` and `PptxEditor` take the same three props on their async
-editors.
+it. `XlsxEditor` and `PptxEditor` take the same two props, and all three packages
+export the `AutosaveState`, `AutosaveInfo` and `AutosavePolicy` types. Autosave
+runs on the default worker editors only and stays off during collaboration, so
+a collaborating host keeps one saver of its own outside the editor.
 
 `onSaveState(state, info)` reports `idle`, `dirty`, `saving`, `saved` and
 `error`, with `info` carrying `{ at, bytes?, version?, error?, failures? }`.
@@ -91,20 +94,20 @@ and nothing downloads even when `downloadOnSave` is true: DOCX through its ref's
 `save()`, XLSX and PPTX through the async API's `save()`. Pending input is
 committed first, because that is what those entry points do. Autosave is not a
 user-initiated save, so `onSaveRequest` does not run; hold saves back with
-`autosavePaused` instead, which is also how a host keeps autosave out of the way
-while a collaboration replica is not synced or while another client holds the
-write lock.
+`autosave={false}` instead, for example while another client holds the write lock.
 
 One save runs at a time. A change that lands during a save is saved once more
 after it finishes, never in parallel. A failed save reports `error` and retries
 with a doubling delay up to `maxRetries`, then stops and leaves the error with
 the host rather than spinning; a new edit starts a job again. Unmounting the
-editor, or removing the `autosave` prop, stops the timer with no save.
+editor drops unsaved changes with no save: call the editor's `save()` first to
+keep them.
 
-`autosavePaused` is the host's lock: while true, changes mark the document dirty
-and nothing is saved, and releasing it saves the pending change. For a last-chance
-write when the page goes away, call the editor's own save when `state` says
-`dirty`:
+`autosave={false}` pauses: changes mark the document dirty and nothing is saved,
+and setting it back to `true` or a policy saves the pending change. Without
+`onSave`, or while the editor is read-only, changes are held the same way and
+nothing is saved. For a last-chance write when the page goes away, call the
+editor's own save when `state` says `dirty`:
 
 ```ts
 window.addEventListener("pagehide", () => {

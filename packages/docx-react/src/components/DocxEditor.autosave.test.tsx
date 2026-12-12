@@ -43,10 +43,10 @@ test('forwards autosave props and the original change callback to the deferred e
   const autosave = { idleMs: 20 };
   const onSaveState = mock(() => {});
   const onDocumentChange = mock(() => {});
-  render(<DocxEditor documentBuffer={Uint8Array.of(1)} autosave={autosave} autosavePaused
+  render(<DocxEditor documentBuffer={Uint8Array.of(1)} autosave={autosave}
     onSaveState={onSaveState} onDocumentChange={onDocumentChange} />);
 
-  expect(mounted).toMatchObject({ autosave, autosavePaused: true, onSaveState, onDocumentChange });
+  expect(mounted).toMatchObject({ autosave, onSaveState, onDocumentChange });
   expect(onSaveState).not.toHaveBeenCalled();
 });
 

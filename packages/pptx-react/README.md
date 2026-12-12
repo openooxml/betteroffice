@@ -67,8 +67,7 @@ optional except `fonts`.
 | `onSave` | `(bytes: Uint8Array) => void` | Receive saved bytes; omitted, saving downloads the file. |
 | `downloadOnSave` | `boolean` | Whether saving also downloads a copy; defaults to `true` only without `onSave`. |
 | `onSaveRequest` | `() => boolean \| void \| Promise<boolean \| void>` | Intercept toolbar and keyboard saves; return `true` to continue. |
-| `autosave` | `boolean \| AutosavePolicy` | Save after a quiet period; off unless set. Never downloads and stores no preference. |
-| `autosavePaused` | `boolean` | The host's autosave lock: changes only mark the deck dirty. |
+| `autosave` | `boolean \| AutosavePolicy` | Save after a quiet period; omitted is off, `false` pauses. Never downloads and stores no preference. |
 | `onSaveState` | `(state: AutosaveState, info: AutosaveInfo) => void` | Receive `idle`, `dirty`, `saving`, `saved` and `error` for host chrome. |
 | `toolbar` | `ReactNode` | Replace built-in controls; `null` removes them. |
 | `showToolbar` | `boolean` | Show the toolbar region; defaults to `true`. |
@@ -113,10 +112,10 @@ On the default async API, `api.save()` skips `onSaveRequest` and never downloads
 `autosave` runs that same `api.save()` after the host's quiet period: `idleMs` after the last change
 and at the latest `maxMs` after the first unsaved one (`autosave={true}` takes 2000 and 60000).
 `onSave` receives the bytes, nothing downloads, and autosave does not run `onSaveRequest`;
-`autosavePaused` is the host's lock instead. `onSaveState` reports `idle`, `dirty`, `saving`, `saved`
+`autosave={false}` pauses and keeps changes pending. `onSaveState` reports `idle`, `dirty`, `saving`, `saved`
 and `error` with `{ at, bytes?, version?, error?, failures? }`; render the status yourself, keep the
 preference yourself. One save runs at a time, a failure retries with backoff up to `maxRetries`, and
-unmounting stops the timer without saving.
+unmounting drops unsaved changes, so call `save()` first to keep them.
 
 ## Toolbar
 

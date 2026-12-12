@@ -64,7 +64,7 @@ import {
 } from '../components/ReplaceDialog';
 import { cellInViewport, deriveLimits, extendScrollExtent, nearestCellScroll, positionAtPoint } from '../viewer/sessionGeometry';
 import type { WorkerEditorApiBridge } from './createWorkerEditorApi';
-import type { XlsxAsyncEditorApi, XlsxAsyncExportBridge } from './createAsyncEditorApi';
+import type { XlsxAsyncExportBridge } from './createAsyncEditorApi';
 import { PeerlessWorkbookSession, type PeerlessSessionWorkbookProps } from './usePeerlessSessionWorkbook';
 import { usePeerlessSessionWorkbook } from './usePeerlessSessionWorkbook';
 import {
@@ -298,16 +298,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     clearSelection: () => {}, refreshProposals: () => {}, recoverInput: async () => {},
     selectCells: () => false, selectCellsAsync: async () => false, apply: () => {},
   }));
-  const api = useRef<XlsxAsyncEditorApi | null>(null);
-  const onReady = (value: XlsxAsyncEditorApi) => {
-    api.current = value;
-    const cleanup = propsRef.current.onReady?.(value);
-    return () => {
-      if (api.current === value) api.current = null;
-      cleanup?.();
-    };
-  };
-  const { run, error, loading, fonts } = usePeerlessSessionWorkbook({ ...props, onReady }, commands.store, bridge, {
+  const { run, error, loading, fonts } = usePeerlessSessionWorkbook(props, commands.store, bridge, {
     backend: 'peerless', initialViewport: () => {
       const scroll = scrollRef.current;
       if (!scroll?.clientWidth || !scroll.clientHeight) return undefined;
@@ -315,22 +306,6 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         dpr: window.devicePixelRatio || 1, requestGeneration: 0 };
     },
   });
-  const autosaveEnabled = Boolean(props.autosave && props.onSave && !props.readOnly && !props.collaboration);
-  const autosave = useAutosave({
-    autosave: autosaveEnabled && run !== null && props.autosave,
-    autosavePaused: props.autosavePaused,
-    onSaveState: props.onSaveState,
-    save: async () => run?.ready && !run.readOnly ? (await api.current?.save())?.byteLength ?? null : null,
-  }, run);
-  useLayoutEffect(() => {
-    if (!autosaveEnabled || !run) return;
-    let version = run.session.confirmedBasis.version;
-    return run.session.onAck(() => {
-      const next = run.session.confirmedBasis.version;
-      if (next !== version && run.current && !run.readOnly) autosave.changed(next);
-      version = next;
-    });
-  }, [autosaveEnabled, autosave, run]);
   const ownerRef = useRef(run);
   ownerRef.current = run;
   const workerPaint = run && xlsxSessionPaintOf(run.session);
@@ -2410,7 +2385,37 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       </div>
     </PeerlessWorkerInputs>
     </PeerlessChromeContext.Provider>
+    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} run={run} bridge={bridge} />}
   </EditorChromeContext.Provider></XlsxCommandContext.Provider>;
+}
+
+function AutosaveBridge({ props, run, bridge }: {
+  props: PeerlessSessionWorkbookProps; run: PeerlessWorkbookSession; bridge: XlsxAsyncExportBridge;
+}) {
+  useAutosave({
+    autosave: props.autosave,
+    blocked: props.readOnly || !props.onSave,
+    onSaveState: props.onSaveState,
+    save: async () => {
+      const input = bridge.exportCoordinator();
+      if (run.readOnly || run.failure || !input) return null;
+      const bytes = await input.save();
+      if (!run.current || run.failure) return null;
+      bridge.saved?.(bytes);
+      return bytes.byteLength;
+    },
+    subscribe: (changed) => {
+      let version = run.session.confirmedBasis.version;
+      return run.session.onAck(() => {
+        const next = run.session.confirmedBasis.version;
+        if (next !== version && run.current && !run.readOnly) changed(next);
+        version = next;
+      });
+    },
+    version: () => run.session.confirmedBasis.version,
+    opened: run.openedVersion,
+  }, run);
+  return null;
 }
 
 function sheetTabTarget(key: string, position: number, count: number): number | null {

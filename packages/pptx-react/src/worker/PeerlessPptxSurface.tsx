@@ -11,7 +11,7 @@ import type { PptxCommandStore } from '../commands/types';
 import { usePeerlessInsertion, peerlessInsertionOrigin, type PeerlessInsertionOrigin } from './usePeerlessInsertion';
 import { PeerlessImagePicker } from './PeerlessImagePicker';
 import { fitSlideScale, type SlideFit } from '../fitSlideScale';
-import type { PptxAsyncEditorInternalProps, PptxDocumentChange } from '../PptxEditor';
+import type { PptxAsyncEditorInternalProps } from '../PptxEditor';
 import { EditorToolbar } from '../components/EditorToolbar';
 import { PresentButton } from '../components/PresentButton';
 import { ProposalsButton } from '../components/ProposalsButton';
@@ -233,31 +233,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const selectableRef = useRef(selectable);
   selectableRef.current = selectable;
   const allowsSelection = useCallback(() => selectableRef.current, []);
-  const callbacks = useRef(props);
-  callbacks.current = props;
-  const api = useRef<PptxAsyncEditorApi | null>(null);
-  const autosavePolicy = props.onSave && !props.readOnly && !props.collaboration ? props.autosave : false;
-  const { presentation, pending, failure } = usePeerlessPresentation(
-    autosavePolicy ? { ...props, onDocumentChange: changed } : props, canvas, allowsSelection,
-  );
-  const source = useMemo(() => ({}), [props.file, presentation]);
-  const autosave = useAutosave({
-    autosave: presentation?.current ? autosavePolicy : false,
-    autosavePaused: props.autosavePaused,
-    onSaveState: props.onSaveState,
-    save: async () => {
-      const value = api.current;
-      if (!value || !presentation?.current || !presentation.hydrated || presentation.store.getSnapshot().editState.readOnly) return null;
-      const bytes = await value.save();
-      if (api.current !== value) return null;
-      callbacks.current.onSave?.(bytes);
-      return bytes.byteLength;
-    },
-  }, source);
-  function changed(change: PptxDocumentChange) {
-    autosave.changed(change.version);
-    props.onDocumentChange?.(change);
-  }
+  const { presentation, pending, failure } = usePeerlessPresentation(props, canvas, allowsSelection);
   const chrome = pending ?? presentation;
   const subscribeStructure = useCallback((listener: () => void) => chrome?.store.subscribeStructure(listener) ?? (() => {}), [chrome]);
   const structureSnapshot = useCallback(() => chrome?.client.state.slides ?? null, [chrome]);
@@ -285,6 +261,9 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const showToolbarShell = Boolean(toolbarVisible && (editorToolbar || showPresent));
   const { fit, previewFit, current } = useStageFit(stage, pending ?? presentation, chrome, toolbar, showToolbarShell, zoom);
   const zoomAt = usePptxPinchZoom(stage, canvas, fit?.scale ?? null, setZoom, props.file);
+  const callbacks = useRef(props);
+  callbacks.current = props;
+  const api = useRef<PptxAsyncEditorApi | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const focus = useCallback(() => {
     (inputRef.current ?? stage.current)?.focus();
@@ -583,7 +562,37 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     {plugins.managed && <PluginDock host={plugins.host} placement="bottom" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'bottom')} available={available} />}
     {presentation && <PeerlessNotes run={presentation} onError={(error) => callbacks.current.onError?.(error)} />}
     {contextMenu.element}
+    {props.autosave !== undefined && !props.collaboration && presentation && <AutosaveBridge props={props} presentation={presentation} api={api} />}
   </div></PptxCommandContext.Provider>;
+}
+
+function AutosaveBridge({ props, presentation, api }: {
+  props: PptxAsyncEditorInternalProps; presentation: PeerlessPresentation; api: RefObject<PptxAsyncEditorApi | null>;
+}) {
+  useAutosave({
+    autosave: props.autosave,
+    blocked: props.readOnly || !props.onSave,
+    onSaveState: props.onSaveState,
+    save: async () => {
+      const value = api.current;
+      if (!value || !presentation.current || !presentation.hydrated || presentation.store.getSnapshot().editState.readOnly) return null;
+      const bytes = await value.save();
+      if (api.current !== value) return null;
+      props.onSave?.(bytes);
+      return bytes.byteLength;
+    },
+    subscribe: (changed) => {
+      let version = presentation.client.state.version;
+      return presentation.client.subscribe((ack) => {
+        if (ack.version === version || !ack.outcomes.some((outcome) => outcome.committed)) return;
+        version = ack.version;
+        changed(version);
+      });
+    },
+    version: () => presentation.client.state.version,
+    opened: presentation.openedVersion,
+  }, presentation);
+  return null;
 }
 
 const noProposals: Proposal[] = [];
