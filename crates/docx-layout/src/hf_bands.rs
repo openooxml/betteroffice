@@ -68,6 +68,7 @@ use crate::display_list::{
 };
 use crate::display_list::{Crop, ImagePrimitive, PageHeaderFooterRefsIn};
 use crate::header_footer::{HeaderFooterKind, HeaderFooterType};
+use crate::mark_style::MarkStyles;
 
 /// Word's default header/footer distance: 0.5 inches at 96 DPI.
 const DEFAULT_HF_DISTANCE_PX: f64 = 48.0;
@@ -549,6 +550,7 @@ pub(crate) fn compose_page_regions<'a>(
     cached_page_totals: bool,
     shape: Option<&'a ShapeFonts<'a>>,
     change_bar_x: Option<f64>,
+    mark_styles: &'static MarkStyles,
 ) -> (Option<HfRegion>, Option<HfRegion>) {
     let page_number = page.number.unwrap_or(page_index as u64 + 1);
     let (header, footer) = page_variants(hf, page, page_number);
@@ -564,6 +566,7 @@ pub(crate) fn compose_page_regions<'a>(
             cached_page_totals,
             shape,
             change_bar_x,
+            mark_styles,
         )
     });
     let footer = footer.map(|v| {
@@ -578,6 +581,7 @@ pub(crate) fn compose_page_regions<'a>(
             cached_page_totals,
             shape,
             change_bar_x,
+            mark_styles,
         )
     });
     (header, footer)
@@ -645,6 +649,7 @@ fn compose_region(
     cached_page_totals: bool,
     shape: Option<&ShapeFonts<'_>>,
     change_bar_x: Option<f64>,
+    mark_styles: &'static MarkStyles,
 ) -> HfRegion {
     // Field widths are scoped to one header/footer variant.
     let field_widths = field_width_map(v);
@@ -659,7 +664,7 @@ fn compose_region(
         reservations: None,
         gridlines: None,
         change_bar_x,
-        word_revisions: change_bar_x.is_some(),
+        mark_styles,
     };
     let ctx = &ctx;
     let content_width = page.size.w - page.margins.left - page.margins.right;
