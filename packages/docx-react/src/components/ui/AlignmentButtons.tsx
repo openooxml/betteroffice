@@ -17,7 +17,8 @@ import { cn } from '../../lib/utils';
 import { useFixedDropdown } from '../../hooks/useFixedDropdown';
 import { useTranslation } from '../../i18n';
 import { useDisabledDescription } from './disabledDescription';
-import { createT, en } from '@betteroffice/docx-i18n';
+import { createT } from '@betteroffice/docx-i18n/runtime';
+import { en } from '@betteroffice/docx-i18n/en';
 import type { TFunction, TranslationKey } from '@betteroffice/docx-i18n';
 
 // ============================================================================

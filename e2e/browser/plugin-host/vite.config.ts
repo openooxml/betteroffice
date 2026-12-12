@@ -94,6 +94,10 @@ export default defineConfig({
         replacement: resolve(root, 'packages/docx-react/src/styles/editor.css'),
       },
       {
+        find: /^@betteroffice\/docx-i18n\/(runtime|en)$/,
+        replacement: resolve(root, 'packages/docx-i18n/src/$1.ts'),
+      },
+      {
         find: /^@betteroffice\/docx-i18n$/,
         replacement: resolve(root, 'packages/docx-i18n/src/index.ts'),
       },
@@ -104,18 +108,22 @@ export default defineConfig({
         replacement: resolve(root, 'packages/pptx-react/src/index.ts'),
       },
       {
-        find: /^@betteroffice\/pptx-i18n$/,
-        replacement: resolve(root, 'packages/pptx-i18n/src/index.ts'),
+        find: /^@betteroffice\/pptx-i18n\/(editor|proposals|runtime)$/,
+        replacement: resolve(root, 'packages/pptx-i18n/src/$1.ts'),
       },
       {
-        find: /^@betteroffice\/pptx-i18n\/(editor|proposals)$/,
-        replacement: resolve(root, 'packages/pptx-i18n/src/$1.ts'),
+        find: /^@betteroffice\/pptx-i18n$/,
+        replacement: resolve(root, 'packages/pptx-i18n/src/index.ts'),
       },
       { find: /^@betteroffice\/pptx$/, replacement: resolve(root, 'packages/pptx/src/index.ts') },
       { find: /^@betteroffice\/pptx\/(.*)$/, replacement: resolve(root, 'packages/pptx/src/$1') },
       {
         find: /^@betteroffice\/xlsx-react$/,
         replacement: resolve(root, 'packages/xlsx-react/src/index.ts'),
+      },
+      {
+        find: /^@betteroffice\/xlsx-i18n\/(runtime|en)$/,
+        replacement: resolve(root, 'packages/xlsx-i18n/src/$1.ts'),
       },
       {
         find: /^@betteroffice\/xlsx-i18n$/,
