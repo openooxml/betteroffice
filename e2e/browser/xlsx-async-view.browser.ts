@@ -541,12 +541,23 @@ test('xlsx view: thirty sheet tabs scroll into view and select every sheet', asy
   await expect(page.getByTestId('xlsx-formula-input')).toHaveValue('Content of sheet 30');
 });
 
-async function selectionOnScreen(page: Page) {
-  const clip = (await page.getByTestId('xlsx-scroll').boundingBox())!;
+/** Polls until the selection lies wholly in the scrolled body, below the header strips and `bandBottom`. */
+async function selectionOnScreen(page: Page, bandBottom = 0) {
+  const body = await page.getByTestId('xlsx-scroll').evaluate((element, bandBottom) => {
+    const box = element.getBoundingClientRect();
+    const columns = document.querySelector('[data-testid="xlsx-column-headers"]')?.getBoundingClientRect();
+    const rows = document.querySelector('[data-testid="xlsx-row-headers"]')?.getBoundingClientRect();
+    return {
+      top: Math.max(box.top, columns?.bottom ?? box.top, bandBottom),
+      left: Math.max(box.left, rows?.right ?? box.left),
+      bottom: box.top + element.clientTop + element.clientHeight,
+      right: box.left + element.clientLeft + element.clientWidth,
+    };
+  }, bandBottom);
   await expect.poll(async () => {
     const box = await page.getByTestId('xlsx-selection').boundingBox();
-    return Boolean(box && box.width > 0 && box.height > 0 && box.x >= clip.x - 1 && box.y >= clip.y - 1 &&
-      box.x + box.width <= clip.x + clip.width + 1 && box.y + box.height <= clip.y + clip.height + 1);
+    return Boolean(box && box.width > 0 && box.height > 0 && box.x >= body.left - 1 && box.y >= body.top - 1 &&
+      box.x + box.width <= body.right + 1 && box.y + box.height <= body.bottom + 1);
   }).toBe(true);
 }
 
@@ -559,18 +570,20 @@ test('xlsx view: at 50% zoom a frozen sheet keeps a far selection on screen acro
   ]);
   await open(page, source);
   await zoom(page, 50);
+  const header = await selectionBox(page);
+  const band = header.y + header.height;
   const nameBox = page.getByTestId('xlsx-name-box');
   await nameBox.fill('A80');
   await nameBox.press('Enter');
   await expect(nameBox).toHaveValue('A80');
-  await selectionOnScreen(page);
+  await selectionOnScreen(page, band);
   for (const name of ['Other', 'Frozen']) {
     const tab = page.getByRole('tab', { name, exact: true });
     await tab.click();
     await expect(tab).toHaveAttribute('aria-selected', 'true');
   }
   await expect(nameBox).toHaveValue('A80');
-  await selectionOnScreen(page);
+  await selectionOnScreen(page, band);
 });
 
 test('xlsx view: at 200% zoom a link to a far cell on a sparse sheet brings it on screen', async ({ page }) => {

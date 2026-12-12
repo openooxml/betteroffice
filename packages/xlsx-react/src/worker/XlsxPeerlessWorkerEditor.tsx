@@ -99,6 +99,14 @@ const chartKeys: Record<string, [number, number] | undefined> = {
 const SHEET_MAX_ROW = 1_048_575;
 const SHEET_MAX_COL = 16_383;
 
+/** A sheet's scroll offset, with the extent restoring it may grow the sheet to. */
+type SheetScroll = { x: number; y: number; width?: number; height?: number };
+
+/** The far edge of a sheet, from the geometry of its last cell. */
+function sheetEdge({ rect }: { rect: { x: number; y: number; w: number; h: number } }) {
+  return { width: rect.x + rect.w, height: rect.y + rect.h };
+}
+
 function address(cell: CellAddr): string {
   let column = '';
   for (let col = cell.col + 1; col > 0; col = Math.floor((col - 1) / 26)) {
@@ -186,13 +194,14 @@ function sameFrameRequest(left: WorkerPaintRequest, right: WorkerPaintRequest): 
     left.viewport.width === right.viewport.width && left.viewport.height === right.viewport.height;
 }
 
-function revealAxis(position: number, size: number, frozen: boolean, scroll: number, body: number,
+function revealAxis(position: number, size: number, frozen: boolean, band: number, scroll: number, body: number,
   align: XlsxRevealAlignment): number | null {
   if (frozen) return null;
-  if (align === 'start') return position;
-  if (align === 'center') return Math.max(0, position - Math.max(0, body - size) / 2);
-  if (position >= scroll && position + size <= scroll + body) return null;
-  return position < scroll || size >= body ? position : Math.max(0, position + size - body);
+  const start = position - band;
+  if (align === 'start') return Math.max(0, start);
+  if (align === 'center') return Math.max(0, start - Math.max(0, body - size) / 2);
+  if (start >= scroll && start + size <= scroll + body) return null;
+  return start < scroll || size >= body ? start : Math.max(0, start + size - body);
 }
 
 const PeerlessDefaultToolbar = memo(function PeerlessDefaultToolbar() {
@@ -313,8 +322,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; },
     fonts ? undefined : props.remoteFonts, fonts ? undefined : props.loadFontFace, fonts, workerPaint || undefined);
   const sheetSelections = useMemo(() => new Map<string, Selection>(), [run]);
-  const sheetScrolls = useMemo(() => new Map<string, { x: number; y: number }>(), [run]);
-  const pendingSheetReveal = useRef<{ navigation: number; x: number; y: number } | null>(null);
+  const sheetScrolls = useMemo(() => new Map<string, SheetScroll>(), [run]);
+  const pendingSheetReveal = useRef<SheetScroll & { navigation: number } | null>(null);
   const revealedExtent = useRef<{ sheet: number; contentWidth: number; contentHeight: number } | null>(null);
   const neighborFrames = useMemo(() => new Map<number, NeighborFrame>(), [run]);
   const neighborTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -350,8 +359,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const extended = extendScrollExtent(scroll, view, {
       x: 0,
       y: 0,
-      w: Math.max(extentX && extentX + width, position?.x ? position.x + width : 0),
-      h: Math.max(extentY && extentY + height, position?.y ? position.y + height : 0),
+      w: Math.max(extentX && extentX + width, position?.x ? Math.min(position.x + width, position.width ?? 0) : 0),
+      h: Math.max(extentY && extentY + height, position?.y ? Math.min(position.y + height, position.height ?? 0) : 0),
     }, scale);
     if (extended.contentWidth !== view.contentWidth || extended.contentHeight !== view.contentHeight) {
       revealedExtent.current = { sheet: view.sheet, contentWidth: extended.contentWidth, contentHeight: extended.contentHeight };
@@ -490,8 +499,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (sheet === previousSheet && nextId === previousId && sameSelection(selectionRef.current, next)) return;
     const scroll = scrollRef.current;
     if ((nextId !== previousId || sheet !== previousSheet) && scroll) {
-      if (previousId && viewSheetId.current === previousId && viewRef.current?.sheet === previousSheet) {
-        sheetScrolls.set(previousId, { x: scroll.scrollLeft / zoomRef.current, y: scroll.scrollTop / zoomRef.current });
+      const previousView = viewRef.current;
+      if (previousId && viewSheetId.current === previousId && previousView?.sheet === previousSheet) {
+        sheetScrolls.set(previousId, { x: scroll.scrollLeft / zoomRef.current, y: scroll.scrollTop / zoomRef.current,
+          width: previousView.contentWidth, height: previousView.contentHeight });
       }
       const position = nextId ? sheetScrolls.get(nextId) : undefined;
       scroll.scrollLeft = (position?.x ?? 0) * zoomRef.current;
@@ -563,7 +574,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const view = viewRef.current;
       const id = sheetId(sheet);
       if (!view || view.sheet !== sheet || viewSheetId.current !== id) {
-        const target = geometry.scrollPosition;
+        const { rect } = geometry;
+        const target = { ...geometry.scrollPosition, width: rect.x + rect.w, height: rect.y + rect.h };
         if (id) sheetScrolls.set(id, target);
         pendingSheetReveal.current = { navigation: at, ...target };
         scroll.scrollLeft = target.x * zoomRef.current;
@@ -582,7 +594,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         x: scroll.scrollLeft / scale, y: scroll.scrollTop / scale,
         width: scroll.clientWidth / scale, height: scroll.clientHeight / scale,
       }, padding);
-      if (id) sheetScrolls.set(id, target);
+      if (id) sheetScrolls.set(id, { ...target, width: extended.contentWidth, height: extended.contentHeight });
       scroll.scrollLeft = target.x * scale;
       scroll.scrollTop = target.y * scale;
       sourceRef.current?.schedule();
@@ -1152,16 +1164,33 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const left = scroll.scrollLeft / scale;
     const top = scroll.scrollTop / scale;
     const x = revealAxis(geometry.rect.x + (rect && painted && cell.col >= view.frozenCols ? painted.request.viewport.x : 0),
-      geometry.rect.w, cell.col < view.frozenCols, left, scroll.clientWidth / scale - view.frozenWidth, align);
+      geometry.rect.w, cell.col < view.frozenCols, view.frozenWidth, left, scroll.clientWidth / scale - view.frozenWidth, align);
     const y = revealAxis(geometry.rect.y + (rect && painted && cell.row >= view.frozenRows ? painted.request.viewport.y : 0),
-      geometry.rect.h, cell.row < view.frozenRows, top, scroll.clientHeight / scale - view.frozenHeight, align);
+      geometry.rect.h, cell.row < view.frozenRows, view.frozenHeight, top, scroll.clientHeight / scale - view.frozenHeight, align);
     const movedX = x !== null && x !== left;
     const movedY = y !== null && y !== top;
-    const extended = extendScrollExtent(scroll, view, {
+    const wantWidth = movedX ? x + scroll.clientWidth / scale : 0;
+    const wantHeight = movedY ? y + scroll.clientHeight / scale : 0;
+    let edge = { width: wantWidth, height: wantHeight };
+    if (wantWidth > view.contentWidth || wantHeight > view.contentHeight) {
+      const corner = await owner.session.call.cellGeometry(sheet, SHEET_MAX_ROW, SHEET_MAX_COL).catch(() => undefined);
+      if (ownerRef.current !== owner || !owner.current || owner.failure || !live() || navigation.current !== revision ||
+        activeRef.current !== sheet || scrollRef.current !== scroll || zoomRef.current !== scale) return 'unsupported';
+      if (owner.session.confirmedBasis.version !== version) return 'stale-version';
+      edge = corner?.version === version ? sheetEdge(corner) : { width: 0, height: 0 };
+    }
+    const earlier = revealedExtent.current;
+    const revealed = earlier?.sheet === sheet && viewRef.current?.sheet === sheet && viewSheetId.current === id ? earlier : null;
+    const base = revealed ? {
+      ...view,
+      contentWidth: Math.max(view.contentWidth, revealed.contentWidth),
+      contentHeight: Math.max(view.contentHeight, revealed.contentHeight),
+    } : view;
+    const extended = extendScrollExtent(scroll, base, {
       x: 0,
       y: 0,
-      w: movedX ? x + scroll.clientWidth / scale : 0,
-      h: movedY ? y + scroll.clientHeight / scale : 0,
+      w: Math.min(wantWidth, edge.width),
+      h: Math.min(wantHeight, edge.height),
     }, scale);
     const grown = extended.contentWidth !== view.contentWidth || extended.contentHeight !== view.contentHeight;
     if (grown) revealedExtent.current = { sheet, contentWidth: extended.contentWidth, contentHeight: extended.contentHeight };
