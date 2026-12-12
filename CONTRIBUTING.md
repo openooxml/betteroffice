@@ -69,14 +69,16 @@ Contributors are required to sign our [Contributor License Agreement](CLA.md). T
 
 ## Continuous integration on a pull request from a fork
 
-Workflow runs triggered by a pull request from a fork wait for a maintainer to approve them before a single job is created. Until then the run reads `action_required`: the pull request shows *Awaiting approval*, the CLA workflow (which runs against the base repository) reports normally, and nothing else does.
+In this repository, if you do not have write access, then when you open a pull request from your fork or push new commits to its branch, workflows such as `CI` and `End-to-end` wait for someone with write access to approve them before any job starts. The CLA check does not need this approval. While a run waits, GitHub shows it as awaiting approval; in the API its conclusion is `action_required`.
 
-A run in that state that later turns red executed nothing, and its "Run failed" notification is not about your change:
+A run that fails while still waiting for approval executed nothing, and its failure notification is not about your change:
 
-- GitHub fails an unapproved run with the annotation *"This workflow run required approval but was not approved before it expired"*: when a newer commit supersedes the pending set, when the pull request merges and the ref the run waits on disappears, and after 30 days regardless. The run lists no jobs, has no logs, and the required `Rust gate` check stays absent instead of failing, so the pull request can read as blocked while nothing is wrong — and the mails for a set created by an earlier push arrive whenever that set is superseded, often at merge time.
-- Each push replaces the pending set, so a burst of commits leaves a trail of superseded runs and their notifications. Push a batch once the change is ready for review, and comment on the pull request if a run has been awaiting approval long enough to block the review.
+- GitHub marks a run that has waited for approval for more than 30 days as failed, with an annotation saying that the approval expired. We have also seen runs that were never approved fail when the pull request merges. Such a run lists no jobs and has no logs.
+- A newer push does not cancel or approve earlier runs that are still waiting for approval: they stay waiting, and can later fail as described above. You may therefore get failure emails for older commits around merge time.
+- While the runs of your latest commit wait, the required `Rust gate` check shows *Expected — Waiting for status to be reported* rather than failing: the pull request is waiting for approval, not failing because of your change.
+- Each push creates runs that need approval, so push your commits together when the change is ready for review rather than one at a time, and comment on the pull request if your latest push has been waiting for approval long enough to hold up the review.
 
-Only a maintainer can approve a run — nothing in the pull request can — and a superseded or expired run needs no repair once a fresh commit is approved.
+You cannot approve a run from your pull request. Once your latest commit's runs are approved and pass, you can ignore older runs that were never approved or that expired.
 
 ## Translations
 
