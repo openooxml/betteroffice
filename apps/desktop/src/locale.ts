@@ -3,6 +3,7 @@ import type { LocaleCode } from "@betteroffice/docx-i18n";
 const shipped: readonly LocaleCode[] = [
   "en",
   "ar",
+  "da",
   "de",
   "es",
   "fr",
@@ -28,6 +29,7 @@ const byLowerCase = new Map(shipped.map((code) => [code.toLowerCase(), code]));
 const primaryCodes = new Map<string, LocaleCode>([
   ["en", "en"],
   ["ar", "ar"],
+  ["da", "da"],
   ["de", "de"],
   ["es", "es"],
   ["fr", "fr"],

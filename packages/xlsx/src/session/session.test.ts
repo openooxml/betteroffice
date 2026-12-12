@@ -268,6 +268,9 @@ describe('workbook sessions', () => {
         const changes: WorkbookSessionEvents['changed'][] = [];
         worker.on('changed', (change) => { changes.push(change); });
         for (const sheet of state.sheets) {
+          expect(await worker.call.readConditionalFormats({ sheetId: sheet.id })).toEqual({
+            ok: true, version, rules: main.conditionalFormats(sheet.index),
+          });
           const view = await matchingSheetView(worker, main, sheet.index);
           if (name === 'charts.xlsx' && sheet.index === 0) {
             expect(view).toMatchObject({ frozenRows: 1, frozenCols: 1 });
@@ -295,6 +298,8 @@ describe('workbook sessions', () => {
             expect(frame.mergedRanges).toEqual(expected);
           }
         }
+        expect(await worker.call.readConditionalFormats({ sheetId: 'missing' })).toEqual({ ok: false, version, rules: [] });
+        expect(await worker.call.listDefinedNames()).toEqual({ ...main.listDefinedNames(), version });
         main.setActiveSheet(state.activeSheet);
         await matchingFrame(worker, main);
         expect(worker.state).toEqual(state);
@@ -912,6 +917,7 @@ describe('workbook sessions', () => {
       const calls = [
         () => client.call.version(), () => client.call.readCells({ ranges: [] }),
         () => client.call.findText({ text: 'text' }),
+        () => client.call.readConditionalFormats({ sheetId: 'sheet:0' }), () => client.call.listDefinedNames(),
         () => client.call.validateEdits({ expectVersion: 'stale', steps: [] }),
         () => client.call.applyEdits({ expectVersion: 'stale', steps: [] }),
         () => client.call.frame(viewport),

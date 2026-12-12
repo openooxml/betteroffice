@@ -176,6 +176,7 @@ jobs:
           bun scripts/api-surface.ts --check pptx-native
           bun scripts/api-surface.ts --check docx
           bun scripts/api-surface.ts --check fonts
+          bun scripts/api-surface.ts --check agents
 
       # What `bun run test` builds; the tests themselves run in the package-tests shards.
       - name: Build the Wasm modules
@@ -243,6 +244,9 @@ jobs:
 
       - name: Import every package entry in plain Node
         run: node scripts/check-node-import.mjs
+
+      - name: Install the packed command-line package in an empty project
+        run: bun run --filter '@betteroffice/cli' pack:smoke
 
       - name: Load the core package entries by require and import
         run: node scripts/check-node-require.mjs packages/docx packages/xlsx packages/pptx
@@ -594,6 +598,10 @@ jobs:
           cargo test -p betteroffice-fonts --features woff2
           cargo test -p betteroffice-fonts --features manager
           cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk
+
+      - name: Test XLSX stored formats with serde_json arbitrary_precision
+        if: steps.ws.outputs.present == 'true'
+        run: cargo test --locked -p betteroffice-xlsx-ops --features serde_json/arbitrary_precision --lib preserved_format
 
       - name: Test the DOCX PDF adapter
         if: steps.ws.outputs.present == 'true'
@@ -952,7 +960,9 @@ jobs:
         run: |
           cargo run --locked -p betteroffice-vsdx-raster --example parity_png -- \
             crates/vsdx-raster/tests/fixtures/parity target/vsdx-parity-png 2 \
-            packages/fonts/assets/ComicRelief-Regular.ttf
+            packages/fonts/assets/ComicRelief-Regular.ttf \
+            packages/fonts/assets/NotoSansHebrew-Regular.ttf \
+            packages/fonts/assets/NotoSansArabic-Regular.ttf
 
       - name: Check the crate save against the product save
         env:
@@ -1139,9 +1149,12 @@ jobs:
       - name: Test the agents package on the native engine
         run: bun test --isolate --preload ./scripts/native-engine-preload.ts packages/agents/
 
+      - name: Test the command-line package on the native engine
+        run: bun test --isolate --preload ./scripts/native-engine-preload.ts packages/cli/
+
       - name: Check native and wasm parity
         run: |
-          bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/parity.test.ts bindings/docx-native/engine.test.ts bindings/docx-native/png.test.ts bindings/docx-native/pngEffectsSkipped.test.ts bindings/docx-native/displayListParity.test.ts bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/docx-native/formFieldDataSave.test.ts
+          bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/parity.test.ts bindings/docx-native/engine.test.ts bindings/docx-native/png.test.ts bindings/docx-native/pdf.test.ts bindings/docx-native/pngEffectsSkipped.test.ts bindings/docx-native/displayListParity.test.ts bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/docx-native/formFieldDataSave.test.ts
           bun test bindings/raw-surface.test.ts
 
       - name: Check runtimes

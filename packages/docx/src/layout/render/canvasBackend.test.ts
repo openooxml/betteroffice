@@ -9,6 +9,7 @@ import {
 } from '../../wasm/layout';
 import {
   drawDisplayPage,
+  drawGlyphRunPrimitive,
   drawPrimitive,
   rasterizeDisplayPageToBackBuffer,
   releaseOffscreenPageCanvas,
@@ -16,6 +17,7 @@ import {
   withFontFamilies,
 } from './canvasBackend';
 import type {
+  DecorationPrimitive,
   DisplayList,
   DisplayPaintClip,
   GlyphRunPrimitive,
@@ -43,16 +45,9 @@ interface TextInk {
   descent: number;
 }
 
-interface TransformState {
-  x: number;
-  y: number;
-  scaleX: number;
-  scaleY: number;
-}
-
 interface CanvasState {
   clip: Bounds;
-  transform: TransformState;
+  transform: Pick<DOMMatrix, 'a' | 'b' | 'c' | 'd' | 'e' | 'f'>;
 }
 
 interface FakeGlyphPath {
@@ -109,20 +104,19 @@ function recordingContext(textInk: ReadonlyMap<string, TextInk>): {
   const stack: CanvasState[] = [];
   let state: CanvasState = {
     clip: { left: -Infinity, right: Infinity, top: -Infinity, bottom: Infinity },
-    transform: { x: 0, y: 0, scaleX: 1, scaleY: 1 },
+    transform: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
   };
   let path: Bounds | undefined;
 
   const transformedBounds = (x: number, y: number, width: number, height: number): Bounds => {
-    const x1 = state.transform.x + x * state.transform.scaleX;
-    const x2 = state.transform.x + (x + width) * state.transform.scaleX;
-    const y1 = state.transform.y + y * state.transform.scaleY;
-    const y2 = state.transform.y + (y + height) * state.transform.scaleY;
+    const { a, b, c, d, e, f } = state.transform;
+    const left = a * x + c * y + e;
+    const top = b * x + d * y + f;
     return {
-      left: Math.min(x1, x2),
-      right: Math.max(x1, x2),
-      top: Math.min(y1, y2),
-      bottom: Math.max(y1, y2),
+      left: left + Math.min(0, a * width) + Math.min(0, c * height),
+      right: left + Math.max(0, a * width) + Math.max(0, c * height),
+      top: top + Math.min(0, b * width) + Math.min(0, d * height),
+      bottom: top + Math.max(0, b * width) + Math.max(0, d * height),
     };
   };
 
@@ -157,12 +151,34 @@ function recordingContext(textInk: ReadonlyMap<string, TextInk>): {
       if (path) state.clip = intersect(state.clip, path);
     },
     translate(x: number, y: number): void {
-      state.transform.x += x * state.transform.scaleX;
-      state.transform.y += y * state.transform.scaleY;
+      const { a, b, c, d } = state.transform;
+      state.transform.e += a * x + c * y;
+      state.transform.f += b * x + d * y;
     },
     scale(x: number, y: number): void {
-      state.transform.scaleX *= x;
-      state.transform.scaleY *= y;
+      state.transform.a *= x;
+      state.transform.b *= x;
+      state.transform.c *= y;
+      state.transform.d *= y;
+    },
+    rotate(angle: number): void {
+      const { a, b, c, d, e, f } = state.transform;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      state.transform = {
+        a: a * cos + c * sin,
+        b: b * cos + d * sin,
+        c: c * cos - a * sin,
+        d: d * cos - b * sin,
+        e,
+        f,
+      };
+    },
+    getTransform() {
+      return { ...state.transform };
+    },
+    resetTransform(): void {
+      state.transform = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
     },
     fill(pathToFill: Path2D): void {
       const glyph = pathToFill as unknown as FakeGlyphPath;
@@ -364,6 +380,105 @@ describe('Canvas page layers', () => {
       ]);
     }
   );
+});
+
+describe('Canvas glyph baselines', () => {
+  const run: GlyphRunPrimitive = {
+    kind: 'glyphRun', fontId: 1, size: 16, color: '#000000', text: 'ab',
+    docStart: 1, docEnd: 3,
+    glyphs: [
+      { id: 1, x: 10.25, y: 100.37, cluster: 0 },
+      { id: 2, x: 18.5, y: 101.21, cluster: 1 },
+    ],
+  };
+  const glyphCache = {
+    get: () => ({ path: { width: 2048, height: 2048 }, upem: 2048 }),
+  } as unknown as GlyphCache;
+
+  it('snaps only device-space y at 75 percent zoom with a fractional offset', () => {
+    const { ctx } = recordingContext(new Map());
+    ctx.translate(0.125, 0.375);
+    ctx.scale(0.75, 0.75);
+    const { a, d, e, f } = ctx.getTransform();
+    const origins: Array<[number, number]> = [];
+    ctx.fill = () => {
+      const { e, f } = ctx.getTransform();
+      origins.push([e, f]);
+    };
+
+    drawGlyphRunPrimitive(ctx, run, { glyphCache });
+
+    expect(origins).toHaveLength(run.glyphs.length);
+    const first = d * run.glyphs[0].y + f;
+    const shift = Math.round(first) - first;
+    expect(origins[0][1]).toBeCloseTo(Math.round(first), 10);
+    run.glyphs.forEach(({ x, y }, i) => {
+      expect(origins[i][0]).toBe(a * x + e);
+      expect(origins[i][1]).toBeCloseTo(d * y + f + shift, 10);
+    });
+  });
+
+  it('moves a combining mark with its base, keeping their shaped separation', () => {
+    const { ctx } = recordingContext(new Map());
+    ctx.scale(0.75, 0.75);
+    const origins: number[] = [];
+    ctx.fill = () => { origins.push(ctx.getTransform().f); };
+    const marked: GlyphRunPrimitive = {
+      ...run,
+      text: 'e\u0301',
+      glyphs: [
+        { id: 1, x: 10, y: 100.68, cluster: 0 },
+        { id: 2, x: 10, y: 97.99, cluster: 0 },
+      ],
+    };
+
+    drawGlyphRunPrimitive(ctx, marked, { glyphCache });
+
+    expect(origins[0] - origins[1]).toBeCloseTo(0.75 * (100.68 - 97.99), 10);
+  });
+
+  it.each([
+    { scale: 1, rotationDeg: 0 },
+    { scale: 2, rotationDeg: 0 },
+    { scale: 0.75, rotationDeg: 30 },
+  ])('preserves glyph translates at scale $scale and rotation $rotationDeg', ({ scale, rotationDeg }) => {
+    const { ctx } = recordingContext(new Map());
+    ctx.translate(0.125, 0.375);
+    ctx.scale(scale, scale);
+    const translate = spyOn(ctx, 'translate');
+
+    drawGlyphRunPrimitive(ctx, { ...run, rotationDeg }, { glyphCache });
+
+    expect(translate.mock.calls.slice(-run.glyphs.length)).toEqual(run.glyphs.map(({ x, y }) => [x, y]));
+  });
+
+  it('does not change the display-list glyph positions while it paints', () => {
+    const { ctx } = recordingContext(new Map());
+    ctx.translate(0.125, 0.375);
+    ctx.scale(0.75, 0.75);
+    const primitive = structuredClone(run);
+
+    drawGlyphRunPrimitive(ctx, primitive, { glyphCache });
+
+    expect(primitive.glyphs).toEqual(run.glyphs);
+  });
+
+  it.each([
+    { name: 'no getTransform', value: undefined },
+    { name: 'a getTransform that returns null', value: () => null },
+    { name: 'a getTransform that throws', value: () => { throw new Error('no transform'); } },
+  ])('paints outlines unsnapped, without a fallback, on a context with $name', ({ value }) => {
+    const { ctx } = recordingContext(new Map());
+    ctx.scale(0.75, 0.75);
+    Object.defineProperty(ctx, 'getTransform', { value });
+    const translate = spyOn(ctx, 'translate');
+    const fallbacks: unknown[] = [];
+
+    drawGlyphRunPrimitive(ctx, run, { glyphCache, onGlyphFallback: (error) => fallbacks.push(error) });
+
+    expect(fallbacks).toEqual([]);
+    expect(translate.mock.calls.slice(-run.glyphs.length)).toEqual(run.glyphs.map(({ x, y }) => [x, y]));
+  });
 });
 
 describe('Canvas text-run slot clipping', () => {
@@ -859,6 +974,117 @@ describe('Canvas font families', () => {
     } as TextRunPrimitive;
     await drawPrimitive(recorded, run, { fontFamilies: new Map([['Calibri', 'Calibri#1f2e']]) });
     expect(fonts).toEqual(['400 13px "Calibri#1f2e", sans-serif']);
+  });
+});
+
+/** One line holding "June", a tracked insertion by Ada, as the layout wasm builds it. */
+function insertedLineDisplayList(): DisplayList {
+  const input = {
+    measured: [
+      {
+        block: {
+          kind: 'paragraph',
+          id: 1,
+          pmStart: 1,
+          pmEnd: 6,
+          runs: [
+            {
+              kind: 'text',
+              text: 'June',
+              pmStart: 1,
+              pmEnd: 5,
+              isInsertion: true,
+              changeAuthor: 'Ada',
+              changeDate: '2026',
+              changeRevisionId: 5,
+              revisionPaint: { insertionColor: '#5D5A58' },
+            },
+          ],
+        },
+        measure: {
+          kind: 'paragraph',
+          totalHeight: 24,
+          lines: [
+            {
+              headRun: 0,
+              headChar: 0,
+              tailRun: 0,
+              tailChar: 4,
+              width: 160,
+              ascent: 12,
+              descent: 4,
+              lineHeight: 24,
+            },
+          ],
+        },
+      },
+    ],
+    options: { trackedChangeAppearance: 'word' },
+    layout: {
+      pages: [
+        {
+          size: { w: 400, h: 200 },
+          margins: {},
+          fragments: [
+            {
+              kind: 'paragraph',
+              blockId: 1,
+              x: 50,
+              y: 50,
+              width: 300,
+              height: 24,
+              fromLine: 0,
+              toLine: 1,
+              pmStart: 1,
+              pmEnd: 6,
+            },
+          ],
+        },
+      ],
+    },
+  };
+  return JSON.parse(buildDisplayListJson(JSON.stringify(input))) as DisplayList;
+}
+
+describe('Canvas tracked insertion', () => {
+  it('fills the rule as one solid rect in the color of the inserted words', async () => {
+    const page = insertedLineDisplayList().pages[0]!;
+    const words = page.primitives.find(
+      (primitive): primitive is TextRunPrimitive =>
+        primitive.kind === 'text' && primitive.text === 'June'
+    )!;
+    const rule = page.primitives.find(
+      (primitive): primitive is DecorationPrimitive =>
+        primitive.kind === 'decoration' &&
+        primitive.deco === 'underline' &&
+        primitive.revision?.kind === 'ins'
+    )!;
+    const painted: unknown[][] = [];
+    const ctx = {
+      set fillStyle(color: string) {
+        painted.push(['fill', color]);
+      },
+      set strokeStyle(color: string) {
+        painted.push(['stroke', color]);
+      },
+      set lineWidth(width: number) {
+        painted.push(['width', width]);
+      },
+      setLineDash: (dash: number[]) => painted.push(['dash', dash]),
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      stroke: () => painted.push(['stroked']),
+      fillRect: (x: number, y: number, w: number, h: number) => painted.push(['rect', x, y, w, h]),
+    } as unknown as CanvasRenderingContext2D;
+
+    await drawPrimitive(ctx, rule);
+
+    expect(painted).toEqual([
+      ['fill', words.color],
+      ['rect', rule.x, rule.y, rule.w, rule.h],
+    ]);
+    expect(words.color).not.toBe('#000000');
   });
 });
 

@@ -83,6 +83,10 @@ const collaboration = { clientId, initialUpdate, onReplica };
 shared starting state for that document. The demo generates these states with
 [`build-collaboration-seeds.ts`](https://github.com/openooxml/betteroffice/blob/main/apps/demo/scripts/build-collaboration-seeds.ts).
 
+For uploads, your application establishes the room's opening state at runtime and coordinates who
+saves the document. See
+[Hosting collaboration for your own documents](./collaboration-hosting).
+
 Call `provider.destroy()` and disconnect the transport when the editor unmounts
 or changes rooms.
 
@@ -178,10 +182,24 @@ changes, for example from a copy of the workbook edited outside the session, is
 refused with `remote update changes the frozen workbook structure`
 (`Error::CollaborativeStructureChanged`).
 
-Collaborating peers must run the same BetterOffice version line. A peer that
-predates sheet appends refuses a room that has them with
+Use the same BetterOffice version line for collaborating peers. The engine checks
+workbook schemas. A peer that predates sheet appends refuses a room that has them with
 `unsupported schema version 7`, and one that predates replicated names refuses a
 room with a name edit with `collaborative document roots do not match the schema`.
+
+## VSDX limits
+
+Undoing a move, resize, rotation, shape data edit or connector reroute reaches
+every collaborator. Any collaborator can remove a formula added during the
+session, including a guard, from an unlocked cell that had no formula in the
+file. Guards from the file cannot be removed.
+
+Other collaborators refuse an undo that restores a formula in place of a guard
+added during the session, removes a lock added during the session that protects
+a cell (such as a size or position lock), or removes a formula from a cell that
+an enabled lock covers. They also refuse an undo that restores a deleted shape
+from the file. In each case they keep their earlier state, so the diagrams
+differ.
 
 ## Relay checkpoints and rehydration
 

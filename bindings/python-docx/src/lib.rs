@@ -1013,23 +1013,7 @@ impl PyPdfWarning {
 }
 
 fn pdf_warning_kind(kind: &PdfWarningKind) -> &'static str {
-    match kind {
-        PdfWarningKind::TextShadowDropped => "text_shadow_dropped",
-        PdfWarningKind::EffectDropped => "effect_dropped",
-        PdfWarningKind::PictureRasterized => "picture_rasterized",
-        PdfWarningKind::ImageUndecodable => "image_undecodable",
-        PdfWarningKind::FontSubstituted => "font_substituted",
-        PdfWarningKind::FontCollectionIndexIgnored => "font_collection_index_ignored",
-        PdfWarningKind::FontVariationIgnored => "font_variation_ignored",
-        PdfWarningKind::FontEmbeddedWhole => "font_embedded_whole",
-        PdfWarningKind::LinkSchemeRejected => "link_scheme_rejected",
-        PdfWarningKind::DestinationMissing { .. } => "destination_missing",
-        PdfWarningKind::VerticalTextUnsupported => "vertical_text_unsupported",
-        PdfWarningKind::OpUnsupported => "op_unsupported",
-        PdfWarningKind::TextUnmapped => "text_unmapped",
-        PdfWarningKind::Other => "other",
-        _ => "other",
-    }
+    docx_layout::pdf::pdf_warning_kind_name(kind)
 }
 
 #[pymethods]

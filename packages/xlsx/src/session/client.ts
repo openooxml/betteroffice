@@ -469,8 +469,8 @@ export async function createWorkbookSession(
     } });
   }
   const {
-    version, listDefinedNames, readCells, findText, validateEdits, applyEdits, frame, sheetView, cellGeometry, selectionData,
-    cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, saveWithWarnings,
+    version, listDefinedNames, readConditionalFormats, readCells, findText, validateEdits, applyEdits, frame,
+    sheetView, cellGeometry, selectionData, cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, saveWithWarnings,
     renderPng, renderPngFonts, exportStructured, exportMarkdown, printDisplayList,
     collaborationStateVector, collaborationStateAsUpdate,
   } = calls;
@@ -597,8 +597,8 @@ export async function createWorkbookSession(
     },
     call: {
       decodeFontFace: (bytes, options) => calls.decodeFontFace(bytes as ArrayBuffer, options),
-      version, listDefinedNames, readCells, findText, validateEdits, applyEdits, sheetView, cellGeometry, selectionData, cellInputs,
-      translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, command, exportStructured, exportMarkdown,
+      version, listDefinedNames, readConditionalFormats, readCells, findText, validateEdits, applyEdits, sheetView,
+      cellGeometry, selectionData, cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, command, exportStructured, exportMarkdown,
       save: async () => {
         const { bytes, warnings } = await saveWithWarnings();
         warnSaveWarnings(warnings);

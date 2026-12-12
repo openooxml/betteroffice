@@ -23,6 +23,8 @@
       "#session-worker": ["../xlsx/src/session/sessionWorker.node.ts"],
       "@/*": ["./src/*"],
       "@betteroffice/xlsx": ["../xlsx/src/index.ts"],
+      "@betteroffice/xlsx-i18n/runtime": ["../xlsx-i18n/src/runtime.ts"],
+      "@betteroffice/xlsx-i18n/en": ["../xlsx-i18n/src/en.ts"],
       "@betteroffice/xlsx-i18n": ["../xlsx-i18n/src/index.ts"],
       "@betteroffice/xlsx/headless": ["../xlsx/src/headless.ts"],
       "@betteroffice/xlsx/*": ["../xlsx/src/*"]

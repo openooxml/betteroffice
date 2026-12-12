@@ -1223,6 +1223,91 @@ mod tests {
     }
 
     #[test]
+    fn hebrew_outlines_change_only_pixels_inside_the_text_box() {
+        use vsdx_parse::{ShapeChild, ShapesChild, SheetChild, TextToken};
+
+        let mut package =
+            vsdx_parse::parse_vsdx(include_bytes!("../tests/fixtures/parity/parity-text.vsdx"))
+                .unwrap();
+        let part = &package.page_part_paths[0];
+        let page = package.page_contents.get_mut(part).unwrap();
+        let mut shape = page.shapes().next().unwrap().clone();
+        let text = shape
+            .children
+            .iter_mut()
+            .find_map(|child| match child {
+                ShapeChild::Text(text) => Some(text),
+                _ => None,
+            })
+            .unwrap();
+        *text = vec![
+            TextToken::CharacterRun(0),
+            TextToken::CharacterRun(2),
+            TextToken::Literal("שלום עולם".into()),
+        ];
+        page.children = vec![SheetChild::Shapes(vec![ShapesChild::Shape(shape)])];
+
+        let mut renderer = Renderer::default();
+        renderer
+            .register_font(
+                "Arial",
+                false,
+                false,
+                include_bytes!("../../../packages/fonts/assets/NotoSansHebrew-Regular.ttf")
+                    .to_vec(),
+            )
+            .unwrap();
+        let outlines = render_page(&renderer, &package, 0, 1.0).unwrap();
+        let list = renderer.layout_page(&package, part).unwrap();
+        let strings = paint_list(
+            Some(&renderer),
+            &without_glyph_runs(&list),
+            &HashMap::new(),
+            1.0,
+            true,
+        )
+        .unwrap();
+        let Primitive::TextBox {
+            x,
+            y,
+            width,
+            height,
+            transform,
+            ..
+        } = list
+            .primitives
+            .iter()
+            .find(|primitive| matches!(primitive, Primitive::TextBox { .. }))
+            .unwrap()
+        else {
+            unreachable!();
+        };
+        let to_pixels = |x, y| {
+            let (x, y) = transform.apply_point(x, y);
+            vsdx_render::to_canvas(list.paint_transform, x, y)
+        };
+        let (left, top) = to_pixels(*x, *y + *height);
+        let (right, bottom) = to_pixels(*x + *width, *y);
+        let (min_x, min_y, max_x, max_y) = ink_bounds(&outlines);
+        let within_box = |x, y| {
+            (left.floor() as u32..right.ceil() as u32).contains(&x)
+                && (top.floor() as u32..bottom.ceil() as u32).contains(&y)
+        };
+        assert!(within_box(min_x, min_y) && within_box(max_x, max_y));
+
+        let outlines = image::load_from_memory(&outlines.bytes).unwrap().to_rgba8();
+        let strings = image::load_from_memory(&strings.bytes).unwrap().to_rgba8();
+        let mut changed = 0;
+        for (x, y, pixel) in outlines.enumerate_pixels() {
+            if pixel != strings.get_pixel(x, y) {
+                assert!(within_box(x, y), "changed pixel at ({x}, {y})");
+                changed += 1;
+            }
+        }
+        assert!(changed > 0);
+    }
+
+    #[test]
     fn render_list_ignores_positioned_glyphs() {
         let mut renderer = Renderer::default();
         renderer

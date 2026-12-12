@@ -493,6 +493,7 @@ describe('CI runner routing', () => {
       ...setup,
       'Clippy optional features',
       'Test optional features',
+      'Test XLSX stored formats with serde_json arbitrary_precision',
       'Test the DOCX PDF adapter',
       'Read the locked wasm-bindgen version',
       'taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12',
@@ -500,7 +501,7 @@ describe('CI runner routing', () => {
       'Test JavaScript-free WebAssembly',
       'Check DOCX PDF text with PDFium',
     ]);
-    for (const step of features.steps.slice(-8)) {
+    for (const step of features.steps.slice(-9)) {
       expect(step.if, step.name).toBe("steps.ws.outputs.present == 'true'");
     }
   });

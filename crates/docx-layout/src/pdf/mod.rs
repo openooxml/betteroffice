@@ -95,6 +95,44 @@ pub enum PdfWarningKind {
     Other,
 }
 
+#[doc(hidden)]
+pub const PDF_WARNING_KIND_NAMES: [&str; 14] = [
+    "text_shadow_dropped",
+    "effect_dropped",
+    "picture_rasterized",
+    "image_undecodable",
+    "font_substituted",
+    "font_collection_index_ignored",
+    "font_variation_ignored",
+    "font_embedded_whole",
+    "link_scheme_rejected",
+    "destination_missing",
+    "vertical_text_unsupported",
+    "op_unsupported",
+    "text_unmapped",
+    "other",
+];
+
+#[doc(hidden)]
+pub fn pdf_warning_kind_name(kind: &PdfWarningKind) -> &'static str {
+    match kind {
+        PdfWarningKind::TextShadowDropped => "text_shadow_dropped",
+        PdfWarningKind::EffectDropped => "effect_dropped",
+        PdfWarningKind::PictureRasterized => "picture_rasterized",
+        PdfWarningKind::ImageUndecodable => "image_undecodable",
+        PdfWarningKind::FontSubstituted => "font_substituted",
+        PdfWarningKind::FontCollectionIndexIgnored => "font_collection_index_ignored",
+        PdfWarningKind::FontVariationIgnored => "font_variation_ignored",
+        PdfWarningKind::FontEmbeddedWhole => "font_embedded_whole",
+        PdfWarningKind::LinkSchemeRejected => "link_scheme_rejected",
+        PdfWarningKind::DestinationMissing { name: _ } => "destination_missing",
+        PdfWarningKind::VerticalTextUnsupported => "vertical_text_unsupported",
+        PdfWarningKind::OpUnsupported => "op_unsupported",
+        PdfWarningKind::TextUnmapped => "text_unmapped",
+        PdfWarningKind::Other => "other",
+    }
+}
+
 impl PdfWarningKind {
     #[doc(hidden)]
     pub fn from_writer(kind: WarningKind) -> Self {

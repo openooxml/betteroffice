@@ -1,5 +1,7 @@
 import { paragraphSpacingAttrs } from '../../../commands/paragraphSpacing';
-import { createT, deepMerge, en, type LocaleStrings } from '@betteroffice/docx-i18n';
+import { createT, deepMerge } from '@betteroffice/docx-i18n/runtime';
+import { en } from '@betteroffice/docx-i18n/en';
+import type { LocaleStrings } from '@betteroffice/docx-i18n';
 import { WASM32_MEMORY_LIMIT_BYTES, type DocxEditRequest, type DocxEditResult, type ResidentEngineWorkerClient, type ResidentEngineWorkerFrame,
   type DocxFontEnvironment, type DocxFontEnvironmentEvent, type WasmModuleMemory } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, resolveColorToHex } from '@betteroffice/docx/utils';
@@ -1096,6 +1098,10 @@ export function createPeerlessShellController(initial: Options) {
     whenLayoutComplete,
     exportStructuredWithPages,
     flushPendingInput: async () => { await flushComments(); },
+    readDocument: async () => {
+      const { version, value } = await readVersioned({ kind: 'document' }, flushComments);
+      return { version, document: value };
+    },
     readParagraphs: (request) => read({ kind: 'readParagraphs', request }),
     readRevisions: async () => {
       const { version, value } = await readVersioned({ kind: 'readRevisions' });

@@ -203,10 +203,14 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     if (focused(input)) input!.blur();
     else if (focused(scrollContainer)) scrollContainer!.blur();
   }, []);
+  const documentProjection = useCallback(() => ({
+    comments: [...(props.comments ?? sourceComments.current)],
+    commentsSource: props.comments ? 'host' as const : undefined,
+  }), [props.comments]);
   const read = useCallback<ResidentEngineWorkerClient['documentRead']>((request) => {
     if (!worker.current) return Promise.reject(new Error('The document worker is not ready'));
-    return worker.current.documentRead(request);
-  }, []);
+    return worker.current.documentRead(request.kind === 'document' ? { ...request, ...documentProjection() } : request);
+  }, [documentProjection]);
   const mirrorReadBlocked = useCallback(() => !worker.current || worker.current.frameRequestPending(false), []);
   const readPageTexts = useCallback<import('./UnbuiltPageMirrors').ReadPageTexts>((pages, stamp) => {
     if (mirrorReadBlocked()) return Promise.resolve(null);
@@ -218,13 +222,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   }, []);
   const save = useCallback(async (onSaveReport: (info: DocxEditorSaveInfo | undefined) => void) => {
     if (!worker.current) throw new Error('The document worker is not ready');
-    const request = {
-      comments: [...(props.comments ?? sourceComments.current)],
-      commentsSource: props.comments ? 'host' as const : undefined,
-      onSaveReport,
-    };
+    const request = { ...documentProjection(), onSaveReport };
     return (await worker.current.save(request)).bytes;
-  }, [props.comments]);
+  }, [documentProjection]);
   const printCaptures = useRef(new Set<ReturnType<typeof createWorkerPrintCapture>>());
   const print = useCallback(async (preview = false) => {
     const popup = openPrintWindow('Print', '');
