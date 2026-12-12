@@ -221,7 +221,7 @@ test('text composition hides resize handles and retains input focus', async () =
   expect(document.activeElement).toBe(input);
   act(() => { fireEvent(input, Object.assign(new Event('compositionend', { bubbles: true }), { data: '漢' })); });
   await waitFor(() => expect(commands.slice(since).map((command) => command.kind))
-    .toEqual(['compositionStart', 'compositionCommit', 'compositionEnd']));
+    .toEqual(['compositionStart', 'compositionUpdate', 'compositionCommit', 'compositionEnd']));
   await bounded(client.flush());
   await waitFor(() => expect(view.queryAllByTestId(/pptx-resize-/)).toHaveLength(8));
 });
