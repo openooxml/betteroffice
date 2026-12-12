@@ -1086,6 +1086,11 @@ A workbook reads cells with the version they were read at, then applies a batch
 against that version: every step commits as one recalculated change and one undo
 step, or the batch returns a typed refusal and nothing changes.
 
+Pass `include: ["input"]` to `readCells` on a workbook or editor to get each
+cell's editable `input`, just like `cell().input`. Formulas keep the leading
+`=`, text keeps any guard apostrophe, numbers are unformatted, and empty
+cells return `""`. Omitting `include` or passing `[]` leaves out `input`.
+
 ```ts
 const read = workbook.readCells({
   ranges: [{ sheetId: "sheet:0", range: { kind: "a1", a1: "B3:D3" } }],

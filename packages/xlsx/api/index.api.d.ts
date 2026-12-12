@@ -964,6 +964,7 @@ export type XlsxValidationResult = ValidationSuccess<XlsxEditPreview> | XlsxEdit
 export interface XlsxReadRequest {
     /** Empty reads only the sheet catalog. */
     ranges: readonly XlsxRangeTarget[];
+    include?: 'input'[];
 }
 /** Stored text with xstring escapes decoded; printable sections use dialog field tokens and normalized line breaks. */
 export interface XlsxHeaderFooterText {
@@ -1011,6 +1012,7 @@ export interface XlsxCellRead {
     value: XlsxCellValue;
     formula: string | null;
     displayText: string;
+    input?: string;
 }
 export interface XlsxRangeRead {
     target: XlsxRangeTarget;

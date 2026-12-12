@@ -5508,10 +5508,10 @@ describe('async editor host props', () => {
           const pinned = { nowSerial: 45_000.75, randSeed: 42 };
           const setting = api.setCalculationContext(pinned);
           fireEvent.change(formula, { target: { value: '=NOW()' } });
-          const first = api.readCells(request);
+          const first = api.readCells({ ...request, include: ['input'] });
           await setting;
           expect(await first).toMatchObject({
-            ok: true, ranges: [{ cells: [[{ value: { kind: 'number', value: pinned.nowSerial } }]] }],
+            ok: true, ranges: [{ cells: [[{ input: '=NOW()', value: { kind: 'number', value: pinned.nowSerial } }]] }],
           });
           const serial = 47_000.25;
           const clock = spyOn(Date, 'now').mockReturnValue((serial - 25_569) * 86_400_000);
@@ -5519,10 +5519,10 @@ describe('async editor host props', () => {
           try {
             const clearing = api.setCalculationContext(null);
             fireEvent.change(formula, { target: { value: '=NOW()+1' } });
-            const after = api.readCells(request);
+            const after = api.readCells({ ...request, include: ['input'] });
             await clearing;
             expect(await after).toMatchObject({
-              ok: true, ranges: [{ cells: [[{ value: { kind: 'number', value: serial + 1 } }]] }],
+              ok: true, ranges: [{ cells: [[{ input: '=NOW()+1', value: { kind: 'number', value: serial + 1 } }]] }],
             });
           } finally {
             timezone.mockRestore();
@@ -6419,15 +6419,19 @@ describe('async editor host props', () => {
           const catalog = await api.readCells({ ranges: [] });
           if (!catalog.ok) throw new Error(catalog.failure.message);
           const target: XlsxRangeTarget = { sheetId: catalog.sheets[0].sheetId, range: { kind: 'a1', a1: 'B3' } };
+          const plain = await api.readCells({ ranges: [target] });
+          if (!plain.ok) throw new Error(plain.failure.message);
+          expect(plain.ranges[0].cells[0][0]).not.toHaveProperty('input');
+          expect(await api.readCells({ ranges: [target], include: [] })).toEqual(plain);
           const editAndRead = (expectVersion: string, input: string) => Promise.all([
             api.applyEdits({ expectVersion, steps: [{ op: 'setCellInputs', target, inputs: [[input]] }] }),
-            api.readCells({ ranges: [target] }),
+            api.readCells({ ranges: [target], include: ['input'] }),
           ]);
 
           await act(async () => {
             const [edit, read] = await editAndRead(catalog.version, '125');
             expect(edit).toMatchObject({ ok: true, applied: true });
-            expect(read).toMatchObject({ ok: true, ranges: [{ cells: [[{ displayText: '125' }]] }] });
+            expect(read).toMatchObject({ ok: true, ranges: [{ cells: [[{ displayText: '125', input: '125' }]] }] });
           });
           expect(api.commands.getState('undo').enabled).toBe(true);
           await act(async () => {
@@ -6437,7 +6441,7 @@ describe('async editor host props', () => {
           await act(async () => {
             const [edit, read] = await editAndRead(await api.version(), '100');
             expect(edit).toMatchObject({ ok: true, applied: false });
-            expect(read).toMatchObject({ ok: true, ranges: [{ cells: [[{ displayText: '100' }]] }] });
+            expect(read).toMatchObject({ ok: true, ranges: [{ cells: [[{ displayText: '100', input: '100' }]] }] });
             if (worker) expect(workerSession?.editState).toMatchObject({ canUndo: false, canRedo: true });
             expect(api.commands.getState('redo').enabled).toBe(true);
             expect(api.commands.getState('undo').enabled).toBe(false);

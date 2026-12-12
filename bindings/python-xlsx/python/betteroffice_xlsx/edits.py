@@ -233,10 +233,14 @@ EditResult = Union[EditApplication, Refusal]
 ValidationResult = Union[EditValidation, Refusal]
 
 
-class ReadRequest(TypedDict):
+class _ReadRequest(TypedDict):
+    ranges: List[RangeTarget]
+
+
+class ReadRequest(_ReadRequest, total=False):
     """An empty ``ranges`` reads only the sheet catalog."""
 
-    ranges: List[RangeTarget]
+    include: List[Literal["input"]]
 
 
 class SheetEntry(TypedDict):
@@ -245,11 +249,15 @@ class SheetEntry(TypedDict):
     editable: bool
 
 
-class CellRead(TypedDict):
+class _CellRead(TypedDict):
     a1: str
     value: TaggedValue
     formula: Optional[str]
     displayText: str
+
+
+class CellRead(_CellRead, total=False):
+    input: str
 
 
 class RangeRead(TypedDict):
