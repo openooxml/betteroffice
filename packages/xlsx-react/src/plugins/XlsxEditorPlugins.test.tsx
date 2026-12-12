@@ -13,7 +13,8 @@ const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
 
 import {
-  cellRect, initWasm, openWorkbook, selectionAt, type ChartRegion, type XlsxEditRequest, type XlsxReadResult, type WorkbookSession,
+  cellRect, initWasm, openWorkbook, selectionAt, type ChartRegion, type WorkbookHandle, type WorkbookSession,
+  type XlsxEditRequest, type XlsxEditResult, type XlsxReadResult,
 } from '@betteroffice/xlsx';
 import type { WorkbookAck, WorkbookCommand, WorkbookCommandFrame } from '@betteroffice/xlsx/worker';
 import { PLAIN_FORMATTING, testSessionCommands } from '../commands/testing';
@@ -454,6 +455,37 @@ const headerFooterSheets = [
   { headerFooter: null },
 ];
 
+async function expectSheetLayoutReads(
+  workbook: WorkbookHandle,
+  readCells: XlsxPluginContext<State>['read']['readCells'],
+  applyEdits: (request: XlsxEditRequest) => XlsxEditResult | Promise<XlsxEditResult>,
+) {
+  const request = { ranges: [] };
+  const filterRange = 'A1:B3';
+  const target = { sheetId: workbook.sheetInfo().sheetIds[0], range: { kind: 'a1', a1: filterRange } } as const;
+  const layouts = [[2, 0, true], [0, 3, true], [2, 3, true], [0, 0, false]] as const;
+  for (const [rows, columns, enabled] of layouts) {
+    const edit = await act(async () => applyEdits({
+      expectVersion: workbook.version(),
+      steps: [
+        { op: 'setFreezePanes', target, rows, columns },
+        { op: 'setAutoFilter', target, enabled },
+      ],
+    }));
+    expect(edit).toMatchObject({ ok: true, applied: true });
+    const { frozenRows, frozenCols, autoFilter } = workbook.sheetInfo();
+    expect({ frozenRows, frozenCols, autoFilter }).toEqual({
+      frozenRows: rows, frozenCols: columns, autoFilter: enabled ? filterRange : null,
+    });
+    const read = await act(() => readCells(request));
+    expect(read).toEqual(workbook.readCells(request));
+    expect(read).toMatchObject({ ok: true, sheets: [
+      { frozen: { rows: frozenRows, columns: frozenCols }, autoFilter },
+      { frozen: { rows: 0, columns: 0 }, autoFilter: null },
+    ] });
+  }
+}
+
 describe('peer-less plugins', () => {
   test('worker selection changes emit one selection-settle after acknowledgement', async () => {
     const host = pluginWorker();
@@ -527,6 +559,22 @@ describe('peer-less plugins', () => {
       expect(read).toMatchObject({ ok: true, sheets: [
         { visibility: 'visible' }, { visibility: 'visible' }, { visibility: 'visible' },
       ] });
+    } finally {
+      host.restore();
+      workbook.dispose();
+    }
+  });
+
+  test('plugin reads match legacy sheet layout through the worker route', async () => {
+    const workbook = openWorkbook(await headerFooterFixture());
+    const host = pluginWorker();
+    const plugin = recorder('reader');
+    try {
+      await host.mount({ plugins: [plugin.plugin] });
+      await until(() => plugin.log.includes('load:loaded'));
+      host.calls.readCells.mockImplementation(async () => workbook.readCells({ ranges: [] }));
+      await expectSheetLayoutReads(workbook, (request) => last(plugin.contexts).read.readCells(request),
+        (request) => workbook.applyEdits(request));
     } finally {
       host.restore();
       workbook.dispose();
@@ -989,6 +1037,14 @@ describe('XlsxEditor plugins', () => {
     expect(read).toMatchObject({ ok: true, sheets: [
       { visibility: 'visible' }, { visibility: 'visible' }, { visibility: 'visible' },
     ] });
+  });
+
+  editorTest('plugin reads match legacy sheet layout in thread', async () => {
+    const { plugin, log, contexts } = recorder('reader');
+    const { api } = await mount({ plugins: [plugin], file: await headerFooterFixture() });
+    await until(() => log.includes('load:loaded'));
+    await expectSheetLayoutReads(api().handle, (request) => last(contexts).read.readCells(request),
+      (request) => api().applyEdits(request));
   });
 
   editorTest('initialize, load, one change per committed change, and cleanup on removal', async () => {

@@ -18,7 +18,8 @@ import type { ReactNode, ErrorInfo, CSSProperties } from 'react';
 import { ErrorManager } from '@betteroffice/docx';
 import type { ErrorSeverity, ErrorNotification } from '@betteroffice/docx';
 import { useTranslation } from '../i18n';
-import { createT, en } from '@betteroffice/docx-i18n';
+import { createT } from '@betteroffice/docx-i18n/runtime';
+import { en } from '@betteroffice/docx-i18n/en';
 import type { TFunction } from '@betteroffice/docx-i18n';
 
 // Re-export for backwards compat
