@@ -119,6 +119,8 @@ unmounting drops unsaved changes, so call `save()` first to keep them.
 
 Autosave runs on the default worker editor only, stays off during collaboration and while read-only, and needs `onSave`.
 
+`saved` means the bytes reached `onSave` (the upload is the host's), and a manual `save()` does not clear `dirty`.
+
 ## Toolbar
 
 The toolbar composition API can change in minor releases. `api.commands` is shared by the

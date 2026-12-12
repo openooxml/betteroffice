@@ -376,6 +376,28 @@ describe("createAutosaveController", () => {
     expect(controller.hasPendingChanges()).toBe(false);
   });
 
+  it("saves the change when a pause made while the save is announced is released before it starts", async () => {
+    const clock = fakeClock();
+    const save = mock(async () => 4);
+    let pauseOnSaving = true;
+    const controller: AutosaveController = createAutosaveController({
+      policy: resolveAutosavePolicy({ idleMs: 100, maxMs: 1_000 })!,
+      save,
+      onState: (state) => {
+        if (state !== "saving" || !pauseOnSaving) return;
+        pauseOnSaving = false;
+        controller.setPaused(true);
+        queueMicrotask(() => controller.setPaused(false));
+      },
+      timers: clock.timers,
+    });
+
+    controller.changed("v1");
+    await clock.advance(1_000);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(controller.hasPendingChanges()).toBe(false);
+  });
+
   it.each(["failure", "postponement"])("requires a new edit after %s retries are exhausted", async (result) => {
     const clock = fakeClock();
     const save = mock(async () => {

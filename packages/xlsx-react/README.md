@@ -121,6 +121,8 @@ Commands return a success or a typed failure. A refused cell draft must be corre
 before saving can complete. `recoverySave()` requires a failed non-collaborative worker session and
 returns `{ bytes, recovery: true }`.
 
+`saved` means the bytes reached `onSave` (the upload is the host's), and a manual `save()` does not clear `dirty`.
+
 ## Toolbar
 
 The toolbar composition API can change in minor releases. Use `toolbar` to supply controls

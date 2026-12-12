@@ -124,10 +124,16 @@ when the page goes away, call the editor's own save when `state` says `dirty`
 and the host allows saving, so a page that holds `autosave={false}` for a write
 lock does not write on the way out:
 
-```ts
-window.addEventListener("pagehide", () => {
-  if (state === "dirty" && allowed) void editorRef.current?.save();
-});
+```tsx
+const latest = useRef({ state, allowed });
+latest.current = { state, allowed };
+useEffect(() => {
+  const onHide = () => {
+    if (latest.current.state === "dirty" && latest.current.allowed) void editorRef.current?.save();
+  };
+  window.addEventListener("pagehide", onHide);
+  return () => window.removeEventListener("pagehide", onHide);
+}, []);
 ```
 
 ## Compose the DOCX toolbar

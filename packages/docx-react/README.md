@@ -107,6 +107,8 @@ yourself, keep the preference yourself. One save runs at a time, a failure retri
 
 Autosave runs on the default worker editor only, stays off during collaboration and while read-only, and needs `onSave`.
 
+`saved` means the bytes reached `onSave` (the upload is the host's), and a manual `save()` does not clear `dirty`. Edits made while `autosave` was absent are not picked up when it is turned on.
+
 ## Loading and accessibility
 
 `previewFirstPage` paints a display-only preview while the document opens. Editing and plugin

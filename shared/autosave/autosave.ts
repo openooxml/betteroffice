@@ -241,6 +241,7 @@ export function createAutosaveController({
     if (skipped) {
       rerun = false;
       emit("dirty", { version });
+      if (!paused) armDue();
       return;
     }
     if (failure) {
