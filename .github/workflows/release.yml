@@ -143,7 +143,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@03efec5a4a796908e6d590288858f9781069173b # v1.8.1
         id: mbx
         continue-on-error: true
         with:
