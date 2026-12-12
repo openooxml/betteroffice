@@ -54,15 +54,13 @@ export function createAppFontLoader() {
       if (!response.ok) throw new Error(`Failed to fetch font ${src}: HTTP ${response.status}`);
       const data = await response.arrayBuffer();
       if (!data.byteLength || data.byteLength > HOST_FONT_MAX_BYTES) throw new Error(`Invalid font size for ${src}`);
-      return data;
-    })(), signal).finally(() => {
-      stop?.();
-      owner.removeEventListener('abort', abort);
-    }).then(async (data) => {
       const font = await sfntAppFace(family, data);
       const error = appFontError(font);
       if (error) throw error;
       return font;
+    })(), signal).finally(() => {
+      stop?.();
+      owner.removeEventListener('abort', abort);
     });
     const entry = { bytes, signal, loaded: false };
     requests.set(src, entry);
