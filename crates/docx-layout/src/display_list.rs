@@ -18569,6 +18569,45 @@ mod tests {
     }
 
     #[test]
+    fn word_base_draws_backdrops_and_format_cues_the_table_sets() {
+        use crate::mark_style::{Backdrop, MarkColor};
+
+        let mut styles = preset(MarkBase::Word).clone();
+        styles.insertion.backdrop = Some(Backdrop {
+            color: MarkColor::Value("#010203"),
+        });
+        styles.format_change.underline = Some(Line {
+            style: Some(LineStyle::Dashed),
+            color: Some(MarkColor::Value("#0a0b0c")),
+            width: Some(3.0),
+        });
+        let decorations = mark_style_decorations(
+            vec![
+                json!({"kind": "text", "text": "I", "isInsertion": true,
+                    "revisionPaint": {"insertionColor": "#123456"}}),
+                json!({"kind": "text", "text": "F", "formatChange": {
+                    "author": "Ada", "date": "2026", "revisionId": "1", "kind": "format"
+                }}),
+            ],
+            styles,
+            json!({"trackedChangeAppearance": "word"}),
+        );
+        assert!(
+            decorations
+                .iter()
+                .any(|d| d.deco == DecoKind::Highlight && d.color == "#010203"),
+            "expected the table's insertion backdrop, found {decorations:?}"
+        );
+        assert!(
+            decorations.iter().any(|d| d.deco == DecoKind::Underline
+                && d.color == "#0a0b0c"
+                && d.dashed
+                && d.h == px(3.0)),
+            "expected the table's format-change cue, found {decorations:?}"
+        );
+    }
+
+    #[test]
     fn word_change_bars_use_custom_margin_bar() {
         use crate::mark_style::MarginBar;
 
