@@ -599,6 +599,10 @@ jobs:
           cargo test -p betteroffice-fonts --features manager
           cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk
 
+      - name: Test XLSX stored formats with serde_json arbitrary_precision
+        if: steps.ws.outputs.present == 'true'
+        run: cargo test --locked -p betteroffice-xlsx-ops --features serde_json/arbitrary_precision --lib preserved_format
+
       - name: Test the DOCX PDF adapter
         if: steps.ws.outputs.present == 'true'
         run: "cargo test --locked -p betteroffice-docx-layout --features pdf,base-latin,test-support --lib pdf::"

@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use betteroffice_docx::fonts::{FontLoading, FontManager, FontSource, LastResortOffice};
 use betteroffice_docx::{Document, LayoutInput, LayoutResult, Primitive};
-use docx_layout::display_list::StructuralRevisionScope;
+use docx_layout::display_list::{DecoKind, StructuralRevisionScope};
 use docx_layout::types::{Fragment, Layout};
 use ooxml_text::auto_space::AUTO_SPACE_EM;
 use ooxml_text::family_metrics::family_metrics;
@@ -467,11 +467,11 @@ fn a_tracked_paragraph_mark_leaves_inserted_east_asian_text_alone() {
     };
     let plain = lay_out(false);
     let marked = lay_out(true);
-    let underlined = outside_the_mark(&plain)
-        .into_iter()
-        .any(|primitive| matches!(primitive, Primitive::Decoration(rule) if rule.dashed));
+    let underlined = outside_the_mark(&plain).into_iter().any(|primitive| {
+        matches!(primitive, Primitive::Decoration(rule) if rule.deco == DecoKind::Underline)
+    });
 
-    assert!(underlined, "the inserted text drew no dashed underline");
+    assert!(underlined, "the inserted text drew no underline");
     assert_eq!(outside_the_mark(&marked), outside_the_mark(&plain));
 }
 
