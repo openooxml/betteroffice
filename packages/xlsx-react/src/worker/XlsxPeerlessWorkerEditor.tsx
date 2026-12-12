@@ -1,5 +1,6 @@
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../sheetLimits';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
+import { useAutosave } from '../../../../shared/autosave/useAutosave';
 import type { NavigationContext } from '../selectionData';
 import {
   copiedSelection, createSelectionDataNavigation, MAX_CLEAR_CELLS, mergeAnchorCell, sameSelection, selectionDataRequest, selectionFrameContains, selectionHidden, selectionMerges,
@@ -2423,7 +2424,37 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       </div>
     </PeerlessWorkerInputs>
     </PeerlessChromeContext.Provider>
+    {props.autosave !== undefined && !props.collaboration && run && <AutosaveBridge props={props} run={run} bridge={bridge} />}
   </EditorChromeContext.Provider></XlsxCommandContext.Provider>;
+}
+
+function AutosaveBridge({ props, run, bridge }: {
+  props: PeerlessSessionWorkbookProps; run: PeerlessWorkbookSession; bridge: XlsxAsyncExportBridge;
+}) {
+  useAutosave({
+    autosave: props.autosave,
+    blocked: props.readOnly || !props.onSave,
+    onSaveState: props.onSaveState,
+    save: async () => {
+      const input = bridge.exportCoordinator();
+      if (run.readOnly || run.failure || !input) return null;
+      const bytes = await input.save();
+      if (!run.current || run.failure) return null;
+      bridge.saved?.(bytes);
+      return bytes.byteLength;
+    },
+    subscribe: (changed) => {
+      let version = run.session.confirmedBasis.version;
+      return run.session.onAck(() => {
+        const next = run.session.confirmedBasis.version;
+        if (next !== version && run.current) changed(next);
+        version = next;
+      });
+    },
+    version: () => run.session.confirmedBasis.version,
+    opened: run.openedVersion,
+  }, run);
+  return null;
 }
 
 function sheetTabTarget(key: string, position: number, count: number): number | null {

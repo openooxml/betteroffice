@@ -67,6 +67,8 @@ optional except `fonts`.
 | `onSave` | `(bytes: Uint8Array) => void` | Receive saved bytes; omitted, saving downloads the file. |
 | `downloadOnSave` | `boolean` | Whether saving also downloads a copy; defaults to `true` only without `onSave`. |
 | `onSaveRequest` | `() => boolean \| void \| Promise<boolean \| void>` | Intercept toolbar and keyboard saves; return `true` to continue. |
+| `autosave` | `boolean \| AutosavePolicy` | Save after a quiet period; omitted is off, `false` pauses. Never downloads and stores no preference. |
+| `onSaveState` | `(state: AutosaveState, info: AutosaveInfo) => void` | Receive `idle`, `dirty`, `saving`, `saved` and `error` for host chrome. |
 | `toolbar` | `ReactNode` | Replace built-in controls; `null` removes them. |
 | `showToolbar` | `boolean` | Show the toolbar region; defaults to `true`. |
 | `collaboration` | `PptxAsyncCollaborationOptions` | Shared seed, replica callback, and presence options. |
@@ -104,6 +106,20 @@ The toolbar and Ctrl/Cmd+S invoke `onSaveRequest` before serialization. Its resu
 is `true` (the default without `onSave`).
 
 On the default async API, `api.save()` skips `onSaveRequest` and never downloads; it returns the bytes and hands them to `onSave`.
+
+### Autosave
+
+`autosave` runs that same `api.save()` after the host's quiet period: `idleMs` after the last change
+and at the latest `maxMs` after the first unsaved one (`autosave={true}` takes 2000 and 60000).
+`onSave` receives the bytes, nothing downloads, and autosave does not run `onSaveRequest`;
+`autosave={false}` pauses and keeps changes pending. `onSaveState` reports `idle`, `dirty`, `saving`, `saved`
+and `error` with `{ at, bytes?, version?, error?, failures? }`; render the status yourself, keep the
+preference yourself. One save runs at a time, a failure retries with backoff up to `maxRetries`, and
+unmounting drops unsaved changes, so call `save()` first to keep them.
+
+Autosave runs on the default worker editor only, stays off during collaboration and while read-only, and needs `onSave`.
+
+`saved` means the bytes reached `onSave` (the upload is the host's), and a manual `save()` does not clear `dirty`.
 
 ## Toolbar
 
