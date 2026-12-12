@@ -58,6 +58,7 @@ use crate::list_marker::{ListState, compute_list_marker};
 use crate::seed::{RAW_INLINE_KIND, synthesized_cell_width};
 use crate::sticky_positions::sticky_offset;
 
+mod cell_text;
 pub(crate) mod group_pictures;
 mod group_transforms;
 #[cfg(test)]
@@ -908,12 +909,14 @@ fn walk_story_chunks<T: ReadTxn>(
     let mut paragraph_at_unit_start = at_unit_boundary;
     let mut paragraph_has_hyperlink_size = false;
     let mut paragraph_has_toc_field = false;
+    let mut cell_paragraph: Option<Option<cell_text::CellParagraph>> = None;
     for (chunk_index, diff) in chunks.iter().enumerate() {
         if at_block_boundary && paragraph_start == story_index {
             paragraph_chunk_start = chunk_index;
             paragraph_at_unit_start = at_unit_boundary;
             paragraph_has_hyperlink_size = false;
             paragraph_has_toc_field = false;
+            cell_paragraph = None;
         }
         let local_safe = !local.legacy
             && !local.blocked
@@ -951,11 +954,23 @@ fn walk_story_chunks<T: ReadTxn>(
         match &diff.insert {
             Out::Any(Any::String(text)) => {
                 let text = text.as_ref();
+                let styled = local
+                    .cell_text
+                    .as_ref()
+                    .filter(|cell| cell.story == story_id)
+                    .and_then(|cell| {
+                        cell_paragraph
+                            .get_or_insert_with(|| {
+                                next_cell_paragraph(cell, story_id, &chunks[chunk_index..], txn)
+                            })
+                            .as_ref()?
+                            .run_attrs(cell, attributes)
+                    });
                 paragraph_has_hyperlink_size |= push_text_chunks(
                     &mut paragraph_runs,
                     text,
                     story_index,
-                    attributes,
+                    styled.as_ref().or(attributes),
                     comments,
                     env,
                     paragraph_pm_units,
@@ -965,7 +980,23 @@ fn walk_story_chunks<T: ReadTxn>(
                 at_block_boundary = false;
             }
             Out::YMap(pilcrow) if is_pilcrow(pilcrow, txn) => {
-                let values = pilcrow_values(pilcrow, txn);
+                let values = local
+                    .cell_text
+                    .as_ref()
+                    .filter(|cell| cell.story == story_id)
+                    .and_then(|cell| {
+                        cell_paragraph.take().unwrap_or_else(|| {
+                            cell_text::CellParagraph::new(
+                                cell,
+                                story_id,
+                                pilcrow_values(pilcrow, txn),
+                            )
+                        })
+                    })
+                    .map_or_else(
+                        || pilcrow_values(pilcrow, txn),
+                        cell_text::CellParagraph::into_values,
+                    );
                 let para_id = value_string(values.get("paraId")).unwrap_or_default();
                 let proof = (paragraph_has_hyperlink_size
                     && (paragraph_has_toc_field
@@ -1145,6 +1176,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     segments.push((source, std::mem::take(&mut paragraph_runs)));
                     field_join = Some(FieldJoin {
                         pilcrow: pilcrow.clone(),
+                        values,
                         attributes: attributes.cloned(),
                         segments,
                         pm_start: block_pm_start,
@@ -1167,6 +1199,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     paragraph_runs,
                     paragraph_drawings,
                     pilcrow,
+                    &values,
                     attributes,
                     txn,
                     story_id,
@@ -2281,6 +2314,7 @@ impl FieldCodeParagraph {
 struct FieldJoin {
     /// The last held paragraph, whose properties apply if the join is cut short.
     pilcrow: MapRef,
+    values: BTreeMap<String, Any>,
     attributes: Option<Attrs>,
     /// Each held paragraph's source and runs, relative to `pm_start`, with its run defaults
     /// applied.
@@ -2313,6 +2347,7 @@ impl FieldJoin {
             Vec::new(),
             Vec::new(),
             &self.pilcrow,
+            &self.values,
             self.attributes.as_ref(),
             txn,
             story_id,
@@ -2328,7 +2363,7 @@ impl FieldJoin {
         );
         suppress_cell_edge_spacing(
             &mut blocks,
-            &pilcrow_values(&self.pilcrow, txn),
+            &self.values,
             CellEdges {
                 before: cell_edges.before && self.story_start == 0,
                 after: cell_edges.after,
@@ -2463,6 +2498,16 @@ fn lower_table<T: ReadTxn>(
             .then(|| serde_json::json!({ "colorScheme": env.theme_colors }));
         source.unseeded_table_style(unseeded_style_table(tbl_pr, grid, row_values), theme)
     });
+    let mut cell_text = style
+        .as_ref()
+        .filter(|style| style.styled())
+        .and(style_source.clone())
+        .map(|source| {
+            cell_text::CellText::new(
+                crate::seed::CellTextStyle::new(source),
+                env.font_theme.as_ref(),
+            )
+        });
     let grid_widths: Vec<Option<f64>> = grid.iter().map(any_number).collect();
     let total_grid_width: f64 = grid_widths.iter().flatten().sum();
     let mut column_row_ends = vec![0usize; grid_widths.len()];
@@ -2541,56 +2586,6 @@ fn lower_table<T: ReadTxn>(
                     format!("row {row_index} cell {cell_index} is missing story"),
                 )
             })?;
-            let cell_edges = CellEdges {
-                before: true,
-                after: true,
-                inside_cell: true,
-            };
-            let (mut blocks, content_size) = if crate::story_text(txn, &cell_story).is_some() {
-                lower_story(
-                    txn,
-                    &cell_story,
-                    env,
-                    cell_pm_start + 1,
-                    active_stories,
-                    list_state,
-                    cell_edges,
-                    map,
-                    opaque_sequences,
-                    revealable,
-                    local,
-                )?
-            } else {
-                local.block(true);
-                let cell = crate::empty_cells::EmptyCell::new(&cell_story);
-                let scratch = cell.doc().yrs_doc().transact();
-                lower_story(
-                    &scratch,
-                    &cell_story,
-                    env,
-                    cell_pm_start + 1,
-                    active_stories,
-                    list_state,
-                    cell_edges,
-                    map,
-                    opaque_sequences,
-                    revealable,
-                    local,
-                )?
-            };
-
-            for block in &mut blocks {
-                if let LayoutBlock::Paragraph(paragraph) = block
-                    && let Some(attrs) = &mut paragraph.attrs
-                {
-                    if env.compatibility_flags.allow_space_of_same_style_in_table {
-                        attrs.contextual_spacing = Some(false);
-                    }
-                    if !env.compatibility_flags.adjust_line_height_in_table {
-                        attrs.snap_to_grid = Some(false);
-                    }
-                }
-            }
             while column_row_ends
                 .get(column)
                 .is_some_and(|end| *end > row_index)
@@ -2611,6 +2606,68 @@ fn lower_table<T: ReadTxn>(
                 vertical_merge_end = vertical_merge_end.max(row_index.saturating_add(rowspan));
             }
             let colspan = col_span.unwrap_or(1.0) as usize;
+            let cell_edges = CellEdges {
+                before: true,
+                after: true,
+                inside_cell: true,
+            };
+            let outer_cell_text = cell_text.take().zip(style.as_ref()).map(|(mut text, style)| {
+                let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
+                text.enter(
+                    cell_story.clone(),
+                    style.cell_text(row_index, start, start + colspan),
+                );
+                local.cell_text.replace(text)
+            });
+            let lowered = if crate::story_text(txn, &cell_story).is_some() {
+                lower_story(
+                    txn,
+                    &cell_story,
+                    env,
+                    cell_pm_start + 1,
+                    active_stories,
+                    list_state,
+                    cell_edges,
+                    map,
+                    opaque_sequences,
+                    revealable,
+                    local,
+                )
+            } else {
+                local.block(true);
+                let cell = crate::empty_cells::EmptyCell::new(&cell_story);
+                let scratch = cell.doc().yrs_doc().transact();
+                lower_story(
+                    &scratch,
+                    &cell_story,
+                    env,
+                    cell_pm_start + 1,
+                    active_stories,
+                    list_state,
+                    cell_edges,
+                    map,
+                    opaque_sequences,
+                    revealable,
+                    local,
+                )
+            };
+            if let Some(outer) = outer_cell_text {
+                cell_text = std::mem::replace(&mut local.cell_text, outer);
+            }
+            let (mut blocks, content_size) = lowered?;
+
+            for block in &mut blocks {
+                if let LayoutBlock::Paragraph(paragraph) = block
+                    && let Some(attrs) = &mut paragraph.attrs
+                {
+                    if env.compatibility_flags.allow_space_of_same_style_in_table {
+                        attrs.contextual_spacing = Some(false);
+                    }
+                    if !env.compatibility_flags.adjust_line_height_in_table {
+                        attrs.snap_to_grid = Some(false);
+                    }
+                }
+            }
             let style_cell = style.as_ref().map(|style| {
                 let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
                 style.cell(
@@ -4837,6 +4894,7 @@ fn flush_paragraph_parts<T: ReadTxn>(
     mut raw_runs: Vec<RawRun>,
     mut drawings: Vec<DrawingMarker>,
     pilcrow: &MapRef,
+    values: &BTreeMap<String, Any>,
     pilcrow_attributes: Option<&Attrs>,
     txn: &T,
     story_id: &str,
@@ -4903,9 +4961,8 @@ fn flush_paragraph_parts<T: ReadTxn>(
     if drawings.is_empty() {
         let mut paragraph = flush_paragraph(
             raw_runs,
-            pilcrow,
+            values,
             pilcrow_attributes,
-            txn,
             story_id,
             env,
             paragraph_pm_start,
@@ -4925,8 +4982,8 @@ fn flush_paragraph_parts<T: ReadTxn>(
             && (hides_mark
                 || (!env.show_hidden_text
                     && mark_bool(pilcrow_attributes, "hidden").or_else(|| {
-                        shared_any(pilcrow, txn, "defaultTextFormatting")
-                            .as_ref()
+                        values
+                            .get("defaultTextFormatting")
                             .and_then(any_map)
                             .and_then(|defaults| map_bool(defaults, "hidden"))
                     }) == Some(true)))
@@ -4951,9 +5008,8 @@ fn flush_paragraph_parts<T: ReadTxn>(
             blocks.push(LayoutBlock::Paragraph(split_part(
                 flush_paragraph(
                     segment,
-                    pilcrow,
+                    values,
                     pilcrow_attributes,
-                    txn,
                     story_id,
                     env,
                     paragraph_pm_start + u64::from(segment_start),
@@ -4978,9 +5034,8 @@ fn flush_paragraph_parts<T: ReadTxn>(
         blocks.push(LayoutBlock::Paragraph(split_part(
             flush_paragraph(
                 raw_runs,
-                pilcrow,
+                values,
                 pilcrow_attributes,
-                txn,
                 story_id,
                 env,
                 paragraph_pm_start + u64::from(segment_start),
@@ -5001,9 +5056,8 @@ fn flush_paragraph_parts<T: ReadTxn>(
         // A preview that hides every drawing leaves the paragraph itself.
         revealed.push(LayoutBlock::Paragraph(flush_paragraph(
             Vec::new(),
-            pilcrow,
+            values,
             pilcrow_attributes,
-            txn,
             story_id,
             env,
             paragraph_pm_start,
@@ -5045,11 +5099,10 @@ thread_local! {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn flush_paragraph<T: ReadTxn>(
+fn flush_paragraph(
     mut raw_runs: Vec<RawRun>,
-    pilcrow: &MapRef,
+    values: &BTreeMap<String, Any>,
     pilcrow_attributes: Option<&Attrs>,
-    txn: &T,
     story_id: &str,
     env: &RenderEnv,
     paragraph_pm_start: u64,
@@ -5060,15 +5113,14 @@ fn flush_paragraph<T: ReadTxn>(
 ) -> ParagraphBlock {
     #[cfg(test)]
     PARAGRAPHS_FLUSHED.with(|flushed| flushed.set(flushed.get() + 1));
-    let values = pilcrow_values(pilcrow, txn);
     let para_id = value_string(values.get("paraId")).unwrap_or_default();
     let generated_prefix = format!("{story_id}:p");
     let para_id_is_generated = para_id
         .strip_prefix(&generated_prefix)
         .is_some_and(|suffix| suffix.parse::<usize>().is_ok());
-    let style_id = paragraph_style_id(&values);
-    let chain_size = paragraph_chain_size(env, &values);
-    let defaults = paragraph_run_defaults(&values, chain_size, env);
+    let style_id = paragraph_style_id(values);
+    let chain_size = paragraph_chain_size(env, values);
+    let defaults = paragraph_run_defaults(values, chain_size, env);
     let semantic_toc = style_id
         .as_ref()
         .is_some_and(|id| env.toc_style_ids.contains(id));
@@ -5145,7 +5197,7 @@ fn flush_paragraph<T: ReadTxn>(
         .collect();
     let can_start_page = story_id == "body" || story_id.starts_with("body:");
     let mut attrs =
-        lower_paragraph_attrs(&values, pilcrow_attributes, env, list_state, can_start_page);
+        lower_paragraph_attrs(values, pilcrow_attributes, env, list_state, can_start_page);
     attrs.leading_inline_box = leading_box.map(|size| docx_layout::types::LeadingInlineBox {
         width: size.width * 96.0 / 72.0,
         height: size.height * 96.0 / 72.0,
@@ -5175,6 +5227,20 @@ fn flush_paragraph<T: ReadTxn>(
     };
     resolve_paragraph_auto_text_color(&mut paragraph, None, None);
     paragraph
+}
+
+/// The styled cell paragraph whose pilcrow is the first one in `chunks`.
+fn next_cell_paragraph<T: ReadTxn>(
+    cell: &cell_text::CellText,
+    story_id: &str,
+    chunks: &[yrs::types::text::Diff<YChange>],
+    txn: &T,
+) -> Option<cell_text::CellParagraph> {
+    let values = chunks.iter().find_map(|diff| match &diff.insert {
+        Out::YMap(pilcrow) if is_pilcrow(pilcrow, txn) => Some(pilcrow_values(pilcrow, txn)),
+        _ => None,
+    })?;
+    cell_text::CellParagraph::new(cell, story_id, values)
 }
 
 fn pilcrow_values<T: ReadTxn>(pilcrow: &MapRef, txn: &T) -> BTreeMap<String, Any> {

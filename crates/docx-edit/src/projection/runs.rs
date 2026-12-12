@@ -284,16 +284,36 @@ pub(super) fn make_run(
             .table_run_attrs(paragraph_style, style, table.clone()),
         None => context.inheritance.run_attrs(paragraph_style, style),
     };
-    let inherited = direct(&inherited.into_iter().collect());
-    let live = direct(attrs);
-    let formatting = relative(attrs, &live, &inherited, source, context.theme)?;
+    let formatting = written(attrs, &inherited.into_iter().collect(), source, context.theme)?;
     Ok(Run {
         node_type: RunType::Run,
         formatting,
         property_changes: None,
-        content: run_content(text, &live),
+        content: run_content(text, &direct(attrs)),
         direction_scopes: decode(attrs.get("directionScopes"))?.unwrap_or_default(),
     })
+}
+
+/// The run properties an export writes for a run with `attrs` that inherits `inherited`.
+fn written(
+    attrs: &Properties,
+    inherited: &Properties,
+    source: Option<&TextFormatting>,
+    theme: &Theme,
+) -> Result<Option<TextFormatting>, ProjectionError> {
+    relative(attrs, &direct(attrs), &direct(inherited), source, theme)
+}
+
+/// What an export writes for a run with `attrs` in the paragraph of pilcrow `paragraph`, a
+/// paragraph without saved run boundaries.
+pub(super) fn written_in(
+    paragraph: &Attrs,
+    attrs: &Properties,
+    inherited: &Properties,
+    theme: &Theme,
+) -> Result<Option<TextFormatting>, ProjectionError> {
+    let authored = AuthoredRuns::new(None, paragraph)?;
+    written(attrs, inherited, authored.mark.as_ref(), theme)
 }
 
 pub(super) fn inline(run: Run) -> ParagraphContent {

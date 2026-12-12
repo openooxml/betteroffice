@@ -751,6 +751,27 @@ fn validate_root(id: &str) -> Result<(), ProjectionError> {
     Ok(())
 }
 
+/// The run properties an export writes for a run with `attrs` in the paragraph of pilcrow
+/// `paragraph`, where the run inherits `inherited` and the paragraph has no saved run boundaries.
+pub(crate) fn written_run_formatting(
+    paragraph: &BTreeMap<String, Any>,
+    attrs: &serde_json::Map<String, Value>,
+    inherited: &serde_json::Map<String, Value>,
+    theme: &docx_parse::theme::Theme,
+) -> Result<Option<docx_parse::formatting::TextFormatting>, ProjectionError> {
+    runs::written_in(paragraph, attrs, inherited, theme)
+}
+
+/// The paragraph properties an export writes for a new paragraph of pilcrow `values` in
+/// `story_id`, whose style resolves to `inherited`.
+pub(crate) fn written_paragraph_formatting(
+    story_id: &str,
+    values: &BTreeMap<String, Any>,
+    inherited: Option<Value>,
+) -> Result<Option<docx_parse::formatting::ParagraphFormatting>, ProjectionError> {
+    paragraph::written(story_id, values, inherited, None)
+}
+
 fn attr_string<'a>(attrs: &'a Attrs, key: &str) -> Option<&'a str> {
     crate::read_types::payload_str(attrs.get(key))
 }
