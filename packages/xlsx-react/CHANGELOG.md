@@ -1,5 +1,90 @@
 # @betteroffice/xlsx-react
 
+## 0.7.0
+
+### Minor Changes
+
+- ba183f0: The PowerPoint and Excel editors accept `fontFamilies`, which sets the font menu's families, and `loadFontFace` (with its `FontFaceRequest` type), which supplies a missing face before bundled or remote faces. Both are optional; without them the editors behave as before.
+- cbaf954: Adds `calculationStatus()` and `setCalculationContext()` to the async spreadsheet editor. Pin the clock and random seed for later edits by passing a context, or clear it by passing `null`.
+- d47ba01: Adds `readConditionalFormats()` and `readDefinedNames()` to the async spreadsheet editor by default. Both read after pending input commits.
+- 3462abe: Adds version-checked layout edits to `applyEdits` and `validateEdits` for row and column dimensions and visibility, freeze panes, merges, and AutoFilter. In-thread PNG exports honor `defaultFonts`.
+- 9d885f2: Adds `mediaBytes(path)` to the async spreadsheet editor API. It returns the original picture bytes or `undefined` if the picture is missing.
+- aea84ac: Adds `recalculate()` to the async spreadsheet editor. Call it to recalculate the workbook after pending edits and return the calculation status.
+- be32ebc: Adds opt-in `save({ warnings: true })` to return workbook bytes and save warnings.
+- d6256d7: Adds `readProposals()` to the async spreadsheet editor API by default. It returns the workbook version and pending proposals with a `stale` flag after pending input commits.
+- c80600a: Add `readSheetLayout` to the async XLSX editor API: column widths and row heights for A1 spans, read after pending input commits. Hidden tracks report the size unhiding restores; at most 100,000 entries.
+- f06f91d: Sheet entries from the async `readCells` now carry `frozen` row and column counts and the `autoFilter` range, matching `sheetInfo()`. Rust `SheetEntry` literals must set `frozen` and `auto_filter`.
+- bcca256: `XlsxEditor` accepts `fontSource`, `fontLoading`, and `fonts` on the worker route. `defaultFonts`, `remoteFonts`, and `loadFontFace` are deprecated aliases. Hosts without a bundler must map `@betteroffice/fonts/options` in their import map.
+
+### Patch Changes
+
+- 662a971: Arabic text in Latin fonts uses bundled Noto Naskh Arabic in document, presentation, and spreadsheet editors and in PNG exports, bringing its appearance closer to Office.
+- af30d36: Fixes memory retention when toolbar groups or submenu triggers are removed.
+- d7d8413: Spreadsheet PNG exports in the browser now include supported worksheet pictures.
+- 53cdc7b: Worker spreadsheet editor: a typed cell no longer fails with an expired dependency after many later commands, because the page stops naming a dependency it has already seen applied.
+- 5b63a31: The worker editor paints only PNG and JPEG worksheet pictures by default. A workbook session gains `mediaBytes(assetId)` to read a worksheet picture's image part.
+- 8e56391: `fontSource.bundled.baseUrl` loads versioned packs and reports missing files through `onError` during preload or on-demand painting.
+- a91e6f2: Typing after clicking a row or column header in the spreadsheet editor now edits the active cell. Closing a header's context menu with Escape or a menu choice returns the keyboard to the grid.
+- 800fe52: A command session's edit state marks hidden and very hidden sheets with `hidden: true`, and the worker editor shows no tab for them, as Excel does. An active hidden sheet keeps its tab.
+- 91df531: `createT`, `deepMerge` and `TFunction` are now available from `@betteroffice/xlsx-i18n/runtime` without loading locale data and remain available from the package root. The XLSX editor now uses the runtime entry.
+- 8680a1c: `insertRows`, `insertColumns`, `deleteRows`, `deleteColumns`, `insertSheet`, `deleteSheet`, `renameSheet`, and `moveSheet` now work when the editor runs without a worker.
+- e452fb5: Uses the page-wide remote font provider as the default for `remoteFonts`. An explicit `remoteFonts` prop takes precedence.
+- 8ff9f36: With `remoteFonts="off"`, spreadsheet editors and the viewer can draw missing families with a bundled last resort face. Only in-thread PNG exports can supply this face, when the sheet also uses a bundled family and every requested style of the missing family matches.
+- 8c5d22c: Worksheets without panes open at their saved scroll position. The worker editor keeps that position available on sparse sheets and when switching tabs before a sheet finishes loading.
+- 3bafc1a: The spreadsheet editor uses bundled fallbacks for missing glyphs in scripts such as Hebrew, Thai and Devanagari, with immediate retries after an editor closes mid-load. PNG exports also load script fallbacks for characters introduced by number formats.
+- 48a267a: Text typed into a cell is no longer lost when a formatting, merge or Delete command sent just before it is refused, for example bold on a whole column.
+- f4d528f: In the worker editor, text typed into a cell under a worksheet picture draws under the picture, as the next frame draws it.
+- b12c844: On the worker route, Undo and Redo command states now refresh once queued input drains behind a host read, so Undo no longer stays enabled when the engine has nothing left to undo.
+- Updated dependencies [3a284a9]
+- Updated dependencies [305d381]
+- Updated dependencies [926fbd3]
+- Updated dependencies [a252262]
+- Updated dependencies [e3868a7]
+- Updated dependencies [ca6d115]
+- Updated dependencies [e452fb5]
+- Updated dependencies [2fe9952]
+- Updated dependencies [71c52b6]
+- Updated dependencies [21815d4]
+- Updated dependencies [9a9dc4b]
+- Updated dependencies [e163044]
+- Updated dependencies [662a971]
+- Updated dependencies [352eda1]
+- Updated dependencies [d35415e]
+- Updated dependencies [cbaf954]
+- Updated dependencies [d47ba01]
+- Updated dependencies [75837e8]
+- Updated dependencies [3462abe]
+- Updated dependencies [aea84ac]
+- Updated dependencies [7f036d7]
+- Updated dependencies [d7d8413]
+- Updated dependencies [e92a4b2]
+- Updated dependencies [287ef07]
+- Updated dependencies [ae9c605]
+- Updated dependencies [9972a86]
+- Updated dependencies [5b63a31]
+- Updated dependencies [aef80c8]
+- Updated dependencies [8e56391]
+- Updated dependencies [800fe52]
+- Updated dependencies [d4a0e7a]
+- Updated dependencies [91df531]
+- Updated dependencies [2258d36]
+- Updated dependencies [0ea1f19]
+- Updated dependencies [185d71f]
+- Updated dependencies [8e80c3d]
+- Updated dependencies [8e97b12]
+- Updated dependencies [6cda493]
+- Updated dependencies [372e1e3]
+- Updated dependencies [c80600a]
+- Updated dependencies [8c5d22c]
+- Updated dependencies [46362d1]
+- Updated dependencies [3bafc1a]
+- Updated dependencies [f06f91d]
+- Updated dependencies [948544f]
+- Updated dependencies [d28d5c9]
+  - @betteroffice/fonts@0.6.0
+  - @betteroffice/xlsx@0.7.0
+  - @betteroffice/xlsx-i18n@0.7.0
+
 ## 0.6.1
 
 ### Patch Changes

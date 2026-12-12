@@ -1,5 +1,30 @@
 # @betteroffice/xlsx-native
 
+## 0.7.0
+
+### Patch Changes
+
+- 305d381: A font picked for Chinese, Japanese or Korean text in a document now stays after saving and reopening in Word, and Latin text keeps its East Asian font. Spreadsheet cells given a font no longer follow the theme font in Excel.
+- 926fbd3: `fontPreflight` and `preloadPreflightWasm` are no longer marked experimental.
+- 8475b31: The Linux GNU binaries load again on glibc 2.17 and newer on both supported architectures.
+- a42798b: Documents saved on Windows are now byte-identical to the same documents saved on Linux and macOS. Saved content does not change.
+- e8d543a: Spreadsheet PNG export now reports `unsupported font face codec: woff2` when it selects a supplied WOFF2 face for native rendering.
+- 372e1e3: Printed sheets keep their stored row heights when the default row height is below the font's natural height, so they paginate closer to Excel.
+- Updated dependencies [3a284a9]
+- Updated dependencies [a252262]
+- Updated dependencies [e3868a7]
+- Updated dependencies [ca6d115]
+- Updated dependencies [e452fb5]
+- Updated dependencies [2fe9952]
+- Updated dependencies [71c52b6]
+- Updated dependencies [21815d4]
+- Updated dependencies [e163044]
+- Updated dependencies [662a971]
+  - @betteroffice/fonts@0.6.0
+  - @betteroffice/fonts-cjk@0.6.0
+  - @betteroffice/fonts-intl@0.6.0
+  - @betteroffice/fonts-latin@0.6.0
+
 ## 0.6.1
 
 ### Patch Changes

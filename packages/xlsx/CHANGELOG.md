@@ -1,5 +1,59 @@
 # @betteroffice/xlsx
 
+## 0.7.0
+
+### Minor Changes
+
+- d35415e: `validateEdits` and `applyEdits` accept `applyFormat`. The step copies a source range's formatting onto a target range and tiles it to fill the target.
+- 75837e8: Adds conditional-format and defined-name steps to `applyEdits` and `validateEdits`. The `addConditionalFormat` receipt includes the committed `ruleId`, which can be passed to `removeConditionalFormat`.
+- 3462abe: Adds version-checked layout edits to `applyEdits` and `validateEdits` for row and column dimensions and visibility, freeze panes, merges, and AutoFilter. In-thread PNG exports honor `defaultFonts`.
+- 7f036d7: `validateEdits` and `applyEdits` accept row, column, and sheet structure steps by default, one per request, and `addSheet` returns `sheetId`. Steps without a target were added, so code reading `step.target` must narrow on `op` first. The experimental `changed` event gains optional `sheets` and `activeSheet`.
+- 9972a86: `setCellInputs` and `setFormulas` accept an optional `copyFrom` cell for the top-left entry of a matrix. Formulas shift by the paste offset and retain carried formula text.
+- aef80c8: `validateEdits` and `applyEdits` accept `fillRange`, which tiles values, formulas and styles down or right from a source range on the same sheet.
+- 0ea1f19: `validateEdits` and `applyEdits` accept `moveRange` as a single undoable step that moves cells within one sheet and updates formula references across the workbook.
+- c80600a: Add `readSheetLayout` to the async XLSX editor API: column widths and row heights for A1 spans, read after pending input commits. Hidden tracks report the size unhiding restores; at most 100,000 entries.
+- f06f91d: Sheet entries from the async `readCells` now carry `frozen` row and column counts and the `autoFilter` range, matching `sheetInfo()`. Rust `SheetEntry` literals must set `frozen` and `auto_filter`.
+- 948544f: Adds `underline` support to `RangeStylePatch` and `StyleProperty`, and rejects unknown fields on style and border patches instead of ignoring them silently.
+
+### Patch Changes
+
+- 305d381: A font picked for Chinese, Japanese or Korean text in a document now stays after saving and reopening in Word, and Latin text keeps its East Asian font. Spreadsheet cells given a font no longer follow the theme font in Excel.
+- 926fbd3: `fontPreflight` and `preloadPreflightWasm` are no longer marked experimental.
+- 662a971: Arabic text in Latin fonts uses bundled Noto Naskh Arabic in document, presentation, and spreadsheet editors and in PNG exports, bringing its appearance closer to Office.
+- 352eda1: Saving a workbook no longer writes a second copy of cells kept inside `mc:AlternateContent` in a worksheet; an edit that would change such a cell is refused with an error before anything changes.
+- cbaf954: Adds `calculationStatus()` and `setCalculationContext()` to the async spreadsheet editor. Pin the clock and random seed for later edits by passing a context, or clear it by passing `null`.
+- d47ba01: Adds `readConditionalFormats()` and `readDefinedNames()` to the async spreadsheet editor by default. Both read after pending input commits.
+- aea84ac: Adds `recalculate()` to the async spreadsheet editor. Call it to recalculate the workbook after pending edits and return the calculation status.
+- d7d8413: Spreadsheet PNG exports in the browser now include supported worksheet pictures.
+- e92a4b2: Charts now draw the text boxes and shapes their `c:userShapes` part lays over them, such as quadrant labels on a scatter or bubble chart.
+- 287ef07: Collaborative spreadsheet sessions keep the authored height or width of hidden rows and columns: saving writes it instead of zero, and unhiding restores it on every replica.
+- ae9c605: Saving after a collaborative update, undo, redo or snapshot restore now changes only the edited cells, keeping shared strings and row attributes such as `spans` and `x14ac:dyDescent` on the rest of the sheet.
+- 5b63a31: The worker editor paints only PNG and JPEG worksheet pictures by default. A workbook session gains `mediaBytes(assetId)` to read a worksheet picture's image part.
+- 8e56391: Re-exports the shared font option types.
+- 800fe52: A command session's edit state marks hidden and very hidden sheets with `hidden: true`, and the worker editor shows no tab for them, as Excel does. An active hidden sheet keeps its tab.
+- d4a0e7a: A hyperlink cell with its own font draws in that font and rich text, as Excel does; an empty cell's link label keeps link style. `setHyperlink` leaves the style: for Excel's link look, also apply `patchRangeStyle` (link colour, underline) in one `applyOps` call.
+- 2258d36: Inserting or deleting rows and columns now moves comments, notes and data validations with their cells, dropping those on deleted cells, and a protected sheet refuses these edits unless its protection allows them, as Excel does.
+- 185d71f: Recalculation returns 0 when a formula's outermost addition or subtraction leaves only a rounding residue (at most 2^-50 of the larger operand), as Excel does; a formula wholly enclosed in parentheses keeps its exact result, and typed formulas match recalculation.
+- 8e80c3d: At default print scale with fit-to-page off, worksheets with a 10 pt Arial Normal style print rows without stored heights at their natural pitch when the unpinned sheet default exceeds it by more than one point, unless an unsized row uses a larger font.
+- 8e97b12: Printing worksheets at default scale with fit-to-page off and an 11 pt Calibri Normal style now matches Excel's row heights for custom rows and rows with low unpinned default heights.
+- 6cda493: Printing worksheets with a 10 pt Arial Normal style now refits tall, unpinned defaults to the natural row height with fit-to-page or custom scaling. A larger font in a visible row without a stored height still prevents refitting.
+- 372e1e3: Printed sheets keep their stored row heights when the default row height is below the font's natural height, so they paginate closer to Excel.
+- 8c5d22c: Worksheets without panes open at their saved scroll position. The worker editor keeps that position available on sparse sheets and when switching tabs before a sheet finishes loading.
+- 46362d1: On screen, rows without stored heights keep positive `defaultRowHeight` values up to 409.5 pt when content fits, and stored heights stay as set. Print is unchanged. PNG export uses stored heights, so images can be taller and oversized ranges return the existing error.
+- 3bafc1a: The spreadsheet editor uses bundled fallbacks for missing glyphs in scripts such as Hebrew, Thai and Devanagari, with immediate retries after an editor closes mid-load. PNG exports also load script fallbacks for characters introduced by number formats.
+- d28d5c9: Editing a table header cell now renames the table column as Excel does, so saved workbooks open in Excel without repair; duplicate or cleared headers become unique names such as `Name2` or `Column1`.
+- Updated dependencies [3a284a9]
+- Updated dependencies [a252262]
+- Updated dependencies [e3868a7]
+- Updated dependencies [ca6d115]
+- Updated dependencies [e452fb5]
+- Updated dependencies [2fe9952]
+- Updated dependencies [71c52b6]
+- Updated dependencies [21815d4]
+- Updated dependencies [e163044]
+- Updated dependencies [662a971]
+  - @betteroffice/fonts@0.6.0
+
 ## 0.6.1
 
 ## 0.6.0

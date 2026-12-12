@@ -1,5 +1,130 @@
 # @betteroffice/docx-react
 
+## 0.7.0
+
+### Minor Changes
+
+- e5b0c81: `DocxEditor` accepts `fontSource`, `fontLoading` and `fonts` on the worker route. Deprecates `measurementFontProvider`, `preloadFontScripts`, `configureDefaultFonts` and string `fonts` weights. Hosts without a bundler must map `@betteroffice/fonts/options` in their import map.
+- 23623af: Adds opt-in `EditorToolbar.InsertMenu` and its `InsertMenuProps` type for custom formatting rails, with Insert actions available in More when space is tight. Table and Break choices stay reachable near viewport edges in the rail and menu bar.
+- 398666d: Adds `readReview()` to read tracked changes and comments with live anchors at one document version.
+- efa0fdb: The DOCX editor ref's `readRevisions` now also returns the `version` the tracked changes were read at, so a host can pass it as `expectVersion` to `applyEdits`.
+- 1617925: Opt in to Word’s All Markup view by setting `trackedChanges.appearance` to `'word'` for author colors, underlined insertions, struck deletions, and margin change bars. Defaults to `'default'`.
+- 2fe9952: Adds `preloadFontScripts` to the worker editor: the bundled sliced fallback face for the named scripts loads whole in the background, so newly typed text in those scripts does not wait for its outlines. Off by default.
+- 2336a61: Add `readRevisions()` to the editor ref, listing pending tracked changes by revision id with kind, author, date, preview and per-site ranges. `scrollToChange` now also accepts a string revision id.
+
+### Patch Changes
+
+- e16a8d9: Accept All in the editor now resolves a document's tracked changes in a few steps instead of one step per change, so it stays fast on long documents, and it undoes as a single step.
+- acf0ba5: The in-thread editor calls `onReady` after the full document first paints and supports toggling table gridlines. Saves no longer carry over an earlier save’s report.
+- 721a04b: Toolbar character formatting (size, font, bold, italic, underline, strikethrough, superscript, subscript, color, highlight, clear) now applies to every cell of a multi-cell table selection. Mixed sizes take the chosen size, and each action undoes in one step.
+- 149c353: The worker editor's typing echo now also draws Hangul and lines that mix fonts, in the body and in table cells, before the worker frame arrives, wherever it can match the engine's pixels. On by default.
+- 7d0ed33: Adds `DocxEditorRef.blur()` to remove keyboard focus and commit any text being composed.
+- 555c648: Adds `readDocument()` to return the full DOCX model and its edit version on both editor routes.
+- 850c4be: Adds `scrollToRange` to select and reveal text using offsets from the requested revision view.
+- 38adebc: With fontLoading 'preload', a WOFF2 face passed in the editor's fonts prop (as data or src) is now decoded before measurement, so text measures with its own glyphs; an undecodable one reports a FontOptionsError.
+- a86f55f: New links take the document's existing Hyperlink character style. A link inserted at a bare caret uses the URL as its text, with the caret after it. A link whose underline is turned off keeps that when saved.
+- 581d663: `createT`, `deepMerge` and `TFunction` are now exported from `@betteroffice/docx-i18n/runtime` as well as the package root. The editor uses the new entry, which loads no locale data.
+- 46434b2: Text composed with an input method is now typed into the document as it is composed, in the document's font, instead of drawn in an overlay. `insertText` takes an optional `replaceBefore`, the text to replace right before a collapsed caret.
+- e5f10da: Word pages stay sharp at fractional device pixel ratios, such as 125 % and 150 % display scaling, instead of being smoothed by the browser.
+- 177a64b: On a phone the DOCX editor opens fitted to the screen width when no initial zoom is given, and a two-finger pinch zooms the page. Desktop layouts where the page fits are unchanged.
+- ff84562: A plugin overlay over a reservation now stays mounted through a relayout that changes no document content, such as a font finishing loading. It still drops at once when its reservation is removed, changed or moves to another page.
+- 4d943f1: Accepting or rejecting a tracked change by an ID from `readRevisions()` works while the review panel is still loading.
+- 375547c: DOCX bold requests thicken glyph outlines when no bold face is available, without changing text layout. The editor keeps the same weight while typing.
+- 81e5bb8: The worker DOCX editor announces unbuilt page ranges to screen readers while their text is still loading, and loads that text within a bounded time on a busy main thread instead of waiting for idle time without limit.
+- 3a284a9: `fontSource.bundled.baseUrl` loads versioned document font packs and reports missing files through `onError`. Worker requests for slices from that root reject redirects.
+- 7b2c8b1: The default worker editor passes the save report to `onSave` as its second argument, as the in-thread editor does.
+- d58bdf6: Worker DOCX editors hide comment threads when their anchors disappear and restore them when the anchors return. Saved files retain those comments throughout.
+- 9f04605: On the worker route, `scrollToParagraph` also finds paragraphs in table cells and block content controls.
+- 0bdbb27: Worker route: `scrollToParagraph` honours the highlight flash options; save and open return the documented command statuses, and find/replace pre-fill plain selected text.
+- af30d36: Fixes memory retention when toolbar groups or submenu triggers are removed.
+- Updated dependencies [f711c55]
+- Updated dependencies [ac216da]
+- Updated dependencies [0069752]
+- Updated dependencies [acf0ba5]
+- Updated dependencies [82bd620]
+- Updated dependencies [45e96dc]
+- Updated dependencies [bee9d4d]
+- Updated dependencies [3a1ad43]
+- Updated dependencies [721a04b]
+- Updated dependencies [212e046]
+- Updated dependencies [509604d]
+- Updated dependencies [d046643]
+- Updated dependencies [8118d9a]
+- Updated dependencies [0af4409]
+- Updated dependencies [149c353]
+- Updated dependencies [555c648]
+- Updated dependencies [850c4be]
+- Updated dependencies [f73a825]
+- Updated dependencies [1656bef]
+- Updated dependencies [c9a261c]
+- Updated dependencies [e5b0c81]
+- Updated dependencies [94e792d]
+- Updated dependencies [68d522e]
+- Updated dependencies [4a44ebb]
+- Updated dependencies [a86f55f]
+- Updated dependencies [581d663]
+- Updated dependencies [46434b2]
+- Updated dependencies [7155bfd]
+- Updated dependencies [e54268e]
+- Updated dependencies [1e67cb2]
+- Updated dependencies [ed1cf7f]
+- Updated dependencies [a4afeff]
+- Updated dependencies [58aca69]
+- Updated dependencies [99a3e9b]
+- Updated dependencies [9cd8351]
+- Updated dependencies [ea9805e]
+- Updated dependencies [370925b]
+- Updated dependencies [5da49cf]
+- Updated dependencies [1ccddd8]
+- Updated dependencies [2647383]
+- Updated dependencies [c03b83e]
+- Updated dependencies [e452fb5]
+- Updated dependencies [44ff013]
+- Updated dependencies [c14ee76]
+- Updated dependencies [398666d]
+- Updated dependencies [6f36d31]
+- Updated dependencies [39905f3]
+- Updated dependencies [e919d47]
+- Updated dependencies [a52db54]
+- Updated dependencies [1c277dc]
+- Updated dependencies [5f07dd7]
+- Updated dependencies [375547c]
+- Updated dependencies [b3b8b9a]
+- Updated dependencies [b02cf6c]
+- Updated dependencies [d38f47b]
+- Updated dependencies [f613d62]
+- Updated dependencies [1617925]
+- Updated dependencies [85fd7fc]
+- Updated dependencies [1cfb642]
+- Updated dependencies [15366f8]
+- Updated dependencies [3a284a9]
+- Updated dependencies [1576799]
+- Updated dependencies [7b2c8b1]
+- Updated dependencies [d58bdf6]
+- Updated dependencies [684303d]
+- Updated dependencies [26ff0b5]
+- Updated dependencies [504f163]
+- Updated dependencies [305d381]
+- Updated dependencies [926fbd3]
+- Updated dependencies [a252262]
+- Updated dependencies [e3868a7]
+- Updated dependencies [ca6d115]
+- Updated dependencies [e452fb5]
+- Updated dependencies [2fe9952]
+- Updated dependencies [71c52b6]
+- Updated dependencies [21815d4]
+- Updated dependencies [bfaa2b6]
+- Updated dependencies [9a9dc4b]
+- Updated dependencies [e163044]
+- Updated dependencies [2a7580d]
+- Updated dependencies [2336a61]
+- Updated dependencies [662a971]
+- Updated dependencies [b74719a]
+- Updated dependencies [59a9c66]
+  - @betteroffice/docx@0.7.0
+  - @betteroffice/docx-i18n@0.7.0
+  - @betteroffice/fonts@0.6.0
+
 ## 0.6.1
 
 ### Patch Changes

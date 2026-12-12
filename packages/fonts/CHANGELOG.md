@@ -1,5 +1,24 @@
 # @betteroffice/fonts
 
+## 0.6.0
+
+### Minor Changes
+
+- e3868a7: Adds the shared font option types `FontSource`, `FontLoading`, `FontDefinition`, `FontOptions`, `FontPack`, and `FontProvider`. Call `configureFonts` to validate and set page-wide font defaults.
+- e452fb5: Adds the optional `remote` field to `configureFontCdn` to set the page-wide open-font provider. A relative `cssUrl` resolves against the page URL like `baseUrl`, and omitting `remote` keeps the stored provider.
+
+### Patch Changes
+
+- 3a284a9: `fontSource.bundled.baseUrl` loads versioned document font packs and reports missing files through `onError`. Worker requests for slices from that root reject redirects.
+- a252262: Add a shared check for whether page-wide font defaults differ from the built-in defaults, for the editors to use.
+- ca6d115: Make font option comparisons stable across repeated document opens, including configured font data and legacy editor settings.
+- 2fe9952: Adds `preloadFontScripts` to the worker editor: the bundled sliced fallback face for the named scripts loads whole in the background, so newly typed text in those scripts does not wait for its outlines. Off by default.
+- 71c52b6: Font files requested by several readers at the same time are now downloaded once, and each reader still gets its own copy of the bytes.
+- 21815d4: `createFontProvider` accepts `fontSource.bundled.baseUrl` to opt into self-hosting font packs in versioned directories.
+- e163044: The presentation editor loads fallback fonts for scripts like Hebrew, Thai and Devanagari, using the same faces as PNG export. When a font pack is unavailable, it warns once and skips repeated downloads.
+- 662a971: Arabic text in Latin fonts uses bundled Noto Naskh Arabic in document, presentation, and spreadsheet editors and in PNG exports, bringing its appearance closer to Office.
+  - @betteroffice/fonts-latin@0.6.0
+
 ## 0.5.0
 
 ### Minor Changes

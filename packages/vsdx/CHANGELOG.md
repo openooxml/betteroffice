@@ -1,5 +1,27 @@
 # @betteroffice/vsdx
 
+## 0.3.1
+
+### Patch Changes
+
+- 8b767d1: With collaboration on, undoing a move, resize, rotation, shape data edit or connector reroute now reaches the other collaborators, so every peer shows the same diagram. Removals stay refused for formulas from the file, cells under a lock, and locks protecting a cell.
+- f4c3172: Dashed Visio lines now draw as dashes on screen and in browser PNG exports. The dash length follows the line width, as in native PNG exports; it was clamped to three inches, so dashes looked solid.
+- 5041e97: VSDX uses engine glyph outlines by default for registered fonts on screen and in PNG exports. Shaped text shares spacing and positions with wrapping and carets. New public Rust glyph-run items are hidden and internal to the diagram raster crate, not a stable interface.
+- d219026: Browser and native PNG rendering now use font outlines for single-style right-to-left diagram lines when the registered font covers the text.
+- 04913f8: A WOFF2 font face passed to `openDiagram` or `registerFont` now fails with `unsupported font face codec: woff2` instead of a generic font parse error.
+- d9d03c9: Includes a browser worker bundle in the package distribution.
+- Updated dependencies [3a284a9]
+- Updated dependencies [a252262]
+- Updated dependencies [e3868a7]
+- Updated dependencies [ca6d115]
+- Updated dependencies [e452fb5]
+- Updated dependencies [2fe9952]
+- Updated dependencies [71c52b6]
+- Updated dependencies [21815d4]
+- Updated dependencies [e163044]
+- Updated dependencies [662a971]
+  - @betteroffice/fonts@0.6.0
+
 ## 0.3.0
 
 ### Minor Changes
