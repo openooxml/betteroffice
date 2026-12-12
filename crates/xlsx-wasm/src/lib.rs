@@ -507,6 +507,13 @@ impl XlsxDocument {
             .map_err(map_engine_error)
     }
 
+    #[wasm_bindgen(js_name = readSheetLayoutJson)]
+    pub fn read_sheet_layout_json(&self, sheet: u32, request: &str) -> Result<String, JsValue> {
+        self.inner
+            .read_sheet_layout_json(sheet, request)
+            .map_err(map_engine_error)
+    }
+
     #[wasm_bindgen(js_name = selectionDataJson)]
     pub fn selection_data_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner

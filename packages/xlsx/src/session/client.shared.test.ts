@@ -199,6 +199,8 @@ const reads: { name: string; method: string; call(session: WorkbookSession): Pro
       value: (seq: number) => ({ ok: true, version: `opaque:${seq}`, matches: [], truncated: false }) },
     { name: 'readConditionalFormats', call: (session: WorkbookSession) => session.call.readConditionalFormats({ sheetId: 'sheet:0' }),
       value: (seq: number) => ({ ok: true, version: `opaque:${seq}`, rules: [] }) },
+    { name: 'readSheetLayout', call: (session: WorkbookSession) => session.call.readSheetLayout({ sheetId: 'sheet:0', columns: 'A' }),
+      value: (seq: number) => ({ ok: true, version: `opaque:${seq}`, columns: [], rows: [] }) },
     { name: 'listDefinedNames', call: (session: WorkbookSession) => session.call.listDefinedNames({ scope: null, limit: 1 }),
       value: (seq: number) => ({ version: `opaque:${seq}`, items: [], total: 0, nextOffset: null }) },
     { name: 'validateEdits', call: (session: WorkbookSession) => session.call.validateEdits({ expectVersion: 'opaque:0', steps: [] }),

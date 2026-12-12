@@ -14,7 +14,7 @@ function fakeSession(): WorkbookSession {
       cellGeometry: unexpected, cellInputs: unexpected, translateFormulas: unexpected, selectionData: unexpected, captureFormat: unexpected, sheets: unexpected,
       calculationStatus: unexpected, mediaBytes: unexpected, save: unexpected, saveWithWarnings: unexpected,
       collaborationStateVector: unexpected, collaborationStateAsUpdate: unexpected, listDefinedNames: unexpected,
-      readConditionalFormats: unexpected,
+      readConditionalFormats: unexpected, readSheetLayout: unexpected,
       renderPng: unexpected, renderPngFonts: unexpected, exportStructured: unexpected,
       exportMarkdown: unexpected, printDisplayList: unexpected },
     save: unexpected, saveWithWarnings: unexpected, on: () => () => {}, onFailure: () => () => {}, failure: undefined,

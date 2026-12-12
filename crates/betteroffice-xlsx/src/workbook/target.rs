@@ -16,7 +16,7 @@ use super::{Workbook, entered_text, freeze_pane_counts};
 use crate::{CellAddress, Error, Result, XlsxSheetKind, XlsxSheetVisibility};
 
 /// Most cells one read may return.
-const MAX_READ_CELLS: u64 = 100_000;
+pub(super) const MAX_READ_CELLS: u64 = 100_000;
 /// Most UTF-8 bytes of cell text one read or search may return.
 const MAX_OUTPUT_TEXT_BYTES: usize = 32 * 1024 * 1024;
 const DEFAULT_FIND_LIMIT: u32 = 100;

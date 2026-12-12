@@ -557,6 +557,8 @@ const rows: Row<Xlsx>[] = [
   { method: 'XlsxDocument.sheetInfoForJson', call: ({ doc }) => doc.sheetInfoForJson(1) },
   { method: 'XlsxDocument.cellJson', call: ({ doc }) => [0, 1, 2].map((col) => doc.cellJson(json({ sheet: 0, row: 2, col }))) },
   { method: 'XlsxDocument.readCellsJson', call: ({ doc }) => doc.readCellsJson(json({ ranges: [at('A1:C5'), at('A1', 'sheet:1')] })) },
+  { method: 'XlsxDocument.readSheetLayoutJson', call: ({ doc }) => [0, 1].map((sheet) =>
+    doc.readSheetLayoutJson(sheet, json({ columns: 'A:D', rows: '1:5' }))) },
   { method: 'XlsxDocument.listDefinedNamesJson', call: ({ doc }) => doc.listDefinedNamesJson('{}') },
   { method: 'XlsxDocument.documentVersion', call: ({ doc }) => doc.documentVersion() },
   { method: 'XlsxDocument.peerHydrationJson', call: ({ doc }) => doc.peerHydrationJson() },
