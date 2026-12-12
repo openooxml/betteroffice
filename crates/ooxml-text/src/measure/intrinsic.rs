@@ -1,5 +1,5 @@
 use crate::font_store::FontStore;
-use crate::line_break::word_break_opportunities;
+use crate::line_break::word_break_opportunities_for_runs;
 
 use super::input;
 use super::line_filler::span_width;
@@ -54,10 +54,11 @@ impl Widths {
 }
 
 fn text_widths(texts: &[(&str, &PreparedText)], widths: &mut Widths) {
-    let text: String = texts.iter().map(|(text, _)| *text).collect();
+    let runs = texts.iter().map(|(text, _)| *text);
+    let text: String = runs.clone().collect();
     let mut previous = 0;
     let mut offset = 0;
-    let boundaries: Vec<usize> = word_break_opportunities(&text)
+    let boundaries: Vec<usize> = word_break_opportunities_for_runs(&text, runs)
         .into_iter()
         .map(|boundary| {
             offset += text[previous..boundary.byte_index].encode_utf16().count();

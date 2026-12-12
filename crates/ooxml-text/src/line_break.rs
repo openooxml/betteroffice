@@ -29,26 +29,32 @@ pub fn break_opportunities(text: &str) -> Vec<BreakOpportunity> {
 
 /// Word also allows breaks after `-` between a non-space character and an ASCII digit.
 pub(crate) fn word_break_opportunities(text: &str) -> Vec<BreakOpportunity> {
+    word_break_opportunities_for_runs(text, [text])
+}
+
+pub(crate) fn word_break_opportunities_for_runs<'a>(
+    text: &str,
+    runs: impl IntoIterator<Item = &'a str>,
+) -> Vec<BreakOpportunity> {
     let mut opportunities = break_opportunities(text);
     let mut extra: Vec<usize> = Vec::new();
-    for (byte_index, character) in text.char_indices() {
-        let after = byte_index + character.len_utf8();
-        if character == '-'
-            && text[after..]
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_digit())
-            && text[..byte_index]
-                .chars()
-                .next_back()
-                .is_some_and(|c| !c.is_whitespace())
-            && opportunities
-                .binary_search_by_key(&after, |o| o.byte_index)
-                .is_err()
-            && word_kinsoku_allows(text, after)
-        {
-            extra.push(after);
+    let mut start = 0;
+    for run in runs {
+        for (index, _) in run.match_indices('-') {
+            let after = start + index + 1;
+            if run.as_bytes().get(index + 1).is_some_and(u8::is_ascii_digit)
+                && run[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_whitespace())
+                && opportunities
+                    .binary_search_by_key(&after, |o| o.byte_index)
+                    .is_err()
+            {
+                extra.push(after);
+            }
         }
+        start += run.len();
     }
     if !extra.is_empty() {
         opportunities.extend(extra.into_iter().map(|byte_index| BreakOpportunity {
@@ -142,6 +148,23 @@ mod word_latin_tests {
     #[test]
     fn word_allows_a_break_after_a_slash_before_a_letter() {
         assert!(breaks_after("abc/def", "abc/"));
+    }
+
+    #[test]
+    fn word_keeps_punctuation_breaks() {
+        for prefix in ["abc?", "abc!", "abc}", "abc|"] {
+            for suffix in ["d", "5"] {
+                let text = format!("{prefix}{suffix}");
+                assert!(breaks_after(&text, prefix), "{text:?}");
+            }
+        }
+        assert!(breaks_after("abc/漢", "abc/"));
+    }
+
+    #[test]
+    fn word_breaks_only_after_the_second_hyphen_before_a_digit() {
+        assert!(!breaks_after("--5", "-"));
+        assert!(breaks_after("--5", "--"));
     }
 
     #[test]
