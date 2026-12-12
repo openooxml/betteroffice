@@ -41,6 +41,9 @@ The default props are described by `XlsxAsyncEditorProps`:
 | `onSaveRequest` | `() => boolean \| void \| Promise<boolean \| void>` | Intercept saves; return `true` to continue. |
 | `downloadOnSave` | `boolean` | Save also downloads; defaults to `!onSave`. |
 | `onDocumentChange` | `(change: XlsxDocumentChange) => void` | Receives `{ version }` after a committed edit. |
+| `autosave` | `boolean \| AutosavePolicy` | Save after a quiet period; off unless set. Never downloads and stores no preference. |
+| `autosavePaused` | `boolean` | The host's autosave lock: changes only mark the workbook dirty. |
+| `onSaveState` | `(state: AutosaveState, info: AutosaveInfo) => void` | Receive `idle`, `dirty`, `saving`, `saved` and `error` for host chrome. |
 | `initialZoom` | `number` | Initial scale, clamped to 0.1 through 5; defaults to 1. |
 | `loadingIndicator` | `React.ReactNode` | Shown while a supplied file opens. Until the editor's code has loaded it is shown in normal flow, as before. Once the editor has mounted it is shown over the grid area, in an overlay whose size does not affect the editor's layout; there it is not interactive by default: pointer input passes through it to the grid, and a control inside it that re-enables pointer input takes that input instead of the grid. |
 | `style` | `React.CSSProperties` | Overrides root inline styles. |
@@ -102,6 +105,16 @@ Use `await api.save()` to receive bytes directly without downloading or consulti
 `onSaveRequest` intercepts toolbar saves, the save command, and Ctrl/Cmd+S before serialization.
 Return `true` to continue built-in saving; `false` or `void` handles or cancels the request. Promises
 are awaited, concurrent requests are coalesced, and requests for replaced documents are discarded.
+
+### Autosave
+
+`autosave` saves through `api.save()` after the host's quiet period: `idleMs` after the last change
+and at the latest `maxMs` after the first unsaved one (`autosave={true}` takes 2000 and 60000).
+`onSave` receives the bytes and nothing downloads, and autosave does not run `onSaveRequest`;
+`autosavePaused` is the host's lock instead. `onSaveState` reports `idle`, `dirty`, `saving`, `saved`
+and `error` with `{ at, bytes?, version?, error?, failures? }`; render the status yourself, keep the
+preference yourself. One save runs at a time, a failure retries with backoff up to `maxRetries`, and
+unmounting stops the timer without saving.
 
 Commands return a success or a typed failure. A refused cell draft must be corrected or discarded
 before saving can complete. `recoverySave()` requires a failed non-collaborative worker session and

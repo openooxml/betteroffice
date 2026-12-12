@@ -56,6 +56,67 @@ version. An unknown sheet returns `ok: false` and an empty `rules` array. `readD
 returns a page of defined names. Omit `scope` for all names, pass `null` for workbook names, or pass a
 zero-based sheet index for local names.
 
+## Autosave
+
+Autosave is opt-in and stays in the host's hands: the library runs the timer and
+reports what it is doing, the app decides whether it runs, how patient it is, and
+where the preference lives. Without `autosave`, no timer starts and nothing is
+written, so the editor behaves exactly as it did before.
+
+```tsx
+const [enabled, setEnabled] = useState(() => localStorage.getItem("autosave") !== "off");
+const [state, setState] = useState<AutosaveState>("idle");
+
+<DocxEditor
+  documentBuffer={bytes}
+  onSave={(saved) => upload(saved)}
+  autosave={enabled ? { idleMs: 2_000, maxMs: 60_000 } : false}
+  autosavePaused={!connection.online}
+  onSaveState={(next) => setState(next)}
+/>;
+```
+
+`autosave={true}` takes the defaults: `idleMs` 2000, `maxMs` 60000, `retryMs`
+2000, `maxRetries` 3. An object overrides any of them. `idleMs` is the quiet time
+after the last change; `maxMs` caps how long a change waits while edits keep
+coming, measured from the first unsaved change. Values that are not numbers, or
+are negative, fall back to the defaults; a cap below the idle window is raised to
+it. `XlsxEditor` and `PptxEditor` take the same three props on their async
+editors.
+
+`onSaveState(state, info)` reports `idle`, `dirty`, `saving`, `saved` and
+`error`, with `info` carrying `{ at, bytes?, version?, error?, failures? }`.
+Render it as host chrome, such as a status chip or a "retrying in a moment"
+hint. The library renders no control of its own and stores no preference: a
+library checkbox would disagree with the host's setting, and the toolbar is
+already the host's to replace.
+
+Each save runs the editor's own save entry point, so `onSave` receives the bytes
+and nothing downloads even when `downloadOnSave` is true: DOCX through its ref's
+`save()`, XLSX and PPTX through the async API's `save()`. Pending input is
+committed first, because that is what those entry points do. Autosave is not a
+user-initiated save, so `onSaveRequest` does not run; hold saves back with
+`autosavePaused` instead, which is also how a host keeps autosave out of the way
+while a collaboration replica is not synced or while another client holds the
+write lock.
+
+One save runs at a time. A change that lands during a save is saved once more
+after it finishes, never in parallel. A failed save reports `error` and retries
+with a doubling delay up to `maxRetries`, then stops and leaves the error with
+the host rather than spinning; a new edit starts a job again. Unmounting the
+editor, or removing the `autosave` prop, stops the timer with no save.
+
+`autosavePaused` is the host's lock: while true, changes mark the document dirty
+and nothing is saved, and releasing it saves the pending change. For a last-chance
+write when the page goes away, call the editor's own save when `state` says
+`dirty`:
+
+```ts
+window.addEventListener("pagehide", () => {
+  if (state === "dirty") void editorRef.current?.save();
+});
+```
+
 ## Compose the DOCX toolbar
 
 The DOCX editor's built-in controls share one command store, `ref.commands`.
