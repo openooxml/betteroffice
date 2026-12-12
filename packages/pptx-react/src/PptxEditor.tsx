@@ -6,7 +6,7 @@ import type { FontDefinition, FontLoading, FontSource } from '@betteroffice/font
 import type { Translations } from '@betteroffice/pptx-i18n';
 import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type JSX, type ReactNode } from 'react';
 import { LocaleProvider, useTranslation } from './i18n';
-import type { AutosaveProps } from '../../../shared/autosave/useAutosave';
+import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
 import type { PptxCommandId, PptxCommandStore } from './commands/types';
 import type { PptxShortcuts } from './commands/shortcuts';
 import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
@@ -266,9 +266,9 @@ export interface PptxAsyncPresentationProps {
    * stays off during collaboration. The library stores no preference and
    * renders no chrome: host chrome reads `onSaveState`.
    */
-  autosave?: AutosaveProps['autosave'];
+  autosave?: boolean | AutosavePolicy;
   /** Receives every autosave transition, for host chrome such as a status chip. */
-  onSaveState?: AutosaveProps['onSaveState'];
+  onSaveState?: (state: AutosaveState, info: AutosaveInfo) => void;
   /** Whether Save also downloads a copy. Defaults to true without onSave, false with it. */
   downloadOnSave?: boolean;
   /** Initial zoom scale, clamped to 0.1 to 5; omit to fit the slide. */

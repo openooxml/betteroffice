@@ -115,6 +115,8 @@ and `error` with `{ at, bytes?, version?, error?, failures? }`; render the statu
 preference yourself. One save runs at a time, a failure retries with backoff up to `maxRetries`, and
 unmounting drops unsaved changes, so call `save()` first to keep them.
 
+Autosave runs on the default worker editor only, stays off during collaboration and while read-only, and needs `onSave`.
+
 Commands return a success or a typed failure. A refused cell draft must be corrected or discarded
 before saving can complete. `recoverySave()` requires a failed non-collaborative worker session and
 returns `{ bytes, recovery: true }`.

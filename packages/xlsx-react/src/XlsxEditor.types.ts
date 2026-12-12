@@ -11,7 +11,7 @@ import type { XlsxShortcuts } from './commands/shortcuts';
 import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
 import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
 import type { XlsxEditorPluginProps } from './plugins/types';
-import type { AutosaveProps } from '../../../shared/autosave/useAutosave';
+import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
 import { LEGACY_SYNC_API } from './runtimeOptions';
 import type { XlsxProposalRequest, XlsxProposalResult, XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import type { XlsxWorkerEditorApi } from './worker/createWorkerEditorApi';
@@ -238,9 +238,9 @@ export type XlsxAsyncEditorProps = Omit<XlsxInThreadEditorProps, 'onReady' | 'ex
    * stays off during collaboration. The library stores no preference and
    * renders no chrome: host chrome reads `onSaveState`.
    */
-  autosave?: AutosaveProps['autosave'];
+  autosave?: boolean | AutosavePolicy;
   /** Receives every autosave transition, for host chrome such as a status chip. */
-  onSaveState?: AutosaveProps['onSaveState'];
+  onSaveState?: (state: AutosaveState, info: AutosaveInfo) => void;
   /** @deprecated Removed in 0.7.0. Omit for the async editor. */
   [LEGACY_SYNC_API]?: false;
   /** @deprecated False selects the in-thread engine. */

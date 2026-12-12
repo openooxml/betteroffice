@@ -105,6 +105,8 @@ ref's `save()`, so `onSave` receives the bytes and nothing downloads, and it doe
 yourself, keep the preference yourself. One save runs at a time, a failure retries with backoff up to
 `maxRetries`, and unmounting drops unsaved changes, so call `save()` first to keep them.
 
+Autosave runs on the default worker editor only, stays off during collaboration and while read-only, and needs `onSave`.
+
 ## Loading and accessibility
 
 `previewFirstPage` paints a display-only preview while the document opens. Editing and plugin

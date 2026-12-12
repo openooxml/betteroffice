@@ -20,7 +20,7 @@ describe('PptxEditor autosave', () => {
     const states: AutosaveState[] = [];
     const sizes: number[] = [];
     const initial = await open({
-      autosave: { idleMs: 1_000, maxMs: 10_000 },
+      autosave: { idleMs: 3_000, maxMs: 10_000 },
       onSave: saved,
       onSaveState: (state, info) => {
         states.push(state);
@@ -36,9 +36,7 @@ describe('PptxEditor autosave', () => {
     await insertSlide(initial.api);
     expect(states).toContain('dirty');
 
-    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 10_000 });
-    // One quiet moment, one write: the three edits above never each caused a save.
-    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    await waitFor(() => expect(transitions(states)).toEqual(['idle', 'dirty', 'saving', 'saved']), { timeout: 15_000 });
     expect(saved).toHaveBeenCalledTimes(1);
 
     const bytes = saved.mock.calls[0]![0];
@@ -152,7 +150,7 @@ describe('PptxEditor autosave', () => {
     const quiet = mock((_bytes: Uint8Array) => {});
     const withoutPolicy = await open({ onSave: quiet });
     await insertSlide(withoutPolicy.api);
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
     expect(quiet).not.toHaveBeenCalled();
     withoutPolicy.view.unmount();
 

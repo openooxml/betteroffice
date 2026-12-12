@@ -51,7 +51,12 @@ export interface AutosavePolicy {
   maxMs?: number;
   /** First retry delay after a failed save; doubles per attempt. Defaults to 2000. */
   retryMs?: number;
-  /** Failed attempts per save cycle before autosave stops and leaves the host the `error`. Defaults to 3. */
+  /**
+   * Failed attempts per save cycle before autosave stops and leaves the host the
+   * `error`; a later change starts a new cycle. A save the editor cannot make yet
+   * is postponed at `retryMs` up to the same count, then waits for the next
+   * change or for the pause or block to be released. Defaults to 3.
+   */
   maxRetries?: number;
 }
 
@@ -165,6 +170,8 @@ export function createAutosaveController({
   let armed = false;
   let inFlight: Promise<void> | null = null;
   let rerun = false;
+  let rerunSince = 0;
+  let retryAt = 0;
   let failures = 0;
   let postponements = 0;
   let gaveUp = false;
@@ -207,12 +214,19 @@ export function createAutosaveController({
     if (firstDirtyAt !== null) arm(dueAt() - timers.now());
   };
 
-  async function attempt(): Promise<void> {
+  async function attempt(flushing = false): Promise<void> {
     if (disposed || inFlight || firstDirtyAt === null) return;
     clear();
     rerun = false;
     const attemptVersion = version;
-    const work = Promise.resolve().then(() => disposed ? null : save()).then(
+    let skipped = false;
+    const work = Promise.resolve().then(() => {
+      if (disposed || (paused && !flushing)) {
+        skipped = true;
+        return null;
+      }
+      return save();
+    }).then(
       (bytes) => ({ bytes, failure: null as Error | null }),
       (cause: unknown) => ({
         bytes: null as number | null,
@@ -224,6 +238,11 @@ export function createAutosaveController({
     const { bytes, failure } = await work;
     inFlight = null;
     if (disposed) return;
+    if (skipped) {
+      rerun = false;
+      emit("dirty", { version });
+      return;
+    }
     if (failure) {
       if (!rerun) failures += 1;
       const attempts = Math.max(failures, 1);
@@ -232,7 +251,9 @@ export function createAutosaveController({
         gaveUp = true;
         return;
       }
-      arm(policy.retryMs * 2 ** (attempts - 1));
+      const delay = policy.retryMs * 2 ** (attempts - 1);
+      retryAt = timers.now() + delay;
+      arm(delay);
       return;
     }
     if (bytes === null) {
@@ -249,6 +270,7 @@ export function createAutosaveController({
     gaveUp = false;
     if (rerun) {
       rerun = false;
+      firstDirtyAt = rerunSince;
       emit("dirty", { version });
       armDue();
       return;
@@ -266,6 +288,7 @@ export function createAutosaveController({
     gaveUp = false;
     lastChangeAt = now;
     if (inFlight) {
+      if (!rerun) rerunSince = now;
       rerun = true;
       return;
     }
@@ -280,14 +303,24 @@ export function createAutosaveController({
       return;
     }
     if (inFlight) await inFlight;
-    await attempt();
+    await attempt(true);
   };
 
   const setPaused = (next: boolean): void => {
     if (disposed || paused === next) return;
     paused = next;
-    if (paused) clear();
-    else if (!inFlight && !gaveUp) armDue();
+    if (paused) {
+      clear();
+      return;
+    }
+    if (inFlight) return;
+    if (gaveUp && failures <= policy.maxRetries) {
+      postponements = 0;
+      gaveUp = false;
+    }
+    if (gaveUp) return;
+    if (failures > 0) arm(retryAt - timers.now());
+    else armDue();
   };
 
   return {

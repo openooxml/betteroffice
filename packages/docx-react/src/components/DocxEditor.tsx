@@ -65,7 +65,7 @@ import {
 } from './DocxEditor/internals/layoutProvenance';
 import { SupersededPreviewError } from './DocxEditor/internals/supersededPreview';
 import { useEditorEngineChoice, useDocxEditorRoute } from './DocxEditor/internals/engineChoice';
-import type { AutosaveProps } from '../../../../shared/autosave/useAutosave';
+import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../../shared/autosave/autosave';
 import { useDocxFileAliases } from './DocxEditor/internals/fileAliases';
 import { useOutlineSidebar } from './DocxEditor/hooks/useOutlineSidebar';
 import { useKeyboardShortcuts } from './DocxEditor/hooks/useKeyboardShortcuts';
@@ -297,9 +297,9 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
    * stays off during collaboration. The library stores no preference and
    * renders no chrome: host chrome reads `onSaveState`.
    */
-  autosave?: AutosaveProps['autosave'];
+  autosave?: boolean | AutosavePolicy;
   /** Receives every autosave transition, for host chrome such as a status chip. */
-  onSaveState?: AutosaveProps['onSaveState'];
+  onSaveState?: (state: AutosaveState, info: AutosaveInfo) => void;
   /** Callback when selection changes */
   onSelectionChange?: (state: SelectionState | null) => void;
   /** Recoverable worker reports include `{ recoverable: true }`; fatal and legacy reports omit `info`. */

@@ -68,11 +68,12 @@ import { DocxEditor, type AutosaveState } from "@betteroffice/docx-react";
 
 const [enabled] = useState(() => localStorage.getItem("autosave") !== "off");
 const [state, setState] = useState<AutosaveState>("idle");
+const allowed = enabled && connection.online && !writeLockedElsewhere;
 
 <DocxEditor
   documentBuffer={bytes}
   onSave={(saved) => upload(saved)}
-  autosave={enabled && connection.online ? { idleMs: 2_000, maxMs: 60_000 } : false}
+  autosave={allowed ? { idleMs: 2_000, maxMs: 60_000 } : false}
   onSaveState={(next) => setState(next)}
 />;
 ```
@@ -108,15 +109,24 @@ the host rather than spinning; a new edit starts a job again. Unmounting the
 editor drops unsaved changes with no save: call the editor's `save()` first to
 keep them.
 
+`saved` means the bytes were handed to `onSave`. The upload that follows is the
+host's own: autosave does not wait for it and does not see an asynchronous
+rejection, so report upload failures from the host's own code. A manual `save()`
+does not clear autosave's `dirty` state, so a later autosave may write the same
+content again.
+
 `autosave={false}` pauses: changes mark the document dirty and nothing is saved,
 and setting it back to `true` or a policy saves the pending change. Without
 `onSave`, or while the editor is read-only, changes are held the same way and
-nothing is saved. For a last-chance write when the page goes away, call the
-editor's own save when `state` says `dirty`:
+nothing is saved. On DOCX, edits made while the prop is absent are not picked
+up when it is turned on; only later edits are saved. For a last-chance write
+when the page goes away, call the editor's own save when `state` says `dirty`
+and the host allows saving, so a page that holds `autosave={false}` for a write
+lock does not write on the way out:
 
 ```ts
 window.addEventListener("pagehide", () => {
-  if (state === "dirty") void editorRef.current?.save();
+  if (state === "dirty" && allowed) void editorRef.current?.save();
 });
 ```
 

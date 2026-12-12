@@ -117,6 +117,8 @@ and `error` with `{ at, bytes?, version?, error?, failures? }`; render the statu
 preference yourself. One save runs at a time, a failure retries with backoff up to `maxRetries`, and
 unmounting drops unsaved changes, so call `save()` first to keep them.
 
+Autosave runs on the default worker editor only, stays off during collaboration and while read-only, and needs `onSave`.
+
 ## Toolbar
 
 The toolbar composition API can change in minor releases. `api.commands` is shared by the

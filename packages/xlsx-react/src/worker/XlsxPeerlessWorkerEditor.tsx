@@ -2408,7 +2408,7 @@ function AutosaveBridge({ props, run, bridge }: {
       let version = run.session.confirmedBasis.version;
       return run.session.onAck(() => {
         const next = run.session.confirmedBasis.version;
-        if (next !== version && run.current && !run.readOnly) changed(next);
+        if (next !== version && run.current) changed(next);
         version = next;
       });
     },
