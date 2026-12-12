@@ -1,4 +1,3 @@
-import { decodeFontFace } from '@betteroffice/pptx';
 import { HOST_FONT_MAX_BYTES } from '../../../shared/pptxDefaultFonts';
 import { decodeWoff2AppFace } from '../../../shared/woff2AppFace';
 
@@ -25,7 +24,8 @@ export function appFontError(data: ArrayBuffer | Uint8Array): Error | undefined 
 }
 
 export function sfntAppFace<T extends ArrayBuffer | Uint8Array>(family: string, data: T): Promise<T | ArrayBuffer> {
-  return decodeWoff2AppFace(family, data, decodeFontFace);
+  return decodeWoff2AppFace(family, data, (bytes, options) =>
+    import('@betteroffice/pptx').then(({ decodeFontFace }) => decodeFontFace(bytes, options)));
 }
 
 export function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -54,13 +54,15 @@ export function createAppFontLoader() {
       if (!response.ok) throw new Error(`Failed to fetch font ${src}: HTTP ${response.status}`);
       const data = await response.arrayBuffer();
       if (!data.byteLength || data.byteLength > HOST_FONT_MAX_BYTES) throw new Error(`Invalid font size for ${src}`);
+      return data;
+    })(), signal).finally(() => {
+      stop?.();
+      owner.removeEventListener('abort', abort);
+    }).then(async (data) => {
       const font = await sfntAppFace(family, data);
       const error = appFontError(font);
       if (error) throw error;
       return font;
-    })(), signal).finally(() => {
-      stop?.();
-      owner.removeEventListener('abort', abort);
     });
     const entry = { bytes, signal, loaded: false };
     requests.set(src, entry);

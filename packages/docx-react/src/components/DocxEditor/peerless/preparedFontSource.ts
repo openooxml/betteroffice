@@ -1,6 +1,6 @@
 import type { EmbeddedFontFace } from '@betteroffice/docx/utils';
 import { decodeFontFace } from '@betteroffice/docx/yrs';
-import type { FontLoading, type FontPack, type FontProvider, type FontEnvironment, type FontWorkerOptions } from '@betteroffice/fonts/options';
+import type { FontLoading, FontPack, FontProvider, FontEnvironment, FontWorkerOptions } from '@betteroffice/fonts/options';
 import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../../../../shared/fontCdnDiagnostics';
 import { decodeWoff2AppFace } from '../../../../../../shared/woff2AppFace';
 import { baseLatinLoader } from './baseLatinProvider';

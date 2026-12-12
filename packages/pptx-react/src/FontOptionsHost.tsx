@@ -83,7 +83,7 @@ function toSessionFontProps(environment: FontEnvironment, descriptors: PptxBundl
     return provider && 'kind' in request ? provider(request, warn, signal) : null;
   } : undefined;
   const props: SessionFontProps = {
-    fonts, loadHostFontFace,
+    fonts: woff2.size ? fonts.filter((face) => !woff2.has(face)) : fonts, loadHostFontFace,
     defaultFonts, loadFontFace, experimentalSlicedFonts: !fontPolicy && loading !== 'preload' && experimentalSlicedFonts,
     ...(fontPolicy ? { fontPolicy } : {}),
     ...(!host && fontDefinitions.length ? { appFontFaces: true } : {}),
