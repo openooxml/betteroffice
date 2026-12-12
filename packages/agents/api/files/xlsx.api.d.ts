@@ -541,6 +541,11 @@ export declare class XlsxAgentWorkbook extends PrototypeDocument<CellChange, Xls
         items: {
             sheetId: string;
             headerFooter?: import("@betteroffice/xlsx").XlsxSheetHeaderFooter | null;
+            frozen?: {
+                rows: number;
+                columns: number;
+            };
+            autoFilter?: string | null;
             visibility?: import("@betteroffice/xlsx").XlsxSheetVisibility;
             kind?: "worksheet" | "chartsheet" | "dialogsheet" | "macrosheet" | "other";
             name: string;
