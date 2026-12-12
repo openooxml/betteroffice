@@ -2121,6 +2121,25 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
         version: string;
         rules: ConditionalFormatInfo[];
     };
+    /** @internal */
+    readSheetLayout(request: {
+        sheetId: string;
+        columns?: string;
+        rows?: string;
+    }): {
+        ok: boolean;
+        version: string;
+        columns: {
+            index: number;
+            width: number;
+            hidden: boolean;
+        }[];
+        rows: {
+            index: number;
+            height: number;
+            hidden: boolean;
+        }[];
+    };
     readCells(request: XlsxReadRequest): XlsxReadResult;
     findText(request: XlsxFindRequest): XlsxFindResult;
     validateEdits(request: XlsxEditRequest): XlsxValidationResult;
@@ -2177,6 +2196,7 @@ export declare const WORKBOOK_SESSION_METHODS: {
     collaborationStateAsUpdate: true;
     listDefinedNames: true;
     readConditionalFormats: true;
+    readSheetLayout: true;
     readCells: true;
     findText: true;
     validateEdits: true;
@@ -3863,6 +3883,7 @@ export class XlsxDocument {
     rangeCellsJson(args: string): string;
     rangePngDisplayListJson(args: string): string;
     readCellsJson(request: string): string;
+    readSheetLayoutJson(sheet: number, request: string): string;
     /**
      * Recalculate every formula; the next save writes the recalculated values.
      */
@@ -4045,6 +4066,7 @@ export interface InitOutput {
     readonly xlsxdocument_rangeCellsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_rangePngDisplayListJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_readCellsJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly xlsxdocument_readSheetLayoutJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly xlsxdocument_recalculateJson: (a: number) => [number, number, number, number];
     readonly xlsxdocument_recoveryCheckpoint: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_redoJson: (a: number) => [number, number, number, number];
@@ -4602,6 +4624,28 @@ export interface WorkbookHandle extends CollaborationReplica {
     charts(sheet: number): ChartInfo[];
     editCharts(edits: ChartMutation[]): EditResult;
     conditionalFormats(sheet: number): ConditionalFormatInfo[];
+    /**
+     * Every column and row of the inclusive A1 spans in index order, in the units `<col width>` and
+     * `<row ht>` take; a hidden track reports the size unhiding restores. An unknown sheet, an
+     * unparsable span or more than 100,000 tracks reads `ok: false` with none.
+     * @internal
+     */
+    sheetLayout?(sheet: number, request: {
+        columns?: string;
+        rows?: string;
+    }): {
+        ok: boolean;
+        columns: {
+            index: number;
+            width: number;
+            hidden: boolean;
+        }[];
+        rows: {
+            index: number;
+            height: number;
+            hidden: boolean;
+        }[];
+    };
     /** raw op-list escape hatch for structural ops (insert/delete rows, merges…). */
     applyOps(ops: unknown[]): EditResult;
     /** `applyOps` with the facade's stage timings attached. */
