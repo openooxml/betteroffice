@@ -520,6 +520,21 @@ describe('workspace dependency versions', () => {
     }
   });
 
+  test('leaves a dependent immediate when npm already has a version in its range', async () => {
+    const native = natives[0]!;
+    const result = await check('--npm', () => versions('0.0.0'), {
+      packages: [agents, fonts], natives: [native], later: [], platforms: [],
+      workspaces: workspaceFixture([
+        { ...agents, dependencies: { [native.name]: 'workspace:*', [fonts.name]: 'workspace:*' } },
+        { ...fonts, dependencies: { [agents.name]: '>=0.0.0' } },
+        native
+      ])
+    });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.held).toEqual([agents]);
+  });
+
   test('rejects held packages that need each other', async () => {
     const native = natives[0]!;
     const result = await check('--npm', () => versions('0.0.0'), {

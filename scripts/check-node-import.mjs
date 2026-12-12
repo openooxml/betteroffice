@@ -72,7 +72,7 @@ export function importPlan(manifest) {
   const failures = [];
   if (!manifest.exports) {
     const library = ['main', 'module', 'types', 'typings'].some((field) => manifest[field] !== undefined);
-    const executable = typeof manifest.bin === 'string' || Object.keys(manifest.bin ?? {}).length > 0;
+    const executable = typeof manifest.bin === 'string' ? manifest.bin !== '' : Object.keys(manifest.bin ?? {}).length > 0;
     if (executable && !library) return { entries, failures };
     return { entries, failures: [`${manifest.name}: no exports map`] };
   }

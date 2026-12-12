@@ -229,8 +229,14 @@ export async function checkNpm({
   }
   const pendingVersions = new Map(pending.map(({ name, version }) => [name, version]));
   const builtReferences = references ?? siblingReferences(packages, workspaces);
+  const onNpm = async (name, range) => Object.keys((await fetchPackage(name))?.versions ?? {}).some((version) => satisfies(version, range));
+  const releaseNeeds = [];
+  for (const entry of dependencies) {
+    const releaseVersion = pendingVersions.get(entry.dependency);
+    if (releaseVersion && satisfies(releaseVersion, entry.range) && !(await onNpm(entry.dependency, entry.range))) releaseNeeds.push(entry);
+  }
   const needs = [
-    ...dependencies.filter(({ dependency, range }) => satisfies(pendingVersions.get(dependency) ?? '0.0.0-none', range)),
+    ...releaseNeeds,
     ...builtReferences
       .filter(({ name, version }) => pendingVersions.get(name) === version)
       .map(({ dependent, name }) => ({ name: dependent, dependency: name }))

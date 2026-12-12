@@ -56,6 +56,7 @@ test('a package without an exports map is refused unless it is executable-only',
   for (const manifest of [
     {},
     { bin: {} },
+    { bin: '' },
     { bin, main: './dist/index.js' },
     { bin, module: './dist/index.mjs' },
     { bin, types: './dist/index.d.ts' },
