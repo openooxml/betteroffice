@@ -670,7 +670,10 @@ mod tests {
         ] {
             assert_eq!(keep(foreign, "", json!({})), None);
         }
-        assert_eq!(keep("<w:sectPr><w:formProt/></w:sectPr>", &bare, json!({})), None);
+        assert_eq!(
+            keep("<w:sectPr><w:formProt/></w:sectPr>", &bare, json!({})),
+            None
+        );
         let numbered = r#"<w:sectPr><w:footnotePr><w:numFmt w:val="custom" w:format="001"/></w:footnotePr></w:sectPr>"#;
         assert_eq!(keep(numbered, "", json!({})), None);
         assert_eq!(
