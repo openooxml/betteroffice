@@ -12178,25 +12178,33 @@ fn compute_cell_grid(block: &TableBlockIn, column_widths: &[f64]) -> Vec<GridCel
     let bidi = block.bidi == Some(true);
     let table_width: f64 = column_widths.iter().sum();
 
-    let mut occupied: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut active: Vec<crate::table_grid::ActiveMerge> = Vec::new();
     let mut out = Vec::new();
     for (row_index, row) in block.rows.iter().enumerate() {
-        let occ = occupied.remove(&row_index).unwrap_or_default();
-        let is_occ = |c: usize| occ.contains(&c);
+        active.retain(|merge| merge.row_end > row_index);
         let mut column_index = row.grid_before.unwrap_or(0).min(16_384) as usize;
-        while is_occ(column_index) {
+        while active.iter().any(|merge| merge.covers_column(column_index)) {
             column_index += 1;
         }
+        // Merges declared by this row start covering the NEXT row.
+        let mut started: Vec<crate::table_grid::ActiveMerge> = Vec::new();
         for (cell_index, cell) in row.cells.iter().enumerate() {
             let col_span = cell.col_span.unwrap_or(1).clamp(1, 16_384) as usize;
             let row_span = cell.row_span.unwrap_or(1).max(1) as usize;
+            // Columns past the declared grid carry no width, so both sums stop
+            // at `column_widths.len()`. Without the bound the `x` sum walked
+            // every column the row's spans had claimed: a row of cells each
+            // declaring `w:gridSpan` 16384 made this quadratic — 1.3 KB of XML
+            // cost 19.5 s of layout.
+            let grid_columns = column_widths.len();
             let mut x = 0.0;
-            for c in 0..column_index {
-                x += column_widths.get(c).copied().unwrap_or(0.0);
+            for width in &column_widths[..column_index.min(grid_columns)] {
+                x += width;
             }
             let mut width = 0.0;
-            for c in 0..col_span {
-                width += column_widths.get(column_index + c).copied().unwrap_or(0.0);
+            let span_end = column_index.saturating_add(col_span).min(grid_columns);
+            for width_of_column in &column_widths[column_index.min(grid_columns)..span_end] {
+                width += width_of_column;
             }
             if bidi {
                 x = table_width - x - width;
@@ -12211,18 +12219,23 @@ fn compute_cell_grid(block: &TableBlockIn, column_widths: &[f64]) -> Vec<GridCel
                 width,
             });
             if row_span > 1 {
-                for r in row_index + 1..row_index + row_span {
-                    occupied
-                        .entry(r)
-                        .or_default()
-                        .extend(column_index..column_index + col_span);
+                // Only columns that carry width can be occupied, so the
+                // recorded rectangle stops at the grid too.
+                let start = column_index.min(span_end);
+                if start < span_end {
+                    started.push(crate::table_grid::ActiveMerge {
+                        row_end: row_index.saturating_add(row_span),
+                        col_start: start,
+                        col_end: span_end,
+                    });
                 }
             }
             column_index += col_span;
-            while is_occ(column_index) {
+            while active.iter().any(|merge| merge.covers_column(column_index)) {
                 column_index += 1;
             }
         }
+        active.extend(started);
     }
     out
 }
@@ -12359,12 +12372,15 @@ impl TablePaintPlan {
         let row_tops = row_y_positions(&measure.rows);
         let grid = compute_cell_grid(block, &measure.column_widths);
         let row_count = block.rows.len();
-        let col_count = grid
-            .iter()
-            .map(|g| g.column_index + g.col_span)
-            .max()
-            .unwrap_or(0)
-            .max(measure.column_widths.len());
+        // A cell only paints over declared columns: past `column_widths` a
+        // column has no width. Sizing the row x column matrix from the declared
+        // grid rather than from the widest span keeps a table that claims
+        // `w:gridSpan` 16384 across 2,000 rows from allocating 32M slots
+        // (524 MB) and stalling layout for 15 s on a 1.7 KB file.
+        let col_count = measure
+            .column_widths
+            .len()
+            .min(crate::table_grid::MAX_TABLE_COLUMNS);
         let mut cell_at = vec![None; row_count * col_count];
         for (grid_index, g) in grid.iter().enumerate() {
             for r in g.row_index..(g.row_index + g.row_span).min(row_count) {
