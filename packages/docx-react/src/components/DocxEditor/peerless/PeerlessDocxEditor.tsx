@@ -17,7 +17,7 @@ import {
   type RetainedFrame,
 } from '@betteroffice/docx/layout/render';
 import { buildResidentRegionLayoutRequest } from '@betteroffice/docx/editor';
-import { createRustMeasureSource, type ResidentFontRequirement } from '@betteroffice/docx/layout';
+import { createRustMeasureSource, hasConfiguredFontSource, resolveDefaultFontProvider, type ResidentFontRequirement } from '@betteroffice/docx/layout';
 import { extractEmbeddedFontFaces, sanitizeHref, toArrayBuffer, type DocxInput } from '@betteroffice/docx/utils';
 import { HyperlinkPopup, type HyperlinkPopupData } from '../../ui/HyperlinkPopup';
 import { Toaster, toast } from 'sonner';
@@ -690,6 +690,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     };
     signal.addEventListener('abort', abort, { once: true });
     try {
+      // Loads the font module, not a face, while the worker opens the file.
+      if (!settings.current.measurementFontProvider && !hasConfiguredFontSource()) void resolveDefaultFontProvider(client.fontRuntime, true);
       await client.prewarm();
       signal.throwIfAborted();
       const measure = async (metadata: Document, cut: boolean) => {

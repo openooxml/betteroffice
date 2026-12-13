@@ -31,7 +31,7 @@ function fontSignatureSource(): string {
 }
 
 async function openFontConnection(hold = false, fontKeys: readonly string[] = ['face'], getRasterScale?: () => number,
-  configured: { fonts?: FontDefinition[]; embedded?: EmbeddedFontFace[]; fill?: FontEnvironmentOptions['fill'] } = {}) {
+  configured: { fonts?: FontDefinition[]; embedded?: EmbeddedFontFace[]; fill?: FontEnvironmentOptions['fill']; hostSource?: boolean; provider?: object } = {}) {
   const source = editorSource;
   const start = source.indexOf('    signal.throwIfAborted();', source.indexOf('const openResident ='));
   const end = source.indexOf('\n  }, [', start);
@@ -44,6 +44,8 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
   const registerSubstituteFont = mock((base: number) => base);
   const getRustTextEngine = mock(async () => ({ registerFont, registerSubstituteFont, clearFonts() {} }));
   const controller = new AbortController();
+  const order: string[] = [];
+  const resolveDefaultFontProvider = mock(async (_runtime: unknown, _standIns: boolean) => { order.push('fonts'); return undefined; });
   let destroyed = false;
   let cleared = false;
   let collector: RustTextEngine | undefined;
@@ -61,7 +63,7 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
   };
   const client = {
     onFontEnvironment: () => () => {}, onMemory: () => () => {}, onFontRequirementsHint: () => () => {},
-    prewarm: async () => {}, openSource: async () => ({ document: { package: { document: { comments: [] }, settings: {} } } }), fontRequirements: async () => '[]',
+    fontRuntime: {}, prewarm: async () => { order.push('prewarm'); }, openSource: async () => ({ document: { package: { document: { comments: [] }, settings: {} } } }), fontRequirements: async () => '[]',
     async commandInit(value: DocxCommandInitRequest) {
       await initialize(value);
       return { session: 'fonts', incarnation: 1, epoch: 1 };
@@ -87,7 +89,7 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
     ResidentEngineWorkerClient: function () { return client; },
     decodeDocxHostJson: () => ({ document: { package: { document: { comments: [] }, settings: {} } } }),
     buildResidentRegionLayoutRequest: () => ({}),
-    getRustTextEngine,
+    getRustTextEngine, hasConfiguredFontSource: () => configured.hostSource === true, resolveDefaultFontProvider,
     observeFonts: (fonts: YrsResidentFontRegistration[]) => { collected = fonts; },
     reportRecoverableError,
     createRustMeasureSource: (options: { engine: RustTextEngine; bundled?: unknown }) => {
@@ -112,18 +114,29 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
     decodeSvgMedia,
     createDocxCommandConnection,
     discardCommandPresentation: () => {},
-    settings: { current: { readOnly: false, fonts: configured.fonts, preloadFontScripts: configured.fill } }, identity: {}, retained: {}, retainedObjects: {}, pageIndexes: {}, prepared: {}, geometrySources: {},
+    settings: { current: { readOnly: false, fonts: configured.fonts, preloadFontScripts: configured.fill, measurementFontProvider: configured.provider } }, identity: {}, retained: {}, retainedObjects: {}, pageIndexes: {}, prepared: {}, geometrySources: {},
   };
   const open = new Function(...Object.keys(dependencies), `${body}\nreturn open;`)(...Object.values(dependencies)) as
     (bytes: Uint8Array, signal: AbortSignal, getRasterScale?: () => number) => Promise<typeof connection>;
   const result = open(Uint8Array.of(1), controller.signal, getRasterScale);
   await Promise.race([initialized, result]);
-  return { result, controller, get init() { return init; }, registerFont, registerSubstituteFont,
+  return { result, controller, order, resolveDefaultFontProvider, fontRuntime: client.fontRuntime, get init() { return init; }, registerFont, registerSubstituteFont,
     getRustTextEngine, get collector() { return collector; }, get collected() { return collected; },
     get measureOptions() { return measureOptions; }, reportRecoverableError, setEmbeddedFaces,
     get fontSource() { return dependencies.fontSource.current as unknown as { signature: string }; },
     cleared: () => cleared, destroyed: () => destroyed };
 }
+
+test('the default font module loads while the worker opens the file', async () => {
+  const opened = await openFontConnection();
+  expect(opened.order).toEqual(['fonts', 'prewarm']);
+  expect(opened.resolveDefaultFontProvider.mock.calls).toEqual([[opened.fontRuntime, true]]);
+});
+
+test.each([{ hostSource: true }, { provider: {} }])('a font source of the host is not read early: %o', async (configured) => {
+  const opened = await openFontConnection(false, undefined, undefined, configured);
+  expect(opened.order).toEqual(['prewarm']);
+});
 
 function fontUpdates(signature = '[[],[]]', wholeFaces: false | 'pending' = false,
   beforePrepare?: (options: FontEnvironmentOptions) => Promise<void>) {
