@@ -700,9 +700,15 @@ mod tests {
             keep("<w:sectPr><w:formProt/></w:sectPr>", &bare, json!({})),
             None
         );
-        assert_eq!(keep("<w:sectPr><!-- note --></w:sectPr>", "", json!({})), None);
+        assert_eq!(
+            keep("<w:sectPr><!-- note --></w:sectPr>", "", json!({})),
+            None
+        );
         let other = r#"<w:sectPr><w:pgSz w:w="1"/></w:sectPr>"#;
-        assert_eq!(keep("<w:sectPr><w:formProt/></w:sectPr>", other, json!({})), None);
+        assert_eq!(
+            keep("<w:sectPr><w:formProt/></w:sectPr>", other, json!({})),
+            None
+        );
         let alternate = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback><w:sectPr/></mc:Fallback></mc:AlternateContent>"#;
         assert_eq!(keep("<w:sectPr/>", alternate, json!({})), None);
         let numbered = r#"<w:sectPr><w:footnotePr><w:numFmt w:val="custom" w:format="001"/></w:footnotePr></w:sectPr>"#;
