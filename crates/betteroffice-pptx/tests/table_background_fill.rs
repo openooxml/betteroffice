@@ -50,10 +50,13 @@ fn a_table_paints_its_style_background_behind_the_cells() {
     assert_eq!((width, height), (1920, 1080));
 
     let at = |x: u32, y: u32| pixels[(y * width + x) as usize];
-    let inside: Vec<[u8; 3]> = (320..900)
-        .flat_map(|y| (140..1780).map(move |x| (x, y)))
-        .map(|(x, y)| at(x, y))
-        .collect();
+    let region = |xs: std::ops::Range<u32>, ys: std::ops::Range<u32>| {
+        ys.flat_map(move |y| xs.clone().map(move |x| (x, y)))
+            .map(|(x, y)| at(x, y))
+            .collect::<Vec<_>>()
+    };
+
+    let inside = region(140..1780, 320..900);
     let accent = inside.iter().filter(|pixel| is_accent(**pixel)).count();
     assert!(
         accent * 10 > inside.len() * 8,
@@ -61,12 +64,20 @@ fn a_table_paints_its_style_background_behind_the_cells() {
         inside.len()
     );
 
-    let outside = (0..width).map(|x| at(x, 40)).filter(|pixel| is_accent(*pixel)).count();
-    assert_eq!(outside, 0, "the fill leaks above the table");
-
-    let text = (320..900)
-        .flat_map(|y| (146..1780).map(move |x| (x, y)))
-        .filter(|(x, y)| is_white(at(*x, *y)) && is_accent(at(x - 6, *y)))
+    let above = region(0..width, 0..280);
+    let below = region(0..width, 990..height);
+    let leaked = above
+        .iter()
+        .chain(&below)
+        .filter(|pixel| is_accent(**pixel))
         .count();
-    assert!(text > 0, "no white text sits on the accent fill");
+    assert_eq!(leaked, 0, "the fill leaks outside the table");
+
+    let text = region(160..1700, 320..400);
+    let white = text.iter().filter(|pixel| is_white(**pixel)).count();
+    assert!(
+        white * 200 > text.len() && white * 5 < text.len(),
+        "{white} of {} pixels in the header row are white text on the fill",
+        text.len()
+    );
 }

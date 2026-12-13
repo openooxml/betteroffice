@@ -1578,7 +1578,7 @@ fn parse_background(element: &XmlElement) -> Option<ShapeFill> {
     })
 }
 
-/// Parses an `a:fillRef`, `a:lnRef`, `a:effectRef` or `a:bgRef`: the theme
+/// Parses an `a:fillRef`, `a:lnRef`, `a:effectRef` or `p:bgRef`: the theme
 /// list index plus the colour that replaces the list entry's placeholder.
 pub(crate) fn parse_style_reference(element: &XmlElement) -> StyleReference {
     StyleReference {
