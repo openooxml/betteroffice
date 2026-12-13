@@ -303,3 +303,62 @@ describe('a line break and a comment reference inside a tracked change', () => {
     expect(count(xml, /<m:oMath\b/g)).toBe(0);
   });
 });
+
+describe('a hyperlink inside a tracked change', () => {
+  const link = (change: Change) => `<w:hyperlink w:anchor="top">${textFor(change)('link')}</w:hyperlink>`;
+  const around = (change: Change) => paragraph(tracked(change, `${textFor(change)('one')}${link(change)}${textFor(change)('two')}`));
+
+  for (const change of [INS, DEL, MOVE_FROM, MOVE_TO]) {
+    for (const [mode, suggesting] of MODES) {
+      it(`keeps its text in w:${change.tag} ${mode}`, async () => {
+        let bytes = docx(around(change));
+        for (const typed of ['X', 'Y']) {
+          bytes = await typedAndSaved(bytes, typed, suggesting);
+          const xml = part(bytes, 'word/document.xml');
+          const wrapper = trackedContent(xml, change);
+          const tag = change.kind === 'deletion' ? 'delText' : 't';
+          expect(wrapper.content).toBe('onelinktwo');
+          expect(wrapper.raw).toMatch(new RegExp(`<w:hyperlink w:anchor="top"[^>]*><w:r>(?:<w:rPr>.*?</w:rPr>)?<w:${tag}\\b[^>]*>link</w:${tag}></w:r></w:hyperlink>`));
+          expect(count(wrapper.raw, change.kind === 'deletion' ? /<w:t\b/g : /<w:delText\b/g)).toBe(0);
+          expect(render(body(xml))).toContain('Headonelinktwo tail');
+        }
+      });
+    }
+  }
+
+  it('goes when the deletion is accepted and comes back as live text when it is rejected', async () => {
+    const accepted = part(await resolvedAndSaved(docx(around(DEL)), DEL, 'accept'), 'word/document.xml');
+    expect(render(body(accepted))).toBe('Head tail');
+    expect(count(accepted, /<w:hyperlink\b/g)).toBe(0);
+    const rejected = part(await resolvedAndSaved(docx(around(DEL)), DEL, 'reject'), 'word/document.xml');
+    expect(render(body(rejected))).toBe('Headonelinktwo tail');
+    expect(count(rejected, /<w:(?:del|delText)\b/g)).toBe(0);
+    expect(rejected).toMatch(/<w:hyperlink w:anchor="top"[^>]*><w:r>(?:<w:rPr>.*?<\/w:rPr>)?<w:t\b[^>]*>link<\/w:t><\/w:r><\/w:hyperlink>/);
+  });
+
+  it('keeps its text through undo, redo and in a peer session', async () => {
+    const session = await opened(docx(around(DEL)));
+    const peer = await createYrsSession({ clientId: (clientId += 1) });
+    sessions.push(peer);
+    peer.openDocx(docx(around(DEL)), false);
+    peer.loadState(session.encodeState());
+    session.beginUndoCapture();
+    session.insertText({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 0 }, 'X');
+    const saved = async (from: YrsSession) => {
+      const xml = part(await save(from), 'word/document.xml');
+      return [render(body(xml)), trackedContent(xml, DEL).content, count(xml, /<w:hyperlink\b/g)];
+    };
+    expect(await saved(session)).toEqual(['XHeadonelinktwo tail', 'onelinktwo', 1]);
+    expect(session.undo()).toBe(true);
+    expect(await saved(session)).toEqual(['Headonelinktwo tail', 'onelinktwo', 1]);
+    expect(session.redo()).toBe(true);
+    expect(await saved(session)).toEqual(['XHeadonelinktwo tail', 'onelinktwo', 1]);
+    peer.applyUpdate(session.encodeStateAsUpdate(peer.encodeStateVector()));
+    expect(await saved(peer)).toEqual(['XHeadonelinktwo tail', 'onelinktwo', 1]);
+  });
+
+  it('saves the source document part unchanged without an edit', async () => {
+    const bytes = docx(around(DEL));
+    expect(part(await save(await opened(bytes)), 'word/document.xml')).toBe(part(bytes, 'word/document.xml'));
+  });
+});

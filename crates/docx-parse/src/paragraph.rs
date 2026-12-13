@@ -602,7 +602,7 @@ fn parse_paragraph_contents(
         let scopes = [scopes, inner.as_slice()].concat();
         let normalized;
         let child = if tracked_context == TrackedContext::Deletion
-            && (in_control || matches!(child.local_name(), "r" | "sdt"))
+            && (in_control || matches!(child.local_name(), "r" | "hyperlink" | "sdt"))
         {
             normalized = normalize_deletion_element(child);
             &normalized

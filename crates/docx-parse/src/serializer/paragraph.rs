@@ -1433,8 +1433,7 @@ fn serialize_tracked_change(
                     serialize_inline_node(item, context)?
                 }
                 InlineNode::Run(run) => serialize_scoped_run(run, deletion, context)?,
-                InlineNode::Hyperlink(link) => serialize_hyperlink(link, context)?,
-                InlineNode::InlineSdt(_) => {
+                InlineNode::Hyperlink(_) | InlineNode::InlineSdt(_) => {
                     context.deletion = deletion;
                     let result = serialize_inline_node(item, context);
                     context.deletion = false;
