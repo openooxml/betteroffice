@@ -3551,6 +3551,31 @@ fn dimensionless_image_is_zero_size() {
     );
 }
 
+#[test]
+fn all_caps_lays_out_like_the_same_text_typed_in_capitals() {
+    for alignment in ["left", "justify"] {
+        let paragraph = |text: &str, all_caps: bool| {
+            json!({
+                "kind": "paragraph",
+                "runs": [{ "kind": "text", "text": text, "allCaps": all_caps }],
+                "attrs": { "alignment": alignment },
+            })
+        };
+        let lower = measure_with(paragraph("aa a aaa aa a aaa aa", true), 40.0).unwrap();
+        let upper = measure_with(paragraph("AA A AAA AA A AAA AA", false), 40.0).unwrap();
+        let lines = |v: &Value| v["lines"].as_array().unwrap().clone();
+        assert!(lines(&upper).len() > 1, "{alignment}: the text must wrap");
+        assert_eq!(lines(&lower).len(), lines(&upper).len(), "{alignment}");
+        for (lower, upper) in lines(&lower).iter().zip(lines(&upper).iter()) {
+            assert_eq!(lower["width"], upper["width"], "{alignment}");
+            assert_eq!(
+                lower["clusterAdvances"], upper["clusterAdvances"],
+                "{alignment}"
+            );
+        }
+    }
+}
+
 // ---- smallCaps ----------------------------------------------------------
 
 // 25. small caps use uppercase glyphs at a 0.7 synthesized scale

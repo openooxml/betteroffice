@@ -1265,6 +1265,15 @@ fn prepare_text_run(
     }
 
     impl ShapedChars {
+        /// A one-character expansion is a plain character: space checks
+        /// match `One` only.
+        fn from_chars(chars: Vec<char>) -> Self {
+            match chars.as_slice() {
+                [ch] => Self::One(*ch),
+                _ => Self::Many(chars),
+            }
+        }
+
         /// The character a resolved font is asked to cover. Multi-char
         /// expansions are resolved by their first character, which is what the
         /// font chain had to cover before this plan existed.
@@ -1327,10 +1336,13 @@ fn prepare_text_run(
         previous_slot = slot;
         let language = language_for_slot(run, slot);
         let (mut shaped, mut advance_scale): (ShapedChars, f32) = if run.all_caps {
-            (ShapedChars::Many(uppercase_for_language(ch, language)), 1.0)
+            (
+                ShapedChars::from_chars(uppercase_for_language(ch, language)),
+                1.0,
+            )
         } else if run.small_caps && ch.is_lowercase() {
             (
-                ShapedChars::Many(uppercase_for_language(ch, language)),
+                ShapedChars::from_chars(uppercase_for_language(ch, language)),
                 if input.authoritative_shaping {
                     WORD_SMALL_CAPS_ADVANCE_SCALE
                 } else {
