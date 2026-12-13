@@ -37,6 +37,11 @@ pub const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 /// No legitimate package carries this many parts.
 const MAX_ENTRY_COUNT: usize = 5000;
 
+/// The most a single part's read reserves before its bytes arrive. Caps
+/// `Vec::with_capacity` so a lying ZIP header cannot make a reader reserve the
+/// whole inflation budget.
+pub(crate) const PREALLOCATED: u64 = 32 * 1024 * 1024;
+
 /// Reject absolute, drive-letter, and any `..` entry name (checked on both
 /// separators, since producers may emit backslashes).
 #[cfg(test)]
@@ -128,7 +133,12 @@ pub fn unzip_parts_where(
 
         // read at most (budget - total) + 1 bytes: one over the limit proves a bomb
         let remaining = budget - total;
-        let mut buf = Vec::new();
+        // Size the buffer from the declared uncompressed length so `read_to_end`
+        // does not repeatedly grow and copy: a 4 MiB part otherwise walks
+        // 8/16/32 KiB ... 4 MiB and copies every intermediate buffer. Capped like
+        // `retained::read` so a lying header cannot make us reserve the budget.
+        let capacity = usize::try_from(entry.size().min(remaining).min(PREALLOCATED)).unwrap_or(0);
+        let mut buf = Vec::with_capacity(capacity);
         entry
             .by_ref()
             .take(remaining + 1)
