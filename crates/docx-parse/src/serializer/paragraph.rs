@@ -714,6 +714,24 @@ fn shared_direction_scopes(nodes: &[InlineNode], within: Within) -> Option<&[Dir
     shared
 }
 
+/// Whether a link holds runs of text alone, so a reopened file reads its deleted text back.
+fn holds_only_text(link: &Hyperlink) -> bool {
+    let children = link.structured_children.as_ref().unwrap_or(&link.children);
+    children.iter().all(|child| {
+        matches!(child, InlineNode::Run(run) if run.content.iter().all(|content| {
+            matches!(
+                content,
+                RunContent::Text { .. }
+                    | RunContent::Tab
+                    | RunContent::Break { .. }
+                    | RunContent::Symbol { .. }
+                    | RunContent::SoftHyphen
+                    | RunContent::NoBreakHyphen
+            )
+        }))
+    })
+}
+
 fn serialize_hyperlink(
     hyperlink: &Hyperlink,
     context: &mut SerializerContext,
@@ -1433,7 +1451,12 @@ fn serialize_tracked_change(
                     serialize_inline_node(item, context)?
                 }
                 InlineNode::Run(run) => serialize_scoped_run(run, deletion, context)?,
-                InlineNode::Hyperlink(link) => serialize_hyperlink(link, context)?,
+                InlineNode::Hyperlink(link) => {
+                    context.deletion = element == "w:del" && holds_only_text(link);
+                    let result = serialize_hyperlink(link, context);
+                    context.deletion = false;
+                    result?
+                }
                 InlineNode::InlineSdt(_) => {
                     context.deletion = deletion;
                     let result = serialize_inline_node(item, context);
