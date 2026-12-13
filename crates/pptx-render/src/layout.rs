@@ -2469,8 +2469,12 @@ impl<'a> LayoutBuilder<'a> {
             return Ok(());
         }
         let base = node_base(shape);
-        let rect = space.map_transform(&base.transform);
-        let (rect, transform) = space.place_shape(rect, &base.transform);
+        let mut frame = base.transform.clone();
+        if let ShapeNode::GraphicFrame(graphic) = shape {
+            frame.width = graphic.laid_out_width();
+        }
+        let rect = space.map_transform(&frame);
+        let (rect, transform) = space.place_shape(rect, &frame);
         let mut bent_connector = None;
         match shape {
             ShapeNode::Shape(value) => {
