@@ -1,16 +1,9 @@
-//! Regression: a custom-geometry path point at the float boundary below 2^31
-//! used to panic the rasteriser.
+//! A custom geometry point 2^31 px off the page must not panic the renderer.
 //!
-//! `tiny-skia` converts path coordinates to 16.16 fixed point, and a magnitude
-//! at or past 2^31 wraps, which leaves a zero-length alpha run that
-//! `alpha_runs.rs` unwraps — a panic in `Option::unwrap()` rather than a
-//! refusal. The fixture is a one-slide deck whose only unusual content is
-//! `<a:lnTo><a:pt x="-2147483648" y="200"/>` inside a `custGeom` ring; the same
-//! deck with any ordinary coordinate renders in ~35 ms.
-//!
-//! A panic fails the test by unwinding, so the assertion is that the path was
-//! still *drawn*: clamping the coordinate must pull the shape into view, not
-//! drop it.
+//! The fixture is a one-slide deck with `<a:pt x="-2147483648" y="200"/>` in a
+//! `custGeom` ring.
+
+#![cfg(feature = "raster")]
 
 use betteroffice_pptx::{PngTarget, Presentation, RenderOptions};
 
@@ -51,6 +44,6 @@ fn extreme_custgeom_coordinate_renders() {
         .count();
     assert!(
         ink > 1_000,
-        "only {ink} inked pixels: the extreme coordinate was dropped instead of clamped"
+        "only {ink} inked pixels: the shape was dropped"
     );
 }

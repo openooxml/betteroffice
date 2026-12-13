@@ -1,6 +1,7 @@
 //! Shared tiny-skia raster helpers.
 
 mod dash;
+mod far_path;
 mod glyph;
 #[cfg(all(feature = "svg", not(target_arch = "wasm32")))]
 pub mod svg;
@@ -13,6 +14,8 @@ compile_error!("the reduced raster decoder is native only");
 
 #[doc(hidden)]
 pub use dash::{clip_dashed_polyline, clipped_dash_outline, stroke_path_length};
+#[doc(hidden)]
+pub use far_path::{fill_geometry, fill_path, stroke_path};
 pub use glyph::{CachedGlyph, GlyphCache, fill_glyph};
 
 use ooxml_drawingml::GeometryPathCommand;
@@ -163,41 +166,11 @@ pub fn path_from_commands(
     }
 }
 
-/// Largest coordinate magnitude handed to the rasteriser.
-///
-/// Path points come from the document, not from the library: a DrawingML
-/// `<a:pt x=…>` is parsed with no range check and then scaled by the shape
-/// box, so a file can ask for any magnitude it likes. tiny-skia converts
-/// coordinates to 16.16 fixed point internally, and a magnitude at or past
-/// 2^31 wraps, which can leave a zero-length alpha run that
-/// `alpha_runs.rs` unwraps — a panic, not a refusal.
-///
-/// Real content is orders of magnitude below this: the largest supported
-/// canvas is 16384 px, so even a pathological shape stays under 1e5.
-pub const MAX_COORD: f32 = 1.0e7;
-
-fn sanitize_coord(value: f32) -> f32 {
-    if value.is_finite() {
-        value.clamp(-MAX_COORD, MAX_COORD)
-    } else {
-        // Leave it: `PathBuilder::finish` already rejects a non-finite point by
-        // returning `None`, which is the documented contract (see
-        // `geometry_preserves_empty_and_non_finite_results`).
-        value
-    }
-}
-
 /// Builds a geometry path with fallible point mapping.
 pub fn try_path_from_commands<E>(
     commands: &[GeometryPathCommand],
     mut map: impl FnMut(f64, f64) -> Result<(f32, f32), E>,
 ) -> Result<Option<Path>, E> {
-    // Clamp after mapping: the map applies the shape transform, so this is the
-    // last chance to keep the coordinate representable (see `MAX_COORD`).
-    let mut map = |x: f64, y: f64| -> Result<(f32, f32), E> {
-        let (x, y) = map(x, y)?;
-        Ok((sanitize_coord(x), sanitize_coord(y)))
-    };
     let mut builder = PathBuilder::new();
     for command in commands {
         match *command {
