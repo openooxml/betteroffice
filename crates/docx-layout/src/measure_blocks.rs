@@ -4537,7 +4537,10 @@ fn starts_a_line_inside_a_word(paragraph: &ParagraphBlock, extent: &ParagraphExt
                 .next_back()
                 .is_some_and(|last| !ooxml_text::break_allowed_between(last, character)));
         };
-        if breaking_space(before) || breaking_space(character) {
+        if breaking_space(before)
+            || breaking_space(character)
+            || word_hyphen_break(&current[..byte], character)
+        {
             return false;
         }
         if opportunities.0 != line.head_run {
@@ -4551,6 +4554,14 @@ fn starts_a_line_inside_a_word(paragraph: &ParagraphBlock, extent: &ParagraphExt
         }
         opportunities.1.binary_search(&byte).is_err()
     })
+}
+
+fn word_hyphen_break(prefix: &str, next: char) -> bool {
+    next.is_ascii_digit()
+        && prefix
+            .strip_suffix('-')
+            .and_then(|text| text.chars().next_back())
+            .is_some_and(|c| !c.is_whitespace())
 }
 
 /// Whitespace a line may break at; no-break spaces keep their word together.
@@ -10337,6 +10348,19 @@ mod tests {
         let (extent, paragraph) = word_table(Some("fixed"));
         assert_eq!(extent.column_widths, vec![60.0, 100.0, 100.0]);
         assert_eq!(paragraph.lines.len(), 2);
+    }
+
+    #[test]
+    fn a_table_line_after_a_date_hyphen_starts_at_a_word_break() {
+        let cell = word_cell("1998-09-26", 1);
+        let (extent, paragraph) = word_table_rows(
+            Some("fixed"),
+            vec![vec![cell.clone(), word_cell("a", 1), word_cell("b", 1)]],
+        );
+        assert_eq!(paragraph.lines.len(), 2);
+        assert_eq!(paragraph.lines[1].head_char, "1998-".len());
+        let cell = serde_json::from_value(cell).unwrap();
+        assert!(!cell_breaks_inside_a_word(&cell, &extent.rows[0].cells[0]));
     }
 
     #[test]

@@ -105,6 +105,17 @@ test('a refused composer add keeps the composer and its text and reports the ref
   expect(errors).toEqual(['stale-version']);
 });
 
+test('a tracked change reply reaches the worker and a refused one reports through onError', async () => {
+  const { view, hook, comment, results, errors } = mount();
+  await act(async () => { hook().callbacks.onTrackedChangeReply!(9, 'Why?'); });
+  expect(comment.mock.calls).toEqual([[{ kind: 'changeReply', id: 9, text: 'Why?' }]]);
+  expect(errors).toEqual([]);
+  results.push(refused('invalid-range'));
+  await act(async () => { hook().callbacks.onTrackedChangeReply!(9, 'Why?'); });
+  expect(errors).toEqual(['invalid-range']);
+  view.unmount();
+});
+
 test('refused sidebar replies, resolves and deletes report through onError', async () => {
   const { hook, results, errors } = mount();
   results.push(refused('unknown-comment'), refused('read-only'), refused('document-replaced'));

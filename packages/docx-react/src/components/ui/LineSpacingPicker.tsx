@@ -2,7 +2,8 @@ import { MenuDropdown, type MenuEntry } from './MenuDropdown';
 import { cn } from '../../lib/utils';
 import { IconLineSpacing } from './Icons';
 import { useTranslation } from '../../i18n';
-import { createT, en } from '@betteroffice/docx-i18n';
+import { createT } from '@betteroffice/docx-i18n/runtime';
+import { en } from '@betteroffice/docx-i18n/en';
 import type { TFunction, TranslationKey } from '@betteroffice/docx-i18n';
 
 function formatMultiplier(multiplier: number, lang: string): string {

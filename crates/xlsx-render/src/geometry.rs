@@ -117,6 +117,21 @@ impl ColumnScale {
             |width| self.pixels(width),
         )
     }
+
+    /// the stored width [`Self::pixels`] truncates to `pixels`, on excel's
+    /// 1/256-character grid (ecma-376 §18.3.1.13).
+    fn width(self, pixels: f32) -> f64 {
+        (f64::from(pixels) * self.dpi / 96.0 / self.digit * 256.0).trunc() / 256.0
+    }
+}
+
+/// the stored width of a column no `<col>` sizes: `defaultColWidth`, else the
+/// width of the screen default [`GridGeometry::new`] lays out.
+pub fn default_col_width(sheet: &Sheet, styles: &Stylesheet) -> f64 {
+    sheet.format.default_col_width.unwrap_or_else(|| {
+        let scale = ColumnScale::screen(NormalFace::from_styles(styles));
+        scale.width(scale.default_pixels(&sheet.format))
+    })
 }
 
 /// row height in points -> pixels at 96dpi.
@@ -231,7 +246,8 @@ pub(crate) fn normal_font_family(styles: &Stylesheet) -> &str {
         .unwrap_or("Calibri")
 }
 
-fn declared_row_height(sheet: &Sheet) -> f64 {
+/// the height in points of a row no `ht` sizes, before autofit.
+pub fn declared_row_height(sheet: &Sheet) -> f64 {
     sheet
         .format
         .default_row_height_pt
@@ -1384,6 +1400,24 @@ mod tests {
 
     fn styles() -> Stylesheet {
         Stylesheet::default()
+    }
+
+    #[test]
+    fn default_col_width_is_the_stored_width_of_the_laid_out_default() {
+        let mut sheet = Sheet::new("s");
+        assert_eq!(
+            default_col_width(&sheet, &styles()),
+            DEFAULT_COL_WIDTH_CHARS
+        );
+        assert_eq!(col_chars_to_px(default_col_width(&sheet, &styles())), 64.0);
+        sheet.format.base_col_width = Some(10);
+        let geometry = GridGeometry::new(&sheet, &styles());
+        assert_eq!(
+            col_chars_to_px(default_col_width(&sheet, &styles())),
+            geometry.col_x(1)
+        );
+        sheet.format.default_col_width = Some(12.5);
+        assert_eq!(default_col_width(&sheet, &styles()), 12.5);
     }
 
     #[test]

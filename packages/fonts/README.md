@@ -191,6 +191,16 @@ fonts/
   cjk/0.4.2/NotoSansJP-Regular/skeleton.zst
 ```
 
+A page that knows which faces its documents need can request them before the editor loads. Serve the files with a
+long-lived `cache-control` header and the editor reads them from the browser cache:
+
+```html
+<link rel="preload" as="fetch" crossorigin href="/fonts/latin/0.4.2/Carlito-Regular.ttf.zst" />
+```
+
+Measure this with the HTTP cache on: browser tests that intercept requests often turn it off, and every file is then
+downloaded twice.
+
 ## Documentation
 
 - [Packages and fonts](https://docs.betteroffice.dev/docs/packages#fonts)

@@ -49,7 +49,9 @@ pub use display_list::{
     Align, ChartA11yAttrs, ChartRegion, DisplayList, DrawCmd, GridMeta, HyperlinkRegion, ImageCrop,
     PathStroke, Rect, TextRun, TextRunBaseline, TextValign, TextWrap, border_dash, scaled,
 };
-pub use geometry::{GridGeometry, PrintMetrics, autofit_relevant};
+pub use geometry::{
+    GridGeometry, PrintMetrics, autofit_relevant, declared_row_height, default_col_width,
+};
 pub use header_footer_layout::{
     FieldContext, HeaderFooterAnchor, HeaderFooterFrame, HeaderFooterFrames, HeaderFooterLine,
     HeaderFooterMargins, HeaderFooterRaw, HeaderFooterRun, HeaderFooterSet, RunText, Underline,

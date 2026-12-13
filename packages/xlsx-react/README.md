@@ -41,6 +41,8 @@ The default props are described by `XlsxAsyncEditorProps`:
 | `onSaveRequest` | `() => boolean \| void \| Promise<boolean \| void>` | Intercept saves; return `true` to continue. |
 | `downloadOnSave` | `boolean` | Save also downloads; defaults to `!onSave`. |
 | `onDocumentChange` | `(change: XlsxDocumentChange) => void` | Receives `{ version }` after a committed edit. |
+| `autosave` | `boolean \| AutosavePolicy` | Save after a quiet period; omitted is off, `false` pauses. Never downloads and stores no preference. |
+| `onSaveState` | `(state: AutosaveState, info: AutosaveInfo) => void` | Receive `idle`, `dirty`, `saving`, `saved` and `error` for host chrome. |
 | `initialZoom` | `number` | Initial scale, clamped to 0.1 through 5; defaults to 1. |
 | `loadingIndicator` | `React.ReactNode` | Shown while a supplied file opens. Until the editor's code has loaded it is shown in normal flow, as before. Once the editor has mounted it is shown over the grid area, in an overlay whose size does not affect the editor's layout; there it is not interactive by default: pointer input passes through it to the grid, and a control inside it that re-enables pointer input takes that input instead of the grid. |
 | `style` | `React.CSSProperties` | Overrides root inline styles. |
@@ -79,6 +81,7 @@ workbook, and its command store is shared with the toolbar and host controls.
 | `recalculate()` | Recalculate all formulas after pending input commits and return the calculation status. |
 | `readProposals()` | Read pending proposals in the order they were made, after pending input commits, each marked `stale` when it no longer applies cleanly to the current workbook. |
 | `readConditionalFormats({ sheetId })` | Read a sheet's rules and workbook version after pending input commits. An unknown sheet returns `ok: false` and an empty `rules` array. |
+| `readSheetLayout({ sheetId, columns?, rows? })` | Read column widths and row heights with the workbook version after pending input commits. `columns` and `rows` are inclusive A1 spans (`"B:D"`, `"C"`, `"2:5"`, `"7"`); an omitted span returns an empty array. Each zero-based index gets `width`, the stored column width in characters, or `height`, the declared row height in points before rows autofit their content, with the sheet default when unsized, and `hidden`; a hidden track reports what unhiding it restores. An unknown sheet, an unparsable span or more than 100,000 entries in total returns `ok: false` with empty arrays. |
 | `readDefinedNames(request?)` | Read a page of defined names after pending input commits. Omit `scope` for all names, pass `null` for workbook names, or pass a zero-based sheet index for local names. |
 | `validateEdits`, `applyEdits` | Validate or apply version-checked batches; refuse while read-only. |
 | `save()` | Commit input, return bytes and call `onSave` without downloading or consulting `onSaveRequest`. |
@@ -103,9 +106,23 @@ Use `await api.save()` to receive bytes directly without downloading or consulti
 Return `true` to continue built-in saving; `false` or `void` handles or cancels the request. Promises
 are awaited, concurrent requests are coalesced, and requests for replaced documents are discarded.
 
+### Autosave
+
+`autosave` saves through `api.save()` after the host's quiet period: `idleMs` after the last change
+and at the latest `maxMs` after the first unsaved one (`autosave={true}` takes 2000 and 60000).
+`onSave` receives the bytes and nothing downloads, and autosave does not run `onSaveRequest`;
+`autosave={false}` pauses and keeps changes pending. `onSaveState` reports `idle`, `dirty`, `saving`, `saved`
+and `error` with `{ at, bytes?, version?, error?, failures? }`; render the status yourself, keep the
+preference yourself. One save runs at a time, a failure retries with backoff up to `maxRetries`, and
+unmounting drops unsaved changes, so call `save()` first to keep them.
+
+Autosave runs on the default worker editor only, stays off during collaboration and while read-only, and needs `onSave`.
+
 Commands return a success or a typed failure. A refused cell draft must be corrected or discarded
 before saving can complete. `recoverySave()` requires a failed non-collaborative worker session and
 returns `{ bytes, recovery: true }`.
+
+`saved` means the bytes reached `onSave` (the upload is the host's), and a manual `save()` does not clear `dirty`.
 
 ## Toolbar
 

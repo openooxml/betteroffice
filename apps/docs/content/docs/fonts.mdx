@@ -147,7 +147,7 @@ load less:
 
 Preloading waits at most 30 seconds. A failure or timeout is reported once through `onError`, and the
 presentation then opens with fonts loaded on demand. Serve the files with caching allowed: the editor
-reads preloaded pack files from the browser cache. App faces must be TrueType or OpenType for now.
+reads preloaded pack files from the browser cache. App faces may be TrueType, OpenType or WOFF2.
 
 With `fontSource.bundled.baseUrl`, passed as a prop or through `configureFonts`, the presentation editor
 reads pack files in the [versioned layout](https://github.com/openooxml/betteroffice/blob/main/packages/fonts/README.md#api)
