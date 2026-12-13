@@ -291,8 +291,8 @@ pub(crate) fn keep_closing_section(
 }
 
 /// Whether `written` lacks an element of the closing section of `source`, which `properties`
-/// still describes. `None` for a section with names of another namespace, which may need a
-/// declaration outside it to be read.
+/// still describes. `None` for a section whose names are not all spelled with the usual `w` and
+/// `r` prefixes: another may need a declaration outside the section to be read.
 fn loses_closing_section(
     source: &str,
     written: &str,
@@ -300,18 +300,17 @@ fn loses_closing_section(
 ) -> Option<bool> {
     let original = nodes(source, &BTreeMap::new())?;
     let closing = &original[section(&original, None)??];
-    let foreign = |node: &Node<'_>| {
-        let (uri, _) = expanded(node.tag.name, &node.bindings, false);
-        uri != W
-            || node
-                .tag
-                .attributes
-                .iter()
-                .any(|(name, _)| !matches!(expanded(name, &node.bindings, true).0, "" | W | R))
+    let plain = |node: &Node<'_>| {
+        let bound = |prefix, uri| node.bindings.get(prefix).map(String::as_str) == Some(uri);
+        node.tag.name.starts_with("w:")
+            && bound("w", W)
+            && node.tag.attributes.iter().all(|(name, _)| {
+                name.starts_with("w:") || (name.starts_with("r:") && bound("r", R))
+            })
     };
     if original
         .iter()
-        .any(|node| closing.span.contains(&node.span.start) && foreign(node))
+        .any(|node| closing.span.contains(&node.span.start) && !plain(node))
     {
         return None;
     }
@@ -322,10 +321,7 @@ fn loses_closing_section(
         &mut ParseBudget::new(&limits),
     )
     .ok()?;
-    let unchanged = parse_section_properties(Some(parsed.root()?));
-    if serialize_section_properties(Some(&unchanged))
-        != serialize_section_properties(Some(properties))
-    {
+    if parse_section_properties(Some(parsed.root()?)) != *properties {
         return None;
     }
     let current = nodes(written, &BTreeMap::new())?;
@@ -339,9 +335,15 @@ fn loses_closing_section(
             })
             .collect()
     };
-    Some(section(&current, None)?.is_none_or(|index| {
-        !names(&original, &closing.span).is_subset(&names(&current, &current[index].span))
-    }))
+    let Some(index) = section(&current, None)? else {
+        return Some(true);
+    };
+    let span = &current[index].span;
+    // A section that is not the model's own was written in its place.
+    if written[span.clone()] != serialize_section_properties(Some(properties)) {
+        return None;
+    }
+    Some(!names(&original, &closing.span).is_subset(&names(&current, span)))
 }
 
 fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
@@ -661,8 +663,16 @@ mod tests {
             Some(document(&protected))
         );
         assert_eq!(keep(&bare, &bare, held), None);
-        let foreign = r#"<w:sectPr><x:flag xmlns:x="urn:x"/></w:sectPr>"#;
-        assert_eq!(keep(foreign, "", json!({})), None);
+        for foreign in [
+            r#"<w:sectPr><x:flag xmlns:x="urn:x"/></w:sectPr>"#,
+            r#"<w:sectPr x:flag="1"/>"#,
+            r#"<w:sectPr xmlns:a="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><a:formProt/></w:sectPr>"#,
+        ] {
+            assert_eq!(keep(foreign, "", json!({})), None);
+        }
+        assert_eq!(keep("<w:sectPr><w:formProt/></w:sectPr>", &bare, json!({})), None);
+        let numbered = r#"<w:sectPr><w:footnotePr><w:numFmt w:val="custom" w:format="001"/></w:footnotePr></w:sectPr>"#;
+        assert_eq!(keep(numbered, "", json!({})), None);
         assert_eq!(
             keep(
                 &protected,

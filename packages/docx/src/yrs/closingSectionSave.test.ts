@@ -40,12 +40,15 @@ describe('the closing section of a body that an edit of its last paragraph write
     const last = `<w:p w14:paraId="1A2B3C01">${text('Seed ')}<w:del w:id="9" w:author="Grace" w:date="2025-03-04T05:06:07Z"><w:r><w:delText>left</w:delText></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:delText>right</w:delText></w:r></w:del></w:p>`;
     const session = await createYrsSession({ clientId: 7 });
     try {
-      session.openDocx(docx(`<w:p w14:paraId="1A2B3C02">${text('Other')}</w:p>${last}`, properties), true);
+      session.openDocx(docx(`<w:p w14:paraId="1A2B3C02"><w:proofErr w:type="spellStart"/>${text('Other')}</w:p>${last}`, properties), true);
       const { paraId } = session.paragraphs('body')[1]!;
       session.insertText({ story: 'body', paraId, offset: 0 }, 'Z');
-      const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+      const { bytes, structureDropped } = await saveYrsDocx(session, { updateModifiedDate: false });
       expect(body(bytes)).toContain('ZSeed ');
+      expect(body(bytes), 'the body was written whole').not.toContain('w:proofErr');
       expect(section(bytes)).toBe(properties);
+      expect(body(bytes).match(/<w:sectPr/g)).toHaveLength(1);
+      expect(JSON.stringify(structureDropped ?? [])).not.toMatch(/w:(sectPr|formProt)/);
     } finally {
       session.destroy();
     }

@@ -622,20 +622,9 @@ fn write_parts(
                 written
             }
         };
-        let spliced = stories.spliced.contains_key(&path);
-        let written = stories.write(&package, &path, &mut context, |context| {
-            let written = serialize_document_part(&request.document, context)?;
-            Ok(if spliced {
-                written
-            } else {
-                keep_section(written)
-            })
-        })?;
-        if spliced {
-            keep_section(written)
-        } else {
-            written
-        }
+        stories.write_keeping(&package, &path, &mut context, keep_section, |context| {
+            serialize_document_part(&request.document, context)
+        })?
     };
     context.field_spans = FieldSpans::default();
     let document_xml = if let Some(sections) = &paragraph_ids.section_edits {
@@ -1617,6 +1606,19 @@ impl StoryParts<'_> {
         context: &mut SerializerContext,
         serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<String, ParseError> {
+        self.write_keeping(package, path, context, |written| written, serialize)
+    }
+
+    /// As [`Self::write`], with `keep` given the XML of a part written whole before what that
+    /// write dropped is reported.
+    fn write_keeping(
+        &self,
+        package: &Package,
+        path: &str,
+        context: &mut SerializerContext,
+        keep: impl Fn(String) -> String,
+        serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
+    ) -> Result<String, ParseError> {
         let path = package.resolve_path(path);
         context.set_chart_drawings(chart_drawings_in_part(
             &package.text(path).unwrap_or_default(),
@@ -1628,7 +1630,7 @@ impl StoryParts<'_> {
             if self.strict && path == package.document_path {
                 return Err(save_error("section save requires a safe paragraph splice"));
             }
-            let xml = serialize(context)?;
+            let xml = keep(serialize(context)?);
             if let Some(whole) = self.whole.get(path)
                 && let Some(source) = package
                     .original_bytes(path)
@@ -1672,11 +1674,13 @@ impl StoryParts<'_> {
             let keeps = !strict || self.boundaries_stay;
             let written =
                 self.splice(source, part, assignments, strict, keeps, context, serialize)?;
-            if written.whole {
-                let touched = self.edited(path, part);
-                self.report_dropped(package, path, &written.xml, &touched, context);
+            if !written.whole {
+                return Ok(written.xml);
             }
-            return Ok(written.xml);
+            let xml = keep(written.xml);
+            let touched = self.edited(path, part);
+            self.report_dropped(package, path, &xml, &touched, context);
+            return Ok(xml);
         }
         let mut staged = context.clone();
         let keeps = !strict || self.boundaries_stay;
@@ -1696,7 +1700,7 @@ impl StoryParts<'_> {
             Err(error) if strict => Err(error),
             Ok(_) if strict => Err(save_error("unsafe section paragraph splice")),
             _ => {
-                let xml = serialize(context)?;
+                let xml = keep(serialize(context)?);
                 let touched = self.edited(path, part);
                 self.report_dropped(package, path, &xml, &touched, context);
                 Ok(xml)
