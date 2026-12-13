@@ -79,6 +79,12 @@ strip = "symbols"
 [profile.release.package.betteroffice-docx-layout]
 opt-level = 3
 
+# The render crate is the other half of the per-frame path: a 245k-cell
+# workbook spends ~99% of `xlsx render` outside the parser, and the
+# size-optimized default measurably slows its inner loops.
+[profile.release.package.betteroffice-xlsx-render]
+opt-level = 3
+
 [profile.release.package.betteroffice-ooxml-font-preflight]
 opt-level = "z"
 
