@@ -134,7 +134,8 @@ test('a reply to a replacement is saved over its deleted and its inserted text',
   const stamp = 'w:author="A" w:date="2026-10-01T00:00:00Z"';
   const zip = await JSZip.loadAsync(Uint8Array.from(await reviewDocx()));
   const source = await zip.file('word/document.xml')!.async('string');
-  zip.file('word/document.xml', source.replace(/<w:ins [\s\S]*?<\/w:ins>/, `<w:del w:id="20" ${stamp}><w:r><w:delText>old</w:delText></w:r></w:del><w:ins w:id="21" ${stamp}><w:r><w:t>newer</w:t></w:r></w:ins><w:r><w:t> tail</w:t></w:r>`));
+  const old = 'This long sentence was deleted. '.repeat(5) + 'The end.';
+  zip.file('word/document.xml', source.replace(/<w:ins [\s\S]*?<\/w:ins>/, `<w:del w:id="20" ${stamp}><w:r><w:delText>${old}</w:delText></w:r></w:del><w:ins w:id="21" ${stamp}><w:r><w:t>newer</w:t></w:r></w:ins><w:r><w:t> tail</w:t></w:r>`));
   await page.goto('/docx-worker-comments.html');
   await pinnedEvaluate(page, bytes => window.__workerComments.load(bytes), [...await zip.generateAsync({ type: 'uint8array' })]);
   await expect.poll(() => page.evaluate(() => !!window.__workerComments.editor), { timeout: 60_000 }).toBe(true);
@@ -145,7 +146,7 @@ test('a reply to a replacement is saved over its deleted and its inserted text',
   const saved = await savedParts(page);
   const id = saved.comments.match(/<w:comment [^>]*w:id="(\d+)"(?:(?!<\/w:comment>)[\s\S])*Why newer\?/)?.[1];
   const range = saved.document.slice(saved.document.indexOf(`<w:commentRangeStart w:id="${id}"/>`), saved.document.indexOf(`<w:commentRangeEnd w:id="${id}"/>`));
-  expect([...range.matchAll(/<w:(?:delText|t)(?: [^>]*)?>([^<]*)</g)].map(match => match[1])).toEqual(['old', 'newer']);
+  expect([...range.matchAll(/<w:(?:delText|t)(?: [^>]*)?>([^<]*)</g)].map(match => match[1])).toEqual([old, 'newer']);
   expect(await page.evaluate(() => window.__workerComments.errors)).toEqual([]);
 });
 
@@ -158,7 +159,7 @@ test('a reply to a formatting, table row or content control change reports an er
   zip.file('word/document.xml', `<w:document ${W}><w:body>` +
     `<w:p w14:paraId="00000006"><w:sdt><w:sdtPr/><w:sdtContent>${run('A')}<w:ins w:id="14" ${stamp}>${run('x')}</w:ins>${run('C')}</w:sdtContent></w:sdt></w:p>` +
     `<w:p w14:paraId="00000008"><w:sdt><w:sdtPr/><w:sdtContent>${run('A')}<w:del w:id="16" ${stamp}><w:r><w:delText>x</w:delText></w:r></w:del>${run('C')}</w:sdtContent></w:sdt></w:p>` +
-    `<w:p w14:paraId="00000009"><w:del w:id="17" ${stamp}><w:r><w:delText>left</w:delText></w:r><w:r><w:br/></w:r><w:r><w:delText>right</w:delText></w:r></w:del></w:p>` +
+    `<w:p w14:paraId="00000009"><w:del w:id="17" ${stamp}><w:r><w:delText>${'left'.repeat(25)}</w:delText></w:r><w:r><w:br/></w:r><w:r><w:delText>right</w:delText></w:r></w:del></w:p>` +
     `<w:p w14:paraId="00000007"><w:r><w:rPr><w:b/><w:rPrChange w:id="15" ${stamp}><w:rPr/></w:rPrChange></w:rPr><w:t>Bold</w:t></w:r></w:p>` +
     `<w:p w14:paraId="00000001"><w:pPr><w:jc w:val="center"/><w:pPrChange w:id="11" ${stamp}><w:pPr/></w:pPrChange></w:pPr>${run('Centered')}</w:p>` +
     `<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr>${cell('00000002', 'Kept')}</w:tr><w:tr><w:trPr><w:ins w:id="12" ${stamp}/></w:trPr>${cell('00000003', 'Row')}</w:tr></w:tbl>` +

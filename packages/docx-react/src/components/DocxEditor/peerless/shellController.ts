@@ -948,7 +948,7 @@ export function createPeerlessShellController(initial: Options) {
   /**
    * The body range of a change's first run of inserted or deleted text; null when the change is anything else or the run
    * holds an object. An object reads as U+FFFC, as its inner text or as nothing, and takes one offset. Deleted text must be
-   * found whole at its own offset, as a search never crosses an object; one longer than its preview is refused.
+   * found whole at its own offset, as a search never crosses an object.
    */
   const changedTextRange = async (change: number): Promise<{ version: string; range: YrsStoryRange } | null> => {
     const pair = revisions?.binding === binding ? revisions?.value?.entries.find(entry => entry.revisionId === change)?.insertionRevisionId : undefined;
@@ -964,15 +964,17 @@ export function createPeerlessShellController(initial: Options) {
     }
     const range = { ...first.range, end: run.at(-1)!.range.end };
     if (range.start.paraId !== range.end.paraId || !commentable(range)) return null;
-    for (const { kind, preview, range: { story, start, end } } of run) {
+    for (const { kind, range: { story, start, end } } of run) {
       const length = end.offset - start.offset;
+      const selection = { anchor: { story, ...start }, focus: { story, ...end } };
       if (kind === 'deletion') {
-        if (preview.length !== length) return null;
-        const found = (await query({ kind: 'searchText', query: preview, caseSensitive: true })).value?.matches ?? [];
+        const deleted = (await query({ kind: 'clipboardSlice', selection, cells: null })).value?.text ?? '';
+        if (deleted.length !== length) return null;
+        const found = (await query({ kind: 'searchText', query: deleted, caseSensitive: true })).value?.matches ?? [];
         if (!found.some(match => match.story === story && match.paraId === start.paraId && match.start === start.offset)) return null;
         continue;
       }
-      const text = (await query({ kind: 'rawSelectionInfo', selection: { anchor: { story, ...start }, focus: { story, ...end } } })).value?.selectedText ?? '';
+      const text = (await query({ kind: 'rawSelectionInfo', selection })).value?.selectedText ?? '';
       if (text.length !== length || text.includes('\uFFFC')) return null;
     }
     return { version, range };
