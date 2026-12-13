@@ -357,6 +357,18 @@ describe('a hyperlink inside a tracked change', () => {
     expect(await saved(peer)).toEqual(['XHeadonelinktwo tail', 'onelinktwo', 1]);
   });
 
+  it('a formatting edit is saved and drops an equation inside a tracked insertion, as beside plain deleted text', async () => {
+    for (const deleted of [dt('gone'), link(DEL)]) {
+      const session = await opened(docx(paragraph(`${tracked(DEL, deleted)}${tracked(INS, `${t('in')}${MATH}`)}`)));
+      const { paraId } = session.paragraphs('body')[0]!;
+      session.toggleMark({ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 4 } }, { type: 'bold' });
+      const xml = part(await save(session), 'word/document.xml');
+      expect(xml).toMatch(/<w:b\/><\/w:rPr><w:t\b[^>]*>Head<\/w:t>/);
+      expect(trackedContent(xml, DEL).content).toBe(deleted === link(DEL) ? 'link' : 'gone');
+      expect(count(xml, /<m:oMath\b/g)).toBe(0);
+    }
+  });
+
   it('saves the source document part unchanged without an edit', async () => {
     const bytes = docx(around(DEL));
     expect(part(await save(await opened(bytes)), 'word/document.xml')).toBe(part(bytes, 'word/document.xml'));
