@@ -15,6 +15,7 @@ mod geometry;
 #[cfg(test)]
 mod graph_reuse_tests;
 pub(crate) mod hidden_sizes;
+mod merge_overlap;
 mod preserved_fragments;
 mod proposal_preview;
 mod proposals;
@@ -6751,16 +6752,13 @@ fn validate_model_sheets(model: &WorkbookModel) -> Result<()> {
                 ));
             }
         }
-        for (index, range) in sheet.merges.iter().enumerate() {
+        for range in &sheet.merges {
             validate_range(*range)?;
-            if sheet.merges[index + 1..]
-                .iter()
-                .any(|other| ranges_intersect(*range, *other))
-            {
-                return Err(Error::InvalidOperation(
-                    "workbook contains overlapping merged ranges".to_string(),
-                ));
-            }
+        }
+        if merge_overlap::any_overlap(&sheet.merges) {
+            return Err(Error::InvalidOperation(
+                "workbook contains overlapping merged ranges".to_string(),
+            ));
         }
     }
     Ok(())
