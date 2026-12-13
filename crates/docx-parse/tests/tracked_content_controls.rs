@@ -208,9 +208,30 @@ fn a_deletion_nested_in_a_deleted_link_keeps_its_source_tags() {
     let (model, xml) = repacked_document(&package(&tracked("del", &link)));
     let children = &model[0]["content"][0]["content"][0]["children"];
     assert_eq!(children[0]["content"][0]["text"], "Linked");
-    assert!(xml.contains("<w:delText>Linked</w:delText>"), "{xml}");
+    assert!(xml.contains("<w:t>Linked</w:t>"), "{xml}");
     assert!(xml.contains("<w:delText>Nested</w:delText>"), "{xml}");
-    assert!(!xml.contains("<w:t>"), "{xml}");
+}
+
+#[test]
+fn a_link_nested_in_a_deleted_link_keeps_its_source_tags() {
+    let link = format!(
+        r#"<w:hyperlink w:anchor="outer"><w:hyperlink w:anchor="inner">{}</w:hyperlink></w:hyperlink>"#,
+        run("Inner", true)
+    );
+    let (_, xml) = repacked_document(&package(&tracked("del", &link)));
+    assert!(xml.contains("<w:delText>Inner</w:delText>"), "{xml}");
+}
+
+#[test]
+fn text_survives_a_second_save_beside_a_field_the_link_keeps_raw() {
+    let nested = r#"<w:ins w:id="8" w:author="B" w:date="2026-01-01T00:00:00Z"><w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple></w:ins>"#;
+    let link = format!(
+        r#"<w:hyperlink w:anchor="target">{}{nested}</w:hyperlink>"#,
+        run("Linked", false)
+    );
+    let original = package(&tracked("del", &link));
+    let reopened = parse(&repack(&original, parse(&original))).to_string();
+    assert!(reopened.contains("Linked"), "{reopened}");
 }
 
 #[test]
@@ -235,4 +256,34 @@ fn a_deleted_link_holding_a_field_is_read_as_before() {
     let model = parse(&package(&tracked("del", &link))).to_string();
     assert!(!model.contains("SEQ"), "{model}");
     assert!(!model.contains("Linked"), "{model}");
+}
+
+fn without_source_drawings(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.remove("drawingXml");
+            fields.values_mut().for_each(without_source_drawings);
+        }
+        Value::Array(items) => items.iter_mut().for_each(without_source_drawings),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_text_box_in_a_deleted_link_keeps_its_live_text() {
+    let shape = r#"<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="381000" cy="190500"/><wp:docPr id="7" name="Box"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="381000" cy="190500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#;
+    let link = format!(r#"<w:hyperlink w:anchor="target">{shape}</w:hyperlink>"#);
+    let original = package(&tracked("del", &link));
+    let mut model = parse(&original);
+    assert!(model.to_string().contains("Boxed"), "{model}");
+    without_source_drawings(&mut model);
+    let saved = repack(&original, model);
+    let parts = ooxml_opc::unzip_parts(&saved).unwrap();
+    let (_, xml) = parts
+        .into_iter()
+        .find(|(path, _)| path == "word/document.xml")
+        .unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    assert!(!xml.contains("<w:delText>Boxed"), "{xml}");
+    assert!(xml.contains("Boxed"), "{xml}");
 }

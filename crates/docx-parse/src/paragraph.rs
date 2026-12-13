@@ -610,7 +610,9 @@ fn parse_paragraph_contents(
             && child.local_name() == "hyperlink"
             && !holds_field(child)
         {
-            normalized = normalize_deleted_link(child);
+            let mut link = child.clone();
+            normalize_deleted_link(&mut link);
+            normalized = link;
             &normalized
         } else {
             child
@@ -1191,21 +1193,17 @@ fn holds_field(element: &XmlElement) -> bool {
 }
 
 /// Normalizes the runs and controls of a deleted link; children the model keeps as raw XML,
-/// such as a nested revision, stay as they are.
-fn normalize_deleted_link(element: &XmlElement) -> XmlElement {
-    let mut link = element.clone();
+/// such as a nested revision or link, stay as they are.
+fn normalize_deleted_link(link: &mut XmlElement) {
     for node in &mut link.children {
         if let XmlNode::Element(child) = node {
             match child.local_name() {
                 "r" | "sdt" => *child = normalize_deletion_element(child),
-                "hyperlink" | "smartTag" | "customXml" | "dir" | "bdo" => {
-                    *child = normalize_deleted_link(child);
-                }
+                "smartTag" | "customXml" | "dir" | "bdo" => normalize_deleted_link(child),
                 _ => {}
             }
         }
     }
-    link
 }
 
 pub(crate) fn normalize_deletion_element(element: &XmlElement) -> XmlElement {
