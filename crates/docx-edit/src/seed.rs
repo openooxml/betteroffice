@@ -645,6 +645,106 @@ impl UnseededTableStyle<'_> {
             .and_then(|value| value.as_str().map(str::to_owned));
         (attrs.remove("borders"), background)
     }
+
+    /// Whether the table has a style: its own, else the default table style.
+    pub(crate) fn styled(&self) -> bool {
+        table_style_borders(field(Some(&self.table), "formatting"), self.styles)
+            .0
+            .is_some()
+    }
+
+    /// The paragraph and run properties the table's style gives the text of the cell in grid
+    /// columns `start_column..end_column` of row `row_index`, as seeding projects them.
+    pub(crate) fn cell_text(
+        &self,
+        row_index: usize,
+        start_column: usize,
+        end_column: usize,
+    ) -> (Option<Value>, Option<Value>) {
+        let (style, _) = table_style_borders(field(Some(&self.table), "formatting"), self.styles);
+        let formatting = |property: &str| {
+            table_cell_style_formatting(
+                &self.table,
+                style,
+                row_index,
+                start_column,
+                end_column,
+                self.columns,
+                property,
+            )
+        };
+        (formatting("pPr"), formatting("rPr"))
+    }
+}
+
+/// Style resolution for the text of a cell of a table the seed never projected: what an export
+/// writes for it is compared against the styles alone, and what reopening that export seeds
+/// resolves through the cell's table style properties as well.
+pub(crate) struct CellTextStyle {
+    source: Arc<SourceMetadata>,
+    styles: StyleResolver,
+}
+
+impl std::fmt::Debug for CellTextStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CellTextStyle").finish_non_exhaustive()
+    }
+}
+
+impl CellTextStyle {
+    pub(crate) fn new(source: Arc<SourceMetadata>) -> Self {
+        let styles = source.styles.clone();
+        Self { source, styles }
+    }
+
+    /// Resolves through the table style paragraph and run properties of one cell.
+    pub(crate) fn set_cell(&mut self, (paragraph, run): (Option<Value>, Option<Value>)) {
+        self.styles.set_table_paragraph_formatting(paragraph);
+        self.styles.set_table_run_formatting(run);
+    }
+
+    /// What an export compares a run of `run_style` in a paragraph of `paragraph_style` against.
+    pub(crate) fn exported_run_inheritance(
+        &self,
+        paragraph_style: Option<&str>,
+        run_style: Option<&str>,
+    ) -> JsonObject {
+        self.source.styles.run_attrs(paragraph_style, run_style)
+    }
+
+    /// What an export compares the properties of a paragraph of `paragraph_style` against.
+    pub(crate) fn exported_paragraph_inheritance(
+        &self,
+        paragraph_style: Option<&str>,
+    ) -> Option<Value> {
+        self.source
+            .styles
+            .resolve_paragraph_style(paragraph_style)
+            .paragraph
+            .clone()
+    }
+
+    /// The attributes seeding gives a run saved with `formatting` in a paragraph of
+    /// `paragraph_style` in the cell.
+    pub(crate) fn run_attrs(
+        &self,
+        paragraph_style: Option<&str>,
+        formatting: Value,
+    ) -> Result<Vec<(String, Any)>, String> {
+        payload(seed_run_attrs(&self.styles, paragraph_style, formatting))
+    }
+
+    /// The pilcrow properties seeding gives a paragraph saved with `formatting` in the cell.
+    pub(crate) fn paragraph_values(&self, formatting: Value) -> Result<Vec<(String, Any)>, String> {
+        let paragraph = json!({ "type": "paragraph", "formatting": formatting, "content": [] });
+        payload(para_attrs_to_ppr(paragraph_attrs(
+            &paragraph,
+            &self.styles,
+            &[],
+            &[],
+            None,
+        )))
+    }
 }
 
 impl SourceMetadata {
@@ -957,16 +1057,12 @@ impl SourceMetadata {
         } else {
             &self.styles
         };
-        let paragraph =
-            json!({ "type": "paragraph", "formatting": { "styleId": paragraph_style } });
         let formatting = formatting
             .map(serde_json::to_value)
             .transpose()
             .map_err(|error| error.to_string())?
             .unwrap_or_else(|| json!({}));
-        let run = json!({ "type": "run", "formatting": formatting });
-        let style = paragraph_style_formatting(&paragraph, styles, None);
-        payload(marks_to_attrs(&run_marks(&run, style.as_deref(), styles)))
+        payload(seed_run_attrs(styles, paragraph_style, formatting))
     }
 
     pub(crate) fn rebuild_peer_metadata(&mut self) -> Result<(), String> {
@@ -3107,6 +3203,18 @@ fn run_marks_from_formatting(
         ));
     }
     marks
+}
+
+/// The attributes seeding gives a run of `formatting` in a paragraph of `paragraph_style`.
+fn seed_run_attrs(
+    styles: &StyleResolver,
+    paragraph_style: Option<&str>,
+    formatting: Value,
+) -> JsonObject {
+    let paragraph = json!({ "type": "paragraph", "formatting": { "styleId": paragraph_style } });
+    let run = json!({ "type": "run", "formatting": formatting });
+    let style = paragraph_style_formatting(&paragraph, styles, None);
+    marks_to_attrs(&run_marks(&run, style.as_deref(), styles))
 }
 
 /// What seeding gives an unformatted run carrying only `run_style` in a paragraph of
