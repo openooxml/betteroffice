@@ -165,7 +165,10 @@ impl ReaderIndex<'_> {
         let banded = (first..=band)
             .filter_map(|band| self.bands.get(&band))
             .flatten();
-        let mut candidates: Vec<usize> = [
+        // Each of the three lists is already ascending, and the caller dedupes
+        // the walk through `expanded`, so chaining them yields the same readers
+        // without collecting and sorting a Vec on every lookup.
+        let tall = [
             self.tall_columns.get(&cell.col),
             self.tall_blocks.get(&(cell.col / BLOCK_COLUMNS)),
             Some(&self.wide),
@@ -173,10 +176,7 @@ impl ReaderIndex<'_> {
         .into_iter()
         .flatten()
         .flatten()
-        .copied()
-        .collect();
-        candidates.sort_unstable();
-        let tall = candidates.into_iter().map(|at| &self.tall[at]);
+        .map(|&at| &self.tall[at]);
         let ranged = banded
             .chain(tall)
             .filter(|(range, _)| range.contains(target));
