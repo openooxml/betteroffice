@@ -274,6 +274,8 @@ function sidebarFixture(options: { hostComments?: Note[]; readOnly?: boolean; mo
   const range = { story: 'body', start: { paraId: 'p', offset: 3 }, end: { paraId: 'p', offset: 7 } };
   const selection = { anchor: { story: 'body', paraId: 'p', offset: 7 }, focus: { story: 'body', paraId: 'p', offset: 3 } };
   let anchored = range;
+  let sites: readonly Site[] = [];
+  let siteText = '';
   let projected: Note[] = [note(7, 'Root'), note(8, 'Child', { parentId: 7 })];
   let seq = 0;
   let version = 0;
@@ -283,6 +285,8 @@ function sidebarFixture(options: { hostComments?: Note[]; readOnly?: boolean; mo
     request.kind === 'readParagraphs' ? { ok: true, version: `native-${version}`, paragraphs: [] } :
     request.kind === 'commentLiveness' ? { live: projected.map(comment => comment.id) } :
     request.kind === 'commentSelectionRange' ? anchored :
+    request.kind === 'readRevisions' ? sites :
+    request.kind === 'rawSelectionInfo' ? { selectedText: siteText } :
     request.kind === 'reviewTarget' ? projected.some(comment => comment.id === request.target!.id) ? { id: `n${request.target!.id}`, ranges: [range] } : null :
     request.kind === 'reviewSnapshot' ? { comments: [], uiComments: structuredClone(projected), commentIds: {}, frameEpoch: 1, layoutRevision: 1 } : null }));
   const submit = mock((intent: { kind: string; payload: { id?: string; body?: string; parentId?: string; patch?: { done: boolean }; ranges?: unknown; author?: string; expectVersion?: string } }) => {
@@ -310,7 +314,8 @@ function sidebarFixture(options: { hostComments?: Note[]; readOnly?: boolean; mo
   const binding = { session: { flush: async () => {} }, admission: {}, commands: { submit }, viewStore } as unknown as PeerlessEditSessionBinding;
   controller.attach(binding);
   return { controller, submit, read, events, range, selection, settings, projected: () => projected,
-    anchor: (next: typeof range) => { anchored = next; } };
+    anchor: (next: typeof range) => { anchored = next; },
+    track: (next: readonly Site[], text: string) => { sites = next; siteText = text; } };
 }
 
 test('comment sidebar actions apply through the worker and notify the host in hybrid order', async () => {
@@ -339,6 +344,70 @@ test('comment sidebar actions apply through the worker and notify the host in hy
     { kind: 'removeComment', payload: { id: 'n7', expectVersion: 'native-6' } }]);
   expect(projected().map(comment => comment.id)).toEqual([21]);
   expect(events).toEqual([['change', projected()], ['delete', reopened]]);
+});
+
+type Site = { revisionId: string; kind: string; preview: string; range: { story: string; start: { paraId: string; offset: number }; end: { paraId: string; offset: number } } };
+const site = (kind: string, preview: string, from: number, to: number, at: { story?: string; next?: boolean; id?: string } = {}): Site => ({ revisionId: at.id ?? '9', kind, preview,
+  range: { story: at.story ?? 'body', start: { paraId: 'p', offset: from }, end: { paraId: at.next ? 'q' : 'p', offset: to } } });
+
+test('a reply to a tracked text change is an ordinary comment over the changed text, whatever number the change has', async () => {
+  for (const id of [9, 7, 8]) {
+    const { controller, submit, events, projected, track } = sidebarFixture();
+    track([site('insertion', 'text', 3, 7, { id: String(id) })], 'text');
+    expect(await controller.comment({ kind: 'changeReply', id, text: 'Why?' })).toEqual({ ok: true, status: 'executed' });
+    expect(submit.mock.calls.map(call => call[0])).toEqual([{ kind: 'addComment', payload: { ranges: [site('', '', 3, 7).range],
+      author: 'Me', date: expect.any(String), body: 'Why?', expectVersion: 'native-0' } }]);
+    expect(events).toEqual([['change', projected()], ['add', projected().at(-1)]]);
+  }
+});
+
+test('a reply covers only the first unbroken run of changed text', async () => {
+  for (const [sites, text, from, to] of [
+    [[site('insertion', 'ab', 0, 2), site('insertion', 'cd', 5, 7)], 'ab', 0, 2],
+    [[site('pPrIns', '', 7, 0, { next: true }), site('insertion', 'ab', 5, 7)], 'ab', 5, 7],
+    [[site('insertion', 'ab', 0, 2), site('insertion', 'cd', 2, 4)], 'abcd', 0, 4],
+    [[site('deletion', 'ab', 1, 3)], '', 1, 3],
+  ] as const) {
+    const { controller, submit, track } = sidebarFixture();
+    track(sites, text);
+    expect(await controller.comment({ kind: 'changeReply', id: 9, text: 'Why?' })).toMatchObject({ ok: true });
+    expect(submit.mock.calls.map(call => call[0].payload.ranges)).toEqual([[site('', '', from, to).range]]);
+  }
+});
+
+test('a reply to any other tracked change is refused with a message and adds nothing', async () => {
+  for (const [sites, text] of [
+    [[], ''],
+    [[site('pPrIns', '', 5, 0, { next: true })], ''],
+    [[site('pPrDel', '', 5, 0, { next: true })], ''],
+    [[site('pPrChange', '', 5, 0, { next: true })], ''],
+    [[site('rPrChange', 'ab', 0, 2)], 'ab'],
+    [[site('trIns', '', 0, 1)], 'A'],
+    [[site('pPrIns', '', 5, 0, { next: true }), site('tableIns', '', 0, 1)], 'A'],
+    [[site('insertion', 'ab', 0, 2), site('trDel', '', 0, 1)], 'ab'],
+    [[site('insertion', 'ab', 0, 2, { story: 'hf:rId1' })], 'ab'],
+    [[site('insertion', 'ab', 0, 2, { story: 'fn:1' })], 'ab'],
+    [[site('insertion', '\uFFFC', 0, 1)], '\uFFFC'],
+    [[site('insertion', 'x', 0, 1)], '\uFFFC'],
+    [[site('deletion', '\uFFFC', 0, 1)], ''],
+    [[site('insertion', '', 0, 0)], ''],
+  ] as const) {
+    const { controller, submit, events, track } = sidebarFixture();
+    track(sites, text);
+    expect(await controller.comment({ kind: 'changeReply', id: 9, text: 'Why?' })).toMatchObject({ ok: false, failure: { message: expect.stringContaining('tracked text changes') } });
+    expect(submit).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+  }
+});
+
+test('read-only and viewing editors refuse a reply to a tracked text change', async () => {
+  for (const [options, code] of [[{ readOnly: true }, 'read-only'], [{ mode: 'viewing' as const }, 'viewing-mode']] as const) {
+    const { controller, submit, events, track } = sidebarFixture(options);
+    track([site('insertion', 'text', 3, 7)], 'text');
+    expect(await controller.comment({ kind: 'changeReply', id: 9, text: 'No' })).toMatchObject({ ok: false, failure: { code } });
+    expect(submit).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+  }
 });
 
 test('read-only and viewing editors refuse comment sidebar actions without notifying the host', async () => {
