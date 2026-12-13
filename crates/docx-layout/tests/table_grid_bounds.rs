@@ -137,7 +137,14 @@ fn spans_past_the_grid_cost_no_more_than_their_cells() {
         cell("first", 1, 1, None),
     ]];
     tall_merge.extend((1..2_000).map(|row| vec![cell(&format!("cell-{row}"), 1, 1, None)]));
-    for (name, rows) in [("wide rows", wide_rows), ("tall merge", tall_merge)] {
+    let wide_row = (0..800)
+        .map(|index| cell(&format!("cell-{index}"), 16_384, 1, None))
+        .collect();
+    for (name, rows) in [
+        ("wide rows", wide_rows),
+        ("wide cells in one row", vec![wide_row]),
+        ("tall merge", tall_merge),
+    ] {
         let started = Instant::now();
         render(&[100.0, 100.0, 100.0], rows);
         let elapsed = started.elapsed();
