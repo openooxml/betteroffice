@@ -147,10 +147,6 @@ pub fn unzip_parts_where(
 
         // read at most (budget - total) + 1 bytes: one over the limit proves a bomb
         let remaining = budget - total;
-        // Size the buffer from the declared uncompressed length so `read_to_end`
-        // does not repeatedly grow and copy: a 4 MiB part otherwise walks
-        // 8/16/32 KiB ... 4 MiB and copies every intermediate buffer. Capped like
-        // `retained::read` so a lying header cannot make us reserve the budget.
         let declared = entry.size();
         let capacity = reservation(
             declared,
@@ -906,28 +902,27 @@ mod tests {
 
     #[test]
     fn overstated_sizes_do_not_keep_their_reservations() {
+        let mut state = 0x9e37_79b9_u32;
         let entries: Vec<(String, Vec<u8>)> = (0..64)
-            .map(|i| (format!("word/p{i}.xml"), b"0123456789".to_vec()))
+            .map(|i| {
+                let noise = (0..4096)
+                    .map(|_| {
+                        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        (state >> 24) as u8
+                    })
+                    .collect();
+                (format!("word/p{i}.bin"), noise)
+            })
             .collect();
-        let mut zipped = Cursor::new(Vec::new());
-        {
-            let mut writer = zip::ZipWriter::new(&mut zipped);
-            for (name, bytes) in &entries {
-                let options = zip::write::SimpleFileOptions::default()
-                    .compression_method(zip::CompressionMethod::Stored);
-                writer.start_file(name, options).unwrap();
-                writer.write_all(bytes).unwrap();
-            }
-            writer.finish().unwrap();
-        }
-        let mut zipped = zipped.into_inner();
+        let mut zipped = rezip_parts(&entries).expect("rezip");
         overstate_declared_sizes(&mut zipped, 32 * 1024 * 1024);
 
         let parts = unzip_parts(&zipped).expect("unzip");
         assert_eq!(parts, entries);
         let reserved: usize = parts.iter().map(|(_, bytes)| bytes.capacity()).sum();
+        let inflated = 64 * 4096;
         assert!(
-            reserved <= 64 * 1024,
+            reserved <= 2 * inflated,
             "parts keep {reserved} reserved bytes"
         );
     }
@@ -937,8 +932,14 @@ mod tests {
         let mib = 1024 * 1024;
         assert_eq!(reservation(32 * mib, 10, true, u64::MAX), 10);
         assert_eq!(reservation(32 * mib, 10, false, u64::MAX), 10_320);
-        assert_eq!(reservation(u64::MAX, u64::MAX, false, u64::MAX), PREALLOCATED as usize);
-        assert_eq!(reservation(4 * mib, mib, false, 3 * mib), (3 * mib) as usize);
+        assert_eq!(
+            reservation(u64::MAX, u64::MAX, false, u64::MAX),
+            PREALLOCATED as usize
+        );
+        assert_eq!(
+            reservation(4 * mib, mib, false, 3 * mib),
+            (3 * mib) as usize
+        );
         assert_eq!(reservation(4096, 512, false, u64::MAX), 4096);
         assert_eq!(reservation(0, 512, false, u64::MAX), 0);
     }
@@ -946,7 +947,10 @@ mod tests {
     #[test]
     fn honestly_sized_parts_are_read_into_one_exact_allocation() {
         let entries = vec![
-            ("word/document.xml".to_string(), b"<w:t>text</w:t>".repeat(4096)),
+            (
+                "word/document.xml".to_string(),
+                b"<w:t>text</w:t>".repeat(4096),
+            ),
             ("word/media/image1.bin".to_string(), vec![7; 3000]),
         ];
         let parts = unzip_parts(&rezip_parts(&entries).expect("rezip")).expect("unzip");
