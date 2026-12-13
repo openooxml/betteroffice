@@ -42,6 +42,20 @@ const MAX_ENTRY_COUNT: usize = 5000;
 /// whole inflation budget.
 pub(crate) const PREALLOCATED: u64 = 32 * 1024 * 1024;
 
+/// Deflate's largest expansion: a 258-byte match coded in two bits.
+const DEFLATE_MAX_RATIO: u64 = 1032;
+
+/// The buffer a part's read reserves: its declared size, never more than its
+/// compressed bytes can inflate to, the remaining budget, or `PREALLOCATED`.
+fn reservation(declared: u64, compressed: u64, stored: bool, remaining: u64) -> usize {
+    let inflatable = if stored {
+        compressed
+    } else {
+        compressed.saturating_mul(DEFLATE_MAX_RATIO)
+    };
+    usize::try_from(declared.min(inflatable).min(remaining).min(PREALLOCATED)).unwrap_or(0)
+}
+
 /// Reject absolute, drive-letter, and any `..` entry name (checked on both
 /// separators, since producers may emit backslashes).
 #[cfg(test)]
@@ -137,7 +151,13 @@ pub fn unzip_parts_where(
         // does not repeatedly grow and copy: a 4 MiB part otherwise walks
         // 8/16/32 KiB ... 4 MiB and copies every intermediate buffer. Capped like
         // `retained::read` so a lying header cannot make us reserve the budget.
-        let capacity = usize::try_from(entry.size().min(remaining).min(PREALLOCATED)).unwrap_or(0);
+        let declared = entry.size();
+        let capacity = reservation(
+            declared,
+            entry.compressed_size().min(data.len() as u64),
+            entry.compression() == zip::CompressionMethod::Stored,
+            remaining,
+        );
         let mut buf = Vec::with_capacity(capacity);
         entry
             .by_ref()
@@ -147,7 +167,7 @@ pub fn unzip_parts_where(
         if buf.len() as u64 > remaining {
             return Err(format!("inflated size exceeds {budget} bytes"));
         }
-        if buf.len() < capacity {
+        if buf.len() as u64 != declared {
             buf.shrink_to_fit();
         }
         total += buf.len() as u64;
@@ -906,6 +926,33 @@ mod tests {
         let parts = unzip_parts(&zipped).expect("unzip");
         assert_eq!(parts, entries);
         let reserved: usize = parts.iter().map(|(_, bytes)| bytes.capacity()).sum();
-        assert!(reserved <= 64 * 1024, "parts keep {reserved} reserved bytes");
+        assert!(
+            reserved <= 64 * 1024,
+            "parts keep {reserved} reserved bytes"
+        );
+    }
+
+    #[test]
+    fn reservations_never_exceed_what_the_compressed_bytes_can_inflate_to() {
+        let mib = 1024 * 1024;
+        assert_eq!(reservation(32 * mib, 10, true, u64::MAX), 10);
+        assert_eq!(reservation(32 * mib, 10, false, u64::MAX), 10_320);
+        assert_eq!(reservation(u64::MAX, u64::MAX, false, u64::MAX), PREALLOCATED as usize);
+        assert_eq!(reservation(4 * mib, mib, false, 3 * mib), (3 * mib) as usize);
+        assert_eq!(reservation(4096, 512, false, u64::MAX), 4096);
+        assert_eq!(reservation(0, 512, false, u64::MAX), 0);
+    }
+
+    #[test]
+    fn honestly_sized_parts_are_read_into_one_exact_allocation() {
+        let entries = vec![
+            ("word/document.xml".to_string(), b"<w:t>text</w:t>".repeat(4096)),
+            ("word/media/image1.bin".to_string(), vec![7; 3000]),
+        ];
+        let parts = unzip_parts(&rezip_parts(&entries).expect("rezip")).expect("unzip");
+        assert_eq!(parts, entries);
+        for (name, bytes) in &parts {
+            assert_eq!(bytes.capacity(), bytes.len(), "{name}");
+        }
     }
 }
