@@ -27,6 +27,8 @@
 //! (ECMA-376 §17.18.111, so 5000 means 100%); `dxa` and an absent type are twips
 //! at 96 DPI. Automatic, zero, negative and NaN widths never resolve.
 
+use std::ops::Range;
+
 pub use ooxml_drawingml::normalize_table_column_widths;
 
 use serde::Serialize;
@@ -79,23 +81,51 @@ pub struct ResolvedGridCell {
     pub row_span: usize,
 }
 
-/// A vertical merge that is still covering rows below the one that declared it.
+/// The columns that vertical merges from earlier rows take in the current row.
 ///
-/// Storing the merged rectangle instead of the set of columns each future row
-/// occupies keeps a tall merge cheap: a 2,000-row merge claiming `w:gridSpan`
-/// 16384 used to insert 32 million set entries — 18 s of layout from a 1.7 KB
-/// file — while a rectangle costs one small allocation.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ActiveMerge {
-    /// Last row (exclusive) the merge covers.
-    pub(crate) row_end: usize,
-    pub(crate) col_start: usize,
-    pub(crate) col_end: usize,
+/// A merge is one rectangle however many rows and columns it claims, so its
+/// cost does not grow with `w:gridSpan` or the number of merged rows.
+#[derive(Default)]
+pub(crate) struct MergedColumns {
+    merges: Vec<VerticalMerge>,
+    /// Disjoint, ascending column ranges taken in the current row.
+    taken: Vec<Range<usize>>,
 }
 
-impl ActiveMerge {
-    pub(crate) fn covers_column(&self, column: usize) -> bool {
-        column >= self.col_start && column < self.col_end
+struct VerticalMerge {
+    row_end: usize,
+    columns: Range<usize>,
+}
+
+impl MergedColumns {
+    /// Moves to `row`, the one after the rows whose merges were added so far.
+    pub(crate) fn enter_row(&mut self, row: usize) {
+        self.merges.retain(|merge| merge.row_end > row);
+        self.taken.clear();
+        self.taken
+            .extend(self.merges.iter().map(|merge| merge.columns.clone()));
+        self.taken.sort_unstable_by_key(|columns| columns.start);
+        self.taken.dedup_by(|next, kept| {
+            let joined = next.start <= kept.end;
+            if joined {
+                kept.end = kept.end.max(next.end);
+            }
+            joined
+        });
+    }
+
+    /// The first column at or after `column` that no earlier row's merge takes.
+    pub(crate) fn next_free(&self, column: usize) -> usize {
+        let after = self.taken.partition_point(|columns| columns.end <= column);
+        match self.taken.get(after) {
+            Some(columns) if columns.start <= column => columns.end,
+            _ => column,
+        }
+    }
+
+    /// Takes `columns` from the row after the current one up to `row_end`.
+    pub(crate) fn add(&mut self, row_end: usize, columns: Range<usize>) {
+        self.merges.push(VerticalMerge { row_end, columns });
     }
 }
 
@@ -107,30 +137,13 @@ impl ActiveMerge {
 /// one is given. Spans are truncated and clamped (columns to 16384 rows to
 /// 32768), so malformed input cannot blow up the grid.
 pub fn resolve_cell_grid(table_block: &TableBlock) -> Vec<ResolvedGridCell> {
-    // Columns past the table's declared grid carry no width, so recording them
-    // as occupied is pure cost; the fallback bounds a table with no grid at all.
-    let grid_columns = table_block
-        .grid_widths
-        .as_ref()
-        .or(table_block.column_widths.as_ref())
-        .map_or(MAX_TABLE_COLUMNS, |widths| widths.len())
-        .min(MAX_TABLE_COLUMNS)
-        .max(1);
-    let mut active: Vec<ActiveMerge> = Vec::new();
+    let mut merged = MergedColumns::default();
     let mut out: Vec<ResolvedGridCell> = Vec::new();
     for row_index in 0..table_block.rows.len() {
         let cells = &table_block.rows[row_index].cells;
-        active.retain(|merge| merge.row_end > row_index);
-        let mut column_index = table_block.rows[row_index]
-            .grid_before
-            .unwrap_or(0)
-            .min(16_384) as usize;
-        while active.iter().any(|merge| merge.covers_column(column_index)) {
-            column_index += 1;
-        }
-        // Merges declared by this row start covering the NEXT row, so they are
-        // only added once every cell in this row has taken its columns.
-        let mut started: Vec<ActiveMerge> = Vec::new();
+        merged.enter_row(row_index);
+        let grid_before = table_block.rows[row_index].grid_before.unwrap_or(0);
+        let mut column_index = merged.next_free(grid_before.min(16_384) as usize);
         for (cell_index, cell) in cells.iter().enumerate() {
             if let Some(grid_start) = cell.grid_start {
                 column_index = column_index.max(grid_start.min(16_384) as usize);
@@ -145,22 +158,10 @@ pub fn resolve_cell_grid(table_block: &TableBlock) -> Vec<ResolvedGridCell> {
                 row_span,
             });
             if row_span > 1 {
-                let start = column_index.min(grid_columns);
-                let end = column_index.saturating_add(col_span).min(grid_columns);
-                if start < end {
-                    started.push(ActiveMerge {
-                        row_end: row_index.saturating_add(row_span),
-                        col_start: start,
-                        col_end: end,
-                    });
-                }
+                merged.add(row_index + row_span, column_index..column_index + col_span);
             }
-            column_index += col_span;
-            while active.iter().any(|merge| merge.covers_column(column_index)) {
-                column_index += 1;
-            }
+            column_index = merged.next_free(column_index + col_span);
         }
-        active.extend(started);
     }
     out
 }
@@ -275,14 +276,6 @@ fn cell_paints(cell: &TableCell) -> bool {
         })
 }
 
-/// Most grid columns a table may have.
-///
-/// Word itself allows 63; LibreOffice Writer stops at 1024. Everything that
-/// sizes a per-column structure uses this bound, so a cell claiming
-/// `w:gridSpan` 16384 (the parser's own clamp) cannot turn a 2 KB file into a
-/// 524 MB allocation and fifteen seconds of layout.
-pub const MAX_TABLE_COLUMNS: usize = 1_024;
-
 /// Total grid columns: the furthest column any cell reaches, and every row's
 /// own end plus its `w:gridAfter` skip.
 pub fn count_table_columns(table_block: &TableBlock) -> usize {
@@ -299,7 +292,7 @@ pub fn count_table_columns(table_block: &TableBlock) -> usize {
             .fold(row.grid_before.unwrap_or(0) as usize, usize::max);
         count = count.max(row_end + row.grid_after.unwrap_or(0) as usize);
     }
-    count.min(MAX_TABLE_COLUMNS)
+    count.min(16_384)
 }
 
 /// Resolves a width through the preferred element, then the flat value/type
@@ -1795,6 +1788,69 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(resolve_table_total_width_px(&empty, 640.0), 640.0);
+    }
+
+    /// Resolves the grid with one occupied set per row, as a plain model of it.
+    fn resolve_by_column_sets(block: &TableBlock) -> Vec<ResolvedGridCell> {
+        let mut occupied = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for (row_index, row) in block.rows.iter().enumerate() {
+            let mut column_index = row.grid_before.unwrap_or(0) as usize;
+            while occupied.contains(&(row_index, column_index)) {
+                column_index += 1;
+            }
+            for (cell_index, cell) in row.cells.iter().enumerate() {
+                if let Some(start) = cell.grid_start {
+                    column_index = column_index.max(start as usize);
+                }
+                let col_span = cell.col_span.unwrap_or(1.0) as usize;
+                let row_span = cell.row_span.unwrap_or(1.0) as usize;
+                out.push(ResolvedGridCell {
+                    row_index,
+                    cell_index,
+                    column_index,
+                    col_span,
+                    row_span,
+                });
+                for row in row_index + 1..row_index + row_span {
+                    occupied.extend((column_index..column_index + col_span).map(|c| (row, c)));
+                }
+                column_index += col_span;
+                while occupied.contains(&(row_index, column_index)) {
+                    column_index += 1;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn merged_columns_resolve_like_a_set_of_occupied_columns() {
+        let mut rng = crate::utf16_index::generated::Rng::new(7);
+        for _ in 0..2_000 {
+            let rows: Vec<Value> = (0..1 + rng.below(7))
+                .map(|row| {
+                    let cells: Vec<Value> = (0..rng.below(6))
+                        .map(|cell| {
+                            let mut value = plain_cell();
+                            value["id"] = json!(row * 10 + cell);
+                            value["colSpan"] = json!(1 + rng.below(4));
+                            value["rowSpan"] = json!(1 + rng.below(4));
+                            if rng.below(6) == 0 {
+                                value["gridStart"] = json!(rng.below(12));
+                            }
+                            value
+                        })
+                        .collect();
+                    json!({ "id": 1_000 + row, "cells": cells, "gridBefore": rng.below(3) })
+                })
+                .collect();
+            let block: TableBlock = serde_json::from_value(json!({
+                "id": 1, "rows": rows, "gridWidths": [50.0, 50.0],
+            }))
+            .unwrap();
+            assert_eq!(resolve_cell_grid(&block), resolve_by_column_sets(&block));
+        }
     }
 
     #[test]

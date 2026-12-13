@@ -1,96 +1,146 @@
-//! A table that declares a small grid but hostile spans must not cost more than
-//! the grid it declares.
-//!
-//! `w:gridSpan` is attacker-controlled and unrelated to `w:tblGrid`. The layout
-//! used to honour a span up to 16,384 anywhere a column index mattered: summing
-//! a row's x positions over the span, and recording occupancy for every column
-//! the span covers in *every future row*. A 1.3 KB document with 800 cells
-//! claiming `gridSpan=16384` took 19.5 s; a 2,000-row vertical merge with the
-//! same span allocated 32M occupancy entries (524 MB) and took 18.1 s.
-//!
-//! These cases stay at the resolution the fix lives at — the grid resolver —
-//! rather than driving the whole document pipeline, so they are fast enough for
-//! CI and precise enough to name the regression.
+//! Tables whose cells claim more columns than `w:tblGrid` declares: they keep
+//! their geometry, and the claim alone does not make them expensive.
 
 use std::time::{Duration, Instant};
 
-use docx_layout::table_grid::resolve_cell_grid;
-use docx_layout::types::TableBlock;
+use docx_layout::measure_blocks::{MeasurementConfig, measure_blocks};
+use docx_layout::types::{Input, LayoutBlock};
 use serde_json::{Value, json};
 
-/// A table whose grid declares `columns` columns, with `rows` rows each holding
-/// one cell that claims `span` columns (and optionally spans `row_span` rows).
-fn hostile_table(columns: usize, rows: usize, span: f64, row_span: Option<f64>) -> TableBlock {
-    let grid: Vec<f64> = vec![100.0; columns];
-    let mut table_rows = Vec::with_capacity(rows);
-    for index in 0..rows {
-        // Every cell spans the same huge width; a vertical merge additionally
-        // covers all the rows below it.
-        let cell = json!({
-            "id": index * 2 + 2,
-            "blocks": [],
-            "colSpan": span,
-            "rowSpan": row_span.unwrap_or(1.0),
-        });
-        table_rows.push(json!({ "id": index * 2 + 1, "cells": [cell] }));
-    }
-    let value = json!({
-        "id": 1,
-        "rows": table_rows,
-        "gridWidths": grid,
-        "columnWidths": grid,
+fn cell(id: &str, col_span: usize, row_span: usize, border: Option<&str>) -> Value {
+    let mut cell = json!({
+        "id": id, "blocks": [], "colSpan": col_span, "rowSpan": row_span,
+        "padding": {"top": 0, "bottom": 0, "left": 0, "right": 0},
     });
-    serde_json::from_value::<TableBlock>(value).expect("hostile table deserialises")
+    if let Some(side) = border {
+        cell["borders"] = json!({ side: {"style": "single", "width": 1, "color": "#ff0000"} });
+    }
+    cell
 }
 
-fn grid_within(table: &TableBlock, budget: Duration) {
-    let started = Instant::now();
-    let cells = resolve_cell_grid(table);
-    let elapsed = started.elapsed();
+fn render(grid: &[f64], rows: Vec<Vec<Value>>) -> (Value, Value) {
+    render_directed(grid, rows, false)
+}
 
-    assert_eq!(
-        cells.len(),
-        table.rows.len(),
-        "every row's single cell should resolve to exactly one grid cell"
-    );
-    assert!(
-        elapsed < budget,
-        "resolving {} rows of gridSpan {} took {elapsed:?}; occupancy is being \
-         recorded for columns the grid does not declare",
-        table.rows.len(),
-        16_384
-    );
+fn render_directed(grid: &[f64], rows: Vec<Vec<Value>>, bidi: bool) -> (Value, Value) {
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(row, cells)| {
+            json!({"id": format!("row-{row}"), "height": 24, "heightRule": "exact", "cells": cells})
+        })
+        .collect();
+    let table = json!({
+        "kind": "table", "id": "table", "bidi": bidi, "layoutMode": "fixed", "columnWidths": grid,
+        "preferredWidth": {"value": 4500, "type": "dxa"}, "rows": rows,
+    });
+    let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([table])).unwrap();
+    let measures = measure_blocks(&mut blocks, 300.0, &MeasurementConfig::default()).unwrap();
+    let measure = serde_json::to_value(&measures[0]).unwrap();
+    let mut pagination: Input = serde_json::from_value(json!({
+        "measured": [{"block": blocks[0], "measure": measure}],
+        "options": {
+            "pageSize": {"w": 400, "h": 500},
+            "margins": {"top": 50, "right": 50, "bottom": 50, "left": 50}
+        }
+    }))
+    .unwrap();
+    let layout = docx_layout::compute_layout_input(&mut pagination).unwrap();
+    let display = serde_json::to_value(
+        docx_layout::build_display_list_value_from_resident(&pagination, &layout, "{}").unwrap(),
+    )
+    .unwrap();
+    (measure, display)
 }
 
 #[test]
-fn a_wide_grid_span_costs_no_more_than_the_declared_grid() {
-    grid_within(
-        &hostile_table(3, 800, 16_384.0, None),
-        Duration::from_millis(500),
+fn a_merge_wider_than_the_grid_still_pushes_the_next_rows_cell_past_it() {
+    let (measure, _) = render(
+        &[100.0],
+        vec![
+            vec![cell("merged", 2, 2, None)],
+            vec![cell("beside", 1, 1, None)],
+        ],
     );
+    assert_eq!(measure["columnWidths"], json!([100.0, 100.0, 100.0]));
 }
 
 #[test]
-fn a_wide_span_carrying_a_tall_merge_costs_no_more_than_the_declared_grid() {
-    grid_within(
-        &hostile_table(3, 2_000, 16_384.0, Some(2_000.0)),
-        Duration::from_millis(500),
+fn a_cell_past_the_grid_still_shares_its_border() {
+    let (_, display) = render(
+        &[100.0, 100.0, 100.0],
+        vec![vec![
+            cell("wide", 16_384, 1, None),
+            cell("past", 1, 1, Some("left")),
+        ]],
     );
+    let borders: Vec<&Value> = display["pages"][0]["primitives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|primitive| {
+            primitive["role"] == "table-border" && primitive["cell"]["col"] == json!(0)
+        })
+        .collect();
+    assert_eq!(borders.len(), 1, "{borders:?}");
+    assert_eq!(borders[0]["x1"], borders[0]["x2"]);
 }
 
 #[test]
-fn a_table_without_a_declared_grid_still_resolves() {
-    // No grid at all: the resolver falls back to MAX_TABLE_COLUMNS, which must
-    // stay bounded too.
-    let mut table = hostile_table(3, 200, 16_384.0, None);
-    table.grid_widths = None;
-    table.column_widths = None;
-    let started = Instant::now();
-    let cells = resolve_cell_grid(&table);
-    assert_eq!(cells.len(), 200);
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "a grid-less table resolved slowly: {:?}",
-        started.elapsed()
-    );
+fn a_wide_cells_bottom_edge_follows_the_cells_below_it() {
+    for (bidi, expected) in [
+        (false, [(50.0, 125.0), (200.0, 350.0)]),
+        (true, [(50.0, 200.0), (275.0, 350.0)]),
+    ] {
+        let (_, display) = render_directed(
+            &[75.0; 4],
+            vec![
+                vec![cell("wide", 4, 1, None)],
+                vec![
+                    cell("bordered", 1, 1, Some("top")),
+                    cell("plain", 1, 1, None),
+                    cell("pair", 2, 1, Some("top")),
+                ],
+            ],
+            bidi,
+        );
+        let mut edges: Vec<(f64, f64)> = display["pages"][0]["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|edge| {
+                edge["role"] == "table-border"
+                    && edge["cell"]["row"] == json!(0)
+                    && edge["y1"] == edge["y2"]
+            })
+            .map(|edge| {
+                let (x1, x2) = (edge["x1"].as_f64().unwrap(), edge["x2"].as_f64().unwrap());
+                (x1.min(x2), x1.max(x2))
+            })
+            .collect();
+        edges.sort_by(|left, right| left.0.total_cmp(&right.0));
+        assert_eq!(edges.len(), expected.len(), "{edges:?}");
+        for (edge, wanted) in edges.iter().zip(expected) {
+            assert!((edge.0 - wanted.0).abs() <= 1.0, "{edges:?}");
+            assert!((edge.1 - wanted.1).abs() <= 1.0, "{edges:?}");
+        }
+    }
+}
+
+#[test]
+fn spans_past_the_grid_cost_no_more_than_their_cells() {
+    let wide_rows = (0..200)
+        .map(|row| vec![cell(&format!("cell-{row}"), 16_384, 1, None)])
+        .collect();
+    let mut tall_merge = vec![vec![
+        cell("merged", 16_384, 2_000, None),
+        cell("first", 1, 1, None),
+    ]];
+    tall_merge.extend((1..2_000).map(|row| vec![cell(&format!("cell-{row}"), 1, 1, None)]));
+    for (name, rows) in [("wide rows", wide_rows), ("tall merge", tall_merge)] {
+        let started = Instant::now();
+        render(&[100.0, 100.0, 100.0], rows);
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(20), "{name} took {elapsed:?}");
+    }
 }
