@@ -300,6 +300,12 @@ fn loses_closing_section(
 ) -> Option<bool> {
     let original = nodes(source, &BTreeMap::new())?;
     let closing = &original[section(&original, None)??];
+    if ["<!--", "<?", "<![CDATA["]
+        .iter()
+        .any(|markup| source[closing.span.clone()].contains(markup))
+    {
+        return None;
+    }
     let plain = |node: &Node<'_>| {
         let bound = |prefix, uri| node.bindings.get(prefix).map(String::as_str) == Some(uri);
         node.tag.name.starts_with("w:")
@@ -325,15 +331,25 @@ fn loses_closing_section(
         return None;
     }
     let current = nodes(written, &BTreeMap::new())?;
-    let names = |nodes: &[Node<'_>], within: &Range<usize>| -> BTreeSet<(String, String)> {
-        nodes
-            .iter()
-            .filter(|node| within.contains(&node.span.start))
-            .map(|node| {
-                let (uri, local) = expanded(node.tag.name, &node.bindings, false);
-                (uri.to_owned(), local.to_owned())
+    // Another section the write holds, such as one in alternate content, is left alone.
+    if current.iter().any(|node| {
+        expanded(node.tag.name, &node.bindings, false) == (W, "sectPr")
+            && node.parent.is_none_or(|parent| {
+                !matches!(
+                    expanded(current[parent].tag.name, &current[parent].bindings, false),
+                    (W, "body" | "pPr")
+                )
             })
-            .collect()
+    }) {
+        return None;
+    }
+    let names = |nodes: &[Node<'_>], within: &Range<usize>| -> BTreeMap<(String, String), usize> {
+        let mut counts = BTreeMap::new();
+        for node in nodes.iter().filter(|node| within.contains(&node.span.start)) {
+            let (uri, local) = expanded(node.tag.name, &node.bindings, false);
+            *counts.entry((uri.to_owned(), local.to_owned())).or_insert(0) += 1;
+        }
+        counts
     };
     let Some(index) = section(&current, None)? else {
         return Some(true);
@@ -343,7 +359,12 @@ fn loses_closing_section(
     if written[span.clone()] != serialize_section_properties(Some(properties)) {
         return None;
     }
-    Some(!names(&original, &closing.span).is_subset(&names(&current, span)))
+    let held = names(&current, span);
+    Some(
+        names(&original, &closing.span)
+            .iter()
+            .any(|(name, count)| held.get(name).is_none_or(|written| written < count)),
+    )
 }
 
 fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
@@ -674,6 +695,11 @@ mod tests {
             keep("<w:sectPr><w:formProt/></w:sectPr>", &bare, json!({})),
             None
         );
+        assert_eq!(keep("<w:sectPr><!-- note --></w:sectPr>", "", json!({})), None);
+        let other = r#"<w:sectPr><w:pgSz w:w="1"/></w:sectPr>"#;
+        assert_eq!(keep("<w:sectPr><w:formProt/></w:sectPr>", other, json!({})), None);
+        let alternate = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback><w:sectPr/></mc:Fallback></mc:AlternateContent>"#;
+        assert_eq!(keep("<w:sectPr/>", alternate, json!({})), None);
         let numbered = r#"<w:sectPr><w:footnotePr><w:numFmt w:val="custom" w:format="001"/></w:footnotePr></w:sectPr>"#;
         assert_eq!(keep(numbered, "", json!({})), None);
         assert_eq!(
