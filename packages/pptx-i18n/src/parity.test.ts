@@ -71,7 +71,7 @@ test('package subpaths match the locale files and internal entry modules', () =>
     .filter((entry) => entry !== '.' && entry !== './package.json')
     .map((entry) => entry.slice(2))
     .sort();
-  expect(subpaths).toEqual([...localeCodes, 'editor', 'proposals', 'menus'].sort());
+  expect(subpaths).toEqual([...localeCodes, 'editor', 'runtime', 'proposals', 'menus'].sort());
   for (const code of subpaths) {
     expect(manifest.exports[`./${code}`]).toEqual({
       types: `./dist/${code}.d.mts`,

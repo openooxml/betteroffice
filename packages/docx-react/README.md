@@ -42,6 +42,8 @@ All props below are optional. Omit the document source to show the placeholder.
 | `onSaveRequest` | `() => boolean \| void \| Promise<boolean \| void>` | Own the UI save workflow before serialization. |
 | `downloadOnSave` | `boolean` | Also download UI saves; defaults to `true`. |
 | `onDocumentChange` | `(change: DocxDocumentChange) => void` | Receive the document version after a committed change. |
+| `autosave` | `boolean \| AutosavePolicy` | Save after a quiet period; omitted is off, `false` pauses. Never downloads and stores no preference. |
+| `onSaveState` | `(state: AutosaveState, info: AutosaveInfo) => void` | Receive `idle`, `dirty`, `saving`, `saved` and `error` for host chrome. |
 | `onError` | `(error: Error, info?: DocxErrorInfo) => void` | Receive errors; recoverable reports include `recoverable: true`. |
 | `collaboration` | `DocxEditorCollaborationOptions` | Configure the shared replica. |
 | `showToolbar` | `boolean` | Show built-in or supplied chrome; defaults to `true`. |
@@ -92,6 +94,20 @@ UI requests share one workflow, and errors reach `onError`.
 
 Calling `save()` inside that callback exports directly without invoking `onSaveRequest` again.
 `onSave` receives the exported buffer; `downloadOnSave={false}` disables the additional UI download.
+
+## Autosave
+
+`autosave` runs the same export after the host's quiet period: `idleMs` after the last change and at
+the latest `maxMs` after the first unsaved one (`autosave={true}` takes 2000 and 60000). It calls the
+ref's `save()`, so `onSave` receives the bytes and nothing downloads, and it does not run
+`onSaveRequest`; `autosave={false}` pauses and keeps changes pending. `onSaveState` reports `idle`, `dirty`,
+`saving`, `saved` and `error`, with `{ at, bytes?, version?, error?, failures? }`; render the chip
+yourself, keep the preference yourself. One save runs at a time, a failure retries with backoff up to
+`maxRetries`, and unmounting drops unsaved changes, so call `save()` first to keep them.
+
+Autosave runs on the default worker editor only, stays off during collaboration and while read-only, and needs `onSave`.
+
+`saved` means the bytes reached `onSave` (the upload is the host's), and a manual `save()` does not clear `dirty`. Edits made while `autosave` was absent are not picked up when it is turned on.
 
 ## Loading and accessibility
 

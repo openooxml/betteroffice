@@ -55,16 +55,28 @@ function exported(content: XlsxStructuredContent, a1: string): string | null | u
   return content.sheets[0].cells.find((cell) => cell.anchor.kind === 'cell' && cell.anchor.a1 === a1)?.formula;
 }
 
-async function expectShown(handle: WorkbookHandle, saved: Uint8Array): Promise<void> {
-  const read = handle.readCells({ ranges: [{ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1:D3' } }] });
+function readFormulas(handle: WorkbookHandle) {
+  const read = handle.readCells({
+    ranges: [{ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1:D3' } }],
+    include: ['input'],
+  });
   if (!read.ok) throw new Error(read.failure.message);
+  const cells = read.ranges[0].cells;
+  for (const { row, col } of CELLS) {
+    expect(cells[row][col].input).toBe(handle.cell(0, row, col).input);
+  }
+  return cells;
+}
+
+async function expectShown(handle: WorkbookHandle, saved: Uint8Array): Promise<void> {
+  const cells = readFormulas(handle);
   const live = handle.exportStructured();
   if (!live.ok) throw new Error(live.failure.message);
   const snapshot = await exportXlsxStructured(saved);
   for (const cell of CELLS) {
     expect(handle.cell(0, cell.row, cell.col).input).toBe(`=${cell.shown}`);
     expect(handle.rangeCells(0, cell.a1)[0][0].input).toBe(`=${cell.shown}`);
-    expect(read.ranges[0].cells[cell.row][cell.col].formula).toBe(cell.shown);
+    expect(cells[cell.row][cell.col].formula).toBe(cell.shown);
     expect(exported(live.content, cell.a1)).toBe(cell.shown);
     expect(exported(snapshot, cell.a1)).toBe(cell.shown);
   }
@@ -94,12 +106,11 @@ describe('formula text without storage prefixes', () => {
     const handle = openWorkbook(source);
     try {
       const version = handle.version();
-      const read = handle.readCells({ ranges: [{ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1:D3' } }] });
-      if (!read.ok) throw new Error(read.failure.message);
+      const cells = readFormulas(handle);
       const steps = CELLS.map((cell): XlsxEditStep => ({
         op: 'setFormulas',
         target: { sheetId: 'sheet:0', range: { kind: 'a1', a1: cell.a1 } },
-        formulas: [[read.ranges[0].cells[cell.row][cell.col].formula ?? '']],
+        formulas: [[cells[cell.row][cell.col].formula ?? '']],
       }));
       expect(steps[0]).toMatchObject({ formulas: [['SEQUENCE(2,2)']] });
       const applied = handle.applyEdits({ expectVersion: version, steps });

@@ -6,6 +6,7 @@ import type { FontDefinition, FontLoading, FontSource } from '@betteroffice/font
 import type { Translations } from '@betteroffice/pptx-i18n';
 import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type JSX, type ReactNode } from 'react';
 import { LocaleProvider, useTranslation } from './i18n';
+import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
 import type { PptxCommandId, PptxCommandStore } from './commands/types';
 import type { PptxShortcuts } from './commands/shortcuts';
 import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
@@ -254,6 +255,20 @@ export interface PptxAsyncPresentationProps {
   fontLoading?: FontLoading;
   /** Receives the version after a committed edit changes the presentation. */
   onDocumentChange?: (change: PptxDocumentChange) => void;
+  /**
+   * Saves the deck after the host's quiet period, through the editor's own
+   * `save()`: `onSave` receives the bytes and nothing is downloaded, and
+   * `onSaveRequest` does not run. Omitted, the editor behaves as before; `true`
+   * takes the defaults and an object chooses them. `false` pauses: changes stay
+   * dirty and are saved once it is truthy again. Unmounting drops unsaved
+   * changes; call `save()` first to keep them. Autosave runs on the default
+   * worker editor only, never saves while read-only or without `onSave`, and
+   * stays off during collaboration. The library stores no preference and
+   * renders no chrome: host chrome reads `onSaveState`.
+   */
+  autosave?: boolean | AutosavePolicy;
+  /** Receives every autosave transition, for host chrome such as a status chip. */
+  onSaveState?: (state: AutosaveState, info: AutosaveInfo) => void;
   /** Whether Save also downloads a copy. Defaults to true without onSave, false with it. */
   downloadOnSave?: boolean;
   /** Initial zoom scale, clamped to 0.1 to 5; omit to fit the slide. */

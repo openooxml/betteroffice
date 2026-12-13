@@ -56,6 +56,7 @@ export type {
   DocxShortcutVariantId,
 } from './commands/shortcuts';
 export type { ShortcutChord } from '../../../shared/keyboard/chords';
+export type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
 export type { ResolvedShortcuts, ShortcutBinding, ShortcutIssue } from '../../../shared/keyboard/resolve';
 
 // Commands: one authority for built-in and host chrome

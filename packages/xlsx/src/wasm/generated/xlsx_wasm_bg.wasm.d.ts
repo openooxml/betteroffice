@@ -75,6 +75,7 @@ export const xlsxdocument_proposeJson: (a: number, b: number, c: number) => [num
 export const xlsxdocument_rangeCellsJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const xlsxdocument_rangePngDisplayListJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const xlsxdocument_readCellsJson: (a: number, b: number, c: number) => [number, number, number, number];
+export const xlsxdocument_readSheetLayoutJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const xlsxdocument_recalculateJson: (a: number) => [number, number, number, number];
 export const xlsxdocument_recoveryCheckpoint: (a: number, b: number, c: number) => [number, number, number, number];
 export const xlsxdocument_redoJson: (a: number) => [number, number, number, number];

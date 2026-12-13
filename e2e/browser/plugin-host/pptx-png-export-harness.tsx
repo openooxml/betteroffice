@@ -4,7 +4,7 @@ import { PptxEditor, type PptxAsyncEditorApi } from '@betteroffice/pptx-react';
 import { createRoot } from 'react-dom/client';
 import { peerlessSessionOpener } from '../../../packages/pptx-react/src/worker/usePeerlessPresentation';
 import { createSessionWorker } from '../../../packages/pptx/src/session/sessionWorker.browser';
-import type {} from './pptx-png-export-probe';
+import type { AppFaceInput, FontLoading } from './pptx-png-export-probe';
 
 async function file(path: string) {
   return new Uint8Array(await (await fetch(path)).arrayBuffer());
@@ -178,4 +178,27 @@ async function replaceDuringExport() {
   }
 }
 
-window.pptxPngProbe = { pictureRegions, replaceDuringExport };
+async function appFacePng(face: AppFaceInput, fontLoading: FontLoading) {
+  const open = peerlessSessionOpener.open;
+  peerlessSessionOpener.open = (bytes, options) => open(bytes, { ...options, worker: createSessionWorker });
+  const element = document.createElement('div');
+  element.style.cssText = 'height: 400px; width: 800px';
+  document.body.append(element);
+  const root = createRoot(element);
+  try {
+    const bytes = await file('/__app_face_deck');
+    const fonts = face === 'control' ? [] : [{ family: 'Synthetic', ...('data' in face ? { data: Uint8Array.from(face.data) } : face) }];
+    const api = await new Promise<PptxAsyncEditorApi>((resolve, reject) => {
+      root.render(<PptxEditor file={bytes} fontSource={{ bundled: { packs: [] } }} fontLoading={fontLoading} fonts={fonts}
+        experimentalWorkerOpen showToolbar={false} onReady={resolve} onError={reject} />);
+    });
+    const png = await (await api.handleAsync()).renderPng({ slide: 0 }, { scale: 2 });
+    return Array.from(png, (byte) => String.fromCharCode(byte)).join('');
+  } finally {
+    root.unmount();
+    element.remove();
+    peerlessSessionOpener.open = open;
+  }
+}
+
+window.pptxPngProbe = { pictureRegions, replaceDuringExport, appFacePng };
