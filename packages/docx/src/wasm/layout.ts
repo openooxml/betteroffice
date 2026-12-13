@@ -19,7 +19,19 @@ import { parseWasmState } from './parse';
 import { queryWasmState } from './query';
 import { residentEngine } from './residentEngine';
 
+/**
+ * The layout module of this realm, chosen at the first layout call and kept: the
+ * resident edit engine when it was ready by then, else the render-only parse
+ * module. The choice is deliberately not revisited when the edit engine finishes
+ * loading — a render-only consumer (measure pass, thumbnail, titlebar preview)
+ * must never pull the 22 MB edit module in, and `layoutModuleRouting.test.ts` pins
+ * the same policy for the query module. The consequence worth knowing: whichever
+ * module a realm picks is the one every later consumer in it lays out on, so a
+ * page that rendered a thumbnail (parse) before it opened an editor (edit) holds
+ * both modules.
+ */
 let source: { state: WasmModuleState; glue: object } | undefined;
+
 let querySource: { state: WasmModuleState; glue: object } | undefined;
 
 function queryEngine() {
