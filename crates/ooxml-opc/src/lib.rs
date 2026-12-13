@@ -147,6 +147,9 @@ pub fn unzip_parts_where(
         if buf.len() as u64 > remaining {
             return Err(format!("inflated size exceeds {budget} bytes"));
         }
+        if buf.len() < capacity {
+            buf.shrink_to_fit();
+        }
         total += buf.len() as u64;
         parts.push((name, buf));
     }
@@ -863,5 +866,46 @@ mod tests {
             entries
         );
         assert_eq!(unzip_parts_with_limits(&zipped, u64::MAX).unwrap(), entries);
+    }
+
+    fn overstate_declared_sizes(zip_bytes: &mut [u8], declared: u32) {
+        let mut i = 0;
+        while i + 4 <= zip_bytes.len() {
+            let field = match zip_bytes[i..i + 4] {
+                [0x50, 0x4b, 0x03, 0x04] => 22,
+                [0x50, 0x4b, 0x01, 0x02] => 24,
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
+            zip_bytes[i + field..i + field + 4].copy_from_slice(&declared.to_le_bytes());
+            i += field + 4;
+        }
+    }
+
+    #[test]
+    fn overstated_sizes_do_not_keep_their_reservations() {
+        let entries: Vec<(String, Vec<u8>)> = (0..64)
+            .map(|i| (format!("word/p{i}.xml"), b"0123456789".to_vec()))
+            .collect();
+        let mut zipped = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut zipped);
+            for (name, bytes) in &entries {
+                let options = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored);
+                writer.start_file(name, options).unwrap();
+                writer.write_all(bytes).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let mut zipped = zipped.into_inner();
+        overstate_declared_sizes(&mut zipped, 32 * 1024 * 1024);
+
+        let parts = unzip_parts(&zipped).expect("unzip");
+        assert_eq!(parts, entries);
+        let reserved: usize = parts.iter().map(|(_, bytes)| bytes.capacity()).sum();
+        assert!(reserved <= 64 * 1024, "parts keep {reserved} reserved bytes");
     }
 }
