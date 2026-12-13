@@ -193,8 +193,8 @@ export async function open(options: Partial<PptxAsyncEditorProps> = {}, budget: 
   const bytes = await bounded(deck());
   const font = await readFile(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url));
   const fonts = [{ family: 'Liberation Sans', bytes: new Uint8Array(font) }];
-  const ui = (readOnly = options.readOnly, suspend = false) => <Suspense fallback={<div>Waiting</div>}>
-    <PptxEditor fonts={fonts} file={bytes} onReady={ready} {...options} readOnly={readOnly} />
+  const ui = (readOnly = options.readOnly, suspend = false, overrides?: Partial<PptxAsyncEditorProps>) => <Suspense fallback={<div>Waiting</div>}>
+    <PptxEditor fonts={fonts} file={bytes} onReady={ready} {...options} readOnly={readOnly} {...overrides} />
     <Suspend active={suspend} />
   </Suspense>;
   const mounted = render(ui());

@@ -1,7 +1,8 @@
 import type { EmbeddedFontFace } from '@betteroffice/docx/utils';
 import { decodeFontFace } from '@betteroffice/docx/yrs';
-import { FontOptionsError, type FontLoading, type FontPack, type FontProvider, type FontEnvironment, type FontWorkerOptions } from '@betteroffice/fonts/options';
+import type { FontLoading, FontPack, FontProvider, FontEnvironment, FontWorkerOptions } from '@betteroffice/fonts/options';
 import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../../../../shared/fontCdnDiagnostics';
+import { decodeWoff2AppFace } from '../../../../../../shared/woff2AppFace';
 import { baseLatinLoader } from './baseLatinProvider';
 
 export type PreparedSource = Extract<FontEnvironment['source'], { kind: 'bundled' | 'provider' }>;
@@ -29,18 +30,8 @@ function loadError(label: string, error: unknown): Error {
   return new Error(`Could not load ${label}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 }
 
-const WOFF2_SIGNATURE = [0x77, 0x4f, 0x46, 0x32];
-const MAX_FACE_BYTES = 64 * 1024 * 1024;
-
-async function sfntAppFace(family: string, data: ArrayBuffer): Promise<ArrayBuffer> {
-  const bytes = new Uint8Array(data);
-  if (bytes.byteLength > MAX_FACE_BYTES || !WOFF2_SIGNATURE.every((byte, index) => bytes[index] === byte)) return data;
-  try {
-    return (await decodeFontFace(bytes, { codec: 'woff2' })).font;
-  } catch (error) {
-    throw new FontOptionsError('InvalidFontOptions',
-      `fonts: "${family}" could not be decoded as WOFF2: ${error instanceof Error ? error.message : String(error)}`);
-  }
+function sfntAppFace(family: string, data: ArrayBuffer): Promise<ArrayBuffer> {
+  return decodeWoff2AppFace(family, data, decodeFontFace);
 }
 
 async function preloadAppFaces(faces: AppFaces): Promise<EmbeddedFontFace[]> {
