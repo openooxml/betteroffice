@@ -34,6 +34,7 @@ import { readPresentedReview, reviewDescribes, reviewMatches, reviewVersionOf } 
 import { workerRevisions, type WorkerRevisionState } from './workerRevisions';
 import type { DocxProposalResult, DocxProposalSnapshot, DocxReviewSnapshot, DocxReviewTarget, YrsStoryRange } from '@betteroffice/docx/yrs';
 import type { Comment } from '@betteroffice/docx/types/content';
+import { yrsIdToNumericId } from '@betteroffice/docx/layout/render';
 import { withoutOrphanedComments } from './orphanedComments';
 import { isWorkerEngineTrap } from '../../../../../../shared/office-session/trap';
 
@@ -65,7 +66,7 @@ export interface PeerlessWorkerQuery<K extends DocxDocumentRead['kind'] = DocxDo
 
 export interface WorkerCommentDraft { binding: PeerlessEditSessionBinding; selection: DocxCommandSelection }
 export type WorkerCommentAction = { kind: 'add'; draft: WorkerCommentDraft; text: string } | { kind: 'reply'; id: number; text: string } |
-  { kind: 'resolve' | 'reopen' | 'delete'; id: number };
+  { kind: 'changeReply'; id: number; text: string } | { kind: 'resolve' | 'reopen' | 'delete'; id: number };
 
 interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'readOnly' | 'allowHostProposals' | 'onDocumentChange' | 'onSelectionChange' | 'onCommentsChange' | 'onCommentAdd' | 'onCommentResolve' | 'onCommentDelete' | 'onCommentReply' | 'onError' | 'onSave' | 'showFileOpen' | 'showHelpMenu' | 'author' | 'onModeChange' | 'fontFamilies' | 'onFontsLoaded' | 'onFirstPagePainted' | 'onReady' | 'onMemoryPressure' | 'memoryBudget'> {
   measurementFontProvider?: DocxEditorProps['measurementFontProvider'];
@@ -943,14 +944,55 @@ export function createPeerlessShellController(initial: Options) {
     if (!commentable(target.value) || current !== binding || !editable() || JSON.stringify(target.selection) !== JSON.stringify(selection)) return null;
     return { binding: current, selection: structuredClone(selection) };
   };
+  const notTextChange: DocxCommandResult = { ok: false, failure: { code: 'command-failed', message: 'Replies are supported only on tracked text changes in the document body.' } };
+  /**
+   * The body range of a change's first run of inserted or deleted text; null when the change is anything else or the run
+   * holds an object. An object reads as U+FFFC, as its inner text or as nothing, and takes one offset. Deleted text must be
+   * found whole at its own offset, as a search never crosses an object.
+   */
+  const changedTextRange = async (change: number): Promise<{ version: string; range: YrsStoryRange } | null> => {
+    const pair = revisions?.binding === binding ? revisions?.value?.entries.find(entry => entry.revisionId === change)?.insertionRevisionId : undefined;
+    const { version, value } = await query({ kind: 'readRevisions' });
+    const sites = (value ?? []).filter(({ revisionId }) => [change, pair].includes(yrsIdToNumericId(revisionId)));
+    if (sites.some(({ kind, range }) => ['trIns', 'trDel', 'tableIns', 'tableDel'].includes(kind) || !(range.story === 'body' || range.story.startsWith('body:')))) return null;
+    const [first, ...rest] = sites.filter(({ kind }) => kind === 'insertion' || kind === 'deletion');
+    if (!first) return null;
+    const run = [first];
+    for (const site of rest) {
+      const { story, end } = run.at(-1)!.range;
+      if (site.range.story === story && site.range.start.paraId === end.paraId && site.range.start.offset === end.offset) run.push(site);
+    }
+    const range = { ...first.range, end: run.at(-1)!.range.end };
+    if (range.start.paraId !== range.end.paraId || !commentable(range)) return null;
+    for (const { kind, range: { story, start, end } } of run) {
+      const length = end.offset - start.offset;
+      const selection = { anchor: { story, ...start }, focus: { story, ...end } };
+      if (kind === 'deletion') {
+        const deleted = (await query({ kind: 'clipboardSlice', selection, cells: null })).value?.text ?? '';
+        if (deleted.length !== length) return null;
+        const found = (await query({ kind: 'searchText', query: deleted, caseSensitive: true })).value?.matches ?? [];
+        if (!found.some(match => match.story === story && match.paraId === start.paraId && match.start === start.offset)) return null;
+        continue;
+      }
+      const text = (await query({ kind: 'rawSelectionInfo', selection })).value?.selectedText ?? '';
+      if (text.length !== length || text.includes('\uFFFC')) return null;
+    }
+    return { version, range };
+  };
   const invalidRange: DocxCommandResult = { ok: false, failure: { code: 'command-failed', message: 'invalid-range' } };
   const failedComment: DocxCommandResult = { ok: false, failure: { code: 'command-failed', message: 'Worker command failed.' } };
   /** Runs a comment sidebar action and reports it to the host callbacks the way the hybrid editor does. */
   const comment = async (action: WorkerCommentAction): Promise<DocxCommandResult> => {
     const author = options.author ?? 'User';
-    const target = action.kind === 'add' ? undefined : knownComments().find(entry => entry.id === action.id);
-    if (action.kind === 'add') {
+    const target = action.kind === 'add' || action.kind === 'changeReply' ? undefined : knownComments().find(entry => entry.id === action.id);
+    if (action.kind === 'add' || action.kind === 'changeReply') {
       const { result, added } = await commentRound<{ result: DocxCommandResult; added: Comment | null }>(() => ({ result: refusedComment(), added: null }), async current => {
+        if (action.kind === 'changeReply') {
+          const target = await changedTextRange(action.id);
+          if (current !== binding) return { result: replacedComment, added: null };
+          if (!target) return { result: notTextChange, added: null };
+          return addComment(current, { ranges: [target.range], author, date: new Date().toISOString(), body: action.text, expectVersion: target.version });
+        }
         if (current !== action.draft.binding) return { result: replacedComment, added: null };
         const target = await query({ kind: 'commentSelectionRange', selection: action.draft.selection });
         if (current !== binding) return { result: replacedComment, added: null };
