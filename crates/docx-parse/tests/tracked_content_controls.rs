@@ -223,7 +223,7 @@ fn a_link_nested_in_a_deleted_link_keeps_its_source_tags() {
 }
 
 #[test]
-fn text_survives_a_second_save_beside_a_field_the_link_keeps_raw() {
+fn linked_text_beside_a_raw_field_survives_a_save() {
     let nested = r#"<w:ins w:id="8" w:author="B" w:date="2026-01-01T00:00:00Z"><w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple></w:ins>"#;
     let link = format!(
         r#"<w:hyperlink w:anchor="target">{}{nested}</w:hyperlink>"#,
