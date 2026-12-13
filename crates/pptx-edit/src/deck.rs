@@ -238,6 +238,13 @@ fn package_for_seed(package: &PptxPackage) -> Cow<'_, PptxPackage> {
     Cow::Owned(package)
 }
 
+fn seeded_width(shape: &ShapeNode) -> i64 {
+    match shape {
+        ShapeNode::GraphicFrame(frame) => frame.laid_out_width(),
+        _ => shape_base(shape).transform.width,
+    }
+}
+
 fn seed_shape(
     shapes: &MapRef,
     stories: &MapRef,
@@ -264,7 +271,7 @@ fn seed_shape(
     }
     shape_map.insert(txn, "x", base.transform.x as f64);
     shape_map.insert(txn, "y", base.transform.y as f64);
-    shape_map.insert(txn, "width", base.transform.width as f64);
+    shape_map.insert(txn, "width", seeded_width(shape) as f64);
     shape_map.insert(txn, "height", base.transform.height as f64);
     shape_map.insert(txn, "rotationDeg", base.transform.rotation_deg);
     shape_map.insert(txn, "flipH", base.transform.flip_h);
@@ -3513,7 +3520,7 @@ fn baseline_shape(
         decorative: base.decorative,
         x: baseline_integer("x", transform.x)?,
         y: baseline_integer("y", transform.y)?,
-        width: baseline_integer("width", transform.width)?,
+        width: baseline_integer("width", seeded_width(shape))?,
         height: baseline_integer("height", transform.height)?,
         rotation_deg: if transform.rotation_deg.is_finite() {
             transform.rotation_deg

@@ -13,7 +13,7 @@ use crate::relationships::Relationship;
 use crate::theme::system_color_value;
 use crate::xml::{ParseBudget, XmlElement, XmlNode, alternate_content_branch};
 
-const MAX_SAFE_EMU: i64 = 1_000_000_000_000_000;
+pub(crate) const MAX_SAFE_EMU: i64 = 1_000_000_000_000_000;
 const ANGLE_UNITS_PER_DEGREE: f64 = 60_000.0;
 const ADJUSTMENT_SCALE: f64 = 100_000.0;
 /// `ST_TextPoint` bound: hundredths of a point, +/- 4000pt.
@@ -2336,7 +2336,7 @@ fn relationship_target(relationships: &[Relationship], id: &str) -> Option<Strin
         .and_then(|relationship| relationship.resolved_target.clone())
 }
 
-fn numeric_attribute(element: Option<&XmlElement>, name: &str) -> Option<i64> {
+pub(crate) fn numeric_attribute(element: Option<&XmlElement>, name: &str) -> Option<i64> {
     let value = element?.attribute(name)?.parse::<i64>().ok()?;
     (value.unsigned_abs() <= MAX_SAFE_EMU as u64).then_some(value)
 }

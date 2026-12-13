@@ -1,16 +1,10 @@
-//! A table is laid out from `a:tblGrid`, not from the frame's `a:ext`.
+//! A table whose `a:tblGrid` is wider than its frame paints every column.
 //!
-//! PowerPoint derives a table's frame from the sum of its column widths, so a
-//! deck whose grid is wider than the declared frame — Google Slides exports
-//! ship exactly this — still paints every column. BetterOffice used to rescale
-//! the grid into the frame: five equal columns collapsed into one, the header
-//! text wrapped one letter per line, and the page matched Microsoft Office's
-//! reference render at MAE 30.7 instead of 2.0.
-//!
-//! The fixture is a slide whose table declares a 16.2 M EMU grid inside a
-//! 3 M EMU frame. Ink is measured only inside the table's own vertical band,
-//! because the title above it reaches across the slide and would otherwise hide
-//! the difference.
+//! The fixture declares a 16.2 M EMU grid inside a 3 M EMU frame. Ink is
+//! measured only inside the table's own vertical band, because the title above
+//! it reaches across the slide and would otherwise hide the difference.
+
+#![cfg(feature = "raster")]
 
 use betteroffice_pptx::{PngTarget, Presentation, RenderOptions};
 
@@ -68,9 +62,7 @@ fn a_table_paints_at_its_grid_width_not_its_frame() {
     let right = rightmost_ink_in_rows(width, &rows, &pixels, channels).expect("table has ink");
 
     let frame_right_px = (FRAME_RIGHT_EMU / EMU_PER_PX * 2.0) as f32;
-    // Well clear of the frame's right edge (≈631 px at scale 2) and well short
-    // of the grid's (≈3402 px, clipped by the slide): a squeezed table cannot
-    // reach it, a grid-width table cannot miss it.
+    // Well clear of the frame's right edge and well short of the grid's.
     let threshold = 1_200.0;
     assert!(
         right as f32 > threshold,
