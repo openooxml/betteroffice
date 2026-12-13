@@ -1,11 +1,13 @@
 import { afterEach, expect, test } from 'bun:test';
 import JSZip from 'jszip';
-import { openDocx, type DocumentToolError, type DocxAgentDocument } from '../src';
+import { openDocx, type DocumentOptions, type DocumentToolError, type DocxAgentDocument } from '../src';
+import { renderDocxPage } from '../src/render';
 import { editFixture, tableCell } from './fixture';
 
 const GRID_ACCENT = '<w:style w:type="table" w:styleId="GridAccent"><w:name w:val="Grid Accent"/><w:tblPr><w:tblBorders>' +
   ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(side => `<w:${side} w:val="single" w:sz="8" w:space="0" w:color="4472C4"/>`).join('') +
-  '</w:tblBorders></w:tblPr><w:tblStylePr w:type="firstRow"><w:rPr><w:b/></w:rPr><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="4472C4"/></w:tcPr></w:tblStylePr></w:style>';
+  '</w:tblBorders></w:tblPr><w:tblStylePr w:type="firstRow"><w:pPr><w:jc w:val="center"/></w:pPr>' +
+  '<w:rPr><w:b/><w:color w:val="FFEEAA"/></w:rPr><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="4472C4"/></w:tcPr></w:tblStylePr></w:style>';
 
 async function styledFixture() {
   const zip = await JSZip.loadAsync(await editFixture());
@@ -23,8 +25,8 @@ async function bodyFixture(body: string) {
 }
 
 const opened: DocxAgentDocument[] = [];
-async function open(bytes: Uint8Array) {
-  const doc = await openDocx(bytes);
+async function open(bytes: Uint8Array, options?: DocumentOptions) {
+  const doc = await openDocx(bytes, options);
   opened.push(doc);
   return doc;
 }
@@ -100,6 +102,49 @@ test('insert_table applies a table style by name with its header row look', asyn
   const header = reopened.session.storySegments(item(reopened, 'Name').story!)
     .find(segment => segment.kind === 'text' && segment.text === 'Name')!;
   expect(header.attributes).toMatchObject({ bold: true });
+}, 30_000);
+
+test('insert_table renders its styled header the same before and after reopening', async () => {
+  const options = { renderer: renderDocxPage };
+  const doc = await open(await styledFixture(), options);
+  await doc.edit({
+    version: doc.list().version,
+    edits: [{ op: 'insert_table', after: item(doc, 'Revenue grew strongly in the third quarter.').ref, rows: [['Name', 'Role'], ['Ada', 'Engineer']], style: 'Grid Accent' }],
+  });
+  const live = await doc.render(1);
+  const bytes = await doc.export();
+  const table = tables(await documentXml(bytes))[0]!;
+  expect(table).not.toMatch(/<w:(?:b|color|jc)\b/);
+
+  const reopened = await open(bytes, options);
+  const header = reopened.session.storySegments(item(reopened, 'Name').story!)
+    .find(segment => segment.kind === 'text' && segment.text === 'Name')!;
+  expect(header.attributes).toMatchObject({ bold: true, textColor: { rgb: 'FFEEAA' } });
+  const saved = await reopened.render(1);
+  expect(Buffer.from(live.png).equals(Buffer.from(saved.png))).toBe(true);
+}, 30_000);
+
+const BANDED_COLOR = '<w:style w:type="table" w:styleId="BandedColor"><w:name w:val="Banded Color"/>' +
+  '<w:tblStylePr w:type="firstRow"><w:rPr><w:color w:val="C00000"/></w:rPr></w:tblStylePr>' +
+  '<w:tblStylePr w:type="band1Horz"><w:rPr><w:color w:val="2E75B6"/></w:rPr></w:tblStylePr></w:style>';
+
+test('insert_table under a bold Normal style renders the same before and after reopening', async () => {
+  const zip = await JSZip.loadAsync(await editFixture());
+  const styles = (await zip.file('word/styles.xml')!.async('string'))
+    .replace('<w:name w:val="Normal"/></w:style>', '<w:name w:val="Normal"/><w:rPr><w:b/></w:rPr></w:style>')
+    .replace('</w:styles>', `${BANDED_COLOR}</w:styles>`);
+  expect(styles).toContain('<w:name w:val="Normal"/><w:rPr><w:b/></w:rPr></w:style>');
+  zip.file('word/styles.xml', styles);
+  const options = { renderer: renderDocxPage };
+  const doc = await open(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }), options);
+  await doc.edit({
+    version: doc.list().version,
+    edits: [{ op: 'insert_table', after: item(doc, 'Revenue grew strongly in the third quarter.').ref, rows: [['Name', 'Role'], ['Ada', 'Engineer'], ['Grace', 'Admiral']], style: 'Banded Color' }],
+  });
+  const live = await doc.render(1);
+  const reopened = await open(await doc.export(), options);
+  const saved = await reopened.render(1);
+  expect(Buffer.from(live.png).equals(Buffer.from(saved.png))).toBe(true);
 }, 30_000);
 
 test('insert_table refuses a table style the document does not define and leaves the document unchanged', async () => {

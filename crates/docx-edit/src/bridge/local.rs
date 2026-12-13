@@ -22,6 +22,8 @@ pub(crate) struct LocalLowering {
     pub(crate) edit: Option<TextEdit>,
     /// The body's top-level table embeds, by table block id.
     pub(crate) table_embeds: HashMap<String, MapRef>,
+    /// The styled, never seeded table cell whose story is being lowered.
+    pub(super) cell_text: Option<super::cell_text::CellText>,
     #[cfg(test)]
     pub(crate) materialized_text_units: u32,
     /// Paragraphs whose seeds an edit dropped since this lowering recorded
@@ -883,9 +885,8 @@ impl LocalLowering {
         let mut output = super::preview::LoweringOutput::default();
         let mut expected = flush_paragraph(
             runs,
-            seed.pilcrow.as_ref()?,
+            &pilcrow_values(seed.pilcrow.as_ref()?, txn),
             seed.mark_attrs.as_ref(),
-            txn,
             "body",
             env,
             pm,
@@ -979,9 +980,8 @@ impl LocalLowering {
         let mut replacement = super::preview::LoweringOutput::default();
         let mut paragraph = flush_paragraph(
             runs,
-            pilcrow,
+            &pilcrow_values(pilcrow, txn),
             seed.mark_attrs.as_ref(),
-            txn,
             "body",
             env,
             pm_start,
