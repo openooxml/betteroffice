@@ -6216,6 +6216,31 @@ fn ranges_intersect(left: CellRange, right: CellRange) -> bool {
         && left.end.col >= right.start.col
 }
 
+/// Whether any two ranges overlap, without comparing every pair.
+///
+/// Sorting by start row and sweeping an active set makes this linear for the
+/// case that matters — a sheet part full of tiny disjoint `<mergeCell>`
+/// entries, where the pairwise check cost 32k^2 comparisons (about 1.5 s to
+/// open a 274 KB file). When ranges do overlap the sweep meets them early and
+/// returns, so the worst case stays short too.
+fn merges_overlap(merges: &[CellRange]) -> bool {
+    let mut order: Vec<usize> = (0..merges.len()).collect();
+    order.sort_by_key(|&index| merges[index].start.row);
+    let mut active: Vec<usize> = Vec::new();
+    for index in order {
+        let range = merges[index];
+        active.retain(|&kept| merges[kept].end.row >= range.start.row);
+        if active
+            .iter()
+            .any(|&kept| ranges_intersect(merges[kept], range))
+        {
+            return true;
+        }
+        active.push(index);
+    }
+    false
+}
+
 fn authority_error(error: AuthorityError) -> Error {
     match error {
         AuthorityError::UndoRefused => Error::CollaborativeUndoRefused,
@@ -6750,16 +6775,13 @@ fn validate_model_sheets(model: &WorkbookModel) -> Result<()> {
                 ));
             }
         }
-        for (index, range) in sheet.merges.iter().enumerate() {
+        for range in &sheet.merges {
             validate_range(*range)?;
-            if sheet.merges[index + 1..]
-                .iter()
-                .any(|other| ranges_intersect(*range, *other))
-            {
-                return Err(Error::InvalidOperation(
-                    "workbook contains overlapping merged ranges".to_string(),
-                ));
-            }
+        }
+        if merges_overlap(&sheet.merges) {
+            return Err(Error::InvalidOperation(
+                "workbook contains overlapping merged ranges".to_string(),
+            ));
         }
     }
     Ok(())

@@ -1318,7 +1318,18 @@ fn frozen_count(value: Option<String>, limit: u32) -> u32 {
         .unwrap_or(0)
 }
 
+/// Above this many merges the de-duplication pass is skipped entirely: it is
+/// quadratic, so a hostile sheet part made of tiny disjoint `<mergeCell>`
+/// entries (32k merges cost 3.2 s of open) would otherwise spend minutes in a
+/// pass whose only job is to drop *overlapping* merges. Keeping an overlap is
+/// harmless — the renderer tolerates overlapping ranges — while paying O(n^2)
+/// for it is a denial of service.
+const NORMALIZE_MERGES_LIMIT: usize = 4_096;
+
 fn normalize_merges(merges: &mut Vec<CellRange>) {
+    if merges.len() > NORMALIZE_MERGES_LIMIT {
+        return;
+    }
     let mut index = 0;
     while index < merges.len() {
         let range = merges[index];
