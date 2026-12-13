@@ -602,9 +602,15 @@ fn parse_paragraph_contents(
         let scopes = [scopes, inner.as_slice()].concat();
         let normalized;
         let child = if tracked_context == TrackedContext::Deletion
-            && (in_control || matches!(child.local_name(), "r" | "hyperlink" | "sdt"))
+            && (in_control || matches!(child.local_name(), "r" | "sdt"))
         {
             normalized = normalize_deletion_element(child);
+            &normalized
+        } else if tracked_context == TrackedContext::Deletion
+            && child.local_name() == "hyperlink"
+            && !holds_field(child)
+        {
+            normalized = normalize_deleted_link(child);
             &normalized
         } else {
             child
@@ -1172,6 +1178,34 @@ fn filter_field_inline(content: Vec<ParagraphContent>, control: bool) -> Vec<Inl
             _ => None,
         })
         .collect()
+}
+
+fn holds_field(element: &XmlElement) -> bool {
+    matches!(
+        element.local_name(),
+        "fldSimple" | "fldChar" | "instrText" | "delInstrText"
+    ) || element
+        .children
+        .iter()
+        .any(|node| matches!(node, XmlNode::Element(child) if holds_field(child)))
+}
+
+/// Normalizes the runs and controls of a deleted link; children the model keeps as raw XML,
+/// such as a nested revision, stay as they are.
+fn normalize_deleted_link(element: &XmlElement) -> XmlElement {
+    let mut link = element.clone();
+    for node in &mut link.children {
+        if let XmlNode::Element(child) = node {
+            match child.local_name() {
+                "r" | "sdt" => *child = normalize_deletion_element(child),
+                "hyperlink" | "smartTag" | "customXml" | "dir" | "bdo" => {
+                    *child = normalize_deleted_link(child);
+                }
+                _ => {}
+            }
+        }
+    }
+    link
 }
 
 pub(crate) fn normalize_deletion_element(element: &XmlElement) -> XmlElement {

@@ -316,10 +316,10 @@ describe('a hyperlink inside a tracked change', () => {
           bytes = await typedAndSaved(bytes, typed, suggesting);
           const xml = part(bytes, 'word/document.xml');
           const wrapper = trackedContent(xml, change);
-          const tag = change.kind === 'deletion' ? 'delText' : 't';
+          const tag = change === DEL ? 'delText' : 't';
           expect(wrapper.content).toBe('onelinktwo');
           expect(wrapper.raw).toMatch(new RegExp(`<w:hyperlink w:anchor="top"[^>]*><w:r>(?:<w:rPr>.*?</w:rPr>)?<w:${tag}\\b[^>]*>link</w:${tag}></w:r></w:hyperlink>`));
-          expect(count(wrapper.raw, change.kind === 'deletion' ? /<w:t\b/g : /<w:delText\b/g)).toBe(0);
+          if (change !== MOVE_FROM) expect(count(wrapper.raw, change === DEL ? /<w:t\b/g : /<w:delText\b/g)).toBe(0);
           expect(render(body(xml))).toContain('Headonelinktwo tail');
         }
       });

@@ -158,7 +158,7 @@ fn tracked_control_children_preserve_fields_and_math() {
 }
 
 #[test]
-fn ordinary_tracked_children_keep_legacy_output() {
+fn deleted_links_write_deleted_text_and_simple_fields_are_dropped() {
     let content = format!(
         "{}{}{}",
         run("Deleted", true),
@@ -184,4 +184,55 @@ fn ordinary_tracked_children_keep_legacy_output() {
         r#"<w:hyperlink w:anchor="target"><w:r><w:delText>Linked</w:delText></w:r></w:hyperlink>"#
     ));
     assert!(!xml.contains("<w:fldSimple"));
+}
+
+fn repacked_document(original: &[u8]) -> (serde_json::Value, String) {
+    let model = parse(original);
+    let saved = repack(original, model.clone());
+    let xml = ooxml_opc::unzip_parts(&saved)
+        .unwrap()
+        .into_iter()
+        .find(|(path, _)| path == "word/document.xml")
+        .unwrap()
+        .1;
+    (model, String::from_utf8(xml).unwrap())
+}
+
+#[test]
+fn a_deletion_nested_in_a_deleted_link_keeps_its_source_tags() {
+    let nested = r#"<w:del w:id="8" w:author="B" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>Nested</w:delText></w:r></w:del>"#;
+    let link = format!(
+        r#"<w:hyperlink w:anchor="target">{}{nested}</w:hyperlink>"#,
+        run("Linked", true)
+    );
+    let (model, xml) = repacked_document(&package(&tracked("del", &link)));
+    let children = &model[0]["content"][0]["content"][0]["children"];
+    assert_eq!(children[0]["content"][0]["text"], "Linked");
+    assert!(xml.contains("<w:delText>Linked</w:delText>"), "{xml}");
+    assert!(xml.contains("<w:delText>Nested</w:delText>"), "{xml}");
+    assert!(!xml.contains("<w:t>"), "{xml}");
+}
+
+#[test]
+fn a_moved_away_link_keeps_plain_text_tags() {
+    for deleted in [false, true] {
+        let link = format!(
+            r#"<w:hyperlink w:anchor="target">{}</w:hyperlink>"#,
+            run("Linked", deleted)
+        );
+        let (_, xml) = repacked_document(&package(&tracked("moveFrom", &link)));
+        assert!(xml.contains("<w:t>Linked</w:t>"), "{xml}");
+    }
+}
+
+#[test]
+fn a_deleted_link_holding_a_field_is_read_as_before() {
+    let link = format!(
+        r#"<w:hyperlink w:anchor="target">{}<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText> SEQ Figure </w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink>"#,
+        run("Linked", true),
+        run("1", true)
+    );
+    let model = parse(&package(&tracked("del", &link))).to_string();
+    assert!(!model.contains("SEQ"), "{model}");
+    assert!(!model.contains("Linked"), "{model}");
 }
