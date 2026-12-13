@@ -45,11 +45,11 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
   const getRustTextEngine = mock(async () => ({ registerFont, registerSubstituteFont, clearFonts() {} }));
   const controller = new AbortController();
   const order: string[] = [];
-  const resolveDefaultFontProvider = mock(async (_runtime: unknown, _standIns: boolean) => { order.push('fonts'); return undefined; });
+  const resolveDefaultFontProvider = mock((_runtime: unknown, _standIns: boolean) => { order.push('fonts'); return new Promise<never>(() => {}); });
   let destroyed = false;
   let cleared = false;
   let collector: RustTextEngine | undefined;
-  let measureOptions: { bundled?: unknown } | undefined;
+  let measureOptions: { bundled?: unknown; runtime?: unknown } | undefined;
   const reportRecoverableError = mock((_error: Error) => {});
   const setEmbeddedFaces = mock((_faces: EmbeddedFontFace[]) => {});
   let collected: YrsResidentFontRegistration[] | undefined;
@@ -92,7 +92,7 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
     getRustTextEngine, hasConfiguredFontSource: () => configured.hostSource === true, resolveDefaultFontProvider,
     observeFonts: (fonts: YrsResidentFontRegistration[]) => { collected = fonts; },
     reportRecoverableError,
-    createRustMeasureSource: (options: { engine: RustTextEngine; bundled?: unknown }) => {
+    createRustMeasureSource: (options: { engine: RustTextEngine; bundled?: unknown; runtime?: unknown }) => {
       const { engine } = options;
       measureOptions = options;
       collector = engine;
@@ -127,10 +127,14 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
     cleared: () => cleared, destroyed: () => destroyed };
 }
 
-test('the default font module loads while the worker opens the file', async () => {
+test('the open does not wait for the default font module it starts', async () => {
   const opened = await openFontConnection();
   expect(opened.order).toEqual(['fonts', 'prewarm']);
-  expect(opened.resolveDefaultFontProvider.mock.calls).toEqual([[opened.fontRuntime, true]]);
+  expect(opened.resolveDefaultFontProvider).toHaveBeenCalledTimes(1);
+  const [runtime, standIns] = opened.resolveDefaultFontProvider.mock.calls[0]!;
+  expect(runtime).toBe(opened.fontRuntime);
+  expect(opened.measureOptions?.runtime).toBe(opened.fontRuntime);
+  expect(standIns).toBe(true);
 });
 
 test.each([{ hostSource: true }, { provider: {} }])('a font source of the host is not read early: %o', async (configured) => {
