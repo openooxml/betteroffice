@@ -727,9 +727,9 @@ fn holds_field_or_control(link: &Hyperlink) -> bool {
                     RunContent::FieldChar { .. } | RunContent::InstrText { .. }
                 )
             }),
-            InlineNode::SimpleField(_)
-            | InlineNode::ComplexField(_)
-            | InlineNode::InlineSdt(_) => true,
+            InlineNode::SimpleField(_) | InlineNode::ComplexField(_) | InlineNode::InlineSdt(_) => {
+                true
+            }
             _ => false,
         })
 }
