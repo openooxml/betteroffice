@@ -286,6 +286,8 @@ function sidebarFixture(options: { hostComments?: Note[]; readOnly?: boolean; mo
     request.kind === 'commentLiveness' ? { live: projected.map(comment => comment.id) } :
     request.kind === 'commentSelectionRange' ? anchored :
     request.kind === 'readRevisions' ? sites :
+    request.kind === 'searchText' ? { matches: sites.filter(entry => entry.kind === 'deletion' && siteText === undefined && entry.preview === request.query)
+      .map(({ range: { story, start } }) => ({ story, paraId: start.paraId, start: start.offset })), carried: -1 } :
     request.kind === 'sidebar' ? { revisions: sites.map(entry => ({ key: `revision-${entry.revisionId}`, start: null })),
       trackedChanges: { entries: [{ type: 'replacement', text: 'newer', deletedText: 'old', from: 1, to: 9, revisionId: 9, insertionRevisionId: 10 }] } } :
     request.kind === 'rawSelectionInfo' ? { selectedText: siteText ?? sites.find(entry => entry.kind === 'insertion' &&
@@ -373,7 +375,6 @@ test('a reply covers only the first unbroken run of changed text', async () => {
     [[site('pPrIns', '', 7, 0, { next: true }), site('insertion', 'ab', 5, 7)], 5, 7],
     [[site('deletion', 'ab', 1, 3)], 1, 3],
     [[site('deletion', long, 0, 80)], 0, 80],
-    [[site('deletion', long, 0, 95)], 0, 95],
   ] as const) {
     const { controller, submit, track } = sidebarFixture();
     track(sites);
@@ -409,8 +410,10 @@ test('a reply to any other tracked change is refused with a message and adds not
     [[site('insertion', '\uFFFC', 0, 1)]],
     [[site('insertion', 'x', 0, 1)], '\uFFFC'],
     [[site('insertion', 'x', 0, 1)], ''],
-    [[site('deletion', 'a\uFFFC', 0, 2)]],
+    [[site('deletion', 'a\uFFFC', 0, 2)], '\uFFFC'],
     [[site('deletion', 'inner', 0, 1)]],
+    [[site('deletion', 'x', 0, 1)], '\uFFFC'],
+    [[site('deletion', 'x'.repeat(80), 0, 95)]],
     [[site('insertion', '', 0, 0)]],
   ] as [Site[], string?][]) {
     const { controller, submit, events, track } = sidebarFixture();

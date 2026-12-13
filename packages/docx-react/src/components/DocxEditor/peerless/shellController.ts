@@ -64,9 +64,6 @@ export interface PeerlessWorkerQuery<K extends DocxDocumentRead['kind'] = DocxDo
   selection: DocxCommandSelection | null | undefined;
 }
 
-/** The most characters a revision's `preview` holds. */
-const REVISION_PREVIEW_CHARS = 80;
-
 export interface WorkerCommentDraft { binding: PeerlessEditSessionBinding; selection: DocxCommandSelection }
 export type WorkerCommentAction = { kind: 'add'; draft: WorkerCommentDraft; text: string } | { kind: 'reply'; id: number; text: string } |
   { kind: 'changeReply'; id: number; text: string } | { kind: 'resolve' | 'reopen' | 'delete'; id: number };
@@ -950,8 +947,8 @@ export function createPeerlessShellController(initial: Options) {
   const notTextChange: DocxCommandResult = { ok: false, failure: { code: 'command-failed', message: 'Replies are supported only on tracked text changes in the document body.' } };
   /**
    * The body range of a change's first run of inserted or deleted text; null when the change is anything else or the run
-   * holds an object. An object reads as U+FFFC, as its inner text or as nothing, and takes one offset. A deletion has only
-   * its preview to read, so an object after the preview's end goes unseen.
+   * holds an object. An object reads as U+FFFC, as its inner text or as nothing, and takes one offset. Deleted text must be
+   * found whole at its own offset, as a search never crosses an object; one longer than its preview is refused.
    */
   const changedTextRange = async (change: number): Promise<{ version: string; range: YrsStoryRange } | null> => {
     const pair = revisions?.binding === binding ? revisions?.value?.entries.find(entry => entry.revisionId === change)?.insertionRevisionId : undefined;
@@ -969,10 +966,14 @@ export function createPeerlessShellController(initial: Options) {
     if (range.start.paraId !== range.end.paraId || !commentable(range)) return null;
     for (const { kind, preview, range: { story, start, end } } of run) {
       const length = end.offset - start.offset;
-      const text = kind === 'deletion' ? preview
-        : (await query({ kind: 'rawSelectionInfo', selection: { anchor: { story, ...start }, focus: { story, ...end } } })).value?.selectedText ?? '';
-      const cut = kind === 'deletion' && [...preview].length === REVISION_PREVIEW_CHARS && preview.length < length;
-      if ((text.length !== length && !cut) || text.includes('\uFFFC')) return null;
+      if (kind === 'deletion') {
+        if (preview.length !== length) return null;
+        const found = (await query({ kind: 'searchText', query: preview, caseSensitive: true })).value?.matches ?? [];
+        if (!found.some(match => match.story === story && match.paraId === start.paraId && match.start === start.offset)) return null;
+        continue;
+      }
+      const text = (await query({ kind: 'rawSelectionInfo', selection: { anchor: { story, ...start }, focus: { story, ...end } } })).value?.selectedText ?? '';
+      if (text.length !== length || text.includes('\uFFFC')) return null;
     }
     return { version, range };
   };
