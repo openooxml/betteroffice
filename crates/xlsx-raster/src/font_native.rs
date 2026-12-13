@@ -111,24 +111,21 @@ pub fn paint_text(pixmap: &mut Pixmap, run: &TextRun) {
         return;
     }
     let segments = segments(run.faces, run.stack, run.text);
-    // `segment_width` depends only on (face, text, size), so measure each
-    // segment once and reuse the advance for the pen walk instead of shaping
-    // the text a second time per segment.
-    let mut advances = Vec::with_capacity(segments.len());
-    let mut width = 0.0f32;
-    for &(index, text) in &segments {
-        let advance = with_face(run.faces, run.stack, index, |face| {
-            segment_width(face, text, run.font_size_pt)
-        });
-        advances.push(advance);
-        width += advance;
-    }
+    let advances: Vec<f32> = segments
+        .iter()
+        .map(|&(index, text)| {
+            with_face(run.faces, run.stack, index, |face| {
+                segment_width(face, text, run.font_size_pt)
+            })
+        })
+        .collect();
+    let width: f32 = advances.iter().sum();
     let mut x = match run.align {
         Align::Left => run.x,
         Align::Center => run.x - width / 2.0,
         Align::Right => run.x - width,
     };
-    for (position, (index, text)) in segments.into_iter().enumerate() {
+    for ((index, text), advance) in segments.into_iter().zip(advances) {
         let selected = run.faces.get(index);
         let part = TextRun {
             x,
@@ -141,7 +138,7 @@ pub fn paint_text(pixmap: &mut Pixmap, run: &TextRun) {
         with_face(run.faces, run.stack, index, |face| {
             paint_text_face(pixmap, &part, face);
         });
-        x += advances[position];
+        x += advance;
     }
 }
 
