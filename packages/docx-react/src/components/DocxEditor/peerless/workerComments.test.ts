@@ -355,8 +355,10 @@ test('a reply to a tracked text change is an ordinary comment over the changed t
     const { controller, submit, events, projected, track } = sidebarFixture();
     track([site('insertion', 'text', 3, 7, { id: String(id) })], 'text');
     expect(await controller.comment({ kind: 'changeReply', id, text: 'Why?' })).toEqual({ ok: true, status: 'executed' });
-    expect(submit.mock.calls.map(call => call[0])).toEqual([{ kind: 'addComment', payload: { ranges: [site('', '', 3, 7).range],
-      author: 'Me', date: expect.any(String), body: 'Why?', expectVersion: 'native-0' } }]);
+    expect(submit).toHaveBeenCalledTimes(1);
+    const [added] = submit.mock.calls[0]!;
+    expect(added).toMatchObject({ kind: 'addComment', payload: { ranges: [site('', '', 3, 7).range], author: 'Me', body: 'Why?', expectVersion: 'native-0' } });
+    expect('parentId' in added.payload).toBe(false);
     expect(events).toEqual([['change', projected()], ['add', projected().at(-1)]]);
   }
 });
