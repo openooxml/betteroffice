@@ -219,6 +219,13 @@ mod tests {
             &["H1:I1", "A1:XFD1", "H2", "I2", "H2:I2"],
         ] {
             assert_matches_pairwise(ranges(refs));
+            let apart = (0..2 * PAIRWISE as u32).map(|index| {
+                let at = CellRef::new(100 + 2 * index, 100);
+                CellRange::new(at, at)
+            });
+            let refs = ranges(refs);
+            assert_matches_pairwise(refs.iter().copied().chain(apart.clone()).collect());
+            assert_matches_pairwise(apart.chain(refs).collect());
         }
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         let mut below = |limit: u32| {

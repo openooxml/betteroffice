@@ -67,10 +67,10 @@ fn many_merges_open_and_save_quickly() {
 
     let started = Instant::now();
     let workbook = Workbook::open_for_read(&bytes).expect("open workbook");
-    workbook.save().expect("save workbook");
+    let saved = workbook.save().expect("save workbook");
     let elapsed = started.elapsed();
 
-    assert_eq!(merge_refs(&bytes).len(), beside_tall.len());
+    assert_eq!(merge_refs(&saved), beside_tall);
     assert!(
         elapsed < Duration::from_secs(5),
         "{} disjoint merges took {elapsed:?}",
