@@ -345,9 +345,14 @@ fn loses_closing_section(
     }
     let names = |nodes: &[Node<'_>], within: &Range<usize>| -> BTreeMap<(String, String), usize> {
         let mut counts = BTreeMap::new();
-        for node in nodes.iter().filter(|node| within.contains(&node.span.start)) {
+        for node in nodes
+            .iter()
+            .filter(|node| within.contains(&node.span.start))
+        {
             let (uri, local) = expanded(node.tag.name, &node.bindings, false);
-            *counts.entry((uri.to_owned(), local.to_owned())).or_insert(0) += 1;
+            *counts
+                .entry((uri.to_owned(), local.to_owned()))
+                .or_insert(0) += 1;
         }
         counts
     };
