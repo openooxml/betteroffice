@@ -129,6 +129,25 @@ test('a reply typed on a tracked text change is kept as a comment through undo, 
   expect(await page.evaluate(() => window.__workerComments.errors)).toEqual([]);
 });
 
+test('a reply to a replacement is saved over its deleted and its inserted text', async ({ page }) => {
+  test.setTimeout(180_000);
+  const stamp = 'w:author="A" w:date="2026-10-01T00:00:00Z"';
+  const zip = await JSZip.loadAsync(Uint8Array.from(await reviewDocx()));
+  const source = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', source.replace(/<w:ins [\s\S]*?<\/w:ins>/, `<w:del w:id="20" ${stamp}><w:r><w:delText>old</w:delText></w:r></w:del><w:ins w:id="21" ${stamp}><w:r><w:t>newer</w:t></w:r></w:ins><w:r><w:t> tail</w:t></w:r>`));
+  await page.goto('/docx-worker-comments.html');
+  await pinnedEvaluate(page, bytes => window.__workerComments.load(bytes), [...await zip.generateAsync({ type: 'uint8array' })]);
+  await expect.poll(() => page.evaluate(() => !!window.__workerComments.editor), { timeout: 60_000 }).toBe(true);
+  expect(await pinnedEvaluate(page, () => window.__workerComments.editor!.scrollToChange(20))).toBe(true);
+  await replyOn(page, 20, 'Why newer?');
+  await expect(page.locator('.docx-comment-card').filter({ hasText: 'Why newer?' })).toBeVisible();
+  const saved = await savedParts(page);
+  const id = saved.comments.match(/<w:comment [^>]*w:id="(\d+)"(?:(?!<\/w:comment>)[\s\S])*Why newer\?/)?.[1];
+  const range = saved.document.slice(saved.document.indexOf(`<w:commentRangeStart w:id="${id}"/>`), saved.document.indexOf(`<w:commentRangeEnd w:id="${id}"/>`));
+  expect([...range.matchAll(/<w:(?:delText|t)(?: [^>]*)?>([^<]*)</g)].map(match => match[1])).toEqual(['old', 'newer']);
+  expect(await page.evaluate(() => window.__workerComments.errors)).toEqual([]);
+});
+
 test('a reply to a formatting, table row or content control change reports an error and saves nothing', async ({ page }) => {
   test.setTimeout(180_000);
   const stamp = 'w:author="A" w:date="2026-10-01T00:00:00Z"';

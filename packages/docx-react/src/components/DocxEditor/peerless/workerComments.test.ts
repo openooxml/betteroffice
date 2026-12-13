@@ -275,7 +275,7 @@ function sidebarFixture(options: { hostComments?: Note[]; readOnly?: boolean; mo
   const selection = { anchor: { story: 'body', paraId: 'p', offset: 7 }, focus: { story: 'body', paraId: 'p', offset: 3 } };
   let anchored = range;
   let sites: readonly Site[] = [];
-  let siteText = '';
+  let siteText: string | undefined;
   let projected: Note[] = [note(7, 'Root'), note(8, 'Child', { parentId: 7 })];
   let seq = 0;
   let version = 0;
@@ -286,7 +286,10 @@ function sidebarFixture(options: { hostComments?: Note[]; readOnly?: boolean; mo
     request.kind === 'commentLiveness' ? { live: projected.map(comment => comment.id) } :
     request.kind === 'commentSelectionRange' ? anchored :
     request.kind === 'readRevisions' ? sites :
-    request.kind === 'rawSelectionInfo' ? { selectedText: siteText } :
+    request.kind === 'sidebar' ? { revisions: sites.map(entry => ({ key: `revision-${entry.revisionId}`, start: null })),
+      trackedChanges: { entries: [{ type: 'replacement', text: 'newer', deletedText: 'old', from: 1, to: 9, revisionId: 9, insertionRevisionId: 10 }] } } :
+    request.kind === 'rawSelectionInfo' ? { selectedText: siteText ?? sites.find(entry => entry.kind === 'insertion' &&
+      entry.range.start.offset === (request.selection as typeof selection).anchor.offset)?.preview ?? '' } :
     request.kind === 'reviewTarget' ? projected.some(comment => comment.id === request.target!.id) ? { id: `n${request.target!.id}`, ranges: [range] } : null :
     request.kind === 'reviewSnapshot' ? { comments: [], uiComments: structuredClone(projected), commentIds: {}, frameEpoch: 1, layoutRevision: 1 } : null }));
   const submit = mock((intent: { kind: string; payload: { id?: string; body?: string; parentId?: string; patch?: { done: boolean }; ranges?: unknown; author?: string; expectVersion?: string } }) => {
@@ -315,7 +318,7 @@ function sidebarFixture(options: { hostComments?: Note[]; readOnly?: boolean; mo
   controller.attach(binding);
   return { controller, submit, read, events, range, selection, settings, projected: () => projected,
     anchor: (next: typeof range) => { anchored = next; },
-    track: (next: readonly Site[], text: string) => { sites = next; siteText = text; } };
+    track: (next: readonly Site[], text?: string) => { sites = next; siteText = text; } };
 }
 
 test('comment sidebar actions apply through the worker and notify the host in hybrid order', async () => {
@@ -364,36 +367,52 @@ test('a reply to a tracked text change is an ordinary comment over the changed t
 });
 
 test('a reply covers only the first unbroken run of changed text', async () => {
-  for (const [sites, text, from, to] of [
-    [[site('insertion', 'ab', 0, 2), site('insertion', 'cd', 5, 7)], 'ab', 0, 2],
-    [[site('pPrIns', '', 7, 0, { next: true }), site('insertion', 'ab', 5, 7)], 'ab', 5, 7],
-    [[site('insertion', 'ab', 0, 2), site('insertion', 'cd', 2, 4)], 'abcd', 0, 4],
-    [[site('deletion', 'ab', 1, 3)], '', 1, 3],
+  const long = 'x'.repeat(80);
+  for (const [sites, from, to] of [
+    [[site('insertion', 'ab', 0, 2), site('insertion', 'cd', 5, 7)], 0, 2],
+    [[site('pPrIns', '', 7, 0, { next: true }), site('insertion', 'ab', 5, 7)], 5, 7],
+    [[site('deletion', 'ab', 1, 3)], 1, 3],
+    [[site('deletion', long, 0, 80)], 0, 80],
+    [[site('deletion', long, 0, 95)], 0, 95],
   ] as const) {
     const { controller, submit, track } = sidebarFixture();
-    track(sites, text);
+    track(sites);
     expect(await controller.comment({ kind: 'changeReply', id: 9, text: 'Why?' })).toMatchObject({ ok: true });
     expect(submit.mock.calls.map(call => call[0].payload.ranges)).toEqual([[site('', '', from, to).range]]);
   }
 });
 
+test('a reply to a replacement covers its deleted and its inserted text', async () => {
+  const { controller, submit, track } = sidebarFixture();
+  const sites = [site('deletion', 'old', 1, 4), site('insertion', 'newer', 4, 9, { id: '10' })];
+  track(sites);
+  const review = await controller.query({ kind: 'reviewSnapshot' });
+  Object.assign(review.value!, { revisions: sites.map(entry => ({ ...entry, story: 'body' })), revisionGeometry: {}, proposals: { proposals: [] } });
+  controller.revisions(review, await controller.query({ kind: 'sidebar', commentIds: [], expectVersion: review.version }));
+  expect(controller.trackedChanges()!.entries).toMatchObject([{ revisionId: 9, insertionRevisionId: 10 }]);
+  expect(await controller.comment({ kind: 'changeReply', id: 9, text: 'Why?' })).toMatchObject({ ok: true });
+  expect(submit.mock.calls.map(call => call[0].payload.ranges)).toEqual([[site('', '', 1, 9).range]]);
+});
+
 test('a reply to any other tracked change is refused with a message and adds nothing', async () => {
   for (const [sites, text] of [
-    [[], ''],
-    [[site('pPrIns', '', 5, 0, { next: true })], ''],
-    [[site('pPrDel', '', 5, 0, { next: true })], ''],
-    [[site('pPrChange', '', 5, 0, { next: true })], ''],
-    [[site('rPrChange', 'ab', 0, 2)], 'ab'],
-    [[site('trIns', '', 0, 1)], 'A'],
-    [[site('pPrIns', '', 5, 0, { next: true }), site('tableIns', '', 0, 1)], 'A'],
-    [[site('insertion', 'ab', 0, 2), site('trDel', '', 0, 1)], 'ab'],
-    [[site('insertion', 'ab', 0, 2, { story: 'hf:rId1' })], 'ab'],
-    [[site('insertion', 'ab', 0, 2, { story: 'fn:1' })], 'ab'],
-    [[site('insertion', '\uFFFC', 0, 1)], '\uFFFC'],
+    [[]],
+    [[site('pPrIns', '', 5, 0, { next: true })]],
+    [[site('pPrDel', '', 5, 0, { next: true })]],
+    [[site('pPrChange', '', 5, 0, { next: true })]],
+    [[site('rPrChange', 'ab', 0, 2)]],
+    [[site('trIns', '', 0, 1)]],
+    [[site('pPrIns', '', 5, 0, { next: true }), site('tableIns', '', 0, 1)]],
+    [[site('insertion', 'ab', 0, 2), site('trDel', '', 0, 1)]],
+    [[site('insertion', 'ab', 0, 2, { story: 'hf:rId1' })]],
+    [[site('insertion', 'ab', 0, 2, { story: 'fn:1' })]],
+    [[site('insertion', '\uFFFC', 0, 1)]],
     [[site('insertion', 'x', 0, 1)], '\uFFFC'],
-    [[site('deletion', '\uFFFC', 0, 1)], ''],
-    [[site('insertion', '', 0, 0)], ''],
-  ] as const) {
+    [[site('insertion', 'x', 0, 1)], ''],
+    [[site('deletion', 'a\uFFFC', 0, 2)]],
+    [[site('deletion', 'inner', 0, 1)]],
+    [[site('insertion', '', 0, 0)]],
+  ] as [Site[], string?][]) {
     const { controller, submit, events, track } = sidebarFixture();
     track(sites, text);
     expect(await controller.comment({ kind: 'changeReply', id: 9, text: 'Why?' })).toMatchObject({ ok: false, failure: { message: expect.stringContaining('tracked text changes') } });

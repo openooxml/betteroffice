@@ -64,6 +64,9 @@ export interface PeerlessWorkerQuery<K extends DocxDocumentRead['kind'] = DocxDo
   selection: DocxCommandSelection | null | undefined;
 }
 
+/** The most characters a revision's `preview` holds. */
+const REVISION_PREVIEW_CHARS = 80;
+
 export interface WorkerCommentDraft { binding: PeerlessEditSessionBinding; selection: DocxCommandSelection }
 export type WorkerCommentAction = { kind: 'add'; draft: WorkerCommentDraft; text: string } | { kind: 'reply'; id: number; text: string } |
   { kind: 'changeReply'; id: number; text: string } | { kind: 'resolve' | 'reopen' | 'delete'; id: number };
@@ -945,7 +948,11 @@ export function createPeerlessShellController(initial: Options) {
     return { binding: current, selection: structuredClone(selection) };
   };
   const notTextChange: DocxCommandResult = { ok: false, failure: { code: 'command-failed', message: 'Replies are supported only on tracked text changes in the document body.' } };
-  /** The body range of a change's first run of inserted or deleted text; null when the change is anything else or the run holds an object. */
+  /**
+   * The body range of a change's first run of inserted or deleted text; null when the change is anything else or the run
+   * holds an object. An object reads as U+FFFC, as its inner text or as nothing, and takes one offset. A deletion has only
+   * its preview to read, so an object after the preview's end goes unseen.
+   */
   const changedTextRange = async (change: number): Promise<{ version: string; range: YrsStoryRange } | null> => {
     const pair = revisions?.binding === binding ? revisions?.value?.entries.find(entry => entry.revisionId === change)?.insertionRevisionId : undefined;
     const { version, value } = await query({ kind: 'readRevisions' });
@@ -960,10 +967,14 @@ export function createPeerlessShellController(initial: Options) {
     }
     const range = { ...first.range, end: run.at(-1)!.range.end };
     if (range.start.paraId !== range.end.paraId || !commentable(range)) return null;
-    const { value: text } = await query({ kind: 'rawSelectionInfo', selection: {
-      anchor: { story: range.story, ...range.start }, focus: { story: range.story, ...range.end } } });
-    const texts = [text?.selectedText, ...run.map(site => site.preview)];
-    return run.every(site => site.preview) && texts.every(value => value !== undefined && !value.includes('\uFFFC')) ? { version, range } : null;
+    for (const { kind, preview, range: { story, start, end } } of run) {
+      const length = end.offset - start.offset;
+      const text = kind === 'deletion' ? preview
+        : (await query({ kind: 'rawSelectionInfo', selection: { anchor: { story, ...start }, focus: { story, ...end } } })).value?.selectedText ?? '';
+      const cut = kind === 'deletion' && [...preview].length === REVISION_PREVIEW_CHARS && preview.length < length;
+      if ((text.length !== length && !cut) || text.includes('\uFFFC')) return null;
+    }
+    return { version, range };
   };
   const invalidRange: DocxCommandResult = { ok: false, failure: { code: 'command-failed', message: 'invalid-range' } };
   const failedComment: DocxCommandResult = { ok: false, failure: { code: 'command-failed', message: 'Worker command failed.' } };
